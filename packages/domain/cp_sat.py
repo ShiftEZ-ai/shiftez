@@ -27,7 +27,7 @@ from .participation import presence_intervals
 from .generation import (allocation_index, allocation_overtime_allowed, duty_labels, assignment_fixed, keep_assignment,
                          replacement_summary, citation_finding_key, coverage_findings, can_promote_usual_assignee,
                          has_supervisor_preference, repair_minima)
-from .time import aware, duration_hours, overlaps
+from .time import DEFAULT_TIME_ZONE, aware, duration_hours, overlaps
 from .conditions import (active_rules, counting_views, cover_trigger_ids, policy_rule_ids, reported_rule_id,
                          safety_scope_inputs, scope_matches_throughout)
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_scope, within_dates, coverage_eligible, qualified_supervisor, lead_qualified
@@ -127,7 +127,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
     # The frozen run option is the policy owner.  The private flag remains an
     # escape hatch for existing proof callers and for a resumed "continue" run.
     _diagnostic_continuation = _diagnostic_continuation or options.on_conflict == 'continue_flagged'
-    control.configure_stop_conditions(options, (snapshot.get('organisation') or {}).get('timezone', 'UTC'))
+    control.configure_stop_conditions(options, (snapshot.get('organisation') or {}).get('timezone', DEFAULT_TIME_ZONE))
     if time_budget_seconds is None:
         time_budget_seconds = options.search_minutes * 60
     if not 0 < time_budget_seconds <= AUTO_SCHEDULE_LIMITS['maximum_minutes'] * 60 or not 1 <= workers <= 8:

@@ -393,6 +393,9 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         definition = payload.value['definition']
         payload.value = {**payload.value, 'definition': {**series_edit_defaults(row.definition), **definition}}
     value = s.CATALOGUE_SCHEMAS[kind].model_validate(payload.value)
+    if kind == 'recurring_series':
+        from .series_conflicts import complete_series_timezone
+        value = complete_series_timezone(db, actor, value, row)
     require(not (db.info.get("bulk") and getattr(value, "notify", False)),
             "BULK_EXTERNAL_EFFECT", "Announcements that notify people must be sent individually")
     if kind == 'event_types':

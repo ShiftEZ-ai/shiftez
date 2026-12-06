@@ -4,7 +4,7 @@ from .recurrence import inactive
 from datetime import date, timedelta
 import hashlib
 import json
-from .time import aware
+from .time import DEFAULT_TIME_ZONE, aware
 
 
 def contract_cause_sentence(codes, family, fallback):
@@ -662,7 +662,7 @@ def remember_fix_list(previous, current, *, submitted=False, accepted_issues=(),
     from .draft_assignment_rules import settled_assignment_limits
     before = rota_summary(previous, accepted_issues=accepted_issues, compact=True, cache=summary_cache)['fix_list'] if previous else None
     at = current['evaluated_at']
-    day = aware(at).astimezone(ZoneInfo((current.get('fix_list_context') or {}).get('timezone', 'UTC'))).date().isoformat()
+    day = aware(at).astimezone(ZoneInfo((current.get('fix_list_context') or {}).get('timezone', DEFAULT_TIME_ZONE))).date().isoformat()
     state = (previous or {}).get('fix_list_state') or {}
     since = state.get('since')
     reset_since = submitted or not since or since.get('day') != day

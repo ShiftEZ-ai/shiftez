@@ -14,6 +14,8 @@ from uuid import uuid4
 
 from hijridate import Gregorian, Hijri
 
+from .time import DEFAULT_TIME_ZONE
+
 
 HIJRI_FIRST = date(1924, 8, 1)
 HIJRI_LAST = date(2077, 11, 16)
@@ -209,7 +211,7 @@ def prepare_date_sets(data, first=None, last=None):
     if workspace:
         bounds.extend((date.fromisoformat(str(workspace['starts_on'])),
                        date.fromisoformat(str(workspace['ends_on'])) - timedelta(days=1)))
-    zone = ZoneInfo(data.get('organisation', {}).get('timezone', 'UTC'))
+    zone = ZoneInfo(data.get('organisation', {}).get('timezone', DEFAULT_TIME_ZONE))
     for shift in data.get('shifts', []) if data.get('date_sets') else ():
         bounds.extend((aware(shift['start']).astimezone(zone).date(),
                        (aware(shift['end']) - timedelta(microseconds=1)).astimezone(zone).date()))

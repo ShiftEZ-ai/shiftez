@@ -13,7 +13,7 @@ from decimal import Decimal
 from html import escape
 from unicodedata import normalize
 from zoneinfo import ZoneInfo
-from .time import aware, duration_hours, union_hours, local_midnight
+from .time import DEFAULT_TIME_ZONE, aware, duration_hours, union_hours, local_midnight
 from .participation import presence_intervals
 from .date_sets import date_set_markers, prepare_date_sets, resolve_date_sets
 from packages.contracts.schemas import PWA_DETAIL_LEVELS, TypeDefinition
@@ -435,7 +435,7 @@ def event_calendar(events, *, method="REQUEST", organiser=None, attendees=()):
 
 
 def date_set_label(snapshot, start):
-    zone = snapshot.get('timezone') or snapshot.get('organisation', {}).get('timezone', 'UTC')
+    zone = snapshot.get('timezone') or snapshot.get('organisation', {}).get('timezone', DEFAULT_TIME_ZONE)
     markers = date_set_markers(snapshot, aware(start).astimezone(ZoneInfo(zone)).date())
     return '; '.join(f"{marker['set_name']}: {marker['name']}" for marker in markers)
 

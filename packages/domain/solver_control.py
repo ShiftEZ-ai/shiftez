@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from ortools.sat.python import cp_model
 
-from .time import aware, now as utc_now
+from .time import DEFAULT_TIME_ZONE, aware, now as utc_now
 
 
 class Cancelled(Exception):
@@ -83,22 +83,22 @@ class SolverControl:
         self.target_gap_percent = None
         self.target_score = None
         self.stop_by = None
-        self._stop_by_zone = ZoneInfo('UTC')
+        self._stop_by_zone = ZoneInfo(DEFAULT_TIME_ZONE)
         self._stop_by_date = None
         self.best_score = None
         self.stop_reason = None
         self.last_search_stop_reason = None
 
-    def configure_stop_conditions(self, options, timezone='UTC'):
+    def configure_stop_conditions(self, options, timezone=DEFAULT_TIME_ZONE):
         """Install the run's bounded, optional stop conditions from GenerationOptions."""
         self.stop_grace_seconds = options.generation_stop_grace_seconds
         self.target_gap_percent = options.target_gap_percent
         self.target_score = options.target_score
         self.stop_by = options.stop_by
         try:
-            self._stop_by_zone = ZoneInfo(timezone or 'UTC')
+            self._stop_by_zone = ZoneInfo(timezone or DEFAULT_TIME_ZONE)
         except Exception:
-            self._stop_by_zone = ZoneInfo('UTC')
+            self._stop_by_zone = ZoneInfo(DEFAULT_TIME_ZONE)
         self._stop_by_date = utc_now().astimezone(self._stop_by_zone).date() if self.stop_by else None
 
     def clock_stop_due(self):

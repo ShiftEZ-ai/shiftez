@@ -544,6 +544,10 @@ def test_init_demo_audits_every_role_grant(tmp_path, monkeypatch, empty):
     from scripts import manage
 
     clean_env(monkeypatch)
+    monkeypatch.delenv('ROTA_DEFAULT_TIMEZONE', raising=False)
+    timezone = 'Etc/GMT-11' if empty else 'UTC'
+    if empty:
+        monkeypatch.setenv('ROTA_DEFAULT_TIMEZONE', timezone)
     url = 'sqlite:///' + str(tmp_path / 'demo.db')
     config = manage.alembic_config(url)
     monkeypatch.setattr(manage, 'alembic_config', lambda _: config)
@@ -554,6 +558,7 @@ def test_init_demo_audits_every_role_grant(tmp_path, monkeypatch, empty):
     engine = make_engine(url)
     try:
         with transaction(engine) as db:
+            assert db.scalar(select(m.Organisation.timezone)) == timezone
             bindings, events = assert_seeded_role_audit(db, 'demo')
             install_admin, = [binding for binding in bindings if binding.role == INSTALLATION_ADMIN_ROLE]
             admin, = [binding for binding in bindings if binding.role == 'admin']
@@ -653,6 +658,19 @@ def test_first_admin_recovery_replaces_and_consumes_link_on_sqlite(tmp_path, mon
         app.state.engine.dispose()
 
 
+def test_demo_rejects_invalid_installation_timezone_before_migration(tmp_path, monkeypatch, capsys):
+    from scripts import manage
+
+    clean_env(monkeypatch)
+    path = tmp_path / 'demo.db'
+    monkeypatch.setenv('ROTA_DEFAULT_TIMEZONE', 'Invalid/Zone')
+    monkeypatch.setattr(sys, 'argv', ['manage.py', 'init-demo', '--database-url', 'sqlite:///' + str(path)])
+    with pytest.raises(SystemExit):
+        manage.main()
+    assert 'valid IANA timezone' in capsys.readouterr().err
+    assert not path.exists()
+
+
 @pytest.mark.postgres
 def test_first_admin_can_set_a_password_and_sign_in_on_a_new_installation(postgres_worker_url, tmp_path, monkeypatch, capsys):
     from apps.api.main import create_app
@@ -668,7 +686,7 @@ def test_first_admin_can_set_a_password_and_sign_in_on_a_new_installation(postgr
         origin = "https://rota.test"
         env = {"DATABASE_URL": url, "ROTA_ENV": "production", "PUBLIC_ORIGIN": origin,
                "ROTA_IDENTITY_USERS_FILE": str(users), "FMUC_DATA_KEY": secrets.token_hex(32),
-               "FORWARDED_ALLOW_IPS": "192.0.2.18"}
+               "FORWARDED_ALLOW_IPS": "192.0.2.18", "ROTA_DEFAULT_TIMEZONE": "Etc/GMT-11"}
         for name, val in env.items():
             monkeypatch.setenv(name, val)
 
@@ -730,6 +748,7 @@ def test_first_admin_can_set_a_password_and_sign_in_on_a_new_installation(postgr
         app = create_app(Settings.from_env())
         try:
             with transaction(app.state.engine) as db:
+                assert db.scalar(select(m.Organisation.timezone)) == "Etc/GMT-11"
                 bindings, events = assert_seeded_role_audit(db, 'setup')
                 assert {binding.role for binding in bindings} == {'admin', INSTALLATION_ADMIN_ROLE}
                 marker = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == manage.BOOTSTRAP_AUDIT_ACTION)).one()

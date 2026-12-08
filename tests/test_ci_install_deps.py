@@ -829,25 +829,35 @@ def test_the_core_bundle_unpacks_in_the_background_and_is_checked_before_first_u
         (bundle / tool).write_text("#!/bin/sh\n", encoding="utf-8")
         (bundle / tool).chmod(0o755)
     (bundle / "node_modules").mkdir()
+    # Hosted runners ship zstd (actions/runner-images Ubuntu 24.04 readme); test containers may not. GNU tar runs
+    # the zstd program from PATH, so a stand-in keeps this test about the workflow logic: it passes a valid bundle
+    # through and refuses a corrupt one the way zstd does.
+    assert 'tar --zstd -xf "$RUNNER_TEMP/ci-core-bundle.tar.zst" -C /tmp' in unpack["run"]
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    refusal = "echo 'zstd: /*stdin*\\: unsupported format' >&2; exit 1"
+    (stubs / "zstd").write_text(f"#!/bin/sh\n{refusal if corrupt else 'exec cat'}\n", encoding="utf-8")
+    (stubs / "zstd").chmod(0o755)
     archive = runner / "ci-core-bundle.tar.zst"
     if corrupt:
         archive.write_bytes(b"not a bundle")
     else:
-        subprocess.run(["tar", "--zstd", "-cf", str(archive), "-C", str(bundle.parent), bundle.name], check=True)
+        with tarfile.open(archive, "w") as bundle_tar:
+            bundle_tar.add(bundle, arcname=bundle.name)
     # The workflow unpacks under /tmp; this harness uses its own folder.
     root = tmp_path / "unpacked"
     root.mkdir()
     candidate = tmp_path / "candidate"
     candidate.mkdir()
     env = {**os.environ, "RUNNER_TEMP": str(runner), "GITHUB_PATH": str(tmp_path / "path"),
-           "GITHUB_ENV": str(tmp_path / "env")}
+           "GITHUB_ENV": str(tmp_path / "env"), "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}"}
     for step, cwd in ((unpack, tmp_path), (use, candidate)):
         script = step["run"].replace("-C /tmp", f"-C {root}").replace("bundle=/tmp/", f"bundle={root}/")
         result = subprocess.run(["bash", "-e", "-c", script], cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
     unpacked = root / "shiftez-ci-core"
     if corrupt:
         assert result.returncode == 1
-        assert "zstd" in result.stdout or "tar" in result.stdout
+        assert "unsupported format" in result.stdout
         assert not (tmp_path / "path").exists() and not (candidate / "node_modules").exists()
     else:
         assert result.returncode == 0, result.stdout + result.stderr

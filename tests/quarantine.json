@@ -560,16 +560,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_postgres_markers.py::test_postgres_fixture_dependencies_have_selectable_marker",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-15",
-    "issue": 717,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_rotation_attachments.py::test_manual_save_returns_and_persists_the_attached_supervisor_and_undo_restores_it[case-hcpokmpiklfphendjgjbnjjmpppbfkpjjkblibjmmimjnjfahoeabicgkdbmjejg]",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",

@@ -805,16 +805,15 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import accounts
         from .identity_store import hash_password
         admit_before_writer(request, csrf=True)
-        try:
-            with transaction(engine) as db:
-                account = db.scalar(select(m.Account).where(m.Account.identity_id == identity_id)) if identity_id else None
-                checked = accounts.check_password_change(db, actor_for(request, db, write=True), data, settings,
-                                                         account=account)
-        except Problem as problem:
-            checked = {"refused": problem}
-        # Hash outside the account lock (issue 3226): role grants and disables queue on that lock. A refusal is
-        # still decided under the lock below, so a reset or disable committing meanwhile keeps its own reply.
-        password_hash = hash_password(data.new_password) if checked.get("hash") else None
+        # Hash outside the account lock (issue 3226): role grants and disables queue on that lock. Whether to hash uses
+        # only the session's identity read for the rate limit above and the rules that read nothing. Every check and the
+        # reply stay under the lock below, in the same order, so nothing seen before the lock decides them.
+        password_hash = hash_error = None
+        if identity_id and data.new_password != data.current_password and not accounts.password_problems(data.new_password):
+            try:
+                password_hash = hash_password(data.new_password)
+            except Exception as error:  # the checks under the lock answer first; this is the reply only if they pass
+                hash_error = error
 
         outcome = {}
         def operation(db):
@@ -823,7 +822,7 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db, write=True)
             # The scanner treats this response as a password and follows the shared return value to worker logs (issue 1642).
             outcome.update(accounts.change_password(db, actor, data, settings, request.state.correlation_id, account=account,
-                                                    checked=checked, password_hash=password_hash))
+                                                    password_hash=password_hash, hash_error=hash_error))
         liveness_write(engine, operation, context={"route": "auth.password_change"})
         return outcome
 

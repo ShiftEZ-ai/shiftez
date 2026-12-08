@@ -301,12 +301,13 @@ def link_info(db, token):
             "expires_at": aware(link.expires_at).isoformat()}
 
 
-def password_problems(password, account):
+def password_problems(password, account=None):
+    """Without an account, only the rules that read nothing (the sign-in name check needs the account)."""
     lowered = password.casefold()
     problems = []
     if len(password) < 12:
         problems.append("Use at least 12 characters")
-    if lowered in {account.username.casefold(), account.email.casefold(), account.email.split("@")[0].casefold()}:
+    if account and lowered in {account.username.casefold(), account.email.casefold(), account.email.split("@")[0].casefold()}:
         problems.append("Do not use your sign-in name or email address as the password")
     if len(set(password)) < 4:
         problems.append("Use more varied characters")
@@ -351,65 +352,27 @@ def accept_link(db, token, password, settings, correlation_id, *, password_hash)
     return {"accepted": True, "sign_in": "/"}
 
 
-def password_change_checks(db, actor, value, settings, account, current):
-    """The own-password change's checks; current(users) returns the stored credential while value.current_password
-    still signs in, else None."""
+def change_password(db, actor, value, settings, correlation_id, *, account, password_hash, hash_error=None):
+    """password_hash is hash_password(value.new_password), made outside this transaction so access changes queued on
+    the account lock never wait for it. It is None when the hash failed (hash_error) or was not made because the checks
+    below refuse the change anyway; either way they decide the reply first, as when the hash ran here."""
     require_sign_in(db.get(m.Identity, actor.identity_id))
     require(account is not None and account.identity_id == actor.identity_id, "ACCOUNT_NOT_MANAGED",
             "Your sign-in is managed by your organisation's identity service; change your password there.", 409)
     users = store(settings)
-    credential = written(lambda: current(users))
-    require(credential is not None, "PASSWORD_INCORRECT", "The current password is not correct", 403)
+    require(written(lambda: users.verify(account.username, value.current_password)), "PASSWORD_INCORRECT",
+            "The current password is not correct", 403)
     problems = password_problems(value.new_password, account)
     if value.new_password == value.current_password:
         problems.append("Choose a password different from the current one")
     require(not problems, "PASSWORD_WEAK", "; ".join(problems), 422)
-    return users, credential
-
-
-def check_password_change(db, actor, value, settings, *, account):
-    """The checks without the account lock and without writes (no hash upgrade), so the caller can hash the new
-    password (Argon2 is slow on purpose) before change_password takes that lock. Returns what change_password needs:
-    the stored credential seen, the one the current password matched (None if it did not), the refusal (None if
-    every check passed) and whether to hash the new password (not for a refusal the lock cannot turn into success).
-    The reply is decided under the lock, so a reset or disable committing meanwhile keeps its own."""
-    checked = {}
-
-    def current(users):
-        checked["seen"] = users.stored_credential(account.username)
-        checked["credential"] = users.verify_credential(account.username, value.current_password, rehash=False)
-        checked["seen"] = checked["credential"] or checked["seen"]
-        return checked["credential"]
-    try:
-        password_change_checks(db, actor, value, settings, account, current)
-        checked["refused"] = None
-    except Problem as refused:
-        checked["refused"] = refused
-    # A wrong current password may be right by the time of the lock (an overlapping change set it), so hash anyway.
-    checked["hash"] = checked["refused"] is None or checked["refused"].code == "PASSWORD_INCORRECT"
-    return checked
-
-
-def change_password(db, actor, value, settings, correlation_id, *, account, checked, password_hash):
-    """checked comes from check_password_change and password_hash is hash_password(value.new_password) when it said
-    to hash, both made outside this transaction. The checks run again here in the same order. The current password
-    keeps the earlier verdict while the users file still holds the credential seen then; if that changed (a sign-in
-    upgraded the hash, another change set a new password), it is verified again here, without writing, as before."""
-    def current(users):
-        stored = users.stored_credential(account.username)
-        if stored is None:
-            return None  # no enabled sign-in entry: no password matches
-        if stored == checked.get("seen"):
-            return checked["credential"]
-        return users.verify_credential(account.username, value.current_password, rehash=False)
-    users, _ = password_change_checks(db, actor, value, settings, account, current)
-    if password_hash is None:
-        raise checked["refused"]  # the checks pass only now (the account changed meanwhile): keep the earlier refusal
     account.password_changed_at, account.revision = m.now(), account.revision + 1
     ended = end_sessions(db, actor.identity_id, keep=actor.session_id, actor=actor, correlation_id=correlation_id)
     audit(db, actor.department_id, actor.identity_id, "account.password_change", "Changed own password",
           correlation_id, sessions_ended=ended)
     db.flush()
+    if password_hash is None:
+        raise hash_error or RuntimeError("The new password was not hashed before the account lock")
     written(lambda: users.set_password_hash(account.username, password_hash))  # last: a failure rolls the change back
     return {"changed": True, "sessions_ended": ended}
 

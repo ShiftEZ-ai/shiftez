@@ -185,6 +185,26 @@ def test_a_record_undone_with_any_request_comes_back_only_with_that_request(requ
         assert list(db.scalars(select(m.Availability.id).where(m.Availability.request_id == row["id"]))) == [absence["id"]]
 
 
+@pytest.mark.parametrize("database", DATABASES)
+@pytest.mark.parametrize("kind", ["meeting", "absence_report"])
+def test_retracting_the_record_of_an_approved_request_other_than_leave_keeps_it_approved(request, database, kind):
+    """Issue 3191: only leave follows its retracted record (issue 2746); other kinds stay approved and restorable."""
+    h = request.getfixturevalue(database)
+    row, absence, _ = approved_request(h, kind=kind)
+    retracted = h.command("coordinator", "availability.retract", {"reason": "Recorded in error"},
+                          absence["id"], absence["revision"])["record"]
+    assert retracted["retracted"]
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.RequestRecord, row["id"]).status == "approved"
+        assert not db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.target_id == row["id"],
+                                                         m.AuditEvent.action == "request.withdraw"))
+    restored = h.command("coordinator", "availability.restore", {"reason": "Restore under its approved request"},
+                         absence["id"], retracted["revision"])["record"]
+    assert restored["retracted"] is False
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.RequestRecord, row["id"]).status == "approved"
+
+
 def test_repeated_request_undo_in_one_receipt_keeps_each_original_absence(h):
     row, first, item = approved_request(h)
     body = {"items": [item, {"item_kind": "request.decide", "target_id": row["id"],

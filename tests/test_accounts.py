@@ -4,6 +4,7 @@ import json
 from threading import Event
 import uuid
 from datetime import date, datetime, timedelta
+from argon2 import PasswordHasher, Type
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select, update
@@ -728,6 +729,103 @@ def test_refused_own_password_change_leaves_the_account_unchanged(acc, monkeypat
     assert HASHER.verify(after[3], kept) and (conflict != "password write fails" or after[3] == before[3])
     assert other.get("/api/me").status_code == 200  # the other session was not ended
     assert sign_in(acc, "new.person", kept)[1] == 200
+
+
+@BOTH_DATABASES
+@pytest.mark.parametrize("mutation", ["reset", "disable"])
+def test_password_change_during_an_uncommitted_reset_or_disable_keeps_its_refusal(acc, monkeypatch, mutation):
+    """Issue 3226: a reset or disable writes the users file before its transaction commits. A password change whose
+    unlocked check runs in that gap sees the old session and the new users-file entry, yet still gets the reply it got
+    when the whole change ran under the account lock: that reply is decided under the lock, after the commit."""
+    from apps.api import identity_store
+    from apps.api.services import accounts
+    identity = accepted(acc)
+    client, _ = sign_in(acc, "new.person", PASSWORD)
+    acc.client("admin")
+    with transaction(acc.app.state.engine) as db:
+        revision = db.get(m.Identity, identity).revision
+    reset_password = "reset passphrase 78"
+    if mutation == "reset":
+        link = acc.command("admin", "account.reset_link", {"reason": "Synthetic password reset"}, identity)
+        reset_path = f"/api/account-links/{token_of(link)}"
+    postgres = acc.app.state.engine.dialect.name == "postgresql"
+    checked, changes, waited, real_check = Event(), [], [], accounts.check_password_change
+    write_name = "set_password_hash" if mutation == "reset" else "set_disabled"
+    real_write = getattr(identity_store.AutheliaUsersFile, write_name)
+
+    def check_then_signal(*args, **kwargs):
+        try:
+            return real_check(*args, **kwargs)
+        finally:
+            checked.set()
+
+    def write_then_change(self, *args):
+        real_write(self, *args)
+        if not changes:
+            changes.append(pool.submit(client.post, "/api/account/password",
+                                       json={"current_password": PASSWORD, "new_password": "fresh passphrase 56"}))
+            # SQLite queues the change's rate-limit write behind this uncommitted write, so only PostgreSQL has the gap.
+            waited.append(not postgres or checked.wait(10))
+
+    with ThreadPoolExecutor(max_workers=1) as pool, monkeypatch.context() as patch:
+        patch.setattr(accounts, "check_password_change", check_then_signal)
+        patch.setattr(identity_store.AutheliaUsersFile, write_name, write_then_change)
+        if mutation == "reset":
+            mutated = anonymous(acc).post(reset_path, json={"password": reset_password})
+        else:
+            mutated = send(acc, "admin", "identity.disable", {"reason": "Synthetic disable during a password change"},
+                           identity, revision)
+        assert len(changes) == 1, f"the {mutation} did not write the users file"
+        changed = changes[0].result()
+    assert waited == [True], "the password change did not run its unlocked check before the commit"
+    assert mutated.status_code == 200, outcome(mutation, "first", mutated)
+    code = "SESSION_EXPIRED" if mutation == "reset" else "ACCESS_REVOKED"
+    assert changed.status_code == 401 and changed.json()["error"]["code"] == code, \
+        outcome("password change", "second", changed)
+    with transaction(acc.app.state.engine) as db:
+        assert db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.action == "account.password_change",
+                                                       m.AuditEvent.target_id == identity)) is None
+    stored = users_file(acc)["new.person"]
+    assert stored["disabled"] == (mutation == "disable")
+    assert HASHER.verify(stored["password"], reset_password if mutation == "reset" else PASSWORD)
+
+
+OLDER_HASHER = PasswordHasher(time_cost=2, memory_cost=65536, parallelism=4, hash_len=32, salt_len=16, type=Type.ID)
+
+
+@BOTH_DATABASES
+@pytest.mark.parametrize("refusal", ["same password", "sign-in disabled during the hash"])
+def test_refused_password_change_keeps_an_older_password_hash(acc, monkeypatch, refusal):
+    """Issue 3226: the check before the account lock never writes, so it does not upgrade a hash made with older
+    parameters. A refused change leaves the stored hash exactly as it was."""
+    from apps.api import identity_store
+    identity = accepted(acc)
+    client, _ = sign_in(acc, "new.person", PASSWORD)
+    acc.client("admin")
+    with transaction(acc.app.state.engine) as db:
+        revision = db.get(m.Identity, identity).revision
+    older = OLDER_HASHER.hash(PASSWORD)
+    assert HASHER.check_needs_rehash(older)
+    identity_store.store_for(acc.settings).set_password_hash("new.person", older)
+    fresh = PASSWORD if refusal == "same password" else "fresh passphrase 56"
+    disabled, real_hash = [], identity_store.hash_password
+
+    def hash_during_disable(password):
+        if password == fresh:
+            disabled.append(send(acc, "admin", "identity.disable", {"reason": "Synthetic disable during the hash"},
+                                 identity, revision))
+        return real_hash(password)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(identity_store, "hash_password", hash_during_disable)
+        refused = client.post("/api/account/password", json={"current_password": PASSWORD, "new_password": fresh})
+    status, code = (422, "PASSWORD_WEAK") if refusal == "same password" else (401, "ACCESS_REVOKED")
+    assert refused.status_code == status and refused.json()["error"]["code"] == code, \
+        outcome("password change", "only" if refusal == "same password" else "second", refused)
+    if refusal != "same password":
+        assert len(disabled) == 1, "the password change did not hash the new password"
+        assert disabled[0].status_code == 200, outcome("disable", "first", disabled[0])
+    assert users_file(acc)["new.person"]["password"] == older
 
 
 def test_legacy_first_provider_sign_in_binds_an_old_accepted_invitation(acc):

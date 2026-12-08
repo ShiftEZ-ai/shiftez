@@ -351,23 +351,40 @@ def accept_link(db, token, password, settings, correlation_id, *, password_hash)
     return {"accepted": True, "sign_in": "/"}
 
 
-def change_password(db, actor, value, settings, correlation_id, *, account):
+def password_change_checks(db, actor, value, settings, account, current):
+    """The own-password change's checks; current(users) returns the stored credential while value.current_password
+    still signs in, else None."""
     require_sign_in(db.get(m.Identity, actor.identity_id))
     require(account is not None and account.identity_id == actor.identity_id, "ACCOUNT_NOT_MANAGED",
             "Your sign-in is managed by your organisation's identity service; change your password there.", 409)
     users = store(settings)
-    require(written(lambda: users.verify(account.username, value.current_password)), "PASSWORD_INCORRECT",
-            "The current password is not correct", 403)
+    credential = written(lambda: current(users))
+    require(credential is not None, "PASSWORD_INCORRECT", "The current password is not correct", 403)
     problems = password_problems(value.new_password, account)
     if value.new_password == value.current_password:
         problems.append("Choose a password different from the current one")
     require(not problems, "PASSWORD_WEAK", "; ".join(problems), 422)
+    return users, credential
+
+
+def check_password_change(db, actor, value, settings, *, account):
+    """Verify the current password without the account lock, so the caller can hash the new one (Argon2 is slow on
+    purpose) before change_password takes that lock. Returns the stored credential change_password must still find."""
+    return password_change_checks(db, actor, value, settings, account,
+                                  lambda users: users.verify_credential(account.username, value.current_password))[1]
+
+
+def change_password(db, actor, value, settings, correlation_id, *, account, credential, password_hash):
+    """credential comes from check_password_change and password_hash is hash_password(value.new_password), both made
+    outside this transaction. A password set since then refuses the change as an incorrect current password."""
+    users, _ = password_change_checks(db, actor, value, settings, account, lambda users: (
+        credential if users.credential_matches(account.username, credential) else None))
     account.password_changed_at, account.revision = m.now(), account.revision + 1
     ended = end_sessions(db, actor.identity_id, keep=actor.session_id, actor=actor, correlation_id=correlation_id)
     audit(db, actor.department_id, actor.identity_id, "account.password_change", "Changed own password",
           correlation_id, sessions_ended=ended)
     db.flush()
-    written(lambda: users.set_password(account.username, value.new_password))
+    written(lambda: users.set_password_hash(account.username, password_hash))  # last: a failure rolls the change back
     return {"changed": True, "sessions_ended": ended}
 
 

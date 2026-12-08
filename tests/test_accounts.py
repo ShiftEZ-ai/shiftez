@@ -685,6 +685,51 @@ def test_failed_password_write_leaves_the_link_unused(acc):
     assert stored["disabled"] is False and HASHER.verify(stored["password"], PASSWORD)
 
 
+def own_account_state(acc, identity_id):
+    with transaction(acc.app.state.engine) as db:
+        account = db.scalar(select(m.Account).where(m.Account.identity_id == identity_id))
+        changed = db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.action == "account.password_change",
+                                                          m.AuditEvent.target_id == identity_id))
+        return account.password_changed_at, account.revision, changed, users_file(acc)["new.person"]["password"]
+
+
+@BOTH_DATABASES
+@pytest.mark.parametrize("conflict", ["password set meanwhile", "password write fails"])
+def test_refused_own_password_change_leaves_the_account_unchanged(acc, monkeypatch, conflict):
+    """Issue 3226: under the account lock the change finds the stored password it verified before hashing, and writes
+    the ready hash last. A password set in between, or a failed write, refuses it and leaves the account as it was."""
+    from apps.api import identity_store
+    identity = accepted(acc)
+    client, _ = sign_in(acc, "new.person", PASSWORD)
+    other, _ = sign_in(acc, "new.person", PASSWORD)
+    fresh, elsewhere, real_hash = "fresh passphrase 56", "set elsewhere passphrase 90", identity_store.hash_password
+
+    def hash_then_set_elsewhere(password):
+        if password == fresh:
+            identity_store.store_for(acc.settings).set_password_hash("new.person", real_hash(elsewhere))
+        return real_hash(password)
+
+    def fail_write(self, username, digest):
+        raise identity_store.IdentityStoreError("Synthetic sign-in service write failure")
+
+    before = own_account_state(acc, identity)
+    with monkeypatch.context() as patch:
+        if conflict == "password set meanwhile":
+            patch.setattr(identity_store, "hash_password", hash_then_set_elsewhere)
+            status, code, kept = 403, "PASSWORD_INCORRECT", elsewhere
+        else:
+            patch.setattr(identity_store.AutheliaUsersFile, "set_password_hash", fail_write)
+            status, code, kept = 503, "SIGN_IN_SERVICE_UNAVAILABLE", PASSWORD
+        refused = client.post("/api/account/password", json={"current_password": PASSWORD, "new_password": fresh})
+    assert refused.status_code == status and refused.json()["error"]["code"] == code, \
+        outcome("password change", "only", refused)
+    after = own_account_state(acc, identity)
+    assert after[:3] == before[:3] and after[2] is None
+    assert HASHER.verify(after[3], kept) and (conflict != "password write fails" or after[3] == before[3])
+    assert other.get("/api/me").status_code == 200  # the other session was not ended
+    assert sign_in(acc, "new.person", kept)[1] == 200
+
+
 def test_legacy_first_provider_sign_in_binds_an_old_accepted_invitation(acc):
     from apps.api import oidc
     from apps.api.services import accounts

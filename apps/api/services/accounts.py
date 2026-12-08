@@ -369,32 +369,42 @@ def password_change_checks(db, actor, value, settings, account, current):
 
 def check_password_change(db, actor, value, settings, *, account):
     """The checks without the account lock and without writes (no hash upgrade), so the caller can hash the new
-    password (Argon2 is slow on purpose) before change_password takes that lock. Returns the stored credential the
-    current password verified against (None if it did not) and the refusal (None if every check passed). The reply
-    is still decided under the lock: a reset or disable that commits meanwhile keeps its own refusal (issue 3226)."""
-    verified = {}
+    password (Argon2 is slow on purpose) before change_password takes that lock. Returns what change_password needs:
+    the stored credential seen, the one the current password matched (None if it did not), the refusal (None if
+    every check passed) and whether to hash the new password (not for a refusal the lock cannot turn into success).
+    The reply is decided under the lock, so a reset or disable committing meanwhile keeps its own."""
+    checked = {}
 
     def current(users):
-        verified["credential"] = users.verify_credential(account.username, value.current_password, rehash=False)
-        return verified["credential"]
+        checked["seen"] = users.stored_credential(account.username)
+        checked["credential"] = users.verify_credential(account.username, value.current_password, rehash=False)
+        checked["seen"] = checked["credential"] or checked["seen"]
+        return checked["credential"]
     try:
         password_change_checks(db, actor, value, settings, account, current)
+        checked["refused"] = None
     except Problem as refused:
-        return verified.get("credential"), refused
-    return verified["credential"], None
+        checked["refused"] = refused
+    # A wrong current password may be right by the time of the lock (an overlapping change set it), so hash anyway.
+    checked["hash"] = checked["refused"] is None or checked["refused"].code == "PASSWORD_INCORRECT"
+    return checked
 
 
-def change_password(db, actor, value, settings, correlation_id, *, account, credential, refused, password_hash):
-    """credential and refused come from check_password_change, and password_hash is hash_password(value.new_password)
-    when nothing was refused, all made outside this transaction. The checks run again here in the same order; the
-    current password still counts only while the users file holds the credential it verified against."""
+def change_password(db, actor, value, settings, correlation_id, *, account, checked, password_hash):
+    """checked comes from check_password_change and password_hash is hash_password(value.new_password) when it said
+    to hash, both made outside this transaction. The checks run again here in the same order. The current password
+    keeps the earlier verdict while the users file still holds the credential seen then; if that changed (a sign-in
+    upgraded the hash, another change set a new password), it is verified again here, without writing, as before."""
     def current(users):
-        if credential is None:
-            raise refused  # no credential matched before the lock, and no hash runs under it
-        return credential if users.credential_matches(account.username, credential) else None
+        stored = users.stored_credential(account.username)
+        if stored is None:
+            return None  # no enabled sign-in entry: no password matches
+        if stored == checked.get("seen"):
+            return checked["credential"]
+        return users.verify_credential(account.username, value.current_password, rehash=False)
     users, _ = password_change_checks(db, actor, value, settings, account, current)
     if password_hash is None:
-        raise refused  # the checks pass only now (the account changed meanwhile): keep the earlier refusal
+        raise checked["refused"]  # the checks pass only now (the account changed meanwhile): keep the earlier refusal
     account.password_changed_at, account.revision = m.now(), account.revision + 1
     ended = end_sessions(db, actor.identity_id, keep=actor.session_id, actor=actor, correlation_id=correlation_id)
     audit(db, actor.department_id, actor.identity_id, "account.password_change", "Changed own password",

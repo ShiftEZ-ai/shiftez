@@ -808,13 +808,13 @@ def create_app(settings: Settings | None = None, engine=None):
         try:
             with transaction(engine) as db:
                 account = db.scalar(select(m.Account).where(m.Account.identity_id == identity_id)) if identity_id else None
-                credential, refused = accounts.check_password_change(db, actor_for(request, db, write=True), data, settings,
-                                                                     account=account)
+                checked = accounts.check_password_change(db, actor_for(request, db, write=True), data, settings,
+                                                         account=account)
         except Problem as problem:
-            credential, refused = None, problem
+            checked = {"refused": problem}
         # Hash outside the account lock (issue 3226): role grants and disables queue on that lock. A refusal is
         # still decided under the lock below, so a reset or disable committing meanwhile keeps its own reply.
-        password_hash = None if refused else hash_password(data.new_password)
+        password_hash = hash_password(data.new_password) if checked.get("hash") else None
 
         outcome = {}
         def operation(db):
@@ -823,7 +823,7 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db, write=True)
             # The scanner treats this response as a password and follows the shared return value to worker logs (issue 1642).
             outcome.update(accounts.change_password(db, actor, data, settings, request.state.correlation_id, account=account,
-                                                    credential=credential, refused=refused, password_hash=password_hash))
+                                                    checked=checked, password_hash=password_hash))
         liveness_write(engine, operation, context={"route": "auth.password_change"})
         return outcome
 

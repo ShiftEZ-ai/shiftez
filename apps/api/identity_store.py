@@ -49,6 +49,7 @@ class IdentityStore(Protocol):
     def set_disabled(self, username: str, disabled: bool) -> None: ...
     def verify(self, username: str, password: str) -> bool: ...
     def verify_credential(self, username: str, password: str, *, rehash: bool = True) -> str | None: ...
+    def stored_credential(self, username: str) -> str | None: ...
     def credential_matches(self, username: str, credential: str) -> bool: ...
     def remove(self, username: str) -> None: ...
 
@@ -233,9 +234,13 @@ class AutheliaUsersFile:
     def verify(self, username: str, password: str) -> bool:
         return self.verify_credential(username, password) is not None
 
-    def credential_matches(self, username: str, credential: str) -> bool:
+    def stored_credential(self, username: str) -> str | None:
+        """The stored hash of an enabled user (None if missing or disabled), to tell later whether it changed."""
         user = self._read()["users"].get(username)
-        return bool(user and user["password"] == credential and not user.get("disabled", False))
+        return user["password"] if user and not user.get("disabled", False) else None
+
+    def credential_matches(self, username: str, credential: str) -> bool:
+        return credential is not None and self.stored_credential(username) == credential
 
     def verify_credential(self, username: str, password: str, *, rehash: bool = True) -> str | None:
         """Verify outside the database lock; return the exact credential to recheck before issuing a session.

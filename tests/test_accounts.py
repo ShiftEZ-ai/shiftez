@@ -731,12 +731,13 @@ def test_refused_own_password_change_leaves_the_account_unchanged(acc, monkeypat
     assert sign_in(acc, "new.person", kept)[1] == 200
 
 
-@BOTH_DATABASES
+@pytest.mark.parametrize("h", [pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
 @pytest.mark.parametrize("mutation", ["reset", "disable"])
 def test_password_change_during_an_uncommitted_reset_or_disable_keeps_its_refusal(acc, monkeypatch, mutation):
     """Issue 3226: a reset or disable writes the users file before its transaction commits. A password change whose
     unlocked check runs in that gap sees the old session and the new users-file entry, yet still gets the reply it got
-    when the whole change ran under the account lock: that reply is decided under the lock, after the commit."""
+    when the whole change ran under the account lock: that reply is decided under the lock, after the commit.
+    PostgreSQL only: SQLite queues the change's rate-limit write behind the uncommitted write, so it has no gap."""
     from apps.api import identity_store
     from apps.api.services import accounts
     identity = accepted(acc)
@@ -748,7 +749,6 @@ def test_password_change_during_an_uncommitted_reset_or_disable_keeps_its_refusa
     if mutation == "reset":
         link = acc.command("admin", "account.reset_link", {"reason": "Synthetic password reset"}, identity)
         reset_path = f"/api/account-links/{token_of(link)}"
-    postgres = acc.app.state.engine.dialect.name == "postgresql"
     checked, changes, waited, real_check = Event(), [], [], accounts.check_password_change
     write_name = "set_password_hash" if mutation == "reset" else "set_disabled"
     real_write = getattr(identity_store.AutheliaUsersFile, write_name)
@@ -764,8 +764,7 @@ def test_password_change_during_an_uncommitted_reset_or_disable_keeps_its_refusa
         if not changes:
             changes.append(pool.submit(client.post, "/api/account/password",
                                        json={"current_password": PASSWORD, "new_password": "fresh passphrase 56"}))
-            # SQLite queues the change's rate-limit write behind this uncommitted write, so only PostgreSQL has the gap.
-            waited.append(not postgres or checked.wait(10))
+            waited.append(checked.wait(10))
 
     with ThreadPoolExecutor(max_workers=1) as pool, monkeypatch.context() as patch:
         patch.setattr(accounts, "check_password_change", check_then_signal)
@@ -817,7 +816,8 @@ def test_refused_password_change_keeps_an_older_password_hash(acc, monkeypatch, 
         return real_hash(password)
 
     with monkeypatch.context() as patch:
-        patch.setattr(identity_store, "hash_password", hash_during_disable)
+        if refusal != "same password":
+            patch.setattr(identity_store, "hash_password", hash_during_disable)
         refused = client.post("/api/account/password", json={"current_password": PASSWORD, "new_password": fresh})
     status, code = (422, "PASSWORD_WEAK") if refusal == "same password" else (401, "ACCESS_REVOKED")
     assert refused.status_code == status and refused.json()["error"]["code"] == code, \
@@ -826,6 +826,80 @@ def test_refused_password_change_keeps_an_older_password_hash(acc, monkeypatch, 
         assert len(disabled) == 1, "the password change did not hash the new password"
         assert disabled[0].status_code == 200, outcome("disable", "first", disabled[0])
     assert users_file(acc)["new.person"]["password"] == older
+
+
+@BOTH_DATABASES
+def test_password_change_verifies_again_after_a_sign_in_upgrades_the_hash(acc, monkeypatch):
+    """Issue 3226: a sign-in made during the new password's hash upgrades the stored hash made with older parameters.
+    The current password is still right, so the change verifies it again under the lock and succeeds."""
+    from apps.api import identity_store
+    accepted(acc)
+    client, _ = sign_in(acc, "new.person", PASSWORD)
+    older = OLDER_HASHER.hash(PASSWORD)
+    identity_store.store_for(acc.settings).set_password_hash("new.person", older)
+    fresh, signed_in, real_hash = "fresh passphrase 56", [], identity_store.hash_password
+
+    def hash_during_sign_in(password):
+        if password == fresh:
+            signed_in.append(sign_in(acc, "new.person", PASSWORD)[1])
+        return real_hash(password)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(identity_store, "hash_password", hash_during_sign_in)
+        changed = client.post("/api/account/password", json={"current_password": PASSWORD, "new_password": fresh})
+    assert signed_in == [200], f"the sign-in during the hash got {signed_in}"
+    assert changed.status_code == 200, outcome("password change", "second", changed)
+    stored = users_file(acc)["new.person"]["password"]
+    assert stored != older and HASHER.verify(stored, fresh)
+
+
+@BOTH_DATABASES
+def test_overlapping_password_change_verifies_the_password_set_meanwhile(acc, monkeypatch):
+    """Issue 3226: two changes from one session overlap. The second gives as its current password the one the first
+    is about to set, so its check before the lock does not match. After the first commits, the second verifies again
+    under the lock against the password now stored and succeeds, as when the whole change ran under the lock."""
+    from apps.api import identity_store
+    from apps.api.services import accounts
+    identity = accepted(acc)
+    client, _ = sign_in(acc, "new.person", PASSWORD)
+    first_new, second_new = "first passphrase 56", "second passphrase 78"
+    second_checked, first_done, real_check, real_hash = Event(), Event(), accounts.check_password_change, \
+        identity_store.hash_password
+    later, waited = [], []
+    same_session = anonymous(acc)  # the same session, on its own client for the overlapping request
+    same_session.cookies.update(client.cookies)
+    same_session.headers["x-csrf-token"] = client.headers["x-csrf-token"]
+
+    def check_then_signal(db, actor, value, *args, **kwargs):
+        try:
+            return real_check(db, actor, value, *args, **kwargs)
+        finally:
+            if value.new_password == second_new:
+                second_checked.set()
+
+    def hash_with_overlap(password):
+        if password == first_new:  # the first change, after its check: start the second and let it check now
+            later.append(pool.submit(same_session.post, "/api/account/password",
+                                     json={"current_password": first_new, "new_password": second_new}))
+            waited.append(second_checked.wait(10))
+        elif password == second_new:  # the second change, before its lock: let the first commit first
+            waited.append(first_done.wait(10))
+        return real_hash(password)
+
+    with ThreadPoolExecutor(max_workers=1) as pool, monkeypatch.context() as patch:
+        patch.setattr(accounts, "check_password_change", check_then_signal)
+        patch.setattr(identity_store, "hash_password", hash_with_overlap)
+        first = client.post("/api/account/password", json={"current_password": PASSWORD, "new_password": first_new})
+        first_done.set()
+        assert len(later) == 1, "the first change did not hash its new password"
+        second = later[0].result()
+    assert first.status_code == 200, outcome("first password change", "first", first)
+    assert second.status_code == 200, outcome("second password change", "second", second)
+    assert waited == [True, True], f"the changes did not overlap as planned: {waited}"
+    assert HASHER.verify(users_file(acc)["new.person"]["password"], second_new)
+    with transaction(acc.app.state.engine) as db:
+        assert len(db.scalars(select(m.AuditEvent.id).where(m.AuditEvent.action == "account.password_change",
+                                                            m.AuditEvent.target_id == identity)).all()) == 2
 
 
 def test_legacy_first_provider_sign_in_binds_an_old_accepted_invitation(acc):

@@ -72,11 +72,19 @@ def test_mixed_availability_inverse_keeps_receipt_and_external_revision_guards(r
     assert state(h, original["id"]) == before
 
 
+def requested(h, kind):
+    if kind != "absence_report":
+        return {"person_id": h.seed["people"][0], "kind": kind, "start": "2026-11-01T00:00:00+02:00",
+                "end": "2026-11-02T00:00:00+02:00", "private_reason": "Synthetic receipt-bound approval"}
+    pub = h.publish(h.shift(h.workspace(), people=[h.seed["people"][0]])["workspace"])["publication_id"]
+    duty = h.get("coordinator", f"/api/publications/{pub}")["snapshot"]["shifts"][0]
+    return {"kind": kind, "publication_id": pub, "assignment_id": duty["participants"][0]["id"],
+            "reason": "Synthetic absence report"}
+
+
 def approved_request(h, aggregate=False, *, kind="leave"):
     identity(h, "request_inverse_decider", ["coordinator", "approver"])
-    row = h.command("staff", "request.create", {"person_id": h.seed["people"][0], "kind": kind,
-        "start": "2026-11-01T00:00:00+02:00", "end": "2026-11-02T00:00:00+02:00",
-        "private_reason": "Synthetic receipt-bound approval"})["record"]
+    row = h.command("staff", "request.create", requested(h, kind))["record"]
     payload = {"reason": REASON, "decision": "approve"}
     if aggregate:
         reply = h.command("request_inverse_decider", "request.decide_many", {**payload,
@@ -149,6 +157,32 @@ def test_request_inverse_refuses_independently_changed_absence_atomically(reques
     assert state(h, absence["id"]) == before
     with transaction(h.app.state.engine) as db:
         assert db.get(m.RequestRecord, row["id"]).status == "submitted"
+
+
+@pytest.mark.parametrize("database", DATABASES)
+@pytest.mark.parametrize("kind", ["meeting", "absence_report"])
+def test_a_record_undone_with_any_request_comes_back_only_with_that_request(request, database, kind):
+    """Issue 3191: the issue 2746 restore guard holds for every request kind that links a record."""
+    h = request.getfixturevalue(database)
+    row, absence, item = approved_request(h, kind=kind)
+    approved = state(h, absence["id"])
+    undone = h.command("request_inverse_decider", "bulk.apply", {"items": [item], "reason": REASON})
+    retracted = state(h, absence["id"])
+    assert retracted["retracted"]
+    with transaction(h.app.state.engine) as db:
+        revision = db.get(m.Availability, absence["id"]).revision
+    refused = h.command("coordinator", "availability.restore", {"reason": "Restore under a waiting request"},
+                        absence["id"], revision, status=409)["error"]
+    assert refused["code"] == "WORKFLOW_STATE" and "request is no longer approved" in refused["message"]
+    assert state(h, absence["id"]) == retracted
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.RequestRecord, row["id"]).status == "submitted"
+    # The request's own Undo approves it again with the same record.
+    h.command("request_inverse_decider", **undone["undo"])
+    assert state(h, absence["id"]) == approved
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.RequestRecord, row["id"]).status == "approved"
+        assert list(db.scalars(select(m.Availability.id).where(m.Availability.request_id == row["id"]))) == [absence["id"]]
 
 
 def test_repeated_request_undo_in_one_receipt_keeps_each_original_absence(h):

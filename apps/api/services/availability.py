@@ -346,8 +346,9 @@ def retract(db, actor, command):
 
 
 def _record_request(db, actor, absence):
+    """The request, of any kind, whose approval made this record."""
     request = db.get(m.RequestRecord, absence.request_id) if absence.request_id else None
-    return request if request is not None and request.department_id == actor.department_id and request.kind == "leave" else None
+    return request if request is not None and request.department_id == actor.department_id else None
 
 
 RECORD_RETRACTED_REASON = "Leave record retracted"
@@ -383,7 +384,7 @@ def _withdraw_retracted_approval(db, actor, absence):
     must not stay Approved without its leave."""
     request = _record_request(db, actor, absence)
     A = m.Availability
-    if request is None or request.status != "approved" or db.scalar(select(A.id).where(
+    if request is None or request.kind != "leave" or request.status != "approved" or db.scalar(select(A.id).where(
             A.request_id == request.id, A.id != absence.id, A.retracted.is_(False)).limit(1)):
         return
     request.details = {**(request.details or {}), "withdrawn_by": actor.identity_id,
@@ -485,7 +486,7 @@ def restore_availability(db, actor, command):
     # A record withdrawn or undone with its request comes back only through that request, never live under it.
     request = _record_request(db, actor, row)
     require(request is None or request.status == 'approved', 'WORKFLOW_STATE',
-            "This leave's request is no longer approved. Undo the request's own change, or ask again.", 409)
+            "This record's request is no longer approved. Undo the request's own change, or decide or ask again.", 409)
     row.retracted = False
     row.revision += 1
     history(db, actor, command.kind, row, value.reason)

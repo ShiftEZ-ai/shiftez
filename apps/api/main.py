@@ -803,7 +803,7 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, "password-change", [identity_id or peer_key(request)], 5, 900,
                 "Too many password attempts; wait a few minutes and try again")
         from .services import accounts
-        from .identity_store import hash_password
+        from .auth import hash_within_password_budget
         admit_before_writer(request, csrf=True)
         # Hash outside the account lock (issue 3226): role grants and disables queue on that lock. Whether to hash uses
         # only the session's identity read for the rate limit above and the rules that read nothing. Every check and the
@@ -811,7 +811,9 @@ def create_app(settings: Settings | None = None, engine=None):
         password_hash = hash_error = None
         if identity_id and data.new_password != data.current_password and not accounts.password_problems(data.new_password):
             try:
-                password_hash = hash_password(data.new_password)
+                password_hash = hash_within_password_budget(data.new_password)
+            except Problem:
+                raise  # the shared password-work budget is full: refused like a busy sign-in, before the lock
             except Exception as error:  # the checks under the lock answer first; this is the reply only if they pass
                 hash_error = error
 

@@ -1138,6 +1138,32 @@ def test_failed_new_password_hash_keeps_the_refusal_decided_under_the_lock(acc, 
     assert own_account_state(acc, identity) == before
 
 
+@BOTH_DATABASES
+def test_password_change_is_refused_when_password_work_is_saturated(acc):
+    """Issue 3226: the new password is hashed within sign-in's password-work budget, reserved before the account lock.
+    When every permit is taken the change is refused like a busy sign-in, before any hash is made or stored, and the
+    current password still signs in."""
+    from apps.api import auth
+    identity = accepted(acc)
+    client, _ = sign_in(acc, "new.person", PASSWORD)
+    before = own_account_state(acc, identity)
+    held = 0
+    try:
+        while auth.PASSWORD_VERIFICATIONS.acquire(blocking=False):
+            held += 1
+        assert held == 4, "the password-work budget is not four permits"
+        refused = client.post("/api/account/password",
+                              json={"current_password": PASSWORD, "new_password": "fresh passphrase 56"})
+    finally:
+        for _ in range(held):
+            auth.PASSWORD_VERIFICATIONS.release()
+    assert refused.status_code == 429 and refused.json()["error"]["code"] == "LOGIN_RATE_LIMIT", \
+        outcome("password change", "only", refused)
+    assert refused.headers.get("retry-after") == "1"
+    assert own_account_state(acc, identity) == before
+    assert sign_in(acc, "new.person", PASSWORD)[1] == 200
+
+
 def test_legacy_first_provider_sign_in_binds_an_old_accepted_invitation(acc):
     from apps.api import oidc
     from apps.api.services import accounts

@@ -704,13 +704,16 @@ def identity_revision(acc, identity_id):
 def test_refused_own_password_change_leaves_the_account_unchanged(acc, monkeypatch, conflict):
     """Issue 3226: the change hashes the new password before the account lock, verifies the current password under
     it and writes the ready hash last. A password set in between, a failed write, or a failed hash when every check
-    passes refuses it and leaves the account as it was."""
+    passes refuses it and leaves the account as it was. A failed hash surfaces only after the checks under the lock ran.
+    """
     from argon2.exceptions import HashingError
     from apps.api import identity_store
+    from apps.api.services import accounts
     identity = accepted(acc)
     client, _ = sign_in(acc, "new.person", PASSWORD)
     other, _ = sign_in(acc, "new.person", PASSWORD)
     fresh, elsewhere, real_hash = "fresh passphrase 56", "set elsewhere passphrase 90", identity_store.hash_password
+    steps, real_lock, real_verify = [], accounts.lock_link_account, identity_store.AutheliaUsersFile.verify_credential
 
     def hash_then_set_elsewhere(password):
         if password == fresh:
@@ -722,8 +725,17 @@ def test_refused_own_password_change_leaves_the_account_unchanged(acc, monkeypat
 
     def fail_hash(password):
         if password == fresh:
+            steps.append("new password hash failed")
             raise HashingError("Synthetic hash failure")
         return real_hash(password)
+
+    def lock_and_record(*args, **kwargs):
+        steps.append("account lock")
+        return real_lock(*args, **kwargs)
+
+    def verify_and_record(*args, **kwargs):
+        steps.append("current password verified")
+        return real_verify(*args, **kwargs)
 
     before = own_account_state(acc, identity)
     with monkeypatch.context() as patch:
@@ -735,10 +747,15 @@ def test_refused_own_password_change_leaves_the_account_unchanged(acc, monkeypat
             status, code, kept = 503, "SIGN_IN_SERVICE_UNAVAILABLE", PASSWORD
         else:
             patch.setattr(identity_store, "hash_password", fail_hash)
+            patch.setattr(accounts, "lock_link_account", lock_and_record)
+            patch.setattr(identity_store.AutheliaUsersFile, "verify_credential", verify_and_record)
             status, code, kept = 500, "INTERNAL_ERROR", PASSWORD
         refused = client.post("/api/account/password", json={"current_password": PASSWORD, "new_password": fresh})
     assert refused.status_code == status and refused.json()["error"]["code"] == code, \
         outcome("password change", "only", refused)
+    if conflict == "new password hash fails":
+        assert steps == ["new password hash failed", "account lock", "current password verified"], \
+            f"the hash failure must surface after the checks under the account lock, but the steps were {steps}"
     after = own_account_state(acc, identity)
     assert after[:3] == before[:3] and after[2] is None
     assert HASHER.verify(after[3], kept) and (conflict == "password set meanwhile" or after[3] == before[3])

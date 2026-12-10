@@ -771,12 +771,19 @@ def test_shard_postgres_startup_refuses_a_timeout(tmp_path, monkeypatch):
     # Only the readiness wait sits on the path to the tests; the setup steps between them overlap start-up.
     assert steps.index(start) + 1 < steps.index(wait) == steps.index(check) - 1
     assert wait["if"] == "steps.postgres.outcome == 'success'"
-    assert wait["env"] == start["env"]
     assert "--publish 127.0.0.1::5432/tcp" in start["run"] and '"$CI_POSTGRES_IMAGE"' in start["run"]
-    assert "timeout --kill-after=2s 90s bash -eu <<'POSTGRES'" in wait["run"]
-    assert "pg_isready -q -h 127.0.0.1" in wait["run"]
-    assert "TEST_POSTGRES_URL=" in wait["run"] and "CI_POSTGRES_CONTAINER=" in wait["run"]
+    job_env = shard_job()["env"]
+    assert job_env["CI_POSTGRES_STARTUP_SECONDS"] == "90"
+    assert 'timeout --kill-after=2s "${CI_POSTGRES_STARTUP_SECONDS}s" bash -eu' in start["run"]
+    assert "pg_isready -q -h 127.0.0.1" in start["run"]
+    assert "TEST_POSTGRES_URL=" in start["run"] and "CI_POSTGRES_CONTAINER=" in start["run"]
 
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    for key in ("CI_POSTGRES_JOIN", "CI_POSTGRES_STARTUP_SECONDS"):
+        monkeypatch.setenv(key, job_env[key])
+    state = tmp_path / "ci-postgres"
+    state.mkdir()
+    (state / "start.log").touch()
     result = run_with_timeout_status(wait["run"], 124, tmp_path, monkeypatch)
     assert result.returncode == 1, result.stderr
     assert "::error::Disposable shard PostgreSQL failed to become ready" in result.stdout
@@ -791,32 +798,44 @@ def test_shard_pulls_the_database_image_early_without_blocking():
     assert re.fullmatch(r"postgres@sha256:[0-9a-f]{64}", job["env"]["CI_POSTGRES_IMAGE"])
 
 
-@pytest.mark.parametrize("run_status", [0, 1])
-def test_shard_postgres_starts_in_the_background_and_is_ready_before_the_tests(tmp_path, run_status):
+def shard_postgres_harness(tmp_path, docker_script):
     _, start, wait, _ = shard_postgres_steps()
-    job = shard_job()
+    job_env = shard_job()["env"]
     stubs = tmp_path / "bin"
     stubs.mkdir()
     docker = stubs / "docker"
-    docker.write_text(f"""#!/bin/bash
+    docker.write_text("#!/bin/bash\nset -eu\n" + docker_script, encoding="utf-8")
+    docker.chmod(0o755)
+    settings = {key: value for key, value in job_env.items() if key.startswith("CI_POSTGRES_")}
+    env = {**os.environ, **settings, **start["env"], "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_ENV": str(tmp_path / "env")}
+    return start["run"], wait["run"], env
+
+
+@pytest.mark.parametrize("run_status", [0, 1])
+def test_shard_postgres_starts_in_the_background_and_is_ready_before_the_tests(tmp_path, run_status):
+    release = tmp_path / "release-start"
+    os.mkfifo(release)
+    start, wait, env = shard_postgres_harness(tmp_path, f"""
 case "$1" in
-  run) printf '%s\\n' "$@" > "$RUNNER_TEMP/run-args"; sleep 3
+  image) exit 0 ;;
+  run) printf '%s\\n' "$@" > "$RUNNER_TEMP/run-args"
+       read -r release < "$RUNNER_TEMP/release-start"
        [ {run_status} = 0 ] || {{ echo 'synthetic pull failure' >&2; exit 1; }}; echo synthetic-container ;;
   port) test "$2 $3" = 'synthetic-container 5432/tcp' && echo 127.0.0.1:54321 ;;
   exec) test -f "$RUNNER_TEMP/probed" && exit 0; touch "$RUNNER_TEMP/probed"; exit 1 ;;
   *) exit 2 ;;
 esac
-""", encoding="utf-8")
-    docker.chmod(0o755)
-    env = {**os.environ, **start["env"], "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
-           "RUNNER_TEMP": str(tmp_path), "GITHUB_ENV": str(tmp_path / "env"),
-           "CI_POSTGRES_NAME": job["env"]["CI_POSTGRES_NAME"], "CI_POSTGRES_IMAGE": job["env"]["CI_POSTGRES_IMAGE"]}
-    subprocess.run(["bash", "-e", "-c", start["run"]], env=env, check=True, timeout=10)
-    # The step returns while docker run is still in progress.
-    assert not (tmp_path / "ci-postgres/status").exists()
-    result = subprocess.run(["bash", "-e", "-c", wait["run"]], env=env, capture_output=True, text=True, timeout=30)
+""")
+    with os.fdopen(os.open(release, os.O_RDWR), "w") as signal:
+        subprocess.run(["bash", "-e", "-c", start], env=env, check=True, timeout=10)
+        assert not (tmp_path / "ci-postgres/status").exists()
+        signal.write("start\n")
+        signal.flush()
+        result = subprocess.run(["bash", "-e", "-c", wait], env=env, capture_output=True, text=True, timeout=30)
     args = (tmp_path / "run-args").read_text().splitlines()
-    assert args[:3] == ["run", "--detach", "--name"] and args[-1] == job["env"]["CI_POSTGRES_IMAGE"]
+    assert args[:4] == ["run", "--detach", "--name", env["CI_POSTGRES_NAME"]] and args[-1] == env["CI_POSTGRES_IMAGE"]
+    assert "--pull=never" in args
     assert "127.0.0.1::5432/tcp" in args
     if run_status:
         assert result.returncode == 1
@@ -825,11 +844,69 @@ esac
         assert not (tmp_path / "env").exists()
     else:
         assert result.returncode == 0, result.stdout + result.stderr
-        credentials = f"{start['env']['POSTGRES_USER']}:{start['env']['POSTGRES_PASSWORD']}"
+        credentials = f"{env['POSTGRES_USER']}:{env['POSTGRES_PASSWORD']}"
         assert (tmp_path / "env").read_text().splitlines() == [
             "CI_POSTGRES_CONTAINER=synthetic-container",
-            f"TEST_POSTGRES_URL=postgresql+psycopg://{credentials}@127.0.0.1:54321/{start['env']['POSTGRES_DB']}",
+            f"TEST_POSTGRES_URL=postgresql+psycopg://{credentials}@127.0.0.1:54321/{env['POSTGRES_DB']}",
         ]
+
+
+@pytest.mark.parametrize("failure, expected_status", [("bundle", "0"), ("readiness", "124")])
+def test_shard_postgres_cleanup_waits_for_startup_to_settle(tmp_path, failure, expected_status):
+    steps = {step.get("name"): step for step in shard_job()["steps"]}
+    release = tmp_path / "release-pull"
+    os.mkfifo(release)
+    os.mkfifo(tmp_path / "pull-started")
+    start, wait, env = shard_postgres_harness(tmp_path, """
+case "$1" in
+  image) [ "$FAILURE" != bundle ] ;;
+  pull) printf 'pull\\n' > "$RUNNER_TEMP/pull-started"
+        read -r release < "$RUNNER_TEMP/release-pull" ;;
+  run) touch "$RUNNER_TEMP/container"; echo synthetic-container ;;
+  port) echo 127.0.0.1:54321 ;;
+  exec) if [ "$FAILURE" = readiness ]; then
+          kill -ALRM "$(cat "$RUNNER_TEMP/startup-timer")"
+          read -r never < "$RUNNER_TEMP/release-pull"
+        fi ;;
+  rm) cat "$RUNNER_TEMP/ci-postgres/status" > "$RUNNER_TEMP/status-at-removal"
+      printf '%s\\n' "$@" > "$RUNNER_TEMP/remove-args"
+      rm "$RUNNER_TEMP/container" ;;
+  *) exit 2 ;;
+esac
+""")
+    # Trigger the real startup timer from pg_isready. For a cold pull, let the join step release it.
+    env.update(FAILURE=failure, REAL_TIMEOUT=shutil.which("timeout"))
+    timeout = tmp_path / "bin/timeout"
+    timeout.write_text("""#!/bin/bash
+set -eu
+if [ "$2" = "${CI_POSTGRES_STARTUP_SECONDS}s" ]; then
+  echo "$$" > "$RUNNER_TEMP/startup-timer"
+elif [ "$3" = bash ] && [ "$FAILURE" = bundle ]; then
+  printf 'start\\n' > "$RUNNER_TEMP/release-pull"
+fi
+exec "$REAL_TIMEOUT" "$@"
+""", encoding="utf-8")
+    timeout.chmod(0o755)
+    with os.fdopen(os.open(release, os.O_RDWR), "r"):
+        subprocess.run(["bash", "-e", "-c", start], env=env, check=True, timeout=5)
+        if failure == "bundle":
+            subprocess.run(["bash", "-c", 'read -r started < "$RUNNER_TEMP/pull-started"'], env=env,
+                           check=True, timeout=5)
+            (tmp_path / "ci-core-bundle.status").write_text("1\n", encoding="utf-8")
+            (tmp_path / "ci-core-bundle.log").write_text("synthetic corrupt bundle\n", encoding="utf-8")
+            failed_step = steps["Use the prebuilt core CI bundle"]["run"]
+        else:
+            failed_step = wait
+        result = subprocess.run(["bash", "-e", "-c", failed_step], env=env, capture_output=True, text=True, timeout=5)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert not (tmp_path / "env").exists()
+        assert (tmp_path / "ci-postgres/status").exists() == (failure == "readiness")
+        cleanup = steps["Remove the disposable shard database"]["run"]
+        result = subprocess.run(["bash", "-e", "-c", cleanup], env=env, capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0 and result.stdout == "", result.stdout + result.stderr
+    assert (tmp_path / "status-at-removal").read_text() == f"{expected_status}\n"
+    assert (tmp_path / "remove-args").read_text().splitlines() == ["rm", "--force", "--volumes", env["CI_POSTGRES_NAME"]]
+    assert not (tmp_path / "container").exists()
 
 
 @pytest.mark.parametrize("corrupt", [False, True])
@@ -903,6 +980,7 @@ def test_shard_postgres_cleanup_is_bounded_and_preserves_the_result(tmp_path, mo
     assert cleanup["if"] == "always() && steps.postgres.outcome != '' && steps.postgres.outcome != 'skipped'"
     assert steps[-2]["name"] == "Retry the evidence upload once"
 
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setenv("CI_POSTGRES_NAME", job["env"]["CI_POSTGRES_NAME"])
     result = run_with_timeout_status(cleanup["run"], cleanup_status, tmp_path, monkeypatch)
     assert result.returncode == 0, result.stderr

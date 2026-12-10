@@ -32,6 +32,15 @@ jobs:
       MEASUREMENT: ${{ inputs.measurement }}
       CI_POSTGRES_NAME: ci-shard-postgres
       CI_POSTGRES_IMAGE: postgres@sha256:41687100ce9a867948d534c52252b4f3edaf3222fcbbc6b46b7bb5a3be4577bb
+      CI_POSTGRES_STARTUP_SECONDS: '90'
+      CI_POSTGRES_JOIN: |
+        # The starter publishes its result only after the timed Docker commands have settled.
+        timeout --kill-after=2s "$((CI_POSTGRES_STARTUP_SECONDS + 5))s" bash -eu <<'JOIN'
+        state="$RUNNER_TEMP/ci-postgres"
+        read -r starter < "$state/pid"
+        while test ! -f "$state/status" && kill -0 "$starter" 2>/dev/null; do sleep 0.2; done
+        test -f "$state/status"
+        JOIN
       # Every revision comes from the one full-history protected clone. Its fetch already holds every branch, so only
       # a revision outside them, such as a pull request merge commit, needs a fetch.
       CI_FETCH_REVISION: |
@@ -196,22 +205,35 @@ jobs:
       id: postgres
       if: inputs.suite == 'browser' || steps.shard-features.outputs.needs_postgres == 'true'
       working-directory: .
-      env: &postgres_env
+      env:
         POSTGRES_DB: rota_disposable_test
         POSTGRES_USER: rota_test
         POSTGRES_PASSWORD: ephemeral-ci-only-password
       run: |
-        # Manage teardown here so a stalled runner service hook cannot cancel a finished shard.
-        # Start without waiting: the remaining setup overlaps start-up, and the readiness check runs before the tests.
+        # One deadline covers the image pull, container start and readiness while other setup runs.
         state="$RUNNER_TEMP/ci-postgres"
         mkdir -p "$state"
         ( status=0
-          docker run --detach --name "$CI_POSTGRES_NAME" \
+          timeout --kill-after=2s "${CI_POSTGRES_STARTUP_SECONDS}s" bash -eu <<'POSTGRES' > "$state/env" || status=$?
+          # Keep a cold pull from leaving a container creation request in flight if the deadline expires.
+          docker image inspect "$CI_POSTGRES_IMAGE" > /dev/null 2>&1 || docker pull --quiet "$CI_POSTGRES_IMAGE" >&2
+          container=$(docker run --detach --name "$CI_POSTGRES_NAME" --pull=never \
             --env POSTGRES_DB --env POSTGRES_USER --env POSTGRES_PASSWORD \
             --tmpfs /var/lib/postgresql/data --publish 127.0.0.1::5432/tcp \
-            "$CI_POSTGRES_IMAGE" > "$state/container" || status=$?
+            "$CI_POSTGRES_IMAGE")
+          binding=$(docker port "$container" 5432/tcp)
+          [[ "$binding" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
+          port=${BASH_REMATCH[1]}
+          # The image runs its temporary initialization server on a Unix socket only.
+          until docker exec "$container" pg_isready -q -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"; do
+            sleep 0.5
+          done
+          printf "CI_POSTGRES_CONTAINER=%s\nTEST_POSTGRES_URL=postgresql+psycopg://%s:%s@127.0.0.1:%s/%s\n" \
+            "$container" "$POSTGRES_USER" "$POSTGRES_PASSWORD" "$port" "$POSTGRES_DB"
+        POSTGRES
           printf '%s\n' "$status" > "$state/status.tmp" && mv "$state/status.tmp" "$state/status"
         ) < /dev/null > "$state/start.log" 2>&1 &
+        printf '%s\n' "$!" > "$state/pid"
     - name: Restore the prebuilt core CI bundle
       id: core-bundle-cache
       if: inputs.bootstrap != 'true'
@@ -367,30 +389,14 @@ jobs:
     - name: Wait for the disposable shard database
       if: steps.postgres.outcome == 'success'
       working-directory: .
-      env: *postgres_env
       run: |
-        if ! timeout --kill-after=2s 90s bash -eu <<'POSTGRES'
-          state="$RUNNER_TEMP/ci-postgres"
-          until test -f "$state/status"; do sleep 0.2; done
-          if [ "$(cat "$state/status")" != 0 ]; then
-            cat "$state/start.log"
-            exit 1
-          fi
-          container=$(cat "$state/container")
-          binding=$(docker port "$container" 5432/tcp)
-          [[ "$binding" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
-          port=${BASH_REMATCH[1]}
-          # The image runs its temporary initialization server on a Unix socket only.
-          until docker exec "$container" pg_isready -q -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"; do
-            sleep 0.5
-          done
-          printf "CI_POSTGRES_CONTAINER=%s\nTEST_POSTGRES_URL=postgresql+psycopg://%s:%s@127.0.0.1:%s/%s\n" \
-            "$container" "$POSTGRES_USER" "$POSTGRES_PASSWORD" "$port" "$POSTGRES_DB" >> "$GITHUB_ENV"
-        POSTGRES
-        then
+        state="$RUNNER_TEMP/ci-postgres"
+        if ! bash -c "$CI_POSTGRES_JOIN" || [ "$(cat "$state/status")" != 0 ]; then
+          cat "$state/start.log"
           echo '::error::Disposable shard PostgreSQL failed to become ready'
           exit 1
         fi
+        cat "$state/env" >> "$GITHUB_ENV"
     - name: Check Postgres and retain runner/setup evidence
       env:
         HOSTED_KIND: ${{ runner.environment }}
@@ -490,8 +496,15 @@ jobs:
       if: always() && steps.postgres.outcome != '' && steps.postgres.outcome != 'skipped'
       working-directory: .
       run: |
+        if [ -s "$RUNNER_TEMP/ci-postgres/pid" ] && ! bash -c "$CI_POSTGRES_JOIN"; then
+          echo '::warning::Disposable shard PostgreSQL starter did not settle. The hosted runner will discard the VM.'
+          exit 0
+        fi
         if ! timeout --kill-after=2s 15s docker rm --force --volumes "$CI_POSTGRES_NAME"; then
-          echo '::warning::Disposable shard PostgreSQL cleanup failed or timed out. The hosted runner will discard the VM.'
+          if ! remaining=$(timeout --kill-after=2s 15s docker container ls --all --quiet --filter "name=^/${CI_POSTGRES_NAME}$") \
+            || [ -n "$remaining" ]; then
+            echo '::warning::Disposable shard PostgreSQL cleanup failed or timed out. The hosted runner will discard the VM.'
+          fi
         fi
 'on':
   workflow_call:

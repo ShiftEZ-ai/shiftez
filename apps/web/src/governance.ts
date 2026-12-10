@@ -1,10 +1,10 @@
-import {statusLabel,el,field,area,select,check,button,note,badge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,PAGE_WHY} from './dom.js';
+import {statusLabel,el,field,area,select,check,button,note,badge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,PAGE_WHY,departmentToday} from './dom.js';
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {byLabel,distinct} from './dom.js';  // the one name order and duplicate disambiguation of every list of people
 import {failedNote} from './dom.js';  // a failed check: refused (403) or an error with Retry (maintenance)
 import {closePicker} from './picker.js';
 import {working} from './loading.js';
-import {dateRange,dateValue,lastDayIncluded,setDateValue} from './date_picker.js';
+import {dateRange,dateValue,lastDayIncluded,setDateValue,lastIncludedDate} from './date_picker.js';
 import {get,command,instant,sessionChanged} from './api.js';
 import {TERMS} from './terms.js';
 import type {Context} from './forms.js';
@@ -69,7 +69,7 @@ function routeForm(ctx:Context,existing?:Row,copy=false,urgentOn=false){
       const name=field('Route name','text',existing?.name||'',{required:true,maxlength:160});
       // A swap route reviews swap amendments only and may overlap the rota routes (Department settings picks it).
       const purpose=select('Reviews',ROUTE_PURPOSES,existing?.purpose||'rota');
-      const start=field('Effective from','date',existing?.starts_on||toLocal(new Date().toISOString(),zone(ctx)).slice(0,10),{required:true});
+      const start=field('Effective from','date',existing?.starts_on||departmentToday(),{required:true});
       const end=field('Effective until (included)','date',existing?.ends_on||'');lastDayIncluded(end.input);
       const routine=stepBuilder(existing?.definition.steps||[{key:'',label:'Independent clinical review',role:APPROVER_ROLE}],'routine');
       const urgentEnabled=check('Enable urgent amendment route',Boolean(existing?.definition.urgent_steps)||urgentOn);
@@ -141,7 +141,7 @@ export async function routingPage(ctx:Context,target:HTMLElement,o:{phone?:boole
     }
     const stepRows=(mode:string,steps:ReviewStep[])=>steps.map((step,index)=>[mode+' '+(index+1),step.label,roleLabel(step.role||APPROVER_ROLE),
       String(step.approvals_required||1),`${step.deadline_hours||48} hours`,step.escalation_role?roleLabel(step.escalation_role):'None']);
-    const dates=dateUnits([formatDate(route.starts_on),'– '+(route.ends_on?formatDate(lastDay(route.ends_on)):'no end')]);
+    const dates=dateUnits([formatDate(route.starts_on),'– '+(route.ends_on?formatDate(lastIncludedDate(route.ends_on)):'no end')]);
     const rowsNow=[...stepRows('Routine',route.definition.steps),...stepRows('Urgent',route.definition.urgent_steps||[])];
     // A phone stacks each step as one row (what, then who and how long): six columns never fit 390px.
     const steps=o.phone?el('ul',{class:'ph-rows route-steps'},...rowsNow.map(([path,label,role,people,deadline,escalation])=>el('li',{class:'ph-row'},
@@ -224,9 +224,10 @@ export function reviewPanel(ctx:Context,data:WorkspaceData):HTMLElement{
   const help=helpButton('About this review',reviewHelpText(progress.stale_inputs),'review-help');
   help.addEventListener('click',e=>e.preventDefault());  // in a multi-step strip's <summary>: opens its help, never toggles the table
   const head=(tag:'div'|'summary')=>el(tag,{class:'review-head'},el('strong',{},'Review'),help,facts);
+  const swap=progress.stale_inputs&&data.swap_id?outdatedSwap(ctx,String(data.swap_id)):'';
   // One step: one line. Several steps: their table opens on demand (open while a step waits for review).
-  if(progress.steps.length===1)return el('div',{class:'panel review-strip'},head('div'),rules||'');
-  return el('details',{class:'panel review-strip',open:!!progress.pending_step},head('summary'),rules||'',
+  if(progress.steps.length===1)return el('div',{class:'panel review-strip'},head('div'),swap,rules||'');
+  return el('details',{class:'panel review-strip',open:!!progress.pending_step},head('summary'),swap,rules||'',
     table(['Step','Reviewed by','Approvals','Deadline','State'],progress.steps.map((step:Row)=>[
       step.label,roleLabel(String(step.role)),`${step.approved_count} of ${step.approvals_required}${selfApproved(step)?' · Self-approved':''}`,step.due_at?dateUnits([formatDate(step.due_at,zone(ctx)),formatTime(step.due_at,zone(ctx))]):'After previous step',
       step.complete?'Complete':step.escalated?`Escalated to ${step.escalation_role}`:progress.pending_step?.key===step.key?(progress.stale_inputs?'On hold · needs resubmitting':statusLabel('submitted')):'Not yet open'])));
@@ -493,16 +494,28 @@ export function swapActions(ctx:Context,row:Row):{buttons:HTMLElement[];menu:Row
       async reason=>{await command('swap.withdraw',{reason},row.id,row.revision);notify(declining?'Offer declined.':'Swap withdrawn.');await ctx.refresh();},
       declining?'Decline offer':'Withdraw',undefined,true)});
   }
-  if(permitted(ctx,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)&&open)menu.push({label:'Decline swap',icon:'close',danger:true,run:()=>confirmAction('Decline swap request','Close this request without changing published duties. Both people are told.',async reason=>{
-    await command('swap.reject',{reason},row.id,row.revision);notify('Swap declined.');await ctx.refresh();},'Decline swap')});
+  if(permitted(ctx,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)&&open)menu.push({label:'Decline swap',icon:'close',danger:true,run:()=>declineSwap(ctx,row)});
   return {buttons:out,menu};
+}
+/** Declining also archives the swap's unpublished rota change (issue 2740), so nothing is left to overlap the next swap. */
+const declineSwap=(ctx:Context,row:Row)=>confirmAction('Decline swap request','Close this request without changing published duties. Both people are told.',async reason=>{
+  await command('swap.reject',{reason},row.id,row.revision);notify('Swap declined.');await ctx.refresh();},'Decline swap');
+/** Issue 2740: a swap's rota change whose review went out of date (approved leave, say) is said in words, not only in
+ *  the "?" help, with its one way out beside it for those who may decline it. A coordinator may still reopen and resubmit
+ *  it unchanged when it still fits; any edit stops it matching what both people agreed. */
+function outdatedSwap(ctx:Context,swapId:string):HTMLElement{
+  const decline=permitted(ctx,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)
+    ?button('Decline swap',async()=>declineSwap(ctx,(await get<{swap:Row}>('/api/swaps/'+encodeURIComponent(swapId))).swap),'secondary small'):null;
+  const said=note('Something changed after this swap was sent, such as approved leave, so it can’t be approved as it is. Decline the swap to close it and archive this change; both duties stay as published and the two people can agree a new swap.','warning');
+  if(decline)said.append(' ',decline);
+  return said;
 }
 
 /** D5: a published rota offers Urgent only while the rota route in force has urgent steps (maintenance: the route's
  *  definition.urgent_steps). Who is notified at once is those steps' role and number of people. Changing it is the
  *  route's own versioned flow: an admin proposes, another approver activates. */
 function urgentSection(ctx:Context,routes:Row[],phone=false):HTMLElement{
-  const today=toLocal(new Date().toISOString(),zone(ctx)).slice(0,10);
+  const today=departmentToday();
   const live=routes.find(r=>r.status==='active'&&r.purpose!=='swap'&&r.starts_on<=today&&(!r.ends_on||today<r.ends_on));
   const steps=(live?.definition.urgent_steps||[]) as ReviewStep[];
   const who=steps.map(st=>`${plural(st.approvals_required||1,roleLabel(st.role||APPROVER_ROLE).toLowerCase())}`).join(', then ');
@@ -532,7 +545,7 @@ async function selfApprovalSection(ctx:Context):Promise<HTMLElement>{
       {key:'actions',label:'May decide their own',text:p=>(p.actions as string[]).map(label).join(' '),cell:p=>{const unusable=(p.unusable_actions||[]) as string[],list=pillList((p.actions as string[]).map(a=>el('span',{class:'tag-chip'},label(a))),{label:['action','actions']});  // one line, +N (LIVE-56)
         // SW3-B-18 (maintenance): a granted action nobody it covers can do is kept as granted, and said: it is never used.
         if(!unusable.length)return list;const b=badge(`Never used: ${unusable.map(label).join(', ')}`,'warn');b.dataset.tip='Their roles cannot do this work themselves.';return el('span',{},list,' ',b);}},
-      {key:'dates',label:'Dates',sort:p=>String(p.starts_on),cell:p=>dateUnits([formatDate(p.starts_on),'– '+(p.ends_on?formatDate(lastDay(p.ends_on)):p.end_label||'No end date')])},
+      {key:'dates',label:'Dates',sort:p=>String(p.starts_on),cell:p=>dateUnits([formatDate(p.starts_on),'– '+(p.ends_on?formatDate(lastIncludedDate(p.ends_on)):p.end_label||'No end date')])},
       {key:'reason',label:'Reason',text:p=>String(p.reason),cell:p=>p.reason},
       // SW3-B-20: an ended permission says when, by whom and why it ended (its dates are the ones it was granted for).
       {key:'state',label:'Status',facet:p=>stage(p)[0],cell:p=>{const e=p.ended as {at?:string;by_name?:string|null;reason?:string}|null|undefined;
@@ -548,7 +561,6 @@ async function selfApprovalSection(ctx:Context):Promise<HTMLElement>{
   section.append(el('div',{class:'panel'},list.root));
   return section;
 }
-const lastDay=(end:string)=>{const d=new Date(end+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-1);return d.toISOString().slice(0,10);};
 /** The actions each person and each role can take as their own work (maintenance, from INDEPENDENT_ACTION_ROLES). */
 type Grantable={identities:Record<string,string[]>;roles:Record<string,string[]>};
 async function selfApprovalForm(ctx:Context,actions:Action[],days?:number,grantable?:Grantable){
@@ -562,7 +574,7 @@ async function selfApprovalForm(ctx:Context,actions:Action[],days?:number,granta
     const person=select('Person',access.identities.filter(i=>!i.disabled).map(i=>({value:i.id,label:String(i.display_name)})));
     const role=select('Role',ROLE_NAMES.map(r=>({value:r,label:roleLabel(r)})),APPROVER_ROLE);
     const boxes=actions.map(a=>({key:a.key,box:check(a.label,false)}));
-    const today=toLocal(new Date().toISOString(),ctx.me.organisation.timezone).slice(0,10);
+    const today=departmentToday();
     const start=field('From','date',today,{required:true}),until=field('Until (included)','date'),reason=area('Reason','');reason.input.required=true;lastDayIncluded(until.input);
     // D4: an end date by default (the server's default length from the start, until one is typed; left empty, the
     // server applies the same default); an open-ended permission is the explicit "No end date".

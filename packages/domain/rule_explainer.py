@@ -91,6 +91,10 @@ def _label(data, collection, ident):
     return (row or {}).get('name') or (row or {}).get('display_name') or (row or {}).get('short_code') or str(ident)
 
 
+def _tag_label(tags, ident, names=None):
+    return tags.get(ident, {}).get('name') or (names or {}).get(str(ident).lower()) or 'a removed tag'
+
+
 def _join(values):
     values = list(dict.fromkeys(str(value) for value in values if value))
     if not values:
@@ -149,17 +153,23 @@ def _value_labels(data, field, values):
         'service_ids': 'services', 'service_id': 'services', 'location_ids': 'locations', 'location_id': 'locations',
         'eligible_service_ids': 'services', 'date_set_ids': 'date_sets',
         'assignment_type_ids': 'types', 'assignment_type_id': 'types',
+        'capability_ids': 'capabilities',
     }
-    if field in {'tags', 'capability_ids'}:
-        collection = 'capabilities' if field == 'capability_ids' else None
-        return [_label(data, collection, value) if collection else str(value) for value in values]
+    tags = (data.get('tags') or {}) if field in TAG_FIELDS or field == 'tags' else {}
+    if field == 'tags' and values:
+        # The snapshot expands tag IDs to names and can still carry older person tags as text.
+        names = {name.lower(): name for row in tags.values() if (name := row.get('name'))}
+        if any(value not in tags and str(value).lower() not in names for value in values):
+            for person in (data.get('people') or {}).values():
+                for name in person.get('tags') or ():
+                    names.setdefault(name.lower(), name)
+        return list(dict.fromkeys(_tag_label(tags, value, names) for value in values))
     collection = collections.get(field)
     if not collection:
         return [str(value) for value in values]
-    labels = [_label(data, collection, value) for value in values]
     if field in {'category_ids', 'category_id'}:
         return [_rank_text(data.get('categories', {}).get(value, {})) for value in values]
-    return labels
+    return [_tag_label(tags, value) if value in tags else _label(data, collection, value) for value in values]
 
 
 def _compact_labels(data, field, values):
@@ -189,7 +199,11 @@ def _who_text(data, scope, selected, allowed_categories=()):
                   for value in values.get('programme_ids', ()) if value in data.get('programmes', {})]
     rotations = [f'{_label(data, "rotation_types", value)} rotation'
                  for value in values.get('rotation_type_ids', ()) if value in data.get('rotation_types', {})]
-    tags = list(values.get('tags', ()))
+    tag_ids = data.get('tags') or {}
+    tag_references = [
+        value for field in sorted(values.keys() & TAG_FIELDS.keys()) for value in values[field] if value in tag_ids
+    ]
+    tags = _value_labels(data, 'tags', [*values.get('tags', ()), *tag_references])
     rank = _rank_group(ranks) if ranks else ''
     memberships = [*programmes, *rotations]
     if rank and memberships and not people and not tags:
@@ -268,9 +282,10 @@ def _where_text(data, scope, *, kind=None):
     if allowed:
         return allowed
     values = _scope_values(scope, WHERE_FIELDS, positive_only=True)
+    tags = data.get('tags') or {}
     parts = []
     for field, collection in (('service_ids', 'services'), ('location_ids', 'locations'), ('assignment_type_ids', 'types')):
-        found = [value for value in values.get(field, ()) if value in data.get(collection, {})]
+        found = [value for value in values.get(field, ()) if value in data.get(collection, {}) or value in tags]
         if found:
             parts.append(_compact_labels(data, field, found))
     return _join(parts) or 'All clinics and duties'
@@ -331,9 +346,6 @@ def _condition_leaf_text(data, node, *, complete=False):
         labels = [str(value) for value in node['entry_names']]
     else:
         labels = _value_labels(data, field, values)
-    if complete and field in TAG_FIELDS | {'tags': ''}:
-        labels = [_label(data, 'tags', value) if value in data.get('tags', {}) else label
-                  for value, label in zip(values, labels, strict=True)]
     noun = _FIELD_NOUNS.get(field, field.replace('_', ' '))
     if op == 'empty':
         return f'{noun} are empty'

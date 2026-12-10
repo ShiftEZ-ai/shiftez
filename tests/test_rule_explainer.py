@@ -110,6 +110,27 @@ def test_rules_explained_endpoint_matches_contract_and_permissions(h):
     assert h.get('staff', f'/api/workspaces/{workspace["id"]}/rules-explained', status=403)['error']['code'] == 'FORBIDDEN'
 
 
+def test_rota_duty_cap_sentence_names_live_and_removed_tags(h):
+    live_tag = h.configure('tags', {'name': 'Night', 'labels': ['people']})['record']
+    removed_tag = h.configure('tags', {'name': 'Late', 'labels': ['people']})['record']
+    removal = h.command('admin', 'catalogue.undo_create', {'catalogue': 'tags', 'reason': 'Remove a synthetic tag'},
+                        removed_tag['id'], removed_tag['revision'])
+    assert removal['removed_ids'] == [removed_tag['id']]
+    policy = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'}, {'conditions': {
+        'match': 'any', 'conditions': [{'field': 'tags', 'values': [removed_tag['id'], live_tag['id']]}],
+    }})
+    workspace = h.workspace('Tag names in the duty cap')
+
+    result = h.get('coordinator', f'/api/workspaces/{workspace["id"]}/rules-explained')
+    rule = next(row for row in result['rules'] if row['rule_id'] == policy['id'])
+    [sentence] = rule['sentences']
+
+    assert sentence['who'] == 'a removed tag and Night'
+    assert 'tags are a removed tag and Night' in sentence['text']
+    assert removed_tag['id'] not in sentence['text']
+    assert live_tag['id'] not in sentence['text']
+
+
 def test_explainer_renders_authored_rotation_and_restriction_conditions(h):
     rank, _, clinic = h.seed['category'], h.seed['people'][0], h.seed['services'][0]
     duty = h.seed['type']
@@ -183,6 +204,22 @@ def test_complete_condition_text_preserves_group_operators_and_redacts_unavailab
     assert '(tags include all of First, Second or people include any of Unavailable person)' in text
     assert 'and tags include none of Second' in text
     assert 'outside-scope' not in text
+
+
+def test_explainer_names_tag_references_in_scope_lines():
+    tag_id = 'tag-reference'
+    labels = {'tags': {tag_id: {'name': 'Night'}}, 'people': {'person': {'tags': ['Teaching']}}}
+    scope = {'conditions': {'match': 'all', 'conditions': [
+        {'field': 'person_ids', 'values': [tag_id]},
+        {'field': 'service_ids', 'values': [tag_id]},
+        {'field': 'tags', 'values': ['teaching']},
+    ]}}
+
+    assert rule_explainer._who_text(labels, scope, set()) == 'Teaching and Night'
+    assert rule_explainer._where_text(labels, scope) == 'Night'
+    assert _condition_text(labels, scope['conditions'], complete=True) == (
+        '(people include any of Night and clinics include any of Night and tags include any of Teaching)'
+    )
 
 
 def test_explainer_collapses_equal_mandatory_minimum_and_advisory_target(h):

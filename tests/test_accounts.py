@@ -1,5 +1,6 @@
 """Managed accounts: invitation, acceptance, one-time links, password change and reset, sessions, session limits."""
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import json
 from threading import Event
 import uuid
@@ -8,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, func, select, update
 from .clock_support import freeze_clock
-from .conftest import TEST_PASSWORD
+from .conftest import LISTED_PASSWORD, TEST_PASSWORD
 from apps.api import models as m
 from apps.api.auth import keep_alive, digest, login_keys, SESSION_COOKIE_MAX_AGE_SECONDS
 from apps.api.db import transaction
@@ -281,6 +282,38 @@ def accepted(acc, username="new.person"):
     result = invite(acc, username)
     assert anonymous(acc).post(f"/api/account-links/{token_of(result)}", json={"password": PASSWORD}).status_code == 200
     return result["record"]["id"]
+
+
+@pytest.mark.parametrize("flow", ["invite", "reset", "change"])
+def test_setting_a_password_refuses_a_common_password(acc, common_passwords_file, monkeypatch, flow):
+    monkeypatch.setenv("ROTA_COMMON_PASSWORDS_FILE", str(common_passwords_file))
+    acc.settings = replace(Settings.from_env(), environment="test", database_url=acc.settings.database_url,
+                           identity_users_file=acc.settings.identity_users_file)
+    acc.app = create_app(acc.settings, acc.app.state.engine)
+    if flow == "change":
+        accepted(acc)
+        client, status = sign_in(acc, "new.person", PASSWORD)
+        assert status == 200
+        url, field = "/api/account/password", "new_password"
+        extra = {"current_password": PASSWORD}
+    else:
+        if flow == "invite":
+            link = invite(acc)
+        else:
+            identity = accepted(acc)
+            link = acc.command("admin", "account.reset_link", {"reason": "Forgot password"}, identity)
+        client = anonymous(acc)
+        url, field = f"/api/account-links/{token_of(link)}", "password"
+        extra = {}
+
+    refused = client.post(url, json={field: LISTED_PASSWORD.upper(), **extra})
+    assert refused.status_code == 422
+    assert refused.json()["error"]["code"] == "PASSWORD_WEAK"
+    assert refused.json()["error"]["message"] == "Choose a different password. This password is too common"
+
+    new_password = LISTED_PASSWORD.upper() + " different"
+    assert client.post(url, json={field: new_password, **extra}).status_code == 200
+    assert sign_in(acc, "new.person", new_password)[1] == 200
 
 
 def test_reset_link_sets_a_new_password_and_ends_sessions(acc, monkeypatch):

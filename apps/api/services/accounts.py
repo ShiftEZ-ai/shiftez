@@ -305,7 +305,7 @@ def link_info(db, token):
             "expires_at": aware(link.expires_at).isoformat()}
 
 
-def password_problems(password, account):
+def password_problems(password, account, settings):
     lowered = password.casefold()
     problems = []
     if len(password) < 12:
@@ -314,6 +314,8 @@ def password_problems(password, account):
         problems.append("Do not use your sign-in name or email address as the password")
     if len(set(password)) < 4:
         problems.append("Use more varied characters")
+    if digest(lowered) in settings.common_password_hashes:
+        problems.append("Choose a different password. This password is too common")
     return problems
 
 
@@ -323,7 +325,7 @@ def audit(db, department_id, identity_id, action, reason, correlation_id, **deta
 
 
 def link_password_checks(account, password, settings):
-    problems = password_problems(password, account)
+    problems = password_problems(password, account, settings)
     require(not problems, "PASSWORD_WEAK", "; ".join(problems), 422)
     return store(settings)
 
@@ -362,7 +364,7 @@ def change_password(db, actor, value, settings, correlation_id, *, account):
     users = store(settings)
     require(written(lambda: users.verify(account.username, value.current_password)), "PASSWORD_INCORRECT",
             "The current password is not correct", 403)
-    problems = password_problems(value.new_password, account)
+    problems = password_problems(value.new_password, account, settings)
     if value.new_password == value.current_password:
         problems.append("Choose a password different from the current one")
     require(not problems, "PASSWORD_WEAK", "; ".join(problems), 422)

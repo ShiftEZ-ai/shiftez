@@ -1,6 +1,7 @@
 """Real migrated database fixtures. Expected results are asserted independently."""
 from contextlib import closing, contextmanager, ExitStack
 import copy
+import hashlib
 import inspect
 import json
 import os
@@ -39,7 +40,16 @@ from tests.browser_seed import capture_state, restore_state
 scripts.manage.PASSWORDS = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
 
 TEST_PASSWORD = 'obviously-fake-test-password-123!'
+LISTED_PASSWORD = "synthetic straße password 45!"
 ROLES = ("admin", "coordinator", "approver", "credentialer", "staff", "operator", "auditor")
+
+
+@pytest.fixture
+def common_passwords_file(tmp_path):
+    path = tmp_path / "password-policy"
+    digest = hashlib.sha256(LISTED_PASSWORD.casefold().encode("utf-8")).hexdigest()
+    path.write_text(digest + "\n", encoding="ascii")
+    return path
 
 
 @pytest.fixture

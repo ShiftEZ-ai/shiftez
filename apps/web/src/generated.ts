@@ -5431,6 +5431,15 @@ export type RuleExplainedSentence = {
   "source_line_ids"?: Array<string>;
 };
 
+export type RuleGroupProblem = {
+  "shape": string;
+  "rule_ids": Array<string>;
+  "kind": string;
+  "name": string;
+  "problem": string;
+  "problem_code": "invalid_group_settings" | "too_many_group_members" | "different_group_checks";
+};
+
 export type RuleInForce = {
   "id": string;
   "name": string;
@@ -5493,6 +5502,7 @@ export type RuleMigrationBlocker = {
   "name"?: string;
   "kind": string;
   "reason": string;
+  "reason_code"?: "invalid_rule_settings" | "no_catalogue_slot" | "mixed_conditions" | "too_many_conditions" | "rota_only" | "replaces_rule" | "replaced_rule" | "person_exceptions" | "rota_adjustment" | "target_override" | "pending_replacement" | "overtime_limit_needed" | "safety_review" | "pending_catalogue_proposal" | "different_checks" | "fair_share_measure_missing" | "pending_proposals" | "selector_review" | "override_review" | "already_converted" | "source_default_needed" | "overtime_people_needed" | "inherited_default" | "invalid_converted_catalogue" | "invalid_converted_fact" | null;
   "proposal_ids"?: Array<string>;
   "person_ids"?: Array<string>;
   "line_ids"?: Array<string>;

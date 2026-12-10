@@ -6047,15 +6047,65 @@ class PolicyGroupInput(Decision):
         return self
 
 
+RULE_MIGRATION_REPORT_PREFIX = 'Not in the catalogue yet: '
+RULE_MIGRATION_REASONS = {
+    'invalid_rule_settings': 'its settings do not fit a catalogue line',
+    'no_catalogue_slot': 'its settings have no matching line in the catalogue',
+    'mixed_conditions': 'its conditions mix people and sessions under "any"',
+    'too_many_conditions': 'more conditions than a line holds',
+    'rota_only': 'a rota-only rule',
+    'replaces_rule': 'it replaces another rule for some people',
+    'replaced_rule': 'another rule replaces it for some people',
+    'person_exceptions': 'it has person exceptions',
+    'rota_adjustment': 'a rota not archived changes it',
+    'target_override': 'a rota not archived changes its target',
+    'pending_replacement': 'a proposal waiting for approval takes it over',
+    'overtime_limit_needed': 'an overtime offer kept as it is needs this limit under an earlier name',
+    'safety_review': 'Review this safety rule and approve a mandatory version before conversion',
+    'pending_catalogue_proposal': 'a proposal for its catalogue entry is waiting for approval',
+    'different_checks': 'its lines would not check exactly what it checks today',
+    'fair_share_measure_missing': 'Fair-share target has no measure; open the rule',
+    'pending_proposals': 'Resolve pending policy proposals before the department conversion',
+    'selector_review': 'Rota-only rules and override chains require an exact reviewed selector mapping',
+    'override_review': 'Another rule overrides this source; resolve the override before conversion',
+    'already_converted': 'This department already contains catalogue v2; convert only once',
+    'source_default_needed': 'An unselected fallback needs an explicit source-default representation',
+    'overtime_people_needed': 'An overtime offer must name explicit people; dynamic groups cannot become frozen person offers',
+    'inherited_default': (RULE_MIGRATION_REPORT_PREFIX + 'its inherited default would be frozen inside a person/calendar fact; '
+                          'expose an editable catalogue default before conversion'),
+    'invalid_converted_catalogue': 'Review the converted catalogue rule settings before conversion',
+    'invalid_converted_fact': 'Review the converted person or calendar settings before conversion',
+}
+RuleMigrationReasonCode = Literal[*RULE_MIGRATION_REASONS]
+
+
 class RuleMigrationBlocker(Schema):
     """A conversion blocker with exact records the operator can open and resolve."""
     rule_id: str = ''
     name: str = ''
     kind: str
     reason: str
+    reason_code: RuleMigrationReasonCode | None = None
     proposal_ids: list[ID] = Field(default_factory=list, max_length=2000)
     person_ids: list[ID] = Field(default_factory=list, max_length=2000)
     line_ids: list[ID] = Field(default_factory=list, max_length=2000)
+
+
+RULE_GROUP_PROBLEMS = {
+    'invalid_group_settings': 'Review the rule settings before grouping these rules',
+    'too_many_group_members': 'This group would replace too many rules. Group fewer rules at a time',
+    'different_group_checks': 'Joined, these rules would check something differently; they stay separate',
+}
+RuleGroupProblemCode = Literal[*RULE_GROUP_PROBLEMS]
+
+
+class RuleGroupProblem(Schema):
+    shape: str
+    rule_ids: list[ID]
+    kind: str
+    name: str
+    problem: str
+    problem_code: RuleGroupProblemCode
 
 
 class RuleMigrationInput(Decision):

@@ -749,6 +749,10 @@ def shard_job():
     return workflow["jobs"]["tests"]
 
 
+def test_unit_shards_stop_after_five_minutes():
+    assert re.fullmatch(r"\$\{\{ inputs\.suite == 'unit' && 5 \|\| \d+ \}\}", shard_job()["timeout-minutes"])
+
+
 def run_with_timeout_status(script, status, tmp_path, monkeypatch):
     timeout = tmp_path / "timeout"
     timeout.write_text(f'#!/bin/bash\nprintf "%s\\n" "$@"\nexit {status}\n', encoding="utf-8")
@@ -791,10 +795,13 @@ def test_shard_postgres_startup_refuses_a_timeout(tmp_path, monkeypatch):
 
 def test_shard_pulls_the_database_image_early_without_blocking():
     job = shard_job()
-    steps = job["steps"]
-    pull = next(step for step in steps if step.get("name") == "Pull the disposable database image in the background")
-    assert steps.index(pull) == 1 and "if" not in pull
-    assert pull["run"].startswith('( docker pull --quiet "$CI_POSTGRES_IMAGE" < /dev/null >') and pull["run"].endswith("& )")
+    steps, start, _, _ = shard_postgres_steps()
+    pulls = [step for step in steps if 'docker pull --quiet "$CI_POSTGRES_IMAGE"' in step.get("run", "")]
+    assert pulls == [start]
+    assert start["if"] == "inputs.suite == 'browser' || steps.shard-features.outputs.needs_postgres == 'true'"
+    script = start["run"]
+    assert script.index('timeout --kill-after=2s') < script.index("docker pull") < script.index("docker run")
+    assert ') < /dev/null > "$state/start.log" 2>&1 &' in script
     assert re.fullmatch(r"postgres@sha256:[0-9a-f]{64}", job["env"]["CI_POSTGRES_IMAGE"])
 
 
@@ -836,6 +843,7 @@ esac
     args = (tmp_path / "run-args").read_text().splitlines()
     assert args[:4] == ["run", "--detach", "--name", env["CI_POSTGRES_NAME"]] and args[-1] == env["CI_POSTGRES_IMAGE"]
     assert "--pull=never" in args
+    assert args[args.index("--label") + 1] == env["CI_POSTGRES_LABEL"]
     assert "127.0.0.1::5432/tcp" in args
     if run_status:
         assert result.returncode == 1
@@ -868,6 +876,7 @@ case "$1" in
           kill -ALRM "$(cat "$RUNNER_TEMP/startup-timer")"
           read -r never < "$RUNNER_TEMP/release-pull"
         fi ;;
+  container) test -f "$RUNNER_TEMP/container" && echo synthetic-container ;;
   rm) cat "$RUNNER_TEMP/ci-postgres/status" > "$RUNNER_TEMP/status-at-removal"
       printf '%s\\n' "$@" > "$RUNNER_TEMP/remove-args"
       rm "$RUNNER_TEMP/container" ;;
@@ -905,8 +914,54 @@ exec "$REAL_TIMEOUT" "$@"
         result = subprocess.run(["bash", "-e", "-c", cleanup], env=env, capture_output=True, text=True, timeout=5)
     assert result.returncode == 0 and result.stdout == "", result.stdout + result.stderr
     assert (tmp_path / "status-at-removal").read_text() == f"{expected_status}\n"
-    assert (tmp_path / "remove-args").read_text().splitlines() == ["rm", "--force", "--volumes", env["CI_POSTGRES_NAME"]]
+    assert (tmp_path / "remove-args").read_text().splitlines() == ["rm", "--force", "--volumes", "synthetic-container"]
     assert not (tmp_path / "container").exists()
+
+
+def test_shard_postgres_cleanup_removes_a_container_registered_after_the_client_times_out(tmp_path):
+    release = tmp_path / "blocked-client"
+    os.mkfifo(release)
+    start, wait, env = shard_postgres_harness(tmp_path, """
+case "$1" in
+  image) exit 0 ;;
+  run) printf '%s\\n' "$@" > "$RUNNER_TEMP/pending-create"
+       kill -ALRM "$(cat "$RUNNER_TEMP/startup-timer")"
+       read -r never < "$RUNNER_TEMP/blocked-client" ;;
+  container)
+    printf '%s\\n' "$@" > "$RUNNER_TEMP/list-args"
+    if [ -f "$RUNNER_TEMP/pending-create" ]; then
+      [ "$(cat "$RUNNER_TEMP/ci-postgres/status")" = 124 ]
+      # The first lookup saw no container. The engine completes the pending create afterwards.
+      mv "$RUNNER_TEMP/pending-create" "$RUNNER_TEMP/late-container"
+    elif [ -f "$RUNNER_TEMP/late-container" ]; then
+      echo synthetic-container
+    fi ;;
+  rm) printf '%s\\n' "$@" > "$RUNNER_TEMP/remove-args"
+      rm "$RUNNER_TEMP/late-container" 2>/dev/null ;;
+  *) exit 2 ;;
+esac
+""")
+    env["REAL_TIMEOUT"] = shutil.which("timeout")
+    timeout = tmp_path / "bin/timeout"
+    timeout.write_text("""#!/bin/bash
+if [ "$2" = "${CI_POSTGRES_STARTUP_SECONDS}s" ]; then
+  echo "$$" > "$RUNNER_TEMP/startup-timer"
+fi
+exec "$REAL_TIMEOUT" "$@"
+""", encoding="utf-8")
+    timeout.chmod(0o755)
+    with os.fdopen(os.open(release, os.O_RDWR), "r"):
+        subprocess.run(["bash", "-e", "-c", start], env=env, check=True, timeout=5)
+        result = subprocess.run(["bash", "-e", "-c", wait], env=env, capture_output=True, text=True, timeout=5)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert not (tmp_path / "env").exists()
+        cleanup = shard_job()["steps"][-1]["run"]
+        result = subprocess.run(["bash", "-e", "-c", cleanup], env=env, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0 and result.stdout == "", result.stdout + result.stderr
+    assert not (tmp_path / "late-container").exists(), "the engine registered a container after the first cleanup lookup"
+    args = (tmp_path / "list-args").read_text().splitlines()
+    assert f"name=^/{env['CI_POSTGRES_NAME']}$" in args and f"label={env['CI_POSTGRES_LABEL']}" in args
+    assert (tmp_path / "remove-args").read_text().splitlines() == ["rm", "--force", "--volumes", "synthetic-container"]
 
 
 @pytest.mark.parametrize("corrupt", [False, True])
@@ -984,10 +1039,7 @@ def test_shard_postgres_cleanup_is_bounded_and_preserves_the_result(tmp_path, mo
     monkeypatch.setenv("CI_POSTGRES_NAME", job["env"]["CI_POSTGRES_NAME"])
     result = run_with_timeout_status(cleanup["run"], cleanup_status, tmp_path, monkeypatch)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines()[:6] == [
-        "--kill-after=2s", "15s", "docker", "rm", "--force", "--volumes",
-    ]
-    assert result.stdout.splitlines()[6] == job["env"]["CI_POSTGRES_NAME"]
+    assert result.stdout.splitlines()[:6] == ["--kill-after=2s", "15s", "bash", "-eu", "-s", "--"]
     assert ("::warning::" in result.stdout) == (cleanup_status != 0)
 
 

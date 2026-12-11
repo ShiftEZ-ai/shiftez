@@ -1,3 +1,4 @@
+from contextlib import suppress
 from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 from io import BytesIO
@@ -6,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -749,8 +751,8 @@ def shard_job():
     return workflow["jobs"]["tests"]
 
 
-def test_unit_shards_stop_after_five_minutes():
-    assert re.fullmatch(r"\$\{\{ inputs\.suite == 'unit' && 5 \|\| \d+ \}\}", shard_job()["timeout-minutes"])
+def test_unit_shards_use_the_measured_timeout():
+    assert re.fullmatch(r"\$\{\{ inputs\.suite == 'unit' && 13 \|\| \d+ \}\}", shard_job()["timeout-minutes"])
 
 
 def run_with_timeout_status(script, status, tmp_path, monkeypatch):
@@ -1060,8 +1062,57 @@ def test_shard_postgres_cleanup_is_bounded_and_preserves_the_result(tmp_path, mo
     monkeypatch.setenv("CI_POSTGRES_NAME", job["env"]["CI_POSTGRES_NAME"])
     result = run_with_timeout_status(cleanup["run"], cleanup_status, tmp_path, monkeypatch)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines()[:6] == ["--kill-after=2s", "15s", "bash", "-eu", "-s", "--"]
+    assert result.stdout.splitlines()[:5] == ["--kill-after=2s", "15s", "bash", "-eu", "-c"]
     assert ("::warning::" in result.stdout) == (cleanup_status != 0)
+
+
+@pytest.mark.parametrize("operation", ["container", "rm"])
+def test_shard_postgres_cleanup_kills_a_stalled_client(tmp_path, operation):
+    _, _, env = shard_postgres_harness(tmp_path, """
+if [ "$1" = "$STALL_OPERATION" ]; then
+  exec "$TEST_PYTHON" -I "$RUNNER_TEMP/stalled-client.py"
+fi
+test "$1" = container
+echo synthetic-container
+""")
+    env.update(STALL_OPERATION=operation, TEST_PYTHON=sys.executable, REAL_TIMEOUT=shutil.which("timeout"))
+    timeout = tmp_path / "bin/timeout"
+    timeout.write_text("""#!/bin/bash
+if [ "$1" = --kill-after=2s ] && [ "$2" = 15s ]; then
+  echo "$$" > "$RUNNER_TEMP/cleanup-timer"
+  shift 2
+  exec "$REAL_TIMEOUT" --kill-after=0.2s 15s "$@"
+fi
+exec "$REAL_TIMEOUT" "$@"
+""", encoding="utf-8")
+    timeout.chmod(0o755)
+    (tmp_path / "stalled-client.py").write_text("""import os
+from pathlib import Path
+import signal
+
+root = Path(os.environ["RUNNER_TEMP"])
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+(root / "client-pid").write_text(str(os.getpid()))
+os.kill(int((root / "cleanup-timer").read_text()), signal.SIGALRM)
+while True:
+    signal.pause()
+""", encoding="utf-8")
+    cleanup = shard_job()["steps"][-1]["run"]
+    with subprocess.Popen(["bash", "-e", "-c", cleanup], env=env, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pid = tmp_path / "client-pid"
+            if pid.is_file():
+                with suppress(ProcessLookupError):
+                    os.kill(int(pid.read_text()), signal.SIGKILL)
+            process.kill()
+            process.communicate()
+            raise AssertionError("Cleanup left the stalled client holding its output streams") from None
+    assert (tmp_path / "client-pid").is_file(), stderr
+    assert process.returncode == 0, stderr
+    assert "::warning::Disposable shard PostgreSQL cleanup remains unresolved" in stdout
 
 
 def test_pull_request_checks_run_the_pipeline_tests_as_a_merge_group():

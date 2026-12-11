@@ -10,7 +10,7 @@ jobs:
       actions: read
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.suite == 'unit' && 5 || 60 }}
+    timeout-minutes: ${{ inputs.suite == 'unit' && 13 || 60 }}
     env:
       TRUSTED_BOOTSTRAP: ${{ inputs.bootstrap }}
       ROTA_ALLOW_DISPOSABLE_TEST_DB: 'yes'
@@ -505,7 +505,12 @@ jobs:
         fi
         creation_settled=false
         if [ -f "$state/status" ] && [ ! -e "$state/create-in-flight" ]; then creation_settled=true; fi
-        if ! timeout --kill-after=2s 15s bash -eu -s -- "$creation_settled" <<'CLEANUP'
+        # Keep the timeout's monitored process alive after TERM so KILL reaches any stalled client in its group.
+        if ! timeout --kill-after=2s 15s bash -eu -c '
+          trap "trap \"\" TERM; exec sleep infinity" TERM
+          bash -eu -s -- "$1" <&3 3<&- &
+          wait "$!"
+        ' cleanup "$creation_settled" 3<<'CLEANUP'
         creation_settled=$1
         # An empty lookup proves absence only after creation has settled.
         attempts=5

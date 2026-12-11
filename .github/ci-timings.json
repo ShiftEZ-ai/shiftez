@@ -54,14 +54,11 @@
       }
     },
     "unit": {
-      "p95_minutes": 15.916667,
+      "measured_at": "2026-12-08",
+      "p95_minutes": 9.633333,
       "producer": ".github/workflows/ci-tests.yml#tests",
       "events": {
-        "pull_request": {"runs": 143, "first_run": 45584092024, "last_run": 45954233391, "p95_seconds": 763, "max_seconds": 871, "max_run": 45808479867, "max_job": 139871140631},
-        "merge_group": {"runs": 30, "first_run": 45919547259, "last_run": 45954850180, "p95_seconds": 796, "max_seconds": 878, "max_run": 45938015330, "max_job": 140306305145},
-        "push:main": {"runs": 13, "first_run": 45909058212, "last_run": 45944603602, "p95_seconds": 769, "max_seconds": 769, "max_run": 45923326722, "max_job": 140261951010},
-        "schedule": {"runs": 8, "first_run": 44497982877, "last_run": 45798519858, "p95_seconds": 933, "max_seconds": 933, "max_run": 44497982877, "max_job": 135498726119},
-        "workflow_dispatch": {"runs": 5, "first_run": 44145579808, "last_run": 44410556106, "p95_seconds": 955, "max_seconds": 955, "max_run": 44145579808, "max_job": 134260417163}
+        "pull_request": {"runs": 1, "first_run": 48023198511, "last_run": 48023198511, "shard_jobs": 34, "p95_seconds": 578, "max_seconds": 589, "max_run": 48023198511, "max_job": 147329580082, "cancelled_runs": 0}
       }
     }
   },

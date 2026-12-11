@@ -918,7 +918,7 @@ exec "$REAL_TIMEOUT" "$@"
     assert not (tmp_path / "container").exists()
 
 
-def test_shard_postgres_cleanup_removes_a_container_registered_after_the_client_times_out(tmp_path):
+def run_shard_postgres_late_creation(tmp_path, register_at_lookup):
     release = tmp_path / "blocked-client"
     os.mkfifo(release)
     start, wait, env = shard_postgres_harness(tmp_path, """
@@ -929,9 +929,12 @@ case "$1" in
        read -r never < "$RUNNER_TEMP/blocked-client" ;;
   container)
     printf '%s\\n' "$@" > "$RUNNER_TEMP/list-args"
-    if [ -f "$RUNNER_TEMP/pending-create" ]; then
+    lookup=$(cat "$RUNNER_TEMP/lookup-count")
+    lookup=$((lookup + 1))
+    printf '%s\\n' "$lookup" > "$RUNNER_TEMP/lookup-count"
+    if [ "$lookup" = "$REGISTER_AT_LOOKUP" ] && [ -f "$RUNNER_TEMP/pending-create" ]; then
       [ "$(cat "$RUNNER_TEMP/ci-postgres/status")" = 124 ]
-      # The first lookup saw no container. The engine completes the pending create afterwards.
+      # This lookup saw no container. The engine completes the pending create afterwards.
       mv "$RUNNER_TEMP/pending-create" "$RUNNER_TEMP/late-container"
     elif [ -f "$RUNNER_TEMP/late-container" ]; then
       echo synthetic-container
@@ -941,6 +944,8 @@ case "$1" in
   *) exit 2 ;;
 esac
 """)
+    (tmp_path / "lookup-count").write_text("0\n", encoding="utf-8")
+    env["REGISTER_AT_LOOKUP"] = str(register_at_lookup)
     env["REAL_TIMEOUT"] = shutil.which("timeout")
     timeout = tmp_path / "bin/timeout"
     timeout.write_text("""#!/bin/bash
@@ -950,6 +955,10 @@ fi
 exec "$REAL_TIMEOUT" "$@"
 """, encoding="utf-8")
     timeout.chmod(0o755)
+    # The stand-in advances on lookups, so cleanup's retry delay need not elapse in this test.
+    sleep = tmp_path / "bin/sleep"
+    sleep.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    sleep.chmod(0o755)
     with os.fdopen(os.open(release, os.O_RDWR), "r"):
         subprocess.run(["bash", "-e", "-c", start], env=env, check=True, timeout=5)
         result = subprocess.run(["bash", "-e", "-c", wait], env=env, capture_output=True, text=True, timeout=5)
@@ -957,11 +966,23 @@ exec "$REAL_TIMEOUT" "$@"
         assert not (tmp_path / "env").exists()
         cleanup = shard_job()["steps"][-1]["run"]
         result = subprocess.run(["bash", "-e", "-c", cleanup], env=env, capture_output=True, text=True, timeout=20)
-    assert result.returncode == 0 and result.stdout == "", result.stdout + result.stderr
-    assert not (tmp_path / "late-container").exists(), "the engine registered a container after the first cleanup lookup"
+    assert result.returncode == 0, result.stdout + result.stderr
     args = (tmp_path / "list-args").read_text().splitlines()
     assert f"name=^/{env['CI_POSTGRES_NAME']}$" in args and f"label={env['CI_POSTGRES_LABEL']}" in args
+    return result.stdout
+
+
+def test_shard_postgres_cleanup_removes_a_container_registered_after_the_client_times_out(tmp_path):
+    assert run_shard_postgres_late_creation(tmp_path, register_at_lookup=1) == ""
+    assert not (tmp_path / "late-container").exists(), "the engine registered a container after the first cleanup lookup"
     assert (tmp_path / "remove-args").read_text().splitlines() == ["rm", "--force", "--volumes", "synthetic-container"]
+
+
+def test_shard_postgres_cleanup_warns_when_creation_outlasts_the_final_lookup(tmp_path):
+    output = run_shard_postgres_late_creation(tmp_path, register_at_lookup=5)
+    assert (tmp_path / "lookup-count").read_text().strip() == "5"
+    assert (tmp_path / "late-container").exists() and not (tmp_path / "remove-args").exists()
+    assert "::warning::Disposable shard PostgreSQL cleanup remains unresolved" in output
 
 
 @pytest.mark.parametrize("corrupt", [False, True])

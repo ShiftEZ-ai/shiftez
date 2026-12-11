@@ -211,14 +211,18 @@ jobs:
         state="$RUNNER_TEMP/ci-postgres"
         mkdir -p "$state"
         ( status=0
-          timeout --kill-after=2s "${CI_POSTGRES_STARTUP_SECONDS}s" bash -eu <<'POSTGRES' > "$state/env" || status=$?
+          timeout --kill-after=2s "${CI_POSTGRES_STARTUP_SECONDS}s" bash -eu -s -- "$state" <<'POSTGRES' > "$state/env" || status=$?
+          state=$1
           # Keep a cold pull from leaving a container creation request in flight if the deadline expires.
           docker image inspect "$CI_POSTGRES_IMAGE" > /dev/null 2>&1 || docker pull --quiet "$CI_POSTGRES_IMAGE" >&2
+          # A client-side deadline does not cancel creation in the engine.
+          touch "$state/create-in-flight"
           container=$(docker run --detach --name "$CI_POSTGRES_NAME" --pull=never \
             --label "$CI_POSTGRES_LABEL" \
             --env POSTGRES_DB --env POSTGRES_USER --env POSTGRES_PASSWORD \
             --tmpfs /var/lib/postgresql/data --publish 127.0.0.1::5432/tcp \
             "$CI_POSTGRES_IMAGE")
+          rm "$state/create-in-flight"
           binding=$(docker port "$container" 5432/tcp)
           [[ "$binding" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
           port=${BASH_REMATCH[1]}
@@ -499,17 +503,19 @@ jobs:
           echo '::warning::Disposable shard PostgreSQL starter did not settle. The hosted runner will discard the VM.'
           exit 0
         fi
-        status=
-        if [ -f "$state/status" ]; then read -r status < "$state/status"; fi
-        if ! timeout --kill-after=2s 15s bash -eu -s -- "$status" <<'CLEANUP'
-        # After a failed start the engine can register the container after the client has exited.
+        creation_settled=false
+        if [ -f "$state/status" ] && [ ! -e "$state/create-in-flight" ]; then creation_settled=true; fi
+        if ! timeout --kill-after=2s 15s bash -eu -s -- "$creation_settled" <<'CLEANUP'
+        creation_settled=$1
+        # An empty lookup proves absence only after creation has settled.
         attempts=5
         for ((attempt = 1; attempt <= attempts; attempt++)); do
           if container=$(docker container ls --all --quiet --no-trunc \
               --filter "name=^/${CI_POSTGRES_NAME}$" --filter "label=$CI_POSTGRES_LABEL"); then
             if [ -n "$container" ]; then
+              creation_settled=true
               if docker rm --force --volumes "$container"; then exit 0; fi
-            elif [ "$1" = 0 ] || [ "$attempt" = "$attempts" ]; then
+            elif [ "$creation_settled" = true ]; then
               exit 0
             fi
           fi
@@ -518,7 +524,7 @@ jobs:
         exit 1
         CLEANUP
         then
-          echo '::warning::Disposable shard PostgreSQL cleanup failed or timed out. The hosted runner will discard the VM.'
+          echo '::warning::Disposable shard PostgreSQL cleanup remains unresolved. The hosted runner will discard the VM.'
         fi
 'on':
   workflow_call:

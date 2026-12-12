@@ -151,9 +151,10 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - `ci.yml` plans and checks each run, calls `ci-tests.yml` for unit and browser shards, and reports the verdict.
   Each shard manages its disposable PostgreSQL container with bounded startup and teardown. A teardown failure
   after evidence upload is reported as a warning, and the hosted runner discards the VM.
-  Unit limits use the p95 of each run's slowest shard plus 25%, rounded up to whole minutes. Scheduled and
-  manually dispatched runs use the scheduled sample because full runs on the default branch collect per-test
-  coverage. Other Unit runs use the pull request sample.
+  Unit limits use the p95 of each run's slowest shard plus 25%, rounded up to whole minutes and capped at the
+  existing limit on main. Scheduled and manually dispatched runs share the higher of their two event p95s
+  because full runs on the default branch collect per-test coverage. Other Unit runs use the PR gate sample,
+  including single jobs.
   `working-policy.yml` checks protected changes, `dependency-graph.yml` submits locked dependencies,
   `push-privacy.yml` screens each branch and tag push, and `image.yml` scans, attests and publishes deployable
   images and candidate handoffs. Limits live in the workflows. The [CI timing sample](.github/ci-timings.json)

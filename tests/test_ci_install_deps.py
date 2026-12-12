@@ -765,11 +765,16 @@ def shard_job():
 def test_unit_shards_use_the_measured_timeout():
     events = json.loads((ROOT / ".github/ci-timings.json").read_bytes())["jobs"]["unit"]["events"]
     full, pr, _ = shard_timeout_minutes()
-    for event, limit in (("schedule", full), ("pull_request", pr)):
+    ceilings = {}
+    for event, limit in (("schedule", full), ("workflow_dispatch", full), ("pull_request", pr)):
         maxima = sorted(events[event]["run_max_seconds"].values())
         assert maxima, event
+        assert maxima[-1] < limit * 60, event
         p95 = maxima[math.ceil(len(maxima) * 0.95) - 1]
-        assert limit == math.ceil(p95 * 1.25 / 60), event
+        ceilings[event] = math.ceil(p95 * 1.25 / 60)
+    # The protected workflow already allows 20 minutes. Measurements can only lower that bound here.
+    assert pr == min(20, ceilings["pull_request"])
+    assert full == min(20, max(ceilings["schedule"], ceilings["workflow_dispatch"]))
 
 
 def run_with_timeout_status(script, status, tmp_path, monkeypatch):

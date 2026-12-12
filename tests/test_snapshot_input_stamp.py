@@ -1370,3 +1370,236 @@ def test_currency_hint_covers_recurring_events_in_the_extended_duty_run_window(h
         current = db.get(m.Workspace, fresh['id'])
         assert snapshots.event_local_date_for_hint(db, captured, org, now=now) == '2026-10-04'
         assert snapshots.event_local_date_for_hint(db, current, org, now=now) is None
+
+
+def test_untracked_json_in_mixed_write_uses_the_persisted_mode(backend):
+    from sqlalchemy import inspect
+    h = backend
+    owner, key = other_organisation_and_department(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        before = db.get(m.Organisation, owner).input_revision
+        row = db.get(m.Department, key)
+        row.generation_defaults['mode'] = 'rebalance'
+        assert not inspect(row).modified
+        db.execute(update(m.Department).where(m.Department.id == key).values(
+            generation_defaults=row.generation_defaults, swap_open_offers=False))
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Department, key)
+        assert row.generation_defaults == {'mode': 'rebalance'} and not row.swap_open_offers
+        assert db.get(m.Organisation, owner).input_revision == before + 1
+
+
+def test_read_receipt_preserves_independent_pending_acknowledgement(backend):
+    from tests.test_announcement_receipts import notice, seen
+    from tests.test_events import input_revisions
+    h = backend
+    content = notice(h, {'roles': ['staff']}, importance='must_acknowledge')
+    key = seen(h, [content['id']])['receipts'][content['id']]['id']
+    before = input_revisions(h)
+    read = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    ack = read + timedelta(minutes=1)
+    with transaction(h.app.state.engine, write=True) as db, db.no_autoflush:
+        row = db.get(m.AnnouncementReceipt, key)
+        assert row.acknowledged_at is None
+        row.acknowledged_at = ack
+        statement = update(m.AnnouncementReceipt).where(m.AnnouncementReceipt.id == key)
+        db.execute(statement.values(read_at=read))
+        assert row.acknowledged_at == ack
+        with pytest.raises(ValueError, match='unflushed'):
+            db.execute(statement.values(acknowledged_at=read))
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.AnnouncementReceipt, key)
+        assert row.read_at.replace(tzinfo=timezone.utc) == read
+        assert row.acknowledged_at.replace(tzinfo=timezone.utc) == ack
+    assert input_revisions(h) == before
+
+
+@pytest.mark.parametrize('core', [False, True])
+@pytest.mark.parametrize('option', [False, True])
+@pytest.mark.parametrize('conflict', [False, True])
+def test_batch_preserves_pending_work_until_flush(backend, core, option, conflict):
+    from contextlib import nullcontext
+    h = backend
+    owner, key = other_organisation_and_department(h)
+    first = h.seed['department_id']
+    mode = {'mode': 'rebalance'}
+    table = m.Department.__table__
+    target = 'target' if core else 'id'
+    statement = update(table).where(table.c.id == bindparam(target)) if core else update(m.Department)
+    statement = statement.values(swap_open_offers=False)
+    rows = [{target: ident, 'generation_defaults': {}} for ident in (first, key)]
+    with transaction(h.app.state.engine, write=True) as db:
+        before = db.get(m.Organisation, owner).input_revision
+        row = db.get(m.Department, key)
+        row.display_settings = {'zoom': 2}
+        if conflict:
+            row.generation_defaults = mode
+        with nullcontext() if option else db.no_autoflush:
+            with pytest.raises(ValueError, match='unflushed') if conflict else nullcontext():
+                db.execute(statement, rows, execution_options={'autoflush': False} if option else {})
+        with db.no_autoflush:
+            assert db.execute(select(table.c.generation_defaults, table.c.display_settings)
+                              .where(table.c.id == key)).one() == ({}, {})
+            assert row.display_settings == {'zoom': 2}
+            assert db.get(m.Organisation, owner).input_revision == before
+    with transaction(h.app.state.engine) as db:
+        assert all(db.get(m.Department, ident).swap_open_offers is conflict for ident in (first, key))
+        row = db.get(m.Department, key)
+        assert row.display_settings == {'zoom': 2} and row.generation_defaults == (mode if conflict else {})
+        assert db.get(m.Organisation, owner).input_revision == before + conflict
+
+
+@pytest.mark.parametrize('override', [False, True])
+def test_update_applies_loader_criteria_inside_subquery(backend, override):
+    from sqlalchemy.orm import with_loader_criteria
+    h = backend
+    other, key = other_organisation_and_department(h)
+    own = h.seed['organisation_id']
+    calls = []
+
+    def excluded():
+        calls.append(own)
+        return own
+
+    option = with_loader_criteria(m.Organisation, m.Organisation.id == bindparam('excluded', callable_=excluded))
+    statement = update(m.Department).where(m.Department.organisation_id.not_in(
+        select(m.Organisation.id))).options(option).values(generation_defaults={'mode': 'rebalance'}, swap_open_offers=False)
+    with transaction(h.app.state.engine, write=True) as db:
+        owners = [db.get(m.Organisation, ident) for ident in (own, other)]
+        before = [org.input_revision for org in owners]
+        rows = [db.get(m.Department, ident) for ident in (h.seed['department_id'], key)]
+        assert db.execute(statement, {'excluded': other} if override else {}).rowcount == 1
+        assert calls == ([] if override else [own])
+        assert [row.swap_open_offers for row in rows] == [not override, override]
+    with transaction(h.app.state.engine) as db:
+        for index, ident in enumerate((own, other)):
+            matched = index != int(override)
+            assert db.get(m.Organisation, ident).input_revision == before[index] + matched
+            row = db.get(m.Department, (h.seed['department_id'], key)[index])
+            assert row.swap_open_offers is not matched
+            if matched:
+                assert row.generation_defaults == {'mode': 'rebalance'}
+
+
+@pytest.mark.parametrize('zero', [False, True])
+def test_literal_update_only_synchronises_stored_matches(backend, zero):
+    h = backend
+    other, key = other_organisation_and_department(h)
+    own = h.seed['organisation_id']
+    mode = {'mode': 'rebalance'}
+    with transaction(h.app.state.engine, write=True) as db, db.no_autoflush:
+        before = [db.get(m.Organisation, ident).input_revision for ident in (own, other)]
+        first = db.get(m.Department, h.seed['department_id'])
+        second = db.get(m.Department, key)
+        original = second.name
+        second.name = 'No stored match' if zero else first.name
+        if zero:
+            second.generation_defaults = mode
+        result = db.execute(update(m.Department).where(m.Department.name == second.name).values(
+            generation_defaults={} if zero else mode, swap_open_offers=False))
+        assert result.rowcount == int(not zero)
+        assert first.swap_open_offers is zero
+        assert second.swap_open_offers and second.generation_defaults == (mode if zero else {})
+        second.name = original
+        if not zero:
+            second.generation_defaults, second.swap_open_offers = mode, False
+    with transaction(h.app.state.engine) as db:
+        second = db.get(m.Department, key)
+        assert second.generation_defaults == mode and second.swap_open_offers is zero
+        assert db.get(m.Organisation, other).input_revision == before[1] + 1
+        assert db.get(m.Organisation, own).input_revision == before[0] + (not zero)
+
+
+@pytest.mark.parametrize('composite', [False, True])
+def test_large_snapshot_batch_bounds_primary_key_reads(backend, composite):
+    from sqlalchemy import event as sql_event
+    h = backend
+    engine = h.app.state.engine
+    owner, department = h.seed['organisation_id'], h.seed['department_id']
+    count = 1200
+    if composite:
+        publication = h.publish(h.shift(h.workspace())['workspace'])['publication_id']
+        keys = [dict(publication_id=publication, person_id=h.seed['people'][0], metric=f'case-{i}') for i in range(count)]
+        model, column = m.WishLedger, m.WishLedger.value
+        start = datetime(2026, 10, 1).date()
+        rows = [model(**key, department_id=department, period_start=start, period_end=start + timedelta(days=31),
+                      value=1) for key in keys]
+    else:
+        keys = [dict(id=m.uid()) for _ in range(count)]
+        model, column = m.Department, m.Department.catalogue_revision
+        rows = [model(**key, organisation_id=owner, name=f'Unit {i}') for i, key in enumerate(keys)]
+    with transaction(engine, write=True) as db:
+        db.add_all(rows)
+    reads = []
+
+    def observe(_conn, _cursor, statement, parameters, _context, _many):
+        if statement.lstrip().startswith('SELECT') and model.__tablename__ in statement:
+            reads.append(len(parameters))
+
+    with transaction(engine, write=True) as db:
+        before = db.get(m.Organisation, owner).input_revision
+        connection = db.connection()
+        sql_event.listen(connection, 'before_cursor_execute', observe)
+        try:
+            db.execute(update(model).values({column: 2}), list(reversed(keys)))
+        finally:
+            sql_event.remove(connection, 'before_cursor_execute', observe)
+        assert reads and len(reads) <= 5 and max(reads) <= 999
+    with transaction(engine) as db:
+        assert db.get(m.Organisation, owner).input_revision == before + composite
+        saved = db.scalars(select(column).where(
+            model.metric.like('case-%') if composite else model.name.like('Unit %'))).all()
+        assert len(saved) == count and set(saved) == {2}
+
+
+@pytest.mark.parametrize('release', [False, True])
+def test_deferred_entity_after_full_rollback_cannot_lose_next_edit(backend, release):
+    h = backend
+    owner, key = other_organisation_and_department(h)
+    mode = {'mode': 'rebalance'}
+    with transaction(h.app.state.engine, write=True) as db:
+        before = db.get(m.Organisation, owner).input_revision
+        if release:
+            point = db.begin_nested()
+        result = db.execute(update(m.Department).where(m.Department.id == key).values(
+            generation_defaults=mode, swap_open_offers=False).returning(m.Department))
+        if release:
+            point.commit()
+        db.rollback()
+        row = result.scalar_one()
+        assert row is db.get(m.Department, key)
+        assert row.generation_defaults == {} and row.swap_open_offers
+        row.generation_defaults, row.swap_open_offers = mode, False
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Department, key)
+        assert row.generation_defaults == mode and not row.swap_open_offers
+        assert db.get(m.Organisation, owner).input_revision == before + 1
+
+
+def test_released_savepoints_keep_only_active_rollback_state(backend):
+    h = backend
+    owner, key = other_organisation_and_department(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        org = db.get(m.Organisation, owner)
+        before = org.input_revision
+        row = db.get(m.Department, key)
+        outer = db.begin_nested()
+        for _ in range(20):
+            with db.begin_nested():
+                db.execute(update(m.Department), [{'id': ident, 'generation_defaults': {'mode': 'rebalance'}}
+                                                  for ident in (key, h.seed['department_id'])])
+            assert list(db.info['_snapshot_input_revisions']['savepoints']) == [outer]
+        assert row.generation_defaults == {'mode': 'rebalance'} and org.input_revision == before + 1
+        outer.rollback()
+        assert row.generation_defaults == {} and org.input_revision == before
+        assert not db.info['_snapshot_input_revisions']['savepoints']
+
+
+def test_scalar_returning_remains_readable_after_savepoint_release(backend):
+    h = backend
+    key = h.seed['department_id']
+    with transaction(h.app.state.engine, write=True) as db:
+        with db.begin_nested():
+            result = db.execute(update(m.Department).where(m.Department.id == key).values(
+                swap_open_offers=False).returning(m.Department.id, m.Department.swap_open_offers))
+        assert result.one() == (key, False)

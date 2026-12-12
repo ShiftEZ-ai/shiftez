@@ -54,11 +54,22 @@
       }
     },
     "unit": {
-      "measured_at": "2026-12-08",
-      "p95_minutes": 9.633333,
+      "measured_at": "2026-12-12",
+      "p95_minutes": 17.066667,
       "producer": ".github/workflows/ci-tests.yml#tests",
       "events": {
-        "pull_request": {"runs": 1, "first_run": 48023198511, "last_run": 48023198511, "shard_jobs": 34, "p95_seconds": 578, "max_seconds": 589, "max_run": 48023198511, "max_job": 147329580082, "cancelled_runs": 0}
+        "pull_request": {
+          "runs": 1, "first_run": 48023198511, "last_run": 48023198511, "shard_jobs": 34,
+          "run_max_seconds": {"48023198511": 589},
+          "p95_seconds": 589, "timeout_minutes": 13,
+          "max_seconds": 589, "max_run": 48023198511, "max_job": 147329580082, "cancelled_runs": 0
+        },
+        "schedule": {
+          "runs": 3, "first_run": 48317047736, "last_run": 48834571562, "shard_jobs": 102,
+          "run_max_seconds": {"48317047736": 946, "48588145464": 1024, "48834571562": 997},
+          "p95_seconds": 1024, "timeout_minutes": 22,
+          "max_seconds": 1024, "max_run": 48588145464, "max_job": 149301264934, "cancelled_runs": 0
+        }
       }
     }
   },

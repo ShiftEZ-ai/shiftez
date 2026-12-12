@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -631,19 +632,28 @@ def install_budget():
     return int(match[1]), int(match[2])
 
 
+def shard_timeout_minutes():
+    limits = re.fullmatch(
+        r"\$\{\{ inputs\.suite == 'unit' && \(\(github\.event_name == 'schedule' \|\| "
+        r"github\.event_name == 'workflow_dispatch'\) && (\d+) \|\| (\d+)\) \|\| (\d+) \}\}",
+        shard_job()["timeout-minutes"],
+    )
+    assert limits
+    return tuple(map(int, limits.groups()))
+
+
 def test_every_browser_install_attempt_and_a_p95_shard_fit_the_job_limit():
     # Issue 1458: a fallback install that uses every attempt to its bound, each with its kill allowance, must still
     # leave the slowest measured p95 browser shard time to run its tests and upload evidence inside the job limit.
     # Configuration arithmetic only: every operand is a configured bound or the committed sample, never a clock.
     attempts, attempt_bound = install_budget()
     kill_after = int(re.search(r'timeout --kill-after=(\d+) "\$attempt_seconds"', install_script())[1])
-    job = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]["tests"]
-    limit = re.fullmatch(r"\$\{\{ inputs\.suite == 'unit' && \d+ \|\| (\d+) \}\}", job["timeout-minutes"])
+    _, _, browser_limit = shard_timeout_minutes()
     sample = json.loads((ROOT / ".github/ci-timings.json").read_text(encoding="utf-8"))["jobs"]["browser"]
     shard_p95 = max(event["p95_seconds"] for event in sample["events"].values())
-    assert limit and attempts >= 1 and attempt_bound > 0
+    assert attempts >= 1 and attempt_bound > 0
     install_worst_case = attempts * (attempt_bound + kill_after)
-    assert install_worst_case + shard_p95 <= int(limit[1]) * 60
+    assert install_worst_case + shard_p95 <= browser_limit * 60
 
 
 def run_browser_install(tmp_path, *, image="matching", with_debs=True, dpkg_status=0):
@@ -752,7 +762,10 @@ def shard_job():
 
 
 def test_unit_shards_use_the_measured_timeout():
-    assert re.fullmatch(r"\$\{\{ inputs\.suite == 'unit' && 13 \|\| \d+ \}\}", shard_job()["timeout-minutes"])
+    events = json.loads((ROOT / ".github/ci-timings.json").read_bytes())["jobs"]["unit"]["events"]
+    full, pr, _ = shard_timeout_minutes()
+    assert full == events["schedule"]["timeout_minutes"]
+    assert pr == events["pull_request"]["timeout_minutes"]
 
 
 def run_with_timeout_status(script, status, tmp_path, monkeypatch):
@@ -861,7 +874,7 @@ esac
         ]
 
 
-@pytest.mark.parametrize("failure, expected_status", [("bundle", "0"), ("readiness", "124")])
+@pytest.mark.parametrize("failure, expected_status", [("bundle", "0"), ("readiness", "137")])
 def test_shard_postgres_cleanup_waits_for_startup_to_settle(tmp_path, failure, expected_status):
     steps = {step.get("name"): step for step in shard_job()["steps"]}
     release = tmp_path / "release-pull"
@@ -935,7 +948,7 @@ case "$1" in
     lookup=$((lookup + 1))
     printf '%s\\n' "$lookup" > "$RUNNER_TEMP/lookup-count"
     if [ "$lookup" = "$REGISTER_AT_LOOKUP" ] && [ -f "$RUNNER_TEMP/pending-create" ]; then
-      [ "$(cat "$RUNNER_TEMP/ci-postgres/status")" = 124 ]
+      [ "$(cat "$RUNNER_TEMP/ci-postgres/status")" = 137 ]
       # This lookup saw no container. The engine completes the pending create afterwards.
       mv "$RUNNER_TEMP/pending-create" "$RUNNER_TEMP/late-container"
     elif [ -f "$RUNNER_TEMP/late-container" ]; then
@@ -959,7 +972,8 @@ exec "$REAL_TIMEOUT" "$@"
     timeout.chmod(0o755)
     # The stand-in advances on lookups, so cleanup's retry delay need not elapse in this test.
     sleep = tmp_path / "bin/sleep"
-    sleep.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    env["REAL_SLEEP"] = shutil.which("sleep")
+    sleep.write_text('#!/bin/sh\n[ "$1" = 2 ] || exec "$REAL_SLEEP" "$@"\n', encoding="utf-8")
     sleep.chmod(0o755)
     with os.fdopen(os.open(release, os.O_RDWR), "r"):
         subprocess.run(["bash", "-e", "-c", start], env=env, check=True, timeout=5)
@@ -1060,28 +1074,31 @@ def test_shard_postgres_cleanup_is_bounded_and_preserves_the_result(tmp_path, mo
 
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setenv("CI_POSTGRES_NAME", job["env"]["CI_POSTGRES_NAME"])
+    monkeypatch.setenv("CI_POSTGRES_SUPERVISOR", job["env"]["CI_POSTGRES_SUPERVISOR"])
     result = run_with_timeout_status(cleanup["run"], cleanup_status, tmp_path, monkeypatch)
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[:5] == ["--kill-after=2s", "15s", "bash", "-eu", "-c"]
     assert ("::warning::" in result.stdout) == (cleanup_status != 0)
 
 
-@pytest.mark.parametrize("operation", ["container", "rm"])
-def test_shard_postgres_cleanup_kills_a_stalled_client(tmp_path, operation):
-    _, _, env = shard_postgres_harness(tmp_path, """
+def stalled_postgres_client(tmp_path, operation, timer):
+    start, wait, env = shard_postgres_harness(tmp_path, """
 if [ "$1" = "$STALL_OPERATION" ]; then
   exec "$TEST_PYTHON" -I "$RUNNER_TEMP/stalled-client.py"
 fi
-test "$1" = container
-echo synthetic-container
+case "$1" in
+  image) test "$STALL_OPERATION" != pull ;;
+  run|container) echo synthetic-container ;;
+  port) echo 127.0.0.1:54321 ;;
+  *) exit 2 ;;
+esac
 """)
-    env.update(STALL_OPERATION=operation, TEST_PYTHON=sys.executable, REAL_TIMEOUT=shutil.which("timeout"))
+    env.update(STALL_OPERATION=operation, TEST_PYTHON=sys.executable, REAL_TIMEOUT=shutil.which("timeout"),
+               STALL_TIMER=timer)
     timeout = tmp_path / "bin/timeout"
     timeout.write_text("""#!/bin/bash
-if [ "$1" = --kill-after=2s ] && [ "$2" = 15s ]; then
-  echo "$$" > "$RUNNER_TEMP/cleanup-timer"
-  shift 2
-  exec "$REAL_TIMEOUT" --kill-after=0.2s 15s "$@"
+if [ "$1" = --kill-after=2s ] && [ "$2" = "$STALL_TIMER" ]; then
+  echo "$$" > "$RUNNER_TEMP/client-timer"
 fi
 exec "$REAL_TIMEOUT" "$@"
 """, encoding="utf-8")
@@ -1093,10 +1110,40 @@ import signal
 root = Path(os.environ["RUNNER_TEMP"])
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 (root / "client-pid").write_text(str(os.getpid()))
-os.kill(int((root / "cleanup-timer").read_text()), signal.SIGALRM)
+os.kill(int((root / "client-timer").read_text()), signal.SIGALRM)
 while True:
     signal.pause()
 """, encoding="utf-8")
+    return start, wait, env
+
+
+@pytest.mark.parametrize("operation", ["pull", "run", "exec"])
+def test_shard_postgres_startup_kills_a_stalled_client(tmp_path, operation):
+    timer = shard_job()["env"]["CI_POSTGRES_STARTUP_SECONDS"] + "s"
+    start, wait, env = stalled_postgres_client(tmp_path, operation, timer)
+    pid = tmp_path / "client-pid"
+    try:
+        subprocess.run(["bash", "-e", "-c", start], env=env, check=True, timeout=5)
+        result = subprocess.run(["bash", "-e", "-c", wait], env=env, capture_output=True, text=True, timeout=5)
+        assert result.returncode == 1 and "failed to become ready" in result.stdout
+        assert (tmp_path / "ci-postgres/status").read_text().strip() != "0"
+        # Startup redirects both streams. A pidfd also detects exit before the runner reaps an orphan.
+        with suppress(ProcessLookupError):
+            fd = os.pidfd_open(int(pid.read_text()))
+            try:
+                assert select.select([fd], [], [], 0)[0], f"{operation} client survived the startup deadline"
+            finally:
+                os.close(fd)
+    except BaseException:
+        if pid.exists():
+            with suppress(ProcessLookupError):
+                os.kill(int(pid.read_text()), signal.SIGKILL)
+        raise
+
+
+@pytest.mark.parametrize("operation", ["container", "rm"])
+def test_shard_postgres_cleanup_kills_a_stalled_client(tmp_path, operation):
+    _, _, env = stalled_postgres_client(tmp_path, operation, "15s")
     cleanup = shard_job()["steps"][-1]["run"]
     with subprocess.Popen(["bash", "-e", "-c", cleanup], env=env, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, text=True) as process:

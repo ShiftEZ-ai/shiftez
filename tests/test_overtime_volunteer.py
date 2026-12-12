@@ -485,6 +485,91 @@ def test_an_approved_offer_does_not_survive_retirement_of_its_required_cap(h):
     assert settings_for(h, workspace) is False
 
 
+def test_partial_minimum_cannot_reopen_overtime_after_cap_retirement(h):
+    person, other = h.seed["people"][:2]
+    _, cap = offer_rule(h)
+    h.policy({"kind": "max_hours", "hours": 1, "window": "week", "include_overtime": False})
+    minimum = h.policy({"kind": "block_quota", "starts_on": "2026-10-04", "ends_on": "2026-10-18",
+                        "metric": "duties", "comparison": "minimum", "amount": 2, "window_alignment": "rolling",
+                        "proration_basis": "eligible_duty_days"}, {"person_id": other})
+    decide(h, offer(h)["record"])
+    draft = h.shift(h.workspace(), start="2026-10-05T08:00:00+02:00",
+                    end="2026-10-05T12:00:00+02:00", people=[])["workspace"]
+
+    def candidate():
+        data = h.snapshot(draft)
+        data["people"] = {p: data["people"][p] for p in (person, other)}
+        data["eligibilities"] = [row for row in data["eligibilities"] if row["person_id"] != other]
+        requirements = [{"from_minute": 0, "minimum": 0, "target": 1, "maximum": 1,
+                         "capabilities": [], "distinct_capability_seats": False}]
+        data["types"][h.seed["type"]]["definition"]["requirements"] = requirements
+        for shift in data["shifts"]:
+            shift["type_snapshot"]["definition"]["requirements"] = copy.deepcopy(requirements)
+        return data
+
+    def bounds(checked, with_minimum, actual):
+        assert checked["quota_report"]["complete"]
+        rows = {r["policy_id"]: (r["amount"], r["severity"], r["status"], r["actual"])
+                for r in checked["quota_report"]["rows"]}
+        expected = {cap["id"]: (2, "mandatory", "met", actual)}
+        if with_minimum:
+            expected[minimum["id"]] = (0, "mandatory", "met", 0)
+        assert rows == expected
+
+    def proposals(data, permitted, with_minimum=True):
+        before = copy.deepcopy(data)
+        bounds(evaluate(data), with_minimum, 0)
+        for engine in (greedy, solver):
+            result = engine(data, 5)
+            if engine is solver:
+                assert result["status"] == "candidate_feasible", result
+                bounds(result["validation"], with_minimum, int(permitted))
+            added = [r["participant"] for r in result["additions"]]
+            assert [(p["person_id"], p["overtime"]) for p in added] == ([(person, True)] if permitted else [])
+        assert data == before
+
+    proposals(candidate(), True)
+    h.command("approver", "policy.retire", {"reason": "Synthetic cap no longer in force"}, cap["id"], cap["revision"])
+    assert not settings_for(h, draft)
+    assert not settings_for(h, h.workspace(name="Synthetic later rota"))
+    data = candidate()
+    proposals(data, False)
+    proposals({**data, "policies": [p for p in data["policies"] if p["id"] != minimum["id"]]}, False, False)
+
+    missing = copy.deepcopy(data)
+    next(p for p in missing["policies"] if p["id"] == minimum["id"])["definition"]["rule"].update(
+        proration_weekdays=[6])
+    checked = evaluate(missing)
+    assert not checked["quota_report"]["complete"]
+    assert "QUOTA_PRORATION_UNRESOLVED" in {f["code"] for f in checked["findings"]}
+    result = solver(missing, 5)
+    assert result["status"] == "invalid_inputs" and not result.get("additions")
+    assert "QUOTA_PRORATION_UNRESOLVED" in {f["code"] for f in result["issues"]}
+
+
+def test_extra_cover_preparation_stops_at_cap_retirement(h):
+    from packages.domain.solver_resume import compress_state
+    from tests.test_overtime_extra_cover import _late_extra_cover_draft
+    from tests.test_solver_search_budget import store_checkpoints
+
+    cap = h.policy({"kind": "block_quota", "starts_on": "2026-10-04", "ends_on": "2026-10-18",
+                    "metric": "duties", "comparison": "maximum", "amount": 2, "overtime": "only"})
+    draft, person = _late_extra_cover_draft(h, offer={"required_policy_ids": [cap["id"]]})
+    data = h.snapshot(draft)
+    saved = []
+    first = solver(data, 5, deterministic=True, checkpoint=store_checkpoints(saved))
+    assert [r["participant"]["person_id"] for r in first["additions"]] == [person]
+    h.command("approver", "policy.retire", {"reason": "End synthetic permission"}, cap["id"], cap["revision"])
+    withdrawn = h.snapshot(draft)
+    assert greedy(withdrawn, 5)["additions"] == []
+    updated = []
+    after = solver(withdrawn, 5, deterministic=True, resume_state=compress_state(saved[0]),
+                   checkpoint=store_checkpoints(updated))
+    assert not after.get("preparation_reused") and after["additions"] == []
+    same = solver(withdrawn, 5, deterministic=True, resume_state=compress_state(updated[0]))
+    assert same["preparation_reused"] and same["additions"] == []
+
+
 def test_weekly_offer_grants_only_its_dates_and_full_time_window(h):
     offer_rule(h)
     row = offer(h, dates=[], weekdays=[0, 2], start_time="08:00", end_time="12:00")["record"]
@@ -1075,3 +1160,22 @@ def test_both_engines_use_overtime_only_on_approved_offered_dates(h, generate, i
     scheduled = candidate()
     next(shift for shift in scheduled["shifts"] if shift["id"] == addition["shift_id"])["participants"].append(addition["participant"])
     assert evaluate(scheduled)["error_count"] == 0
+
+
+def test_overtime_source_survives_conversion_and_undo_on_captured_and_new_drafts(h):
+    from tests.test_overtime_offered_api import offer as personal_offer
+    from tests.test_rule_catalogue_v2_api import proposed
+
+    person = h.seed["people"][0]
+    cap = h.policy({"kind": "block_quota", "starts_on": "2026-10-01", "ends_on": "2026-11-01",
+                    "metric": "scheduled_hours", "comparison": "maximum", "amount": 40})
+    personal_offer(h, person, "2026-10-05", "2026-10-06", "08:00", "16:00", required_policy_ids=[cap["id"]])
+    conversion = proposed(h)
+    active = h.command("approver", "rule.catalogue.activate", {"reason": REASON},
+                       conversion["id"], conversion["revision"])["record"]
+    draft = h.workspace()
+    assert settings_for(h, draft)
+    h.command("approver", "rule.catalogue.undo", {"reason": "Restore synthetic source"},
+              active["id"], active["revision"])
+    assert settings_for(h, draft)
+    assert settings_for(h, h.workspace(name="Synthetic draft after undo"))

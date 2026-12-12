@@ -890,12 +890,22 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 participant['team_lead'] = False
 
             choices[sid, pid], participants[sid, pid] = x, participant
-            if sid in editable and not fixed and definition.get('extra_cover', False):
+            extra = definition.get('extra_cover', False)
+            editable_offer = sid in editable and not fixed and (extra or has_overtime)
+            ordinary_role = editable_offer and allocation_overtime_allowed(
+                data, shift, pid, participant={**participant, 'team_lead': False})
+            needs_lead = (editable_offer and not ordinary_role and (may_lead or was_lead)
+                          and allocation_overtime_allowed(data, shift, pid, participant={**participant, 'team_lead': True}))
+            if editable_offer and extra:
+                if not ordinary_role:
+                    model.add(x <= (lead_terms[sid, pid] if needs_lead else 0))
                 overtime_choices[sid, pid] = x
                 by_person[pid].append((shift, participant, aware(participant['start']), aware(participant['end']), x))
-            elif sid in editable and not fixed and has_overtime and allocation_overtime_allowed(data, shift, pid):
+            elif ordinary_role or needs_lead:
                 regular, overtime = model.new_bool_var('regular'), model.new_bool_var('overtime')
                 model.add(regular + overtime == x)
+                if needs_lead:
+                    model.add(overtime <= lead_terms[sid, pid])
                 overtime_choices[sid, pid] = overtime
                 for is_overtime, choice in ((False, regular), (True, overtime)):
                     by_person[pid].append((shift, {**participant, 'overtime': is_overtime}, a, b, choice))

@@ -28,7 +28,7 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
     '_live_mandatory_recheck',
     '_legacy_shadow_rows', '_legacy_own_lines',
     '_quota_line_indices', '_quota_template_people', '_zero_max_projection',
-    '_overtime_fact', '_overtime_request', '_overtime_source', '_overtime_dates',
+    '_overtime_authority', '_overtime_fact', '_overtime_request', '_overtime_source', '_overtime_dates',
     '_source_default_only', '_source_identity', '_source_index', '_source_policy_id',
     '_solver_provenance',
     '_v2_source', '_v2_source_lines', '_v2_source_default', '_v2_row_indices',
@@ -36,7 +36,7 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
     '_v2_validation_definition', '_v2_base_variants', '_v2_base_exclusions',
 })
 # Cover compiler and validator compatibility composes with the general format version.
-_PREPARATION_SEMANTICS = {'scoped_cover_format': 2}
+_PREPARATION_SEMANTICS = {'scoped_cover_format': 2, 'overtime_authority': 1}
 
 
 # The worker's check lane and main thread pack and read checkpoints concurrently; GC state is process-wide.
@@ -121,6 +121,8 @@ def resume_key(snapshot, options, feasibility_only, diagnostic_proposal, *, lega
               if not name.startswith('_') and name not in {
                   'generation_options', 'generation_defaults', 'generation_options_overridden', 'diagnostic_proposal',
                   'continuation', 'generation_manifest'}}
+    if '_overtime_authority' in snapshot:
+        inputs['_overtime_authority'] = snapshot['_overtime_authority']
     if not legacy:
         # Currency hints trigger re-reading inputs. They are not inputs to the prepared model.
         for field, hints in (

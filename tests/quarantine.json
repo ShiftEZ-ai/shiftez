@@ -420,16 +420,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_overtime_volunteer.py::test_an_approved_offer_does_not_survive_retirement_of_its_required_cap",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-15",
-    "issue": 42,
-    "milestone": "v0.1.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_planning_groups_drafts.py::test_private_home_and_permanent_conversion_manifest_ignore_own_sandbox",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",

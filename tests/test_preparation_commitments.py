@@ -107,10 +107,10 @@ def test_allocation_preparation_filters_sessions_before_people_without_changing_
 def test_cached_preparation_keeps_uncached_deterministic_assignments(monkeypatch):
     data = snapshot(sessions=6, people=20)
     cached = cp_sat.generate(copy.deepcopy(data), 3, feasibility_only=True, deterministic=True)
-    from packages.domain.generation import allocation_settings
 
-    def uncached(view, *args):
-        return allocation_settings({key: value for key, value in view.items() if key != '_supervision_commitments'}, *args)[1]
+    def uncached(view, *args, **kwargs):
+        without_commitments = {key: value for key, value in view.items() if key != '_supervision_commitments'}
+        return generation.allocation_overtime_allowed(without_commitments, *args, **kwargs)
 
     monkeypatch.setattr(cp_sat, 'allocation_overtime_allowed', uncached)
     reference = cp_sat.generate(copy.deepcopy(data), 3, feasibility_only=True, deterministic=True)

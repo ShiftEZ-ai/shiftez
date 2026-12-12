@@ -511,6 +511,29 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
         bump_snapshot_input_revisions(session, availability, availability=True)
 
 
+def _snapshot_update_targets(execution, query, mapper, parameter_rows):
+    """Keep each UPDATE's SET values paired with the rows selected by its own predicate."""
+    session = execution.session
+    if not execution.is_executemany:
+        return [(row, parameter_rows[0]) for row in session.scalars(query, execution.parameters)]
+    if not execution.is_orm_statement:
+        # Core executemany binds the WHERE clause separately for each mapping.
+        # A SELECT cannot itself be run with executemany.
+        return [(row, params) for params in parameter_rows for row in session.scalars(query, params)]
+
+    # ORM bulk UPDATE adds a primary-key predicate implicitly, including for composite keys.
+    def identity(params):
+        return and_(*(column == params[column.key] for column in mapper.primary_key))
+
+    if execution.statement.whereclause is not None:
+        return [(row, params) for params in parameter_rows
+                for row in session.scalars(query.where(identity(params)), params)]
+    rows = session.scalars(query.where(or_(*(identity(params) for params in parameter_rows))))
+    by_key = {inspect(row).identity: row for row in rows}
+    return [(by_key[key], params) for params in parameter_rows
+            if (key := tuple(params[column.key] for column in mapper.primary_key)) in by_key]
+
+
 @event.listens_for(Session, 'do_orm_execute', retval=True)
 def stamp_snapshot_input_statement(execution):
     """Session DML bypasses before_flush; direct Connection DML is guarded in CI.
@@ -541,11 +564,26 @@ def stamp_snapshot_input_statement(execution):
         getattr(statement, '_values', None) or dict(getattr(statement, '_ordered_values', None) or ())).items()}
     parameters = execution.parameters
     parameter_rows = parameters if isinstance(parameters, list) else [parameters or {}]
-    by_id = {row['id']: row for row in parameter_rows if 'id' in row}
+    mapper = inspect(cls)
+    if execution.is_update:
+        # SQLAlchemy adds mapped execution keys to SET even with explicit .values().
+        # Other binds are inputs to expressions or predicates, not assignments.
+        set_keys = set(mapper.column_attrs.keys())
+        if execution.is_executemany:
+            if execution.is_orm_statement:
+                set_keys.difference_update(column.key for column in mapper.primary_key)
+            else:
+                # Core compiles one SET clause from the first mapping for the batch.
+                set_keys.intersection_update(parameter_rows[0])
+
     def changed_values(row_parameters):
-        return {name: row_parameters.get(value.key, value.value) if isinstance(value, BindParameter) else NO_VALUE
-                for name, value in values.items()}
-    if execution.is_update and values and set(values) <= exclusions and not (
+        changes = {name: row_parameters.get(value.key, value.value) if isinstance(value, BindParameter) else NO_VALUE
+                   for name, value in values.items()}
+        if execution.is_update:
+            changes.update((name, value) for name, value in row_parameters.items() if name in set_keys)
+        return changes
+
+    if execution.is_update and not parameters and values and set(values) <= exclusions and not (
             cls.__tablename__ == 'workspaces' and 'validation' in values):
         return
     if session.autoflush and execution.execution_options.get('autoflush', True):
@@ -569,8 +607,8 @@ def stamp_snapshot_input_statement(execution):
                         return execution.invoke_statement()
             if not rows:
                 rows = list(statement._multi_values[0]) if statement._multi_values else [{}]
-            candidates = [cls(**{name: value for name, value in {**changed_values(row), **row}.items()
-                                if name in inspect(cls).column_attrs and value is not NO_VALUE}) for row in rows]
+            targets = [(cls(**{name: value for name, value in {**changed_values(row), **row}.items()
+                              if name in mapper.column_attrs and value is not NO_VALUE}), row) for row in rows]
         else:
             scope_columns = _snapshot_input_scope_columns(cls)
             query = (select(*(getattr(cls, name) for name in sorted(scope_columns))).distinct()
@@ -588,7 +626,7 @@ def stamp_snapshot_input_statement(execution):
             if whereclause is not None:
                 query = query.where(whereclause)
             query_parameters = parameters
-            if isinstance(parameters, list):
+            if execution.is_delete and isinstance(parameters, list):
                 primary_key = inspect(cls).primary_key
                 identities = [
                     and_(*(column == row[column.key] for column in primary_key))
@@ -599,27 +637,19 @@ def stamp_snapshot_input_statement(execution):
                     query = query.where(or_(*identities))
                     query_parameters = None
             query = query.execution_options(include_withdrawn=True)
-            candidates = ([cls(**dict(row)) for row in session.execute(query, query_parameters).mappings()]
-                          if execution.is_delete else list(session.scalars(query, query_parameters)))
+            if execution.is_delete:
+                targets = [(cls(**dict(row)), {}) for row in session.execute(query, query_parameters).mappings()]
+            else:
+                targets = _snapshot_update_targets(execution, query, mapper, parameter_rows)
         loaded_deleted = ([row for row in session.identity_map.values() if isinstance(row, cls)]
                           if execution.is_delete and not execution.is_orm_statement else [])
         unresolved_ownership, updated_columns = [], {}
-        for row in candidates:
+        for row, parameters_for_row in targets:
             if _notice_receipt(row):
                 continue
-            if by_id:
-                parameters_for_row = by_id.get(getattr(row, 'id', None), parameter_rows[0])
-            else:
-                primary_key = inspect(cls).primary_key
-                parameters_for_row = next((values for values in parameter_rows
-                    if all(values.get(column.key) == getattr(row, column.key) for column in primary_key)),
-                    parameter_rows[0])
-            changes = {} if execution.is_delete else changed_values(parameters_for_row)
             if execution.is_update:
-                if not values:
-                    changes = {name: value for name, value in parameters_for_row.items()
-                               if name in inspect(cls).column_attrs and (name != 'id' or not execution.is_executemany)}
-                updated_columns[id(row)] = list(changes)
+                changes = changed_values(parameters_for_row)
+                updated_columns.setdefault(id(row), set()).update(changes)
                 changed = [name for name, value in changes.items()
                            if _snapshot_attribute_changes(row, name, getattr(row, name), value, exclusions)
                            or _wish_reservation_changes(row, name, getattr(row, name), value)]
@@ -646,7 +676,7 @@ def stamp_snapshot_input_statement(execution):
             resolved = _snapshot_input_organisation_ids(session, row, related)
             ids.update(resolved if resolved is not None else _unresolved_snapshot_input(session, row, related))
         if execution.is_update or execution.is_delete and not execution.is_orm_statement:
-            for row in loaded_deleted if execution.is_delete else candidates:
+            for row in loaded_deleted if execution.is_delete else (row for row, _params in targets):
                 if inspect(row).persistent:
                     # ORM evaluation of explicit bind parameters can also retain a stale value.
                     session.expire(row, updated_columns.get(id(row)) or None)

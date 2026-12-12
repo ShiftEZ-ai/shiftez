@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import MetaData, Table, delete, insert, select, update
+from sqlalchemy import MetaData, Table, bindparam, delete, insert, select, update
 
 from apps.api import models as m, snapshots
 from apps.api import db as database
@@ -324,6 +324,74 @@ def test_scheduling_changes_still_stamp_when_saved_with_swap_settings(backend):
             assert (org.input_revision, org.availability_revision) == (before[0] + 1, before[1]), name
 
 
+def test_mixed_settings_statement_stamps_execution_parameter_inputs(backend):
+    h = backend
+    table = m.Department.__table__
+    with transaction(h.app.state.engine, write=True) as db:
+        department = db.get(m.Department, h.seed['department_id'])
+        org = db.get(m.Organisation, department.organisation_id)
+        before = org.input_revision, org.availability_revision
+        assert department.swap_open_offers and GenerationOptions(**department.generation_defaults).mode != 'rebalance'
+        defaults = {**department.generation_defaults, 'mode': 'rebalance'}
+        db.execute(update(table).where(table.c.id == department.id).values(swap_open_offers=False),
+                   {'generation_defaults': defaults})
+        assert department.generation_defaults == defaults and department.swap_open_offers is False
+    with transaction(h.app.state.engine) as db:
+        department = db.get(m.Department, h.seed['department_id'])
+        org = db.get(m.Organisation, department.organisation_id)
+        assert department.generation_defaults == defaults and department.swap_open_offers is False
+        assert (org.input_revision, org.availability_revision) == (before[0] + 1, before[1])
+
+
+def test_settings_statement_distinguishes_predicates_and_runtime_options_from_inputs(backend):
+    h = backend
+    table = m.Department.__table__
+    with transaction(h.app.state.engine, write=True) as db:
+        department = db.get(m.Department, h.seed['department_id'])
+        org = db.get(m.Organisation, department.organisation_id)
+        before = org.input_revision, org.availability_revision
+        target = update(table).where(table.c.id == bindparam('target_id'))
+        params = {'target_id': department.id}
+        db.execute(target.values(swap_open_offers=False), params)
+        assert db.scalar(select(table.c.swap_open_offers).where(table.c.id == department.id)) is False
+        assert (org.input_revision, org.availability_revision) == before
+        runtime = {**department.generation_defaults, 'search_minutes': 3}
+        db.execute(target.values(generation_defaults=bindparam('defaults')), {**params, 'defaults': runtime})
+        assert department.generation_defaults == runtime
+        assert (org.input_revision, org.availability_revision) == before
+        days = department.event_horizon_days + 1
+        db.execute(target.values(generation_defaults=bindparam('defaults')),
+                   {**params, 'defaults': {**runtime, 'search_minutes': 4}, 'event_horizon_days': days})
+        assert department.event_horizon_days == days and department.generation_defaults['search_minutes'] == 4
+        assert (org.input_revision, org.availability_revision) == (before[0] + 1, before[1])
+
+
+@pytest.mark.parametrize('core', [True, False])
+def test_mixed_settings_batch_stamps_only_the_organisation_with_scheduling_changes(backend, core):
+    h = backend
+    other_id, other_department = m.uid(), m.uid()
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.Organisation(id=other_id, name='Other organisation', timezone='UTC'))
+        db.add(m.Department(id=other_department, organisation_id=other_id, name='Other department'))
+    with transaction(h.app.state.engine, write=True) as db:
+        own = db.get(m.Department, h.seed['department_id'])
+        other = db.get(m.Department, other_department)
+        org, untouched = (db.get(m.Organisation, key) for key in (own.organisation_id, other_id))
+        before = org.input_revision, untouched.input_revision
+        key = 'target_id' if core else 'id'
+        statement = update(m.Department)
+        if core:
+            table = m.Department.__table__
+            statement = update(table).where(table.c.id == bindparam(key))
+        db.execute(statement.values(swap_open_offers=False), [
+            {key: other.id, 'generation_defaults': {**other.generation_defaults, 'search_minutes': 3}},
+            {key: own.id, 'generation_defaults': {**own.generation_defaults, 'mode': 'rebalance'}},
+        ])
+        assert other.swap_open_offers is False and other.generation_defaults['search_minutes'] == 3
+        assert own.swap_open_offers is False and own.generation_defaults['mode'] == 'rebalance'
+        assert (org.input_revision, untouched.input_revision) == (before[0] + 1, before[1])
+
+
 @pytest.mark.parametrize('selected_calendar', [True, False])
 @pytest.mark.parametrize('writer', ['orm', 'statement', 'core', 'bulk'])
 def test_weekend_shading_stamps_only_without_an_operating_calendar(backend, selected_calendar, writer):
@@ -422,7 +490,6 @@ def test_rollback_discards_changed_prepared_inputs_but_keeps_unchanged_ones(back
 
 @pytest.mark.parametrize('bulk', [False, True])
 def test_session_dml_uses_the_same_runtime_key_exclusions(backend, bulk):
-    from sqlalchemy import bindparam
     h = backend
     with transaction(h.app.state.engine, write=True) as db:
         org = db.get(m.Organisation, h.seed['organisation_id'])

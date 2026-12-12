@@ -31,6 +31,19 @@ class ImporterV34Tests(unittest.TestCase):
         self.plan={'schema':1,'sha':'a'*40,'tree':'b'*40,'replicas':[1,2],'smoke':False}
         self.raw=json.dumps(self.plan).encode()
 
+    def test_delivery_documents_release_and_deploy_speed_targets(self):
+        delivery = (Path(__file__).resolve().parents[1] / "DELIVERY.md").read_text(encoding="utf-8")
+        releases = delivery.split("\n## Releases\n", 1)[1].split("\n## Deploys\n", 1)[0]
+        self.assertIn("| Interval | p95 target | Start → end | Evidence |", releases)
+        for interval, target in (
+            ("Eligible LKGR SHA to candidate handoff", "≤2 min"),
+            ("Version tag to qualified RC", "≤10 min"),
+            ("Owner approval to healthy production", "≤5 min"),
+            ("Production user downtime", "≤2 min without a migration, ≤4 min with a rehearsed migration"),
+        ):
+            with self.subTest(interval=interval):
+                self.assertIn(f"| {interval} | {target} |", releases)
+
     def test_merge_group_probe_only_stops_on_confirmed_supersession(self):
         ref = "refs/heads/gh-readonly-queue/main/pr-3-" + "a" * 40
         sha = "b" * 40
@@ -880,24 +893,26 @@ class ImporterV34Tests(unittest.TestCase):
                     elif name == 'ci-tests.yml':
                         job_limit('ci.yml', 'unit')
                         events = measured['ci.yml']['unit']['events']
+                        unit_limits = {}
                         for event_name in ('pull_request', 'schedule'):
                             self.assertIn(event_name, events)
                             event = events[event_name]
+                            self.assertNotIn('timeout_minutes', event)
                             maxima = sorted(event['run_max_seconds'].values())
                             self.assertTrue(maxima, event_name)
                             self.assertEqual(len(maxima), event['runs'])
                             self.assertEqual(maxima[-1], event['max_seconds'])
                             p95 = maxima[math.ceil(len(maxima) * 0.95) - 1]
                             self.assertEqual(event['p95_seconds'], p95)
-                            limit = event['timeout_minutes']
-                            self.assertEqual(limit, math.ceil(p95 * 1.25 / 60))
+                            limit = math.ceil(p95 * 1.25 / 60)
+                            unit_limits[event_name] = limit
                             self.assertLessEqual(limit, 60)
                             self.assertLess(maxima[-1], limit * 60)
                         # The observed browser tail still needs the original cap. See DELIVERY.md.
                         self.assertEqual(job.get('timeout-minutes'), (
                             "${{ inputs.suite == 'unit' && ((github.event_name == 'schedule' || "
                             "github.event_name == 'workflow_dispatch') && "
-                            f"{events['schedule']['timeout_minutes']} || {events['pull_request']['timeout_minutes']}) || 60 "
+                            f"{unit_limits['schedule']} || {unit_limits['pull_request']}) || 60 "
                             "}}"
                         ))
                     elif name == 'ci.yml' and job_id == 'ci-gate':

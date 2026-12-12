@@ -3,6 +3,7 @@ from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 from io import BytesIO
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -764,8 +765,11 @@ def shard_job():
 def test_unit_shards_use_the_measured_timeout():
     events = json.loads((ROOT / ".github/ci-timings.json").read_bytes())["jobs"]["unit"]["events"]
     full, pr, _ = shard_timeout_minutes()
-    assert full == events["schedule"]["timeout_minutes"]
-    assert pr == events["pull_request"]["timeout_minutes"]
+    for event, limit in (("schedule", full), ("pull_request", pr)):
+        maxima = sorted(events[event]["run_max_seconds"].values())
+        assert maxima, event
+        p95 = maxima[math.ceil(len(maxima) * 0.95) - 1]
+        assert limit == math.ceil(p95 * 1.25 / 60), event
 
 
 def run_with_timeout_status(script, status, tmp_path, monkeypatch):

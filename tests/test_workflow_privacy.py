@@ -14,12 +14,15 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+
+import pytest
 import yaml
 
 HELPERS = Path(__file__).resolve().parents[1] / ".github/scripts"
 if not HELPERS.is_dir():
     HELPERS = Path(__file__).resolve().parent
 sys.path.insert(0, str(HELPERS))
+import image_promotion
 import workflow_privacy
 
 SHELL = "C:/Program Files/Git/bin/bash.exe" if os.name == "nt" else shutil.which("bash")
@@ -284,7 +287,7 @@ class DefaultBranchTests(unittest.TestCase):
             other = "main" if default == "dev" else "dev"
             for ref_type, ref_name, expected in (
                     ("branch", default, "img:dev img:dev-0123456789ab" if default else None),
-                    ("tag", "v1.2.3-rc.2", "img:v1.2.3-rc.2"), ("tag", "v1.2.3", None),
+                    ("tag", "v1.2.3-rc.2", None), ("tag", "v1.2.3", None),
                     ("branch", other, None), ("branch", "release/v1.2.3", None), ("branch", "feature", None)):
                 with self.subTest(default=default, ref=ref_type + "/" + ref_name):
                     env = {**os.environ, "REF_TYPE": ref_type, "REF_NAME": ref_name, "COMMIT": commit,
@@ -329,18 +332,14 @@ class DefaultBranchTests(unittest.TestCase):
         self.assertEqual(push["id"], "push")
         self.assertEqual(push["if"], passed)
         self.assertEqual(push["env"]["IMAGE_ID"], "${{ steps.scan.outputs.image-id }}")
-        # Candidate tags publish and attest their public image too.
         self.assertEqual(public_push["if"], passed)
-        self.assertEqual(scan["env"]["REF_TYPE"], "${{ github.ref_type }}")
-        self.assertEqual(scan["env"]["REF_NAME"], "${{ github.ref_name }}")
+        self.assertEqual(scan["env"], {"COMMIT": "${{ github.sha }}"})
         self.assertEqual(public_push["env"], {
             "IMAGE": "${{ steps.scan.outputs.public-image }}", "TAG": "${{ steps.scan.outputs.public-tag }}",
             "IMAGE_ID": "${{ steps.scan.outputs.image-id }}",
         })
-        self.assertEqual(jobs["publish"]["outputs"], {
-            "digest": "${{ steps.push.outputs.digest }}", "public-digest": "${{ steps.public_push.outputs.digest }}",
-            "public-image": "${{ steps.scan.outputs.public-image }}", "build-attempt": "${{ github.run_attempt }}",
-        })
+        self.assertNotIn("outputs", jobs["publish"])
+        self.assertEqual({step["name"] for step in (scan, push, public_push, attest)}, image_promotion.BUILD_STEPS)
         self.assertEqual(attest["if"], f"steps.{public_push['id']}.outcome == 'success'")
         self.assertRegex(attest["uses"], r"^actions/attest-build-provenance@[0-9a-f]{40}$")
         self.assertEqual(attest["with"], {
@@ -353,19 +352,17 @@ class DefaultBranchTests(unittest.TestCase):
     def test_staging_handoff_scopes_release_access_to_candidate_tags(self):
         doc = yaml.load((self.REPO / ".github/workflows/image.yml").read_text(), Loader=yaml.BaseLoader)
         handoff = doc["jobs"]["staging-handoff"]
-        self.assertEqual(handoff["needs"], "publish")
+        self.assertNotIn("needs", handoff)
         self.assertEqual(handoff["if"], (
             "github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && contains(github.ref_name, '-rc.')"
         ))
-        self.assertEqual(handoff["permissions"], {"contents": "write", "actions": "read", "security-events": "read"})
+        self.assertEqual(handoff["permissions"], {"contents": "write", "actions": "read", "security-events": "read", "packages": "write"})
         self.assertEqual(handoff["steps"][0], workflow_privacy.HOSTED_STEP)
-        self.assertEqual(handoff["steps"][1]["env"], {
+        self.assertEqual(handoff["steps"][-1]["name"], image_promotion.HANDOFF_STEP)
+        self.assertEqual(handoff["steps"][-1]["env"], {
             "GH_TOKEN": "${{ github.token }}",
             "GH_REPO": "${{ github.repository }}",
             "DEFAULT_BRANCH": "${{ github.event.repository.default_branch }}",
-            "IMAGE_REPOSITORY": "${{ needs.publish.outputs.public-image }}",
-            "DIGEST": "${{ needs.publish.outputs.public-digest }}",
-            "BUILD_ATTEMPT": "${{ needs.publish.outputs.build-attempt }}",
         })
         for job in doc["jobs"].values():
             for step in job["steps"]:
@@ -376,14 +373,17 @@ class DefaultBranchTests(unittest.TestCase):
         doc = yaml.load((self.REPO / ".github/workflows/image.yml").read_text(), Loader=yaml.BaseLoader)
         jobs = doc["jobs"]
         candidate = "contains(github.ref_name, '-rc.')"
-        self.assertEqual(jobs["publish"]["if"], f"github.ref_type != 'tag' || {candidate}")
+        self.assertEqual(jobs["publish"]["if"],
+                         "github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch")
         promotion = jobs["promote"]
         self.assertEqual(promotion["if"], f"github.ref_type == 'tag' && !{candidate}")
-        self.assertEqual(promotion["permissions"], {"contents": "read", "packages": "write"})
+        self.assertEqual(promotion["permissions"], {"contents": "read", "packages": "write", "actions": "read"})
         self.assertEqual(promotion["steps"][0], workflow_privacy.HOSTED_STEP)
         self.assertIs(promotion["steps"][0], jobs["publish"]["steps"][0])
-        self.assertEqual(promotion["steps"][1]["uses"], jobs["publish"]["steps"][-4]["uses"])
-        self.assertEqual(promotion["steps"][2]["env"], {"GH_TOKEN": "${{ github.token }}"})
+        self.assertEqual(promotion["steps"][2]["uses"], jobs["publish"]["steps"][-4]["uses"])
+        self.assertEqual(promotion["steps"][-1]["env"], {
+            "GH_TOKEN": "${{ github.token }}", "DEFAULT_BRANCH": "${{ github.event.repository.default_branch }}",
+        })
 
     def test_only_public_build_disables_install_time_bytecode(self):
         dockerfile = (self.REPO / "infra/Dockerfile").read_text(encoding="utf-8")
@@ -403,7 +403,7 @@ class DefaultBranchTests(unittest.TestCase):
 def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_path):
     repo = DefaultBranchTests.REPO
     doc = yaml.load((repo / ".github/workflows/image.yml").read_text(), Loader=yaml.BaseLoader)
-    script = doc["jobs"]["staging-handoff"]["steps"][1]["run"]
+    script = doc["jobs"]["staging-handoff"]["steps"][-1]["run"]
     repository, tag, commit, annotated = "owner/repo", "v1.2.3-rc.4", "a" * 40, "b" * 40
     ref = f"refs/tags/{tag}"
     signer = f"{repository}/.github/workflows/image.yml"
@@ -413,7 +413,7 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
     env = {
         "GITHUB_REPOSITORY": repository, "GITHUB_SHA": commit,
         "GITHUB_RUN_ID": "21", "GITHUB_RUN_ATTEMPT": "2",
-        "DEFAULT_BRANCH": "main", "DIGEST": digest, "IMAGE_REPOSITORY": image, "RUNNER_TEMP": str(tmp_path),
+        "DEFAULT_BRANCH": "main", "GITHUB_SERVER_URL": "https://github.com", "RUNNER_TEMP": str(tmp_path),
     }
     ci = {"id": 51, "event": "push", "run_attempt": 3, "head_sha": commit, "head_branch": "release/v1.2.3",
           "head_repository": {"full_name": repository}, "created_at": "2026-01-01T00:00:00Z",
@@ -424,16 +424,27 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
                 {"name": "Trusted source/node/canary/allowance verdict", "conclusion": "success"},
             ]}
 
+    source_ref = "refs/heads/main"
+    source = {"workflow_ref": f"{signer}@{source_ref}", "run_id": 31, "run_attempt": 1}
+
     def run_handoff(*, current_gate=gate, previous=None, prior_status="success", draft=False,
-                    ci_runs=(ci,), build_attempt="2", tag_name=tag, view_error="release not found"):
+                    ci_runs=(ci,), tag_name=tag, view_error="release not found", source_error=None, wrong_readback=False):
         tag_ref = f"refs/tags/{tag_name}"
         run_env = {
             **env, "GITHUB_REF_NAME": tag_name, "GITHUB_REF": tag_ref,
-            "GITHUB_WORKFLOW_REF": f"{signer}@{tag_ref}", "BUILD_ATTEMPT": build_attempt,
+            "GITHUB_WORKFLOW_REF": f"{signer}@{tag_ref}",
         }
         writes = []
+        promotions = []
+        commands = []
 
         def command(args, **kwargs):
+            if args[0] == "docker":
+                assert args[1:6] == ("buildx", "imagetools", "inspect", "--format", "{{.Manifest.Digest}}")
+                if args[6] == f"{image}:dev-{commit[:12]}":
+                    return digest
+                assert args[6] in (f"ghcr.io/{repository}:{tag}", f"{image}:{tag}")
+                return "sha256:" + "e" * 64 if wrong_readback else digest
             tool, endpoint, *_ = args[1:]
             if tool == "api":
                 prefix = f"repos/{repository}/"
@@ -441,11 +452,19 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
                 analysis = {"tool": {"name": "CodeQL"}, "commit_sha": commit, "category": "python", "error": ""}
                 return json.dumps({
                     f"git/ref/tags/{tag_name}": {"object": {"type": "tag", "sha": annotated}},
-                    f"git/tags/{annotated}": {"object": {"type": "commit", "sha": commit}},
+                    f"git/tags/{annotated}": {"object": {"type": "commit", "sha": commit}, "tag": tag_name, "message": ""},
                     f"actions/workflows/ci.yml/runs?head_sha={commit}&per_page=100": [
                         {"workflow_runs": ci_runs}],
                     "actions/runs/51/attempts/3/jobs?per_page=100": [{"jobs": [current_gate]}],
-                    "actions/runs/21/attempts/1": {"status": "completed", "conclusion": prior_status},
+                    "actions/runs/21/attempts/1": {"id": 21, "run_attempt": 1, "head_sha": commit,
+                                                  "head_branch": tag, "head_repository": {"full_name": repository},
+                                                  "event": "push", "path": image_promotion.IMAGE_WORKFLOW,
+                                                  "status": "completed", "conclusion": prior_status},
+                    "actions/runs/21/attempts/1/jobs?per_page=100": [{"jobs": [{
+                        "name": "Publish staging handoff", "head_sha": commit, "run_id": 21, "run_attempt": 1,
+                        "status": "completed", "conclusion": "success",
+                        "steps": [{"name": image_promotion.HANDOFF_STEP, "conclusion": "success"}],
+                    }]}],
                     "code-scanning/analyses?tool_name=CodeQL&ref=refs%2Fheads%2Frelease%2Fv1.2.3&per_page=100&page=1": [
                         analysis, {**analysis, "commit_sha": annotated},
                     ],
@@ -460,6 +479,12 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
             return ""
 
         def view(args, **kwargs):
+            if args[0] == "docker":
+                assert args == ("docker", "buildx", "imagetools", "create", "--prefer-index=false",
+                                "--tag", f"ghcr.io/{repository}:{tag}", "--tag", f"{image}:{tag}", f"{image}@{digest}")
+                promotions.append(args)
+                return SimpleNamespace(returncode=0)
+            commands.append("release")
             assert args[:4] == ["gh", "release", "view", tag_name]
             if previous is None and not draft:
                 return SimpleNamespace(returncode=1, stderr=view_error + "\n")
@@ -467,13 +492,23 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
             release = {"assets": assets, "isDraft": draft, "isImmutable": not draft, "isPrerelease": True}
             return SimpleNamespace(returncode=0, stdout=json.dumps(release))
 
-        with patch.dict(os.environ, run_env, clear=True), patch.object(subprocess, "check_output", command), \
-                patch.object(subprocess, "run", side_effect=view) as release_view:
+        def verified_source(api, actual_repository, server, actual_image, actual_digest, actual_signer, ref, sha):
+            assert (actual_repository, actual_image, actual_digest, actual_signer, ref, sha) == (
+                repository, image, digest, signer, source_ref, commit)
+            if source_error:
+                raise SystemExit(source_error)
+            return source
+
+        with patch.object(image_promotion, "main_build", verified_source), \
+                patch.dict(os.environ, run_env, clear=True), patch.object(subprocess, "check_output", command), \
+                patch.object(subprocess, "run", side_effect=view):
             try:
                 exec(script, {})
             except SystemExit as error:
-                return error.code, writes, release_view.call_count
-        return 0, writes, release_view.call_count
+                if source_error:
+                    assert not promotions
+                return error.code, writes, int("release" in commands)
+        return 0, writes, int("release" in commands)
 
     bad_gate = {**gate, "conclusion": "failure"}
     result, writes, views = run_handoff(current_gate=bad_gate)
@@ -500,9 +535,9 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
         assert "full-suite CI run at the exact tag commit" in result
         assert writes == [] and views == 0 and not asset.exists()
 
-    assert run_handoff(build_attempt="1") == (
-        "The image was attested in an earlier attempt. Rerun all jobs.", [], 0,
-    )
+    assert run_handoff(source_error="No eligible source build") == ("No eligible source build", [], 0)
+    result, writes, views = run_handoff(wrong_readback=True)
+    assert "does not resolve to the candidate digest" in result and writes == [] and views == 1
     assert run_handoff(tag_name="v1.2.3-rc.04") == (
         "Expected a release-candidate tag and its workflow ref", [], 0,
     )
@@ -523,10 +558,11 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
     record = json.loads(asset.read_text())
     assert record["created_at"].endswith("+00:00")
     assert {key: value for key, value in record.items() if key != "created_at"} == {
-        "schema_version": 1, "tag": tag, "commit": commit, "image_repository": image, "digest": digest,
+        "schema_version": 2, "tag_object_sha": annotated, "tag": tag, "commit": commit,
+        "image_repository": image, "digest": digest, "source_build": source,
         "source_repository": repository, "workflow_path": ".github/workflows/image.yml",
         "workflow_ref": f"{signer}@{ref}", "run_id": 21, "run_attempt": 2,
-        "attestation": {"signer_workflow": signer, "signer_ref": ref},
+        "attestation": {"signer_workflow": signer, "signer_ref": source_ref},
         "gate": {
             "job_id": 61, "run_id": 51, "run_attempt": 3,
             "code_scanning": {"ref": "refs/heads/main", "analyses": 1, "open_high_or_critical": 0},
@@ -550,6 +586,80 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
     assert "immutable" in result and writes == [] and views == 1
 
 
+@pytest.mark.parametrize("fault", [
+    None, "wrong-certificate-run", "missing-predicate-run", "not-hosted", "wrong-commit",
+    "wrong-workflow", "wrong-ref", "wrong-event", "failed-attempt", "wrong-attempt",
+    "failed-scan", "wrong-job-attempt", "skipped-attestation", "wrong-handoff-attempt",
+])
+def test_main_build_binds_attestation_to_successful_scan_and_attempt(fault):
+    repository, commit, server = "owner/repo", "a" * 40, "https://github.com"
+    ref, run_id, attempt = "refs/heads/main", 31, 3
+    signer = f"{repository}/{image_promotion.IMAGE_WORKFLOW}"
+    image, digest = f"ghcr.io/{repository}-public", "sha256:" + "b" * 64
+    invocation = f"{server}/{repository}/actions/runs/{run_id}/attempts/{attempt}"
+    certificate = {"runnerEnvironment": "github-hosted", "runInvocationURI": invocation}
+    predicate = {
+        "buildDefinition": {"internalParameters": {"github": {"runner_environment": "github-hosted"}}},
+        "runDetails": {"metadata": {"invocationId": invocation}},
+    }
+    run = {"id": run_id, "run_attempt": attempt, "path": image_promotion.IMAGE_WORKFLOW, "head_sha": commit,
+           "head_branch": "main", "head_repository": {"full_name": repository}, "event": "push",
+           "status": "completed", "conclusion": "success"}
+    steps = [{"name": name, "conclusion": "success"} for name in sorted(image_promotion.BUILD_STEPS)]
+    job = {"name": "Build and publish image", "head_sha": commit, "run_id": run_id, "run_attempt": attempt,
+           "status": "completed", "conclusion": "success", "steps": steps}
+    expected = {"workflow_ref": f"{signer}@{ref}", "run_id": run_id, "run_attempt": attempt}
+    if fault == "wrong-certificate-run":
+        certificate["runInvocationURI"] += "1"
+    elif fault == "missing-predicate-run":
+        predicate["runDetails"]["metadata"].clear()
+    elif fault == "not-hosted":
+        certificate.pop("runnerEnvironment")
+    elif fault == "wrong-commit":
+        run["head_sha"] = "d" * 40
+    elif fault == "wrong-workflow":
+        run["path"] = ".github/workflows/ci.yml"
+    elif fault == "wrong-ref":
+        run["head_branch"] = "release/v1.2.3"
+    elif fault == "wrong-event":
+        run["event"] = "workflow_dispatch"
+    elif fault == "failed-attempt":
+        run["conclusion"] = "failure"
+    elif fault == "wrong-attempt":
+        run["run_attempt"] = 2
+    elif fault == "failed-scan":
+        next(step for step in steps if step["name"] == "Build and scan the image")["conclusion"] = "failure"
+    elif fault == "wrong-job-attempt":
+        job["run_attempt"] = 2
+    elif fault == "skipped-attestation":
+        next(step for step in steps if step["name"] == "Attest the public image digest")["conclusion"] = "skipped"
+    elif fault == "wrong-handoff-attempt":
+        expected["run_attempt"] = 2
+
+    def api(path, *args):
+        if path.endswith("/jobs?per_page=100"):
+            assert args == ("--paginate", "--slurp")
+            assert path == f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+            return [{"jobs": [job]}]
+        assert path == f"actions/runs/{run_id}/attempts/{attempt}" and not args
+        return run
+
+    result = {"verificationResult": {
+        "signature": {"certificate": certificate}, "statement": {"predicate": predicate},
+    }}
+    with patch.object(image_promotion, "output", return_value=json.dumps([result])) as verify:
+        args = (api, repository, server, image, digest, signer, ref, commit)
+        if fault is None:
+            assert image_promotion.main_build(*args) == expected
+            assert image_promotion.main_build(*args, expected=expected) == expected
+        else:
+            with pytest.raises(SystemExit, match="No verified GitHub-hosted|No successful scanned"):
+                image_promotion.main_build(*args, expected=expected)
+        verify.assert_called_with("gh", "attestation", "verify", f"oci://{image}@{digest}",
+                                  "--bundle-from-oci", "--repo", repository, "--signer-workflow", signer,
+                                  "--source-ref", ref, "--source-digest", commit, "--format", "json")
+
+
 def test_final_tag_promotes_only_the_verified_candidate_digest(tmp_path):
     repo = DefaultBranchTests.REPO
     doc = yaml.load((repo / ".github/workflows/image.yml").read_text(), Loader=yaml.BaseLoader)
@@ -563,10 +673,12 @@ def test_final_tag_promotes_only_the_verified_candidate_digest(tmp_path):
     later = f"{tag}-rc.11"
     other_digest = "sha256:" + "c" * 64
     tag_object = "e" * 40
+    candidate_object = "f" * 40
     binding = f"Candidate: {candidate} {digest}"
     asset = {"name": "handoff.json"}
     env = {
         "GITHUB_REPOSITORY": repository, "GITHUB_SHA": commit, "GITHUB_REF_NAME": tag,
+        "DEFAULT_BRANCH": "main", "GITHUB_SERVER_URL": "https://github.com",
         "GITHUB_WORKFLOW_REF": f"{signer}@refs/tags/{tag}", "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
     }
 
@@ -579,18 +691,36 @@ def test_final_tag_promotes_only_the_verified_candidate_digest(tmp_path):
         }}
 
     def run_promotion(handoffs, *, message=f"Release {tag}\n\n{binding}\n", ref_type="tag", source_commit=commit,
-                      attested=True, provenance=(proof("github-hosted", "github-hosted"),), final_digest=digest):
+                      attested=True, provenance=(proof("github-hosted", "github-hosted"),), final_digest=digest,
+                      version2=None, candidate_conclusion="success", handoff_conclusion="success"):
         trace = []
         tagged = {}
 
         def output(args, **kwargs):
             if args[:2] == ("gh", "api"):
-                assert len(args) == 3 and args[2].startswith(f"repos/{repository}/")
+                assert args[2].startswith(f"repos/{repository}/")
                 path = args[2].removeprefix(f"repos/{repository}/")
+                if path == "actions/runs/21/attempts/2/jobs?per_page=100":
+                    assert args[3:] == ("--paginate", "--slurp")
+                    return json.dumps([{"jobs": [{
+                        "name": "Publish staging handoff", "head_sha": commit, "run_id": 21, "run_attempt": 2,
+                        "status": "completed", "conclusion": "success",
+                        "steps": [{"name": image_promotion.HANDOFF_STEP, "conclusion": handoff_conclusion}],
+                    }]}])
+                assert len(args) == 3
                 if path == f"git/ref/tags/{tag}":
                     return json.dumps({"object": {"type": ref_type, "sha": tag_object}})
                 if path == f"git/tags/{tag_object}":
                     return json.dumps({"tag": tag, "message": message, "object": {"type": "commit", "sha": commit}})
+                if path == f"git/ref/tags/{candidate}":
+                    return json.dumps({"object": {"type": "tag", "sha": candidate_object}})
+                if path == f"git/tags/{candidate_object}":
+                    return json.dumps({"tag": candidate, "message": "", "object": {"type": "commit", "sha": commit}})
+                if path == "actions/runs/21/attempts/2":
+                    return json.dumps({"id": 21, "run_attempt": 2, "head_sha": commit, "head_branch": candidate,
+                                       "head_repository": {"full_name": repository}, "event": "push",
+                                       "status": "completed", "conclusion": candidate_conclusion,
+                                       "path": image_promotion.IMAGE_WORKFLOW})
                 assert path.startswith("releases/tags/")
                 rc = path.removeprefix("releases/tags/")
                 if rc not in handoffs:
@@ -600,7 +730,7 @@ def test_final_tag_promotes_only_the_verified_candidate_digest(tmp_path):
                 rc = args[3]
                 assert args[4:] == ("--repo", repository, "--pattern", asset["name"], "--output", "-")
                 return json.dumps({"schema_version": 1, "tag": rc, "image_repository": public,
-                                   "commit": source_commit, "digest": handoffs[rc]})
+                                   "commit": source_commit, "digest": handoffs[rc], **(version2 or {})})
             if args[:3] == ("gh", "attestation", "verify"):
                 trace.append(args)
                 if not attested:
@@ -609,6 +739,8 @@ def test_final_tag_promotes_only_the_verified_candidate_digest(tmp_path):
             assert args[:6] == ("docker", "buildx", "imagetools", "inspect", "--format", "{{.Manifest.Digest}}")
             ref = args[6]
             trace.append(ref)
+            if ref in (f"{primary}:{candidate}", f"{public}:{candidate}"):
+                return digest
             assert tagged[ref] == digest
             return (final_digest if ref == f"{public}:{tag}" else digest) + "\n"
 
@@ -618,7 +750,14 @@ def test_final_tag_promotes_only_the_verified_candidate_digest(tmp_path):
                             "--tag", f"{primary}:{tag}", "--tag", f"{public}:{tag}", f"{public}@{digest}")
             tagged.update({args[6]: digest, args[8]: digest})
 
-        with patch.dict(os.environ, env, clear=True), patch.object(subprocess, "check_output", output), \
+        def verify_source(api, actual_repository, server, image, actual_digest, actual_signer, ref, sha, *, expected):
+            assert (actual_repository, image, actual_digest, actual_signer, ref, sha) == (
+                repository, public, digest, signer, "refs/heads/main", commit)
+            assert expected == source_build
+            trace.append("source-build")
+
+        with patch.object(image_promotion, "main_build", verify_source), \
+                patch.dict(os.environ, env, clear=True), patch.object(subprocess, "check_output", output), \
                 patch.object(subprocess, "run", command):
             try:
                 exec(script, {})
@@ -639,7 +778,7 @@ def test_final_tag_promotes_only_the_verified_candidate_digest(tmp_path):
         ({later: other_digest}, {}, "Could not read the published candidate handoff"),
         ({later: digest, candidate: other_digest}, {}, "handoff digest differs from the qualified digest"),
         (handoffs, {"source_commit": "f" * 40}, "handoff does not identify the candidate image"),
-        (handoffs, {"ref_type": "commit"}, "Expected an annotated final tag"),
+        (handoffs, {"ref_type": "commit"}, "Expected an annotated tag"),
         (handoffs, {"message": f"Release {tag}"}, "Expected one 'Candidate:"),
         (handoffs, {"message": f"{binding}\nCandidate: {later} {other_digest}\n"}, "Expected one 'Candidate:"),
         (handoffs, {"message": f"Candidate: v2.0.0-rc.10 {digest}"}, "Expected one 'Candidate:"),
@@ -654,6 +793,23 @@ def test_final_tag_promotes_only_the_verified_candidate_digest(tmp_path):
         assert "No verified GitHub-hosted build provenance" in status and trace == [verify] and tagged == {}
     status, _, _ = run_promotion(handoffs, final_digest="sha256:" + "d" * 64)
     assert f"{public}:{tag} does not resolve to the candidate digest" in status
+
+    source_build = {"workflow_ref": f"{signer}@refs/heads/main", "run_id": 31, "run_attempt": 1}
+    record = {"schema_version": 2, "tag_object_sha": candidate_object, "source_repository": repository,
+              "workflow_path": image_promotion.IMAGE_WORKFLOW, "workflow_ref": f"{signer}@refs/tags/{candidate}",
+              "run_id": 21, "run_attempt": 2, "source_build": source_build,
+              "attestation": {"signer_workflow": signer, "signer_ref": "refs/heads/main"}}
+    status, trace, tagged = run_promotion(handoffs, version2=record)
+    assert status == 0 and trace[:3] == ["source-build", f"{primary}:{candidate}", f"{public}:{candidate}"]
+    assert tagged == {f"{primary}:{tag}": digest, f"{public}:{tag}": digest}
+    status, trace, tagged = run_promotion(handoffs, version2=record, candidate_conclusion="failure")
+    assert "not a successful push" in status and trace == [] and tagged == {}
+    status, trace, tagged = run_promotion(handoffs, version2=record, handoff_conclusion="skipped")
+    assert "did not successfully publish the handoff" in status and trace == [] and tagged == {}
+    status, trace, tagged = run_promotion(handoffs, version2={**record, "tag_object_sha": tag_object})
+    assert "does not bind the candidate and build identities" in status and trace == [] and tagged == {}
+    status, trace, tagged = run_promotion(handoffs, version2={**record, "source_build": None})
+    assert "does not identify the protected source build" in status and trace == [] and tagged == {}
 
 
 def test_public_publish_stops_on_scan_failure_or_config_mismatch(tmp_path):
@@ -703,9 +859,7 @@ jq() { printf '%s\n' "$REMOTE_CONFIG"; }
     public = primary + "-public"
     for step, ref_type, ref_name, image, tags in (
         ("push", "branch", "main", primary, ["dev", "dev-000000000000"]),
-        ("push", "tag", "v1.2.3-rc.2", primary, ["v1.2.3-rc.2"]),
         ("public_push", "branch", "main", public, ["dev-000000000000"]),
-        ("public_push", "tag", "v1.2.3-rc.2", public, ["v1.2.3-rc.2"]),
     ):
         for remote in ("wrong", "matching"):
             trace.write_text("")
@@ -771,8 +925,7 @@ docker() {
                            "rootfs": {"type": "layers", "diff_ids": [image_digest(layer) for layer in layers]}}).encode()
 
     base_config.write_bytes(config([base]))
-    for expected, ref_type, ref_name in ((0, "branch", "main"), (0, "tag", "v1.2.3-rc.2"), (1, "branch", "main"),
-                                         (2, "branch", "main")):
+    for expected in (0, 1, 2):
         first = image_tar({"removed.txt": marker + b"\n" + address if expected == 1 else b"clean"})
         later = image_tar({".wh.removed.txt": b""})
         content = config([base, first, later])
@@ -784,7 +937,6 @@ docker() {
         image_id = image_digest(b"wrong config" if expected == 2 else content)
         env = {**os.environ, "GITHUB_OUTPUT": output.as_posix(), "RUNNER_TEMP": tmp_path.as_posix(),
                "GITHUB_REPOSITORY": "owner/repo", "GITHUB_SERVER_URL": "", "COMMIT": "0" * 40,
-               "REF_TYPE": ref_type, "REF_NAME": ref_name,
                "TEST_PYTHON": Path(sys.executable).as_posix(), "FIXTURE_BASE": base_config.as_posix(),
                "FIXTURE_ARCHIVE": fixture.as_posix(), "FIXTURE_ID": image_id, "TRACE": trace.as_posix()}
         result = subprocess.run([SHELL, "-c", stubs + scan], env=env, cwd=repo, capture_output=True, timeout=30)
@@ -798,9 +950,8 @@ docker() {
                 assert b"Image privacy scan could not verify or read its inputs." in result.stderr
         else:
             assert b"Image privacy scan: 0 hits" in result.stdout
-            public_tag = "dev-000000000000" if ref_type == "branch" else ref_name
             assert output.read_text().splitlines() == [
-                f"image-id={image_id}", "public-image=ghcr.io/owner/repo-public", f"public-tag={public_tag}",
+                f"image-id={image_id}", "public-image=ghcr.io/owner/repo-public", "public-tag=dev-000000000000",
             ]
             assert trace.read_text().splitlines() == ["loaded"]
 

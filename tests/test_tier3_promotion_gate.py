@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -36,16 +37,17 @@ def default_branch_analyses():
 @pytest.fixture
 def promote(tmp_path):
     workflow = yaml.load((REPO / ".github/workflows/image.yml").read_text(), Loader=yaml.BaseLoader)
-    script = workflow["jobs"]["staging-handoff"]["steps"][1]["run"]
+    script = workflow["jobs"]["staging-handoff"]["steps"][-1]["run"]
+    sys.path.insert(0, str(REPO / ".github/scripts"))
+    import image_promotion
     repository, tag = "owner/repo", "v1.2.3-rc.4"
     ref = f"refs/tags/{tag}"
     env = {
         "GITHUB_REPOSITORY": repository, "GITHUB_SHA": COMMIT,
         "GITHUB_REF_NAME": tag, "GITHUB_REF": ref,
         "GITHUB_WORKFLOW_REF": f"{repository}/.github/workflows/image.yml@{ref}",
-        "GITHUB_RUN_ID": "21", "GITHUB_RUN_ATTEMPT": "2", "BUILD_ATTEMPT": "2",
-        "DEFAULT_BRANCH": "main", "DIGEST": "sha256:" + "c" * 64,
-        "IMAGE_REPOSITORY": "ghcr.io/owner/repo-public", "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_RUN_ID": "21", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_SERVER_URL": "https://github.com",
+        "DEFAULT_BRANCH": "main", "RUNNER_TEMP": str(tmp_path),
     }
 
     def run(*, event="push", branch="main", ci_commit=COMMIT, verdict="success", reused="skipped",
@@ -62,7 +64,8 @@ def promote(tmp_path):
         gate = {"id": 61, "name": "ci-gate", "run_id": 51, "run_attempt": 3, "head_sha": COMMIT,
                 "status": "completed", "conclusion": "success", "steps": steps}
         responses = {
-            f"git/ref/tags/{tag}": {"object": {"type": "commit", "sha": COMMIT}},
+            f"git/ref/tags/{tag}": {"object": {"type": "tag", "sha": OLDER_COMMIT}},
+            f"git/tags/{OLDER_COMMIT}": {"tag": tag, "message": "", "object": {"type": "commit", "sha": COMMIT}},
             f"actions/workflows/ci.yml/runs?head_sha={COMMIT}&per_page=100": [{"workflow_runs": [ci]}],
             "actions/runs/51/attempts/3/jobs?per_page=100": [{"jobs": [gate]}],
             f"code-scanning/alerts?state=open&ref={encoded_ref}&per_page=100": [[]] if alerts is None else alerts,
@@ -98,7 +101,12 @@ def promote(tmp_path):
             release_calls.append(args)
             return SimpleNamespace(returncode=1, stderr="release not found\n")
 
-        with (patch.dict(os.environ, env, clear=True),
+        with (patch.object(image_promotion, "manifest_digest", return_value="sha256:" + "c" * 64),
+              patch.object(image_promotion, "main_build", return_value={
+                  "workflow_ref": f"{repository}/.github/workflows/image.yml@refs/heads/main",
+                  "run_id": 31, "run_attempt": 1,
+              }),
+              patch.object(image_promotion, "promote"), patch.dict(os.environ, env, clear=True),
               patch.object(subprocess, "check_output", command), patch.object(subprocess, "run", view)):
             try:
                 exec(script, {})

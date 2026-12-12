@@ -348,7 +348,8 @@ rules and sessions before increasing slot limits or running larger rotas.
 ## Releases
 - Start release-candidate preparation as soon as the milestone's work and candidate criteria are met.
   Track any blocker and its resolution on the affected milestone item.
-- Use annotated `vX.Y.Z-rc.N` candidate tags to build, scan, publish and attest an image for the exact commit.
+- Use annotated `vX.Y.Z-rc.N` candidate tags to promote the scanned and attested image from the successful
+  `main` build at the exact commit. A release-branch commit without that source build cannot publish a candidate.
   For the annotated `vX.Y.Z` final tag, include exactly one annotation line of the form
   `Candidate: vX.Y.Z-rc.N sha256:<digest>` using the candidate tag and manifest digest qualified on the
   candidate install. Point the final tag directly at that candidate's commit. The promotion job requires the
@@ -378,7 +379,7 @@ rules and sessions before increasing slot limits or running larger rotas.
   `Breaking & Upgrade Notes`, `Security` and `Milestone & Full Diff`. Include `Known issues` and `Limitations`
   sections. Build `Known issues` from the milestone's open issues, excluding blockers and test or CI issues.
   Add any open blocker that ships in a candidate by ruling.
-- Only the tag build creates a candidate's GitHub Release. Add its notes afterwards by editing that release.
+- Only the candidate promotion workflow creates a candidate's GitHub Release. Add its notes afterwards by editing that release.
 - Wait for the promotion job for the exact final tag to succeed, including the digest readback from both
   packages. Then publish the final GitHub Release from that tag with the release notes above and link back to
   its milestone. The milestone then gets its Release line and is closed.
@@ -399,8 +400,8 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
 
 ## Deploys
 
-- `image.yml` builds and scans images from `main` and candidate tags, publishes them to both packages and
-  attests the public digest. Final tags use the promotion in § Releases. Each commit has its own image
+- `image.yml` builds and scans images from `main`, publishes them to both packages and attests the public digest.
+  Candidate and final tags use the promotions in § Releases. Each commit has its own image
   concurrency group. Use exact digests for deploys because out-of-order builds can move the floating `dev`
   tag backwards. Workflows have no deploy access. The receiving system verifies the image ID and revision.
   Deployment commands live in the private runbook.
@@ -412,9 +413,13 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
   (the non-production migration rule below). A failed health check rolls back to the last good digest. File a
   Delivery bug for a failed gate, deploy or health check. The operator record holds the commit, digest, time and
   health result.
-- **Release-candidate handoff.** After the tag image is attested and the commit passes CI, `image.yml` publishes
-  the prerelease and `handoff.json`. Before deploying its artifact, verify the named build attempt and CI gate,
-  the exact digest, the signer workflow and the tag ref. Apply the non-production migration rule. Hold the deploy
+- **Release-candidate handoff.** After the exact commit passes CI and CodeQL and both candidate tags resolve
+  to the promoted digest, `image.yml` publishes the prerelease and `handoff.json`. Version 2 records the annotated
+  tag object and the candidate promotion run and attempt separately from the `source_build` workflow ref, run and
+  attempt. Before deploying, verify both successful attempts, the CI gate and both registry digests. Verify
+  hosted build provenance for the exact digest and commit, pinning the signer workflow, source ref and source
+  build invocation. For historical version 1 handoffs, verify provenance and the build attempt on the candidate
+  tag. Apply the non-production migration rule. Hold the deploy
   lock through startup, health checks and any rollback. Apply the department history rule below for that crossing.
   The audit records the commit, digest and check results.
 - Establish each non-production gate once. A critical gate requires an independent review and the Master Lead's
@@ -533,7 +538,7 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
 
 | Rule | Owner | Due | Gap and verification |
 | --- | --- | --- | --- |
-| One attested artifact across environments | Delivery Lead | 2026-12-11 (overdue) | Candidate tags still build, scan and attest a separate image. A second build can yield a different digest for the same commit. Promote the scanned and attested image for the exact Tier 3 LKGR SHA from `main` to the candidate. Verify the digest and its build provenance against that commit, the signer workflow and the `main` source ref. The receiver verifies and deploys the same digest and records the commit and digest in the deploy audit. The final tag promotes the qualified candidate digest. On the first final-tag promotion, record the readback from both packages on [issue 1917](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1917) and verify that both resolve to the qualified candidate handoff digest. |
+| One attested artifact across environments | Delivery Lead | 2026-12-11 (overdue) | Candidate rebuilds produced separate digests for the same commit. Record the first candidate promotion from a successful Tier 3 LKGR build on `main`, with the verified provenance and the receiver's audited commit and digest. Record the first final-tag readback from both packages on [issue 1917](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1917) and verify that both resolve to that qualified candidate handoff digest. |
 
 ## Hotfixes
 - Track a hotfix on its own item. For an urgent fix to a shipped version, use the temporary release-branch
@@ -552,7 +557,7 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
   the Master Lead's recorded approval; a change that grants admin or bypass access needs the owner's yes.
 - Every free GitHub security feature is on and stays on; nothing paid is enabled without the owner's yes.
 - Secrets never enter the repository, its variables or its environments.
-- Every main and version-tag build scans one image archive before loading, tagging or pushing it. The scan uses
+- Every main build scans one image archive before loading, tagging or pushing it. The scan uses
   the Static checks public patterns on the config and all added layers and verifies the pinned base layer digests
   and installed wheel RECORD hashes. Package metadata findings are allowed only on byte-identical lines at the
   same path in verified base layers.

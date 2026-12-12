@@ -1187,6 +1187,21 @@ def test_session_dml_uses_the_same_runtime_key_exclusions(backend, bulk):
         assert department.generation_defaults == defaults
 
 
+def test_only_initial_private_access_is_excluded_from_reference_changes():
+    exclusions = {spec.model: spec.exclusions for spec in snapshots.snapshot_input_specs()}
+    changed = database._snapshot_attribute_changes
+    workspace = m.Workspace(id=m.uid())
+    initial = m.WorkspaceAccessVersion(id=m.uid(), workspace_id=workspace.id, visibility='private', revision=1)
+    shared = m.WorkspaceAccessVersion(workspace_id=workspace.id, visibility='shared', revision=2, previous_id=initial.id)
+    assert 'access_version_id' in exclusions[m.Workspace]
+    assert not changed(workspace, 'access_version', None, initial, exclusions[m.Workspace])
+    assert changed(workspace, 'access_version', initial, shared, exclusions[m.Workspace])
+    assert changed(workspace, 'access_version', shared, initial, exclusions[m.Workspace])
+    assert changed(workspace, 'access_version', shared, None, exclusions[m.Workspace])
+    assert changed(m.TagMember(), 'tag', None, object(), exclusions[m.TagMember])
+    assert changed(m.RotationAttachment(), 'mentorship', None, object(), exclusions[m.RotationAttachment])
+
+
 def test_workspace_lifecycle_and_redate_stamp_once(h):
     rota = h.shift(h.workspace("Workspace input stamp"))['workspace']
 

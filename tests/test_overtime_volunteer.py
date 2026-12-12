@@ -32,10 +32,10 @@ def conditions(field, *values):
     return {"match": "all", "conditions": [{"field": field, "op": "any", "values": list(values)}]}
 
 
-def offer_rule(h, volunteer_required=None, person=None, activate=None, **more):
+def offer_rule(h, volunteer_required=None, person=None, activate=None, *, cap_ends_on="2026-10-18", **more):
     """`activate(rule)`: how the approval is sent (a browser test sends it through the live server, so pages hear it)."""
     person = person or h.seed["people"][0]
-    cap = h.policy({"kind": "block_quota", "starts_on": "2026-10-04", "ends_on": "2026-10-18",
+    cap = h.policy({"kind": "block_quota", "starts_on": "2026-10-04", "ends_on": cap_ends_on,
                     "metric": "duties", "comparison": "maximum", "amount": 2, "overtime": "only"},
                    {"person_id": person})
     settings = {"required_policy_ids": [cap["id"]]}
@@ -352,7 +352,7 @@ def test_duty_service_contexts_are_bounded_to_the_requested_window(database, sta
 @pytest.fixture(scope="module")
 def department_overtime_eligibility(scale_harness):
     h = scale_harness()
-    offer_rule(h, who=None)
+    offer_rule(h, who=None, cap_ends_on="2027-01-04")
     eligible, ineligible = h.seed["people"][:2]
     with transaction(h.app.state.engine, write=True) as db:
         service = db.get(m.Service, h.seed["services"][0])
@@ -485,6 +485,21 @@ def test_an_approved_offer_does_not_survive_retirement_of_its_required_cap(h):
     assert settings_for(h, workspace) is False
 
 
+def test_overtime_request_with_uncovered_day_creates_no_request_or_fact(h):
+    _, cap = offer_rule(h)
+    end = cap["definition"]["rule"]["ends_on"]
+    assert end == "2026-10-18"
+    person = h.seed["people"][0]
+    refusal = offer(h, dates=["2026-10-05", end], ends_on="2026-10-19", status=400)
+    assert refusal["error"]["code"] == "OVERTIME_NOT_ELIGIBLE"
+    assert "18 Oct 2026" in refusal["error"]["message"]
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.RequestRecord.id).where(
+            m.RequestRecord.person_id == person, m.RequestRecord.kind == "overtime_availability")) is None
+        assert db.scalar(select(m.SchedulingFact.id).where(
+            m.SchedulingFact.person_id == person, m.SchedulingFact.kind == "overtime_offer")) is None
+
+
 def test_weekly_offer_grants_only_its_dates_and_full_time_window(h):
     offer_rule(h)
     row = offer(h, dates=[], weekdays=[0, 2], start_time="08:00", end_time="12:00")["record"]
@@ -498,7 +513,7 @@ def test_weekly_offer_grants_only_its_dates_and_full_time_window(h):
 def test_yearly_weekly_request_stores_one_fact_per_line_and_keeps_lifecycle(database):
     from apps.api.services.overtime_availability import days, _value
     h = database
-    offer_rule(h)
+    offer_rule(h, cap_ends_on="2027-10-04")
     row = decide(h, offer(h, dates=[], weekdays=[0, 2], ends_on="2027-10-04")["record"])["record"]
     [fact] = facts(h)
     line = fact["data"]["line"]
@@ -520,7 +535,7 @@ def test_yearly_weekly_request_stores_one_fact_per_line_and_keeps_lifecycle(data
 def test_compact_one_off_dates_preserve_gaps_in_allocation_and_fairness(database):
     from packages.domain.fairness import offered_intervals
     h = database
-    offer_rule(h)
+    offer_rule(h, cap_ends_on="2026-10-20")
     person = h.seed["people"][0]
     workspace = h.workspace(end="2026-10-26")
     first, last = date(2026, 10, 4), date(2026, 10, 26)

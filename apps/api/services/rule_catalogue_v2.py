@@ -265,6 +265,9 @@ def _proof(db, actor, candidate, rotas, *, cancelled=None, progress=None):
         # with a later source revision after an undo.
         before = domain_snapshot(db, workspace, current_scheduling=True, shared_inputs=inputs)
         after = domain_snapshot(db, workspace, current_scheduling=True, shared_inputs=converted)
+        # Both proof views concern the same saved rota. Keep its comparison
+        # fingerprint while retaining the projection's own manifest and rules.
+        after['fingerprint'] = before['fingerprint']
         results.append({"workspace_id": workspace.id, **strict_proof(before, after, cancelled=cancelled,
             retirement_cutoff=candidate.get('retirement_cutoff'))})
         if cancelled and cancelled():

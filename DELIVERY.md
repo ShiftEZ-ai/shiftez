@@ -1,6 +1,6 @@
 # Delivery
 
-Follows engineering standard r53. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
+Follows engineering standard r55. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
 The QA Lead owns the Test policy section, nightly-test triage, `tests/quarantine.json`, known failures, known skips, the
 frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.md and the design contract is in DESIGN.md.
 
@@ -130,8 +130,11 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   and the quarantine and policy guard tests, alongside coverage for other changed files. The optional change to
   `tests/quarantine-retired.json` may only append matching nodes. Invalid or unreadable changes to either list
   select the full Unit inventory.
-  Small Unit selections use one job. Larger affected selections and the full inventory use shards balanced by
-  committed durations, up to the protected shard cap.
+  Small Unit selections can use one job. Larger affected selections and the full inventory use shards balanced by
+  committed durations, up to the protected shard cap. On default-branch unit-only PRs, a selection that needs
+  more shards than the Unit `max-parallel` (`unit_wave` in `.github/ci-settings.json`) fills whole waves. It adds
+  a wave or keeps each file in its full-inventory shard to stay within the longest shard planned from the verified
+  Unit inventory. The same bound applies after node splitting. Other affected selections keep plain duration sharding.
   The gate fails if the diff, selection or evidence cannot be verified. Static includes lint, typechecking, privacy,
   the agent context budget, generated contracts, the migration head and the protected pipeline tests. For the default
   branch, Static checks [the tracked UTF-8 byte counts](ci/agent-context-budget.json). Every PR needs
@@ -146,8 +149,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   the candidate selected by Checks. Checks seals one UTC allowance date into the shard plan. Consumers accept
   only today or yesterday in UTC, including when a rerun retains the original Checks output.
 - The required check is `ci-gate`. It checks producer results on every CI event and verifies the selected test
-  reports from the current run. If the nightly capacity check denies the run or cannot read capacity, the gate fails.
-  The nightly capacity job records the reason and census duration in its summary.
+  reports from the current run.
 - `ci.yml` plans and checks each run, calls `ci-tests.yml` for unit and browser shards, and reports the verdict.
   Each shard manages its disposable PostgreSQL container with bounded startup and teardown. A teardown failure
   after evidence upload is reported as a warning, and the hosted runner discards the VM.
@@ -155,7 +157,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   `push-privacy.yml` screens each branch and tag push, and `image.yml` scans, attests and publishes deployable
   images and candidate handoffs. Limits live in the workflows. The [CI timing sample](.github/ci-timings.json)
   records first-attempt timings by job producer and event, using each run's slowest leg of each matrix.
-- File a bug for a red scheduled run that day and link the run. Nightly admission applies the capacity check first.
+- File a bug for a red scheduled run that day and link the run.
 - Every check, build, image publish and release job runs on GitHub-hosted runners, never on a machine of ours. A
   guard fails any workflow whose `runs-on` is not a GitHub-hosted label.
 - Checks prepares the trusted plan and build inputs before static checks and the selected suites fan out.
@@ -407,7 +409,8 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
 - **Release-candidate handoff.** After the tag image is attested and the commit passes CI, `image.yml` publishes
   the prerelease and `handoff.json`. Before deploying its artifact, verify the named build attempt and CI gate,
   the exact digest, the signer workflow and the tag ref. Apply the non-production migration rule. Hold the deploy
-  lock through startup, health checks and any rollback. The audit records the commit, digest and check results.
+  lock through startup, health checks and any rollback. Apply the department history rule below for that crossing.
+  The audit records the commit, digest and check results.
 - Establish each non-production gate once. A critical gate requires an independent review and the Master Lead's
   recorded decision. Thereafter, each passing deploy records an audit row.
 - **Production deploy gate.** Deploy the exact digest qualified in the candidate session for the same commit.
@@ -419,8 +422,32 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
   one department and records it in the deploy item. Department creation stays operator-only.
 - Pre-pull the qualified image before requesting production approval.
 - Before production, retain the previous image by digest until the new release is
-  healthy. Check `/health/ready` after deployment. On failure, run the approved deploy command from the private
-  runbook with the recorded previous digest. Check readiness again and append the outcome to the deploy record.
+  healthy. Check API readiness after deployment. On failure, follow the department history rule below
+  for that crossing. For other failures run the approved command from the private runbook with the recorded
+  previous digest. Check readiness again and append the outcome to the deploy record.
+- **Department history, candidate and production only.** Apply only to the crossing whose sole migration
+  replaces global definition history uniqueness with department scope, directly after people picker sharing.
+  Bind both revision IDs and the migration checksum in the acceptance record. Keep all approvals. Before use,
+  require one independent full review of the change and evidence, protected checks and recorded Master
+  acceptance. On the exact final candidate install, rehearse failure after migration commits and before writes
+  resume. Restore the previous schema, verify the actual previous digest and redeploy the same candidate.
+  Separately measure worker processing and recovery with later edits, overlapping department histories,
+  isolation, queued work and audit continuity on synthetic data.
+  - Before migration, stop and drain all writers under the deploy lock. In the durable audit record the time, database
+    identity, flushed WAL position, writer inventory and freeze proof. Verify the snapshot through the last commit.
+  - On failure read that audit. Only a proven continuous freeze permits rollback. Preserve the failed database
+    and separate identity state. Reconcile migration outcome before restoring. Production restore requires
+    explicit recorded owner approval. Verify the bound snapshot, restored schema and prior inputs before
+    starting the previous digest. If proof is incomplete, contain the fault and preserve all writes.
+  - While writes remain disabled, check API readiness and verify the schema through the worker guard.
+    Compare effective API and worker permissions with the database role script for that revision. Stop on mismatch.
+  - Before enabling any writer, record the database identity and time of the reopening decision in the durable
+    deploy audit and verify the entry. This includes enabling the first worker heartbeat. From that decision
+    onward, or whenever writes are possible or uncertain, never restore an earlier snapshot. Restarting or
+    stopping writers again cannot undo this decision. Contain failures, reconcile migration status and preserve
+    every commit. Repair in place or qualify a protected forward fix.
+  - Require a new heartbeat from the expected worker and a passing service health check before admitting users.
+    Verify queued work, retained data and audit continuity. Record times and results.
 - Each deploy record captures its decision, commit, digest and health result. Publish the digest with the
   matching GitHub deployment when that integration is available. Keep private operational evidence in the
   append-only deploy audit and reference it from the board deploy item.
@@ -478,6 +505,7 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
 
 | Rule | Reason | Review date |
 | --- | --- | --- |
+| Department history compatibility and drop sequencing | The previous release refuses the new schema. Replacing global uniqueness with a scoped key in one migration allows overlapping history (issue 2107) that the old schema cannot store. Master acceptance must name the qualified digest before production. Delivery removes this rule and row after the first production crossing or at expiry at the start of 19 December 2026 UTC, whichever comes first. No new start after expiry. Preserve all later writes. | 2026-12-18 |
 | One attested artifact across environments | Version tags build and attest a separate scanned image instead of promoting the original digest. Promotion at the final tag is tracked in issue 1917. | 2026-12-23 |
 | Automatic dev deploys, LKGR promotion and candidate checks on dev | The Shared Resources Lead must fix migration execution in the dev deploy receiver and prove it applies a pending migration. The Delivery Lead then deploys the newest green `main` build, reads back the running digest and resource limits, and qualifies automatic deployment over two consecutive green builds. [Issue 1279](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1279). | 2026-12-10 |
 | GitHub deployment rows and candidate rollback rehearsal | The deploy audit is the record for receiver evidence while deployment-row integration and a recorded candidate rollback rehearsal are pending. The rollback command is in the operator runbook because it needs the receiving environment's configuration. | 2026-12-23 |
@@ -592,6 +620,8 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
   does not pass after the cancel. Unknown mergeability, or a head with open PRs into another base, keeps the run.
   The current CI workflow groups other events by run ID.
   After cutover, only the Tier 2 guard coalesces runs among main, tag and deploy workflows. Push privacy and
-  other per-event screening use a unique run group with cancellation off. Matrix limits cap test jobs within a
-  run, and GitHub queues excess jobs. Re-measure when runner capacity, jobs per run or pickup time changes, and
-  at least once per release. Track the job-pickup p95 against 30 s during the transition.
+  other per-event screening use a unique run group with cancellation off. Each workflow run fits the
+  `pool` in `.github/ci-settings.json`. Matrix limits run shards in waves, and `tests/test_ci_job_pool.py`
+  fails any workflow that exceeds the cap. GitHub queues excess jobs. Shrink Tier 1 when PR checks queue.
+  Re-measure when runner capacity, jobs per run or pickup time changes, and at least once per release.
+  Track the job-pickup p95 against 30 s during the transition.

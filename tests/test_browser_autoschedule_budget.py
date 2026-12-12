@@ -8,8 +8,9 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction, retry_write
-from apps.worker.main import process_one, claim_job, heartbeat_job
+from apps.worker.main import claim_job, finish_job, heartbeat_job, needs_more_time, prepare_deferred_generation, process_one
 from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS
+from .test_be18_command_latency import worker_up
 from .test_browser import minutes_words, auto_setup, footer_working, wait_run_created, browser, live_server, sign_in, navigate, open_rota, open_scheduling  # noqa: F401
 from .test_browser_cp_sat import cp_server  # noqa: F401
 from .test_browser_rule_catalogue import shot
@@ -37,6 +38,8 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
               h.get('admin', '/api/me')['organisation']['revision'])
     workspace = h.shift(h.workspace('Minutes and continuation'), people=[])['workspace']
     before = h.detail(workspace)['shifts']
+    if width != 390:
+        worker_up(h)  # The page must leave both checks queued for this test's worker.
     context, page = sign_in(browser, cp_server, 'coordinator',
                             viewport={'width': width, 'height': 900}, color_scheme=scheme)
     try:
@@ -60,21 +63,34 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
         expect(panel.get_by_role('progressbar', name='Auto-schedule progress')).to_be_visible()
         wait_run_created(page)
-        first = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]
-        assert first['effective_options']['search_minutes'] == 7
+        queued = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]
+        assert queued['effective_options']['search_minutes'] == 7
+        assert queued['input_fingerprint'] is None
         # D76: while queued the run offers only Cancel; more time once its search runs (below).
-        expect(panel.get_by_role('button', name=re.compile(r'^Add \d+ min$'))).to_have_count(0)
+        add_time = panel.locator('.auto-run-actions').get_by_role('button', name=re.compile(r'^Add '))
+        expect(add_time).to_have_count(0)
         expect(panel.get_by_role('button', name='Cancel auto-schedule', exact=True)).to_be_visible()
 
-        # A stored time-limit outcome isolates the journey; native cache/hint recovery has domain/worker coverage.
-        def needs_time(snapshot, **options):
-            return {'status': 'needs_more_time', 'algorithm_version': snapshot['compiler_version'],
-                    'input_fingerprint': snapshot['fingerprint'],
-                    'phase_timings': {'preparation_seconds': 180, 'search_seconds': 420,
-                                      'validation_seconds': 0, 'summary_seconds': 0}}
-        assert process_one(h.app.state.engine, scheduler=needs_time)
+        # Progress only moves forward. Check the finished search while it still has room for another minute.
+        engine = h.app.state.engine
+        original = retry_write(engine, claim_job)
+        assert original['id'] == queued['id']
+        prepare_deferred_generation(engine, original, h.settings)
+        summary = {'stage': 'summarizing', 'search_elapsed_seconds': 420}
+        assert retry_write(engine, lambda db: heartbeat_job(db, original, summary))
+        expect(panel.locator('.auto-stage')).to_contain_text('Scoring')
+        expect(panel.get_by_role('button', name='Stop and keep best', exact=True)).to_be_enabled()
+        expect(add_time).to_have_count(0)
+        with transaction(engine) as db:
+            result = needs_more_time(db.get(m.Job, original['id']))
+        result['phase_timings'] = {'preparation_seconds': 180, 'search_seconds': 420,
+                                   'validation_seconds': 0, 'summary_seconds': 0}
+        assert retry_write(engine, lambda db: finish_job(db, original, result, None))
+        first = h.get('coordinator', '/api/jobs/' + queued['id'])['job']
+        assert first['outcome'] == 'needs_more_time'
+        assert first['input_fingerprint'] and first['input_fingerprint'] == original['input']['fingerprint']
         # Expired preparation still continues the frozen inputs and explains the rebuild.
-        with transaction(h.app.state.engine, write=True) as db:
+        with transaction(engine, write=True) as db:
             old = db.get(m.Job, first['id'])
             age = timedelta(days=h.settings.generation_resume_days + 1)
             old.created_at -= age
@@ -85,16 +101,21 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         expect(panel).to_contain_text('preparation stopped early runs again.')
         # A later whole-rota check must leave the unfinished generation reachable, including after reload.
         # D76: the check is the footer's working item; the panel keeps showing the run that needs more time.
-        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.post_data_json.get('kind') == 'job.create'):
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.post_data_json.get('kind') == 'job.create') as check_one:
             panel.get_by_role('button', name='Check the whole rota', exact=True).click()
         if width != 390:  # on a phone the sheet covers the footer; its "+N" holds the check (test_browser_planner_phone)
             footer_working(page, 'Waiting to check')  # queued: the one wording rule (DL D-063, kept by DL-018 + Master 10 Nov)
         expect(panel.locator('.auto-outcome').filter(has_text='More search time needed')).to_be_visible()
         expect(panel.get_by_role('button', name='Cancel check', exact=True)).to_have_count(0)
         expect(panel.get_by_role('button', name='Stop and keep best', exact=True)).to_have_count(0)
+        if width != 390:
+            check_id = check_one.value.json()['job']['id']
+            pending = h.get('coordinator', f'/api/jobs/{check_id}/status')['job']
+            assert (pending['id'], pending['kind'], pending['status']) == (check_id, 'validation', 'queued')
         assert process_one(h.app.state.engine)
         checked = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]
         assert checked['kind'] == 'validation' and checked['status'] == 'succeeded'
+        assert checked['id'] == check_one.value.json()['job']['id']
         expect(panel.locator('.auto-outcome').filter(has_text='More search time needed')).to_be_visible()
         page.reload()
         open_rota(page, workspace['id'])
@@ -103,10 +124,13 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         more = panel.get_by_role('textbox', name='More search time', exact=True)
         more.fill('3')
         # Checking again redraws the panel without changing the generation being continued.
-        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.post_data_json.get('kind') == 'job.create'):
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.post_data_json.get('kind') == 'job.create') as check_two:
             panel.get_by_role('button', name='Check the whole rota', exact=True).click()
         if width != 390:
             footer_working(page, 'Waiting to check')  # queued: the one wording rule (DL D-063, kept by DL-018 + Master 10 Nov)
+            check_id = check_two.value.json()['job']['id']
+            pending = h.get('coordinator', f'/api/jobs/{check_id}/status')['job']
+            assert (pending['id'], pending['kind'], pending['status']) == (check_id, 'validation', 'queued')
         assert process_one(h.app.state.engine)
         expect(panel.locator('.auto-outcome').filter(has_text='More search time needed')).to_be_visible()
         expect(more).to_have_value(minutes_words(3))  # kept across the redraw, written as the app writes times (83ae3d14b)
@@ -119,11 +143,19 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         assert resumed['id'] != first['id'] and resumed['input_fingerprint'] == first['input_fingerprint']
         assert resumed['effective_options']['search_minutes'] == 3
         expect(panel.get_by_role('progressbar', name='Auto-schedule progress')).to_be_visible()
-        claim = retry_write(h.app.state.engine, claim_job)
+        if width == 390:
+            second = check_two.value.json()['job']
+            assert (first['kind'], second['kind']) == ('generation', 'validation')
+            assert len({first['id'], checked['id'], second['id'], resumed['id']}) == 4
+            assert (resumed['kind'], resumed['status']) == ('generation', 'queued')
+            assert panel.get_by_role('button', name='Cancel auto-schedule', exact=True).is_visible()
+            assert panel.get_by_role('button', name=re.compile(r'^Continue\b')).count() == 0
+        claim = retry_write(engine, claim_job)
         assert claim['id'] == resumed['id']
-        assert retry_write(h.app.state.engine, lambda db: heartbeat_job(db, claim, {'stage': 'summarizing'}))
-        expect(panel.get_by_role('button', name='Add 5 min', exact=True)).to_be_disabled()
-        assert retry_write(h.app.state.engine, lambda db: heartbeat_job(db, claim, {'stage': 'finding'}))
+        prepare_deferred_generation(engine, claim, h.settings)
+        assert claim['input']['fingerprint'] == first['input_fingerprint']
+        assert retry_write(engine, lambda db: heartbeat_job(db, claim, {'stage': 'finding'}))
+        expect(panel.locator('.auto-stage')).to_contain_text('Searching')
         expect(panel.get_by_role('button', name='Add 5 min', exact=True)).to_be_enabled()
         panel.get_by_role('button', name='Add 5 min', exact=True).click()
         dialog = page.get_by_role('dialog', name='Add search time', exact=True)
@@ -140,17 +172,20 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         expect(dialog.get_by_role('textbox', name='Time to add', exact=True)).to_have_value('1 min')
         extended = confirm(page, 'Add search time', 'Add time', 'Use the remaining search minute')['job']
         assert extended['search_control']['minutes'] == 8
-        expect(panel.get_by_role('button', name='Add 0 min', exact=True)).to_be_disabled()
+        expect(add_time).to_have_count(0)
         panel.get_by_role('button', name='Stop and keep best', exact=True).click()
         stopped = confirm(page, 'Stop and keep best', 'Stop and keep best', 'Keep all prepared work')['job']
         assert stopped['search_control']['stop']
         expect(panel.get_by_role('button', name='Keeping the best result…', exact=True)).to_be_disabled()
         shot(page, f'autoschedule-stop-{width}-{scheme}')
         assert h.detail(workspace)['shifts'] == before
-        with transaction(h.app.state.engine) as db:
-            actions = set(db.scalars(select(m.AuditEvent.action).where(
+        with transaction(engine) as db:
+            events = set(db.execute(select(m.AuditEvent.target_id, m.AuditEvent.action, m.AuditEvent.reason).where(
                 m.AuditEvent.target_id.in_([first['id'], resumed['id']]))))
-        assert {'job.continue', 'job.add_time', 'job.stop_keep_best'} <= actions
+        assert {(first['id'], 'job.continue', 'Continue the synthetic prepared attempt'),
+                (resumed['id'], 'job.add_time', 'Allow four more search minutes'),
+                (resumed['id'], 'job.add_time', 'Use the remaining search minute'),
+                (resumed['id'], 'job.stop_keep_best', 'Keep all prepared work')} <= events
     finally:
         context.close()
 

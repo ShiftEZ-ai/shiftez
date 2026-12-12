@@ -79,15 +79,33 @@ def promote(tmp_path):
             )
         asset = tmp_path / "handoff.json"
         release_calls = []
+        uploaded = None
+        upload = f"https://uploads.github.com/repos/{repository}/releases/71/assets"
 
         def command(args, **kwargs):
+            nonlocal uploaded
             _, tool, endpoint, *options = args
             if tool == "release":
                 release_calls.append(args)
-                return ""
+                return '{"databaseId": 71}' if endpoint == "view" else ""
+            if endpoint == "--method":
+                assert options[:2] == ["POST", f"{upload}?name=handoff.json"]
+                uploaded = {"id": 81, "name": "handoff.json", "state": "uploaded",
+                            "digest": image_promotion.handoff_digest(asset.read_bytes())}
+                return json.dumps(uploaded)
             prefix = f"repos/{repository}/"
             assert tool == "api" and endpoint.startswith(prefix)
             path = endpoint.removeprefix(prefix)
+            if path == "actions/runs/21/attempts/2/jobs?per_page=100":
+                return json.dumps([{"jobs": [{"id": 82, "name": "Publish staging handoff", "head_sha": COMMIT,
+                                              "run_id": 21, "run_attempt": 2, "status": "in_progress"}]}])
+            if path == "releases/71":
+                return json.dumps({"id": 71, "tag_name": tag, "draft": not options, "prerelease": True,
+                                   "upload_url": upload + "{?name,label}"})
+            if path == f"releases/tags/{tag}":
+                return json.dumps({"id": 71, "tag_name": tag, "draft": False, "prerelease": True, "assets": [uploaded]})
+            if path == "releases/assets/81":
+                return asset.read_bytes()
             if path.startswith("code-scanning/analyses?"):
                 assert options == []
             if path.startswith("code-scanning/alerts?"):

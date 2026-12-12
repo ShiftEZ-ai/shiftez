@@ -5,6 +5,7 @@ import hashlib
 from io import BytesIO
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -400,7 +401,7 @@ class DefaultBranchTests(unittest.TestCase):
                 self.assertEqual("--no-compile" in result.stdout.splitlines(), public == "1")
 
 
-def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_path):
+def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_path, capsys):
     repo = DefaultBranchTests.REPO
     doc = yaml.load((repo / ".github/workflows/image.yml").read_text(), Loader=yaml.BaseLoader)
     script = doc["jobs"]["staging-handoff"]["steps"][-1]["run"]
@@ -428,68 +429,105 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
     source = {"workflow_ref": f"{signer}@{source_ref}", "run_id": 31, "run_attempt": 1}
 
     def run_handoff(*, current_gate=gate, previous=None, prior_status="success", draft=False,
-                    ci_runs=(ci,), tag_name=tag, view_error="release not found", source_error=None, wrong_readback=False):
+                    ci_runs=(ci,), tag_name=tag, view_error="release not found", source_error=None,
+                    wrong_readback=False, publication_fault=None):
         tag_ref = f"refs/tags/{tag_name}"
-        run_env = {
-            **env, "GITHUB_REF_NAME": tag_name, "GITHUB_REF": tag_ref,
-            "GITHUB_WORKFLOW_REF": f"{signer}@{tag_ref}",
-        }
-        writes = []
-        promotions = []
-        commands = []
+        workflow_ref = f"{signer}@{tag_ref}"
+        run_env = {**env, "GITHUB_REF_NAME": tag_name, "GITHUB_REF": tag_ref, "GITHUB_WORKFLOW_REF": workflow_ref}
+        writes, actions = [], []
+        upload = f"https://uploads.github.com/repos/{repository}/releases/71/assets"
+        job = {"name": "Publish staging handoff", "head_sha": commit, "run_id": 21}
+        raw = json.dumps(previous).encode() if previous else None
+
+        def asset_data(body, *, asset_id=81):
+            return {"name": asset.name, "id": asset_id, "state": "uploaded",
+                    "digest": image_promotion.handoff_digest(body)}
 
         def command(args, **kwargs):
+            nonlocal raw
             if args[0] == "docker":
                 assert args[1:6] == ("buildx", "imagetools", "inspect", "--format", "{{.Manifest.Digest}}")
                 if args[6] == f"{image}:dev-{commit[:12]}":
                     return digest
                 assert args[6] in (f"ghcr.io/{repository}:{tag}", f"{image}:{tag}")
                 return "sha256:" + "e" * 64 if wrong_readback else digest
-            tool, endpoint, *_ = args[1:]
-            if tool == "api":
-                prefix = f"repos/{repository}/"
-                assert endpoint.startswith(prefix)
-                analysis = {"tool": {"name": "CodeQL"}, "commit_sha": commit, "category": "python", "error": ""}
-                return json.dumps({
-                    f"git/ref/tags/{tag_name}": {"object": {"type": "tag", "sha": annotated}},
-                    f"git/tags/{annotated}": {"object": {"type": "commit", "sha": commit}, "tag": tag_name, "message": ""},
-                    f"actions/workflows/ci.yml/runs?head_sha={commit}&per_page=100": [
-                        {"workflow_runs": ci_runs}],
-                    "actions/runs/51/attempts/3/jobs?per_page=100": [{"jobs": [current_gate]}],
-                    "actions/runs/21/attempts/1": {"id": 21, "run_attempt": 1, "head_sha": commit,
-                                                  "head_branch": tag, "head_repository": {"full_name": repository},
-                                                  "event": "push", "path": image_promotion.IMAGE_WORKFLOW,
-                                                  "status": "completed", "conclusion": prior_status},
-                    "actions/runs/21/attempts/1/jobs?per_page=100": [{"jobs": [{
-                        "name": "Publish staging handoff", "head_sha": commit, "run_id": 21, "run_attempt": 1,
-                        "status": "completed", "conclusion": "success",
-                        "steps": [{"name": image_promotion.HANDOFF_STEP, "conclusion": "success"}],
-                    }]}],
-                    "code-scanning/analyses?tool_name=CodeQL&ref=refs%2Fheads%2Frelease%2Fv1.2.3&per_page=100&page=1": [
-                        analysis, {**analysis, "commit_sha": annotated},
-                    ],
-                    "code-scanning/alerts?state=open&ref=refs%2Fheads%2Frelease%2Fv1.2.3&per_page=100": [[]],
-                    "code-scanning/analyses?tool_name=CodeQL&ref=refs%2Fheads%2Fmain&per_page=100&page=1": [analysis],
-                    "code-scanning/alerts?state=open&ref=refs%2Fheads%2Fmain&per_page=100": [[]],
-                }[endpoint.removeprefix(prefix)])
-            if endpoint == "download":
-                assert previous is not None
-                return json.dumps(previous)
-            writes.append(tuple(args[1:]))
-            return ""
+            if args[:4] == ["gh", "api", "--method", "POST"]:
+                assert args[4:7] == [f"{upload}?name={asset.name}", "--input", str(asset)]
+                writes.append("upload")
+                raw = asset.read_bytes()
+                assert args[7:] == ["-H", "Content-Type: application/json", "-H", f"Content-Length: {len(raw)}"]
+                return json.dumps(asset_data(raw))
+            tool, endpoint, *options = args[1:]
+            if tool == "release":
+                if endpoint == "view":
+                    assert options == [tag, "--json", "databaseId"]
+                    return '{"databaseId": 71}'
+                assert endpoint == "create" and "--verify-tag" in options and "--draft" in options
+                writes.append("create")
+                return ""
+            prefix = f"repos/{repository}/"
+            assert endpoint.startswith(prefix)
+            endpoint = endpoint.removeprefix(prefix)
+            if endpoint == "releases/71" and options:
+                assert options == ["--method", "PATCH", "-F", "draft=false", "-F", "prerelease=true"]
+                writes.append("publish")
+                return "{}"
+            if endpoint == f"releases/tags/{tag}":
+                assert previous or writes[-1] == "publish"
+                metadata = asset_data(raw, asset_id=82 if publication_fault == "asset-id" else 81)
+                return json.dumps({"id": 71, "tag_name": tag, "draft": False, "prerelease": True,
+                                   "assets": [metadata]})
+            if endpoint in {"releases/assets/81", "releases/assets/82"}:
+                assert options == ["-H", "Accept: application/octet-stream"]
+                actions.append("read-published")
+                return raw + b" " if publication_fault == "asset-bytes" else raw
+            if endpoint == "actions/jobs/90/logs":
+                assert options == ["--allow-escape-sequences"]
+                actions.append("read-origin-log")
+                receipt = image_promotion.publication_record(repository, tag, annotated, commit, workflow_ref,
+                                                              21, 1, 90, (71, 81, asset_data(raw)["digest"]))
+                if publication_fault == "missing-receipt":
+                    return b""
+                return (image_promotion.PUBLICATION_PREFIX + json.dumps(receipt)).encode()
+            analysis = {"tool": {"name": "CodeQL"}, "commit_sha": commit, "category": "python", "error": ""}
+            return json.dumps({
+                f"git/ref/tags/{tag_name}": {"object": {"type": "tag", "sha": annotated}},
+                f"git/tags/{annotated}": {"object": {"type": "commit", "sha": commit}, "tag": tag_name, "message": ""},
+                f"actions/workflows/ci.yml/runs?head_sha={commit}&per_page=100": [{"workflow_runs": ci_runs}],
+                "actions/runs/51/attempts/3/jobs?per_page=100": [{"jobs": [current_gate]}],
+                "actions/runs/21/attempts/1": {"id": 21, "run_attempt": 1, "head_sha": commit, "head_branch": tag,
+                                              "head_repository": {"full_name": repository}, "event": "push",
+                                              "path": image_promotion.IMAGE_WORKFLOW, "status": "completed",
+                                              "conclusion": prior_status},
+                "actions/runs/21/attempts/1/jobs?per_page=100": [{"jobs": [
+                    {**job, "id": 90, "run_attempt": 1, "status": "completed", "conclusion": "success",
+                     "steps": [{"name": image_promotion.HANDOFF_STEP, "conclusion": "success"}]},
+                ]}],
+                "actions/runs/21/attempts/2/jobs?per_page=100": [{"jobs": [] if publication_fault == "job" else [
+                    {**job, "id": 91, "run_attempt": 2, "status": "in_progress"},
+                ]}],
+                "releases/71": {"id": 71, "tag_name": tag, "draft": True, "prerelease": True,
+                                "upload_url": upload + "{?name,label}"},
+                "code-scanning/analyses?tool_name=CodeQL&ref=refs%2Fheads%2Frelease%2Fv1.2.3&per_page=100&page=1": [
+                    analysis, {**analysis, "commit_sha": annotated},
+                ],
+                "code-scanning/alerts?state=open&ref=refs%2Fheads%2Frelease%2Fv1.2.3&per_page=100": [[]],
+                "code-scanning/analyses?tool_name=CodeQL&ref=refs%2Fheads%2Fmain&per_page=100&page=1": [analysis],
+                "code-scanning/alerts?state=open&ref=refs%2Fheads%2Fmain&per_page=100": [[]],
+            }[endpoint])
 
         def view(args, **kwargs):
             if args[0] == "docker":
                 assert args == ("docker", "buildx", "imagetools", "create", "--prefer-index=false",
                                 "--tag", f"ghcr.io/{repository}:{tag}", "--tag", f"{image}:{tag}", f"{image}@{digest}")
-                promotions.append(args)
+                writes.append("promote")
                 return SimpleNamespace(returncode=0)
-            commands.append("release")
+            actions.append("view")
             assert args[:4] == ["gh", "release", "view", tag_name]
             if previous is None and not draft:
                 return SimpleNamespace(returncode=1, stderr=view_error + "\n")
-            assets = [] if previous is None else [{"name": asset.name}]
-            release = {"assets": assets, "isDraft": draft, "isImmutable": not draft, "isPrerelease": True}
+            release = {"databaseId": 71, "tagName": tag, "assets": [asset_data(raw)] if raw else [],
+                       "isDraft": draft, "isImmutable": not draft, "isPrerelease": True}
             return SimpleNamespace(returncode=0, stdout=json.dumps(release))
 
         def verified_source(api, actual_repository, server, actual_image, actual_digest, actual_signer, ref, sha):
@@ -499,16 +537,29 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
                 raise SystemExit(source_error)
             return source
 
-        with patch.object(image_promotion, "main_build", verified_source), \
-                patch.dict(os.environ, run_env, clear=True), patch.object(subprocess, "check_output", command), \
-                patch.object(subprocess, "run", side_effect=view):
+        status = 0
+        with (patch.object(image_promotion, "main_build", verified_source),
+              patch.dict(os.environ, run_env, clear=True), patch.object(subprocess, "check_output", command),
+              patch.object(subprocess, "run", side_effect=view)):
             try:
                 exec(script, {})
             except SystemExit as error:
-                if source_error:
-                    assert not promotions
-                return error.code, writes, int("release" in commands)
-        return 0, writes, int("release" in commands)
+                status = error.code
+        log = capsys.readouterr().out
+        if status == 0 and "upload" in writes:
+            assert actions[-1] == "read-published"
+            prefix = image_promotion.PUBLICATION_PREFIX
+            assert log.startswith(prefix) and len(log.splitlines()) == 1
+            assert json.loads(log.removeprefix(prefix)) == {
+                "repository": repository, "tag": tag, "tag_object_sha": annotated, "commit": commit,
+                "workflow_ref": workflow_ref, "run_id": 21, "run_attempt": 2, "job_id": 91,
+                "release_id": 71, "asset_id": 81, "asset_digest": asset_data(raw)["digest"],
+            }
+        else:
+            assert log == ""
+        if status == 0 and previous:
+            assert actions[-1] == "read-origin-log"
+        return status, writes, actions.count("view")
 
     bad_gate = {**gate, "conclusion": "failure"}
     result, writes, views = run_handoff(current_gate=bad_gate)
@@ -537,7 +588,7 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
 
     assert run_handoff(source_error="No eligible source build") == ("No eligible source build", [], 0)
     result, writes, views = run_handoff(wrong_readback=True)
-    assert "does not resolve to the candidate digest" in result and writes == [] and views == 1
+    assert "does not resolve to the candidate digest" in result and writes == ["promote"] and views == 1
     assert run_handoff(tag_name="v1.2.3-rc.04") == (
         "Expected a release-candidate tag and its workflow ref", [], 0,
     )
@@ -546,11 +597,7 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
 
     result, writes, views = run_handoff()
     assert result == 0 and views == 1
-    assert writes == [
-        ("release", "create", tag, "--verify-tag", "--draft", "--prerelease", "--title", tag, "--notes", ""),
-        ("release", "upload", tag, str(asset)),
-        ("release", "edit", tag, "--draft=false", "--prerelease"),
-    ]
+    assert writes == ["promote", "create", "upload", "publish"]
     assert run_handoff(ci_runs=({**main_push, "event": "workflow_dispatch"},), draft=True)[0] == 0
     full_suite = {**gate, "steps": [step for step in gate["steps"]
                                     if step["name"] == "Trusted source/node/canary/allowance verdict"]}
@@ -569,21 +616,22 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
         },
     }
 
-    assert run_handoff(draft=True) == (0, [
-        ("release", "upload", tag, str(asset)),
-        ("release", "edit", tag, "--draft=false", "--prerelease"),
-    ], 1)
-
+    assert run_handoff(draft=True) == (0, ["promote", "upload", "publish"], 1)
     previous = {**record, "run_attempt": 1, "gate": {"job_id": 61, "run_id": 51, "run_attempt": 3}}
     assert run_handoff(previous=previous) == (0, [], 1)
-    assert run_handoff(previous=previous, draft=True) == (0, [
-        ("release", "upload", tag, str(asset), "--clobber"),
-        ("release", "edit", tag, "--draft=false", "--prerelease"),
-    ], 1)
-    result, writes, views = run_handoff(previous={**previous, "digest": "sha256:" + "d" * 64})
-    assert "different digest" in result and writes == [] and views == 1
-    result, writes, views = run_handoff(previous=previous, prior_status="failure")
-    assert "immutable" in result and writes == [] and views == 1
+    for options, error in (
+        ({"previous": previous, "draft": True}, "cannot accept a new handoff"),
+        ({"previous": {**previous, "digest": "sha256:" + "d" * 64}}, "different digest"),
+        ({"previous": previous, "prior_status": "failure"}, "not a successful push"),
+        ({"previous": {**previous, "run_attempt": 2}}, "original attempt"),
+        ({"previous": previous, "publication_fault": "missing-receipt"}, "Expected one authenticated"),
+        ({"publication_fault": "job"}, "identify the running handoff publisher job"),
+    ):
+        status, writes, views = run_handoff(**options)
+        assert error in status and writes == [] and views == 1
+    for fault in ("asset-id", "asset-bytes"):
+        status, writes, views = run_handoff(publication_fault=fault)
+        assert "does not match" in status and writes == ["promote", "create", "upload", "publish"] and views == 1
 
 
 @pytest.mark.parametrize("fault", [
@@ -660,156 +708,150 @@ def test_main_build_binds_attestation_to_successful_scan_and_attempt(fault):
                                   "--source-ref", ref, "--source-digest", commit, "--format", "json")
 
 
-def test_final_tag_promotes_only_the_verified_candidate_digest(tmp_path):
-    repo = DefaultBranchTests.REPO
-    doc = yaml.load((repo / ".github/workflows/image.yml").read_text(), Loader=yaml.BaseLoader)
-    script = doc["jobs"]["promote"]["steps"][-1]["run"]
+@pytest.mark.parametrize(("fault", "error"), [
+    (None, None),
+    ("missing-candidate", "Could not read the published candidate handoff"),
+    ("lightweight-final-tag", "Expected an annotated tag"),
+    ("missing-binding", "Expected one 'Candidate:"),
+    ("ambiguous-binding", "Expected one 'Candidate:"),
+    ("legacy", "lacks authenticated publication evidence"),
+    ("wrong-commit", "does not identify the candidate image"),
+    ("wrong-digest", "differs from the qualified digest"),
+    ("wrong-tag-object", "does not bind the candidate and build identities"),
+    ("missing-source", "does not identify the protected source build"),
+    ("failed-candidate", "not a successful push"),
+    ("skipped-handoff", "did not successfully publish the handoff"),
+    ("missing-receipt", "Expected one authenticated"),
+    ("duplicate-receipt", "Expected one authenticated"),
+    ("unsafe-prefix", "Expected one authenticated"),
+    ("wrong-release-id", "receipt does not match"),
+    ("wrong-asset-id", "receipt does not match"),
+    ("wrong-asset-digest", "receipt does not match"),
+    ("wrong-attempt", "receipt does not match"),
+    ("wrong-job-id", "receipt does not match"),
+    ("wrong-repository", "receipt does not match"),
+    ("wrong-workflow", "receipt does not match"),
+    ("wrong-receipt-tag-object", "receipt does not match"),
+    ("duplicate-receipt-key", "Malformed handoff publication receipt"),
+    ("wrong-json-type", "receipt does not match"),
+    ("final-readback", "does not resolve to the candidate digest"),
+])
+def test_final_tag_promotes_only_the_authenticated_candidate_handoff(tmp_path, fault, error):
+    workflow = DefaultBranchTests.REPO / ".github/workflows/image.yml"
+    script = yaml.load(workflow.read_text(), Loader=yaml.BaseLoader)["jobs"]["promote"]["steps"][-1]["run"]
     repository, tag, commit = "owner/repo", "v1.2.3", "a" * 40
-    signer = f"{repository}/.github/workflows/image.yml"
-    digest = "sha256:" + "b" * 64
+    signer = f"{repository}/{image_promotion.IMAGE_WORKFLOW}"
+    digest, other_digest = "sha256:" + "b" * 64, "sha256:" + "c" * 64
     primary = f"ghcr.io/{repository}"
-    public = f"{primary}-public"
-    candidate = f"{tag}-rc.10"
-    later = f"{tag}-rc.11"
-    other_digest = "sha256:" + "c" * 64
-    tag_object = "e" * 40
-    candidate_object = "f" * 40
+    image = f"{primary}-public"
+    candidate, final_object, candidate_object = f"{tag}-rc.10", "e" * 40, "f" * 40
+    ref = f"refs/tags/{candidate}"
+    workflow_ref = f"{signer}@{ref}"
     binding = f"Candidate: {candidate} {digest}"
-    asset = {"name": "handoff.json"}
-    env = {
-        "GITHUB_REPOSITORY": repository, "GITHUB_SHA": commit, "GITHUB_REF_NAME": tag,
-        "DEFAULT_BRANCH": "main", "GITHUB_SERVER_URL": "https://github.com",
-        "GITHUB_WORKFLOW_REF": f"{signer}@refs/tags/{tag}", "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
-    }
-
-    def proof(certificate, predicate):
-        return {"verificationResult": {
-            "signature": {"certificate": {"runnerEnvironment": certificate}},
-            "statement": {"predicate": {"buildDefinition": {"internalParameters": {
-                "github": {"runner_environment": predicate},
-            }}}},
-        }}
-
-    def run_promotion(handoffs, *, message=f"Release {tag}\n\n{binding}\n", ref_type="tag", source_commit=commit,
-                      attested=True, provenance=(proof("github-hosted", "github-hosted"),), final_digest=digest,
-                      version2=None, candidate_conclusion="success", handoff_conclusion="success"):
-        trace = []
-        tagged = {}
-
-        def output(args, **kwargs):
-            if args[:2] == ("gh", "api"):
-                assert args[2].startswith(f"repos/{repository}/")
-                path = args[2].removeprefix(f"repos/{repository}/")
-                if path == "actions/runs/21/attempts/2/jobs?per_page=100":
-                    assert args[3:] == ("--paginate", "--slurp")
-                    return json.dumps([{"jobs": [{
-                        "name": "Publish staging handoff", "head_sha": commit, "run_id": 21, "run_attempt": 2,
-                        "status": "completed", "conclusion": "success",
-                        "steps": [{"name": image_promotion.HANDOFF_STEP, "conclusion": handoff_conclusion}],
-                    }]}])
-                assert len(args) == 3
-                if path == f"git/ref/tags/{tag}":
-                    return json.dumps({"object": {"type": ref_type, "sha": tag_object}})
-                if path == f"git/tags/{tag_object}":
-                    return json.dumps({"tag": tag, "message": message, "object": {"type": "commit", "sha": commit}})
-                if path == f"git/ref/tags/{candidate}":
-                    return json.dumps({"object": {"type": "tag", "sha": candidate_object}})
-                if path == f"git/tags/{candidate_object}":
-                    return json.dumps({"tag": candidate, "message": "", "object": {"type": "commit", "sha": commit}})
-                if path == "actions/runs/21/attempts/2":
-                    return json.dumps({"id": 21, "run_attempt": 2, "head_sha": commit, "head_branch": candidate,
-                                       "head_repository": {"full_name": repository}, "event": "push",
-                                       "status": "completed", "conclusion": candidate_conclusion,
-                                       "path": image_promotion.IMAGE_WORKFLOW})
-                assert path.startswith("releases/tags/")
-                rc = path.removeprefix("releases/tags/")
-                if rc not in handoffs:
-                    raise subprocess.CalledProcessError(1, args)
-                return json.dumps({"tag_name": rc, "prerelease": True, "draft": False, "assets": [asset]})
-            if args[:3] == ("gh", "release", "download"):
-                rc = args[3]
-                assert args[4:] == ("--repo", repository, "--pattern", asset["name"], "--output", "-")
-                return json.dumps({"schema_version": 1, "tag": rc, "image_repository": public,
-                                   "commit": source_commit, "digest": handoffs[rc], **(version2 or {})})
-            if args[:3] == ("gh", "attestation", "verify"):
-                trace.append(args)
-                if not attested:
-                    raise subprocess.CalledProcessError(1, args)
-                return json.dumps(provenance)
-            assert args[:6] == ("docker", "buildx", "imagetools", "inspect", "--format", "{{.Manifest.Digest}}")
-            ref = args[6]
-            trace.append(ref)
-            if ref in (f"{primary}:{candidate}", f"{public}:{candidate}"):
-                return digest
-            assert tagged[ref] == digest
-            return (final_digest if ref == f"{public}:{tag}" else digest) + "\n"
-
-        def command(args, **kwargs):
-            trace.append(args)
-            assert args == ("docker", "buildx", "imagetools", "create", "--prefer-index=false",
-                            "--tag", f"{primary}:{tag}", "--tag", f"{public}:{tag}", f"{public}@{digest}")
-            tagged.update({args[6]: digest, args[8]: digest})
-
-        def verify_source(api, actual_repository, server, image, actual_digest, actual_signer, ref, sha, *, expected):
-            assert (actual_repository, image, actual_digest, actual_signer, ref, sha) == (
-                repository, public, digest, signer, "refs/heads/main", commit)
-            assert expected == source_build
-            trace.append("source-build")
-
-        with patch.object(image_promotion, "main_build", verify_source), \
-                patch.dict(os.environ, env, clear=True), patch.object(subprocess, "check_output", output), \
-                patch.object(subprocess, "run", command):
-            try:
-                exec(script, {})
-            except SystemExit as error:
-                return error.code, trace, tagged
-        return 0, trace, tagged
-
-    handoffs = {later: other_digest, candidate: digest}
-    verify = ("gh", "attestation", "verify", f"oci://{public}@{digest}", "--bundle-from-oci", "--repo", repository,
-              "--signer-workflow", signer, "--source-ref", f"refs/tags/{candidate}", "--source-digest", commit,
-              "--format", "json")
-    status, trace, tagged = run_promotion(handoffs)
-    assert status == 0 and trace[0] == verify
-    assert tagged == {f"{primary}:{tag}": digest, f"{public}:{tag}": digest}
-    assert trace[2:] == [f"{primary}:{tag}", f"{public}:{tag}"]
-
-    for available, options, error in (
-        ({later: other_digest}, {}, "Could not read the published candidate handoff"),
-        ({later: digest, candidate: other_digest}, {}, "handoff digest differs from the qualified digest"),
-        (handoffs, {"source_commit": "f" * 40}, "handoff does not identify the candidate image"),
-        (handoffs, {"ref_type": "commit"}, "Expected an annotated tag"),
-        (handoffs, {"message": f"Release {tag}"}, "Expected one 'Candidate:"),
-        (handoffs, {"message": f"{binding}\nCandidate: {later} {other_digest}\n"}, "Expected one 'Candidate:"),
-        (handoffs, {"message": f"Candidate: v2.0.0-rc.10 {digest}"}, "Expected one 'Candidate:"),
-    ):
-        status, trace, tagged = run_promotion(available, **options)
-        assert error in status and trace == [] and tagged == {}
-
-    status, trace, tagged = run_promotion(handoffs, attested=False)
-    assert "attestation verification failed" in status and trace == [verify] and tagged == {}
-    for provenance in ((), ({},), (proof("github-hosted", None), proof("self-hosted", "github-hosted"))):
-        status, trace, tagged = run_promotion(handoffs, provenance=provenance)
-        assert "No verified GitHub-hosted build provenance" in status and trace == [verify] and tagged == {}
-    status, _, _ = run_promotion(handoffs, final_digest="sha256:" + "d" * 64)
-    assert f"{public}:{tag} does not resolve to the candidate digest" in status
-
+    message = "Release" if fault == "missing-binding" else binding
+    if fault == "ambiguous-binding":
+        message += f"\nCandidate: {tag}-rc.11 {other_digest}"
     source_build = {"workflow_ref": f"{signer}@refs/heads/main", "run_id": 31, "run_attempt": 1}
     record = {"schema_version": 2, "tag_object_sha": candidate_object, "source_repository": repository,
-              "workflow_path": image_promotion.IMAGE_WORKFLOW, "workflow_ref": f"{signer}@refs/tags/{candidate}",
-              "run_id": 21, "run_attempt": 2, "source_build": source_build,
+              "tag": candidate, "commit": commit, "image_repository": image, "digest": digest,
+              "workflow_path": image_promotion.IMAGE_WORKFLOW, "workflow_ref": workflow_ref,
+              "run_id": 21, "run_attempt": 1, "source_build": source_build,
               "attestation": {"signer_workflow": signer, "signer_ref": "refs/heads/main"}}
-    status, trace, tagged = run_promotion(handoffs, version2=record)
-    assert status == 0 and trace[:3] == ["source-build", f"{primary}:{candidate}", f"{public}:{candidate}"]
-    assert tagged == {f"{primary}:{tag}": digest, f"{public}:{tag}": digest}
-    status, trace, tagged = run_promotion(handoffs, version2=record, candidate_conclusion="failure")
-    assert "not a successful push" in status and trace == [] and tagged == {}
-    status, trace, tagged = run_promotion(handoffs, version2=record, handoff_conclusion="skipped")
-    assert "did not successfully publish the handoff" in status and trace == [] and tagged == {}
-    status, trace, tagged = run_promotion(handoffs, version2={**record, "tag_object_sha": tag_object})
-    assert "does not bind the candidate and build identities" in status and trace == [] and tagged == {}
-    status, trace, tagged = run_promotion(handoffs, version2={**record, "source_build": None})
-    assert "does not identify the protected source build" in status and trace == [] and tagged == {}
+    record.update({
+        "legacy": {"schema_version": 1}, "wrong-commit": {"commit": "d" * 40},
+        "wrong-digest": {"digest": other_digest}, "wrong-tag-object": {"tag_object_sha": final_object},
+        "missing-source": {"source_build": None},
+    }.get(fault, {}))
+    raw = json.dumps(record).encode()
+    asset_digest = image_promotion.handoff_digest(raw)
+    receipt = image_promotion.publication_record(repository, candidate, candidate_object, commit, workflow_ref,
+                                                  21, 1, 61, (71, 81, asset_digest))
+    receipt.update({
+        "wrong-release-id": {"release_id": 72}, "wrong-asset-id": {"asset_id": 82},
+        "wrong-asset-digest": {"asset_digest": other_digest}, "wrong-attempt": {"run_attempt": 2},
+        "wrong-job-id": {"job_id": 62}, "wrong-repository": {"repository": "other/repo"},
+        "wrong-workflow": {"workflow_ref": f"{signer}@refs/heads/main"},
+        "wrong-receipt-tag-object": {"tag_object_sha": final_object}, "wrong-json-type": {"run_attempt": True},
+    }.get(fault, {}))
+    encoded = json.dumps(receipt)
+    if fault == "duplicate-receipt-key":
+        encoded = '{"asset_id":81,' + encoded[1:]
+    line = ("2026-12-12T01:15:41.0167628Z " + image_promotion.PUBLICATION_PREFIX + encoded).encode()
+    # Actions logs can include a BOM, CRLF, timestamps and terminal controls on unrelated lines.
+    log = b"\xef\xbb\xbf2026-12-12T01:15:40.0000000Z \x1b[32mstart\x1b[0m\r\n"
+    if fault == "duplicate-receipt":
+        log += line + b"\r\n" + line
+    elif fault == "unsafe-prefix":
+        log += b"\x1b[32m" + line
+    elif fault != "missing-receipt":
+        log += line + b"\r\n"
+
+    env = {"GITHUB_REPOSITORY": repository, "GITHUB_SHA": commit, "GITHUB_REF_NAME": tag,
+           "DEFAULT_BRANCH": "main", "GITHUB_SERVER_URL": "https://github.com",
+           "GITHUB_WORKFLOW_REF": f"{signer}@refs/tags/{tag}", "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}
+    tag_target = {"type": "commit", "sha": commit}
+    responses = {
+        f"git/ref/tags/{tag}": {"object": {"type": "commit" if fault == "lightweight-final-tag" else "tag",
+                                         "sha": final_object}},
+        f"git/tags/{final_object}": {"tag": tag, "message": message, "object": tag_target},
+        f"git/ref/tags/{candidate}": {"object": {"type": "tag", "sha": candidate_object}},
+        f"git/tags/{candidate_object}": {"tag": candidate, "message": "", "object": tag_target},
+        f"releases/tags/{candidate}": {"id": 71, "tag_name": candidate, "prerelease": True, "draft": False,
+                                       "assets": [{"id": 81, "name": "handoff.json", "digest": asset_digest,
+                                                   "state": "uploaded"}]},
+        "actions/runs/21/attempts/1": {
+            "id": 21, "run_attempt": 1, "head_sha": commit, "head_branch": candidate,
+            "head_repository": {"full_name": repository}, "event": "push", "status": "completed",
+            "conclusion": "failure" if fault == "failed-candidate" else "success",
+            "path": image_promotion.IMAGE_WORKFLOW,
+        },
+        "actions/runs/21/attempts/1/jobs?per_page=100": [{"jobs": [{
+            "id": 61, "name": "Publish staging handoff", "head_sha": commit, "run_id": 21, "run_attempt": 1,
+            "status": "completed", "conclusion": "success", "steps": [{
+                "name": image_promotion.HANDOFF_STEP, "conclusion": "skipped" if fault == "skipped-handoff" else "success",
+            }],
+        }]}],
+    }
+    readbacks = []
+
+    def output(args, **kwargs):
+        if args[:2] == ("gh", "api"):
+            path = args[2].removeprefix(f"repos/{repository}/")
+            if path == f"releases/tags/{candidate}" and fault == "missing-candidate":
+                raise subprocess.CalledProcessError(1, args)
+            if path == "releases/assets/81":
+                assert args[3:] == ("-H", "Accept: application/octet-stream")
+                return raw
+            if path == "actions/jobs/61/logs":
+                assert args[3:] == ("--allow-escape-sequences",)
+                return log
+            args_expected = ("--paginate", "--slurp") if "/jobs?" in path else ()
+            assert args[3:] == args_expected
+            return json.dumps(responses[path])
+        assert args[:6] == ("docker", "buildx", "imagetools", "inspect", "--format", "{{.Manifest.Digest}}")
+        readbacks.append(args[-1])
+        return other_digest if fault == "final-readback" and args[-1] == f"{image}:{tag}" else digest
+
+    with (patch.object(image_promotion, "main_build", return_value=source_build) as verify,
+          patch.dict(os.environ, env, clear=True), patch.object(subprocess, "check_output", output),
+          patch.object(subprocess, "run") as promote):
+        if error is None:
+            exec(script, {})
+        else:
+            with pytest.raises(SystemExit, match=re.escape(error)):
+                exec(script, {})
+    if error is None or fault == "final-readback":
+        assert verify.call_args.args[1:] == (repository, "https://github.com", image, digest, signer,
+                                            "refs/heads/main", commit)
+        assert verify.call_args.kwargs == {"expected": source_build}
+        assert readbacks == [f"{primary}:{candidate}", f"{image}:{candidate}", f"{primary}:{tag}", f"{image}:{tag}"]
+        promote.assert_called_once_with(("docker", "buildx", "imagetools", "create", "--prefer-index=false",
+                                         "--tag", f"{primary}:{tag}", "--tag", f"{image}:{tag}", f"{image}@{digest}"),
+                                        check=True, timeout=120)
+    else:
+        verify.assert_not_called()
+        promote.assert_not_called()
+        assert readbacks == []
 
 
 def test_public_publish_stops_on_scan_failure_or_config_mismatch(tmp_path):

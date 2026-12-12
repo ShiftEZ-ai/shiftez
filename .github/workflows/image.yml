@@ -148,8 +148,8 @@ jobs:
 
         import sys
         sys.path.insert(0, ".github/scripts")
-        from image_promotion import (annotated_tag, main_build, output, promote, readback,
-                                     require_successful_handoff, verified_provenance)
+        from image_promotion import (annotated_tag, main_build, output, promote, published_handoff, readback,
+                                     require_publication)
 
         def api(path, *args):
             return json.loads(output("gh", "api", f"repos/{repository}/{path}", *args))
@@ -160,7 +160,6 @@ jobs:
         signer = os.environ["GITHUB_WORKFLOW_REF"].split("@", 1)[0]
         primary_image = f"ghcr.io/{repository.lower()}"
         public_image = f"{primary_image}-public"
-        handoff = "handoff.json"
         number = r"(?:0|[1-9][0-9]*)"
         if not re.fullmatch(rf"v{number}\.{number}\.{number}", tag):
             raise SystemExit("Expected a final version tag of the form vX.Y.Z")
@@ -175,41 +174,34 @@ jobs:
         candidate, digest = binding.groups()
 
         try:
-            release = api(f"releases/tags/{candidate}")
-            if (release["tag_name"] != candidate or release["draft"] or not release["prerelease"]
-                    or not any(asset["name"] == handoff for asset in release["assets"])):
-                raise SystemExit(f"No published candidate handoff for {candidate}")
-            record = json.loads(output("gh", "release", "download", candidate, "--repo", repository,
-                                       "--pattern", handoff, "--output", "-"))
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            asset, raw = published_handoff(api, repository, candidate)
+            record = json.loads(raw)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, json.JSONDecodeError):
             raise SystemExit(f"Could not read the published candidate handoff for {candidate}") from None
-        version = record["schema_version"]
-        if type(version) is not int or version not in (1, 2) or (
-                record["tag"], record["image_repository"], record["commit"]) != (candidate, public_image, commit):
+        if type(record["schema_version"]) is not int or record["schema_version"] != 2:
+            raise SystemExit("The candidate handoff lacks authenticated publication evidence")
+        if (record["tag"], record["image_repository"], record["commit"]) != (candidate, public_image, commit):
             raise SystemExit(f"The {candidate} handoff does not identify the candidate image for commit {commit}")
         if record["digest"] != digest:
             raise SystemExit(f"The {candidate} handoff digest differs from the qualified digest in {tag}")
 
         candidate_ref = f"refs/tags/{candidate}"
-        if version == 1:
-            # Historical candidates built and attested the image on their tag.
-            if next(verified_provenance(repository, public_image, digest, signer, candidate_ref, commit), None) is None:
-                raise SystemExit(f"No verified GitHub-hosted build provenance for {candidate} at {digest}")
-        else:
-            source_ref = f"refs/heads/{os.environ['DEFAULT_BRANCH']}"
-            tag_object_sha, _ = annotated_tag(api, candidate, commit)
-            if (record["tag_object_sha"], record["source_repository"], record["workflow_path"],
-                    record["workflow_ref"], record["attestation"]) != (
-                    tag_object_sha, repository, signer.removeprefix(repository + "/"), f"{signer}@{candidate_ref}",
-                    {"signer_workflow": signer, "signer_ref": source_ref}):
-                raise SystemExit("The handoff does not bind the candidate and build identities")
-            source_build = record["source_build"]
-            if not isinstance(source_build, dict):
-                raise SystemExit("The handoff does not identify the protected source build")
-            require_successful_handoff(api, repository, commit, candidate_ref, record["run_id"], record["run_attempt"])
-            main_build(api, repository, os.environ["GITHUB_SERVER_URL"], public_image, digest, signer,
-                       source_ref, commit, expected=source_build)
-            readback(primary_image, public_image, candidate, digest)
+        source_ref = f"refs/heads/{os.environ['DEFAULT_BRANCH']}"
+        tag_object_sha, _ = annotated_tag(api, candidate, commit)
+        workflow_ref = f"{signer}@{candidate_ref}"
+        if (record["tag_object_sha"], record["source_repository"], record["workflow_path"],
+                record["workflow_ref"], record["attestation"]) != (
+                tag_object_sha, repository, signer.removeprefix(repository + "/"), workflow_ref,
+                {"signer_workflow": signer, "signer_ref": source_ref}):
+            raise SystemExit("The handoff does not bind the candidate and build identities")
+        source_build = record["source_build"]
+        if not isinstance(source_build, dict):
+            raise SystemExit("The handoff does not identify the protected source build")
+        require_publication(api, repository, candidate, tag_object_sha, commit, workflow_ref,
+                            record["run_id"], record["run_attempt"], asset)
+        main_build(api, repository, os.environ["GITHUB_SERVER_URL"], public_image, digest, signer,
+                   source_ref, commit, expected=source_build)
+        readback(primary_image, public_image, candidate, digest)
 
         promote(primary_image, public_image, tag, digest)
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
@@ -246,12 +238,14 @@ jobs:
         import subprocess
         from datetime import UTC, datetime
         from pathlib import Path
-        from urllib.parse import quote
+        from urllib.parse import quote, urlsplit
 
         import sys
         sys.path.insert(0, ".github/scripts")
-        from image_promotion import (DIGEST, SHA, annotated_tag, main_build, manifest_digest, promote, readback,
-                                     require_successful_handoff)
+        from image_promotion import (DIGEST, HANDOFF_ASSET, PUBLICATION_PREFIX, SHA, annotated_tag,
+                                     handoff_asset_id, handoff_digest, image_job, main_build, manifest_digest,
+                                     positive_id, promote, publication_record, published_handoff, readback,
+                                     require_publication)
 
         def gh(*args):
             return subprocess.check_output(["gh", *args], text=True, timeout=30)
@@ -394,48 +388,68 @@ jobs:
                 "code_scanning": {"ref": ci_ref, "analyses": len(commit_analyses), "open_high_or_critical": 0},
             },
         }
-        asset = Path(env["RUNNER_TEMP"]) / "handoff.json"
+        asset = Path(env["RUNNER_TEMP"]) / HANDOFF_ASSET
         view = subprocess.run(
-            ["gh", "release", "view", tag, "--json", "assets,isDraft,isImmutable,isPrerelease"],
+            ["gh", "release", "view", tag, "--json", "databaseId,tagName,assets,isDraft,isImmutable,isPrerelease"],
             capture_output=True, text=True, timeout=30,
         )
-        missing = bool(view.returncode)
-        if missing:
-            if view.stderr.strip() != "release not found":
-                raise SystemExit(f"Could not read the release: {view.stderr.strip()}")
-            release = {"assets": [], "isDraft": True, "isImmutable": False, "isPrerelease": True}
-        else:
+        if view.returncode and view.stderr.strip() != "release not found":
+            raise SystemExit(f"Could not read the release: {view.stderr.strip()}")
+        release_id = None
+        if not view.returncode:
             release = json.loads(view.stdout)
+            release_id = release["databaseId"]
+            if not positive_id(release_id) or release["tagName"] != tag or release["isPrerelease"] is not True:
+                raise SystemExit("The candidate release identity does not match the tag")
+            if release["isDraft"] is False:
+                published, raw = published_handoff(api, repository, tag)
+                previous = json.loads(raw)
+                prior_attempt = previous["run_attempt"]
+                if (published[0] != release_id or any(previous.get(key) != value for key, value in identity.items())
+                        or not positive_id(prior_attempt) or prior_attempt >= attempt):
+                    raise SystemExit("An existing handoff has a different digest, release identity or original attempt")
+                require_publication(api, repository, tag, tag_object_sha, commit, env["GITHUB_WORKFLOW_REF"],
+                                    run_id, prior_attempt, published)
+                readback(primary_image, image, tag, digest)
+                # Retain the original job receipt. This attempt did not publish the handoff.
+                raise SystemExit(0)
+            if (release["isDraft"] is not True or release["isImmutable"]
+                    or any(item["name"] == asset.name for item in release["assets"])):
+                raise SystemExit("The draft release cannot accept a new handoff asset")
 
-        upload = ["release", "upload", tag, str(asset)]
-        if any(item["name"] == asset.name for item in release["assets"]):
-            previous = json.loads(gh("release", "download", tag, "--pattern", asset.name, "--output", "-"))
-            if any(previous.get(key) != value for key, value in identity.items()):
-                raise SystemExit("An existing handoff has a different digest or release identity")
-            prior_attempt = previous["run_attempt"]
-            if type(prior_attempt) is not int or not 1 <= prior_attempt <= attempt:
-                raise SystemExit("An existing handoff has an invalid attempt")
-            if not release["isDraft"] and release["isPrerelease"]:
-                if prior_attempt == attempt:
-                    readback(primary_image, image, tag, digest)
-                    raise SystemExit(0)
-                try:
-                    require_successful_handoff(api, repository, commit, ref, run_id, prior_attempt)
-                except SystemExit:
-                    pass
-                else:
-                    readback(primary_image, image, tag, digest)
-                    raise SystemExit(0)
-            upload.append("--clobber")
-        if release["isImmutable"]:
-            raise SystemExit("The published release is immutable and has no usable handoff")
+        job = image_job(api, commit, run_id, attempt, "Publish staging handoff")
+        if not job or job["status"] != "in_progress" or not positive_id(job["id"]):
+            raise SystemExit("Could not identify the running handoff publisher job")
         promote(primary_image, image, tag, digest)
-        if missing:
+        if release_id is None:
             gh("release", "create", tag, "--verify-tag", "--draft", "--prerelease", "--title", tag, "--notes", "")
-        asset.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-        gh(*upload)
-        if release["isDraft"] or not release["isPrerelease"]:
-            gh("release", "edit", tag, "--draft=false", "--prerelease")
+            release_id = json.loads(gh("release", "view", tag, "--json", "databaseId"))["databaseId"]
+            if not positive_id(release_id):
+                raise SystemExit("Invalid candidate release ID")
+
+        release = api(f"releases/{release_id}")
+        if (release["id"], release["tag_name"], release["draft"], release["prerelease"]) != (release_id, tag, True, True):
+            raise SystemExit("The draft release changed before handoff upload")
+        # Use the authenticated upload response to identify the asset created by this job.
+        upload = release["upload_url"].split("{", 1)[0]
+        server = urlsplit(env["GITHUB_SERVER_URL"])
+        upload_path = f"/repos/{repository}/releases/{release_id}/assets"
+        expected_upload = f"{server.scheme}://uploads.{server.hostname}{upload_path}"
+        if server.scheme != "https" or upload.lower() != expected_upload.lower():
+            raise SystemExit("Unexpected GitHub release asset upload endpoint")
+        raw = (json.dumps(record, indent=2) + "\n").encode("utf-8")
+        asset.write_bytes(raw)
+        digest_of_asset = handoff_digest(raw)
+        uploaded = json.loads(gh("api", "--method", "POST", f"{upload}?name={asset.name}", "--input", str(asset),
+                                 "-H", "Content-Type: application/json", "-H", f"Content-Length: {len(raw)}"))
+        asset_id = handoff_asset_id(uploaded, digest_of_asset)
+        api(f"releases/{release_id}", "--method", "PATCH", "-F", "draft=false", "-F", "prerelease=true")
+        published, downloaded = published_handoff(api, repository, tag)
+        if published != (release_id, asset_id, digest_of_asset) or downloaded != raw:
+            raise SystemExit("Published handoff does not match the uploaded asset")
+        receipt = publication_record(repository, tag, tag_object_sha, commit, env["GITHUB_WORKFLOW_REF"],
+                                     run_id, attempt, job["id"], published)
+        print(PUBLICATION_PREFIX + json.dumps(receipt, sort_keys=True, separators=(",", ":")), flush=True)
 'on':
   push:
     branches:

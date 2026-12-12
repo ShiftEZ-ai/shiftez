@@ -89,8 +89,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   required checks without independent review or lead sign-off.
 
 ## Release branches
-- Cut release tags from `main`. Freeze the cut to safety, privacy and data-loss fixes. Use a temporary release
-  branch only for an urgent fix to a shipped version and delete it after that fix ships.
+- Cut release tags from `main`. Freeze the cut to safety, privacy and data-loss fixes. Use a temporary protected
+  release branch only for an urgent backport to a shipped version. Its protected PR and exact-revision Tier 3
+  checks still apply. Delete the branch after the fix ships. See § Hotfixes for the permitted publication path.
 
 ## Checks
 ### Three-tier target
@@ -355,8 +356,9 @@ rules and sessions before increasing slot limits or running larger rotas.
   candidate install. Point the final tag directly at that candidate's commit. The promotion job requires the
   named published handoff to match that version, commit and digest. It verifies build provenance before
   applying the final tag in both packages.
-- Candidate tags require full-suite CI at the exact commit. Use a nightly or manually dispatched run on `main`,
-  or a run from a push to the protected release branch, before tagging.
+- Before tagging a candidate, verify full-suite CI and code scanning at the exact commit and a successful
+  attested source build from protected `main`. A full-suite run on a protected release branch can satisfy the
+  CI check for that exact commit. Branch CI alone cannot qualify an image for publication.
 - Before every candidate or final tag, qualify the exact tree with the full checks and require zero failed or
   skipped tests. The release tag tool runs `python scripts/check_release_version.py TAG COMMIT` from the target
   commit before creating the tag. Any authorized manual tag creation must pass the same check first.
@@ -418,8 +420,10 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
   tag object and the candidate promotion run and attempt separately from the `source_build` workflow ref, run and
   attempt. Before deploying, verify both successful attempts, the CI gate and both registry digests. Verify
   hosted build provenance for the exact digest and commit, pinning the signer workflow, source ref and source
-  build invocation. For historical version 1 handoffs, verify provenance and the build attempt on the candidate
-  tag. Apply the non-production migration rule. Hold the deploy
+  build invocation. Verify the originating successful publication job's authenticated receipt against the
+  release ID, asset ID and exact handoff bytes. A later successful attempt can reuse the original receipt.
+  Hold handoffs without authenticated publication proof, including historical handoffs. Apply the
+  non-production migration rule. Hold the deploy
   lock through startup, health checks and any rollback. Apply the department history rule below for that crossing.
   The audit records the commit, digest and check results.
 - Establish each non-production gate once. A critical gate requires an independent review and the Master Lead's
@@ -541,8 +545,12 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
 | One attested artifact across environments | Delivery Lead | 2026-12-11 (overdue) | Candidate rebuilds produced separate digests for the same commit. Record the first candidate promotion from a successful Tier 3 LKGR build on `main`, with the verified provenance and the receiver's audited commit and digest. Record the first final-tag readback from both packages on [issue 1917](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1917) and verify that both resolve to that qualified candidate handoff digest. |
 
 ## Hotfixes
-- Track a hotfix on its own item. For an urgent fix to a shipped version, use the temporary release-branch
-  flow. Qualify the candidate digest and get the owner's yes before deploying to production.
+- Track a hotfix on its own item and prepare the smallest safe backport using § Release branches. Hold
+  publication from a branch-only SHA without an eligible source build and record the hold on the hotfix item.
+- When the Master authorizes the release scope, land the fix through a protected PR to `main`. Include all changes
+  between the deployed revision and the selected `main` commit in the scope decision and qualification. Use that
+  exact commit for the main build, Tier 3 and code scanning, candidate and final tags. If the scope cannot be
+  authorized or any gate fails, publication stays held. Get the owner's yes before deploying to production.
 
 ## Security
 - Dependabot, code scanning and secret scanning alerts belong to the Delivery Lead. An alert raised by a pull request

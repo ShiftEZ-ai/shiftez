@@ -234,10 +234,18 @@ def snapshot_input_listener_classes():
 
 
 def _snapshot_attribute_changes(row, name, old, new, exclusions):
+    from sqlalchemy.orm.attributes import NO_VALUE
     from . import models as m
     # A selected operating calendar makes weekend days display-only.
     if name in exclusions or (name == 'weekend_days' and isinstance(row, m.Department)
                               and row.operating_calendar_id is not None):
+        return False
+    # A private draft gets its first access version after the draft insert. Later access
+    # changes can expose wish overrides to other rotas, even without a content edit.
+    if (isinstance(row, m.Workspace) and name == 'access_version' and 'access_version_id' in exclusions
+            and (old is None or old is NO_VALUE) and isinstance(new, m.WorkspaceAccessVersion)
+            and new.workspace_id == row.id and new.visibility == 'private'
+            and new.revision == 1 and new.previous_id is None):
         return False
     keys = {key.split('.', 1)[1] for key in exclusions if key.startswith(name + '.')}
     if keys and isinstance(old, (dict, type(None))) and isinstance(new, (dict, type(None))):

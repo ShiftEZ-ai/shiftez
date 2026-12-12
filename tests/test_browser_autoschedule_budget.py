@@ -143,6 +143,13 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         assert resumed['id'] != first['id'] and resumed['input_fingerprint'] == first['input_fingerprint']
         assert resumed['effective_options']['search_minutes'] == 3
         expect(panel.get_by_role('progressbar', name='Auto-schedule progress')).to_be_visible()
+        if width == 390:
+            second = check_two.value.json()['job']
+            assert (first['kind'], second['kind']) == ('generation', 'validation')
+            assert len({first['id'], checked['id'], second['id'], resumed['id']}) == 4
+            assert (resumed['kind'], resumed['status']) == ('generation', 'queued')
+            assert panel.get_by_role('button', name='Cancel auto-schedule', exact=True).is_visible()
+            assert panel.get_by_role('button', name=re.compile(r'^Continue\b')).count() == 0
         claim = retry_write(engine, claim_job)
         assert claim['id'] == resumed['id']
         prepare_deferred_generation(engine, claim, h.settings)

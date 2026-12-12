@@ -1,6 +1,6 @@
 # Delivery
 
-Follows engineering standard r54. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
+Follows engineering standard r55. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
 The QA Lead owns the Test policy section, nightly-test triage, `tests/quarantine.json`, known failures, known skips, the
 frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.md and the design contract is in DESIGN.md.
 
@@ -415,7 +415,8 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
 - **Release-candidate handoff.** After the tag image is attested and the commit passes CI, `image.yml` publishes
   the prerelease and `handoff.json`. Before deploying its artifact, verify the named build attempt and CI gate,
   the exact digest, the signer workflow and the tag ref. Apply the non-production migration rule. Hold the deploy
-  lock through startup, health checks and any rollback. The audit records the commit, digest and check results.
+  lock through startup, health checks and any rollback. Apply the department history rule below for that crossing.
+  The audit records the commit, digest and check results.
 - Establish each non-production gate once. A critical gate requires an independent review and the Master Lead's
   recorded decision. Thereafter, each passing deploy records an audit row.
 - **Production deploy gate.** Deploy the exact digest qualified in the candidate session for the same commit.
@@ -426,8 +427,32 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
   one department and records it in the deploy item. Department creation stays operator-only.
 - Pre-pull the qualified image before requesting production approval.
 - Before production, retain the previous image by digest until the new release is
-  healthy. Check `/health/ready` after deployment. On failure, run the approved deploy command from the private
-  runbook with the recorded previous digest. Check readiness again and append the outcome to the deploy record.
+  healthy. Check API readiness after deployment. On failure, follow the department history rule below
+  for that crossing. For other failures run the approved command from the private runbook with the recorded
+  previous digest. Check readiness again and append the outcome to the deploy record.
+- **Department history, candidate and production only.** Apply only to the crossing whose sole migration
+  replaces global definition history uniqueness with department scope, directly after people picker sharing.
+  Bind both revision IDs and the migration checksum in the acceptance record. Keep all approvals. Before use,
+  require one independent full review of the change and evidence, protected checks and recorded Master
+  acceptance. On the exact final candidate install, rehearse failure after migration commits and before writes
+  resume. Restore the previous schema, verify the actual previous digest and redeploy the same candidate.
+  Separately measure worker processing and recovery with later edits, overlapping department histories,
+  isolation, queued work and audit continuity on synthetic data.
+  - Before migration, stop and drain all writers under the deploy lock. In the durable audit record the time, database
+    identity, flushed WAL position, writer inventory and freeze proof. Verify the snapshot through the last commit.
+  - On failure read that audit. Only a proven continuous freeze permits rollback. Preserve the failed database
+    and separate identity state. Reconcile migration outcome before restoring. Production restore requires
+    explicit recorded owner approval. Verify the bound snapshot, restored schema and prior inputs before
+    starting the previous digest. If proof is incomplete, contain the fault and preserve all writes.
+  - While writes remain disabled, check API readiness and verify the schema through the worker guard.
+    Compare effective API and worker permissions with the database role script for that revision. Stop on mismatch.
+  - Before enabling any writer, record the database identity and time of the reopening decision in the durable
+    deploy audit and verify the entry. This includes enabling the first worker heartbeat. From that decision
+    onward, or whenever writes are possible or uncertain, never restore an earlier snapshot. Restarting or
+    stopping writers again cannot undo this decision. Contain failures, reconcile migration status and preserve
+    every commit. Repair in place or qualify a protected forward fix.
+  - Require a new heartbeat from the expected worker and a passing service health check before admitting users.
+    Verify queued work, retained data and audit continuity. Record times and results.
 - Each deploy record captures its decision, commit, digest and health result. Publish the digest with the
   matching GitHub deployment when that integration is available. Keep private operational evidence in the
   append-only deploy audit and reference it from the board deploy item.
@@ -485,7 +510,7 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
 
 | Rule | Reason | Review date |
 | --- | --- | --- |
-| One attested artifact across environments | Candidate tags still build, scan and attest their own image because an urgent release-branch fix may have no build on `main`. Even for the same commit, the two builds can produce different digests. The final tag promotes the qualified candidate digest. The Delivery Lead verifies the first promotion in both packages and records the digest readback on [issue 1917](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1917). | 2026-12-23 |
+| Department history compatibility and drop sequencing | The previous release refuses the new schema. Replacing global uniqueness with a scoped key in one migration allows overlapping history (issue 2107) that the old schema cannot store. Master acceptance must name the qualified digest before production. Delivery removes this rule and row after the first production crossing or at expiry at the start of 19 December 2026 UTC, whichever comes first. No new start after expiry. Preserve all later writes. | 2026-12-18 |
 | Automatic dev deploys, LKGR promotion and candidate checks on dev | The Shared Resources Lead must fix migration execution in the dev deploy receiver and prove it applies a pending migration. The Delivery Lead then deploys the newest green `main` build, reads back the running digest and resource limits, and qualifies automatic deployment over two consecutive green builds. [Issue 1279](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1279). | 2026-12-10 |
 | GitHub deployment rows and candidate rollback rehearsal | The deploy audit is the record for receiver evidence while deployment-row integration and a recorded candidate rollback rehearsal are pending. The rollback command is in the operator runbook because it needs the receiving environment's configuration. | 2026-12-23 |
 | Synthetic non-production data | An approved dedicated install may hold a pseudonymised copy for realistic acceptance. Treat it as personal data and verify a backup before destructive migrations or replace the copy. | 2027-03-01 |
@@ -503,6 +528,12 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
 | Dependency update groups and PR review | The dependency graph submits the locked dependencies for alerts. Weekly grouped update configuration and a PR dependency-review workflow are absent. | 2026-12-23 |
 | Code-scanning alert dismissal | Until the project App has security-events write, Delivery uses the authorised operator session for a reviewed dismissal and reads the outcome back. | 2026-12-23 |
 | Release and deploy speed targets | Timing evidence is incomplete, and recorded candidate qualification and production deploys exceeded their targets. The Delivery Lead clears the gap when recorded p95 meets each target. | 2026-12-18 |
+
+## Monitored gaps
+
+| Rule | Owner | Due | Gap and verification |
+| --- | --- | --- | --- |
+| One attested artifact across environments | Delivery Lead | 2026-12-11 (overdue) | Candidate tags still build, scan and attest a separate image. A second build can yield a different digest for the same commit. Promote the scanned and attested image for the exact Tier 3 LKGR SHA from `main` to the candidate. Verify the digest and its build provenance against that commit, the signer workflow and the `main` source ref. The receiver verifies and deploys the same digest and records the commit and digest in the deploy audit. The final tag promotes the qualified candidate digest. On the first final-tag promotion, record the readback from both packages on [issue 1917](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1917) and verify that both resolve to the qualified candidate handoff digest. |
 
 ## Hotfixes
 - Track a hotfix on its own item. For an urgent fix to a shipped version, use the temporary release-branch

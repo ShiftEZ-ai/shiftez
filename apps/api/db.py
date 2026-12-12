@@ -557,6 +557,10 @@ def stamp_snapshot_input_statement(execution):
         return
     if execution.is_update:
         _prepare_snapshot_update(execution, spec.model)
+        if execution.is_orm_statement and not execution.is_executemany and execution.parameters:
+            # ORM synchronization evaluates the original bind defaults, even after
+            # overrides. Expire only the targets selected with the actual parameters below.
+            execution.update_execution_options(synchronize_session=False)
     if execution.is_update and execution.is_executemany and len(execution.parameters) > 1:
         # A caught database error must not leave a committable prefix. SQLite's
         # legacy transaction mode can otherwise release an outermost SAVEPOINT.
@@ -741,6 +745,10 @@ def _stamp_snapshot_dml(execution, spec):
         result = execution.invoke_statement()
         if getattr(result, 'rowcount', None) == 0 and not (execution.is_update and getattr(result, 'returns_rows', False)):
             return result
+        if execution.is_update and session.in_nested_transaction():
+            # Mirror ORM synchronization's savepoint tracking. Even if a caller
+            # reloads the expired values, rollback must expire the rows again.
+            session._register_altered(inspect(row) for row, _ in targets)
         for row in unresolved_ownership:
             session.expire(row, list(_snapshot_input_scope_columns(cls)))
             resolved = _snapshot_input_organisation_ids(session, row, related)

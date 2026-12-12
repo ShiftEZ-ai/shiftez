@@ -531,6 +531,125 @@ def test_callable_update_selects_and_stamps_the_actual_departments_once(backend,
         assert (source.input_revision, destination.input_revision) == (before[0] + 1, before[1] + (dynamic == 'owner'))
 
 
+@pytest.mark.parametrize('sync, assignment', [
+    (None, 'defaults'), (None, 'owner'), ('fetch', 'defaults'), ('evaluate', 'owner'),
+    (False, 'defaults'), (None, 'override'), ('fetch', 'error'),
+])
+def test_orm_assignment_uses_one_value_through_commit(backend, sync, assignment):
+    h = backend
+    source_id, department_id = other_organisation_and_department(h)
+    destination_id = h.seed['organisation_id']
+    calls = []
+
+    def compute():
+        calls.append(assignment)
+        if len(calls) > 1 or assignment == 'error':
+            raise ValueError('No assignment available')
+        return destination_id if assignment == 'owner' else {'mode': 'rebalance'}
+
+    with transaction(h.app.state.engine, write=True) as db:
+        source, destination = (db.get(m.Organisation, key) for key in (source_id, destination_id))
+        before = source.input_revision, destination.input_revision
+        department = db.get(m.Department, department_id)
+        other = db.get(m.Department, h.seed['department_id'])
+        value = bindparam('computed', callable_=compute)
+        changes = {'organisation_id': value} if assignment == 'owner' else {'generation_defaults': value}
+        statement = update(m.Department).where(m.Department.id == department_id).values(
+            swap_open_offers=False, **changes)
+        params = {'computed': {}} if assignment == 'override' else {}
+        error = None
+        try:
+            db.execute(statement, params, execution_options={} if sync is None else {'synchronize_session': sync})
+        except ValueError as exc:
+            error = str(exc)  # Commit even if synchronization failed after the UPDATE.
+        loaded = department.organisation_id, department.generation_defaults, department.swap_open_offers
+        assert other.swap_open_offers and other.organisation_id == destination_id
+    with transaction(h.app.state.engine) as db:
+        source, destination = (db.get(m.Organisation, key) for key in (source_id, destination_id))
+        department = db.get(m.Department, department_id)
+        assert (source.input_revision, destination.input_revision) == (
+            before[0] + (assignment in ('defaults', 'owner')), before[1] + (assignment == 'owner'))
+        assert (department.organisation_id, department.generation_defaults, department.swap_open_offers) == loaded
+        assert loaded == (destination_id if assignment == 'owner' else source_id,
+                          {'mode': 'rebalance'} if assignment == 'defaults' else {}, assignment == 'error')
+        assert calls == ([] if assignment == 'override' else [assignment])
+        assert error == ('No assignment available' if assignment == 'error' else None)
+
+
+@pytest.mark.parametrize('sync, predicate', [
+    (None, 'changing'), (None, 'override'), (None, 'literal'), (None, 'absent'),
+    ('evaluate', 'literal'), ('evaluate', 'required'), ('fetch', 'changing'), (False, 'override'),
+])
+def test_orm_predicate_only_synchronizes_returned_departments(backend, sync, predicate):
+    h = backend
+    source_id, department_id = other_organisation_and_department(h)
+    destination_id, other_id = h.seed['organisation_id'], h.seed['department_id']
+    calls = []
+
+    def choose():
+        calls.append(predicate)
+        return department_id if predicate == 'changing' and len(calls) == 1 else other_id
+
+    target = bindparam('target', callable_=choose)
+    if predicate == 'literal':
+        target = bindparam('target', value=other_id)
+    if predicate == 'required':
+        target = bindparam('target')
+    matches = predicate != 'absent'
+    params = {} if predicate == 'changing' else {'target': department_id if matches else m.uid()}
+    defaults = {'mode': 'rebalance'}
+    with transaction(h.app.state.engine, write=True) as db:
+        source, destination = (db.get(m.Organisation, key) for key in (source_id, destination_id))
+        before = source.input_revision, destination.input_revision
+        department, other = (db.get(m.Department, key) for key in (department_id, other_id))
+        initial = other.generation_defaults
+        assert initial != defaults and other.swap_open_offers
+        statement = update(m.Department).where(m.Department.id == target).values(
+            generation_defaults=defaults, swap_open_offers=False).returning(m.Department)
+        if sync is not None:
+            statement = statement.execution_options(synchronize_session=sync)
+        assert db.scalars(statement, params).all() == ([department] if matches else [])
+        assert calls == ([predicate] if predicate == 'changing' else [])
+        assert department.generation_defaults == (defaults if matches else {})
+        assert department.swap_open_offers is not matches
+        assert other.generation_defaults == initial and other.swap_open_offers
+        assert (source.input_revision, destination.input_revision) == (before[0] + matches, before[1])
+        # A false match in memory would swallow this legitimate edit on flush.
+        other.generation_defaults, other.swap_open_offers = defaults, False
+    with transaction(h.app.state.engine) as db:
+        source, destination = (db.get(m.Organisation, key) for key in (source_id, destination_id))
+        department, other = (db.get(m.Department, key) for key in (department_id, other_id))
+        assert department.generation_defaults == (defaults if matches else {})
+        assert department.swap_open_offers is not matches
+        assert other.generation_defaults == defaults and not other.swap_open_offers
+        assert (source.input_revision, destination.input_revision) == (before[0] + matches, before[1] + 1)
+
+
+@pytest.mark.parametrize('sync', ['auto', 'evaluate', 'fetch', False])
+def test_orm_savepoint_rollback_restores_reread_settings(backend, sync):
+    h = backend
+    defaults = {'mode': 'rebalance'}
+    with transaction(h.app.state.engine, write=True) as db:
+        department = db.get(m.Department, h.seed['department_id'])
+        org = db.get(m.Organisation, department.organisation_id)
+        before, initial = org.input_revision, department.generation_defaults
+        assert initial != defaults and department.swap_open_offers
+        savepoint = db.begin_nested()
+        statement = update(m.Department).where(m.Department.id == bindparam('target')).values(
+            generation_defaults=defaults, swap_open_offers=False)
+        db.execute(statement, {'target': department.id}, execution_options={'synchronize_session': sync})
+        assert department.generation_defaults == defaults and not department.swap_open_offers
+        assert org.input_revision == before + 1
+        savepoint.rollback()
+        assert department.generation_defaults == initial and department.swap_open_offers
+        assert org.input_revision == before
+        department.generation_defaults = defaults
+    with transaction(h.app.state.engine) as db:
+        department = db.get(m.Department, h.seed['department_id'])
+        assert department.generation_defaults == defaults and department.swap_open_offers
+        assert db.get(m.Organisation, department.organisation_id).input_revision == before + 1
+
+
 @pytest.mark.parametrize('writer', ['core', 'orm', 'returning'])
 def test_excluded_statement_can_be_reversed_immediately_without_stamping(backend, writer):
     h = backend

@@ -511,13 +511,22 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
         bump_snapshot_input_revisions(session, availability, availability=True)
 
 
+def _snapshot_update_strategy(execution):
+    # SQLAlchemy chooses this before do_orm_execute. A mapped WHERE expression
+    # can make a Core table UPDATE an ORM statement without adding a PK filter.
+    return execution.update_delete_options._dml_strategy if execution.is_orm_statement else 'core_only'
+
+
+def _snapshot_update_criteria(statement):
+    return tuple(opt for opt in statement._with_options if opt._is_criteria_option)
+
+
 def _snapshot_update_targets(execution, query, mapper, parameter_rows):
     """Keep each UPDATE's SET values paired with the rows selected by its own predicate."""
     session = execution.session
-    if not execution.is_executemany:
-        return [(row, parameter_rows[0]) for row in session.scalars(query, execution.parameters)]
-    if not execution.is_orm_statement:
+    if _snapshot_update_strategy(execution) != 'bulk':
         params, = parameter_rows
+        query = query.options(*_snapshot_update_criteria(execution.statement))
         return [(row, params) for row in session.scalars(query, params)]
 
     # ORM bulk UPDATE adds a primary-key predicate implicitly, including for composite keys.
@@ -556,8 +565,9 @@ def stamp_snapshot_input_statement(execution):
     if spec is None:
         return
     if execution.is_update:
-        _prepare_snapshot_update(execution, spec.model)
-        if execution.is_orm_statement and not execution.is_executemany and execution.parameters:
+        strategy = _snapshot_update_strategy(execution)
+        _prepare_snapshot_update(execution, spec.model, strategy)
+        if strategy == 'orm' and execution.parameters:
             # ORM synchronization evaluates the original bind defaults, even after
             # overrides. Expire only the targets selected with the actual parameters below.
             execution.update_execution_options(synchronize_session=False)
@@ -568,8 +578,10 @@ def stamp_snapshot_input_statement(execution):
         if connection.dialect.name == 'sqlite' and not connection.connection.driver_connection.in_transaction:
             session.execute(text('BEGIN'))
         with session.begin_nested(), session.no_autoflush:
-            # Only distinct ORM primary keys without additional predicates are independent.
-            if execution.is_orm_statement and statement.whereclause is None:
+            # Bulk UPDATE takes embedded bind keys from the first mapping only.
+            # Keep the fast path for independent rows with the same parameter shape.
+            if (strategy == 'bulk' and statement.whereclause is None
+                    and all(row.keys() == execution.parameters[0].keys() for row in execution.parameters)):
                 primary_key = inspect(spec.model).primary_key
                 keys = {tuple(row[column.key] for column in primary_key) for row in execution.parameters}
                 if len(keys) == len(execution.parameters):
@@ -578,7 +590,7 @@ def stamp_snapshot_input_statement(execution):
     return _stamp_snapshot_dml(execution, spec)
 
 
-def _prepare_snapshot_update(execution, model):
+def _prepare_snapshot_update(execution, model, strategy):
     """Resolve each named default once for the target query, stamp and UPDATE."""
     from sqlalchemy.sql.elements import BindParameter
     from sqlalchemy.sql.visitors import iterate
@@ -588,29 +600,42 @@ def _prepare_snapshot_update(execution, model):
     if batch and (statement._returning or statement._return_defaults):
         raise ValueError('Batched snapshot updates cannot return rows or defaults')
     required = set()
-    if batch and execution.is_orm_statement:
+    if strategy == 'bulk':
         required.update(column.key for column in inspect(model).primary_key)
-    if batch and not execution.is_orm_statement and any(row.keys() != rows[0].keys() for row in rows):
+    if batch and strategy != 'bulk' and any(row.keys() != rows[0].keys() for row in rows):
         # Core compiles one SET list for the batch. Splitting heterogeneous
         # mappings could turn an ignored key into an additional assignment.
         raise ValueError('Core snapshot updates require uniform parameter keys')
+    criteria = _snapshot_update_criteria(statement)
+    if criteria and strategy != 'orm':
+        # Core and bulk-by-PK do not apply ORM loader criteria to the UPDATE.
+        raise ValueError('Loader criteria require an ORM snapshot update')
     defaults = {}
-    for bind in iterate(statement):
-        if not isinstance(bind, BindParameter):
-            continue
-        if bind.required:
-            required.add(bind.key)
-        if bind.callable is not None:
-            # Adding a mapped key to execution parameters can introduce a SET
-            # assignment. Only materialise unambiguous, explicitly named binds.
-            if (bind.unique or bind.key in statement.table.c
-                    or bind.key in defaults and defaults[bind.key] is not bind.callable):
+    for clause in (statement, *(opt.where_criteria for opt in criteria)):
+        for bind in iterate(clause):
+            if not isinstance(bind, BindParameter):
+                continue
+            if bind.required:
+                required.add(bind.key)
+            if all(bind.key in row for row in rows):
+                continue
+            if bind.callable is not None and (bind.unique or bind.key in statement.table.c):
                 raise ValueError('Snapshot updates require an unambiguous named callable parameter')
-            defaults[bind.key] = bind.callable
+            if bind.unique:
+                continue
+            # SET and WHERE share one SQL parameter namespace. Conflicting
+            # defaults are safe only when every mapping supplies the value.
+            prior = defaults.setdefault(bind.key, bind)
+            if (prior.callable is not bind.callable or prior.required != bind.required
+                    or prior.value != bind.value):
+                raise ValueError('Conflicting defaults for a snapshot update parameter')
     if batch and any(not required.issubset(row) for row in rows):
         raise ValueError('Missing primary key or required bind in snapshot update batch')
-    if defaults:
-        resolved = [{**row, **{key: fn() for key, fn in defaults.items() if key not in row}} for row in rows]
+    # Adding a mapped key could introduce an implicit SET assignment.
+    named = {key: bind for key, bind in defaults.items() if not bind.required and key not in statement.table.c}
+    if named:
+        resolved = [{**row, **{key: bind.effective_value for key, bind in named.items() if key not in row}}
+                    for row in rows]
         execution.parameters = resolved if batch else resolved[0]
 
 
@@ -646,7 +671,7 @@ def _stamp_snapshot_dml(execution, spec):
     parameter_rows = parameters if isinstance(parameters, list) else [parameters or {}]
     mapper = inspect(cls)
     set_keys = set(mapper.column_attrs.keys()) - values.keys()
-    if execution.is_orm_statement and execution.is_executemany:
+    if execution.is_update and _snapshot_update_strategy(execution) == 'bulk':
         set_keys.difference_update(column.key for column in mapper.primary_key)
 
     def changed_values(row_parameters):
@@ -746,9 +771,14 @@ def _stamp_snapshot_dml(execution, spec):
         if getattr(result, 'rowcount', None) == 0 and not (execution.is_update and getattr(result, 'returns_rows', False)):
             return result
         if execution.is_update and session.in_nested_transaction():
-            # Mirror ORM synchronization's savepoint tracking. Even if a caller
-            # reloads the expired values, rollback must expire the rows again.
-            session._register_altered(inspect(row) for row, _ in targets)
+            # A later get or RETURNING may load a different instance of this
+            # identity. An enclosing savepoint can also undo a released one.
+            keys = {inspect(row).key for row, _ in targets}
+            savepoint = session.get_nested_transaction()
+            while savepoint.nested:
+                _, _, updated = _snapshot_stamp_state(session)['savepoints'][savepoint]
+                updated.update(keys)
+                savepoint = savepoint.parent
         for row in unresolved_ownership:
             session.expire(row, list(_snapshot_input_scope_columns(cls)))
             resolved = _snapshot_input_organisation_ids(session, row, related)
@@ -1010,7 +1040,7 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
 def retain_snapshot_input_savepoint(session, transaction):
     if transaction.nested:
         state = _snapshot_stamp_state(session)
-        state['savepoints'][transaction] = (set(state['general']), set(state['availability']))
+        state['savepoints'][transaction] = (set(state['general']), set(state['availability']), set())
 
 
 @event.listens_for(Session, 'after_soft_rollback')
@@ -1025,7 +1055,11 @@ def discard_rolled_back_snapshot(session, previous_transaction):
     session.info.pop('_planning_group_authority_contexts', None)
     state = session.info.get('_snapshot_input_revisions')
     if state is not None and previous_transaction in state['savepoints']:
-        state['general'], state['availability'] = state['savepoints'].pop(previous_transaction)
+        state['general'], state['availability'], keys = state['savepoints'].pop(previous_transaction)
+        for key in keys:
+            row = session.identity_map.get(key)
+            if row is not None:
+                session.expire(row)
 
 
 @event.listens_for(Session, 'after_rollback')

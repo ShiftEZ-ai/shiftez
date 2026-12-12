@@ -650,6 +650,201 @@ def test_orm_savepoint_rollback_restores_reread_settings(backend, sync):
         assert db.get(m.Organisation, department.organisation_id).input_revision == before + 1
 
 
+@pytest.mark.parametrize('order', ['default_first', 'override_first', 'both_explicit'])
+@pytest.mark.parametrize('setting', ['generation', 'runtime', 'owner'])
+def test_bulk_named_defaults_preserve_each_override(backend, setting, order):
+    h = backend
+    first, second = (other_organisation_and_department(h) for _ in range(2))
+    owners, departments = zip(first, second)
+    column = 'organisation_id' if setting == 'owner' else 'generation_defaults'
+    default, override, increments = {
+        'generation': ({'mode': 'rebalance'}, {}, (1, 0)),
+        'runtime': ({'search_minutes': 3}, {'search_minutes': 4}, (0, 0)),
+        'owner': (owners[1], owners[0], (1, 1)),
+    }[setting]
+    mappings = [{'id': departments[0]}, {'id': departments[1], 'given': override}]
+    if order == 'override_first':
+        mappings.reverse()
+    if order == 'both_explicit':
+        mappings[0]['given'] = default
+    with transaction(h.app.state.engine, write=True) as db:
+        orgs = [db.get(m.Organisation, key) for key in owners]
+        before = [org.input_revision for org in orgs]
+        rows = [db.get(m.Department, key) for key in departments]
+        statement = update(m.Department).values(swap_open_offers=False, **{column: bindparam('given', value=default)})
+        db.execute(statement, mappings)
+        assert [getattr(row, column) for row in rows] == [default, override]
+        assert not any(row.swap_open_offers for row in rows)
+    with transaction(h.app.state.engine) as db:
+        rows = [db.get(m.Department, key) for key in departments]
+        assert [getattr(row, column) for row in rows] == [default, override]
+        assert not any(row.swap_open_offers for row in rows)
+        assert [db.get(m.Organisation, key).input_revision for key in owners] == [
+            value + delta for value, delta in zip(before, increments)]
+
+
+@pytest.mark.parametrize('writer', ['orm', 'core', 'ordered'])
+@pytest.mark.parametrize('shared', ['assignments', 'filter', 'same_default', 'explicit'])
+def test_shared_update_parameters_have_one_effective_value(backend, writer, shared):
+    h = backend
+    source, key = other_organisation_and_department(h)
+    destination = h.seed['organisation_id']
+    target = m.Department if writer == 'orm' else m.Department.__table__
+    columns = target if writer == 'orm' else target.c
+    statement = update(target).where(columns.id == key)
+    new = {'mode': 'rebalance'}
+    params = {}
+    if shared == 'filter':
+        statement = statement.where(columns.organisation_id == bindparam('both', value=source))
+        values = [(columns.organisation_id, bindparam('both', value=destination))]
+    else:
+        values = [(columns.generation_defaults, bindparam('both', value=new if shared == 'same_default' else {})),
+                  (columns.display_settings, bindparam('both', value=new))]
+        if shared == 'explicit':
+            params['both'] = new
+    statement = statement.ordered_values(*values) if writer == 'ordered' else statement.values(dict(values))
+    accepted = shared in ('same_default', 'explicit')
+    with transaction(h.app.state.engine, write=True) as db:
+        before = [db.get(m.Organisation, ident).input_revision for ident in (source, destination)]
+        row = db.get(m.Department, key)
+        if accepted:
+            db.execute(statement, params)
+        else:
+            with pytest.raises(ValueError, match='Conflicting defaults'):
+                db.execute(statement)
+        assert row.organisation_id == source
+        assert row.generation_defaults == row.display_settings == (new if accepted else {})
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Department, key)
+        assert row.organisation_id == source
+        assert row.generation_defaults == row.display_settings == (new if accepted else {})
+        assert db.get(m.Organisation, source).input_revision == before[0] + accepted
+        assert db.get(m.Organisation, destination).input_revision == before[1]
+
+
+@pytest.mark.parametrize('case', ['owner', 'partial', 'explicit_filter'])
+def test_shared_owner_parameter_is_unambiguous_before_writing(backend, case):
+    h = backend
+    source, key = other_organisation_and_department(h)
+    destination = h.seed['organisation_id']
+    statement = update(m.Department).values(
+        organisation_id=bindparam('shared', value=source), name=bindparam('shared', value=destination))
+    with transaction(h.app.state.engine, write=True) as db:
+        before = [db.get(m.Organisation, ident).input_revision for ident in (source, destination)]
+        initial = db.get(m.Department, key).name
+        if case == 'explicit_filter':
+            statement = update(m.Department).where(m.Department.organisation_id == bindparam('shared', value=destination))
+            db.execute(statement.values(name=bindparam('shared', value=initial)), {'shared': source})
+        else:
+            with pytest.raises(ValueError, match='Conflicting defaults'):
+                if case == 'partial':
+                    db.execute(statement, [{'id': key, 'shared': destination}, {'id': h.seed['department_id']}])
+                else:
+                    db.execute(statement.where(m.Department.id == key))
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Department, key)
+        assert row.organisation_id == source and row.name == (source if case == 'explicit_filter' else initial)
+        assert db.get(m.Department, h.seed['department_id']).organisation_id == destination
+        assert db.get(m.Organisation, source).input_revision == before[0] + (case == 'explicit_filter')
+        assert db.get(m.Organisation, destination).input_revision == before[1]
+
+
+@pytest.mark.parametrize('writer', ['first_read', 'released', 'returning', 'core', 'bulk', 'owner', 'excluded',
+                                    'second_write', 'inner_release', 'replaced'])
+def test_savepoint_rollback_refreshes_current_instance_by_identity(backend, writer):
+    h = backend
+    source, key = other_organisation_and_department(h)
+    destination = h.seed['organisation_id']
+    changes = {'generation_defaults': {'mode': 'rebalance'}, 'swap_open_offers': False}
+    if writer == 'owner':
+        changes = {'organisation_id': destination}
+    if writer == 'excluded':
+        changes = {'swap_open_offers': False}
+    with transaction(h.app.state.engine, write=True) as db:
+        org, other = (db.get(m.Organisation, ident) for ident in (source, destination))
+        before = org.input_revision, other.input_revision
+        if writer == 'released':
+            row = db.get(m.Department, key)
+            del row
+        if writer == 'second_write':
+            db.info['_request_parents'] = {}
+        outer = db.begin_nested()
+        if writer == 'inner_release':
+            inner = db.begin_nested()
+        target = m.Department.__table__ if writer == 'core' else m.Department
+        column = target.c.id if writer == 'core' else target.id
+        statement = update(target).values(**changes)
+        if writer == 'bulk':
+            db.execute(statement, [{'id': key}, {'id': h.seed['department_id']}])
+        else:
+            statement = statement.where(column == bindparam('target'))
+            if writer == 'returning':
+                statement = statement.returning(m.Department)
+            result = db.execute(statement, {'target': key})
+        if writer == 'second_write':
+            db.execute(update(m.Department).where(m.Department.id == h.seed['department_id']).values(
+                swap_open_offers=False))
+        if writer == 'inner_release':
+            inner.commit()
+        if writer == 'replaced':
+            db.expunge(db.get(m.Department, key))
+        row = result.scalar_one() if writer == 'returning' else db.get(m.Department, key)
+        assert all(getattr(row, name) == value for name, value in changes.items())
+        outer.rollback()
+        assert row.generation_defaults == {} and row.swap_open_offers and row.organisation_id == source
+        assert (org.input_revision, other.input_revision) == before
+        for name, value in changes.items():
+            setattr(row, name, value)
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Department, key)
+        assert all(getattr(row, name) == value for name, value in changes.items())
+        assert db.get(m.Department, h.seed['department_id']).swap_open_offers
+        assert db.get(m.Organisation, source).input_revision == before[0] + (writer != 'excluded')
+        assert db.get(m.Organisation, destination).input_revision == before[1] + (writer == 'owner')
+
+
+@pytest.mark.parametrize('scope', ['criteria', 'bound', 'zero', 'lambda', 'hybrid', 'implicit', 'unsupported_bulk'])
+def test_update_strategy_respects_the_effective_department_filter(backend, scope):
+    from sqlalchemy.orm import with_loader_criteria
+    h = backend
+    source, key = other_organisation_and_department(h)
+    destination, other_key = h.seed['organisation_id'], h.seed['department_id']
+    with transaction(h.app.state.engine, write=True) as db:
+        owners = [db.get(m.Organisation, ident) for ident in (source, destination)]
+        before = [org.input_revision for org in owners]
+        row, other = (db.get(m.Department, ident) for ident in (key, other_key))
+        target = m.Department.__table__ if scope == 'hybrid' else m.Department
+        statement = update(target).values(swap_open_offers=False, generation_defaults={'mode': 'rebalance'})
+        if scope in ('hybrid', 'implicit'):
+            statement = statement.where(m.Department.id == bindparam('target'))
+            mappings = [{'target': key}, {'target': m.uid()}]
+            if scope == 'implicit':
+                mappings = [{'target': key, 'id': ident} for ident in (key, other_key)]
+            db.execute(statement, mappings, execution_options={'synchronize_session': False})
+        else:
+            criterion = m.Department.id == (m.uid() if scope == 'zero' else key)
+            if scope == 'bound':
+                criterion = m.Department.id == bindparam('target', value=other_key)
+            if scope == 'lambda':
+                criterion = lambda cls: cls.id == key
+            statement = statement.options(with_loader_criteria(m.Department, criterion))
+            if scope == 'unsupported_bulk':
+                with pytest.raises(ValueError, match='Loader criteria'):
+                    db.execute(statement, [{'id': key}, {'id': other_key}])
+            else:
+                params = {'target': key} if scope == 'bound' else {}
+                assert db.scalars(statement.returning(m.Department.id), params).all() == ([] if scope == 'zero' else [key])
+        matched = scope not in ('zero', 'unsupported_bulk')
+        assert row.swap_open_offers is not matched and other.swap_open_offers
+        assert [org.input_revision for org in owners] == [before[0] + matched, before[1]]
+    with transaction(h.app.state.engine) as db:
+        row, other = (db.get(m.Department, ident) for ident in (key, other_key))
+        assert row.generation_defaults == ({'mode': 'rebalance'} if matched else {})
+        assert row.swap_open_offers is not matched and other.swap_open_offers
+        assert db.get(m.Organisation, source).input_revision == before[0] + matched
+        assert db.get(m.Organisation, destination).input_revision == before[1]
+
+
 @pytest.mark.parametrize('writer', ['core', 'orm', 'returning'])
 def test_excluded_statement_can_be_reversed_immediately_without_stamping(backend, writer):
     h = backend

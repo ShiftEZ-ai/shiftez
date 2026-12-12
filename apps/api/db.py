@@ -517,8 +517,14 @@ def _snapshot_update_strategy(execution):
     return execution.update_delete_options._dml_strategy if execution.is_orm_statement else 'core_only'
 
 
-def _snapshot_update_criteria(statement):
-    return tuple(opt for opt in statement._with_options if opt._is_criteria_option)
+def _snapshot_update_criteria(statement, mapper):
+    # Match the mapper and alias selection in SQLAlchemy's ORM UPDATE compiler.
+    criteria = {}
+    for option in statement._with_options:
+        if option._is_criteria_option:
+            option.get_global_criteria(criteria)
+    return tuple(opt for opt in criteria.get(('additional_entity_criteria', mapper), ())
+                 if opt.include_aliases or opt.entity is mapper)
 
 
 def _snapshot_update_targets(execution, query, mapper, parameter_rows):
@@ -526,7 +532,7 @@ def _snapshot_update_targets(execution, query, mapper, parameter_rows):
     session = execution.session
     if _snapshot_update_strategy(execution) != 'bulk':
         params, = parameter_rows
-        query = query.options(*_snapshot_update_criteria(execution.statement))
+        query = query.options(*_snapshot_update_criteria(execution.statement, mapper))
         return [(row, params) for row in session.scalars(query, params)]
 
     # ORM bulk UPDATE adds a primary-key predicate implicitly, including for composite keys.
@@ -606,7 +612,7 @@ def _prepare_snapshot_update(execution, model, strategy):
         # Core compiles one SET list for the batch. Splitting heterogeneous
         # mappings could turn an ignored key into an additional assignment.
         raise ValueError('Core snapshot updates require uniform parameter keys')
-    criteria = _snapshot_update_criteria(statement)
+    criteria = _snapshot_update_criteria(statement, inspect(model))
     if criteria and strategy != 'orm':
         # Core and bulk-by-PK do not apply ORM loader criteria to the UPDATE.
         raise ValueError('Loader criteria require an ORM snapshot update')
@@ -657,9 +663,30 @@ def _ordered_snapshot_updates(execution, spec):
     return result
 
 
+def _remember_snapshot_updates(session, keys):
+    # A later get or RETURNING may load a different instance of this identity.
+    # An enclosing savepoint can also undo a released one.
+    savepoint = session.get_nested_transaction()
+    while savepoint is not None and savepoint.nested:
+        _, _, updated = _snapshot_stamp_state(session)['savepoints'][savepoint]
+        updated.update(keys)
+        savepoint = savepoint.parent
+
+
+def _stored_departments(session, targets):
+    """The identity map may contain unflushed edits. Read dirty rows together without refreshing them."""
+    from .models import Department
+    ids = {inspect(row).identity[0] for row, _ in targets if inspect(row).modified}
+    if not ids:
+        return {}
+    query = select(Department.__table__).where(Department.id.in_(ids))
+    return {row['id']: Department(**row) for row in session.execute(query).mappings()}
+
+
 def _stamp_snapshot_dml(execution, spec):
+    from sqlalchemy.sql import operators
     from sqlalchemy.sql.elements import BindParameter
-    from .models import Identity, RoleBinding
+    from .models import Department, Identity, RoleBinding
     statement, session = execution.statement, execution.session
     table = statement.table
     cls, category, exclusions = spec.model, spec.category, spec.exclusions
@@ -689,6 +716,23 @@ def _stamp_snapshot_dml(execution, spec):
         session.flush()
     ids, related = set(), {}
     with session.no_autoflush:
+        # History updates one known department for every catalogue item. For
+        # excluded-only writes to a literal PK we already know the identity.
+        if (execution.is_update and cls is Department and not execution.is_executemany and not parameters and values
+                and values.keys() <= exclusions and not statement._returning and not statement._with_options):
+            predicate = statement.whereclause
+            if (getattr(predicate, 'operator', None) is operators.eq
+                    and predicate.left.shares_lineage(Department.__table__.c.id)
+                    and isinstance(predicate.right, BindParameter) and predicate.right.unique):
+                key = mapper.identity_key_from_primary_key((predicate.right.value,))
+                loaded = session.identity_map.get(key)
+                if loaded is None or not any(inspect(loaded).attrs[name].history.has_changes() for name in values):
+                    result = execution.invoke_statement()
+                    if result.rowcount:
+                        _remember_snapshot_updates(session, {key})
+                        if loaded is not None:
+                            session.expire(loaded, list(values))
+                    return result
         if execution.is_insert:
             rows = parameters or []
             if isinstance(rows, dict):
@@ -743,12 +787,20 @@ def _stamp_snapshot_dml(execution, spec):
         loaded_deleted = ([row for row in session.identity_map.values() if isinstance(row, cls)]
                           if execution.is_delete and not execution.is_orm_statement else [])
         unresolved_ownership, updated_columns = [], {}
-        for row, parameters_for_row in targets:
+        stored = _stored_departments(session, targets) if execution.is_update and cls is Department else {}
+        for loaded_row, parameters_for_row in targets:
+            row = loaded_row
             if _notice_receipt(row):
                 continue
             if execution.is_update:
                 changes = changed_values(parameters_for_row)
                 updated_columns.setdefault(id(row), set()).update(changes)
+                if stored:
+                    state = inspect(row)
+                    if any(state.attrs[name].history.has_changes() and getattr(row, name) != value
+                           for name, value in changes.items()):
+                        raise ValueError('Snapshot update conflicts with an unflushed department edit')
+                    row = stored.get(state.identity[0], row)
                 changed = [name for name, value in changes.items()
                            if _snapshot_attribute_changes(row, name, getattr(row, name), value, exclusions)
                            or _wish_reservation_changes(row, name, getattr(row, name), value)]
@@ -762,7 +814,7 @@ def _stamp_snapshot_dml(execution, spec):
                 constants = {name: value for name, value in changes.items() if value is not NO_VALUE}
                 if any(value is NO_VALUE and name in _snapshot_input_scope_columns(cls) for name, value in changes.items()):
                     ids.update(_unresolved_snapshot_input(session, row, related))
-                    unresolved_ownership.append(row)
+                    unresolved_ownership.append(loaded_row)
                 replacement = cls(**{name: constants.get(name, getattr(row, name))
                                      for name in _snapshot_input_scope_columns(cls)})
                 resolved = _snapshot_input_organisation_ids(session, replacement, related)
@@ -771,14 +823,11 @@ def _stamp_snapshot_dml(execution, spec):
         if getattr(result, 'rowcount', None) == 0 and not (execution.is_update and getattr(result, 'returns_rows', False)):
             return result
         if execution.is_update and session.in_nested_transaction():
-            # A later get or RETURNING may load a different instance of this
-            # identity. An enclosing savepoint can also undo a released one.
-            keys = {inspect(row).key for row, _ in targets}
-            savepoint = session.get_nested_transaction()
-            while savepoint.nested:
-                _, _, updated = _snapshot_stamp_state(session)['savepoints'][savepoint]
-                updated.update(keys)
-                savepoint = savepoint.parent
+            _remember_snapshot_updates(session, {inspect(row).key for row, _ in targets})
+            if statement._returning and _snapshot_update_strategy(execution) == 'orm':
+                # Materialize while the savepoint is live. A deferred ORM load
+                # after rollback would otherwise install the undone values.
+                result = result.freeze()()
         for row in unresolved_ownership:
             session.expire(row, list(_snapshot_input_scope_columns(cls)))
             resolved = _snapshot_input_organisation_ids(session, row, related)

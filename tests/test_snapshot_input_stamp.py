@@ -845,6 +845,157 @@ def test_update_strategy_respects_the_effective_department_filter(backend, scope
         assert db.get(m.Organisation, destination).input_revision == before[1]
 
 
+@pytest.mark.parametrize('core', [False, True])
+@pytest.mark.parametrize('assignment', ['inline', 'mapping', 'owner', 'runtime', 'conflict'])
+def test_unflushed_department_edit_uses_stored_settings(backend, assignment, core):
+    from contextlib import nullcontext
+    h = backend
+    source, key = other_organisation_and_department(h)
+    destination = h.seed['organisation_id']
+    defaults = {'mode': 'rebalance'}
+    if assignment == 'runtime':
+        defaults = {'search_minutes': 4}
+    column, desired = ('organisation_id', destination) if assignment == 'owner' else ('generation_defaults', defaults)
+    with transaction(h.app.state.engine, write=True) as db:
+        org, other = (db.get(m.Organisation, ident) for ident in (source, destination))
+        before = org.input_revision, other.input_revision
+        row = db.get(m.Department, key)
+        setattr(row, column, desired)
+        row.display_settings = {'zoom': 2}
+        target = m.Department.__table__ if core else m.Department
+        pk = target.c.id if core else target.id
+        statement = update(target).where(pk == key).values(swap_open_offers=False)
+        with db.no_autoflush if assignment in ('owner', 'conflict') else nullcontext():
+            if assignment == 'conflict':
+                with pytest.raises(ValueError, match='unflushed department edit'):
+                    db.execute(statement.values(generation_defaults={'mode': 'fill_gaps'}))
+                assert org.input_revision == before[0]
+            else:
+                params = {column: desired}
+                if assignment != 'mapping':
+                    statement, params = statement.values(**params), {}
+                db.execute(statement, params, execution_options={} if assignment == 'owner' else {'autoflush': False})
+                assert org.input_revision == before[0] + (assignment != 'runtime')
+                assert other.input_revision == before[1] + (assignment == 'owner')
+            assert row.display_settings == {'zoom': 2}
+            assert db.scalar(select(m.Department.display_settings).where(m.Department.id == key)
+                             .execution_options(autoflush=False)) == {}
+            assert getattr(row, column) == desired
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Department, key)
+        assert getattr(row, column) == desired and row.display_settings == {'zoom': 2}
+        assert row.swap_open_offers is (assignment == 'conflict')
+        assert db.get(m.Organisation, source).input_revision == before[0] + (assignment != 'runtime')
+        assert db.get(m.Organisation, destination).input_revision == before[1] + (assignment == 'owner')
+
+
+@pytest.mark.parametrize('loaded', [False, True])
+def test_catalogue_history_updates_without_per_item_reads(backend, loaded):
+    from types import SimpleNamespace
+    from sqlalchemy import event as sql_event
+    from apps.api.services.common import history
+    h = backend
+    key = h.seed['department_id']
+    actor = SimpleNamespace(department_id=key, identity_id=h.seed['identities']['admin'])
+    with transaction(h.app.state.engine, write=True) as db:
+        org = db.get(m.Organisation, h.seed['organisation_id'])
+        before = org.input_revision
+        revision = db.scalar(select(m.Department.catalogue_revision).where(m.Department.id == key))
+        db.info['bulk'] = {'history': []}
+        point = db.begin_nested()
+        if loaded:
+            department = db.get(m.Department, key)
+            department.display_settings = {'zoom': 2}
+        statements = []
+
+        def count(connection, cursor, statement, parameters, context, many):
+            statements.append(statement.split()[0].upper())
+
+        connection = db.connection()
+        sql_event.listen(connection, 'before_cursor_execute', count)
+        try:
+            with db.no_autoflush:
+                for index in range(20):
+                    row = m.Eligibility(id=str(index), department_id=key, revision=2)
+                    history(db, actor, 'eligibility.update_dates', row, 'Synthetic extension')
+        finally:
+            sql_event.remove(connection, 'before_cursor_execute', count)
+        assert statements.count('SELECT') == 0
+        assert len(db.info['bulk']['history']) == 20
+        if not loaded:
+            department = db.get(m.Department, key)
+        assert department.catalogue_revision == revision + 20
+        if loaded:
+            assert department.display_settings == {'zoom': 2}
+        assert org.input_revision == before
+        point.rollback()
+        assert department.catalogue_revision == revision and org.input_revision == before
+        db.execute(update(m.Department).where(m.Department.id == key).values(
+            catalogue_revision=m.Department.catalogue_revision + 1), {'generation_defaults': {'mode': 'rebalance'}})
+        assert department.catalogue_revision == revision + 1
+        assert department.generation_defaults == {'mode': 'rebalance'} and org.input_revision == before + 1
+
+
+@pytest.mark.parametrize('consume', ['before', 'after', 'after_outer'])
+def test_returning_department_cannot_restore_rolled_back_settings(backend, consume):
+    h = backend
+    owner, key = other_organisation_and_department(h)
+    defaults = {'mode': 'rebalance'}
+    with transaction(h.app.state.engine, write=True) as db:
+        org = db.get(m.Organisation, owner)
+        before = org.input_revision
+        point = db.begin_nested()
+        db.expunge(db.get(m.Department, key))
+        if consume == 'after_outer':
+            inner = db.begin_nested()
+        result = db.execute(update(m.Department).where(m.Department.id == key).values(
+            generation_defaults=defaults, swap_open_offers=False).returning(m.Department))
+        if consume == 'after_outer':
+            inner.commit()
+        if consume == 'before':
+            row = result.scalar_one()
+            assert row.generation_defaults == defaults and not row.swap_open_offers
+        point.rollback()
+        if consume != 'before':
+            row = result.scalar_one()
+        assert row is db.get(m.Department, key)
+        assert row.generation_defaults == {} and row.swap_open_offers
+        assert org.input_revision == before
+        row.generation_defaults, row.swap_open_offers = defaults, False
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Department, key)
+        assert row.generation_defaults == defaults and not row.swap_open_offers
+        assert db.get(m.Organisation, owner).input_revision == before + 1
+
+
+@pytest.mark.parametrize('scope', ['other', 'alias', 'applicable', 'included_alias', 'explicit'])
+def test_update_resolves_only_applicable_loader_defaults(backend, scope):
+    from sqlalchemy.orm import aliased, with_loader_criteria
+    h = backend
+    owner, key = other_organisation_and_department(h)
+    entity = m.Organisation if scope == 'other' else m.Department
+    if scope in ('alias', 'included_alias'):
+        entity = aliased(m.Department)
+    criterion = with_loader_criteria(entity, entity.id == bindparam('shared', value=key),
+                                     include_aliases=scope == 'included_alias')
+    statement = update(m.Department).options(criterion).where(m.Department.id == key).values(
+        name=bindparam('shared', value='Updated department'), generation_defaults={'mode': 'rebalance'})
+    conflict = scope in ('applicable', 'included_alias')
+    with transaction(h.app.state.engine, write=True) as db:
+        before = db.get(m.Organisation, owner).input_revision
+        original = db.get(m.Department, key).name
+        if conflict:
+            with pytest.raises(ValueError, match='Conflicting defaults'):
+                db.execute(statement)
+        else:
+            db.execute(statement, {'shared': key} if scope == 'explicit' else {})
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Department, key)
+        assert row.name == (original if conflict else key if scope == 'explicit' else 'Updated department')
+        assert row.generation_defaults == ({} if conflict else {'mode': 'rebalance'})
+        assert db.get(m.Organisation, owner).input_revision == before + (not conflict)
+
+
 @pytest.mark.parametrize('writer', ['core', 'orm', 'returning'])
 def test_excluded_statement_can_be_reversed_immediately_without_stamping(backend, writer):
     h = backend

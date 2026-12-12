@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / ".github/scripts"))
-from hosted_ci import FUNCTIONAL_EXCLUSIONS, SWEEP_CASES_SUFFIX, TIMING_NODE, digest, unique_object
+from hosted_ci import TIMING_NODE, digest, unique_object
 from canary_evidence import (collection_error, failed_nodes, node as report_node, outcome as report_outcome,
                              quarantine_xfail, recovered_nodes, report_cases)
 from latest_reports import artifact_shard, earlier_reports, planned_shards, producing_attempt
@@ -218,6 +218,8 @@ def sweep_declarations(body, prefix):
 
 def verify_sweep_files(root, files, outcomes, report, evidence, reviewed_skips):
     """Partition the independent pre-filter inventory by full canonical case ID."""
+    from sweep_cases import FUNCTIONAL_EXCLUSIONS, SWEEP_CASES_SUFFIX
+
     deselected = json.loads(report.with_suffix(".deselected.json").read_bytes())
     if not isinstance(deselected, list) or any(not isinstance(node, str) for node in deselected):
         raise ValueError("Invalid Browser deselections")

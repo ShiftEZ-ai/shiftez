@@ -24,6 +24,7 @@ import canary_evidence as canaries
 import hardening
 import impact_coverage
 from ci_settings import load_ci_settings
+from sweep_cases import SWEEP_CASES_SUFFIX
 import make_known_failures as maker
 from quarantine_registry import (ALLOWANCE_DATE_ENV, QUARANTINE, QUARANTINE_RETIRED, SAFE_NODE,
                                  canonical_node, decode_registry, utc_today)
@@ -852,7 +853,7 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
         census.write_text(json.dumps(collected) + "\n", encoding="utf-8")
         report.with_suffix(".selection.json").write_text(json.dumps(selected) + "\n", encoding="utf-8")
         if sweep:
-            report.with_suffix(hosted.SWEEP_CASES_SUFFIX).write_text(json.dumps(sweep_cases) + "\n", encoding="utf-8")
+            report.with_suffix(SWEEP_CASES_SUFFIX).write_text(json.dumps(sweep_cases) + "\n", encoding="utf-8")
         filtered_deselected = [n for n in json.loads(deselected.read_text()) if not any(t in n for t in manifest.values())]
         deselected.write_text(json.dumps(filtered_deselected) + "\n", encoding="utf-8")
         if node_bucket:
@@ -873,7 +874,7 @@ def invocation_receipt(targets, suite, report, extra, workers, base_targets, *, 
                       nightly_nodes=nightly_nodes, node_bucket=node_bucket, sweep=sweep)
     files = (report, report.with_suffix(".selection.json"), report.with_suffix(".deselected.json"))
     if sweep:
-        files += (report.with_suffix(hosted.SWEEP_CASES_SUFFIX),)
+        files += (report.with_suffix(SWEEP_CASES_SUFFIX),)
     if node_bucket:
         files += (report.with_suffix(BUCKET_COLLECTION_SUFFIX),)
     impact = report.with_suffix(".impact.json")

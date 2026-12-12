@@ -483,7 +483,7 @@ def sweep_reader(tmp_path, source, selected, deselected, *, cases, skip=False):
     receipt["plan_sha256"] = ratchet.digest(plan)
     hashes = receipt["reports"][0]["sha256"]
     # These rows model what the runner saw before filtering, independently of the reports.
-    inventory = report.with_suffix(trusted_ci.hosted.SWEEP_CASES_SUFFIX)
+    inventory = report.with_suffix(trusted_ci.SWEEP_CASES_SUFFIX)
     rows = [[first + "::test_red", []]]
     rows.extend([ratchet.canonical_node(second + "::" + name), reasons] for name, reasons in cases)
     inventory.write_text(json.dumps(rows))
@@ -642,7 +642,7 @@ def test_sweep_computed_parameter_needs_the_same_marker_filtered_case(tmp_path):
                                     "tuple", "class-mark", "module-mark", "fixture"])
 def test_sweep_resolved_cases_control_eligibility(tmp_path, marker, table):
     from types import SimpleNamespace
-    import hosted_ci
+    from sweep_cases import SweepCases
 
     source = ("from pytest import mark as m, param as p\n"
               f"ROWS = [p(1, id='functional'), p(2, id='budget', marks=m.{marker})]\n")
@@ -676,7 +676,7 @@ def test_sweep_resolved_cases_control_eligibility(tmp_path, marker, table):
 
     all_excluded = table in {"computed-all", "module-mark"}
     snapshot = tmp_path / "snapshot.json"
-    recorder = hosted_ci.SweepCases(snapshot)
+    recorder = SweepCases(snapshot)
     # Model the resolved items at pytest_itemcollected, before deselection.
     for node, reasons in [(functional, [marker] if all_excluded else []), (budget, [marker])]:
         marks = [SimpleNamespace(name=m) for m in ["browser", *reasons]]

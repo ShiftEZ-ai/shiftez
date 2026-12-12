@@ -326,10 +326,50 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
         trusted_ci.plan(base, False, pr_unit_only=True)
 
 
+def test_sweep_receipt_with_protected_hosted_plugin_already_loaded(tmp_path):
+    # The PR runner preloads its own plugin before importing candidate test helpers.
+    (tmp_path / "hosted_ci.py").write_text("TIMING_NODE = digest = unique_object = object()\n")
+    scripts = Path(hosted_ci.__file__).parent
+    probe = """
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, sys.argv[1])
+import hosted_ci
+sys.path.insert(0, sys.argv[2])
+import trusted_ci
+import trusted_verdict
+
+assert trusted_ci.hosted is hosted_ci
+assert trusted_ci.maker.digest is hosted_ci.digest
+report = Path(sys.argv[1]) / "junit.xml"
+for suffix in (".xml", ".selection.json", ".deselected.json"):
+    report.with_suffix(suffix).write_text("[]")
+report.with_suffix(".sweep-cases.json").write_text('[["tests/test_browser_example.py::test_view", []]]')
+with patch.object(trusted_ci, "invocation", return_value=0):
+    receipt = trusted_ci.invocation_receipt([], "browser", report, [], "1", None, sweep=True)
+assert "junit.sweep-cases.json" in receipt["sha256"]
+trusted_ci.maker.verify_sweep_files(report.parent, {"tests/test_browser_example.py"},
+                                    {"tests/test_browser_example.py::test_view": "passed"}, report, receipt, set())
+"""
+    subprocess.run([sys.executable, "-I", "-B", "-c", probe, str(tmp_path), str(scripts)], check=True)
+
+
 @pytest.mark.parametrize("sweep", [False, True])
 def test_only_sweep_seals_the_serial_collection_before_execution(monkeypatch, tmp_path, sweep):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
     import trusted_ci
+    from unittest.mock import Mock
+    from sweep_cases import SweepCases
+
+    output = tmp_path / "cases.json" if sweep else None
+    config = Mock()
+    config.getoption.side_effect = {"hosted_sweep_output": output}.__getitem__
+    hosted_ci.pytest_configure(config)
+    plugins = [call.args[0] for call in config.pluginmanager.register.call_args_list]
+    assert [p.output for p in plugins if isinstance(p, SweepCases)] == ([output] if sweep else [])
+    assert hosted_ci.execution_marker("browser") == "browser and not quarantine and not cpu_budget and not wall_benchmark"
 
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setattr(trusted_ci.hardening, "load", lambda: {"canaries": False, "node_census": True})
@@ -361,7 +401,7 @@ def test_only_sweep_seals_the_serial_collection_before_execution(monkeypatch, tm
     report = tmp_path / "junit.xml"
     receipt = trusted_ci.invocation_receipt([source], "browser", report, [], "2", None,
                                             partial=sweep, sweep=sweep)
-    inventory = report.with_suffix(hosted_ci.SWEEP_CASES_SUFFIX)
+    inventory = report.with_suffix(trusted_ci.SWEEP_CASES_SUFFIX)
     assert inventory.exists() == (inventory.name in receipt["sha256"]) == sweep
     if sweep:
         assert json.loads(inventory.read_bytes()) == [

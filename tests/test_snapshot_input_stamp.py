@@ -372,12 +372,16 @@ def test_mixed_settings_batch_stamps_only_the_organisation_with_scheduling_chang
     other_id, other_department = m.uid(), m.uid()
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.Organisation(id=other_id, name='Other organisation', timezone='UTC'))
+        db.flush()
         db.add(m.Department(id=other_department, organisation_id=other_id, name='Other department'))
     with transaction(h.app.state.engine, write=True) as db:
         own = db.get(m.Department, h.seed['department_id'])
         other = db.get(m.Department, other_department)
         org, untouched = (db.get(m.Organisation, key) for key in (own.organisation_id, other_id))
         before = org.input_revision, untouched.input_revision
+        assert own.swap_open_offers and other.swap_open_offers
+        assert own.generation_defaults.get('mode') != 'rebalance'
+        assert other.generation_defaults.get('search_minutes') != 3
         key = 'target_id' if core else 'id'
         statement = update(m.Department)
         if core:

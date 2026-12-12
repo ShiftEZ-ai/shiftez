@@ -1593,6 +1593,11 @@ def _with_fact_overrides(facts, overrides):
             for row in facts if row["id"] not in by_id] + list(by_id.values())
 
 
+def has_overtime_offers(snapshot):
+    return any(p["definition"]["rule"]["kind"] == "allocation_overtime"
+               or p["definition"]["rule"].get("id") == "overtime_offers" for p in snapshot.get("policies", ()))
+
+
 def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None, fact_overrides=None,
                       current_scheduling=False, mandatory_rules=True, current_mandatory=False, current_openings=False,
                       shared_inputs=None, scope_interval_cache=None, rule_map_bindings=False,
@@ -1923,8 +1928,8 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     adjustments = [r for r in (workspace.rule_adjustments or []) if r['policy_id'] not in overridden_ids]
     mixed_draft = policies_captured and workspace.status in CAPTURED_GENERATION_STATES
 
-    def resolve(policies, quality):
-        policies = bound_policies(checked_policy_shapes(policies), result, read_quality=quality,
+    def resolve(policies, quality, context=result):
+        policies = bound_policies(checked_policy_shapes(policies), context, read_quality=quality,
                                   match_goal_sources=mixed_draft, strict_goal_ids=strict_goal_ids)
         if adjustments:
             from .services.planning import adjusted_rules
@@ -1934,10 +1939,23 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
 
     if '_rule_map_policies' in result:
         result['_rule_map_policies'] = [resolve(policies, {}) for policies in result['_rule_map_policies']]
-    result["policies"] = resolve(result["policies"], read_quality)
+    original_policies = result["policies"]
+    result["policies"] = resolve(original_policies, read_quality)
     result["_catalogue_v2_materialized"] = True
     # Tags a rule names read as their members today: whoever is tagged now is included.
     with_tags(result)
+    if workspace.status in CAPTURED_GENERATION_STATES and has_overtime_offers(result):
+        from packages.domain.generation import overtime_authority
+        if mixed_draft:
+            # Captured obligations still bind. Read current adjusted rules separately for permission.
+            live = resolve(live_inputs["policies"], {}, live_inputs)
+            live = with_tags({"policies": live, "tags": live_inputs.get("tags"), "_catalogue_v2_materialized": True})
+            authority, offers = overtime_authority(live, live_inputs, workspace.department_id, adjustments)
+        else:
+            authority, offers = overtime_authority(result, {**result, "policies": original_policies},
+                                                  workspace.department_id, adjustments)
+        result["_overtime_authority"] = authority
+        result["_overtime_current_offers"] = offers
     candidate_policies = [p for p in result['policies'] if p['definition']['rule'].get('id') == 'companion_cover'
                           or p['definition']['rule'].get('when_conditions')]
     if candidate_policies:

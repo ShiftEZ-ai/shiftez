@@ -1886,11 +1886,10 @@ def resolved_overtime_offers(data, person_id, start, end, shift=None):
     Without a duty, discover overlapping line windows; with a duty, require complete coverage. Request-generated
     offers cannot become a new eligibility source. Ordinary approved offers and converted source lines remain valid.
     """
-    from datetime import date
     from .conditions import active_rules, with_tags
-    from .generation import allocation_policy_matches, overtime_cap_ids
-    from .time import aware, local_midnight
-    from .validation import person_in_scope, scope_intervals, within_dates
+    from .generation import (_overtime_limits, allocation_policy_matches, overtime_authority,
+                             overtime_requirement_windows, overtime_requirements_cover)
+    from .time import aware
     start, end = aware(start), aware(end)
     prepared = data.get('_overtime_resolved')
     if prepared is None:
@@ -1898,27 +1897,28 @@ def resolved_overtime_offers(data, person_id, start, end, shift=None):
         prepared['policies'] = bound_policies(prepared.get('policies') or [], context=prepared)
         prepared['_catalogue_v2_materialized'] = True
         prepared = with_tags(prepared)
+        materialized = dict(prepared)
         prepared['_overtime_originals'] = {p['id']: p for p in prepared.get('policies') or []}
         prepared['policies'] = active_rules(prepared.get('policies') or [], context=prepared)
-        prepared['_overtime_cap_ids'] = overtime_cap_ids(prepared)
+        if '_overtime_authority' not in prepared:
+            departments = {p['department_id'] for p in prepared['policies']}
+            prepared['_overtime_authority'] = [row for department in sorted(departments)
+                for row in overtime_authority(materialized, data, department, ())[0]]
+        prepared['_overtime_offer_limits'] = _overtime_limits(prepared)
         data['_overtime_resolved'] = prepared
-    zone, out = prepared['organisation']['timezone'], []
+    limits, out = prepared['_overtime_offer_limits'], []
     for policy in prepared['policies']:
         if policy['definition']['rule']['kind'] != 'allocation_overtime' or policy.get('_overtime_request'):
             continue
-        if not set(policy['definition']['rule'].get('required_policy_ids', [])) <= prepared['_overtime_cap_ids']:
-            continue
         if shift is not None:
             duty = {**shift, 'start': start.isoformat(), 'end': end.isoformat()}
-            if not allocation_policy_matches(prepared, policy, duty, person_id):
+            if (not allocation_policy_matches(prepared, policy, duty, person_id)
+                    or not overtime_requirements_cover(prepared, limits, policy, duty, person_id)):
                 continue
+            windows = [(start, end)]
         else:
-            if not within_dates(policy, start, end, zone):
-                continue
-            lo = max(start, local_midnight(date.fromisoformat(str(policy['starts_on'])), zone)) if policy.get('starts_on') else start
-            hi = min(end, local_midnight(date.fromisoformat(str(policy['ends_on'])), zone)) if policy.get('ends_on') else end
-            scope = policy['definition']['scope']
-            if hi <= lo or not person_in_scope(prepared, scope, person_id, lo, hi) or not scope_intervals(prepared, scope, person_id, lo, hi):
+            windows = overtime_requirement_windows(prepared, limits, policy, person_id, start, end)
+            if not windows:
                 continue
         source = prepared['_overtime_originals'][policy['id']]
         template, rule = policy.get('template_line') or {}, source['definition']['rule']
@@ -1947,7 +1947,8 @@ def resolved_overtime_offers(data, person_id, start, end, shift=None):
                         'settings': {'allocation_overtime': {k: v for k, v in body.items() if k != 'kind'}},
                         'weekdays': scope.get('weekdays', list(range(7))), 'start_time': scope.get('start_time', '00:00'),
                         'end_time': scope.get('end_time', '24:00'), 'starts_on': policy.get('starts_on'), 'ends_on': policy.get('ends_on')}
-        out.append({**policy, '_overtime_line': {k: deepcopy(v) for k, v in line.items() if k in RuleLine.model_fields}})
+        out.append({**policy, '_overtime_windows': windows,
+                    '_overtime_line': {k: deepcopy(v) for k, v in line.items() if k in RuleLine.model_fields}})
     return out
 
 

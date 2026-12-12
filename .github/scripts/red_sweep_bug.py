@@ -33,7 +33,7 @@ def file_bug(api, *, today, sha, run_url, run_id, attempt):
         number = issue["number"]
         path = f"issues/{number}/comments"
         if marker in issue["body"] or any(
-                comment["user"]["login"] == CREATOR and marker in (comment.get("body") or "")
+                (comment.get("user") or {}).get("login") == CREATOR and marker in (comment.get("body") or "")
                 for comment in pages(api, path)):
             return "already recorded", number
         api("POST", path, {"body": f"Failed again at `{sha[:12]}`. [Run attempt]({run})\n\n{marker}"})

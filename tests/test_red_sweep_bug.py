@@ -90,6 +90,28 @@ def test_comments_deduplicate_replay_but_distinguish_run_attempts():
     assert len([call for call in api.calls if call[0] == "POST"]) == 2
 
 
+@pytest.mark.parametrize("author", [{}, {"user": None}], ids=["missing", "null"])
+def test_comments_without_an_author_cannot_claim_a_sweep_attempt(author):
+    marker = "<!-- main-browser-sweep-attempt:1:1 -->"
+    comments = [
+        {**author, "body": marker},
+        {"user": {"login": "someone"}, "body": marker},
+        *[{"user": {"login": CREATOR}, "body": "Other comment"}] * (red_sweep_bug.PAGE_SIZE - 2),
+    ]
+    api = FakeApi([{"number": 9, "body": DAILY}], comments)
+
+    assert record(api) == ("commented", 9)
+    assert api.comments[-1]["user"]["login"] == CREATOR
+    assert marker in api.comments[-1]["body"]
+    assert [url for method, url, _ in api.calls if method == "POST"] == ["issues/9/comments"]
+    api.calls.clear()
+
+    assert record(api) == ("already recorded", 9)
+    assert [parse_qs(urlsplit(url).query)["page"] for method, url, _ in api.calls
+            if method == "GET" and urlsplit(url).path == "issues/9/comments"] == [["1"], ["2"]]
+    assert all(method != "POST" for method, _, _ in api.calls)
+
+
 def test_main_calls_the_repository_api_with_the_run_token(monkeypatch, capsys):
     requests = []
 

@@ -51,4 +51,4 @@ jobs:
       run: python3 -I .github/scripts/red_sweep_bug.py
 'on':
   schedule:
-  - cron: '17 * * * *'
+  - cron: '47 * * * *'

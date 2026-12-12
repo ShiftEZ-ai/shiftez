@@ -547,6 +547,76 @@ def test_partial_minimum_cannot_reopen_overtime_after_cap_retirement(h):
     assert "QUOTA_PRORATION_UNRESOLVED" in {f["code"] for f in result["issues"]}
 
 
+@pytest.mark.parametrize("withdrawal", ["before_run", "after_run", "never"])
+def test_applying_saved_overtime_requires_current_permission(database, withdrawal):
+    from tests.test_scoped_job_inputs import apply, proposal
+
+    h = database
+    person = h.seed["people"][0]
+    _, cap = offer_rule(h)
+    decide(h, offer(h)["record"])
+    draft = h.shift(h.workspace(), people=[])["workspace"]
+    duty = h.shift(draft, start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00", people=[])
+    draft = duty["workspace"]
+
+    def retire():
+        h.command("approver", "policy.retire", {"reason": REASON}, cap["id"], cap["revision"])
+
+    if withdrawal == "before_run":
+        retire()
+    job, _, result = proposal(h, draft, [person, person])
+    # Simulate a stored proposal made before live authority was recorded. The other duty is regular.
+    index = next(i for i, row in enumerate(result["additions"]) if row["shift_id"] == duty["shift_id"])
+    result["additions"][index]["participant"]["overtime"] = True
+    with transaction(h.app.state.engine, write=True) as db:
+        saved = db.get(m.Job, job["id"])
+        saved.input_snapshot = {k: v for k, v in saved.input_snapshot.items() if k != "_overtime_authority"}
+        saved.result = result
+    if withdrawal == "after_run":
+        retire()
+
+    receipt = apply(h, draft, job)["reconciliation"]
+    assigned = {row["id"]: p for row in h.detail(draft)["shifts"] for p in row["participants"]}
+    if withdrawal == "after_run":
+        assert receipt["status"] == "revalidation_required" and not assigned
+    else:
+        assert receipt["status"] == "applied"
+        regular = result["additions"][1 - index]["shift_id"]
+        assert not assigned[regular]["overtime"]
+        assert all(p["source"] == "auto_schedule" and p["source_run_id"] == job["id"] for p in assigned.values())
+        if withdrawal == "never":
+            assert assigned[duty["shift_id"]]["overtime"]
+        else:
+            assert duty["shift_id"] not in assigned
+            assert receipt["addition_indexes"] == [1 - index]
+            assert [c["code"] for c in receipt["conflicting_placements"]] == ["OVERTIME_NOT_ALLOWED"]
+
+
+def test_withdrawn_overtime_cannot_remove_the_manual_assignment_it_would_replace(h):
+    from packages.domain.proposal_reconciliation import reconcile
+
+    volunteer, assigned = h.seed["people"][:2]
+    _, cap = offer_rule(h)
+    decide(h, offer(h)["record"])
+    draft = h.shift(h.workspace(), start="2026-10-05T08:00:00+02:00",
+                    end="2026-10-05T12:00:00+02:00", people=[assigned])["workspace"]
+    h.command("approver", "policy.retire", {"reason": REASON}, cap["id"], cap["revision"])
+    current = h.snapshot(draft)
+    [shift] = current["shifts"]
+    [prior] = shift["participants"]
+    assert prior["source"] == "manual" and not prior["overtime"]
+    replacement = {"person_id": volunteer, "start": shift["start"], "end": shift["end"], "overtime": True}
+    proposal = {"removals": [{"shift_id": shift["id"], "assignment_id": prior["id"], "person_id": assigned}],
+                "additions": [{"shift_id": shift["id"], "participant": replacement}]}
+    before = copy.deepcopy(current)
+    plan = reconcile(current, before, proposal, [0], [0], subset_search_percent=20)
+    assert plan["status"] == "unresolved" and plan["addition_indexes"] == plan["removal_indexes"] == []
+    [conflict] = plan["conflicting_placements"]
+    assert conflict["code"] == "OVERTIME_NOT_ALLOWED"
+    assert conflict["addition_indexes"] == conflict["removal_indexes"] == [0]
+    assert plan["data"]["shifts"] == before["shifts"] and current == before
+
+
 def test_extra_cover_preparation_stops_at_cap_retirement(h):
     from packages.domain.solver_resume import compress_state
     from tests.test_overtime_extra_cover import _late_extra_cover_draft

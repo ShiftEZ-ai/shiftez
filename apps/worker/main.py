@@ -1901,6 +1901,23 @@ def prune_generation_state(engine, *, settings=None):
     return count
 
 
+def overtime_limits_unchanged(prior, current):
+    """With identical captured policies, only limits pinned by an offer or request affect reuse."""
+    from packages.domain.conditions import active_rules
+
+    if prior.get('_overtime_authority') == current.get('_overtime_authority'):
+        return True
+    pins = {pin for p in active_rules(prior, read_quality={}) if p['definition']['rule']['kind'] == 'allocation_overtime'
+            for pin in p['definition']['rule'].get('required_policy_ids', ())}
+
+    def required(snapshot):
+        if '_overtime_authority' not in snapshot:
+            return None
+        return [row for row in snapshot['_overtime_authority'] if pins.intersection(row['pins'])]
+
+    return not pins or required(prior) == required(current)
+
+
 def prepare_deferred_generation(engine, claim, settings):
     """Recheck generation authority on lease, then freeze or refresh the solver inputs."""
     if claim['kind'] != 'generation':
@@ -1913,7 +1930,7 @@ def prepare_deferred_generation(engine, claim, settings):
     from apps.api.workspace_baselines import (baseline_reference, frozen_department_settings, generation_manifest,
                                              verify, verify_generation_snapshot)
     from apps.api.services.planning_groups import guard_generation
-    from apps.api.snapshots import domain_snapshot, draft_policy_hint
+    from apps.api.snapshots import domain_snapshot, draft_policy_hint, has_overtime_offers
     from packages.contracts import schemas as s
     from packages.domain.generation_scope import has_population
     from packages.domain.solver_rules import COMPILER_VERSION
@@ -1956,9 +1973,10 @@ def prepare_deferred_generation(engine, claim, settings):
         if not deferred:
             organisation = db.get(m.Organisation, department.organisation_id)
             hint = (prior.get('input_manifest') or {}).get('dirty_hint') or {}
-            if not (prior.get('baseline') and 'policies' in prior) or (
-                    hint.get('input_revision') == organisation.input_revision and all(
-                        hint.get(key) == value for key, value in draft_policy_hint(workspace).items())):
+            hints_match = hint.get('input_revision') == organisation.input_revision and all(
+                hint.get(key) == value for key, value in draft_policy_hint(workspace).items())
+            # A prior-version job can have current revision hints but no live cap evidence.
+            if not has_overtime_offers(prior) and (not prior.get('baseline') or 'policies' not in prior or hints_match):
                 accept_frozen_scope(guard_generation(db, actor, workspace, None, value,
                                                      retained_population=retained_population))
                 return
@@ -1975,7 +1993,7 @@ def prepare_deferred_generation(engine, claim, settings):
         scope = guard_generation(db, actor, workspace, snapshot, value, require_population=not deferred,
                                  retained_population=retained_population)
         if not deferred:
-            if snapshot['policies'] == prior['policies']:
+            if snapshot['policies'] == prior['policies'] and overtime_limits_unchanged(prior, snapshot):
                 accept_frozen_scope(scope)
                 return
             require(snapshot['baseline']['id'] == baseline.id, 'STALE_INPUTS',

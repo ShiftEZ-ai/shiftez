@@ -85,6 +85,23 @@ def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, sub
                 bundles[supervisor][field].extend(bundles[own][field])
             del bundles[own]
             owners = {pair: supervisor if key == own else key for pair, key in owners.items()}
+    # A saved proposal may predate live cap checks even when no rule changed since the run.
+    overtime_context = None
+
+    def overtime_allowed(shift, proposed):
+        nonlocal overtime_context
+        if not proposed.get('overtime'):
+            return True
+        # A promotion keeps the existing assignment. New placements get new ids before reconciliation.
+        if any(p['id'] == proposed.get('id') and p['person_id'] == proposed['person_id'] and p.get('overtime')
+               for p in shift['participants']):
+            return True
+        from .conditions import resolved_rule_context
+        from .generation import allocation_overtime_allowed
+        if overtime_context is None:
+            overtime_context = resolved_rule_context(copy.deepcopy(current))
+        return allocation_overtime_allowed(overtime_context, shift, proposed['person_id'], participant=proposed)
+
     conflicts, eligible = [], {}
     for key, bundle in bundles.items():
         sid = bundle['shift_id']
@@ -98,6 +115,8 @@ def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, sub
                                               existing_people=existing_people[sid])
                  for i in bundle['addition_indexes']):
             code = 'RECURRING_POOL_CHANGED'
+        elif any(not overtime_allowed(shift, result['additions'][i]['participant']) for i in bundle['addition_indexes']):
+            code = 'OVERTIME_NOT_ALLOWED'
         if code:
             conflicts.append({'bundle_id': key, **bundle, 'code': code, 'findings': [],
                 'launch': shift_input(old) if old else None, 'current': shift_input(shift) if shift else None})

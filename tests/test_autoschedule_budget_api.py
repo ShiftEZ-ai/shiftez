@@ -529,6 +529,78 @@ def test_continue_from_department_defaults_reuses_the_actual_prepared_solver_mod
     assert result['preparation_reused'] and result['validation']['valid']
 
 
+@pytest.mark.parametrize('change', ['retired', 'legacy', 'unrelated', 'unchanged'])
+def test_continue_refreshes_withdrawn_overtime_permission_before_solving(budget_h, monkeypatch, change):
+    from ortools.sat.python import cp_model
+    from packages.domain.solver_control import SolverControl
+    from apps.worker import main as worker
+    from tests.test_overtime_extra_cover import _late_extra_cover_draft
+
+    h = budget_h
+    cap = h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-18',
+                    'metric': 'duties', 'comparison': 'maximum', 'amount': 2, 'overtime': 'only'})
+    other = h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-18',
+                      'metric': 'scheduled_hours', 'comparison': 'maximum', 'amount': 40})
+    draft, person = _late_extra_cover_draft(h, offer={'required_policy_ids': [cap['id']]})
+
+    def withdraw(limit):
+        h.command('approver', 'policy.retire', {'reason': 'Withdraw one synthetic limit'},
+                  limit['id'], limit['revision'])
+
+    if change == 'legacy':
+        withdraw(cap)
+    job = h.command('coordinator', 'job.create', {'workspace_id': draft['id'], 'kind': 'generation'},
+                    revision=draft['revision'])['job']
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(SolverControl, 'solve', lambda *args: cp_model.UNKNOWN)
+        if change == 'legacy':
+            # Simulate a snapshot created before the worker received live cap evidence.
+            def previous_snapshot(*args, **kwargs):
+                data = domain_snapshot(*args, **kwargs)
+                data.pop('_overtime_authority', None)
+                return data
+            interrupted.setattr('apps.api.snapshots.domain_snapshot', previous_snapshot)
+        assert process_one(h.app.state.engine)
+    with transaction(h.app.state.engine) as db:
+        original = db.get(m.Job, job['id'])
+        assert original.result['status'] == 'needs_more_time' and original.resume_state
+        frozen = deepcopy(original.input_snapshot)
+        assert ('_overtime_authority' not in frozen) == (change == 'legacy')
+    resumed = h.command('coordinator', 'job.continue', {'minutes': 1, 'reason': 'Continue saved search'},
+                        job['id'])['job']
+    if change in ('retired', 'unrelated'):
+        withdraw(cap if change == 'retired' else other)
+    refresh = change in ('retired', 'legacy')
+    if refresh:
+        with transaction(h.app.state.engine, write=True) as db:
+            row = db.get(m.Job, resumed['id'])
+            row.result = {'status': 'candidate_feasible', 'input_fingerprint': row.input_fingerprint,
+                          'checkpointed': True}
+    prepared = []
+
+    def observe(engine, claim, settings):
+        rebuilt = prepare_deferred_generation(engine, claim, settings)
+        with transaction(engine) as db:
+            after = db.get(m.Job, resumed['id'])
+            cleared = (after.resume_state is after.resume_checkpoint is after.result is None
+                       and claim['resume_state'] is claim['resume_checkpoint'] is None)
+            prepared.append((bool(rebuilt), cleared))
+        return rebuilt
+
+    monkeypatch.setattr(worker, 'prepare_deferred_generation', observe)
+    assert process_one(h.app.state.engine)
+    assert prepared == [(refresh, refresh)]
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Job, job['id']).input_snapshot == frozen
+        after = db.get(m.Job, resumed['id'])
+        assert after.status == 'succeeded'
+        result = after.result
+    assert bool(result.get('preparation_reused')) == (not refresh)
+    assert result['status'] == 'candidate_feasible'
+    assert [(a['participant']['person_id'], a['participant']['overtime']) for a in result['additions']] == (
+        [] if refresh else [(person, True)])
+
+
 def test_continue_rebuilds_preparation_when_a_mandatory_overtime_cap_is_activated(budget_h, monkeypatch):
     from ortools.sat.python import cp_model
     from packages.domain.solver_control import SolverControl

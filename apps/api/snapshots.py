@@ -1511,6 +1511,11 @@ def _with_fact_overrides(facts, overrides):
             for row in facts if row["id"] not in by_id] + list(by_id.values())
 
 
+def has_overtime_offers(snapshot):
+    return any(p["definition"]["rule"]["kind"] == "allocation_overtime"
+               or p["definition"]["rule"].get("id") == "overtime_offers" for p in snapshot.get("policies", ()))
+
+
 def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None, fact_overrides=None,
                       current_scheduling=False, mandatory_rules=True, current_mandatory=False, current_openings=False,
                       shared_inputs=None, scope_interval_cache=None, rule_map_bindings=False,
@@ -1856,8 +1861,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     result["_catalogue_v2_materialized"] = True
     # Tags a rule names read as their members today: whoever is tagged now is included.
     with_tags(result)
-    if mixed_draft and any(p["definition"]["rule"]["kind"] == "allocation_overtime"
-                           or p["definition"]["rule"].get("id") == "overtime_offers" for p in result["policies"]):
+    if mixed_draft and has_overtime_offers(result):
         # Keep captured obligations in policies. Permission to add overtime needs a second,
         # current reading of the same adjusted rules, including approved conversion links.
         from packages.domain.generation import overtime_authority

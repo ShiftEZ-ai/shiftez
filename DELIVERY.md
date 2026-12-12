@@ -1,6 +1,6 @@
 # Delivery
 
-Follows engineering standard r53. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
+Follows engineering standard r54. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
 The QA Lead owns the Test policy section, nightly-test triage, `tests/quarantine.json`, known failures, known skips, the
 frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.md and the design contract is in DESIGN.md.
 
@@ -485,7 +485,7 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
 
 | Rule | Reason | Review date |
 | --- | --- | --- |
-| One attested artifact across environments | The Delivery Lead verifies that the first final tag published by the promotion job resolves to its candidate handoff digest in both packages. [Issue 1917](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1917). | — |
+| One attested artifact across environments | Candidate tags still build, scan and attest their own image because an urgent release-branch fix may have no build on `main`. Even for the same commit, the two builds can produce different digests. The final tag promotes the qualified candidate digest. The Delivery Lead verifies the first promotion in both packages and records the digest readback on [issue 1917](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1917). | 2026-12-23 |
 | Automatic dev deploys, LKGR promotion and candidate checks on dev | The Shared Resources Lead must fix migration execution in the dev deploy receiver and prove it applies a pending migration. The Delivery Lead then deploys the newest green `main` build, reads back the running digest and resource limits, and qualifies automatic deployment over two consecutive green builds. [Issue 1279](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1279). | 2026-12-10 |
 | GitHub deployment rows and candidate rollback rehearsal | The deploy audit is the record for receiver evidence while deployment-row integration and a recorded candidate rollback rehearsal are pending. The rollback command is in the operator runbook because it needs the receiving environment's configuration. | 2026-12-23 |
 | Synthetic non-production data | An approved dedicated install may hold a pseudonymised copy for realistic acceptance. Treat it as personal data and verify a backup before destructive migrations or replace the copy. | 2027-03-01 |

@@ -555,31 +555,64 @@ def stamp_snapshot_input_statement(execution):
                  if spec.model.__tablename__ == getattr(table, 'name', None)), None)
     if spec is None:
         return
+    if execution.is_update:
+        _prepare_snapshot_update(execution, spec.model)
     if execution.is_update and execution.is_executemany and len(execution.parameters) > 1:
-        # A previous write can make a later predicate match (or stop matching).
-        # Only distinct ORM primary keys without additional predicates are independent.
-        if execution.is_orm_statement and statement.whereclause is None:
-            primary_key = inspect(spec.model).primary_key
-            keys = {tuple(row[column.key] for column in primary_key) for row in execution.parameters}
-            if len(keys) == len(execution.parameters):
-                return _stamp_snapshot_dml(execution, spec)
-        if session.autoflush and execution.execution_options.get('autoflush', True):
-            session.flush()
-        with session.no_autoflush:
+        # A caught database error must not leave a committable prefix. SQLite's
+        # legacy transaction mode can otherwise release an outermost SAVEPOINT.
+        connection = session.connection()
+        if connection.dialect.name == 'sqlite' and not connection.connection.driver_connection.in_transaction:
+            session.execute(text('BEGIN'))
+        with session.begin_nested(), session.no_autoflush:
+            # Only distinct ORM primary keys without additional predicates are independent.
+            if execution.is_orm_statement and statement.whereclause is None:
+                primary_key = inspect(spec.model).primary_key
+                keys = {tuple(row[column.key] for column in primary_key) for row in execution.parameters}
+                if len(keys) == len(execution.parameters):
+                    return _stamp_snapshot_dml(execution, spec)
             return _ordered_snapshot_updates(execution, spec)
     return _stamp_snapshot_dml(execution, spec)
+
+
+def _prepare_snapshot_update(execution, model):
+    """Resolve each named default once for the target query, stamp and UPDATE."""
+    from sqlalchemy.sql.elements import BindParameter
+    from sqlalchemy.sql.visitors import iterate
+    statement = execution.statement
+    batch = execution.is_executemany
+    rows = execution.parameters if batch else [execution.parameters or {}]
+    if batch and (statement._returning or statement._return_defaults):
+        raise ValueError('Batched snapshot updates cannot return rows or defaults')
+    required = set()
+    if batch and execution.is_orm_statement:
+        required.update(column.key for column in inspect(model).primary_key)
+    if batch and not execution.is_orm_statement and any(row.keys() != rows[0].keys() for row in rows):
+        # Core compiles one SET list for the batch. Splitting heterogeneous
+        # mappings could turn an ignored key into an additional assignment.
+        raise ValueError('Core snapshot updates require uniform parameter keys')
+    defaults = {}
+    for bind in iterate(statement):
+        if not isinstance(bind, BindParameter):
+            continue
+        if bind.required:
+            required.add(bind.key)
+        if bind.callable is not None:
+            # Adding a mapped key to execution parameters can introduce a SET
+            # assignment. Only materialise unambiguous, explicitly named binds.
+            if (bind.unique or bind.key in statement.table.c
+                    or bind.key in defaults and defaults[bind.key] is not bind.callable):
+                raise ValueError('Snapshot updates require an unambiguous named callable parameter')
+            defaults[bind.key] = bind.callable
+    if batch and any(not required.issubset(row) for row in rows):
+        raise ValueError('Missing primary key or required bind in snapshot update batch')
+    if defaults:
+        resolved = [{**row, **{key: fn() for key, fn in defaults.items() if key not in row}} for row in rows]
+        execution.parameters = resolved if batch else resolved[0]
 
 
 def _ordered_snapshot_updates(execution, spec):
     """Select, execute and expire each dependent write before selecting the next one."""
     parameters = execution.parameters
-    if not execution.is_orm_statement:
-        # Core compiles one SET list for the entire batch. Splitting heterogeneous
-        # mappings could silently turn an ignored key into an additional assignment.
-        if any(row.keys() != parameters[0].keys() for row in parameters):
-            raise ValueError('Core snapshot updates require uniform parameter keys')
-        if execution.statement._returning:
-            raise ValueError('Batched snapshot updates cannot return rows')
     count = 0
     try:
         for row in parameters:
@@ -621,9 +654,8 @@ def _stamp_snapshot_dml(execution, spec):
             changes.update((name, value) for name, value in row_parameters.items() if name in set_keys)
         return changes
 
-    if execution.is_update and not parameters and values and set(values) <= exclusions and not (
-            cls.__tablename__ == 'workspaces' and 'validation' in values):
-        return
+    # Excluded writes still need to expire loaded attributes so an immediate
+    # reversal is visible to the unit of work.
     if session.autoflush and execution.execution_options.get('autoflush', True):
         session.flush()
     ids, related = set(), {}
@@ -707,7 +739,7 @@ def _stamp_snapshot_dml(execution, spec):
                 resolved = _snapshot_input_organisation_ids(session, replacement, related)
                 ids.update(resolved if resolved is not None else _unresolved_snapshot_input(session, replacement, related))
         result = execution.invoke_statement()
-        if getattr(result, 'rowcount', None) == 0:
+        if getattr(result, 'rowcount', None) == 0 and not (execution.is_update and getattr(result, 'returns_rows', False)):
             return result
         for row in unresolved_ownership:
             session.expire(row, list(_snapshot_input_scope_columns(cls)))

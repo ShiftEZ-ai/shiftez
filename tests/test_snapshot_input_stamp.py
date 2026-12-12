@@ -498,6 +498,116 @@ def test_inconsistent_core_batch_cannot_partially_change_a_department(backend):
         assert org.input_revision == before
 
 
+@pytest.mark.parametrize('dynamic', ['defaults', 'owner', 'filter'])
+def test_callable_update_selects_and_stamps_the_actual_departments_once(backend, dynamic):
+    h = backend
+    source_id, department_id = other_organisation_and_department(h)
+    destination_id = h.seed['organisation_id']
+    table = m.Department.__table__
+    calls = []
+
+    def next_value():
+        calls.append(dynamic)
+        if dynamic == 'filter':
+            return department_id if len(calls) == 1 else h.seed['department_id']
+        return destination_id if dynamic == 'owner' else {'mode': 'rebalance'}
+
+    with transaction(h.app.state.engine, write=True) as db:
+        source, destination = (db.get(m.Organisation, key) for key in (source_id, destination_id))
+        before = source.input_revision, destination.input_revision
+        assert db.get(m.Department, department_id).generation_defaults == {}
+        value = bindparam('computed', callable_=next_value)
+        target = value if dynamic == 'filter' else department_id
+        changes = {'organisation_id': value} if dynamic == 'owner' else {
+            'generation_defaults': value if dynamic == 'defaults' else {'mode': 'rebalance'}}
+        result = db.execute(update(table).where(table.c.id == target).values(swap_open_offers=False, **changes))
+        assert result.rowcount == 1 and calls == [dynamic]
+    with transaction(h.app.state.engine) as db:
+        source, destination = (db.get(m.Organisation, key) for key in (source_id, destination_id))
+        changed = db.get(m.Department, department_id)
+        assert not changed.swap_open_offers and db.get(m.Department, h.seed['department_id']).swap_open_offers
+        assert changed.organisation_id == (destination_id if dynamic == 'owner' else source_id)
+        assert changed.generation_defaults == ({} if dynamic == 'owner' else {'mode': 'rebalance'})
+        assert (source.input_revision, destination.input_revision) == (before[0] + 1, before[1] + (dynamic == 'owner'))
+
+
+@pytest.mark.parametrize('writer', ['core', 'orm', 'returning'])
+def test_excluded_statement_can_be_reversed_immediately_without_stamping(backend, writer):
+    h = backend
+    with transaction(h.app.state.engine, write=True) as db:
+        department = db.get(m.Department, h.seed['department_id'])
+        org = db.get(m.Organisation, department.organisation_id)
+        before = org.input_revision, org.availability_revision
+        assert department.swap_open_offers is True
+        target = m.Department if writer == 'orm' else m.Department.__table__
+        key = target.id if writer == 'orm' else target.c.id
+        statement = update(target).where(key == department.id).values(swap_open_offers=False)
+        if writer == 'returning':
+            statement = statement.returning(key)
+        result = db.execute(statement, execution_options={'synchronize_session': False})
+        if writer == 'returning':
+            assert result.scalars().all() == [department.id]
+        assert department.swap_open_offers is False
+        department.swap_open_offers = True
+    with transaction(h.app.state.engine) as db:
+        department = db.get(m.Department, h.seed['department_id'])
+        org = db.get(m.Organisation, department.organisation_id)
+        assert department.swap_open_offers is True
+        assert (org.input_revision, org.availability_revision) == before
+
+
+@pytest.mark.parametrize('writer, failure', [
+    ('filtered', 'id'), ('filtered', 'expected'), ('filtered', 'given'),
+    ('core', 'returning'), ('core', 'return_defaults'),
+    ('filtered', 'returning'), ('filtered', 'return_defaults'),
+    ('bulk', 'returning'), ('bulk', 'return_defaults'),
+    ('core', 'constraint'), ('filtered', 'constraint'), ('bulk', 'constraint'),
+])
+def test_caught_batch_error_leaves_no_committable_settings_or_revision_changes(backend, writer, failure):
+    from sqlalchemy.exc import IntegrityError
+    h = backend
+    other_id, other_department = other_organisation_and_department(h)
+    departments = (h.seed['department_id'], other_department)
+    organisations = (h.seed['organisation_id'], other_id)
+
+    def state(db):
+        rows = [db.get(m.Department, key) for key in departments]
+        owners = [db.get(m.Organisation, key) for key in organisations]
+        return ([(row.swap_open_offers, row.swap_open_offer_cap, row.generation_defaults) for row in rows],
+                [(org.input_revision, org.availability_revision) for org in owners])
+
+    with transaction(h.app.state.engine, write=True) as db:
+        before = state(db)
+        key = 'target_id' if writer == 'core' else 'id'
+        table = m.Department.__table__
+        statement = update(table).where(table.c.id == bindparam(key)) if writer == 'core' else update(m.Department)
+        if writer == 'filtered':
+            statement = statement.where(m.Department.swap_open_offers == bindparam('expected'))
+        statement = statement.values(swap_open_offers=False)
+        rows = [{key: ident, 'generation_defaults': {'mode': 'rebalance'}} for ident in departments]
+        if writer == 'filtered':
+            for row in rows:
+                row['expected'] = True
+        if failure in ('returning', 'return_defaults'):
+            statement = getattr(statement, failure)(table.c.id if writer == 'core' else m.Department.id)
+            error, reason = ValueError, 'cannot return'
+        elif failure == 'constraint':
+            rows[0]['swap_open_offer_cap'], rows[1]['swap_open_offer_cap'] = 3, 0
+            error, reason = IntegrityError, None
+        else:
+            if failure == 'given':
+                statement = statement.values(generation_defaults=bindparam('given'))
+                for row in rows:
+                    row['given'] = row.pop('generation_defaults')
+            del rows[1][failure]
+            error, reason = ValueError, 'Missing primary key or required bind'
+        # Catch inside the transaction so its outer commit really runs.
+        with pytest.raises(error, match=reason):
+            db.execute(statement, rows, execution_options={'synchronize_session': False})
+    with transaction(h.app.state.engine) as db:
+        assert state(db) == before
+
+
 @pytest.mark.parametrize('selected_calendar', [True, False])
 @pytest.mark.parametrize('writer', ['orm', 'statement', 'core', 'bulk'])
 def test_weekend_shading_stamps_only_without_an_operating_calendar(backend, selected_calendar, writer):

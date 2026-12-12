@@ -10,6 +10,7 @@ from apps.api import models as m
 from apps.api.db import transaction, retry_write
 from apps.worker.main import claim_job, finish_job, heartbeat_job, needs_more_time, prepare_deferred_generation, process_one
 from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS
+from .test_be18_command_latency import worker_up
 from .test_browser import minutes_words, auto_setup, footer_working, wait_run_created, browser, live_server, sign_in, navigate, open_rota, open_scheduling  # noqa: F401
 from .test_browser_cp_sat import cp_server  # noqa: F401
 from .test_browser_rule_catalogue import shot
@@ -37,6 +38,8 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
               h.get('admin', '/api/me')['organisation']['revision'])
     workspace = h.shift(h.workspace('Minutes and continuation'), people=[])['workspace']
     before = h.detail(workspace)['shifts']
+    if width != 390:
+        worker_up(h)  # The page must leave both checks queued for this test's worker.
     context, page = sign_in(browser, cp_server, 'coordinator',
                             viewport={'width': width, 'height': 900}, color_scheme=scheme)
     try:
@@ -98,16 +101,21 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         expect(panel).to_contain_text('preparation stopped early runs again.')
         # A later whole-rota check must leave the unfinished generation reachable, including after reload.
         # D76: the check is the footer's working item; the panel keeps showing the run that needs more time.
-        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.post_data_json.get('kind') == 'job.create'):
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.post_data_json.get('kind') == 'job.create') as check_one:
             panel.get_by_role('button', name='Check the whole rota', exact=True).click()
         if width != 390:  # on a phone the sheet covers the footer; its "+N" holds the check (test_browser_planner_phone)
             footer_working(page, 'Waiting to check')  # queued: the one wording rule (DL D-063, kept by DL-018 + Master 10 Nov)
         expect(panel.locator('.auto-outcome').filter(has_text='More search time needed')).to_be_visible()
         expect(panel.get_by_role('button', name='Cancel check', exact=True)).to_have_count(0)
         expect(panel.get_by_role('button', name='Stop and keep best', exact=True)).to_have_count(0)
+        if width != 390:
+            check_id = check_one.value.json()['job']['id']
+            pending = h.get('coordinator', f'/api/jobs/{check_id}/status')['job']
+            assert (pending['id'], pending['kind'], pending['status']) == (check_id, 'validation', 'queued')
         assert process_one(h.app.state.engine)
         checked = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]
         assert checked['kind'] == 'validation' and checked['status'] == 'succeeded'
+        assert checked['id'] == check_one.value.json()['job']['id']
         expect(panel.locator('.auto-outcome').filter(has_text='More search time needed')).to_be_visible()
         page.reload()
         open_rota(page, workspace['id'])
@@ -116,10 +124,13 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         more = panel.get_by_role('textbox', name='More search time', exact=True)
         more.fill('3')
         # Checking again redraws the panel without changing the generation being continued.
-        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.post_data_json.get('kind') == 'job.create'):
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.post_data_json.get('kind') == 'job.create') as check_two:
             panel.get_by_role('button', name='Check the whole rota', exact=True).click()
         if width != 390:
             footer_working(page, 'Waiting to check')  # queued: the one wording rule (DL D-063, kept by DL-018 + Master 10 Nov)
+            check_id = check_two.value.json()['job']['id']
+            pending = h.get('coordinator', f'/api/jobs/{check_id}/status')['job']
+            assert (pending['id'], pending['kind'], pending['status']) == (check_id, 'validation', 'queued')
         assert process_one(h.app.state.engine)
         expect(panel.locator('.auto-outcome').filter(has_text='More search time needed')).to_be_visible()
         expect(more).to_have_value(minutes_words(3))  # kept across the redraw, written as the app writes times (83ae3d14b)

@@ -273,16 +273,6 @@ def test_only_declared_exclusions_suppress_modified_rows(backend):
         assert org.input_revision == before + 1
 
 
-def test_a_reference_counts_as_changed_unless_all_its_foreign_keys_are_excluded():
-    exclusions = {spec.model: spec.exclusions for spec in snapshots.snapshot_input_specs()}
-    changed = database._snapshot_attribute_changes
-    # Sharing a private draft sets its access version, which no scheduling reader uses.
-    assert 'access_version_id' in exclusions[m.Workspace]
-    assert not changed(m.Workspace(), 'access_version', None, object(), exclusions[m.Workspace])
-    assert changed(m.TagMember(), 'tag', None, object(), exclusions[m.TagMember])
-    assert changed(m.RotationAttachment(), 'mentorship', None, object(), exclusions[m.RotationAttachment])
-
-
 @pytest.mark.parametrize('selected_calendar', [True, False])
 @pytest.mark.parametrize('writer', ['orm', 'statement', 'core', 'bulk'])
 def test_weekend_shading_stamps_only_without_an_operating_calendar(backend, selected_calendar, writer):
@@ -396,6 +386,21 @@ def test_session_dml_uses_the_same_runtime_key_exclusions(backend, bulk):
         db.flush()
         assert org.input_revision == before
         assert department.generation_defaults == defaults
+
+
+def test_only_initial_private_access_is_excluded_from_reference_changes():
+    exclusions = {spec.model: spec.exclusions for spec in snapshots.snapshot_input_specs()}
+    changed = database._snapshot_attribute_changes
+    workspace = m.Workspace(id=m.uid())
+    initial = m.WorkspaceAccessVersion(id=m.uid(), workspace_id=workspace.id, visibility='private', revision=1)
+    shared = m.WorkspaceAccessVersion(workspace_id=workspace.id, visibility='shared', revision=2, previous_id=initial.id)
+    assert 'access_version_id' in exclusions[m.Workspace]
+    assert not changed(workspace, 'access_version', None, initial, exclusions[m.Workspace])
+    assert changed(workspace, 'access_version', initial, shared, exclusions[m.Workspace])
+    assert changed(workspace, 'access_version', shared, initial, exclusions[m.Workspace])
+    assert changed(workspace, 'access_version', shared, None, exclusions[m.Workspace])
+    assert changed(m.TagMember(), 'tag', None, object(), exclusions[m.TagMember])
+    assert changed(m.RotationAttachment(), 'mentorship', None, object(), exclusions[m.RotationAttachment])
 
 
 def test_workspace_lifecycle_and_redate_stamp_once(h):

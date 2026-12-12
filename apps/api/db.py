@@ -20,7 +20,7 @@ import time
 from typing import Callable
 from sqlalchemy import and_, create_engine, event, exists, func, inspect, or_, select, text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
-from sqlalchemy.orm import MANYTOONE, Session, load_only, with_loader_criteria
+from sqlalchemy.orm import Session, load_only, with_loader_criteria
 from sqlalchemy.sql.expression import RollbackToSavepointClause
 from packages.contracts import schemas as s
 from .errors import Problem
@@ -234,15 +234,18 @@ def snapshot_input_listener_classes():
 
 
 def _snapshot_attribute_changes(row, name, old, new, exclusions):
+    from sqlalchemy.orm.attributes import NO_VALUE
     from . import models as m
     # A selected operating calendar makes weekend days display-only.
     if name in exclusions or (name == 'weekend_days' and isinstance(row, m.Department)
                               and row.operating_calendar_id is not None):
         return False
-    # A reference changes only its own foreign key columns, so it is excluded when they all are.
-    relation = inspect(type(row)).relationships.get(name)
-    if relation is not None and relation.direction is MANYTOONE and all(
-            column.key in exclusions for column in relation.local_columns):
+    # A private draft gets its first access version after the draft insert. Later access
+    # changes can expose wish overrides to other rotas, even without a content edit.
+    if (isinstance(row, m.Workspace) and name == 'access_version' and 'access_version_id' in exclusions
+            and (old is None or old is NO_VALUE) and isinstance(new, m.WorkspaceAccessVersion)
+            and new.workspace_id == row.id and new.visibility == 'private'
+            and new.revision == 1 and new.previous_id is None):
         return False
     keys = {key.split('.', 1)[1] for key in exclusions if key.startswith(name + '.')}
     if keys and isinstance(old, (dict, type(None))) and isinstance(new, (dict, type(None))):

@@ -599,6 +599,7 @@ def _stamp_snapshot_dml(execution, spec):
     from sqlalchemy.sql.elements import BindParameter
     from .models import Identity, RoleBinding
     statement, session = execution.statement, execution.session
+    table = statement.table
     cls, category, exclusions = spec.model, spec.category, spec.exclusions
     # These SQLAlchemy 2.1 DML value containers have no public inspection API.
     from sqlalchemy.orm.attributes import NO_VALUE

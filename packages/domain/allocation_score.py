@@ -467,9 +467,16 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
                 matched, extra = [], []
                 for sid, shift in focused_shifts:
                     check()
-                    if not allocation_overtime_allowed(data, shift, pid):
-                        continue
                     choice = choices.get((sid, pid), 0)
+                    booked = participant(sid, pid)
+                    if leads is not None:
+                        # A symbolic candidate has no booked role until the solver chooses it.
+                        booked = {**booked, 'team_lead': False}
+                    if not allocation_overtime_allowed(data, shift, pid, participant=booked):
+                        if leads is None or not allocation_overtime_allowed(
+                                data, shift, pid, participant={**booked, 'team_lead': True}):
+                            continue
+                        choice = leads.get((sid, pid), 0)
                     matched.append(choice)
                     extra.append(overtime_choices.get((sid, pid), choice if participant(sid, pid).get('overtime') else 0))
                 if matched:

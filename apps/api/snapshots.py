@@ -1857,17 +1857,21 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
 
     if '_rule_map_policies' in result:
         result['_rule_map_policies'] = [resolve(policies, {}) for policies in result['_rule_map_policies']]
-    result["policies"] = resolve(result["policies"], read_quality)
+    original_policies = result["policies"]
+    result["policies"] = resolve(original_policies, read_quality)
     result["_catalogue_v2_materialized"] = True
     # Tags a rule names read as their members today: whoever is tagged now is included.
     with_tags(result)
-    if mixed_draft and has_overtime_offers(result):
-        # Keep captured obligations in policies. Permission to add overtime needs a second,
-        # current reading of the same adjusted rules, including approved conversion links.
+    if workspace.status in CAPTURED_GENERATION_STATES and has_overtime_offers(result):
         from packages.domain.generation import overtime_authority
-        live = resolve(live_inputs["policies"], {}, live_inputs)
-        live = with_tags({"policies": live, "tags": live_inputs.get("tags"), "_catalogue_v2_materialized": True})
-        result["_overtime_authority"] = overtime_authority(live, live_inputs, workspace.department_id)
+        if mixed_draft:
+            # Captured obligations still bind. Read current adjusted rules separately for permission.
+            live = resolve(live_inputs["policies"], {}, live_inputs)
+            live = with_tags({"policies": live, "tags": live_inputs.get("tags"), "_catalogue_v2_materialized": True})
+            authority = overtime_authority(live, live_inputs, workspace.department_id)
+        else:
+            authority = overtime_authority(result, {**result, "policies": original_policies}, workspace.department_id)
+        result["_overtime_authority"] = authority
     candidate_policies = [p for p in result['policies'] if p['definition']['rule'].get('id') == 'companion_cover'
                           or p['definition']['rule'].get('when_conditions')]
     if candidate_policies:

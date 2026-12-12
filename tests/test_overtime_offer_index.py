@@ -301,7 +301,9 @@ def test_live_limit_must_cover_the_pinned_person_and_whole_duty(pin):
 
     def allowed(current, *history, duty=shift):
         rows = {'policies': [*history, current]}
+        before = copy.deepcopy(rows)
         authority = overtime_authority(rows, rows, department)
+        assert rows == before
         return allocation_settings({**resolved, '_overtime_authority': authority}, duty, pid)[1]
 
     assert allowed(cap)
@@ -318,6 +320,21 @@ def test_live_limit_must_cover_the_pinned_person_and_whole_duty(pin):
     later['definition']['replaces_id'] = revised['id']
     intermediate = {**revised, 'status': 'retired', 'active': False, 'approved_by': ident('approver')}
     assert allowed(later, retired, intermediate)
+    merged = copy.deepcopy(later)
+    sibling = _workload_limit_version(data, ident('sibling'), status='retired', active=False,
+                                      approved_by=ident('approver'))
+    merged['definition'].pop('replaces_id')
+    merged['definition']['merged_ids'] = [intermediate['id'], sibling['id']]
+    assert allowed(merged, retired, intermediate, sibling)
+    assert not allowed(merged, retired, {**intermediate, 'approved_by': None}, sibling)
+    sibling_line = sibling['definition']['rule']['lines'][0]
+    merged['definition']['rule']['lines'] = [sibling_line]
+    assert not allowed(merged, retired, intermediate, sibling)
+    fresh = {'policies': [retired, intermediate, sibling, merged]}
+    before = copy.deepcopy(fresh)
+    [entry] = overtime_authority(fresh, fresh, department)
+    assert set(entry['pins']) == {merged['id'], sibling['id']}
+    assert fresh == before
     assert not allowed({**revised, 'department_id': ident('other-department')}, retired)
     assert not allowed({**revised, 'active': False}, retired)
     assert not allowed({**revised, 'ends_on': '2026-10-05'}, retired)

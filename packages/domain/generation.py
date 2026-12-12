@@ -385,7 +385,7 @@ def overtime_cap_ids(data):
         elif is_cap(policy):
             roots.append((policy, by_id.get(policy['id'], policy)))
 
-    ids, queued = set(), []
+    queued = []
     catalogue_keys = set()
     for policy, source in roots:
         queued.append(policy['id'])
@@ -399,17 +399,25 @@ def overtime_cap_ids(data):
         catalogue_keys.update(catalogue_by_source.get(source.get('id') or policy.get('id'), ()))
     for key in catalogue_keys:
         queued.extend(by_catalogue.get(key, ()))
+    return _overtime_lineage(by_id, queued)
+
+
+def _overtime_lineage(by_id, roots, accepts=None):
+    """Follow explicit version and merge links once, including older replacement records."""
+    ids, queued = set(), list(roots)
     while queued:
         ident = queued.pop()
         if not ident or ident in ids:
             continue
-        ids.add(ident)
         policy = by_id.get(ident)
+        if accepts and (not policy or not accepts(policy)):
+            continue
+        ids.add(ident)
         if policy is None:
             continue
         definition = policy.get('definition') or {}
         queued.extend(definition.get('merged_ids') or [])
-        queued.append(definition.get('replaces_id'))
+        queued.append(definition.get('replaces_id') or policy.get('replaces_id'))
     return ids
 
 
@@ -418,42 +426,57 @@ def overtime_authority(current, inputs, department_id):
     from .rule_groups import is_cap
 
     originals = {p['id']: p for p in inputs['policies'] if p['department_id'] == department_id}
+    lines = {key: {line['id']: line.get('measure') for line in row['definition']['rule'].get('lines') or ()}
+             for key, row in originals.items() if row['kind'] == 'catalogue'}
 
-    def predecessors(policy):
-        seen = set()
-        while policy and policy['id'] not in seen:
-            seen.add(policy['id'])
-            yield policy['id']
-            policy = originals.get(policy['definition'].get('replaces_id') or policy.get('replaces_id'))
-            if policy and (policy['status'] != 'retired' or not policy.get('approved_by')):
-                break
-
-    # A conversion reconstructs a source from the surviving destination line. Its approved
-    # revisions can also be pinned directly, even after the destination was consumed.
-    destinations = defaultdict(dict)
-    for row in originals.values():
+    def predecessors(row, line_id):
         rule = row['definition']['rule']
-        if (row['status'] == 'active' and row.get('active', True) and rule.get('kind') == 'catalogue'
-                and rule.get('on', True)):
-            ids = list(predecessors(row))
-            for line in rule.get('lines', ()):
+
+        def approved(previous):
+            if previous['id'] == row['id']:
+                return True
+            if previous['status'] != 'retired' or not previous.get('approved_by'):
+                return False
+            prior = previous['definition']['rule']
+            if rule['kind'] == 'catalogue':
+                return (prior.get('id') == rule['id'] and line_id in lines.get(previous['id'], ())
+                        and lines[previous['id']][line_id] == lines[row['id']].get(line_id))
+            return prior['kind'] == rule['kind'] and prior.get('metric') == rule.get('metric')
+
+        return _overtime_lineage(originals, [row['id']], approved)
+
+    # Conversion consumes an exact destination line and restores its source identity.
+    # An approved version carries only the pins of predecessors that held that line.
+    destinations = {}
+    for key, line_ids in lines.items():
+        row = originals[key]
+        if row['status'] == 'active' and row.get('active', True) and row['definition']['rule'].get('on', True):
+            for line_id in line_ids:
+                ids = predecessors(row, line_id)
                 for ident in ids:
-                    destinations[ident][line['id']] = ids
+                    destinations[ident, line_id] = ids
     aliases = defaultdict(set)
     for binding in inputs.get('source_bindings', ()):
         if binding.get('status', 'active') != 'active' or not binding.get('active', True):
             continue
+        binding = binding.get('data', binding)
         for target in binding['destinations']:
             if target['kind'] == 'policy':
-                aliases[binding['source_policy_id']].update(
-                    destinations[target['id']].get(target['line_id'], ()))
+                source = binding['source_policy_id'], target['source_line_index']
+                aliases[source].update(destinations.get((target['id'], target['line_id']), ()))
 
     authority = []
     for cap in active_rules(current):
         if cap['department_id'] != department_id or not is_cap(cap):
             continue
-        ids = set(predecessors(originals.get(cap['id'], cap)))
-        pins = ids | aliases[cap['id']]
+        template = cap.get('template_line') or {}
+        original = originals.get(cap['id'])
+        source = cap['id'], template.get('line', -1)
+        if source in aliases and not aliases[source]:
+            # A reconstructed source needs a surviving approved destination for this exact line.
+            continue
+        ids = predecessors(original, template.get('id')) if original else {cap['id']}
+        pins = ids | aliases.get(source, set())
         authority.append({'sources': sorted(ids), 'pins': sorted(pins), 'cap': cap})
     return authority
 

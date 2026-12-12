@@ -32,10 +32,10 @@ def conditions(field, *values):
     return {"match": "all", "conditions": [{"field": field, "op": "any", "values": list(values)}]}
 
 
-def offer_rule(h, volunteer_required=None, person=None, activate=None, **more):
+def offer_rule(h, volunteer_required=None, person=None, activate=None, *, cap_ends_on="2026-10-18", **more):
     """`activate(rule)`: how the approval is sent (a browser test sends it through the live server, so pages hear it)."""
     person = person or h.seed["people"][0]
-    cap = h.policy({"kind": "block_quota", "starts_on": "2026-10-04", "ends_on": "2026-10-18",
+    cap = h.policy({"kind": "block_quota", "starts_on": "2026-10-04", "ends_on": cap_ends_on,
                     "metric": "duties", "comparison": "maximum", "amount": 2, "overtime": "only"},
                    {"person_id": person})
     settings = {"required_policy_ids": [cap["id"]]}
@@ -675,7 +675,7 @@ def test_yearly_weekly_request_stores_one_fact_per_line_and_keeps_lifecycle(data
 def test_compact_one_off_dates_preserve_gaps_in_allocation_and_fairness(database):
     from packages.domain.fairness import offered_intervals
     h = database
-    offer_rule(h)
+    offer_rule(h, cap_ends_on="2026-10-26")
     person = h.seed["people"][0]
     workspace = h.workspace(end="2026-10-26")
     first, last = date(2026, 10, 4), date(2026, 10, 26)
@@ -689,6 +689,81 @@ def test_compact_one_off_dates_preserve_gaps_in_allocation_and_fairness(database
     data = h.snapshot(workspace)
     intervals = offered_intervals(data, first, last, [person])[person]
     assert intervals == [(aware(day + "T08:00:00+02:00"), aware(day + "T12:00:00+02:00")) for day in dates]
+
+
+def _optional_overtime_duties(data, person, type_id):
+    data["people"] = {person: data["people"][person]}
+    requirements = [{"from_minute": 0, "minimum": 0, "target": 1, "maximum": 1,
+                     "capabilities": [], "distinct_capability_seats": False}]
+    data["types"][type_id]["definition"]["requirements"] = requirements
+    for shift in data["shifts"]:
+        shift["type_snapshot"]["definition"]["requirements"] = copy.deepcopy(requirements)
+
+
+def test_compact_dates_outside_the_required_cap_remain_offered_but_cannot_be_allocated(database):
+    from apps.api.snapshots import domain_snapshot
+    from packages.domain.conditions import resolved_rule_context
+    from packages.domain.fairness import offered_intervals
+    from packages.domain.generation import allocation_overtime_allowed
+
+    h = database
+    offer_rule(h)
+    person = h.seed["people"][0]
+    h.policy({"kind": "max_hours", "hours": 1, "window": "week", "include_overtime": False})
+    captured = h.workspace(end="2026-10-26")
+    dates = ["2026-10-05", "2026-10-19"]
+    decide(h, offer(h, dates=dates, ends_on="2026-10-26", start_time="08:00", end_time="12:00")["record"])
+    [fact] = facts(h)
+    assert fact["data"]["offer_dates"] == dates
+    for workspace in (captured, h.workspace(name="Synthetic later draft", end="2026-10-26")):
+        for day, expected in (("2026-10-05", True), ("2026-10-12", False), ("2026-10-19", False)):
+            assert settings_for(h, workspace, day=day) is expected
+            workspace = h.shift(workspace, start=f"{day}T08:00:00+02:00", end=f"{day}T12:00:00+02:00",
+                                people=[])["workspace"]
+        with transaction(h.app.state.engine) as db:
+            live = domain_snapshot(db, db.get(m.Workspace, workspace["id"]), current_scheduling=True)
+        current = resolved_rule_context(live)
+        assert {shift["start"][:10] for shift in current["shifts"]
+                if allocation_overtime_allowed(current, shift, person)} == {dates[0]}
+        data = h.snapshot(workspace)
+        before = copy.deepcopy(data)
+        intervals = offered_intervals(data, date(2026, 10, 4), date(2026, 10, 26), [person])[person]
+        assert intervals == [(aware(day + "T08:00:00+02:00"), aware(day + "T12:00:00+02:00")) for day in dates]
+        assert data == before
+        _optional_overtime_duties(data, person, h.seed["type"])
+        before = copy.deepcopy(data)
+        for generate in (greedy, solver):
+            [addition] = generate(data, 5)["additions"]
+            added = addition["participant"]
+            assert added["person_id"] == person and added["overtime"] is True
+            assert added["start"][:10] == dates[0]
+            assert data == before
+
+
+def test_lead_limit_checks_the_actual_extra_cover_role_in_warnings_and_score(h):
+    from packages.domain.allocation_score import allocation_score_items
+    from packages.domain.conditions import resolved_rule_context
+    from tests.test_overtime_extra_cover import extra_type
+
+    person = h.seed["people"][0]
+    duty = extra_type(h, lead={"minimum": 1, "capability_ids": [h.seed["supervisor_capability"]]})
+    cap = h.policy({"kind": "block_quota", "starts_on": "2026-10-04", "ends_on": "2026-10-18",
+                    "metric": "lead_turns", "comparison": "maximum", "amount": 2})
+    h.policy({"kind": "allocation_overtime", "required_policy_ids": [cap["id"]]},
+             {"person_id": person}, severity="advisory")
+    workspace = h.shift(h.workspace(), typ=duty["id"], people=[])["workspace"]
+    data = h.snapshot(workspace)
+    for engine in (greedy, solver):
+        [addition] = engine(data, 5)["additions"]
+        assert addition["participant"]["team_lead"] and addition["participant"]["overtime"]
+    for lead in (False, True):
+        scheduled = copy.deepcopy(data)
+        [shift] = scheduled["shifts"]
+        shift["participants"].append({**addition["participant"], "team_lead": lead})
+        warnings = [f for f in evaluate(scheduled)["findings"] if f["code"] == "OVERTIME_NOT_ALLOWED"]
+        assert [f["severity"] for f in warnings] == ([] if lead else ["warning"])
+        scored = allocation_score_items(resolved_rule_context(scheduled))
+        assert any(item["label"] == "overtime allocation" and item["active"] for item in scored) == lead
 
 
 def test_full_day_availability_is_clipped_to_the_lines_local_hours(h):
@@ -1191,12 +1266,7 @@ def test_both_engines_use_overtime_only_on_approved_offered_dates(h, generate, i
 
     def candidate():
         data = h.snapshot(workspace)
-        data["people"] = {person: data["people"][person]}
-        requirements = [{"from_minute": 0, "minimum": 0, "target": 1, "maximum": 1,
-                         "capabilities": [], "distinct_capability_seats": False}]
-        data["types"][h.seed["type"]]["definition"]["requirements"] = requirements
-        for shift in data["shifts"]:
-            shift["type_snapshot"]["definition"]["requirements"] = copy.deepcopy(requirements)
+        _optional_overtime_duties(data, person, h.seed["type"])
         return data
 
     assert generate(candidate(), 5)["additions"] == []

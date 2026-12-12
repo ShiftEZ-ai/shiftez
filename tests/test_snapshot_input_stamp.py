@@ -366,14 +366,19 @@ def test_settings_statement_distinguishes_predicates_and_runtime_options_from_in
         assert (org.input_revision, org.availability_revision) == (before[0] + 1, before[1])
 
 
-@pytest.mark.parametrize('core', [True, False])
-def test_mixed_settings_batch_stamps_only_the_organisation_with_scheduling_changes(backend, core):
-    h = backend
+def other_organisation_and_department(h):
     other_id, other_department = m.uid(), m.uid()
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.Organisation(id=other_id, name='Other organisation', timezone='UTC'))
         db.flush()
         db.add(m.Department(id=other_department, organisation_id=other_id, name='Other department'))
+    return other_id, other_department
+
+
+@pytest.mark.parametrize('core', [True, False])
+def test_mixed_settings_batch_stamps_only_the_organisation_with_scheduling_changes(backend, core):
+    h = backend
+    other_id, other_department = other_organisation_and_department(h)
     with transaction(h.app.state.engine, write=True) as db:
         own = db.get(m.Department, h.seed['department_id'])
         other = db.get(m.Department, other_department)
@@ -394,6 +399,103 @@ def test_mixed_settings_batch_stamps_only_the_organisation_with_scheduling_chang
         assert other.swap_open_offers is False and other.generation_defaults['search_minutes'] == 3
         assert own.swap_open_offers is False and own.generation_defaults['mode'] == 'rebalance'
         assert (org.input_revision, untouched.input_revision) == (before[0] + 1, before[1])
+
+
+@pytest.mark.parametrize('assignment', ['named', 'literal_override'])
+def test_settings_update_uses_the_assigned_defaults_not_the_filter(backend, assignment):
+    h = backend
+    table = m.Department.__table__
+    with transaction(h.app.state.engine, write=True) as db:
+        department = db.get(m.Department, h.seed['department_id'])
+        org = db.get(m.Organisation, department.organisation_id)
+        before = org.input_revision, org.availability_revision
+        old = department.generation_defaults
+        assert old.get('mode') != 'rebalance'
+        new = {**old, 'mode': 'rebalance'}
+        target = update(table).where(table.c.id == department.id)
+        if assignment == 'named':
+            current = table.c.generation_defaults
+            if db.get_bind().dialect.name == 'postgresql':
+                # PostgreSQL JSON equality requires JSONB on both sides.
+                from sqlalchemy.dialects.postgresql import JSONB
+                current = current.cast(JSONB)
+            target = target.where(current == bindparam('generation_defaults', type_=current.type))
+            target = target.values(swap_open_offers=False, generation_defaults=bindparam('new_defaults'))
+            params = {'generation_defaults': old, 'new_defaults': new}
+        else:
+            target = target.values(swap_open_offers=False, generation_defaults={**old, 'search_minutes': 3})
+            params = {'generation_defaults': new}
+        assert db.execute(target, params).rowcount == 1
+        assert department.generation_defaults == new and department.swap_open_offers is False
+        assert (org.input_revision, org.availability_revision) == (before[0] + 1, before[1])
+
+
+def test_named_owner_assignment_stamps_both_organisations_despite_filter_key(backend):
+    h = backend
+    source_id, department_id = other_organisation_and_department(h)
+    table = m.Department.__table__
+    with transaction(h.app.state.engine, write=True) as db:
+        source = db.get(m.Organisation, source_id)
+        destination = db.get(m.Organisation, h.seed['organisation_id'])
+        before = source.input_revision, destination.input_revision
+        statement = update(table).where(table.c.id == department_id,
+            table.c.organisation_id == bindparam('organisation_id')).values(
+            swap_open_offers=False, organisation_id=bindparam('next_org'))
+        result = db.execute(statement, {'organisation_id': source.id, 'next_org': destination.id})
+        assert result.rowcount == 1
+        moved = db.get(m.Department, department_id)
+        assert moved.organisation_id == destination.id and moved.swap_open_offers is False
+        assert (source.input_revision, destination.input_revision) == (before[0] + 1, before[1] + 1)
+
+
+@pytest.mark.parametrize('core', [True, False])
+def test_settings_batch_evaluates_each_filter_after_the_preceding_write(backend, core):
+    h = backend
+    other_id, other_department = other_organisation_and_department(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        own = db.get(m.Department, h.seed['department_id'])
+        other = db.get(m.Department, other_department)
+        org, untouched = (db.get(m.Organisation, key) for key in (own.organisation_id, other_id))
+        before = org.input_revision, untouched.input_revision
+        assert own.swap_open_offers and other.swap_open_offers
+        assert own.generation_defaults.get('mode') != 'rebalance'
+        key = 'target_id' if core else 'id'
+        if core:
+            table = m.Department.__table__
+            statement = update(table).where(table.c.id == bindparam(key),
+                                            table.c.swap_open_offers == bindparam('expected'))
+        else:
+            statement = update(m.Department).where(m.Department.swap_open_offers == bindparam('expected'))
+        rows = []
+        for department in (own, other):
+            rows.append({key: department.id, 'expected': True,
+                         'generation_defaults': {**department.generation_defaults, 'search_minutes': 3}})
+            # Only the first organisation matches after the preceding swap setting change.
+            rows.append({key: department.id, 'expected': department is other,
+                         'generation_defaults': {**department.generation_defaults, 'mode': 'rebalance'}})
+        result = db.execute(statement.values(swap_open_offers=False), rows,
+                            execution_options={'synchronize_session': False})
+        if core:
+            assert result.rowcount == 3
+        assert own.swap_open_offers is False and own.generation_defaults == rows[1]['generation_defaults']
+        assert other.swap_open_offers is False and other.generation_defaults == rows[2]['generation_defaults']
+        assert (org.input_revision, untouched.input_revision) == (before[0] + 1, before[1])
+
+
+def test_inconsistent_core_batch_cannot_partially_change_a_department(backend):
+    h = backend
+    table = m.Department.__table__
+    with transaction(h.app.state.engine, write=True) as db:
+        department = db.get(m.Department, h.seed['department_id'])
+        org = db.get(m.Organisation, department.organisation_id)
+        before = org.input_revision
+        target = update(table).where(table.c.id == bindparam('target_id')).values(swap_open_offers=False)
+        with pytest.raises(ValueError, match='uniform parameter keys'):
+            db.execute(target, [{'target_id': department.id, 'generation_defaults': {'mode': 'rebalance'}},
+                                {'target_id': department.id}])
+        db.refresh(department)
+        assert department.swap_open_offers and department.generation_defaults.get('mode') != 'rebalance'
+        assert org.input_revision == before
 
 
 @pytest.mark.parametrize('selected_calendar', [True, False])

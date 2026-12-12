@@ -517,17 +517,16 @@ def _snapshot_update_targets(execution, query, mapper, parameter_rows):
     if not execution.is_executemany:
         return [(row, parameter_rows[0]) for row in session.scalars(query, execution.parameters)]
     if not execution.is_orm_statement:
-        # Core executemany binds the WHERE clause separately for each mapping.
-        # A SELECT cannot itself be run with executemany.
-        return [(row, params) for params in parameter_rows for row in session.scalars(query, params)]
+        params, = parameter_rows
+        return [(row, params) for row in session.scalars(query, params)]
 
     # ORM bulk UPDATE adds a primary-key predicate implicitly, including for composite keys.
     def identity(params):
         return and_(*(column == params[column.key] for column in mapper.primary_key))
 
     if execution.statement.whereclause is not None:
-        return [(row, params) for params in parameter_rows
-                for row in session.scalars(query.where(identity(params)), params)]
+        params, = parameter_rows
+        return [(row, params) for row in session.scalars(query.where(identity(params)), params)]
     rows = session.scalars(query.where(or_(*(identity(params) for params in parameter_rows))))
     by_key = {inspect(row).identity: row for row in rows}
     return [(by_key[key], params) for params in parameter_rows
@@ -544,10 +543,9 @@ def stamp_snapshot_input_statement(execution):
     if not (execution.is_insert or execution.is_update or execution.is_delete):
         return
     from .snapshots import snapshot_input_specs
-    from sqlalchemy.sql.elements import BindParameter
     statement, session = execution.statement, execution.session
     table = getattr(statement, 'table', None)
-    from .models import Department, Identity, Organisation, RoleBinding, SelfApprovalPermission
+    from .models import Department, Organisation, RoleBinding, SelfApprovalPermission
     if table is not None and getattr(table, 'name', None) in (
             Department.__tablename__, Organisation.__tablename__, RoleBinding.__tablename__,
             SelfApprovalPermission.__tablename__):
@@ -557,6 +555,50 @@ def stamp_snapshot_input_statement(execution):
                  if spec.model.__tablename__ == getattr(table, 'name', None)), None)
     if spec is None:
         return
+    if execution.is_update and execution.is_executemany and len(execution.parameters) > 1:
+        # A previous write can make a later predicate match (or stop matching).
+        # Only distinct ORM primary keys without additional predicates are independent.
+        if execution.is_orm_statement and statement.whereclause is None:
+            primary_key = inspect(spec.model).primary_key
+            keys = {tuple(row[column.key] for column in primary_key) for row in execution.parameters}
+            if len(keys) == len(execution.parameters):
+                return _stamp_snapshot_dml(execution, spec)
+        if session.autoflush and execution.execution_options.get('autoflush', True):
+            session.flush()
+        with session.no_autoflush:
+            return _ordered_snapshot_updates(execution, spec)
+    return _stamp_snapshot_dml(execution, spec)
+
+
+def _ordered_snapshot_updates(execution, spec):
+    """Select, execute and expire each dependent write before selecting the next one."""
+    parameters = execution.parameters
+    if not execution.is_orm_statement:
+        # Core compiles one SET list for the entire batch. Splitting heterogeneous
+        # mappings could silently turn an ignored key into an additional assignment.
+        if any(row.keys() != parameters[0].keys() for row in parameters):
+            raise ValueError('Core snapshot updates require uniform parameter keys')
+        if execution.statement._returning:
+            raise ValueError('Batched snapshot updates cannot return rows')
+    count = 0
+    try:
+        for row in parameters:
+            # Keep the list form so ORM bulk updates retain their implicit PK filter.
+            execution.parameters = [row]
+            result = _stamp_snapshot_dml(execution, spec)
+            if hasattr(result, 'rowcount'):
+                count = count + result.rowcount if min(count, result.rowcount) >= 0 else -1
+    finally:
+        execution.parameters = parameters
+    if hasattr(result, 'rowcount'):
+        result.rowcount = count
+    return result
+
+
+def _stamp_snapshot_dml(execution, spec):
+    from sqlalchemy.sql.elements import BindParameter
+    from .models import Identity, RoleBinding
+    statement, session = execution.statement, execution.session
     cls, category, exclusions = spec.model, spec.category, spec.exclusions
     # These SQLAlchemy 2.1 DML value containers have no public inspection API.
     from sqlalchemy.orm.attributes import NO_VALUE
@@ -565,20 +607,15 @@ def stamp_snapshot_input_statement(execution):
     parameters = execution.parameters
     parameter_rows = parameters if isinstance(parameters, list) else [parameters or {}]
     mapper = inspect(cls)
-    if execution.is_update:
-        # SQLAlchemy adds mapped execution keys to SET even with explicit .values().
-        # Other binds are inputs to expressions or predicates, not assignments.
-        set_keys = set(mapper.column_attrs.keys())
-        if execution.is_executemany:
-            if execution.is_orm_statement:
-                set_keys.difference_update(column.key for column in mapper.primary_key)
-            else:
-                # Core compiles one SET clause from the first mapping for the batch.
-                set_keys.intersection_update(parameter_rows[0])
+    set_keys = set(mapper.column_attrs.keys()) - values.keys()
+    if execution.is_orm_statement and execution.is_executemany:
+        set_keys.difference_update(column.key for column in mapper.primary_key)
 
     def changed_values(row_parameters):
-        changes = {name: row_parameters.get(value.key, value.value) if isinstance(value, BindParameter) else NO_VALUE
-                   for name, value in values.items()}
+        # SQLAlchemy names the anonymous bind for a literal after its SET column.
+        # A named bind uses its own key, even if a WHERE bind has the column's name.
+        changes = {name: row_parameters.get(name if value.unique else value.key, value.value)
+                   if isinstance(value, BindParameter) else NO_VALUE for name, value in values.items()}
         if execution.is_update:
             changes.update((name, value) for name, value in row_parameters.items() if name in set_keys)
         return changes

@@ -340,16 +340,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_planning_groups_drafts.py::test_private_home_and_permanent_conversion_manifest_ignore_own_sandbox",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-16",
-    "issue": 703,
-    "milestone": "v0.1.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_policy_transition_approvals.py::test_approval_count_and_animation_settings_save_reload_and_undo_together",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",

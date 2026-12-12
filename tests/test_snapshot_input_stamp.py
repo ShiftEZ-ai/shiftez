@@ -273,6 +273,16 @@ def test_only_declared_exclusions_suppress_modified_rows(backend):
         assert org.input_revision == before + 1
 
 
+def test_a_reference_counts_as_changed_unless_all_its_foreign_keys_are_excluded():
+    exclusions = {spec.model: spec.exclusions for spec in snapshots.snapshot_input_specs()}
+    changed = database._snapshot_attribute_changes
+    # Sharing a private draft sets its access version, which no scheduling reader uses.
+    assert 'access_version_id' in exclusions[m.Workspace]
+    assert not changed(m.Workspace(), 'access_version', None, object(), exclusions[m.Workspace])
+    assert changed(m.TagMember(), 'tag', None, object(), exclusions[m.TagMember])
+    assert changed(m.RotationAttachment(), 'mentorship', None, object(), exclusions[m.RotationAttachment])
+
+
 @pytest.mark.parametrize('selected_calendar', [True, False])
 @pytest.mark.parametrize('writer', ['orm', 'statement', 'core', 'bulk'])
 def test_weekend_shading_stamps_only_without_an_operating_calendar(backend, selected_calendar, writer):

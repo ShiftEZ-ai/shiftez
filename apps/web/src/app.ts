@@ -9633,7 +9633,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   const reused=keptPanelJobs(w.id,reuse,!target.hidden);
   let reload:((onlyIfUnknown?:boolean)=>Promise<void>)|undefined;
   const start=async(useInitialRead=false)=>{
-  const serial=renderSerial,firstWoke=(useInitialRead?(reused??prefetched)?.woke:undefined)??panelWakes;
+  const serial=renderSerial,session=sessionKey(),firstWoke=(useInitialRead?(reused??prefetched)?.woke:undefined)??panelWakes;
   const targetGone=()=>serial!==renderSerial&&!target.isConnected;
   // The panel's place shows its shape while the jobs are read, never an empty column (FD-03).
   const sk=skeleton('panel','Loading auto-schedule…');target.append(sk);
@@ -9832,6 +9832,11 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   // The running run, its Stop in view: what a second press shows instead of starting another.
   const showRun=()=>{st().step=3;st().open=true;target.hidden=false;document.querySelector('.auto-button')?.setAttribute('aria-expanded','true');drawStep();
     (feedback.querySelector<HTMLElement>('[data-run-stop]:not(:disabled)')??feedback.querySelector<HTMLElement>('.auto-stage'))?.focus();};
+  const loadQueuedJob=async()=>{
+    await load();
+    // A check or view change can replace this panel with a list read before the job was queued.
+    if(serial!==renderSerial&&session===sessionKey()&&view==='schedule'&&!schedSubPage()&&workspaceId===w.id)await renderPage();
+  };
   // `extra`: options for this one run beyond the setup (Fill everything else without a checkpoint: on_conflict).
   const queue=async(kind:string,diagnostic=false,extra?:Partial<GenerationOptions>)=>{
     // One run per rota: a second press (double click, a redrawn panel, a slow server) shows the run already going.
@@ -9876,9 +9881,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     const job=created?.job as Row|undefined;
     if(job?.id&&kind==='generation'){st().live=job.id;pollGenerationWorker(job);const hooks=liveHooks(data);void ours(liveView()).then(m=>m.liveRun(job.id,hooks).update(job,jobWorkers.get(String(job.id))));}
     st().step=3;drawStep();
-    await load();
-    // A view change may have replaced this panel before the queued job reached the server.
-    if(serial!==renderSerial&&view==='schedule'&&workspaceId===w.id)await renderPage();
+    await loadQueuedJob();
   };
   // The sessions a run fills ([] = the whole rota), or why it cannot run with these choices (SR-28: said before Run is pressed).
   function runScope():string[]|string{
@@ -10059,7 +10062,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     const go=button(`Continue for ${said()}`,()=>{if(!more.input.reportValidity())return;
       confirmAction('Continue auto-schedule','Continue from the saved inputs, reusing cached preparation when available. Nothing is applied to the draft until you review the proposal.',async reason=>{
         const continued=await command<Row>('job.continue',{minutes:more.value(),reason},latest.id).catch(e=>supersededRun(e,w.id));
-        if(continued.preparation_expired)notify('Cached preparation expired. This attempt rebuilds from your saved inputs.','info');await load();},'Continue');},tone,{'data-run-continue':''});
+        if(continued.preparation_expired)notify('Cached preparation expired. This attempt rebuilds from your saved inputs.','info');
+        await loadQueuedJob();},'Continue');},tone,{'data-run-continue':''});
     more.input.addEventListener('input',()=>{st().resume={job:latest.id,minutes:String(more.value())};go.textContent=`Continue for ${said()}`;});
     return {more,go};};
   const load=async(firstRead?:Row,since=panelWakes):Promise<void>=>{

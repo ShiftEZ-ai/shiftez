@@ -89,8 +89,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   required checks without independent review or lead sign-off.
 
 ## Release branches
-- Cut release tags from `main`. Freeze the cut to safety, privacy and data-loss fixes. Use a temporary release
-  branch only for an urgent fix to a shipped version and delete it after that fix ships.
+- Cut release tags from `main`. Freeze the cut to safety, privacy and data-loss fixes. Use a temporary protected
+  release branch only for an urgent backport to a shipped version. Its protected PR and exact-revision Tier 3
+  checks still apply. Delete the branch after the fix ships. See § Hotfixes for the permitted publication path.
 
 ## Checks
 ### Three-tier target
@@ -348,19 +349,26 @@ rules and sessions before increasing slot limits or running larger rotas.
 ## Releases
 - Start release-candidate preparation as soon as the milestone's work and candidate criteria are met.
   Track any blocker and its resolution on the affected milestone item.
-- Use annotated `vX.Y.Z` release tags or `vX.Y.Z-rc.N` candidate tags. Both build, scan and publish an image for
-  the exact commit.
-- Candidate tags require full-suite CI at the exact commit. Use a nightly or manually dispatched run on `main`,
-  or a run from a push to the protected release branch, before tagging.
+- Use annotated `vX.Y.Z-rc.N` candidate tags to promote the scanned and attested image from the successful
+  `main` build at the exact commit. A release-branch commit without that source build cannot publish a candidate.
+  For the annotated `vX.Y.Z` final tag, include exactly one annotation line of the form
+  `Candidate: vX.Y.Z-rc.N sha256:<digest>` using the candidate tag and manifest digest qualified on the
+  candidate install. Point the final tag directly at that candidate's commit. The promotion job requires the
+  named published handoff to match that version, commit and digest. It verifies build provenance before
+  applying the final tag in both packages.
+- Before tagging a candidate, verify full-suite CI and code scanning at the exact commit and a successful
+  attested source build from protected `main`. A full-suite run on a protected release branch can satisfy the
+  CI check for that exact commit. Branch CI alone cannot qualify an image for publication.
 - Before every candidate or final tag, qualify the exact tree with the full checks and require zero failed or
   skipped tests. The release tag tool runs `python scripts/check_release_version.py TAG COMMIT` from the target
   commit before creating the tag. Any authorized manual tag creation must pass the same check first.
   Cut a production release only from a qualified candidate on a Tier 3 LKGR SHA.
 - Release tags are immutable. The Delivery Lead names the exact commit and the actor allowed by the
   tag-creation ruleset creates the tag on the Master Lead's recorded decision.
-- Qualify the tagged candidate digest on its temporary candidate install while staging is off. Exercise the critical user journeys and
-  speed gates. Rehearse rollback to the previous digest, check readiness and redeploy the candidate. Record
-  the result with its deploy before requesting production approval (see the rehearsal deviation).
+- Before creating the final tag, qualify the digest that it will promote on the temporary candidate install while
+  staging is off. Exercise the critical user journeys and speed gates. Rehearse rollback to the previous digest,
+  check readiness and redeploy the candidate. Record the result with its deploy before requesting production
+  approval (see the rehearsal deviation).
 - Before every final release tag, the QA Lead sweeps every page for every role (`ROLE_NAMES`),
   desktop 1440 and phone 390, light and dark, the states in § Test policy and the critical journeys, looking at the
   screenshots. Fix the real blockers it finds first.
@@ -373,9 +381,10 @@ rules and sessions before increasing slot limits or running larger rotas.
   `Breaking & Upgrade Notes`, `Security` and `Milestone & Full Diff`. Include `Known issues` and `Limitations`
   sections. Build `Known issues` from the milestone's open issues, excluding blockers and test or CI issues.
   Add any open blocker that ships in a candidate by ruling.
-- Only the tag build creates a candidate's GitHub Release. Add its notes afterwards by editing that release.
-- The final GitHub Release is published from the tag with the release notes above and links back to its milestone.
-  The milestone then gets its Release line and is closed.
+- Only the candidate promotion workflow creates a candidate's GitHub Release. Add its notes afterwards by editing that release.
+- Wait for the promotion job for the exact final tag to succeed, including the digest readback from both
+  packages. Then publish the final GitHub Release from that tag with the release notes above and link back to
+  its milestone. The milestone then gets its Release line and is closed.
 - Release evidence is the tag, its build provenance and the verdict lines of its pull requests at their exact heads.
   Add a dated correction and disclose any change after approval the same day.
 
@@ -386,16 +395,16 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
 
 | Interval | p95 target | Start → end | Evidence |
 | --- | --- | --- | --- |
-| Eligible LKGR SHA to candidate handoff | ≤2 min | Exact SHA passes full CI and code-scanning gates → handoff published | CI and code-scanning timestamps and prerelease publication time |
+| Eligible LKGR SHA to candidate handoff | ≤2 min | Exact SHA first passes full CI and code-scanning gates → handoff published | Record the first eligibility timestamp for that SHA from CI and code scanning, and the prerelease publication time. |
 | Version tag to qualified RC | ≤10 min | Candidate tag created → checks, rollback rehearsal and healthy redeploy recorded | Tag and candidate deploy audit |
 | Owner approval to healthy production | ≤5 min | Owner approves the exact digest → production readiness, version and digest verified | Owner decision and production deploy audit |
-| Production user downtime | ≤2 min without a migration, ≤4 min with a rehearsed migration | First user-facing outage or write lock → user access restored and readiness verified | Production deploy audit |
+| Production user downtime | ≤2 min without a migration, ≤4 min with a rehearsed migration | First user-facing outage or write lock → user access restored and readiness verified | Record both timestamps in the production deploy audit. |
 
 ## Deploys
 
-- `image.yml` publishes each scanned `main` or `v*` tag build to the primary and public packages and attests the
-  public digest. A tag's public image carries the tag name. Each commit has its own
-  image concurrency group. Use exact digests for deploys because out-of-order builds can move the floating `dev`
+- `image.yml` builds and scans images from `main`, publishes them to both packages and attests the public digest.
+  Candidate and final tags use the promotions in § Releases. Each commit has its own image
+  concurrency group. Use exact digests for deploys because out-of-order builds can move the floating `dev`
   tag backwards. Workflows have no deploy access. The receiving system verifies the image ID and revision.
   Deployment commands live in the private runbook.
 - **Dev admission gate.** During the transition the intended receiver deploys the newest green `main` commit with
@@ -406,17 +415,22 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
   (the non-production migration rule below). A failed health check rolls back to the last good digest. File a
   Delivery bug for a failed gate, deploy or health check. The operator record holds the commit, digest, time and
   health result.
-- **Release-candidate handoff.** After the tag image is attested and the commit passes CI, `image.yml` publishes
-  the prerelease and `handoff.json`. Before deploying its artifact, verify the named build attempt and CI gate,
-  the exact digest, the signer workflow and the tag ref. Apply the non-production migration rule. Hold the deploy
+- **Release-candidate handoff.** After the exact commit passes CI and CodeQL and both candidate tags resolve
+  to the promoted digest, `image.yml` publishes the prerelease and `handoff.json`. Version 2 records the annotated
+  tag object and the candidate promotion run and attempt separately from the `source_build` workflow ref, run and
+  attempt. Before deploying, verify both successful attempts, the CI gate and both registry digests. Verify
+  hosted build provenance for the exact digest and commit, pinning the signer workflow, source ref and source
+  build invocation. Verify the originating successful publication job's authenticated receipt against the
+  release ID, asset ID and exact handoff bytes. A later successful attempt can reuse the original receipt.
+  Hold handoffs without authenticated publication proof, including historical handoffs. Apply the
+  non-production migration rule. Hold the deploy
   lock through startup, health checks and any rollback. Apply the department history rule below for that crossing.
   The audit records the commit, digest and check results.
 - Establish each non-production gate once. A critical gate requires an independent review and the Master Lead's
   recorded decision. Thereafter, each passing deploy records an audit row.
 - **Production deploy gate.** Deploy the exact digest qualified in the candidate session for the same commit.
   Include the candidate session and rollback instructions in the approval request. The owner approves each
-  deploy. Take the pre-release snapshot before starting (§ Backup and restore). See § Deviations for final tags
-  that still build a separate image.
+  deploy. Take the pre-release snapshot before starting (§ Backup and restore).
 - **One department per organisation (v0.1.1).** The staff directory reads the whole organisation until issue 1392
   ships. Before each production deploy, the operator confirms that every organisation holding real data has exactly
   one department and records it in the deploy item. Department creation stays operator-only.
@@ -506,7 +520,6 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
 | Rule | Reason | Review date |
 | --- | --- | --- |
 | Department history compatibility and drop sequencing | The previous release refuses the new schema. Replacing global uniqueness with a scoped key in one migration allows overlapping history (issue 2107) that the old schema cannot store. Master acceptance must name the qualified digest before production. Delivery removes this rule and row after the first production crossing or at expiry at the start of 19 December 2026 UTC, whichever comes first. No new start after expiry. Preserve all later writes. | 2026-12-18 |
-| One attested artifact across environments | Version tags build and attest a separate scanned image instead of promoting the original digest. Promotion at the final tag is tracked in issue 1917. | 2026-12-23 |
 | Automatic dev deploys, LKGR promotion and candidate checks on dev | The Shared Resources Lead must fix migration execution in the dev deploy receiver and prove it applies a pending migration. The Delivery Lead then deploys the newest green `main` build, reads back the running digest and resource limits, and qualifies automatic deployment over two consecutive green builds. [Issue 1279](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1279). | 2026-12-10 |
 | GitHub deployment rows and candidate rollback rehearsal | The deploy audit is the record for receiver evidence while deployment-row integration and a recorded candidate rollback rehearsal are pending. The rollback command is in the operator runbook because it needs the receiving environment's configuration. | 2026-12-23 |
 | Synthetic non-production data | An approved dedicated install may hold a pseudonymised copy for realistic acceptance. Treat it as personal data and verify a backup before destructive migrations or replace the copy. | 2027-03-01 |
@@ -525,9 +538,19 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
 | Code-scanning alert dismissal | Until the project App has security-events write, Delivery uses the authorised operator session for a reviewed dismissal and reads the outcome back. | 2026-12-23 |
 | Release and deploy speed targets | Timing evidence is incomplete, and recorded candidate qualification and production deploys exceeded their targets. The Delivery Lead clears the gap when recorded p95 meets each target. | 2026-12-18 |
 
+## Monitored gaps
+
+| Rule | Owner | Due | Gap and verification |
+| --- | --- | --- | --- |
+| One attested artifact across environments | Delivery Lead | 2026-12-11 (overdue) | Candidate rebuilds produced separate digests for the same commit. Record the first candidate promotion from a successful Tier 3 LKGR build on `main`, with the verified provenance and the receiver's audited commit and digest. Record the first final-tag readback from both packages on [issue 1917](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1917) and verify that both resolve to that qualified candidate handoff digest. |
+
 ## Hotfixes
-- Track a hotfix on its own item. For an urgent fix to a shipped version, use the temporary release-branch
-  flow. Qualify the candidate digest and get the owner's yes before deploying to production.
+- Track a hotfix on its own item and prepare the smallest safe backport using § Release branches. Hold
+  publication from a branch-only SHA without an eligible source build and record the hold on the hotfix item.
+- When the Master authorizes the release scope, land the fix through a protected PR to `main`. Include all changes
+  between the deployed revision and the selected `main` commit in the scope decision and qualification. Use that
+  exact commit for the main build, Tier 3 and code scanning, candidate and final tags. If the scope cannot be
+  authorized or any gate fails, publication stays held. Get the owner's yes before deploying to production.
 
 ## Security
 - Dependabot, code scanning and secret scanning alerts belong to the Delivery Lead. An alert raised by a pull request
@@ -542,7 +565,7 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
   the Master Lead's recorded approval; a change that grants admin or bypass access needs the owner's yes.
 - Every free GitHub security feature is on and stays on; nothing paid is enabled without the owner's yes.
 - Secrets never enter the repository, its variables or its environments.
-- Every main and version-tag build scans one image archive before loading, tagging or pushing it. The scan uses
+- Every main build scans one image archive before loading, tagging or pushing it. The scan uses
   the Static checks public patterns on the config and all added layers and verifies the pinned base layer digests
   and installed wheel RECORD hashes. Package metadata findings are allowed only on byte-identical lines at the
   same path in verified base layers.

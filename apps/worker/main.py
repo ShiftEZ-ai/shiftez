@@ -1905,6 +1905,8 @@ def overtime_limits_unchanged(prior, current):
     """With identical captured policies, only limits pinned by an offer or request affect reuse."""
     from packages.domain.conditions import active_rules
 
+    if prior.get('_overtime_current_offers') != current.get('_overtime_current_offers'):
+        return False
     if prior.get('_overtime_authority') == current.get('_overtime_authority'):
         return True
     pins = {pin for p in active_rules(prior, read_quality={}) if p['definition']['rule']['kind'] == 'allocation_overtime'

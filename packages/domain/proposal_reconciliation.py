@@ -4,6 +4,9 @@ from collections import defaultdict
 
 from ortools.sat.python import cp_model
 from packages.contracts.schemas import GenerationOptions, ParticipantInput
+from . import leadership
+from .conditions import resolved_rule_context
+from .generation import allocation_overtime_allowed, overtime_role_depends_on_lead
 from .input_manifest import shift_input, manifest
 from .recurrence import inactive, series_placement_allowed
 from .solver_control import SolverControl, TimeLimit
@@ -29,6 +32,14 @@ def participant(row):
         value[key] = aware(value[key]).isoformat()
     value['segments'] = [{key: aware(part[key]).isoformat() for key in ('start', 'end')} for part in value['segments']]
     return value
+
+
+def keeps_overtime_booking(old, proposed):
+    if old is None or not old.get('overtime'):
+        return False
+    before, after = participant(old), participant(proposed)
+    # A paired lead edit can retain an existing overtime booking, including a manual one.
+    return all(before[key] == after[key] for key in before if key not in {'team_lead', 'fixed'})
 
 
 def overlay(data, result, additions, removals, *, transient=False):
@@ -85,24 +96,8 @@ def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, sub
                 bundles[supervisor][field].extend(bundles[own][field])
             del bundles[own]
             owners = {pair: supervisor if key == own else key for pair, key in owners.items()}
-    # A saved proposal may predate live cap checks even when no rule changed since the run.
-    overtime_context = None
-
-    def overtime_allowed(shift, proposed):
-        nonlocal overtime_context
-        if not proposed.get('overtime'):
-            return True
-        # A promotion keeps the existing assignment. New placements get new ids before reconciliation.
-        if any(p['id'] == proposed.get('id') and p['person_id'] == proposed['person_id'] and p.get('overtime')
-               for p in shift['participants']):
-            return True
-        from .conditions import resolved_rule_context
-        from .generation import allocation_overtime_allowed
-        if overtime_context is None:
-            overtime_context = resolved_rule_context(copy.deepcopy(current))
-        return allocation_overtime_allowed(overtime_context, shift, proposed['person_id'], participant=proposed)
-
     conflicts, eligible = [], {}
+    overtime_context = launch_overtime_context = None
     for key, bundle in bundles.items():
         sid = bundle['shift_id']
         shift, old = now.get(sid), original.get(sid)
@@ -115,8 +110,34 @@ def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, sub
                                               existing_people=existing_people[sid])
                  for i in bundle['addition_indexes']):
             code = 'RECURRING_POOL_CHANGED'
-        elif any(not overtime_allowed(shift, result['additions'][i]['participant']) for i in bundle['addition_indexes']):
-            code = 'OVERTIME_NOT_ALLOWED'
+        else:
+            removed = {result['removals'][i]['assignment_id'] for i in bundle['removal_indexes']}
+            replaced = {p['person_id']: p for p in shift['participants'] if p['id'] in removed}
+            for i in bundle['addition_indexes']:
+                proposed = result['additions'][i]['participant']
+                pid = proposed['person_id']
+                if not proposed.get('overtime'):
+                    continue
+                previous = replaced.get(pid)
+                retained = keeps_overtime_booking(previous, proposed)
+                lead_changed = retained and bool(previous.get('team_lead')) != bool(proposed.get('team_lead'))
+                if retained and not lead_changed:
+                    continue
+                if overtime_context is None:
+                    overtime_context = resolved_rule_context(copy.deepcopy(current))
+                if proposed.get('team_lead') and not leadership.coverage_qualified(
+                        overtime_context, pid, shift, aware(shift['start']), aware(shift['end'])):
+                    code = 'LEAD_NOT_QUALIFIED'
+                    break
+                if retained:
+                    if launch_overtime_context is None:
+                        launch_overtime_context = resolved_rule_context(copy.deepcopy(frozen))
+                    if not overtime_role_depends_on_lead(
+                            overtime_context, shift, pid, proposed, launch=launch_overtime_context):
+                        continue
+                if not allocation_overtime_allowed(overtime_context, shift, pid, participant=proposed):
+                    code = 'OVERTIME_NOT_ALLOWED'
+                    break
         if code:
             conflicts.append({'bundle_id': key, **bundle, 'code': code, 'findings': [],
                 'launch': shift_input(old) if old else None, 'current': shift_input(shift) if shift else None})

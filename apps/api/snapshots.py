@@ -1868,10 +1868,12 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
             # Captured obligations still bind. Read current adjusted rules separately for permission.
             live = resolve(live_inputs["policies"], {}, live_inputs)
             live = with_tags({"policies": live, "tags": live_inputs.get("tags"), "_catalogue_v2_materialized": True})
-            authority = overtime_authority(live, live_inputs, workspace.department_id)
+            authority, offers = overtime_authority(live, live_inputs, workspace.department_id, adjustments)
         else:
-            authority = overtime_authority(result, {**result, "policies": original_policies}, workspace.department_id)
+            authority, offers = overtime_authority(result, {**result, "policies": original_policies},
+                                                  workspace.department_id, adjustments)
         result["_overtime_authority"] = authority
+        result["_overtime_current_offers"] = offers
     candidate_policies = [p for p in result['policies'] if p['definition']['rule'].get('id') == 'companion_cover'
                           or p['definition']['rule'].get('when_conditions')]
     if candidate_policies:

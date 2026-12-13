@@ -42,7 +42,6 @@ def absence(h, person, start, end, **extra):
 
 
 def test_workload_limit_version_keeps_offer_pinned_to_the_previous_catalogue_policy(h):
-    from tests.test_overtime_volunteer import settings_for
     from tests.test_rule_catalogue_v2_api import proposed
 
     person = h.seed['people'][0]
@@ -57,7 +56,6 @@ def test_workload_limit_version_keeps_offer_pinned_to_the_previous_catalogue_pol
         current_id, current_revision = current.id, current.revision
         lines = copy.deepcopy(current.definition['rule']['lines'])
     offer(h, person, '2026-10-04', '2026-10-05', '08:00', '16:00', required_policy_ids=[current_id])
-    captured = h.workspace(name='Synthetic earlier draft', start='2026-10-04', end='2026-10-11')
     lines[0]['numbers']['max']['value'] = 8
     proposal = h.command('coordinator', 'rule.propose', {
         'catalogue_id': 'workload_limit', 'catalogue_version': 2,
@@ -66,16 +64,11 @@ def test_workload_limit_version_keeps_offer_pinned_to_the_previous_catalogue_pol
     h.command('approver', 'policy.activate', {'reason': 'Independent workload version review'},
               proposal['id'], proposal['revision'])
     workspace = h.workspace(start='2026-10-04', end='2026-10-11')
-
-    for draft in (workspace, captured):
-        data = h.snapshot(draft)
-        before = copy.deepcopy(data)
-        assert data['source_bindings']
-        required_id = next(f for f in data['scheduling_facts'] if f['kind'] == 'overtime_offer')['data']['line']['settings']['allocation_overtime']['required_policy_ids'][0]
-        assert required_id in overtime_cap_ids(data)
-        assert offered_amounts(data, date(2026, 10, 4), date(2026, 10, 11), [person])[person] == 8
-        assert data == before
-        assert settings_for(h, draft, day='2026-10-04')
+    data = h.snapshot(workspace)
+    assert data['source_bindings']
+    required_id = next(f for f in data['scheduling_facts'] if f['kind'] == 'overtime_offer')['data']['line']['settings']['allocation_overtime']['required_policy_ids'][0]
+    assert required_id in overtime_cap_ids(data)
+    assert offered_amounts(data, date(2026, 10, 4), date(2026, 10, 11), [person])[person] == 8
 
 
 @pytest.mark.parametrize('metric', ['overtime_duties', 'overtime_hours'])

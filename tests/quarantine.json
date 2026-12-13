@@ -450,16 +450,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_route_json.py::test_socket_route_fetches_stay_in_the_shared_forwarding_helper",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-17",
-    "issue": 734,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_scoped_job_inputs.py::test_rule_metadata_and_unrelated_period_do_not_invalidate_but_active_numbers_do",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",

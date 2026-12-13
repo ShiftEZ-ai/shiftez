@@ -310,5 +310,6 @@
   "tests/test_overtime_volunteer.py::test_an_approved_offer_does_not_survive_retirement_of_its_required_cap",
   "tests/test_environment_contracts.py::test_authored_environment_journeys_reference_existing_local_functions[case-bflhidcbmlileifajepehoeihjiepcnibeomobobmliiefbdghafocjbnlablmpa]",
   "tests/test_environment_contracts.py::test_authored_environment_journeys_reference_existing_local_functions[case-napdfhdhdimondjgdhllpffggacabhcecnbemfgjmeednkdcndbcicgmogepneam]",
-  "tests/test_scoped_job_inputs_scale.py::test_representative_manifest_and_coupled_salvage_measurement"
+  "tests/test_scoped_job_inputs_scale.py::test_representative_manifest_and_coupled_salvage_measurement",
+  "tests/test_route_json.py::test_socket_route_fetches_stay_in_the_shared_forwarding_helper"
 ]

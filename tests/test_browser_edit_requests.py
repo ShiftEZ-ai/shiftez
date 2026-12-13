@@ -42,7 +42,8 @@ def no_refetch(sent, at, edit):
     seen = sent.since(at)
     assert ('POST', '/api/commands') in seen, seen
     refetched = [(m, p) for m, p in seen if m == 'GET' and REFETCH.match(p)]
-    assert not refetched, f'{edit}: re-read what the reply carries: {refetched}'
+    if refetched:
+        pytest.fail(f'{edit}: re-read what the reply carries: {refetched}\nRequests: {seen}')
     # The fix in place for the next session asks once at most.
     assert sum(p == '/api/planner/fill-options' for _, p in seen) <= 1, seen
 
@@ -121,11 +122,14 @@ def test_another_persons_assign_reaches_the_watcher_from_its_pulse_with_no_rota_
     """PERF remote-watcher (1f08c8059): someone else's Assign carries its edit delta on the workspace pulse; the watcher,
     holding the draft at that delta's base revision, draws it from memory (the same path as an edit's own reply), with
     no GET /api/workspaces/{id}. A save from another tab: sent through the live server, not this page's own command()."""
+    from .test_browser import PAGE_LOAD_MS, route_fetch, wait_held
+    from .test_browser_draft_window import whole_read
     from .test_browser_live_scopes import RECORD_PULSES, command
-    from .test_browser import PAGE_LOAD_MS
+    from .test_browser_operator_governance_actions import command_response
     from .test_browser_team_box import open_view
-    from .test_browser_fixlist_undo import settled
-    w = h.shift(h.workspace('Remote watcher'), people=[])['workspace']
+    created = h.shift(h.workspace('Remote watcher'), people=[])
+    w, shift_id = created['workspace'], created['shift_id']
+    person = h.seed['people'][0]
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     sent = Sent(page)
     try:
@@ -133,27 +137,69 @@ def test_another_persons_assign_reaches_the_watcher_from_its_pulse_with_no_rota_
         page.reload()  # the recorder is installed on load
         expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
         open_view(page, w, 'Week')
-        settled(page)  # the draft held whole, its own check landed
+        settled(page)
         page.wait_for_function('() => window.livePulses.length > 0', timeout=15000)  # the stream's starting point
-        s = h.detail(w)['shifts'][0]
+
+        # Week opens on a window. The first selection replays on the whole draft.
+        box = page.locator(f'#schedule-view .wk-check[data-shift="{shift_id}"]')
+        schedule = whole_read(w)
+        with page.expect_response(lambda r: r.request.method == 'GET' and schedule(r.url)) as loaded:
+            box.click()
+        assert loaded.value.ok, loaded.value.status
+        draft = loaded.value.json()
+        assert draft['workspace']['id'] == w['id'] and not draft.get('partial')
+        base = draft['workspace']['revision']
+        s, = draft['shifts']
+        assert s['id'] == shift_id and not s['participants']
+        expect(box).to_be_checked()
+        box.uncheck()
+        expect(box).not_to_be_checked()
+        box.blur()  # A focused input defers live updates.
+        settled(page)
         chips = page.locator(f'#schedule-view {DRAFT_CHIP}[data-rk*=\'"shift":"{s["id"]}"\']')
         expect(chips).to_have_count(0)
-        at, pulses = sent.mark(), page.evaluate('(window.livePulses||[]).length')
-        command(page, 'shift.update', {
-            'workspace_id': w['id'], 'shift_id': s['id'], 'assignment_type_id': s['assignment_type_id'],
-            'location_id': s['location_id'], 'service_ids': s['service_ids'], 'start': s['start'], 'end': s['end'],
-            'attributes': s.get('attributes') or {}, 'override_reason': 'Remote watcher test',
-            'participants': [{'person_id': h.seed['people'][0], 'start': s['start'], 'end': s['end']}]},
-            target=None, revision=h.detail(w)['workspace']['revision'])
-        page.wait_for_function("""([since, id]) => (window.livePulses||[]).slice(since)
-            .some(p => (p.changes||[]).some(c => c.scope === 'workspace' && c.id === id && c.delta))""", arg=[pulses, w['id']], timeout=15000)
-        expect(chips).to_have_count(1)  # drawn from the pulse's delta
-        # From the remote save (the first command) to the watcher's own next command (its rota check, which without a
-        # worker here ends in the governed full read): the remote edit itself read no rota.
-        seen = sent.since(at)
-        posts = [i for i, (m, p) in enumerate(seen) if (m, p) == ('POST', '/api/commands')]
-        window = seen[:posts[1]] if len(posts) > 1 else seen
-        rota = re.compile(r'^/api/workspaces/[^/?]+(\?|$)')
-        assert not [p for m, p in window if m == 'GET' and rota.match(p)], seen
+
+        # Only the workerless automatic check's settlement may reread the rota.
+        checking, replies = [], []
+
+        def hold_check(route):
+            body = route.request.post_data_json or {}
+            if (body.get('kind') == 'workspace.validate' and body.get('target_id') == w['id']
+                    and body['payload'].get('automatic') is True and body.get('expected_revision') == base + 1):
+                checking.append(route)
+                replies.append((route, route_fetch(route)))
+            else:
+                route.continue_()
+
+        page.route('**/api/commands', hold_check)
+        pulses = page.evaluate('window.livePulses.length')
+        at = sent.mark()
+        with page.expect_response(command_response('shift.update')) as saved:
+            command(page, 'shift.update', {
+                'workspace_id': w['id'], 'shift_id': s['id'], 'assignment_type_id': s['assignment_type_id'],
+                'location_id': s['location_id'], 'service_ids': s['service_ids'], 'start': s['start'], 'end': s['end'],
+                'attributes': s.get('attributes') or {}, 'override_reason': 'Remote watcher test',
+                'participants': [{'person_id': person, 'start': s['start'], 'end': s['end']}]}, revision=base)
+        request = saved.value.request
+        assert request.post_data_json['expected_revision'] == base
+        edited = saved.value.json()['workspace']
+        assert edited['revision'] == base + 1
+        change = page.wait_for_function("""([since, id, key]) => window.livePulses.slice(since)
+            .flatMap(p => p.changes || []).find(c => c.scope === 'workspace' && c.id === id && c.command === key && c.delta)""",
+            arg=[pulses, w['id'], request.headers['idempotency-key']], timeout=15000).json_value()
+        delta = change['delta']
+        assert change['workspace']['id'] == edited['id'] == w['id']
+        assert delta['base_revision'] == base
+        assert delta['revision'] == change['workspace']['revision'] == edited['revision']
+        assigned, = next(row['participants'] for row in delta['shifts'] if row['id'] == shift_id)
+        assert assigned['person_id'] == person
+        expect(chips).to_have_count(1)
+        expect(chips).to_have_attribute('data-person', person)
+        expect(chips).to_have_attribute('data-assignment', assigned['id'])
+        no_refetch(sent, at, 'Remote Assign')
+        if checking:
+            wait_held(page, replies, count=len(checking))
+            for route, reply in replies:
+                route.fulfill(response=reply)
     finally:
         context.close()

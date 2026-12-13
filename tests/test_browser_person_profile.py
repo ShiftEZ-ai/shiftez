@@ -19,7 +19,7 @@ from apps.api.db import transaction
 from .conftest import TEST_PASSWORD
 from .governance_support import add_current_rank, add_department_people, developer, identity
 from .test_browser import (browser, live_server, new_context, PAGE_LOAD_MS, sign_in, navigate,  # noqa: F401
-                           expect_loaded, fonts_ready, wait_held, wait_until)
+                           expect_loaded, fonts_ready, route_fetch, wait_held, wait_until)
 from .test_browser_people_merged import expect_tabs, row
 from .test_browser_requests import published, day
 from .test_browser_audit_request_swaps import offer_payload
@@ -409,7 +409,7 @@ def test_granting_a_skill_opens_the_affected_published_duties(browser, live_serv
         payload = route.request.post_data_json if route.request.method == 'POST' else None
         if not isinstance(payload, dict) or payload.get('kind') != 'grant.create':
             return route.continue_()
-        reply = route.fetch()
+        reply = route_fetch(route)
         body = reply.json()
         if (payload.get('payload') or {}).get('capability_id') == impact_skill['id']:
             body['published_impact'] = {

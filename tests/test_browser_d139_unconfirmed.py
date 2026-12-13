@@ -7,7 +7,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, open_rota  # noqa: F401 (fixtures)
+from .test_browser import browser, live_server, route_fetch, sign_in, open_rota  # noqa: F401 (fixtures)
 from .test_planner_redo import move_to, people
 
 pytestmark = pytest.mark.browser
@@ -31,7 +31,7 @@ def undo_route(page, first):
         seen.append(route.request.headers.get('idempotency-key'))
         if len(seen) == 1:
             if first == 'commit':
-                route.fetch()
+                route_fetch(route)
             return route.abort('failed')
         return route.fulfill(status=409, content_type='application/json', body=STALE)
     page.route('**/api/commands', handle)

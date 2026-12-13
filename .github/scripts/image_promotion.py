@@ -298,15 +298,39 @@ def require_release_merge(api, repository, commit):
     if release_controls(api, tree) != release_controls(api, shipped_tree):
         raise SystemExit("Hotfix qualification requires the shipped CI and privacy controls")
 
-    runs = release_runs(api, repository, "ci.yml", head, pull["head"]["ref"], "pull_request")
-    runs = [run for run in runs if any(
-        (relation["number"], relation["head"]["sha"], relation["base"]["ref"], relation["base"]["sha"])
-        == (pull["number"], head, branch, SHIPPED_COMMIT) for relation in run["pull_requests"]
-    )]
-    if not runs:
-        raise SystemExit("No CI run for this hotfix pull request at its reviewed head")
-    require_run_steps(api, runs[0], head, "ci-gate", {TRUSTED_VERDICT, REVIEW_VERDICT})
+    require_pr_gate(api, repository, pull["number"], branch, head, pull["head"]["ref"], tree)
     return tree
+
+
+def require_pr_gate(api, repository, number, branch, head, head_branch, tree):
+    if not positive_id(number):
+        raise SystemExit("Invalid hotfix pull request number")
+    event_ref = f"refs/pull/{number}/merge"
+    for run in release_runs(api, repository, "ci.yml", head, head_branch, "pull_request"):
+        relations = run.get("pull_requests", [])
+        workflows = run.get("referenced_workflows", [])
+        references = [workflow for workflow in workflows if workflow["ref"] == event_ref]
+        if not references and not any(relation["number"] == number for relation in relations):
+            continue
+        if relations and (len(relations) != 1 or any(
+                (relation["number"], relation["head"]["sha"], relation["base"]["ref"], relation["base"]["sha"])
+                != (number, head, branch, SHIPPED_COMMIT) for relation in relations)):
+            raise SystemExit("The CI run association contradicts the hotfix pull request")
+        # Actions can omit PR associations after merge. Its reusable workflow records the event merge object.
+        if len(references) != 1 or len(workflows) != 1:
+            raise SystemExit("Expected one reusable workflow reference for the hotfix pull request")
+        reference, = references
+        event_commit = reference["sha"]
+        if not SHA.fullmatch(event_commit) or reference["path"] != (
+                f"{repository}/.github/workflows/ci-tests.yml@{event_commit}"):
+            raise SystemExit("The reusable workflow reference does not identify the hotfix CI workflow")
+        event_merge = api(f"git/commits/{event_commit}")
+        if (event_merge["sha"] != event_commit or event_merge["tree"]["sha"] != tree
+                or [parent["sha"] for parent in event_merge["parents"]] != [SHIPPED_COMMIT, head]):
+            raise SystemExit("The CI event merge commit does not match the reviewed hotfix tree and parents")
+        require_run_steps(api, run, head, "ci-gate", {PLAN_SEAL_STEP, TRUSTED_VERDICT, REVIEW_VERDICT})
+        return
+    raise SystemExit("No CI run for this hotfix pull request at its reviewed head")
 
 
 def release_controls(api, tree):

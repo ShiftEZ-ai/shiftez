@@ -357,21 +357,29 @@ def test_swap_approval_settings_validate_boolean_values_and_scoped_active_routes
               dept['id'], org['revision'], status=404)
     assert h.command('admin', 'department.settings', {**payload, 'swap_review_route_id': proposed['id']},
                      dept['id'], org['revision'], status=409)['error']['code'] == 'ROUTE_STATE'
+    assert h.get('admin', '/api/me')['organisation'] == org
     with transaction(h.app.state.engine, write=True) as db:
         foreign = m.Department(organisation_id=org['id'], name='Another department')
         db.add(foreign); db.flush()
+        assert db.get(m.Organisation, org['id']).input_revision == org['input_revision'] + 1
         other_route = m.ReviewRoute(department_id=foreign.id, name='Other department route', starts_on=date(2020, 1, 1),
                                    definition=active['definition'], status='active', created_by=h.seed['identities']['admin'])
         db.add(other_route); db.flush()
         foreign_route_id = other_route.id
+    # Creating the other department changes scheduling inputs once, before any route is saved.
+    org = {**org, 'input_revision': org['input_revision'] + 1}
+    assert h.get('admin', '/api/me')['organisation'] == org
     h.command('admin', 'department.settings', {**payload, 'swap_review_route_id': foreign_route_id},
               dept['id'], org['revision'], status=404)
     refused = h.command('admin', 'department.settings', {**payload, 'swap_review_route_id': routine['id']},
                         dept['id'], org['revision'], status=409)
     assert refused['error']['code'] == 'ROUTE_PURPOSE'
-    assert h.get('admin', '/api/me')['department'] == dept
+    current = h.get('admin', '/api/me')
+    assert current['department'] == dept
+    assert current['organisation'] == org
     saved = h.command('admin', 'department.settings', {**payload, 'swap_review_route_id': active['id']}, dept['id'], org['revision'])
-    assert saved['department']['swap_review_route_id'] == active['id'] and saved['organisation'] == org
+    assert saved['department']['swap_review_route_id'] == active['id']
+    assert saved['organisation'] == org
 
 
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])

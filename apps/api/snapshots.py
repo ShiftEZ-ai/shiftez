@@ -130,6 +130,10 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     SnapshotInputSpec('departments', m.Department, 'general', 'organisation', 'departments', frozenset({
         'revision', 'catalogue_revision', 'events_checked_on', 'score_check_enabled',
         'agent_access_enabled', 'agent_idle_days', 'agent_max_days',
+        # Swap workflows, retirement approvals and presentation controls do not change scheduling inputs.
+        'swap_offer_window_days', 'swap_open_offer_cap', 'swap_kinds_allowed', 'swap_open_offers',
+        'swap_review_route_id', 'swap_auto_prepare', 'swap_auto_publish',
+        'policy_retire_approvals_required', 'display_settings',
         *(f'generation_defaults.{key}' for key in GENERATION_RUNTIME_OPTIONS),
     }),
         SnapshotInputBaseline('captured', fields={

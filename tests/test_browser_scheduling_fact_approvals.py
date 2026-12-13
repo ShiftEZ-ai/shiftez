@@ -12,7 +12,7 @@ from packages.contracts.schemas import ROLE_NAMES
 from apps.api import models as m
 from apps.api.db import transaction
 from .governance_support import identity
-from .test_browser import browser, live_server, fonts_ready, navigate, toolbar, whole_list_if_waiting  # noqa: F401
+from .test_browser import browser, live_server, fonts_ready, navigate, route_fetch, toolbar, whole_list_if_waiting  # noqa: F401
 from .test_browser_requests import rows, no_horizontal_scroll
 from .test_browser_rule_catalogue_v2 import themed, facts_panel, choose, reason
 from .test_browser_rule_checks import checked_rule_server  # noqa: F401
@@ -603,7 +603,7 @@ def test_older_stored_unresolved_fact_check_result_preserves_unresolved_state(br
         if legacy_shape == 'explicit-false-with-phase-findings':
             # Verify explicit saved_assignments_compared=false wins even if phase findings arrays are present.
             def inject_phase_findings(route):
-                response = route.fetch()
+                response = route_fetch(route)
                 body = response.json()
                 for phase in ('baseline', 'proposed'):
                     body['job']['result']['checks'][phase]['findings'] = []

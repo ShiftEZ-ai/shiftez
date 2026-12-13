@@ -57,8 +57,12 @@ def _home_stamp(db, actor, now):
     today = now.astimezone(ZoneInfo(row.timezone)).date()
     content = m.DepartmentContent
     pending = _pending_acknowledgements(actor, today).with_only_columns(content.id, content.revision)
-    latest_audit, acknowledgement_stamp = db.execute(
-        select(func.max(m.AuditEvent.created_at), row_revision_stamp(db, pending))
+    from .events import projection_expiry
+    from .workspace_reads import draft_collection_stamp
+    planner = actor.permits('coordinator', 'approver', 'programme_lead', 'auditor')
+    drafts = draft_collection_stamp(db, actor) if planner else literal(None)
+    latest_audit, acknowledgement_stamp, draft_stamp = db.execute(
+        select(func.max(m.AuditEvent.created_at), row_revision_stamp(db, pending), drafts)
         .where(m.AuditEvent.department_id == actor.department_id)).one()
     delegation_edge = review_refresh_at = None
     if actor.roles & reviews.REVIEW_ROLES:
@@ -74,7 +78,8 @@ def _home_stamp(db, actor, now):
         delegation_edge, review_refresh_at = db.execute(
             select(func.max(edge), func.min(future)).where(G.department_id == actor.department_id,
                 G.revoked.is_(False), or_(G.delegate_id == actor.identity_id, G.id.in_(used)))).one()
-    stamp = (*row, latest_audit, acknowledgement_stamp, today, delegation_edge, review_refresh_at,
+    expiry = projection_expiry(db, actor.organisation_id) if draft_stamp not in (None, EMPTY_ROW_REVISION_STAMP) else None
+    stamp = (*row, latest_audit, acknowledgement_stamp, draft_stamp, expiry, today, delegation_edge, review_refresh_at,
              validation_job_stamp(db, department_id=actor.department_id))
     return stamp, review_refresh_at, acknowledgement_stamp != EMPTY_ROW_REVISION_STAMP
 

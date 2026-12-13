@@ -8,7 +8,7 @@ from apps.api import models as m
 from apps.api.snapshots import DRAFT_POLICY_BASIS, REVIEW_CURRENCY_PROJECTION, context_draft_hint, draft_policy_hint
 from packages.domain.input_manifest import digest
 from .planning import health
-from .conditional_reads import revision_etag
+from .conditional_reads import EMPTY_ROW_REVISION_STAMP, revision_etag, row_revision_stamp
 from .read_projections import _store, source_identity, CANONICAL_AUDIENCE
 
 
@@ -72,6 +72,28 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
                         sorted(actor.roles), stamp)
 
 
+def stored_check_stamp(workspace_id):
+    return select(m.WorkspaceReadProjection.stamp).where(
+        m.WorkspaceReadProjection.workspace_id == workspace_id,
+        m.WorkspaceReadProjection.audience == CANONICAL_AUDIENCE,
+        m.WorkspaceReadProjection.kind == 'stored_check').correlate_except(m.WorkspaceReadProjection).scalar_subquery()
+
+
+def draft_collection_stamp(db, actor):
+    from apps.api.snapshots import ordinary_draft_clause
+    from apps.api.workspace_baselines import latest_baseline_id
+
+    W, B, C = m.Workspace, m.WorkspaceBaseline, m.WorkspaceReadProjection
+    revision = (func.coalesce(stored_check_stamp(W.id), '') + '|' + func.coalesce(C.stamp, '') + '|'
+                + func.coalesce(B.id, '') + '|' + func.coalesce(B.payload_hash, ''))
+    rows = (select(W.id, revision.label('revision')).select_from(W)
+            .outerjoin(C, (C.workspace_id == W.id) & (C.audience == CANONICAL_AUDIENCE)
+                       & (C.kind == 'fingerprint'))
+            .outerjoin(B, B.id == latest_baseline_id())
+            .where(W.department_id == actor.department_id, ordinary_draft_clause()))
+    return row_revision_stamp(db, rows)
+
+
 def workspace_list_etag(db, actor, representation):
     """Revision validator for the paged workspace menu before health projections run."""
     department, organisation = db.execute(select(m.Department, m.Organisation).join(
@@ -79,12 +101,14 @@ def workspace_list_etag(db, actor, representation):
         m.Department.id == actor.department_id)).one()
     from .job_reads import job_stamp
     from .published_changes import PUBLISHED_CHECK_VERSION
+    from .events import projection_expiry
     workspace_stamp = db.execute(select(
         func.count(m.Workspace.id), func.coalesce(func.sum(m.Workspace.revision), 0),
         func.coalesce(func.sum(m.Workspace.content_revision), 0),
         func.max(m.Workspace.revision), func.max(m.Workspace.content_revision),
         func.max(m.Workspace.created_at),
-        func.max(m.Workspace.starts_on), func.max(m.Workspace.ends_on)
+        func.max(m.Workspace.starts_on), func.max(m.Workspace.ends_on),
+        draft_collection_stamp(db, actor).label('draft_stamp')
     ).where(m.Workspace.department_id == actor.department_id)).one()
     def stamp_rows(model):
         return select(func.count(model.id), func.coalesce(func.sum(model.revision), 0),
@@ -102,13 +126,14 @@ def workspace_list_etag(db, actor, representation):
     # repeated 3M-row read on large departments.
     from zoneinfo import ZoneInfo
     today = m.now().astimezone(ZoneInfo(organisation.timezone)).date()
+    expiry = projection_expiry(db, organisation.id) if workspace_stamp.draft_stamp != EMPTY_ROW_REVISION_STAMP else None
     return revision_etag("workspace-list", actor.department_id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), representation,
                          (department.revision, department.catalogue_revision, organisation.revision,
                           organisation.input_revision, organisation.availability_revision,
                           today, tuple(workspace_stamp), job_stamp(db, department_id=actor.department_id),
                           related[:4], related[4:8], related[8:], DRAFT_POLICY_BASIS, PUBLISHED_CHECK_VERSION,
-                          REVIEW_CURRENCY_PROJECTION))
+                          REVIEW_CURRENCY_PROJECTION, expiry))
 
 
 def summary_etag(db, actor, workspace, view, group_version_id):

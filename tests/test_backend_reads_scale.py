@@ -230,22 +230,37 @@ def department_rule_map_measurement(request, scale_harness):
     h = scale_harness(request.param)
     w = read_department(h, goals=True, quota=True)
     data = h.snapshot(w)
+    approver_id = h.seed['identities']['approver']
+    with transaction(h.app.state.engine) as db:
+        approver_name = db.get(m.Identity, approver_id).display_name
     h.client('coordinator')
     with pytest.MonkeyPatch.context() as monkeypatch:
         result, metrics = measure(h, 'rule-map', lambda: h.get('coordinator',
             f'/api/workspaces/{w["id"]}/rule-map'), monkeypatch, target=(main, 'domain_snapshot'))
-    return data, result, metrics
+    return (data, approver_id, approver_name, len(h.seed['people'])), result, metrics
 
 
 def test_department_rule_map(department_rule_map_measurement):
-    data, result, metrics = department_rule_map_measurement
+    (data, approver_id, approver_name, person_lines), result, metrics = department_rule_map_measurement
     expected = rule_map(data)
-    assert len(result['rules']) == 1017  # includes the seed and the quota with its group and person lines
-    for actual, original in zip(result['rules'], expected['rules']):
-        assert {field: actual[field] for field in original} == original
-    for field in ('shifts', 'markers', 'people'):
-        if field in expected:
-            assert result[field] == expected[field]
+    assert len(result['rules']) == len(expected['rules']) == 1017
+    assert sum(row['name'].startswith('Scale read rule ') for row in expected['rules']) == 1000
+    assert sum(row['kind'] == 'balance_goal' and row['name'].startswith('Scale ')
+               for row in expected['rules']) == 12
+    # Refresh clears validation, and all authored policies are active.
+    assert result['checked'] is False and result['fresh'] is False
+    unchecked = {'state': 'unchecked', 'errors': 0, 'warnings': 0}
+    for actual, original in zip(result['rules'], expected['rules'], strict=True):
+        assert actual == {**original, 'status': unchecked, 'short_days': [], 'proposal': None}
+    assert approver_name and len(expected['markers']) == person_lines == 3
+    for marker in expected['markers']:
+        assert marker['rule_id'] == U('Scale duty quota')
+        assert marker['by'] == approver_id
+    assert result['markers'] == [{**marker, 'by_name': approver_name} for marker in expected['markers']]
+    for field in expected.keys() - {'rules', 'markers'}:
+        assert result[field] == expected[field]
+    assert result.keys() == expected.keys() | {'checked', 'fresh', 'elapsed_ms'}
+    assert type(result['elapsed_ms']) is int and result['elapsed_ms'] >= 0
     assert metrics['sql'].get('SELECT', 0) < 60
 
 

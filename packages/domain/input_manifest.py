@@ -73,10 +73,11 @@ def project(row, fields):
     return {key: row[key] for key in fields if key in row}
 
 
-def bound_policy_ids(data):
+def bound_policy_ids(data, *, include_seed_lines=True):
     """A revision is meaningful when another input refers to that version."""
     bound = {row['policy_id'] for row in data.get('exceptions') or () if row.get('status') == 'approved'}
-    bound.update(row['policy_id'] for row in data.get('policy_seed_lines') or ())
+    if include_seed_lines:
+        bound.update(row['policy_id'] for row in data.get('policy_seed_lines') or ())
     for key in ('rule_adjustments', 'target_overrides'):
         bound.update(row['policy_id'] for row in data.get('workspace', {}).get(key) or ())
     for fact in data.get('scheduling_facts') or ():

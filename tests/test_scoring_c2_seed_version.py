@@ -205,6 +205,49 @@ def test_native_seed_defaults_convert_with_later_legacy_rules_and_undo_exactly(h
     assert proof['identical'], proof
 
 
+@pytest.mark.parametrize('change', ['unchanged', 'changed_goal', 'changed_seed', 'version_bound'])
+def test_seeded_advisory_recheck_keeps_real_changes_and_independent_revision_pins(h, change):
+    from apps.api.snapshots import snapshot_inputs
+    from apps.api.workspace_baselines import latest, live_safety_inputs, verify
+    from packages.domain.conditions import active_rules
+    from packages.domain.rule_lines import seeded_policies
+
+    with transaction(h.app.state.engine, write=True) as db:
+        typ = db.get(m.AssignmentType, h.seed['type'])
+        typ.definition = TypeDefinition.model_validate({**typ.definition,
+            'lead': {'minimum': 1, 'maximum': 1, 'most_turns': 5, 'most_turns_per': 'month'}}).model_dump(mode='json')
+        scoring_defaults.seed(db, h.seed['department_id'], types=[typ], workload=False)
+    draft = h.workspace()
+    with transaction(h.app.state.engine) as db:
+        workspace = db.get(m.Workspace, draft['id'])
+        frozen = verify(latest(db, workspace.id))
+        current = snapshot_inputs(db, db.get(m.Organisation, h.seed['organisation_id']))
+        saved, = [row for row in frozen['policies'] if row['definition']['rule'].get('id') == 'fair_share']
+        ident, revision = saved['id'], saved['revision']
+        [seed] = [row for row in frozen['policy_seed_lines']
+                  if row['policy_id'] == ident and row['policy_revision'] == revision]
+        [live] = deepcopy(seeded_policies([saved], frozen['policy_seed_lines']))
+        live['revision'] += 2
+        lines = live['definition']['rule']['lines']
+        assert len(lines) == 2 and sum(line['id'] == seed['id'] for line in lines) == 1
+        if change in {'changed_goal', 'changed_seed'}:
+            [line] = [line for line in lines if (line['id'] == seed['id']) == (change == 'changed_seed')]
+            line['numbers']['apply']['level'] = 'high'
+        if change == 'version_bound':
+            current['exceptions'].append({'id': m.uid(), 'policy_id': ident, 'policy_revision': revision,
+                                          'status': 'approved'})
+        current['policies'] = [live if row['id'] == ident else row for row in current['policies']]
+        original = deepcopy((frozen, current))
+        overlay = live_safety_inputs(db, workspace, frozen, current=current, include_mandatory=True)
+        goals = [(row['id'], row['revision'], row['definition']['rule']['metric'], row['definition']['strength'])
+                 for row in active_rules(overlay) if row['kind'] == 'balance_goal']
+        expected_revision = revision + 2 if change == 'unchanged' else revision
+        assert sorted(goals) == [(ident, expected_revision, metric, 'medium') for metric in ('lead_turns', 'workload')]
+        [governed] = [row for row in overlay['_live_safety_staleness']['policies'] if row['id'] == ident]
+        assert governed == live
+        assert (frozen, current) == original
+
+
 def test_department_conversion_still_rejects_authored_native_v2(h):
     native = h.command('coordinator', 'rule.propose', {'catalogue_id': 'people_per_session',
         'catalogue_version': 2, 'lines': [], 'reason': 'An authored native v2 rule is not a C2 default'})['record']

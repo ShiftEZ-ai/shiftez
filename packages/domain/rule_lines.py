@@ -1682,7 +1682,7 @@ def _levels(lines, n, k, broader, entry, slot, sources, keys, groups):
 
 
 def source_key(policy, line):
-    return f"{policy['id']}:{line['id']}"
+    return f"{policy.get('_catalogue_source_id', policy['id'])}:{line['id']}"
 
 
 def source_lines(policy):

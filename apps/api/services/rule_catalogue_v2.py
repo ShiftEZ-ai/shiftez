@@ -12,7 +12,7 @@ from apps.api.auth import require_role
 from apps.api.db import allow_long_idle
 from apps.api.errors import require
 from apps.api.serialization import record, json_value
-from apps.api.snapshots import domain_snapshot, snapshot_hash
+from apps.api.snapshots import domain_snapshot, prepared_snapshot_inputs, snapshot_hash
 from packages.contracts import schemas as s
 from packages.contracts.rule_catalogue import catalogue_counts
 from packages.domain import rule_catalogue_migration as migration
@@ -250,6 +250,11 @@ def _proof(db, actor, candidate, rotas, *, cancelled=None, progress=None):
     from packages.domain.solver_control import Cancelled
     results = []
     included = [workspace for workspace in rotas if workspace.status in {'draft', 'submitted', 'approved'}]
+    if included:
+        inputs = prepared_snapshot_inputs(db, db.get(m.Organisation, actor.organisation_id))
+        # Resolve both views from raw rows. A materialized personal fact or
+        # prior binding must not short-circuit new conversion bindings.
+        converted = migration.after_snapshot(inputs, candidate)
     for index, workspace in enumerate(included):
         if cancelled and cancelled():
             raise Cancelled()
@@ -258,8 +263,11 @@ def _proof(db, actor, candidate, rotas, *, cancelled=None, progress=None):
         # Conversion proof compares the current department representation. Draft
         # evaluation remains baseline-pinned; proof must not mix that frozen view
         # with a later source revision after an undo.
-        before = domain_snapshot(db, workspace, current_scheduling=True)
-        after = migration.after_snapshot(before, candidate)
+        before = domain_snapshot(db, workspace, current_scheduling=True, shared_inputs=inputs)
+        after = domain_snapshot(db, workspace, current_scheduling=True, shared_inputs=converted)
+        # Both proof views concern the same saved rota. Keep its comparison
+        # fingerprint while retaining the projection's own manifest and rules.
+        after['fingerprint'] = before['fingerprint']
         results.append({"workspace_id": workspace.id, **strict_proof(before, after, cancelled=cancelled,
             retirement_cutoff=candidate.get('retirement_cutoff'))})
         if cancelled and cancelled():

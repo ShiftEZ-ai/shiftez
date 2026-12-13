@@ -45,7 +45,9 @@ def policy_name(policy, *, data=None, row=None, person_ids=(), session_ids=(), s
     source_rows = static[1].get(reference['slot'] or '')
     if source_rows is None:
         sources = policy.get('_catalogue_sources') or {}
-        inherited = (sources.get(f"{policy['id']}:{line.get('id')}") or {}).get('inherit') or {}
+        from .rule_lines import source_key as line_key
+        source = sources.get(line_key(policy, line)) if line.get('id') else None
+        inherited = (source or {}).get('inherit') or {}
         contributors = {key for slot in (reference['slot'] or '').split('+')
                         for key in (inherited.get(slot) or {}).get('sources', [])}
         source_rows = static[1][reference['slot'] or ''] = tuple(

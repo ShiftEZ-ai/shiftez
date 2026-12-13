@@ -46,13 +46,13 @@ def _retained_rules(data, retirement_cutoff):
     if not retirement_cutoff:
         return resolved
     from .rule_catalogue_migration import lines_of
-    from .rule_lines import line_validity
+    from .rule_lines import line_validity, source_key
     cutoff = min(str(retirement_cutoff), str(data.get('workspace', {}).get('starts_on') or retirement_cutoff))
     retained = []
     for policy in resolved:
         if '_catalogue_sources' in policy:
             # Catalogue provenance already carries the resolver's effective line and quota dates.
-            source = policy['_catalogue_sources'].get(f"{policy['id']}:{policy['template_line']['id']}")
+            source = policy['_catalogue_sources'].get(source_key(policy, policy['template_line']))
             if source and source.get('ends_on') and str(source['ends_on']) <= cutoff:
                 continue
             policy = {**policy, '_catalogue_sources': {key: value for key, value in policy['_catalogue_sources'].items()

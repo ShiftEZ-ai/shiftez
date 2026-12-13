@@ -83,6 +83,7 @@ def measurement_context(data):
     """Effective dates select the goal for this rota, never truncate the quantity it measures."""
     if legacy_semantics(data) or data.get('_fair_share_measurement'):
         return data
+    from .conditions import _active_policy, concurrent_active_versions, catalogue_source_policy
     from .rule_lines import source_lines
     first, last = rota_dates(data)
     attributed = hasattr(data, '__dict__')
@@ -104,12 +105,21 @@ def measurement_context(data):
         active = (not row.get('starts_on') or str(row['starts_on']) < str(last)) and (
             not row.get('ends_on') or str(row['ends_on']) > str(first))
         return {**row, 'starts_on': None if active else str(last), 'ends_on': None if active else str(last)}
+    versioned, registries = None, {}
     for policy in data['policies']:
         rule = policy['definition']['rule']
-        if rule['kind'] == 'balance_goal' or rule.get('id') == 'fair_share':
-            sources = (source_lines(policy) if rule['kind'] == 'catalogue'
-                       else policy.get('_catalogue_sources', {}))
-            policy = {**measured(policy), '_catalogue_sources': {k: measured(v) for k, v in sources.items()}}
+        if rule['kind'] == 'catalogue' and rule.get('id') == 'fair_share' and _active_policy(policy):
+            if versioned is None:
+                versioned = concurrent_active_versions(data['policies'])
+            policy = catalogue_source_policy(policy, versioned)
+            sources = {k: measured(v) for k, v in source_lines(policy).items()}
+            policy = {**measured(policy), '_catalogue_sources': sources}
+        elif rule['kind'] == 'balance_goal':
+            # Expanded copies share one registry. Preserve that sharing in the measured view.
+            sources = policy.get('_catalogue_sources')
+            if id(sources) not in registries:
+                registries[id(sources)] = {k: measured(v) for k, v in (sources or {}).items()}
+            policy = {**measured(policy), '_catalogue_sources': registries[id(sources)]}
         policies.append(policy)
     patch = {'policies': policies, '_fair_share_measurement': True, '_line_index_cache': {},
              '_scope_interval_cache': {}, '_policy_applies_cache': {}}

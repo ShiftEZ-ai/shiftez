@@ -197,6 +197,20 @@ def test_another_persons_assign_reaches_the_watcher_from_its_pulse_with_no_rota_
         expect(chips).to_have_attribute('data-person', person)
         expect(chips).to_have_attribute('data-assignment', assigned['id'])
         no_refetch(sent, at, 'Remote Assign')
+        assert not {'undo_edit', 'undo_change_id', 'last_edited_by'} & change['workspace'].keys()
+        # The same account in another tab owns this edit. Its new Undo target comes with the jobs read.
+        undo = page.locator('.planner-bar [data-undo-edit]')
+        label = re.escape(edited['undo_edit']['label'])
+        expect(undo).to_have_accessible_name(re.compile(r'^Undo last edit, You ' + label + ' · '))
+        expect(undo).to_be_enabled()
+        expect(undo).to_have_attribute('aria-keyshortcuts', 'Control+Z Meta+Z')
+        no_refetch(sent, at, 'Remote Assign and Undo availability')
+        assert [p for m, p in sent.since(at) if m == 'GET' and urlsplit(p).path == '/api/jobs'] == [
+            f"/api/jobs?workspace_id={w['id']}&undo_revision={base + 1}"]
+        # Moving off the clicked checkbox onto the new chip really does need this revision's map.
+        with page.expect_response(lambda r: urlsplit(r.url).path == f"/api/workspaces/{w['id']}/rule-map") as mapped:
+            chips.hover()
+        assert mapped.value.ok, mapped.value.status
         if checking:
             wait_held(page, replies, count=len(checking))
             for route, reply in replies:

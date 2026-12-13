@@ -3,7 +3,7 @@ import {sidePanel,panelResizeButton} from './side_panel.js';
 /* Rules in context on the schedule: what applies to whatever you point at, which rule wins, where something deviates
  * from the general rule, and a highlight of everything one rule applies to. The server decides every match
  * (GET /api/workspaces/{id}/rule-map, the same evaluator the checks use); this file only maps ids to the screen. */
-import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,note,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt} from './dom.js';
+import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,note,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt} from './dom.js';
 import {availabilityPanel} from './rota_availability.js';
 import {personLink,fullNameOf} from './person_label.js';
 import {rotaSentences,unexplainedLine,type ExplainedRule,type Conflict} from './rules_explained.js';
@@ -1156,7 +1156,14 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   // schedule), not on every open: opening a view does not wait for it.
   // Closures here share one scope with load(), whose callback waits on the network: naming mainCol in any of them would
   // keep this render's view (and everything its listeners reach) alive until a slow rule-map answer arrives.
-  const need=(e:Event)=>{const at=e.currentTarget as HTMLElement;at.removeEventListener('pointerover',need);at.removeEventListener('focusin',need);void load();};
+  const need=(e:Event)=>{
+    const at=e.currentTarget as HTMLElement;
+    // A redraw under a click fires pointerover even though the hover card stays closed.
+    // Keep listening for movement within the same cell as well as a new hover or keyboard focus.
+    if(e instanceof PointerEvent&&e.pointerType==='mouse'&&restingHover(e)){at.addEventListener('pointermove',need);return;}
+    at.removeEventListener('pointerover',need);at.removeEventListener('pointermove',need);at.removeEventListener('focusin',need);
+    void load();
+  };
   if(pendingPanel?.rota===data.workspace.id){const p=pendingPanel;pendingPanel=null;openRotaRules('rules',p.rule);}
   if(lock||pending||pinned||ready())void load();
   else{mainCol.addEventListener('pointerover',need);mainCol.addEventListener('focusin',need);}

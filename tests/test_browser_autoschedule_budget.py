@@ -280,7 +280,7 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         assert {(first['id'], 'job.continue', 'Continue the synthetic prepared attempt'),
                 (resumed['id'], 'job.add_time', 'Allow four more search minutes'),
                 (resumed['id'], 'job.add_time', 'Use the remaining search minute'),
-                (resumed['id'], 'job.stop_keep_best', 'Keep all prepared work')} <= events
+                (resumed['id'], 'job.stop_keep_best', 'Keep all prepared work')}.issubset(events)
     finally:
         context.close()
 

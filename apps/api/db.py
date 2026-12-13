@@ -468,7 +468,7 @@ def _role_input_organisations(session, organisation_ids):
 def stamp_snapshot_inputs(session, _flush_context, _instances):
     """Every registry mutation stamps unless all changed attributes are excluded."""
     from . import models as m
-    from .snapshots import snapshot_input_specs
+    from .snapshots import TRACKED_DEPARTMENT_SETTING_EXCLUSIONS, snapshot_input_specs
     from sqlalchemy.orm.attributes import NO_VALUE
     specs = {spec.model: (spec.category, spec.exclusions) for spec in snapshot_input_specs()}
     general, availability, audience, related = set(), set(), set(), {}
@@ -494,7 +494,10 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
         if row in session.dirty and row not in session.deleted:
             changed = [attribute.key for attribute in state.attrs
                        for old in (attribute.history.deleted[-1] if attribute.history.deleted else NO_VALUE,)
-                       if attribute.history.has_changes() and (
+                       if attribute.history.has_changes()
+                       and not (isinstance(row, m.Department) and old is not NO_VALUE and attribute.history.added
+                                and attribute.key in TRACKED_DEPARTMENT_SETTING_EXCLUSIONS)
+                       and (
                            _snapshot_attribute_changes(row, attribute.key, old, getattr(row, attribute.key), exclusions)
                            or _wish_reservation_changes(row, attribute.key, old, getattr(row, attribute.key)))]
             if (not changed or _unread_status_change(session, row, changed)

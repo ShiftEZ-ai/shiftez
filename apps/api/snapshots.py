@@ -61,6 +61,15 @@ class SnapshotInputSpec(NamedTuple):
     baseline: SnapshotInputBaseline
 
 
+# These department edits are display or workflow settings. Only before_flush
+# can prove their complete attribute history. Statement DML uses its own policy.
+TRACKED_DEPARTMENT_SETTING_EXCLUSIONS = frozenset({
+    'swap_offer_window_days', 'swap_open_offer_cap', 'swap_kinds_allowed', 'swap_open_offers',
+    'swap_review_route_id', 'swap_auto_prepare', 'swap_auto_publish',
+    'policy_retire_approvals_required', 'display_settings',
+})
+
+
 # One registry owns the tables that can change a prepared snapshot's inputs.
 # ``shape`` describes how the row is projected by ``_snapshot_inputs``; rows
 # with ``shape=None`` are read by the live domain-snapshot stages below.

@@ -511,15 +511,26 @@ def test_score_check_cp_sat_worker_completes_and_apply_accepts(h, cp_sat_engine)
 
 
 def test_real_cp_sat_worker_apply_and_persisted_benchmark_journey(h, cp_sat_engine):
+    _real_cp_sat_worker_apply_and_persisted_benchmark(h, change_after_import=False)
+
+
+def test_real_benchmark_remains_matched_when_only_search_timing_changes(h, cp_sat_engine):
+    _real_cp_sat_worker_apply_and_persisted_benchmark(h, change_after_import=True)
+
+
+def _real_cp_sat_worker_apply_and_persisted_benchmark(h, *, change_after_import):
     from importlib.metadata import version
     from apps.worker.main import process_one
     from packages.domain.solver_rules import COMPILER_VERSION
 
+    if change_after_import:
+        source = imported(h)
     with transaction(h.app.state.engine, write=True) as db:
         department = db.get(m.Department, h.seed['department_id'])
         department.generation_defaults = {**(department.generation_defaults or {}),
             'search_minutes': 1, 'stop_without_improvement_seconds': 1}
-    source = imported(h)
+    if not change_after_import:
+        source = imported(h)
     with transaction(h.app.state.engine) as db:
         source_before = snapshots.workspace_content(db, db.get(m.Workspace, source['id']))
         validation_before = copy.deepcopy(db.get(m.Workspace, source['id']).validation)
@@ -554,6 +565,39 @@ def test_real_cp_sat_worker_apply_and_persisted_benchmark_journey(h, cp_sat_engi
     assert all(person['person_id'] in h.seed['people'] and person['start'] == automatic[0]['start']
                and person['end'] == automatic[0]['end'] for person in people)
     assert all(row['available_eligible'] >= row['required'] for row in applied['validation']['coverage'])
+    source_data, auto_data = h.snapshot(source), h.snapshot(auto)
+    def timings(snapshot):
+        options = s.GenerationOptions.model_validate(snapshot.get('generation_options') or {})
+        return options.search_minutes, options.stop_without_improvement_seconds
+
+    assert timings(source_data) == ((5, 10) if change_after_import else (1, 1))
+    assert timings(auto_data) == (1, 1)
+    assert benchmark._common_inputs(source_data) == benchmark._common_inputs(auto_data)
+
+    def counts():
+        with transaction(h.app.state.engine) as db:
+            return tuple(db.scalar(select(func.count()).select_from(model))
+                         for model in (m.Workspace, m.Job, m.BenchmarkResult))
+
+    before = counts()
+    writes = []
+    def record_write(_connection, _cursor, statement, *_args):
+        if statement.lstrip().split()[0].upper() in {'INSERT', 'UPDATE', 'DELETE', 'REPLACE'}:
+            writes.append(statement)
+
+    reader = h.client('auditor')
+    event.listen(h.app.state.engine, 'before_cursor_execute', record_write)
+    try:
+        response = reader.get('/api/benchmark?workspace=' + source['id'])
+    finally:
+        event.remove(h.app.state.engine, 'before_cursor_execute', record_write)
+    assert response.status_code == 200
+    assert [side['workspace_id'] for side in response.json()['sides']] == [source['id'], auto['id']]
+    assert writes == []
+    duplicate = h.command('coordinator', 'score_check.auto', {'workspace_id': source['id']},
+                          revision=source['revision'], status=409)['error']
+    assert duplicate['code'] == 'BENCHMARK_AUTO_EXISTS' and duplicate['details']['workspace_id'] == auto['id']
+    assert counts() == before
     persisted = h.command('coordinator', 'score_check.benchmark',
         {'workspace_ids': [source['id'], auto['id']]})['benchmark']
     canonical = h.get('auditor', '/api/benchmark?workspace=' + source['id'])
@@ -576,3 +620,76 @@ def test_real_cp_sat_worker_apply_and_persisted_benchmark_journey(h, cp_sat_engi
         assert db.scalar(select(func.count()).select_from(m.AiCall)) == 0
     history = h.get('auditor', '/api/benchmarks?starts_on=2026-10-04&ends_on=2026-10-11')['benchmarks']
     assert [report['id'] for report in history] == [persisted['id']]
+
+
+def test_benchmark_matching_preserves_all_other_inputs(h):
+    from tests.governance_support import second_department
+
+    foreign = second_department(h)
+    original = h.snapshot(imported(h))
+    expected = copy.deepcopy(original)
+    matching = benchmark._common_inputs(original)
+    department_id = original['department']['id']
+    timing = {'search_minutes', 'stop_without_improvement_seconds'}
+    for group in ('generation_options', 'department', 'departments'):
+        for field in s.GenerationOptions.model_fields:
+            candidate = copy.deepcopy(original)
+            if group == 'generation_options':
+                values = candidate[group]
+            else:
+                department = candidate[group] if group == 'department' else candidate[group][department_id]
+                values = department['generation_defaults'] = dict(department.get('generation_defaults') or {})
+            values[field] = {'search_minutes': 5, 'stop_without_improvement_seconds': 10,
+                             'on_conflict': 'continue_flagged'}.get(field, 'Synthetic distinct value')
+            before = copy.deepcopy(candidate)
+            assert (benchmark._common_inputs(candidate) == matching) == (field in timing), (group, field)
+            assert candidate == before
+    other = copy.deepcopy(original)
+    other['departments'][foreign]['generation_defaults'] = {'search_minutes': 5}
+    assert benchmark._common_inputs(other) != matching
+    for field in ('generation_options', 'department', 'departments'):
+        missing = {key: value for key, value in original.items() if key != field}
+        assert benchmark._common_inputs(missing) != matching
+    assert original == expected
+
+
+@pytest.mark.parametrize('private_side', ['import', 'auto'])
+def test_timing_only_benchmark_match_keeps_private_and_foreign_access(h, cp_sat_engine, private_side):
+    from tests.governance_support import identity, second_department
+    from tests.test_planning_groups_drafts import private
+
+    identity(h, 'other-reader', ['coordinator'])
+    foreign = second_department(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, foreign).score_check_enabled = True
+
+    def draft(origin):
+        row = private(h) if origin == private_side else h.workspace('Synthetic benchmark ' + origin)
+        row = h.shift(row)['workspace']
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Workspace, row['id']).origin = origin
+        return row
+
+    source = draft('import')
+    with transaction(h.app.state.engine, write=True) as db:
+        department = db.get(m.Department, h.seed['department_id'])
+        department.generation_defaults = {**(department.generation_defaults or {}),
+            'search_minutes': 1, 'stop_without_improvement_seconds': 1}
+    auto = draft('auto')
+    ids = [source['id'], auto['id']]
+    path = '/api/benchmark?workspace=' + source['id']
+    with transaction(h.app.state.engine) as db:
+        before_jobs = db.scalar(select(func.count()).select_from(m.Job))
+    assert [row['workspace_id'] for row in h.get('coordinator', path)['sides']] == ids
+    h.get('separate-admin', path, status=404)
+    h.command('separate-admin', 'score_check.benchmark', {'workspace_ids': ids}, status=404)
+    h.command('other-reader', 'score_check.benchmark', {'workspace_ids': ids}, status=404)
+    if private_side == 'import':
+        h.get('other-reader', path, status=404)
+        h.command('other-reader', 'score_check.auto', {'workspace_id': source['id']},
+                  revision=source['revision'], status=404)
+    else:
+        visible = h.get('other-reader', path)
+        assert [row['workspace_id'] for row in visible['sides']] == [source['id']]
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(func.count()).select_from(m.Job)) == before_jobs

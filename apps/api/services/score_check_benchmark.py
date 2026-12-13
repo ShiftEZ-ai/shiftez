@@ -162,6 +162,23 @@ def _common_inputs(data):
     context = {key: value for key, value in data.items()
                if not key.startswith('_') and key not in ('workspace', 'baseline', 'fingerprint', 'input_manifest',
                                                            'focus_ids', 'shifts', 'score_baseline', 'place_capacity')}
+    # Search duration changes the time spent, while conflict handling can change the result.
+    timing_fields = {'search_minutes', 'stop_without_improvement_seconds'}
+
+    def without_timings(row, key):
+        value = row.get(key)
+        if not isinstance(value, dict):
+            return row
+        return {**row, key: {name: item for name, item in value.items() if name not in timing_fields}}
+
+    context = without_timings(context, 'generation_options')
+    department = context.get('department')
+    if isinstance(department, dict):
+        context['department'] = without_timings(department, 'generation_defaults')
+        ident = department.get('id')
+        departments = context.get('departments')
+        if ident is not None and isinstance(departments, dict) and isinstance(departments.get(ident), dict):
+            context['departments'] = {**departments, ident: without_timings(departments[ident], 'generation_defaults')}
     # A manual rota and one with an unrestricted Apply receipt use the same scoring audience.
     if context.get('applied_planning_population') is None:
         context.pop('applied_planning_population', None)

@@ -21,7 +21,7 @@ from packages.domain.conditions import SAFETY_SCOPE_DEFINITIONS, active_rules, s
 from packages.domain.generation_scope import selected_session_ids
 from packages.domain.input_manifest import (bound_policy_ids, catalogue_overlay_input, draft_covered_slots,
                                             multiple_versions, policy_input)
-from packages.domain.rule_lines import fact_policy
+from packages.domain.rule_lines import fact_policy, seeded_policies
 from packages.domain.time import aware
 from packages.domain.validation import TYPE_LABEL_FIELDS, ancestor_ids
 
@@ -348,14 +348,17 @@ def _catalogue_ancestors(row, current_by_id):
             pending.extend(predecessors(old))
 
 
-def _draft_rechecks(frozen, current, live, bound_ids):
+def _draft_rechecks(frozen, current, live, bound_ids, *, saved_seeds, live_seeds, independent_ids):
     """Drafts retain captured objectives. Only new mandatory obligations come from live mixed rules."""
     captured = {p["id"]: p for p in frozen if p["status"] == "active" and p.get("active", True)}
     by_id = {p["id"]: p for p in current}
-    bound_ids = bound_ids | {ident for p in chain(frozen, current)
-                             for ident in p["definition"].get("overrides") or ()}
+    independent_ids = independent_ids | {ident for p in chain(frozen, current)
+                                         for ident in p["definition"].get("overrides") or ()}
+    bound_ids = bound_ids | independent_ids
+    seeded_saved = {row["id"]: row for row in seeded_policies(captured.values(), saved_seeds)} if saved_seeds else captured
+    seeded_live = seeded_policies(live, live_seeds) if live_seeds else live
     retained, rechecks = set(), []
-    for policy in live:
+    for policy, live_comparison in zip(live, seeded_live, strict=True):
         rule = policy["definition"]["rule"]
         if rule["kind"] in ("catalogue", "block_quota"):
             saved = captured.get(policy["id"])
@@ -364,7 +367,17 @@ def _draft_rechecks(frozen, current, live, bound_ids):
                               if key in captured and captured[key]["definition"]["rule"].get("catalogue_version", 1)
                               == rule.get("catalogue_version", 1)), None)
             bound = policy["id"] in bound_ids or (saved is not None and saved["id"] in bound_ids)
-            covered = draft_covered_slots(saved, policy, bound=bound)
+            saved_comparison = seeded_saved.get(saved["id"]) if saved is not None else None
+            # A seed pinned to the capture has done its job once its exact line
+            # is stored on the restored source. Keep every other revision pin.
+            materialized_seed = (saved is not None and saved["id"] == policy["id"]
+                                 and saved_comparison is not saved and live_comparison is policy
+                                 and saved_comparison["definition"]["rule"] == rule
+                                 and policy["id"] not in independent_ids)
+            if materialized_seed:
+                covered = draft_covered_slots(saved_comparison, live_comparison, bound=False)
+            else:
+                covered = draft_covered_slots(saved, policy, bound=bound)
             if covered is not None:
                 if saved is not None:
                     retained.add(saved["id"])
@@ -963,6 +976,128 @@ def _draft_catalogue_limits(key, row, before, live):
     return row
 
 
+def _destination_referenced(workspace, current, target_ids):
+    # The captured source cannot stand in for an independently named destination.
+    references = chain(current.get("exceptions") or (), current.get("policy_seed_lines") or (),
+                       workspace.rule_adjustments or (), workspace.target_overrides or ())
+    if any(row["policy_id"] in target_ids for row in references):
+        return True
+
+    def references_target(line):
+        pins = (line.get("source_bindings") or {}).values()
+        settings = (line.get("settings") or {}).values()
+        return (any(pin.get("policy_id") in target_ids for pin in pins)
+                or any(target_ids.intersection(rule.get("required_policy_ids") or ()) for rule in settings))
+
+    for fact in current.get("scheduling_facts", ()):
+        if fact.get("status") != "active" or not fact.get("on", True):
+            continue
+        data = fact["data"]
+        if (data.get("goal_ref") or {}).get("policy_id") in target_ids or references_target(data.get("line") or {}):
+            return True
+    for policy in current["policies"]:
+        if policy["id"] in target_ids or policy["status"] != "active" or not policy.get("active", True):
+            continue
+        definition = policy["definition"]
+        rule = definition["rule"]
+        if (target_ids.intersection(definition.get("overrides") or ())
+                or target_ids.intersection(rule.get("required_policy_ids") or ())
+                or references_target(rule) or any(map(references_target, rule.get("lines") or ()))):
+            return True
+    return False
+
+
+def _equivalent_conversion(db, workspace, input_revision, frozen, current):
+    """Unverifiable historical evidence leaves the ordinary overlay intact."""
+    if not current.get("source_bindings"):
+        return None
+    try:
+        return _match_conversion(db, workspace, input_revision, frozen, current)
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        # Only the optional proof can fail here. Active rule validation runs before this comparison.
+        return None
+
+
+def _match_conversion(db, workspace, input_revision, frozen, current):
+    from .services.rule_catalogue_v2 import activation_payload, approved_receipt
+    from packages.domain.rule_catalogue_migration import source_manifest_entry
+    from packages.domain.rule_migration_proof import same_expanded
+
+    department_id = workspace.department_id
+
+    def local(binding):
+        return binding["source"]["department_id"] == department_id
+
+    bindings = [b for b in current["source_bindings"] if local(b)]
+    if not bindings or any(map(local, frozen.get("source_bindings", ()))):
+        return None
+    receipt = approved_receipt(db, department_id, input_revision)
+    if receipt is None:
+        return None
+    plan = receipt.plan
+    if (plan.get("version") != 2 or plan.get("department_id") != department_id
+            or plan.get("scheduling_facts") != [] or plan.get("blocked") != []
+            or not isinstance(plan.get("targets"), list) or not plan["targets"]):
+        return None
+
+    target_lines = set()
+    for binding in bindings:
+        order = binding.get("source_order")
+        if (type(order) is not int or order < 0 or not isinstance(binding.get("destinations"), list)
+                or not binding["destinations"]):
+            return None
+        for dest in binding["destinations"]:
+            if dest.get("kind") != "policy" or not dest.get("id") or not dest.get("line_id"):
+                return None
+            link = dest["id"], dest["line_id"]
+            if link in target_lines:
+                return None
+            target_lines.add(link)
+    target_ids = {ident for ident, _ in target_lines}
+    if (sorted(bindings, key=lambda b: b["source_order"]) != plan.get("bindings")
+            or len(target_ids) != len(plan["targets"]) or _destination_referenced(workspace, current, target_ids)):
+        return None
+
+    # Activation carries seed lines into the retired row and advances its revision.
+    # Compare each full captured source to both the approved manifest and the retired version.
+    manifest = {entry["id"]: entry for entry in plan["source_manifest"]}
+    source_ids = {b["source_policy_id"] for b in bindings}
+    sources = [p for p in frozen["policies"] if p["id"] in source_ids and p["department_id"] == department_id]
+    live = {p["id"]: p for p in current["policies"]}
+    if (len(manifest) != len(plan["source_manifest"]) or len(live) != len(current["policies"])
+            or len(sources) != len(bindings) or {p["id"] for p in sources} != source_ids):
+        return None
+    sources = seeded_policies(sources, frozen.get("policy_seed_lines", ()))
+    for source in sources:
+        if (source["status"] != "active" or not source["active"] or s.safety_rule(source["definition"])
+                or manifest.get(source["id"]) != source_manifest_entry(source)
+                or live.get(source["id"]) != {**source, "status": "retired", "active": False,
+                                              "revision": source["revision"] + 1}):
+            return None
+    targets = []
+    for target in plan["targets"]:
+        if (not isinstance(target.get("row"), dict) or not isinstance(target.get("payload"), dict)
+                or not isinstance(target["payload"].get("definition"), dict)):
+            return None
+        row = live.get(target["row"].get("id"))
+        if (not row or row["department_id"] != department_id or row["status"] != "active" or row["revision"] != 1
+                or row["kind"] != "catalogue" or row.get("created_by") != receipt.proposed_by
+                or row.get("approved_by") != receipt.approved_by or s.safety_rule(row["definition"])
+                or _zero_limit_policy(row) is not None
+                or any(row.get(k) != v for k, v in activation_payload(target).items())):
+            return None
+        for line in row["definition"]["rule"]["lines"]:
+            link = row["id"], line["id"]
+            if link not in target_lines:
+                return None
+            target_lines.remove(link)
+        targets.append(row)
+    after = {"policies": targets, "source_bindings": bindings, "policy_seed_lines": current.get("policy_seed_lines", ())}
+    if target_lines or not same_expanded({"policies": sources}, after):
+        return None
+    return sources, target_ids
+
+
 def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, current=None, include_mandatory=False,
                        current_mandatory=False, validity_baseline=None, policies_captured=True,
                        operational=False, prospective_policies=None, prospective_facts=None):
@@ -1022,18 +1157,40 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     if prospective_policies:
         current_policies = list(({row["id"]: row for row in current_policies} | prospective_policies).values())
     current_policies = checked_policy_shapes(current_policies)
+    live_rows = current["policies"]
+    check_conversion = policies_captured and not current_mandatory and not prospective_policies and not prospective_facts
+    if check_conversion:
+        conversion = _equivalent_conversion(db, workspace, organisation.input_revision, frozen, current)
+        if conversion:
+            sources, targets = conversion
+            # The captured rows already bind. Do not materialize their destinations a second time.
+            current_policies = [p for p in current_policies if p["id"] not in targets]
+            replaced = targets | {p["id"] for p in sources}
+            live_rows = sources + [p for p in live_rows if p["id"] not in replaced]
     active_current_policies = [policy for policy in current_policies
                                if policy.get("status") == "active" and policy.get("active", True)]
     current_safety_ids = {policy["id"] for policy in active_current_policies
                           if s.safety_rule(policy.get("definition") or {})}
     current_by_id = {policy["id"]: policy for policy in active_current_policies}
     concurrent_live_ids = multiple_versions(active_current_policies)
-    bound_ids = (multiple_versions(frozen_policies) | concurrent_live_ids
-                 | bound_policy_ids(frozen) | bound_policy_ids(current))
-    bound_ids.update(row["policy_id"] for row in chain(workspace.rule_adjustments or (), workspace.target_overrides or ()))
+    saved_seeds = result.get("policy_seed_lines") or []
+    live_seeds = current.get("policy_seed_lines") or []
+    independent_ids = (multiple_versions(frozen_policies) | concurrent_live_ids
+                       | bound_policy_ids(frozen, include_seed_lines=False)
+                       | bound_policy_ids(current, include_seed_lines=False))
+    independent_ids.update(row["policy_id"]
+                           for row in chain(workspace.rule_adjustments or (), workspace.target_overrides or ()))
     for binding in chain(frozen.get("source_bindings", ()), current.get("source_bindings", ())):
-        bound_ids.add(binding["source_policy_id"])
-        bound_ids.update(dest["id"] for dest in binding["destinations"])
+        if (not isinstance(binding, dict) or not isinstance(binding.get("source_policy_id"), str)
+                or not isinstance(binding.get("destinations"), list)
+                or any(not isinstance(dest, dict) or not isinstance(dest.get("id"), str)
+                       for dest in binding["destinations"])):
+            # An incomplete historical binding cannot establish that a revision is unbound.
+            independent_ids.update(policy["id"] for policy in chain(frozen_policies, active_current_policies))
+            break
+        independent_ids.add(binding["source_policy_id"])
+        independent_ids.update(dest["id"] for dest in binding["destinations"])
+    bound_ids = independent_ids | {seed["policy_id"] for seed in chain(saved_seeds, live_seeds)}
     # checked_policy_shapes may return the original list from the stored snapshot.
     frozen_policies = list(frozen_policies)
     equivalent = set()
@@ -1112,7 +1269,8 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     retained_objectives = set()
     if policies_captured and not current_mandatory and live_policies:
         live_policies, retained_objectives = _draft_rechecks(
-            frozen_policies, current_policies, live_policies, bound_ids)
+            frozen_policies, current_policies, live_policies, bound_ids,
+            saved_seeds=saved_seeds, live_seeds=live_seeds, independent_ids=independent_ids)
     if include_mandatory and not current_mandatory:
         filtered = [(policy, policy if policy["id"] in current_safety_ids else _mandatory_recheck_policy(policy))
                     for policy in live_policies]
@@ -1248,10 +1406,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
             else:
                 grouped_rows.append(policy)
         merged.extend(grouped_rows)
-    from packages.domain.rule_lines import seeded_policies
     # Make migration defaults available to the zero projection without changing safety merging.
-    saved_seeds = result.get("policy_seed_lines") or []
-    live_seeds = current.get("policy_seed_lines") or []
     if current_mandatory:
         # Immutable seed defaults are ordinary goals or counts. They must not put a captured
         # non-safety number back into a projection after its policy revision was superseded.
@@ -1292,8 +1447,15 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     result["people"] = {ident: dict(row) for ident, row in (current.get("people") or {}).items()}
     result["_live_safety_staleness"] = {
         key: sorted_rows(current.get(key, []))
-        for key in ("policies", "exceptions", "grants", "availability", "scheduling_facts")
+        for key in ("exceptions", "grants", "availability", "scheduling_facts")
     }
+    if check_conversion and live_seeds:
+        # A saved and a converted source must carry the same seed lines. Keep
+        # inactive evidence even when a historical definition cannot be expanded.
+        valid = checked_policy_shapes(live_rows)
+        valid_ids = {id(row) for row in valid}
+        live_rows = seeded_policies(valid, live_seeds) + [row for row in live_rows if id(row) not in valid_ids]
+    result["_live_safety_staleness"]["policies"] = sorted_rows(live_rows)
     result["_live_safety_departments"] = sorted_rows(current.get("departments", []))
     return result
 

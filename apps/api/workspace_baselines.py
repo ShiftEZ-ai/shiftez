@@ -963,6 +963,128 @@ def _draft_catalogue_limits(key, row, before, live):
     return row
 
 
+def _destination_referenced(workspace, current, target_ids):
+    # The captured source cannot stand in for an independently named destination.
+    references = chain(current.get("exceptions") or (), current.get("policy_seed_lines") or (),
+                       workspace.rule_adjustments or (), workspace.target_overrides or ())
+    if any(row["policy_id"] in target_ids for row in references):
+        return True
+
+    def references_target(line):
+        pins = (line.get("source_bindings") or {}).values()
+        settings = (line.get("settings") or {}).values()
+        return (any(pin.get("policy_id") in target_ids for pin in pins)
+                or any(target_ids.intersection(rule.get("required_policy_ids") or ()) for rule in settings))
+
+    for fact in current.get("scheduling_facts", ()):
+        if fact.get("status") != "active" or not fact.get("on", True):
+            continue
+        data = fact["data"]
+        if (data.get("goal_ref") or {}).get("policy_id") in target_ids or references_target(data.get("line") or {}):
+            return True
+    for policy in current["policies"]:
+        if policy["id"] in target_ids or policy["status"] != "active" or not policy.get("active", True):
+            continue
+        definition = policy["definition"]
+        rule = definition["rule"]
+        if (target_ids.intersection(definition.get("overrides") or ())
+                or target_ids.intersection(rule.get("required_policy_ids") or ())
+                or references_target(rule) or any(map(references_target, rule.get("lines") or ()))):
+            return True
+    return False
+
+
+def _equivalent_conversion(db, workspace, input_revision, frozen, current):
+    """Unverifiable historical evidence leaves the ordinary overlay intact."""
+    if not current.get("source_bindings"):
+        return None
+    try:
+        return _match_conversion(db, workspace, input_revision, frozen, current)
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        # Only the optional proof can fail here. Active rule validation runs before this comparison.
+        return None
+
+
+def _match_conversion(db, workspace, input_revision, frozen, current):
+    from .services.rule_catalogue_v2 import activation_payload, approved_receipt
+    from packages.domain.rule_catalogue_migration import source_manifest_entry
+    from packages.domain.rule_migration_proof import same_expanded
+
+    department_id = workspace.department_id
+
+    def local(binding):
+        return binding["source"]["department_id"] == department_id
+
+    bindings = [b for b in current["source_bindings"] if local(b)]
+    if not bindings or any(map(local, frozen.get("source_bindings", ()))):
+        return None
+    receipt = approved_receipt(db, department_id, input_revision)
+    if receipt is None:
+        return None
+    plan = receipt.plan
+    if (plan.get("version") != 2 or plan.get("department_id") != department_id
+            or plan.get("scheduling_facts") != [] or plan.get("blocked") != []
+            or not isinstance(plan.get("targets"), list) or not plan["targets"]):
+        return None
+
+    target_lines = set()
+    for binding in bindings:
+        order = binding.get("source_order")
+        if (type(order) is not int or order < 0 or not isinstance(binding.get("destinations"), list)
+                or not binding["destinations"]):
+            return None
+        for dest in binding["destinations"]:
+            if dest.get("kind") != "policy" or not dest.get("id") or not dest.get("line_id"):
+                return None
+            link = dest["id"], dest["line_id"]
+            if link in target_lines:
+                return None
+            target_lines.add(link)
+    target_ids = {ident for ident, _ in target_lines}
+    if (sorted(bindings, key=lambda b: b["source_order"]) != plan.get("bindings")
+            or len(target_ids) != len(plan["targets"]) or _destination_referenced(workspace, current, target_ids)):
+        return None
+
+    # Activation carries seed lines into the retired row and advances its revision.
+    # Compare each full captured source to both the approved manifest and the retired version.
+    manifest = {entry["id"]: entry for entry in plan["source_manifest"]}
+    source_ids = {b["source_policy_id"] for b in bindings}
+    sources = [p for p in frozen["policies"] if p["id"] in source_ids and p["department_id"] == department_id]
+    live = {p["id"]: p for p in current["policies"]}
+    if (len(manifest) != len(plan["source_manifest"]) or len(live) != len(current["policies"])
+            or len(sources) != len(bindings) or {p["id"] for p in sources} != source_ids):
+        return None
+    sources = seeded_policies(sources, frozen.get("policy_seed_lines", ()))
+    for source in sources:
+        if (source["status"] != "active" or not source["active"] or s.safety_rule(source["definition"])
+                or manifest.get(source["id"]) != source_manifest_entry(source)
+                or live.get(source["id"]) != {**source, "status": "retired", "active": False,
+                                              "revision": source["revision"] + 1}):
+            return None
+    targets = []
+    for target in plan["targets"]:
+        if (not isinstance(target.get("row"), dict) or not isinstance(target.get("payload"), dict)
+                or not isinstance(target["payload"].get("definition"), dict)):
+            return None
+        row = live.get(target["row"].get("id"))
+        if (not row or row["department_id"] != department_id or row["status"] != "active" or row["revision"] != 1
+                or row["kind"] != "catalogue" or row.get("created_by") != receipt.proposed_by
+                or row.get("approved_by") != receipt.approved_by or s.safety_rule(row["definition"])
+                or _zero_limit_policy(row) is not None
+                or any(row.get(k) != v for k, v in activation_payload(target).items())):
+            return None
+        for line in row["definition"]["rule"]["lines"]:
+            link = row["id"], line["id"]
+            if link not in target_lines:
+                return None
+            target_lines.remove(link)
+        targets.append(row)
+    after = {"policies": targets, "source_bindings": bindings, "policy_seed_lines": current.get("policy_seed_lines", ())}
+    if target_lines or not same_expanded({"policies": sources}, after):
+        return None
+    return sources, target_ids
+
+
 def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, current=None, include_mandatory=False,
                        current_mandatory=False, validity_baseline=None, policies_captured=True,
                        operational=False, prospective_policies=None, prospective_facts=None):
@@ -1022,6 +1144,16 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     if prospective_policies:
         current_policies = list(({row["id"]: row for row in current_policies} | prospective_policies).values())
     current_policies = checked_policy_shapes(current_policies)
+    live_rows = current["policies"]
+    check_conversion = policies_captured and not current_mandatory and not prospective_policies and not prospective_facts
+    if check_conversion:
+        conversion = _equivalent_conversion(db, workspace, organisation.input_revision, frozen, current)
+        if conversion:
+            sources, targets = conversion
+            # The captured rows already bind. Do not materialize their destinations a second time.
+            current_policies = [p for p in current_policies if p["id"] not in targets]
+            replaced = targets | {p["id"] for p in sources}
+            live_rows = sources + [p for p in live_rows if p["id"] not in replaced]
     active_current_policies = [policy for policy in current_policies
                                if policy.get("status") == "active" and policy.get("active", True)]
     current_safety_ids = {policy["id"] for policy in active_current_policies
@@ -1032,6 +1164,13 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                  | bound_policy_ids(frozen) | bound_policy_ids(current))
     bound_ids.update(row["policy_id"] for row in chain(workspace.rule_adjustments or (), workspace.target_overrides or ()))
     for binding in chain(frozen.get("source_bindings", ()), current.get("source_bindings", ())):
+        if (not isinstance(binding, dict) or not isinstance(binding.get("source_policy_id"), str)
+                or not isinstance(binding.get("destinations"), list)
+                or any(not isinstance(dest, dict) or not isinstance(dest.get("id"), str)
+                       for dest in binding["destinations"])):
+            # An incomplete historical binding cannot establish that a revision is unbound.
+            bound_ids.update(policy["id"] for policy in chain(frozen_policies, active_current_policies))
+            break
         bound_ids.add(binding["source_policy_id"])
         bound_ids.update(dest["id"] for dest in binding["destinations"])
     # checked_policy_shapes may return the original list from the stored snapshot.
@@ -1292,8 +1431,15 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     result["people"] = {ident: dict(row) for ident, row in (current.get("people") or {}).items()}
     result["_live_safety_staleness"] = {
         key: sorted_rows(current.get(key, []))
-        for key in ("policies", "exceptions", "grants", "availability", "scheduling_facts")
+        for key in ("exceptions", "grants", "availability", "scheduling_facts")
     }
+    if check_conversion and live_seeds:
+        # A saved and a converted source must carry the same seed lines. Keep
+        # inactive evidence even when a historical definition cannot be expanded.
+        valid = checked_policy_shapes(live_rows)
+        valid_ids = {id(row) for row in valid}
+        live_rows = seeded_policies(valid, live_seeds) + [row for row in live_rows if id(row) not in valid_ids]
+    result["_live_safety_staleness"]["policies"] = sorted_rows(live_rows)
     result["_live_safety_departments"] = sorted_rows(current.get("departments", []))
     return result
 

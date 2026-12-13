@@ -112,6 +112,7 @@ def _invalidate_snapshot_input_caches(session, organisation_ids=None):
                 del memo[key]
     session.info.pop('write_domain_snapshots', None)
     session.info.pop('_activation_projection_cache', None)
+    session.info.pop('_conversion_receipts', None)
     session.info.pop('_baseline_hints', None)
 
 
@@ -1125,6 +1126,7 @@ def discard_rolled_back_snapshot(session, previous_transaction):
     session.info.pop('write_domain_snapshots', None)
     session.info.pop('_live_safety_sources', None)
     session.info.pop('_activation_projection_cache', None)
+    session.info.pop('_conversion_receipts', None)
     session.info.pop('_planning_group_authority_contexts', None)
     state = session.info.get('_snapshot_input_revisions')
     if state is not None and previous_transaction in state['savepoints']:
@@ -1152,6 +1154,7 @@ def discard_finished_snapshot_input_state(session, transaction):
         session.info.pop('_baseline_hints', None)
         session.info.pop('_request_workspace_criteria', None)
         session.info.pop('_snapshot_input_revisions', None)
+        session.info.pop('_conversion_receipts', None)
 
 
 def allow_long_idle(db, minutes: int):

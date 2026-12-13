@@ -81,9 +81,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 ## Release branches
 - Cut release tags from `main`. Freeze the cut to safety, privacy and data-loss fixes. Use a temporary release
   branch only for an urgent fix to a shipped version and delete it after that fix ships.
-- Provisional deviation for `release/v0.1.2`. An exclusively controlled identity may create the branch at the
-  exact shipped commit. Its bypass applies only to that creation and grants no tag or other write access.
-  Require a protected PR for all subsequent changes. Delivery reviews the deviation on 2026-12-14.
+- Every change after initial creation requires a protected PR and exact-revision Tier 3 checks.
 
 ## Checks
 ### Three-tier target
@@ -456,6 +454,7 @@ rules and sessions before increasing slot limits or running larger rotas.
 
 | Rule | Reason | Review date |
 | --- | --- | --- |
+| Release branch creator and owner login | For `release/v0.1.2` only, the owner may personally set the temporary rules and create the branch once at the shipped `v0.1.1-rc.16` commit after independent review and verified individual eligibility. A permanent change would extend this exception to future releases. No agent may use the owner’s login. Only initial creation is exempt from Working policy. Restore protection after any outcome. Keep updates frozen until the reviewer verifies the result, restored coverage and removal of the individual exception. Tag controls stay unchanged. | Delivery clears or reviews on 2026-12-14 even if unshipped, and reviews again after shipping. |
 | Automatic dev deploys, LKGR promotion and candidate checks on dev | The Shared Resources Lead must fix migration execution in the dev deploy receiver and prove it applies a pending migration. The Delivery Lead then deploys the newest green `main` build, reads back the running digest and resource limits, and qualifies automatic deployment over two consecutive green builds. [Issue 1279](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1279). | 2026-12-10 |
 | GitHub deployment rows and candidate rollback rehearsal | The deploy audit is the record for receiver evidence while deployment-row integration and a recorded candidate rollback rehearsal are pending. The rollback command is in the operator runbook because it needs the receiving environment's configuration. | 2026-12-23 |
 | Synthetic non-production data | An approved dedicated install may hold a pseudonymised copy for realistic acceptance. Treat it as personal data and verify a backup before destructive migrations or replace the copy. | 2027-03-01 |

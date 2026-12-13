@@ -21,7 +21,7 @@ from packages.domain.conditions import SAFETY_SCOPE_DEFINITIONS, active_rules, s
 from packages.domain.generation_scope import selected_session_ids
 from packages.domain.input_manifest import (bound_policy_ids, catalogue_overlay_input, draft_covered_slots,
                                             multiple_versions, policy_input)
-from packages.domain.rule_lines import fact_policy
+from packages.domain.rule_lines import fact_policy, seeded_policies
 from packages.domain.time import aware
 from packages.domain.validation import TYPE_LABEL_FIELDS, ancestor_ids
 
@@ -1387,7 +1387,6 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
             else:
                 grouped_rows.append(policy)
         merged.extend(grouped_rows)
-    from packages.domain.rule_lines import seeded_policies
     # Make migration defaults available to the zero projection without changing safety merging.
     saved_seeds = result.get("policy_seed_lines") or []
     live_seeds = current.get("policy_seed_lines") or []

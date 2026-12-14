@@ -1157,3 +1157,92 @@ def test_schedule_heads_stay_opaque_and_apart_with_a_docked_panel_open(browser, 
     finally:
         context.close()
     guard.done()
+
+
+def test_phone_week_grid_day_header_stays_below_toolbar_on_scroll(browser, live_server, h):
+    """At 390 px and 1100 px, the planner's Week grid stays in one vertical scroll box under the toolbar: attempting to
+    scroll the page or scrolling the grid keeps the sticky day header visible below the toolbar, while horizontal
+    scrolling still pans the day columns on a phone."""
+    w = busy_draft(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844})
+    try:
+        open_rota(page, w['id'])
+        expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+        page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+        for width, height in ((390, 844), (1100, 600)):
+            page.set_viewport_size({'width': width, 'height': height})
+            expect(page.locator('.planner-main .wk-scroller')).to_be_visible()
+            expect(page.locator('.planner-main .wk-grid .wk-head > .wk-day').first).to_be_visible()
+            page.wait_for_function("""() => {
+              const s = document.querySelector('.planner-main .wk-scroller');
+              const g = document.querySelector('.planner-main .wk-grid');
+              return !!s && !!g
+                && parseFloat(g.style.getPropertyValue('--wk-head-h') || '0') > 0
+                && s.scrollHeight - s.clientHeight > 24;
+            }""")
+            settle(page)
+            probe = page.evaluate("""() => {
+              const doc = document.scrollingElement;
+              const bar = document.querySelector('.planner-toolbar');
+              const footer = document.querySelector('.app-footer');
+              const scroller = document.querySelector('.planner-main .wk-scroller');
+              const corner = scroller.querySelector('.wk-head > .wk-corner');
+              const days = [...scroller.querySelectorAll('.wk-head > .wk-day')];
+              const visibleDay = () => {
+                const sr = scroller.getBoundingClientRect(), cr = corner.getBoundingClientRect();
+                const left = Math.max(sr.left, cr.right) + 4, right = Math.min(sr.right, innerWidth) - 4;
+                return days.find(d => {
+                  const r = d.getBoundingClientRect();
+                  return Math.min(r.right, right) - Math.max(r.left, left) > 8;
+                }) || days[0];
+              };
+              const checkVisible = label => {
+                const br = bar.getBoundingClientRect(), fr = footer.getBoundingClientRect(), sr = scroller.getBoundingClientRect();
+                const day = visibleDay(), dr = day.getBoundingClientRect();
+                const x = (Math.max(dr.left, sr.left, corner.getBoundingClientRect().right) + Math.min(dr.right, sr.right, innerWidth)) / 2;
+                const y = (dr.top + dr.bottom) / 2;
+                const hit = document.elementFromPoint(x, y);
+                return {
+                  label,
+                  docTop: doc.scrollTop,
+                  docRange: doc.scrollHeight - doc.clientHeight,
+                  scrollerTop: scroller.scrollTop,
+                  barBottom: br.bottom,
+                  dayTop: dr.top,
+                  dayBottom: dr.bottom,
+                  footerTop: fr.top,
+                  scrollerRectTop: sr.top,
+                  hitDay: !!hit && (hit === day || day.contains(hit)),
+                  hitTag: hit ? hit.tagName.toLowerCase() + '.' + [...hit.classList].join('.') : null,
+                };
+              };
+              doc.scrollTop = 240;
+              const afterPageScroll = checkVisible('page-scroll');
+              doc.scrollTop = 0;
+              const maxY = scroller.scrollHeight - scroller.clientHeight;
+              const samples = [];
+              for (const at of [Math.min(maxY, 200), Math.round(maxY / 2)]) {
+                scroller.scrollTop = at;
+                samples.push(checkVisible('grid-' + at));
+              }
+              scroller.scrollTop = 0;
+              const maxX = scroller.scrollWidth - scroller.clientWidth;
+              scroller.scrollLeft = Math.min(maxX, 120);
+              const movedX = scroller.scrollLeft;
+              const cornerAfterX = corner.getBoundingClientRect().left - scroller.getBoundingClientRect().left;
+              scroller.scrollLeft = 0;
+              return {afterPageScroll, samples, maxY, maxX, movedX, cornerAfterX};
+            }""")
+            assert probe['maxY'] > 24, (width, probe)
+            for sample in (probe['afterPageScroll'], *probe['samples']):
+                assert sample['dayTop'] >= sample['barBottom'] - 1, (width, sample)
+                assert sample['dayTop'] >= sample['scrollerRectTop'] - 1, (width, sample)
+                assert sample['dayBottom'] <= sample['footerTop'] + 1, (width, sample)
+                assert sample['hitDay'], (width, sample)
+            if width == 390:
+                assert probe['maxX'] > 100 and probe['movedX'] > 0, (width, probe)
+                assert abs(probe['cornerAfterX']) <= 2, (width, probe)
+            assert page.evaluate(APART) == [], width
+            assert page.evaluate(GUARD, {'allow': list(ALLOW)}) == [], width
+    finally:
+        context.close()

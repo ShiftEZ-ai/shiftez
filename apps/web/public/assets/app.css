@@ -1977,9 +1977,9 @@ html:has(#main.page-planner){overflow-anchor:none}
 .page-planner .wk-layout{flex:1;min-height:0;align-items:flex-start}
 /* The grid's scroll across a redraw is put back by app.ts plannerScroll, which stops once anything else moves it. Scroll
    anchoring (per scroller: the html rule above does not reach it) moved it as the fitting grew rows above: no anchoring. */
-.page-planner .wk-scroller{overflow:auto;max-height:100%;overflow-anchor:none}
+.page-planner .wk-scroller{overflow:auto;min-height:0;max-height:100%;overflow-anchor:none}
 /* The Schedule grid (Timeline, Counts, any axes) and People fill the view under the toolbar like the Week grid; few rows keep their height. */
-.page-planner :is(.wk,.wk-content):has(>:is(.tl,.ppl)){display:flex;flex-direction:column}
+.page-planner :is(.wk,.wk-content):has(>:is(.tl,.ppl)){display:flex;flex-direction:column;min-height:0}
 .page-planner :is(.wk,.wk-content)>:is(.tl,.ppl){flex:0 1 auto;min-height:0;max-height:none}
 /* One scroll box (the grid's own), so its sticky day header and names stay in sight; the key stays under it. */
 :is(.tl,.ppl):has(>.week-scroller){display:flex;flex-direction:column;overflow:hidden}
@@ -1990,13 +1990,25 @@ html:has(#main.page-planner){overflow-anchor:none}
 .targets-body{display:flex;flex-direction:column;gap:10px}
 .targets-body .panel{margin:0;padding:0;border:0;box-shadow:none}
 @media(max-width:1180px){.page-planner .planner-body{flex-direction:column}.page-planner .auto-panel{max-height:70vh;position:sticky;bottom:calc(var(--status-footer-height,0px) + 8px);z-index:20}}  /* stacked: rises from the status footer (its Apply always in view), up to 70% of the height; scroll up for the schedule */
-@media(max-width:720px){.page.page-planner{height:auto;overflow:visible;display:block}.page-planner .planner-main{overflow:visible}.topbar .planner-bar{flex-wrap:wrap}}
+@media(max-width:720px){.topbar .planner-bar{flex-wrap:wrap}}
 @container work (max-width:720px){.topbar.has-planner{height:auto;min-height:var(--top-h);flex-wrap:wrap;padding:6px 12px}}
 /* The planner's own columns fill the page; anything else on it (an error, Restricted page) keeps its natural height. */
 .page-planner>div:has(.planner-body),.page-planner>div>div:has(.planner-body){display:flex;flex-direction:column;flex:1;min-height:0}
 .topbar .planner-bar .rota-switcher{min-width:160px;flex-shrink:1}
-@media(max-width:1100px){.page.page-planner{height:auto;overflow:visible;display:block}.page-planner>div,.page-planner>div>div{display:block}.page-planner .planner-main{overflow:visible}.page-planner :is(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)){max-height:75vh}}
-@media(max-width:1100px){.page-planner .planner-main{--sticky-top:var(--topbar-height,var(--top-h))}}  /* the page scrolls: under the top bar (on a phone it wraps to two rows) */
+/* At <=1100px, Schedule views with their own inner scroller (Week/Month grid, People, Coverage, List) stay in one
+   viewport-height flex pane so the document never scrolls their sticky day/column heads under the toolbar; views
+   without an inner scroller (phone Agenda, Day, Year) keep window scrolling under the wrapped top bar. */
+@media(max-width:1100px){
+  .workspace-shell:has(>.page-planner .wk-scroller,>.page-planner .wk-content .table-scroll,>.page-planner :is(.wk,.wk-content)>:is(.tl,.ppl)){height:100dvh;min-height:0}
+  .page.page-planner:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)){position:relative;flex:1 1 0;height:auto;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+  .page.page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))){height:auto;overflow:visible;display:block}
+  .page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)))>div,
+  .page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)))>div>div{display:block}
+  .page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))) .planner-main{overflow:visible;--sticky-top:var(--topbar-height,var(--top-h))}
+}
+@media(min-width:721px) and (max-width:1100px){
+  .page-planner:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)) :is(.wk-panel,.rk-panel,.auto-panel){flex:0 1 auto;min-height:0;max-height:50%}
+}
 .wk-grid:is(.compact,.mo) .pchip{min-height:var(--pill-h-compact)}
 .wk-grid.compact .wk-cell{padding:2px 3px;min-height:24px}
 .wk-grid.compact .wk-rowhead{padding:4px 8px 4px 26px}
@@ -4273,8 +4285,8 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .page-planner .view-legend{position:sticky;bottom:0;z-index:3;flex:none;margin:0;padding:6px 12px;background:var(--surface)}
 /* Scrolled into view (focus, find, a link to a session) stops above the pinned key, never under it. */
 .page-planner .planner-main{scroll-padding-bottom:calc(var(--sticky-key-height,0px) + 8px)}
-/* Up to 1100 the page scrolls, not the Schedule's own pane: the key rests on the status footer, never under it. */
-@media(max-width:1100px){.page-planner .view-legend,.page-planner:has(.selection-bar:not([hidden])) .view-legend{bottom:var(--status-footer-height,0px)}}
+/* Up to 1100 views without an inner scroller scroll with the page: their key rests on the status footer, never under it. */
+@media(max-width:1100px){.page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))) .view-legend,.page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))):has(.selection-bar:not([hidden])) .view-legend{bottom:var(--status-footer-height,0px)}}
 /* Only the Schedule's key is pinned: a docked panel's key ends its tab and scrolls with it (pinned in the panel's padded
    scroller it left a gap that showed the rules list under it; test_browser_sticky [session]). */
 .page-planner .side-panel .view-legend{position:static}

@@ -62,6 +62,7 @@ jobs:
       candidate_sha: ${{ steps.candidate.outputs.commit }}
       measurement: ${{ steps.select.outputs.measurement }}
       trusted_sha: ${{ steps.select.outputs.trusted_sha }}
+      release_reuse_run: ${{ steps.release-reuse.outputs.run }}
     steps:
     - &require_hosted
       name: Require GitHub-hosted execution
@@ -222,6 +223,18 @@ jobs:
         include-hidden-files: true
         if-no-files-found: error
         retention-days: 7
+    - name: Check verified release pull-request evidence
+      id: release-reuse
+      if: >-
+        github.event_name == 'push'
+        && startsWith(github.ref, 'refs/heads/release/')
+        && steps.affected-scope.outputs.scope == ''
+        && steps.bootstrap.outputs.bootstrap == 'false'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CANDIDATE_SHA: ${{ steps.candidate.outputs.commit }}
+        WORKFLOW_SHA: ${{ github.workflow_sha }}
+      run: python3 -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/release_reuse.py" .run/reports/shard-plan.json
     - name: README must remain empty, including the first root run
       run: python3 -I "$GITHUB_WORKSPACE/.trusted-controls/tests/test_readme_empty.py"
     - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
@@ -229,6 +242,7 @@ jobs:
       # Default-branch PRs with Unit shards and no Browser shards build web inputs on the shards.
       if: &prepare_shard_inputs >-
         steps.affected-scope.outputs.scope == ''
+        && steps.release-reuse.outputs.run == ''
         && !(github.event_name == 'pull_request'
         && github.event.pull_request.base.ref == github.event.repository.default_branch
         && steps.plan.outputs.browser_count == '0'
@@ -344,7 +358,7 @@ jobs:
         fi
         python3 -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/workflow_privacy.py" .github/workflows
     - name: Build web assets and compiled client modules
-      if: steps.affected-scope.outputs.scope == ''
+      if: steps.affected-scope.outputs.scope == '' && steps.release-reuse.outputs.run == ''
       env:
         BROWSER_COUNT: ${{ steps.plan.outputs.browser_count }}
         UNIT_COUNT: ${{ steps.plan.outputs.unit_count }}
@@ -359,6 +373,7 @@ jobs:
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       if: >-
         steps.affected-scope.outputs.scope == ''
+        && steps.release-reuse.outputs.run == ''
         && !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch)
       with:
         name: ci-web-${{ github.run_attempt }}
@@ -371,7 +386,8 @@ jobs:
     needs: checks
     if: >-
       always() && !cancelled() && needs.checks.result == 'success'
-      && needs.checks.outputs.quota_scope == '' && needs.checks.outputs.browser_count != '0'
+      && needs.checks.outputs.quota_scope == '' && needs.checks.outputs.release_reuse_run == ''
+      && needs.checks.outputs.browser_count != '0'
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -599,6 +615,7 @@ jobs:
     if: >-
       always() && !cancelled() && needs.checks.result == 'success'
       && needs.checks.outputs.quota_scope == ''
+      && needs.checks.outputs.release_reuse_run == ''
       && (needs.checks.outputs.pr_unit_only != 'true' || needs.checks.outputs.unit_count != '1')
       && needs.checks.outputs.unit_count != '0'
     strategy:
@@ -667,6 +684,7 @@ jobs:
       always() && !cancelled() && needs.checks.result == 'success'
       && needs.browser-bundle.result == 'success'
       && needs.checks.outputs.quota_scope == ''
+      && needs.checks.outputs.release_reuse_run == ''
       && needs.checks.outputs.pr_unit_only != 'true'
       && needs.checks.outputs.browser_count != '0'
     strategy:
@@ -780,6 +798,22 @@ jobs:
                 print("run_affected_unit=true", file=output)
             raise SystemExit(0)
 
+        release_reuse = checks.get("release_reuse_run", "")
+        if release_reuse:
+            expected = dict.fromkeys(results, "skipped")
+            expected["checks"] = "success"
+            expected["static"] = "success"
+            if (os.environ["GITHUB_EVENT_NAME"] != "push"
+                    or not os.environ.get("GITHUB_REF", "").startswith("refs/heads/release/")
+                    or pr_unit_only or sweep or results != expected):
+                raise SystemExit(f"Unexpected release reuse producer results: {results}")
+            del needs["browser-bundle"]
+            with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as env:
+                print("NEEDS_JSON=" + json.dumps(needs), file=env)
+            with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+                print("run_release_reuse=true", file=output)
+            raise SystemExit(0)
+
         expected = dict.fromkeys(results, "success")
         if os.environ["GITHUB_EVENT_NAME"] == "pull_request" or sweep:
             for suite in ("unit", "browser"):
@@ -795,7 +829,7 @@ jobs:
         with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
             print("run_verdict=true", file=output)
     - name: Load protected verdict history
-      if: steps.producers.outputs.run_verdict == 'true' && needs.checks.outputs.bootstrap != 'true'
+      if: (steps.producers.outputs.run_verdict == 'true' || steps.producers.outputs.run_release_reuse == 'true') && needs.checks.outputs.bootstrap != 'true'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         ref: refs/heads/${{ github.event.repository.default_branch }}
@@ -815,7 +849,7 @@ jobs:
         submodules: false
         lfs: false
     - name: Bind the verdict controls to the exact commit used for planning
-      if: steps.producers.outputs.run_verdict == 'true'
+      if: steps.producers.outputs.run_verdict == 'true' || steps.producers.outputs.run_release_reuse == 'true'
       working-directory: .trusted-verdict
       env:
         TRUSTED_SHA: ${{ needs.checks.outputs.trusted_sha }}
@@ -862,7 +896,7 @@ jobs:
         if-no-files-found: warn
         retention-days: 7
     - name: Load artifact transport from the workflow commit
-      if: steps.producers.outputs.run_verdict == 'true'
+      if: steps.producers.outputs.run_verdict == 'true' || steps.producers.outputs.run_release_reuse == 'true'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         ref: ${{ github.workflow_sha }}
@@ -873,7 +907,7 @@ jobs:
         submodules: false
         lfs: false
     - name: Download the exact Checks plan
-      if: steps.producers.outputs.run_verdict == 'true'
+      if: steps.producers.outputs.run_verdict == 'true' || steps.producers.outputs.run_release_reuse == 'true'
       env:
         GH_TOKEN: ${{ github.token }}
         ARTIFACT_ATTEMPT: ${{ needs.checks.outputs.artifact_attempt }}
@@ -881,7 +915,7 @@ jobs:
         python3 -I .artifact-transport/.github/scripts/ci_artifacts.py --trusted-controls .trusted-verdict \
           --artifact "ci-plan-$ARTIFACT_ATTEMPT" .candidate-evidence/plan
     - name: Verify the Checks plan seal
-      if: steps.producers.outputs.run_verdict == 'true'
+      if: steps.producers.outputs.run_verdict == 'true' || steps.producers.outputs.run_release_reuse == 'true'
       run: python3 -I -c 'import hashlib,json,os,pathlib; plan=json.loads(pathlib.Path(".candidate-evidence/plan/shard-plan.json").read_bytes()); seal=hashlib.sha256(json.dumps(plan,sort_keys=True,separators=(",",":")).encode()).hexdigest(); assert seal==json.loads(os.environ["NEEDS_JSON"])["checks"]["outputs"]["plan_sha256"], "Plan seal differs from Checks"; print("Plan",seal,"tree="+plan["tree"])'
     - name: Download test artifacts for the protected verdict
       id: reports
@@ -942,8 +976,30 @@ jobs:
       run: |
         test "$TRUSTED_BOOTSTRAP" != true || { echo 'Protected review verdict controls are required'; exit 1; }
         python3 -I .trusted-verdict/.github/scripts/review_verdict.py --fetch-event "$GITHUB_EVENT_PATH" --repo candidate
+    - name: Record verified release pull-request proof
+      if: >-
+        steps.producers.outputs.run_verdict == 'true'
+        && github.event_name == 'pull_request'
+        && startsWith(github.base_ref, 'release/')
+        && github.run_attempt == '1'
+        && needs.checks.outputs.bootstrap != 'true'
+      env:
+        CANDIDATE_SHA: ${{ needs.checks.outputs.candidate_sha }}
+        PLAN_ATTEMPT: ${{ needs.checks.outputs.artifact_attempt }}
+        WORKFLOW_SHA: ${{ github.workflow_sha }}
+      run: python3 -I .trusted-verdict/.github/scripts/release_reuse.py .candidate-evidence/plan/shard-plan.json --record-attempt "$PLAN_ATTEMPT" --reports .run/ratchet
+    - name: Verify reused release pull-request evidence
+      if: steps.producers.outputs.run_release_reuse == 'true'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CI_ALLOWANCE_DATE: ${{ needs.checks.outputs.allowance_date }}
+        CANDIDATE_SHA: ${{ needs.checks.outputs.candidate_sha }}
+        WORKFLOW_SHA: ${{ github.workflow_sha }}
+        RELEASE_REUSE_RUN: ${{ needs.checks.outputs.release_reuse_run }}
+      run: python3 -I .trusted-verdict/.github/scripts/release_reuse.py .candidate-evidence/plan/shard-plan.json --require-run "$RELEASE_REUSE_RUN" --reports .run/ratchet
     - name: Keep raw measurement or qualification evidence
-      if: always() && steps.producers.outputs.run_verdict == 'true'
+      id: qualification-artifact
+      if: always() && (steps.producers.outputs.run_verdict == 'true' || steps.producers.outputs.run_release_reuse == 'true')
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: known-failures-candidate-${{ github.run_attempt }}
@@ -951,6 +1007,16 @@ jobs:
         include-hidden-files: true
         if-no-files-found: warn
         retention-days: 7
+    - name: Log release qualification artifact identity
+      if: >-
+        steps.producers.outputs.run_verdict == 'true'
+        && github.event_name == 'pull_request'
+        && startsWith(github.base_ref, 'release/')
+        && github.run_attempt == '1'
+        && steps.qualification-artifact.outputs.artifact-id != ''
+      env:
+        ARTIFACT_ID: ${{ steps.qualification-artifact.outputs.artifact-id }}
+      run: printf 'Release qualification artifact id %s\n' "$ARTIFACT_ID"
   static:
     environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
     name: Static checks

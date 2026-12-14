@@ -262,6 +262,8 @@ class ImporterV34Tests(unittest.TestCase):
             ('no affected browsers', 'pull_request', 'refs/pull/1/merge', {}, without_browser),
             ('no affected units', 'pull_request', 'refs/pull/1/merge', {}, full - {'unit'}),
             ('release branch push', 'push', 'refs/heads/release/v1.2.3', {}, full),
+            ('release branch push reuse', 'push', 'refs/heads/release/v1.2.3', {},
+             {'checks', 'static', 'ci-gate'}),
             ('failed browser', 'workflow_dispatch', 'refs/heads/dev', {'browser': 'failure'}, full),
             ('skipped browser', 'workflow_dispatch', 'refs/heads/dev',
              {'browser': 'skipped'}, full - {'browser'}),
@@ -311,6 +313,7 @@ class ImporterV34Tests(unittest.TestCase):
                         "needs.browser.result == 'success'": results.get('browser') == 'success',
                         "needs.browser-bundle.result == 'success'": results.get('browser-bundle') == 'success',
                         "needs.checks.outputs.quota_scope == ''": label != 'qualified affected unit',
+                        "needs.checks.outputs.release_reuse_run == ''": label != 'release branch push reuse',
                         "needs.checks.outputs.pr_unit_only == 'true'": unit_only,
                         "needs.checks.outputs.pr_unit_only != 'true'": not unit_only,
                         "needs.checks.outputs.unit_count == '1'": label == 'single unit pull request',
@@ -394,16 +397,19 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertEqual(step['env']['NEEDS_JSON'], '${{ toJSON(needs) }}')
         self.assertEqual(step['env']['PR_BASE'], '${{ github.event.pull_request.base.sha }}')
         fallback = "steps.producers.outputs.run_verdict == 'true'"
+        release_reuse = "steps.producers.outputs.run_release_reuse == 'true'"
+        verdict_or_reuse = f"{fallback} || {release_reuse}"
         affected = "steps.producers.outputs.run_affected_unit == 'true'"
         after_check = gate['steps'][gate['steps'].index(step) + 1:]
         affected_steps = [following for following in after_check
                           if affected in following['if'] and fallback not in following['if']]
         history, bootstrap, pin = after_check[:3]
         self.assertEqual(history['with']['ref'], 'refs/heads/${{ github.event.repository.default_branch }}')
-        self.assertEqual(history['if'], fallback + " && needs.checks.outputs.bootstrap != 'true'")
+        self.assertEqual(history['if'], f"({verdict_or_reuse}) && needs.checks.outputs.bootstrap != 'true'")
         self.assertEqual(bootstrap['with']['ref'], '${{ github.event.pull_request.head.sha }}')
         self.assertEqual(bootstrap['if'], fallback + " && github.event_name == 'pull_request'"
                          " && needs.checks.outputs.bootstrap == 'true'")
+        self.assertEqual(pin['if'], verdict_or_reuse)
         self.assertEqual(pin['env']['TRUSTED_SHA'], '${{ needs.checks.outputs.trusted_sha }}')
         self.assertLess(pin['run'].index('merge-base --is-ancestor'), pin['run'].index('checkout --detach'))
         self.assertIn('test "$(git rev-parse HEAD)" = "$TRUSTED_SHA"', pin['run'])
@@ -418,7 +424,7 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertIn('affected_unit_pilot.py\" test', affected_steps[2]['run'])
         for following in after_check:
             if following not in affected_steps:
-                self.assertIn(fallback, following['if'])
+                self.assertTrue(fallback in following['if'] or release_reuse in following['if'], following)
         by_name = {following.get('name'): following for following in gate['steps']}
         self.assertNotIn('Verify reused merge-group reports', by_name)
         trusted = by_name['Trusted source/node/canary/allowance verdict']

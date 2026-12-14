@@ -5,6 +5,12 @@ import re
 import subprocess
 
 IMAGE_WORKFLOW = ".github/workflows/image.yml"
+CI_WORKFLOW = ".github/workflows/ci.yml"
+TRUSTED_VERDICT_STEP = "Trusted source/node/canary/allowance verdict"
+REVIEW_VERDICT_STEP = "Verify independent critical review verdict"
+MERGE_REUSE_STEP = "Verify reused merge-group reports"
+RELEASE_REUSE_STEP = "Verify reused release pull-request evidence"
+RELEASE_REUSE_PREFIX = "RELEASE_REUSE_RECEIPT_V1 "
 BUILD_STEPS = {
     "Build and scan the image",
     "Push and inspect the scanned image",
@@ -17,6 +23,7 @@ PUBLICATION_PREFIX = "HANDOFF_PUBLICATION_V1 "
 LOG_TIMESTAMP = r"(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z )?"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 SHA = re.compile(r"[0-9a-f]{40}")
+HEX64 = re.compile(r"[0-9a-f]{64}")
 
 
 def output(*args):
@@ -205,3 +212,94 @@ def main_build(api, repository, server, image, digest, signer, ref, commit, expe
         if successful_steps(image_job(api, commit, run_id, attempt, "Build and publish image"), BUILD_STEPS):
             return {"workflow_ref": workflow_ref, "run_id": run_id, "run_attempt": attempt}
     raise SystemExit(f"No successful scanned main build attempt for {digest} at {commit}")
+
+
+def verify_ci_gate(api, repository, commit, ci, gate):
+    """Require a passing full-suite verdict, or a verified identical-tree release/* PR reuse receipt."""
+    refusal = ("The candidate needs a full-suite CI run at the exact tag commit. "
+               "Run CI on its protected branch before tagging.")
+    steps = {step["name"]: step["conclusion"] for step in gate.get("steps", [])}
+    if steps.get(MERGE_REUSE_STEP) not in (None, "skipped"):
+        raise SystemExit(refusal)
+    if (steps.get(TRUSTED_VERDICT_STEP) == "success"
+            and steps.get(RELEASE_REUSE_STEP) in (None, "skipped")):
+        return
+    if (ci.get("event") != "push"
+            or not str(ci.get("head_branch") or "").startswith("release/")
+            or steps.get(TRUSTED_VERDICT_STEP) not in (None, "skipped")
+            or steps.get(RELEASE_REUSE_STEP) != "success"
+            or not positive_id(gate.get("id"))):
+        raise SystemExit(refusal)
+
+    raw = subprocess.check_output(("gh", "api", f"repos/{repository}/actions/jobs/{gate['id']}/logs",
+                                   "--allow-escape-sequences"), timeout=30)
+    pattern = re.compile(LOG_TIMESTAMP + re.escape(RELEASE_REUSE_PREFIX) + r"([ -~]+)")
+    lines = [line.removesuffix("\r") for line in raw.decode("utf-8-sig").split("\n")
+             if RELEASE_REUSE_PREFIX in line]
+    match = pattern.fullmatch(lines[0]) if len(lines) == 1 else None
+    if not match:
+        raise SystemExit(refusal)
+    try:
+        receipt = json.loads(match[1], object_pairs_hook=unique_fields)
+    except ValueError:
+        raise SystemExit(refusal) from None
+
+    required_keys = {
+        "schema", "mode", "repository", "branch", "push_sha", "push_tree", "base_sha",
+        "push_run_id", "push_run_attempt", "reused_pr_run_id", "reused_pr_run_attempt",
+        "reused_pr_gate_job_id", "reused_pr_head_sha", "reused_pr_sha", "reused_pr_plan_sha256",
+        "trusted_controls_sha256", "workflow_controls_sha256", "release_controls_sha256",
+    }
+    if (not isinstance(receipt, dict) or set(receipt) != required_keys
+            or type(receipt["schema"]) is not int or receipt["schema"] != 1
+            or receipt["mode"] != "release-pr-identical-tree-reuse"
+            or receipt["repository"] != repository
+            or receipt["branch"] != ci["head_branch"]
+            or receipt["push_sha"] != commit
+            or type(receipt["push_run_id"]) is not int or receipt["push_run_id"] != ci["id"]
+            or type(receipt["push_run_attempt"]) is not int or receipt["push_run_attempt"] != ci["run_attempt"]
+            or not positive_id(receipt["reused_pr_run_id"])
+            or type(receipt["reused_pr_run_attempt"]) is not int or receipt["reused_pr_run_attempt"] != 1
+            or not positive_id(receipt["reused_pr_gate_job_id"])
+            or any(not isinstance(receipt[k], str) or not SHA.fullmatch(receipt[k])
+                   for k in ("push_tree", "base_sha", "reused_pr_head_sha", "reused_pr_sha"))
+            or any(not isinstance(receipt[k], str) or not HEX64.fullmatch(receipt[k])
+                   for k in ("reused_pr_plan_sha256", "trusted_controls_sha256",
+                             "workflow_controls_sha256", "release_controls_sha256"))):
+        raise SystemExit(refusal)
+
+    git_commit = api(f"git/commits/{commit}")
+    if not isinstance(git_commit, dict) or (git_commit.get("tree") or {}).get("sha") != receipt["push_tree"]:
+        raise SystemExit(refusal)
+
+    pr_run_id = receipt["reused_pr_run_id"]
+    pr_head_sha = receipt["reused_pr_head_sha"]
+    pr_run = api(f"actions/runs/{pr_run_id}/attempts/1")
+    if (not isinstance(pr_run, dict)
+            or pr_run.get("id") != pr_run_id
+            or pr_run.get("run_attempt") != 1
+            or pr_run.get("event") != "pull_request"
+            or pr_run.get("status") != "completed"
+            or pr_run.get("conclusion") != "success"
+            or pr_run.get("head_sha") != pr_head_sha
+            or (pr_run.get("repository") or {}).get("full_name") != repository
+            or (pr_run.get("head_repository") or {}).get("full_name") != repository
+            or pr_run.get("path") != CI_WORKFLOW):
+        raise SystemExit(refusal)
+
+    pr_pages = api(f"actions/runs/{pr_run_id}/attempts/1/jobs?per_page=100", "--paginate", "--slurp")
+    pr_gates = [job for page in pr_pages for job in page["jobs"] if job["name"] == "ci-gate"]
+    if (len(pr_gates) != 1
+            or pr_gates[0].get("id") != receipt["reused_pr_gate_job_id"]
+            or pr_gates[0].get("head_sha") != pr_head_sha
+            or pr_gates[0].get("run_id") != pr_run_id
+            or pr_gates[0].get("run_attempt") != 1
+            or (pr_gates[0].get("status"), pr_gates[0].get("conclusion")) != ("completed", "success")):
+        raise SystemExit(refusal)
+
+    pr_steps = {step["name"]: step["conclusion"] for step in pr_gates[0].get("steps", [])}
+    if (pr_steps.get(TRUSTED_VERDICT_STEP) != "success"
+            or pr_steps.get(REVIEW_VERDICT_STEP) != "success"
+            or pr_steps.get(MERGE_REUSE_STEP) not in (None, "skipped")
+            or pr_steps.get(RELEASE_REUSE_STEP) not in (None, "skipped")):
+        raise SystemExit(refusal)

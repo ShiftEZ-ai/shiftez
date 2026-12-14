@@ -244,7 +244,7 @@ jobs:
         from image_promotion import (DIGEST, HANDOFF_ASSET, PUBLICATION_PREFIX, SHA, annotated_tag,
                                      handoff_asset_id, handoff_digest, image_job, main_build, manifest_digest,
                                      positive_id, promote, publication_record, published_handoff, readback,
-                                     require_publication)
+                                     require_publication, verify_ci_gate)
 
         def gh(*args):
             return subprocess.check_output(["gh", *args], text=True, timeout=30)
@@ -294,11 +294,7 @@ jobs:
         if len(gates) != 1 or tuple(gates[0][key] for key in
                 ("head_sha", "run_id", "run_attempt", "status", "conclusion")) != expected:
             raise SystemExit(f"ci-gate did not complete successfully in CI run {ci_id} attempt {ci_attempt}")
-        steps = {step["name"]: step["conclusion"] for step in gates[0].get("steps", [])}
-        if (steps.get("Trusted source/node/canary/allowance verdict") != "success"
-                or steps.get("Verify reused merge-group reports") not in (None, "skipped")):
-            raise SystemExit("The candidate needs a full-suite CI run at the exact tag commit. "
-                             "Run CI on its protected branch before tagging.")
+        verify_ci_gate(api, repository, commit, ci, gates[0])
 
         ci_ref = f"refs/heads/{ci['head_branch']}"
         analyses_by_commit = {}

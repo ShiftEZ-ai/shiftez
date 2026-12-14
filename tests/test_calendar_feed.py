@@ -18,7 +18,7 @@ from packages.contracts.schemas import Command
 from sqlalchemy import event, select, text
 from sqlalchemy.exc import DBAPIError
 from .conftest import TEST_PASSWORD
-from packages.domain.reports import METRIC_VERSION, calendar_feed, publication_duty_ids
+from packages.domain.reports import METRIC_VERSION, calendar_feed, publication_duty_ids, session_place
 from packages.domain.time import aware
 
 
@@ -215,7 +215,11 @@ def test_feed_detail_starts_private_and_changes_through_the_audited_settings_com
     publication = h.publish(h.shift(h.workspace(), people=[me, other])['workspace'])
     snapshot = h.get('coordinator', '/api/publications/' + publication['publication_id'])['snapshot']
     shift, = snapshot['shifts']
-    kind, place = shift['type_snapshot']['name'], snapshot['locations'][shift['location_id']]['name']
+    kind = shift['type_snapshot']['name']
+    place = session_place(
+        [snapshot['services'][sid]['name'] for sid in shift['service_ids']],
+        snapshot['locations'][shift['location_id']]['name'],
+    )
     names = [snapshot['people'][p]['display_name'] for p in (me, other)]
     created = h.command('staff', 'calendar_feed.create', {})
     assert created['detail'] == 'generic' and h.get('staff', '/api/calendar-feed')['detail'] == 'generic'

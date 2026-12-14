@@ -12,6 +12,7 @@ import {personPill} from './person_pill.js';
 import {personLink,personName} from './person_label.js';
 import {activeOn,type Context} from './forms.js';
 import {contactAutocomplete,contactTypeLabel,contactVisibleTo} from './contacts.js';
+import {sessionPlace} from './schedule_item.js';
 import {CONTACT_KIND_ACTIONS,type PersonCard,type PersonCardDuty,type VisibleContact,type ContactTypeInput} from './generated.js';
 import type {Row} from './types.js';
 
@@ -59,7 +60,7 @@ function draw(ctx:Context,p:Row,card:PersonCard,types:ContactType[],hooks:CardHo
   const sub=[...names('categorys'),...names('programmes')].join(' · ');
   if(sub)hooks.sub?.(sub);
   const time=(d:PersonCardDuty)=>formatDutySpan(d.start,d.end,zone,{weekday:true,omitSameDayDate:true});
-  const what=(d:PersonCardDuty)=>[d.duty_type,d.location&&d.location!==d.duty_type?d.location:'',d.status!=='published'?'draft':''].filter(Boolean).join(' · ');
+  const what=(d:PersonCardDuty)=>{const where=sessionPlace(d.services||[],d.location);return [d.duty_type,where&&where!==d.duty_type?where:'',d.status!=='published'?'draft':''].filter(Boolean).join(' · ');};
   // The card's own key (the shared legend, as the session panel's): today's team boxes, as drawn (every mark has one).
   const key=legend('Key'),today=card.today.map(d=>el('div',{class:'pc-duty'},el('p',{class:'pc-when'},el('span',{class:'mono'},time(d)),' · '+what(d)),team(ctx,p,d,key)));
   const contacts=contactRows(ctx,p,name,card.contacts,types),extra=more(ctx,p,card,hooks);

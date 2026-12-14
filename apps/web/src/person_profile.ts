@@ -17,6 +17,7 @@ import {personFacts} from './person_facts.js';
 import {whereWhen} from './rule_view.js';
 import {prorated} from './findings.js';
 import {personTimelineTab} from './person_timeline.js';
+import {sessionPlace} from './schedule_item.js';
 import type {Row,Catalogues} from './types.js';
 
 export type PersonPanel=[string,string,()=>Node];
@@ -364,7 +365,7 @@ function personWork(ctx:Context,p:Row,calendar:boolean):HTMLElement{
       if(data){
         // Rotations are listed once, from their own records below (with cohort, mentor and availability).
         const events=data.events.filter(r=>r.person_id===p.id&&r.kind!=='rotation');
-        const where=(r:CalendarEntry)=>r.kind==='duty'?[...(r.services||[]).map(s=>s.name),r.location_name].filter(Boolean).join(' · '):'';
+        const where=(r:CalendarEntry)=>r.kind==='duty'?sessionPlace((r.services||[]).map(s=>s.name),r.location_name):'';
         const pairs=(r:CalendarEntry)=>r.kind==='duty'?[...(r.supervisor_person_id?[[r.supervisor_person_id,'with']]:[]),...(r.trainee_ids||[]).map(id=>[id,'supervising'])]:[];
         const reason=(r:CalendarEntry)=>r.kind==='availability'?r.note:null;
         if(events.length)sections.push(el('section',{class:'ph-section'},el('h3',{},'Duties and time away'),dataTable<CalendarEntry>({id:'person-work',noun:['record','records'],rows:events,rowId:r=>r.kind+':'+r.id,toolbar:false,

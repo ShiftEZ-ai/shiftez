@@ -24,7 +24,7 @@ import type {ToolbarSpec,SortKey} from './table_view.js';
 import {columnGrip,gripHeadingName} from './table_menu.js';
 import {displayName,distinctNames,paperLabels,namesHidden,personLink,fullNameOf} from './person_label.js';
 import {PLANNER_TEAM_ROWS_DEFAULT,type ViewProperty,type PlannerTotal} from './generated.js';
-import {propertiesOf,sessionCode,itemParts,itemNodes,itemWords,ITEM_DRAWS,type ItemSurface,type PropKey} from './schedule_item.js';
+import {propertiesOf,sessionCode,sessionPlace,shiftPlace,itemParts,itemNodes,itemWords,ITEM_DRAWS,type ItemSurface,type PropKey} from './schedule_item.js';
 import {leaveText,issueKey,findingNumbers,FINDING_WORDS,publishedAbsenceLabel} from './findings.js';
 import {clashMark,clashNote,clashTag,clashesOf} from './double_booking.js';
 import {scheduleEmpty,SCHED_VIEWS} from './schedule.js';
@@ -526,13 +526,14 @@ export function agendaNames(
 /** My duties' chip label: omits the time prefix when the Week row header or group already displays it, while keeping
  *  time in non-redundant views (Week with Time row detail hidden, Month desktop); phone Month uses the duty code. */
 export function personalChipWords(o:{
-  bands:boolean;phone:boolean;code:string;time:string;location:string;
+  bands:boolean;phone:boolean;code:string;time:string;location:string;service?:string;
   groupBy:string;thenBy:string|null;rowTimeShown:boolean;
 }):string{
   if(o.bands&&o.phone)return o.code;
   const named=new Set<string>([o.groupBy,o.thenBy||'']);
   const skipTime=named.has('time')||(!o.bands&&o.rowTimeShown);
-  return [skipTime?'':o.time,named.has('location')?'':o.location].filter(Boolean).join(' · ')||'On duty';
+  const place=sessionPlace(named.has('service')?[]:[o.service],named.has('location')?'':o.location);
+  return [skipTime?'':o.time,place].filter(Boolean).join(' · ')||'On duty';
 }
 export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'open'>,o:{data?:WorkspaceData;days:readonly string[];key:Legend;onlyMine?:boolean;sessions?:readonly Row[]}){
   const zone=ctx.me.organisation.timezone,me=ctx.me.person_id,key=o.key,onlyMine=!!o.onlyMine;
@@ -688,7 +689,7 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
   // The panels show the draft as held now (WeekHooks.live: an edit's delta patches it), not the copy the grid was drawn
   // from: a panel opened from, or left open beside, a cell kept on screen says and saves what is true now.
   const held=()=>hooks.live?.()||data;
-  const placeName=(s:Row)=>{const place=labelOf(ctx.catalogues.locations.find(l=>l.id===s.location_id)),service=(s.service_ids as string[]).map(id=>labelOf(ctx.catalogues.services.find(r=>r.id===id))).sort().join(' + ')||'No service';return place.endsWith(' · '+service)?place.slice(0,-(service.length+3)):place;};
+  const placeName=(s:Row)=>shiftPlace(ctx,s);
   // A panel opening, closing or changing leaves the grid as it is (it does not depend on the panel; the ring is
   // panelHighlight): only the panels are drawn again (perf PL-02). Anything else draws the view again.
   const redraw=(opener?:string,panelOnly=false)=>{if(!root.isConnected)return;
@@ -1221,8 +1222,9 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   }
   /** My duties' chip (S-12) avoids repeating the Week row header's time prefix while keeping time where non-redundant. */
   function ownWords(s:Row){
+    const svc=((s.service_ids||[]) as string[]).map(id=>labelOf(services.get(id))).filter(Boolean).join(' + ');
     return personalChipWords({bands,phone:phoneQuery.matches,code:sessionCode(ctx,s),time:time(s),
-      location:labelOf(locations.get(s.location_id)),groupBy:weekView.groupBy,thenBy,rowTimeShown:!!prop('time').on});
+      location:labelOf(locations.get(s.location_id)),service:svc,groupBy:weekView.groupBy,thenBy,rowTimeShown:!!prop('time').on});
   }
   /** Replace, Exchange, Remove and Move on a person's chip (LIVE-36, SR-14): a coordinator's draft session that may change. */
   const chipEntries=(s:Row,p:Row,lw:Row):MenuEntry[]=>!hooks.editable||hooks.open||s.locked||isClosed(s)||heldFixed(hooks,p)?[]:[
@@ -1296,13 +1298,13 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   }
   function gapCard(s:Row):Node[]{
     const open=openOn(s),c=cover.get(s.id);if(!open||!c)return [];
-    return [hcHead('+'+open,s.type_snapshot.name+' · open place',`${dayLabel(dayOf(s))} · ${time(s)} · ${placeName(s,serviceName(s))}`,'gap'),
+    return [hcHead('+'+open,s.type_snapshot.name+' · open place',`${dayLabel(dayOf(s))} · ${time(s)} · ${shiftPlace(ctx,s)}`,'gap'),
       el('ul',{class:'hc-lines'},line('warn','Session staffing',`Minimum not met: ${open} more needed · ${c.available} of ${c.required} places filled`),line('info','Who can fill it','Click to see everyone who can work it, and why others cannot')),
       el('div',{class:'hc-foot'},hooks.editable?'Click to fill':'Read-only')];
   }
   function roleCard(s:Row):Node[]{
     const c=cover.get(s.id),role=roleGap(cur,s.id,c) as 'lead'|'role'|null;if(!role||!c)return [];const words=ROLE_GAP_WORDS[role];
-    return [hcHead(role==='lead'?legendMark('lead').short:'!',s.type_snapshot.name+' · '+words.toLowerCase(),`${dayLabel(dayOf(s))} · ${time(s)} · ${placeName(s,serviceName(s))}`,'gap'),
+    return [hcHead(role==='lead'?legendMark('lead').short:'!',s.type_snapshot.name+' · '+words.toLowerCase(),`${dayLabel(dayOf(s))} · ${time(s)} · ${shiftPlace(ctx,s)}`,'gap'),
       el('ul',{class:'hc-lines'},line('ok','Places filled',`${c.available} of ${c.required}`),line('warn',words,role==='lead'?'Name a qualified person already on this session as team lead':'Someone with the required skill or a named supervisor is missing')),
       el('div',{class:'hc-foot'},hooks.editable?'Click to fix':'Read-only')];
   }

@@ -18,7 +18,7 @@ import {daysText,overtimeCapWords,numbersText,numberLabel,noNumberText,amountWor
 import {wishData,wishFields,wishesPanel,periodName,oneOffWish,wishKindLabel,wishWhenParts} from './wishes.js';
 import {swapActions,swapDeclinedBy,swapNext,swapOptions,offerFields,type SwapHistoryEvent} from './governance.js';
 import {addDays} from './planner_logic.js';
-import {personLink,personName,fullName,fullNameOf} from './person_label.js';
+import {personRef,personName,fullName,fullNameOf} from './person_label.js';
 import {REQUEST_STAGES,REQUEST_TYPES,TERMS,UNLINKED_STAFF,unlinkedStaff,type RequestStage,type RequestType} from './terms.js';
 import {REQUEST_SORT_FIELDS,MAX_REQUEST_DECISIONS,ABSENCE_REPORT_LABEL,type REQUEST_KINDS,type RuleLine,type RequestListPage as Page,type RequestListDetail,type RequestWishPoints as WishPoints} from './generated.js';
 import {ruleReview} from './rule_review.js';
@@ -347,7 +347,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
       {key:'proposed_at',label:'Proposed',hidden:true,server:{field:'proposed_at'},sort:r=>proposedAt(r),cell:()=>'',
         filter:{kind:'date',value:r=>proposedAt(r)&&toLocal(proposedAt(r),zone).slice(0,10)}},
       // Drawn while a loaded row has details (Show more or a search can bring one); what the server withheld leaves no column.
-      {key:'detail',label:'Details',sort:false,text:detailOf,whenAny:r=>!!detailOf(r),cell:r=>detailOf(r)?el('span',{class:'request-detail','data-private':''},detailOf(r)):''},
+      {key:'detail',label:'Details',sort:false,text:detailOf,whenAny:r=>!!detailOf(r),cell:r=>{const content=detailNode(r,zone,ctx,false);return content?el('span',{class:'request-detail','data-private':''},...(Array.isArray(content)?content:[content])):'';}},
       // Your own request says you are on duty then (neutral); a reviewer reads what approving opens (gold).
       {key:'impact',label:'Schedule',sort:false,whenAny:r=>r.impact_count!==undefined,text:r=>impactWords(r,ownRequest(ctx,r)),
         cell:r=>{if(!impactWords(r,ownRequest(ctx,r)))return '';const own=ownRequest(ctx,r)&&affects(r);
@@ -682,6 +682,15 @@ function detail(r:Row,zone:string,ctx?:Context){
   if(r.source==='request'&&r.stage==='approved'&&['clinic_change','meeting'].includes(r.kind))return 'Scheduling action pending';
   return '';
 }
+export function requestDetailNode(r:Row,zone:string,ctx:Context,full=true):(Node|string)[]|string{
+  if(r.source==='scheduling_fact'){
+    const words=factWords(r),parts:(Node|string)[]=words.flatMap((w,i)=>[...(i?[' · ']:[]),w]);
+    if(r.proposer_name||r.proposer_person_id)parts.push(...(parts.length?[' · ']:[]),'proposed by ',personRef(r.proposer_person_id,r.proposer_name,ctx.navigate,{full,missing:'Someone'}));
+    return parts;
+  }
+  return detail(r,zone,ctx);
+}
+const detailNode=requestDetailNode;
 /** Duties on rotas still being planned that the request overlaps (schedule_impact: sent to coordinators and approvers). */
 const draftDuties=(r:Row)=>Number(r.schedule_impact?.draft_count)||0;
 /** Whether approving it changes any rota, published or still being planned. */
@@ -902,7 +911,11 @@ const calendarOnly=(r:Row)=>r.source==='scheduling_fact'&&!r.person_id?String(r.
 function requestPeople(ctx:Context,r:Row,labelled=false):Node|string{
   if(r.source==='scheduling_fact'&&!r.person_id)return '—';
   const people=r.source==='swap'?[[r.proposer_person_id,r.proposer_name],[r.recipient_person_id,r.recipient_name]].filter(([id])=>id):[[r.person_id,r.person_name]];
-  return el('span',{},...people.flatMap(([id,name],i)=>[...(i?[' · ']:[]),id?personLink(id,labelled&&name?personName(id,name):name||'Person',ctx.navigate):name||'—']));
+  return el('span',{},...people.flatMap(([id,name],i)=>[...(i?[' · ']:[]),personRef(id,name,ctx.navigate,{full:!labelled,missing:'—'})]));
+}
+export function requestHistoryActorNode(e:{actor?:string|null;actor_person_id?:string|null},ctx:Context):HTMLElement|null{
+  if(!e.actor&&!e.actor_person_id)return null;
+  return personRef(e.actor_person_id,e.actor,ctx.navigate,{full:true});
 }
 const EVENTS:Record<string,string>={'request.link_rota':'Rota linked','request.create':'Submitted','request.edit':'Changed','request.undo_edit':'Change undone','request.withdraw':'Withdrawn','wish.create':'Added',
   'availability.record':'Recorded','availability.update':'Changed','availability.restore':'Restored','availability.undo_create':'Removed','availability_pattern.propose':'Proposed','availability_pattern.restore':'Restored','availability.retract':'Retracted','availability_pattern.end':'Ended','wish.update':'Changed','wish.withdraw':'Withdrawn','wish.restore':'Restored',
@@ -967,7 +980,9 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
     const {buttons,menu}=actions(here,r,hooks),own=ownRequest(ctx,r);
     d.setHead(title(r),panelSub(r,own));
     // Your own request does not name you again; a reviewer sees whose it is.
-    const facts:[string,Node|string][]=[...(own?[]:[[r.source==='swap'?'People':'Person',requestPeople(ctx,r)] as [string,Node]]),['Dates',requestWhenNode(r,zone)],...(nonBlocking(r)?[['Duties',NOT_BLOCKING] as [string,string]]:[]),...(detail(r,zone,ctx)?[['Details',detail(r,zone,ctx)] as [string,string]]:[]),
+    const detailContent=detailNode(r,zone,ctx,true);
+    const hasDetail=Array.isArray(detailContent)?detailContent.length>0:Boolean(detailContent);
+    const facts:[string,Node|string|(Node|string)[]][]=[...(own?[]:[[r.source==='swap'?'People':'Person',requestPeople(ctx,r)] as [string,Node]]),['Dates',requestWhenNode(r,zone)],...(nonBlocking(r)?[['Duties',NOT_BLOCKING] as [string,string]]:[]),...(hasDetail?[['Details',detailContent] as [string,string|(Node|string)[]]]:[]),
       ...(r.private_reason&&r.source!=='availability'?[['Reason (visible to approvers)',r.private_reason] as [string,string]]:[]),...(r.decision_reason?[['Decision reason',r.decision_reason] as [string,string]]:[])
     ];  // a swap's message is in its Details
     // "An approver decides" says nothing to the person who decides: their decision buttons are below.
@@ -981,7 +996,7 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
     const cover=decidable(r)?publishedCover(r):'';
     d.body.replaceChildren(
       el('div',{class:'request-status'},statusBadge(requestStage(r,history),requestStageWord(r,ctx,history)),r.self_approved?selfApprovedBadge():null,why?el('span',{class:'muted'},why):null),
-      el('dl',{class:'request-facts'},...facts.flatMap(([k,v])=>[el('dt',{},k),el('dd',/^(Details|Reason|Decision)/.test(k)?{'data-private':''}:{},v)])),
+      el('dl',{class:'request-facts'},...facts.flatMap(([k,v])=>[el('dt',{},k),el('dd',/^(Details|Reason|Decision)/.test(k)?{'data-private':''}:{},...(Array.isArray(v)?v:[v]))])),
       ...(balance?[balance]:[]),
       ...(impact!==undefined?[el('section',{class:'request-section'},el('h3',{},'Schedule'),el('p',{},own&&ownDuty(r)?ownDuty(r):s?scheduleWords(s):impactWords(r,own)),
         duties.length?el('ul',{class:'request-impact-list'},...duties.map(i=>el('li',{},el('span',{},[shortDay(i.day),i.start?`${formatTime(i.start,zone)}–${formatTime(i.end,zone)}`:'',i.type,i.rota_name].filter(Boolean).join(' · '),
@@ -989,11 +1004,13 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
           button('Show in Schedule',()=>{d.close();hooks.showDay(i.day,r.person_id);},'ghost small',{'aria-label':`Show ${shortDay(i.day)} in Schedule`})))):null,
         impact>duties.length?el('p',{class:'muted'},`and ${impact-duties.length} more`):null,
         cover?el('p',{},cover):null)]:[]),
-      el('section',{class:'request-section'},el('h3',{},'History'),!history?el('div',{class:'request-history-wait'},skeleton('lines','Loading the history…')):el('ol',{class:'request-history'},...history.filter(e=>!(e.action==='created'&&history.some(x=>x!==e&&eventWord(r,x.action)===eventWord(r,'created')))).map(e=>el('li',{},
-        el('span',{class:'request-history-what'},el('strong',{},eventWord(r,e.action,history.some(x=>x.action.endsWith('.undo')),e,history)),e.actor?` · ${e.actor}`:'',e.self_approved?selfApprovedBadge():'',
+      el('section',{class:'request-section'},el('h3',{},'History'),!history?el('div',{class:'request-history-wait'},skeleton('lines','Loading the history…')):el('ol',{class:'request-history'},...history.filter(e=>!(e.action==='created'&&history.some(x=>x!==e&&eventWord(r,x.action)===eventWord(r,'created')))).map(e=>{
+        const actorNode=requestHistoryActorNode(e,ctx);
+        return el('li',{},
+        el('span',{class:'request-history-what'},el('strong',{},eventWord(r,e.action,history.some(x=>x.action.endsWith('.undo')),e,history)),...(actorNode?[' · ',actorNode]:[]),e.self_approved?selfApprovedBadge():'',
           e.leave_balance_overdrawn?badge('Approved below zero','warn'):null),
         // An undo's reason is the generic "Undo": "Decision undone" says it all.
-        el('small',{class:'muted'},`${formatDate(e.at,zone)} ${formatTime(e.at,zone)}`),e.reason&&!(e.action.endsWith('.undo')&&/^Undo\b/.test(e.reason))?el('p',{class:'request-history-why'},e.reason):null)))),
+        el('small',{class:'muted'},`${formatDate(e.at,zone)} ${formatTime(e.at,zone)}`),e.reason&&!(e.action.endsWith('.undo')&&/^Undo\b/.test(e.reason))?el('p',{class:'request-history-why'},e.reason):null);}))),
       ...(buttons.length||menu.length?[el('div',{class:'request-actions request-foot'},...buttons,...menu.filter(a=>a.label!=='Show in Schedule').map(a=>{
         const b=button(a.label,()=>a.run(),a.danger?'danger small':'secondary small');return a.armed?armed(b):b;}))]:[]));
   };

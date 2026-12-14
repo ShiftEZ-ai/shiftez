@@ -4532,12 +4532,18 @@ def create_app(settings: Settings | None = None, engine=None):
     def audit_query(db, actor, f):
         from datetime import datetime, time as clock, timedelta, timezone
         from zoneinfo import ZoneInfo
+        from sqlalchemy.orm import aliased
         from .services import audit_log
         zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
         e = m.AuditEvent
-        display_name = audit_log.actor_display_name(e)
+        actor_person = aliased(m.Person)
+        display_name = audit_log.actor_display_name(e, actor_person).label("actor_display_name")
+        actor_pid = audit_log.actor_person_id(e, actor_person).label("actor_person_id")
         person_acted = audit_log.system_role_grant_source(e).is_(None)
-        query = (select(e, display_name).outerjoin(m.Identity, m.Identity.id == e.actor_id)
+        query = (select(e, display_name, actor_pid).outerjoin(m.Identity, m.Identity.id == e.actor_id)
+                 .outerjoin(actor_person, and_(
+                     actor_person.id == m.Identity.person_id,
+                     department_person(actor.organisation_id, actor.department_id, person=actor_person)))
                  .where(e.department_id == actor.department_id).order_by(e.created_at.desc(), e.seq.desc()))
         query = query.where(audit_log.read_scope(actor))
         if f["person_id"]:
@@ -4604,24 +4610,32 @@ def create_app(settings: Settings | None = None, engine=None):
                 instant = aware(before_at).astimezone(timezone.utc)
                 query = query.where(audit_log._older(query, instant, before_id))
             if fold:
-                page = audit_log.folded(db, query, zone, limit, cursor, reason=reason)
+                page = audit_log.folded(db, query, zone, limit, cursor, reason=reason, actor=actor)
             else:
                 events = list(db.execute(query.add_columns(reason).offset(offset).limit(limit + 1)))
                 last = events[limit - 1][0] if len(events) > limit else None
                 page = {"events": [{**record(e), "reason": visible_reason, "kind": e.action.split('.', 1)[0],
-                                    "actor_display_name": display_name} for e, display_name, visible_reason in events[:limit]], "has_more": len(events) > limit,
+                                    "actor_display_name": display_name, "actor_person_id": actor_pid}
+                                   for e, display_name, actor_pid, visible_reason in events[:limit]], "has_more": len(events) > limit,
                         "next_cursor": {"before_at": json_value(last.created_at), "before_id": last.id} if last and ordered else None}
             # Probe the actor index once per identity instead of grouping years of event history.
-            actors = list(db.execute(select(m.Identity.id, m.Identity.display_name).where(
-                m.Identity.issuer != SWAP_AUTOMATION_ISSUER, select(m.AuditEvent.id).where(
-                    m.AuditEvent.department_id == actor.department_id,
-                    audit_log.system_role_grant_source(m.AuditEvent).is_(None),
-                    m.AuditEvent.actor_id == m.Identity.id, audit_log.authentication_read_scope(actor)).exists())
-                .order_by(m.Identity.display_name, m.Identity.id).limit(2001))) if people else []
+            from sqlalchemy.orm import aliased
+            actor_person = aliased(m.Person)
+            actor_name = func.coalesce(actor_person.display_name, m.Identity.display_name)
+            actors = list(db.execute(select(m.Identity.id, actor_name, actor_person.id)
+                .outerjoin(actor_person, and_(
+                    actor_person.id == m.Identity.person_id,
+                    department_person(actor.organisation_id, actor.department_id, person=actor_person)))
+                .where(
+                    m.Identity.issuer != SWAP_AUTOMATION_ISSUER, select(m.AuditEvent.id).where(
+                        m.AuditEvent.department_id == actor.department_id,
+                        audit_log.system_role_grant_source(m.AuditEvent).is_(None),
+                        m.AuditEvent.actor_id == m.Identity.id, audit_log.authentication_read_scope(actor)).exists())
+                .order_by(actor_name, m.Identity.id).limit(2001))) if people else []
             audit_log.mask_balance_details(db, actor, page['events'])
             return {**page, "events": audit_log.subjects(db, actor.department_id, page['events']),
                     "offset": offset, "limit": limit,
-                    "people": [{"id": i, "display_name": n} for i, n in actors[:2000]],
+                    "people": [{"id": i, "display_name": n, "person_id": pid} for i, n, pid in actors[:2000]],
                     "people_has_more": len(actors) > 2000, "person_id": f["person_id"], "target_id": f['target_id']}
 
     @app.get("/api/audit.csv")
@@ -4655,11 +4669,11 @@ def create_app(settings: Settings | None = None, engine=None):
                     query, zone, reason = audit_query(db, actor, f)
                     batch = list(db.execute(query.add_columns(reason).offset(offset).limit(min(1000, cap - offset))))
                     # what_changed is the on-screen sentence (packages/contracts/audit.py), subjects resolved per batch.
-                    for (e, name, visible_reason), event in zip(batch, subjects(db, actor.department_id, [
+                    for (e, name, _actor_pid, visible_reason), event in zip(batch, subjects(db, actor.department_id, [
                             {'id': e.id, 'actor_id': e.actor_id, 'kind': e.action.split('.', 1)[0],
                              'action': e.action, 'detail': e.detail, 'target_id': e.target_id}
-                            for e, _, _ in batch])):
-                        writer.writerow([safe_cell(v) for v in ((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), name or e.actor_id,
+                            for e, _, _, _ in batch])):
+                        writer.writerow([safe_cell(v) for v in ((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), name or "Account not available",
                                          e.action, event['summary'], visible_reason, "yes" if (e.detail or {}).get("self_approved") else "no", e.correlation_id)])
                 # Release the snapshot before yielding so a slow client cannot
                 # leave an idle-in-transaction connection holding locks.

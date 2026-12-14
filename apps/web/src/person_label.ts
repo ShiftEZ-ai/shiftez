@@ -47,6 +47,24 @@ export function personLink(personId:string,label:string,navigate:(path:string)=>
   if(spokenName(label,full)!==label){b.setAttribute('aria-label',spokenName(label,full));b.dataset.tip=full;}
   return b;
 }
+/** A person reference through the shared person-link behaviour: renders a formatted `personLink` when a permitted
+ *  `personId` is present, otherwise plain display text (never a broken link for unlinked or system accounts). */
+export function personRef(
+  personId:string|null|undefined,
+  known:string|null|undefined,
+  navigate:(path:string)=>unknown,
+  o:{label?:PersonLabel;full?:boolean;class?:string;missing?:string;strong?:boolean}={},
+):HTMLElement{
+  const id=personId?String(personId):'',text=String(known||'');
+  if(id){
+    const shown=o.full?(fullName(id,text)||text||o.missing||'—'):personName(id,text,o.label);
+    const link=personLink(id,shown,navigate,text);
+    if(o.class)link.classList.add(...o.class.split(/\s+/).filter(Boolean));
+    return o.strong?el('strong',{},link):link;
+  }
+  if(!text)return el(o.strong?'strong':'span',{class:o.class},o.missing??'—');
+  return el(o.strong?'strong':'span',{class:o.class},bidi(text));
+}
 /** Each part's name and each separator's text, from the contract (LABEL_PART_DEFINITIONS, LABEL_SEPARATORS; D75). */
 export const LABEL_NAMES=Object.fromEntries(Object.entries(LABEL_PART_DEFINITIONS).map(([k,d])=>[k,d.label])) as Record<LabelPart,string>;
 export const SEPARATORS=Object.fromEntries(Object.entries(LABEL_SEPARATORS).map(([k,d])=>[k,[d.text,d.label]])) as Record<PersonLabel['separator']&string,[string,string]>;

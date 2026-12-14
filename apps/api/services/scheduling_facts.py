@@ -115,7 +115,8 @@ def approval_item(db, actor, row, names):
 
     starts_on, ends_on, weekdays = row.starts_on, row.ends_on, rule_line.weekdays
     entry = db.get(m.ProgrammeCalendarEntry, row.calendar_entry_id) if row.calendar_entry_id else None
-    proposer = db.get(m.Identity, row.proposed_by)
+    from .people import visible_identity_references
+    proposer_ref = visible_identity_references(db, actor, [row.proposed_by], include_unaffiliated=True).get(row.proposed_by, {})
     can_decide = row.status == "proposed" and actor.permits("approver") and row.migration_proposal_id is None and (
         independence.subject_independent(db, actor, (row.person_id,), row.proposed_by)
         or independence.permission_for(db, actor, "rule.activate") is not None)
@@ -124,7 +125,8 @@ def approval_item(db, actor, row, names):
         status=row.status, stage=FACT_STAGES[row.status],
         person_id=row.person_id, person_name=names(row.person_id) if row.person_id else None,
         calendar_entry_id=row.calendar_entry_id, calendar_entry_name=entry.name if entry else None,
-        proposed_by=row.proposed_by, proposer_name=proposer.display_name, proposed_at=json_value(row.created_at),
+        proposed_by=row.proposed_by, proposer_name=proposer_ref.get("display_name") or "",
+        proposer_person_id=proposer_ref.get("person_id"), proposed_at=json_value(row.created_at),
         starts_on=starts_on, ends_on=ends_on, start_time=rule_line.start_time, end_time=rule_line.end_time,
         weekdays=weekdays, numbers=rule_line.numbers, measure=rule_line.measure, period=rule_line.period,
         overtime_duty_cap=row.data.get("overtime_duty_cap"), goal_measure=goal_measure, goal_period=goal_period,

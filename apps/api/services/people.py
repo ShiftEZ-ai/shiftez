@@ -1,7 +1,7 @@
 """Database adapter for the domain's current people facts; no stored values are changed."""
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 
 from apps.api import models as m
 from apps.api.auth import department_person, person_access
@@ -206,25 +206,31 @@ def visible_people(db, actor, people, *, directory=False):
     return out
 
 
-def visible_identity_names(db, actor, identity_ids):
-    """Resolve department-affiliated actor names once, with the same person privacy projection as people reads."""
+def visible_identity_references(db, actor, identity_ids, *, include_unaffiliated=False):
+    """Resolve actor display names and permitted department-person IDs without substituting login handles."""
     identity_ids = {identity_id for identity_id in identity_ids if identity_id}
     if not identity_ids:
         return {}
     I, P, B = m.Identity, m.Person, m.RoleBinding
-    department_binding = select(B.id).where(B.identity_id == I.id, B.department_id == actor.department_id).exists()
-    rows = db.execute(select(I.id, I.display_name, I.person_id, P.id, P.display_name, P.organisation_id)
-        .outerjoin(P, P.id == I.person_id)
-        .where(I.id.in_(identity_ids),
-               (I.id == actor.identity_id) | department_binding)).all()
-    names = {}
-    for identity_id, identity_name, person_id, linked_person_id, person_name, organisation_id in rows:
-        if linked_person_id and organisation_id == actor.organisation_id:
+    linked_scope = and_(P.id == I.person_id, department_person(actor.organisation_id, actor.department_id))
+    query = select(I.id, I.display_name, P.id, P.display_name).outerjoin(P, linked_scope).where(I.id.in_(identity_ids))
+    if not include_unaffiliated:
+        department_binding = select(B.id).where(B.identity_id == I.id, B.department_id == actor.department_id).exists()
+        query = query.where((I.id == actor.identity_id) | department_binding)
+    references = {}
+    for identity_id, identity_name, linked_person_id, person_name in db.execute(query).all():
+        if linked_person_id:
             person = visible_person(actor, {'id': linked_person_id, 'display_name': person_name})
-            names[identity_id] = person.get('display_name')
+            references[identity_id] = {'display_name': person.get('display_name'), 'person_id': linked_person_id}
         else:
-            names[identity_id] = identity_name
-    return names
+            references[identity_id] = {'display_name': identity_name or None, 'person_id': None}
+    return references
+
+
+def visible_identity_names(db, actor, identity_ids):
+    """Resolve department-affiliated actor names once, with the same person privacy projection as people reads."""
+    return {identity_id: ref['display_name']
+            for identity_id, ref in visible_identity_references(db, actor, identity_ids).items()}
 
 
 def add_visible_identity_names(rows, names):

@@ -14,7 +14,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 APP_CSS = ROOT / 'apps/web/public/assets/app.css'
 HEX = re.compile(r'#[0-9a-fA-F]{3,8}\b')
-CUSTOM_VAR = re.compile(r'var\(\s*--[\w-]+\s*\)')
+CUSTOM_VAR = re.compile(r'var\(\s*(--[\w-]+)\s*\)')
+LAYOUT_TOKEN_PREFIXES = ('--space-', '--radius-', '--text-')
+LAYOUT_ONLY_PROPS = {
+    'gap', 'row-gap', 'column-gap',
+    'padding', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
+    'padding-inline', 'padding-inline-start', 'padding-inline-end',
+    'padding-block', 'padding-block-start', 'padding-block-end',
+    'margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+    'margin-inline', 'margin-inline-start', 'margin-inline-end',
+    'margin-block', 'margin-block-start', 'margin-block-end',
+    'border-radius', 'border-top-left-radius', 'border-top-right-radius',
+    'border-bottom-left-radius', 'border-bottom-right-radius',
+    'font-size',
+}
 SYSTEM_COLOURS = {
     'canvas', 'canvastext', 'buttonface', 'buttontext', 'buttonborder',
     'highlight', 'highlighttext', 'graytext', 'linktext', 'visitedtext',
@@ -99,7 +112,12 @@ def test_forced_colors_uses_only_system_colours():
     bad_tokens = []
     for sel, decls in rules:
         for prop, val in decls.items():
-            if HEX.search(val) or CUSTOM_VAR.search(val):
+            if HEX.search(val):
+                bad_tokens.append(f'{sel} -> {prop}: {val}')
+            for var_name in CUSTOM_VAR.findall(val):
+                # Theme-agnostic geometry tokens (--space-*, --radius-*, --text-*) may appear on layout properties only.
+                if prop in LAYOUT_ONLY_PROPS and var_name.startswith(LAYOUT_TOKEN_PREFIXES):
+                    continue
                 bad_tokens.append(f'{sel} -> {prop}: {val}')
             if prop in COLOUR_PROPS:
                 token = val.replace('!important', '').strip().lower()

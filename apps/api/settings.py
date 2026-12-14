@@ -177,7 +177,7 @@ class Settings:
     password_login_progressive_delay: bool = True
     password_login_account_limit: int = 8  # Progressive account burst; fixed-mode failure cap.
     password_login_pair_limit: int = 40
-    password_login_address_limit: int = 3000  # Shared hospital NAT spray backstop; account admission also spans addresses.
+    password_login_address_limit: int = 3000  # Shared organisation NAT spray backstop; account admission also spans addresses.
     password_login_window_seconds: int = 900
     password_login_audit_retention_days: int = 30
     max_body_bytes: int = 2_000_000

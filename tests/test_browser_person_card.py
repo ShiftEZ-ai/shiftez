@@ -372,9 +372,10 @@ def test_contact_autofill_marks_only_own_contact_fields(browser, live_server, h,
             expect(edit.get_by_label(typ['name'], exact=True)).to_have_attribute('autocomplete', 'off')
             edit.get_by_role('button', name='Cancel', exact=True).click()
             expect(edit).to_have_count(0)
+        phone_label = types['work_phone']['name']
         panel.get_by_role('button', name=f'Edit {TRAINEE}', exact=True).click()
         other_form = page.get_by_role('dialog', name='Edit person', exact=True)
-        for label in ('Work phone', 'Office extension', 'Pager number'):
+        for label in (phone_label, 'Office extension', 'Pager number'):
             expect(other_form.get_by_label(label, exact=True)).to_have_attribute('autocomplete', 'off')
         other_form.get_by_role('button', name='Cancel', exact=True).click()
         expect(other_form).to_have_count(0)
@@ -384,7 +385,7 @@ def test_contact_autofill_marks_only_own_contact_fields(browser, live_server, h,
         own_panel = open_card(page, admin_person_name)
         own_panel.get_by_role('button', name=f'Edit {admin_person_name}', exact=True).click()
         own_form = page.get_by_role('dialog', name='Edit person', exact=True)
-        for label, token in (('Work phone', 'tel'), ('Office extension', 'tel-extension'), ('Pager number', 'off')):
+        for label, token in ((phone_label, 'tel'), ('Office extension', 'tel-extension'), ('Pager number', 'off')):
             expect(own_form.get_by_label(label, exact=True)).to_have_attribute('autocomplete', token)
         own_form.get_by_role('button', name='Cancel', exact=True).click()
         expect(own_form).to_have_count(0)

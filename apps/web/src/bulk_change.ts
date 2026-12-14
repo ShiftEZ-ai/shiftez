@@ -11,6 +11,7 @@ import {registry,nounOf,bulkContext,knownName,markRows,ruleHasDraft,markProposin
 import {recordText,isStructured} from './record_text.js';
 import {countingWindowEditor,settingWords} from './rule_catalogue.js';
 import {BULK_DEFAULTS,BULK_COLLECTIONS} from './generated.js';
+import {DEFAULT_LEGACY_CONTACT_LABELS,legacyContactLabel} from './contacts.js';
 import {stepper} from './dom.js';  // the one step rail (UX › controls S7)
 
 /* One flow for every bulk change: Change → Preview → Results in the docked
@@ -60,7 +61,10 @@ const PREVIEW:Record<Outcome,[string,Tone]>={ready:['Ready','draft'],fixed:['Fix
 type Result='changed'|'skipped'|'refused'|'waiting'|'unchanged';
 const RESULT:Record<Result,[string,Tone]>={changed:['Changed','ok'],skipped:['Skipped','neutral'],refused:['Refused','err'],waiting:['Waiting for approval','warn'],unchanged:['No change','neutral']};
 const humane=(k:string)=>k.replace(/_ids?$/,'').replace(/_/g,' ').replace(/^./,c=>c.toUpperCase());
-const fieldLabel=(collection:string,key:string)=>registry(collection)?.fields[key]?.label||registry(collection)?.columns?.[key]?.label||humane(key);
+const contactFieldLabel=(collection:string,key:string)=>collection==='people'&&Object.hasOwn(DEFAULT_LEGACY_CONTACT_LABELS,key)
+  ?legacyContactLabel(key,[],bulkContext().contactTypes?.()||[]):'';
+export const bulkFieldLabel=(collection:string,key:string)=>contactFieldLabel(collection,key)||registry(collection)?.fields[key]?.label||registry(collection)?.columns?.[key]?.label||humane(key);
+const fieldLabel=bulkFieldLabel;
 function valueText(collection:string,key:string,v:unknown):string{
   if(v===null||v===undefined||v===''||(Array.isArray(v)&&!v.length))return '—';
   if(isStructured(key,v))return recordText(key,v,knownName);
@@ -81,7 +85,7 @@ const META=/^(id|revision|department_id|schema_version|object_revision|.*_by|.*_
 const newValues=(collection:string,r:Row):[string,string][]=>{
   const values=Object.values(r.after!),rec=(values.length===1&&values[0]&&typeof values[0]==='object'&&!Array.isArray(values[0])?values[0]:r.after) as Record<string,unknown>;
   return Object.entries(rec).filter(([k,v])=>!META.test(k)&&v!==null&&v!==undefined&&v!==''&&v!==false&&!(Array.isArray(v)&&!v.length)&&v!==r.target_id)
-    .map(([k,v])=>[LAST_DAY.has(k)?'Last day':Object.values(registry(collection)?.actions||{}).map(a=>a.fields?.[k]?.label).find(Boolean)||fieldLabel(collection,k),isStructured(k,v)||typeof v!=='string'||!/^[0-9a-f]{8}-/i.test(v)?valueText(collection,k,v):knownName(v)||'Record']);};
+    .map(([k,v])=>[LAST_DAY.has(k)?'Last day':contactFieldLabel(collection,k)||Object.values(registry(collection)?.actions||{}).map(a=>a.fields?.[k]?.label).find(Boolean)||fieldLabel(collection,k),isStructured(k,v)||typeof v!=='string'||!/^[0-9a-f]{8}-/i.test(v)?valueText(collection,k,v):knownName(v)||'Record']);};
 /** A rule proposed from chosen lines (rule.propose): each line it changes, by whom and where it applies, with what
  *  changes on it ("Counting starts 1 Oct 2026 → 1 Nov 2026"), from the rule in force (`record`) and the proposal. */
 type RuleLineRow=Record<string,any>;

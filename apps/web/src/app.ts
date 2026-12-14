@@ -117,7 +117,7 @@ import {candidateReview,diagnosticContext} from './candidate_review.js';
 import type {CalendarFeedChangeInput,CalendarFeedSettingsInput,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
 import {personLabel,personLink,personRef,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf,groupExportLabel} from './person_label.js';
 import {personCard} from './person_card.js';
-import {CONTACT_KINDS,contactAudience,contactTypeLabel,legacyContactLabel} from './contacts.js';
+import {CONTACT_KINDS,contactAudience,contactTypeLabel,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
 import {viewSettings,segment,labelBody,type ViewSettingsSpec} from './view_settings.js';
 import {WEB_COMMIT} from './build.js';
 import {BULK_COLLECTIONS,RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_CONTROL_DEFAULTS,GENERATION_SEARCH_FINISHED_STAGES,BULK_SETTING_FIELDS,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SWAP_LIMITS,SWAP_KINDS,EVENT_HORIZON_MAX_DAYS,MAX_APPROVALS_REQUIRED,GENERATION_STOP_FIELDS,SCHEDULE_SESSIONS_MAX_DAYS,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS} from './generated.js';
@@ -726,6 +726,7 @@ setBulkContext({
   stagedCount:()=>Number((me as Row|null)?.bulk_staged_count||0),
   reviewCount:()=>Number((me as Row|null)?.bulk_review_count||0),identity:()=>me?.identity_id||'',
   labelOf:(collection,id)=>{for(const k of collection&&catalogues[collection]?[collection]:Object.keys(catalogues)){const r=rows(k).find(x=>x.id===id);if(r)return labelOf(r);}return 'Record';},
+  contactTypes:()=>rows('contact_types') as ContactTypeLabelSource[],
   open:(collection,id)=>{const r=collection==='people'?rows('people').find(p=>p.id===id):undefined;if(r)personDetails(r);},
 });
 // The Bulk editor reads the same context (its record types, choices and roles).
@@ -7138,11 +7139,11 @@ async function peoplePage(target:HTMLElement){
     }
     return [p.id,values] as const;
   }));
-  const configuredContactTypes=rows('contact_types') as {legacy_field?:string|null;name?:string}[];
+  const configuredContactTypes=rows('contact_types') as ContactTypeLabelSource[];
   const extraContactNames=new Set([...contactTypes.values()].map(c=>contactTypeLabel(c).toLowerCase()));
-  const rawPhoneLabel=legacyContactLabel('work_phone',allContacts,configuredContactTypes,'Mobile');
+  const rawPhoneLabel=legacyContactLabel('work_phone',allContacts,configuredContactTypes);
   const phoneLabel=extraContactNames.has(rawPhoneLabel.toLowerCase())?'Work phone':rawPhoneLabel;
-  const rawExtLabel=legacyContactLabel('work_extension',allContacts,configuredContactTypes,'Extension');
+  const rawExtLabel=legacyContactLabel('work_extension',allContacts,configuredContactTypes);
   const extLabel=extraContactNames.has(rawExtLabel.toLowerCase())?'Work extension':rawExtLabel;
   const extraContacts:Column<Row>[]=[...contactTypes.values()]
     .sort((a,b)=>a.sort_order-b.sort_order||a.name.localeCompare(b.name)||a.contact_type_id.localeCompare(b.contact_type_id))

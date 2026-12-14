@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 
 from .test_browser import form_submit, route_fetch, browser, live_server, navigate, pick, sign_in, wait_held  # noqa: F401
 from .test_browser_operator_role_coverage import all_roles  # noqa: F401
-from .test_browser_people_merged import row as people_row
+from .test_browser_people_merged import PHONE_LABEL, row as people_row
 from .test_browser_rule_catalogue import shot
 
 pytestmark = pytest.mark.browser
@@ -478,7 +478,7 @@ def test_contact_only_preview_explains_unchanged_scheduling_without_an_empty_fin
         dialog = page.get_by_role('dialog', name='Edit person')
         expect(dialog.get_by_text('Configuration checked.', exact=True)).to_be_visible()
         with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview') and r.request.method == 'POST') as preview:
-            dialog.get_by_label('Work phone', exact=True).fill('+1 555 0124')
+            dialog.get_by_label(PHONE_LABEL, exact=True).fill('+1 555 0124')
         assert preview.value.status == 200
         assert preview.value.json()['proposed']['work_phone'] == '+1 555 0124'
         impact = dialog.locator('section').filter(has=page.get_by_role('heading', name='Review configuration consequences', exact=True))

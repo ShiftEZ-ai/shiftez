@@ -169,7 +169,7 @@ def test_reloaded_run_setup_rechecks_current_bounds_and_keeps_jobs_server_author
         auto_setup(panel, fields=False)
         expect(panel.get_by_role('radio', name='Fairness first', exact=True)).to_be_checked()
         expect(panel.get_by_role('textbox', name='Search time', exact=True)).to_have_value('7 min')
-        # A changed department ceiling wins over the saved intent after reload.
+        # A department edit leaves the existing draft's captured ceiling in effect.
         h.command('admin', 'department.settings', {**department_settings(h),
                   'generation_defaults': {'max_search_minutes': 2, 'search_minutes': 1}}, h.seed['department_id'],
                   h.get('admin', '/api/me')['organisation']['revision'])
@@ -178,6 +178,14 @@ def test_reloaded_run_setup_rechecks_current_bounds_and_keeps_jobs_server_author
         open_scheduling(page)
         auto_setup(panel, fields=False)
         search = panel.get_by_role('textbox', name='Search time', exact=True)
+        expect(search).to_have_value('7 min')
+
+        refreshed = h.refresh_draft_baseline(w)
+        assert refreshed['id'] == w['id']
+        page.reload()
+        open_rota(page, w['id'])
+        open_scheduling(page)
+        auto_setup(panel, fields=False)
         expect(search).to_have_value('1 min')
         search.fill('3 min')
         expect(search).to_have_js_property('validationMessage', 'Between 1 min and 2 min.')

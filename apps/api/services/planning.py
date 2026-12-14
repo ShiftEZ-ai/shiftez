@@ -1770,7 +1770,10 @@ def rule_adjustment_rows(workspace, policy, value, identity_id, *, db=None):
             require(value.evidence_hash in active_hashes, 'STALE_FINDING',
                     'This violation changed or cleared on the current draft; refresh the rota before allowing it.', 409)
     rule_def = policy['definition']
-    if rule_def['rule']['kind'] != 'catalogue' and (rule_def.get('per_person') or rule_def.get('listed_only')) and value.mode == 'set':
+    if (rule_def['rule']['kind'] != 'catalogue' and value.mode == 'set'
+            and (rule_def.get('listed_only')
+                 or (rule_def.get('per_person')
+                     and (rule_def['rule']['kind'] == 'block_quota' or value.person_id is not None)))):
         require(False, 'RULE_NOT_ADJUSTABLE',
                 'Combined rules with per-person lines cannot be adjusted as a whole; propose a versioned rule change instead.', 409)
     scope = value.model_dump(mode='json', include={'line_id', 'number', 'person_id', 'starts_on', 'ends_on'})

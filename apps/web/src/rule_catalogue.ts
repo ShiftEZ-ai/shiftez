@@ -907,8 +907,8 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   if(o.parts[1]){  // An exact source link never substitutes another current line.
     // SW3-B-15: a new line picked from the Rules list (+ New line in <rule>) arrives unsaved (pendingLines), not in the draft.
     if(draft.lines.some(line=>line.id===o.parts[1])||pendingLines.get(e.id)?.id===o.parts[1])panel.open(o.parts[1]);
-    else {const box=note('This line is no longer in the current revision of this rule. Review History or choose a current line from the list.','warning');
-      box.append(' ',button('View history',()=>historyDialog(ctx,e,names),'link-button'));target.append(box);}
+    else {const box=note('','warning');
+      box.append(el('span',{},'This line is not available in the current rule. Choose one from the list.'),' ',button('View history',()=>historyDialog(ctx,e,names),'link-button'));target.append(box);}
   }
   function leadsNote(n:number){const box=note(`${plural(n,'duty type')} still ${n===1?'sets its':'set their'} own team lead. `,'info');
     box.append(button('Convert into this rule…',()=>convertLeads(e,names,refresh),'',{class:'link-button'}));return box;}

@@ -1066,6 +1066,55 @@ def test_scenario_7_rule_resolution_disambiguation_allowances_and_isolation(h, c
     }, ws2["id"], ws2["revision"], status=409)
     assert combo_refused["error"]["code"] == "RULE_NOT_ADJUSTABLE"
 
+    # Ordinary department rule with a per_person own-number override (listed_only=False) still allows whole-department
+    # rota adjustments, while rejecting person_id-scoped set or listed_only=True with 409 RULE_NOT_ADJUSTABLE.
+    colleague = h.seed["people"][1]
+    dept_duties = h.command("coordinator", "policy.create", {
+        "name": "Department weekly duty limit with own number",
+        "owner": "Test policy owner",
+        "source": "Synthetic test fixture",
+        "starts_on": "2026-10-04",
+        "ends_on": "2026-10-11",
+        "definition": {
+            "rule": {"kind": "max_duties", "maximum": 5, "window": "week"},
+            "scope": {},
+            "severity": "mandatory",
+            "per_person": [{"person_id": colleague, "amount": 3}],
+        },
+    })["record"]
+    dept_duties = h.command("approver", "policy.activate", {"reason": "Approve dept duties"},
+                            dept_duties["id"], dept_duties["revision"])["record"]
+    ws_dept = h.workspace("Department override adjustment draft")
+    ws_dept = h.command("coordinator", "workspace.rule_adjust", {
+        "policy_id": dept_duties["id"], "mode": "set", "amount": 4, "reason": "Department default for this rota",
+    }, ws_dept["id"], ws_dept["revision"])["workspace"]
+    assert h.detail(ws_dept)["workspace"]["rule_adjustments"][0]["amount"] == 4
+    per_person_refused = h.command("coordinator", "workspace.rule_adjust", {
+        "policy_id": dept_duties["id"], "person_id": colleague, "mode": "set", "amount": 4,
+        "reason": "Cannot target per-person line via whole-rule set",
+    }, ws_dept["id"], ws_dept["revision"], status=422)
+    assert per_person_refused["error"]["code"] == "SCHEMA_INVALID"
+    listed_duties = h.command("coordinator", "policy.create", {
+        "name": "Listed-only per-person weekly duty limit",
+        "owner": "Test policy owner",
+        "source": "Synthetic test fixture",
+        "starts_on": "2026-10-04",
+        "ends_on": "2026-10-11",
+        "definition": {
+            "rule": {"kind": "max_duties", "maximum": 5, "window": "week"},
+            "scope": {},
+            "severity": "mandatory",
+            "listed_only": True,
+            "per_person": [{"person_id": colleague, "amount": 3}],
+        },
+    })["record"]
+    listed_duties = h.command("approver", "policy.activate", {"reason": "Approve listed-only duties"},
+                              listed_duties["id"], listed_duties["revision"])["record"]
+    listed_refused = h.command("coordinator", "workspace.rule_adjust", {
+        "policy_id": listed_duties["id"], "mode": "set", "amount": 4, "reason": "Try adjusting listed-only rule",
+    }, ws_dept["id"], ws_dept["revision"], status=409)
+    assert listed_refused["error"]["code"] == "RULE_NOT_ADJUSTABLE"
+
     # Stale policy revision or stale finding_key returns 409 STALE_FINDING!
     stale_rev = h.command("coordinator", "workspace.rule_adjust", {
         "policy_id": cat_pol["id"], "line_id": line1["id"], "number": "max", "person_id": pid,

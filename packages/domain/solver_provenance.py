@@ -61,9 +61,10 @@ def policy_name(policy, *, data=None, row=None, person_ids=(), session_ids=(), s
     if data is not None:
         token = hashlib.sha256(encoded.encode()).hexdigest()
         data.setdefault('_solver_provenance', {}).setdefault(token, reference)
-        reference = {key: reference[key] for key in ('rule_id', 'revision', 'line_id', 'line', 'slot')}
-        reference['ref'] = token
-        encoded = json.dumps(reference, sort_keys=True, separators=(',', ':'))
+        header = {key: reference[key] for key in ('revision', 'line_id', 'line', 'slot')}
+        header['rule_id'] = policy['id']
+        header['ref'] = token
+        encoded = json.dumps(header, sort_keys=True, separators=(',', ':'))
     return 'policy:' + encoded
 
 

@@ -60,7 +60,11 @@ def fix_list_context(data):
         is_safe = safety_rule(original['definition']) or policy['definition']['rule']['kind'] in NEVER_OVERRIDDEN
         exception_allowed = bool(original['definition'].get(
             'exception_allowed', policy['definition'].get('exception_allowed', False)))
-        has_per_person = bool(original['definition'].get('per_person') or original['definition'].get('listed_only'))
+        has_per_person = bool(
+            original['definition'].get('listed_only')
+            or (original['definition'].get('per_person')
+                and (rule['kind'] == 'block_quota' or line.get('line') is not None))
+        )
         can_adjust = False
         unavailable_reason = None
         if source_kind == 'fact':
@@ -357,7 +361,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                         source_kind = source.get('source_kind') or detail.get('source_kind') or 'policy'
                         person_ref = source.get('person_id') or (observation.get('person_id') if source_kind == 'fact' else None)
                         query = {'source': rule_id,
-                                 **({'line_id': target_line_id} if target_line_id else {}),
+                                 **({'line_id': target_line_id} if target_line_id and (source_kind == 'fact' or number is None) else {}),
                                  **({'line': number} if number is not None else {}),
                                  **({'person': person_ref} if person_ref and source_kind == 'fact' else {})}
                         lines[rule_id, str(number), bound] = {

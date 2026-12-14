@@ -92,6 +92,11 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Cut release tags from `main`. Freeze the cut to safety, privacy and data-loss fixes. Use a temporary protected
   release branch only for an urgent backport to a shipped version. Its protected PR and exact-revision Tier 3
   checks still apply. Delete the branch after the fix ships. See § Hotfixes for the permitted publication path.
+- Initial creation of a `release/*` branch is restricted by the `release-branches-create` organisation ruleset to
+  an organisation admin (`OrganizationAdmin` bypass only; the repository GitHub App cannot bypass creation). The
+  `working-policy-release` organisation ruleset exempts initial branch creation (`do_not_enforce_on_create: true`)
+  while enforcing `.github/workflows/working-policy.yml` with zero bypass actors on every subsequent pull request
+  and update; `working-policy-dev-and-main` remains enforced on the default branch only.
 
 ## Checks
 ### Three-tier target
@@ -529,7 +534,6 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
 
 | Rule | Reason | Review date |
 | --- | --- | --- |
-| Release branch creator and owner login | For `release/v0.1.2` only, the owner or an authorized agent may apply and restore the independently reviewed temporary settings and create the branch once at the shipped `v0.1.1-rc.16` commit via the owner’s existing session after independent review and verified individual eligibility (owner decision 2026-12-14). A permanent change would extend this exception to future releases. Only initial creation is exempt from Working policy. Restore protection immediately after any outcome. Keep updates frozen until the reviewer verifies the result, restored coverage and removal of the individual exception. Tag controls stay unchanged. | Delivery clears or reviews on 2026-12-14 even if unshipped, and reviews again after shipping. |
 | Department history compatibility and drop sequencing | The previous release refuses the new schema. Replacing global uniqueness with a scoped key in one migration allows overlapping history (issue 2107) that the old schema cannot store. Master acceptance must name the qualified digest before production. Delivery removes this rule and row after the first production crossing or at expiry at the start of 19 December 2026 UTC, whichever comes first. No new start after expiry. Preserve all later writes. | 2026-12-18 |
 | Automatic dev deploys, LKGR promotion and candidate checks on dev | The Shared Resources Lead must fix migration execution in the dev deploy receiver and prove it applies a pending migration. The Delivery Lead then deploys the newest green `main` build, reads back the running digest and resource limits, and qualifies automatic deployment over two consecutive green builds. [Issue 1279](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1279). | 2026-12-10 |
 | GitHub deployment rows and candidate rollback rehearsal | The deploy audit is the record for receiver evidence while deployment-row integration and a recorded candidate rollback rehearsal are pending. The rollback command is in the operator runbook because it needs the receiving environment's configuration. | 2026-12-23 |

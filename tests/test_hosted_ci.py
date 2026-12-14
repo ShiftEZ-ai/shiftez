@@ -1957,8 +1957,12 @@ def test_collection_receipts_keep_selected_and_deselected_nodes(tmp_path, worker
 def test_budget_receipt_preserves_collection_before_execution(tmp_path, monkeypatch):
     from tests.test_runner_budgets import TODAY, sample_registry
 
-    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
-    import sentinel_plugin
+    scripts_dir = Path(hosted_ci.__file__).parent
+    monkeypatch.syspath_prepend(str(scripts_dir))
+    sentinel_spec = importlib.util.spec_from_file_location(
+        "candidate_sentinel_plugin", scripts_dir / "sentinel_plugin.py")
+    sentinel_plugin = importlib.util.module_from_spec(sentinel_spec)
+    sentinel_spec.loader.exec_module(sentinel_plugin)
     import trusted_ci
 
     monkeypatch.chdir(tmp_path)

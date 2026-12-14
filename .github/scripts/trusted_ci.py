@@ -52,8 +52,9 @@ AFFECTED_UNIT_OUTPUT_LIMIT = 48 * 1024
 PR_HARD_LIMIT_TESTS = (
     ("clinical safety",
      ("packages/domain/", "packages/contracts/rule_catalogue.py", "packages/contracts/schemas.py",
-      "apps/worker/", "apps/api/services/rule", "apps/api/services/bulk_rule",
-      "apps/api/services/planning", "apps/api/services/generation", "apps/api/commands.py"),
+      "apps/worker/", "apps/api/workspace_baselines.py", "apps/api/services/rule",
+      "apps/api/services/bulk_rule", "apps/api/services/planning", "apps/api/services/generation",
+      "apps/api/commands.py"),
      {"tests/test_mandatory_safety_rules.py", "tests/test_cp_sat_generation.py", "tests/test_golden_scenarios.py"}),
     ("organisation isolation", ("apps/api/", "packages/contracts/tenancy.py"),
      {"tests/test_organisation_isolation.py"}),

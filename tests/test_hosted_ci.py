@@ -1443,6 +1443,55 @@ def test_pr_unit_selection_checks_inventory_for_test_source_changes(monkeypatch,
     assert "tests/test_unrelated.py" not in selected
 
 
+def test_workspace_baselines_triggers_clinical_safety_hard_limit(monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    required = trusted_ci.pr_required_files({"apps/api/workspace_baselines.py"}, set(), exact_base=True)
+    assert {
+        "tests/test_mandatory_safety_rules.py",
+        "tests/test_cp_sat_generation.py",
+        "tests/test_golden_scenarios.py",
+        "tests/test_organisation_isolation.py",
+    } <= required
+    assert "PR hard-limit coverage: clinical safety (changed inputs in apps/api/workspace_baselines.py)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("case", "changed", "labels", "retired", "deleted", "unowned"), [
+    ("full:label", {"apps/api/services/example.py"}, [{"name": "full-ci"}], set(), False, False),
+    ("full:lock", {"requirements/test.lock"}, [], set(), False, False),
+    ("full:retired", {"tests/quarantine-retired.json"}, [], set(), False, False),
+    ("full:protected", {".github/workflows/ci.yml"}, [], set(), False, False),
+    ("full:unowned", {"scripts/unowned.py"}, [], set(), False, True),
+    ("full:deleted", {"tests/test_removed.py"}, [], set(), True, False),
+    ("full:conftest", {"tests/conftest.py"}, [], set(), False, False),
+    ("full:allowance", {"tests/quarantine.json"}, [], None, False, False),
+    ("full:generated", {"apps/web/src/generated.ts"}, [], set(), False, False),
+])
+def test_pr_unit_selection_preserves_all_nine_full_fallback_cases(
+        monkeypatch, capsys, case, changed, labels, retired, deleted, unowned):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    owner = "tests/test_owner.py"
+    unrelated = "tests/test_unrelated.py"
+    files = (trusted_ci.PR_SMOKE | trusted_ci.TEST_SOURCE_GUARDS
+             | {owner, unrelated, "tests/test_organisation_isolation.py"})
+    monkeypatch.setattr(trusted_ci, "ownership_drift", lambda *args: None)
+    monkeypatch.setattr(trusted_ci, "quarantine_removal_files", lambda *args: retired)
+    monkeypatch.setattr(trusted_ci.policy, "control_inventory", lambda base: {"helpers": set(), "product_imports": set()})
+    monkeypatch.setattr(trusted_ci.policy, "read_file", lambda rev, path: None if deleted and rev == "candidate" else b"x\n")
+    monkeypatch.setattr(trusted_ci.policy, "tier", lambda path, before, after, inv: (2, "product"))
+    monkeypatch.setattr(trusted_ci.runpy, "run_path",
+                        lambda path: {"direct_test_owners": lambda *a, **kw: None if unowned else {owner}})
+
+    selected = trusted_ci.pr_unit_files(changed, files, base="base", candidate="candidate",
+                                        trusted_sha="base", labels=labels)
+    out = capsys.readouterr().out
+    assert unrelated in selected, (case, out)
+    assert "PR unit selection: FULL (" in out, (case, out)
+
+
 @pytest.mark.parametrize("state", ["failure", "cancelled", "skipped", "", "unknown"])
 def test_aggregate_refuses_every_non_success(state):
     needs = {name: {"result": "success"} for name in ("checks", "unit", "browser")}

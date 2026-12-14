@@ -162,3 +162,109 @@ def test_compiled_readers_follow_the_python_graph_signature(tmp_path, monkeypatc
     assert readers(app) == {added}
     (tmp_path / added).unlink()
     assert readers(app) == set()
+
+
+def test_direct_pr_ownership_follows_bounded_transitive_api_and_domain_unit_owners(capsys):
+    tests = set(selector.test_files())
+    unit = {test for test in tests if selector.suite(test) == "unit"}
+    required = {
+        "tests/test_manual_supervision_staffing.py",
+        "tests/test_publish_safety_recheck.py",
+    }
+    for path in (
+        "apps/api/workspace_baselines.py",
+        "packages/domain/conditions.py",
+        "packages/domain/input_manifest.py",
+    ):
+        owners = selector.direct_test_owners([path], tests, direct_only=True)
+        assert owners is not None, path
+        unit_owners = {test for test in owners if selector.suite(test) == "unit"}
+        assert unit_owners < unit, path
+        assert required <= unit_owners, path
+
+    # Bounded fan-out: workspace_baselines.py must not blow up through db.py/models.py hubs.
+    wb_owners = selector.direct_test_owners(["apps/api/workspace_baselines.py"], tests, direct_only=True)
+    assert wb_owners is not None and len({t for t in wb_owners if selector.suite(t) == "unit"}) < 500
+    # Leaf services stay small instead of fanning out through shared hubs.
+    dept_owners = selector.direct_test_owners(["apps/api/services/departments.py"], tests, direct_only=True)
+    assert dept_owners is not None and len({t for t in dept_owners if selector.suite(t) == "unit"}) < 20
+
+    assert selector.direct_test_owners(["apps/api/main.py"], tests, direct_only=True) is None
+    assert "FULL (application entry point: apps/api/main.py)" in capsys.readouterr().out
+
+
+def test_direct_pr_ownership_selects_indirect_targets_without_direct_import(tmp_path, monkeypatch, capsys):
+    ms = "tests/test_manual_supervision_staffing.py"
+    ps = "tests/test_publish_safety_recheck.py"
+    hub_only = "tests/test_hub_only_consumer.py"
+    unrelated = "tests/test_unrelated.py"
+    required = {ms, ps}
+    sources = {
+        "apps/__init__.py": "",
+        "apps/api/__init__.py": "",
+        "apps/api/workspace_baselines.py": "BASELINE = 1\n",
+        # Shared hubs import workspace_baselines, but must not pull unrelated hub consumers into its PR set.
+        "apps/api/db.py": "from apps.api.workspace_baselines import BASELINE\n",
+        "apps/api/models.py": "from apps.api.workspace_baselines import BASELINE\n",
+        "apps/api/main.py": "from apps.api.db import BASELINE\n",
+        "apps/api/services/__init__.py": "",
+        "apps/api/services/planning.py": (
+            "from apps.api.workspace_baselines import BASELINE\n"
+            "from packages.domain.input_manifest import MANIFEST\n"
+        ),
+        "apps/api/services/issues.py": "from apps.api.services.planning import BASELINE\n",
+        "packages/__init__.py": "",
+        "packages/domain/__init__.py": "",
+        "packages/domain/conditions.py": "COND = 1\n",
+        "packages/domain/input_manifest.py": "MANIFEST = 1\n",
+        "packages/domain/validation.py": (
+            "from packages.domain.conditions import COND\n"
+            "from packages.domain.input_manifest import MANIFEST\n"
+        ),
+        "tests/__init__.py": "",
+        "tests/conftest.py": "from apps.api.main import BASELINE\n",
+        # Neither target directly imports workspace_baselines, conditions, or input_manifest.
+        ms: "from apps.api.services.issues import BASELINE\nfrom packages.domain.validation import COND\n",
+        ps: "from apps.api.services.planning import BASELINE, MANIFEST\nfrom packages.domain.validation import COND\n",
+        hub_only: "from apps.api.db import BASELINE\nfrom apps.api.models import BASELINE as M\n",
+        unrelated: "def test_unrelated():\n    pass\n",
+    }
+    for name, source in sources.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+    monkeypatch.setattr(selector, "ROOT", tmp_path)
+    monkeypatch.setattr(selector, "TESTS", tmp_path / "tests")
+    inventory = set(selector.test_files())
+
+    for changed in (
+        "apps/api/workspace_baselines.py",
+        "packages/domain/conditions.py",
+        "packages/domain/input_manifest.py",
+    ):
+        owners = selector.direct_test_owners([changed], inventory, direct_only=True)
+        assert owners == required, changed
+        assert hub_only not in owners and unrelated not in owners
+
+    # Direct edits to shared hubs still select their own direct owners.
+    assert hub_only in selector.direct_test_owners(["apps/api/db.py"], inventory, direct_only=True)
+    assert hub_only in selector.direct_test_owners(["apps/api/models.py"], inventory, direct_only=True)
+
+    # Application entry points fail closed to FULL.
+    assert selector.direct_test_owners(["apps/api/main.py"], inventory, direct_only=True) is None
+    assert "FULL (application entry point: apps/api/main.py)" in capsys.readouterr().out
+
+    # Graph construction RecursionError fails closed to FULL instead of crashing.
+    def recurse_fail(*args, **kwargs):
+        raise RecursionError("deep ast")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(selector, "graph", recurse_fail)
+        assert selector.direct_test_owners(["apps/api/workspace_baselines.py"], inventory, direct_only=True) is None
+    assert "FULL (indirect import graph failed: RecursionError: apps/api/workspace_baselines.py)" in capsys.readouterr().out
+
+    # Opaque dynamic imports in product modules fail closed to FULL.
+    opaque_mod = tmp_path / "apps/api/services/dynamic.py"
+    opaque_mod.write_text("import importlib\nmod = importlib.import_module(name)\n", encoding="utf-8")
+    assert selector.direct_test_owners(["apps/api/workspace_baselines.py"], inventory, direct_only=True) is None
+    assert "FULL (opaque product import: apps/api/services/dynamic.py)" in capsys.readouterr().out

@@ -553,7 +553,9 @@ class TwoObservationGateTests(unittest.TestCase):
                             if path == owned:
                                 expected.add(compiled_owner)
                         elif path == shared:
-                            expected = {shared_owner, owner} | trusted_ci.TEST_SOURCE_GUARDS | browser_owners | model_guards
+                            # Indirect API unit owners (models -> consumer -> indirect_owner) are selected on PRs.
+                            expected = ({shared_owner, indirect_owner, owner}
+                                        | trusted_ci.TEST_SOURCE_GUARDS | browser_owners | model_guards)
                         elif path in {owner, timing_violation}:
                             expected = {path} | trusted_ci.TEST_SOURCE_GUARDS
                         else:

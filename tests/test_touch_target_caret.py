@@ -79,4 +79,4 @@ def test_phone_select_all_caret_has_44px_non_overlapping_target_and_compact_desk
     assert ':root .dt-check-hit{display:inline-grid;width:var(--target);height:var(--target);place-items:center;vertical-align:middle;cursor:pointer}' in phone
     assert ':root .dt-table:has(.dt-check-head){--dt-check-w:calc(var(--target) * 2)}' in phone
     assert ':root .dt-table:has(.dt-check-hit):not(:has(.dt-check-head)){--dt-check-w:var(--target)}' in phone
-    assert ':root .dt-table .dt-check:has(.dt-check-hit){padding:0!important;text-align:left}' in phone
+    assert ':root .dt-table .dt-check:has(.dt-check-hit){padding:0;text-align:left}' in phone

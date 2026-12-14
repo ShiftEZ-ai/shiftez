@@ -1,7 +1,7 @@
 """Application release number shared by the API, web client and Python package."""
 import os
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 
 def build():

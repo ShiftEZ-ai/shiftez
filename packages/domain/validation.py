@@ -42,7 +42,7 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 60: combine baseline safety with error-level findings for mandatory session supervision spread.
 # 61: also bind complete quota catalogues, overlaid bounds, and distinct scoped cover lines.
 # 62: check drafts against their captured booked places and services until Refresh.
-ENGINE_VERSION = "manual-core-62"
+ENGINE_VERSION = "manual-core-63"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -2629,7 +2629,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 if not participant['overtime']:
                     add('EXTRA_COVER_NOT_OVERTIME', 'This extra-cover duty is intended for overtime; this person is assigned as regular work',
                         sid, pid, a, b, severity='warning')
-                if not allocation_overtime_allowed(data, shift, pid):
+                if not allocation_overtime_allowed(data, shift, pid, participant=participant):
                     add('OVERTIME_NOT_ALLOWED', 'This person has no overtime permission covering the full duty',
                         sid, pid, a, b, severity='warning')
             if sid in focus and (a != start or b != end):

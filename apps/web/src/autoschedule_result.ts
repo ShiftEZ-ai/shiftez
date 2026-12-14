@@ -35,6 +35,16 @@ export function outsideGroupLine(job:Row):HTMLElement|string{
   const count=job.planning_context?.outside_group_count;
   return count>0?el('p',{class:'muted auto-excluded'},plural(count,'person','people')+' left out because they are outside this group.'):'';
 }
+/** Diagnostics that name a place nobody can fill (excluding whole-run conflict explanations and person-level quota
+ *  shortfalls). Preserves each entry's original index in `diagnostics` (`_key`) so candidate-evidence reads address
+ *  the exact server `diagnostic_index`. */
+export function placeShortages(diagnostics:readonly Row[]|null|undefined):Row[]{
+  const out:Row[]=[];
+  for(const [i,d] of (diagnostics||[]).entries()){
+    if(d&&typeof d==='object'&&Boolean(d.start)&&!d.strict_status)out.push({...d,_key:String(i)});
+  }
+  return out;
+}
 
 export function runFacts(job:Row):RunFacts{
   const r:Row=job.result||{},s:Row=r.summary||{};
@@ -469,7 +479,7 @@ export function clashCard(conflict:Row,h:ClashHooks):HTMLElement{
     return el('div',{class:'clash-rule'},over?el('small',{},over):'',
     el('strong',{},title),
     el('span',{},...[dates(r.starts_on,r.ends_on),badge('Mandatory','ok'),r.safety?badge('Safety','neutral'):''].filter(Boolean)));};
-  const pair=rules.length===2?el('div',{class:'clash'},card(rules[0]),el('span',{class:'clash-vs'},'and'),card(rules[1])):el('div',{class:'clash clash-many'},...rules.map(card));
+  const pair=rules.length===2?el('div',{class:'clash'},card(rules[0]),el('span',{class:'clash-vs'},'and'),card(rules[1])):rules.length?el('div',{class:'clash clash-many'},...rules.map(card)):'';
   const ev:Row=cause.evidence||{};
   // An established total says its sessions and caps; otherwise the cause's own sentence names the requirements that
   // cannot be met (where and when is the line above). The evidence's note on a total not established is never shown.

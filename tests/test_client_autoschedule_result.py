@@ -812,3 +812,78 @@ def test_pre_apply_drift_action_and_reconciliation_page_readers(client_modules):
     assert out['pre']['total'] == 30 and out['pre']['has_more'] is False and len(out['pre']['rows']) == 1
     assert out['factsPage']['receipt_id'] == 'rec-1' and out['factsPage']['has_more'] is True and len(out['factsPage']['rows']) == 1
     assert out['conflictsPage']['receipt_id'] == 'rec-1' and out['conflictsPage']['total'] == 28 and len(out['conflictsPage']['rows']) == 1
+
+
+def test_place_shortages_filters_conflict_and_quota_diagnostics_preserving_indices(client_modules):
+    """Infeasible conflict explanations and person-level quota shortfalls do not name a session place; only place
+    shortages (with a start timestamp and not a strict_status conflict) enter Places nobody can fill, keeping their
+    original diagnostic index in _key so Who and why reads the exact server diagnostic_index."""
+    conflict = {'code': 'CONFLICTING_REQUIREMENTS', 'strict_status': 'INFEASIBLE', 'proven': True, 'causes': []}
+    place_a = {'code': 'INSUFFICIENT_WHOLE_DUTY_CANDIDATES', 'shift_id': 's1',
+               'start': '2026-10-05T08:00:00Z', 'end': '2026-10-05T12:00:00Z',
+               'requirement_name': 'Clinic AM', 'required': 2, 'available_upper_bound': 1, 'candidate_count': 4}
+    quota = {'code': 'QUOTA_STRUCTURAL_SHORTFALL', 'rule_id': 'r1', 'person_id': 'p1',
+             'required': 4, 'available_upper_bound': 2}
+    place_b = {'code': 'INSUFFICIENT_CAPABILITY_CANDIDATES', 'shift_id': 's2',
+               'start': '2026-10-06T08:00:00Z', 'end': '2026-10-06T12:00:00Z',
+               'requirement_name': 'Clinic PM', 'required': 1, 'available_upper_bound': 0, 'candidate_count': 3}
+    out = run(client_modules, """
+        console.log(JSON.stringify({
+            conflictOnly: m.placeShortages(a.conflictOnly),
+            mixed: m.placeShortages(a.mixed).map(d => ({shift_id: d.shift_id, _key: d._key})),
+            empty: m.placeShortages(null),
+        }));
+    """, {'conflictOnly': [conflict], 'mixed': [conflict, place_a, quota, place_b]})
+    assert out == {
+        'conflictOnly': [],
+        'mixed': [{'shift_id': 's1', '_key': '1'}, {'shift_id': 's2', '_key': '3'}],
+        'empty': [],
+    }
+    from pathlib import Path
+    app_src = (Path(__file__).resolve().parents[1] / 'apps/web/src/app.ts').read_text(encoding='utf-8')
+    assert 'const shortages:Row[]=placeShortages(r.diagnostics);' in app_src
+    assert 'placeShortages(result.diagnostics).find(d=>d.shift_id)?.shift_id' in app_src
+
+
+def test_clash_card_omits_empty_pair_and_infeasible_spacing_has_one_clean_gap(client_modules):
+    """A proven conflict whose cause lists no policy requirements omits the empty .clash container; CSS leaves no
+    extra top margin on .clash or stale side-panel paragraph margin below .shortfall/.auto-excluded."""
+    hooks = ("{ruleName:id=>id,person:id=>id,openRule(){},eligibility(){},clinic:id=>id,"
+             "workspace:{id:'w1',revision:1},done:async()=>{}}")
+    no_policy = {
+        'strict_status': 'INFEASIBLE', 'proven': True,
+        'causes': [{'requirements': [{'kind': 'duty', 'shift_id': 's1'}],
+                    'evidence': {'complete': True, 'required_places': 2, 'maximum_possible': 1, 'message': 'Only 1 person free.'},
+                    'decisions': []}],
+    }
+    two_policies = {
+        'strict_status': 'INFEASIBLE', 'proven': True,
+        'causes': [{'requirements': [
+            {'kind': 'policy', 'rule_id': 'r1', 'name': 'Max duties', 'safety': False},
+            {'kind': 'policy', 'rule_id': 'r2', 'name': 'Min rest', 'safety': True},
+        ], 'evidence': {'complete': True, 'message': 'Cannot satisfy both.'}, 'decisions': []}],
+    }
+    out = run(client_modules, f"""
+        const h = {hooks};
+        const aNode = m.clashCard(a.noPolicy, h);
+        const bNode = m.clashCard(a.twoPolicies, h);
+        console.log(JSON.stringify({{
+            noPolicyClashCount: aNode.querySelectorAll('.clash').length,
+            noPolicyFirstClass: aNode.firstElementChild?.className || '',
+            twoPoliciesClashCount: bNode.querySelectorAll('.clash').length,
+            twoPoliciesRulesCount: bNode.querySelectorAll('.clash-rule').length,
+        }}));
+    """, {'noPolicy': no_policy, 'twoPolicies': two_policies})
+    assert out == {
+        'noPolicyClashCount': 0,
+        'noPolicyFirstClass': 'clash-math',
+        'twoPoliciesClashCount': 1,
+        'twoPoliciesRulesCount': 2,
+    }
+    from pathlib import Path
+    css = (Path(__file__).resolve().parents[1] / 'apps/web/public/assets/app.css').read_text(encoding='utf-8')
+    assert '.clash{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;align-items:stretch;margin:0 0 12px}' in css
+    assert '.auto-clash>:first-child{margin-top:0}' in css
+    assert '.auto-clash>:last-child{margin-bottom:0}' in css
+    assert '.automatic-scheduling .scheduling-result p{margin:0 0 6px}' not in css
+    assert '.shortfall{margin-bottom:4px}' not in css

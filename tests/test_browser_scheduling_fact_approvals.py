@@ -602,13 +602,13 @@ def test_older_stored_unresolved_fact_check_result_preserves_unresolved_state(br
     try:
         if legacy_shape == 'explicit-false-with-phase-findings':
             # Verify explicit saved_assignments_compared=false wins even if phase findings arrays are present.
-            def inject_phase_findings(route):
-                response = route.fetch()
-                body = response.json()
+            def inject_phase_findings(body):
                 for phase in ('baseline', 'proposed'):
                     body['job']['result']['checks'][phase]['findings'] = []
-                route.fulfill(response=response, json=body)
-            page.route(f'**/api/jobs/{job["id"]}', inject_phase_findings)
+                return body
+
+            path = '/api/jobs/' + job['id']
+            page.route('**' + path, h.route_json('approver', path, inject_phase_findings))
         expect(page.locator('html')).to_have_attribute('data-theme', 'light')
         navigate(page, f'requests?open={fact["id"]}')
         side = page.get_by_role('region', name='Calendar protection')

@@ -113,28 +113,37 @@ def _scan_css_block_body(
     return offenders
 
 
-def scan_css_offenders(css: str, label: str, *, tokens_section_marker: str | None = None) -> list[str]:
-    """Return every raw colour literal found outside approved :root / dark theme token blocks."""
-    clean = _strip_css_comments(css)
-    marker_idx = css.index(tokens_section_marker) if tokens_section_marker else None
+def _scan_css_blocks(
+    text: str,
+    full_text: str,
+    offset: int,
+    label: str,
+    *,
+    marker_idx: int | None,
+) -> list[str]:
     offenders: list[str] = []
-
-    for header, body, start, _ in _iter_css_blocks(clean, 0):
+    for header, body, start, _ in _iter_css_blocks(text, offset):
         in_tokens_zone = marker_idx is None or start < marker_idx
-        body_offset = clean.index('{', start) + 1
+        body_offset = full_text.index('{', start) + 1
+
+        if header.startswith('@layer'):
+            offenders.extend(
+                _scan_css_blocks(body, full_text, body_offset, label, marker_idx=marker_idx)
+            )
+            continue
 
         if header.startswith('@media'):
             norm_media = re.sub(r'\s+', ' ', header)
             is_system_dark = in_tokens_zone and 'prefers-color-scheme:dark' in norm_media.replace(' ', '')
             offenders.extend(
-                _scan_css_block_body(body, clean, body_offset, label, allow_root_token_blocks=is_system_dark)
+                _scan_css_block_body(body, full_text, body_offset, label, allow_root_token_blocks=is_system_dark)
             )
             continue
 
         if header.startswith('@'):
             if '{' in body:
                 offenders.extend(
-                    _scan_css_block_body(body, clean, body_offset, label, allow_root_token_blocks=False)
+                    _scan_css_block_body(body, full_text, body_offset, label, allow_root_token_blocks=False)
                 )
             continue
 
@@ -143,9 +152,16 @@ def scan_css_offenders(css: str, label: str, *, tokens_section_marker: str | Non
             continue
 
         offenders.extend(
-            _scan_css_block_body(body, clean, body_offset, label, allow_root_token_blocks=False)
+            _scan_css_block_body(body, full_text, body_offset, label, allow_root_token_blocks=False)
         )
     return offenders
+
+
+def scan_css_offenders(css: str, label: str, *, tokens_section_marker: str | None = None) -> list[str]:
+    """Return every raw colour literal found outside approved :root / dark theme token blocks."""
+    clean = _strip_css_comments(css)
+    marker_idx = css.index(tokens_section_marker) if tokens_section_marker else None
+    return _scan_css_blocks(clean, clean, 0, label, marker_idx=marker_idx)
 
 
 def scan_ts_offenders(ts_source: str, label: str) -> list[str]:
@@ -244,13 +260,16 @@ def test_feedback_and_branding_resolve_tokens_from_root_stylesheet():
 
 def test_guard_scanners_catch_synthetic_regressions_and_allow_alpha_masks():
     bad_css = """
-    :root{--ink:#0F172A}
+    @layer base, screens;
+    @layer base { :root{--ink:#0F172A} }
+    @layer screens {
     .ok{color:var(--ink);-webkit-mask-image:linear-gradient(to right,#000 80%,transparent);mask-image:linear-gradient(to right,#000 80%,transparent)}
     .bad-hex{color:#123456}
     .bad-rgb{box-shadow:0 1px 2px rgb(0 0 0/.3)}
     .bad-rgba{background:rgba(127,127,127,.2)}
     .bad-hsl{border-color:hsl(180 50% 40%)}
     .bad-mask{mask-image:linear-gradient(to right,#123456 80%,transparent)}
+    }
     """
     css_hits = scan_css_offenders(bad_css, 'sample.css')
     assert len(css_hits) == 5, css_hits

@@ -344,3 +344,125 @@ def test_list_phone_card_wraps_large_supervision_team_without_changing_day_bar()
     assert 'flex-wrap:wrap' in card_team, card_team
     assert 'flex-wrap:wrap' in card_kids and 'max-width:100%' in card_kids, card_kids
     assert 'flex:0 0 auto' in card_row and 'max-width:100%' in card_row, card_row
+
+
+def _parse_css_rules(raw: str) -> list[tuple[str | None, str, dict[str, str]]]:
+    """Return top-level and single-nested @media rules in source order as (media_query, selector, declarations)."""
+    css = re.sub(r'/\*.*?\*/', '', raw, flags=re.S)
+    rules: list[tuple[str | None, str, dict[str, str]]] = []
+    pos, length = 0, len(css)
+
+    def parse_decls(body: str) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for item in body.split(';'):
+            if ':' in item:
+                prop, val = item.split(':', 1)
+                out[prop.strip()] = re.sub(r'\s+', ' ', val.strip())
+        return out
+
+    def parse_block(text: str, media: str | None) -> None:
+        i, n = 0, len(text)
+        while i < n:
+            brace = text.find('{', i)
+            if brace == -1:
+                break
+            header = re.sub(r'\s+', ' ', text[i:brace].strip())
+            depth, j = 1, brace + 1
+            while j < n and depth > 0:
+                depth += {'{': 1, '}': -1}.get(text[j], 0)
+                j += 1
+            body = text[brace + 1:j - 1]
+            if header.startswith('@media'):
+                parse_block(body, header)
+            elif not header.startswith('@'):
+                decls = parse_decls(body)
+                for sel in header.split(','):
+                    s = re.sub(r'\s+', ' ', sel.strip())
+                    if s:
+                        rules.append((media, s, decls))
+            i = j
+
+    parse_block(css[pos:length], None)
+    return rules
+
+
+def test_phone_topbar_page_actions_cascade_prevents_overlap_at_large_text():
+    """Issue 313: the desktop .page-actions flex:1 1 auto rule must never override the phone (<=720px) flex:none rule;
+    phone top-bar controls stay non-shrinking at 44px, icon-only actions use safe flex-end, the title yields via
+    min-width:0, and ultra-narrow widths (<=300px, e.g. 195 CSS px at 200% zoom) wrap actions cleanly onto row 2
+    with single-line ellipsis truncation on row 1."""
+    raw = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    rules = _parse_css_rules(raw)
+
+    # Desktop base rule keeps flexible right-aligned actions; no later unconditional .page-actions rule resets flex
+    # after any @media(max-width:720px) rule for .page-actions.
+    unconditional_flex_indices = [
+        idx for idx, (media, sel, decls) in enumerate(rules)
+        if media is None and sel == '.page-actions' and 'flex' in decls
+    ]
+    phone_720_indices = [
+        idx for idx, (media, sel, decls) in enumerate(rules)
+        if media and 'max-width:720px' in media.replace(' ', '')
+        and sel in ('.page-actions', '.topbar .page-actions', '.topbar .page-actions:not(:empty):not(:has(>:not(.icon-button)))')
+        and 'flex' in decls
+    ]
+    assert unconditional_flex_indices, 'missing desktop base .page-actions flex rule'
+    assert phone_720_indices, 'missing phone <=720px .page-actions flex rule'
+    assert max(unconditional_flex_indices) < min(phone_720_indices), (
+        f'unconditional .page-actions flex rule at index {max(unconditional_flex_indices)} '
+        f'overrides phone rule at index {min(phone_720_indices)}'
+    )
+
+    # Effective phone (<=720px) cascade for icon-only .page-actions, .page-title, .mobile-menu, and direct .actions.
+    def effective_decls(target_selectors: set[str], allowed_media: set[str | None]) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for media, sel, decls in rules:
+            norm_media = media.replace(' ', '') if media else None
+            if norm_media in allowed_media and sel in target_selectors:
+                out.update(decls)
+        return out
+
+    phone_media = {None, '@media(max-width:720px)'}
+    icon_actions = effective_decls(
+        {'.page-actions', '.topbar .page-actions', '.topbar .page-actions:not(:empty)',
+         '.topbar .page-actions:not(:empty):not(:has(>:not(.icon-button)))'},
+        phone_media,
+    )
+    assert icon_actions.get('flex') == 'none', icon_actions
+    assert icon_actions.get('min-width') == 'auto', icon_actions
+    assert icon_actions.get('overflow') == 'visible', icon_actions
+    assert icon_actions.get('justify-content') == 'safe flex-end', icon_actions
+
+    # Worded phone page-actions still move onto row 2 at full width.
+    worded_actions = effective_decls({'.topbar .page-actions:has(>:not(.icon-button))'}, {'@media(max-width:720px)'})
+    assert worded_actions.get('order') == '10', worded_actions
+    assert worded_actions.get('flex') == '1 1 100%', worded_actions
+
+    # Menu button and direct topbar actions stay non-shrinking; title takes remaining space with min-width:0.
+    menu_decls = effective_decls({'.icon-button', '.mobile-menu', '.topbar .mobile-menu'}, phone_media)
+    assert menu_decls.get('flex') == 'none', menu_decls
+    direct_actions = effective_decls({'.topbar>.actions'}, {'@media(max-width:720px)'})
+    assert direct_actions.get('flex') == 'none', direct_actions
+    title_decls = effective_decls({'.page-title', '.topbar .page-title'}, phone_media)
+    assert title_decls.get('flex') == '1 1 0', title_decls
+    assert title_decls.get('min-width') == '0', title_decls
+    title_h1 = effective_decls({'.page-title h1'}, phone_media)
+    assert title_h1.get('overflow') == 'hidden', title_h1
+    assert title_h1.get('-webkit-line-clamp') == '2', title_h1
+    assert title_h1.get('min-width') == '0', title_h1
+
+    # Narrow phone width (<=300px, covering 195 CSS px): wrap row 2 and truncate row 1 title cleanly.
+    narrow_media = {'@media(max-width:300px)'}
+    narrow_topbar = effective_decls({'.topbar:not(.has-planner)'}, narrow_media)
+    assert narrow_topbar.get('flex-wrap') == 'wrap', narrow_topbar
+    narrow_title = effective_decls({'.topbar:not(.has-planner) .page-title'}, narrow_media)
+    assert narrow_title.get('min-width') == '0' and 'calc(100%' in narrow_title.get('flex', ''), narrow_title
+    narrow_h1 = effective_decls({'.topbar:not(.has-planner) .page-title h1'}, narrow_media)
+    assert narrow_h1.get('white-space') == 'nowrap', narrow_h1
+    assert narrow_h1.get('overflow') == 'hidden', narrow_h1
+    assert narrow_h1.get('text-overflow') == 'ellipsis', narrow_h1
+    narrow_icon_actions = effective_decls(
+        {'.topbar:not(.has-planner) .page-actions:not(:empty):not(:has(>:not(.icon-button)))'},
+        narrow_media,
+    )
+    assert narrow_icon_actions.get('margin-left') == 'auto', narrow_icon_actions

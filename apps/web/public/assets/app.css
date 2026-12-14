@@ -2485,13 +2485,14 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .page-title h1{margin:0;font-size:15.5px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .page-info{width:26px;height:26px;color:var(--muted)}
 .page-info svg{width:16px;height:16px}
-.page-actions{display:flex;align-items:center;gap:6px;margin-left:auto;min-width:0;overflow-x:auto;scrollbar-width:none;padding:4px;margin-block:-4px;margin-right:-4px}
+/* Top-bar actions: right-aligned, but never overflowing past the start (where nothing could scroll to them) */
+.page-actions{display:flex;align-items:center;gap:6px;margin-left:0;flex:1 1 auto;justify-content:safe flex-end;min-width:0;overflow-x:auto;scrollbar-width:none;padding:4px;margin-block:-4px;margin-right:-4px}
 .page-actions:empty{display:none}
 .page-actions .button{min-height:32px;height:32px;padding:0 12px;font-size:13px;white-space:nowrap;flex-shrink:0}
 /* Never narrower than its words: the row spills instead, so fitRow folds labels to icons (a phone's 44px min-width replaces the flex minimum). */
 .page-actions+.actions{margin-left:8px}
 .page{padding-top:16px}
-@media(max-width:720px){.page-title h1{font-size:14.5px;line-height:1.2;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:break-word;min-width:0}.page-actions .button{padding:0 10px}}
+@media(max-width:720px){.page-title h1{font-size:1.0357rem;line-height:1.2;white-space:normal;overflow:hidden;text-overflow:clip;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;line-clamp:2;-webkit-box-orient:vertical;min-width:0;max-width:100%}.page-actions .button{padding:0 10px}}
 .page-actions:empty+.actions{margin-left:auto}
 .panel:has(>.dt,>:only-child>.dt){padding:12px 16px}  /* a list panel, also one wrapped once (Requests): the same inset everywhere */
 
@@ -2559,12 +2560,17 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 /* (Not row actions: "Change" there stays a 24 px button, WCAG 2.5.8.) */
 .dt td:not(.dt-actions-col)>.button.ghost.small:first-child{padding-left:0;padding-right:0;background:none;font-weight:600;color:var(--ink);min-height:24px;height:auto}
 .dt td:not(.dt-actions-col)>.button.ghost.small:first-child:hover{text-decoration:underline}
-@media(max-width:720px){.topbar .page-title{flex:1 1 auto;min-width:0}.page-actions{flex:none;overflow:visible}}
+@media(max-width:720px){
+  .topbar .mobile-menu,.topbar>.actions{flex:none}
+  .topbar .page-title{flex:1 1 0;min-width:0}
+  .topbar .page-actions{flex:none;min-width:auto;overflow:visible;padding:0;margin:0}
+  .topbar .page-actions:not(:empty)+.actions{margin-left:0}
+}
 @media(max-width:720px){
   /* Worded actions take a second row; icons only (Home's and Requests' one primary, Inbox's Mark all as read) stay in
      the title row, before the bell (visual = reading order). */
   .topbar:has(.page-actions>:not(.icon-button)){height:auto;flex-wrap:wrap;row-gap:6px;padding-top:6px;padding-bottom:6px}
-  .topbar .page-actions:has(>:not(.icon-button)){order:10;flex:1 1 100%;margin-left:0;overflow-x:auto}
+  .topbar .page-actions:has(>:not(.icon-button)){order:10;flex:1 1 100%;min-width:0;margin-left:0;overflow:visible}
   .icon-button.phone-primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
   .config-layout{grid-template-columns:1fr!important}
   .config-nav{display:flex!important;flex-direction:row!important;flex-wrap:nowrap;overflow-x:auto;gap:6px;padding:2px 2px 6px;scrollbar-width:none;border:0}
@@ -2675,8 +2681,6 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .dt-edit-scope{flex:none;font-size:11px;font-weight:650;padding:2px 7px;border-radius:var(--r-full);background:var(--accent-soft);color:var(--accent-text)}
 /* Month overview: one compact line per session, colour = duty type; open places stand out */
 .mday-list{display:flex;flex-direction:column;gap:8px}
-/* Top-bar actions: right-aligned, but never overflowing past the start (where nothing could scroll to them) */
-.page-actions{margin-left:0;flex:1 1 auto;justify-content:safe flex-end}
 /* One rule, many lines */
 .rule-detail .dt{margin-top:10px}
 /* A rule template's per-person table: one compact row per person (wraps on phones) */
@@ -2722,11 +2726,19 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 @media(max-width:720px){
   /* Buttons wrap cleanly on their second row instead of folding secondary actions into unlabeled icons; pickers take a full row. */
   .topbar .page-actions:not(:empty){flex-wrap:wrap;justify-content:flex-start;overflow:visible}
-  .topbar .page-actions:not(:empty):not(:has(>:not(.icon-button))){justify-content:flex-end}  /* icons only: beside the bell */
+  .topbar .page-actions:not(:empty):not(:has(>:not(.icon-button))){flex:none;justify-content:safe flex-end}  /* icons only: beside the bell, never shrinking over Menu */
   .topbar .page-actions .field{flex:1 1 100%;min-width:0}
   .topbar .page-actions .field select,.topbar .page-actions .field input{width:100%;max-width:none}
   .topbar .planner-bar .resolve-button{order:6}
   .topbar .planner-bar>.actions>.health-pill{padding:0 8px}
+}
+/* 200% zoom on a phone (195 CSS px): keep 44 px Menu and truncated title on row 1, and move actions to row 2 without overlap. */
+@media(max-width:300px){
+  .topbar:not(.has-planner){flex-wrap:wrap;padding:4px 8px;row-gap:4px;column-gap:6px}
+  .topbar:not(.has-planner) .page-title{flex:1 1 calc(100% - 52px);min-width:0}
+  .topbar:not(.has-planner) .page-title h1{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;-webkit-line-clamp:unset;line-clamp:unset}
+  .topbar:not(.has-planner) .page-actions:not(:empty):not(:has(>:not(.icon-button))){margin-left:auto}
+  .topbar:not(.has-planner):has(.page-actions>:not(.icon-button))>.actions{margin-left:auto}
 }
 @media(max-width:720px){
   .planner-toolbar.planner-options{flex-wrap:wrap;row-gap:8px;overflow:visible}

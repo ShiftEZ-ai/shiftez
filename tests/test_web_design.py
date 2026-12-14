@@ -238,3 +238,36 @@ def test_configuration_nav_reserves_footer_height_and_re_reveals_on_resize():
     assert 'observeSize(nav,()=>revealConfigNav(nav))' in catalogue
     assert 'nav.scrollLeft=a.offsetLeft' not in catalogue
     assert "if(!changedPage&&main.querySelector('.config-nav'))captureConfigNavScroll(main);" in app
+
+
+def test_phone_people_timeline_keeps_names_readable_and_wrapping():
+    """On phone viewports (<= 720px), the timeline name column gives shared-prefix names room to wrap across two lines
+    instead of clipping every row to a narrow single-line prefix, while keeping full-name hover fallback and phone row
+    height in sync with the shared phone breakpoint."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    timeline = (SRC / 'timeline.ts').read_text(encoding='utf-8')
+
+    marker = '@media (max-width:720px){.tl{'
+    assert marker in css, 'missing phone timeline media block'
+    start = css.index(marker)
+    depth = 0
+    end = start
+    for i in range(css.index('{', start), len(css)):
+        depth += {'{': 1, '}': -1}.get(css[i], 0)
+        if depth == 0:
+            end = i + 1
+            break
+    block = css[start:end]
+
+    name_width = re.search(r'\.tl\{[^}]*--tl-name:(\d+)px', block)
+    assert name_width and int(name_width.group(1)) >= 160, block
+    assert not re.search(r'\.tl-one\{[^}]*--tl-name:\d+px', block), block
+    assert re.search(r'\.tl-who\{[^}]*padding:4px 10px', block), block
+    assert re.search(
+        r'\.tl-nm b\{[^}]*white-space:normal;[^}]*display:-webkit-box;[^}]*-webkit-line-clamp:2;[^}]*overflow-wrap:anywhere;[^}]*font-size:13px;[^}]*line-height:1\.25',
+        block,
+    ), block
+
+    assert 'phoneQuery' in timeline
+    assert 'layoutRow(r,span,width,compact,spec.oneLine,spec.fold,twoLine)' in timeline
+    assert "'data-ctip':!r.label||r.label===r.name?r.name:undefined" in timeline

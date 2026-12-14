@@ -20,6 +20,101 @@ from tests.test_postgres_roles import runtime  # noqa: F401 (the Postgres tenant
 from tests.test_scheduling_facts_api import decide, workload
 from tests.test_staff_wishes import wish
 from tests.test_standing_wishes import configure
+from tests.unit_seed import (
+    PgTemplatePool,
+    SqliteScenarioPool,
+    fast_shift,
+    fast_workspace,
+    restore_scenario,
+)
+
+
+def _preauth_roles(harness):
+    for role in ('admin', 'approver', 'coordinator', 'staff'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _pub_currency_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('publication-check-currency'),
+        template_path,
+        seed,
+        base_setup=_preauth_roles,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
+def _pub_currency_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_pub_currency_sqlite_pool):
+    yield _pub_currency_sqlite_pool.prepare_test()
+
+
+@pytest.fixture
+def pg(_pub_currency_pg_pool):
+    with _pub_currency_pg_pool.test_harness() as harness:
+        yield harness
+
+
+def _fast_month(h, name, start, end, day):
+    return fast_shift(
+        h,
+        fast_workspace(h, name, start, end),
+        start=f'{day}T08:00:00+02:00',
+        end=f'{day}T12:00:00+02:00',
+    )['workspace']
+
+
+def _fast_lifecycle(h, w, action, role='coordinator', status=200):
+    return h.command(
+        role,
+        'workspace.' + action,
+        {'reason': 'Independent test review decision'},
+        w['id'],
+        w['revision'],
+        status=status,
+        hydrate_validation=False,
+    )
+
+
+def _approve_month(h, name, start, end, day):
+    w = _fast_month(h, name, start, end, day)
+    w = _fast_lifecycle(h, w, 'submit')['workspace']
+    return _fast_lifecycle(h, w, 'approve', 'approver')['workspace']
+
+
+def _build_sibling_department(h):
+    return create_sibling_department(h)
+
+
+def _build_sibling_coord_and_publication(h):
+    sibling = create_sibling_department(h)
+    role = 'sibling_coordinator'
+    identity(h, role, ['coordinator'], department=sibling['id'])
+    publication = _approve_month(h, 'Publishing rota', '2026-11-01', '2026-12-01', '2026-11-09')
+    return role, publication
+
+
+def _build_review_health_submitted(h):
+    stored_quota(h, SHAPES['history'])
+    reader = _fast_month(h, 'First month', '2026-10-01', '2026-11-01', '2026-10-05')
+    later = _approve_month(h, 'Later month', '2028-02-01', '2028-03-01', '2028-02-09')
+    reader = _fast_lifecycle(h, reader, 'submit')['workspace']
+    return reader, later
 
 
 def home_check_current(h, workspace):
@@ -33,10 +128,9 @@ def test_an_unrelated_publication_keeps_a_review_current_and_writes_its_ledger(d
     h = request.getfixturevalue(database)
     assert any(p['definition']['rule'].get('id') == 'fair_share' and p['status'] == 'active'
                for p in h.get('coordinator', '/api/catalogues')['policies'])
-    first = month(h, 'First month', '2026-10-01', '2026-11-01', '2026-10-05')
-    later = month(h, 'Later month', '2027-02-01', '2027-03-01', '2027-02-09')
-    later = h.lifecycle(h.lifecycle(later, 'submit')['workspace'], 'approve', 'approver')['workspace']
-    first = h.lifecycle(first, 'submit')['workspace']
+    first = _fast_month(h, 'First month', '2026-10-01', '2026-11-01', '2026-10-05')
+    later = _approve_month(h, 'Later month', '2027-02-01', '2027-03-01', '2027-02-09')
+    first = _fast_lifecycle(h, first, 'submit')['workspace']
     before, revision = h.snapshot(first)['fingerprint'], input_revision(h)
     assert home_check_current(h, first)
 
@@ -59,10 +153,9 @@ def test_an_unrelated_publication_keeps_a_review_current_and_writes_its_ledger(d
 @pytest.mark.parametrize('database', DATABASES)
 def test_a_publication_inside_the_snapshot_window_invalidates_its_reader(database, request):
     h = request.getfixturevalue(database)
-    first = month(h, 'First month', '2026-10-01', '2026-11-01', '2026-10-05')
-    later = month(h, 'Next month', '2026-11-01', '2026-12-01', '2026-11-09')
-    later = h.lifecycle(h.lifecycle(later, 'submit')['workspace'], 'approve', 'approver')['workspace']
-    first = h.lifecycle(first, 'submit')['workspace']
+    first = _fast_month(h, 'First month', '2026-10-01', '2026-11-01', '2026-10-05')
+    later = _approve_month(h, 'Next month', '2026-11-01', '2026-12-01', '2026-11-09')
+    first = _fast_lifecycle(h, first, 'submit')['workspace']
     before, revision = h.snapshot(first)['fingerprint'], input_revision(h)
     assert home_check_current(h, first)
 
@@ -79,10 +172,9 @@ def test_a_publication_inside_the_snapshot_window_invalidates_its_reader(databas
 def test_a_publication_inside_the_duty_run_window_invalidates_its_reader(h):
     h.policy({'kind': 'rest_after_duty_run', 'assignment_type_ids': [h.seed['type']],
               'run_days': 31, 'hours': 168})
-    reader = month(h, 'Earlier reader', '2026-10-01', '2026-11-01', '2026-10-05')
-    later = month(h, 'Later duties', '2026-12-07', '2026-12-14', '2026-12-07')
-    later = h.lifecycle(h.lifecycle(later, 'submit')['workspace'], 'approve', 'approver')['workspace']
-    reader = h.lifecycle(reader, 'submit')['workspace']
+    reader = _fast_month(h, 'Earlier reader', '2026-10-01', '2026-11-01', '2026-10-05')
+    later = _approve_month(h, 'Later duties', '2026-12-07', '2026-12-14', '2026-12-07')
+    reader = _fast_lifecycle(h, reader, 'submit')['workspace']
     revision = input_revision(h)
     assert home_check_current(h, reader)
 
@@ -113,10 +205,9 @@ def test_a_publication_outside_the_schedule_window_can_change_a_quota(database, 
             fact = h.command('coordinator', 'person.overtime.propose', value)['fact']
         assert decide(h, fact)['fact']['status'] == 'active'
 
-    first = month(h, 'First month', '2026-10-01', '2026-11-01', '2026-10-05')
-    later = month(h, 'Later month', '2027-02-01', '2027-03-01', '2027-02-09')
-    later = h.lifecycle(h.lifecycle(later, 'submit')['workspace'], 'approve', 'approver')['workspace']
-    first = h.lifecycle(first, 'submit')['workspace']
+    first = _fast_month(h, 'First month', '2026-10-01', '2026-11-01', '2026-10-05')
+    later = _approve_month(h, 'Later month', '2027-02-01', '2027-03-01', '2027-02-09')
+    first = _fast_lifecycle(h, first, 'submit')['workspace']
     before, revision = h.snapshot(first), input_revision(h)
     assert home_check_current(h, first)
 
@@ -140,11 +231,10 @@ def test_a_publication_outside_the_schedule_window_can_change_a_quota(database, 
 def test_publication_outside_the_schedule_window_can_reach_a_frozen_wish_budget(database, request):
     h = request.getfixturevalue(database)
     configure(h, wish_period='quarter', wish_budget_points=10)
-    first = month(h, 'First month', '2026-10-01', '2026-11-01', '2026-10-05')
+    first = _fast_month(h, 'First month', '2026-10-01', '2026-11-01', '2026-10-05')
     configure(h, wish_period='month', wish_budget_points=10)
-    later = month(h, 'Last week of the quarter', '2026-12-20', '2026-12-27', '2026-12-21')
-    later = h.lifecycle(h.lifecycle(later, 'submit')['workspace'], 'approve', 'approver')['workspace']
-    first = h.lifecycle(first, 'submit')['workspace']
+    later = _approve_month(h, 'Last week of the quarter', '2026-12-20', '2026-12-27', '2026-12-21')
+    first = _fast_lifecycle(h, first, 'submit')['workspace']
     before, revision = h.snapshot(first), input_revision(h)
     assert before['generation_options']['scoring']['wish_period'] == 'quarter'
     assert home_check_current(h, first)
@@ -162,10 +252,9 @@ def test_an_earlier_publication_invalidates_a_later_check_that_reads_history(dat
     if wishes:
         wish(h, '2026-10-05', points=4)
         wish(h, '2027-02-09', points=2)
-    first = month(h, 'First month', '2026-10-01', '2026-11-01', '2026-10-05')
-    later = month(h, 'Later month', '2027-02-01', '2027-03-01', '2027-02-09')
-    first = h.lifecycle(h.lifecycle(first, 'submit')['workspace'], 'approve', 'approver')['workspace']
-    later = h.lifecycle(later, 'submit')['workspace']
+    first = _approve_month(h, 'First month', '2026-10-01', '2026-11-01', '2026-10-05')
+    later = _fast_month(h, 'Later month', '2027-02-01', '2027-03-01', '2027-02-09')
+    later = _fast_lifecycle(h, later, 'submit')['workspace']
     before, revision = h.snapshot(later), input_revision(h)
     assert home_check_current(h, later)
 
@@ -188,15 +277,11 @@ def test_an_earlier_publication_invalidates_a_later_check_that_reads_history(dat
 @pytest.mark.parametrize('nearby', [True, False], ids=['nearby', 'outside-reach'])
 def test_publication_considers_a_reader_in_a_sibling_department(database, request, monkeypatch, nearby):
     h = request.getfixturevalue(database)
-    sibling = create_sibling_department(h)
-    role = 'sibling_coordinator'
-    identity(h, role, ['coordinator'], department=sibling['id'])
+    role, publication = restore_scenario(h, 'sibling_coord_and_publication', _build_sibling_coord_and_publication)
     start, end = ('2026-10-01', '2026-11-01') if nearby else ('2028-10-01', '2028-11-01')
     reader = h.command(role, 'workspace.create', {
         'name': 'Sibling reader', 'starts_on': start, 'ends_on': end,
-    })['workspace']
-    publication = month(h, 'Publishing rota', '2026-11-01', '2026-12-01', '2026-11-09')
-    publication = h.lifecycle(h.lifecycle(publication, 'submit')['workspace'], 'approve', 'approver')['workspace']
+    }, hydrate_validation=False)['workspace']
     revision = input_revision(h)
     seen_starts = set()
     snapshot_window = snapshots.snapshot_window
@@ -219,18 +304,17 @@ def test_publication_considers_a_reader_in_a_sibling_department(database, reques
 def test_publication_invalidates_a_hidden_nearby_reader(database, request, visibility):
     h = request.getfixturevalue(database)
     if visibility == 'archived':
-        reader = h.workspace('Archived reader', '2026-10-01', '2026-11-01')
-        assert h.lifecycle(reader, 'archive')['workspace']['archived_at']
+        reader = fast_workspace(h, 'Archived reader', '2026-10-01', '2026-11-01')
+        assert _fast_lifecycle(h, reader, 'archive')['workspace']['archived_at']
     else:
         role = 'other_coordinator'
         identity(h, role, ['coordinator'])
         reader = h.command(role, 'workspace.create', {
             'name': 'Private reader', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01',
             'visibility': 'private', 'purpose': 'sandbox',
-        })['workspace']
+        }, hydrate_validation=False)['workspace']
         h.get('coordinator', '/api/workspaces/' + reader['id'], status=404)
-    publication = month(h, 'Publishing rota', '2026-11-01', '2026-12-01', '2026-11-09')
-    publication = h.lifecycle(h.lifecycle(publication, 'submit')['workspace'], 'approve', 'approver')['workspace']
+    publication = _approve_month(h, 'Publishing rota', '2026-11-01', '2026-12-01', '2026-11-09')
     revision = input_revision(h)
 
     h.lifecycle(publication, 'publish')
@@ -258,10 +342,9 @@ def test_publication_checks_quota_reach_for_retained_versions_and_proposals(data
                 created_by=h.seed['identities']['coordinator'], owner='Coordinator', source='Synthetic proposal',
                 definition={'rule': quota_rule(**dates), 'scope': {'person_id': h.seed['people'][0]},
                             'severity': 'mandatory', 'exception_allowed': False}))
-    reader = month(h, 'Earlier reader', '2026-10-01', '2026-11-01', '2026-10-05')
-    publication = month(h, 'Publishing rota', '2027-02-01', '2027-03-01', '2027-02-09')
-    publication = h.lifecycle(h.lifecycle(publication, 'submit')['workspace'], 'approve', 'approver')['workspace']
-    reader = h.lifecycle(reader, 'submit')['workspace']
+    reader = _fast_month(h, 'Earlier reader', '2026-10-01', '2026-11-01', '2026-10-05')
+    publication = _approve_month(h, 'Publishing rota', '2027-02-01', '2027-03-01', '2027-02-09')
+    reader = _fast_lifecycle(h, reader, 'submit')['workspace']
     revision = input_revision(h)
     assert home_check_current(h, reader)
 
@@ -277,15 +360,14 @@ def test_publication_checks_for_a_nearby_readers_baseline(database, request, has
     h = request.getfixturevalue(database)
     configure(h, wish_period='month', wish_budget_points=10)
     if has_baseline:
-        h.workspace('Reader with a baseline', '2026-10-04', '2026-10-11')
+        fast_workspace(h, 'Reader with a baseline', '2026-10-04', '2026-10-11')
     else:
         with transaction(h.app.state.engine, write=True) as db:
             actor = h.seed['identities']['coordinator']
             db.add(m.Workspace(department_id=h.seed['department_id'], name='Legacy reader',
                 starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 11), created_by=actor, last_edited_by=actor))
     # Outside the snapshot window and monthly budget, but within the maximum wish-budget reach.
-    publication = month(h, 'Publishing rota', '2026-12-01', '2027-01-01', '2026-12-07')
-    publication = h.lifecycle(h.lifecycle(publication, 'submit')['workspace'], 'approve', 'approver')['workspace']
+    publication = _approve_month(h, 'Publishing rota', '2026-12-01', '2027-01-01', '2026-12-07')
     revision = input_revision(h)
 
     h.lifecycle(publication, 'publish')
@@ -296,8 +378,7 @@ def test_publication_checks_for_a_nearby_readers_baseline(database, request, has
 @pytest.mark.parametrize('database', DATABASES)
 def test_failed_isolated_publication_clears_the_skip_flag(database, request, monkeypatch):
     h = request.getfixturevalue(database)
-    publication = month(h, 'Publishing rota', '2026-11-01', '2026-12-01', '2026-11-09')
-    publication = h.lifecycle(h.lifecycle(publication, 'submit')['workspace'], 'approve', 'approver')['workspace']
+    publication = _approve_month(h, 'Publishing rota', '2026-11-01', '2026-12-01', '2026-11-09')
     revision = input_revision(h)
     failed = []
 
@@ -373,13 +454,9 @@ def test_review_health_requires_current_check_evidence_after_publication(databas
     from apps.api.services.read_projection_warming import warm_all
 
     h = request.getfixturevalue(database)
-    stored_quota(h, SHAPES['history'])
-    reader = month(h, 'First month', '2026-10-01', '2026-11-01', '2026-10-05')
-    later = month(h, 'Later month', '2028-02-01', '2028-03-01', '2028-02-09')
-    later = h.lifecycle(h.lifecycle(later, 'submit')['workspace'], 'approve', 'approver')['workspace']
-    reader = h.lifecycle(reader, 'submit')['workspace']
+    reader, later = restore_scenario(h, 'review_health_submitted', _build_review_health_submitted)
     if status == 'approved':
-        reader = h.lifecycle(reader, 'approve', 'approver')['workspace']
+        reader = _fast_lifecycle(h, reader, 'approve', 'approver')['workspace']
     engine, client = h.app.state.engine, h.client('coordinator')
     saved = h.snapshot(reader)['fingerprint']
 
@@ -412,11 +489,10 @@ def test_review_health_requires_current_check_evidence_after_publication(databas
 def test_a_publication_inside_a_stored_over_limit_quota_invalidates_its_reader(database, request, shape):
     h = request.getfixturevalue(database)
     stored_quota(h, SHAPES[shape])
-    first = month(h, 'First month', '2026-10-01', '2026-11-01', '2026-10-05')
+    first = _fast_month(h, 'First month', '2026-10-01', '2026-11-01', '2026-10-05')
     # 457 days after the reader: beyond any authored quota, inside the stored one.
-    later = month(h, 'Later month', '2028-02-01', '2028-03-01', '2028-02-09')
-    later = h.lifecycle(h.lifecycle(later, 'submit')['workspace'], 'approve', 'approver')['workspace']
-    first = h.lifecycle(first, 'submit')['workspace']
+    later = _approve_month(h, 'Later month', '2028-02-01', '2028-03-01', '2028-02-09')
+    first = _fast_lifecycle(h, first, 'submit')['workspace']
     before, revision = h.snapshot(first), input_revision(h)
     assert home_check_current(h, first)
 
@@ -443,14 +519,13 @@ def test_a_publication_inside_a_stored_over_limit_quota_invalidates_its_reader(d
 def test_a_stored_quota_without_a_provable_width_keeps_publications_unisolated(database, request, malformed):
     h = request.getfixturevalue(database)
     # In a sibling department, so the publishing rota's own check does not read the malformed rule.
-    sibling = create_sibling_department(h)
+    sibling = restore_scenario(h, 'sibling_department', _build_sibling_department)
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.Policy(department_id=sibling['id'], name='Stored quota', kind='block_quota', status='active',
             starts_on=date(2026, 10, 1), created_by=h.seed['identities']['coordinator'], owner='Coordinator',
             source='Synthetic import', definition={'rule': quota_rule(amount=1, **MALFORMED[malformed]),
                 'scope': {}, 'severity': 'mandatory', 'exception_allowed': False}))
-    later = month(h, 'Later month', '2028-02-01', '2028-03-01', '2028-02-09')
-    later = h.lifecycle(h.lifecycle(later, 'submit')['workspace'], 'approve', 'approver')['workspace']
+    later = _approve_month(h, 'Later month', '2028-02-01', '2028-03-01', '2028-02-09')
     revision = input_revision(h)
 
     h.lifecycle(later, 'publish')
@@ -462,10 +537,9 @@ def test_a_stored_quota_without_a_provable_width_keeps_publications_unisolated(d
 def test_a_publication_beyond_a_stored_quota_width_stays_isolated(database, request):
     h = request.getfixturevalue(database)
     stored_quota(h, SHAPES['block'])
-    first = month(h, 'First month', '2026-10-01', '2026-11-01', '2026-10-05')
-    later = month(h, 'Distant month', '2029-10-01', '2029-11-01', '2029-10-09')
-    later = h.lifecycle(h.lifecycle(later, 'submit')['workspace'], 'approve', 'approver')['workspace']
-    first = h.lifecycle(first, 'submit')['workspace']
+    first = _fast_month(h, 'First month', '2026-10-01', '2026-11-01', '2026-10-05')
+    later = _approve_month(h, 'Distant month', '2029-10-01', '2029-11-01', '2029-10-09')
+    first = _fast_lifecycle(h, first, 'submit')['workspace']
     revision = input_revision(h)
 
     h.lifecycle(later, 'publish')
@@ -492,10 +566,9 @@ def test_another_organisations_stored_quotas_do_not_reach_a_publication(tenants)
             return tuple(db.get(m.Organisation, ident).input_revision
                          for ident in (h.seed['organisation_id'], other['organisation_id']))
 
-    first = month(h, 'First month', '2026-10-01', '2026-11-01', '2026-10-05')
-    later = month(h, 'Later month', '2027-02-01', '2027-03-01', '2027-02-09')
-    later = h.lifecycle(h.lifecycle(later, 'submit')['workspace'], 'approve', 'approver')['workspace']
-    first = h.lifecycle(first, 'submit')['workspace']
+    first = _fast_month(h, 'First month', '2026-10-01', '2026-11-01', '2026-10-05')
+    later = _approve_month(h, 'Later month', '2027-02-01', '2027-03-01', '2027-02-09')
+    first = _fast_lifecycle(h, first, 'submit')['workspace']
     before = revisions()
 
     h.lifecycle(later, 'publish')
@@ -549,8 +622,7 @@ def test_a_converted_quota_line_stored_past_its_bounds_never_checks_a_reader(dat
     h.command('approver', 'policy.activate', {'reason': 'Independent synthetic review'}, proposal['id'], proposal['revision'])
     change = proposed(h)
     h.command('approver', 'rule.catalogue.activate', {'reason': 'Independent conversion review'}, change['id'], change['revision'])
-    later = month(h, 'Later month', '2028-02-01', '2028-03-01', '2028-02-09')
-    later = h.lifecycle(h.lifecycle(later, 'submit')['workspace'], 'approve', 'approver')['workspace']
+    later = _approve_month(h, 'Later month', '2028-02-01', '2028-03-01', '2028-02-09')
     table = m.Policy.__table__
     with transaction(h.app.state.engine, write=True) as db:
         [(ident, definition)] = db.execute(select(table.c.id, table.c.definition).where(

@@ -14,6 +14,93 @@ from packages.domain.validation import evaluate
 from packages.domain.quotas import project_report, quota_csv
 from .governance_support import identity
 from .test_participation_segments import with_relief, at
+from .unit_seed import (
+    PgTemplatePool,
+    SqliteScenarioPool,
+    fast_publish,
+    fast_shift,
+    fast_workspace,
+    restore_scenario,
+)
+
+
+def _preauth_roles(harness):
+    for role in ('admin', 'approver', 'auditor', 'coordinator', 'staff'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _block_quotas_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('block-quotas'),
+        template_path,
+        seed,
+        base_setup=_preauth_roles,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
+def _block_quotas_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_block_quotas_sqlite_pool):
+    yield _block_quotas_sqlite_pool.prepare_test()
+
+
+@pytest.fixture
+def pg(_block_quotas_pg_pool):
+    with _block_quotas_pg_pool.test_harness() as harness:
+        yield harness
+
+
+def _build_weighted_duty_type(h):
+    with transaction(h.app.state.engine) as db:
+        definition = copy.deepcopy(db.get(m.AssignmentType, h.seed["type"]).definition)
+    definition.update(workload_credit_per_hour=2, training_credit_per_hour=.5, session_units=2)
+    return h.configure("assignment_types", {"name": "Explicit weighted duty", "starts_on": "2020-01-01", "definition": definition})["record"]
+
+
+def _build_exception_waiver_base(h):
+    policy = quota(h, exception=True)
+    person = h.seed['people'][0]
+    identity(h, 'exception_author', ['coordinator'], person)
+    alias_id = identity(h, 'exception_alias', ['approver'], person)
+    exc = h.command('exception_author', 'exception.create', {'policy_id': policy['id'], 'person_id': h.seed['people'][0],
+        'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'reason': 'Synthetic full-block request'})['record']
+    return alias_id, exc
+
+
+def _build_exception_linkage_base(h):
+    policy = quota(h, exception=True)
+    author_person = h.seed['people'][1]
+    reviewer_person = h.configure('people', {'display_name': 'Independent exception reviewer'})['record']['id']
+    identity(h, 'exception_author', ['coordinator'], author_person)
+    identity(h, 'exception_alias', ['approver'], reviewer_person)
+    exc = h.command('exception_author', 'exception.create', {'policy_id': policy['id'], 'person_id': h.seed['people'][0],
+        'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'reason': 'Synthetic full-block request'})['record']
+    return reviewer_person, exc
+
+
+def _build_two_unit_min_quota(h):
+    with transaction(h.app.state.engine) as db:
+        definition = copy.deepcopy(db.get(m.AssignmentType, h.seed['type']).definition)
+    definition['session_units'] = 2
+    typ = h.configure('assignment_types', {'name': 'Two-unit clinic', 'starts_on': '2020-01-01',
+                                         'definition': definition})['record']
+    quota(h, metric='session_units', comparison='minimum', amount=2)
+    return typ
 
 
 def rule(**changes):
@@ -42,8 +129,8 @@ def test_rota_target_prorates_canonical_external_rotations_and_exports_calculati
         'starts_on': '2026-10-01', 'ends_on': '2026-10-18'}, role='coordinator')
     quota(h, scope={'programme_id': p['id']}, starts_on='2026-01-01', ends_on='2027-01-01',
         comparison='target', severity='advisory', amount=16, prorate_department_days=True, reference_days=28)
-    w = h.workspace(start='2026-10-01', end='2026-11-01')
-    w = h.shift(w, start='2026-10-18T08:00:00+02:00', end='2026-10-18T12:00:00+02:00')['workspace']
+    w = fast_workspace(h, start='2026-10-01', end='2026-11-01')
+    w = fast_shift(h, w, start='2026-10-18T08:00:00+02:00', end='2026-10-18T12:00:00+02:00')['workspace']
     data = h.snapshot(w)
     result = evaluate(data)
     target = row(result)
@@ -111,9 +198,9 @@ def test_rota_target_override_undo_review_publication_and_privacy(h):
 
 def test_rolling_minimum_checks_intermediate_windows_not_disjoint_blocks(h):
     quota(h, starts_on='2026-10-01', ends_on='2026-11-26', window_days=28, comparison='minimum', amount=1)
-    w = h.workspace(start='2026-10-01', end='2026-11-26')
+    w = fast_workspace(h, start='2026-10-01', end='2026-11-26')
     for day in ('2026-10-01', '2026-11-25'):
-        w = h.shift(w, start=day+'T08:00:00+02:00', end=day+'T12:00:00+02:00')['workspace']
+        w = fast_shift(h, w, start=day+'T08:00:00+02:00', end=day+'T12:00:00+02:00')['workspace']
     result = evaluate(h.snapshot(w))
     rows = result['quota_report']['rows']
     assert len(rows) == 29
@@ -124,12 +211,12 @@ def test_rolling_minimum_checks_intermediate_windows_not_disjoint_blocks(h):
 
 
 def test_rolling_quota_loads_cross_period_publications_and_clips_effective_boundaries(h):
-    w = h.workspace(start='2026-10-01', end='2026-10-02')
-    w = h.shift(w, start='2026-10-01T08:00:00+02:00', end='2026-10-01T12:00:00+02:00')['workspace']
-    h.publish(w)
+    w = fast_workspace(h, start='2026-10-01', end='2026-10-02')
+    w = fast_shift(h, w, start='2026-10-01T08:00:00+02:00', end='2026-10-01T12:00:00+02:00')['workspace']
+    fast_publish(h, w)
     quota(h, starts_on='2026-10-01', ends_on='2026-11-26', window_days=28, amount=1)
-    w = h.workspace(start='2026-10-28', end='2026-10-29')
-    w = h.shift(w, start='2026-10-28T08:00:00+02:00', end='2026-10-28T12:00:00+02:00')['workspace']
+    w = fast_workspace(h, start='2026-10-28', end='2026-10-29')
+    w = fast_shift(h, w, start='2026-10-28T08:00:00+02:00', end='2026-10-28T12:00:00+02:00')['workspace']
     data = h.snapshot(w)
     result = evaluate(data)
     rows = result['quota_report']['rows']
@@ -147,10 +234,10 @@ def test_allocation_respects_each_rolling_minimum_and_maximum(h):
         quota(h, starts_on='2026-10-04', ends_on='2026-10-11', window_days=3, comparison=comparison, amount=1)
     typ = h.configure('assignment_types', {'name': 'Optional rolling allocation duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': []}})['record']
-    w = h.workspace()
+    w = fast_workspace(h)
     for offset in range(7):
         day = (date(2026, 10, 4) + timedelta(days=offset)).isoformat()
-        w = h.shift(w, start=day+'T08:00:00+02:00', end=day+'T12:00:00+02:00', people=[], typ=typ['id'])['workspace']
+        w = fast_shift(h, w, start=day+'T08:00:00+02:00', end=day+'T12:00:00+02:00', people=[], typ=typ['id'])['workspace']
     result = generate(h.snapshot(w))
     assert result['status'] == 'candidate_feasible'
     assert len(result['additions']) == 3
@@ -193,7 +280,7 @@ def test_target_cannot_be_silently_promoted_to_mandatory_or_excepted():
 ])
 def test_comparison_meaning_and_classification_have_real_consumers(h, comparison, amount, severity, expected, valid):
     quota(h, comparison=comparison, amount=amount, severity=severity)
-    result = h.shift(h.workspace(start='2026-10-01', end='2026-11-01'))["validation"]
+    result = h.shift(fast_workspace(h, start='2026-10-01', end='2026-11-01'))["validation"]
     assert result["valid"] is valid
     assert row(result)["actual"] == 1 and row(result)["status"] == expected
     if expected != "met":
@@ -288,12 +375,9 @@ def test_amendment_replaces_its_base_instead_of_counting_it_twice(h):
 
 @pytest.mark.parametrize("metric,expected", [("duties", 1), ("session_units", 2), ("scheduled_hours", 3.5), ("reserved_hours", 4), ("workload_credit", 7), ("training_credit", 1.75)])
 def test_presence_gaps_dont_multiply_duties_and_credits_use_issued_type_rates(h, metric, expected):
-    with transaction(h.app.state.engine) as db:
-        definition = copy.deepcopy(db.get(m.AssignmentType, h.seed["type"]).definition)
-    definition.update(workload_credit_per_hour=2, training_credit_per_hour=.5, session_units=2)
-    typ = h.configure("assignment_types", {"name": "Explicit weighted duty", "starts_on": "2020-01-01", "definition": definition})["record"]
+    typ = restore_scenario(h, "weighted_duty_type", _build_weighted_duty_type)
     quota(h, metric=metric, amount=100)
-    result = h.shift(h.workspace(), people=with_relief(h), typ=typ["id"])
+    result = h.shift(fast_workspace(h), people=with_relief(h), typ=typ["id"])
     assert result["validation"]["valid"]
     assert row(result["validation"])["actual"] == expected
     if metric == 'session_units':
@@ -354,7 +438,7 @@ def test_session_weight_change_invalidates_draft_and_preserves_issued_totals(h):
 @pytest.mark.parametrize("overtime,actual", [("include", 2), ("exclude", 1), ("only", 1)])
 def test_overtime_selector_has_explicit_counting_meaning(h, overtime, actual):
     quota(h, overtime=overtime)
-    w = h.shift(h.workspace())["workspace"]
+    w = fast_shift(h, fast_workspace(h))["workspace"]
     data = {"person_id": h.seed["people"][0], "start": at("08:00", "2026-10-05"), "end": at("12:00", "2026-10-05"), "overtime": True}
     result = h.shift(w, start=data["start"], end=data["end"], people=[data])["validation"]
     assert row(result)["actual"] == actual
@@ -554,12 +638,7 @@ def test_exception_catalogue_approval_is_actor_scoped_without_polluting_cached_r
 
 @pytest.mark.parametrize('subject', ['identity', 'role'])
 def test_exception_catalogue_approval_tracks_explicit_waiver_grant_and_revoke(h, subject):
-    policy = quota(h, exception=True)
-    person = h.seed['people'][0]
-    identity(h, 'exception_author', ['coordinator'], person)
-    alias_id = identity(h, 'exception_alias', ['approver'], person)
-    exc = h.command('exception_author', 'exception.create', {'policy_id': policy['id'], 'person_id': h.seed['people'][0],
-        'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'reason': 'Synthetic full-block request'})['record']
+    alias_id, exc = restore_scenario(h, 'exception_waiver_base', _build_exception_waiver_base)
     client = h.client('exception_alias')
     before = client.get('/api/catalogues')
     assert before.json()['exceptions'][0]['can_approve'] is False
@@ -588,13 +667,7 @@ def test_exception_catalogue_approval_tracks_explicit_waiver_grant_and_revoke(h,
 
 @pytest.mark.parametrize('relinked', ['exception_author', 'exception_alias'])
 def test_exception_catalogue_approval_rechecks_identity_linkage_with_unchanged_exception(h, relinked):
-    policy = quota(h, exception=True)
-    author_person = h.seed['people'][1]
-    reviewer_person = h.configure('people', {'display_name': 'Independent exception reviewer'})['record']['id']
-    identity(h, 'exception_author', ['coordinator'], author_person)
-    identity(h, 'exception_alias', ['approver'], reviewer_person)
-    exc = h.command('exception_author', 'exception.create', {'policy_id': policy['id'], 'person_id': h.seed['people'][0],
-        'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'reason': 'Synthetic full-block request'})['record']
+    reviewer_person, exc = restore_scenario(h, 'exception_linkage_base', _build_exception_linkage_base)
     client = h.client('exception_alias')
     before = client.get('/api/catalogues')
     assert before.json()['exceptions'][0]['can_approve'] is True
@@ -758,14 +831,9 @@ def test_generator_does_not_fill_cover_by_violating_every_person_quota(h):
 @pytest.mark.parametrize('ceiling,feasible', [(2, True), (1, False)])
 def test_generator_uses_session_weights_for_minimum_and_ceiling(h, ceiling, feasible):
     from packages.domain.generation import generate
-    with transaction(h.app.state.engine) as db:
-        definition = copy.deepcopy(db.get(m.AssignmentType, h.seed['type']).definition)
-    definition['session_units'] = 2
-    typ = h.configure('assignment_types', {'name': 'Two-unit clinic', 'starts_on': '2020-01-01',
-                                         'definition': definition})['record']
-    quota(h, metric='session_units', comparison='minimum', amount=2)
+    typ = restore_scenario(h, 'two_unit_min_quota', _build_two_unit_min_quota)
     quota(h, metric='session_units', amount=ceiling, scope={})
-    workspace = h.shift(h.workspace(), people=[], typ=typ['id'])['workspace']
+    workspace = fast_shift(h, fast_workspace(h), people=[], typ=typ['id'])['workspace']
     result = generate(h.snapshot(workspace))
     assert 'QUOTA_ABOVE_MAXIMUM' not in codes(result['validation'])
     if feasible:
@@ -794,10 +862,10 @@ def test_mixed_rotation_requirements_use_only_matching_placement_days(h, nested=
             {'field': 'rotation_type_ids', 'op': 'any', 'values': [typ['id']]}]}]}} if nested else {'rotation_type_id': typ['id']}
         policies.append(quota(h, scope={**selected, 'service_ids': [h.seed['services'][service]]},
             comparison='target', severity='advisory', amount=amount, prorate_department_days=True, reference_days=28))
-    w = h.workspace(start='2026-10-01', end='2026-10-29')
+    w = fast_workspace(h, start='2026-10-01', end='2026-10-29')
     for day, service in (('2026-10-02', 0), ('2026-10-15', 0), ('2026-10-16', 1)):
-        w = h.shift(w, start=day+'T08:00:00+02:00', end=day+'T12:00:00+02:00', service=service)['workspace']
-    w = h.shift(w, start='2026-10-14T20:00:00+02:00', end='2026-10-15T04:00:00+02:00')['workspace']
+        w = fast_shift(h, w, start=day+'T08:00:00+02:00', end=day+'T12:00:00+02:00', service=service)['workspace']
+    w = fast_shift(h, w, start='2026-10-14T20:00:00+02:00', end='2026-10-15T04:00:00+02:00')['workspace']
     result = evaluate(h.snapshot(w))
     results = {r['policy_id']:r for r in result['quota_report']['rows']}
     assert len(results) == 3

@@ -357,6 +357,10 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
         f"steps.affected-scope.outputs.scope == '' && steps.release-reuse.outputs.run == '' && !({local_web})"
     )
     assert reusable["on"]["workflow_call"]["inputs"]["artifact_attempt"] == {"type": "string", "required": "true"}
+    assert reusable["on"]["workflow_call"]["inputs"]["browser_sweep"] == {"type": "boolean", "default": "false"}
+    assert ci["browser"]["with"]["browser_sweep"] == "${{ needs.checks.outputs.browser_sweep == 'true' }}"
+    for job in ("unit", "pr-unit"):
+        assert "browser_sweep" not in ci[job]["with"]
     shards = reusable["jobs"]["tests"]
     assert shards["env"]["SHARD_LOCAL_WEB"] == "${{ " + local_web + " }}"
     shard_inputs = next(step for step in shards["steps"] if step.get("id") == "shard-inputs")
@@ -371,7 +375,8 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     assert shard_run["env"]["CI_CHECKS_PLAN"] == "${{ steps.shard-inputs.outputs.plan }}"
     assert " ".join(shard_run["env"]["UI_COVERAGE_DIR"].split()) == (
         "${{ inputs.suite == 'browser' && (github.event_name == 'pull_request' && format('{0}/ui-coverage', runner.temp) || "
-        "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' "
+        "!inputs.browser_sweep && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') "
+        "&& github.ref == 'refs/heads/main' "
         "&& '.run/reports/ui-coverage') || '' }}"
     )
     assert shard_run["env"]["CI_RECORD_TEST_IMPACT"] == (

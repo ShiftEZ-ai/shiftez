@@ -52,7 +52,7 @@ let scheduleSync:(()=>void)|null=null;
 import {clashNote,cancelButtons,setClashRecheck,type Clash} from './double_booking.js';
 import {personPill} from './person_pill.js';
 import {dutyColour,teamLayout,openSession,coverOf,sessionSummary,assignCandidate,inlineFill,removeAssignment,toggleHelp,helpOpen,closeWeekPanel,stopAsking,queueFill,type FillIssue,weekView,collapsed,shownGroups,SESSION_GROUPS,isSessionGroup,weekLayoutNow,plannerPanels,resolveQueue,startResolve,plannerSessions,type WeekHooks,type MenuTarget,type MenuEntry} from './planner_week.js';
-import {propertiesOf,setDepartmentProperties,itemParts,itemHead,sessionCode,ITEM_DRAWS,type ItemSurface} from './schedule_item.js';
+import {propertiesOf,setDepartmentProperties,itemParts,itemHead,sessionCode,shiftPlace,ITEM_DRAWS,type ItemSurface} from './schedule_item.js';
 import {setupGuidePage,setupSteps,dataHealth,missingSetup,stepDone,setupCounts,type RankCodeClash} from './setup_guide.js';
 /** SW3-D-11: the last read outcome of ranks sharing a short code (Data health and its nav count). */
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
@@ -3571,7 +3571,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // Changes to a published rota (B1, B2): a coordinator changes a current publication's sessions from their panel; the
   // top bar's chip opens its change list. Only publications still running are read.
   const changing=permits(CAPABILITY.COORDINATOR)&&!!layer&&(!source||!!source.publication.current);
-  const pubHooks:PublishedHooks|null=changing?{zone:zoneNow,name:id=>fullNameOf(sctx().catalogues.people.find(p=>p.id===id)),place:s=>labelOf(sctx().catalogues.locations.find(l=>l.id===s.location_id)),
+  const pubHooks:PublishedHooks|null=changing?{zone:zoneNow,name:id=>fullNameOf(sctx().catalogues.people.find(p=>p.id===id)),place:s=>shiftPlace(sctx(),s),
     sessions:()=>source?layer!.shifts.map(s=>({...s,publication_id:source!.publication.id})):layer!.shifts,sources:()=>layer!.sources,redraw:()=>void redraw(),open:s=>readOnly(s)}:null;
   const changePubs=changing?layer!.sources.filter(x=>x.kind!=='draft'&&String(x.ends_on)>today).map(x=>String(x.id)):[];
   if(pubHooks)loadChanges(changePubs,()=>void redraw());
@@ -3947,7 +3947,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // same summary docked, with the session's actions when it is a draft one this person may change (S-09, S-22).
   const sessionDock=(s:Row,acts?:{edit?:()=>void;more:MenuEntry[]},isRefresh=false)=>dockPanel({key:'session-details',width:384,refresh:isRefresh,
     title:`${formatDutyDays(s.start,s.end,zone())} · ${s.type_snapshot.name}`,
-    sub:`${formatDutySpan(s.start,s.end,zone(),{weekday:true,omitSameDayDate:true})} · ${labelOf(locations[s.location_id])}${s.context||!draftData?' · Published':''}`,
+    sub:`${formatDutySpan(s.start,s.end,zone(),{weekday:true,omitSameDayDate:true})} · ${shiftPlace(sctx(),s)}${s.context||!draftData?' · Published':''}`,
     labelWithSub:true,
     mark:`[data-session="${CSS.escape(String(s.id))}"]`,
     onClose:leaving=>{if(!leaving&&routeQuery.get('panel')==='session'&&routeQuery.get('shift')===String(s.id)){routeQuery.delete('shift');routeQuery.delete('panel');writeRoute();}},
@@ -3969,7 +3969,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       // SW-05: the person's own published duty still ahead offers Offer swap and Can't make it, as Home does.
       const mine=published&&!pubHooks?(s.participants as Row[]).find(p=>p.person_id&&p.person_id===me!.person_id):null;
       const duty=mine?{...mine,source_id:pub,own_report_status:(s.absence_reports as Row[]|undefined)?.find(r=>r.assignment_id===mine.id)?.status,start:mine.start||s.start,end:mine.end||s.end}:null;
-      const own=duty?dutyButtons(ctx(),duty,`${s.type_snapshot.name} · ${labelOf(locations[s.location_id])}`).filter(Boolean):[];
+      const own=duty?dutyButtons(ctx(),duty,shiftPlace(sctx(),s)||s.type_snapshot.name).filter(Boolean):[];
       if(own.length)body.append(el('footer',{class:'form-footer pc-foot'},own[0]!,el('span',{class:'grow'}),...own.slice(1)));
       if(acts)body.append(el('div',{class:'actions'},acts.edit?button('Edit session',acts.edit,'primary'):'',...acts.more.map(m=>button(m.label,()=>{close();m.run();},'secondary'))));
       if(acts&&sessionsHeld(draftData))body.append(el('p',{class:'hint sessions-held'},onlyRotaCoordinator('add')));}});

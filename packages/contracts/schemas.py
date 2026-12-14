@@ -10030,7 +10030,7 @@ VIEW_ITEM_SHOWN_BY_DEFAULT = {
     "pill": ("label", "lead", "overtime", "supervisor", "open", "rule"),
     "chip": ("label", "code", "lead", "overtime", "supervisor", "open", "rule"),
     "bar": ("label", "time", "duty", "people", "lead", "supervisor", "open", "rule"),
-    "agenda": ("label", "time", "duty", "location", "people", "lead", "supervisor", "open", "rule"),
+    "agenda": ("label", "time", "duty", "service", "location", "people", "lead", "supervisor", "open", "rule"),
 }
 
 

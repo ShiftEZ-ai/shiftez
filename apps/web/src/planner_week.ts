@@ -1104,8 +1104,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   /** A group (or Then by) head row: toggle, its count and, per day, places filled / needed. */
   function headRow(by:Dim|'none',name:string,id:string,all:Row[],isCollapsed:boolean,sub:boolean){
     const colour=sub?'slate':groupHue(name,all);
-    const toggle=groupToggle(el('strong',{class:'clamp-2',title:name},name),all.length,!isCollapsed,()=>{collapsed.has(id)?collapsed.delete(id):collapsed.add(id);redraw();},
-      {cls:'wk-toggle',lead:el('span',{class:`wk-swatch duty-${colour}`,'aria-hidden':'true'})});
+    const toggle=groupToggle(el('strong',{class:'clamp-2'},name),all.length,!isCollapsed,()=>{collapsed.has(id)?collapsed.delete(id):collapsed.add(id);redraw();},
+      {cls:'wk-toggle',lead:el('span',{class:`wk-swatch duty-${colour}`,'aria-hidden':'true'}),attrs:{'data-ctip':name}});
     const gt=headTag(by,name,all);
     const ghead=headHue(el('div',{class:`wk-group-head duty-${colour}`,role:'rowheader'},toggle),sub?[]:all);
     // Rules for a group open Rules in context, which a draft mounts; a read-only grid (hooks.open) has none, so no dead button.

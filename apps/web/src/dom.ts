@@ -1612,10 +1612,13 @@ export function hoverCard(target:HTMLElement,build:()=>Node[],delay=280){
 const hoverRoots=new WeakMap<HTMLElement,(n:HTMLElement)=>HoverContent|null>();
 export function hoverWithin(root:HTMLElement,resolve:(n:HTMLElement)=>HoverContent|null){hoverRoots.set(root,resolve);}
 /** An expanded control, or a mark inside the open popover's control (a rule cell's strength badge under its editor),
- *  shows no help: help floating over that popover would also take its Esc (a redraw under a still pointer hovers it). */
-const shut=(n:HTMLElement)=>n.getAttribute('aria-expanded')==='true'||!!openPopover?.anchor.contains(n);
+ *  shows no help: help floating over that popover would also take its Esc (a redraw under a still pointer hovers it).
+ *  Inline group disclosures (.group-toggle) stay open by default and still show cut-label tips. */
+const shut=(n:HTMLElement)=>(n.getAttribute('aria-expanded')==='true'&&!n.classList.contains('group-toggle'))||!!openPopover?.anchor.contains(n);
 /** The shared classes that cut text with an ellipsis (app.css); hover shows what they cut. */
 export const CUT_TEXT='.truncate,.clamp-2';
+/** The element whose visibility or overflow decides whether a [data-ctip] control's label is cut. */
+const ctipLabel=(n:HTMLElement)=>n.querySelector<HTMLElement>('.label')||n.querySelector<HTMLElement>(CUT_TEXT)||n.firstElementChild||n;
 /** Nearest help wins: a mark inside a rich card's trigger explains the mark, never two overlapping tooltips. */
 function hoverContent(from:EventTarget|null):({target:HTMLElement}&HoverContent)|null{
   let resolve:((n:HTMLElement)=>HoverContent|null)|undefined;
@@ -1627,12 +1630,13 @@ function hoverContent(from:EventTarget|null):({target:HTMLElement}&HoverContent)
     let text=n.dataset.tip;
     if(!text&&n.dataset.ctip){
       // CSS is the source of whether a compact label is hidden. Truncated headings/vertical labels have no .label.
-      const label=n.querySelector<HTMLElement>('.label')||n.firstElementChild||n;
+      const label=ctipLabel(n);
       if(getComputedStyle(label).display==='none'||label.scrollWidth>label.clientWidth+1||label.scrollHeight>label.clientHeight+1)text=n.dataset.ctip;
     }
     // maintenance (WCAG 1.4.12, 1.4.13): every text cut by the shared truncation classes shows its full text here while it is
     // cut (text spacing, a narrow column), as a compact tip does; one with its own title or tip keeps that.
-    if(!text&&n.matches(CUT_TEXT)&&!n.title&&(n.scrollWidth>n.clientWidth+1||n.scrollHeight>n.clientHeight+1))text=n.textContent?.trim()||'';
+    const ctipOwner=n.parentElement?.closest<HTMLElement>('[data-ctip]');
+    if(!text&&n.matches(CUT_TEXT)&&!n.title&&!(ctipOwner&&ctipLabel(ctipOwner)===n)&&(n.scrollWidth>n.clientWidth+1||n.scrollHeight>n.clientHeight+1))text=n.textContent?.trim()||'';
     // Built when shown, from its source as it is then: a tip that went away meanwhile shows no box (never stale words).
     if(text){const target=n,cut=!n.dataset.tip&&!n.dataset.ctip;
       // A tip's " · " parts (a name and its rank) are isolated as on the page; a plain sentence stays one text.

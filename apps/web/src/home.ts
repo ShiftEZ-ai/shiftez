@@ -15,7 +15,7 @@ import {fixSummaryOf,checkedAgo,couldWords} from './fix_list.js';
 import type {Row} from './types.js';
 import {teamView} from './team_view.js';
 import {personPill} from './person_pill.js';
-import {personLink,nameText,personName} from './person_label.js';
+import {personLink,personRef,nameText,personName} from './person_label.js';
 import {isClosed,addDays} from './planner_logic.js';
 import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type HomeExpiringCredentials,type HomeRotaRow,type RequestListPage} from './generated.js';
 import {canCreateRequest,factWords,requestTitle,requestWhen,requestStageWord,isAbsenceReport,withdrawReport,withdrawRequest} from './requests.js';
@@ -60,9 +60,10 @@ type ReviewRota=Omit<HomeRotaRow,'health'|'proposal'>;
 export interface HomeData {attention:Item[];rotas:number|null;review_rotas?:ReviewRota[];my_requests:Row[];recent_changes:Row[];review_refresh_in_ms?:number}
 export const reviewAttention=(data:HomeData)=>data.attention.find(i=>i.key==='reviews');
 /** One row of Needs you: a count pill (tone and number), a title, one muted line of context and one action. */
-type Need={tone:BadgeTone;count:number;title:string;context:string;action:string;go:()=>void;to?:string;/** Shown on a phone too (a person's own published duty, a draft's blocking tasks and open places). */phone?:boolean;/** The server's key (a test and agent hook: data-need) */key?:string;
+type Need={tone:BadgeTone;count:number;title:string;context:string;renderContext?:()=>Child[];action:string;go:()=>void;to?:string;/** Shown on a phone too (a person's own published duty, a draft's blocking tasks and open places). */phone?:boolean;/** The server's key (a test and agent hook: data-need) */key?:string;
   /** G-02: several duties under one title, each line with its own action (then the row has none of its own). */items?:NeedItem[]};
-type NeedItem={context:string;action:string;go:()=>void};
+type NeedItem={context:string;renderContext?:()=>Child[];action:string;go:()=>void};
+const joinNodes=(parts:(Child|Child[]|null|undefined|false)[]):Child[]=>parts.filter((p):p is Child|Child[]=>p!==null&&p!==undefined&&p!==false&&p!=='').flatMap((p,i)=>[...(i?[' · ']:[]),...(Array.isArray(p)?p:[p])]);
 
 /** Whatever arrives while Home is still off-screen is kept; a visible skeleton settles first (loading.ts). */
 const put=(host:HTMLElement,content:Node[])=>host.isConnected?swap(host,...content):host.replaceChildren(...content);
@@ -278,6 +279,7 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
       case 'leave_conflicts':{const who=(x:Row)=>String(x.assignment_id||x.person_id||'');
         each(i,{tone:'err',title:s(n,'Duty during approved leave','Duties during approved leave')},
           x=>({action:'Replace',context:[x.person,when(x),x.rota_name].filter(Boolean).join(' · '),
+            renderContext:()=>joinNodes([x.person||x.person_id?personRef(x.person_id,x.person,ctx.navigate):null,when(x),x.rota_name]),
             go:()=>ctx.navigate(`schedule/week/${dayOf(x)}?edit=${enc(x.rota_id)}&shift=${enc(x.shift_id)}${who(x)?'&replace='+enc(who(x)):''}`)}),
           {action:'Fix list',go:()=>{const r=(i.sample||[]).at(-1)?.rota_id;if(r&&hooks.fixList)hooks.fixList(r);else ctx.navigate(r?`schedule/issues?draft=${enc(r)}`:'schedule');}});
         continue;}
@@ -289,7 +291,7 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
         // Replace). Several are left to the server's counts (shortcut: a server-side merge when both lists are long).
         const same=(r:Row)=>!!x&&r.status==='approved'&&r.person_id===x.person_id&&r.replace_action?.shift_id===x.shift_id;
         if(n===1&&items.some(o=>o.key==='absence_reported'&&(o.sample||[]).some(same)))continue;
-        const a=i.action,own=!!x&&x.person_id===ctx.me.person_id&&!a,person=x&&!own?(ctx.catalogues.people||[]).find(p=>p.id===x.person_id)?.display_name:'';
+        const a=i.action,own=!!x&&x.person_id===ctx.me.person_id&&!a,person=x&&!own?(x.person||(ctx.catalogues.people||[]).find(p=>p.id===x.person_id)?.display_name||''):'';
         // SW3-C-01: Needs you holds what the reader can act on. Their own duty with no action for them is the
         // coordinator's to cover; the duty itself says so on the Schedule (its footer and session).
         if(own)continue;
@@ -302,12 +304,15 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
         const show=()=>ctx.navigate(x?`schedule/week/${day}?${a?`source=${enc(a.publication_id||x.publication_id)}&`:''}shift=${enc(a?.shift_id||x.shift_id)}${replace&&x.assignment_id?`&replace=${enc(x.assignment_id)}`:''}`:'schedule');
         row={tone:a?'err':'warn',title:publishedAbsenceLabel(n),
           action:amend?'Open amendment':replace?'Replace':'Show',go:amend||show,phone:!amend,
-          context:[person,x?when(x):'',n>1?`${n-1} more`:''].filter(Boolean).join(' · ')};break;}
+          context:[person,x?when(x):'',n>1?`${n-1} more`:''].filter(Boolean).join(' · '),
+          renderContext:x?()=>joinNodes([person||x.person_id?personRef(x.person_id,person,ctx.navigate):null,when(x),n>1?`${n-1} more`:'']):undefined};break;}
       case 'failed_notifications':row={tone:'err',title:s(n,'Notification not sent','Notifications not sent'),action:'Open',go:()=>ctx.navigate('system/operations'),context:'Delivery failed'};break;
       case 'failed_runs':row={tone:'err',title:s(n,'Auto-schedule run failed','Auto-schedule runs failed'),action:'Open',go:()=>ctx.navigate('system/operations'),context:'In the last 24 hours'};break;
-      case 'my_swaps':{const other=x?(x.proposer_id===ctx.me.person_id?x.recipient:x.proposer):'';
+      case 'my_swaps':{const otherId=x?(x.proposer_id===ctx.me.person_id?x.recipient_id:x.proposer_id):null;
+        const other=x?(x.proposer_id===ctx.me.person_id?x.recipient:x.proposer):'';
         row={tone:'info',title:s(n,'Swap offer for you','Swap offers for you'),action:'Answer',go:()=>ctx.navigate('requests?type=swap'),to:'requests',
-          context:x?`${other||'A colleague'} · ${when(x)}`:'Waiting for your reply'};break;}
+          context:x?`${other||'A colleague'} · ${when(x)}`:'Waiting for your reply',
+          renderContext:x?()=>joinNodes([personRef(otherId,other,ctx.navigate,{missing:'A colleague'}),when(x)]):undefined};break;}
       // ME-28: an amendment says what it is: "Amendment to review · 1 change · sick · <rota>".
       case 'reviews':{const a=n===1?i.amendment:undefined;
         // D25 (maintenance): the review opens at once, on a phone too (Schedule ?approve=<rota>).
@@ -315,7 +320,8 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
         if(a)row.context=[a.changes?plural(a.changes,'change'):'',a.reasons.map(r=>absenceWords(r)).filter(Boolean).join(', ').toLowerCase(),row.context].filter(Boolean).join(' · ');break;}
       case 'requests':{const leave=(i.sample||[]).every(r=>r.kind==='leave')&&n<=(i.sample||[]).length;
         row={tone:'warn',title:leave?s(n,'Leave request','Leave requests'):s(n,'Request to decide','Requests to decide'),action:'Review',go:()=>ctx.navigate('requests?status=waiting'),to:'requests',
-          context:x?`${x.person} ${span(x)}`+(n>1?` · ${n-1} more`:''):'Waiting for your decision'};break;}  // one short line: the first and how many more
+          context:x?`${x.person} ${span(x)}`+(n>1?` · ${n-1} more`:''):'Waiting for your decision',
+          renderContext:x?()=>joinNodes([[personRef(x.person_id,x.person,ctx.navigate),' ',span(x)],n>1?`${n-1} more`:'']):undefined};break;}  // one short line: the first and how many more
       case 'resubmit':row={tone:'warn',title:s(n,'Rota to resubmit','Rotas to resubmit'),...open('Open',i.rota_id?phoneRota(i):rota(i)),phone:!!i.rota_id,context:[named(i),'review out of date'].filter(Boolean).join(' · ')};break;
       case 'overlap':row={tone:'warn',title:s(n,'Overlapping rota','Overlapping rotas'),...open('Open',i.rota_id?phoneRota(i):rota(i)),phone:!!i.rota_id};break;
       // F7 (maintenance): a staff "Can't make it" reaches the coordinator at once; pending is said, approved asks for cover.
@@ -324,13 +330,15 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
         each(i,{tone:'warn',title:ABSENCE_REPORT_LABEL,phone:true},x=>{const a=x.replace_action as {shift_id?:string;assignment_id?:string}|undefined,
           replace=!!a?.shift_id&&!!a.assignment_id&&x.status==='approved';
           return {action:replace?'Replace':'Open',context:[x.person,when(x),x.status==='approved'?'needs cover':'waiting for approval'].filter(Boolean).join(' · '),
+            renderContext:()=>joinNodes([x.person||x.person_id?personRef(x.person_id,x.person,ctx.navigate):null,when(x),x.status==='approved'?'needs cover':'waiting for approval']),
             go:replace?()=>openAbsenceReplacement(ctx,String(x.request_id))
               :()=>ctx.navigate(`schedule/week/${dayOf(x)}?edit=none${a?.shift_id?'&shift='+enc(a.shift_id):''}`)};},
           {action:'Show',go:()=>ctx.navigate('requests?type=other')});
         continue;
       case 'patterns':row={tone:'warn',title:'Weekly availability',action:'Review',go:()=>ctx.navigate('requests?status=waiting'),to:'requests',context:'Waiting for approval'};break;
       case 'swaps_to_apply':row={tone:'info',title:s(n,'Swap to apply','Swaps to apply'),action:'Review',go:()=>ctx.navigate('requests?type=swap'),to:'requests',
-        context:x?`${x.proposer||'Someone'} ↔ ${x.recipient||'someone'} · ${when(x)}`:'Agreed by both'};break;
+        context:x?`${x.proposer||'Someone'} ↔ ${x.recipient||'someone'} · ${when(x)}`:'Agreed by both',
+        renderContext:x?()=>joinNodes([[personRef(x.proposer_id,x.proposer,ctx.navigate,{missing:'Someone'}),' ↔ ',personRef(x.recipient_id,x.recipient,ctx.navigate,{missing:'someone'})],when(x)]):undefined};break;
       case 'no_eligibility':row={tone:'warn',title:s(n,'Person without clinics','People without clinics'),action:'Show',go:people({services:['No current eligibility']}),context:'Today · no clinic to be assigned to'};break;
       case 'no_rank':row={tone:'warn',title:s(n,'Person without a rank','People without a rank'),action:'Show',go:people({rank:['No current rank']}),context:'Today · a current rank is required before scheduling'};break;
       case 'no_hours':row={tone:'warn',title:s(n,'Clinic without opening hours','Clinics without opening hours'),action:'Set hours',go:()=>hooks.openCatalogue('services'),context:'Sessions cannot be planned there'};break;
@@ -340,19 +348,23 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
       // (its banner and the returned changes are there).
       case 'returned':{const id=String(x?.rota_id||i.rota_id||'');
         row={tone:'warn',title:s(n,'Returned to you','Rotas returned to you'),action:'Open',go:()=>{if(id)ctx.setWorkspace(id);ctx.navigate('schedule');},
-          context:x?[x.rota_name,x.by,x.reason?`“${x.reason}”`:''].filter(Boolean).join(' · ')+(n>1?` · ${n-1} more`:''):named(i)};break;}
+          context:x?[x.rota_name,x.by,x.reason?`“${x.reason}”`:''].filter(Boolean).join(' · ')+(n>1?` · ${n-1} more`:''):named(i),
+          renderContext:x?()=>joinNodes([x.rota_name,x.by||x.by_person_id?personRef(x.by_person_id,x.by,ctx.navigate):null,x.reason?`“${x.reason}”`:'',n>1?`${n-1} more`:'']):undefined};break;}
       // The server's link_target opens the proposal or the exceptions waiting (maintenance); without it, the Rules page.
       case 'rules':row={tone:'duty-violet',title:s(n,'Rule change','Rule changes'),action:'Review',go:linked(i,'rules'),
-        context:x?[x.name,x.by?'proposed by '+x.by:'',n>1?`${n-1} more`:''].filter(Boolean).join(' · '):'Waiting for approval'};break;
+        context:x?[x.name,x.by?'proposed by '+x.by:'',n>1?`${n-1} more`:''].filter(Boolean).join(' · '):'Waiting for approval',
+        renderContext:x?()=>joinNodes([x.name,x.by||x.by_person_id?['proposed by ',personRef(x.by_person_id,x.by,ctx.navigate)]:null,n>1?`${n-1} more`:'']):undefined};break;
       case 'scheduling_facts':row={tone:'duty-violet',title:s(n,'Person fact to approve','Person facts to approve'),action:'Review',
         go:()=>ctx.navigate(n===1&&x?.link_target?String(x.link_target).slice(1):'requests?status=waiting'),to:'requests',
-        context:x?[x.person_name||x.calendar_entry_name,requestTitle(x),...factWords(x),requestWhen(x,zone),'proposed by '+x.proposer_name].filter(Boolean).join(' · ')+(n>1?` · ${n-1} more`:''):'Waiting for approval'};break;
+        context:x?[x.person_name||x.calendar_entry_name,requestTitle(x),...factWords(x),requestWhen(x,zone),'proposed by '+x.proposer_name].filter(Boolean).join(' · ')+(n>1?` · ${n-1} more`:''):'Waiting for approval',
+        renderContext:x?()=>joinNodes([x.person_id?personRef(x.person_id,x.person_name,ctx.navigate):x.calendar_entry_name,requestTitle(x),...factWords(x),requestWhen(x,zone),x.proposer_name||x.proposer_person_id?['proposed by ',personRef(x.proposer_person_id,x.proposer_name,ctx.navigate)]:null,n>1?`${n-1} more`:'']):undefined};break;
       // The first waiting request (its id is in the server's link): who, which rule and its dates, when the catalogues
       // this reader may see have them; otherwise only that it waits.
       case 'exceptions':{const id=new URLSearchParams(String(i.link_target||'').split('?')[1]||'').get('exception'),e=id?(ctx.catalogues.exceptions||[]).find(r=>r.id===id):undefined;
         const label=(kind:string,rid:string)=>String((ctx.catalogues[kind]||[]).find(r=>r.id===rid)?.[kind==='people'?'display_name':'name']||'');
         row={tone:'duty-violet',title:s(n,'Rule exception','Rule exceptions'),action:'Review',go:linked(i,'rules'),
-          context:e?[label('people',e.person_id),label('policies',e.policy_id),leaveDates({type:'',starts_on:e.starts_on,ends_on:lastIncludedDate(e.ends_on)}),n>1?`${n-1} more`:''].filter(Boolean).join(' · '):'Waiting for approval'};break;}
+          context:e?[label('people',e.person_id),label('policies',e.policy_id),leaveDates({type:'',starts_on:e.starts_on,ends_on:lastIncludedDate(e.ends_on)}),n>1?`${n-1} more`:''].filter(Boolean).join(' · '):'Waiting for approval',
+          renderContext:e?()=>joinNodes([e.person_id?personRef(e.person_id,label('people',e.person_id),ctx.navigate):null,label('policies',e.policy_id),leaveDates({type:'',starts_on:e.starts_on,ends_on:lastIncludedDate(e.ends_on)}),n>1?`${n-1} more`:'']):undefined};break;}
       case 'ready_to_submit':row={tone:'draft',title:'Ready to submit',...open('Open')};break;
       case 'in_review':row={tone:'info',title:'In review',...open('Open')};break;
       case 'rotations_soon':row={tone:'info',title:s(n,'Rotation changing','Rotations changing'),action:'Open',go:()=>ctx.navigate('programmes'),context:'Starts or ends in the next 2 weeks'};break;
@@ -384,8 +396,8 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
     body.replaceChildren(...[all.length?el('ul',{class:'home-needs-list'},...all.map((n,k)=>{const id=`home-need-${k}`;
       // The count pill is its number; its row's title says what it counts (its tone is the one status palette).
       return needRow((b=>{b.dataset.lgSelf='';return b;})(needCount(n.count,n.tone)),
-        needText(n.title,n.context,{id,cls:'truncate',tip:n.context}),
-        n.items?el('ul',{class:'home-need-items'},...n.items.map((x,j)=>el('li',{},el('small',{class:'truncate',id:`${id}-${j}`,title:x.context},x.context),
+        needText(n.title,n.renderContext?n.renderContext():n.context,{id,cls:'truncate',tip:n.context}),
+        n.items?el('ul',{class:'home-need-items'},...n.items.map((x,j)=>el('li',{},el('small',{class:'truncate',id:`${id}-${j}`,title:x.context},...(x.renderContext?x.renderContext():[x.context])),
           button(x.action,x.go,'secondary small',{'aria-describedby':`${id} ${id}-${j}`})))):button(n.action,n.go,'secondary small',n.action==='Review'
           ? {'aria-label':[n.action,n.title,n.context].filter(Boolean).join(', ')} : {'aria-describedby':id}),
         {tag:'li',cls:'',attrs:{'data-need':n.key||''}});})):elsewhere?'':el('p',{class:'home-clear'},'All clear ',el('span',{'aria-hidden':'true'},'✓')),elsewhere||'']);};
@@ -639,7 +651,7 @@ function todayTable(ctx:Context,today:string,phone=false){
       }),
         rest?el('li',{class:'muted home-today-more'},`${plural(rest,'more clinic')} · all filled`):null)];}
     const people=(list:Row[])=>list.length?el('div',{class:'home-chips'},...list.flatMap(s=>[
-      ...(s.participants as Row[]).slice().sort((a,b)=>name(a.person_id).localeCompare(name(b.person_id))).map(p=>personChip(p.person_id,data.people[p.person_id]?.display_name||'',p,key,`${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${s.type_snapshot.name}`)),
+      ...(s.participants as Row[]).slice().sort((a,b)=>name(a.person_id).localeCompare(name(b.person_id))).map(p=>personChip(p.person_id,data.people[p.person_id]?.display_name||'',p,key,`${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${s.type_snapshot.name}`,ctx.navigate)),
       openChip(s)])):el('span',{class:'muted'},'—');
     const sorted=[...rows].sort(([a],[b])=>a.localeCompare(b)),head=()=>['Clinic',...columns.map(c=>el('span',{class:'mono'},c))];
     const grid=(fill:(list:Row[])=>HTMLElement)=>table(head(),sorted.map(([name,cells])=>[el('span',{class:'rp place',title:name},name),...cells.map(fill)]));
@@ -651,8 +663,8 @@ function todayTable(ctx:Context,today:string,phone=false){
   },phone?'':link('Open in Schedule →',()=>ctx.navigate(`schedule/day/${today}`)));
 }
 
-/** A person on duty: the department's label, the full name with the duty in its tip and for screen readers. */
-const personChip=(id:string,known:string,p:Row,key:Legend,tip:string)=>el('span',{class:'home-person'},(n=>{n.dataset.tip=`${known||'Someone'} · ${tip}`;return n;})(nameText(id,known,{class:'rp person',missing:'Someone'})),
+/** A person on duty: the department's label as a shared person link, with the full name and duty in its tip. */
+const personChip=(id:string,known:string,p:Row,key:Legend,tip:string,navigate:(path:string)=>unknown)=>el('span',{class:'home-person'},(n=>{n.dataset.tip=`${known||'Someone'} · ${tip}`;return n;})(personRef(id,known,navigate,{class:'rp person',missing:'Someone'})),
   p.team_lead?key.tag('lead'):null,p.overtime?key.tag('ot'):null);
 
 // ---- My next duties (Coming up) and the staff hero ----
@@ -733,7 +745,10 @@ function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Recor
   const ranks=(e.pair_ranks||{}) as Record<string,string>,notHere=!!sup&&!!e.supervisor_not_on_session;
   const entry=(id:string,depth:number)=>({p:{person_id:id,rank:ranks[id]??(id===me?String(e.rank||''):'')},depth,missing:false,trainees:0});
   const team=!me||sup&&kids.length?null:notHere?[entry(me,0)]:sup?[entry(sup,0),entry(me,1)]:kids.length?[entry(me,0),...kids.map(id=>entry(id,1))]:null;
-  const withWho=team?'':[sup?'with '+(pairs[sup]||'your supervisor'):'',kids.length?'supervising '+kids.map(id=>pairs[id]||'a trainee').join(', '):''].filter(Boolean).join(' · ');
+  const withWhoNodes:Child[]=team?[]:joinNodes([
+    sup?['with ',personRef(pairs[sup]?sup:null,pairs[sup]||'your supervisor',ctx.navigate,{full:true})]:null,
+    kids.length?['supervising ',...kids.flatMap((id,idx)=>[...(idx?[', ']:[]),personRef(pairs[id]?id:null,pairs[id]||'a trainee',ctx.navigate,{full:true})])]:null,
+  ]);
   // Names with the label (the full name in the box's accessible name and each tip); the sentence above keeps the full one.
   const fullName=(id:string)=>id===me?'You':pairs[id]||(id===sup?'Your supervisor':'A trainee');
   const nameOf=(id:string)=>id!==me&&pairs[id]?personName(id,pairs[id]):fullName(id);
@@ -744,7 +759,7 @@ function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Recor
     member:x=>{const id=x.p.person_id;return id!==me&&pairs[id]?personPill({base:personLink(id,nameOf(id),ctx.navigate,pairs[id]),label:nameOf(id)}):personPill({label:nameOf(id),full:fullName(id)});}});
   const calendar=calendarButton(hooks.subscription);
   const [offer,cant]=dutyButtons(ctx,e,clinic,canOffer());
-  const facts=el('p',{},[clinic,withWho].filter(Boolean).join(' · '),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null);
+  const facts=el('p',{},...joinNodes([clinic,withWhoNodes.length?withWhoNodes:null]),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null);
   const reported=e.own_report_status;
   const status=reported==='approved'?'Reported · approved':'Reported · waiting for approval';
   hero.replaceChildren(el('small',{class:'home-hero-when'},reported?`${days===0?'Today':days===1?'Tomorrow':day} · you can’t make it`:when),
@@ -827,7 +842,7 @@ function awayToday(ctx:Context,today:string){
     const last=(e:Row)=>toLocal(new Date(Date.parse(e.end)-1).toISOString(),zone).slice(0,10);
     const LIMIT=8,key=legend('Key');
     return [el('ul',{class:'home-away-list'},...away.slice(0,LIMIT).map(e=>{const k=kind(e),until=last(e),dot=()=>el('span',{class:`home-dot duty-${hue(e,k)}`,'aria-hidden':'true'});
-      return el('li',{},key.mark(dot(),'k:'+k,dot(),k),nameText(e.person_id,names.get(e.person_id),{class:'truncate',missing:'Someone'}),
+      return el('li',{},key.mark(dot(),'k:'+k,dot(),k),el('span',{class:'truncate'},personRef(e.person_id,names.get(e.person_id),ctx.navigate,{missing:'Someone'})),
         el('small',{class:'muted'},`${k} · ${until<=today?'today':'to '+leaveDates({type:'',starts_on:until,ends_on:until})}`));}),
       away.length>LIMIT?el('li',{},link(`and ${plural(away.length-LIMIT,'more person','more people')}`,()=>ctx.navigate(`schedule/people/${today}?leave=1`))):null),key.root];
   });
@@ -903,7 +918,7 @@ function expiringCard(ctx:Context){
     };
     return [el('ul',{class:'home-request-list'},...groups.map(group=>{
       const what=group.kind==='clinic'?'Can work at '+(name('services',group.item_id)||'a clinic'):name('capabilities',group.item_id)||'A skill';
-      return el('li',{},needText(what,group.count===1?name('people',group.person_id)||'Someone':plural(group.count,'person','people'),{cls:'muted'}),
+      return el('li',{},needText(what,group.count===1?personRef(group.person_id,name('people',group.person_id),ctx.navigate,{missing:'Someone'}):plural(group.count,'person','people'),{cls:'muted'}),
         el('small',{},'Last day '+formatDate(group.last_day)));
     }))];
   });
@@ -917,7 +932,7 @@ function decidedCard(ctx:Context){
     const page=await get<RequestListPage>('/api/requests/all?type=leave,other&status=approved,declined&sort_by=decided&sort_direction=desc&limit=20');
     const decided=page.items.filter(r=>r.source==='request'&&r.decided_by).slice(0,5);
     if(!decided.length)return [emptyLine('No recent decisions to show.',null,'home-none')];
-    return [el('ul',{class:'home-request-list'},...decided.map(r=>el('li',{},needText([...(r.person_name?[nameText(r.person_id,r.person_name),' · ']:[]),requestTitle(r)],requestWhen(r,zone),{cls:'muted'}),statusBadge(r.stage,requestStageWord(r,ctx)))))];
+    return [el('ul',{class:'home-request-list'},...decided.map(r=>el('li',{},needText([...(r.person_name||r.person_id?[personRef(r.person_id,r.person_name,ctx.navigate),' · ']:[]),requestTitle(r)],requestWhen(r,zone),{cls:'muted'}),statusBadge(r.stage,requestStageWord(r,ctx)))))];
   },link('All requests',()=>ctx.navigate('requests')));
 }
 
@@ -936,6 +951,6 @@ function recentChanges(events:Row[],hooks:HomeHooks,zone:string,ctx:Context){
   return el('section',{class:'panel home-card ov-recent','aria-labelledby':'home-recent-title'},
     el('div',{class:'home-head'},el('h2',{id:'home-recent-title'},'Recent changes'),el('span',{class:'home-aside'},link('Audit log',()=>ctx.navigate('system/audit')))),
     el('ul',{class:'ov-changes'},...events.slice(0,6).map(e=>{const w=hooks.auditWords(e.action,e.count||1);
-      return el('li',{},el('span',{class:'role-chip',title:w.chip},el('span',{class:'chip-text'},w.chip)),el('span',{class:'ov-change-text'},el('strong',{},e.actor_display_name||'Someone'),` ${w.verb}${w.what?` ${w.what}`:''}`),
+      return el('li',{},el('span',{class:'role-chip',title:w.chip},el('span',{class:'chip-text'},w.chip)),el('span',{class:'ov-change-text'},personRef(e.actor_person_id,e.actor_display_name,ctx.navigate,{missing:'Someone',strong:true}),` ${w.verb}${w.what?` ${w.what}`:''}`),
         el('small',{class:'muted'},formatDate(e.created_at,zone)+' '+formatTime(e.created_at,zone)));})));
 }

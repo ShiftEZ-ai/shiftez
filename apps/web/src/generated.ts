@@ -234,6 +234,7 @@ export type Audience = {
 export type AuditActor = {
   "id": string;
   "display_name": string | null;
+  "person_id"?: string | null;
 };
 
 export type AuditCursor = {
@@ -267,6 +268,7 @@ export type AuditRow = {
   "correlation_id": string;
   "kind": string;
   "actor_display_name": string | null;
+  "actor_person_id"?: string | null;
   "target_label"?: string | null;
   "summary"?: string | null;
   "count"?: number | null;
@@ -2259,6 +2261,7 @@ export type FeedbackRow = {
   "reporter_person_id": string | null;
   "reporter_identity_id": string;
   "reporter_name": string;
+  "reporter_display_name"?: string | null;
   "kind": "problem" | "suggestion" | "confusing" | "question";
   "message": string;
   "expected": string | null;
@@ -4448,6 +4451,7 @@ export type PublishedOperationalWarning = {
   "shift_id": string;
   "assignment_id": string;
   "person_id": string;
+  "person"?: string | null;
   "start": string;
   "end": string;
   "action"?: PublishedOperationalAction | null;
@@ -4836,6 +4840,7 @@ export type RequestHistoryItem = {
   "action": string;
   "at": string;
   "actor": string;
+  "actor_person_id"?: string | null;
   "reason": string;
   "self_approved"?: boolean;
   "leave_balance_overdrawn"?: boolean;
@@ -5771,6 +5776,7 @@ export type SchedulingFactApproval = {
   "calendar_entry_name": string | null;
   "proposed_by": string;
   "proposer_name": string;
+  "proposer_person_id"?: string | null;
   "proposed_at": string;
   "decided_at"?: string | null;
   "starts_on": string | null;
@@ -5819,6 +5825,7 @@ export type SchedulingFactRequestItem = {
   "calendar_entry_name": string | null;
   "proposed_by": string;
   "proposer_name": string;
+  "proposer_person_id"?: string | null;
   "proposed_at": string;
   "decided_at": string | null;
   "starts_on": string | null;

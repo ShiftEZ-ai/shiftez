@@ -35551,6 +35551,19 @@
         "title": "Proposer Name",
         "type": "string"
       },
+      "proposer_person_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Proposer Person Id"
+      },
       "proposed_at": {
         "format": "date-time",
         "title": "Proposed At",
@@ -40253,6 +40266,18 @@
         "title": "Reporter Name",
         "type": "string"
       },
+      "reporter_display_name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Reporter Display Name"
+      },
       "kind": {
         "enum": [
           "problem",
@@ -40604,6 +40629,18 @@
           "reporter_name": {
             "title": "Reporter Name",
             "type": "string"
+          },
+          "reporter_display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reporter Display Name"
           },
           "kind": {
             "enum": [
@@ -69784,6 +69821,19 @@
               }
             ],
             "title": "Display Name"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person Id"
           }
         },
         "required": [
@@ -69884,6 +69934,19 @@
               }
             ],
             "title": "Actor Display Name"
+          },
+          "actor_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Actor Person Id"
           },
           "target_label": {
             "anyOf": [
@@ -70211,6 +70274,18 @@
             "title": "Person Id",
             "type": "string"
           },
+          "person": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person"
+          },
           "start": {
             "format": "date-time",
             "title": "Start",
@@ -70413,6 +70488,18 @@
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "title": "Person Id",
             "type": "string"
+          },
+          "person": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person"
           },
           "start": {
             "format": "date-time",
@@ -95475,6 +95562,18 @@
             "title": "Person Id",
             "type": "string"
           },
+          "person": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person"
+          },
           "start": {
             "format": "date-time",
             "title": "Start",
@@ -98310,6 +98409,19 @@
             "title": "Proposer Name",
             "type": "string"
           },
+          "proposer_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Proposer Person Id"
+          },
           "proposed_at": {
             "format": "date-time",
             "title": "Proposed At",
@@ -100257,6 +100369,19 @@
             "title": "Actor",
             "type": "string"
           },
+          "actor_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Actor Person Id"
+          },
           "reason": {
             "title": "Reason",
             "type": "string"
@@ -100546,6 +100671,19 @@
           "proposer_name": {
             "title": "Proposer Name",
             "type": "string"
+          },
+          "proposer_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Proposer Person Id"
           },
           "proposed_at": {
             "format": "date-time",

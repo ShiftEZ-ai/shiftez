@@ -11,11 +11,11 @@ from urllib.parse import unquote
 import zlib
 
 import httpx
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from apps.api import models as m
-from apps.api.auth import device_label, held_roles, require_permission
+from apps.api.auth import department_person, device_label, held_roles, require_permission
 from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from apps.api.settings import valid_feedback_github_repo
@@ -54,15 +54,27 @@ def _duplicate_counts(db, actor, report_ids, *, mine=False):
     return dict(db.execute(query.group_by(F.duplicate_of)).all())
 
 
-def report_record(db, actor, row, has_screenshot=None, reporter_name=None, duplicates_count=None):
+def report_record(db, actor, row, has_screenshot=None, reporter_name=None, duplicates_count=None,
+                  reporter_person_id=..., reporter_display_name=None):
     if has_screenshot is None:
         has_screenshot = db.scalar(select(m.FeedbackReport.screenshot.is_not(None)).where(m.FeedbackReport.id == row.id))
-    if reporter_name is None:
-        reporter_name = db.get(m.Identity, row.reporter_identity_id).display_name
+    if reporter_name is None or reporter_person_id is ... or reporter_display_name is None:
+        ident = db.get(m.Identity, row.reporter_identity_id)
+        if reporter_name is None:
+            reporter_name = ident.display_name
+        candidate_person_id = ident.person_id or row.reporter_person_id
+        person_row = db.execute(select(m.Person.id, m.Person.display_name).where(
+            m.Person.id == candidate_person_id,
+            department_person(actor.organisation_id, actor.department_id))).first() if candidate_person_id else None
+        if reporter_person_id is ...:
+            reporter_person_id = person_row[0] if person_row else None
+        if reporter_display_name is None:
+            reporter_display_name = person_row[1] if person_row else reporter_name
     if duplicates_count is None:
         duplicates_count = _duplicate_counts(db, actor, [row.id]).get(row.id, 0)
     return {**record(row, exclude=("department_id", "screenshot", "screenshot_media_type", "github_export_repo")),
             "has_screenshot": bool(has_screenshot), "reporter_name": reporter_name,
+            "reporter_person_id": reporter_person_id, "reporter_display_name": reporter_display_name,
             "duplicates_count": duplicates_count}
 
 
@@ -217,12 +229,18 @@ def list_reports(db, actor, *, mine=False, status=None, kind=None, duplicate_of=
         filters.append(or_(*(func.lower(column).contains(q.strip().lower(), autoescape=True)
                             for column in (F.message, F.expected, F.triage_note, F.route))))
     total = db.scalar(select(func.count()).select_from(F).where(*filters))
-    rows = db.execute(select(F, F.screenshot.is_not(None), m.Identity.display_name)
-                      .join(m.Identity, m.Identity.id == F.reporter_identity_id).where(*filters)
+    rows = db.execute(select(F, F.screenshot.is_not(None), m.Identity.display_name, m.Person.id, m.Person.display_name)
+                      .join(m.Identity, m.Identity.id == F.reporter_identity_id)
+                      .outerjoin(m.Person, and_(
+                          m.Person.id == func.coalesce(m.Identity.person_id, F.reporter_person_id),
+                          department_person(actor.organisation_id, actor.department_id)))
+                      .where(*filters)
                       .order_by(F.created_at.desc(), F.seq.desc()).offset((page - 1) * page_size).limit(page_size)).all()
-    counts = _duplicate_counts(db, actor, [row.id for row, _, _ in rows], mine=mine) if rows else {}
-    return {"rows": [report_record(db, actor, row, present, name, counts.get(row.id, 0))
-                     for row, present, name in rows],
+    counts = _duplicate_counts(db, actor, [row.id for row, *_ in rows], mine=mine) if rows else {}
+    return {"rows": [report_record(db, actor, row, present, name, counts.get(row.id, 0),
+                                   reporter_person_id=person_id,
+                                   reporter_display_name=person_name or name)
+                     for row, present, name, person_id, person_name in rows],
             "total": total, "page": page, "page_size": page_size}
 
 

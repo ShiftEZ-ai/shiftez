@@ -711,6 +711,7 @@ class FeedbackRow(FeedbackContext):
     reporter_person_id: ID | None
     reporter_identity_id: ID
     reporter_name: str
+    reporter_display_name: str | None = None
     kind: FeedbackKind
     message: str
     expected: str | None
@@ -1987,6 +1988,7 @@ class AuditRow(Schema):
     correlation_id: str
     kind: str
     actor_display_name: str | None
+    actor_person_id: ID | None = None
     target_label: str | None = None
     # The sentence after the actor (packages/contracts/audit.py audit_summary): search and CSV use the same text.
     summary: str | None = None
@@ -2001,6 +2003,7 @@ class AuditRow(Schema):
 class AuditActor(Schema):
     id: ID
     display_name: str | None
+    person_id: ID | None = None
 
 
 class AuditCursor(Schema):
@@ -5372,6 +5375,7 @@ class PublishedOperationalWarning(Schema):
     shift_id: ID
     assignment_id: ID
     person_id: ID
+    person: str | None = None
     start: datetime
     end: datetime
     action: PublishedOperationalAction | None = None
@@ -6443,6 +6447,7 @@ class SchedulingFactApproval(Schema):
     calendar_entry_name: str | None
     proposed_by: ID
     proposer_name: str
+    proposer_person_id: ID | None = None
     proposed_at: datetime
     decided_at: datetime | None = None
     starts_on: date | None = Field(description='Fact start date, inclusive.')
@@ -12295,6 +12300,7 @@ class RequestHistoryItem(ReadProjection):
     action: str
     at: str
     actor: str
+    actor_person_id: ID | None = None
     reason: str
     self_approved: bool = False
     leave_balance_overdrawn: bool = False

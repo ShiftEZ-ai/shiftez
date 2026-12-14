@@ -1951,18 +1951,22 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
 
 def _history(db, actor, source, row, item):
     """Who did what to one request, oldest first: its creation, then each recorded decision with its reason."""
-    who = {}
+    from .people import visible_identity_references
 
-    def by(identity):
-        if identity and identity not in who:
-            who[identity] = getattr(db.get(m.Identity, identity), "display_name", "")
-        return who.get(identity, "")
+    def resolve(identity_ids):
+        return visible_identity_references(db, actor, identity_ids, include_unaffiliated=True)
+
+    def actor_fields(refs, identity):
+        ref = refs.get(identity) or {}
+        return {"actor": ref.get("display_name") or "", "actor_person_id": ref.get("person_id")}
+
     if source == "swap":  # a swap records its own events, the offer first; a reopened swap continues the thread of the one before
         from . import swaps
-        return [{"action": "swap." + event["action"], "at": event["created_at"], "actor": by(event["actor_id"]),
-                 "reason": event["reason"]} for event in swaps.events_for(db, actor, row, thread=True)]
-    events = [{"action": "created", "at": json_value(row.created_at),
-               "actor": by(item.get("created_by", item.get("proposed_by"))), "reason": ""}]
+        swap_events = swaps.events_for(db, actor, row, thread=True)
+        refs = resolve(event["actor_id"] for event in swap_events)
+        return [{"action": "swap." + event["action"], "at": event["created_at"], **actor_fields(refs, event["actor_id"]),
+                 "reason": event["reason"]} for event in swap_events]
+    created_by = item.get("created_by", item.get("proposed_by"))
     targets = [row.id, *([item["record_id"]] if item.get("record_id") else [])]
     linked = m.AuditEvent.target_id.in_(targets)
     if source == "availability":
@@ -1973,9 +1977,12 @@ def _history(db, actor, source, row, item):
     reason = func.coalesce(hidden_withdrawal_reason(db, actor, event), event.reason)
     recorded = list(db.execute(select(event, reason).where(event.department_id == row.department_id, linked,
         event.action != 'command.refused').order_by(event.created_at, event.seq)))
+    refs = resolve([created_by, *(e.actor_id for e, _ in recorded)])
+    events = [{"action": "created", "at": json_value(row.created_at), **actor_fields(refs, created_by), "reason": ""}]
     show_balance = (source == 'request' and any((e.detail or {}).get('leave_balance_overdrawn') for e, _ in recorded)
                     and row.id in readable_request_balance_ids(db, actor, [row.id]))
-    return events + [{"action": e.action, "at": json_value(e.created_at), "actor": by(e.actor_id), "reason": "" if text == e.action else text,
+    return events + [{"action": e.action, "at": json_value(e.created_at), **actor_fields(refs, e.actor_id),
+                      "reason": "" if text == e.action else text,
                       **({"self_approved": True} if (e.detail or {}).get("self_approved") else {}),
                       **({"leave_balance_overdrawn": True} if show_balance and (e.detail or {}).get("leave_balance_overdrawn") else {})}
                      for e, text in recorded]

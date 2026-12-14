@@ -173,3 +173,19 @@ def test_worker_probe_refuses_stale_or_future_heartbeats(monkeypatch, tmp_path, 
     with pytest.raises(SystemExit) as result:
         exec(compile(probe[3], "<worker healthcheck>", "exec"), {})
     assert result.value.code is failed
+
+
+def test_zero_downtime_compose_drain_contract():
+    services = compose()["services"]
+    api = services["api"]
+    worker = services["worker"]
+    migration = services["migration"]
+    assert "container_name" not in api and "ports" not in api
+    assert api["image"] == "${APP_IMAGE_REPOSITORY:?required}@sha256:${APP_IMAGE_SHA256:?required}"
+    assert migration["profiles"] == ["ops"]
+    assert api["stop_grace_period"] == "30s"
+    assert worker["stop_grace_period"] == "30s"
+    cmd = [str(part) for part in api["command"]]
+    idx = cmd.index("--timeout-graceful-shutdown")
+    assert cmd[idx + 1] == "25"
+

@@ -505,10 +505,14 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/health/ready")
     async def ready():
+        if live_updates.is_draining():
+            return JSONResponse({"status": "draining"}, status_code=503)
         return await background_io(readiness)
 
     @app.get("/health/service")
     async def service_ready():
+        if live_updates.is_draining():
+            return JSONResponse({"status": "draining"}, status_code=503)
         return await background_io(readiness, True)
 
     @app.get("/auth/config", response_model=s.AuthConfig)

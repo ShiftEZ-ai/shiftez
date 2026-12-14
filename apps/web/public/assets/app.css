@@ -906,7 +906,7 @@ button.health-pill:hover{filter:brightness(.97)}
 
 /* ---------- Configuration layout ---------- */
 .config-layout{display:grid;grid-template-columns:208px minmax(0,1fr);gap:18px;align-items:start}
-.config-nav{position:sticky;top:calc(var(--top-h) + var(--pt,24px));flex-direction:column;flex-wrap:nowrap;gap:1px;border:0;margin:0 -2px;padding:2px;max-height:calc(100dvh - var(--top-h) - var(--pt,24px) - var(--pb,40px) - var(--status-footer-height,0px));overflow-y:auto;overscroll-behavior:contain}
+.config-nav{position:sticky;top:calc(var(--topbar-height,var(--top-h)) + var(--pt,24px));flex-direction:column;flex-wrap:nowrap;gap:1px;border:0;margin:0 -2px;padding:2px 2px 6px;max-height:calc(100dvh - var(--topbar-height,var(--top-h)) - var(--pt,24px) - var(--pb,40px) - var(--status-footer-height,36px));overflow-y:auto;overscroll-behavior:contain;scroll-padding:8px}
 /* Sized from the page's own paddings (it starts and sticks one top padding below the bar), so a short page never scrolls. */
 /* It scrolls (so it clips): 2px of room inside keeps the active item's 1px line and focus ring whole; the -2px keeps the items' edge. */
 .config-nav .button{justify-content:flex-start;gap:8px;min-height:32px;padding:0 10px;border:0;border-radius:var(--r);margin:0;font-weight:500;color:var(--ink-2);white-space:nowrap}
@@ -1640,6 +1640,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
 
 /* configuration lists */
 .config-group{display:flex;flex-direction:column;gap:1px;margin-bottom:14px}
+.config-group:last-child{margin-bottom:0}
 .config-group-label{font-size:11px;font-weight:600;letter-spacing:.6px;text-transform:uppercase;color:var(--muted);padding:0 10px 6px}
 .catalogue-table{--cols:2;display:grid;grid-template-columns:minmax(220px,1.6fr) repeat(var(--cols),minmax(110px,1fr)) 96px auto;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);overflow:hidden}
 .ct-row{display:contents}

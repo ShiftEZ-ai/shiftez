@@ -1527,3 +1527,126 @@ console.log(JSON.stringify({
         'refusedNav': 'replace',
         'refusedNoShown': 'replace',
     }, got
+
+
+def test_reveal_config_nav_handles_direct_nav_client_scrollport_and_shrink(client_modules):
+    """revealConfigNav accepts .config-nav directly (for observeSize), measures against the visible client scrollport,
+    re-reveals when the menu shrinks (e.g. footer measurement or resize), ignores detached navs, and never scrolls the
+    outer window."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    block = cut(source, r'\n(let configNavScroll = null;\nconst captureConfigNavScroll = .*?\nfunction revealConfigNav\(.*?\n\})\n')
+    got = node(r"""
+class FakeHTMLElement {
+  constructor(cls) {
+    this.className = cls;
+    this.isConnected = true;
+    this.scrollTop = 0;
+    this.scrollLeft = 0;
+    this.clientTop = 0;
+    this.clientLeft = 0;
+    this.clientWidth = 212;
+    this.clientHeight = 748;
+    this.scrollWidth = 212;
+    this.scrollHeight = 972;
+    this._top = 76;
+    this._left = 92;
+    this._extraBottom = 0;
+    this._active = null;
+  }
+  matches(sel) { return sel === '.config-nav' && this.className.split(/\s+/).includes('config-nav'); }
+  querySelector(sel) {
+    if (sel === '.config-nav') return this.matches('.config-nav') ? null : this._nav || null;
+    if (sel.includes('aria-current')) return this._active;
+    return null;
+  }
+  getBoundingClientRect() {
+    return {
+      left: this._left,
+      top: this._top,
+      right: this._left + this.clientWidth,
+      bottom: this._top + this.clientTop + this.clientHeight + this._extraBottom,
+      width: this.clientWidth,
+      height: this.clientTop + this.clientHeight + this._extraBottom,
+    };
+  }
+}
+globalThis.HTMLElement = FakeHTMLElement;
+let windowScrollCalls = 0;
+globalThis.scrollTo = () => { windowScrollCalls++; };
+function makeItem(nav, contentTop, height = 32, contentLeft = 2, width = 208) {
+  return {
+    getBoundingClientRect() {
+      const top = nav._top + nav.clientTop + contentTop - nav.scrollTop;
+      const left = nav._left + nav.clientLeft + contentLeft - nav.scrollLeft;
+      return { left, top, right: left + width, bottom: top + height, width, height };
+    },
+  };
+}
+""" + block + r"""
+// 1. Direct .config-nav element (as observeSize passes it) reveals Notifications at 1440x900 (y=769.5..801.5 in 748px).
+const nav1 = new FakeHTMLElement('tabs config-nav');
+nav1._active = makeItem(nav1, 769.5, 32);
+revealConfigNav(nav1);
+const r1 = nav1._active.getBoundingClientRect();
+const case1 = {
+  scrollTop: nav1.scrollTop,
+  inView: r1.top >= nav1._top && r1.bottom <= nav1._top + nav1.clientHeight,
+};
+
+// 2. Active item sitting in the bottom band (Department settings y=736.5..768.5) becomes clipped when nav shrinks
+//    from 784px to 748px (e.g. footer grows); a follow-up revealConfigNav(nav) brings it fully back inside.
+const nav2 = new FakeHTMLElement('tabs config-nav');
+nav2.clientHeight = 784;
+nav2._active = makeItem(nav2, 736.5, 32);
+revealConfigNav(nav2);
+const beforeShrink = nav2.scrollTop;
+nav2.clientHeight = 748;
+revealConfigNav(nav2);
+const r2 = nav2._active.getBoundingClientRect();
+const case2 = {
+  beforeShrink,
+  afterShrink: nav2.scrollTop,
+  inView: r2.top >= nav2._top && r2.bottom <= nav2._top + nav2.clientHeight,
+};
+
+// 3. Outer rect taller than clientHeight (e.g. bottom scrollbar/border): must measure against clientHeight, not rect.bottom.
+const nav3 = new FakeHTMLElement('tabs config-nav');
+nav3.clientHeight = 740;
+nav3._extraBottom = 16;
+nav3._active = makeItem(nav3, 710, 32);  // bottom=742 > clientHeight 740, but <= outer rect bottom 756 - 8 = 748!
+revealConfigNav(nav3);
+const r3 = nav3._active.getBoundingClientRect();
+const case3 = {
+  scrollTop: nav3.scrollTop,
+  inView: r3.top >= nav3._top && r3.bottom <= nav3._top + nav3.clientHeight,
+};
+
+// 4. Detached nav is a safe no-op.
+const nav4 = new FakeHTMLElement('tabs config-nav');
+nav4.isConnected = false;
+nav4._active = makeItem(nav4, 769.5, 32);
+revealConfigNav(nav4);
+const case4 = { scrollTop: nav4.scrollTop };
+
+// 5. Tiny container (clientHeight=40 < itemHeight+16=48) centers cleanly without oscillating.
+const nav5 = new FakeHTMLElement('tabs config-nav');
+nav5.clientHeight = 40;
+nav5.scrollHeight = 400;
+nav5._active = makeItem(nav5, 200, 32);
+revealConfigNav(nav5);
+const firstTiny = nav5.scrollTop;
+revealConfigNav(nav5);
+const r5 = nav5._active.getBoundingClientRect();
+const case5 = {
+  stable: firstTiny === nav5.scrollTop,
+  inView: r5.top >= nav5._top && r5.bottom <= nav5._top + nav5.clientHeight,
+};
+
+console.log(JSON.stringify({ case1, case2, case3, case4, case5, windowScrollCalls }));
+""")
+    assert got['case1']['inView'] and got['case1']['scrollTop'] > 0, got
+    assert got['case2']['beforeShrink'] == 0 and got['case2']['afterShrink'] > 0 and got['case2']['inView'], got
+    assert got['case3']['scrollTop'] > 0 and got['case3']['inView'], got
+    assert got['case4']['scrollTop'] == 0, got
+    assert got['case5']['stable'] and got['case5']['inView'], got
+    assert got['windowScrollCalls'] == 0, got

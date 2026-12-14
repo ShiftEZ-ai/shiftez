@@ -2166,16 +2166,19 @@ const captureConfigNavScroll=(scope:Element|null)=>{const nav=scope?.querySelect
 /** Keep the active Configuration/Programmes section visible inside .config-nav (desktop vertical rail and phone
  *  horizontal strip) without scrolling the outer window. */
 function revealConfigNav(scope:ParentNode|null,keepScroll=false){
-  const nav=scope?.querySelector<HTMLElement>('.config-nav');if(!nav)return;
+  const nav=scope instanceof HTMLElement&&scope.matches('.config-nav')?scope:scope?.querySelector<HTMLElement>('.config-nav');
+  if(!nav||!nav.isConnected)return;
   if(keepScroll&&configNavScroll){nav.scrollTop=configNavScroll.top;nav.scrollLeft=configNavScroll.left;}
   const a=nav.querySelector<HTMLElement>('[aria-current="page"],.active');if(!a)return;
-  const nr=nav.getBoundingClientRect(),ar=a.getBoundingClientRect(),pad=8;
-  if(nav.scrollWidth>nav.clientWidth+1&&(ar.left<nr.left+pad||ar.right>nr.right-pad)){
-    const target=nav.scrollLeft+(ar.left-nr.left)-(nav.clientWidth-ar.width)/2;
+  const nr=nav.getBoundingClientRect(),ar=a.getBoundingClientRect();
+  const left=nr.left+nav.clientLeft,right=left+nav.clientWidth,padX=nav.clientWidth>ar.width+16?8:0;
+  if(nav.scrollWidth>nav.clientWidth+1&&(ar.left<left+padX||ar.right>right-padX)){
+    const target=nav.scrollLeft+(ar.left-left)-(nav.clientWidth-ar.width)/2;
     nav.scrollLeft=Math.max(0,Math.min(nav.scrollWidth-nav.clientWidth,target));
   }
-  if(nav.scrollHeight>nav.clientHeight+1&&(ar.top<nr.top+pad||ar.bottom>nr.bottom-pad)){
-    const target=nav.scrollTop+(ar.top-nr.top)-(nav.clientHeight-ar.height)/2;
+  const top=nr.top+nav.clientTop,bottom=top+nav.clientHeight,padY=nav.clientHeight>ar.height+16?8:0;
+  if(nav.scrollHeight>nav.clientHeight+1&&(ar.top<top+padY||ar.bottom>bottom-padY)){
+    const target=nav.scrollTop+(ar.top-top)-(nav.clientHeight-ar.height)/2;
     nav.scrollTop=Math.max(0,Math.min(nav.scrollHeight-nav.clientHeight,target));
   }
 }
@@ -2373,6 +2376,7 @@ async function drawPage(live=false,readsBefore?:number){
       liftHeader(content);liftFooterStatus(content);
       // The jobs may have been read while this page was still being built (markProposal then saw the previous footer).
       const shownDraft=view==='schedule'&&!schedSubPage()?scheduleCache.drafts.get(workspaceId)||plannerMemo?.window:undefined;if(shownDraft)markProposal(shownDraft);
+      if(!changedPage&&main.querySelector('.config-nav'))captureConfigNavScroll(main);
       const rehover=keepHover();body.inert=false;body.replaceChildren(content);if(shown)reveal(content);if(keep){const scroll=plannerScroll();keepFocus(main,()=>main.replaceChildren(body));scroll();}
       const feedSlot=view==='insights'?content.querySelector('[data-calendar-subscription]'):null;
       if(view==='home'||feedSlot&&me.person_id){
@@ -6746,8 +6750,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   const nav=el('nav',{class:'tabs config-nav','aria-label':grouped?'Configuration sections':'Sections'},...(grouped?CONFIG_GROUPS.filter(([,list])=>list.some(k=>kinds.includes(k))).map(([label,list])=>el('div',{class:'config-group'},el('span',{class:'config-group-label'},label),...list.filter(k=>kinds.includes(k)).map(navButton))):kinds.map(navButton)));
   target.append(el('div',{class:'config-layout'},nav,pane));
   if(kinds.includes('setup'))syncSetupProgress();
-  // Phones show the sections as one sideways strip: bring the current one into view.
-  requestAnimationFrame(()=>{const a=nav.querySelector<HTMLElement>('.active');if(a&&nav.scrollWidth>nav.clientWidth)nav.scrollLeft=a.offsetLeft-(nav.clientWidth-a.offsetWidth)/2;});
+  observeSize(nav,()=>revealConfigNav(nav));
   target=pane;
   // A section that fails to read says so inside its pane: the nav stays usable (C-22).
   try{await drawSection();}

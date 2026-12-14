@@ -1750,6 +1750,29 @@ def adjusted_rules(policy, entries):
 def rule_adjustment_rows(workspace, policy, value, identity_id, *, db=None):
     """One admission and scope replacement for the command and read-only candidate previews."""
     require(policy['status'] == "active", "RULE_NOT_ACTIVE", "Only active department rules can be adjusted for a rota", 409)
+    if value.expected_policy_revision is not None:
+        require(policy['revision'] == value.expected_policy_revision, 'STALE_FINDING',
+                'The department rule changed since this finding was checked; refresh the rota before allowing it.', 409)
+    if (value.finding_key or value.evidence_hash) and db is not None:
+        from packages.domain.rota_summary import issue_key, rota_summary, with_fix_list_context
+        snap = domain_snapshot(db, workspace)
+        current_check = evaluate(snap)
+        if value.finding_key:
+            active_keys = {issue_key(f) for f in current_check.get('findings', [])}
+            require(value.finding_key in active_keys, 'STALE_FINDING',
+                    'This violation is no longer active on the current draft; refresh the rota before allowing it.', 409)
+        if value.evidence_hash:
+            focus = set(snap.get('focus_ids') or ())
+            summary = rota_summary(with_fix_list_context(current_check, snap),
+                                   [row for row in snap['shifts'] if row['id'] in focus],
+                                   workspace.accepted_issues or [])
+            active_hashes = {cause.get('evidence_hash') for cause in summary['fix_list'].get('causes', [])}
+            require(value.evidence_hash in active_hashes, 'STALE_FINDING',
+                    'This violation changed or cleared on the current draft; refresh the rota before allowing it.', 409)
+    rule_def = policy['definition']
+    if rule_def['rule']['kind'] != 'catalogue' and (rule_def.get('per_person') or rule_def.get('listed_only')) and value.mode == 'set':
+        require(False, 'RULE_NOT_ADJUSTABLE',
+                'Combined rules with per-person lines cannot be adjusted as a whole; propose a versioned rule change instead.', 409)
     scope = value.model_dump(mode='json', include={'line_id', 'number', 'person_id', 'starts_on', 'ends_on'})
     if value.line_id:
         rule = policy['definition']['rule']
@@ -1803,7 +1826,15 @@ def rule_adjust(db, actor, command):
     from .policies import effective_source
     value = s.RuleAdjustmentInput.model_validate(command.payload)
     workspace = draft(db, actor, command.target_id, command.expected_revision)
-    policy = effective_source(db, actor, scoped(db, m.Policy, value.policy_id, actor))
+    row = db.scalar(select(m.Policy).where(m.Policy.id == value.policy_id, m.Policy.department_id == actor.department_id))
+    if row is None:
+        from . import scheduling_facts
+        fact = db.scalar(scheduling_facts.scoped_query(db, actor).where(m.SchedulingFact.id == value.policy_id))
+        if fact is not None:
+            require(False, 'RULE_NOT_ADJUSTABLE',
+                    "Personal scheduling facts cannot be adjusted per rota; propose a versioned change on the person's record instead.", 409)
+        row = scoped(db, m.Policy, value.policy_id, actor)
+    policy = effective_source(db, actor, row)
     if value.person_id:
         person_access(db, actor, value.person_id)
     rows = rule_adjustment_rows(workspace, policy, value, actor.identity_id, db=db)

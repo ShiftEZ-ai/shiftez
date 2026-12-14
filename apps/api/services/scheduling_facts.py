@@ -469,6 +469,30 @@ def _personal_projection(value, person_id):
     return projected
 
 
+def read_fact(db, actor, fact_id):
+    """Read one scheduling fact by ID with strict department and role/person isolation."""
+    if actor.permits(*READERS):
+        row = db.scalar(scoped_query(db, actor).where(m.SchedulingFact.id == fact_id))
+        require(row is not None, "NOT_FOUND", "Record not found", 404)
+        out = record(row)
+    elif actor.person_id:
+        row = db.scalar(select(m.SchedulingFact).where(
+            m.SchedulingFact.department_id == actor.department_id,
+            m.SchedulingFact.person_id == actor.person_id,
+            m.SchedulingFact.id == fact_id,
+        ))
+        require(row is not None, "NOT_FOUND", "Record not found", 404)
+        out = _personal_projection(record(row), actor.person_id)
+    else:
+        require(False, "NOT_FOUND", "Record not found", 404)
+    if out.get("data", {}).get("catalogue_id") == "workload_limit":
+        from packages.contracts.rule_catalogue import workload_fields
+        line = out["data"]["line"]
+        out["data"] = {**out["data"], "line": {**line, **workload_fields(
+            {"id": "workload_limit", "catalogue_version": 2}, line)}}
+    return {"fact": out}
+
+
 def read_person_facts(db, actor, person_id, on=None):
     """Only this department's records; effective values come from the domain's one resolver."""
     from .policies import people_data

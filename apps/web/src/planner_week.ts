@@ -1597,7 +1597,7 @@ function leadPicker(ctx:Context,data:WorkspaceData,shift:Row,hooks:WeekHooks,peo
       el('p',{class:'wk-intro'},need.wholeDuty?'One person leads the whole duty.':'A lead is needed throughout the duty.',' ',need.maximum===1?'Choosing someone replaces any current lead.':''),
       need.conflict?note('The lead rules for this duty contradict each other or nobody may lead it. Check the rule.','warning'):'',
       el('ul',{class:'wk-cands'},...rows),
-      el('p',{class:'wk-h3-row'},...sources.map(x=>el('a',{href:`#rules/${encodeURIComponent(x.policy_id!)}${x.line_id?'/'+encodeURIComponent(x.line_id):''}`},'Who may lead')),
+      el('p',{class:'wk-h3-row'},...sources.map(x=>el('a',{href:`#rules?source=${encodeURIComponent(x.policy_id!)}${x.line_id?'&line_id='+encodeURIComponent(x.line_id):''}`},'Who may lead')),
         el('a',{href:'#insights/fairness'},'Team lead turns in Fairness')));
   };
   async function choose(pid:string,who:string,b:HTMLButtonElement,most:number|null){

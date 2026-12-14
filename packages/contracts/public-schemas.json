@@ -10315,6 +10315,34 @@
             "default": null,
             "title": "Person Id"
           },
+          "source_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "policy",
+                  "fact"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Kind"
+          },
+          "policy_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Policy Revision"
+          },
           "line_id": {
             "anyOf": [
               {
@@ -10720,6 +10748,22 @@
             ],
             "default": null,
             "title": "Revision"
+          },
+          "source_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "policy",
+                  "fact"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Kind"
           },
           "line_id": {
             "anyOf": [
@@ -71723,6 +71767,45 @@
         "default": null,
         "title": "Ends On"
       },
+      "expected_policy_revision": {
+        "anyOf": [
+          {
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Expected Policy Revision"
+      },
+      "finding_key": {
+        "anyOf": [
+          {
+            "maxLength": 512,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Finding Key"
+      },
+      "evidence_hash": {
+        "anyOf": [
+          {
+            "maxLength": 128,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Evidence Hash"
+      },
       "reason": {
         "maxLength": 500,
         "minLength": 3,
@@ -71843,6 +71926,45 @@
             ],
             "default": null,
             "title": "Ends On"
+          },
+          "expected_policy_revision": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Policy Revision"
+          },
+          "finding_key": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Finding Key"
+          },
+          "evidence_hash": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence Hash"
           },
           "reason": {
             "maxLength": 500,
@@ -79715,6 +79837,18 @@
             "default": null,
             "title": "Line Id"
           },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
           "slot": {
             "anyOf": [
               {
@@ -79726,6 +79860,82 @@
             ],
             "default": null,
             "title": "Slot"
+          },
+          "source_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "policy",
+                  "fact"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Kind"
+          },
+          "policy_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Policy Revision"
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Comparison"
+          },
+          "catalogue_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Catalogue Id"
+          },
+          "adjustable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Adjustable"
+          },
+          "exception_allowed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Exception Allowed"
           },
           "acknowledgement": {
             "anyOf": [

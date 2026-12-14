@@ -321,10 +321,8 @@ def safety_scope_uses_changes(definition, changes, *, tag_views=()):
 
 
 def reported_rule_id(policy):
-    """Use the original rule citation for a live copy with its own evaluation identity."""
-    if policy.get('_live_zero') or policy.get('_live_mandatory_recheck') or policy.get('_current_safety_scope'):
-        return policy.get('_source_policy_id', policy['id'])
-    return policy['id']
+    """Use the original rule citation for any copy with its own evaluation identity."""
+    return policy.get('_source_policy_id') or policy['id']
 
 
 def policy_rule_ids(policy):

@@ -366,7 +366,7 @@ let ownInFlight=0;
 export const ownSavingNow=()=>ownInFlight>0;
 /** Draft edits (each keeps the arrangement before it: `draftEdit` below) and bulk changes: the ones that change a draft's
  *  inputs, so an auto-schedule proposal made from them can no longer be applied. */
-const DRAFT_EDITS=new Set(['shift.create','shift.update','shift.action','shift.copy','issues.resolve','draft.swap','workspace.target_override',
+const DRAFT_EDITS=new Set(['shift.create','shift.update','shift.action','shift.copy','issues.resolve','draft.swap','draft.move','workspace.target_override',
   'workspace.rule_adjust','workspace.resolve_overlap','workspace.context','series.expand','series.reconcile','import.apply','bulk.apply']);
 // Asked before such an edit is sent (app.ts guardDraftEdits: a waiting proposal); false keeps the draft as it is.
 let draftGuard:((kind:string,payload:Record<string,unknown>,target_id?:string)=>Promise<boolean>)|null=null;
@@ -548,7 +548,7 @@ export const APPLY_CONFIRMED={reconciliation:{status:'applied'},confirmed:true} 
 export const deleteWasRecoverable=(reply:unknown)=>reply!=null&&(reply as {deleted?:unknown}).deleted!==true;
 const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'shift.create':draftEdit('Session added'),'shift.update':draftEdit('Session saved'),'shift.action':(p,x)=>draftEdit(p?.action==='cancel'?plural(p.shift_ids.length,'session')+' closed':p?.action==='reopen'?plural(p.shift_ids.length,'session')+' reopened':'Sessions updated')(p,x),
-  'shift.copy':draftEdit('Sessions copied'),'issues.resolve':draftEdit('Issues resolved'),'draft.swap':draftEdit('Assignments exchanged'),
+  'shift.copy':draftEdit('Sessions copied'),'issues.resolve':draftEdit('Issues resolved'),'draft.swap':draftEdit('Assignments exchanged'),'draft.move':draftEdit('Assignment moved'),
   // A retained or refused proposal offers no Undo (it would undo the edit before).
   'generation.apply':(p,x)=>applyWrote(x)?draftEdit('Suggestions applied to the draft')(p,x):{said:'',undo:[]},
   'workspace.target_override':draftEdit('Target saved'),'workspace.rule_adjust':draftEdit('Rule changed for this rota'),

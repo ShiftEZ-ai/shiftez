@@ -1390,6 +1390,7 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 /* While dragging a name: every name it can be exchanged with is outlined, locked sessions read as not droppable, and no
    hover card covers the targets (SI-22, SI-24). */
 .is-dragging .pchip.draggable:not(.dragging){outline:1px dashed color-mix(in srgb,var(--duty) 55%,transparent);outline-offset:1px}
+.is-dragging .pchip.gap[data-move-target]{outline:1px dashed var(--accent);outline-offset:1px}
 .is-dragging .wk-cell:has(.wk-lock) .pchip{opacity:.5;cursor:not-allowed}
 .is-dragging .hovercard{display:none}
 /* A name's menu, shown on hover or keyboard focus (SR-38); a mouse affordance inside the name (Shift+F10 for keys). */

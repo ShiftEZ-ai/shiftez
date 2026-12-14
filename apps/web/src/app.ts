@@ -88,7 +88,7 @@ import {routingPage,reviewPanel,approvalDialog,decidesStep,notDecider,SWAP_KIND_
 import {requestsPage,requestsWaiting,refreshRequests} from './requests.js';
 import {leaveAllowanceSettings} from './leave_balances.js';
 import {personProfilePanels,personSections,personTabs,profileSection,profileRow,type ProfileParts} from './person_profile.js';
-import {bulkImpactDialog,comparePanel,scheduleView} from './planner_tools.js';
+import {bulkImpactDialog,canDropMoveTarget,comparePanel,moveAssignmentDialog,scheduleView} from './planner_tools.js';
 import {closureProposalPanel,CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED} from './closure_proposal.js';
 import {mountRules,endStalePreview,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,dayTitle,ROTA_TARGETS,loadRuleMap,type Target as RuleTarget,type RuleMap,type MapRule} from './planner_rules.js';
 import {generationOptionsFields,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,generationLiveness,generationAnnouncement,stageLabel,generationPhaseTimings,PRESETS,DEFAULT_PRESET,GENERATION_CHOICES,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS,type AnimationSettings} from './generation_options.js';
@@ -2262,7 +2262,7 @@ async function drawPage(live=false,readsBefore?:number){
   const sk=keep||previous.length?null:pageSkeleton();
   // A redraw of the page on screen keeps its card while that page stays usable; the swap below brings it to the new copy.
   const waitDrafts=!keep&&!changedPage&&view==='schedule'?awaitPickerAdoption(PLANNER_DRAFTS):()=>{};
-  dragWorkspace=null;if(!keep){dropHoverCard();if(!changedPage&&view==='schedule'&&active?.matches(FOCUS_CONTROLS)&&active.closest('.topbar,#main'))lostFocus=controlKey(active);shell();}const main=document.querySelector<HTMLElement>('#main')!;
+  dragWorkspace=null;dragSource=null;if(!keep){dropHoverCard();if(!changedPage&&view==='schedule'&&active?.matches(FOCUS_CONTROLS)&&active.closest('.topbar,#main'))lostFocus=controlKey(active);shell();}const main=document.querySelector<HTMLElement>('#main')!;
   main.classList.toggle('page-planner',view==='schedule'&&!schedSubPage());  // the Fix list is a list: the window scrolls it
   main.classList.toggle('page-contained',view==='rules');main.classList.toggle('page-wide',['schedule','people','configuration','insights'].includes(view));
   // SW3-C-12: a planning address (a draft to edit, the Fix list) or a role-restricted tab/section is refused the same
@@ -2554,25 +2554,42 @@ function findingsBlock(evaluation:Evaluation|null|undefined,fresh=true){
   return section;
 }
 
-// Drag one person onto another to exchange them (draft only). Uses the atomic, fully validated draft.swap.
+// Drag one person onto another to exchange (draft.swap), or onto an open place to move (draft.move), draft only.
 let dragWorkspace:WorkspaceData|null=null;
+let dragSource:{assignment:string;shift:string;person:string}|null=null;
 // Auto-schedule proposal shown on the grid (not saved until applied through the reviewed flow).
 let proposal:{job_id:string;workspace_id:string;additions:Row[];removals:Row[];job:Row;workspace_revision:number;session:number}|null=null;
 function dnd(node:HTMLElement,p:Row,who:string){
   if(!dragWorkspace||!p.id)return node;
-  // No native title: the hover card says "drag to exchange" (SI-06, one tooltip). The cursor says link, not move: the drop
-  // exchanges two people (SI-25). A drag starts by closing the card (SI-24); valid targets light up in CSS (SI-22).
+  // No native title: the hover card says "drag to move or exchange" (SI-06, one tooltip). The cursor says link (SI-25).
+  // A drag starts by closing the card (SI-24); valid targets light up in CSS (SI-22).
   // The listeners are the document's (below), not each name's: a department week draws thousands of names on every redraw.
   node.draggable=true;node.classList.add('draggable');node.dataset.assignment=String(p.id);
   return node;
 }
 const dragNode=(e:Event)=>(e.target instanceof Element?e.target.closest<HTMLElement>('.draggable[data-assignment]'):null);
+const moveTargetNode=(e:Event)=>(e.target instanceof Element?e.target.closest<HTMLElement>('[data-move-target][data-shift]'):null);
+const dropTargetNode=(e:Event):{kind:'swap'|'move';node:HTMLElement}|null=>{
+  const swap=dragNode(e);if(swap)return {kind:'swap',node:swap};
+  const move=moveTargetNode(e);if(move)return {kind:'move',node:move};
+  return null;
+};
 // dragend goes to the dragged name itself (once): a redraw during the drag detaches it, and its end never reaches the document.
-document.addEventListener('dragstart',e=>{const node=dragNode(e);if(!node)return;dropHoverCard();e.dataTransfer?.setData('application/x-rota-assignment',node.dataset.assignment!);e.dataTransfer!.effectAllowed='link';node.classList.add('dragging');document.body.classList.add('is-dragging');
-  node.addEventListener('dragend',()=>{node.classList.remove('dragging');document.body.classList.remove('is-dragging');document.querySelectorAll('.drop-target').forEach(n=>n.classList.remove('drop-target'));},{once:true});});
-document.addEventListener('dragover',e=>{const node=dragNode(e);if(node&&e.dataTransfer?.types.includes('application/x-rota-assignment')){e.preventDefault();e.dataTransfer.dropEffect='link';node.classList.add('drop-target');}});
-document.addEventListener('dragleave',e=>dragNode(e)?.classList.remove('drop-target'));
-document.addEventListener('drop',e=>{const node=dragNode(e);if(!node)return;e.preventDefault();node.classList.remove('drop-target');const first=e.dataTransfer?.getData('application/x-rota-assignment');if(first&&first!==node.dataset.assignment&&dragWorkspace)swapDialog(heldDraft(dragWorkspace),first,node.dataset.assignment!);});
+document.addEventListener('dragstart',e=>{const node=dragNode(e);if(!node)return;dropHoverCard();
+  dragSource={assignment:node.dataset.assignment!,shift:node.dataset.shift||'',person:node.dataset.person||''};
+  e.dataTransfer?.setData('application/x-rota-assignment',node.dataset.assignment!);e.dataTransfer!.effectAllowed='link';node.classList.add('dragging');document.body.classList.add('is-dragging');
+  node.addEventListener('dragend',()=>{dragSource=null;node.classList.remove('dragging');document.body.classList.remove('is-dragging');document.querySelectorAll('.drop-target').forEach(n=>n.classList.remove('drop-target'));},{once:true});});
+document.addEventListener('dragover',e=>{if(!e.dataTransfer?.types.includes('application/x-rota-assignment'))return;
+  const hit=dropTargetNode(e);if(!hit)return;
+  if(hit.kind==='move'&&(!dragWorkspace||!dragSource||!canDropMoveTarget(heldDraft(dragWorkspace),dragSource.assignment,hit.node.dataset.shift||'')))return;
+  e.preventDefault();e.dataTransfer.dropEffect='link';hit.node.classList.add('drop-target');});
+document.addEventListener('dragleave',e=>{const hit=dropTargetNode(e);if(hit&&!hit.node.contains(e.relatedTarget as Node|null))hit.node.classList.remove('drop-target');});
+document.addEventListener('drop',e=>{const hit=dropTargetNode(e);if(!hit)return;hit.node.classList.remove('drop-target');
+  const first=e.dataTransfer?.getData('application/x-rota-assignment')||dragSource?.assignment||'';if(!first||!dragWorkspace)return;
+  if(hit.kind==='swap'){e.preventDefault();if(first!==hit.node.dataset.assignment)swapDialog(heldDraft(dragWorkspace),first,hit.node.dataset.assignment!);return;}
+  const targetShift=hit.node.dataset.shift||'',live=heldDraft(dragWorkspace);
+  if(!canDropMoveTarget(live,first,targetShift))return;
+  e.preventDefault();moveAssignmentDialog(ctx(),live,first,targetShift);});
 let selectionUpdate:(()=>void)|null=null;
 function updateSelectionBar(){selectionUpdate?.();}
 // A saved planner view keeps the view, its filters and how the week grid is shown.
@@ -4010,7 +4027,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     onPanel:show=>unpin(()=>{closeAuto();show();}),
     onPanelChange:id=>{if(routeShift||routeQuery.get('panel')!=='session'||routeQuery.get('edit')!==w!.id)return;
       if(id)routeQuery.set('shift',id);else{routeQuery.delete('shift');routeQuery.delete('panel');}writeRoute();},
-    menu:reading||w?.archived_at?undefined:t=>t.shift?.context?[]:plannerShortcuts(heldDraft(draftData),t,draft),onTable:p=>{listParts=p;},exchange:editing?a=>swapDialog(heldDraft(draftData),a):undefined,
+    menu:reading||w?.archived_at?undefined:t=>t.shift?.context?[]:plannerShortcuts(heldDraft(draftData),t,draft),onTable:p=>{listParts=p;},exchange:editing?a=>swapDialog(heldDraft(draftData),a):undefined,move:editing?(a,to)=>moveAssignmentDialog(ctx(),heldDraft(draftData),a,to):undefined,
     create:editing?'Add session':undefined,onCreate:editing?()=>shiftForm(ctx(),draftData,undefined,shownDay(draftData)):undefined,
     onAddRecurring:editing&&!sessionsHeld(draftData)?withDraft(seriesMaterialise):undefined,onShowAll:()=>showAllSessions(),...mine,
     // The session panel's footer (S-09): Edit session first, then ⋯ (close or reopen, cover, staffing).

@@ -725,6 +725,69 @@ console.log(JSON.stringify({
     assert got == {'rightClipped': 64, 'leftClipped': 44, 'alreadyVisible': 20}, got
 
 
+def test_reveal_selected_tab_updates_scroll_fade_cues_and_tracks_scroll_events(client_modules):
+    """Issue 1395: revealSelectedTab keeps fade-start/fade-end in sync for overflowing tab strips, clears them when all
+    tabs fit, and attaches one passive scroll listener to keep cues live during manual horizontal scrolling."""
+    got = node(
+        f"globalThis.document={{cookie:''}};globalThis.matchMedia=()=>({{matches:false,addEventListener(){{}}}});"
+        f"globalThis.getComputedStyle=()=>({{paddingLeft:'2px',paddingRight:'2px'}});"
+        f"const {{revealSelectedTab}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});"
+        r"""
+function makeStrip(scrollWidth, clientWidth, tabRect, scrollLeft = 0) {
+  const classes = new Set();
+  const listeners = [];
+  const tab = { getBoundingClientRect: () => tabRect };
+  const strip = {
+    isConnected: true, scrollWidth, clientLeft: 1, clientWidth, scrollLeft,
+    querySelector: () => tab,
+    getBoundingClientRect: () => ({ left: 16, right: 16 + clientWidth + 2, top: 0, bottom: 48, width: clientWidth + 2, height: 48 }),
+    classList: {
+      toggle: (name, on) => { if (on) classes.add(name); else classes.delete(name); },
+      contains: name => classes.has(name),
+    },
+    addEventListener: (ev, fn, opts) => { listeners.push({ ev, fn, opts }); },
+  };
+  const snap = () => ({ scrollLeft: strip.scrollLeft, start: classes.has('fade-start'), end: classes.has('fade-end'), listeners: listeners.length });
+  return { strip, listeners, snap };
+}
+
+// 1. Overflowing strip on first tab (e.g., Access with wide counts): shows fade-end cue.
+const first = makeStrip(380, 356, { left: 19, right: 145 }, 0);
+revealSelectedTab(first.strip);
+const atStart = first.snap();
+// Scrolling to middle fires the passive scroll listener and shows both cues.
+first.strip.scrollLeft = 12;
+first.listeners[0]?.fn();
+const atMiddle = first.snap();
+// Scrolling to the far right clears fade-end and keeps fade-start.
+first.strip.scrollLeft = 24;
+first.listeners[0]?.fn();
+const atEnd = first.snap();
+// Calling revealSelectedTab again does not register a second scroll listener.
+revealSelectedTab(first.strip);
+const listenerCountAfterRepeat = first.listeners.length;
+
+// 2. Last tab selected and clipped on right: scrolls fully into view, sets fade-start and clears fade-end.
+const last = makeStrip(380, 356, { left: 265, right: 395 }, 0);
+revealSelectedTab(last.strip);
+const selectedLast = last.snap();
+
+// 3. Non-overflowing strip (all tabs fit): neither fade cue is set.
+const fits = makeStrip(340, 356, { left: 19, right: 130 }, 0);
+revealSelectedTab(fits.strip);
+const allFit = fits.snap();
+
+console.log(JSON.stringify({ atStart, atMiddle, atEnd, listenerCountAfterRepeat, selectedLast, allFit }));""")
+    assert got == {
+        'atStart': {'scrollLeft': 0, 'start': False, 'end': True, 'listeners': 1},
+        'atMiddle': {'scrollLeft': 12, 'start': True, 'end': True, 'listeners': 1},
+        'atEnd': {'scrollLeft': 24, 'start': True, 'end': False, 'listeners': 1},
+        'listenerCountAfterRepeat': 1,
+        'selectedLast': {'scrollLeft': 24, 'start': True, 'end': False, 'listeners': 1},
+        'allFit': {'scrollLeft': 0, 'start': False, 'end': False, 'listeners': 1},
+    }, got
+
+
 def test_rule_effects_draft_selection_prefers_open_schedule_draft_ahead_of_sooner_upcoming_draft(client_modules):
     """Rule effects choose covering-today first, else the open Schedule draft, else nearest upcoming, else newest."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')

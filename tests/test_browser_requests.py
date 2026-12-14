@@ -920,6 +920,8 @@ def test_search_count_removing_a_view_above_a_pressed_choice(browser, live_serve
             expect(cards).to_have_attribute('data-row', waiting['id'])
             views.click()
             expect(preceding.locator('.hint')).to_have_text('1')
+            # Wait for the popover's opening animation before measuring or hovering; hovering mid-animation can scroll the menu.
+            menu.evaluate("m => Promise.allSettled(m.closest('.popover').getAnimations({subtree: true}).map(a => a.finished))")
             preceding_height = preceding.bounding_box()['height']
             pad_before = menu.evaluate('m => parseFloat(getComputedStyle(m).paddingBlockStart)')
             choice.hover()

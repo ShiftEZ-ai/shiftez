@@ -23,6 +23,58 @@ from packages.domain.cp_sat import generate
 from packages.domain.patterns import wish_days, wish_outcomes
 from packages.domain.score import schedule_score
 from packages.domain.validation import evaluate
+from .unit_seed import (
+    PgTemplatePool,
+    SqliteScenarioPool,
+    fast_publish,
+    fast_shift,
+    fast_workspace,
+    restore_scenario,
+)
+
+
+def _preauth_standing_roles(harness):
+    for role in ('coordinator', 'approver', 'staff', 'admin', 'auditor'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _standing_wishes_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('standing-wishes'),
+        template_path,
+        seed,
+        base_setup=_preauth_standing_roles,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_standing_wishes_sqlite_pool, request):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        yield request.getfixturevalue('pg')
+        return
+    yield _standing_wishes_sqlite_pool.prepare_test()
+
+
+@pytest.fixture(scope='module')
+def _standing_wishes_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_standing_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def pg(_standing_wishes_pg_pool):
+    with _standing_wishes_pg_pool.test_harness() as harness:
+        yield harness
 
 
 def standing(h, *, weekdays=None, starts_on='2026-10-01', ends_on=None, number=None,
@@ -56,8 +108,8 @@ def configure(h, **scoring):
 def test_submission_keeps_its_check_fresh_while_invalidating_neighbour_allocations(database, request):
     h = request.getfixturevalue(database)
     standing(h, points=3)
-    candidate = h.shift(h.workspace('Submit first week'))['workspace']
-    neighbour = h.shift(h.workspace('Next week', '2026-10-11', '2026-10-18'),
+    candidate = fast_shift(h, fast_workspace(h, 'Submit first week'))['workspace']
+    neighbour = fast_shift(h, fast_workspace(h, 'Next week', '2026-10-11', '2026-10-18'),
         start='2026-10-12T08:00:00+02:00', end='2026-10-12T12:00:00+02:00')['workspace']
     h.lifecycle(neighbour, 'validate')
     before = h.detail(neighbour)
@@ -86,7 +138,7 @@ def test_open_ended_defaults_are_listed_and_expand_to_unique_concrete_days(h):
     wish = standing(h, starts_on='2026-09-28', note='Private synthetic explanation')['wish']
     assert wish['first_day'] == wish['last_day'] == '2026-09-28'
     assert wish['repeat']['ends_on'] is None
-    workspace = h.workspace(start='2026-10-01', end='2026-11-01')
+    workspace = fast_workspace(h, start='2026-10-01', end='2026-11-01')
     concrete = expanded(h, workspace)
     assert [w['first_day'] for w in concrete] == ['2026-10-05', '2026-10-12', '2026-10-19', '2026-10-26']
     assert all(w['first_day'] == w['last_day'] and w['standing_wish_id'] == wish['id'] for w in concrete)
@@ -110,7 +162,7 @@ def test_one_point_standing_wish_keeps_positive_weight_with_large_budget(h, monk
     from apps.api.services import wishes
 
     wish = standing(h, points=1)['wish']
-    workspace = h.workspace(start='2026-10-01', end='2026-11-01')
+    workspace = fast_workspace(h, start='2026-10-01', end='2026-11-01')
     scoring = wishes.scoring
     # Exercise snapshot precision beyond the current command contract's 100-point ceiling.
     monkeypatch.setattr(wishes, 'scoring', lambda db, department_id:
@@ -121,18 +173,25 @@ def test_one_point_standing_wish_keeps_positive_weight_with_large_budget(h, monk
     assert all(w['weight'] == 1 / 2_000_001 for w in concrete)
 
 
-@pytest.mark.parametrize('is_standing', [False, True])
-@pytest.mark.parametrize('multiplier', [1.0, 1.35, 3.0])
-def test_budget_cut_caps_wish_weight_at_catch_up_multiplier(h, monkeypatch, is_standing, multiplier):
-    from apps.api.services import wishes
-
+def _build_budget_cut_setup(h, is_standing):
     person = h.seed['people'][0]
     if is_standing:
         saved = standing(h, points=6, number=1)['wish']
     else:
         saved = h.command('staff', 'wish.create', {'person_id': person, 'kind': 'prefer_off',
             'first_day': '2026-10-06', 'last_day': '2026-10-06', 'points': 6})['wish']
-    workspace = h.workspace(start='2026-10-01', end='2026-11-01')
+    workspace = fast_workspace(h, start='2026-10-01', end='2026-11-01')
+    return saved, workspace
+
+
+@pytest.mark.parametrize('is_standing', [False, True])
+@pytest.mark.parametrize('multiplier', [1.0, 1.35, 3.0])
+def test_budget_cut_caps_wish_weight_at_catch_up_multiplier(h, monkeypatch, is_standing, multiplier):
+    from apps.api.services import wishes
+
+    saved, workspace = restore_scenario(
+        h, ('budget_cut_setup', is_standing), lambda target: _build_budget_cut_setup(target, is_standing)
+    )
 
     def budget_cut(db, department_id, people, settings, before=None):
         # Inject at normalisation so this regression does not change or assert P6 allocation semantics.
@@ -147,20 +206,25 @@ def test_budget_cut_caps_wish_weight_at_catch_up_multiplier(h, monkeypatch, is_s
     assert concrete[0]['weight'] == concrete[0]['multiplier'] == multiplier
 
 
-@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
-@pytest.mark.parametrize('budget,boost', [(10, 1.2), (1, 2)])
-def test_adjacent_live_one_off_uses_current_scoring_without_changing_publication(request, database, budget, boost):
-    h = request.getfixturevalue(database)
+def _build_adjacent_live_one_off_setup(h):
     person = h.seed['people'][0]
     configure(h, wish_debt_cap=1)
     saved = h.command('staff', 'wish.create', {'person_id': person, 'kind': 'prefer_off',
         'first_day': '2026-10-14', 'last_day': '2026-10-15', 'points': 2})['wish']
-    first = h.shift(h.workspace('Issued first half', '2026-10-01', '2026-10-15'),
+    first = fast_shift(h, fast_workspace(h, 'Issued first half', '2026-10-01', '2026-10-15'),
         start='2026-10-14T08:00:00+02:00', end='2026-10-14T12:00:00+02:00', people=[person])['workspace']
-    publication_id = h.publish(first)['publication_id']
+    publication_id = fast_publish(h, first)['publication_id']
     original = h.get('coordinator', '/api/publications/' + publication_id)['snapshot']
+    later = fast_workspace(h, 'Live second half', '2026-10-15', '2026-11-01')
+    return saved, publication_id, original, later
+
+
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+@pytest.mark.parametrize('budget,boost', [(10, 1.2), (1, 2)])
+def test_adjacent_live_one_off_uses_current_scoring_without_changing_publication(request, database, budget, boost):
+    h = request.getfixturevalue(database)
+    saved, publication_id, original, later = restore_scenario(h, 'adjacent_live_one_off', _build_adjacent_live_one_off_setup)
     assert [(w['weight'], w['multiplier']) for w in original['wishes']] == [(0.2, 1)]
-    later = h.workspace('Live second half', '2026-10-15', '2026-11-01')
     configure(h, wish_budget_points=budget, wish_debt_cap=2)
     [current] = expanded(h, later)
     assert current['id'] == saved['id'] and current['points'] == 2
@@ -173,7 +237,7 @@ def test_adjacent_live_one_off_uses_current_scoring_without_changing_publication
 
 def test_repeat_dates_clip_inclusively_and_update_retains_undo_payload(h):
     saved = standing(h, weekdays=[0, 2], starts_on='2026-10-06', ends_on='2026-10-19')['wish']
-    workspace = h.workspace(start='2026-10-01', end='2026-10-21')
+    workspace = fast_workspace(h, start='2026-10-01', end='2026-10-21')
     assert [w['first_day'] for w in expanded(h, workspace)] == ['2026-10-07', '2026-10-12', '2026-10-14', '2026-10-19']
     changed = h.command('staff', 'wish.update', {
         'person_id': saved['person_id'], 'kind': 'prefer_off', 'points': 2,
@@ -183,14 +247,19 @@ def test_repeat_dates_clip_inclusively_and_update_retains_undo_payload(h):
     assert [(w['first_day'], w['points']) for w in expanded(h, workspace)] == [('2026-10-07', 2), ('2026-10-14', 2)]
 
 
+def _build_october_standing_setup(h):
+    workspace = fast_workspace(h, start='2026-10-01', end='2026-11-01')
+    saved = standing(h)['wish']
+    return workspace, saved
+
+
 @pytest.mark.parametrize('modifier,days,points', [
     ({'skip': True}, [], 1),
     ({'points': 2}, ['2026-10-05', '2026-10-12', '2026-10-19', '2026-10-26'], 2),
     ({'number': 2}, ['2026-10-05', '2026-10-12'], 1),
 ])
 def test_each_period_override_and_reset(h, modifier, days, points):
-    workspace = h.workspace(start='2026-10-01', end='2026-11-01')
-    saved = standing(h)['wish']
+    workspace, saved = restore_scenario(h, 'october_standing', _build_october_standing_setup)
     reply = override(h, saved, period_start='2026-10-01', **modifier)
     assert reply['wish']['revision'] == saved['revision'] + 1
     assert reply['previous'] == {'period_start': '2026-10-01', 'workspace_id': None,
@@ -208,8 +277,8 @@ def test_each_period_override_and_reset(h, modifier, days, points):
 
 
 def test_rota_override_replaces_period_override_and_does_not_leak(h):
-    first = h.workspace('First rota', '2026-10-01', '2026-10-15')
-    second = h.workspace('Second rota', '2026-10-15', '2026-11-01')
+    first = fast_workspace(h, 'First rota', '2026-10-01', '2026-10-15')
+    second = fast_workspace(h, 'Second rota', '2026-10-15', '2026-11-01')
     saved = standing(h)['wish']
     saved = override(h, saved, period_start='2026-10-01', skip=True)['wish']
     saved = override(h, saved, workspace_id=first['id'], points=2, number=2)['wish']
@@ -221,8 +290,8 @@ def test_rota_override_replaces_period_override_and_does_not_leak(h):
 
 
 def test_rota_skip_frees_the_shared_period_budget_in_every_context(h):
-    first = h.workspace('Skipped defaults', '2026-10-01', '2026-10-15')
-    second = h.workspace('Remaining defaults', '2026-10-15', '2026-11-01')
+    first = fast_workspace(h, 'Skipped defaults', '2026-10-01', '2026-10-15')
+    second = fast_workspace(h, 'Remaining defaults', '2026-10-15', '2026-11-01')
     saved = standing(h, points=3)['wish']
     override(h, saved, workspace_id=first['id'], skip=True)
     assert expanded(h, first) == []
@@ -237,7 +306,7 @@ def test_rota_skip_frees_the_shared_period_budget_in_every_context(h):
 
 
 def test_number_selects_earliest_matches_before_rota_clipping(h):
-    workspace = h.workspace(start='2026-10-11', end='2026-10-20')
+    workspace = fast_workspace(h, start='2026-10-11', end='2026-10-20')
     saved = standing(h, number=1)['wish']
     assert expanded(h, workspace) == []  # October's first Monday was before this rota.
     override(h, saved, period_start='2026-10-01', number=2)
@@ -245,7 +314,7 @@ def test_number_selects_earliest_matches_before_rota_clipping(h):
 
 
 def test_rota_number_selects_earliest_match_across_budget_periods(h):
-    workspace = h.workspace(start='2026-10-15', end='2026-11-15')
+    workspace = fast_workspace(h, start='2026-10-15', end='2026-11-15')
     saved = standing(h)['wish']
     override(h, saved, workspace_id=workspace['id'], number=1)
     assert [w['first_day'] for w in expanded(h, workspace)] == ['2026-10-19']
@@ -254,19 +323,19 @@ def test_rota_number_selects_earliest_match_across_budget_periods(h):
 @pytest.mark.parametrize('start,end', [('2026-11-01', '2026-11-15'), ('2026-11-14', '2026-11-22')])
 @pytest.mark.parametrize('number,days', [(1, ['2026-10-19']), (3, ['2026-10-19', '2026-10-26', '2026-11-02'])])
 def test_rota_number_keeps_earlier_matches_in_suffix_views(h, start, end, number, days):
-    workspace = h.workspace(start='2026-10-15', end=end)
+    workspace = fast_workspace(h, start='2026-10-15', end=end)
     saved = standing(h)['wish']
     override(h, saved, workspace_id=workspace['id'], number=number)
     full = expanded(h, workspace)
     assert [w['first_day'] for w in full] == days
-    later = h.workspace('Later view', start, end)
+    later = fast_workspace(h, 'Later view', start, end)
     suffix = [w for w in full if w['first_day'] >= start]
     assert expanded(h, later) == suffix
     assert expanded(h, later, person_id=saved['person_id']) == suffix
 
 
 def test_rota_number_replay_excludes_leave_before_the_budget_window(h):
-    workspace = h.workspace(start='2026-10-15', end='2026-11-22')
+    workspace = fast_workspace(h, start='2026-10-15', end='2026-11-22')
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
         'start': '2026-10-19T00:00:00+02:00', 'end': '2026-10-27T00:00:00+02:00',
         'private_reason': 'Synthetic annual leave'})
@@ -274,19 +343,19 @@ def test_rota_number_replay_excludes_leave_before_the_budget_window(h):
     override(h, saved, workspace_id=workspace['id'], number=3)
     full = expanded(h, workspace)
     assert [w['first_day'] for w in full] == ['2026-11-02', '2026-11-09', '2026-11-16']
-    later = h.workspace('Later view after leave', '2026-11-14', '2026-11-22')
+    later = fast_workspace(h, 'Later view after leave', '2026-11-14', '2026-11-22')
     assert expanded(h, later) == [w for w in full if w['first_day'] >= later['starts_on']]
     assert expanded(h, later, person_id=saved['person_id']) == expanded(h, later)
 
 
 def test_default_number_still_selects_earliest_match_in_each_budget_period(h):
-    workspace = h.workspace(start='2026-10-15', end='2026-11-15')
+    workspace = fast_workspace(h, start='2026-10-15', end='2026-11-15')
     standing(h, starts_on='2026-10-15', number=1)
     assert [w['first_day'] for w in expanded(h, workspace)] == ['2026-10-19', '2026-11-02']
 
 
 def test_standing_charge_first_and_report_unfunded_one_offs_without_partial_points(h):
-    workspace = h.workspace(start='2026-10-01', end='2026-11-01')
+    workspace = fast_workspace(h, start='2026-10-01', end='2026-11-01')
     one_off = h.command('staff', 'wish.create', {'person_id': h.seed['people'][0], 'kind': 'prefer_off',
         'first_day': '2026-10-06', 'last_day': '2026-10-06', 'points': 4})['wish']
     reply = standing(h, points=3)
@@ -303,7 +372,7 @@ def test_standing_charge_first_and_report_unfunded_one_offs_without_partial_poin
 @pytest.mark.parametrize('standing_first', [False, True])
 @pytest.mark.parametrize('kind', ['prefer_off', 'prefer_on', 'prefer_shift_type', 'avoid_shift_type'])
 def test_one_off_replaces_standing_days_and_withdrawal_restores_defaults(h, standing_first, kind):
-    workspace = h.workspace(start='2026-10-01', end='2026-11-01')
+    workspace = fast_workspace(h, start='2026-10-01', end='2026-11-01')
     saved = standing(h, weekdays=[6], points=2)['wish'] if standing_first else None
     one_off = h.command('staff', 'wish.create', {'person_id': h.seed['people'][0], 'kind': kind,
         'first_day': '2026-10-04', 'last_day': '2026-10-11', 'points': 4,
@@ -321,7 +390,7 @@ def test_one_off_replaces_standing_days_and_withdrawal_restores_defaults(h, stan
 
 
 def test_one_off_replacement_keeps_number_selection_and_cross_period_charges(h):
-    workspace = h.workspace(start='2026-11-01', end='2026-12-01')
+    workspace = fast_workspace(h, start='2026-11-01', end='2026-12-01')
     one_off = h.command('staff', 'wish.create', {'person_id': h.seed['people'][0], 'kind': 'prefer_on',
         'first_day': '2026-10-31', 'last_day': '2026-11-01', 'points': 4})['wish']
     saved = standing(h, weekdays=[6], starts_on='2026-11-01', number=1)
@@ -340,7 +409,11 @@ def test_one_off_replacement_keeps_number_selection_and_cross_period_charges(h):
     ('2026-10-01', None, [0], 200),
 ])
 def test_standing_overlap_uses_inclusive_repeat_ranges_and_shared_weekdays(h, starts_on, ends_on, weekdays, status):
-    standing(h, weekdays=[6], starts_on='2026-10-01', ends_on='2026-10-25')
+    restore_scenario(
+        h,
+        'sunday_standing_range',
+        lambda target: standing(target, weekdays=[6], starts_on='2026-10-01', ends_on='2026-10-25'),
+    )
     reply = standing(h, weekdays=weekdays, starts_on=starts_on, ends_on=ends_on, kind='prefer_on', status=status)
     if status == 409:
         assert reply['error']['code'] == 'WISH_OVERLAP'
@@ -369,7 +442,7 @@ def test_wish_points_share_the_contract_ceiling():
 @pytest.mark.postgres
 def test_override_database_check_has_only_a_lower_point_bound(pg):
     h = pg
-    workspace = h.workspace()
+    workspace = fast_workspace(h)
     saved = standing(h)['wish']
     changed = override(h, saved, workspace_id=workspace['id'], points=1)
     with transaction(h.app.state.engine, write=True) as db:
@@ -380,7 +453,7 @@ def test_override_database_check_has_only_a_lower_point_bound(pg):
 
 
 def test_months_have_independent_budgets_and_usage_splits(h):
-    workspace = h.workspace(start='2026-10-01', end='2026-12-01')
+    workspace = fast_workspace(h, start='2026-10-01', end='2026-12-01')
     standing(h)
     h.command('staff', 'wish.create', {'person_id': h.seed['people'][0], 'kind': 'prefer_off',
         'first_day': '2026-10-06', 'last_day': '2026-10-06', 'points': 2})
@@ -391,7 +464,7 @@ def test_months_have_independent_budgets_and_usage_splits(h):
 
 
 def test_one_off_update_cannot_displace_an_already_funded_one_off(h):
-    workspace = h.workspace(start='2026-10-01', end='2026-11-01')
+    workspace = fast_workspace(h, start='2026-10-01', end='2026-11-01')
     first_payload = {'person_id': h.seed['people'][0], 'kind': 'prefer_off',
         'first_day': '2026-10-06', 'last_day': '2026-10-06', 'points': 6}
     first = h.command('staff', 'wish.create', first_payload)['wish']
@@ -410,14 +483,12 @@ def test_one_off_update_cannot_displace_an_already_funded_one_off(h):
     ({'period_start': '2026-10-01', 'points': 0}, 422), ({'period_start': '2026-10-01', 'number': 0}, 422),
 ])
 def test_override_validates_period_and_modifiers(h, payload, status):
-    h.workspace(start='2026-10-01', end='2026-11-01')
-    saved = standing(h)['wish']
+    _, saved = restore_scenario(h, 'october_standing', _build_october_standing_setup)
     override(h, saved, status=status, **payload)
 
 
 def test_override_requires_existing_standing_source_and_rota(h):
-    workspace = h.workspace(start='2026-10-01', end='2026-11-01')
-    saved = standing(h)['wish']
+    workspace, saved = restore_scenario(h, 'october_standing', _build_october_standing_setup)
     override(h, saved, workspace_id=str(uuid4()), points=2, status=404)
     override(h, {**saved, 'id': str(uuid4())}, workspace_id=workspace['id'], points=2, status=404)
     one_off = h.command('staff', 'wish.create', {'person_id': h.seed['people'][0], 'kind': 'prefer_off',
@@ -426,7 +497,7 @@ def test_override_requires_existing_standing_source_and_rota(h):
 
 
 def test_override_ownership_stale_revision_and_submitted_rota_lock(h):
-    workspace = h.shift(h.workspace())['workspace']
+    workspace = fast_shift(h, fast_workspace(h))['workspace']
     other = standing(h, person=h.seed['people'][1], role='coordinator')['wish']
     override(h, other, workspace_id=workspace['id'], skip=True, status=403)
     own = standing(h)['wish']
@@ -439,16 +510,26 @@ def test_override_ownership_stale_revision_and_submitted_rota_lock(h):
     assert override(h, changed, period_start='2026-10-01', skip=True, status=409)['error']['code'] == 'WISH_LOCKED'
 
 
+def _build_overlapping_submitted_setup(h, pre_override):
+    settled = fast_shift(h, fast_workspace(h, 'Submitted rota', '2026-10-01', '2026-10-20'),
+                         start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
+    draft = fast_workspace(h, 'Overlapping draft', '2026-10-15', '2026-11-01')
+    saved = standing(h)['wish']
+    if pre_override:
+        saved = override(h, saved, workspace_id=draft['id'], points=2)['wish']
+    h.command('coordinator', 'workspace.submit', {'reason': 'Independent test review decision'},
+              settled['id'], settled['revision'], hydrate_validation=False)
+    return settled, draft, saved
+
+
 @pytest.mark.parametrize('modifier', [{'skip': True}, {'points': 2}, {'number': 2}, {}],
                          ids=['skip', 'points', 'number', 'reset'])
 def test_draft_rota_override_cannot_change_overlapping_submitted_wishes(h, modifier):
-    settled = h.shift(h.workspace('Submitted rota', '2026-10-01', '2026-10-20'),
-                      start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
-    draft = h.workspace('Overlapping draft', '2026-10-15', '2026-11-01')
-    saved = standing(h)['wish']
-    if not modifier:
-        saved = override(h, saved, workspace_id=draft['id'], points=2)['wish']
-    h.lifecycle(settled, 'submit')
+    settled, draft, saved = restore_scenario(
+        h,
+        ('overlapping_submitted', not modifier),
+        lambda target: _build_overlapping_submitted_setup(target, not modifier),
+    )
     endpoint = '/api/wishes?start=2026-10-01&end=2026-11-01'
     before = h.get('staff', endpoint)
     assert before['wishes'][0]['locked'] is True
@@ -465,8 +546,8 @@ def test_draft_rota_override_cannot_change_overlapping_submitted_wishes(h, modif
 
 
 def test_draft_rota_override_works_next_to_submitted_rota(h):
-    settled = h.shift(h.workspace())['workspace']
-    draft = h.workspace('Next draft', '2026-10-11', '2026-10-18')
+    settled = fast_shift(h, fast_workspace(h))['workspace']
+    draft = fast_workspace(h, 'Next draft', '2026-10-11', '2026-10-18')
     saved = standing(h)['wish']
     h.lifecycle(settled, 'submit')
     assert [w['first_day'] for w in expanded(h, draft)] == ['2026-10-12']
@@ -480,16 +561,23 @@ def test_draft_rota_override_works_next_to_submitted_rota(h):
     assert [w['first_day'] for w in expanded(h, draft)] == ['2026-10-12']
 
 
+def _build_adjacent_draft_skip_setup(h, points):
+    configure(h, wish_budget_points=10)
+    draft = fast_workspace(h, 'Open first half', '2026-10-01', '2026-10-15')
+    settled = fast_shift(h, fast_workspace(h, 'Settled second half', '2026-10-15', '2026-11-01'),
+                         start='2026-10-19T08:00:00+02:00', end='2026-10-19T12:00:00+02:00')['workspace']
+    saved = standing(h, points=points)['wish']
+    return draft, settled, saved
+
+
 @pytest.mark.parametrize('status', ['submitted', 'approved'])
 @pytest.mark.parametrize('points,funded,reopened', [
     (3, ['2026-10-19'], ['2026-10-19', '2026-10-26']), (6, [], ['2026-10-19']),
 ])
 def test_adjacent_draft_skip_cannot_fund_an_unfunded_settled_occurrence(h, status, points, funded, reopened):
-    configure(h, wish_budget_points=10)
-    draft = h.workspace('Open first half', '2026-10-01', '2026-10-15')
-    settled = h.shift(h.workspace('Settled second half', '2026-10-15', '2026-11-01'),
-                      start='2026-10-19T08:00:00+02:00', end='2026-10-19T12:00:00+02:00')['workspace']
-    saved = standing(h, points=points)['wish']
+    draft, settled, saved = restore_scenario(
+        h, ('adjacent_draft_skip', points), lambda target: _build_adjacent_draft_skip_setup(target, points)
+    )
     before = expanded(h, settled)
     assert [(w['first_day'], w['points']) for w in before] == [(day, points) for day in funded]
     settled = h.lifecycle(settled, 'submit')['workspace']
@@ -519,8 +607,8 @@ def test_reopening_neighbouring_rota_reconciles_generation_without_losing_eviden
     h = pg
     configure(h, wish_period='month', wish_budget_points=10)
     saved = standing(h, points=3)['wish']
-    settled = h.shift(h.workspace('Settled second half', '2026-10-15', '2026-11-01'),
-                      start='2026-10-19T08:00:00+02:00', end='2026-10-19T12:00:00+02:00')['workspace']
+    settled = fast_shift(h, fast_workspace(h, 'Settled second half', '2026-10-15', '2026-11-01'),
+                         start='2026-10-19T08:00:00+02:00', end='2026-10-19T12:00:00+02:00')['workspace']
     before_submit = h.snapshot(settled)
     settled = h.lifecycle(settled, 'submit')['workspace']
     submitted = h.snapshot(settled)
@@ -531,8 +619,8 @@ def test_reopening_neighbouring_rota_reconciles_generation_without_losing_eviden
     if settled_status == 'approved':
         settled = h.lifecycle(settled, 'approve', 'approver')['workspace']
         assert h.snapshot(settled)['fingerprint'] == submitted['fingerprint']
-    draft = h.shift(h.workspace('Open first half', '2026-10-01', '2026-10-15'),
-                    start='2026-10-12T08:00:00+02:00', end='2026-10-12T12:00:00+02:00', people=[])['workspace']
+    draft = fast_shift(h, fast_workspace(h, 'Open first half', '2026-10-01', '2026-10-15'),
+                       start='2026-10-12T08:00:00+02:00', end='2026-10-12T12:00:00+02:00', people=[])['workspace']
     # The settled 3-point occurrence leaves room for only one 4-point draft occurrence.
     override(h, saved, workspace_id=draft['id'], points=4)
     before = h.snapshot(draft)
@@ -576,9 +664,9 @@ def test_neighbouring_draft_lifecycle_and_dates_reconcile_retained_generation(pg
     changing_dates = mutation in ('resolve_overlap', 'undo_dates')
     if changing_dates:
         # Closed October 5 still consumes the override's first match until the draft moves past it.
-        h.publish(h.shift(h.workspace('Issued first week', '2026-10-01', '2026-10-08'))['workspace'])
+        fast_publish(h, fast_shift(h, fast_workspace(h, 'Issued first week', '2026-10-01', '2026-10-08'))['workspace'])
     saved = standing(h, points=3)['wish']
-    neighbour = h.workspace('Changing first half', '2026-10-01', '2026-10-15')
+    neighbour = fast_workspace(h, 'Changing first half', '2026-10-01', '2026-10-15')
     override(h, saved, workspace_id=neighbour['id'], **(
         {'points': 6, 'number': 1} if changing_dates else {'skip': True}))
     if mutation == 'restore':
@@ -588,8 +676,8 @@ def test_neighbouring_draft_lifecycle_and_dates_reconcile_retained_generation(pg
         neighbour = h.command('coordinator', 'workspace.resolve_overlap', {
             'choice': 'start_after', 'reason': 'Start after the issued week'},
             neighbour['id'], neighbour['revision'])['workspace']
-    draft = h.shift(h.workspace('Neighbouring second half', '2026-10-15', '2026-11-01'),
-                    start='2026-10-19T08:00:00+02:00', end='2026-10-19T12:00:00+02:00', people=[])['workspace']
+    draft = fast_shift(h, fast_workspace(h, 'Neighbouring second half', '2026-10-15', '2026-11-01'),
+                       start='2026-10-19T08:00:00+02:00', end='2026-10-19T12:00:00+02:00', people=[])['workspace']
     before = h.snapshot(draft)
     released = mutation in ('restore', 'undo_dates')
     assert [w['first_day'] for w in before['wishes']] == (
@@ -642,10 +730,10 @@ def test_neighbouring_draft_lifecycle_and_dates_reconcile_retained_generation(pg
 
 def test_cp_sat_and_score_use_the_same_expanded_standing_wishes(h):
     a, b = h.seed['people'][:2]
-    workspace = h.workspace()
+    workspace = fast_workspace(h)
     for day in (4, 5):
-        workspace = h.shift(workspace, start=f'2026-10-0{day}T08:00:00+02:00',
-                            end=f'2026-10-0{day}T12:00:00+02:00', people=[])['workspace']
+        workspace = fast_shift(h, workspace, start=f'2026-10-0{day}T08:00:00+02:00',
+                               end=f'2026-10-0{day}T12:00:00+02:00', people=[])['workspace']
     standing(h, weekdays=[6], number=1, person=a, points=3, role='coordinator')
     standing(h, weekdays=[0], number=1, person=b, kind='prefer_on', role='coordinator')
     data = h.snapshot(workspace)
@@ -674,13 +762,19 @@ def test_cp_sat_and_score_use_the_same_expanded_standing_wishes(h):
     assert result['compiled_component_values']['preferences'] == after['components']['preferences']['value'] == 1
 
 
-@pytest.mark.parametrize('mutation', ['update', 'withdraw'])
-def test_published_standing_occurrences_keep_evidence_notifications_and_privacy(h, mutation):
+def _build_published_standing_setup(h):
     a, b = h.seed['people'][:2]
     saved = standing(h, weekdays=[6, 1], points=2)['wish']  # Sun 4 declined, Tue 6 granted.
     other = standing(h, person=b, role='coordinator')['wish']
-    workspace = h.shift(h.workspace(), people=[a])['workspace']
-    publication_id = h.publish(workspace)['publication_id']
+    workspace = fast_shift(h, fast_workspace(h), people=[a])['workspace']
+    publication_id = fast_publish(h, workspace)['publication_id']
+    return saved, other, workspace, publication_id
+
+
+@pytest.mark.parametrize('mutation', ['update', 'withdraw'])
+def test_published_standing_occurrences_keep_evidence_notifications_and_privacy(h, mutation):
+    a, _ = h.seed['people'][:2]
+    saved, other, workspace, publication_id = restore_scenario(h, 'published_standing_occurrences', _build_published_standing_setup)
     issued = h.get('coordinator', '/api/publications/' + publication_id)['snapshot']
     mine = [wish for wish in issued['wishes'] if wish['person_id'] == a]
     assert [(wish['first_day'], wish['points'], wish['outcome']) for wish in mine] == [
@@ -732,16 +826,17 @@ def test_published_standing_occurrences_keep_evidence_notifications_and_privacy(
 def test_replacement_trims_prior_published_occurrences_without_rewriting_snapshot(h):
     person = h.seed['people'][0]
     standing(h)
-    first = h.workspace('Original month', '2026-10-01', '2026-11-01')
-    first = h.shift(first, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[person])['workspace']
-    first_id = h.publish(first)['publication_id']
+    first = fast_workspace(h, 'Original month', '2026-10-01', '2026-11-01')
+    first = fast_shift(h, first, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[person])['workspace']
+    first_id = fast_publish(h, first)['publication_id']
     with transaction(h.app.state.engine) as db:
         original = copy.deepcopy(db.get(m.Publication, first_id).snapshot)
     assert [wish['first_day'] for wish in original['wishes']] == ['2026-10-05', '2026-10-12', '2026-10-19', '2026-10-26']
     later = h.command('coordinator', 'workspace.create', {'name': 'Replacement second half',
-        'starts_on': '2026-10-15', 'ends_on': '2026-11-01', 'replaces_publication_id': first_id})['workspace']
-    later = h.shift(later, start='2026-10-19T08:00:00+02:00', end='2026-10-19T12:00:00+02:00', people=[person])['workspace']
-    h.publish(later)
+        'starts_on': '2026-10-15', 'ends_on': '2026-11-01', 'replaces_publication_id': first_id},
+        hydrate_validation=False)['workspace']
+    later = fast_shift(h, later, start='2026-10-19T08:00:00+02:00', end='2026-10-19T12:00:00+02:00', people=[person])['workspace']
+    fast_publish(h, later)
     for role in ('staff', 'coordinator'):
         prior = h.get(role, '/api/publications/' + first_id)
         assert [wish['first_day'] for wish in prior['snapshot']['wishes']] == ['2026-10-05', '2026-10-12']
@@ -759,10 +854,10 @@ def test_replacement_trims_prior_published_occurrences_without_rewriting_snapsho
 def test_published_standing_charges_stay_reserved_after_defaults_change_and_withdraw(h):
     person = h.seed['people'][0]
     saved = standing(h, points=3)['wish']
-    first = h.workspace('Issued first half', '2026-10-01', '2026-10-15')
-    later = h.workspace('Open second half', '2026-10-15', '2026-11-01')
-    first = h.shift(first, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[person])['workspace']
-    publication_id = h.publish(first)['publication_id']
+    first = fast_workspace(h, 'Issued first half', '2026-10-01', '2026-10-15')
+    later = fast_workspace(h, 'Open second half', '2026-10-15', '2026-11-01')
+    first = fast_shift(h, first, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[person])['workspace']
+    publication_id = fast_publish(h, first)['publication_id']
     issued = h.get('staff', '/api/publications/' + publication_id)['snapshot']
     issued_raw = h.get('coordinator', '/api/publications/' + publication_id)['snapshot']['wishes']
     assert [(wish['first_day'], wish['points']) for wish in issued['wishes']] == [('2026-10-05', 3), ('2026-10-12', 3)]
@@ -786,8 +881,8 @@ def test_legacy_publication_replacement_keeps_one_offs_without_adding_backdated_
     person = h.seed['people'][0]
     original_wish = h.command('staff', 'wish.create', {'person_id': person, 'kind': 'prefer_off',
         'first_day': '2026-10-05', 'last_day': '2026-10-05', 'points': 2})['wish']
-    first = h.workspace('Legacy month', '2026-10-01', '2026-11-01')
-    first = h.shift(first, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[person])['workspace']
+    first = fast_workspace(h, 'Legacy month', '2026-10-01', '2026-11-01')
+    first = fast_shift(h, first, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[person])['workspace']
     current_snapshot = planning.publication_snapshot
 
     def legacy_snapshot(*args, **kwargs):
@@ -808,9 +903,10 @@ def test_legacy_publication_replacement_keeps_one_offs_without_adding_backdated_
     assert original_ledger == {'wishes_submitted': 2, 'wishes_granted': 0, 'wishes_declined': 2}
     standing(h)  # A backdated default must not become historical one-off evidence.
     later = h.command('coordinator', 'workspace.create', {'name': 'Modern second half',
-        'starts_on': '2026-10-15', 'ends_on': '2026-11-01', 'replaces_publication_id': publication_id})['workspace']
-    later = h.shift(later, start='2026-10-19T08:00:00+02:00', end='2026-10-19T12:00:00+02:00', people=[person])['workspace']
-    h.publish(later)
+        'starts_on': '2026-10-15', 'ends_on': '2026-11-01', 'replaces_publication_id': publication_id},
+        hydrate_validation=False)['workspace']
+    later = fast_shift(h, later, start='2026-10-19T08:00:00+02:00', end='2026-10-19T12:00:00+02:00', people=[person])['workspace']
+    fast_publish(h, later)
     with transaction(h.app.state.engine) as db:
         publication = db.get(m.Publication, publication_id)
         assert publication.effective_until == date(2026, 10, 15)
@@ -824,18 +920,19 @@ def test_legacy_publication_replacement_keeps_one_offs_without_adding_backdated_
 def test_amendment_releases_base_standing_charges_and_publishes_exact_checked_wishes(h):
     person = h.seed['people'][0]
     saved = standing(h)['wish']
-    first = h.workspace('Original standing month', '2026-10-01', '2026-11-01')
-    first = h.shift(first, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[person])['workspace']
-    first_id = h.publish(first)['publication_id']
+    first = fast_workspace(h, 'Original standing month', '2026-10-01', '2026-11-01')
+    first = fast_shift(h, first, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[person])['workspace']
+    first_id = fast_publish(h, first)['publication_id']
     with transaction(h.app.state.engine) as db:
         original = copy.deepcopy(db.get(m.Publication, first_id).snapshot)
     assert len(original['wishes']) == 4
     h.command('staff', 'wish.withdraw', {'reason': 'Remove future defaults'}, saved['id'], saved['revision'])
     amendment = h.command('coordinator', 'workspace.create', {'name': 'Amend withdrawn defaults',
-        'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'base_publication_id': first_id})['workspace']
+        'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'base_publication_id': first_id},
+        hydrate_validation=False)['workspace']
     checked_wishes = h.snapshot(amendment)['wishes']
     assert checked_wishes == []
-    amendment_id = h.publish(amendment)['publication_id']
+    amendment_id = fast_publish(h, amendment)['publication_id']
     assert h.get('coordinator', '/api/publications/' + amendment_id)['snapshot']['wishes'] == checked_wishes
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Publication, amendment_id).snapshot['wishes'] == checked_wishes
@@ -844,11 +941,11 @@ def test_amendment_releases_base_standing_charges_and_publishes_exact_checked_wi
 
 def test_amendment_skip_override_preserves_published_standing_occurrences(h):
     saved = standing(h)['wish']
-    first = h.shift(h.workspace())['workspace']
-    publication_id = h.publish(first)['publication_id']
+    first = fast_shift(h, fast_workspace(h))['workspace']
+    publication_id = fast_publish(h, first)['publication_id']
     issued = h.get('staff', '/api/publications/' + publication_id)['snapshot']
     assert [wish['first_day'] for wish in issued['wishes']] == ['2026-10-05']
-    amendment = h.workspace(base=publication_id)
+    amendment = fast_workspace(h, base=publication_id)
     assert [wish['first_day'] for wish in h.snapshot(amendment)['wishes']] == ['2026-10-05']
 
     changed = override(h, saved, workspace_id=amendment['id'], skip=True)
@@ -863,18 +960,19 @@ def test_amendment_skip_override_preserves_published_standing_occurrences(h):
 def test_planned_replacement_applies_new_override_and_preserves_published_skip(h):
     person = h.seed['people'][0]
     saved = standing(h)['wish']
-    first = h.workspace('Skipped original month', '2026-10-01', '2026-11-01')
+    first = fast_workspace(h, 'Skipped original month', '2026-10-01', '2026-11-01')
     skipped = override(h, saved, workspace_id=first['id'], skip=True)
-    first = h.shift(first, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[person])['workspace']
-    first_id = h.publish(first)['publication_id']
+    first = fast_shift(h, first, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[person])['workspace']
+    first_id = fast_publish(h, first)['publication_id']
     later = h.command('coordinator', 'workspace.create', {'name': 'Repriced replacement',
-        'starts_on': '2026-10-15', 'ends_on': '2026-11-01', 'replaces_publication_id': first_id})['workspace']
+        'starts_on': '2026-10-15', 'ends_on': '2026-11-01', 'replaces_publication_id': first_id},
+        hydrate_validation=False)['workspace']
     changed = override(h, skipped['wish'], workspace_id=later['id'], points=2)
     assert changed['override']['points'] == 2
-    later = h.shift(later, start='2026-10-19T08:00:00+02:00', end='2026-10-19T12:00:00+02:00', people=[person])['workspace']
+    later = fast_shift(h, later, start='2026-10-19T08:00:00+02:00', end='2026-10-19T12:00:00+02:00', people=[person])['workspace']
     assert [(wish['first_day'], wish['points']) for wish in h.snapshot(later)['wishes']] == [
         ('2026-10-19', 2), ('2026-10-26', 2)]
-    later_id = h.publish(later)['publication_id']
+    later_id = fast_publish(h, later)['publication_id']
     assert [(wish['first_day'], wish['points']) for wish in h.get('staff', '/api/publications/' + later_id)['snapshot']['wishes']] == [
         ('2026-10-19', 2), ('2026-10-26', 2)]
     usage = h.get('staff', '/api/wishes?start=2026-10-01&end=2026-11-01&workspace_id=' + later['id'])['usage'][0]
@@ -887,8 +985,8 @@ def test_planned_replacement_applies_new_override_and_preserves_published_skip(h
 
 
 def test_overlapping_draft_overrides_require_reset_before_moving_modifier(h):
-    first = h.workspace('Overlapping first draft', '2026-10-01', '2026-10-20')
-    second = h.workspace('Overlapping second draft', '2026-10-15', '2026-11-01')
+    first = fast_workspace(h, 'Overlapping first draft', '2026-10-01', '2026-10-20')
+    second = fast_workspace(h, 'Overlapping second draft', '2026-10-15', '2026-11-01')
     saved = standing(h)['wish']
     changed = override(h, saved, workspace_id=first['id'], points=2)['wish']
     rejected = override(h, changed, workspace_id=second['id'], points=3, status=409)
@@ -901,19 +999,19 @@ def test_overlapping_draft_overrides_require_reset_before_moving_modifier(h):
 @pytest.mark.parametrize('mutation', ['restore', 'undo_dates'])
 def test_restoring_override_dates_refuses_overlap_without_changing_data(h, mutation):
     if mutation == 'undo_dates':
-        h.publish(h.shift(h.workspace('Issued first week', '2026-10-01', '2026-10-08'))['workspace'])
+        fast_publish(h, fast_shift(h, fast_workspace(h, 'Issued first week', '2026-10-01', '2026-10-08'))['workspace'])
     saved = standing(h)['wish']
-    first = h.workspace('First modifier', '2026-10-01', '2026-10-20')
+    first = fast_workspace(h, 'First modifier', '2026-10-01', '2026-10-20')
     saved = override(h, saved, workspace_id=first['id'], skip=True)['wish']
     if mutation == 'restore':
         first = h.command('coordinator', 'workspace.archive', {'reason': 'Keep discarded modifier'},
-                          first['id'], first['revision'])['workspace']
+                          first['id'], first['revision'], hydrate_validation=False)['workspace']
     else:
         first = h.command('coordinator', 'workspace.resolve_overlap', {
             'choice': 'start_after', 'reason': 'Start after the issued week'},
-            first['id'], first['revision'])['workspace']
+            first['id'], first['revision'], hydrate_validation=False)['workspace']
         assert first['starts_on'] == '2026-10-08'
-    second = h.workspace('Conflicting modifier', '2026-10-01', '2026-10-08')
+    second = fast_workspace(h, 'Conflicting modifier', '2026-10-01', '2026-10-08')
     override(h, saved, workspace_id=second['id'], points=6)
     snapshots = [h.snapshot(workspace) for workspace in (first, second)]
     tables = (m.Workspace, m.StaffWish, m.WishOverride, m.ChangeSet, m.Organisation, m.Shift, m.Assignment)
@@ -937,7 +1035,7 @@ def test_standing_dates_on_leave_are_not_charged(h):
         'start': '2026-10-12T00:00:00+02:00', 'end': '2026-10-13T00:00:00+02:00',
         'private_reason': 'Synthetic annual leave'})
     standing(h, points=3)
-    workspace = h.workspace(start='2026-10-01', end='2026-11-01')
+    workspace = fast_workspace(h, start='2026-10-01', end='2026-11-01')
     assert [(wish['first_day'], wish['points']) for wish in expanded(h, workspace)] == [
         ('2026-10-05', 3), ('2026-10-19', 3), ('2026-10-26', 3)]
     usage = h.get('staff', '/api/wishes?start=2026-10-01&end=2026-11-01')['usage'][0]
@@ -977,7 +1075,7 @@ def test_recurring_creates_read_current_standing_wishes(database, request, monke
 
 @pytest.mark.parametrize('standing_count', [0, 3])
 def test_planner_reuses_manifest_wishes_and_batches_standing_reads(h, standing_count):
-    workspace = h.workspace(start='2026-10-01', end='2026-11-01')
+    workspace = fast_workspace(h, start='2026-10-01', end='2026-11-01')
     one_off = h.command('staff', 'wish.create', {'person_id': h.seed['people'][0], 'kind': 'prefer_on',
         'first_day': '2026-10-06', 'last_day': '2026-10-06'})['wish']
     for person in h.seed['people'][:standing_count]:

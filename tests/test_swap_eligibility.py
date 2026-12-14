@@ -16,8 +16,60 @@ from packages.domain.validation import evaluate
 from packages.domain import quotas, resources, validation
 from .governance_support import identity, transition
 from .test_resources_calendars import attach, calendar
-from .test_staff_swaps import accepted, fixed_clock, manual_swap_workflow, offered, ordered_clock, source_pair
+from .test_staff_swaps import _seed_ticks, accepted, fixed_clock, manual_swap_workflow, offered, ordered_clock, source_pair
 from .test_performance_budget import python_budget
+from .unit_seed import (
+    PgTemplatePool,
+    SqliteScenarioPool,
+    fast_publish,
+    fast_shift,
+    fast_workspace,
+    restore_scenario,
+)
+
+
+def _setup_swap_eligibility(harness):
+    with transaction(harness.app.state.engine, write=True) as db:
+        department = db.get(m.Department, harness.seed['department_id'])
+        department.swap_auto_prepare = department.swap_auto_publish = False
+    for role in ('coordinator', 'approver', 'staff', 'admin'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _swap_elig_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('swap-eligibility'),
+        template_path,
+        seed,
+        base_setup=_setup_swap_eligibility,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_swap_elig_sqlite_pool):
+    return _swap_elig_sqlite_pool.prepare_test()
+
+
+@pytest.fixture(scope='module')
+def _swap_elig_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_setup_swap_eligibility)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def pg(_swap_elig_pg_pool):
+    with _swap_elig_pg_pool.test_harness() as harness:
+        yield harness
 
 
 def recipient(options, person_id):
@@ -37,11 +89,38 @@ def offer_payload(h, publication_id, assignment_id, kind='exchange'):
 
 
 def publish_pair(h, workspace):
-    publication_id = h.publish(workspace)['publication_id']
+    publication_id = fast_publish(h, workspace)['publication_id']
     source = h.get('coordinator', '/api/publications/' + publication_id)['snapshot']
     ids = [next(p['id'] for shift in source['shifts'] for p in shift['participants']
                 if p['person_id'] == person_id) for person_id in h.seed['people'][:2]]
     return publication_id, *ids, source
+
+
+def _build_exchange_audience_setup(h, dirty, location_capacity):
+    proposer, blocked, eligible = h.seed['people']
+    identity(h, 'staff_two', ['staff'], blocked)
+    identity(h, 'staff_three', ['staff'], eligible)
+    evening, morning = [h.configure('assignment_types', {'name': name, 'starts_on': '2020-01-01',
+        'definition': {}})['record']['id'] for name in ('Synthetic offered evening', 'Synthetic next morning')]
+    w = fast_shift(h, fast_workspace(h), '2026-10-04T16:00:00+02:00', '2026-10-04T20:00:00+02:00', typ=evening)['workspace']
+    w = fast_shift(h, w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[blocked], typ=morning)['workspace']
+    w = fast_shift(h, w, '2026-10-05T16:00:00+02:00', '2026-10-05T20:00:00+02:00', people=[eligible])['workspace']
+    if dirty:
+        w = fast_shift(h, w, '2026-10-04T16:00:00+02:00', '2026-10-04T20:00:00+02:00', people=[blocked],
+                       location=0 if location_capacity else 1)['workspace']
+    for day in (8, 9):
+        w = fast_shift(h, w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', people=[blocked])['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        neighbour = db.scalar(select(m.Shift).where(m.Shift.workspace_id == w['id'], m.Shift.assignment_type_id == morning))
+        neighbour.locked = True  # Remains a rule target but cannot itself be offered in return.
+        if dirty:
+            peer = db.scalar(select(m.Shift).where(m.Shift.workspace_id == w['id'],
+                m.Shift.assignment_type_id == h.seed['type'], m.Shift.start == swaps.aware('2026-10-04T16:00:00+02:00')))
+            peer.locked = True
+        if location_capacity:
+            db.get(m.Location, h.seed['locations'][0]).capacity = 2
+    publication_id, first, _, _ = publish_pair(h, w)
+    return evening, morning, publication_id, first
 
 
 @pytest.mark.parametrize('rule_kind,code', [('min_rest', 'MIN_REST'),
@@ -50,29 +129,14 @@ def publish_pair(h, workspace):
     ('location_capacity', 'RESOURCE_CAPACITY')])
 def test_exchange_audience_matches_full_validation(h, monkeypatch, rule_kind, code):
     proposer, blocked, eligible = h.seed['people']
-    identity(h, 'staff_two', ['staff'], blocked)
-    identity(h, 'staff_three', ['staff'], eligible)
-    evening, morning = [h.configure('assignment_types', {'name': name, 'starts_on': '2020-01-01',
-        'definition': {}})['record']['id'] for name in ('Synthetic offered evening', 'Synthetic next morning')]
-    w = h.shift(h.workspace(), '2026-10-04T16:00:00+02:00', '2026-10-04T20:00:00+02:00', typ=evening)['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[blocked], typ=morning)['workspace']
-    w = h.shift(w, '2026-10-05T16:00:00+02:00', '2026-10-05T20:00:00+02:00', people=[eligible])['workspace']
     dirty = rule_kind in {'peer_unavailable', 'location_capacity'}
-    if dirty:
-        w = h.shift(w, '2026-10-04T16:00:00+02:00', '2026-10-04T20:00:00+02:00', people=[blocked],
-                    location=1 if rule_kind == 'peer_unavailable' else 0)['workspace']
-    for day in (8, 9):
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', people=[blocked])['workspace']
-    with transaction(h.app.state.engine, write=True) as db:
-        neighbour = db.scalar(select(m.Shift).where(m.Shift.workspace_id == w['id'], m.Shift.assignment_type_id == morning))
-        neighbour.locked = True  # Remains a rule target but cannot itself be offered in return.
-        if dirty:
-            peer = db.scalar(select(m.Shift).where(m.Shift.workspace_id == w['id'],
-                m.Shift.assignment_type_id == h.seed['type'], m.Shift.start == swaps.aware('2026-10-04T16:00:00+02:00')))
-            peer.locked = True
-        if rule_kind == 'location_capacity':
-            db.get(m.Location, h.seed['locations'][0]).capacity = 2
-    publication_id, first, _, _ = publish_pair(h, w)
+    location_capacity = rule_kind == 'location_capacity'
+    evening, morning, publication_id, first = restore_scenario(
+        h,
+        ('exchange_audience', dirty, location_capacity),
+        lambda target: _build_exchange_audience_setup(target, dirty, location_capacity),
+        clock_context=_seed_ticks,
+    )
     scope = {'person_id': blocked}
     if rule_kind == 'peer_unavailable':
         h.command('coordinator', 'availability.record', {'person_id': blocked, 'kind': 'recorded_leave',
@@ -144,9 +208,9 @@ def test_exchange_audience_matches_full_validation(h, monkeypatch, rule_kind, co
 
 def test_pair_reuses_person_rows_across_repeated_scopes_without_changing_snapshot(h, monkeypatch):
     proposer, blocked, eligible = h.seed['people']
-    w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[blocked])['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[eligible], location=1)['workspace']
+    w = fast_shift(h, fast_workspace(h))['workspace']
+    w = fast_shift(h, w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[blocked])['workspace']
+    w = fast_shift(h, w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[eligible], location=1)['workspace']
     publication_id, first, second, published = publish_pair(h, w)
     h.command('coordinator', 'availability.record', {'person_id': blocked, 'kind': 'actual_absence',
         'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
@@ -464,9 +528,9 @@ def test_received_give_away_options_recheck_single_transfer_and_do_not_disclose_
 
 def test_return_before_consent_expiry_is_ineligible_while_a_later_return_allows_the_offer(h):
     identity(h, 'staff_two', ['staff'], h.seed['people'][1])
-    w = h.shift(h.workspace(start='2026-09-19'))['workspace']
-    w = h.shift(w, '2026-09-19T08:00:00+02:00', '2026-09-19T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
+    w = fast_shift(h, fast_workspace(h, start='2026-09-19'))['workspace']
+    w = fast_shift(h, w, '2026-09-19T08:00:00+02:00', '2026-09-19T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
+    w = fast_shift(h, w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     pid, first, _, _ = publish_pair(h, w)
     row = offered(h, pid, first)
     choices = h.get('staff_two', '/api/swaps/options?swap_id=' + row['id'])['assignments']
@@ -587,9 +651,9 @@ def test_early_check_and_full_preparation_refuse_the_same_current_input(h, chang
 
 def test_return_options_keep_nearby_commitments_for_rest_without_rejecting_a_different_valid_return(h):
     identity(h, 'staff_two', ['staff'], h.seed['people'][1])
-    w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
-    w = h.shift(w, '2026-10-04T13:00:00+02:00', '2026-10-04T17:00:00+02:00', people=[h.seed['people'][1]])['workspace']
+    w = fast_shift(h, fast_workspace(h))['workspace']
+    w = fast_shift(h, w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
+    w = fast_shift(h, w, '2026-10-04T13:00:00+02:00', '2026-10-04T17:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     pid, first, _, _ = publish_pair(h, w)
     h.policy({'kind': 'min_rest', 'hours': 12})
     give = recipient(h.get('staff', '/api/swaps/options?kind=give&assignment_id=' + first
@@ -609,20 +673,30 @@ def test_return_options_keep_nearby_commitments_for_rest_without_rejecting_a_dif
     assert transition(h, row, 'prepare', 'coordinator')['validation']['valid']
 
 
-@pytest.mark.parametrize('neighbor', ['before', 'after'])
-@pytest.mark.parametrize('rest_hours', [(12,), (1, 12)])
-def test_rest_rule_scoped_to_unchanged_neighbor_still_blocks_exact_pair(h, monkeypatch, neighbor, rest_hours):
+def _build_rest_neighbor_setup(h, neighbor):
     identity(h, 'staff_two', ['staff'], h.seed['people'][1])
     typ = h.configure('assignment_types', {'name': 'Synthetic neighboring duty', 'starts_on': '2020-01-01',
                                           'definition': {}})['record']
-    w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
+    w = fast_shift(h, fast_workspace(h))['workspace']
+    w = fast_shift(h, w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     start, end = ('02:00', '06:00') if neighbor == 'before' else ('13:00', '17:00')
-    w = h.shift(w, '2026-10-04T' + start + ':00+02:00', '2026-10-04T' + end + ':00+02:00',
-                people=[h.seed['people'][1]], typ=typ['id'])['workspace']
+    w = fast_shift(h, w, '2026-10-04T' + start + ':00+02:00', '2026-10-04T' + end + ':00+02:00',
+                   people=[h.seed['people'][1]], typ=typ['id'])['workspace']
     pid, first, _, source = publish_pair(h, w)
     second = next(p['id'] for shift in source['shifts'] if shift['start'].startswith('2026-10-06')
                   for p in shift['participants'])
+    return typ, pid, first, second
+
+
+@pytest.mark.parametrize('neighbor', ['before', 'after'])
+@pytest.mark.parametrize('rest_hours', [(12,), (1, 12)])
+def test_rest_rule_scoped_to_unchanged_neighbor_still_blocks_exact_pair(h, monkeypatch, neighbor, rest_hours):
+    typ, pid, first, second = restore_scenario(
+        h,
+        ('rest_neighbor', neighbor),
+        lambda target: _build_rest_neighbor_setup(target, neighbor),
+        clock_context=_seed_ticks,
+    )
     lines = [{'id': m.uid(), 'who': {'conditions': [{'field': 'person_ids', 'values': [h.seed['people'][1]]}]},
               'where': {'conditions': [{'field': 'assignment_type_ids',
                          'values': [typ['id'] if hours == 12 else h.seed['type']]}]},
@@ -664,10 +738,10 @@ def test_next_day_rule_scoped_to_unchanged_target_is_not_hidden_by_intervening_d
     identity(h, 'staff_two', ['staff'], h.seed['people'][1])
     first_type, target_type = [h.configure('assignment_types', {'name': name, 'starts_on': '2020-01-01',
         'definition': {}})['record'] for name in ('Synthetic evening', 'Synthetic next morning')]
-    w = h.shift(h.workspace(), '2026-10-04T16:00:00+02:00', '2026-10-04T20:00:00+02:00', typ=first_type['id'])['workspace']
-    w = h.shift(w, '2026-10-04T21:00:00+02:00', '2026-10-04T23:00:00+02:00', people=[h.seed['people'][1]])['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]], typ=target_type['id'])['workspace']
-    w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
+    w = fast_shift(h, fast_workspace(h), '2026-10-04T16:00:00+02:00', '2026-10-04T20:00:00+02:00', typ=first_type['id'])['workspace']
+    w = fast_shift(h, w, '2026-10-04T21:00:00+02:00', '2026-10-04T23:00:00+02:00', people=[h.seed['people'][1]])['workspace']
+    w = fast_shift(h, w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]], typ=target_type['id'])['workspace']
+    w = fast_shift(h, w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     pid, first, _, source = publish_pair(h, w)
     second = next(p['id'] for shift in source['shifts'] if shift['start'].startswith('2026-10-06')
                   for p in shift['participants'])
@@ -682,9 +756,7 @@ def test_next_day_rule_scoped_to_unchanged_target_is_not_hidden_by_intervening_d
         'reason': 'Intervening work cannot erase a next-day restriction'}, status=422)['error']['code'] == 'SWAP_INELIGIBLE'
 
 
-@pytest.mark.parametrize('requirement,expected_code', [('capability', 'CAPABILITY_GAP'), ('supervision', 'SUPERVISION_PAIRING')])
-@pytest.mark.parametrize('kind', ['exchange', 'give'])
-def test_cover_and_other_participants_supervision_are_checked_before_offer(h, requirement, expected_code, kind):
+def _build_cover_supervision_setup(h, requirement):
     identity(h, 'staff_two', ['staff'], h.seed['people'][1])
     definition = {'requirements': [{'minimum': 1, 'capabilities': [{'capability_id': h.seed['capability'], 'minimum': 1}]}]}
     start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
@@ -696,8 +768,8 @@ def test_cover_and_other_participants_supervision_are_checked_before_offer(h, re
                   {'person_id': h.seed['people'][2], 'start': start, 'end': end, 'participation': 'trainee',
                    'supervisor_person_id': h.seed['people'][0]}]
     typ = h.configure('assignment_types', {'name': 'Synthetic swap cover', 'starts_on': '2020-01-01', 'definition': definition})['record']
-    w = h.shift(h.workspace(), typ=typ['id'], people=people)['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
+    w = fast_shift(h, fast_workspace(h), typ=typ['id'], people=people)['workspace']
+    w = fast_shift(h, w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     pid, first, _, _ = publish_pair(h, w)
     if requirement in {'capability', 'supervision'}:
         capability_id = h.seed['capability'] if requirement == 'capability' else h.seed['supervisor_capability']
@@ -705,6 +777,18 @@ def test_cover_and_other_participants_supervision_are_checked_before_offer(h, re
             for grant in db.scalars(select(m.CapabilityGrant).where(m.CapabilityGrant.person_id == h.seed['people'][1],
                     m.CapabilityGrant.capability_id == capability_id)):
                 grant.revoked = True
+    return pid, first
+
+
+@pytest.mark.parametrize('requirement,expected_code', [('capability', 'CAPABILITY_GAP'), ('supervision', 'SUPERVISION_PAIRING')])
+@pytest.mark.parametrize('kind', ['exchange', 'give'])
+def test_cover_and_other_participants_supervision_are_checked_before_offer(h, requirement, expected_code, kind):
+    pid, first = restore_scenario(
+        h,
+        ('cover_supervision', requirement),
+        lambda target: _build_cover_supervision_setup(target, requirement),
+        clock_context=_seed_ticks,
+    )
     choice = recipient(h.get('staff', '/api/swaps/options?assignment_id=' + first + '&recipient_id=' + h.seed['people'][1]
         + '&kind=' + kind), h.seed['people'][1])
     assert choice['eligible'] is False and expected_code in {f['code'] for f in choice['findings']}
@@ -722,7 +806,7 @@ def test_qualified_supervision_recipient_keeps_pairing_for_offer_and_consent(h, 
     people = [{'person_id': h.seed['people'][0], 'start': start, 'end': end, 'participation': 'supervisor'},
               {'person_id': h.seed['people'][2], 'start': start, 'end': end, 'participation': 'trainee',
                'supervisor_person_id': h.seed['people'][0]}]
-    w = h.shift(h.workspace(), typ=typ['id'], people=people)['workspace']
+    w = fast_shift(h, fast_workspace(h), typ=typ['id'], people=people)['workspace']
     return_people = [h.seed['people'][1]]
     return_typ = None
     if kind == 'exchange':
@@ -732,8 +816,8 @@ def test_qualified_supervision_recipient_keeps_pairing_for_offer_and_consent(h, 
                          {'person_id': h.seed['people'][2], 'start': '2026-10-05T08:00:00+02:00',
                           'end': '2026-10-05T12:00:00+02:00', 'participation': 'trainee',
                           'supervisor_person_id': h.seed['people'][1]}]
-    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', typ=return_typ,
-                people=return_people)['workspace']
+    w = fast_shift(h, w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', typ=return_typ,
+                   people=return_people)['workspace']
     pid, first, second, _ = publish_pair(h, w)
     trials = []
     original_evaluate = swaps.evaluate
@@ -762,8 +846,8 @@ def test_exact_pair_can_remove_single_leg_overlap_and_restore_mandatory_quota(h)
     identity(h, 'staff_two', ['staff'], h.seed['people'][1])
     h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
               'metric': 'duties', 'comparison': 'maximum', 'amount': 1}, {'person_ids': h.seed['people'][:2]})
-    w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, people=[h.seed['people'][1]], location=1)['workspace']
+    w = fast_shift(h, fast_workspace(h))['workspace']
+    w = fast_shift(h, w, people=[h.seed['people'][1]], location=1)['workspace']
     pid, first, second, _ = publish_pair(h, w)
     data = h.snapshot(w)
     next(p for shift in data['shifts'] for p in shift['participants'] if p['id'] == first)['person_id'] = h.seed['people'][1]
@@ -794,12 +878,17 @@ def test_give_away_checks_the_proposer_losing_a_mandatory_minimum(h):
     assert counts(h) == before
 
 
+def _build_duplicate_participant_setup(h):
+    identity(h, 'staff_two', ['staff'], h.seed['people'][1])
+    w = fast_shift(h, fast_workspace(h), people=h.seed['people'][:2])['workspace']
+    w = fast_shift(h, w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
+    pid, first, _, _ = publish_pair(h, w)
+    return pid, first
+
+
 @pytest.mark.parametrize('kind', ['exchange', 'give'])
 def test_swap_cannot_duplicate_an_existing_participant_in_the_offered_session(h, kind):
-    identity(h, 'staff_two', ['staff'], h.seed['people'][1])
-    w = h.shift(h.workspace(), people=h.seed['people'][:2])['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
-    pid, first, _, _ = publish_pair(h, w)
+    pid, first = restore_scenario(h, 'duplicate_participant', _build_duplicate_participant_setup, clock_context=_seed_ticks)
     choice = recipient(h.get('staff', '/api/swaps/options?assignment_id=' + first + '&recipient_id=' + h.seed['people'][1]
         + '&kind=' + kind), h.seed['people'][1])
     assert choice['eligible'] is False
@@ -936,9 +1025,9 @@ def test_options_with_ten_return_duties_per_recipient_stays_within_department_bu
 def test_options_say_why_nobody_can_take_a_duty_from_the_same_check(h):
     colleague = h.seed['people'][1]
     identity(h, 'staff_two', ['staff'], colleague)
-    w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[colleague])['workspace']
-    w = h.shift(w, '2026-10-04T13:00:00+02:00', '2026-10-04T17:00:00+02:00', people=[colleague])['workspace']
+    w = fast_shift(h, fast_workspace(h))['workspace']
+    w = fast_shift(h, w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[colleague])['workspace']
+    w = fast_shift(h, w, '2026-10-04T13:00:00+02:00', '2026-10-04T17:00:00+02:00', people=[colleague])['workspace']
     _, first, _, _ = publish_pair(h, w)
     path = '/api/swaps/options?assignment_id=' + first
     h.policy({'kind': 'min_rest', 'hours': 12})
@@ -950,14 +1039,20 @@ def test_options_say_why_nobody_can_take_a_duty_from_the_same_check(h):
     assert recipient(exchange, colleague)['eligible'] is True and exchange['no_eligible_recipients_reason'] is None
 
 
+def _build_protected_time_nobody_setup(h):
+    colleague = h.seed['people'][1]
+    identity(h, 'staff_two', ['staff'], colleague)
+    w = fast_shift(h, fast_workspace(h))['workspace']
+    w = fast_shift(h, w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[colleague])['workspace']
+    _, first, _, _ = publish_pair(h, w)
+    h.policy({'kind': 'restriction', 'weekdays': [6], 'start_time': '08:00', 'end_time': '12:00'}, {'person_id': colleague})
+    return first
+
+
 @pytest.mark.parametrize('kind', ['exchange', 'give'])
 def test_the_reason_nobody_can_take_a_duty_never_names_a_colleagues_protected_time(h, kind):
     colleague = h.seed['people'][1]
-    identity(h, 'staff_two', ['staff'], colleague)
-    w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[colleague])['workspace']
-    _, first, _, _ = publish_pair(h, w)
-    h.policy({'kind': 'restriction', 'weekdays': [6], 'start_time': '08:00', 'end_time': '12:00'}, {'person_id': colleague})
+    first = restore_scenario(h, 'protected_time_nobody', _build_protected_time_nobody_setup, clock_context=_seed_ticks)
     options = h.get('staff', '/api/swaps/options?assignment_id=' + first + '&kind=' + kind)
     assert recipient(options, colleague)['message'] == 'This colleague is not free at that time.'
     assert_private_time_hidden(options)

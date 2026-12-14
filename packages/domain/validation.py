@@ -42,7 +42,8 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 60: combine baseline safety with error-level findings for mandatory session supervision spread.
 # 61: also bind complete quota catalogues, overlaid bounds, and distinct scoped cover lines.
 # 62: check drafts against their captured booked places and services until Refresh.
-ENGINE_VERSION = "manual-core-63"
+# 63-hf2: invalidate checks for workload proration zero/unknown resolution and canonical rule-source citations.
+ENGINE_VERSION = "manual-core-63-hf2"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

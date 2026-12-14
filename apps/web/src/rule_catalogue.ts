@@ -65,6 +65,8 @@ export type Options={parts:string[];openTag:(tag:Row)=>void;navigate:(view:strin
   /** Existing dated exception requests and their independent approval. */exceptions?:()=>void;
   staffing?:()=>void;
   /** Shared full rule detail, including source and history. */openRule?:(rule:Row)=>void;
+  /** Resolve a policy UUID or scheduling-fact UUID to its canonical rule/line or person-fact destination. */
+  resolveSource?:(id:string,opts?:{lineId?:string;personId?:string})=>Promise<boolean>;
   /** One row of a rule: a catalogue rule's line, or an older rule's person row. */openLine?:(ruleId:string,at:{lineId?:string;personId?:string})=>void;
   /** "In <draft>": how the rule in force fares in a draft being planned (app.ts draftHealth). */inDraft?:(rule:Row)=>HTMLElement;
   source?:{workspace:string};
@@ -505,7 +507,10 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
   learnLive(data);
   const entry=o.parts[0]&&data.entries.find(e=>e.id===o.parts[0]);
   if(entry){rulePage(ctx,target,data,entry,o,canEdit,redraw);return;}
-  if(o.parts[0]){target.append(note('This rule is not available. Choose one from Rules.','warning'));return;}
+  if(o.parts[0]){
+    if(o.resolveSource&&await o.resolveSource(o.parts[0],{lineId:o.parts[1]}))return;
+    target.append(note('This rule is not available. Choose one from Rules.','warning'));return;
+  }
   // The Rules list by question A–F reads the server's department projection. If that read fails the page still lists
   // and edits the rules, grouped by family, under the shared failure note with Retry.
   // maintenance: Retry asks the server again itself, once (readAfresh: never a held read), and redraws the list in place. It
@@ -850,7 +855,8 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   if(o.parts[1]){  // An exact source link never substitutes another current line.
     // SW3-B-15: a new line picked from the Rules list (+ New line in <rule>) arrives unsaved (pendingLines), not in the draft.
     if(draft.lines.some(line=>line.id===o.parts[1])||pendingLines.get(e.id)?.id===o.parts[1])panel.open(o.parts[1]);
-    else target.append(note('This line is not available in the current rule. Choose one from the list.','warning'));
+    else {const box=note('This line is no longer in the current revision of this rule. Review History or choose a current line from the list.','warning');
+      box.append(' ',button('View history',()=>historyDialog(ctx,e,names),'link-button'));target.append(box);}
   }
   function leadsNote(n:number){const box=note(`${plural(n,'duty type')} still ${n===1?'sets its':'set their'} own team lead. `,'info');
     box.append(button('Convert into this rule…',()=>convertLeads(e,names,refresh),'',{class:'link-button'}));return box;}

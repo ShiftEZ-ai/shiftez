@@ -567,9 +567,10 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // every condition the resolver applies (a restriction's days, hours, window around leave) reads here.
     const dayWords=whenWords(e,l,settingsOf(e)),when:Child[]=[dayWords!==everyDay?dayWords:'',l.starts_on||l.ends_on?validNode(l):''].filter(Boolean);
     // Reach only when it is not a plain count: No one, Starts later, Ended.
+    const slotKinds=Object.keys(l.numbers||{}).filter(k=>k!=='apply').map(k=>k==='min'?'Minimum':k==='max'?'Maximum':k==='target'?'Target':k).join(' / ');
     return el('li',{class:'rt-ln'+(state?' rc-changed':''),'data-line':l.id},
       canEdit?box(`Select line ${n+1} of ${e.name}`,['l:'+l.id],!editable(e)):el('span',{}),
-      el('span',{class:'rt-n','aria-label':`Line ${n+1}`},String(n+1)),
+      el('span',{class:'rt-n','aria-label':`${e.name} · Line ${n+1}${slotKinds?` (${slotKinds})`:''}`},String(n+1)),
       el('span',{class:'rt-ln-who'},pills(ctx,l.who,names,'Everyone',openTag,'Who',2,marks)),
       el('span',{class:'rt-ln-what'},el('span',{class:'rt-ln-when'},...when.flatMap((w,i)=>i?[' · ',w]:[w])),el('span',{class:'rt-ln-num'},...lock,num,tail),
         el('span',{class:'rt-ln-flags'},state?badge(state,'info'):'',ov.some(o=>o.winner==null)?badge('⚠ Overlaps','warn'):'',days!==null&&days>=0&&days<=RULE_ENDING_DAYS?badge(`⚠ Ends in ${plural(days,'day')}`,'warn'):'',
@@ -617,8 +618,18 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // Older-kind proposals after the catalogue's groups, in a section of their own with no heading: each row names its kind.
     const olders=olderShown(older,tree(),searching()?.name);
     if(olders.length)sections.push(el('section',{class:'rt-q'},el('ul',{class:'rt-list','aria-label':plural(olders.length,'older rule')+' waiting for approval'},...olders.map(olderItem))));
+    // Active non-catalogue rules (e.g. legacy / combined rules still in force) are shown inline and searchable on Rules.
+    const kept=captured?[]:keptRules(ctx);
+    const q=searching();
+    const keptVisible=tree()?[]:kept.filter(p=>!q||q.name(labelOf(p))||q.name(olderEffect(ctx,p)));
+    if(keptVisible.length){
+      const keptHead='rt-q-other-in-force';
+      sections.push(el('section',{class:'rt-q','aria-labelledby':keptHead},
+        el('div',{class:'rt-qhead'},el('span',{}),el('h3',{id:keptHead},'Also in force (not in catalogue)'),el('span',{class:'dt-group-count'},String(keptVisible.length))),
+        el('ul',{class:'rt-list','aria-label':plural(keptVisible.length,'other rule')+' in force'},...keptVisible.map(keptItem))));
+    }
     const n=rows.reduce((a,x)=>a+x.lines.length,0);
-    const listed=all.filter(current).length+olderShown(older,tree()).length,shownCount=rows.length+olders.length;
+    const listed=all.filter(current).length+olderShown(older,tree()).length+(tree()?0:kept.length),shownCount=rows.length+olders.length+keptVisible.length;
     count.textContent=(shownCount===listed?plural(listed,'rule'):`${shownCount} of ${listed} rules`)+(s.q?` · ${plural(n,'line')}`:'')
       +(sourceLabel?` · ${sourceLabel}`:'');toolbar.shown(shownCount,listed,['rule','rules']);
     const filtered=!!s.q.trim()||!!normalSearch(s.search_options)?.reference||Object.values(s.filters).some(v=>v.length)||!!s.conditions;
@@ -627,6 +638,14 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       :v2&&!filtered?empty('No rules in use',canEdit?'Add rule starts one, from its first line. Filter shows empty types and ended lines.':'No rule applies yet. Filter shows empty types and ended lines.',null,'rules')
       :empty(all.length?'No matching rules':'No rules',all.length?searchWords(s.search_options)||'Clear the search or a filter.':'',null,'search'));
     selectionShown();
+  }
+  function keptItem(p:Row):HTMLElement{
+    const run=()=>o.openRule?.(p);
+    const title=el('div',{class:'rt-title'},button(labelOf(p),run,'',{class:'link-button rt-rule-link'}),
+      levelBadge(String(p.effective_severity??p.definition?.severity??'mandatory'),p.severity_reason),
+      badge('In force · non-catalogue','neutral','rt-older'));
+    return marks.stamp(el('li',{class:'rt-item','data-kept-rule':p.id},el('div',{class:'rt-row'},el('span',{}),el('span',{}),el('span',{}),
+      el('div',{class:'rt-main'},title,el('div',{class:'rt-meta'},olderEffect(ctx,p))))));
   }
   /** An older-kind proposal: its name opens the decision panel Other pending rules' Review opens (check, Activate,
    *  Decline), with the same permissions; one who cannot check reads its rule sheet, as that panel's name link does. */

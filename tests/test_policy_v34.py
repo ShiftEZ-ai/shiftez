@@ -750,7 +750,7 @@ class ImporterV34Tests(unittest.TestCase):
                 runner_jobs.remove('browser-coverage')
                 limits = {
                     'unit': "${{ github.event_name == 'pull_request' && 12 || 36 }}",
-                    'browser': "${{ github.event_name == 'pull_request' && 3 || 56 }}",
+                    'browser': "${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 3 || 26 }}",
                 }
                 for shard, limit in limits.items():
                     self.assertEqual(jobs[shard]['strategy'].get('max-parallel'), limit)
@@ -856,7 +856,7 @@ class ImporterV34Tests(unittest.TestCase):
                                  "${{ needs.checks.outputs.pr_unit_only == 'true' }}")
                 limits = {
                     'unit': "${{ github.event_name == 'pull_request' && 12 || 36 }}",
-                    'browser': "${{ github.event_name == 'pull_request' && 3 || 56 }}",
+                    'browser': "${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 3 || 26 }}",
                 }
                 for shard, limit in limits.items():
                     self.assertEqual(jobs[shard].get('uses'), './.github/workflows/ci-tests.yml')

@@ -1,7 +1,7 @@
 /** People › a person › Quotas & offers: the person's own workload quotas,
  *  personal targets and overtime offers are data on the person, not copies of a rule. Each change is a proposal another
  *  person approves (person.workload.* / person.overtime.*), audited, with Undo; the server resolves what applies. */
-import {el,button,confirmAction,field,formDialog,area,notify,select,multiPick,check,labelOf,statusBadge,formatDate,type Child,CAPABILITY} from './dom.js';
+import {el,button,confirmAction,field,formDialog,area,notify,select,multiPick,check,labelOf,statusBadge,formatDate,weekdayNames,type Child,CAPABILITY} from './dom.js';
 import {coverConfirmation} from './configuration_impact.js';
 import {get,command,WITHDRAWN} from './api.js';
 import {QUOTA_AMOUNT_MAX,RULE_CATALOGUE,RULE_CATALOGUE_V2,type RuleCatalogueEntry,type RuleLine} from './generated.js';
@@ -40,12 +40,18 @@ export async function personFacts(ctx:Context,p:Row,target:HTMLElement,redraw:()
     const over=goal?.period==='custom'?validText({...l,starts_on:goal.starts_on,ends_on:goal.ends_on}):goal?.period==='rolling'?`over the last ${goal.period_days} days`
       :goal?`over ${GOAL_PERIODS.find(x=>x.value===goal.period)?.label||goal.period||'this rota'}`:'';
     return numbersText(l,inherited(l),undefined,[measureText(l).toLowerCase()||GOAL_METRICS.find(x=>x.value===goal?.metric)?.label||String(goal?.metric||''),periodText(l)||over].filter(Boolean).join(' '))+(f.kind==='target'?' (personal target)':'');};
+  const PRORATION_BASIS_LABELS:Record<string,string>={department_days:'Department days',rotation_weekdays:'Rotation weekdays',countable_session_days:'Countable session days',eligible_duty_days:'Eligible duty days'};
+  const prorationDetail=(l:RuleLine)=>{const bq=l.settings?.block_quota as Row|undefined;if(!bq)return '';
+    const parts:string[]=[];
+    if(bq.proration_basis&&bq.proration_basis!=='department_days')parts.push(`Proration: ${PRORATION_BASIS_LABELS[String(bq.proration_basis)]||String(bq.proration_basis)}`);
+    if(Array.isArray(bq.proration_weekdays)&&bq.proration_weekdays.length)parts.push(`Proration weekdays: ${weekdayNames(bq.proration_weekdays.map(Number))}`);
+    return parts.join(' · ');};
   const detail=(f:Row)=>{const l=f.data.line as RuleLine;
     const limits=(l.settings?.allocation_overtime?.required_policy_ids||[]) as string[];
     return [f.kind==='overtime_offer'?(l.numbers.apply?.level?levelWords(l.numbers.apply.level):'Strength from the rule'):'',
       f.kind==='overtime_offer'&&!f.request_id&&l.settings?.allocation_overtime?.volunteer_required?'Only when they volunteer':'',
       l.who?.conditions.length?`When ${treeText(l.who,names,'')}`:'',f.kind!=='overtime_offer'&&l.where?.conditions.length?treeText(l.where,names,''):'',
-      f.kind!=='overtime_offer'?daysText(l):'',limits.length?`Needs ${limits.map(id=>labelOf(ctx.catalogues.policies?.find(r=>r.id===id))||'a required limit').join(', ')}`:'',
+      f.kind!=='overtime_offer'?daysText(l):'',f.kind!=='overtime_offer'?prorationDetail(l):'',limits.length?`Needs ${limits.map(id=>labelOf(ctx.catalogues.policies?.find(r=>r.id===id))||'a required limit').join(', ')}`:'',
       f.kind==='overtime_offer'&&f.status==='active'&&f.on!==false&&!effective(f)?'Not effective today: review its dates, conditions and required limits.':'',
       ...((f.counting_attention||[]) as {counting_end:string;validity_end:string|null}[]).map(a=>'⚠ '+countingEndText(a)),l.note,f.reason].filter(Boolean).join(' · ');};
   const when=(f:Row)=>el('span',{},validText(f.data.line));

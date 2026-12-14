@@ -1,7 +1,8 @@
-import {el,badge,icon,button,type IconName,emptyLine,unavailableNote,departmentToday} from './dom.js';import {openFiltered} from './table_view.js';
+import {CAPABILITY,el,badge,icon,button,closeDialog,type IconName,emptyLine,unavailableNote,departmentToday} from './dom.js';import {openFiltered} from './table_view.js';
 import {closeDock} from './side_panel.js';
+import {closePicker,selectEmptyState} from './picker.js';
 import {TERMS} from './terms.js';
-import {purposeOf} from './config_kinds.js';
+import {CONFIG_KINDS,purposeOf} from './config_kinds.js';
 import type {Context} from './forms.js';
 import {seriesGroups} from './recurring_sessions.js';
 import {moreWords} from './dom.js';  // the one "+N" and its words (UX › controls S9)
@@ -68,16 +69,58 @@ export function missingSetupWords(ctx:Context):string{
   return step?`No ${step.unit} yet`:'';
 }
 
+type SetupDestination={unit:string;go?:()=>void;goLabel:string;adminText:string};
+const PROGRAMME_KINDS=new Set(['programmes','cohorts','rotation_types']);
+function setupDestination(ctx:Context,kind:string,always=false):SetupDestination|null{
+  const open=ctx.setup;if(!open||(!always&&!none(ctx,kind)))return null;
+  const step=setupSteps(ctx,open,null).find(s=>s.kind===kind);
+  if(step)return {unit:step.unit,go:step.go,goLabel:step.goLabel,adminText:'An admin sets these up in Configuration.'};
+  const spec=CONFIG_KINDS[kind];if(!spec)return null;
+  const unit=kind==='capabilities'?'skills':spec.label.toLowerCase();
+  if(spec.group){
+    const can=!open.can||open.can(kind);
+    return {unit,go:can?()=>open.catalogue(kind):undefined,goLabel:`Open ${spec.label}`,adminText:'An admin sets these up in Configuration.'};
+  }
+  if(PROGRAMME_KINDS.has(kind)){
+    const can=ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.PROGRAMME_LEAD);
+    return {unit,go:can?()=>open.page('programmes'):undefined,goLabel:'Open Programmes',adminText:'A programme lead or admin sets these up in Programmes.'};
+  }
+  return null;
+}
+function closeAndGo(node:HTMLElement,go:()=>void){
+  const d=node.closest<HTMLDialogElement>('dialog'),inDock=!!node.closest('.dock-panel');
+  closePicker();
+  if(d)closeDialog(d);
+  if(inDock)closeDock();
+  go();
+}
+
 /** A form choice with nothing to choose from yet (no location types, duty types, locations, services…): said under the
  *  field, with the setup step that adds them for someone who may, or who does it. Words and destination come from
- *  setupSteps (one place). `prefix` explains why the prerequisite is required when shown away from its own field. */
+ *  setupSteps / CONFIG_KINDS (one place). `prefix` explains why the prerequisite is required when shown away from its own field. */
 export function missingSetup(ctx:Context,kind:string,prefix=''):HTMLElement|null{
-  const open=ctx.setup;if(!open||!none(ctx,kind))return null;
-  const step=setupSteps(ctx,open,null).find(s=>s.kind===kind);if(!step)return null;
-  const node=el('p',{class:'hint missing-setup',role:'status'},`${prefix?prefix+' ':''}No ${step.unit} yet. `);
+  const dest=setupDestination(ctx,kind);if(!dest)return null;
+  const node=el('p',{class:'hint missing-setup',role:'status'},`${prefix?prefix+' ':''}No ${dest.unit} yet. `);
   // The form cannot be saved without this choice, so going to set it up closes the form instead of leaving it behind.
-  node.append(step.go?button(step.goLabel,()=>{const d=node.closest('dialog');d?.close();d?.remove();if(node.closest('.dock-panel'))closeDock();step.go!();},'link-button')
-    :'An admin sets these up in Configuration.');
+  node.append(dest.go?button(dest.goLabel,()=>closeAndGo(node,dest.go!),'link-button'):dest.adminText);
+  return node;
+}
+
+/** Next step shown inside an open picker when empty (replacing "Nothing to choose yet"), permission-gated and closing
+ *  any enclosing picker, dialog or docked panel cleanly on navigation. */
+export function pickerEmpty(ctx:Context,kind:string,o:{lead?:string;always?:boolean;actionLabel?:string}={}):HTMLElement|null{
+  const dest=setupDestination(ctx,kind,o.always);if(!dest)return null;
+  const node=el('p',{class:'picker-empty'},`${o.lead??`No ${dest.unit} yet.`} `);
+  node.append(dest.go?button(o.actionLabel||dest.goLabel,()=>closeAndGo(node,dest.go!),'link-button'):dest.adminText);
+  return node;
+}
+
+/** Wire a select picker's empty-list next step (and optionally append the matching setup line under the field). */
+export function attachEmptySetup(ctx:Context,field:{wrap:HTMLElement;input:HTMLSelectElement},kind:string,prefix='',below=true):HTMLElement|null{
+  selectEmptyState(field.input,()=>pickerEmpty(ctx,kind));
+  if(!below)return null;
+  const node=missingSetup(ctx,kind,prefix);
+  if(node)field.wrap.append(node);
   return node;
 }
 

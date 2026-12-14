@@ -93,8 +93,9 @@ export interface WeekHooks {
   create?:string;
   /** Read-only grids (published rotas): clicking opens this instead of the planner panels. */
   open?:(shift:Row)=>void;
-  /** The empty state's next step: `create`'s action (Add session, New rota) and clearing the filters (scheduleEmpty). */
+  /** The empty state's next step: `create`'s action (Add session, New rota), adding recurring sessions, and clearing filters (scheduleEmpty). */
   onCreate?:()=>void;
+  onAddRecurring?:()=>void;
   onShowAll?:()=>void;
   /** A staff sign-in with no linked staff profile: an empty view says why personal duties are missing (UNLINKED_STAFF). */
   unlinked?:boolean;

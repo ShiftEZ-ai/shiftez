@@ -2,6 +2,7 @@ import {WEEKDAYS,WEEKEND_DAYS,weekOrder,el,field,area,select,multiPick,button,ic
 import {dateValue} from './date_picker.js';
 import {entryChoices} from './date_sets.js';
 import {withUnavailableEntries} from './conditions.js';
+import {attachEmptySetup} from './setup_guide.js';
 import type {Context} from './forms.js';
 import type {Row} from './types.js';
 import type {DateSetCalendarRule,OpeningWindow,OperatingCalendarDefinition,ResourceRequirement} from './generated.js';
@@ -58,6 +59,7 @@ export function operatingCalendarFields(ctx:Context,row?:Row){
   const changed=()=>rules.dispatchEvent(new Event('change',{bubbles:true}));
   function addRule(value?:DateSetCalendarRule){
     const set=select('Date set',sets.map(r=>({value:r.id,label:labelOf(r)+(r.active===false?' · not in use':'')})),value?.date_set_id||'');
+    attachEmptySetup(ctx,set,'date_sets','',false);
     const setName=()=>{const r=sets.find(x=>x.id===set.input.value);return r?labelOf(r):'a date set';};
     // The entries of the chosen set: the shared picker, none chosen means all (the same words as the rule builder).
     const entryBox=el('div',{class:'span-2'});let chosen:string[]=[];
@@ -108,6 +110,7 @@ export function resourceRequirementsBuilder(ctx:Context,initial:ResourceRequirem
   function add(value?:ResourceRequirement){
     if(reads.length>=24)return;
     const pool=select('Resource pool',(ctx.catalogues.resource_pools||[]).map(r=>({value:r.id,label:labelOf(r)+(r.active===false?' · inactive':'')})),value?.resource_pool_id||'');
+    attachEmptySetup(ctx,pool,'resource_pools','',false);
     const units=field('Required resource units','number',value?.units||1,{min:1,max:1000,required:true});
     const start=field('Start after session begins - minutes','number',value?.from_minute||0,{min:0,max:2160,required:true});
     const end=field('End after session begins - minutes','number',value?.to_minute??'',{min:1,max:2160,placeholder:'Session end'});

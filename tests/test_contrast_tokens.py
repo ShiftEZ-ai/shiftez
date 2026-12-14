@@ -338,9 +338,9 @@ def test_every_meaningful_text_token_pair_meets_4_5_to_1_in_both_themes():
             if ratio < 4.5:
                 failures.append(f'{theme_name}: {fg_tok} on {bg_tok} = {ratio:.2f} < 4.50')
 
-        # Selection bar hover surface: rgba(127, 127, 127, .28) over --ink
+        # Selection bar hover surface: --sel-hover over --ink
         ink_bg = _resolve_color('var(--ink)', tokens)
-        sel_hover_bg = _resolve_color('rgba(127,127,127,.28)', tokens, host_rgb=ink_bg)
+        sel_hover_bg = _resolve_color('var(--sel-hover)', tokens, host_rgb=ink_bg)
         for fg_tok in ('--bg', '--muted-inverse', '--err-line'):
             fg = _resolve_color(f'var({fg_tok})', tokens, host_rgb=sel_hover_bg)
             ratio = _contrast_ratio(fg, sel_hover_bg)

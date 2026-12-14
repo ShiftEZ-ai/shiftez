@@ -49,11 +49,14 @@
   /* The one person pill and its team (D78): every surface reads these, none sets its own.
      24 px is the WCAG 2.2 SC 2.5.8 target; a 20 px compact pill keeps a 24 px pitch with the 4 px gap. */
   --pill-h:24px;--pill-h-compact:20px;--pill-gap:4px;--pill-pad:4px;--pill-r:5px;--pill-fs:11.5px;--team-indent:8px;
-  --sh-sm:0 1px 2px rgba(15,23,42,.06);--sh-md:0 8px 24px rgba(15,23,42,.10);--sh-lg:0 20px 50px rgba(15,23,42,.22);
+  --sh-sm:0 1px 2px rgba(15,23,42,.06);--sh-md:0 8px 24px rgba(15,23,42,.10);--sh-lg:0 20px 50px rgba(15,23,42,.22);--sh-knob:0 1px 2px rgb(0 0 0/.3);--sh-emblem:0 0 0 1px rgb(0 0 0/.08);
   --nav-w:248px;--rail-w:64px;--top-h:52px;
   --ease:cubic-bezier(.2,.8,.2,1);
   /* Shared values across themes, plus the light switch knob (dark overrides --knob below for >= 3:1 on --accent). */
   --knob:#FFFFFF;--print-bg:#FFFFFF;--print-wkend:#F1F3F6;--print-line:#CCCCCC;--print-line-2:#AAAAAA;--preview-dark:#131517;
+  --toast-close-hover:rgba(127,127,127,.18);--toast-action-hover:rgba(127,127,127,.15);--sel-hover:rgba(127,127,127,.28);--armed-bar:rgba(255,255,255,.7);
+  --export-hatch:rgb(0 0 0/.18);--export-hatch-cross:rgb(0 0 0/.16);--export-hatch-dot:rgb(0 0 0/.25);
+  --icon-bg-light:#FFFFFF;--icon-bg-accent:#0F7B6C;--icon-bg-dark:#16191B;
   --redact-a:#64748B;--redact-b:#475569;--redact-label:#334155;--redact-ink:#FFFFFF;
 }
 :root[data-theme=dark],.splash-mini.dark{
@@ -662,7 +665,7 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
 :is(.form-grid,.switch-group)>.checkbox{flex-direction:row-reverse;justify-content:space-between;align-items:center;gap:12px;padding:7px 12px;min-height:38px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);font-weight:500;line-height:1.35}
 :is(.form-grid,.switch-group)>.checkbox .hint{font-weight:400}
 :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch){appearance:none;-webkit-appearance:none;position:relative;width:34px;height:20px;margin:0;border-radius:999px;background:var(--control-line);cursor:pointer;transition:background .15s}
-:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch)::after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--knob);box-shadow:0 1px 2px rgb(0 0 0/.3);transition:transform .15s}
+:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch)::after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--knob);box-shadow:var(--sh-knob);transition:transform .15s}
 :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):checked{background:var(--accent)}
 :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):checked::after{transform:translateX(14px)}
 :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -2727,12 +2730,12 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .toast.working>.spinner{width:14px;height:14px;border-color:color-mix(in srgb,currentColor 30%,transparent);border-top-color:currentColor}
 .toast[hidden]{display:none}
 .toast{display:flex;align-items:center;gap:10px}.toast>span{flex:1 1 auto;min-width:0}
-.toast .toast-close{width:24px;height:24px;min-height:24px;flex:none;color:inherit;background:none;border:0}.toast .toast-close:hover,.toast .toast-close:focus-visible{background:rgba(127,127,127,.18)}
+.toast .toast-close{width:24px;height:24px;min-height:24px;flex:none;color:inherit;background:none;border:0}.toast .toast-close:hover,.toast .toast-close:focus-visible{background:var(--toast-close-hover)}
 .toast :is(.toast-close,.toast-action):focus-visible{outline:2px solid currentColor;outline-offset:1px}
 .toast-action+.toast-close{margin-left:-4px}
 @media(max-width:720px){#toast-tray{right:12px;bottom:12px;width:calc(100% - 24px)}}
 .toast-action{background:none;border:0;min-height:28px;padding:4px 10px;margin-left:auto;font:600 13px var(--font);color:inherit;text-decoration:underline;cursor:pointer;border-radius:var(--r-sm)}
-.toast-action:hover{background:rgba(127,127,127,.15)}
+.toast-action:hover{background:var(--toast-action-hover)}
 .health-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
 .health-list li{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
 .health-list small{display:block;margin-top:2px;line-height:1.4}
@@ -3118,7 +3121,7 @@ details>summary{padding:6px 0}
    for the 4 seconds it waits for the second click. The bar is a background layer, so tooltips (::after) still work. */
 /* Red at once: no fade from the control's own colours (the shared button transition), so the first press reads armed. */
 .armed{transition:none;background-color:var(--err-solid)!important;border-color:var(--err-solid)!important;color:var(--on-err)!important;
-  background-image:linear-gradient(rgba(255,255,255,.7),rgba(255,255,255,.7))!important;background-repeat:no-repeat!important;background-position:left bottom!important;
+  background-image:linear-gradient(var(--armed-bar),var(--armed-bar))!important;background-repeat:no-repeat!important;background-position:left bottom!important;
   animation:armed-countdown 4s linear forwards}
 @keyframes armed-countdown{from{background-size:100% 3px}to{background-size:0 3px}}
 .armed .icon{color:inherit}
@@ -4627,7 +4630,7 @@ tr.is-explained>td{background:var(--accent-soft)}
 .sel-sep{width:1px;align-self:stretch;margin:4px;background:currentColor;opacity:.2;flex:none}
 .sel-act,.sel-clear{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 10px;border:0;border-radius:var(--r);background:transparent;color:inherit;font:inherit;font-size:13px;font-weight:550;white-space:nowrap;cursor:pointer;flex:none}
 .sel-act .icon,.sel-clear .icon{width:16px;height:16px}
-.sel-act:hover,.sel-act:focus-visible,.sel-clear:hover,.sel-clear:focus-visible,.sel-act.is-open{background:rgba(127,127,127,.28)}
+.sel-act:hover,.sel-act:focus-visible,.sel-clear:hover,.sel-clear:focus-visible,.sel-act.is-open{background:var(--sel-hover)}
 .sel-act.is-open{color:inherit;outline:0}
 .sel-act:focus-visible,.sel-clear:focus-visible{outline:2px solid currentColor;outline-offset:1px}
 .sel-act.primary{background:var(--accent);color:var(--accent-ink)}
@@ -5601,12 +5604,12 @@ button.tl-ag-item{cursor:pointer}
 /* Greyscale keeps duty types apart: each hue a pattern as well as a grey (colour is never the only signal). */
 .export-doc.grey .export-page{filter:grayscale(1)}
 .export-doc.grey [class*="duty-"]:not(.wk-rowhead,.wk-group-head,.sp-cell){background-repeat:repeat}
-.export-doc.grey :is(.duty-sky,.duty-blue):not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(45deg,rgb(0 0 0/.18) 0 1px,transparent 1px 5px)}
-.export-doc.grey .duty-violet:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:radial-gradient(rgb(0 0 0/.25) .8px,transparent 1.2px);background-size:4px 4px}
-.export-doc.grey .duty-amber:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(0deg,rgb(0 0 0/.18) 0 1px,transparent 1px 4px)}
-.export-doc.grey .duty-coral:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(45deg,rgb(0 0 0/.16) 0 1px,transparent 1px 6px),repeating-linear-gradient(-45deg,rgb(0 0 0/.16) 0 1px,transparent 1px 6px)}
-.export-doc.grey .duty-indigo:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(90deg,rgb(0 0 0/.18) 0 1px,transparent 1px 4px)}
-.export-doc.grey .duty-pink:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(-45deg,rgb(0 0 0/.18) 0 1px,transparent 1px 5px)}
+.export-doc.grey :is(.duty-sky,.duty-blue):not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(45deg,var(--export-hatch) 0 1px,transparent 1px 5px)}
+.export-doc.grey .duty-violet:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:radial-gradient(var(--export-hatch-dot) .8px,transparent 1.2px);background-size:4px 4px}
+.export-doc.grey .duty-amber:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(0deg,var(--export-hatch) 0 1px,transparent 1px 4px)}
+.export-doc.grey .duty-coral:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(45deg,var(--export-hatch-cross) 0 1px,transparent 1px 6px),repeating-linear-gradient(-45deg,var(--export-hatch-cross) 0 1px,transparent 1px 6px)}
+.export-doc.grey .duty-indigo:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(90deg,var(--export-hatch) 0 1px,transparent 1px 4px)}
+.export-doc.grey .duty-pink:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(-45deg,var(--export-hatch) 0 1px,transparent 1px 5px)}
 /* As print lays it out: no scroll boxes or sticky parts, grids at the page's width, names in full. */
 .export-body{flex:none}
 .export-body .wk-grid{min-width:0}
@@ -6553,7 +6556,7 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .icon-previews{display:flex;flex-wrap:wrap;gap:22px;align-items:flex-end;padding:14px 16px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--subtle)}
 .icon-previews figure{margin:0;display:flex;flex-direction:column;align-items:center;gap:4px;font-size:12px;color:var(--muted)}
 .icon-previews figure b{font-weight:500;color:var(--ink);font-size:12px;font-family:system-ui,-apple-system,sans-serif}
-.ic{display:grid;place-items:center;overflow:hidden;background:var(--emblem-bg);box-shadow:0 0 0 1px rgb(0 0 0/.08)}
+.ic{display:grid;place-items:center;overflow:hidden;background:var(--emblem-bg);box-shadow:var(--sh-emblem)}
 .ic img{width:100%;height:100%;object-fit:cover}
 .ic.ios{width:60px;height:60px;border-radius:14px}
 .ic.and{width:56px;height:56px;border-radius:50%}

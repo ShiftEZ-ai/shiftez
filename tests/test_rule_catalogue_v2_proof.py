@@ -114,6 +114,40 @@ def converted(data):
     return after_snapshot(data, plan), plan
 
 
+def test_draft_comparison_encodes_each_shared_registry_once_and_preserves_copy_links(monkeypatch):
+    from packages.domain import rule_migration_proof as proof
+
+    size = 500
+    registry = {uid(i): {'line': i} for i in range(size)}
+    cap = source(1, {'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
+    copies = [{**cap, 'template_line': {'id': key}, '_catalogue_sources': registry} for key in registry]
+    before = {'policies': [*copies, copies[0]]}
+    after = copy.deepcopy(before)
+    after['policies'].reverse()
+    original = copy.deepcopy(before)
+    encode = proof.encoded
+    serialized = 0
+
+    def measure(value):
+        nonlocal serialized
+        if isinstance(value, dict):
+            serialized += len(value.get('_catalogue_sources', ()))
+            if uid(0) in value:
+                serialized += len(value)
+        return encode(value)
+
+    monkeypatch.setattr(proof, 'encoded', measure)
+    assert proof.same_expanded(before, after)
+    assert serialized == 2 * size
+    assert before == original
+    after['policies'].pop()
+    assert not proof.same_expanded(before, after)
+    other = {**registry, uid(0): {'line': size}}
+    a, b = copies[:2]
+    assert not proof.same_expanded({'policies': [a, {**b, '_catalogue_sources': other}]},
+                                   {'policies': [{**a, '_catalogue_sources': other}, b]})
+
+
 def test_full_comparison_keeps_duplicate_findings_and_all_identity_details():
     finding = {'code': 'QUOTA_BELOW_TARGET', 'message': 'Full message', 'rule_id': uid(1), 'detail': {'line': 1, 'slot': 'target', 'rule_strength': 'high'}}
     assert not comparison([finding, finding], [finding], multiset=True)['equal']

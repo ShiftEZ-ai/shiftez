@@ -4,8 +4,8 @@ import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
 import {ApiError,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,type Undone} from './api.js';
-import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm} from './date_picker.js';
-import {busy,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT} from './loading.js';
+import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm,lastIncludedDate} from './date_picker.js';
+import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
 import {recordError,unisolated} from './feedback_context.js';
 import {BULK_COLLECTIONS,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS} from './generated.js';
@@ -881,6 +881,10 @@ export function relabel(b:HTMLElement,text:string){const l=b.querySelector('.lab
 /** A button's attributes. A disabled button always says why: `disabled` needs `why`, the type
  *  refuses one without it (tests/test_web_rules_review_shared.py). Later changes go through `disabledWhy`. */
 export type ButtonAttrs=Record<string,unknown>&({disabled?:undefined;why?:undefined}|{disabled:boolean;why:string});
+const heldAfterPress=new WeakMap<HTMLButtonElement,()=>boolean>();
+/** A button its view keeps disabled while `blocked()` (Approve beside a fresh-check gate): the end of a press asks
+ *  again instead of enabling it, so a hold the view set while the press ran is kept. */
+export const holdAfterPress=<T extends HTMLButtonElement>(b:T,blocked:()=>boolean):T=>{heldAfterPress.set(b,blocked);return b;};
 export function button(label: string, action: () => unknown | Promise<unknown>, kind = 'secondary', attrs: ButtonAttrs = {}) {
   const {disabled,why,...rest}=attrs as Record<string,unknown>;
   const b = el('button',{type:'button',class:`button ${kind}`,...rest},label);
@@ -901,7 +905,7 @@ export function button(label: string, action: () => unknown | Promise<unknown>, 
     try {await r;} catch(e) {reportError(e);} finally {
       if(busyOpener===ownBusy)busyOpener=null;
       await done();if(hadFocus){document.removeEventListener('focusin',moved,true);document.removeEventListener('pointerdown',pointed,true);}
-      if(b.isConnected){b.disabled=false;if(restore&&document.activeElement===document.body)b.focus({preventScroll:true});}}});
+      if(b.isConnected){b.disabled=!!heldAfterPress.get(b)?.();if(restore&&document.activeElement===document.body)b.focus({preventScroll:true});}}});
   return b;
 }
 /** Icon-only button: accessible name and hover/focus tooltip come from `label`. */
@@ -1588,6 +1592,7 @@ let pointer:{x:number;y:number}|null=null;
  *  opening a new hover card (a different duty sliding under the stationary pointer must not pop a card over it). */
 let suppressHoverAt:{x:number;y:number}|null=null;
 const samePoint=(a:{x:number;y:number},x:number,y:number)=>Math.abs(a.x-x)<=1&&Math.abs(a.y-y)<=1;
+export const restingHover=(e:PointerEvent)=>!!suppressHoverAt&&samePoint(suppressHoverAt,e.clientX,e.clientY);
 export function suppressRestingHover(){if(pointer)suppressHoverAt={...pointer};dropHoverCard();}
 const hoverKey=(n:HTMLElement)=>n.dataset.rk||n.getAttribute('aria-label')||'';
 /** Called before a redraw replaces the hovered element; the function it returns runs once the new one is drawn. */
@@ -1703,7 +1708,7 @@ export function enhanceTooltips(){
     // A touch is a tap, not a hover: no card on top of what the tap opens (S-11). Help buttons still answer the tap.
     if(e.pointerType==='touch')return;
     if(hoverNode?.contains(e.target as Node)){window.clearTimeout(hoverLeaveTimer);return;}
-    if(suppressHoverAt&&samePoint(suppressHoverAt,e.clientX,e.clientY))return;
+    if(restingHover(e))return;
     // A redraw that moves something under a resting mouse hovers it without the mouse moving: the card keyboard focus
     // holds stays (WCAG 1.4.13); only a mouse that moves takes it over.
     if(helpFromFocus&&focusHolds()&&pointer&&e.clientX===pointer.x&&e.clientY===pointer.y)return;
@@ -1974,10 +1979,13 @@ type MountWaiter={node:Node;run:()=>void;abandon?:()=>void};
 let pageBuilding:HTMLElement|null=null;
 let mountWaiters:MountWaiter[]=[];
 let mountResetWired=false;
+// A page given up before it was shown never comes on the page: its waiters are abandoned and its observed boxes
+// (headings, toolbars, scrollers it drew off-page, before or after) leave the size observer at its next frame.
+const giveUp=(page:HTMLElement|null,waiters:MountWaiter[])=>{if(page&&!page.isConnected)dropOffPage(page);for(const w of waiters)w.abandon?.();};
 const abandonBuildingPage=()=>{
-  const waiters=mountWaiters;
+  const page=pageBuilding,waiters=mountWaiters;
   pageBuilding=null;mountWaiters=[];
-  for(const w of waiters)w.abandon?.();
+  giveUp(page,waiters);
 };
 const wireMountReset=()=>{if(mountResetWired)return;mountResetWired=true;onSessionReset(abandonBuildingPage);};
 export const buildingPage=(content:HTMLElement|null)=>{
@@ -1989,7 +1997,7 @@ export const buildingPage=(content:HTMLElement|null)=>{
     // The legend can paint off-page. Fit it on mount before the first resize callback.
     fitLegends(prev);
     for(const w of waiters){if(w.node.isConnected)w.run();else w.abandon?.();}
-  }else for(const w of waiters)w.abandon?.();
+  }else giveUp(prev,waiters);
 };
 /** Whether a late answer may still draw into `node`: it is on screen, or in the page being built. Never `isConnected`
  *  alone, which drops an answer that lands before the page is shown; a replaced page's detached nodes stay gone. */
@@ -3009,7 +3017,9 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
     form.addEventListener('change',()=>error.replaceChildren());
     // An invalid field in a closed section: open it, so the browser can focus the field and say what is wrong.
     form.addEventListener('invalid',e=>{for(let d=(e.target as Element).closest('details');d;d=d.parentElement?.closest('details')??null)d.open=true;},true);
-    form.addEventListener('impact-calculated',()=>error.replaceChildren());
+    // An impact asked for (Calculate again, Save) answers the refusal afresh. An automatic one (the pause after typing, whose
+    // input already cleared it) answers none: finishing just after Save, it wiped the refusal Save had just said.
+    form.addEventListener('impact-calculated',e=>{if((e as CustomEvent<{asked?:boolean}|null>).detail?.asked!==false)error.replaceChildren();});
     form.addEventListener('submit',async event=>{
       event.preventDefault(); if(submit.disabled)return;
       if(!form.reportValidity()){const summary=validationSummary(form);if(summary)error.replaceChildren(note(summary,'error'));return;}
@@ -3171,7 +3181,7 @@ export function spanLabel(start:string,end:string|undefined|null,zone:string):st
   const a=toLocal(start,zone),b=end?toLocal(end,zone):'';
   if(!b)return formatDate(start,zone)+' '+formatTime(start,zone);
   if(a.slice(11)==='00:00'&&b.slice(11)==='00:00'&&b>a){
-    return dayRange(a.slice(0,10),new Date(Date.parse(b.slice(0,10)+'T12:00:00Z')-864e5).toISOString().slice(0,10));
+    return dayRange(a.slice(0,10),lastIncludedDate(b));
   }
   return a.slice(0,10)===b.slice(0,10)?`${formatDate(start,zone)} ${formatTime(start,zone)}–${formatTime(end!,zone)}`
     :`${formatDate(start,zone)} ${formatTime(start,zone)} – ${formatDate(end!,zone)} ${formatTime(end!,zone)}`;

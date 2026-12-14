@@ -28,8 +28,8 @@ from .rule_serialization import stored_definition
 # 51: bind distinct scoped cover, time for safe subsets, and lead priority objectives.
 # 53: bind cover citations, saved lead floors and diagnostic lead qualification to prepared results.
 # 54: reserve fixed fill credits and keep tiered trainee places neutral to cover surplus.
-# 55: score advisory staffing combinations within a session.
-COMPILER_VERSION = 'cp-sat-55'
+# 56: score advisory staffing combinations within a session.
+COMPILER_VERSION = 'cp-sat-56'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

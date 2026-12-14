@@ -49,6 +49,63 @@ def test_the_undo_description_names_the_target_and_a_stale_target_cannot_undo_an
     assert h.detail(first)['workspace']['undo_edit'] == {**other, 'revision': undone['revision']}
 
 
+def test_jobs_share_undo_only_for_the_requested_revision_and_reader(h, monkeypatch):
+    from apps.api.services import people
+
+    w = h.shift(h.workspace(), people=[], role='admin')['workspace']
+    path = '/api/jobs?workspace_id=' + w['id']
+    projected = path + '&undo_revision=' + str(w['revision'])
+    own = h.client('admin').get(projected)
+    assert own.status_code == 200
+    assert own.json()['workspace'] == {k: w[k] for k in ('id', 'revision', 'content_revision', 'can_undo', 'undo_edit')}
+    assert own.json()['workspace']['undo_edit']['own']
+    tag = {'If-None-Match': own.headers['etag']}
+    assert h.client('admin').get(projected, headers=tag).status_code == 304
+    plain = h.client('admin').get(path, headers=tag)
+    assert plain.status_code == 200 and 'workspace' not in plain.json()
+    for role in ('approver', 'operator'):
+        assert 'workspace' not in h.get(role, path)
+        assert h.client(role).get(projected, headers=tag).status_code == 403
+    other = h.client('coordinator').get(projected, headers=tag)
+    assert other.status_code == 200 and other.headers['etag'] != own.headers['etag']
+    target = other.json()['workspace']['undo_edit']
+    assert target == h.detail(w)['workspace']['undo_edit']
+    assert not target['own'] and target['author']
+    # Losing visibility must invalidate a conditional reply even without a draft or jobs change.
+    with monkeypatch.context() as masked:
+        masked.setattr(people, 'visible_identity_names', lambda db, actor, ids: {})
+        hidden = h.client('coordinator').get(projected, headers={'If-None-Match': other.headers['etag']})
+        assert hidden.status_code == 200
+        assert hidden.json()['workspace']['undo_edit'] == {**target, 'author': None}
+    assert 'workspace' not in h.get('coordinator', '/api/jobs')
+    h.get('coordinator', '/api/jobs?undo_revision=1', status=422)
+    second = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])['workspace']
+    stale = h.client('admin').get(projected, headers=tag)
+    assert stale.status_code == 200 and 'workspace' not in stale.json()
+    current = h.get('coordinator', path + '&undo_revision=' + str(second['revision']))
+    assert current['workspace']['undo_edit'] == second['undo_edit']
+
+
+def test_jobs_check_draft_access_before_an_undo_validator(h):
+    from .governance_support import identity, second_department
+    from .test_planning_groups_drafts import private
+
+    identity(h, 'outside_planner', ['coordinator'], department=second_department(h))
+    w = h.shift(private(h), people=[])['workspace']
+    path = '/api/jobs?workspace_id=' + w['id']
+    query = path + '&undo_revision=' + str(w['revision'])
+    owner = h.client('coordinator').get(query)
+    assert owner.status_code == 200 and owner.json()['workspace']['undo_edit']['own']
+    tag = {'If-None-Match': owner.headers['etag']}
+    assert h.client('admin').get(query, headers=tag).status_code == 404
+    shared = h.command('coordinator', 'workspace.share', {'reason': REASON}, w['id'], w['revision'])['workspace']
+    query = path + '&undo_revision=' + str(shared['revision'])
+    tag = {'If-None-Match': h.client('coordinator').get(query).headers['etag']}
+    assert 'workspace' not in h.get('admin', path)
+    assert h.client('admin').get(query, headers=tag).status_code == 403
+    assert h.client('outside_planner').get(query, headers=tag).status_code == 404
+
+
 def test_undo_stops_at_a_reopened_review_boundary(h):
     created = h.shift(h.workspace())
     w, sid = created['workspace'], created['shift_id']

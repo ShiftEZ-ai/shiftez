@@ -177,7 +177,10 @@ class Element {
     if(s==='button'&&this.ruleMark)return null;
     return this;
   }
-  matches(s){return !!this.ruleMark&&s.startsWith('[data-rk-pin=');}
+  matches(s){
+    if(this.ruleMark&&s.startsWith('[data-rk-pin='))return true;
+    return s.split(',').some(p=>p.startsWith('.')&&this.classes.includes(p.slice(1)));
+  }
   querySelector(s){return s==='.pchip-more'?{dispatchEvent:e=>calls.push('menu '+e.type)}:null;}
   hasAttribute(a){return a in this.attrs;}getAttribute(a){return this.attrs[a];}
   focus(){calls.push('focus');}click(){calls.push('click');}dispatchEvent(e){calls.push(e.type);}
@@ -186,7 +189,7 @@ class Element {
 class MouseEvent {constructor(type,options={}){this.type=type;Object.assign(this,options);}
   preventDefault(){this.prevented=true;}stopImmediatePropagation(){this.stopped=true;}}
 class KeyboardEvent extends MouseEvent {}
-const original=new Element(),view={addEventListener:(t,f)=>handlers.set(t,f),contains:()=>true,querySelectorAll:()=>[original]};
+const original=new Element(),view={addEventListener:(t,f)=>handlers.set(t,f),contains:()=>true,querySelectorAll:()=>[original],hasAttribute:()=>false};
 let current=new Element(),pending,answer,loads=0;
 const document={querySelector:()=>({querySelector:()=>current,querySelectorAll:()=>current?[current]:[]})},afterWired=(_,f)=>f(),
   focusSpot=()=>({key:'add',nth:0}),sameKey=()=>current?[current]:[],notify=(...v)=>messages.push(v);
@@ -288,16 +291,175 @@ answer();await pending;console.log(JSON.stringify({loads,replayed}));""")
     assert got == {'loads': 1, 'replayed': [{key: key == modifier for key in ('ctrlKey', 'metaKey', 'shiftKey')}]}
 
 
+def test_a_press_on_another_control_while_the_whole_rota_loads_runs_instead_and_the_same_control_once(client_modules):
+    # A duty chip, then a gap (twice), before the read answers: the gap waits for that read and runs, the chip does not.
+    got = node(replay_code(client_modules) + r"""
+const control=(classes,attrs,name)=>{const n=new Element();n.classes=classes;n.attrs=attrs;n.focus=()=>calls.push(name+' focus');
+  n.dispatchEvent=e=>calls.push(name+' '+e.type);return n;};
+original.classes=['pchip'];const gap=control(['gap'],{'data-shift':'s','data-open':'fill'},'old gap');
+view.querySelectorAll=s=>s.includes('data-assignment')?[original]:[gap];
+const chip=control(['pchip'],{'data-assignment':'a'},'chip'),gapNow=control(['gap'],{'data-shift':'s','data-open':'fill'},'gap');
+document.querySelector=()=>({querySelectorAll:s=>s.includes('data-assignment')?[chip]:[gapNow]});
+const press=n=>{const e=new MouseEvent('click');e.target=n;handlers.get('click')(e);return !!e.prevented;};
+const kept=[press(original),press(gap),press(gap)];answer();await pending;
+console.log(JSON.stringify({kept,loads,calls,messages}));""")
+    assert got == {'kept': [True, True, True], 'loads': 2, 'calls': ['gap focus', 'gap click'], 'messages': []}
+
+
+COMBINED_IO = r"""
+const handlers=new Map(),tbarHandlers=new Map(),messages=[],calls=[],CSS={escape:s=>s};
+class Element {
+  constructor(name=''){this.name=name;this.localName='button';this.attrs={};this.dataset={};this.isConnected=true;this.classes=[];
+    this.classList={contains:c=>this.classes.includes(c)};}
+  closest(s){
+    if(s===WINDOW_ONLY)return this.windowOnly?this:null;
+    if(s==='.pchip-more')return this.chipMenu?this:null;
+    if(s==='button'&&this.nonButton)return null;
+    return this;
+  }
+  matches(s){return s.split(',').some(p=>p.startsWith('.')&&this.classes.includes(p.slice(1)));}
+  querySelector(){return null;}
+  hasAttribute(a){return a in this.attrs;}getAttribute(a){return this.attrs[a];}
+  focus(){calls.push(this.name+' focus');}dispatchEvent(e){calls.push(this.name+' '+e.type);}
+  getBoundingClientRect(){return {left:10,bottom:20};}
+}
+class MouseEvent {constructor(type,options={}){this.type=type;Object.assign(this,options);}
+  preventDefault(){this.prevented=true;}stopImmediatePropagation(){this.stopped=true;}}
+class KeyboardEvent extends MouseEvent {}
+const control=(classes,attrs,name)=>{const n=new Element(name);n.classes=classes;n.attrs=attrs;return n;};
+const chip=control(['pchip'],{'data-assignment':'a'},'old chip'),
+  gap=control(['gap'],{'data-shift':'s2','data-open':'fill'},'old gap'),
+  lock=control(['wk-lock'],{'data-shift':'s1'},'old lock'),
+  agAdd=control(['ag-add'],{},'old ag-add'),
+  other=control(['pchip'],{'data-assignment':'b'},'old other'),
+  tbarAdd=control(['add-session'],{},'old tbar-add'),
+  autoBtn=control(['auto-button'],{},'auto');
+const now={
+  chip:control(['pchip'],{'data-assignment':'a'},'chip'),
+  gap:control(['gap'],{'data-shift':'s2','data-open':'fill'},'gap'),
+  lock:control(['wk-lock'],{'data-shift':'s1'},'lock'),
+  agAdd:control(['ag-add'],{},'ag-add'),
+  other:control(['pchip'],{'data-assignment':'b'},'other'),
+  tbarAdd:control(['add-session'],{},'tbar-add'),
+};
+const viewNodes=[chip,gap,lock,agAdd,other];
+const viewAttrs={},tbarAttrs={};
+const panel={
+  addEventListener:(t,f)=>handlers.set(t,f),
+  contains:n=>viewNodes.includes(n),
+  setAttribute(k,v=''){viewAttrs[k]=v;if(k==='aria-busy')this.busy=true;},
+  removeAttribute(k){delete viewAttrs[k];if(k==='aria-busy')this.busy=false;},
+  hasAttribute:k=>k in viewAttrs,
+  querySelectorAll:s=>s.includes('data-assignment="a"')?[chip]:s.includes('data-assignment="b"')?[other]:s.includes('data-shift="s2"')?[gap]:[lock],
+  busy:false,
+};
+const tbar={
+  addEventListener:(t,f)=>tbarHandlers.set(t,f),
+  contains:n=>n===tbarAdd,
+  hasAttribute:k=>k in tbarAttrs,
+  querySelectorAll:()=>[tbarAdd],
+};
+const newView={
+  querySelectorAll:s=>s.includes('data-assignment="a"')?[now.chip]:s.includes('data-assignment="b"')?[now.other]:s.includes('data-shift="s2"')?[now.gap]:[now.lock],
+};
+const newTbar={querySelectorAll:()=>[now.tbarAdd]};
+const w={id:'w',content_revision:1},schedSubPage=()=>'';
+let planDay='2026-10-04',schedView='week',plannerMemo={id:'w'},latestRender=Promise.resolve();
+let renderSerial=1,workspaceId='w',view='schedule',reads=0,redraws=0,busied=0,released=0,cached=false,redrawn=false,answer;
+const mySerial=renderSerial,wholeSeen=new Set(),announced=[],errors=[],toasts=[],retries=[],busyButtons=[];
+const held=()=>cached?{workspace:w}:null;
+async function wholeRota(){reads++;await new Promise(done=>{answer=done;});cached=true;}
+async function redraw(){redraws++;renderSerial++;redrawn=true;}
+const document={
+  activeElement:null,
+  querySelector:s=>s==='#schedule-view'?(redrawn?newView:panel):s==='.planner-toolbar'?(redrawn?newTbar:tbar):null,
+};
+const say=s=>announced.push(s),
+  busy=b=>{busied++;busyButtons.push(b.name||'');b.disabled=true;return ()=>{released++;b.disabled=false;};},
+  openCardTarget=()=>null,showHoverOn=()=>{},reportError=e=>errors.push(e.message),
+  notify=(...v)=>messages.push(v),sessionChanged=()=>false,couldntLoad=what=>'Couldn’t load '+what+'.',
+  afterWired=(_,f)=>f(),
+  focusSpot=(root,n)=>({key:root===tbar?'tbar-add':'ag-add',nth:0}),
+  sameKey=(root,key)=>key==='tbar-add'?[now.tbarAdd]:[now.agAdd];
+const press=(n,type='click')=>{const e=new MouseEvent(type);e.target=n;handlers.get(type)(e);};
+const pressTbar=(n=tbarAdd,type='click')=>{const e=new MouseEvent(type);e.target=n;tbarHandlers.get(type)(e);};
+"""
+
+
+def combined_load_code(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    constants = cut(source, r'\n(const WHOLE_USE = .*?)\nfunction onWholeUse\(')
+    loader = cut(source, r'\n    (let loadingWhole = .*?\n    const readWhole = async .*?\n    \};)\n')
+    return (constants + COMBINED_IO + app_function(client_modules, 'onWholeUse') + '\n' + loader +
+            "\nonWholeUse(panel,'#schedule-view',WHOLE_USE,loadWhole);\n"
+            "onWholeUse(tbar,'.planner-toolbar','.add-session',loadWhole);\n")
+
+
+@pytest.mark.parametrize(('steps', 'ran', 'busy_names'), [
+    # Second non-write schedule press replaces the first even though both are buttons (one read, latest wins).
+    ("press(chip);press(gap);", ['gap focus', 'gap click'], ['old chip', 'old gap']),
+    # Rota tools choice followed by a schedule button press: the schedule press wins.
+    ("loadWhole(null,()=>calls.push('tools'));press(chip);", ['chip focus', 'chip click'], ['old chip']),
+    # Schedule press followed by a Rota tools choice: the Rota tools choice wins.
+    ("press(chip);loadWhole(null,()=>calls.push('tools'));", ['tools'], ['old chip']),
+    # Write/drag pressed while a schedule choice waits only shows the busy wait and never replaces it.
+    ("press(chip);press(lock);", ['chip focus', 'chip click'], ['old chip', 'old lock']),
+    ("press(chip);press(agAdd);", ['chip focus', 'chip click'], ['old chip', 'old ag-add']),
+    ("press(chip);press(other,'dragstart');", ['chip focus', 'chip click'], ['old chip', 'old other']),
+    ("press(chip);pressTbar();", ['chip focus', 'chip click'], ['old chip', 'old tbar-add']),
+    # Write pressed while a Rota tools or Submit choice waits (including toolbar Add session without data-whole-loading on tbar, and Auto-schedule).
+    ("loadWhole(null,()=>calls.push('tools'));press(lock);", ['tools'], ['old lock']),
+    ("loadWhole(null,()=>calls.push('submit'));pressTbar();", ['submit'], ['old tbar-add']),
+    ("loadWhole(null,()=>calls.push('submit'));loadWhole(autoBtn,()=>calls.push('auto'),true);", ['submit'], ['auto']),
+    # A waiting write is never displaced by a later schedule press or Rota tools choice (same surface or cross-surface).
+    ("press(lock);press(chip);", ['lock focus', 'lock click'], ['old lock', 'old chip']),
+    ("press(lock);loadWhole(null,()=>calls.push('tools'));", ['lock focus', 'lock click'], ['old lock']),
+    ("pressTbar();press(chip);", ['tbar-add focus', 'tbar-add click'], ['old tbar-add', 'old chip']),
+    ("pressTbar();loadWhole(null,()=>calls.push('tools'));", ['tbar-add focus', 'tbar-add click'], ['old tbar-add']),
+    # Toolbar Add session pressed when idle runs normally once the whole rota loads.
+    ("pressTbar();", ['tbar-add focus', 'tbar-add click'], ['old tbar-add']),
+])
+def test_schedule_toolbar_and_rota_tools_share_waiting_choice_and_protect_writes(client_modules, steps, ran, busy_names):
+    got = node(combined_load_code(client_modules) + steps + r"""
+const p=loadingWhole;answer();await p;
+console.log(JSON.stringify({reads,calls,messages,errors,busyButtons,releasedEqual:released===busied,panelBusy:panel.busy}));""")
+    assert got == {
+        'reads': 1, 'calls': ran, 'messages': [], 'errors': [],
+        'busyButtons': busy_names, 'releasedEqual': True, 'panelBusy': False,
+    }
+
+
+def test_repressing_a_schedule_control_after_rota_tools_displaced_it_selects_it_again(client_modules):
+    # Cross-source edge case: schedule chip A -> Rota tools choice -> schedule chip A again while still loading.
+    got = node(combined_load_code(client_modules) + r"""
+press(chip);
+const disabledAfterFirst=chip.disabled;
+loadWhole(null,()=>calls.push('tools'));
+const disabledAfterTools=chip.disabled,panelBusyAfterTools=panel.busy;
+await Promise.resolve();
+press(chip);
+const p=loadingWhole;answer();await p;
+console.log(JSON.stringify({
+  disabledAfterFirst,disabledAfterTools,panelBusyAfterTools,
+  reads,calls,messages,errors,releasedEqual:released===busied,panelBusy:panel.busy,
+}));""")
+    assert got == {
+        'disabledAfterFirst': True, 'disabledAfterTools': False, 'panelBusyAfterTools': True,
+        'reads': 1, 'calls': ['chip focus', 'chip click'], 'messages': [], 'errors': [],
+        'releasedEqual': True, 'panelBusy': False,
+    }
+
+
 LOAD_IO = r"""
 const w={id:'w',content_revision:1},schedSubPage=()=>'';let planDay='2026-10-04',schedView='week',plannerMemo={id:'w'},latestRender=Promise.resolve();
 const WHOLE_LOADING='Loading the whole rota…',wholeSeen=new Set(),panel={
-  setAttribute(key){if(key==='aria-busy')this.busy=true;},removeAttribute(key){if(key==='aria-busy')this.busy=false;},busy:false},announced=[],errors=[],toasts=[];
-let renderSerial=1,loadingWhole=false,workspaceId='w',view='schedule',reads=0,redraws=0,replays=0,released=0,busied=0,opened=null,chip=null;
+  setAttribute(key){if(key==='aria-busy')this.busy=true;},removeAttribute(key){if(key==='aria-busy')this.busy=false;},busy:false},announced=[],errors=[],toasts=[],retries=[];
+let renderSerial=1,workspaceId='w',view='schedule',reads=0,redraws=0,replays=0,released=0,busied=0,opened=null,chip=null;
 const mySerial=renderSerial;
 const document={activeElement:null,querySelector:s=>s==='#schedule-view'?panel:chip},CSS={escape:s=>s},
   say=s=>announced.push(s),busy=()=>{busied++;return ()=>{released++;};},
   openCardTarget=()=>opened,showHoverOn=()=>{shown++;},reportError=e=>errors.push(e.message),
-  notify=(words,tone)=>toasts.push([words,tone]),sessionChanged=()=>false,couldntLoad=what=>'Couldn’t load '+what+'.';
+  notify=(words,tone,action)=>{toasts.push([words,tone]);if(action)retries.push(action);},sessionChanged=()=>false,couldntLoad=what=>'Couldn’t load '+what+'.';
 let shown=0,focused=0;
 async function redraw(){redraws++;renderSerial++;document.activeElement=null;}
 """
@@ -305,7 +467,7 @@ async function redraw(){redraws++;renderSerial++;document.activeElement=null;}
 
 def load_code(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    return LOAD_IO + cut(source, r'\n    (const loadWhole = async .*?\n    \};)\n')
+    return LOAD_IO + cut(source, r'\n    (let loadingWhole = .*?\n    const readWhole = async .*?\n    \};)\n')
 
 
 @pytest.mark.parametrize('pressed', [False, True])
@@ -341,6 +503,59 @@ async function wholeRota(){reads++;rota={workspace:{...w,content_revision:change
 const ok=await loadWhole(null,()=>{replays++;});console.log(JSON.stringify({ok,replays,toasts}));""")
     assert got == expected
 
+
+@pytest.mark.parametrize('fails', [False, True])
+def test_a_choice_made_while_the_whole_rota_loads_waits_for_that_read_and_the_latest_runs(client_modules, fails):
+    got = node(load_code(client_modules) + f"const fails={json.dumps(fails)};" + r"""
+let cached=false,answer;const held=()=>cached?{workspace:w}:null,ran=[];
+async function wholeRota(){reads++;await new Promise(done=>{answer=done;});if(fails)throw new Error('read failure');cached=true;}
+const first=loadWhole(null,()=>ran.push('first')),second=loadWhole(null,()=>ran.push('second')),again=loadWhole(null,()=>ran.push('second'));
+answer();const ok=await Promise.all([first,second,again]);
+console.log(JSON.stringify({ok,reads,redraws,ran,same:first===second&&second===again,toasts}));""")
+    assert got == {'ok': [not fails] * 3, 'reads': 1, 'redraws': int(not fails), 'ran': [] if fails else ['second'],
+                   'same': True, 'toasts': [['Couldn’t load the whole rota.', 'error']] if fails else []}
+
+
+
+@pytest.mark.parametrize('overtaken', [False, True])
+def test_a_failed_whole_reads_retry_acts_only_while_its_page_is_the_newest_draw(client_modules, overtaken):
+    """The failed read's Retry belongs to the page that failed: pressed after a newer draw replaced that page, it draws
+    the page again and neither reads nor runs the waiting choice for the old one."""
+    got = node(load_code(client_modules) + f"const overtaken={json.dumps(overtaken)};" + r"""
+let cached=false;const held=()=>cached?{workspace:w}:null,ran=[];
+async function wholeRota(){reads++;if(reads===1)throw new Error('read failure');cached=true;}
+const ok=await loadWhole(null,()=>ran.push('choice'));
+if(overtaken)renderSerial++;  // a newer draw (a live update) replaced the page the toast was raised on
+await retries[0].run();
+console.log(JSON.stringify({ok,retries:retries.length,reads,redraws,ran}));""")
+    assert got == {'ok': False, 'retries': 1, 'reads': 1 if overtaken else 2, 'redraws': 1,
+                   'ran': [] if overtaken else ['choice']}
+
+
+def test_a_retry_on_an_overtaken_page_says_to_press_the_waiting_choice_again(client_modules):
+    """The overtaken page's Retry draws the page again and never runs the old page's waiting choice: it says so, so that
+    choice is pressed again on the page drawn now, never dropped in silence."""
+    got = node(load_code(client_modules) + r"""
+let cached=false;const held=()=>cached?{workspace:w}:null,ran=[];
+async function wholeRota(){reads++;if(reads===1)throw new Error('read failure');cached=true;}
+await loadWhole(null,()=>ran.push('choice'));
+renderSerial++;  // a newer draw (a live update) replaced the page the toast was raised on
+await retries[0].run();
+console.log(JSON.stringify({reads,redraws,ran,toasts}));""")
+    assert got == {'reads': 1, 'redraws': 1, 'ran': [],
+                   'toasts': [['Couldn’t load the whole rota.', 'error'], ['The schedule was refreshed · press again.', 'info']]}
+
+
+def test_an_overtaken_retry_pressed_on_another_page_says_nothing_of_the_schedule(client_modules):
+    # An error with Retry stays a while after a page change: its notice belongs to this rota's schedule only.
+    got = node(load_code(client_modules) + r"""
+let cached=false;const held=()=>cached?{workspace:w}:null,ran=[];
+async function wholeRota(){reads++;if(reads===1)throw new Error('read failure');cached=true;}
+await loadWhole(null,()=>ran.push('choice'));
+renderSerial++;view='people';
+await retries[0].run();
+console.log(JSON.stringify({reads,redraws,ran,toasts}));""")
+    assert got == {'reads': 1, 'redraws': 1, 'ran': [], 'toasts': [['Couldn’t load the whole rota.', 'error']]}
 
 @pytest.mark.parametrize(('mode', 'available', 'expected'), [
     ('focus', True, {'shown': 1, 'focused': 1, 'sameFocus': True}),

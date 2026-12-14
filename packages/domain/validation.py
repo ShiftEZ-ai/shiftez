@@ -43,8 +43,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 60: combine baseline safety with error-level findings for mandatory session supervision spread.
 # 61: also bind complete quota catalogues, overlaid bounds, and distinct scoped cover lines.
 # 62: check drafts against their captured booked places and services until Refresh.
-# 63: invalidate checks without advisory staffing combination findings.
-ENGINE_VERSION = "manual-core-63"
+# 64: invalidate checks without advisory staffing combination findings.
+ENGINE_VERSION = "manual-core-64"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -2233,8 +2233,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                        for p in data['policies'])
     pooled_cover = [p for p in data['policies'] if p['status'] == 'active'
                     and p['definition']['rule'].get('aggregation') == 'service_group']
+    # Swap previews opt in: each trial sees every context participant's presence, so an unchanged session keeps
+    # the signature reuse below. Other partial re-checks see a reduced presence and never reuse sessions.
+    reuse_partial = partial is not None and partial.get('reuse_sessions', False) and person_shifts is None
     # These session checks read other sessions' participants; keep their full evaluation.
-    if ((partial is not None and not complete_partial) or quota_only or on_scoped_cover_gap is not None
+    if ((partial is not None and not complete_partial and not reuse_partial) or quota_only or on_scoped_cover_gap is not None
             or (data.get('skip_coverage') and not data.get('_allow_session_cache_with_skip_coverage'))
             or service_caps or pooled_cover):
         session_cache = None
@@ -2629,7 +2632,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 if not participant['overtime']:
                     add('EXTRA_COVER_NOT_OVERTIME', 'This extra-cover duty is intended for overtime; this person is assigned as regular work',
                         sid, pid, a, b, severity='warning')
-                if not allocation_overtime_allowed(data, shift, pid):
+                if not allocation_overtime_allowed(data, shift, pid, participant=participant):
                     add('OVERTIME_NOT_ALLOWED', 'This person has no overtime permission covering the full duty',
                         sid, pid, a, b, severity='warning')
             if sid in focus and (a != start or b != end):

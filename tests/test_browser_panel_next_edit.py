@@ -7,7 +7,8 @@ import pytest
 from playwright.sync_api import expect
 
 from apps.worker.main import process_one
-from .test_browser import browser, live_server, sign_in, open_rota  # noqa: F401
+from .test_browser import browser, live_server, route_fetch, sign_in, open_rota  # noqa: F401
+from .test_browser_autoschedule_liveness import Worker
 from .test_be18_command_latency import worker_up
 
 pytestmark = pytest.mark.browser
@@ -97,7 +98,7 @@ def refuse_delta(scopes):
     def answer(route):
         if (route.request.post_data_json or {}).get('kind') != 'shift.update':
             return route.continue_()
-        response = route.fetch()
+        response = route_fetch(route)
         body = response.json()
         scopes.append(body['validation'].get('scope'))
         body['delta'] = {**(body.get('delta') or {}), 'stale': True}
@@ -108,7 +109,7 @@ def refuse_delta(scopes):
 def older_reads_running(page, older_id, released):
     """A worker has the older check: its status reads say running until `released`, then its real end."""
     def answer(route):
-        response = route.fetch()
+        response = route_fetch(route)
         body = response.json()
         if not released:
             body['job'] = {**body['job'], 'status': 'running', 'error_code': None, 'completed_at': None}
@@ -233,17 +234,13 @@ def test_a_check_that_has_not_started_keeps_submit_held_and_the_panel_stops_sayi
         # Nobody runs the queued check (no live worker in the rota's summary) and the page's take-over is refused.
         takeovers = []
 
-        def no_worker(route):
-            response = route.fetch()
-            route.fulfill(response=response, json={**response.json(), 'worker_liveness': 'stopped'})
-
         def refused_takeover(route):
             sent = route.request.post_data_json or {}
             if sent.get('kind') == 'job.cancel' and (sent.get('payload') or {}).get('only_if_queued'):
                 takeovers.append(sent['target_id'])
                 return route.fulfill(status=409, json={'error': {'code': 'WORKFLOW_STATE', 'message': 'The check could not be taken over.'}})
             route.continue_()
-        page.route(re.compile(r'.*/api/workspaces/[^/?]+/summary$'), no_worker)
+        Worker(page, live_server, w['id']).liveness = {'worker_liveness': 'stopped'}
         page.route(re.compile(r'.*/api/commands$'), refused_takeover)
         open_rota(page, w['id'])
         panel = open_gap(page)
@@ -314,5 +311,43 @@ def test_an_older_check_failed_by_the_next_edit_never_draws_stopped_before_the_n
         expect(page.locator('.app-footer [data-check-line]')).to_contain_text(QUEUED, timeout=20000)
         held_for_check(page)
         expect(page.locator('.app-footer')).not_to_contain_text('Check stopped')
+    finally:
+        context.close()
+
+
+def test_a_replace_result_stays_through_the_whole_read_and_the_check_after_it(browser, live_server, h):  # noqa: F811
+    """A Replace's own result ("<new> replaces <old>") stays in the panel through the redraws its save and its rota check
+    bring, also when the reply cannot patch the page's copy (as for an amendment draft): the page then reads the rota
+    whole at the revision the save made, and the check stores its result at that revision."""
+    w = h.workspace('Replace result rota', '2026-10-04', '2026-10-11')
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')['workspace']
+    w = h.lifecycle(w, 'validate')['workspace']
+    worker_up(h)  # the save's check is queued and runs only at process_one
+    context, page = sign_in(browser, live_server, 'coordinator')
+    page.route(re.compile(r'.*/api/planner/fill-options\?async_options=true$'),
+               lambda route: route.continue_(url=route.request.url.split('?')[0]))
+    scopes = []
+    page.route(re.compile(r'.*/api/commands$'), refuse_delta(scopes))
+    whole_read = re.compile(r'.*/api/workspaces/' + re.escape(w['id']) + r'\?view=schedule$')
+    try:
+        open_rota(page, w['id'])
+        page.locator('#schedule-view .pchip[data-rk]').first.click()
+        panel = page.locator('.wk-panel')
+        panel.get_by_role('button', name='Replace', exact=True).click()
+        with page.expect_response(lambda r: bool(whole_read.search(r.url)), timeout=20000):
+            name, _ = assign_first(page, panel)
+        assert scopes == ['command_changes'], scopes
+        result = panel.get_by_role('status').filter(has_text=name + ' replaces ')
+        expect(result).to_be_visible(timeout=20000)
+        # The worker runs the check; once its end is on the page (the footer and the panel's slot stop saying it), the
+        # result is still there.
+        for _ in range(5):
+            if not checks_open(h, w):
+                break
+            process_one(h.app.state.engine)
+        assert not checks_open(h, w)
+        expect(page.locator('.app-footer').locator('[data-check-line]').filter(has_text=re.compile('Waiting to check|Checking the rota'))).to_have_count(0, timeout=20000)
+        expect(panel.locator('.wk-save-slot')).to_have_text('', timeout=20000)
+        expect(result).to_be_visible()
     finally:
         context.close()

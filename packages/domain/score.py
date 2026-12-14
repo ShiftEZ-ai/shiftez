@@ -25,7 +25,7 @@ from .validation import finding_observations, index_person_rows, named_people, p
 from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 
 # v10: bind weighted score parity, Fair share adjustments and scoped preference changes.
-VERSION = 'score-v12'
+VERSION = 'score-v13'
 CAP = 59
 COMPONENTS = ('coverage', 'rules', 'fairness', 'preferences', 'stability')
 SESSION_KINDS = {'minimum_cover', 'maximum_participants', 'staffing_combinations'}

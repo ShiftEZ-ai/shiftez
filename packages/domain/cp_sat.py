@@ -12,7 +12,7 @@ from math import gcd, lcm
 from fractions import Fraction
 from collections import defaultdict, deque
 from functools import cache
-from datetime import timedelta
+from datetime import date, timedelta
 from itertools import chain
 from zoneinfo import ZoneInfo
 
@@ -24,7 +24,7 @@ from . import leadership
 from .validation import (effective_type_definition, forbidden_transition_pairs, is_open_extra_cover,
                          staffing_peers, staffing_policy_key)
 from .participation import presence_intervals
-from .generation import (allocation_overtime_allowed, duty_labels, assignment_fixed, keep_assignment,
+from .generation import (allocation_index, allocation_overtime_allowed, duty_labels, assignment_fixed, keep_assignment,
                          replacement_summary, citation_finding_key, coverage_findings, can_promote_usual_assignee,
                          has_supervisor_preference, repair_minima)
 from .time import aware, duration_hours, overlaps
@@ -740,6 +740,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     data['_allocation_match_cache'] = {}
     data['_workload_matches_cache'] = {}  # regular and overtime choices share the same dated scope facts
     has_overtime = any(p['definition']['rule']['kind'] == 'allocation_overtime' for p in data['policies'])
+    # The named-person index is independent of duty dates. Dated and role checks still run for its audience.
+    overtime_audience = (allocation_index(data, date.fromisoformat(str(period['starts_on'])),
+                                          date.fromisoformat(str(period['ends_on'])))['overtime'] if has_overtime else {})
+    wildcard_overtime = None in overtime_audience
     model = cp_model.CpModel()
     choices, participants, evidence, overtime_choices = {}, {}, [], {}
     reusable_evidence = {(row['shift_id'], row['person_id']): row for row in _candidate_evidence or []}
@@ -892,12 +896,23 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 participant['team_lead'] = False
 
             choices[sid, pid], participants[sid, pid] = x, participant
-            if sid in editable and not fixed and definition.get('extra_cover', False):
+            extra = definition.get('extra_cover', False)
+            editable_candidate = sid in editable and not fixed
+            editable_offer = editable_candidate and (wildcard_overtime or pid in overtime_audience)
+            ordinary_role = editable_offer and allocation_overtime_allowed(
+                data, shift, pid, participant={**participant, 'team_lead': False})
+            needs_lead = (editable_offer and not ordinary_role and (may_lead or was_lead)
+                          and allocation_overtime_allowed(data, shift, pid, participant={**participant, 'team_lead': True}))
+            if editable_candidate and extra:
+                if not ordinary_role:
+                    model.add(x <= (lead_terms[sid, pid] if needs_lead else 0))
                 overtime_choices[sid, pid] = x
                 by_person[pid].append((shift, participant, aware(participant['start']), aware(participant['end']), x))
-            elif sid in editable and not fixed and has_overtime and allocation_overtime_allowed(data, shift, pid):
+            elif ordinary_role or needs_lead:
                 regular, overtime = model.new_bool_var('regular'), model.new_bool_var('overtime')
                 model.add(regular + overtime == x)
+                if needs_lead:
+                    model.add(overtime <= lead_terms[sid, pid])
                 overtime_choices[sid, pid] = overtime
                 for is_overtime, choice in ((False, regular), (True, overtime)):
                     by_person[pid].append((shift, {**participant, 'overtime': is_overtime}, a, b, choice))

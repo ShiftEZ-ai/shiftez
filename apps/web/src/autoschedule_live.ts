@@ -7,7 +7,7 @@
  * it, so reduced motion is checked here: every change settles at once, nothing moves). A viewer's Still choice (account
  * menu, theme.ts) shows the run as the department's Off does: the grid holds still and the result lands at Done. */
 import {el,icon,button,iconButton,badge,phoneQuery,duration,legend,paintMore} from './dom.js';
-import {markOpen,CELL_MORE} from './planner_week.js';
+import {markOpen,paintOpenGap,CELL_MORE} from './planner_week.js';
 import {motionStill} from './theme.js';
 import {diff,dutiesChanged,styleOf,fallback,frameBatcher,arcFrames,key,liveModel,runOf,type Op,type Style} from './autoschedule_motion.js';
 import {liveProgress,liveSolution,generationLiveness,LIVE_STEPS,type AnimationSettings,type GenerationLiveness,type GenerationWorker,type LiveProgress} from './generation_options.js';
@@ -163,10 +163,11 @@ export function weekView(grid:HTMLElement,c:Ctx):View{
   const hueOf=(s:string)=>sibOf(s)?.className.match(/\bduty-(\S+)/)?.[1]||c.duty(s).hue;
   const put=(s:string,node:HTMLElement)=>{const g=gapOf(s),e=emptyOf(s);if(g)g.before(node);else if(e)e.replaceWith(node);else homeOf(s)?.append(node);emptyOf(s)?.remove();};
   // `at`: the session's cell, taken before its last chip leaves (an instant leave removes it at once).
-  const gapBy=(s:string,delta:number,m:Motion,at?:HTMLElement|null)=>{let g=gapOf(s);const n=(g?Number(/\d+/.exec(g.textContent||'')?.[0]||0):0)+delta;
+  const gapBy=(s:string,delta:number,m:Motion,at?:HTMLElement|null)=>{let g=gapOf(s);
+    const cur=g?(Number(g.dataset.openCount)||Number(/\d+/.exec(g.textContent||'')?.[0]||0)):0,n=cur+delta;
     if(n<=0){g?.remove();return;}
-    if(!g){const home=homeOf(s)||at;if(!home)return;g=el('span',{class:'pchip gap','data-shift':s},`+ ${n} open place${n>1?'s':''}`);stampAs(grid,g,null);home.append(g);}
-    else g.textContent=(g.textContent||'').replace(/\d+/,String(n)).replace(/places?\b/,n===1?'place':'places');
+    if(!g){const home=homeOf(s)||at;if(!home)return;g=paintOpenGap(el('span',{class:'pchip gap','data-shift':s}),n);stampAs(grid,g,null);home.append(g);}
+    else paintOpenGap(g,n,g.dataset.openForm==='count');
     nudge(g,m);};
   const cellOf=(n:HTMLElement|null)=>n?.closest<HTMLElement>('.wk-cell')||undefined;
   // A live change says nothing about supervision: the team box a changed chip is in opens into plain chips, so no one
@@ -333,8 +334,8 @@ function runStrip(){
       said.textContent=`Step ${n} of 5: ${LIVE_STEPS[n-1]}${noteLabel?'. '+noteLabel:''}`;
       if(!step.textContent||m.reduced)step.textContent=text;else if(how==='retype')retype(step,text,m);else roll(step,text,m);
       bar.classList.toggle('done',n===5);}
-    else if(stateKey!==shownState&&noteLabel){
-      said.textContent=`Step ${n} of 5: ${LIVE_STEPS[n-1]}. ${noteLabel}`;
+    else if(stateKey!==shownState){
+      said.textContent=`Step ${n} of 5: ${LIVE_STEPS[n-1]}${noteLabel?'. '+noteLabel:''}`;
     }
     if(stateKey!==shownState){
       shownState=stateKey;

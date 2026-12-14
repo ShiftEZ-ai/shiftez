@@ -5,7 +5,7 @@ import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPol
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {sidePanel,claimSlot,panelHead,panelResizeButton} from './side_panel.js';
-import {select,plural,phoneQuery,typeColour,rankColour,legend,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar} from './dom.js';
+import {select,plural,phoneQuery,typeColour,rankColour,legend,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
 import {get,request,command,onSessionReset,ApiError,serverChecking} from './api.js';
 import type {Context} from './forms.js';
 import {isWeekend,addDays,isClosed,closureText,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
@@ -159,8 +159,8 @@ type Panel={workspace:string;kind:'session'|'fill'|'person'|'help';shift?:string
   tab?:'session'|'why'|'rules';why?:WhyState;
   /** The fill search's first focus is handled: the panel took it, or a linked replacement keeps it on the grid. */
   searched?:boolean;
-  /** The revision this panel's own Assign saved: its result stays drawn while that revision is held, and the status slot
-   *  says the whole-rota check behind it until that check settles. */
+  /** The revision this panel's own Assign saved (its reply's): its result stays drawn until a newer revision is held, and
+   *  the status slot says the whole-rota check behind it until that check settles. */
   flashRev?:number};
 
 /** The groups a person belongs to in a range when people are grouped: their rank then (one), or each of their tags. */
@@ -416,6 +416,22 @@ export const ROLE_GAP_WORDS={lead:'Needs a team lead',role:'Needs a skill or sup
 /** One key entry per meaning, whichever view draws it (dom.ts legend; live check 6cea25859 found People × Days'
  *  weekend and the phone agenda's open places drawn without theirs): an open place, a missing role, a weekend, today. */
 export const markOpen=<E extends Element>(key:Legend,n:E,swatch:HTMLElement)=>key.mark(n,'open',swatch,'Open place: needs someone',3);
+/** Paints an open-place chip's label forms: in count mode "+N"; in text mode "+ N open place(s)" with narrower
+ *  container-selected forms ("+N open", "+N") drawn via CSS attr(data-label) so textContent stays the full label
+ *  and narrow cells (e.g. beside a docked panel at 1440) never clip the word to "+1 op…". */
+export function paintOpenGap<E extends HTMLElement>(chip:E,open:number,countOnly=false):E{
+  const full=`+ ${open} open place${open>1?'s':''}`;
+  chip.dataset.openCount=String(open);
+  if(countOnly)chip.dataset.openForm='count';else delete chip.dataset.openForm;
+  if(!chip.dataset.tip||chip.dataset.tip.startsWith('+ '))chip.dataset.tip=full;
+  if(countOnly)chip.replaceChildren(el('span',{class:'pchip-text'},`+${open}`));
+  else chip.replaceChildren(
+    el('span',{class:'pchip-text gap-full'},full),
+    el('span',{class:'pchip-alt gap-short','aria-hidden':'true','data-label':`+${open} open`}),
+    el('span',{class:'pchip-alt gap-count','aria-hidden':'true','data-label':`+${open}`}),
+  );
+  return chip;
+}
 export const markRoleGap=<E extends Element>(key:Legend,n:E,role:'lead'|'role',swatch:HTMLElement)=>key.mark(n,'role-'+role,swatch,role==='lead'?'Team lead to choose':ROLE_GAP_WORDS[role],3);
 export const markWeekend=<E extends Element>(key:Legend,n:E)=>key.mark(n,'weekend',el('span',{class:'lg-swatch lg-weekend','aria-hidden':'true'}),'Weekend',5);
 export const markToday=<E extends Element>(key:Legend,n:E)=>key.mark(n,'today',el('span',{class:'lg-swatch lg-today','aria-hidden':'true'}),'Today',5);
@@ -602,7 +618,7 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
   const findings=(planner?.data.workspace.validation?.findings||[]) as Row[];
   if(planner)visible=visible.filter(s=>(!weekView.onlyOpen||!!cover.get(s.id)?.gap)&&(!weekView.onlyIssues||broken.has(s.id)));
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p])),locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));
-  const dayOf=(s:Row)=>toLocal(s.start,zone).slice(0,10),key=legend('Key'),today=toLocal(new Date().toISOString(),zone).slice(0,10);
+  const dayOf=(s:Row)=>toLocal(s.start,zone).slice(0,10),key=legend('Key'),today=departmentToday();
   // Staff's own schedule is only their duties: "Your duty" and "You" on every item would say nothing (S-21).
   const onlyMine=!!me&&('mine' in hooks?!!(hooks as WeekHooks).mine:(!planner||(hooks as WeekHooks).tallies===false));
   const personal=!!(hooks as WeekHooks).mine||!!(hooks as WeekHooks).personOnly;
@@ -1406,8 +1422,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     // With a proposal shown, the places it fills (or empties) are counted as it would leave them.
     const open=prop('open').on?Math.max(0,openBeside(c,boxShortfall(s))-adds.length+removed.size):0;
     if(open){
-      const g=tag(openKey(el('button',{type:'button',class:'pchip gap','data-open':'fill','data-shift':s.id,'aria-label':`${open} place${open>1?'s':''} open on ${sessionWords(s)}. ${hooks.editable?'Click to fill':'View staffing details'}.`},el('span',{class:'pchip-text'},prop('open').form==='count'?`+${open}`:`+ ${open} open place${open>1?'s':''}`)),
-        ),{kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});
+      const g=tag(openKey(paintOpenGap(el('button',{type:'button',class:'pchip gap','data-open':'fill','data-shift':s.id,'aria-label':`${open} place${open>1?'s':''} open on ${sessionWords(s)}. ${hooks.editable?'Click to fill':'View staffing details'}.`}),open,prop('open').form==='count')),
+        {kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});
       out.push(g);
     }else if(prop('open').on&&!adds.length&&roleGap(data,s.id,c)&&!boxTells(s)){
       // Every place filled, but a named role is missing (TL-02): said as such, never as an extra open place.
@@ -1443,7 +1459,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
 
   // Weekend columns (Friday and Saturday) are shaded in every row that has one cell per day.
   // Today is tinted, and in longer ranges a firmer line marks where each week starts.
-  const today=toLocal(new Date().toISOString(),zone).slice(0,10),firstWeekday=((ctx.me.organisation.week_start??6)+1)%7;
+  const today=departmentToday(),firstWeekday=((ctx.me.organisation.week_start??6)+1)%7;
   const colClass=days.map((d,i)=>[isWeekend(d)?'weekend':'',d===today?'today':'',i&&days.length>7&&new Date(d+'T12:00:00Z').getUTCDay()===firstWeekday?'wk-weekstart':''].filter(Boolean));
   for(const row of grid.querySelectorAll<HTMLElement>(':scope>.wk-row'))if(row.childElementCount===days.length+1)[...row.children].slice(1).forEach((c,i)=>{c.classList.add(...colClass[i]);
     if(isWeekend(days[i]))weekendMark(c);if(days[i]===today)markToday(key,c);});
@@ -1581,7 +1597,7 @@ function leadPicker(ctx:Context,data:WorkspaceData,shift:Row,hooks:WeekHooks,peo
     box.querySelectorAll('button').forEach(x=>(x as HTMLButtonElement).disabled=true);b.replaceChildren(savingMark('Saving'));
     // One lead for the whole duty: every row of the chosen person leads, and (most 1) nobody else does.
     const parts=(shift.participants as Row[]).map(p=>({...keep(p),team_lead:p.person_id===pid||(most!==1&&!!p.team_lead)})) as unknown as Row[];
-    try{const issues=await saveParticipants(w,shift,parts);
+    try{const {issues}=await saveParticipants(w,shift,parts);
       panel={workspace:w.id,kind:'fill',shift:shift.id,flash:`${who} leads this session.${rotaWords(issues)}`};await hooks.refresh();}
     catch(error){box.querySelectorAll('button').forEach(x=>(x as HTMLButtonElement).disabled=false);b.textContent='Make team lead';notify((error as Error).message,'error',undefined,error);}
   }
@@ -1595,9 +1611,8 @@ function leadPicker(ctx:Context,data:WorkspaceData,shift:Row,hooks:WeekHooks,peo
 export const joinsAsLead=(w:Row,shiftId:string,candidate:Row)=>!!candidate.can_lead&&((w.validation?.findings||[]) as Row[])
   .some(f=>f.code==='LEAD_GAP'&&f.shift_id===shiftId&&(f.detail?.required??0)>(f.detail?.available??0));
 /** Saves one checked fill-options candidate into a draft session (an ordinary undoable, fingerprint-bound edit) and
- *  returns the rota's mandatory issue count after it (null: the reply checked only the edit). Used by the fill panel
- *  and the auto-schedule review's "Use …". */
-export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,overrideReason=''):Promise<number|null>{
+ *  returns what the save says (Saved). Used by the fill panel and the auto-schedule review's "Use …". */
+export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,overrideReason=''):Promise<Saved>{
   // A supervised trainee goes in as the server trialled them (supervision.proposal: their named supervisor, times and
   // flags), saved only if the rota's inputs are still the ones it was checked against; with several qualified
   // supervisors one is chosen first (never guessed here).
@@ -1612,8 +1627,7 @@ export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,o
   return saveParticipants(w,shift,result.replace_assignment_id?shift.participants.map((p:Row)=>p.id===result.replace_assignment_id?added:keep(p)):[...shift.participants.map(keep),added],overrideReason,
     fingerprint).catch(e=>{back();throw e;});
 }
-/** Takes one person off a draft session (an ordinary undoable edit); returns the rota's mandatory issue count after it
- *  (null: the reply checked only the edit). */
+/** Takes one person off a draft session (an ordinary undoable edit); returns what the save says (Saved). */
 export function removeAssignment(w:Row,shift:Row,assignment:string){
   const back=onGrid(shift,[shift.participants.find((p:Row)=>p.id===assignment)?.person_id]);
   return saveParticipants(w,shift,shift.participants.filter((p:Row)=>p.id!==assignment).map(keep)).catch(e=>{back();throw e;});
@@ -1657,11 +1671,14 @@ export function workFacts(mine:Duty[],s:Row,dayOf:(s:Row)=>string,weekFrom:numbe
 const keep=(p:Row)=>({person_id:p.person_id,start:p.start,end:p.end,fixed:!!p.fixed,participation:p.participation||'staff',overtime:!!p.overtime,supervisor_person_id:p.supervisor_person_id||null,team_lead:!!p.team_lead,segments:p.segments||[]});
 /** Saves a session's people: one request. The edit re-checks the whole rota and its reply says what changed (the
  *  Schedule patches it in place); the draft's revision makes a stale edit refused, never merged. */
-async function saveParticipants(w:Row,shift:Row,participants:Row[],overrideReason='',fingerprint=''):Promise<number|null>{
+/** A session save's answer: the rota's mandatory issue count after it (null: the reply checked only the edit) and the
+ *  draft's revision the save made. */
+type Saved={issues:number|null;revision:number};
+async function saveParticipants(w:Row,shift:Row,participants:Row[],overrideReason='',fingerprint=''):Promise<Saved>{
   const payload={workspace_id:w.id,shift_id:shift.id,assignment_type_id:shift.assignment_type_id,location_id:shift.location_id,service_ids:shift.service_ids,start:shift.start,end:shift.end,attributes:shift.attributes||{},participants,...(overrideReason?{override_reason:overrideReason}:{})};
   const saved=await command<Row>('shift.update',payload,undefined,w.revision,fingerprint||undefined);
   // A provisional reply (scope command_changes) checked only this edit: it has no count for the whole rota.
-  return serverChecking(saved.validation)?null:saved.validation?.error_count??0;
+  return {issues:serverChecking(saved.validation)?null:saved.validation?.error_count??0,revision:Number(saved.workspace?.revision)};
 }
 /** What a save's reply says of the whole rota: nothing when it checked only the edit (the complete check follows). */
 const rotaWords=(issues:number|null)=>issues===null?'':' '+(issues?mustWords(issues)+' left in the rota.':'Rota check passed.');
@@ -1717,8 +1734,10 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
       if(was!==k&&k==='session'&&!body.childElementCount)redrawCurrent?.(undefined,true);else if(was!==k)info.highlight();}));
   aside.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();info.close();}});sidePanel(aside,{key:'schedule',dismiss:info.close});
   if((state.tab||'session')!=='session')return aside;
-  // An Assign's own result stays through the redraws its check brings (same revision); any other result shows once.
-  const saved=state.flashRev!==undefined,own=saved&&state.flashRev===Number(data.workspace.revision);
+  // An Assign's own result stays through the redraws its save and check bring: the draft held may still be the one before
+  // the save until its read lands (an older revision), and the check moves no revision. A newer revision (a later edit,
+  // here or by someone else) ends it; any other result shows once.
+  const saved=state.flashRev!==undefined,own=saved&&Number(data.workspace.revision)<=state.flashRev!;
   if(state.flash&&(own||!saved)){body.append(el('div',{class:'wk-flash',role:'status'},icon('check'),state.flash));if(!saved)state.flash=undefined;}
   // The fill panel's one status slot (its height kept when empty): Saving…, then the whole-rota check behind its edit.
   const slot=el('p',{class:'wk-save-slot',role:'status'},own&&(serverChecking(data.workspace.validation)||!!hooks.checking)&&!hooks.checkEnded?.()?'Saved · checking the rest of the rota…':'');
@@ -1861,13 +1880,13 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
     slot.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),'Saving…');
     try{
       // The reply's own scope says whether it checked the whole rota (null: only the edit; its complete check follows).
-      const issues=await assignCandidate(w,shift,candidate,result,overrideReason);
+      const {issues,revision}=await assignCandidate(w,shift,candidate,result,overrideReason);
       if(issues===null)hooks.edited?.();
       // The reply's delta has patched the held draft (app.ts patchDraft): the panel is drawn from it at once, live for the
       // next edit at the new revision, with the edit's own findings. The page's redraw and the whole-rota check follow and
-      // are never waited for here; Submit waits for that check (app.ts checkHold).
-      const now=hooks.live?.()||data;
-      panel={workspace:w.id,kind:'fill',shift:shift.id,...(state.issue&&!state.replace?{issue:state.issue}:{}),flashRev:Number(now.workspace.revision),
+      // are never waited for here; Submit waits for that check (app.ts checkHold). The result is keyed to the reply's
+      // revision: the draft held here can still be the one before the save (one the reply could not patch).
+      panel={workspace:w.id,kind:'fill',shift:shift.id,...(state.issue&&!state.replace?{issue:state.issue}:{}),flashRev:revision,
         flash:`${nameOf(candidate)} ${result.replace_assignment_id?'replaces '+fullNameOf(people.get(replacing?.person_id)):'added to the draft'}.${rotaWords(issues)}`};
       redrawCurrent?.(undefined,true);
       void hooks.refresh().catch(reportError);

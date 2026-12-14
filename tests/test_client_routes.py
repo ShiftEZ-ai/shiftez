@@ -88,3 +88,54 @@ console.log(JSON.stringify({
     assert got['nonDevAiOff'] == {'kind': 'restricted'}
     assert got['adminAiOn'] is None
     assert got['unknownConfigSection'] is None
+
+
+def test_configuration_phone_scope_opens_forms_and_lists_and_gates_desktop_builders(client_modules):
+    """Form and list Configuration pages (including Setup guide and Locations) open on a phone, while
+    desktop-only builders (Auto-schedule & scoring) and desktop-only top-level pages keep the desktop notice."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    paths = cut(source, r'\n(const paths = withoutPrototype\(\{.*?\n\}\);)\n')
+    got = node(
+        f"const {{withoutPrototype}}=await import({json.dumps((client_modules / 'routes.js').as_uri())});"
+        f"const {{CAPABILITY}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});"
+        f"const {{TERMS}}=await import({json.dumps((client_modules / 'terms.js').as_uri())});"
+        f"const ck=await import({json.dumps((client_modules / 'config_kinds.js').as_uri())});"
+        r"""
+const SECTION_PERMISSION={};
+let permitted=ck.CONFIG_GROUPS.flatMap(([,kinds])=>kinds);
+const configSections=()=>permitted;
+const {configurationFitsPhone}=ck;
+""" + paths + r"""
+const fits=(id,parts=[])=>!!paths[id]?.phone?.(parts,new URLSearchParams());
+const allKinds=ck.CONFIG_GROUPS.flatMap(([,kinds])=>kinds);
+const openOnPhone=allKinds.filter(k=>fits('configuration',[ck.addressOf(k)]));
+const gatedOnPhone=allKinds.filter(k=>!fits('configuration',[ck.addressOf(k)]));
+const explicit=['','setup','locations','department','assignment_types','sign-in','sign_in','opening-hours','auto_schedule','no-such-section']
+  .map(part=>[part,fits('configuration',part?[part]:[])]);
+permitted=['auto_schedule'];
+const onlyDesktopPermitted=[fits('configuration',[]),fits('configuration',['auto_schedule'])];
+console.log(JSON.stringify({
+  hasConfigPhone:typeof paths.configuration.phone==='function',
+  openOnPhone,
+  gatedOnPhone,
+  explicit:Object.fromEntries(explicit),
+  onlyDesktopPermitted,
+  desktopPages:{rules:fits('rules'),programmes:fits('programmes'),system:fits('system')},
+}));""")
+    assert got['hasConfigPhone'] is True
+    assert {'setup', 'locations', 'department', 'assignment_types', 'sign_in'} <= set(got['openOnPhone'])
+    assert got['gatedOnPhone'] == ['auto_schedule']
+    assert got['explicit'] == {
+        '': True,
+        'setup': True,
+        'locations': True,
+        'department': True,
+        'assignment_types': True,
+        'sign-in': True,
+        'sign_in': True,
+        'opening-hours': True,
+        'auto_schedule': False,
+        'no-such-section': True,
+    }
+    assert got['onlyDesktopPermitted'] == [False, False]
+    assert got['desktopPages'] == {'rules': False, 'programmes': False, 'system': False}

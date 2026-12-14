@@ -2571,6 +2571,13 @@ th:hover>.dt-resize::after{background:var(--control-line)}
   .config-group{display:contents}
   .config-group-label{display:none}
   .config-nav .button{flex:none;white-space:nowrap;border:1px solid var(--line);border-radius:var(--r-full);padding:0 12px;height:32px;min-height:32px}
+  .setup-hero{gap:14px}
+  .setup-hero h2{font-size:22px;min-width:0}
+  .setup-step{gap:10px;padding:12px}
+  .setup-step.done .setup-body{flex-direction:row;align-items:center;justify-content:space-between;gap:8px}
+  .setup-step.done .setup-body .actions{position:static;transform:none;flex:none;margin-left:auto}
+  .health-list li{flex-wrap:wrap}
+  .health-list li>div{min-width:0;flex:1 1 200px}
 }
 .lane-name{display:inline-flex;align-items:center;gap:6px;font-weight:600}
 .pchip-lite{display:inline-flex;padding:1px 8px;border-radius:var(--r-sm);background:var(--duty-bg);color:var(--duty-ink);font-size:12px;font-weight:600}

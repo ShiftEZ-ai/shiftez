@@ -1075,6 +1075,7 @@ const me={identity_id:'i'},permits=k=>roles.includes(k),editableDraft=w=>w.owner
 const serverChecking=v=>v?.scope==='command_changes';
 const autoCheck=data=>calls.push(['join',data.workspace.id,workspaceId]);
 const clearSettledCheck=(id,revision)=>calls.push(['settle',id,revision]);
+const ownSavingNow=()=>false,saveCheckClock={clear:id=>calls.push(['clear_clock',id])};
 """ + follow + r"""
 const pending={scope:'command_changes'},rota=(o)=>({workspace:{id:'r1',status:'draft',revision:4,validation:pending,...o}});
 followCheck('r1',rota({}));
@@ -1084,7 +1085,7 @@ followCheck('r1',rota({archived_at:'2026-10-01'}));
 followCheck('r1',rota({owner:'other'}));
 roles=['auditor'];followCheck('r1',rota({}));
 console.log(JSON.stringify(calls));""")
-    assert got == [['join', 'r1', 'r1'], ['settle', 'r1', 4]], got
+    assert got == [['join', 'r1', 'r1'], ['settle', 'r1', 4], ['clear_clock', 'r1']], got
 
 
 def test_only_the_newest_draw_or_the_page_shown_sets_the_unsaved_changes_guard(client_modules):

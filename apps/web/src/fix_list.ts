@@ -307,7 +307,7 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
   if(s.check_stop){const {lead,cause,tryAgain}=s.check_stop;
     return el('div',{class:'fix-gate warn check-stopped'},icon('clock'),
       el('span',{class:'grow'},el('strong',{},lead),cause?' '+cause:''),
-      tryAgain?button(CHECK_AGAIN,tryAgain,'secondary small'):'');}
+      tryAgain?button(CHECK_AGAIN,tryAgain,'secondary small warn'):'');}
   const state=check??summaryGateCheck(s);
   const active=state.kind==='waiting'||state.kind==='running';
   const warning=state.kind==='unstarted'||state.kind==='stopped'||state.kind==='stale';
@@ -331,7 +331,7 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
         Promise.resolve(state.checkAgain!()).finally(()=>{
           if(alive(btn)&&!state.running){btn.disabled=false;btn.removeAttribute('aria-busy');}
         });
-      },'secondary small fix-check-again');
+      },'secondary small warn fix-check-again');
       if(state.running){btn.disabled=true;btn.setAttribute('aria-busy','true');}
       retryBtn=btn;
     }

@@ -607,10 +607,19 @@ class TwoObservationGateTests(unittest.TestCase):
             self.assertTrue(maker.first_attempt_gate(plan))
             self.assertEqual(trusted_verdict.stale_options("schedule", "main", data, "b" * 40, "c" * 40, None), {})
             trusted_verdict.required_producers(json.dumps(needs), plan, sweep=True)
+            trusted_verdict.required_producers(json.dumps(needs | {"fast-static": {"result": "success"}}), plan, sweep=True)
             for override in ({"unit": {"result": "success"}}, {"browser": {"result": "skipped"}},
-                             {"browser": {"result": "failure"}}, {"static": {"result": "skipped"}}):
+                             {"browser": {"result": "failure"}}, {"static": {"result": "skipped"}},
+                             {"fast-static": {"result": "failure"}}, {"fast-static": {"result": "skipped"}},
+                             {"fast-static": {"result": "cancelled"}}):
                 with self.subTest(override=override), self.assertRaisesRegex(ValueError, "Every selected producer"):
                     trusted_verdict.required_producers(json.dumps(needs | override), plan, sweep=True)
+        base_needs = {job: {"result": "success"} for job in ("checks", "static", "unit", "browser")}
+        trusted_verdict.required_producers(json.dumps(base_needs))
+        trusted_verdict.required_producers(json.dumps(base_needs | {"fast-static": {"result": "success"}}))
+        for bad_status in ("failure", "skipped", "cancelled", "unknown"):
+            with self.subTest(fast_static=bad_status), self.assertRaisesRegex(ValueError, "Every selected producer"):
+                trusted_verdict.required_producers(json.dumps(base_needs | {"fast-static": {"result": bad_status}}))
         with patch.dict(os.environ, sweep | {"GITHUB_WORKFLOW_REF": caller.replace("main-browser-sweep.yml", "ci.yml")}):
             self.assertEqual(trusted_verdict.stale_options("schedule", "main", data, "b" * 40, "c" * 40, None),
                              {"nightly": True})

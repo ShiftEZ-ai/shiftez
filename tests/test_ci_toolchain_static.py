@@ -337,6 +337,11 @@ def test_required_static_installs_and_has_no_dependency_on_proof_workflow():
         'node ./node_modules/typescript/bin/tsc --noEmit -p apps/web/tsconfig.json '
         '--incremental --tsBuildInfoFile "$RUNNER_TEMP/tsbuildinfo/web.tsbuildinfo"'
     )
+    policy = workflow(".github/workflows/working-policy.yml")["jobs"]["policy"]
+    assert policy["container"] == static["container"]
+    assert policy["timeout-minutes"] == "3"
+    assert not any("pip install" in step.get("run", "") or "hosted_ci.py runtime" in step.get("run", "")
+                   for step in policy["steps"])
 
 
 def run_static_context_budget(tmp_path, event, *, label="", bootstrap="false", budget_tracked=True,

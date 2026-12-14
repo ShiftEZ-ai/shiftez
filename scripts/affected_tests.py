@@ -30,7 +30,7 @@ over 40% of unit files. Larger fan-outs use direct owners plus fixed smoke, as
 does browser selection. Unresolved unit ownership selects the full suite.
 CI/tooling changes select the existing CI and selector contract tests.
 
-    python scripts/affected_tests.py                       # changes vs origin/dev (commits + working tree): print
+    python scripts/affected_tests.py                       # changes vs origin/main (commits + working tree): print
     python scripts/affected_tests.py --run [pytest args]   # ... and run them (browser tests with -n 3)
     python scripts/affected_tests.py --smoke --run [pytest args]  # fixed smoke set, without change discovery
     python scripts/affected_tests.py --base origin/main    # another base
@@ -1314,16 +1314,15 @@ def diagnostic_ci(selection, source_sha, env=None):
 
 
 def resolve_base(base):
-    """A bundle or plain clone may lack origin/dev; the local dev branch, or main once the default branch is
-    renamed, is the same base."""
+    """A bundle or plain clone may lack origin/main (or legacy origin/dev); fall back to the local branch."""
     exists = lambda ref: subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref + "^{commit}"], cwd=ROOT,
                                         capture_output=True).returncode == 0
     if exists(base):
         return base
-    # shortcut: drop dev from this list and default --base to origin/main after the rename.
-    for fallback in ("dev", "origin/main", "main") if base == "origin/dev" else ():
+    fallbacks = {"origin/main": ("main",), "origin/dev": ("dev", "origin/main", "main")}.get(base, ())
+    for fallback in fallbacks:
         if exists(fallback):
-            print(f"Base origin/dev not found; using {fallback}", file=sys.stderr)
+            print(f"Base {base} not found; using {fallback}", file=sys.stderr)
             return fallback
     raise SystemExit(f"Base {base} not found in this clone: fetch it, or pass --base <ref> (or --files <paths>)")
 
@@ -1444,7 +1443,7 @@ def main(argv):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--smoke", action="store_true")
     mode.add_argument("--full", action="store_true", help="Both complete functional suites, with canonical markers")
-    parser.add_argument("--base", default="origin/dev")
+    parser.add_argument("--base", default="origin/main")
     parser.add_argument("--files", nargs="*")
     parser.add_argument("--failed-report", action="append", default=[], type=Path,
                         help="Original local JUnit after failure classification; repeat for each report")

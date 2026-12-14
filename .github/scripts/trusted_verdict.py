@@ -140,13 +140,15 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
 def required_producers(raw, plan=None, *, sweep=False):
     needs = policy.decode(raw)
     expected = dict.fromkeys(("checks", "static", "unit", "browser"), "success")
+    if isinstance(needs, dict) and "fast-static" in needs:
+        expected["fast-static"] = "success"
     if sweep:
         expected["unit"] = "skipped"
     elif plan is not None and os.getenv("GITHUB_EVENT_NAME") == "pull_request" and "selection" in plan:
         for suite in ("unit", "browser"):
             if not plan["suites"][suite]["shards"]:
                 expected[suite] = "skipped"
-    if {job: row.get("result") for job, row in needs.items()} != expected:
+    if not isinstance(needs, dict) or {job: row.get("result") for job, row in needs.items()} != expected:
         raise ValueError("Every selected producer must run and succeed")
 
 

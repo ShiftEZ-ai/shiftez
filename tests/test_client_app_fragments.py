@@ -1100,3 +1100,139 @@ console.log(JSON.stringify({overtaken,shown,later:navBadges.inbox?.text??null}))
     assert got['overtaken'] == '2', got
     assert got['shown'] == ['1', '2', '2', '1'], got
     assert got['later'] == '1', got
+
+
+def test_focus_in_restores_replaced_control_in_dock_panel_without_stealing_outside_focus(client_modules):
+    """Issue 3433: refreshing a docked Fix list moves focus back to the matching replacement control even when
+    dockPanel refresh focused the panel heading, while never stealing focus that moved outside the dock panel."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    focus_in = cut(source, r'\n(function focusIn\(root\) \{.*?\n\})\n')
+    got = node(r"""
+globalThis.CSS = {escape: s => s};
+function makeNode(label, {cause = '', connected = true, dock = null, root = null} = {}) {
+  const n = {
+    label, textContent: label, isConnected: connected, dataset: cause ? {cause} : {},
+    focused: 0,
+    getAttribute: k => k === 'aria-label' ? label : null,
+    closest: sel => sel === '[data-cause]' ? (cause ? n : null) : sel === '.dock-panel' ? dock : null,
+    focus() { this.focused++; document.activeElement = this; },
+  };
+  return n;
+}
+const document = {body: {id: 'body'}, activeElement: null};
+globalThis.document = document;
+""" + focus_in + r"""
+// 1. Replacement inside a refreshed dock panel (dockPanel refresh puts focus on the panel heading inside .dock-panel).
+const oldChip = makeNode('Assign Staff A', {cause: 'c1', connected: true});
+const heading = makeNode('Fix list');
+const dock = {contains: x => x === heading || x === newBody || x === newChip};
+const oldBody = {contains: x => x === oldChip};
+const newChip = makeNode('Assign Staff A', {cause: 'c1', connected: true, dock});
+const newRow = {querySelectorAll: () => [newChip], querySelector: () => newChip};
+const newBody = {
+  closest: sel => sel === '.dock-panel' ? dock : null,
+  contains: x => x === newChip,
+  querySelector: sel => sel === '[data-cause="c1"]' ? newRow : null,
+  querySelectorAll: () => [newChip],
+};
+document.activeElement = oldChip;
+const restore1 = focusIn(oldBody);
+oldChip.isConnected = false;
+document.activeElement = heading;
+restore1(newBody);
+const restoredFromHeading = document.activeElement === newChip && newChip.focused === 1;
+
+// 2. Same control stayed connected and focused: no redundant focus call.
+const sameRestore = focusIn(newBody);
+sameRestore(newBody);
+const keptSameWithoutRefocus = document.activeElement === newChip && newChip.focused === 1;
+
+// 3. Focus moved outside .dock-panel while redrawing: never steal focus back.
+const outside = makeNode('Main button');
+const restore3 = focusIn(newBody);
+newChip.isConnected = false;
+document.activeElement = outside;
+restore3(newBody);
+const refusedOutsideSteal = document.activeElement === outside && newChip.focused === 1;
+
+console.log(JSON.stringify({restoredFromHeading, keptSameWithoutRefocus, refusedOutsideSteal}));""")
+    assert got == {
+        'restoredFromHeading': True,
+        'keptSameWithoutRefocus': True,
+        'refusedOutsideSteal': True,
+    }, got
+
+
+def test_draw_fix_panel_loads_draft_when_cache_cleared_and_drops_stale_draw(client_modules):
+    """Issue 3433: after settle() clears scheduleCache.drafts, drawFixPanel awaits wholeRota() before calling
+    fixListFor() so quick-fill chips stay populated, and abandons the draw if overtaken or if loading fails."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    draw_fix = cut(source, r'\n(async function drawFixPanel\(force = false\) \{.*?\n\})\n')
+    got = node(r"""
+let fixPanelRota = 'r1', workspaceId = 'r1', fixDraws = 0, fixRefreshing = false, fixFocus = null, autoChecking = false;
+const scheduleCache = {drafts: new Map()}, fixCache = new Map(), footerFrom = new Map(), footerRedrawn = new WeakSet();
+const calls = [];
+let resolveRota = null;
+const planOnDesk = () => true;
+const closeDock = () => calls.push('closeDock');
+const wholeRota = (id, a, b) => {
+  calls.push(['wholeRota', id, a, b]);
+  return new Promise((res, rej) => { resolveRota = {res, rej}; });
+};
+const fixListFor = async (id, data, force) => {
+  calls.push(['fixListFor', id, !!data, force]);
+  return {summary: {must: 1, could: 0}, causes: []};
+};
+const reportError = () => calls.push('reportError');
+const couldntLoad = s => s;
+const redraw = () => calls.push('redraw');
+const focusIn = () => () => {};
+const stopAsking = () => {};
+const ringCause = () => {};
+const rotaFixGateCheck = () => null;
+const watchGateCheck = () => {};
+const fixHooks = () => ({});
+const fixFocusHooks = (id, d) => { calls.push(['fixFocusHooks', id, !!d]); return {}; };
+const fixPanelNodes = () => [];
+const readyStep = () => null;
+const focusedCause = () => null;
+const alive = () => true;
+const checkStalled = () => false;
+const checkSaid = () => '';
+const checkStarted = 0;
+const startTick = () => {};
+const el = () => ({});
+const button = () => ({});
+const dockPanel = ({build}) => {
+  const body = {replaceChildren() {}, setAttribute() {}, removeAttribute() {}};
+  build({body});
+  calls.push('dockPanel');
+};
+globalThis.document = {querySelector: () => null};
+""" + draw_fix + r"""
+// 1. Cache empty: drawFixPanel awaits wholeRota() and passes loaded draft data to fixListFor & fixFocusHooks.
+const p1 = drawFixPanel(true);
+resolveRota.res({workspace: {id: 'r1'}});
+await p1;
+
+// 2. Overtaken while wholeRota() is in flight: stale draw exits without calling fixListFor or dockPanel.
+const beforeStale = calls.length;
+const p2 = drawFixPanel(false);
+const r2 = resolveRota;
+const p3 = drawFixPanel(false);
+const r3 = resolveRota;
+r2.res({workspace: {id: 'r1'}});
+await p2;
+const afterStale = calls.slice(beforeStale);
+r3.rej(new Error('network'));
+await p3;
+const afterFail = calls.slice(beforeStale);
+console.log(JSON.stringify({first: calls.slice(0, beforeStale), afterStale, afterFail}));""")
+    assert got['first'] == [
+        ['wholeRota', 'r1', True, True],
+        ['fixListFor', 'r1', True, True],
+        ['fixFocusHooks', 'r1', True],
+        'dockPanel',
+    ], got
+    assert got['afterStale'] == [['wholeRota', 'r1', True, True], ['wholeRota', 'r1', True, True]], got
+    assert got['afterFail'] == [['wholeRota', 'r1', True, True], ['wholeRota', 'r1', True, True]], got

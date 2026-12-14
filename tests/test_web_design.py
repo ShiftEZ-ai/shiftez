@@ -344,3 +344,17 @@ def test_list_phone_card_wraps_large_supervision_team_without_changing_day_bar()
     assert 'flex-wrap:wrap' in card_team, card_team
     assert 'flex-wrap:wrap' in card_kids and 'max-width:100%' in card_kids, card_kids
     assert 'flex:0 0 auto' in card_row and 'max-width:100%' in card_row, card_row
+
+
+def test_phone_setup_guide_keeps_done_actions_in_flow_and_wraps_health_rows():
+    """On phone viewports (<= 720px), Setup guide keeps completed-step Review actions in normal flex flow
+    (never absolutely positioned over the step title) and lets Data health rows wrap cleanly."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    app = (SRC / 'app.ts').read_text(encoding='utf-8')
+
+    assert '.setup-step.done .setup-body{flex-direction:row;align-items:center;justify-content:space-between;gap:8px}' in css
+    assert '.setup-step.done .setup-body .actions{position:static;transform:none;flex:none;margin-left:auto}' in css
+    assert '.health-list li{flex-wrap:wrap}' in css
+    assert '.health-list li>div{min-width:0;flex:1 1 200px}' in css
+    assert 'const sections=shownConfigSections();' in app
+    assert 'configurationFitsPhone(configSections(),' in app

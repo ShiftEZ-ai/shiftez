@@ -194,7 +194,7 @@ def preview_import(db, actor, command):
     value = s.ImportPreview.model_validate(command.payload)
     workspace = draft(db, actor, value.workspace_id, command.expected_revision)
     require_change_authority(db, actor, workspace, workspace_content(db, workspace), session_definitions=True)
-    require("\x00" not in value.csv_text, "INVALID_FILE", "NUL bytes are not allowed")
+    require("\x00" in value.csv_text, "INVALID_FILE", "NUL bytes are not allowed")
     source_hash = hashlib.sha256(value.csv_text.encode("utf-8")).hexdigest()
     require(db.scalar(select(m.ImportBatch).where(m.ImportBatch.workspace_id == workspace.id, m.ImportBatch.source_hash == source_hash)) is None,
             "DUPLICATE_IMPORT", "This source content already has a batch in this workspace", 409)

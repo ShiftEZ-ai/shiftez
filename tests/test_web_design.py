@@ -98,7 +98,8 @@ def test_cards_config_help_events_and_calendar_layout_guards():
     # S-26: help buttons pair with field labels/legends through attachHelp rather than naked sibling .after() in column .field.
     assert 'export function attachHelp(' in dom
     assert '.field-head{display:flex;align-items:center;' in css
-    assert '.help-tail{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}' in css
+    assert '.help-tail{display:inline-flex;align-items:center;gap:var(--space-1);white-space:nowrap}' in css
+    assert '--space-1:4px' in css
     assert not re.search(r"label\?\.after\([^)]*field-help", app)
 
     # S-31: Events table uses an inline-size container query so Alert selects reflow without sideways scroll or clipping.
@@ -118,7 +119,8 @@ def test_search_wraps_size_from_placeholder_length_and_checkbox_column_aligns():
     css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
     assert re.search(r'\.dt-search-wrap\{[^}]*var\(--ph', css)
     assert '#main:has(#schedule-view .empty-state .button.primary) .planner-toolbar .add-session{display:none}' in css
-    assert re.search(r'\.dt-check\{[^}]*padding-left:8px;[^}]*text-align:left', css)
+    assert re.search(r'\.dt-check\{[^}]*padding-left:var\(--space-2\);[^}]*text-align:left', css)
+    assert '--space-2:8px' in css
     assert '.dt-table:has(.dt-check-head) td.dt-check{text-align:center}' not in css
 
 
@@ -233,8 +235,9 @@ def test_rules_conflict_action_wraps_and_page_tabs_share_scroll_fade_cues():
     assert re.search(r'\.rt-conflict-in>:not\(\.iss-mark,\.button\)\{[^}]*min-width:0', css)
     assert '.rt-conflict-in>.button{flex:none}' in css
 
-    marker = '@container work (max-width:720px){\n  .rt-row{padding-inline:8px}'
+    marker = '@container work (max-width:720px){\n  .rt-row{padding-inline:var(--space-2)}'
     assert marker in css, 'missing narrow-column Rules list block'
+    assert '--space-2:8px' in css and '--space-5:20px' in css
     start = css.index(marker)
     depth = 0
     end = start
@@ -246,7 +249,7 @@ def test_rules_conflict_action_wraps_and_page_tabs_share_scroll_fade_cues():
     rt_narrow = css[start:end]
     assert '.rt-conflict-in{align-items:flex-start}' in rt_narrow, rt_narrow
     assert '.rt-conflict-in>:not(.iss-mark,.button){flex-basis:calc(100% - 28px)}' in rt_narrow, rt_narrow
-    assert '.rt-conflict-in>.button{margin-left:20px}' in rt_narrow, rt_narrow
+    assert '.rt-conflict-in>.button{margin-left:var(--space-5)}' in rt_narrow, rt_narrow
 
     # Shared .page-tabs scroll-fade cues cover every multi-tab page (Access, System, Person panel, etc.), not only
     # .person-panel, with one handler in dom.ts.
@@ -273,7 +276,8 @@ def test_configuration_nav_reserves_footer_height_and_re_reveals_on_resize():
     assert 'var(--status-footer-height,36px)' in body, body
     assert 'var(--status-footer-height,0px)' not in body, body
     assert 'scroll-padding:8px' in body, body
-    assert 'padding:2px 2px 6px' in body, body
+    assert 'padding:var(--space-0-5) var(--space-0-5) var(--space-1-5)' in body, body
+    assert '--space-0-5:2px' in css and '--space-1-5:6px' in css
     assert '.config-group:last-child{margin-bottom:0}' in css
 
     catalogue = app[app.index('async function renderCatalogue('):app.index('async function drawSection()')]
@@ -304,11 +308,12 @@ def test_phone_people_timeline_keeps_names_readable_and_wrapping():
     name_width = re.search(r'\.tl\{[^}]*--tl-name:(\d+)px', block)
     assert name_width and int(name_width.group(1)) >= 160, block
     assert not re.search(r'\.tl-one\{[^}]*--tl-name:\d+px', block), block
-    assert re.search(r'\.tl-who\{[^}]*padding:4px 10px', block), block
+    assert re.search(r'\.tl-who\{[^}]*padding:var\(--space-1\) var\(--space-2-5\)', block), block
     assert re.search(
-        r'\.tl-nm b\{[^}]*white-space:normal;[^}]*display:-webkit-box;[^}]*-webkit-line-clamp:2;[^}]*overflow-wrap:anywhere;[^}]*font-size:13px;[^}]*line-height:1\.25',
+        r'\.tl-nm b\{[^}]*white-space:normal;[^}]*display:-webkit-box;[^}]*-webkit-line-clamp:2;[^}]*overflow-wrap:anywhere;[^}]*font-size:var\(--text-sm\);[^}]*line-height:1\.25',
         block,
     ), block
+    assert '--space-1:4px' in css and '--space-2-5:10px' in css and '--text-sm:13px' in css
 
     assert 'phoneQuery' in timeline
     assert 'layoutRow(r,span,width,compact,spec.oneLine,spec.fold,twoLine)' in timeline
@@ -352,7 +357,8 @@ def test_phone_setup_guide_keeps_done_actions_in_flow_and_wraps_health_rows():
     css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
     app = (SRC / 'app.ts').read_text(encoding='utf-8')
 
-    assert '.setup-step.done .setup-body{flex-direction:row;align-items:center;justify-content:space-between;gap:8px}' in css
+    assert '.setup-step.done .setup-body{flex-direction:row;align-items:center;justify-content:space-between;gap:var(--space-2)}' in css
+    assert '--space-2:8px' in css
     assert '.setup-step.done .setup-body .actions{position:static;transform:none;flex:none;margin-left:auto}' in css
     assert '.health-list li{flex-wrap:wrap}' in css
     assert '.health-list li>div{min-width:0;flex:1 1 200px}' in css

@@ -882,8 +882,9 @@ def test_clash_card_omits_empty_pair_and_infeasible_spacing_has_one_clean_gap(cl
     }
     from pathlib import Path
     css = (Path(__file__).resolve().parents[1] / 'apps/web/public/assets/app.css').read_text(encoding='utf-8')
-    assert '.clash{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;align-items:stretch;margin:0 0 12px}' in css
+    assert '.clash{display:grid;grid-template-columns:1fr auto 1fr;gap:var(--space-2-5);align-items:stretch;margin:0 0 var(--space-3)}' in css
+    assert '--space-2-5:10px' in css and '--space-3:12px' in css
     assert '.auto-clash>:first-child{margin-top:0}' in css
     assert '.auto-clash>:last-child{margin-bottom:0}' in css
-    assert '.automatic-scheduling .scheduling-result p{margin:0 0 6px}' not in css
-    assert '.shortfall{margin-bottom:4px}' not in css
+    assert '.automatic-scheduling .scheduling-result p{' not in css
+    assert '.shortfall{margin-bottom:' not in css

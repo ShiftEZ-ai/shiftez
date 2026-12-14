@@ -2,7 +2,7 @@ import {groupSections,attributed,groupRow,groupFill,planningOf,type PlanningCont
 import {issueGlyph,issueList,dayLabels,type Issue} from './issue_marker.js';
 import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,formatDate,departmentTimeZone,type Child,needText,legend,type Legend,emptyLine,readFailed,alive} from './dom.js';
 import {get,keptRead,ApiError,sessionChanged,type KeptReadOptions} from './api.js';
-import {CHECK_AGAIN,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
+import {CHECK_AGAIN,activeSummaryCheck,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
 import {isClosed} from './planner_logic.js';
 import {skeleton,swap,clock} from './loading.js';
 import {collectionToolbar,builtinViewItems,savedViewItems,optionMenu,readViews,conditionFilter,joinFilter,mentions,type SavedView,type FilterState} from './table_view.js';
@@ -361,9 +361,6 @@ export function fixPanelNodes(list:FixList,h:FixHooks,step:FixStep='submit'):HTM
   return [fixGate(list.summary,undefined,undefined,step,gateCheckOf(h,list.summary)),...levels,h.key.follow(levels)];
 }
 
-/** Whether a FixSummary describes a check actively in flight (not idle, stale, stopped, or terminal). */
-const activeSummaryCheck=(s:FixSummary)=>!!s.checking&&!s.check_stop&&!(s as {stale?:boolean}).stale
-  &&(!s.check_status||s.check_status==='queued'||s.check_status==='running');
 /** THE rota health in the footer (A2/A7; UIUX-AUDIT C3: one health for a draft and the published rota): "⚠ 3 must fix"
  *  and "○ 5 could improve" (the D78 shapes and tones: Could improve is the gold circle everywhere); with nothing to fix,
  *  "✓ Ready · score 71.4" (or `clear`: "All clear" on the published rota). Each opens the Fix list's head (fixHead), read

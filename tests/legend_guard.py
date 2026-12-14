@@ -50,6 +50,7 @@ MARKS = ", ".join([
     ".rc-pills .rp:is(.person, .group, .place):not(.except)",  # rule views: a who or where pill's hue
     ".rk-list :is(.rk-dot, .rk-mark, .rk-lockmark)",  # the Planner’s rules panel: a rule’s state dot, safety lock and an exception’s mark
     ".wk-day.sd-ctx",              # Week/Month: a day outside the draft's dates (one grey, "Outside this rota")
+    ".home-bar > .fill", ".home-now",  # Home rota strip: published, draft, review, approved and today marks
 ])
 
 _ROW = """k => {

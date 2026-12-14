@@ -1450,6 +1450,14 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .lg-swatch.lg-today{background:color-mix(in srgb,var(--accent) 5%,transparent);box-shadow:inset 0 2px 0 var(--accent),inset 0 0 0 1px var(--line)}
 .lg-swatch.lg-today-num{display:inline-grid;place-items:center;min-width:16px;height:14px;padding:0 3px;border-radius:7px;flex:none;background:var(--ink);color:var(--bg);font-size:9.5px;font-weight:700}
 .lg-swatch.lg-today-ring{display:inline-block;width:12px;height:10px;border-radius:3px;flex:none;box-shadow:inset 0 0 0 1.5px var(--ink)}
+.lg-swatch:is(.lg-rota-published,.lg-rota-draft,.lg-rota-draft-unknown,.lg-rota-review,.lg-rota-outdated,.lg-rota-approved){display:inline-block;width:14px;height:8px;border-radius:var(--r-full);flex:none}
+.lg-swatch.lg-rota-published{background:var(--teal-c);border:1px solid var(--teal-c)}
+.lg-swatch.lg-rota-draft{background:var(--amber);border:1px solid var(--amber)}
+.lg-swatch.lg-rota-draft-unknown{background:repeating-linear-gradient(135deg,var(--amber) 0 4px,transparent 4px 8px);border:1px solid var(--amber)}
+.lg-swatch.lg-rota-review{background:var(--warn-soft);border:1px solid var(--warn)}
+.lg-swatch.lg-rota-outdated{background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--warn) 35%,transparent) 0 4px,transparent 4px 8px),var(--warn-soft);border:1px dashed var(--warn)}
+.lg-swatch.lg-rota-approved{background:var(--ok-soft);border:1px solid var(--ok)}
+.lg-swatch.lg-rota-today{display:inline-block;width:2px;height:12px;margin-inline:5px;border-radius:2px;flex:none;background:var(--ink);border:1px solid var(--ink)}
 .lg-date-mark{flex:none;font-size:10.5px;font-weight:600;color:var(--ink-2);text-decoration:underline dotted;text-underline-offset:2px}
 .lg-swatch[class*=heat-]{display:inline-block;width:12px;height:10px;border-radius:2px;flex:none;box-shadow:inset 0 0 0 1px var(--line)}
 .lg-dot{display:inline-block;width:9px;height:9px;border-radius:50%;flex:none;background:var(--accent)}
@@ -3897,7 +3905,10 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-bar{position:relative;display:block;height:8px;border-radius:var(--r-full);background:var(--line-soft)}
 .home-bar>.fill{position:absolute;top:0;bottom:0;left:var(--from,0);width:var(--fill,0%);border-radius:inherit;background:var(--teal-c)}
 .home-bar>.fill.draft{background:var(--amber)}
-.home-bar>.fill.draft.unknown{background:repeating-linear-gradient(135deg,var(--amber) 0 4px,transparent 4px 8px)}  /* filled share unknown (H-03) */
+.home-bar>.fill.draft.unknown{background:repeating-linear-gradient(135deg,var(--amber) 0 4px,transparent 4px 8px);border:1px solid var(--amber)}  /* filled share unknown (H-03) */
+.home-bar>.fill.review{background:var(--warn-soft);border:1px solid var(--warn)}
+.home-bar>.fill.outdated{background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--warn) 35%,transparent) 0 4px,transparent 4px 8px),var(--warn-soft);border:1px dashed var(--warn)}
+.home-bar>.fill.approved{background:var(--ok-soft);border:1px solid var(--ok)}
 .home-slot{display:none}
 .home-offline{margin-bottom:16px}
 #main:has(>.stale-banner) .home-offline{display:none}  /* the page-wide "Couldn’t refresh" line already says it, with its Retry */
@@ -3909,7 +3920,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-person{display:inline-flex;align-items:center;gap:3px;min-width:0;max-width:100%}
 .home-today .dt-column-cell.dt-wrap .rp{white-space:nowrap}
 .rp.open{background:transparent;color:var(--err-text);border:1px dashed var(--err)}
-.home-today .view-legend,.home-duty-list+.view-legend{margin-top:10px}
+.home-rota .view-legend,.home-today .view-legend,.home-duty-list+.view-legend{margin-top:10px}
 .home-today-tools{margin-top:8px}
 .home-filled{font-variant-numeric:tabular-nums}
 .home-chips .home-bar-mini{width:32px;flex:none}

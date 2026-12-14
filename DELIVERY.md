@@ -581,6 +581,22 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
   between the deployed revision and the selected `main` commit in the scope decision and qualification. Use that
   exact commit for the main build, Tier 3 and code scanning, candidate and final tags. If the scope cannot be
   authorized or any gate fails, publication stays held. Get the owner's yes before deploying to production.
+- **Identical-tree `release/*` post-merge qualification reuse.** On a non-forced `push` to `refs/heads/release/*`,
+  `ci.yml` (`release_reuse.py`) may skip the redundant post-merge Unit and Browser shard matrix and emit an auditable
+  reuse receipt in `ci-gate` (`RELEASE_REUSE_RECEIPT_V1`, verified independently by `image_promotion.verify_ci_gate`
+  during candidate promotion) only when every fail-closed check holds: same repository, exact Git tree SHA and base
+  commit match against a passing first-attempt (`run_attempt == 1`) full-suite `pull_request` `CI` run targeting that
+  exact `release/*` branch, passing PR `ci-gate` (both trusted technical verdict and independent critical review on
+  the current UTC allowance date), and invariant trusted `main`, workflow, and `release/*` control digests. Any
+  mismatch, `run_attempt > 1`, partial PR selection, changed control file, non-`release/*` event, or unreadable API
+  or artifact evidence fails closed to running the full post-merge Unit and Browser suites.
+- **Pre-`#3440` hotfix checklist.** Any hotfix branch cut from a shipped commit predating
+  [PR 3440](https://github.com/ShiftEZ-ai/shiftez-clinical/pull/3440) inherits the older `.github/workflows/ci.yml`
+  `browser` `max-parallel: 3` cap on `pull_request` runs (instead of the two-wave `26` cap for 52 shards). Account
+  for that slower PR browser wall time in the hotfix schedule rather than editing `.github/workflows/ci.yml` inside
+  the hotfix PR: modifying workflow or CI control files changes the release branch's control digest, triggers
+  protected control review in `working_policy.py`, and forces full post-merge suite execution instead of identical-tree
+  reuse (preserving `image_promotion.py` and `release_reuse.py` control invariance).
 
 ## Security
 - Dependabot, code scanning and secret scanning alerts belong to the Delivery Lead. An alert raised by a pull request

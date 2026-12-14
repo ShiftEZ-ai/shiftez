@@ -110,8 +110,9 @@ class WorkflowPrivacyTests(unittest.TestCase):
         default_pr = ("github.event_name == 'pull_request' "
                       "&& github.event.pull_request.base.ref == github.event.repository.default_branch")
         ordinary_plan = "steps.affected-scope.outputs.scope == ''"
+        no_release_reuse = "steps.release-reuse.outputs.run == ''"
         prepare = steps["dependency-cache"]["if"]
-        self.assertEqual(prepare, f"{ordinary_plan} && !({default_pr}"
+        self.assertEqual(prepare, f"{ordinary_plan} && {no_release_reuse} && !({default_pr}"
                          " && steps.plan.outputs.browser_count == '0' && steps.plan.outputs.unit_count != '0')")
         for name in ("Install the committed runtime pins", "Prepare the hash-locked wheel downloads",
                      "Install hash-locked dependencies"):

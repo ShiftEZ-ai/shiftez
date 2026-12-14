@@ -353,7 +353,9 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
                  "github.event.pull_request.base.ref == github.event.repository.default_branch")
     checks_steps = ci["checks"]["steps"]
     web_upload = next(step for step in checks_steps if step.get("with", {}).get("name") == "ci-web-${{ github.run_attempt }}")
-    assert web_upload["if"] == f"steps.affected-scope.outputs.scope == '' && !({local_web})"
+    assert web_upload["if"] == (
+        f"steps.affected-scope.outputs.scope == '' && steps.release-reuse.outputs.run == '' && !({local_web})"
+    )
     assert reusable["on"]["workflow_call"]["inputs"]["artifact_attempt"] == {"type": "string", "required": "true"}
     assert reusable["on"]["workflow_call"]["inputs"]["browser_sweep"] == {"type": "boolean", "default": "false"}
     assert ci["browser"]["with"]["browser_sweep"] == "${{ needs.checks.outputs.browser_sweep == 'true' }}"
@@ -411,12 +413,13 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
             assert not step.get("with", {}).get("name", "").startswith("ci-dependencies-")
     steps = ci["ci-gate"]["steps"]
     run_verdict = "steps.producers.outputs.run_verdict == 'true'"
+    run_verdict_or_reuse = f"{run_verdict} || steps.producers.outputs.run_release_reuse == 'true'"
     transport = next(step for step in steps if step.get("name") == "Load artifact transport from the workflow commit")
     plan_artifact = next(step for step in steps if step.get("name") == "Download the exact Checks plan")
     download = next(step for step in steps if step.get("id") == "reports")
     verify = next(step for step in steps if "EXPECTED_NAMES" in step.get("env", {}))
     assert transport["with"]["ref"] == "${{ github.workflow_sha }}"
-    assert transport["if"] == plan_artifact["if"] == run_verdict
+    assert transport["if"] == plan_artifact["if"] == run_verdict_or_reuse
     assert plan_artifact["env"]["ARTIFACT_ATTEMPT"] == source
     assert download["if"] == verify["if"] == run_verdict
     assert download["env"]["BROWSER_BUNDLE"] == ci["browser"]["with"]["browser_bundle"]
@@ -429,7 +432,8 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     seal = next(step for step in steps if "Plan seal differs" in step.get("run", ""))
     verdict = next(step for step in steps if "trusted_verdict.py" in step.get("run", ""))
     assert "Verify reused merge-group reports" not in {step.get("name") for step in steps}
-    assert seal["if"] == verdict["if"] == run_verdict
+    assert seal["if"] == run_verdict_or_reuse
+    assert verdict["if"] == run_verdict
     assert steps.index(plan_artifact) < steps.index(seal) < steps.index(download) < steps.index(verify) < steps.index(verdict)
     verdict_run = verdict["run"]
     assert verdict_run.index("python3 -I .trusted-verdict/.github/scripts/latest_reports.py") < verdict_run.index("trusted_verdict.py")

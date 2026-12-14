@@ -663,7 +663,10 @@ class TwoObservationGateTests(unittest.TestCase):
         binding, = (step for step in verdict_steps if step.get("env", {}).get("TRUSTED_SHA") == planned_sha)
         reader = next(step for step in verdict_steps if "trusted_verdict.py --plan" in step.get("run", ""))
         self.assertEqual(binding["working-directory"], ".trusted-verdict")
-        self.assertEqual(reader["if"], binding["if"])
+        self.assertEqual(
+            binding["if"],
+            f"{reader['if']} || steps.producers.outputs.run_release_reuse == 'true'",
+        )
         self.assertLess(verdict_steps.index(binding), verdict_steps.index(reader))
         repo = "ShiftEZ-ai/shiftez-clinical"
         pin, default_sha = "a" * 40, "b" * 40

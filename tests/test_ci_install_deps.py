@@ -265,7 +265,9 @@ def test_checks_prepares_one_image_bound_apt_bundle():
     script = download["run"]
     document = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)
     bundle = document["jobs"]["browser-bundle"]
-    assert "needs.checks.outputs.quota_scope == '' && needs.checks.outputs.browser_count != '0'" in bundle["if"]
+    assert ("needs.checks.outputs.quota_scope == ''"
+            " && needs.checks.outputs.release_reuse_run == ''"
+            " && needs.checks.outputs.browser_count != '0'") in bundle["if"]
     assert "if" not in download and "if" not in archive and "if" not in steps["Prepare the locked Chromium bundle"]
     deadline = bundle["steps"][1]
     assert deadline["id"] == "package-deadline" and deadline["working-directory"] == "."

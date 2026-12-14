@@ -301,3 +301,76 @@ def test_candidate_rejects_unreadable_code_scanning_endpoints(promote, endpoint)
 def test_candidate_rejects_malformed_alert_pages(promote, alerts):
     with pytest.raises(SystemExit, match="Invalid paginated code-scanning response"):
         promote(alerts=alerts)
+
+
+def test_verify_ci_gate_accepts_verified_identical_tree_release_reuse():
+    sys.path.insert(0, str(REPO / ".github/scripts"))
+    import image_promotion
+
+    repository, branch = "owner/repo", "release/v1.2.3"
+    tree_sha, base_sha, pr_head_sha, pr_sha = ("e" * 40, "f" * 40, "1" * 40, "2" * 40)
+    ci = {"id": 51, "event": "push", "run_attempt": 1, "head_sha": COMMIT, "head_branch": branch,
+          "head_repository": {"full_name": repository}, "status": "completed", "conclusion": "success"}
+    gate = {"id": 61, "name": "ci-gate", "run_id": 51, "run_attempt": 1, "head_sha": COMMIT,
+            "status": "completed", "conclusion": "success", "steps": [
+                {"name": image_promotion.TRUSTED_VERDICT_STEP, "conclusion": "skipped"},
+                {"name": image_promotion.RELEASE_REUSE_STEP, "conclusion": "success"},
+            ]}
+    receipt = {
+        "schema": 1, "mode": "release-pr-identical-tree-reuse", "repository": repository, "branch": branch,
+        "push_sha": COMMIT, "push_tree": tree_sha, "base_sha": base_sha,
+        "push_run_id": 51, "push_run_attempt": 1,
+        "reused_pr_run_id": 41, "reused_pr_run_attempt": 1, "reused_pr_gate_job_id": 42,
+        "reused_pr_head_sha": pr_head_sha, "reused_pr_sha": pr_sha,
+        "reused_pr_plan_sha256": "a" * 64, "trusted_controls_sha256": "b" * 64,
+        "workflow_controls_sha256": "c" * 64, "release_controls_sha256": "d" * 64,
+    }
+    pr_run = {"id": 41, "run_attempt": 1, "event": "pull_request", "status": "completed", "conclusion": "success",
+              "head_sha": pr_head_sha, "repository": {"full_name": repository},
+              "head_repository": {"full_name": repository}, "path": image_promotion.CI_WORKFLOW}
+    pr_gate = {"id": 42, "name": "ci-gate", "run_id": 41, "run_attempt": 1, "head_sha": pr_head_sha,
+               "status": "completed", "conclusion": "success", "steps": [
+                   {"name": image_promotion.TRUSTED_VERDICT_STEP, "conclusion": "success"},
+                   {"name": image_promotion.REVIEW_VERDICT_STEP, "conclusion": "success"},
+               ]}
+
+    def make_api(*, tree=tree_sha, current_pr_run=pr_run, current_pr_gate=pr_gate):
+        responses = {
+            f"git/commits/{COMMIT}": {"tree": {"sha": tree}},
+            "actions/runs/41/attempts/1": current_pr_run,
+            "actions/runs/41/attempts/1/jobs?per_page=100": [{"jobs": [current_pr_gate]}],
+        }
+        return lambda path, *args: responses[path]
+
+    log_bytes = (
+        "2026-01-01T00:00:00Z " + image_promotion.RELEASE_REUSE_PREFIX
+        + json.dumps(receipt, sort_keys=True, separators=(",", ":")) + "\n"
+    ).encode()
+
+    with patch.object(subprocess, "check_output", return_value=log_bytes):
+        image_promotion.verify_ci_gate(make_api(), repository, COMMIT, ci, gate)
+
+    # Negative fail-closed checks:
+    for bad_ci in ({**ci, "head_branch": "main"}, {**ci, "event": "schedule"}, {**ci, "event": "workflow_dispatch"}):
+        with patch.object(subprocess, "check_output", return_value=log_bytes), \
+                pytest.raises(SystemExit, match="full-suite CI run"):
+            image_promotion.verify_ci_gate(make_api(), repository, COMMIT, bad_ci, gate)
+
+    with patch.object(subprocess, "check_output", return_value=b"no receipt\n"), \
+            pytest.raises(SystemExit, match="full-suite CI run"):
+        image_promotion.verify_ci_gate(make_api(), repository, COMMIT, ci, gate)
+
+    with patch.object(subprocess, "check_output", return_value=log_bytes), \
+            pytest.raises(SystemExit, match="full-suite CI run"):
+        image_promotion.verify_ci_gate(make_api(tree="9" * 40), repository, COMMIT, ci, gate)
+
+    for bad_pr_run in ({**pr_run, "run_attempt": 2}, {**pr_run, "conclusion": "failure"},
+                       {**pr_run, "event": "push"}, {**pr_run, "head_repository": {"full_name": "fork/repo"}}):
+        with patch.object(subprocess, "check_output", return_value=log_bytes), \
+                pytest.raises(SystemExit, match="full-suite CI run"):
+            image_promotion.verify_ci_gate(make_api(current_pr_run=bad_pr_run), repository, COMMIT, ci, gate)
+
+    bad_pr_gate = {**pr_gate, "steps": [{"name": image_promotion.TRUSTED_VERDICT_STEP, "conclusion": "success"}]}
+    with patch.object(subprocess, "check_output", return_value=log_bytes), \
+            pytest.raises(SystemExit, match="full-suite CI run"):
+        image_promotion.verify_ci_gate(make_api(current_pr_gate=bad_pr_gate), repository, COMMIT, ci, gate)

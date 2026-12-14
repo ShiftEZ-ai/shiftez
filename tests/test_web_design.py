@@ -177,3 +177,45 @@ def test_narrow_planner_grid_keeps_one_vertical_scroll_box_and_no_nested_has():
         r'\.page-planner:not\(:has\([^{}]*\.wk-scroller[^{}]*\)\) \.view-legend',
         narrow,
     ), 'narrow sticky-legend bottom offset must apply only to window-scrolling Schedule views'
+
+
+def test_phone_planner_topbar_keeps_rota_title_readable_on_row_one():
+    """Issue 1388 / S-39: on phone-narrow headers (<= 720px), the rota title gets the full row-1 slot between Menu and
+    Bell/Account while status pills, direct planner buttons (e.g. Capture baseline), and workflow actions sit on row 2+
+    and wrap within the viewport width without squeezing the title or overflowing horizontally."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    marker = '@container work (max-width:720px){\n  .topbar.has-planner{'
+    assert marker in css, 'missing narrow-column planner topbar block'
+    start = css.index(marker)
+    depth = 0
+    end = start
+    for i in range(css.index('{', start), len(css)):
+        depth += {'{': 1, '}': -1}.get(css[i], 0)
+        if depth == 0:
+            end = i + 1
+            break
+    block = css[start:end]
+
+    # Row 1: menu (0), rota-switcher (1) with full remaining width and no negative left margin, bell/account (3).
+    assert re.search(
+        r'\.topbar \.planner-bar>\.rota-switcher\{[^}]*order:1;[^}]*flex:1 1 0;[^}]*min-width:0;[^}]*margin-left:0',
+        block,
+    ), block
+    assert re.search(
+        r'\.topbar \.planner-bar>\.rota-switcher h1\{[^}]*white-space:normal;[^}]*-webkit-line-clamp:2;[^}]*overflow-wrap:break-word',
+        block,
+    ), block
+    # Line break at order 4 stays active whenever a rota switcher or status pill is present.
+    assert ".topbar.has-planner::after{content:'';order:4;flex-basis:100%;height:0}" in block
+    assert '.topbar.has-planner:not(:has(.rota-switcher,.rota-status))::after{display:none}' in block
+    # Row 2+: status pills (5), direct planner buttons including Capture baseline (6), and wrapping workflow actions (7).
+    assert re.search(r'\.topbar \.planner-bar>:is\(\.rota-status,\.baseline-drift,\.g-scope\)\{order:5;', block), block
+    assert '.topbar .planner-bar>:is(.icon-button,.auto-button,.button:not(.g-scope)){order:6}' in block
+    assert re.search(
+        r'\.topbar \.planner-bar>\.actions\{[^}]*order:7;[^}]*max-width:100%;[^}]*flex-wrap:wrap',
+        block,
+    ), block
+    assert re.search(
+        r'\.topbar \.planner-bar>\.actions>\.health-pill\{[^}]*max-width:100%;[^}]*white-space:normal',
+        block,
+    ), block

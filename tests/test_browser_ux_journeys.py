@@ -1,5 +1,7 @@
 """Common journeys never dead-end (DESIGN.md › No dead ends): an empty list, an empty week and missing setup each carry
 the way forward in place, and auto-schedule says why it cannot run before anyone presses Run."""
+import re
+
 import pytest
 from playwright.sync_api import expect
 from datetime import date
@@ -84,7 +86,7 @@ def test_a_reviewer_sees_draft_duties_a_leave_request_breaks_before_approving(br
         whole_list(page)  # the whole list, not the decider's Waiting for you
         impact = page.locator('#main .request-impact.has-impact')
         expect(impact).to_contain_text('1 duty in Next rota (not yet published)')
-        page.locator('#main').get_by_role('button', name='Approve', exact=True).click()
+        page.locator('#main').get_by_role('button', name=re.compile(r'^Approve ')).click()
         dialog = page.get_by_role('dialog', name='Approve leave')
         expect(dialog).to_contain_text('1 duty in Next rota (not yet published)')
         expect(dialog).to_contain_text('each overlapping duty shows as a conflict to replace')

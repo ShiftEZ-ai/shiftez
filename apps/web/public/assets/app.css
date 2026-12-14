@@ -5364,9 +5364,13 @@ button.tl-ag-item{cursor:pointer}
 .tl-part{padding:1px 8px;border:1px solid var(--control-line);border-radius:var(--r-full);background:var(--surface);color:var(--ink-2);font:inherit;font-size:11.5px;cursor:pointer}
 .tl-part[aria-pressed=true]{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-text)}
 .tl-part:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-@media (max-width:720px){.tl{--tl-name:150px}
+@media (max-width:720px){.tl{--tl-name:168px}
+  .tl-corner{padding:0 10px 7px}
+  .tl-who{padding:4px 10px;gap:6px}
+  .tl-nm b{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow-wrap:anywhere;font-size:13px;line-height:1.25}
+  .tl-nm small{line-height:1.25}
   /* Phones, one line: one person per row and the months swipe under a sticky name (84 px a month). */
-  .tl-one{--tl-name:116px;scroll-snap-type:x proximity;scroll-padding-left:var(--tl-name);overscroll-behavior-x:contain}
+  .tl-one{scroll-snap-type:x proximity;scroll-padding-left:var(--tl-name);overscroll-behavior-x:contain}
   .tl-one .tl-head,.tl-one .tl-body{min-width:calc(var(--tl-name) + var(--tl-months,12) * 84px)}
   .tl-one .tl-r2 .tl-cell{scroll-snap-align:start}}
 /* Programmes › Rotation board (rotation_board.ts): the board's own panels around the shared timeline. */

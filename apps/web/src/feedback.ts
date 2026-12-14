@@ -2,6 +2,7 @@
  *  suggestion, something confusing or a question with the page captured as it was and the details that help follow it
  *  up; Developers triage the reports here (System › Feedback) and reporters see where theirs stand (My feedback). */
 import {brand} from './brand.js';
+import {cssToken} from './theme.js';
 import {working} from './loading.js';
 import {el,icon,button,iconButton,showDialog,formInto,area,check,note,notify,empty,sectionHead,statusBadge,badge,plural,
   formatDate,formatTime,select,field,holders,setProblemReporter,phoneQuery,reportError,type Child,type IconName,emptyLine} from './dom.js';
@@ -286,7 +287,9 @@ export function openFeedback(o:{kind?:Kind;error?:string}={}){
       if(include.input.checked&&canvas){
         const out=document.createElement('canvas');out.width=canvas.width;out.height=canvas.height;const g=out.getContext('2d')!;g.drawImage(canvas,0,0);
         // Hidden areas are covered in the picture itself: what is under them never leaves this browser.
-        g.fillStyle='#64748B';for(const a of areas.filter(a=>a.kind==='hide'))g.fillRect(Math.floor(a.x*out.width),Math.floor(a.y*out.height),Math.ceil(a.w*out.width)+1,Math.ceil(a.h*out.height)+1);
+        const fill=cssToken('--redact-a')||(typeof getComputedStyle==='function'?getComputedStyle(document.documentElement).color:'');
+        if(fill)g.fillStyle=fill;
+        for(const a of areas.filter(a=>a.kind==='hide'))g.fillRect(Math.floor(a.x*out.width),Math.floor(a.y*out.height),Math.ceil(a.w*out.width)+1,Math.ceil(a.h*out.height)+1);
         {const {media_type,data}=await encode(out,FEEDBACK_LIMITS.screenshot_bytes);screenshot={media_type,data};}
         const m=areas.find(a=>a.kind==='mark');
         if(m){const r=(v:number)=>Math.round(v*10000)/10000;mark={x:r(m.x),y:r(m.y),w:Math.min(r(m.w),1-r(m.x)),h:Math.min(r(m.h),1-r(m.y))};}

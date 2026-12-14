@@ -84,7 +84,10 @@ def test_shutdown_signal_chaining_wakes_stream_wait_and_restores_handlers(h):
             assert "event: expired\n" not in draining_stream.text
             signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
             assert calls == [signal.SIGTERM, signal.SIGINT]
-            await asyncio.sleep(0)
+            loop = asyncio.get_running_loop()
+            flushed = loop.create_future()
+            loop.call_soon(flushed.set_result, None)
+            await flushed
 
         assert not live.is_draining()
         assert signal.getsignal(signal.SIGTERM) is prior

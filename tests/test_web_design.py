@@ -346,6 +346,20 @@ def test_list_phone_card_wraps_large_supervision_team_without_changing_day_bar()
     assert 'flex:0 0 auto' in card_row and 'max-width:100%' in card_row, card_row
 
 
+def test_phone_setup_guide_keeps_done_actions_in_flow_and_wraps_health_rows():
+    """On phone viewports (<= 720px), Setup guide keeps completed-step Review actions in normal flex flow
+    (never absolutely positioned over the step title) and lets Data health rows wrap cleanly."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    app = (SRC / 'app.ts').read_text(encoding='utf-8')
+
+    assert '.setup-step.done .setup-body{flex-direction:row;align-items:center;justify-content:space-between;gap:8px}' in css
+    assert '.setup-step.done .setup-body .actions{position:static;transform:none;flex:none;margin-left:auto}' in css
+    assert '.health-list li{flex-wrap:wrap}' in css
+    assert '.health-list li>div{min-width:0;flex:1 1 200px}' in css
+    assert 'const sections=shownConfigSections();' in app
+    assert 'configurationFitsPhone(configSections(),' in app
+
+
 def _parse_css_rules(raw: str) -> list[tuple[str | None, str, dict[str, str]]]:
     """Return top-level and single-nested @media rules in source order as (media_query, selector, declarations)."""
     css = re.sub(r'/\*.*?\*/', '', raw, flags=re.S)
@@ -389,7 +403,7 @@ def _parse_css_rules(raw: str) -> list[tuple[str | None, str, dict[str, str]]]:
 def test_phone_topbar_page_actions_cascade_prevents_overlap_at_large_text():
     """Issue 313: the desktop .page-actions flex:1 1 auto rule must never override the phone (<=720px) flex:none rule;
     phone top-bar controls stay non-shrinking at 44px, icon-only actions use safe flex-end, the title yields via
-    min-width:0, and ultra-narrow widths (<=300px, e.g. 195 CSS px at 200% zoom) wrap actions cleanly onto row 2
+    min-width:0, and narrow widths (<=300px, e.g. 195 CSS px at 200% zoom) wrap actions cleanly onto row 2
     with single-line ellipsis truncation on row 1."""
     raw = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
     rules = _parse_css_rules(raw)

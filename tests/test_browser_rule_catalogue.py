@@ -13,6 +13,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 
+from .browser_seed import seeded
 from .governance_support import identity
 from .test_browser import browser, condition, live_server, navigate, open_config, sign_in, route_fetch, wait_held, expect_loaded, COUNT_WORK  # noqa: F401
 from .test_browser_kept_reads import FRAMES, live_pulse, rebuild
@@ -122,10 +123,71 @@ def weekly_group_conflict(h):
             for value, field, ident in ((5, 'category_ids', h.seed['category']), (6, 'person_ids', group))]
 
 
+@seeded
+def _catalogue_flag(h, on=True, legacy=True):
+    flag(h, on=on, legacy=legacy)
+
+
+@seeded
+def _flag_weekly(h):
+    flag(h)
+    return weekly(h)
+
+
+@seeded
+def _flag_fair_share_v2(h):
+    flag(h, legacy=False)
+    [opened] = h.get('admin', '/api/policies?status=active')['policies']
+    return opened
+
+
+@seeded
+def _flag_weekly_long_name(h, *, add_programme_lead=False):
+    if add_programme_lead:
+        identity(h, 'programme_lead', ['programme_lead'])
+    long_name = 'Alexandra Fictional Department A Training Registrar Morgan'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, h.seed['people'][0]).display_name = long_name
+    flag(h)
+    weekly(h)
+    return long_name
+
+
+@seeded
+def _flag_weekly_with_extra_clinics(h):
+    flag(h)
+    weekly(h)
+    clinics = h.seed['services'] + [h.configure('services', {'name': f'Clinic {n}', 'starts_on': '2026-01-01'})['record']['id'] for n in range(3)]
+    catalogue_rule(h, 'people_per_session', [line({'max': {'value': 2, 'level': 'mandatory'}}, where={'conditions': [{'field': 'service_ids', 'values': clinics}]})])
+    return clinics
+
+
+@seeded
+def _flag_weekly_default_line(h):
+    flag(h)
+    catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5, 'level': 'mandatory'}}, note='Department default')])
+
+
+@seeded
+def _flag_captured_rules(h, legacy_rule):
+    from .test_rule_catalogue_source_options import historical_weekly_limit
+    from .test_rule_templates import activate, propose
+
+    flag(h, legacy=False)
+    legacy = activate(h, propose(h, {'kind': 'max_duties', 'maximum': 5, 'window': 'week'}, per_person=[
+        {'person_id': h.seed['people'][0], 'amount': 3},
+        {'person_id': h.seed['people'][1], 'amount': 4},
+    ])) if legacy_rule else None
+    weekly_rule, inherited_id = historical_weekly_limit(h, on=legacy_rule)
+    draft = h.workspace('Saved rules source')
+    if not legacy:
+        h.command('approver', 'policy.retire', {'reason': 'End the old rule'}, weekly_rule['id'], weekly_rule['revision'])
+    return legacy, weekly_rule, inherited_id, draft
+
+
 def test_the_admin_setting_switches_the_rules_page(browser, live_server, h):
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route='rules')
     try:
-        navigate(page, 'rules')
         expect(page.locator('#main .rule-item, #main .empty-state').first).to_be_visible()  # the current page while off
         open_config(page, 'Department settings')
         page.get_by_label('Show the Rules page as the rule catalogue').click()
@@ -147,10 +209,9 @@ def test_the_admin_setting_switches_the_rules_page(browser, live_server, h):
 def test_department_settings_waits_for_branding_before_mounting_rules_switch(browser, live_server, h):
     """Issue 2580: Name and logo (and its manifest preview) settle before Department settings mounts, so late
     branding growth never shifts the Rules switch or Session settings button out from under a click."""
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route='configuration')
     held_branding, held_manifest = [], []
     try:
-        navigate(page, 'configuration')
         shown = page.locator('.config-pane').first.element_handle()
         page.route('**/api/admin/branding', lambda route: held_branding.append(route))
         page.route('**/manifest.webmanifest*', lambda route: (
@@ -261,10 +322,9 @@ def test_department_settings_handles_manifest_failure_and_navigation_away(browse
 
 def test_a_catalogue_proposal_is_withdrawn_from_its_toast(browser, live_server, h):
     """U-13: a proposal's message carries Undo (as a legacy rule's does): it withdraws the proposal."""
-    flag(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _catalogue_flag(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         page.get_by_role('switch', name='Rest between duties on or off').click()
         page.locator('.topbar').get_by_role('button', name='Propose 2 changes').click()
         dialog = page.get_by_role('dialog')
@@ -285,9 +345,9 @@ def test_a_catalogue_proposal_is_withdrawn_from_its_toast(browser, live_server, 
 
 def test_on_a_rule_page_undo_brings_the_draft_back_and_withdraw_records_reason(browser, live_server, h):
     """Undo of a proposal restores its draft; an explicit Withdraw records a reason."""
-    flag(h)
+    _catalogue_flag(h)
     proposed = lambda: next(e for e in h.get('coordinator', '/api/rules/catalogue')['entries'] if e['id'] == 'rest_between_duties')['proposed']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
         status = page.locator('.app-footer')
 
@@ -353,7 +413,7 @@ def test_on_a_rule_page_undo_brings_the_draft_back_and_withdraw_records_reason(b
 def test_switching_on_an_empty_rule_lets_its_family_select_the_new_line(browser, live_server, h):
     """a rule's first line, created by switching it on, is picked by its family's box (the box kept the
     family's old, empty line list after the row was patched in place)."""
-    flag(h)
+    _catalogue_flag(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         rules_by_family(h, page)  # Group: Family (Question, A–F, is the default)
@@ -369,10 +429,9 @@ def test_switching_on_an_empty_rule_lets_its_family_select_the_new_line(browser,
 
 
 def test_a_rule_is_turned_on_by_proposal_and_approval(browser, live_server, h):
-    flag(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _catalogue_flag(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         page.get_by_role('switch', name='Rest between duties on or off').click()  # a draft change: nothing sent yet
         expect(page.locator('#main li.rt-item').filter(has_text='Rest between duties')).to_contain_text('2 changes')
         page.locator('.topbar').get_by_role('button', name='Propose 2 changes').click()
@@ -397,13 +456,10 @@ def test_a_rule_is_turned_on_by_proposal_and_approval(browser, live_server, h):
 def test_fair_share_open_form_keeps_its_baseline_when_new_lead_defaults_are_added(browser, live_server, h, scheme, detail):
     """`detail`: the draft moves from Rules to the rule's page after the seed; the refreshed entry must not give the old
     draft a fresh baseline (same policy id and revision), or the proposal would silently drop the new default."""
-    flag(h, legacy=False)
-    [opened] = h.get('admin', '/api/policies?status=active')['policies']
+    opened = _flag_fair_share_v2(h)
     loaded_ids = [line['id'] for line in opened['definition']['rule']['lines']]
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', color_scheme=scheme, route='rules')
     try:
-        page.emulate_media(color_scheme=scheme)
-        navigate(page, 'rules')
         page.get_by_role('switch', name='Fair share on or off', exact=True).click()
         expect(page.locator('#main li.rt-item').filter(has_text='Fair share')).to_contain_text('1 change')
         from .legacy_lead import historical_type
@@ -435,18 +491,13 @@ def test_fair_share_open_form_keeps_its_baseline_when_new_lead_defaults_are_adde
     for width, scheme in ((1440, 'light'), (1440, 'dark'), (390, 'light'), (390, 'dark'))
 ] + [('staff', 1440, 'light')])
 def test_read_only_roles_read_the_catalogue_and_staff_do_not(browser, live_server, h, role, width, scheme):
-    if role == 'programme_lead':
-        identity(h, role, [role])
+    long_name = _flag_weekly_long_name(h, add_programme_lead=(role == 'programme_lead'))
     assert h.get(role, '/api/me')['roles'] == [role]
-    long_name = 'Alexandra Fictional Department A Training Registrar Morgan'
-    with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Person, h.seed['people'][0]).display_name = long_name
-    flag(h)
-    weekly(h)
-    context, page = sign_in(browser, live_server, role, viewport={'width': width, 'height': 900})
+    direct = role in ('auditor', 'approver', 'programme_lead')
+    context, page = sign_in(browser, live_server, role, viewport={'width': width, 'height': 900}, color_scheme=scheme, route='rules' if direct else None)
     try:
-        page.emulate_media(color_scheme=scheme)
-        page.evaluate("location.hash='rules'")
+        if not direct:
+            page.evaluate("location.hash='rules'")
         if role == 'staff':
             expect(page.get_by_text('Restricted page')).to_be_visible()
             return
@@ -498,8 +549,7 @@ def test_read_only_roles_read_the_catalogue_and_staff_do_not(browser, live_serve
 
 @pytest.mark.parametrize('after_close', ['return', 'user_focus', 'new_panel', 'navigation'])
 def test_linked_line_closed_before_mount_keeps_focus_ownership(browser, live_server, h, after_close):
-    flag(h)
-    rule = weekly(h)
+    rule = _flag_weekly(h)
     line_id = rule['definition']['rule']['lines'][1]['id']
     # The privacy ruling leaves credentialers without rules.read; use a rule reader to cover focus ownership.
     context, page = sign_in(browser, live_server, 'auditor', viewport={'width': 390, 'height': 900})
@@ -588,7 +638,7 @@ def test_linked_line_closed_before_mount_keeps_focus_ownership(browser, live_ser
 
 
 def test_the_page_says_when_the_catalogue_did_not_load(browser, live_server, h):
-    flag(h)
+    _catalogue_flag(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         page.route('**/api/rules/catalogue', lambda route: route.fulfill(status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'Down'}}))
@@ -609,9 +659,8 @@ def test_long_lists_show_their_first_items_and_the_rest_on_request(browser, live
     day = lambda n: str(date(2027, 1, 1) + timedelta(days=n))  # noqa: E731
     lines = [line({'max': {'value': 5, 'level': 'mandatory'}}, starts_on=day(n), ends_on=day(n + 1)) for n in range(30)]
     h.command('coordinator', 'rule.propose', {'catalogue_id': 'duties_per_week', 'lines': lines, 'reason': 'Catalogue fixture'})
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route='rules')
     try:
-        navigate(page, 'rules')
         expect(page.locator('#main .rc-kept')).to_have_count(0)
         rules_action(page, 'Other department rules (60)')
         kept = page.get_by_role('region', name='Other department rules', exact=True)
@@ -639,14 +688,12 @@ def test_long_lists_show_their_first_items_and_the_rest_on_request(browser, live
 
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
 def test_the_rules_database_opens_rules_to_their_lines_and_the_rule_page(browser, live_server, h, width, scheme):
-    flag(h)
-    weekly(h)
+    _flag_weekly(h)
     catalogue_count = len(h.get('coordinator', '/api/rules/catalogue')['entries'])
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900}, color_scheme=scheme)
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     try:
-        page.emulate_media(color_scheme=scheme)
         rules_by_family(h, page)  # Group: Family (Question, A–F, is the default)
         navigate(page, 'rules')
         main = page.locator('#main')
@@ -709,9 +756,8 @@ def test_a_thousand_lines_open_and_filter_within_budget(browser, live_server, h)
     day = lambda n: str(date(2027, 1, 1) + timedelta(days=n))  # noqa: E731 - one line per day: none is the same line
     lines = [line({'max': {'value': 5, 'level': 'mandatory'}}, starts_on=day(n), ends_on=day(n + 1)) for n in range(1000)]
     catalogue_rule(h, 'duties_per_week', lines)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         main = page.locator('#main')
         expect(page.locator('.app-footer')).to_contain_text('1001 lines')
         main.get_by_role('button', name='Duties per week lines').click()
@@ -729,11 +775,9 @@ def test_a_thousand_lines_open_and_filter_within_budget(browser, live_server, h)
 
 
 def test_rules_view_settings_offer_only_open_all_or_collapsed(browser, live_server, h):
-    flag(h)
-    weekly(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _flag_weekly(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         page.get_by_role('button', name='View settings', exact=True).click()
         expect(page.get_by_role('radio', name='Open all rules', exact=True)).to_be_visible()
         expect(page.get_by_role('radio', name='Collapsed', exact=True)).to_be_visible()
@@ -745,11 +789,9 @@ def test_rules_view_settings_offer_only_open_all_or_collapsed(browser, live_serv
 
 
 def test_print_opens_every_rule_shown_to_its_lines_and_the_rules_download_in_plain_words(browser, live_server, h):
-    flag(h)
-    weekly(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _flag_weekly(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         main = page.locator('#main')
         lines = main.locator('li.rt-ln')
         rule = main.locator('li.rt-item').filter(has_text='Duties per week')
@@ -830,9 +872,8 @@ def test_the_sign_off_pack_counts_the_approved_person_exceptions_in_force(browse
         'policy_id': policy['id'], 'person_id': h.seed['people'][0], 'starts_on': day,
         'ends_on': (date.fromisoformat(day) + timedelta(days=7)).isoformat(), 'reason': 'Synthetic bounded exception'})['record']
     h.command('approver', 'exception.approve', {'reason': 'Independent review'}, exception['id'], exception['revision'])
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         rules_action(page, 'Print or export…')
         dialog = page.get_by_role('dialog', name='Print or export', exact=True)
         preview = dialog.locator('.export-preview')
@@ -848,18 +889,7 @@ def test_the_sign_off_pack_counts_the_approved_person_exceptions_in_force(browse
 
 @pytest.mark.parametrize('legacy_rule', [False, True], ids=['catalogue-v2', 'legacy'])
 def test_captured_rules_retry_the_selected_source_and_keep_it_read_only(browser, live_server, h, legacy_rule):
-    from .test_rule_catalogue_source_options import historical_weekly_limit
-    from .test_rule_templates import activate, propose
-
-    flag(h, legacy=False)
-    legacy = activate(h, propose(h, {'kind': 'max_duties', 'maximum': 5, 'window': 'week'}, per_person=[
-        {'person_id': h.seed['people'][0], 'amount': 3},
-        {'person_id': h.seed['people'][1], 'amount': 4},
-    ])) if legacy_rule else None
-    weekly_rule, inherited_id = historical_weekly_limit(h, on=legacy_rule)
-    draft = h.workspace('Saved rules source')
-    if not legacy:
-        h.command('approver', 'policy.retire', {'reason': 'End the old rule'}, weekly_rule['id'], weekly_rule['revision'])
+    legacy, weekly_rule, inherited_id, draft = _flag_captured_rules(h, legacy_rule)
     context, page = sign_in(browser, live_server, 'coordinator')
     captured = re.compile('^Saved rules source, as captured')
     requests = []
@@ -934,9 +964,8 @@ def test_lines_that_overlap_are_marked_and_the_rules_filtered(browser, live_serv
     flag(h)
     equal_tier = weekly_group_conflict(h)
     saved = weekly(h, extra_lines=equal_tier)['definition']['rule']['lines']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         main = page.locator('#main')
         rule = main.locator('li.rt-item').filter(has_text='Duties per week')
         expect(rule.locator(':scope > .rt-row')).not_to_contain_text('⚠ Overlaps')
@@ -959,13 +988,9 @@ def test_lines_that_overlap_are_marked_and_the_rules_filtered(browser, live_serv
 
 @pytest.mark.parametrize('width', [1440, 390])
 def test_the_rules_list_has_no_horizontal_overflow_and_groups_scope(browser, live_server, h, width):
-    flag(h)
-    weekly(h)
-    clinics = h.seed['services'] + [h.configure('services', {'name': f'Clinic {n}', 'starts_on': '2026-01-01'})['record']['id'] for n in range(3)]
-    catalogue_rule(h, 'people_per_session', [line({'max': {'value': 2, 'level': 'mandatory'}}, where={'conditions': [{'field': 'service_ids', 'values': clinics}]})])
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900})
+    clinics = _flag_weekly_with_extra_clinics(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900}, route='rules')
     try:
-        navigate(page, 'rules')
         main = page.locator('#main')
         scroll = main.locator('.rt-scroll')
         assert scroll.evaluate('n => n.scrollWidth <= n.clientWidth'), 'the Rules list must fit its pane'
@@ -987,9 +1012,8 @@ def test_a_quota_line_sets_its_own_counting_window(browser, live_server, h):
     flag(h)
     quota = line({'min': {'value': 2, 'level': 'mandatory'}}, starts_on='2026-09-01', ends_on='2027-09-01', note='Counted weekly')
     catalogue_rule(h, 'duties_per_week', [quota])
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f'rules/duties_per_week/{quota["id"]}')
     try:
-        navigate(page, f'rules/duties_per_week/{quota["id"]}')
         panel = page.locator('.rc-line-panel')
         panel.get_by_role('button', name='Edit…', exact=True).click()
         pop = page.locator('.rc-settings')
@@ -1019,11 +1043,9 @@ def test_a_quota_line_sets_its_own_counting_window(browser, live_server, h):
 def test_a_rule_page_discards_its_unproposed_changes(browser, live_server, h):
     """Lane E QA: a rule's own page offers Discard changes beside Propose while there are changes not yet proposed
     (same-button confirm, as on the Rules list); after it the page reads the version in force."""
-    flag(h)
-    catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5}})])
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _flag_weekly_default_line(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules/duties_per_week')
     try:
-        navigate(page, 'rules/duties_per_week')
         topbar = page.locator('.topbar')
         expect(topbar.get_by_role('button', name='Discard changes')).to_be_hidden()
         page.locator('#main tbody tr[data-row]').first.get_by_label(re.compile('^Max: ')).click()
@@ -1044,14 +1066,11 @@ def test_a_rule_page_discards_its_unproposed_changes(browser, live_server, h):
 def test_discarding_rule_changes_resets_existing_and_new_line_panels(browser, live_server, h, width, scheme):
     """Discarding kept rule changes closes any open line side panel so neither edited in-force lines nor newly drafted
     lines retain discarded values or can be re-kept."""
-    flag(h)
-    catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5, 'level': 'mandatory'}}, note='Department default')])
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900})
+    _flag_weekly_default_line(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900}, color_scheme=scheme, route='rules/duties_per_week')
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     try:
-        page.emulate_media(color_scheme=scheme)
-        navigate(page, 'rules/duties_per_week')
         main, topbar, panel = page.locator('#main'), page.locator('.topbar'), page.locator('.rc-line-panel')
 
         def discard_all():
@@ -1161,12 +1180,10 @@ def test_discarding_rule_changes_resets_existing_and_new_line_panels(browser, li
 def test_a_rules_pack_read_that_fails_offers_retry_and_reads_again(browser, live_server, h):
     """#2378: a failed rules read in Print or export is an error with Retry inside it (readFailed), and Retry reads again
     (the failed read is not kept)."""
-    flag(h)
-    weekly(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _flag_weekly(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     failing = re.compile(r'/api/rules-explained\?.*rule_ids=')
     try:
-        navigate(page, 'rules')
         page.locator('#main').get_by_role('searchbox', name='Search rules').fill('Duties per week')  # a scoped read
         page.route(failing, lambda route: route.fulfill(status=500, content_type='application/json',
                                                         body='{"error":{"code":"INTERNAL","message":"Rules unavailable."}}'))

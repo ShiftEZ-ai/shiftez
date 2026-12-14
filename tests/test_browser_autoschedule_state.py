@@ -7,6 +7,7 @@ import pytest
 from playwright.sync_api import expect
 
 from apps.worker.main import process_one
+from .browser_seed import seeded
 from .test_browser import auto_setup, auto_result, wait_run_created, browser, live_server, navigate, open_rota, open_scheduling, pick_view, sign_in, wait_held, wait_until  # noqa: F401
 from .test_browser import holding, route_fetch
 from .test_browser_cp_sat import cp_server, _apply, _joins  # noqa: F401
@@ -15,14 +16,54 @@ from .test_browser_autoschedule_liveness import Worker
 pytestmark = pytest.mark.browser
 
 
+@seeded
+def _empty_shift_rota(h):
+    return h.shift(h.workspace('Auto-schedule state rota'), people=[])['workspace']
+
+
+@seeded
+def _two_empty_rotas(h):
+    first = h.shift(h.workspace('First scheduling setup'), people=[])['workspace']
+    second = h.shift(h.workspace('Second scheduling setup'), people=[])['workspace']
+    return first, second
+
+
+@seeded
+def _queued_generation_rota(h):
+    workspace = h.shift(h.workspace('Queued generation rota'), people=[])['workspace']
+    job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'}, revision=workspace['revision'])['job']
+    return workspace, job
+
+
+@seeded
+def _validated_queued_rota(h):
+    w = h.shift(h.workspace('Validated queued rota'), people=[])['workspace']
+    w = h.command('coordinator', 'workspace.validate', {'reason': 'Routine rota check'}, w['id'], w['revision'])['workspace']
+    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
+                    revision=w['revision'])['job']
+    return w, job
+
+
+@seeded
+def _two_completed_runs_rota(h):
+    workspace = h.shift(h.workspace('Inputs changed before result read'), people=[])['workspace']
+    h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+              revision=workspace['revision'])
+    process_one(h.app.state.engine)  # Keep an older run so the latest result also appears in Recent runs.
+    job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                    revision=workspace['revision'])['job']
+    process_one(h.app.state.engine)
+    completed = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+    return workspace, job, completed
+
+
 def test_held_apply_keeps_review_and_live_strip_without_success_or_undo(browser, cp_server, h):
     w = h.shift(h.workspace('Held Apply is not a save'), people=[])['workspace']
     target = h.detail(w)['shifts'][0]
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation',
         'session_ids': [target['id']]}, revision=w['revision'])['job']
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         panel = page.locator('#auto-panel')
         strip = page.get_by_role('contentinfo', name='Status').locator('.asl-strip')
         expect(panel.get_by_role('progressbar', name='Auto-schedule progress')).to_be_visible()
@@ -98,10 +139,8 @@ def test_held_apply_keeps_review_and_live_strip_without_success_or_undo(browser,
 
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
 def test_late_job_creation_keeps_the_next_rotas_setup(browser, cp_server, h, width, scheme):
-    first = h.shift(h.workspace('First scheduling setup'), people=[])['workspace']
-    second = h.shift(h.workspace('Second scheduling setup'), people=[])['workspace']
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': width, 'height': 900})
-    page.emulate_media(color_scheme=scheme)
+    first, second = _two_empty_rotas(h)
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': width, 'height': 900}, color_scheme=scheme, route=f"planner/{first['id']}")
     held = []
 
     def hold_create(route):
@@ -111,7 +150,6 @@ def test_late_job_creation_keeps_the_next_rotas_setup(browser, cp_server, h, wid
             route.continue_()
 
     try:
-        open_rota(page, first['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         page.route('**/api/commands', hold_create)
@@ -145,12 +183,9 @@ def test_late_job_creation_keeps_the_next_rotas_setup(browser, cp_server, h, wid
 
 @pytest.mark.parametrize('width,scheme', [(1440, 'dark'), (390, 'light')])
 def test_polled_completed_result_survives_a_layout_change(browser, cp_server, h, width, scheme):
-    workspace = h.shift(h.workspace('Polling scheduling result'), people=[])['workspace']
-    h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'}, revision=workspace['revision'])
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': width, 'height': 900})
-    page.emulate_media(color_scheme=scheme)
+    workspace, _ = _queued_generation_rota(h)
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': width, 'height': 900}, color_scheme=scheme, route=f"planner/{workspace['id']}")
     try:
-        open_rota(page, workspace['id'])
         panel = page.locator('#auto-panel')
         expect(panel).to_be_visible()  # a run going opens the panel (pressing Auto-schedule now would close it)
         expect(panel.get_by_role('progressbar', name='Auto-schedule progress')).to_be_visible()
@@ -171,17 +206,9 @@ def test_polled_completed_result_survives_a_layout_change(browser, cp_server, h,
 
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
 def test_fresh_job_staleness_overrides_an_older_rota_snapshot(browser, cp_server, h, width, scheme):
-    workspace = h.shift(h.workspace('Inputs changed before result read'), people=[])['workspace']
-    h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
-              revision=workspace['revision'])
-    process_one(h.app.state.engine)  # Keep an older run so the latest result also appears in Recent runs.
-    job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
-                    revision=workspace['revision'])['job']
-    process_one(h.app.state.engine)
-    completed = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+    workspace, job, completed = _two_completed_runs_rota(h)
     assert completed['result']['additions'] and not completed['result_stale']
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': width, 'height': 900})
-    page.emulate_media(color_scheme=scheme)
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': width, 'height': 900}, color_scheme=scheme)
     held = []
     page.route(cp_server + '/api/jobs/' + job['id'], lambda route: held.append(route))
     try:
@@ -241,11 +268,9 @@ def test_an_undo_already_used_is_refused_once_without_not_saved(browser, cp_serv
     Recent runs (pointer overlap tracked in the backlog, decision in docs/design/fe-audit-decisions.md), so both Undo
     buttons are pressed from the keyboard there, as a keyboard user would."""
     press = (lambda b: b.click()) if width >= 768 else (lambda b: b.press('Enter'))
-    w = h.shift(h.workspace('Stale toast undo'), people=[])['workspace']
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': width, 'height': 900})
-    page.emulate_media(color_scheme=scheme)
+    w = _empty_shift_rota(h)
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': width, 'height': 900}, color_scheme=scheme, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         _proposal(page, h, panel)
@@ -272,7 +297,7 @@ def test_an_undo_already_used_is_refused_once_without_not_saved(browser, cp_serv
 
 
 def test_a_finished_undo_check_clears_the_footer_and_stops_polling(browser, cp_server, h):
-    w = h.shift(h.workspace('Check after undo'), people=[])['workspace']
+    w = _empty_shift_rota(h)
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
         page.clock.install()
@@ -322,10 +347,9 @@ def test_a_finished_undo_check_clears_the_footer_and_stops_polling(browser, cp_s
 
 @pytest.mark.parametrize('from_dialog', [False, True], ids=['panel', 'dialog'])
 def test_apply_updates_the_run_and_grid_before_follow_up_reads(browser, cp_server, h, from_dialog):
-    w = h.shift(h.workspace('Apply reviewed result'), people=[])['workspace']
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    w = _empty_shift_rota(h)
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         pick_view(page, 'Week')
         open_scheduling(page)
         panel = page.locator('#auto-panel')
@@ -355,10 +379,9 @@ def test_apply_updates_the_run_and_grid_before_follow_up_reads(browser, cp_serve
 
 
 def test_redo_of_an_applied_proposal_refreshes_the_footer(browser, cp_server, h):
-    w = h.shift(h.workspace('Check after redo'), people=[])['workspace']
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    w = _empty_shift_rota(h)
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         footer = page.get_by_role('contentinfo', name='Status')
@@ -398,7 +421,7 @@ def test_redo_of_an_applied_proposal_refreshes_the_footer(browser, cp_server, h)
 def test_an_unrelated_message_during_a_slow_refresh_cannot_take_a_draft_edits_undo(browser, cp_server, h):
     """Review #586: Apply suggestions, the refresh after it is held, then Account › Notifications › Turn off (tab alerts). The applied
     suggestions keep their own Undo; "Desktop alerts are off." offers none (its Undo would have removed the rota edit)."""
-    w = h.shift(h.workspace('Held refresh undo'), people=[])['workspace']
+    w = _empty_shift_rota(h)
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     held = []
     try:
@@ -475,10 +498,7 @@ def one_pulse(pulse):
 
 
 def test_a_reconnect_pulse_does_not_read_jobs_for_a_closed_auto_schedule_panel(browser, cp_server, h):
-    w = h.shift(h.workspace('Close before the run stream reconnects'), people=[])['workspace']
-    w = h.command('coordinator', 'workspace.validate', {'reason': 'Routine rota check'}, w['id'], w['revision'])['workspace']
-    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
-                    revision=w['revision'])['job']
+    w, job = _validated_queued_rota(h)
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     stream = re.compile(r'/api/events\?.*\bjob_id=' + re.escape(job['id']) + r'(?:&|$)')
     status_url = f"{cp_server}/api/jobs/{job['id']}/status?events=true"
@@ -525,10 +545,7 @@ def test_a_reconnect_pulse_does_not_read_jobs_for_a_closed_auto_schedule_panel(b
 def test_a_pulse_naming_the_run_updates_the_footer_of_a_closed_auto_schedule_panel(browser, cp_server, h):
     """Auto-schedule closed: a job pulse naming the run on screen is read at once, so the Schedule footer shows the run
     finish without its fallback read (the page clock is paused, so no timer can read it instead)."""
-    w = h.shift(h.workspace('Close before the run finishes'), people=[])['workspace']
-    w = h.command('coordinator', 'workspace.validate', {'reason': 'Routine rota check'}, w['id'], w['revision'])['workspace']
-    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
-                    revision=w['revision'])['job']
+    w, job = _validated_queued_rota(h)
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     stream = re.compile(r'/api/events\?.*\bjob_id=' + re.escape(job['id']) + r'(?:&|$)')
     status_url = f"{cp_server}/api/jobs/{job['id']}/status?events=true"
@@ -566,10 +583,7 @@ def test_a_live_stream_back_after_a_drop_updates_the_footer_of_a_closed_auto_sch
     Schedule footer shows the finish from that read. The page clock is paused from the close, so neither the panel's
     30 s fallback nor the app's 10 s check can read it instead. The same pulse on the job subscription's first stream,
     before any drop, reads nothing (PR 2567)."""
-    w = h.shift(h.workspace('Close before the run stream drops'), people=[])['workspace']
-    w = h.command('coordinator', 'workspace.validate', {'reason': 'Routine rota check'}, w['id'], w['revision'])['workspace']
-    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
-                    revision=w['revision'])['job']
+    w, job = _validated_queued_rota(h)
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     stream = re.compile(r'/api/events\?.*\bjob_id=' + re.escape(job['id']) + r'(?:&|$)')
     status_url = f"{cp_server}/api/jobs/{job['id']}/status?events=true"
@@ -623,7 +637,7 @@ def test_a_live_stream_back_after_a_drop_updates_the_footer_of_a_closed_auto_sch
 def test_an_idle_open_panel_sees_another_coordinators_new_run_without_a_reload(browser, cp_server, h):
     """Review #571 item 7: another coordinator (a second client) starts a run on this rota. job.create moves no live
     pulse, so the idle open panel finds it on its bounded 30 s read and shows it running, with no reload."""
-    w = h.shift(h.workspace('Run started elsewhere'), people=[])['workspace']
+    w = _empty_shift_rota(h)
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
         page.clock.install()
@@ -662,9 +676,8 @@ def test_apply_patches_the_draft_without_reading_the_whole_app(browser, cp_serve
     timer, never Apply) is held meanwhile: one landing before the stream names the check's change would see the state
     move with no change list and read everything again (issue 3230)."""
     w = h.shift(h.shift(h.workspace('Apply in place'), people=[])['workspace'], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         _proposal(page, h, panel)
@@ -692,7 +705,7 @@ def test_apply_patches_the_draft_without_reading_the_whole_app(browser, cp_serve
 def test_a_retry_that_reads_the_same_result_enables_apply_again(browser, cp_server, h):
     """Review #571 (SHOULD 2): a failed poll disables Apply under "Couldn't refresh"; a Retry whose read is unchanged
     still redraws the footer, so Apply is enabled again (it used to stay disabled once the warning cleared)."""
-    w = h.shift(h.workspace('Retry re-enables Apply'), people=[])['workspace']
+    w = _empty_shift_rota(h)
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
         page.clock.install()
@@ -723,8 +736,7 @@ def test_a_retry_that_reads_the_same_result_enables_apply_again(browser, cp_serv
 
 def test_a_failed_refresh_keeps_the_result_with_retry(browser, cp_server, h):
     """G-46: a poll that fails keeps the run on screen under one line with Retry inside; it does not replace it."""
-    w = h.shift(h.workspace('Failed poll keeps result'), people=[])['workspace']
-    h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=w['revision'])
+    w, _ = _queued_generation_rota(h)
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
         page.clock.install()
@@ -764,7 +776,7 @@ def test_a_failed_refresh_keeps_the_result_with_retry(browser, cp_server, h):
 
 def test_panel_shows_skeleton_while_jobs_load(browser, cp_server, h):
     """FD-03: while the rota's runs are read, the panel's place shows its skeleton, never an empty column."""
-    w = h.shift(h.workspace('Skeleton while jobs load'), people=[])['workspace']
+    w = _empty_shift_rota(h)
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     held = []
     try:
@@ -790,11 +802,10 @@ def test_closed_panel_holds_no_endless_skeleton_after_address_or_reload(browser,
     w = h.shift(h.workspace('Closed panel after a run'), people=[])['workspace']
     h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=w['revision'])
     process_one(h.app.state.engine)
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=f"schedule/week/{w['starts_on']}?edit={w['id']}")
     panel = page.locator('#auto-panel')
     jobs = re.compile(r'/api/jobs\?workspace_id=')
     try:
-        navigate(page, f"schedule/week/{w['starts_on']}?edit={w['id']}")
         for arrival in ('address', 'reload'):
             if arrival == 'reload':
                 page.reload()
@@ -821,10 +832,9 @@ def test_closed_panel_holds_no_endless_skeleton_after_address_or_reload(browser,
 def test_progress_single_line_and_cancel(browser, cp_server, h):
     """FD-04: a running job is one changing line ("n/6 step · % · time") over one bar, with Cancel; no step list or
     helper sentences."""
-    w = h.shift(h.workspace('One progress line'), people=[])['workspace']
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    w = _empty_shift_rota(h)
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
@@ -840,10 +850,9 @@ def test_progress_single_line_and_cancel(browser, cp_server, h):
 
 def test_run_is_disabled_with_reason_for_empty_scope(browser, cp_server, h):
     """SR-28: "Selected sessions only" with nothing selected disables Run and says why before it is pressed."""
-    w = h.shift(h.workspace('Run says why'), people=[])['workspace']
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    w = _empty_shift_rota(h)
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         run = panel.get_by_role('button', name='Run auto-schedule', exact=True)
@@ -892,8 +901,7 @@ def test_failed_auto_check_is_said_once(browser, cp_server, h):
 def test_a_queued_run_not_compared_yet_never_says_the_rota_changed(browser, cp_server, h):
     """G1FP: a deferred run not yet prepared has no effective input fingerprint (currency 'preparing'). It makes no
     claim about the rota: its progress shows, never "Rota changed" or "Older run"."""
-    w = h.shift(h.workspace('Run not prepared yet'), people=[])['workspace']
-    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=w['revision'])['job']
+    w, job = _queued_generation_rota(h)
 
     def unprepared(route):
         reply = route_fetch(route)

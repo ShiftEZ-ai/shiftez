@@ -39,6 +39,65 @@ def walk_in(h):
     return service, [permit(h, pid, service) for pid in h.seed['people']]
 
 
+@seeded
+def _walk_in_staff_numbers(h):
+    staff_numbers(h)
+    return walk_in(h)
+
+
+@seeded
+def _walk_in_staff_numbers_ambiguous(h):
+    staff_numbers(h)
+    service, permits = walk_in(h)
+    # Staff 03 has a second Walk-in North permission (later), so "10977 · Walk-in North" matches two records.
+    permit(h, h.seed['people'][2], service, '2026-12-01', '2027-03-01')
+    return service, permits
+
+
+@seeded
+def _walk_in_overflow(h, *, with_staff_numbers=False, prefix='Overflow Clinic'):
+    if with_staff_numbers:
+        staff_numbers(h)
+    service, permits = walk_in(h)
+    for i in range(6):
+        extra = clinic(h, f'{prefix} {i + 1}')
+        for pid in h.seed['people']:
+            permit(h, pid, extra)
+    return service, permits
+
+
+@seeded
+def _duties_per_month_rule(h, note='Sheet line'):
+    from .test_browser_rule_catalogue import catalogue_rule, flag, line
+    flag(h)
+    return catalogue_rule(h, 'duties_per_month', [line({'max': {'value': 5, 'level': 'mandatory'}}, note=note)])
+
+
+@seeded
+def _two_services_and_rotation(h, first):
+    from .test_rotation_attachments import rotation_value
+    names = [first, 'Café' if first == 'Cafe' else 'Cafe']
+    for name in names:
+        h.configure('services', {'name': name, 'starts_on': '2020-01-01'})
+    h.configure('rotations', rotation_value(h), role='coordinator')
+
+
+@seeded
+def _twin_and_rotation(h, column):
+    from .test_rotation_attachments import rotation_value
+    if column == 'Clinic':
+        for _ in range(2):
+            h.configure('services', {'name': 'Twin clinic', 'starts_on': '2020-01-01'})
+        h.configure('services', {'name': 'Single clinic', 'starts_on': '2020-01-01'})
+        shared, single = 'Twin clinic', 'Single clinic'
+    else:
+        for code in ('ST1', 'ST2'):
+            h.configure('people', {'display_name': 'Sam Twin', 'short_code': code})
+        shared, single = 'Sam Twin', 'Staff 02(test)'
+    h.configure('rotations', rotation_value(h), role='coordinator')
+    return shared, single
+
+
 def open_sheet(page, record_type='Clinic permissions'):
     navigate(page, ROUTE)
     main = page.locator('#main')
@@ -78,7 +137,7 @@ def apply_reviewed(page, n):
 def test_the_bulk_editor_waiting_for_its_saved_views_says_so(browser, live_server, h):
     """Issue 2414 (the Design Lead's words): reloaded on a saved view it remembers, the Bulk editor waits for the views
     under its own skeleton, and the one polite status says "Loading saved views…", not "Loading clinic permissions…"."""
-    context, page = sign_in(browser, live_server, CRED)
+    context, page = sign_in(browser, live_server, CRED, route=ROUTE)
     try:
         main, _ = open_sheet(page)
         toolbar(main, 'Saved views').get_by_role('menuitem', name='New view…').click()
@@ -108,7 +167,7 @@ def test_sheet_date_filters_use_relative_last_days_and_empty_ends(browser, live_
     alex, jordan, _ = h.seed['people']
     permit(h, alex, service, resolved['from'], (date.fromisoformat(resolved['to']) + timedelta(days=1)).isoformat())
     permit(h, jordan, service, resolved['from'], None)
-    context, page = sign_in(browser, live_server, CRED)
+    context, page = sign_in(browser, live_server, CRED, route=ROUTE)
     try:
         main, grid = open_sheet(page)
         main.get_by_role('searchbox', name='Search rows').fill('Relative sheet boundary')
@@ -136,7 +195,7 @@ def test_sheet_date_filters_use_relative_last_days_and_empty_ends(browser, live_
 
 def test_edit_fill_down_preview_apply_and_undo(browser, live_server, h):
     service, permits = walk_in(h)
-    context, page = sign_in(browser, live_server, CRED)
+    context, page = sign_in(browser, live_server, CRED, route=ROUTE)
     try:
         main, grid = open_sheet(page)
         # The shared toolbar narrows the Sheet: only the Walk-in North permissions, one under another.
@@ -189,7 +248,7 @@ def test_edit_fill_down_preview_apply_and_undo(browser, live_server, h):
 def test_the_cell_bar_names_the_cell_and_keeps_its_keys_behind_help(browser, live_server, h):
     """F13 A-31: the bar reads "<record> · <field>" and the value; the keys sit behind one help mark."""
     walk_in(h)
-    context, page = sign_in(browser, live_server, CRED)
+    context, page = sign_in(browser, live_server, CRED, route=ROUTE)
     try:
         main, grid = open_sheet(page)
         bar = main.locator('.cellbar')
@@ -206,9 +265,8 @@ def test_the_cell_bar_names_the_cell_and_keeps_its_keys_behind_help(browser, liv
 def test_a_read_only_role_opens_on_people_and_empty_types_offer_no_paste(browser, live_server, h):
     """F13 A-30: an auditor opens on People (with rows), not the first type; an empty type says so without a tautology
     and offers no Paste from Excel (nothing to match)."""
-    context, page = sign_in(browser, live_server, 'auditor')
+    context, page = sign_in(browser, live_server, 'auditor', route=ROUTE)
     try:
-        navigate(page, ROUTE)
         main = page.locator('#main')
         expect(main.get_by_role('button', name=re.compile(r'^Record type: '))).to_have_attribute('aria-label', 'Record type: People')
         expect(main.get_by_role('grid', name='People sheet').locator('tbody tr').first).to_be_visible()
@@ -216,9 +274,8 @@ def test_a_read_only_role_opens_on_people_and_empty_types_offer_no_paste(browser
         context.close()
     # Date sets: the admin may change them and the seed has none.
     assert h.client('admin').get('/api/bulk/collections').json()['collections']['date_sets']['count'] == 0
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route=ROUTE)
     try:
-        navigate(page, ROUTE)
         main = page.locator('#main')
         main.get_by_role('button', name=re.compile(r'^Record type: ')).click()
         page.get_by_role('listbox', name='Record types').get_by_role('option', name=re.compile('^Date sets')).click()
@@ -231,7 +288,7 @@ def test_a_read_only_role_opens_on_people_and_empty_types_offer_no_paste(browser
 
 def test_discard_is_a_same_button_confirm(browser, live_server, h):
     walk_in(h)
-    context, page = sign_in(browser, live_server, CRED)
+    context, page = sign_in(browser, live_server, CRED, route=ROUTE)
     try:
         main, grid = open_sheet(page)
         target = cell(grid, 'Until (included)', 'Staff 02(test)', 'Walk-in North')
@@ -257,11 +314,8 @@ def test_discard_is_a_same_button_confirm(browser, live_server, h):
 
 
 def test_paste_from_excel_matches_reports_and_stages(browser, live_server, h):
-    staff_numbers(h)
-    service, _ = walk_in(h)
-    # Staff 03 has a second Walk-in North permission (later), so "10977 · Walk-in North" matches two records.
-    permit(h, h.seed['people'][2], service, '2026-12-01', '2027-03-01')
-    context, page = sign_in(browser, live_server, CRED)
+    _walk_in_staff_numbers_ambiguous(h)
+    context, page = sign_in(browser, live_server, CRED, route=ROUTE)
     try:
         main, grid = open_sheet(page)
         main.get_by_role('button', name='Paste from Excel').click()
@@ -295,13 +349,8 @@ def test_paste_from_excel_matches_reports_and_stages(browser, live_server, h):
 @pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 900}, {'width': 768, 'height': 900}])
 def test_stage_paste_leaves_save_clear_and_saves_immediately(browser, live_server, h, viewport):
     """Staging pasted rows announces the count without an overlapping toast, so Save can be pressed at once."""
-    staff_numbers(h)
-    service, _ = walk_in(h)
-    for i in range(6):
-        extra = clinic(h, f'Overflow Clinic {i + 1}')
-        for pid in h.seed['people']:
-            permit(h, pid, extra)
-    context, page = sign_in(browser, live_server, CRED, viewport)
+    service, _ = _walk_in_overflow(h, with_staff_numbers=True, prefix='Overflow Clinic')
+    context, page = sign_in(browser, live_server, CRED, viewport, route=ROUTE)
     try:
         main, grid = open_sheet(page)
         main.get_by_role('button', name='Paste from Excel').click()
@@ -337,12 +386,8 @@ def test_stage_paste_leaves_save_clear_and_saves_immediately(browser, live_serve
 
 def test_bulk_editor_toast_clears_stage_bar_save_button(browser, live_server, h):
     """Any toast shown while staged changes are waiting lifts above the stage bar so Save stays clickable."""
-    service, _ = walk_in(h)
-    for i in range(6):
-        extra = clinic(h, f'Stacked Clinic {i + 1}')
-        for pid in h.seed['people']:
-            permit(h, pid, extra)
-    context, page = sign_in(browser, live_server, CRED, {'width': 1440, 'height': 900})
+    service, _ = _walk_in_overflow(h, prefix='Stacked Clinic')
+    context, page = sign_in(browser, live_server, CRED, {'width': 1440, 'height': 900}, route=ROUTE)
     try:
         main, grid = open_sheet(page)
         until = cell(grid, 'Until (included)', 'Staff 01(test)', 'Walk-in North')
@@ -383,9 +428,8 @@ def test_bulk_editor_toast_clears_stage_bar_save_button(browser, live_server, h)
 
 def test_bulk_editor_phone_width_shows_desktop_notice_without_toast(browser, live_server, h):
     """At phone width the Bulk editor shows the desktop-only notice cleanly with no toast."""
-    context, page = sign_in(browser, live_server, CRED, {'width': 390, 'height': 844})
+    context, page = sign_in(browser, live_server, CRED, {'width': 390, 'height': 844}, route=ROUTE)
     try:
-        navigate(page, ROUTE)
         main = page.locator('#main')
         expect(main.get_by_role('heading', name='Best on a desktop', exact=True)).to_be_visible()
         expect(main).to_contain_text('Bulk editor is built for a larger screen.')
@@ -407,7 +451,7 @@ def resolution_label(h, clinic_name, ends_on, resolution_id):
 
 def test_conflict_is_resolved_in_preview_then_applied(browser, live_server, h):
     """Giving an open-ended permission a last day shortens it: Preview lists it as a problem with its fixes."""
-    context, page = sign_in(browser, live_server, CRED)
+    context, page = sign_in(browser, live_server, CRED, route=ROUTE)
     try:
         main, grid = open_sheet(page)
         target = cell(grid, 'Until (included)', 'Staff 01(test)', 'Continuity clinic')
@@ -433,7 +477,7 @@ def test_conflict_is_resolved_in_preview_then_applied(browser, live_server, h):
 
 def test_keyboard_only_grid_and_copy(browser, live_server, h):
     walk_in(h)
-    context, page = sign_in(browser, live_server, CRED)
+    context, page = sign_in(browser, live_server, CRED, route=ROUTE)
     try:
         main, grid = open_sheet(page)
         # Exactly one cell is tabbable (roving tabindex); arrows move it.
@@ -474,7 +518,7 @@ def test_keyboard_only_grid_and_copy(browser, live_server, h):
 def test_a_role_that_may_not_change_a_type_reads_it_only(browser, live_server, h, dark):
     """Clinic permissions are changed by credentialers: a coordinator sees the same Sheet read-only (light and dark)."""
     walk_in(h)
-    context, page = sign_in(browser, live_server, 'coordinator', color_scheme='dark' if dark else 'light')
+    context, page = sign_in(browser, live_server, 'coordinator', color_scheme='dark' if dark else 'light', route=ROUTE)
     try:
         main, grid = open_sheet(page)
         expect(grid).to_have_attribute('aria-readonly', 'true')
@@ -496,7 +540,7 @@ def test_a_role_that_may_not_change_a_type_reads_it_only(browser, live_server, h
 
 def test_record_types_from_the_registry_and_the_fill_handle(browser, live_server, h):
     walk_in(h)
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route=ROUTE)
     try:
         main, grid = open_sheet(page)
         pick = main.get_by_role('button', name=re.compile(r'^Record type: '))
@@ -542,7 +586,7 @@ def test_fill_down_by_single_clicks_stages_what_the_fill_handle_does(browser, li
     south = clinic(h, 'Walk-in South')
     for pid in h.seed['people'][:2]:
         permit(h, pid, south)
-    context, page = sign_in(browser, live_server, CRED)
+    context, page = sign_in(browser, live_server, CRED, route=ROUTE)
     try:
         main, grid = open_sheet(page)
         main.get_by_role('searchbox', name='Search rows').fill('Walk-in')
@@ -637,7 +681,7 @@ def test_select_range_by_single_pointer_unlocks_change_cells_and_copy_while_keep
     drag or Shift), unlocking Change N cells… and Copy; touch scrolling stays native and leaves armed/selected state
     intact, Escape and a second tap cancel cleanly, and mouse drag still selects a range."""
     walk_in(h)
-    context, page = sign_in(browser, live_server, CRED, has_touch=True)
+    context, page = sign_in(browser, live_server, CRED, has_touch=True, route=ROUTE)
     try:
         main, grid = open_sheet(page)
         main.get_by_role('searchbox', name='Search rows').fill('Walk-in')
@@ -758,7 +802,7 @@ def test_select_range_by_single_pointer_unlocks_change_cells_and_copy_while_keep
         context.close()
 
     # A read-only role can also select a range and copy with single taps (no Fill down or Change N cells…).
-    context, page = sign_in(browser, live_server, 'coordinator', has_touch=True)
+    context, page = sign_in(browser, live_server, 'coordinator', has_touch=True, route=ROUTE)
     try:
         main, grid = open_sheet(page)
         main.get_by_role('searchbox', name='Search rows').fill('Walk-in')
@@ -782,11 +826,9 @@ def test_select_range_by_single_pointer_unlocks_change_cells_and_copy_while_keep
 def test_a_paste_choice_holds_only_while_its_line_still_names_that_record(browser, live_server, h):
     """Review #1: the record chosen for an ambiguous pasted line is dropped when that line changes (here to a staff
     number that matches nobody), so Stage never changes a record the paste no longer names."""
-    staff_numbers(h)
-    service, _ = walk_in(h)
-    permit(h, h.seed['people'][2], service, '2026-12-01', '2027-03-01')
+    _walk_in_staff_numbers_ambiguous(h)
     head = 'Staff number\tClinic\tLast day\n10423\tWalk-in North\t31/12/2026\n'
-    context, page = sign_in(browser, live_server, CRED)
+    context, page = sign_in(browser, live_server, CRED, route=ROUTE)
     try:
         main, grid = open_sheet(page)
         main.get_by_role('button', name='Paste from Excel').click()
@@ -819,9 +861,8 @@ def test_an_ordinary_list_sheet_reads_its_rows_again_after_apply(browser, live_s
     """Review #11: after Apply in a list's Sheet (People › Show their… › Clinic permissions › Sheet) the list reads its
     records again (its afterChange), so a second edit of the same record uses the new revision and saves too."""
     service, _ = walk_in(h)
-    context, page = sign_in(browser, live_server, CRED)
+    context, page = sign_in(browser, live_server, CRED, route='people')
     try:
-        navigate(page, 'people')
         page.locator('#main tr', has_text='Staff 01(test)').locator('.bulk-check').check()
         page.get_by_role('toolbar', name='Bulk actions').get_by_role('button', name='Show their…').click()
         page.get_by_role('menu', name='Show their…').get_by_role('menuitem', name=re.compile('^Clinic permissions')).click()
@@ -850,9 +891,8 @@ def test_an_ordinary_list_sheet_reads_its_rows_again_after_apply(browser, live_s
 def test_stage_waits_while_pasted_names_are_being_matched(browser, live_server, h):
     """Review #1: while the server is matching pasted staff numbers, Stage is off (the lines it would stage are stale);
     it comes back once the matches arrive."""
-    staff_numbers(h)
-    walk_in(h)
-    context, page = sign_in(browser, live_server, CRED)
+    _walk_in_staff_numbers(h)
+    context, page = sign_in(browser, live_server, CRED, route=ROUTE)
     held = []
     try:
         main, grid = open_sheet(page)
@@ -901,9 +941,8 @@ def test_a_list_shown_as_sheet_keeps_its_grouping_and_shown_columns(browser, liv
     p = next(x for x in h.get('admin', '/api/catalogues')['people'] if x['id'] == h.seed['people'][1])
     h.command('admin', 'catalogue.update', {'catalogue': 'people', 'value': {**{k: p[k] for k in ('display_name',)}, 'active': False},
               'reason': 'Test setup'}, p['id'], p['revision'])
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route='people')
     try:
-        navigate(page, 'people')
         main = page.locator('#main')
         pop = toolbar(main, 'Filter')
         if pop.get_by_role('button', name='Clear all filters', exact=True).count():
@@ -946,9 +985,8 @@ def test_a_list_shown_as_sheet_keeps_its_grouping_and_shown_columns(browser, liv
 def test_a_list_sheet_is_desktop_only_on_a_phone_width_and_after_a_resize(browser, live_server, h):
     """Review #19: a list shown as Sheet gives the approved desktop-only notice at phone width, also when the window
     narrows after it was drawn, and the grid again when it widens."""
-    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 900}, route='people')
     try:
-        navigate(page, 'people')
         main = people_view(page, 'Sheet')
         expect(main.get_by_role('grid', name='People sheet')).to_be_visible()
         page.set_viewport_size({'width': 390, 'height': 844})
@@ -969,7 +1007,7 @@ def test_staged_cells_end_with_the_session_that_staged_them(browser, live_server
     staged, no Preview bar and no marked cells (an auditor too)."""
     from .conftest import TEST_PASSWORD
     walk_in(h)
-    context, page = sign_in(browser, live_server, CRED)
+    context, page = sign_in(browser, live_server, CRED, route=ROUTE)
     try:
         main, grid = open_sheet(page)
         target = cell(grid, 'Until (included)', 'Staff 01(test)', 'Walk-in North')
@@ -1000,9 +1038,8 @@ def test_staged_cells_end_with_the_session_that_staged_them(browser, live_server
 def test_a_late_reply_for_an_earlier_paste_never_enables_stage(browser, live_server, h):
     """Review (4th) #4: the matching reply for paste A arrives after paste B was typed but before B is read: Stage is
     never enabled for A's rows; only B's own reply decides (here nothing to stage)."""
-    staff_numbers(h)
-    walk_in(h)
-    context, page = sign_in(browser, live_server, CRED)
+    _walk_in_staff_numbers(h)
+    context, page = sign_in(browser, live_server, CRED, route=ROUTE)
     held = []
     try:
         main, grid = open_sheet(page)
@@ -1057,7 +1094,7 @@ def test_a_value_staged_after_preview_survives_the_apply_of_the_earlier_one(brow
     the record's new revision), so B then previews and applies too."""
     service, _ = walk_in(h)
     no_light_path(h)
-    context, page = sign_in(browser, live_server, CRED)
+    context, page = sign_in(browser, live_server, CRED, route=ROUTE)
     try:
         main, grid = open_sheet(page)
         edit_until(page, main, grid, 'Staff 01(test)', '31/12/2026')
@@ -1089,7 +1126,7 @@ def test_a_datetime_reads_in_the_department_timezone_in_the_sheet_and_its_copy(b
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind, 'private_reason': 'Morning'},
               'items': [{'payload': {'start': '2027-03-03T08:00:00+02:00', 'end': '2027-03-03T12:30:00+02:00'}}]})
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=ROUTE)
     try:
         main, grid = open_sheet(page, 'Leave & availability')
         start = cell(grid, 'From', '3 Mar 2027')
@@ -1107,7 +1144,7 @@ def test_staged_cells_ask_before_a_reload_loses_them(browser, live_server, h):
     """Review (5th) #14: staged cells (the Bulk editor's, and a list shown as Sheet) are registered with the page's
     unload guard: a reload asks first."""
     walk_in(h)
-    context, page = sign_in(browser, live_server, CRED)
+    context, page = sign_in(browser, live_server, CRED, route=ROUTE)
     asked = []
 
     def answer(dialog):
@@ -1147,7 +1184,7 @@ def test_a_staged_switch_off_previews_with_the_armed_confirm(browser, live_serve
         no_light_path(h)
     taylor = h.seed['people'][2]
     active = lambda: next(p for p in h.get('admin', '/api/catalogues?people_scope=department')['people'] if p['id'] == taylor)['active']
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route=ROUTE)
     try:
         main, grid = open_sheet(page, 'People')
         target = cell(grid, 'In use', 'Staff 03(test)')
@@ -1175,10 +1212,8 @@ def test_a_staged_switch_off_previews_with_the_armed_confirm(browser, live_serve
 def test_a_proposed_rule_line_edit_leaves_the_stage_without_marking_the_rule_changed(browser, live_server, h):
     """Review (b4a8) #7: a Note edit of a rule line staged in the Sheet and proposed ("waiting for approval") leaves the
     stage: no "not saved" mark, no unload question, nothing to propose twice; the rule in force is not marked changed."""
-    from .test_browser_rule_catalogue import catalogue_rule, flag, line
-    flag(h)
-    rule = catalogue_rule(h, 'duties_per_month', [line({'max': {'value': 5, 'level': 'mandatory'}}, note='Sheet line')])
-    context, page = sign_in(browser, live_server, 'coordinator')
+    rule = _duties_per_month_rule(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route=ROUTE)
     asked = []
     page.on('dialog', lambda d: (asked.append(d.type), d.accept()))
     try:
@@ -1213,7 +1248,7 @@ def test_a_proposed_rule_line_edit_leaves_the_stage_without_marking_the_rule_cha
 def test_the_bulk_editor_reads_its_kept_as_of_day_after_navigating_away_and_back(browser, live_server, h):
     """Review (b4a8) #1 (Sheet re-entry): the Bulk editor's As of day stays with its shared View; leaving and coming back
     reads the rows (and matches pasted names) on that day, not today."""
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route=ROUTE)
     sent = []
     page.on('request', lambda r: sent.append(r.post_data_json) if r.method == 'POST' and '/api/bulk/rows' in r.url else None)
     try:
@@ -1237,9 +1272,8 @@ def test_the_bulk_editor_reads_its_kept_as_of_day_after_navigating_away_and_back
 def test_pasting_the_saved_value_over_a_staged_clear_unstages_it(browser, live_server, h):
     """Review (5fd5) #7: Staff 01's last day (31 Oct 2026) cleared in the Sheet, then Paste from Excel gives 31/10/2026 back:
     the paste is a change (from the staged clear) and, being the saved value, leaves nothing staged."""
-    staff_numbers(h)
-    walk_in(h)
-    context, page = sign_in(browser, live_server, CRED)
+    _walk_in_staff_numbers(h)
+    context, page = sign_in(browser, live_server, CRED, route=ROUTE)
     try:
         main, grid = open_sheet(page)
         until = cell(grid, 'Until (included)', 'Staff 01(test)', 'Walk-in North')
@@ -1265,7 +1299,7 @@ def test_change_cells_waits_for_the_staged_changes_of_its_rows(browser, live_ser
     """Self-review (c): Change N cells… saves from the records as read; over rows with staged (unsaved) cells it says
     so instead of opening, and the staged cells stay."""
     walk_in(h)
-    context, page = sign_in(browser, live_server, CRED)
+    context, page = sign_in(browser, live_server, CRED, route=ROUTE)
     try:
         main, grid = open_sheet(page)
         main.get_by_role('searchbox', name='Search rows').fill('Walk-in')
@@ -1285,12 +1319,10 @@ def test_change_cells_waits_for_the_staged_changes_of_its_rows(browser, live_ser
 def test_a_sheet_rule_line_proposal_waits_for_unsaved_edits_of_its_rule(browser, live_server, h):
     """Pre-review #1: Maximum 5 → 6 left unsaved on the Rules page; a Note edit of the same rule's line staged in the
     Bulk editor does not propose (it would drop the Maximum 6): it says so, and the draft is still there."""
-    from .test_browser_rule_catalogue import catalogue_rule, flag, line, set_numbers
-    flag(h)
-    catalogue_rule(h, 'duties_per_month', [line({'max': {'value': 5, 'level': 'mandatory'}}, note='Sheet line')])
-    context, page = sign_in(browser, live_server, 'coordinator')
+    from .test_browser_rule_catalogue import set_numbers
+    _duties_per_month_rule(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules/duties_per_month')
     try:
-        navigate(page, 'rules/duties_per_month')
         page.locator('#main tr[data-row]').first.locator('input.bulk-check').check()
         set_numbers(page, max=6)
         page.evaluate("location.hash='system/bulk'")
@@ -1319,13 +1351,11 @@ def test_rule_edits_of_one_account_never_hold_up_the_next(browser, live_server, 
     """Pre-review 2 #3: A leaves an unsaved Maximum 6 on the Rules page and signs out; B, signing in in the same tab and
     going straight to the Bulk editor, previews a rule line Note edit (A's abandoned edits are gone with A's session)."""
     from .test_browser_bulk_changes import switch_account
-    from .test_browser_rule_catalogue import catalogue_rule, flag, line, set_numbers
-    flag(h)
-    catalogue_rule(h, 'duties_per_month', [line({'max': {'value': 5, 'level': 'mandatory'}}, note='Sheet line')])
-    context, page = sign_in(browser, live_server, 'coordinator')
+    from .test_browser_rule_catalogue import set_numbers
+    _duties_per_month_rule(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules/duties_per_month')
     page.on('dialog', lambda d: d.accept())
     try:
-        navigate(page, 'rules/duties_per_month')
         page.locator('#main tr[data-row]').first.locator('input.bulk-check').check()
         set_numbers(page, max=6)
         switch_account(page, 'admin')
@@ -1354,7 +1384,7 @@ def paste_into(page, target, text):
 def test_a_positional_paste_keeps_blank_rows_and_commas_in_their_cells(browser, live_server, h):
     """Review (b0bf) #2: Excel's "111 / (blank) / 333" pasted down Title puts 333 on the third person (the blank row
     keeps its place). Bulk › People has no contact column (G3-32e: contacts only through the role-aware reader)."""
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route=ROUTE)
     try:
         main, grid = open_sheet(page, 'People')
         expect(grid.locator('thead th').first).to_be_visible()
@@ -1371,7 +1401,7 @@ def test_a_positional_paste_keeps_blank_rows_and_commas_in_their_cells(browser, 
 def test_a_comma_pasted_into_one_cell_stays_in_that_cell(browser, live_server, h):
     """Review (b0bf) #2: "Main, Floor 2" pasted into one Directory section cell is one value there (only tabs split
     columns); the next column is left as it was."""
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route=ROUTE)
     try:
         main, grid = open_sheet(page, 'People')
         headers = [t.strip() for t in grid.locator('thead th').all_inner_texts()]
@@ -1386,11 +1416,9 @@ def test_a_comma_pasted_into_one_cell_stays_in_that_cell(browser, live_server, h
 
 def test_the_rules_sheet_proposes_a_rule_by_its_own_id(browser, live_server, h):
     """A rule's own Sheet field edit creates a governed proposal and leaves the active version unchanged."""
-    from .test_browser_rule_catalogue import catalogue_rule, flag, line
-    flag(h)
-    rule = catalogue_rule(h, 'duties_per_month', [line({'max': {'value': 5, 'level': 'mandatory'}}, note='Everyone')])
+    rule = _duties_per_month_rule(h, note='Everyone')
     sent = []
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=ROUTE)
     page.on('request', lambda r: sent.append(r.post_data_json) if r.method == 'POST' and '/api/commands/preview' in r.url else None)
     try:
         main, grid = open_sheet(page, 'Rules')
@@ -1429,7 +1457,7 @@ def test_a_copied_cell_with_line_breaks_tabs_and_quotes_pastes_back_whole(browse
     text = 'North\nSouth\tand "more"'
     first = services[0]
     h.configure('services', {**{k: first[k] for k in ('name', 'starts_on') if k in first}, 'description': text}, first['id'], first['revision'])
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route=ROUTE)
     try:
         main, grid = open_sheet(page, 'Services')
         source = cell(grid, 'Description', first['name'])
@@ -1456,7 +1484,7 @@ def test_change_cells_in_the_rules_sheet_sends_the_rules_as_rules(browser, live_
     rules = [catalogue_rule(h, entry, [line({'max': {'value': 5, 'level': 'mandatory'}}, note='Everyone')])
              for entry in ('duties_per_month', 'duties_per_week')]
     sent = []
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=ROUTE)
     page.on('request', lambda r: sent.append(r.post_data_json) if r.method == 'POST' and '/api/commands/preview' in r.url else None)
     try:
         main, grid = open_sheet(page, 'Rules')
@@ -1496,7 +1524,7 @@ def test_tags_copied_and_pasted_in_the_sheet_keep_their_names_and_memberships(br
     h.command('admin', 'catalogue.update', {'catalogue': 'people', 'value': {**{k: a[k] for k in ('display_name', 'active')}, 'tags': ['student', 'North, East']},
               'reason': 'Test setup'}, alex, a['revision'])
     no_light_path(h)
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route=ROUTE)
     try:
         main, grid = open_sheet(page, 'People')
         source = cell(grid, 'Tags', 'Staff 01(test)')
@@ -1527,7 +1555,7 @@ def test_multiline_text_is_kept_exactly_through_edit_escape_and_accept(browser, 
     h.configure('services', {**{k: first[k] for k in ('name', 'starts_on') if k in first}, 'description': text}, first['id'], first['revision'])
     flag(h)
     catalogue_rule(h, 'duties_per_month', [line({'max': {'value': 5, 'level': 'mandatory'}}, note='Line one\nLine two')])
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route=ROUTE)
     try:
         main, grid = open_sheet(page, 'Services')
         target = cell(grid, 'Description', first['name'])
@@ -1583,7 +1611,7 @@ def test_a_tag_and_a_tag_named_with_a_hash_stay_apart_through_copy_and_paste(bro
                   'reason': 'Test setup'}, alex, a['revision'])
         a = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == alex)
         no_light_path(h)
-        context, page = sign_in(browser, live_server, 'admin')
+        context, page = sign_in(browser, live_server, 'admin', route=ROUTE)
         try:
             main, grid = open_sheet(page, 'People')
             cell(grid, 'Tags', 'Staff 01(test)').click()
@@ -1604,12 +1632,8 @@ def test_a_tag_and_a_tag_named_with_a_hash_stay_apart_through_copy_and_paste(bro
 def test_a_pasted_clinic_name_picks_that_clinic_not_one_differing_only_by_accents(browser, live_server, h, first):
     """Review (1c7f) #1: clinics "Cafe" and "Café" both exist (either made first); pasting "Café" into a rotation's
     Clinic stages Café and pasting "Cafe" stages Cafe (an exact name wins; a folded match only when it is the only one)."""
-    from .test_rotation_attachments import rotation_value
-    names = [first, 'Café' if first == 'Cafe' else 'Cafe']
-    for name in names:
-        h.configure('services', {'name': name, 'starts_on': '2020-01-01'})
-    h.configure('rotations', rotation_value(h), role='coordinator')
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _two_services_and_rotation(h, first)
+    context, page = sign_in(browser, live_server, 'coordinator', route=ROUTE)
     try:
         main, grid = open_sheet(page, 'Rotations')
         target = grid.locator('tbody tr').first.get_by_role('gridcell').nth(
@@ -1626,10 +1650,8 @@ def test_a_pasted_clinic_name_picks_that_clinic_not_one_differing_only_by_accent
 def test_a_failed_name_lookup_never_stages_an_earlier_paste(browser, live_server, h):
     """Review (1c7f) #2: a paste is read (a matched and an ambiguous line, a choice offered); the text is replaced and
     its name lookup fails: the earlier lines and their choice are gone and nothing can be staged."""
-    staff_numbers(h)
-    service, _ = walk_in(h)
-    permit(h, h.seed['people'][2], service, '2026-12-01', '2027-03-01')
-    context, page = sign_in(browser, live_server, CRED)
+    _walk_in_staff_numbers_ambiguous(h)
+    context, page = sign_in(browser, live_server, CRED, route=ROUTE)
     try:
         main, grid = open_sheet(page)
         main.get_by_role('button', name='Paste from Excel').click()
@@ -1654,18 +1676,8 @@ def test_a_pasted_name_two_records_share_picks_neither(browser, live_server, h, 
     """Review (3ac1) #1: two clinics named "Twin clinic" (or two people named "Sam Twin", as mentors): pasting that name
     into a rotation's Clinic (or Mentor) stages nothing and says it was not read (never the first of them); a name only
     one record has still stages."""
-    from .test_rotation_attachments import rotation_value
-    if column == 'Clinic':
-        for _ in range(2):
-            h.configure('services', {'name': 'Twin clinic', 'starts_on': '2020-01-01'})
-        h.configure('services', {'name': 'Single clinic', 'starts_on': '2020-01-01'})
-        shared, single = 'Twin clinic', 'Single clinic'
-    else:
-        for code in ('ST1', 'ST2'):
-            h.configure('people', {'display_name': 'Sam Twin', 'short_code': code})
-        shared, single = 'Sam Twin', 'Staff 02(test)'
-    h.configure('rotations', rotation_value(h), role='coordinator')
-    context, page = sign_in(browser, live_server, 'coordinator')
+    shared, single = _twin_and_rotation(h, column)
+    context, page = sign_in(browser, live_server, 'coordinator', route=ROUTE)
     try:
         main, grid = open_sheet(page, 'Rotations')
         target = grid.locator('tbody tr').first.get_by_role('gridcell').nth(
@@ -1697,7 +1709,7 @@ def test_every_cell_reads_as_words_never_json_or_ids(browser, live_server, h):
     event_type(h)
     workspace = h.shift(h.workspace(), people=[])['workspace']
     h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=h.seed['people'][:2])
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=ROUTE)
     try:
         main, grid = open_sheet(page, 'Rules')
         expect(cell(grid, 'Rule type', 'Duties per month')).to_have_text('Duties per month')
@@ -1736,7 +1748,7 @@ def test_every_cell_reads_as_words_never_json_or_ids(browser, live_server, h):
 def test_text_typed_in_an_open_cell_is_staged_when_a_search_redraws_the_sheet(browser, live_server, h):
     """#467 SHOULD 8: a Description being typed is staged (not lost) when Search redraws the grid, and focus stays in Search."""
     first = h.get('admin', '/api/catalogues')['services'][0]
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route=ROUTE)
     try:
         main, grid = open_sheet(page, 'Services')
         cell(grid, 'Description', first['name']).click()
@@ -1754,7 +1766,7 @@ def test_text_typed_in_an_open_cell_is_staged_when_a_search_redraws_the_sheet(br
 def test_an_input_method_enter_confirms_its_text_not_the_cell(browser, live_server, h):
     """#467 SHOULD 10: the Enter that confirms composed (IME) text neither keeps the cell nor moves; a plain Enter then does."""
     first = h.get('admin', '/api/catalogues')['services'][0]
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route=ROUTE)
     try:
         main, grid = open_sheet(page, 'Services')
         cell(grid, 'Description', first['name']).click()
@@ -1793,7 +1805,7 @@ def test_paste_adds_leave_rows_reviewed_as_new_with_one_undo_and_one_audit_batch
               'items': [{'payload': {'start': '2027-03-03T08:00:00+02:00', 'end': '2027-03-03T17:00:00+02:00'}}]})
     audited = lambda: [e for e in h.get('auditor', '/api/audit?action=availability')['events'] if e['action'] == 'availability.record']
     before = {e['id'] for e in audited()}
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=ROUTE)
     try:
         main, grid = open_sheet(page, 'Leave & availability')
         main.get_by_role('button', name='Paste from Excel').click()
@@ -1897,7 +1909,7 @@ def test_leave_workbook_rows_and_day_grid_share_review_and_undo(browser, live_se
         'A2': '10423', 'B2': code, 'C2': code, 'D2': {'s': 3}, 'E2': code,
         'F2': 'Code B', 'G2': 'Skip code', 'H2': 'Unknown code',
     }})
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=ROUTE)
     try:
         main, _ = open_sheet(page, 'Leave & availability')
         dialog = page.get_by_role('dialog', name='Paste from Excel')
@@ -1993,9 +2005,8 @@ def test_an_empty_calendar_type_offers_paste_that_only_adds_rows(browser, live_s
     Add rows only; the pasted entry is reviewed as New and saved with its last day included."""
     programme = h.configure('programmes', {'name': 'Test learners', 'starts_on': '2026-01-01'})['record']
     assert h.client('admin').get('/api/bulk/collections').json()['collections']['programme_calendar_entries']['count'] == 0
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route=ROUTE)
     try:
-        navigate(page, ROUTE)
         main = page.locator('#main')
         main.get_by_role('button', name=re.compile(r'^Record type: ')).click()
         page.get_by_role('listbox', name='Record types').get_by_role('option', name=re.compile('^Academic calendar entries')).click()

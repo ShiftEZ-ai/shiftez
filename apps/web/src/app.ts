@@ -5424,7 +5424,9 @@ function focusIn(root:HTMLElement|null):(to:HTMLElement|null)=>void{
   const at=document.activeElement as HTMLElement|null;
   if(!root||!at||!root.contains(at))return ()=>{};
   const cause=at.closest<HTMLElement>('[data-cause]')?.dataset.cause||'',name=at.getAttribute('aria-label')||at.textContent?.trim()||'';
-  return to=>{if(!to||to.contains(document.activeElement))return;
+  return to=>{const now=document.activeElement;
+    if(!to||(at.isConnected&&now===at))return;
+    if(now&&now!==document.body&&!(to.closest('.dock-panel')||to).contains(now))return;
     const scope=cause?to.querySelector<HTMLElement>(`[data-cause="${CSS.escape(cause)}"]`):to;
     const same=[...(scope||to).querySelectorAll<HTMLElement>('button,a[href],[tabindex]')].find(n=>(n.getAttribute('aria-label')||n.textContent?.trim()||'')===name);
     (same||scope?.querySelector<HTMLElement>('button')||null)?.focus({preventScroll:true});};
@@ -5432,8 +5434,11 @@ function focusIn(root:HTMLElement|null):(to:HTMLElement|null)=>void{
 /** Opens (or draws again, in place) the Fix list panel of `fixPanelRota` beside the Planner. Read again only when the
  *  rota or its check changed; a recheck in flight keeps the rows, with "Checking…". */
 async function drawFixPanel(force=false){
-  const id=fixPanelRota,data=scheduleCache.drafts.get(id)||null,n=++fixDraws;
+  const id=fixPanelRota,n=++fixDraws;
   if(!id||workspaceId!==id||!planOnDesk()){if(document.querySelector('.dock-panel.fix-side'))closeDock();return;}
+  let data:WorkspaceData|null=scheduleCache.drafts.get(id)||null;
+  if(!data)data=await wholeRota(id,true,true).catch(()=>null);
+  if(n!==fixDraws||fixPanelRota!==id||workspaceId!==id||!planOnDesk()||!data)return;
   let l:FixList;try{l=await fixListFor(id,data,force);}catch(e){reportError(e,couldntLoad('the Fix list')+' ');return;}
   if(n!==fixDraws||fixPanelRota!==id)return;
   // The footer said other counts (drawn before this read): draw it again from this list, once per list.

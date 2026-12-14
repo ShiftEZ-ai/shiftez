@@ -1126,6 +1126,41 @@ while True:
     return start, wait, env
 
 
+def process_exited(target_pid: int) -> bool:
+    if hasattr(os, "pidfd_open"):
+        try:
+            fd = os.pidfd_open(target_pid)
+        except ProcessLookupError:
+            return True
+        try:
+            return bool(select.select([fd], [], [], 0)[0])
+        finally:
+            os.close(fd)
+    if Path("/proc").is_dir():
+        try:
+            stat = Path(f"/proc/{target_pid}/stat").read_text(encoding="utf-8")
+        except (FileNotFoundError, ProcessLookupError):
+            return True
+        state = stat.rsplit(") ", 1)[1].split(" ", 1)[0]
+        return state in {"Z", "X", "x"}
+    try:
+        os.kill(target_pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+def test_process_exited_falls_back_when_pidfd_open_is_absent(monkeypatch):
+    monkeypatch.delattr(os, "pidfd_open", raising=False)
+    with subprocess.Popen([sys.executable, "-c", "import signal; signal.pause()"]) as proc:
+        try:
+            assert not process_exited(proc.pid)
+        finally:
+            proc.kill()
+            proc.wait(timeout=5)
+    assert process_exited(proc.pid)
+
+
 @pytest.mark.parametrize("operation", ["pull", "run", "exec"])
 def test_shard_postgres_startup_kills_a_stalled_client(tmp_path, operation):
     timer = shard_job()["env"]["CI_POSTGRES_STARTUP_SECONDS"] + "s"
@@ -1136,13 +1171,8 @@ def test_shard_postgres_startup_kills_a_stalled_client(tmp_path, operation):
         result = subprocess.run(["bash", "-e", "-c", wait], env=env, capture_output=True, text=True, timeout=5)
         assert result.returncode == 1 and "failed to become ready" in result.stdout
         assert (tmp_path / "ci-postgres/status").read_text().strip() != "0"
-        # Startup redirects both streams. A pidfd also detects exit before the runner reaps an orphan.
-        with suppress(ProcessLookupError):
-            fd = os.pidfd_open(int(pid.read_text()))
-            try:
-                assert select.select([fd], [], [], 0)[0], f"{operation} client survived the startup deadline"
-            finally:
-                os.close(fd)
+        # Startup redirects both streams. pidfd_open or /proc/<pid>/stat also detects exit before reaping an orphan.
+        assert process_exited(int(pid.read_text())), f"{operation} client survived the startup deadline"
     except BaseException:
         if pid.exists():
             with suppress(ProcessLookupError):

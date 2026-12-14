@@ -123,9 +123,139 @@
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-jjlmlodcijefhhblodepljeehjohhpbmfdjbaaadjhodeogmjdibgnoajnlmnecj]."
     },
     {
+      "node": "tests/test_ci_install_deps.py::test_a_failed_fetch_falls_back_without_failing_checks[case-diomolapbojjgkiocbeijgpdppehigbfdlgldaanjmabbemgfceeeohjhjdcakak]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle APT download job and online fallback in favour of the digest-pinned prebuilt browser toolchain image; fail-closed image verification is asserted in tests/test_ci_install_deps.py."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_a_failed_fetch_falls_back_without_failing_checks[case-leeckohkkjbceoehomieicnlhjiaecpajkijljpfgmialcjkojgidifcgbbkigim]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle APT download job and online fallback in favour of the digest-pinned prebuilt browser toolchain image; fail-closed image verification is asserted in tests/test_ci_install_deps.py."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_browser_bundle_cold_setup_requires_only_locked_python_before_chromium",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle job in favour of the digest-pinned prebuilt browser toolchain image; fail-closed image verification is asserted in tests/test_ci_install_deps.py."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_browser_cache_requires_both_inputs_from_protected_history",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle job and Chromium cache in favour of the digest-pinned prebuilt browser toolchain image; protected policy.lock verification is asserted in tests/test_ci_install_deps.py."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_browser_falls_back_for_a_different_image",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired per-shard offline APT bundle and online fallback in favour of the digest-pinned prebuilt browser toolchain image; fail-closed image verification is asserted in tests/test_ci_install_deps.py."
+    },
+    {
       "node": "tests/test_ci_install_deps.py::test_browser_falls_back_when_dpkg_fails",
       "owner": "maintainer",
       "reason": "Issue 1842: the offline browser packages install through APT, not raw dpkg. Renamed to test_browser_falls_back_when_the_offline_install_fails; it still asserts that a failed offline install warns and falls back to the online install, now naming the APT step and the offline-install warning."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_browser_falls_back_when_no_packages_were_bundled",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired per-shard offline APT bundle and online fallback in favour of the digest-pinned prebuilt browser toolchain image; fail-closed image verification is asserted in tests/test_ci_install_deps.py."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_browser_falls_back_when_the_offline_install_fails",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired per-shard offline APT bundle and online fallback in favour of the digest-pinned prebuilt browser toolchain image; fail-closed image verification is asserted in tests/test_ci_install_deps.py."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_browser_package_deadline_preserves_upload_for_shard_fallback",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle APT deadline and archive upload in favour of the digest-pinned prebuilt browser toolchain image; pull timeout fail-closed behaviour is asserted in tests/test_ci_install_deps.py."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_browser_system_dependencies_are_bounded_and_retried",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired per-shard online Playwright system dependency installation and retries in favour of the digest-pinned prebuilt browser toolchain image; zero online fallback is asserted in tests/test_ci_install_deps.py."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_browser_uses_offline_packages_for_a_matching_image",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired per-shard offline APT bundle installation in favour of the digest-pinned prebuilt browser toolchain image; fail-closed image verification is asserted in tests/test_ci_install_deps.py."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_checks_downloads_each_package_in_the_playwright_plan",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle APT package downloader in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_checks_keeps_only_the_image_when_every_package_is_installed",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle APT package downloader in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_checks_prepares_one_image_bound_apt_bundle",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle job and APT bundle archive in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_checks_refuses_a_malformed_playwright_plan[case-connfbjkofcojmgbniipmgppalndindcljbpnjoijpainceopgmlhjkdjngjfmam]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle Playwright dry-run APT planner in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_checks_refuses_a_malformed_playwright_plan[case-kmiepbdkkcgjokgdncjbadmbainblijdmndpfdomdpcofoajibkhhgommehiecjp]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle Playwright dry-run APT planner in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_checks_refuses_a_playwright_plan_with_a_count_mismatch",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle Playwright dry-run APT planner in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_checks_retries_only_transient_download_errors[case-inpfodhjhahoefebocicbnkjlefckmepckaidohkmpjcfpmhjmgbmfjecbmideml]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the Chromium download step in browser-bundle in favour of the digest-pinned prebuilt browser toolchain image; the two remaining Checks retry sites remain covered."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_checks_retries_only_transient_download_errors[case-jaodnpnlpoemncjlekmhpaafgaoolgeaojhcbggldaeggkoiagpanpfgnimnpofp]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the Chromium download step in browser-bundle in favour of the digest-pinned prebuilt browser toolchain image; the two remaining Checks retry sites remain covered."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_checks_retries_only_transient_download_errors[case-jcpjmdgbhpbbfaffdbgfnipjgfnbmnglemmbjgfahdojephoopbccmogilchahhk]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the Chromium download step in browser-bundle in favour of the digest-pinned prebuilt browser toolchain image; the two remaining Checks retry sites remain covered."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_checks_uses_the_next_single_mirror_after_a_stalled_update",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle APT mirror rotation step in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_every_browser_install_attempt_and_a_p95_shard_fit_the_job_limit",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the 2x600s online browser dependency install loop in favour of the digest-pinned prebuilt browser toolchain image; browser timeout ratcheting moves to measured prebuilt-image timings."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_the_install_loop_retries_and_repairs[case-ciojglakckfcidgogcpgjkmgpjaicogkimjhdhnfldbmlchcdlagnbjifhcnhiah]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the per-shard online browser install retry and dpkg repair loop in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_the_install_loop_retries_and_repairs[case-geihnlcapaniojmnbgbkjfgnhboegejnmjjdocoaeibhlhkkgaoomackpnepbepa]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the per-shard online browser install retry and dpkg repair loop in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_the_install_loop_retries_and_repairs[case-kddmkhapaklnffhebpnnomgkehmofbcbgflpdocehmenhcaegimiblaphmhcjldh]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the per-shard online browser install retry and dpkg repair loop in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_the_install_loop_retries_and_repairs[case-macealanchbpaffngepkchihgfjhjacihojahbomoaifadcleolealgmpacghjih]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the per-shard online browser install retry and dpkg repair loop in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_the_offline_set_is_planned_by_apt_not_raw_dpkg",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired per-shard offline APT installation in favour of the digest-pinned prebuilt browser toolchain image."
     },
     {
       "node": "tests/test_client_dates_roles.py::test_plain_days_keep_their_calendar_day_in_every_zone[case-dhhclpopodlbpnkeiolgaihmhidgfhhpdkjeanpemjbhcalohcheanlbebaoekcg]",
@@ -751,6 +881,66 @@
       "node": "tests/test_last_day_conditions.py::test_legacy_date_literal_lists_have_the_same_inclusive_day[case-nlencldpgddbggfimakbmcfpbpjfnlnfciibofaglglpfiiohekmkhelglojkbjo]",
       "owner": "maintainer",
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-eeifgaipmhgabedkhkjadlbeokmddhmaokmkajjgkepmfcaeopagmlgpecdfkbee]."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_browser_bundle_is_bound_to_the_run_plan_head_and_producing_attempt",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired browser-bundle artifact binding in ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image; refusal of ci-browser-* inputs is asserted in test_ci_artifacts_refuses_retired_browser_archive_input."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_browser_gate_checks_earlier_reports_against_their_own_bundle",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired browser-bundle gate verification in ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_browser_gate_requires_the_uploaded_bundle_and_matching_shard_evidence[case-bmkbbghangfjnceapjfoebdaejfklphgmpemjbilnkbmilhnpjckgdgdehelkdfn]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired browser-bundle gate verification in ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_browser_gate_requires_the_uploaded_bundle_and_matching_shard_evidence[case-cfhibaddjbcemljhgjgcgoldgpakdpgglpgpbdphcncpoafbjjbjeochblobmhcc]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired browser-bundle gate verification in ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_browser_gate_requires_the_uploaded_bundle_and_matching_shard_evidence[case-gekjfegdecgceomglebjjhbojlkbgieiknkfaadnmednmfgnmdbeoieoolheepog]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired browser-bundle gate verification in ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_browser_gate_requires_the_uploaded_bundle_and_matching_shard_evidence[case-joeihbllmofhmcdeaoiooamkdjekmbpbblholgnocpdomeekonlfohckgbeclkpf]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired browser-bundle gate verification in ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_browser_gate_requires_the_uploaded_bundle_and_matching_shard_evidence[case-mcfkjnmcabmalfencpmlmccbhighbpgenjlifikibgmlmpebcffhemahllpgihal]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired browser-bundle gate verification in ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_browser_gate_requires_the_uploaded_bundle_and_matching_shard_evidence[case-meljalolmdaaiopdbdjkhnfjekhpjhbcgllakbfbamnnbkomhcjimgbljllahgbi]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired browser-bundle gate verification in ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_browser_gate_requires_the_uploaded_bundle_and_matching_shard_evidence[case-nbehjmaonhgigbaffcnjhgdipfflljmbepdijhmlfkclbmgakgalagokcdmkcjac]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired browser-bundle gate verification in ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_browser_gate_requires_the_uploaded_bundle_and_matching_shard_evidence[case-plldjkohgomfogaejfcacokilonegdbfadfleanngdaofjilmgmgldihfofpgmbb]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired browser-bundle gate verification in ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_fast_archive_failure_stops_without_retry[case-ljlflppmihedejohmpgepopidiekaiebmbhbjkgpbdhjaibpfampajmhkaehjeaj]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired ci-browser-1 input archive from ci_artifacts.py; ci-plan-1 and ci-web-1 remain covered and ci-browser-1 refusal is asserted in test_ci_artifacts_refuses_retired_browser_archive_input."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_gate_requests_browser_bundle_evidence_only_for_a_selected_browser",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired --verify-browser-bundle in ci.yml and ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image."
     },
     {
       "node": "tests/test_lifecycle_read_stamp.py::test_an_unmaterialised_occurrence_ending_during_the_check_is_seen_by_the_writer[case-cafdehblembimmocfeacieaikpakemljabdaaeaknafhlmppakgpgjdfkejphdii]",

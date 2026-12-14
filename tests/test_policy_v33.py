@@ -124,13 +124,10 @@ class V33Tests(unittest.TestCase):
         self.assertEqual(set(caches), {
             ('ci.yml', 'checks', 'restore', 'public-ci-'), ('ci.yml', 'checks', 'save', 'public-ci-'),
             ('ci.yml', 'checks', 'restore', 'ci-core-bundle-v1-'), ('ci.yml', 'checks', 'save', 'ci-core-bundle-v1-'),
-            ('ci.yml', 'browser-bundle', 'restore', 'public-ci-'),
-            ('ci.yml', 'browser-bundle', 'restore', 'ci-core-bundle-v1-'),
-            ('ci.yml', 'browser-bundle', 'restore', 'ci-chromium-v1-'),
-            ('ci.yml', 'browser-bundle', 'save', 'ci-chromium-v1-'),
             ('ci-tests.yml', 'tests', 'restore', 'ci-core-bundle-v1-'),
             ('ci.yml', 'static', 'restore', 'tsbuildinfo-v1-'), ('ci.yml', 'static', 'save', 'tsbuildinfo-v1-'),
         })
+        self.assertFalse(any(family == 'ci-chromium-v1-' for _, _, _, family in caches))
         protected_save = ("(github.event_name == 'push' || github.event_name == 'schedule' "
                           "|| github.event_name == 'workflow_dispatch') && github.ref == "
                           "format('refs/heads/{0}', github.event.repository.default_branch)")
@@ -145,7 +142,6 @@ class V33Tests(unittest.TestCase):
             '${{ runner.temp }}/runtime-archives',
         ])
         self.assertEqual(wheel_save['with'], wheel_restore['with'])
-        self.assertEqual(caches['ci.yml', 'browser-bundle', 'restore', 'public-ci-']['with'], wheel_restore['with'])
         self.assertEqual(wheel_restore['if'], "steps.affected-scope.outputs.scope == ''"
                          " && steps.release-reuse.outputs.run == ''"
                          " && !(github.event_name == 'pull_request'"
@@ -154,19 +150,10 @@ class V33Tests(unittest.TestCase):
                          " && steps.plan.outputs.unit_count != '0')")
         self.assertEqual(wheel_save['if'], protected_save
                          + " && steps.dependency-cache.outputs.cache-hit != 'true' && env.CI_CORE_INPUTS != 'true'")
-        chromium_restore = caches['ci.yml', 'browser-bundle', 'restore', 'ci-chromium-v1-']
-        chromium_save = caches['ci.yml', 'browser-bundle', 'save', 'ci-chromium-v1-']
-        self.assertEqual(chromium_restore['with'], {
-            'path': '${{ runner.temp }}/public-ci-playwright',
-            'key': "ci-chromium-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/requirements/test.lock') }}",
-        })
-        self.assertEqual(chromium_save['with'], chromium_restore['with'])
-        self.assertEqual(chromium_save['if'], protected_save + " && steps.browser-candidate.outputs.protected == 'true'"
-                         " && steps.chromium-cache.outputs.cache-hit != 'true'")
         core_restore = caches['ci.yml', 'checks', 'restore', 'ci-core-bundle-v1-']
-        self.assertEqual(caches['ci.yml', 'browser-bundle', 'restore', 'ci-core-bundle-v1-'], core_restore)
         core_save = caches['ci.yml', 'checks', 'save', 'ci-core-bundle-v1-']
         shard_restore = caches['ci-tests.yml', 'tests', 'restore', 'ci-core-bundle-v1-']
+        self.assertEqual(shard_restore['if'], "inputs.suite == 'unit' && inputs.bootstrap != 'true'")
         lock_paths = ('requirements/build.lock', 'requirements/test.lock', 'requirements/postgres.lock',
                       'requirements/hosted-lint.lock', 'requirements/ci-runtimes.json', 'package-lock.json')
         for step, root in ((core_restore, '.trusted-controls'), (core_save, 'candidate'), (shard_restore, 'candidate')):
@@ -190,11 +177,7 @@ class V33Tests(unittest.TestCase):
                          " && steps.tsbuildinfo-cache.outputs.cache-hit != 'true'")
         doc = yaml.load((workflows / 'ci.yml').read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(doc['on']['push']['branches'], ['release/*'])
-        browser_inputs = doc['jobs']['browser-bundle']['steps']
-        install = next(step for step in browser_inputs if 'playwright install --no-shell chromium' in step.get('run', ''))
-        upload = next(step for step in browser_inputs if step.get('id') == 'bundle')
-        self.assertLess(browser_inputs.index(chromium_restore), browser_inputs.index(install))
-        self.assertLess(browser_inputs.index(upload), browser_inputs.index(chromium_save))
+        self.assertNotIn('browser-bundle', doc['jobs'])
         ordinary = "always() && !cancelled() && needs.checks.result == 'success'"
         no_scope = " && needs.checks.outputs.quota_scope == ''"
         no_reuse = " && needs.checks.outputs.release_reuse_run == ''"
@@ -203,7 +186,7 @@ class V33Tests(unittest.TestCase):
         self.assertEqual(doc['jobs']['unit']['if'], shard_job
                          + " && (needs.checks.outputs.pr_unit_only != 'true' || needs.checks.outputs.unit_count != '1')"
                          + " && needs.checks.outputs.unit_count != '0'")
-        self.assertEqual(doc['jobs']['browser']['if'], ordinary + " && needs.browser-bundle.result == 'success'" + no_scope + no_reuse
+        self.assertEqual(doc['jobs']['browser']['if'], ordinary + no_scope + no_reuse
                          + " && needs.checks.outputs.pr_unit_only != 'true' && needs.checks.outputs.browser_count != '0'"
                          + " && (!inputs.browser_sweep || github.run_attempt == 1)")
         self.assertEqual(doc['jobs']['ci-gate']['if'], "always()")

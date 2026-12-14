@@ -255,8 +255,9 @@ class ImporterV34Tests(unittest.TestCase):
     def test_ci_jobs_run_by_event_with_skipped_budget(self):
         workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
         jobs = yaml.load((workflows / 'ci.yml').read_text(), Loader=yaml.BaseLoader)['jobs']
-        full = {'checks', 'static', 'unit', 'browser', 'browser-bundle', 'ci-gate'}
-        without_browser = full - {'browser', 'browser-bundle'}
+        self.assertNotIn('browser-bundle', jobs)
+        full = {'checks', 'static', 'unit', 'browser', 'ci-gate'}
+        without_browser = full - {'browser'}
         cases = (
             ('pull request', 'pull_request', 'refs/pull/1/merge', {}, full),
             ('single unit pull request', 'pull_request', 'refs/pull/1/merge', {},
@@ -270,8 +271,6 @@ class ImporterV34Tests(unittest.TestCase):
             ('failed browser', 'workflow_dispatch', 'refs/heads/dev', {'browser': 'failure'}, full),
             ('skipped browser', 'workflow_dispatch', 'refs/heads/dev',
              {'browser': 'skipped'}, full - {'browser'}),
-            ('failed browser bundle', 'workflow_dispatch', 'refs/heads/dev',
-             {'browser-bundle': 'failure'}, full - {'browser'}),
             ('dispatch on default', 'workflow_dispatch', 'refs/heads/dev', {}, full),
             ('dispatch on release', 'workflow_dispatch', 'refs/heads/release/v1.2.3', {}, full),
             ('schedule on default', 'schedule', 'refs/heads/dev', {}, full),
@@ -321,7 +320,6 @@ class ImporterV34Tests(unittest.TestCase):
                         "cancelled()": False,
                         "needs.checks.result == 'success'": results.get('checks') == 'success',
                         "needs.browser.result == 'success'": results.get('browser') == 'success',
-                        "needs.browser-bundle.result == 'success'": results.get('browser-bundle') == 'success',
                         "needs.checks.outputs.quota_scope == ''": label != 'qualified affected unit',
                         "needs.checks.outputs.release_reuse_run == ''": label != 'release branch push reuse',
                         "needs.checks.outputs.pr_unit_only == 'true'": unit_only,
@@ -403,7 +401,7 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertEqual(gate['name'], 'ci-gate')
         self.assertEqual(gate['if'], 'always()')
         producers = ('checks', 'static', 'unit', 'browser')
-        self.assertCountEqual(gate['needs'], ('pr-unit', 'browser-bundle', *producers))
+        self.assertCountEqual(gate['needs'], ('pr-unit', *producers))
         step = next(step for step in gate['steps'] if step.get('id') == 'producers')
         self.assertNotIn('if', step)
         self.assertEqual(step['shell'], 'python')
@@ -470,15 +468,11 @@ class ImporterV34Tests(unittest.TestCase):
             ('schedule', skipped, False),
             ('push', skipped, False),
             ('pull_request', dict(success, unit='failure'), False),
-            ('pull_request', dict(success, **{'browser-bundle': 'skipped'}), False),
-            ('pull_request', dict(success, **{'browser-bundle': 'failure'}), False),
-            ('pull_request', dict(success, **{'browser-bundle': 'cancelled'}), False),
             ('workflow_dispatch', dict(success, browser='cancelled'), False),
             ('push', dict(success, static='skipped'), False),
             ('push', dict(success, unit='failure'), False),
             ('push', {'checks': 'success'}, False),
             ('pull_request', affected_results, False, scope, True),
-            ('pull_request', dict(affected_results, **{'browser-bundle': 'success'}), False, scope, False),
             ('pull_request', affected_results, False, scope, False, 'b' * 40),
             ('pull_request', affected_results, False, '', False),
             ('pull_request', affected_results, False, 'unknown', False),
@@ -515,8 +509,6 @@ class ImporterV34Tests(unittest.TestCase):
                     needs['checks'].setdefault('outputs', {}).update(
                         quota_scope=declared_scope, trusted_sha=trusted[0] if trusted else pr_base)
                 all_needs = needs | {'pr-unit': {'result': 'skipped'}}
-                if 'browser' in needs:
-                    all_needs.setdefault('browser-bundle', needs['browser'])
                 env, output = (Path(directory) / name for name in ('env', 'output'))
                 result = subprocess.run(
                     [sys.executable, '-I', '-c', step['run']],
@@ -544,7 +536,6 @@ class ImporterV34Tests(unittest.TestCase):
             'unit': {'result': 'skipped'},
             'pr-unit': {'result': 'success'},
             'browser': {'result': 'skipped'},
-            'browser-bundle': {'result': 'skipped'},
         }
         matrix = {
             'checks': {'result': 'success', 'outputs': {'pr_unit_only': 'true', 'unit_count': '3', 'browser_count': '0'}},
@@ -563,7 +554,6 @@ class ImporterV34Tests(unittest.TestCase):
             ('pull_request', 'main', {'pr-unit': {'result': 'skipped'}}, False),
             ('pull_request', 'main', {'pr-unit': {'result': 'cancelled'}}, False),
             ('pull_request', 'main', {'browser': {'result': 'failure'}}, False),
-            ('pull_request', 'main', {'browser-bundle': {'result': 'success'}}, False),
             ('pull_request', 'main', {'unit': {'result': 'success'}}, False),
             ('pull_request', 'main', {'static': {'result': 'skipped'}}, False),
         )
@@ -603,7 +593,6 @@ class ImporterV34Tests(unittest.TestCase):
             'unit': {'result': 'skipped'},
             'pr-unit': {'result': 'skipped'},
             'browser': {'result': 'success'},
-            'browser-bundle': {'result': 'success'},
         }
         full = {'checks': {'result': 'success', 'outputs': plan | {'browser_sweep': 'false', 'unit_count': '34'}}}
         all_producers = full | {'unit': {'result': 'success'}}
@@ -687,7 +676,7 @@ class ImporterV34Tests(unittest.TestCase):
         )
         workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
         expected_jobs = {
-            'ci.yml': {'checks', 'browser-bundle', 'static', 'ci-gate'},
+            'ci.yml': {'checks', 'static', 'ci-gate'},
             'ci-tests.yml': {'tests'},
             'working-policy.yml': {'policy'},
         }

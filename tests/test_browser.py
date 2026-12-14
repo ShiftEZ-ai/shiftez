@@ -1379,7 +1379,7 @@ def test_no_code_category_location_type_publish_second_account_and_absence(brows
     navigate(coordinator,"requests")
     coordinator.get_by_role("button",name="New request",exact=True).click()
     dialog=coordinator.get_by_role("dialog")
-    dialog.get_by_role("radio",name=re.compile("^Leave or absence")).check()
+    dialog.get_by_role("radio",name=re.compile("^Record leave or absence")).check()
     pick(dialog,"People",["Staff 01(test)"])
     dialog.get_by_label("All day").uncheck()
     dialog.get_by_label("Unavailable from",exact=True).fill("2026-10-05T00:00")

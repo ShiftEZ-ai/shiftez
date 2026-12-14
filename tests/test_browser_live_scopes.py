@@ -171,7 +171,7 @@ def test_an_open_request_form_is_not_reset_by_a_related_live_change(browser, liv
         dialog = page.get_by_role('dialog', name='New request')
         expect(dialog).to_be_visible()
         # The kind first, then its fields (requests.ts newRequest): a coordinator records leave.
-        dialog.get_by_role('radio', name='Leave or absence', exact=True).check()
+        dialog.get_by_role('radio', name='Record leave or absence', exact=True).check()
         reason = dialog.get_by_label('Reason', exact=True)
         reason.fill('Keep this unsaved text')
         before = page.evaluate('window.livePulses.length')

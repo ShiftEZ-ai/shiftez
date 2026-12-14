@@ -216,9 +216,9 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   // too, else this draw would drop it. The page left discards its own answer once replaced.
   const end=page.offset+page.limit;
   if(page.has_more&&end<state.shown){const rest=await load(state.shown-end,firstQuery,end);page={...rest,items:[...page.items,...rest.items]};}
-  let kinds=person?[]:creatable(ctx,page,false);
+  let kinds=person?[]:creatableRequestKinds(ctx,page,false);
   // A New request opened before that answer is handed the kinds it leads to (newRequest adds them in place).
-  const landed=person?null:offered.then(yes=>yes?kinds=creatable(ctx,page,true):kinds);
+  const landed=person?null:offered.then(yes=>yes?kinds=creatableRequestKinds(ctx,page,true):kinds);
   const open=(preset?:string,duty?:string)=>newRequest(ctx,kinds,preset,duty,landed);
   // A phone: the primary is one icon in the title row (as on Home), not a row of its own.
   if(!person)target.append(sectionHead('Requests','',!kinds.length?null:phoneQuery.matches?iconButton(TERMS.newRequest,'plus',()=>open(),{class:'primary phone-primary'})
@@ -417,13 +417,13 @@ export function requestsEmptyState(ctx:Context,canAskKinds:boolean):[string,stri
   }
   return ['No requests yet',canAskKinds?`Ask for leave, a wish or a swap with ${TERMS.newRequest}.`:''];
 }
-type KindChoice=[Kind,string,IconName];
-function creatable(ctx:Context,page:Page,overtime:boolean):KindChoice[]{
+export type KindChoice=[Kind,string,IconName];
+export function creatableRequestKinds(ctx:Context,page:Pick<Page,'wishes'>,overtime:boolean):KindChoice[]{
   const canAsk=canCreateRequest(ctx),coordinator=ctx.permits(CAPABILITY.COORDINATOR);
   // Icon and name only: who decides is said by the request's status once it is sent.
   return [
-    // One way to enter leave: staff ask for it (an approver decides); a coordinator records it, for anyone.
-    ...(coordinator?[['record','Leave or absence','leave'] as KindChoice]:canAsk?[['leave','Leave','leave'] as KindChoice]:[]),
+    // One way to enter leave: staff ask for it (an approver decides); a coordinator records it at once, for anyone.
+    ...(coordinator?[['record','Record leave or absence','leave'] as KindChoice]:canAsk?[['leave','Leave','leave'] as KindChoice]:[]),
     ...(canAsk?[['weekly','Unavailable every week','clock'] as KindChoice]:[]),
     ...(canAsk&&overtime?[['overtime','Available for overtime','plus'] as KindChoice]:[]),
     ...(canAsk&&page.wishes?[['wish','Wish','star'] as KindChoice]:[]),
@@ -431,13 +431,15 @@ function creatable(ctx:Context,page:Page,overtime:boolean):KindChoice[]{
     ...(canAsk?[['other','Other request','inbox'] as KindChoice]:[]),
   ];
 }
+export function requestSubmitLabel(kind:Kind,coordinator:boolean):string{
+  return ({leave:'Send request',overtime:'Send offer',other:'Send request',record:'Record leave',weekly:coordinator?'Save weekly availability':'Send for approval',wish:'Add wish',swap:'Send offer'})[kind];
+}
 
 /** New request: choose the kind first; its own fields (the same forms used everywhere) appear below. */
 function newRequest(base:Context,kinds:KindChoice[],preset?:string,duty?:string,landed?:Promise<KindChoice[]>|null){
   // A send waits for its command only: the dialog closes, then the page refreshes (never inside the save).
   const ctx:Context=Object.assign(Object.create(base),{refresh:()=>{window.setTimeout(()=>void base.refresh());return Promise.resolve();}});
   const coordinator=ctx.permits(CAPABILITY.COORDINATOR);
-  const labels:Record<Kind,string>={leave:'Send request',overtime:'Send offer',other:'Send request',record:'Record leave',weekly:coordinator?'Save weekly availability':'Send for approval',wish:'Add wish',swap:'Send offer'};
   // A swap needs a published duty of your own: asked once when the dialog opens, so the kind says so before it is chosen.
   const swaps=kinds.some(k=>k[0]==='swap')?swapOptions():null;
   const d=formDialog(TERMS.newRequest,'',form=>{
@@ -464,7 +466,7 @@ function newRequest(base:Context,kinds:KindChoice[],preset?:string,duty?:string,
       // The person chosen so far stays when the kind changes (LIVE-47): a single choice or the first of several.
       const held=details.querySelector<HTMLSelectElement>('select[name="Person"]')?.value||details.querySelector<HTMLSelectElement>('.pick select[multiple]')?.selectedOptions[0]?.value
         ||details.querySelector<HTMLInputElement>('fieldset[name="People"] input:checked')?.value||'';
-      const mine=++serial;label=labels[k];save=null;why='Waits until the request fields are ready.';form.querySelector('button[type=submit]')?.removeAttribute('data-held');
+      const mine=++serial;label=requestSubmitLabel(k,coordinator);save=null;why='Waits until the request fields are ready.';form.querySelector('button[type=submit]')?.removeAttribute('data-held');
       relabel();queueMicrotask(relabel);  // the dialog adds its submit button after this first call
       details.replaceChildren(skeleton('panel','Loading the request…'));
       const box=el('div',{class:'form-grid'});

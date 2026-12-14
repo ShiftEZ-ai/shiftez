@@ -188,7 +188,7 @@ def test_requests_primary_action_per_role(browser, live_server, h):
         navigate(page,'requests')
         expect(page.get_by_role('button', name='New request', exact=True)).to_have_class(PRIMARY)
         page.get_by_role('button', name='New request', exact=True).click()
-        expect(page.get_by_role('dialog', name='New request').get_by_role('radio', name=re.compile('^Leave or absence'))).to_be_visible()
+        expect(page.get_by_role('dialog', name='New request').get_by_role('radio', name='Record leave or absence', exact=True)).to_be_visible()
         expect(page.get_by_role('dialog', name='New request').get_by_role('radio', name=re.compile('^Leave An approver'))).to_have_count(0)  # one way in: no second Leave
         expect(page.get_by_role('button', name='Record known unavailability', exact=True)).to_have_count(0)
     finally:

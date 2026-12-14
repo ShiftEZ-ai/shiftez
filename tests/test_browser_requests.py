@@ -1827,7 +1827,7 @@ def test_request_type_change_keeps_person(browser, live_server, h):
         # The shared people list: one flat list for a single choice, each person carrying their rank for the row.
         expect(person.locator('optgroup')).to_have_count(0)
         expect(person.locator('option[data-group]')).not_to_have_count(0)
-        dialog.get_by_role('radio', name=re.compile('^Leave or absence')).check()
+        dialog.get_by_role('radio', name=re.compile('^Record leave or absence')).check()
         # A short people list is checkboxes (a long one the shared picker's hidden <select multiple>).
         expect(dialog.locator('fieldset[name="People"] input:checked')).to_have_attribute('value', other['id'])
         dialog.get_by_role('radio', name=re.compile('^Other request')).check()

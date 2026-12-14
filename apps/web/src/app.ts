@@ -138,7 +138,7 @@ import {integrationsPage} from './integrations.js';
 import {signInConfigPage} from './sign_in_config.js';
 import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
 import {openAmendment} from './published_amendment.js';
-import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,changeable,replaceNext,stagedCoverage,changedSessions,markDiff,type ChangeDiff,type PublishedHooks} from './published_changes.js';
+import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,sessionChangesSignature,changeable,replaceNext,stagedCoverage,changedSessions,markDiff,type ChangeDiff,type PublishedHooks} from './published_changes.js';
 import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,safetyRetirement,SAFETY_RETIREMENT_NOTICE} from './rule_catalogue.js';
 import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
@@ -3865,6 +3865,16 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // A published session (or anything in the published-only schedule) opens read-only.
   // A session without the planner's panel beside it (a published session, or a draft's on the phone's day list): the
   // same summary docked, with the session's actions when it is a draft one this person may change (S-09, S-22).
+  const sessionDockSig=(s:Row,hasActs:boolean)=>{
+    const stored=!draftData?(shown.workspace.validation as unknown as Row|undefined):null;
+    const live=liveCheck?liveCheck.evaluation as unknown as Row:null;
+    const validation=s.context?null:draftData?draftData.workspace.validation as Row|undefined:(live||stored);
+    const findings=((validation?.findings||[]) as Row[]).filter(f=>f.shift_id===s.id);
+    const pub=String(s.publication_id||source?.publication.id||'');
+    return JSON.stringify({s,hasActs,checks:!!draftData||publishedChecks,fresh:draftData?fresh:true,kept:reading,
+      hasValidation:!!validation,findings,pub,changes:pub?sessionChangesSignature(pub,String(s.id)):'',
+      held:hasActs?sessionsHeld(draftData):false,leaveUnavailable:!!(s.leave_status_unknown&&leaveUnavailable)});
+  };
   const sessionDock=(s:Row,acts?:{edit?:()=>void;more:MenuEntry[]},isRefresh=false)=>dockPanel({key:'session-details',width:384,refresh:isRefresh,
     title:`${formatDutyDays(s.start,s.end,zone())} · ${s.type_snapshot.name}`,
     sub:`${formatDutySpan(s.start,s.end,zone(),{weekday:true,omitSameDayDate:true})} · ${labelOf(locations[s.location_id])}${s.context||!draftData?' · Published':''}`,
@@ -3873,6 +3883,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     onClose:leaving=>{if(!leaving&&routeQuery.get('panel')==='session'&&routeQuery.get('shift')===String(s.id)){routeQuery.delete('shift');routeQuery.delete('panel');writeRoute();}},
     build:dock=>{const {body,close}=dock;
       body.dataset.sessionDock=String(s.id);
+      body.dataset.sessionDockSig=sessionDockSig(s,!!acts);
       if(acts)body.dataset.sessionDockActs='1';
       // A published-only schedule's checks are the live check of what is published (publishedLive), current when read.
       const stored=!draftData?(shown.workspace.validation as unknown as Row|undefined):null;
@@ -4309,9 +4320,12 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const openId=openDockBody.dataset.sessionDock||'';
     const updated=visibleData.shifts.find(x=>String(x.id)===openId)||shown.shifts.find(x=>String(x.id)===openId);
     if(updated){
-      const held=focusIn(openDockBody);
-      sessionDock(updated,openDockBody.dataset.sessionDockActs?weekHooks.sessionActions?.(updated):undefined,true);
-      held(document.querySelector<HTMLElement>('.dock-panel .dock-body[data-session-dock]'));
+      const nextActs=openDockBody.dataset.sessionDockActs?weekHooks.sessionActions?.(updated):undefined;
+      if(openDockBody.dataset.sessionDockSig!==sessionDockSig(updated,!!nextActs)){
+        const held=focusIn(openDockBody);
+        sessionDock(updated,nextActs,true);
+        held(document.querySelector<HTMLElement>('.dock-panel .dock-body[data-session-dock]'));
+      }
     }
   }
 }
@@ -7405,10 +7419,13 @@ async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?
     if(found?.fact){
       const fact=found.fact;
       if(fact.person_id){navigate(routeHash('people',[],{open:String(fact.person_id),tab:'facts',fact:id}).slice(1));return true;}
-      showDialog(String(fact.kind||'Scheduling fact').replaceAll('_',' '),`Revision ${fact.revision??1} · ${fact.status||'active'}`,body=>{
-        body.append(el('p',{},fact.reason||'Read-only scheduling fact record.'));
-        if(fact.starts_on||fact.ends_on)body.append(el('p',{class:'muted'},`${fact.starts_on||''} – ${fact.ends_on||'Ongoing'}`));
-      });
+      dockPanel({key:'rule',className:'rule-sheet',
+        title:String(fact.kind||'Scheduling fact').replaceAll('_',' '),
+        sub:`Revision ${fact.revision??1} · ${fact.status||'active'}`,width:600,
+        build:({body})=>{
+          body.append(el('p',{},fact.reason||'Read-only scheduling fact record.'));
+          if(fact.starts_on||fact.ends_on)body.append(el('p',{class:'muted'},`${fact.starts_on||''} – ${fact.ends_on||'Ongoing'}`));
+        }});
       return true;
     }
     return false;

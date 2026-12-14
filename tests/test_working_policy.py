@@ -1455,6 +1455,7 @@ def pytest_runtest_makereport(item, call):
             ("packages/domain/cp_sat.py", "clinical safety", clinical),
             ("packages/contracts/rule_catalogue.py", "clinical safety", clinical),
             ("packages/contracts/schemas.py", "clinical safety", clinical),
+            ("apps/api/workspace_baselines.py", "clinical safety", clinical | isolation),
             ("migrations/versions/change.py", "data safety", data_safety),
             ("packages/contracts/audit.py", "data safety", data_safety),
             ("apps/api/services/audit_log.py", "data safety", data_safety | isolation),

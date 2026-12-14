@@ -11,6 +11,7 @@ from apps.api.db import transaction
 from apps.api import models as m
 from apps.api.services import staffing, issues
 from packages.contracts import schemas as s
+from packages.domain.conditions import active_rules
 from packages.domain.validation import evaluate, index_person_rows
 from packages.domain.time import aware
 from .test_fill_options import options
@@ -715,17 +716,42 @@ def propose(h, catalogue_id, lines):
 
 def test_existing_lead_turn_preference_is_compared_with_the_same_lead_checks(h, monkeypatch):
     """Lead-turn preferences are checked on both sides of the candidate comparison, so an existing one stays."""
+    def lead_goals(snapshot):
+        return [(p['id'], p['revision'], p['definition']) for p in active_rules(snapshot)
+                if p['kind'] == 'balance_goal' and p['definition']['rule'].get('aim') == 'least_used_lead']
+
     trainee, supervisor, other = h.seed['people']
     leads = {'conditions': [{'field': 'person_ids', 'values': [supervisor, other]}]}
     w, data, first, *_ = world(h)
+    captured_goals = lead_goals(data)
     duty = {'conditions': [{'field': 'assignment_type_ids', 'values': [first['assignment_type_id']]}]}
-    propose(h, 'team_leads', [{'where': duty, 'who': leads, 'numbers': {
+    lead_rule = propose(h, 'team_leads', [{'where': duty, 'who': leads, 'numbers': {
         'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 1, 'level': 'mandatory'}}}])
     # The goal names no one, so each candidate's own reduced check reads it too.
-    propose(h, 'fair_share', [{'where': duty, 'who': None, 'numbers': {'apply': {'value': None, 'level': 'medium'}},
-                               'settings': {'balance_goal': {'metric': 'lead_turns', 'period': 'rota',
-                                                             'aim': 'least_used_lead'}}}])
-    data = h.snapshot(w)
+    fair_share = propose(h, 'fair_share', [{
+        'where': duty, 'who': None, 'numbers': {'apply': {'value': None, 'level': 'medium'}},
+        'settings': {'balance_goal': {'metric': 'lead_turns', 'period': 'rota', 'aim': 'least_used_lead'}},
+    }])
+
+    captured = h.snapshot(w)
+    assert lead_goals(captured) == captured_goals
+    first = captured['shifts'][0]
+    assert any(f['code'] == 'LEAD_GAP' and f['shift_id'] == first['id'] and f['severity'] == 'error'
+               and f['rule_id'] == lead_rule['id'] and f['detail'].get('required') == 1
+               and f['detail'].get('available') == 0 for f in evaluate(captured)['findings'])
+    first['participants'][0]['team_lead'] = True
+    target = add_session(captured, first, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
+                         [(supervisor, None, True), other])
+    assert not any(f['code'] == 'LEAD_TURNS_PREFERENCE' and f['shift_id'] == target['id']
+                   for f in evaluate(captured)['findings'])
+
+    data = h.snapshot(h.refresh_draft_baseline(w))
+    assert any(ident == fair_share['id'] and revision == fair_share['revision']
+               and definition['severity'] == 'advisory' and definition['rule']['metric'] == 'lead_turns'
+               for ident, revision, definition in lead_goals(data))
+    assert any(p['id'] == lead_rule['id'] and p['revision'] == lead_rule['revision']
+               and p['kind'] == 'team_lead_requirement' and p['definition']['severity'] == 'mandatory'
+               for p in active_rules(data))
     first = data['shifts'][0]
     ordinary = clone_person(data, other, 'ZZZ synthetic candidate', without_capability=h.seed['supervisor_capability'])
     data['people'][trainee]['display_name'] = 'AAA synthetic trainee'

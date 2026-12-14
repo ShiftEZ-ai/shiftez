@@ -132,15 +132,21 @@ def test_staff_published_duty_leave_read_failure_marks_leave_unknown(browser, li
     try:
         page.route('**/api/availability*', _fail_500)
         show(page, f'schedule/week/{day.isoformat()}')
+        # Keep the failure in place through the live coverage redraw, which reads leave again.
+        expect(page.locator('#schedule-view[data-live-checked]')).to_be_visible()
         banner = page.locator('#schedule-view .read-unavailable')
         expect(banner).to_be_visible()
         expect(banner).to_contain_text('Couldn’t load your leave status.')
         expect(page.locator('#schedule-view .ag-leave.unknown').first).to_contain_text('Leave status unavailable')
 
+        duty_id = page.locator('#schedule-view .ag-item:has(.ag-leave.unknown)').first.get_attribute('data-session')
+        assert duty_id
         page.unroute('**/api/availability*')
         with page.expect_response(lambda r: '/api/availability' in r.url and r.status == 200):
             banner.get_by_role('button', name='Retry loading your leave status', exact=True).click()
         expect(page.locator('#schedule-view .read-unavailable')).to_have_count(0)
+        expect(page.locator(f'#schedule-view .ag-item[data-session="{duty_id}"]')).to_be_visible()
+        expect(page.locator('#schedule-view .ag-leave.unknown')).to_have_count(0)
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

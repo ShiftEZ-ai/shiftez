@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 
 from apps.worker.main import process_one
 from .test_browser import auto_setup, auto_result, wait_run_created, browser, live_server, navigate, open_rota, open_scheduling, pick_view, sign_in, wait_held, wait_until  # noqa: F401
-from .test_browser import holding
+from .test_browser import holding, route_fetch
 from .test_browser_cp_sat import cp_server, _apply, _joins  # noqa: F401
 from .test_browser_autoschedule_liveness import Worker
 
@@ -411,7 +411,7 @@ def test_an_unrelated_message_during_a_slow_refresh_cannot_take_a_draft_edits_un
         def without_delta(route):
             if (route.request.post_data_json or {}).get('kind') != 'generation.apply':
                 return route.continue_()
-            reply = route.fetch()
+            reply = route_fetch(route)
             route.fulfill(response=reply, json={**reply.json(), 'delta': None})
 
         # Account › Notifications reads this device's alert state; only that read passes the hold.
@@ -486,9 +486,13 @@ def test_a_reconnect_pulse_does_not_read_jobs_for_a_closed_auto_schedule_panel(b
     try:
         # Let the browser open the job's EventSource. Deliver its first pulse only after the panel closes.
         page.route(stream, lambda route: pending.append(route), times=1)
-        open_rota(page, w['id'])
-        panel = page.locator('#auto-panel')
-        expect(panel.locator('.auto-body')).to_have_attribute('data-state', 'run')
+        # The open panel asks for the run's worker; no worker serves it, so the panel reads the run once more to show
+        # that (app.ts pollGenerationWorker). That read lands whenever the worker answer does, on a loaded runner after
+        # the close below: it is waited for here, before any read is counted.
+        with page.expect_request(status_url):
+            open_rota(page, w['id'])
+            panel = page.locator('#auto-panel')
+            expect(panel.locator('.auto-body')).to_have_attribute('data-state', 'run')
         wait_held(page, pending)
         # Boot can finish without an activity baseline. Recheck it while the job stream is held.
         with page.expect_response(cp_server + '/api/pulse') as baseline:
@@ -575,9 +579,11 @@ def test_a_live_stream_back_after_a_drop_updates_the_footer_of_a_closed_auto_sch
         # reconnect after it drops. The page clock is installed first, so the closed panel's fallback runs on it.
         page.route(stream, lambda route: pending.append(route), times=2)
         page.clock.install()
-        open_rota(page, w['id'])
-        panel = page.locator('#auto-panel')
-        expect(panel.locator('.auto-body')).to_have_attribute('data-state', 'run')
+        # The panel's read after its worker answer is waited for, as in the test above.
+        with page.expect_request(status_url):
+            open_rota(page, w['id'])
+            panel = page.locator('#auto-panel')
+            expect(panel.locator('.auto-body')).to_have_attribute('data-state', 'run')
         wait_held(page, pending)
         # Boot can finish without an activity baseline. Recheck it while the job stream is held.
         with page.expect_response(cp_server + '/api/pulse') as baseline:
@@ -890,7 +896,7 @@ def test_a_queued_run_not_compared_yet_never_says_the_rota_changed(browser, cp_s
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=w['revision'])['job']
 
     def unprepared(route):
-        reply = route.fetch()
+        reply = route_fetch(route)
         body = reply.json()
         for j in body.get('jobs') or [body.get('job') or {}]:
             if j.get('id') == job['id']:

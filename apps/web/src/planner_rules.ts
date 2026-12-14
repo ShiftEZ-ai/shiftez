@@ -3,7 +3,7 @@ import {sidePanel,panelResizeButton} from './side_panel.js';
 /* Rules in context on the schedule: what applies to whatever you point at, which rule wins, where something deviates
  * from the general rule, and a highlight of everything one rule applies to. The server decides every match
  * (GET /api/workspaces/{id}/rule-map, the same evaluator the checks use); this file only maps ids to the screen. */
-import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,note,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt} from './dom.js';
+import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,note,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt} from './dom.js';
 import {availabilityPanel} from './rota_availability.js';
 import {personLink,fullNameOf} from './person_label.js';
 import {rotaSentences,unexplainedLine,type ExplainedRule,type Conflict} from './rules_explained.js';
@@ -619,6 +619,8 @@ function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   const body=el('div',{class:'rk-body'});
   const sub=el('small',{},t.sub||'');
   const aside=keep||el('aside',{class:'rk-panel',role:'dialog','aria-modal':'false','aria-labelledby':'rk-title'});
+  // A redraw's replacement of the same open panel is already up: it never rises again (only an opening does).
+  if(!keep&&old&&panelOf.get(old)===pinned)aside.classList.add('rk-steady');
   aside.setAttribute('aria-busy','true');
   aside.replaceChildren(
     el('header',{class:'rk-head'},el('span',{class:'rk-head-icon','aria-hidden':'true'},icon('rules')),el('div',{},el('h2',{id:'rk-title',class:'truncate'},t.kind!=='rota'?t.label:state.tab==='people'?'Who’s available':'Rules in this rota'),sub),pick||'',el('div',{class:'side-head-actions'},panelResizeButton(),x)),body);
@@ -1147,13 +1149,21 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   // from them ends (a moved row would also lose the pointer's hover, and no mouseleave would come). Moving the panel
   // drops its focus: it comes back on mount (an Esc before the next frame closes the panel, not the selection behind it)
   // and again on that frame, after the rest of the render; a focus preview comes back with that refocus.
-  if(keep){host.append(keep);endStalePreview();if(focused){const back=()=>{if(alive(keep)&&document.activeElement===document.body)focused.focus({preventScroll:true});};whenPageMounts(keep,back);requestAnimationFrame(back);}}
+  // Re-inserting an element restarts its CSS animation: the moved panel stays where it is instead of rising again.
+  if(keep){keep.classList.add('rk-steady');host.append(keep);endStalePreview();if(focused){const back=()=>{if(alive(keep)&&document.activeElement===document.body)focused.focus({preventScroll:true});};whenPageMounts(keep,back);requestAnimationFrame(back);}}
   else drawPanel(false,same?old:null);
   // The map is read when it is first needed (a highlight to show, a pinned panel, or the first hover or focus on the
   // schedule), not on every open: opening a view does not wait for it.
   // Closures here share one scope with load(), whose callback waits on the network: naming mainCol in any of them would
   // keep this render's view (and everything its listeners reach) alive until a slow rule-map answer arrives.
-  const need=(e:Event)=>{const at=e.currentTarget as HTMLElement;at.removeEventListener('pointerover',need);at.removeEventListener('focusin',need);void load();};
+  const need=(e:Event)=>{
+    const at=e.currentTarget as HTMLElement;
+    // A redraw under a click fires pointerover even though the hover card stays closed.
+    // Keep listening for movement within the same cell as well as a new hover or keyboard focus.
+    if(e instanceof PointerEvent&&e.pointerType==='mouse'&&restingHover(e)){at.addEventListener('pointermove',need);return;}
+    at.removeEventListener('pointerover',need);at.removeEventListener('pointermove',need);at.removeEventListener('focusin',need);
+    void load();
+  };
   if(pendingPanel?.rota===data.workspace.id){const p=pendingPanel;pendingPanel=null;openRotaRules('rules',p.rule);}
   if(lock||pending||pinned||ready())void load();
   else{mainCol.addEventListener('pointerover',need);mainCol.addEventListener('focusin',need);}

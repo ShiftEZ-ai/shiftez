@@ -191,11 +191,11 @@ def open_inventory_screen(browser, inventory_server, role, width, key, *, phone_
 
 
 def snapshot(browser, page, role):
-    page.wait_for_function('() => window.__uiCoverage.surface() !== null')
-    state = page.evaluate('''() => {
+    state = page.wait_for_function('''() => {
         const ui = window.__uiCoverage;
-        return {surface:ui.surface(), tabs:ui.tabs(), ...ui.inventory()};
-    }''')
+        const surface = ui.surface();
+        return surface ? {surface, tabs: ui.tabs(), ...ui.inventory()} : null;
+    }''').json_value()
     assert state['surface'], 'The inventory reached a screen without a loaded address'
     assert not state['missed'], f"Visible controls missing from {state['surface']}: {state['missed']}"
     assert state['controls'], state['surface']

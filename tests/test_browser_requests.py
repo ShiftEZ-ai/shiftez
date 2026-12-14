@@ -1039,6 +1039,65 @@ def test_approvals_can_be_undone_singly_and_in_bulk(browser, live_server, h):
         context.close()
 
 
+def test_an_approval_confirms_and_redraws_its_row_while_the_live_stream_fails(browser, live_server, h):
+    """Issue 2473: with every live-update stream answering 503, the approval's own reply says it is saved and redraws its
+    row as Approved; nothing waits for a pushed update."""
+    leave(h, on=day(1))
+    context, page = sign_in(browser, live_server, 'approver')
+    streams = []
+    try:
+        def down(route):
+            streams.append(route.request.url)
+            route.fulfill(status=503, body='')
+        page.route(lambda url: urlparse(url).path == '/api/events', down)
+        page.evaluate("() => location.hash = 'requests'")
+        page.reload()
+        expect_loaded(page, 'requests')
+        whole_list(page)
+        expect(row(page, 'Leave').get_by_text('Waiting for approval', exact=True)).to_be_visible()
+        wait_until(page, lambda: streams, 'the page never opened the live stream')
+        row(page, 'Leave').get_by_role('button', name='Approve', exact=True).click()
+        page.get_by_role('dialog', name='Approve leave').get_by_role('button', name='Approve', exact=True).click()
+        expect(page.locator('#toast-tray').get_by_text('Approved · ', exact=False)).to_be_visible()
+        expect(row(page, 'Leave').get_by_text('Approved', exact=True)).to_be_visible()
+        expect(rows(page).get_by_text('Waiting for approval', exact=True)).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_an_approval_whose_reply_is_lost_confirms_and_redraws_while_the_live_stream_fails(browser, live_server, h):
+    """Issue 2473: the live-update stream answers 503 and the approval's first reply is lost as a 502 after it committed.
+    The same command is sent again with the same key; its receipt says Approved and redraws the row, once."""
+    record = leave(h, on=day(1))
+    context, page = sign_in(browser, live_server, 'approver')
+    decisions = []
+    try:
+        page.route(lambda url: urlparse(url).path == '/api/events', lambda route: route.fulfill(status=503, body=''))
+        def lose_first_reply(route):
+            if route.request.method != 'POST' or route.request.post_data_json.get('kind') != 'request.decide':
+                return route.fallback()
+            decisions.append(route.request.headers.get('idempotency-key'))
+            if len(decisions) > 1:
+                return route.fallback()
+            route_fetch(route)  # committed on the server; the answer never reaches the page
+            route.fulfill(status=502, content_type='text/html', body='<html>Bad Gateway</html>')
+        page.route('**/api/commands', lose_first_reply)
+        page.evaluate("() => location.hash = 'requests'")
+        page.reload()
+        expect_loaded(page, 'requests')
+        whole_list(page)
+        row(page, 'Leave').get_by_role('button', name='Approve', exact=True).click()
+        page.get_by_role('dialog', name='Approve leave').get_by_role('button', name='Approve', exact=True).click()
+        expect(page.locator('#toast-tray').get_by_text('Approved · ', exact=False)).to_be_visible(timeout=30000)
+        expect(row(page, 'Leave').get_by_text('Approved', exact=True)).to_be_visible()
+        expect(rows(page).get_by_text('Waiting for approval', exact=True)).to_have_count(0)
+        assert len(decisions) >= 2 and len(set(decisions)) == 1, decisions
+        assert h.get('approver', '/api/requests/all?id=' + record['id'])['item']['stage'] == 'approved'
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
 @pytest.mark.parametrize('role,source', [('approver', 'request'), ('coordinator', 'pattern')])
 @pytest.mark.parametrize('decision', ['Approve', 'Decline'])
 def test_bulk_decision_and_undo_use_one_command_each(browser, live_server, h, role, source, decision):
@@ -1579,9 +1638,10 @@ def test_your_own_request_reads_as_yours_and_a_decider_keeps_the_decision_in_rea
     try:
         navigate(page, f"requests?open={made['id']}")
         panel = page.locator('.request-panel')
+        expect(panel.locator('.request-history').get_by_text('Submitted', exact=True)).to_be_visible()
         foot = panel.locator('.request-foot')
         expect(foot.get_by_role('button', name='Approve', exact=True)).to_be_visible()
-        assert foot.evaluate('f => getComputedStyle(f).position') == 'sticky'
+        expect(foot).to_have_css('position', 'sticky')
         expect(panel.locator('.request-status')).not_to_contain_text('An approver decides')
         expect(panel.locator('.request-facts dt', has_text='Person')).to_have_count(1)
     finally:
@@ -2065,6 +2125,50 @@ def test_edit_leave_record_without_reason_shows_visible_error_and_focuses_reason
         dialog.get_by_role('button', name='Save', exact=True).click()
         expect(dialog).to_have_count(0)
         expect(page.locator('#toast-tray .toast', has_text='Leave record changed.')).to_be_visible()
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('opened', ['requests', 'profile'])
+@pytest.mark.parametrize('elsewhere', [False, True], ids=['own-change', 'other-session'])
+def test_leave_record_panel_retracts_after_its_own_change(browser, live_server, h, elsewhere, opened):
+    """Issue 2743: the panel follows its own save, so Retract right after Change in the same panel sends the revision
+    that save returned, wherever the panel was opened (Requests, or a person's Leave & requests). A change made by
+    another session in between is still refused."""
+    record = record_annual(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        if opened == 'requests':
+            navigate(page, 'requests')
+            whole_list(page)  # opened from its row in the whole list, as a coordinator does
+            row(page, 'Annual').locator('td[data-col=type]').click()
+        else:
+            navigate(page, f"people?open={h.seed['people'][0]}")
+            page.get_by_role('tab', name='Leave & requests', exact=True).click()
+            page.locator(f'.pr-requests [data-row="{record["id"]}"]').get_by_role('button').first.click()
+        panel = page.locator('.request-panel')
+        panel.get_by_role('button', name='Change leave record', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Change leave record', exact=True)
+        dialog.get_by_label('Record as', exact=True).select_option('off_duty')
+        dialog.get_by_label('Reason', exact=True).fill('Recorded as a day off')
+        dialog.get_by_role('button', name='Save', exact=True).click()
+        expect(dialog).to_have_count(0)
+        expect(page.locator('#toast-tray .toast', has_text='Leave record changed.')).to_be_visible()
+        assert h.get('coordinator', '/api/requests/all?id=' + record['id'])['item']['revision'] == 2
+        if elsewhere:
+            h.command('coordinator', 'availability.update', {'end': f'{day(3)}T12:00:00+02:00', 'reason': 'Changed elsewhere'},
+                      record['id'], 2)
+        panel.get_by_role('button', name='Retract leave record', exact=True).click()
+        confirm = page.get_by_role('dialog', name='Retract leave record')
+        confirm.get_by_role('button', name='Retract', exact=True).click()
+        item = h.get('coordinator', '/api/requests/all?id=' + record['id'])['item']
+        if elsewhere:
+            expect(page.get_by_text('Another session changed this record', exact=False).first).to_be_visible()
+            assert item['stage'] == 'approved' and item['revision'] == 3
+        else:
+            expect(page.locator('#toast-tray .toast', has_text='Record retracted.')).to_be_visible()
+            expect(page.get_by_text('Another session changed this record', exact=False)).to_have_count(0)
+            assert h.get('coordinator', '/api/requests/all?id=' + record['id'])['item']['stage'] == 'withdrawn'
     finally:
         context.close()
 

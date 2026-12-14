@@ -7,12 +7,12 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, func, select, true
 
 from packages.contracts import schemas as s
-from packages.domain.conditions import evaluate, scope_tree, with_tags
-from packages.domain.generation import allocation_policy_matches
+from packages.domain.conditions import evaluate, scope_tree
+from packages.domain.generation import allocation_policy_matches, overtime_requirements_cover
 from packages.domain.rule_lines import resolved_overtime_offers
 from packages.domain.time import aware, local_midnight, local_stamp
 from packages.domain.validation import (ancestor_ids, location_type_allowed, location_validity_findings,
-                                        person_active_for_interval, qualified, scope_intervals, valid_dates)
+                                        person_active_for_interval, qualified, valid_dates)
 from apps.api import models as m
 from apps.api.auth import person_access, require_role
 from apps.api.errors import require
@@ -57,7 +57,8 @@ def _context(db, actor, person_id, starts_on, ends_on):
     for _, rows in groupby(db.execute(duties.execution_options(yield_per=1000)), lambda row: row[0]):
         service_sets.add(tuple(sid for _, sid in rows if sid in data["services"]))
     data["_overtime_service_sets"] = sorted(service_sets)
-    return with_tags(data)
+    # The offer resolver needs the raw approved destination rows to verify converted caps.
+    return data
 
 
 def _clock(day, clock, zone):
@@ -98,6 +99,8 @@ def _scope_choices(data, value, scope):
 def _selected_scope(data, value, policy, start, end, choices, allowed=None):
     """A selected clinic/type must describe a real department duty context, checked by the same resolver."""
     services, types, locations, location_scoped = choices
+    prepared = data["_overtime_resolved"]
+    location_scoped = location_scoped or bool(policy["definition"]["rule"].get("required_policy_ids"))
     if not services or not types or not locations:
         return False
     zone = data["organisation"]["timezone"]
@@ -122,7 +125,8 @@ def _selected_scope(data, value, policy, start, end, choices, allowed=None):
                 continue
             shift = {"id": "overtime-eligibility", "start": start, "end": end,
                      "service_ids": list(service_ids), "assignment_type_id": typ,
-                     "participants": [], "attributes": {}, "type_snapshot": data["types"][typ]}
+                     "participants": [], "attributes": {}, "type_snapshot": data["types"][typ],
+                     "type_revision": data["types"][typ]["revision"]}
             # Clinical qualification also depends on the clinic and the exact dated interval, never the location.
             key = typ, service_ids, start, end
             if key not in qualifications:
@@ -135,7 +139,9 @@ def _selected_scope(data, value, policy, start, end, choices, allowed=None):
                 if not location_type_allowed(data["types"][typ]["definition"], data["locations"][location]):
                     continue
                 shift["location_id"] = location
-                if allocation_policy_matches(data["_overtime_resolved"], policy, shift, value.person_id):
+                if (allocation_policy_matches(prepared, policy, shift, value.person_id)
+                        and overtime_requirements_cover(prepared, prepared["_overtime_offer_limits"],
+                                                        policy, shift, value.person_id)):
                     if allowed is None:
                         return True
                     found = True
@@ -185,9 +191,7 @@ def offers(db, actor, value, *, validate=True, cache=None, allowed=None):
             candidates = initial if day == first else resolved_overtime_offers(data, value.person_id, a, b)
         found = []
         for policy in candidates:
-            lo = max(a, local_midnight(date.fromisoformat(str(policy["starts_on"])), zone)) if policy.get("starts_on") else a
-            hi = min(b, local_midnight(date.fromisoformat(str(policy["ends_on"])), zone)) if policy.get("ends_on") else b
-            for start, end in scope_intervals(data, policy["definition"]["scope"], value.person_id, lo, hi):
+            for start, end in policy["_overtime_windows"]:
                 if not _selected_scope(data, value, policy, start, end, choices[id(policy["definition"]["scope"])], allowed):
                     continue
                 tz = ZoneInfo(zone)

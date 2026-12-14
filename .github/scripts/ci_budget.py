@@ -76,7 +76,7 @@ def record_approvals(revision, rows):
         if not pending:
             break
         commit, stamp = line.split()
-        existing = {row["what"]: row for row in settings_at(commit)["budget_increases"]}
+        existing = {row["what"]: row for row in settings_at(commit).get("budget_increases", [])}
         for scope, row in pending.copy().items():
             if existing.get(scope) != row:
                 pending.pop(scope)
@@ -207,7 +207,8 @@ def approval_date(repository, number, head, records):
 
 
 def changed_budget_scopes(base, head, old, new, today):
-    additions = {row["what"]: row for row in added_exceptions(old["budget_increases"], new["budget_increases"])}
+    additions = {row["what"]: row for row in added_exceptions(
+        old.get("budget_increases", []), new.get("budget_increases", []))}
     settings = ({key: value for key, value in item.items() if key != "budget_increases"} for item in (old, new))
     required = {f"{SETTINGS}:{'/'.join(key)}": value for key, value in raised_limits(*settings)}
     before, after = (git_file(revision, TEST_BUDGETS) for revision in (base, head))
@@ -253,7 +254,7 @@ def check_increase(base, head, event_path, today):
         return 0
     old, new = settings_at(base), settings_at(head)
     additions, required = changed_budget_scopes(base, head, old, new, today)
-    rows = new["budget_increases"]
+    rows = new.get("budget_increases", [])
     unchanged = [row for row in rows if row["what"] not in additions]
     approvals = record_approvals(base, unchanged)
     problems = []

@@ -716,7 +716,10 @@ def test_pr_unit_wave_matches_the_unit_matrix_limit(monkeypatch):
 
     assert PR_UNIT_WAVE == load_ci_settings()["unit_wave"]
     unit = job_pool.load(job_pool.WORKFLOWS / "ci.yml")["jobs"]["unit"]["strategy"]["max-parallel"]
-    assert job_pool.parallel_limit(unit, "pull_request") == PR_UNIT_WAVE
+    assert job_pool.parallel_limit(unit, "pull_request", default_branch=True) == PR_UNIT_WAVE
+    assert job_pool.parallel_limit(unit, "pull_request", default_branch=False) == 34
+    for event in ("push", "schedule", "workflow_dispatch"):
+        assert job_pool.parallel_limit(unit, event) == 34
 
 
 def test_golden_scenario_buckets_cover_real_collection_without_splitting_scenarios(monkeypatch, tmp_path):

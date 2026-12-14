@@ -55,6 +55,8 @@ export type PickerConfig = {
   onClear?: () => void;
   /** Said when there is nothing to list and nothing typed ("Type a value"). */
   emptyText?: string;
+  /** Shown instead of emptyText when there is nothing to list and nothing typed (e.g. a setup step link). */
+  emptyState?: () => Node | null;
 };
 
 /** Replacement host and callbacks when a redraw replaces an open picker's opener control (multiPick, toolbar pickers). */
@@ -383,7 +385,11 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     if (looked?.query === q && !cfg.lookupMore && rows[0]) rows[0].classList.add('best');
     // A lookup on its way or failed says so, never "Nothing matches" before the answer.
     const waiting = !!cfg.lookup && !!q && looked?.query !== q;
-    if (!shown.length && !typedText) list.append(el('p', {class: 'picker-empty'}, waiting && lookFailed === q ? 'Could not search. Type again to retry.' : waiting && (cfg.lookupOnly || cfg.lookupMore) ? 'Searching…' : q ? `Nothing matches “${q}”` : cfg.emptyText || 'Nothing to choose yet'));
+    if (!shown.length && !typedText) {
+      const customEmpty = !waiting && !q ? cfg.emptyState?.() : null;
+      if (customEmpty) list.append(customEmpty);
+      else list.append(el('p', {class: 'picker-empty'}, waiting && lookFailed === q ? 'Could not search. Type again to retry.' : waiting && (cfg.lookupOnly || cfg.lookupMore) ? 'Searching…' : q ? `Nothing matches “${q}”` : cfg.emptyText || 'Nothing to choose yet'));
+    }
     else if (waiting && lookFailed === q && cfg.lookupMore) list.append(el('p', {class: 'picker-more'}, 'Could not search other departments. Type again to retry.'));
     if (looked?.query === q && looked.more) list.append(el('p', {class: 'picker-more'}, 'More matches · type to narrow'));
     if (shown.length > LIMIT) list.append(el('p', {class: 'picker-more'}, `Showing ${LIMIT} of ${shown.length} · type to narrow`));
@@ -589,10 +595,16 @@ const labelOf = (select: HTMLSelectElement) =>
   (select.id && document.querySelector(`label[for="${CSS.escape(select.id)}"]`)?.textContent?.trim()) || select.getAttribute('aria-label') || select.name || 'Choose';
 
 const selectLookups = new WeakMap<HTMLSelectElement, () => PickerConfig['lookup']>();
+const selectEmptyStates = new WeakMap<HTMLSelectElement, () => Node | null>();
 
 export function selectSearch(select: HTMLSelectElement, lookup: () => PickerConfig['lookup']) {
   selectLookups.set(select, lookup);
   return () => { if (current?.anchor === select) current.close(); };
+}
+
+/** Register the empty-list next step shown when a native <select> opens through the shared picker with no options. */
+export function selectEmptyState(select: HTMLSelectElement, emptyState: () => Node | null) {
+  selectEmptyStates.set(select, emptyState);
 }
 
 export const lookupFor = (select: HTMLSelectElement) => selectLookups.get(select)?.();
@@ -600,9 +612,10 @@ export const lookupFor = (select: HTMLSelectElement) => selectLookups.get(select
 function openFor(select: HTMLSelectElement, query = '') {
   if (select.disabled || select.multiple) return;
   const host = select.parentElement || document.body;
-  const choices = choicesOf(select), lookup = lookupFor(select);
+  const choices = choicesOf(select), lookup = lookupFor(select), emptyState = selectEmptyStates.get(select);
   openPicker(select, host, {label: labelOf(select), choices, multiple: false, selected: new Set([select.value]), query,
     ...(select.dataset.pickerKey ? {key: select.dataset.pickerKey} : {}),
+    ...(emptyState ? {emptyState} : {}),
     lookup, lookupMore: Boolean(lookup), onPick: value => {
       if (select.value === value) return;
       if (selectLookups.has(select)) {

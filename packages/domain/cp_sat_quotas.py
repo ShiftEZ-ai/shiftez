@@ -6,6 +6,7 @@ from fractions import Fraction
 
 from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS
 
+from .conditions import reported_rule_id
 from .quotas import (evaluate_quotas, membership_overlaps, period_bounds, quota_contribution, quota_loss_terms,
                      quota_window_amount)
 from .fairness import quota_target_key
@@ -23,21 +24,55 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
     # Empty work reveals targets without trial schedules.
     empty = {**data, '_quota_evaluation_ids': True, 'shifts': [{**s, 'participants': []} for s in data['shifts']]}
     findings = []
-    def record(code, message, **detail):
-        if code == 'TARGET_OVERRIDE_STALE':
-            detail = {'rule_id': detail['rule'], 'person_id': detail['person'], 'detail': detail['extra']}
-        findings.append({'code': code, 'message': message, **detail})
+
+    def record(code, message, **kwargs):
+        rule_arg = kwargs.get('rule')
+        rule_id = reported_rule_id(rule_arg) if isinstance(rule_arg, dict) else rule_arg
+        person_id = kwargs.get('person')
+        a, b = kwargs.get('a'), kwargs.get('b')
+        start = a.isoformat() if hasattr(a, 'isoformat') else a
+        end = b.isoformat() if hasattr(b, 'isoformat') else b
+        extra = kwargs.get('extra')
+        if isinstance(rule_arg, dict):
+            line = rule_arg.get('template_line') or {}
+            extra = {**(extra or {}),
+                     'rule_severity': rule_arg['definition']['severity'],
+                     'rule_strength': rule_arg['definition'].get('strength', 'medium'),
+                     **{k: line[k] for k in ('line', 'slot') if k in line},
+                     **({'count_bucket': rule_arg['count_bucket']} if 'count_bucket' in rule_arg else {})}
+        entry = {'code': code, 'message': message, 'rule_id': rule_id, 'person_id': person_id,
+                 'start': start, 'end': end, 'detail': extra}
+        if rule_id is not None:
+            entry['rule'] = rule_id
+        if person_id is not None:
+            entry['person'] = person_id
+        findings.append(entry)
+
     report = evaluate_quotas(empty, record, ancestor_ids, exception_for, include_evaluation_policy=True)
     if report is None:
         return []
-    if not report['complete']:
-        if staffing_demand is not None:
-            staffing_demand.update(data.get('_generation_editable', selected_session_ids(data)))
-        return [f for f in findings if f['code'] not in {'QUOTA_BELOW_MINIMUM', 'QUOTA_BELOW_TARGET'}]
-    issues, targets = [], defaultdict(list)
     selected = set(selected_session_ids(data))
     editable = set(data.get('_generation_editable', selected))
     selected_intervals = [(aware(s['start']), aware(s['end'])) for s in data['shifts'] if s['id'] in selected]
+    if not report['complete']:
+        unresolved = [f for f in findings if f['code'] not in {'QUOTA_BELOW_MINIMUM', 'QUOTA_BELOW_TARGET'}]
+        # Any non-QUOTA_PRORATION_UNRESOLVED blocker (e.g., QUOTA_SCOPE_LIMIT early abort,
+        # QUOTA_CONTEXT_MISSING, QUOTA_TIME_AMBIGUOUS) invalidates the whole report and must always block.
+        if any(f['code'] != 'QUOTA_PRORATION_UNRESOLVED' for f in unresolved):
+            in_scope_unresolved = unresolved
+        elif selected_intervals:
+            in_scope_unresolved = [
+                f for f in unresolved
+                if not f.get('start') or not f.get('end')
+                or any(overlaps(aware(f['start']), aware(f['end']), lo, hi) for lo, hi in selected_intervals)
+            ]
+        else:
+            in_scope_unresolved = unresolved
+        if in_scope_unresolved:
+            if staffing_demand is not None:
+                staffing_demand.update(data.get('_generation_editable', selected_session_ids(data)))
+            return in_scope_unresolved
+    issues, targets = [], defaultdict(list)
     if score_items is not None:
         from packages.contracts.schemas import StrengthMultipliers
         from .cp_sat_score import ScoreModel
@@ -45,6 +80,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         strengths = data.get('_allocation_strengths') or StrengthMultipliers().model_dump()
     for row in report['rows']:
         data.get('_check_budget', lambda: None)()
+        if row.get('status') == 'unresolved' or row.get('amount') is None or '_evaluation_policy' not in row:
+            continue
         policy = row.pop('_evaluation_policy')
         rule, scope = policy['definition']['rule'], policy['definition']['scope']
         pid = row['person_id']
@@ -92,7 +129,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             try:
                 contribution = quota_contribution(data, policy, pid, shift, participant, members, a, b)
             except ValueError:
-                issues.append({'code': 'QUOTA_PRESENCE_INVALID', 'rule_id': policy['id'], 'person_id': pid})
+                issues.append({'code': 'QUOTA_PRESENCE_INVALID', 'rule_id': reported_rule_id(policy), 'person_id': pid})
                 continue
             if contribution is None:
                 continue
@@ -165,7 +202,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         maximum = sum(int(weight * scale) for weight, _ in terms)
         # Explicit numerical bounds, never silently round unsupported precision.
         if scale > 1_000_000_000 or max(maximum, int(target * scale)) > 2**60:
-            issues.append({'code': 'QUOTA_PRECISION_UNSUPPORTED', 'rule_id': policy['id'],
+            issues.append({'code': 'QUOTA_PRECISION_UNSUPPORTED', 'rule_id': reported_rule_id(policy),
                 'field': 'definition.rule.amount', 'message': 'Use simpler quota units or credit precision.'})
             continue
         actual = sum(int(weight * scale) * x for weight, x in terms)
@@ -181,7 +218,10 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         if check_shortfall:
             potential = sum(potential_by_session.values(), potential_hours + potential_weekends)
             if potential * scale < lower:
-                structural_shortfalls.append({'code': 'QUOTA_STRUCTURAL_SHORTFALL', 'rule_id': policy['id'], 'person_id': pid,
+                structural_shortfalls.append({'code': 'QUOTA_STRUCTURAL_SHORTFALL', 'rule_id': reported_rule_id(policy), 'person_id': pid,
+                    'source_kind': 'fact' if policy.get('_fact_source') else 'policy',
+                    'policy_revision': policy.get('revision'),
+                    'line_id': row.get('line_id'),
                     'message': f"{policy['name']} needs {float(target):g}; known assignments can supply at most {float(potential):g}.",
                     'required': float(target), 'available_upper_bound': float(potential),
                     'proven': True, 'proof_kind': 'necessary_condition'})

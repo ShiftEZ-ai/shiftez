@@ -4648,6 +4648,9 @@ class RuleAdjustmentInput(Schema):
     person_id: ID | None = None
     starts_on: date | None = None
     ends_on: date | None = None
+    expected_policy_revision: int | None = Field(default=None, ge=1, strict=True)
+    finding_key: str | None = Field(default=None, max_length=512)
+    evidence_hash: str | None = Field(default=None, max_length=128)
     reason: Reason
 
     @model_validator(mode="after")
@@ -5029,7 +5032,14 @@ class FixListLeanCause(Schema):
     person_ids: list[str]
     rule_id: str | None = None
     line_id: str | None = None
+    line: int | None = None
     slot: str | None = None
+    source_kind: Literal['policy', 'fact'] | None = None
+    policy_revision: int | None = None
+    comparison: str | None = None
+    catalogue_id: str | None = None
+    adjustable: bool | None = None
+    exception_allowed: bool | None = None
     acknowledgement: dict[str, Any] | None = None
     attribution: FixListLeanAttribution | None = None
 
@@ -8235,6 +8245,7 @@ class SolverConflictRequirement(Schema):
     name: str
     rule_id: str | None = None
     revision: int | None = None
+    source_kind: Literal['policy', 'fact'] | None = None
     line_id: str | None = None
     line: int | None = None
     slot: str | None = None
@@ -8274,6 +8285,8 @@ class SolverConflictDecision(Schema):
     kind: Literal['open_rule', 'review_eligibility', 'propose_cap_change', 'person_exception', 'leave_open']
     rule_id: str | None = None
     person_id: str | None = None
+    source_kind: Literal['policy', 'fact'] | None = None
+    policy_revision: int | None = None
     line_id: str | None = None
     line: int | None = None
     slot: str | None = None
@@ -10035,7 +10048,7 @@ VIEW_ITEM_SHOWN_BY_DEFAULT = {
     "pill": ("label", "lead", "overtime", "supervisor", "open", "rule"),
     "chip": ("label", "code", "lead", "overtime", "supervisor", "open", "rule"),
     "bar": ("label", "time", "duty", "people", "lead", "supervisor", "open", "rule"),
-    "agenda": ("label", "time", "duty", "location", "people", "lead", "supervisor", "open", "rule"),
+    "agenda": ("label", "time", "duty", "service", "location", "people", "lead", "supervisor", "open", "rule"),
 }
 
 
@@ -10640,8 +10653,9 @@ _BULK_FIELD_LABELS = {
     'parent_id': 'Parent location', 'identity_id': 'Account', 'workspace_id': 'Draft rota',
     'mentor_id': 'Mentor', 'mentee_id': 'Person', 'resource_pool_id': 'Resource pool',
     'tag_id': 'Tag', 'tag_ids': 'Tags', 'date_set_id': 'Date set', 'date_set_ids': 'Date sets',
-    'short_code': 'Short code', 'private_reason': 'Private note', 'work_phone': 'Work phone',
-    'work_extension': 'Extension', 'staff_number': 'Staff number', 'directory_section': 'Directory section',
+    'short_code': 'Short code', 'private_reason': 'Private note',
+    **{entry['legacy_field']: entry['name'] for entry in DEFAULT_CONTACT_TYPES if entry.get('legacy_field')},
+    'staff_number': 'Staff number', 'directory_section': 'Directory section',
     'directory_order': 'Directory order', 'who': 'Who', 'where': 'Where', 'numbers': 'Numbers',
     'add_lines': 'New rule lines', 'lines': 'Rule lines', 'kind': 'Type', 'labels': 'Applies to',
     'definition': 'Details', 'acknowledged_overlaps': 'Accepted overlaps', 'replaces_ids': 'Rules replaced',

@@ -16,9 +16,92 @@ from apps.api.services import home
 from .clock_support import freeze_clock
 from .governance_support import identity
 from .test_bulk_collection_permissions import bulk_ids
+from .unit_seed import PgTemplatePool, SqliteScenarioPool, fast_shift, fast_workspace, restore_scenario
 
 
 pytestmark = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+
+
+def _preauth_roles(harness):
+    for role in ('admin', 'approver', 'auditor', 'coordinator', 'operator', 'staff'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _audit_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('audit-filters'),
+        template_path,
+        seed,
+        base_setup=_preauth_roles,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
+def _audit_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(request):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        pool = request.getfixturevalue('_audit_pg_pool')
+        with pool.test_harness() as harness:
+            yield harness
+        return
+    yield request.getfixturevalue('_audit_sqlite_pool').prepare_test()
+
+
+def _build_legacy_overtime_template(h):
+    from .test_overtime_volunteer import decide, offer, offer_rule
+
+    author = identity(h, 'withdrawer', ['coordinator', 'auditor'])
+    offer_rule(h)
+    initial = decide(h, offer(h)['record'])['record']
+    template = decide(h, initial, 'withdraw', 'staff')['record']
+    return author, initial, template
+
+
+def _build_old_bulk_undo_base(h):
+    from .test_leave_types import request_leave
+
+    author = identity(h, 'undo_author', ['coordinator', 'auditor'], person=h.seed['people'][2])
+    person = h.seed['people'][0]
+    request = request_leave(h, role='undo_author', person_id=person)['record']
+    return author, person, request
+
+
+def _build_bulk_withdrawal_pair(h):
+    from .test_leave_types import request_leave
+
+    role = 'staff_approver'
+    identity(h, role, ['staff', 'approver'], person=h.seed['people'][0])
+    identity(h, 'other_staff', ['staff'], person=h.seed['people'][1])
+    own = request_leave(h, role=role)['record']
+    other = request_leave(h, role='other_staff', person_id=h.seed['people'][1])['record']
+    return own, other
+
+
+def _build_staff_leave_request(h):
+    from .test_leave_types import request_leave
+
+    return request_leave(h)['record']
+
+
+def _build_coord_leave_request(h):
+    from .test_leave_types import request_leave
+
+    return request_leave(h, role='coordinator', person_id=h.seed['people'][0])['record']
 
 
 def events(h, query, role='auditor'):
@@ -34,8 +117,8 @@ def export(h, query='', role='auditor', status=200):
 @pytest.mark.parametrize('category', ['sick', None])
 def test_absence_report_audit_uses_fixed_reason_and_optional_category(h, category):
     from .test_published_changes import issued
-    identity(h, 'audit_admin', ['admin', 'auditor'])
     pub, shifts = issued(h)
+    identity(h, 'audit_admin', ['admin', 'auditor'])
     payload = {'kind': 'absence_report', 'publication_id': pub,
         'assignment_id': shifts[0]['participants'][0]['id'], 'reason': 'Private health explanation',
         'note': 'Private note', **({'category': category} if category is not None else {})}
@@ -141,13 +224,8 @@ def _legacy_overtime_withdrawal(h, note, *, layout=None, unrelated=None):
     from apps.api.serialization import record
     from apps.api.snapshots import snapshot_hash
     from packages.contracts import schemas as s
-    from .governance_support import identity
-    from .test_overtime_volunteer import decide, offer, offer_rule
 
-    author = identity(h, 'withdrawer', ['coordinator', 'auditor'])
-    offer_rule(h)
-    initial = decide(h, offer(h)['record'])['record']
-    template = decide(h, initial, 'withdraw', 'staff')['record']
+    author, initial, template = restore_scenario(h, 'legacy_overtime_template', _build_legacy_overtime_template)
     request_id, fact_id = m.uid(), m.uid()
     department = h.seed['department_id']
     with transaction(h.app.state.engine, write=True) as db:
@@ -218,7 +296,7 @@ def test_home_rebuilds_a_legacy_recent_changes_projection_without_reasons(h, mon
     note = 'Synthetic confidential archived dashboard wording'
     person, request, _, _, _, evidence = _legacy_overtime_withdrawal(h, note)
     other = second_department(h)
-    h.workspace('Synthetic Home projection anchor')
+    fast_workspace(h, 'Synthetic Home projection anchor')
     audit = [ident for model, ident, snapshot in evidence if model is m.AuditEvent
              and snapshot['action'] == 'request.decide' and snapshot['reason'] == note]
     build = home._home_uncached
@@ -488,7 +566,7 @@ def test_saved_absence_rota_link_reapplies_current_report_disclosure(h):
         'note': note, 'document_reference': document})['record']
     approved = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Approve the reported absence'},
                          report['id'], report['revision'])['record']
-    rota = h.workspace('Synthetic linked rota')
+    rota = fast_workspace(h, 'Synthetic linked rota')
     args = ('coordinator', 'request.link_rota', {'workspace_id': rota['id'], 'reason': 'Link the approved absence'},
             report['id'], approved['revision'])
     key = m.uid()
@@ -732,8 +810,9 @@ def test_fresh_undo_of_old_bulk_withdrawal_without_child_manifest(h):
 
 
 def test_filters_by_action_group_person_text_and_dates(h):
-    w = h.shift(h.workspace('Filter check'))['workspace']
-    h.command('coordinator', 'workspace.submit', {'reason': '=Ready for the lead'}, w['id'], w['revision'])
+    w = fast_shift(h, fast_workspace(h, 'Filter check'))['workspace']
+    h.command('coordinator', 'workspace.submit', {'reason': '=Ready for the lead'}, w['id'], w['revision'],
+              hydrate_validation=False)
     everything = events(h, 'offset=0')
     assert {'workspace.create', 'workspace.submit'} <= {e['action'] for e in everything}
     coordinator = h.seed['identities']['coordinator']
@@ -883,8 +962,9 @@ def test_staff_authentication_is_scoped_before_audit_filters_and_paging(h, monke
 
 
 def test_csv_columns_escaping_filename_and_truncation(h, monkeypatch):
-    w = h.shift(h.workspace('CSV check'))['workspace']
-    h.command('coordinator', 'workspace.submit', {'reason': '=HYPERLINK("x")'}, w['id'], w['revision'])
+    w = fast_shift(h, fast_workspace(h, 'CSV check'))['workspace']
+    h.command('coordinator', 'workspace.submit', {'reason': '=HYPERLINK("x")'}, w['id'], w['revision'],
+              hydrate_validation=False)
     response = export(h, 'from=2026-01-01&to=2099-12-31&action=workspace')
     assert response.headers['content-type'].startswith('text/csv')
     disposition = response.headers['content-disposition']
@@ -908,9 +988,9 @@ def test_csv_columns_escaping_filename_and_truncation(h, monkeypatch):
 
 
 def test_summary_reads_a_short_page_without_the_people_list(h):
-    w = h.workspace('Limit check')
+    w = fast_workspace(h, 'Limit check')
     for _ in range(3):
-        w = h.shift(w)['workspace']
+        w = fast_shift(h, w)['workspace']
     page = h.get('auditor', '/api/audit?limit=2&people=false')
     assert len(page['events']) == 2 and page['limit'] == 2 and page['people'] == []
     assert page['events'] == h.get('auditor', '/api/audit')['events'][:2]
@@ -938,9 +1018,7 @@ def test_old_bulk_undo_reason_follows_withdrawal_erasure(h, already_undone, prev
     from .governance_support import identity
     from .test_leave_types import request_leave
 
-    author = identity(h, 'undo_author', ['coordinator', 'auditor'], person=h.seed['people'][2])
-    person = h.seed['people'][0]
-    request = request_leave(h, role='undo_author', person_id=person)['record']
+    author, person, request = restore_scenario(h, 'old_bulk_undo_base', _build_old_bulk_undo_base)
     target, department = request['id'], h.seed['department_id']
     private = 'Synthetic original withdrawal wording'
     independent = 'Synthetic independent review reason'
@@ -1065,9 +1143,7 @@ def test_old_bulk_undo_reason_follows_withdrawal_erasure(h, already_undone, prev
 
 @pytest.mark.parametrize('withdrawer', ['staff', 'coordinator'])
 def test_on_behalf_legacy_withdrawal_wording_belongs_to_author(h, withdrawer):
-    from .test_leave_types import request_leave
-
-    request = request_leave(h, role='coordinator', person_id=h.seed['people'][0])['record']
+    request = restore_scenario(h, 'coord_leave_request', _build_coord_leave_request)
     note = 'Synthetic on-behalf withdrawal wording'
     author = h.seed['identities'][withdrawer]
     with transaction(h.app.state.engine, write=True) as db:
@@ -1090,15 +1166,10 @@ def test_on_behalf_legacy_withdrawal_wording_belongs_to_author(h, withdrawer):
 
 @pytest.mark.parametrize('pick', [0, 1, 'together', 'together-staged', 'ready-only'])
 def test_bulk_withdrawal_separates_current_and_deferred_decision_reasons(h, pick):
-    from .governance_support import identity
     from .test_bulk import preview
-    from .test_leave_types import request_leave
 
     role = 'staff_approver'
-    identity(h, role, ['staff', 'approver'], person=h.seed['people'][0])
-    identity(h, 'other_staff', ['staff'], person=h.seed['people'][1])
-    own = request_leave(h, role=role)['record']
-    other = request_leave(h, role='other_staff', person_id=h.seed['people'][1])['record']
+    own, other = restore_scenario(h, 'bulk_withdrawal_pair', _build_bulk_withdrawal_pair)
     reason = 'Synthetic independent rejection reason'
     outcomes = [
         (own, 'withdraw', 'withdrawn', 'Request withdrawn', 'Requests withdrawn'),
@@ -1180,9 +1251,7 @@ def test_bulk_withdrawal_separates_current_and_deferred_decision_reasons(h, pick
 
 @pytest.mark.parametrize('partition', [{'only': []}, {'resolutions': {'0': 'skip'}}], ids=['unselected', 'skipped'])
 def test_bulk_withdrawal_only_staging_hides_its_shared_reason(h, partition):
-    from .test_leave_types import request_leave
-
-    request = request_leave(h)['record']
+    request = restore_scenario(h, 'staff_leave_request', _build_staff_leave_request)
     private = 'Synthetic deferred withdrawal wording'
     key = m.uid()
     value = {'item_kind': 'request.decide', 'reason': private, 'items': [
@@ -1218,7 +1287,7 @@ def test_home_recent_changes_follow_the_audit_sign_in_scope(h, role, visible):
 
 def test_home_rebuilds_the_operator_projection_on_the_first_read_after_upgrade(h, monkeypatch):
     now = freeze_clock(monkeypatch)
-    h.workspace()  # Department projections need a workspace for storage.
+    fast_workspace(h)  # Department projections need a workspace for storage.
     h.client('operator')
     own, other = str(uuid4()), str(uuid4())
     with transaction(h.app.state.engine, write=True) as db:
@@ -1272,7 +1341,7 @@ def test_operator_reads_its_own_sign_ins_but_no_one_elses(h, role):
 def test_historical_stage_only_audit_uses_neutral_reason_even_after_expiry(h, outcomes):
     from .test_leave_types import request_leave
 
-    request = request_leave(h)['record']
+    request = restore_scenario(h, 'staff_leave_request', _build_staff_leave_request)
     batch = m.uid()
     actor, department = h.seed['identities']['staff'], h.seed['department_id']
     private = 'Synthetic retained staging reason'
@@ -1329,7 +1398,7 @@ def test_bulk_shift_receipt_preserves_configured_fields_named_like_request_metad
                   'created_by': 'Synthetic creator', 'person_id': 'Synthetic subject', 'decided_by': 'Synthetic reviewer'}
     typ = h.configure('assignment_types', {'name': 'Configured duty fields', 'starts_on': '2020-01-01',
         'definition': {'fields': [{'key': key, 'label': key, 'kind': 'text'} for key in attributes]}})['record']
-    draft = h.shift(h.workspace(), typ=typ['id'], people=[])['workspace']
+    draft = fast_shift(h, fast_workspace(h), typ=typ['id'], people=[])['workspace']
     shift, = h.detail(draft)['shifts']
     payload = {key: shift[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end')}
     payload.update(workspace_id=draft['id'], shift_id=shift['id'], participants=[], attributes=attributes)

@@ -1,4 +1,7 @@
 /* Supervision teams and lead gaps on the Schedule (planner_teams.ts, planner_week.ts). Linked before app.css in index.html. */
+@layer reset, base, components, screens, states, utilities;
+
+@layer screens {
 /* Every place filled but no (qualified) team lead: a firm outline, not the dashed open place it is not. */
 .pchip.gap.role-gap{border-style:solid}
 /* A day, person or row panel lists its duties above the rules. */
@@ -46,3 +49,4 @@
 .dt-card-props .team-box.row,.dt-card-props .team-box.row>.tm-kids{flex-wrap:wrap}
 .dt-card-props .team-box.row>.tm-kids{max-width:100%}
 .dt-card-props .team-box.row .tm-row{flex:0 0 auto;max-width:100%}
+}

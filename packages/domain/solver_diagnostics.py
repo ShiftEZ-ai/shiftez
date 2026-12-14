@@ -146,7 +146,11 @@ def _explain_conflict(model, data, control, seconds, started):
                                       for r in requirements))) if keys else
                'The strict requirements cannot all be met, but the proof did not identify a named rule line.' if status == cp_model.INFEASIBLE else
                'The strict requirements cannot all be met. The cause is unknown: the check ran out of time before it could name the rules involved.')
-    policies = {p['id']: p for p in data.get('policies', [])}
+    from .conditions import reported_rule_id
+    policies = {}
+    for p in data.get('policies', []):
+        policies[p['id']] = p
+        policies.setdefault(reported_rule_id(p), p)
     sessions_by_id = {s['id']: s for s in data.get('shifts', [])}
 
     def session_context(ids):
@@ -160,18 +164,21 @@ def _explain_conflict(model, data, control, seconds, started):
         if ref['kind'] != 'policy':
             continue
         session_ids, service_ids = session_context(ref.get('session_ids', []))
-        target = {k: ref.get(k) for k in ('rule_id', 'line_id', 'line', 'slot', 'starts_on', 'ends_on')}
+        target = {k: ref.get(k) for k in ('rule_id', 'line_id', 'line', 'slot', 'starts_on', 'ends_on', 'source_kind')}
+        if ref.get('revision') is not None:
+            target['policy_revision'] = ref['revision']
+        is_fact = ref.get('source_kind') == 'fact'
         decisions.append({'kind': 'open_rule', **target, 'service_ids': service_ids,
-                          'person_ids': [], 'session_ids': session_ids,
+                          'person_ids': list(ref.get('person_ids') or []) if is_fact else [], 'session_ids': session_ids,
                           'requires_approval': False, 'effect_status': 'not_checked'})
-        if (not ref['safety'] and ref.get('comparison') == 'maximum' and ref.get('rule_kind') == 'block_quota'
+        if (not is_fact and not ref['safety'] and ref.get('comparison') == 'maximum' and ref.get('rule_kind') == 'block_quota'
                 and len(ref['person_ids']) == 1 and ref.get('starts_on') and ref.get('ends_on')):
             decisions.append({'kind': 'propose_cap_change', **target, 'service_ids': service_ids,
                               'person_ids': ref['person_ids'], 'session_ids': session_ids,
                               'requires_approval': True, 'effect_status': 'not_checked'})
         policy = policies.get(ref.get('rule_id')) or {}
         definition = policy.get('definition') or {}
-        if not ref['safety'] and definition.get('exception_allowed'):
+        if not is_fact and not ref['safety'] and definition.get('exception_allowed'):
             for person_id in ref.get('person_ids', []):
                 decisions.append({'kind': 'person_exception', **target, 'person_id': person_id,
                                   'service_ids': service_ids, 'person_ids': [person_id],

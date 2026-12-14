@@ -4,6 +4,15 @@
 @font-face{font-family:Geist;src:url(fonts/Geist-Variable.woff2) format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
 @font-face{font-family:"Geist Mono";src:url(fonts/GeistMono-Variable.woff2) format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
 
+@layer reset, base, components, screens, states, utilities;
+
+@layer reset {
+*{box-sizing:border-box}
+/* Platform-required: the HTML hidden attribute must override every author display rule. */
+[hidden]{display:none!important}
+}
+
+@layer base {
 /* ---------- Tokens ---------- */
 :root,.export-sheet,.splash-mini.light{
   color-scheme:light;
@@ -49,11 +58,14 @@
   /* The one person pill and its team (D78): every surface reads these, none sets its own.
      24 px is the WCAG 2.2 SC 2.5.8 target; a 20 px compact pill keeps a 24 px pitch with the 4 px gap. */
   --pill-h:24px;--pill-h-compact:20px;--pill-gap:4px;--pill-pad:4px;--pill-r:5px;--pill-fs:11.5px;--team-indent:8px;
-  --sh-sm:0 1px 2px rgba(15,23,42,.06);--sh-md:0 8px 24px rgba(15,23,42,.10);--sh-lg:0 20px 50px rgba(15,23,42,.22);
+  --sh-sm:0 1px 2px rgba(15,23,42,.06);--sh-md:0 8px 24px rgba(15,23,42,.10);--sh-lg:0 20px 50px rgba(15,23,42,.22);--sh-knob:0 1px 2px rgb(0 0 0/.3);--sh-emblem:0 0 0 1px rgb(0 0 0/.08);
   --nav-w:248px;--rail-w:64px;--top-h:52px;
   --ease:cubic-bezier(.2,.8,.2,1);
   /* Shared values across themes, plus the light switch knob (dark overrides --knob below for >= 3:1 on --accent). */
   --knob:#FFFFFF;--print-bg:#FFFFFF;--print-wkend:#F1F3F6;--print-line:#CCCCCC;--print-line-2:#AAAAAA;--preview-dark:#131517;
+  --toast-close-hover:rgba(127,127,127,.18);--toast-action-hover:rgba(127,127,127,.15);--sel-hover:rgba(127,127,127,.28);--armed-bar:rgba(255,255,255,.7);
+  --export-hatch:rgb(0 0 0/.18);--export-hatch-cross:rgb(0 0 0/.16);--export-hatch-dot:rgb(0 0 0/.25);
+  --icon-bg-light:#FFFFFF;--icon-bg-accent:#0F7B6C;--icon-bg-dark:#16191B;
   --redact-a:#64748B;--redact-b:#475569;--redact-label:#334155;--redact-ink:#FFFFFF;
 }
 :root[data-theme=dark],.splash-mini.dark{
@@ -120,7 +132,6 @@
 }}
 
 /* ---------- Base ---------- */
-*{box-sizing:border-box}
 :root{
   /* Floating layers (one scale for what floats over the page, low to high). Bottom bars share one level and one stack:
      the selection bar sits at the bottom, and any other bottom bar (the rule highlight) rises above it while it shows. */
@@ -151,14 +162,13 @@ button:disabled,button.is-disabled,button[aria-disabled=true],:is(select,input)[
 /* DL-007 (dom.ts unavailable): an action that can't be used now says why in words after it. */
 .why-unavailable{font-size:12px;color:var(--muted);font-weight:400}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-/* Forced colours (Windows High Contrast) drop box-shadow rings: every focused control gets a system-colour outline. */
-@media (forced-colors:active){:focus-visible:not(#main),:where(input,select,textarea):focus{outline:2px solid Highlight!important;outline-offset:2px}}
+/* Forced colours focus outline lives in the Forced colours block under @layer utilities. */
 /* The page's main area takes focus after a route change (so screen readers start there); it is a landmark, not a control: no ring. */
 #main[tabindex="-1"]:focus{outline:none}
 .popover[tabindex="-1"]:focus{outline:none}  /* a panel holding the focus only so Escape returns it (dom.ts popover) */
 /* Controls that fill a strip which clips or scrolls (tabs/panels, section lists, the sidebar, table headers, calendar days and row heads, the
    footer): the ring is drawn inside, so the strip never cuts it (tests/test_browser_overflow.py measures every ring). */
-:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome):focus-visible{outline-offset:-2px}
+:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome):focus-visible{outline-offset:-2px}
 /* The one control look (.field's) for every field, also those built outside field() (search boxes, inline editors,
    steppers): zero specificity, so a component's own class still sets its size; nothing is left in the browser's look. */
 :where(input:not([type=checkbox],[type=radio],[type=range],[type=file],[type=color],[type=hidden],[type=submit],[type=button],[type=reset]),select,textarea){padding:5px 10px;border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface);color:var(--ink)}
@@ -177,7 +187,6 @@ small{font-size:12.5px}
 a{color:var(--accent-text);text-underline-offset:3px}
 a:hover{color:var(--accent-hover)}
 ::selection{background:var(--accent-ring);color:var(--ink)}
-[hidden]{display:none!important}
 .muted{color:var(--muted)}
 .mono,time{font-variant-numeric:tabular-nums}
 /* A time or time range ("08:00–12:00") is one token: never broken after its dash, whatever the font (dates: .date-units). */
@@ -216,7 +225,9 @@ time,.ag-time{white-space:nowrap}
 [data-tip],[data-ctip]{position:relative}
 .help-tooltip{position:fixed;inset:auto;margin:0;width:max-content;max-width:min(400px,calc(100vw - 16px));box-sizing:border-box;overflow:auto;overflow-wrap:anywhere;white-space:normal;background:var(--tip-bg);color:var(--tip-ink);font:500 11.5px/1.4 var(--font);padding:6px 9px;border:1px solid var(--tip-line);border-radius:var(--r-sm);z-index:2500;box-shadow:var(--sh-md);pointer-events:none}
 .help-tooltip.scrolls,.hovercard.scrolls{pointer-events:auto}
+}
 
+@layer components {
 /* ---------- Shell ---------- */
 .shell{display:grid;grid-template-columns:var(--rail-w) minmax(0,1fr);min-height:100vh}
 .shell[data-nav=pinned]{grid-template-columns:var(--nav-w) minmax(0,1fr)}
@@ -646,6 +657,7 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
 .date-inline .dp.range{grid-template-columns:1fr}
 .date-inline .dp-presets{flex-direction:row;flex-wrap:wrap;border-right:0;border-bottom:1px solid var(--line);border-radius:var(--r) var(--r) 0 0}
 @media (max-width:720px){
+  /* Platform-required: overrides inline left/top/max-height set by placeNear() when docking as a phone sheet. */
   .popover.date-pop{left:0!important;right:0;top:auto!important;bottom:var(--status-footer-height,0px);max-width:none;max-height:calc(85dvh - var(--status-footer-height,0px))!important;overflow:auto;border-radius:var(--r-lg) var(--r-lg) 0 0}
   /* The sheet dims the page behind it (X-15). */
   .popover.date-pop{box-shadow:0 0 0 100vmax var(--overlay)}
@@ -662,7 +674,7 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
 :is(.form-grid,.switch-group)>.checkbox{flex-direction:row-reverse;justify-content:space-between;align-items:center;gap:12px;padding:7px 12px;min-height:38px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);font-weight:500;line-height:1.35}
 :is(.form-grid,.switch-group)>.checkbox .hint{font-weight:400}
 :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch){appearance:none;-webkit-appearance:none;position:relative;width:34px;height:20px;margin:0;border-radius:999px;background:var(--control-line);cursor:pointer;transition:background .15s}
-:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch)::after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--knob);box-shadow:0 1px 2px rgb(0 0 0/.3);transition:transform .15s}
+:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch)::after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--knob);box-shadow:var(--sh-knob);transition:transform .15s}
 :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):checked{background:var(--accent)}
 :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):checked::after{transform:translateX(14px)}
 :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -814,7 +826,9 @@ details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px
 .duty-rank10{--duty-bg:var(--rank10-bg);--duty:var(--rank10);--duty-ink:var(--rank10-ink)}
 .duty-rank11{--duty-bg:var(--rank11-bg);--duty:var(--rank11);--duty-ink:var(--rank11-ink)}
 .duty-rank12{--duty-bg:var(--rank12-bg);--duty:var(--rank12);--duty-ink:var(--rank12-ink)}
+}
 
+@layer screens {
 /* ---------- Planner (legacy structure, restyled) ---------- */
 .scheduling-result{min-width:0}
 .scheduling-result p{margin:0 0 6px;line-height:1.5}
@@ -998,7 +1012,7 @@ button.cov-cell:hover{filter:brightness(.97)}
 .person.draggable:hover{background:color-mix(in srgb,var(--duty) 12%,transparent)}
 .person.dragging{opacity:.4}
 .is-dragging .person.draggable:not(.dragging){outline:1px dashed color-mix(in srgb,var(--duty) 50%,transparent)}
-.person.drop-target{outline:2px solid var(--accent)!important;background:var(--accent-soft)}
+/* .person.drop-target lives in @layer states so it overrides .is-dragging without !important. */
 
 /* ---------- Rota calendar ---------- */
 .rc-toolbar{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:12px;font-size:12.5px}
@@ -1246,7 +1260,7 @@ button.cov-cell:hover{filter:brightness(.97)}
 .wk-row>*{border-bottom:1px solid var(--line-soft);min-width:0}
 .wk-row>*+*{border-left:1px solid var(--line-soft)}
 .wk-head>*{position:sticky;top:0;z-index:3;background:var(--surface);border-bottom:1px solid var(--line)}
-.wk-corner{padding:8px 12px;font-size:11.5px;font-weight:600;color:var(--muted);display:flex;align-items:flex-end;left:0;z-index:4!important}
+.wk-corner{padding:8px 12px;font-size:11.5px;font-weight:600;color:var(--muted);display:flex;align-items:flex-end;left:0;z-index:4}
 .wk-day{display:flex;flex-direction:column;gap:5px;padding:8px 10px;cursor:help}
 .wk-day-top{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px;font-size:12.5px}  /* a narrow column (a docked panel open) wraps whole values, never cuts "28/30" */
 .wk-day-top>span:not(.wk-cov){color:var(--muted)}
@@ -1294,13 +1308,12 @@ button.cov-cell:hover{filter:brightness(.97)}
 .wk-check-hit{position:absolute;top:0;right:0;width:24px;height:24px;display:grid;place-items:center;cursor:pointer;z-index:1}
 /* Only a cell's first line clears the selection box (and a session marker beside it); the lines below take the cell's
    full width (D78). planner_week.ts marks the first line `wk-first`; a team clears with its head row. */
-.wk-cell{--wk-clear:0px;--wk-pending-clear:0px}
+.wk-cell{--wk-clear:0px}
 .wk-cell:has(>.wk-check-hit){--wk-clear:calc(var(--pill-h) - 5px)}
 .wk-cell:has(>.wk-check-hit)>.wk-cell-mark{right:var(--pill-h)}
 .wk-cell:has(>.wk-cell-mark){--wk-clear:calc(var(--pill-h) * 2 - 5px)}
 .wk-cell:has(>.wk-cell-mark):not(:has(>.wk-check-hit)){--wk-clear:calc(var(--pill-h) - 5px)}
-.wk-cell:has(>.wk-cell-mark>.iss-mark + .wk-pending){--wk-pending-clear:var(--pill-h)}
-.wk-cell>.wk-first:not(.team-box),.wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:calc(var(--wk-clear) + var(--wk-pending-clear))}
+.wk-cell>.wk-first:not(.team-box),.wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:var(--wk-clear)}
 /* A session's own issue marker: at the cell's top right, or beside its "1 open" place when the issue is that place. */
 .wk-cell-mark{position:absolute;top:0;right:0;z-index:1;display:flex;align-items:center}
 .wk-pending{display:grid;place-items:center;width:var(--pill-h);height:var(--pill-h);color:var(--muted)}
@@ -1390,6 +1403,7 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 /* While dragging a name: every name it can be exchanged with is outlined, locked sessions read as not droppable, and no
    hover card covers the targets (SI-22, SI-24). */
 .is-dragging .pchip.draggable:not(.dragging){outline:1px dashed color-mix(in srgb,var(--duty) 55%,transparent);outline-offset:1px}
+.is-dragging .pchip.gap[data-move-target]{outline:1px dashed var(--accent);outline-offset:1px}
 .is-dragging .wk-cell:has(.wk-lock) .pchip{opacity:.5;cursor:not-allowed}
 .is-dragging .hovercard{display:none}
 /* A name's menu, shown on hover or keyboard focus (SR-38); a mouse affordance inside the name (Shift+F10 for keys). */
@@ -1681,7 +1695,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
 .rule-tabs [role=tab][aria-selected=true]{background:var(--surface);color:var(--ink);box-shadow:inset 0 0 0 1px var(--control-line),var(--sh-sm)}
 .tab-count{font-size:11px;font-weight:600;padding:0 6px;border-radius:var(--r-full);background:var(--line);color:var(--ink-2)}
 .rule-tabs [aria-selected=true] .tab-count{background:var(--accent-soft);color:var(--accent-text)}
-.rule-date{flex-direction:row!important;flex-wrap:wrap;align-items:center;gap:8px}
+.rule-date{flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px}
 .rule-date label{font-size:12.5px;color:var(--muted);font-weight:500;white-space:nowrap}
 .rule-date{max-width:100%}.rule-date input{height:32px;min-height:32px;padding:0 8px;font-size:13px;min-width:0}
 .rule-banner{display:flex;align-items:center;gap:10px;padding:10px 14px;margin-bottom:12px;border-radius:var(--r-lg);background:var(--warn-soft);border:1px solid var(--warn-line);color:var(--warn-text);font-size:13px}
@@ -2030,7 +2044,7 @@ html:has(#main.page-planner){overflow-anchor:none}
 .sheet-tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin:-4px 0 4px;position:sticky;background:var(--surface);z-index:3}
 .sheet-tabs [role=tab]{height:36px;padding:0 12px;border:0;border-bottom:2px solid transparent;background:none;color:var(--muted);font:inherit;font-size:13px;font-weight:600;cursor:pointer}
 .sheet-tabs [role=tab][aria-selected=true]{color:var(--ink);border-bottom-color:var(--accent)}
-.tab-hidden{display:none!important}
+/* .tab-hidden lives in @layer utilities so it overrides display rules without !important. */
 .sheet-panel{display:flex;flex-direction:column;gap:8px}
 .sheet-panel[hidden]{display:none}
 .sheet-panel h3{margin:6px 0 0;font-size:14px}
@@ -2050,7 +2064,7 @@ button.tag-chip.suggest{cursor:pointer;border:1px dashed var(--control-line)}
 button.tag-chip.suggest:hover{border-color:var(--accent)}
 /* number steppers and staffing timeline */
 .stepper-box{display:flex;align-items:stretch;border:1px solid var(--control-line);border-radius:var(--r);overflow:hidden;background:var(--surface);width:max-content}
-.stepper-box input{border:0!important;border-radius:0!important;width:64px;text-align:center;box-shadow:none!important;min-height:34px}
+.stepper-box input{border:0;border-radius:0;width:64px;text-align:center;box-shadow:none;min-height:34px}
 .stepper-box input::-webkit-inner-spin-button{appearance:none}
 .step-btn{width:34px;border:0;background:var(--subtle);color:var(--ink-2);font-size:16px;font-weight:600;cursor:pointer}
 .step-btn:hover{background:var(--hover);color:var(--ink)}
@@ -2093,11 +2107,11 @@ tr.empty-row td{color:var(--muted);text-align:center;padding:18px 12px}
 .team-calendar thead th{min-width:7.5rem}
 .team-calendar td{min-width:7.5rem}
 /* colour system: groups carry their colour as a soft tint plus a swatch beside the name (never an edge bar) */
-.wk-group-head{background:linear-gradient(90deg,var(--duty-bg),var(--subtle) 70%)!important}
+.wk-group-head{background:linear-gradient(90deg,var(--duty-bg),var(--subtle) 70%)}
 .wk-group-head .wk-toggle strong{color:var(--duty-ink)}
 /* Then by: a quieter second level inside a group, indented, on the page surface, no swatch */
 .wk-subgroup>*{background:var(--surface)}
-.wk-subgroup>.wk-group-head{background:var(--surface)!important}
+.wk-subgroup>.wk-group-head{background:var(--surface)}
 .wk-subgroup .wk-toggle{padding-left:20px}
 .wk-subgroup .wk-toggle strong{font-weight:600;color:var(--ink)}
 .wk-subgroup .wk-swatch{display:none}
@@ -2426,8 +2440,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .dt-table td{padding:8px 12px;border-bottom:1px solid var(--line-soft);font-size:13px}
 .dt-table tbody tr:hover>td{background:var(--subtle)}
 .dt-table tr.dt-open{cursor:pointer}
-/* S-21: header, group-row and data-row selection checkboxes share one 8px left inset and left alignment. */
-.dt-check{width:var(--dt-check-w,36px);padding-left:8px!important;padding-right:0!important;text-align:left}
+/* S-21: .dt-check lives in @layer states so it overrides table cell padding without !important. */
 /* Wide tables: one line of text per cell (dt-clip, full text as tooltip), names never broken, and the row's name column
    (after the checkbox) pinned while the rest scrolls sideways. */
 .dt-clip{display:block;max-width:32ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -2462,8 +2475,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 /* Row menus keep >= 3:1 icon contrast (--ink-2) at rest and on hover in both themes (WCAG 1.4.11). */
 .dt-more{width:28px;height:28px;color:var(--ink-2)}
 .dt-more-gap{display:inline-block;width:28px;height:28px;flex:none;vertical-align:middle}
-.dt-group>td{background:var(--sub)!important;padding-top:4px!important;padding-bottom:4px!important}
-.dt-group>td:not(.dt-check){padding-left:8px!important;padding-right:8px!important}
+/* .dt-group>td padding/surface overrides live in @layer states without !important. */
 .dt-group-toggle{display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;font:inherit;font-size:13px;cursor:pointer;color:var(--ink);padding:4px}
 .dt-group-toggle svg{width:14px;height:14px}
 .bulk-panel .dt-group-toggle{min-width:0;max-width:100%;text-align:left}
@@ -2580,8 +2592,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
   .topbar:has(.page-actions>:not(.icon-button)){height:auto;flex-wrap:wrap;row-gap:6px;padding-top:6px;padding-bottom:6px}
   .topbar .page-actions:has(>:not(.icon-button)){order:10;flex:1 1 100%;min-width:0;margin-left:0;overflow:visible}
   .icon-button.phone-primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
-  .config-layout{grid-template-columns:1fr!important}
-  .config-nav{display:flex!important;flex-direction:row!important;flex-wrap:nowrap;overflow-x:auto;gap:6px;padding:2px 2px 6px;scrollbar-width:none;border:0}
+  .config-layout{grid-template-columns:1fr}
+  .config-nav{display:flex;flex-direction:row;flex-wrap:nowrap;overflow-x:auto;gap:6px;padding:2px 2px 6px;scrollbar-width:none;border:0}
   .config-group{display:contents}
   .config-group-label{display:none}
   .config-nav .button{flex:none;white-space:nowrap;border:1px solid var(--line);border-radius:var(--r-full);padding:0 12px;height:32px;min-height:32px}
@@ -2726,12 +2738,12 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .toast.working>.spinner{width:14px;height:14px;border-color:color-mix(in srgb,currentColor 30%,transparent);border-top-color:currentColor}
 .toast[hidden]{display:none}
 .toast{display:flex;align-items:center;gap:10px}.toast>span{flex:1 1 auto;min-width:0}
-.toast .toast-close{width:24px;height:24px;min-height:24px;flex:none;color:inherit;background:none;border:0}.toast .toast-close:hover,.toast .toast-close:focus-visible{background:rgba(127,127,127,.18)}
+.toast .toast-close{width:24px;height:24px;min-height:24px;flex:none;color:inherit;background:none;border:0}.toast .toast-close:hover,.toast .toast-close:focus-visible{background:var(--toast-close-hover)}
 .toast :is(.toast-close,.toast-action):focus-visible{outline:2px solid currentColor;outline-offset:1px}
 .toast-action+.toast-close{margin-left:-4px}
 @media(max-width:720px){#toast-tray{right:12px;bottom:12px;width:calc(100% - 24px)}}
 .toast-action{background:none;border:0;min-height:28px;padding:4px 10px;margin-left:auto;font:600 13px var(--font);color:inherit;text-decoration:underline;cursor:pointer;border-radius:var(--r-sm)}
-.toast-action:hover{background:rgba(127,127,127,.15)}
+.toast-action:hover{background:var(--toast-action-hover)}
 .health-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
 .health-list li{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
 .health-list small{display:block;margin-top:2px;line-height:1.4}
@@ -3113,14 +3125,7 @@ details>summary{padding:6px 0}
 .scheduling-result progress:not([value])::-webkit-progress-bar{background:transparent}
 .scheduling-result progress:not([value])::-moz-progress-bar{background:transparent}
 /* ---------- Confirm, undo and unsaved-changes guards ---------- */
-/* armed() (dom.ts): the first click turns the button red and reads "Confirm?"; a thin bar along its foot runs down
-   for the 4 seconds it waits for the second click. The bar is a background layer, so tooltips (::after) still work. */
-/* Red at once: no fade from the control's own colours (the shared button transition), so the first press reads armed. */
-.armed{transition:none;background-color:var(--err-solid)!important;border-color:var(--err-solid)!important;color:var(--on-err)!important;
-  background-image:linear-gradient(rgba(255,255,255,.7),rgba(255,255,255,.7))!important;background-repeat:no-repeat!important;background-position:left bottom!important;
-  animation:armed-countdown 4s linear forwards}
-@keyframes armed-countdown{from{background-size:100% 3px}to{background-size:0 3px}}
-.armed .icon{color:inherit}
+/* armed() (dom.ts): .armed lives in @layer states so it beats every button variant and hover without !important. */
 .armed .armed-label{display:inline;font-weight:600;white-space:nowrap}
 .icon-button.armed{width:auto;display:inline-flex;align-items:center;gap:6px;padding:0 10px}
 .button.armed,.menu-item.armed{gap:6px}
@@ -3569,7 +3574,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .pg-cell{position:relative}
 .pg-wish{position:absolute;top:2px;right:2px;width:6px;height:6px;border-radius:50%;background:var(--violet)}
 .pg-wish.prefer_on,.pg-wish.prefer_shift_type{background:var(--accent)}
-.wk-wish{font-size:10.5px;line-height:1.4;padding:0 5px;border-radius:8px;background:var(--violet-bg);color:var(--violet-ink)!important}
+/* .wk-wish lives in @layer states so it overrides .wk-day-top>span:not(.wk-cov) without !important. */
 @media (max-width:720px){.wish-day{min-height:44px;padding:3px}.wish-chip{font-size:10px;padding:0 3px}}
 .pg-wish-key{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--violet);flex:none}
 .pg-wish-key.prefer_on,.pg-wish-key.prefer_shift_type{background:var(--accent)}
@@ -3868,7 +3873,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
    Needs you, Rota, Today by clinic, my duties, away today and notices (apps/web/src/home.ts; approved mockups
    HomeCoord / HomeStaff). Two columns (main + 340px) on desktop, one on phones. */
 .home-grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;align-items:start}
-@container work (min-width:1001px){.home-grid:has(.home-hero){grid-template-columns:minmax(0,1.4fr) minmax(340px,1fr)}}  /* SW3-C-14: a doctor's Home is a short main column; Coming up gets the room to keep each clinic on one line */
+@container work (min-width:1001px){.home-grid:has(.home-hero){grid-template-columns:minmax(0,1.3fr) minmax(340px,1fr)}}  /* SW3-C-14: a doctor's Home is a short main column; Coming up gets the room to keep each clinic on one line */
 .home-main,.home-side{display:flex;flex-direction:column;gap:16px;min-width:0}
 .home-main>.panel,.home-side>.panel{margin:0}
 .home-card{padding:14px 16px}
@@ -4166,8 +4171,8 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .sd-dot.none{visibility:hidden}
 .health-pill .sd-dot{width:8px;height:8px}
 /* Every day outside the draft's dates, published or not (maintenance), and a Month's days of the next or last month: one
-   out-of-range grey; the draft starts where the grey ends ("Draft starts" on the month view). */
-:is(.sd-ctx,.wk-cell.mo-out){background:var(--sub)!important}
+   out-of-range grey; the draft starts where the grey ends ("Draft starts" on the month view).
+   :is(.sd-ctx,.wk-cell.mo-out) background lives in @layer states so it overrides weekend/today cell fills without !important. */
 .sd-greychip,.sd-ctx .pchip:not(.gap){--duty-bg:var(--sub);--duty-ink:var(--ink-2)}
 .sd-ctx .wk-day-top strong,.sd-ctx .wk-cov,.wk-day.mo-out .wk-day-top strong{color:var(--muted)}  /* a token, never opacity: 4.5:1 on the grey in both themes */
 .sd-start{background:var(--accent-soft)}
@@ -4308,7 +4313,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* Month: the week grid once per week band (ViewMonth mockup). */
 .wk-grid.mo{--wk-head:var(--sched-head,176px);--wk-col:var(--sched-date,104px)}
 .wk-grid.mo .mo-wk>*{background:var(--sub);border-top:1px solid var(--line-2)}
-.wk-grid.mo .mo-wk>.wk-corner{align-items:flex-start;font-family:var(--mono);position:sticky;left:0;z-index:2!important}  /* a row head: under the day header; SX-14: every week label starts at the same edge */
+.wk-grid.mo .mo-wk>.wk-corner{align-items:flex-start;font-family:var(--mono);position:sticky;left:0;z-index:2}  /* a row head: under the day header; SX-14: every week label starts at the same edge */
 .wk-grid.mo .wk-head>.wk-day{padding:6px 8px}
 .wk-grid.mo .wk-cell{display:flex;flex-direction:column;align-items:stretch}  /* the cell's pill gap: 20 px pills at a 24 px pitch (WCAG 2.2 SC 2.5.8 spacing) */
 /* A lane's name gets two lines (the full name is its tooltip), so "Family Medicine Clinic" and "Family Medicine
@@ -4338,7 +4343,8 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* The Schedule grid (schedule_grid.ts): any rows × days, weeks, weekdays, months or a category; built on the People grid.
    Its counts are .sg-count (a group head's count is groupToggle's .gt-count). */
 .tl-grid .pg-cell{align-items:stretch;justify-content:center}
-.sg-count{align-items:center!important;font:500 11px var(--mono);color:var(--ink-2);font-variant-numeric:tabular-nums}
+.sg-count{align-items:center;font:500 11px var(--mono);color:var(--ink-2);font-variant-numeric:tabular-nums}
+.tl-grid .pg-cell.sg-count{align-items:center}
 .sg-count.short,.tl-short,.pg-hours.short{color:var(--err-text)}
 .sg-count.over,.tl-over,.pg-hours.over{color:var(--info-text)}
 .sg-grid .pg-cell.weekend{background:var(--wkend)}
@@ -4544,8 +4550,7 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
 .side-head .side-pos{font-size:11.5px;font-weight:600;color:var(--accent-text)}
 .side-head .side-back{display:inline-flex;align-items:center;gap:2px;align-self:flex-start;max-width:100%;margin:0 0 4px -4px;padding:2px 4px;font-size:12.5px;font-weight:600}
 .side-head .side-back .icon{width:14px;height:14px;flex:none}
-/* One panel slot per page (side_panel.ts): a page panel under a docked one is hidden until it comes back. */
-.slot-covered{display:none!important}
+/* One panel slot per page (side_panel.ts): .slot-covered lives in @layer utilities so it overrides display without !important. */
 .side-head-actions{display:flex;gap:2px;flex:none}
 /* Single-pointer panel resize button (WCAG 2.2 SC 2.5.7): shown wherever .panel-grip is shown (desktop docked only). */
 .panel-resize-btn{display:none}
@@ -4626,7 +4631,7 @@ tr.is-explained>td{background:var(--accent-soft)}
 .sel-sep{width:1px;align-self:stretch;margin:4px;background:currentColor;opacity:.2;flex:none}
 .sel-act,.sel-clear{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 10px;border:0;border-radius:var(--r);background:transparent;color:inherit;font:inherit;font-size:13px;font-weight:550;white-space:nowrap;cursor:pointer;flex:none}
 .sel-act .icon,.sel-clear .icon{width:16px;height:16px}
-.sel-act:hover,.sel-act:focus-visible,.sel-clear:hover,.sel-clear:focus-visible,.sel-act.is-open{background:rgba(127,127,127,.28)}
+.sel-act:hover,.sel-act:focus-visible,.sel-clear:hover,.sel-clear:focus-visible,.sel-act.is-open{background:var(--sel-hover)}
 .sel-act.is-open{color:inherit;outline:0}
 .sel-act:focus-visible,.sel-clear:focus-visible{outline:2px solid currentColor;outline-offset:1px}
 .sel-act.primary{background:var(--accent);color:var(--accent-ink)}
@@ -4701,7 +4706,7 @@ tr.is-explained>td{background:var(--accent-soft)}
 .pub-version-badge{flex:0 0 auto;white-space:normal;text-align:left}
 .issues-list td[data-col=fix]>span.muted:has(.icon){white-space:nowrap}
 .issues-list .dt-table td[data-col=fix]{white-space:normal;min-inline-size:160px}  /* "Replaced by <name>" wraps, never clipped */
-.dt-more-row>td{padding:4px 8px!important}
+/* .dt-more-row>td padding lives in @layer states without !important. */
 .issues-cta{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .issues-cta .notice{margin:0;flex:1}
 
@@ -4891,7 +4896,7 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .rc-lp-list>li{display:flex;align-items:center;gap:10px;min-height:30px;border-bottom:1px solid var(--line-soft)}
 .rc-lp-n{min-width:16px;text-align:right;font:500 11.5px/1 var(--mono);color:var(--muted)}
 .rc-lp-x{margin-left:auto}
-.rc-lp-more{border-bottom:0!important}
+.rc-lp-list>li.rc-lp-more,.rc-lp-more{border-bottom:0}
 /* Numbers (K1f): one row Minimum | Maximum | Target, each field with its strength in words beneath; wraps only on phones. */
 .rc-lp-numbers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(120px,100%),1fr));gap:10px;align-items:start}
 .rc-lp-num.field{margin:0;gap:4px;min-width:0}
@@ -5030,8 +5035,7 @@ p.rc-balance{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:baseline;font-s
 p.rc-balance .hint{flex-basis:100%;color:var(--muted)}
 
 /* ---- Feedback (feedback.ts, feedback_capture.ts) ---- */
-/* The page copy measures where each stuck header would be unstuck (one layout pass, never painted). */
-.fb-measuring .fb-unstick{position:relative!important;inset:auto!important}
+/* .fb-measuring .fb-unstick lives in @layer utilities so it overrides sticky positioning without !important. */
 .feedback-button{color:var(--muted)}
 .feedback-button:hover{color:var(--ink)}
 /* A phone keeps its footer to one row: Send feedback is in the account menu there. */
@@ -5452,7 +5456,7 @@ button.tl-ag-item{cursor:pointer}
 .rb-howto kbd{padding:0 4px;border:1px solid var(--line-2);border-bottom-width:2px;border-radius:4px;background:var(--subtle);font-family:var(--mono);font-size:10.5px;color:var(--ink)}
 .tl-bar.movable{cursor:grab}
 .tl-bar.movable::after{content:"";position:absolute;top:0;right:0;bottom:0;width:8px;cursor:ew-resize}
-.tl-dragging,.tl-dragging *{cursor:grabbing!important;user-select:none}
+/* .tl-dragging cursor/selection override lives in @layer utilities without !important. */
 .tl-dragging .hovercard{display:none}
 .rb-palette .dt-search-wrap{flex:none}
 .tl-bar.tl-ghost{z-index:5;border:1.5px dashed var(--accent);background:color-mix(in srgb,var(--duty-bg,var(--accent-soft)) 75%,transparent);color:var(--duty-ink,var(--accent-text));box-shadow:none;pointer-events:none}
@@ -5579,7 +5583,7 @@ button.tl-ag-item{cursor:pointer}
 .view-legend .pg-chip.outside{background:none}
 /* A page: the paper's size with its margins as padding, explicit light scheme, footer baseline at the bottom. */
 .export-page{color-scheme:light;box-sizing:border-box;width:var(--pw);min-height:var(--ph);padding:var(--pm);display:flex;flex-direction:column;background:var(--surface);color:var(--ink);font-family:var(--font);font-size:13px;line-height:1.5;overflow-wrap:break-word;box-shadow:var(--sh-md)}
-.export-page *{animation:none!important;transition:none!important}
+/* .export-page * motion suppression lives in @layer utilities without !important. */
 /* The body's text settings, so a page measures the same in the app, off screen and in the PNG's own document */
 .export-png{color-scheme:light;line-height:1.5;overflow-wrap:break-word;font-family:var(--font);color:var(--ink)}
 .export-png .export-page{box-shadow:none}
@@ -5600,12 +5604,12 @@ button.tl-ag-item{cursor:pointer}
 /* Greyscale keeps duty types apart: each hue a pattern as well as a grey (colour is never the only signal). */
 .export-doc.grey .export-page{filter:grayscale(1)}
 .export-doc.grey [class*="duty-"]:not(.wk-rowhead,.wk-group-head,.sp-cell){background-repeat:repeat}
-.export-doc.grey :is(.duty-sky,.duty-blue):not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(45deg,rgb(0 0 0/.18) 0 1px,transparent 1px 5px)}
-.export-doc.grey .duty-violet:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:radial-gradient(rgb(0 0 0/.25) .8px,transparent 1.2px);background-size:4px 4px}
-.export-doc.grey .duty-amber:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(0deg,rgb(0 0 0/.18) 0 1px,transparent 1px 4px)}
-.export-doc.grey .duty-coral:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(45deg,rgb(0 0 0/.16) 0 1px,transparent 1px 6px),repeating-linear-gradient(-45deg,rgb(0 0 0/.16) 0 1px,transparent 1px 6px)}
-.export-doc.grey .duty-indigo:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(90deg,rgb(0 0 0/.18) 0 1px,transparent 1px 4px)}
-.export-doc.grey .duty-pink:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(-45deg,rgb(0 0 0/.18) 0 1px,transparent 1px 5px)}
+.export-doc.grey :is(.duty-sky,.duty-blue):not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(45deg,var(--export-hatch) 0 1px,transparent 1px 5px)}
+.export-doc.grey .duty-violet:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:radial-gradient(var(--export-hatch-dot) .8px,transparent 1.2px);background-size:4px 4px}
+.export-doc.grey .duty-amber:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(0deg,var(--export-hatch) 0 1px,transparent 1px 4px)}
+.export-doc.grey .duty-coral:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(45deg,var(--export-hatch-cross) 0 1px,transparent 1px 6px),repeating-linear-gradient(-45deg,var(--export-hatch-cross) 0 1px,transparent 1px 6px)}
+.export-doc.grey .duty-indigo:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(90deg,var(--export-hatch) 0 1px,transparent 1px 4px)}
+.export-doc.grey .duty-pink:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(-45deg,var(--export-hatch) 0 1px,transparent 1px 5px)}
 /* As print lays it out: no scroll boxes or sticky parts, grids at the page's width, names in full. */
 .export-body{flex:none}
 .export-body .wk-grid{min-width:0}
@@ -5745,7 +5749,7 @@ button.tl-ag-item{cursor:pointer}
 /* ---- Bulk changes ---- */
 /* Select-all box with its ▾ selection menu; the column widens for the caret and the sticky name column follows it. */
 .dt-check-head{display:inline-flex;align-items:center;gap:0}
-.dt-check-menu{display:inline-grid;place-items:center;width:24px;height:24px;padding:0;border:0;border-radius:var(--r-sm,6px);background:none;color:var(--muted)}
+.dt-check-menu{display:inline-grid;place-items:center;width:24px;height:24px;flex:none;padding:0;border:0;border-radius:var(--r-sm,6px);background:none;color:var(--muted)}
 .dt-check-menu:hover,.dt-check-menu[aria-expanded=true]{background:var(--hover);color:var(--ink)}
 .dt-check-menu .icon{width:12px;height:12px}
 /* WCAG 2.5.8 / S-21: the 24px select-all box and 24px caret sit after the shared 8px left padding (56px column), matching group and row boxes. */
@@ -5783,6 +5787,7 @@ button.tl-ag-item{cursor:pointer}
 .dt-prop-name{display:flex;align-items:center;gap:8px;min-width:0;cursor:pointer}
 /* Phones: the collection toolbar's popovers (Filter, Group, Sort, View settings) and a staffing group's editor open as a bottom sheet. */
 @media (max-width:720px){
+  /* Platform-required: overrides inline left/top/max-width/max-height set by placeNear() when docking as a phone sheet. */
   .popover:is(.dt-pop,.rc-combination-pop){left:0!important;right:0;top:auto!important;bottom:var(--status-footer-height,0px);width:auto;min-width:0;max-width:none!important;max-height:calc(85dvh - var(--status-footer-height,0px))!important;border-radius:var(--r-lg) var(--r-lg) 0 0}
   .dt-filter-builder{min-width:0}
 }
@@ -5803,7 +5808,7 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .bulk-condition-pop{width:min(780px,calc(100vw - 16px));max-width:min(780px,calc(100vw - 16px))}
 .bulk-condition-count{margin:10px 0 6px;font-weight:500}
 /* The panel: stepper, result tiles that filter, before → after in mono, the footer with one primary. */
-.bulk-panel.bulk-wide{--panel-w:calc(100vw - 280px)!important}
+@media (min-width:901px){.shell>.dock-panel.bulk-panel.bulk-wide{width:calc(100vw - 280px)}}
 .bulk-panel .dock-body{display:flex;flex-direction:column;gap:12px}
 .bulk-panel .bulk-steps{flex:none}
 .bulk-stage{display:flex;flex-direction:column;gap:12px;min-height:0}
@@ -6111,7 +6116,7 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
    duty · time · place sticks under both while its row scrolls by (real heights from planner_week.ts stickTops). */
 .wk-rowhead-in{display:flex;flex-flow:row wrap;align-items:baseline;gap:1px 6px;min-width:0;position:sticky;top:calc(var(--wk-head-h,56px) + var(--wk-group-h,0px))}
 .wk-grid>.wk-head>*{z-index:5}
-.wk-grid>.wk-head>.wk-corner{z-index:6!important}
+.wk-grid>.wk-head>.wk-corner{z-index:6}
 .wk-grid>.wk-group:not(.wk-subgroup)>*{position:sticky;top:var(--wk-head-h,56px);z-index:3;min-height:var(--wk-group-min,0px)}
 .wk-grid>.wk-group:not(.wk-subgroup)>.wk-group-head{z-index:4}
 .export-body :is(.wk-rowhead-in,.wk-group>*){position:relative;top:auto}
@@ -6150,7 +6155,6 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .fix-gate.warn{background:var(--warn-soft);border-color:var(--warn-line)}
 .fix-gate.warn>.icon{color:var(--warn-text)}
 .fix-gate.err>.icon{color:var(--err)}
-.fix-gate.warn>.icon{color:var(--warn)}
 .fix-gate.ok>.icon{color:var(--ok)}
 .fix-gate strong{color:var(--ink)}
 .fix-gate .grow{flex:1;min-width:0}
@@ -6284,7 +6288,7 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .cause-bar{display:flex;align-items:center;gap:10px;padding:8px 10px 8px 12px;margin:0 0 12px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);box-shadow:var(--sh-sm)}
 .cause-bar .pos{font-family:var(--mono);font-size:12px;color:var(--muted);white-space:nowrap}
 .cause-bar strong{flex:1;min-width:0;font-weight:500;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cause-ring{outline:2px solid var(--accent)!important;outline-offset:-2px}
+/* .cause-ring lives in @layer states so it overrides session outlines without !important. */
 .decide{list-style:none;margin:0;padding:0}
 .decide>li{padding:10px 0;border-top:1px solid var(--line-soft);display:flex;flex-direction:column;gap:8px}
 .decide>li>div{display:flex;align-items:center;gap:10px}
@@ -6457,8 +6461,7 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .fix-tag.fix-safety{background:var(--ink-2);color:var(--surface)}
 .fix-side .fix-gate{margin:0 0 8px}
 .fix-side .fix-section{margin-top:8px}
-/* The cause's other sessions on the schedule: a dashed ring beside the solid one of the session in focus. */
-.cause-near{outline:2px dashed var(--control-line)!important;outline-offset:-2px}
+/* The cause's other sessions on the schedule: .cause-near lives in @layer states without !important. */
 @media(max-width:720px){.fix-chips,.fix-fill-box{margin-left:0;margin-right:0}.fix-chip{min-height:32px}.fix-fill .button.small{min-height:32px}
   /* Live check F5: on a phone a candidate's Assign stacks under the name, so a name never wraps a word per line. */
   .fix-fill .wk-cand-top{flex-wrap:wrap}.fix-fill .wk-cand-top strong{flex:1 1 calc(100% - 40px)}.fix-fill .wk-cand-top>.button{margin-left:37px}}
@@ -6552,7 +6555,7 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .icon-previews{display:flex;flex-wrap:wrap;gap:22px;align-items:flex-end;padding:14px 16px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--subtle)}
 .icon-previews figure{margin:0;display:flex;flex-direction:column;align-items:center;gap:4px;font-size:12px;color:var(--muted)}
 .icon-previews figure b{font-weight:500;color:var(--ink);font-size:12px;font-family:system-ui,-apple-system,sans-serif}
-.ic{display:grid;place-items:center;overflow:hidden;background:var(--emblem-bg);box-shadow:0 0 0 1px rgb(0 0 0/.08)}
+.ic{display:grid;place-items:center;overflow:hidden;background:var(--emblem-bg);box-shadow:var(--sh-emblem)}
 .ic img{width:100%;height:100%;object-fit:cover}
 .ic.ios{width:60px;height:60px;border-radius:14px}
 .ic.and{width:56px;height:56px;border-radius:50%}
@@ -6670,6 +6673,48 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .pc-links .link-button{min-height:24px}
 .team-box .person-link:not(.pchip){font-size:inherit;font-weight:inherit;padding-block:0;min-height:24px}
 @media (max-width:720px){.pc-contact{min-height:60px}}
+}
+
+@layer states {
+/* Interactive and contextual state overrides (win over components and screens without !important). */
+.person.drop-target{outline:2px solid var(--accent);background:var(--accent-soft)}
+/* S-21: header, group-row and data-row selection checkboxes share one 8px left inset and left alignment. */
+.dt-check{width:var(--dt-check-w,36px);padding-left:8px;padding-right:0;text-align:left}
+.dt-group>td{background:var(--sub);padding-top:4px;padding-bottom:4px}
+.dt-group>td:not(.dt-check){padding-left:8px;padding-right:8px}
+.dt-more-row>td{padding:4px 8px}
+.wk-wish{font-size:10.5px;line-height:1.4;padding:0 5px;border-radius:8px;background:var(--violet-bg);color:var(--violet-ink)}
+:is(.sd-ctx,.wk-cell.mo-out){background:var(--sub)}
+/* The cause's other sessions on the schedule: a dashed ring beside the solid one of the session in focus. */
+.cause-near{outline:2px dashed var(--control-line);outline-offset:-2px}
+.cause-ring{outline:2px solid var(--accent);outline-offset:-2px}
+/* armed() (dom.ts): the first click turns the button red and reads "Confirm?"; a thin bar along its foot runs down
+   for the 4 seconds it waits for the second click. The bar is a background layer, so tooltips (::after) still work. */
+/* Red at once: no fade from the control's own colours (the shared button transition), so the first press reads armed. */
+.armed{transition:none;background-color:var(--err-solid);border-color:var(--err-solid);color:var(--on-err);
+  background-image:linear-gradient(var(--armed-bar),var(--armed-bar));background-repeat:no-repeat;background-position:left bottom;
+  animation:armed-countdown 4s linear forwards}
+@keyframes armed-countdown{from{background-size:100% 3px}to{background-size:0 3px}}
+.armed .icon{color:inherit}
+
+/* ---------- Disabled state (last, so a state beats every variant and hover) ----------
+   Disabled is tokens, never opacity: text --muted (>= 4.5:1 on every surface, incl. its reason), bordered controls a
+   --subtle fill and --line border, cursor not-allowed. Busy buttons keep their look. */
+:is(button,.button,[role=menuitem],[role=option],.picker-row,.sd-option):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true]){color:var(--muted)}
+:is(.button,.icon-button,.sd-option):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true],.ghost,.bare){background:var(--subtle);border-color:var(--line)}
+ .selection-bar :is(button):is(:disabled,[aria-disabled=true]):not([aria-busy=true]){background:transparent;color:var(--muted-inverse)}  /* inverse bar; a disabled primary drops its fill */
+}
+
+@layer utilities {
+/* High-precedence utility overrides (win over components, screens and states without !important). */
+.tab-hidden{display:none}
+/* One panel slot per page (side_panel.ts): a page panel under a docked one is hidden until it comes back. */
+.slot-covered{display:none}
+/* The page copy measures where each stuck header would be unstuck (one layout pass, never painted). */
+.fb-measuring .fb-unstick{position:relative;inset:auto}
+.tl-dragging,.tl-dragging *{cursor:grabbing;user-select:none}
+.export-page *{animation:none;transition:none}
+
 /* ---------- Target size (WCAG 2.2 SC 2.5.8 AA, INN-040) ----------
    --target-min: every pointer target is at least 24 × 24 CSS px. A glyph that must stay small keeps its look and takes
    an invisible positioned::before as its hit area (a pseudo-element's clicks land on its element; W3C counts the region
@@ -6696,7 +6741,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
    tests/test_browser_icon_alignment.py measures every visible target at 390. */
 @media(max-width:720px){
   :root{--target:44px}
-  :root :is(.button,.icon-button,.dt-tool,.segmented button,.rc-days button,.dt-search-opt,.dt-search-ref-x,.dt-search-wrap,.menu-item,.pv-tab,.mobile-account,
+  :root :is(.button,.icon-button,.dt-tool,.dt-check-menu,.segmented button,.rc-days button,.dt-search-opt,.dt-search-ref-x,.dt-search-wrap,.menu-item,.pv-tab,.mobile-account,
     .pick-button,.rota-switcher,.dt-group-toggle,.fix-chip,.fix-more,.skip-link,[role=tab],.nav button,.search-trigger,.brand-home,
     .link-button:not(.person-link),summary,select,input:not([type=checkbox],[type=radio],[type=range],[type=hidden],.dt-search)):not(.app-footer *){
     min-width:var(--target);min-height:var(--target)}
@@ -6708,7 +6753,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :root .checkbox{align-items:center}
   /* The native label activates the small selection box across its whole slot. */
   :root .dt-check-hit{display:inline-grid;width:var(--target);height:var(--target);place-items:center;vertical-align:middle;cursor:pointer}
-  :root .dt-table:has(.dt-check-head){--dt-check-w:calc(var(--target) + 24px)}  /* select-all's 44 px label beside its 24 px menu */
+  :root .dt-table:has(.dt-check-head){--dt-check-w:calc(var(--target) * 2)}  /* select-all's 44 px label beside its 44 px menu */
   :root input.switch::before{inset:min(0px,calc(50% - var(--target)/2))}
   /* The Rules list: selection, open and on/off each take a 44 px column, side by side. */
   :root .rt-row{grid-template-columns:repeat(3,var(--target)) minmax(0,1fr);column-gap:0}
@@ -6718,8 +6763,8 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   /* A person's name in a list cell or card is a target of its own, not running text (SC 2.5.8 Inline is for prose). */
   :root :is(.dt-card,.dt-table td) .link-button.person-link:not(.pchip){min-height:var(--target)}
   :root .dt-table:has(.dt-check-hit):not(:has(.dt-check-head)){--dt-check-w:var(--target)}
-  :root .dt-table .dt-check:has(.dt-check-hit){padding:0!important;text-align:left}
-  :root .dt-table .dt-group>td:not(.dt-check):has(>.dt-check-hit){padding-left:0!important}
+  :root .dt-table .dt-check:has(.dt-check-hit){padding:0;text-align:left}
+  :root .dt-table .dt-group>td:not(.dt-check):has(>.dt-check-hit){padding-left:0}
   /* The one-line legend reserves the whole overflow target while retaining the painted pill. */
   :root .view-legend{min-height:calc(var(--target) + 1px);padding-block:0}
   /* Its target also takes half the 14px gap before it (the mark stays put): a touch at its left edge would otherwise be
@@ -6736,12 +6781,6 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :root .app-footer{min-height:calc(var(--target) + 1px + env(safe-area-inset-bottom));padding-block:0 env(safe-area-inset-bottom)}
   :root .app-footer>:is(.page-status,.service-status){align-self:stretch}
 }
-/* ---------- Disabled state (last, so a state beats every variant and hover) ----------
-   Disabled is tokens, never opacity: text --muted (>= 4.5:1 on every surface, incl. its reason), bordered controls a
-   --subtle fill and --line border, cursor not-allowed. Busy buttons keep their look. */
-:is(button,.button,[role=menuitem],[role=option],.picker-row,.sd-option):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true]){color:var(--muted)}
-:is(.button,.icon-button,.sd-option):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true],.ghost,.bare){background:var(--subtle);border-color:var(--line)}
- .selection-bar :is(button):is(:disabled,[aria-disabled=true]):not([aria-busy=true]){background:transparent;color:var(--muted-inverse)}  /* inverse bar; a disabled primary drops its fill */
 
 /* ---------- Forced colours (Windows high contrast, WCAG 1.4.11 & 2.4.7) ----------
    System colour keywords only; sits last so forced-colour rules beat variant, hover and disabled overrides. */
@@ -6812,4 +6851,5 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   .setup-step.current{border:1px dashed Highlight;outline:2px dashed Highlight;outline-offset:2px}
   :focus-visible:not(#main),:where(input,select,textarea):focus{outline:2px solid Highlight!important;outline-offset:2px}
   :is([aria-current=page],[aria-current=step],.nav button.active,.config-nav .button.active,.tabs .button.active,.rule-tabs [role=tab][aria-selected=true],.sheet-tabs [role=tab][aria-selected=true],.pv-tab[aria-selected=true],.segmented>button:is([aria-checked=true],[aria-pressed=true],[aria-current=page]),.step-link.current):focus-visible{border:1px dashed CanvasText;outline:2px solid Highlight!important;outline-offset:2px}
+}
 }

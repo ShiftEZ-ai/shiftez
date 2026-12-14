@@ -11,7 +11,7 @@ import {absentFrom,addDays,isClosed} from './planner_logic.js';
 import {teamGroups} from './planner_teams.js';
 import {coverOf,dutyColour,drawnPeople,openBeside,roleGap,showPairs as pairsShown,teamLayout,weekView} from './planner_week.js';
 import {byValue,dutyTime,personTags,priorityTag,type Dim} from './schedule_dimensions.js';
-import {propertiesOf,sessionCode} from './schedule_item.js';
+import {propertiesOf,sessionCode,sessionPlace} from './schedule_item.js';
 import type {SortKey} from './table_view.js';
 import {BOX_CODES,statesShortfall,teamProblem,type TeamLayout} from './team_view.js';
 import {timeOfDayAt,timesOfDay} from './times_of_day.js';
@@ -283,7 +283,9 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
 
   function ownSummary(s:PrintSession):string{
     const named=new Set<string>([data.group_by,data.then_by]);
-    return [named.has('time')?'':s.time,named.has('location')?'':s.location_name].filter(Boolean).join(' · ')||'On duty';
+    const svc=s.service_ids.length?s.service_name:'';
+    const place=sessionPlace(named.has('service')?[]:[svc],named.has('location')?'':s.location_name);
+    return [named.has('time')?'':s.time,place].filter(Boolean).join(' · ')||'On duty';
   }
 
   /** Build all content nodes (teams, standalone pills, open places, closed pill) for one session. */

@@ -45,6 +45,15 @@ export function placeShortages(diagnostics:readonly Row[]|null|undefined):Row[]{
   }
   return out;
 }
+/** Non-`start`, non-`strict_status` diagnostics excluded by `placeShortages` (e.g. quota structural shortfalls),
+ *  preserved with their original index (`_key`) so they are rendered visibly and never silently dropped. */
+export function otherDiagnostics(diagnostics:readonly Row[]|null|undefined):Row[]{
+  const out:Row[]=[];
+  for(const [i,d] of (diagnostics||[]).entries()){
+    if(d&&typeof d==='object'&&!d.start&&!d.strict_status)out.push({...d,_key:String(i)});
+  }
+  return out;
+}
 
 export function runFacts(job:Row):RunFacts{
   const r:Row=job.result||{},s:Row=r.summary||{};
@@ -74,6 +83,8 @@ export function solverReceipt(job:Row):HTMLElement|null{
   // D-126: refused before the solver ran (cp_sat.py invalid_inputs): say so in words; no solver status, error or score.
   if(r.status==='invalid_inputs'){const n=Array.isArray(r.issues)?r.issues.length:0;
     return el('p',{class:'solver-receipt',role:'status'},`Not run: the draft has ${n?plural(n,'conflict'):'conflicts'} the run must keep`);}
+  if(!model&&(String(r.status).startsWith('unsupported_')||r.status==='configuration_needs_attention')){const n=Array.isArray(r.issues)?r.issues.length:0;
+    return el('p',{class:'solver-receipt',role:'status'},`Not run (precheck failed): ${n?plural(n,'rule or setup issue'):'setup needs attention'} before the solver can run`);}
   const code=String(r.search_stop?.reason||job.search_stop?.reason||r.stop_reason||job.stop_reason||'');
   // An unproven 'optimal' has no contract word, so its clause is left out; an untyped code is said as stored.
   const stop=stopWords(r,code)||(code==='optimal'?'':code);
@@ -160,7 +171,8 @@ export function stageReceipt(r:Row):HTMLElement|null{
  *  undone as a draft edit. Never offered for a safety kind (D7: callers filter those out and the server refuses them).
  *  The clash card relaxes inline (R4); the Fix list's adjust_rota for several people opens adjustForRotaDialog (one
  *  person: the rule line panel, rule_catalogue.ts relaxForPerson). The maintenance calls are rule_check_api.ts's. */
-export type AdjustScope={rule_id:string;line_id?:string|null;slot?:string|number|null;person_ids?:string[];starts_on?:string|null;ends_on?:string|null};
+export type AdjustScope={rule_id:string;line_id?:string|null;slot?:string|number|null;person_ids?:string[];starts_on?:string|null;ends_on?:string|null;
+  expected_policy_revision?:number|null;finding_key?:string|null;evidence_hash?:string|null};
 type EffectCounts={cleared:number;added:number};
 type Preview={adjustment:Adjustment|null;effect:ReadOutcome<EffectCounts>|null;fit:RankedFit[]};
 /** The relax seed for one person (maintenance /relax: exact scope and binding number) and what raising it by one would do to
@@ -180,10 +192,15 @@ export async function relaxPreview(d:AdjustScope,person:string|undefined,w:{id:s
 }
 /** The one rule_adjust for a relax: the seed's exact scope when the server gave one, else the scope named by `d`. */
 export function relaxCommand(d:AdjustScope,person:string|undefined,seed:Adjustment|null,w:{id:string;revision:number},amount:number,reason:string){
-  if(seed)return applyAdjustment(w.id,w.revision,seed,amount,reason);
+  const guards={
+    ...(d.expected_policy_revision!=null?{expected_policy_revision:d.expected_policy_revision}:{}),
+    ...(d.finding_key?{finding_key:d.finding_key}:{}),
+    ...(d.evidence_hash?{evidence_hash:d.evidence_hash}:{}),
+  };
+  if(seed)return applyAdjustment(w.id,w.revision,{...seed,...guards} as Adjustment,amount,reason);
   const dates=d.starts_on&&d.ends_on?{starts_on:d.starts_on,ends_on:d.ends_on}:{};
   return command('workspace.rule_adjust',{policy_id:d.rule_id,...(d.line_id?{line_id:d.line_id,...(d.slot!=null?{number:String(d.slot)}:{}),...(person?{person_id:person}:{})}:{}),...dates,
-    mode:'set',amount,reason},w.id,w.revision);
+    ...guards,mode:'set',amount,reason},w.id,w.revision);
 }
 export function adjustForRotaDialog(d:AdjustScope,w:{id:string;revision:number},h:{ruleName:(id:string)=>string;person:(id:string)=>string;done:()=>Promise<unknown>}){
   const person=d.person_ids?.length===1?d.person_ids[0]:undefined;
@@ -382,9 +399,10 @@ export function changesByCause(f:RunFacts,total:number):HTMLElement|string{
     return el('li',{},needRow(needCount(n),needText(String(known(x)||'Other changes'),[plural(n,'change'),meta].filter(Boolean).join(' · '))));})));
 }
 
+export interface RuleSourceTarget{personId?:string;lineId?:string|null;line?:number|null;sourceKind?:'policy'|'fact';revision?:number|null}
 export interface ClashHooks{
   ruleName:(id:string)=>string;person:(id:string)=>string;
-  openRule:(ruleId:string)=>unknown;
+  openRule:(ruleId:string,opts?:RuleSourceTarget)=>unknown;
   /** People who fail only on eligibility: the credentialer hand-off (People, filtered). */
   eligibility:(personIds:string[])=>unknown;
   /** The draft the clash belongs to, and what to do once a relax is saved (re-read the rota, footer and Fix list). */
@@ -403,6 +421,22 @@ const dates=(a?:string|null,b?:string|null)=>a&&b?el('span',{class:'rule-num mut
 /** Where and when a cause is: its clinics and dates ("ED, Clinic 2 · 4 – 9 Oct"). */
 const where=(c:Row,h:ClashHooks)=>{const ids=(c.service_ids||[]) as string[];
   return [ids.length>3?plural(ids.length,'clinic'):ids.map(h.clinic).filter(Boolean).join(', '),span(c.starts_on,c.ends_on)].filter(Boolean).join(' · ');};
+const slotWords=(slot?:string|number|null,comparison?:string|null):string=>{
+  const raw=String(slot||comparison||'').toLowerCase();
+  if(!raw)return '';
+  if(raw==='min'||raw==='minimum')return 'Minimum';
+  if(raw==='max'||raw==='maximum')return 'Maximum';
+  if(raw==='target')return 'Target';
+  if(raw.includes('overtime'))return 'Overtime';
+  return raw.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
+};
+const sourceTarget=(d:Row):RuleSourceTarget=>({
+  personId:d.person_id?String(d.person_id):((d.person_ids as string[]|undefined)?.length===1?String(d.person_ids[0]):undefined),
+  lineId:d.line_id!=null?String(d.line_id):null,
+  line:typeof d.line==='number'?d.line:null,
+  sourceKind:d.source_kind==='fact'?'fact':d.source_kind==='policy'?'policy':undefined,
+  revision:typeof d.policy_revision==='number'?d.policy_revision:typeof d.revision==='number'?d.revision:null,
+});
 /** A cause's smallest fix, as one button: an exception for one person, else this rota's cap relaxed (never a safety
  *  rule), else its places left open, else its rule opened. Null when the server offers none of them. */
 function smallestFix(c:Row,h:ClashHooks):HTMLElement|null{
@@ -412,7 +446,7 @@ function smallestFix(c:Row,h:ClashHooks):HTMLElement|null{
   if(cap)return button('Allow for this rota…',()=>adjustForRotaDialog(cap as unknown as AdjustScope,h.workspace,h),'secondary small');
   if(h.leaveOpen&&ds.some(d=>d.kind==='leave_open'))return button('Leave as open place',()=>h.leaveOpen!(),'secondary small');
   const open=ds.find(d=>d.kind==='open_rule');
-  return open?button('Open rule',()=>h.openRule(open.rule_id),'secondary small',{'aria-label':`Open ${h.ruleName(open.rule_id)}`}):null;
+  return open?button('Open rule',()=>h.openRule(open.rule_id,sourceTarget(open)),'secondary small',{'aria-label':`Open ${h.ruleName(open.rule_id)}`}):null;
 }
 let relaxSerial=0;
 /** "Relax the cap for this rota" (R4, D16), inline: the cap's words, the people it could be relaxed for (ranked by the
@@ -474,11 +508,12 @@ function relaxCard(caps:Row[],h:ClashHooks):HTMLElement{
 export function clashCard(conflict:Row,h:ClashHooks):HTMLElement{
   const cause:Row|undefined=(conflict.causes||[])[0],rules=policies(cause);
   if(!cause||!conflict.proven)return el('section',{class:'auto-clash','aria-label':'Clash'},el('p',{class:'clash-math'},String(conflict.message||'')));
-  // The rule's name once: the small line says only what the title does not (another rule name, the line).
-  const card=(r:Row)=>{const title=String(r.name||h.ruleName(r.rule_id)),over=[h.ruleName(r.rule_id)||r.name,r.line!=null&&r.line>=0?`line ${r.line+1}`:''].filter(x=>x&&x!==title).join(' · ');
+  // The rule's name once: the small line disambiguates source, line, comparison/slot and revision so "line 1" never collides.
+  const card=(r:Row)=>{const title=String(r.name||h.ruleName(r.rule_id)),slot=slotWords(r.slot,r.comparison);
+    const over=[h.ruleName(r.rule_id)||r.name,r.line!=null&&r.line>=0?`line ${r.line+1}`:'',slot,r.source_kind==='fact'?'Person fact':r.revision!=null?`rev ${r.revision}`:''].filter(x=>x&&x!==title).join(' · ');
     return el('div',{class:'clash-rule'},over?el('small',{},over):'',
     el('strong',{},title),
-    el('span',{},...[dates(r.starts_on,r.ends_on),badge('Mandatory','ok'),r.safety?badge('Safety','neutral'):''].filter(Boolean)));};
+    el('span',{},...[dates(r.starts_on,r.ends_on),badge('Mandatory','ok'),r.safety?badge('Safety','neutral'):'',r.source_kind==='fact'?badge('Person fact','neutral'):''].filter(Boolean)));};
   const pair=rules.length===2?el('div',{class:'clash'},card(rules[0]),el('span',{class:'clash-vs'},'and'),card(rules[1])):rules.length?el('div',{class:'clash clash-many'},...rules.map(card)):'';
   const ev:Row=cause.evidence||{};
   // An established total says its sessions and caps; otherwise the cause's own sentence names the requirements that
@@ -501,7 +536,9 @@ export function clashCard(conflict:Row,h:ClashHooks):HTMLElement{
     button('Leave as open place',()=>h.leaveOpen!(),'secondary small')));
   const open=decided.filter(d=>d.kind==='open_rule');
   if(open.length)decisions.push(row(open.length===2?'Open the two rules':'Open the rules','A permanent change goes through approval',
-    el('span',{class:'actions'},...open.map(d=>button(open.length>1&&d.line!=null?`Line ${d.line+1}`:'Open',()=>h.openRule(d.rule_id),'secondary small',{'aria-label':`Open ${h.ruleName(d.rule_id)}${d.line!=null?' line '+(d.line+1):''}`})))));
+    el('span',{class:'actions'},...open.map(d=>{const rname=h.ruleName(d.rule_id),slot=slotWords(d.slot);
+      const label=open.length>1?[rname||'Rule',d.line!=null?`line ${d.line+1}`:'',slot,d.source_kind==='fact'?'Person fact':d.policy_revision!=null?`rev ${d.policy_revision}`:''].filter(Boolean).join(' · '):'Open';
+      return button(label,()=>h.openRule(d.rule_id,sourceTarget(d)),'secondary small',{'aria-label':`Open ${rname||'rule'}${d.line!=null?' line '+(d.line+1):''}${slot?' '+slot:''}`});}))));
   // Every further cause: what it is, where and when, and its smallest fix. Never show incomplete total-not-established jargon.
   const others=((conflict.causes||[]) as Row[]).slice(1).map(c=>{const at=where(c,h);
     const noteText=String(c.message||(c.evidence?.complete&&c.evidence?.message)||'These requirements cannot all be met together.');

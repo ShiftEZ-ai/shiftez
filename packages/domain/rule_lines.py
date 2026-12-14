@@ -90,6 +90,8 @@ def fact_policy(row):
                if row.get('kind') == 'protected_time' and data.get('interval') else {}),
             **({'_current_safety_scope': True} if row.get('_current_safety_scope') else {}),
             '_v2_source': True,
+            '_fact_source': True,
+            **({'_fact_person_id': row['person_id']} if row.get('person_id') else {}),
             **({'_overtime_fact': True, '_overtime_request': bool(row.get('request_id')),
                 '_overtime_source': data.get('offer_source'), '_overtime_dates': data.get('offer_dates')}
                if row.get('kind') == 'overtime_offer' else {}),

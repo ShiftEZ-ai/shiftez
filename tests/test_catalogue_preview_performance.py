@@ -23,6 +23,47 @@ from .test_backend_scale import measure
 from .test_catalogue_preview import apply, preview, state
 from .test_contact_preview_perf import change, person
 from .test_finding_causes import cause_data, cause_snapshot, quota, type_definition, uid
+from .unit_seed import PgTemplatePool, SqliteScenarioPool, fast_publish, fast_shift, fast_workspace, restore_scenario
+
+
+@pytest.fixture(scope='module')
+def _cat_perf_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(tmp_path_factory.mktemp('cat-preview-perf'), template_path, seed)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
+def _cat_perf_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(request):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        pool = request.getfixturevalue('_cat_perf_pg_pool')
+        with pool.test_harness() as harness:
+            yield harness
+        return
+    yield request.getfixturevalue('_cat_perf_sqlite_pool').prepare_test()
+
+
+def _build_phase_batched(h, published):
+    first = fast_shift(h, fast_workspace(h, 'First small rota'), people=None if published else [])['workspace']
+    fast_shift(h, fast_workspace(h, 'Second small rota'), people=[])
+    if published:
+        # Publish a normally staffed rota; the independent empty draft retains coverage explanations.
+        fast_publish(h, first)
+    h.client('admin')
+    return None
 
 
 def explained_oracle(prepared):
@@ -111,12 +152,7 @@ def test_comparisons_preserve_explained_contract_and_bound_explanation_work(caus
 @pytest.mark.parametrize('published', [False, True])
 @pytest.mark.parametrize('operation', ['create', 'archive'])
 def test_phase_batched_inputs_match_fresh_snapshots_and_reduce_catalogue_queries(h, monkeypatch, published, operation):
-    first = h.shift(h.workspace('First small rota'), people=None if published else [])['workspace']
-    h.shift(h.workspace('Second small rota'), people=[])
-    if published:
-        # Publish a normally staffed rota; the independent empty draft retains coverage explanations.
-        h.publish(first)
-    h.client('admin')
+    restore_scenario(h, ('phase_batched', bool(published)), lambda target: _build_phase_batched(target, published))
     row, unchanged = person(h), state(h)
     command = (change(row, active=False) if operation == 'archive' else
                {'kind': 'catalogue.create', 'payload': {'catalogue': 'people', 'value': {

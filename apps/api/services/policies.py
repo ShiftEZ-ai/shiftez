@@ -1485,7 +1485,15 @@ def restore_policy(db, actor, policy, reason):
 def create_exception(db, actor, value):
     """A proposed exception for one person to one rule (approved separately); its record."""
     require_role(actor, "coordinator")
-    policy = effective_source(db, actor, scoped(db, m.Policy, value.policy_id, actor))
+    row = db.scalar(select(m.Policy).where(m.Policy.id == value.policy_id, m.Policy.department_id == actor.department_id))
+    if row is None:
+        from . import scheduling_facts
+        fact = db.scalar(scheduling_facts.scoped_query(db, actor).where(m.SchedulingFact.id == value.policy_id))
+        if fact is not None:
+            require(False, "RULE_NOT_ADJUSTABLE",
+                    "Personal scheduling facts cannot have exceptions; propose a versioned change on the person's record instead.", 409)
+        row = scoped(db, m.Policy, value.policy_id, actor)
+    policy = effective_source(db, actor, row)
     person_access(db, actor, value.person_id)
     require(not s.safety_rule(policy['definition']), 'SAFETY_RULE', 'Safety rules cannot have person exceptions', 409)
     require(policy['status'] == "active" and policy['definition']["exception_allowed"],

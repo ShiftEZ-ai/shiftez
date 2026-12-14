@@ -185,7 +185,7 @@ def presentation(context, check, evidence, shift_ids, person_ids, template, *, l
     return {'where': where, 'missing': missing, 'detail_line': session_words(detail_line)}, session_words(sentence)
 
 
-def ordered_fixes(action, scope, evidence, *, safety, session_locks):
+def ordered_fixes(action, scope, evidence, *, safety, session_locks, adjust_unavailable_reason=None):
     """Order navigation/repair choices using existing potential-cover counts, without candidate evaluation."""
     eligible = [(row.get('cause') or {}).get('eligible_people') for row in evidence]
     eligible = [count for count in eligible if count is not None]
@@ -218,6 +218,8 @@ def ordered_fixes(action, scope, evidence, *, safety, session_locks):
         add('clash' if codes == {'TIME_OVERLAP'} else action)
     if scope['rule_lines']:
         add('open_line')
+    if adjust_unavailable_reason and not safety:
+        add('adjust_rota', available=False, reason=adjust_unavailable_reason)
     if shifts and (cover or supervision) and (count == 0 or not unlocked):
         sid = shifts[0]
         key = next((row['finding_key'] for row in evidence if sid in row['shift_ids']), None)

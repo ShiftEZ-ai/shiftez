@@ -118,7 +118,7 @@ def test_search_wraps_size_from_placeholder_length_and_checkbox_column_aligns():
     css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
     assert re.search(r'\.dt-search-wrap\{[^}]*var\(--ph', css)
     assert '#main:has(#schedule-view .empty-state .button.primary) .planner-toolbar .add-session{display:none}' in css
-    assert re.search(r'\.dt-check\{[^}]*padding-left:8px!important[^}]*text-align:left', css)
+    assert re.search(r'\.dt-check\{[^}]*padding-left:8px;[^}]*text-align:left', css)
     assert '.dt-table:has(.dt-check-head) td.dt-check{text-align:center}' not in css
 
 
@@ -377,9 +377,17 @@ def _parse_css_rules(raw: str) -> list[tuple[str | None, str, dict[str, str]]]:
     def parse_block(text: str, media: str | None) -> None:
         i, n = 0, len(text)
         while i < n:
+            while i < n and text[i] in ' \t\r\n;':
+                i += 1
+            if i >= n:
+                break
             brace = text.find('{', i)
+            semi = text.find(';', i)
             if brace == -1:
                 break
+            if semi != -1 and semi < brace:
+                i = semi + 1
+                continue
             header = re.sub(r'\s+', ' ', text[i:brace].strip())
             depth, j = 1, brace + 1
             while j < n and depth > 0:
@@ -388,6 +396,8 @@ def _parse_css_rules(raw: str) -> list[tuple[str | None, str, dict[str, str]]]:
             body = text[brace + 1:j - 1]
             if header.startswith('@media'):
                 parse_block(body, header)
+            elif header.startswith('@layer'):
+                parse_block(body, media)
             elif not header.startswith('@'):
                 decls = parse_decls(body)
                 for sel in header.split(','):

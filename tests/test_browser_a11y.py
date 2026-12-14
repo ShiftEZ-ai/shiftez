@@ -558,11 +558,13 @@ def test_phone_collection_row_target_and_separate_select_all_menu(browser, live_
         checkbox = head.get_by_role('checkbox')
         menu = head.get_by_role('button', name='Selection options', exact=True)
         head.scroll_into_view_if_needed()
+        check_hit = head.locator('.dt-check-hit').bounding_box()
         check_box, menu_box = checkbox.bounding_box(), menu.bounding_box()
+        assert check_hit and min(check_hit['width'], check_hit['height']) >= 44, check_hit
         assert check_box and min(check_box['width'], check_box['height']) >= 24, check_box
-        assert menu_box and min(menu_box['width'], menu_box['height']) >= 24, menu_box
-        assert check_box['x'] + check_box['width'] <= menu_box['x'], (check_box, menu_box)
-        page.touchscreen.tap(check_box['x'] + check_box['width'] - 1, check_box['y'] + check_box['height'] / 2)
+        assert menu_box and min(menu_box['width'], menu_box['height']) >= 44, menu_box
+        assert check_hit['x'] + check_hit['width'] <= menu_box['x'], (check_hit, menu_box)
+        page.touchscreen.tap(check_hit['x'] + check_hit['width'] - 1, check_hit['y'] + check_hit['height'] / 2)
         expect(checkbox).to_be_checked()
         expect(row).to_be_checked()
         expect(neighbour).to_be_checked()
@@ -720,6 +722,7 @@ def test_selection_boxes_switches_links_and_search_reach_the_target_size(browser
         table = main.locator('.dt-table')
         measure(table.locator('tbody td.dt-check .dt-check-hit'))
         measure(table.locator('th .dt-check-head .dt-check-hit'))
+        measure(table.locator('th .dt-check-head .dt-check-menu'))
         measure(table.locator('tbody td .link-button.person-link:not(.pchip):visible'))
         set_layout(page, 'Cards')
         cards = main.locator('.dt-card')

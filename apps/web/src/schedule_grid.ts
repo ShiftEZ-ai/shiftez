@@ -4,7 +4,7 @@
  *  Dimensions: schedule_dimensions.ts. */
 import {el,legend,popover,formatDate,formatTime,toLocal,plural,hoverCard,labelOf,icon,WEEKDAYS,departmentToday} from './dom.js';
 import {coverOf,dutyColour,weekView,collapsed,placeRow,groupWay,scheduleWidths,shownGroups,colourRule,type WeekHooks,markWeekend,markToday,roving} from './planner_week.js';
-import {propertiesOf,sessionCode,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
+import {propertiesOf,sessionCode,shiftPlace,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
 import {leaveLayer} from './planner_people.js';
 import {addDays,isClosed,isWeekend,staffingTally,staffingWords} from './planner_logic.js';
 import {dimOf,personDim,isTime,dimensionReader,byValue,type Dim,type Column,type TimeAxis} from './schedule_dimensions.js';
@@ -135,7 +135,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     const place=parts.some(x=>x.key==='location')?'':', '+labelOf(locations.get(s.location_id));
     b.setAttribute('aria-label',chipName(s,extra,!!clash,b)+place+(words.length?', '+words.join(', '):''));
     const c=weekView.colourBy==='type'?dutyColour(s):colours.seenChip(s,u.pid,b);b.classList.add('duty-'+c);colours.codeMark(s,b);
-    hoverCard(b,()=>[el('div',{class:'hc-head'},el('span',{class:`hc-badge duty-${c}`},sessionCode(ctx,s)),el('div',{},el('strong',{},s.type_snapshot.name),el('small',{},`${formatDate(s.start,zone)} · ${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${labelOf(locations.get(s.location_id))}`))),
+    hoverCard(b,()=>[el('div',{class:'hc-head'},el('span',{class:`hc-badge duty-${c}`},sessionCode(ctx,s)),el('div',{},el('strong',{},s.type_snapshot.name),el('small',{},`${formatDate(s.start,zone)} · ${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${shiftPlace(ctx,s)}`))),
       ...clashesOf(s,u.pid||undefined,true).map(x=>el('p',{class:'clash-tag'},clashText(x)))]);
     return b;};
   const openSession=(s:Row)=>s.context?(hooks.view||hooks.details)(s):hooks.open?hooks.open(s):hooks.details(s);

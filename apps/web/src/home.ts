@@ -22,6 +22,7 @@ import {canCreateRequest,factWords,requestTitle,requestWhen,requestStageWord,isA
 import {reportAbsence,openAbsenceReplacement,absenceWords,absenceCategoryWord} from './published_changes_api.js';
 import {SUPERSEDED} from './planning_context.js';
 import {actsOn} from './schedule.js';  // D-162: only a rota this reader acts on shows its planner state
+import {sessionPlace} from './schedule_item.js';
 import {UNLINKED_STAFF,unlinkedStaff} from './terms.js';
 import {openAmendment} from './published_amendment.js';
 import {offerRow,offerAlertsAfterReport} from './pwa.js';
@@ -670,13 +671,16 @@ const personChip=(id:string,known:string,p:Row,key:Legend,tip:string,navigate:(p
 // ---- My next duties (Coming up) and the staff hero ----
 const DUTY_LIST_LIMIT=8;
 
+/** Place label for a staff duty on Home (hero, Coming up, Can't make it?): shares sessionPlace with Schedule and ICS. */
+export const dutyPlace=(e:Row)=>sessionPlace(((e.services as Row[])||[]).map(s=>String(s.name||'')),e.location_name?String(e.location_name):'')||String(e.label||'');
+
 /** The person's next duties from one read: staff get the next one as the hero card and up to eight after it as Coming up;
  *  planners get My next duties. No footer status: the hero says it (D-111). */
 function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
   const zone=ctx.me.organisation.timezone;
   const day=(iso:string)=>formatDay(iso,zone);
   const time=(e:Row)=>`${formatTime(e.start,zone)}–${formatTime(e.end,zone)}`;
-  const clinic=(e:Row)=>(e.services as Row[]||[]).map(s=>s.name).join(' + ')||e.location_name||e.label;
+  const place=dutyPlace;
   const hero=staff?el('section',{class:'panel home-hero','aria-labelledby':'home-hero-title'}):null;
   if(hero)hero.hidden=true;
   // Add to calendar sits on the hero when there is one, else beside All.
@@ -684,16 +688,16 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
   const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async()=>{
     const {duties,pairs}=await upcoming(ctx,DUTY_LIST_LIMIT+(staff?1:0),hooks.readDutyCalendar);
     const next=duties[0];
-    if(hero&&next){drawHero(ctx,hooks,hero,next,pairs,day(next.start),formatDutySpan(next.start,next.end,zone,{weekday:true,sameDaySep:' · '}),clinic(next));subscribe.hidden=true;}
+    if(hero&&next){drawHero(ctx,hooks,hero,next,pairs,day(next.start),formatDutySpan(next.start,next.end,zone,{weekday:true,sameDaySep:' · '}),place(next));subscribe.hidden=true;}
     else if(!next)subscribe.hidden=true;  // L18: nothing to add to a calendar yet
     if(list.isConnected)restoreHomeSubscription(hooks.subscription);
     const rest=staff?duties.slice(1):duties,key=legend('Tags');  // Coming up takes the column's height (LIVE-53)
     if(!rest.length)return [emptyLine(staff&&next?'No other duties found.':'You have no duties coming up.',null,'home-none')];
     // SW-05: every duty still ahead has the hero's actions behind its ⋯ (one swap-recipient read for the whole list).
     const offerable=staff?canOffer():null;
-    return [el('ul',{class:'home-duty-list'},...rest.map(e=>el('li',{},el('span',{class:'home-day'},day(e.start)),el('span',{class:'mono muted'},time(e)),
-      el('span',{class:'home-clinic',title:[e.label,e.location_name].filter(Boolean).join(' · ')},clinic(e)),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null,
-      offerable?dutyMenu(ctx,e,clinic(e),offerable):null))),key.root];
+    return [el('ul',{class:'home-duty-list'},...rest.map(e=>{const where=place(e);return el('li',{},el('span',{class:'home-day'},day(e.start)),el('span',{class:'mono muted'},time(e)),
+      el('span',{class:'home-clinic',title:[e.label,where].filter(Boolean).join(' · ')},where),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null,
+      offerable?dutyMenu(ctx,e,where,offerable):null);})),key.root];
   },el('span',{class:'home-links'},subscribe,
     // Staff-only accounts reach Insights (their hours and fairness) from here, not the sidebar.
     staff&&hooks.allowed('insights')?link('My hours',()=>ctx.navigate('insights'),{'aria-label':'My hours & fairness'}):null,

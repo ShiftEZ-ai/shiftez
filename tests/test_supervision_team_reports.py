@@ -59,12 +59,14 @@ def test_each_feed_detail_level_shows_only_its_own_fields_and_never_a_colleague(
                            for field in ('start', 'end'))
     assert (duty['DTSTART'], duty['DTEND']) == expected_times
     assert duty['SUMMARY'] == {'generic': 'Duty', 'event': 'Synthetic duty', 'event_date': 'Synthetic duty'}[detail]
-    assert duty.get('LOCATION') == ('Synthetic room' if detail == 'event_date' else None)
+    assert duty.get('LOCATION') == ('Synthetic clinic · Synthetic room' if detail == 'event_date' else None)
     assert ('role:' in duty['DESCRIPTION']) is (detail == 'event_date')
     assert 'may take up to a day' in duty['DESCRIPTION']
     assert all(name not in feed for name in ('Dr X', 'Other synthetic', 'R1', 'R2', 'Supervisor:'))
     if detail == 'generic':
-        assert 'Synthetic duty' not in feed and 'Synthetic room' not in feed
+        assert 'Synthetic duty' not in feed and 'Synthetic room' not in feed and 'Synthetic clinic' not in feed
+    elif detail == 'event':
+        assert 'Synthetic room' not in feed and 'Synthetic clinic' not in feed
     with pytest.raises(KeyError):
         calendar_feed([(snapshot(), 1, datetime(2026, 10, 1, tzinfo=timezone.utc))], 'a', 'Synthetic feed', detail='everything')
 

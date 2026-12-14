@@ -1039,7 +1039,18 @@ esac
         signal.flush()
         result = subprocess.run(["bash", "-e", "-c", wait], env=env, capture_output=True, text=True, timeout=30)
     args = (tmp_path / "run-args").read_text().splitlines()
-    assert args[:4] == ["run", "--detach", "--name", env["CI_POSTGRES_NAME"]] and args[-1] == env["CI_POSTGRES_IMAGE"]
+    expected_pg_flags = [
+        "-c", "fsync=off",
+        "-c", "synchronous_commit=off",
+        "-c", "full_page_writes=off",
+        "-c", "random_page_cost=1.1",
+        "-c", "checkpoint_timeout=1h",
+        "-c", "max_wal_size=1GB",
+    ]
+    image_index = args.index(env["CI_POSTGRES_IMAGE"])
+    assert args[:4] == ["run", "--detach", "--name", env["CI_POSTGRES_NAME"]]
+    assert args[image_index + 1:] == expected_pg_flags
+    assert args[args.index("--tmpfs") + 1] == "/var/lib/postgresql/data"
     assert "--pull=never" in args
     assert args[args.index("--label") + 1] == env["CI_POSTGRES_LABEL"]
     assert "127.0.0.1::5432/tcp" in args
@@ -1055,6 +1066,15 @@ esac
             "CI_POSTGRES_CONTAINER=synthetic-container",
             f"TEST_POSTGRES_URL=postgresql+psycopg://{credentials}@127.0.0.1:54321/{env['POSTGRES_DB']}",
         ]
+
+
+def test_shard_postgres_records_fsync_in_both_setup_probes():
+    _, _, _, check = shard_postgres_steps()
+    probes = check["run"].split("\nPY\n")
+    assert len(probes) >= 3
+    for probe in probes[:2]:
+        assert "SHOW fsync" in probe
+        assert "evidence['postgres_fsync']" in probe
 
 
 @pytest.mark.parametrize("failure, expected_status", [("bundle", "0"), ("readiness", "137")])

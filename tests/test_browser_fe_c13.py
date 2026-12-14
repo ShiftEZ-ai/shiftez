@@ -21,14 +21,17 @@ def test_a_doctors_coming_up_keeps_each_clinic_on_one_line(browser, live_server,
     """SW3-C-14: on a desktop Home, Coming up was a 340 px column where every clinic name wrapped to two or three lines
     beside a mostly empty main column."""
     my_duties(h)
-    clinic = next(s['name'] for s in h.get('coordinator', '/api/catalogues')['services'] if s['id'] == h.seed['services'][0])
+    catalogues = h.get('coordinator', '/api/catalogues')
+    clinic = next(s['name'] for s in catalogues['services'] if s['id'] == h.seed['services'][0])
+    location = next(l['name'] for l in catalogues['locations'] if l['id'] == h.seed['locations'][0])
+    place = f'{clinic} · {location}'
     context, page = sign_in(browser, live_server, 'staff', viewport, color_scheme=scheme)
     try:
         navigate(page, 'home')
         clinics = page.locator('.home-duty-list .home-clinic')
         expect(clinics.first).to_be_visible()
         assert clinics.count() >= 2
-        expect(clinics).to_have_text([clinic] * clinics.count())
+        expect(clinics).to_have_text([place] * clinics.count())
         if viewport['width'] >= 500:
             assert clinics.evaluate_all(f'ns => ns.map({LINES})') == [1] * clinics.count()
         else:

@@ -441,7 +441,11 @@ class DefaultBranchTests(unittest.TestCase):
         self.assertEqual(push["if"], passed)
         self.assertEqual(push["env"]["IMAGE_ID"], "${{ steps.scan.outputs.image-id }}")
         self.assertEqual(public_push["if"], passed)
-        self.assertEqual(scan["env"], {"COMMIT": "${{ github.sha }}"})
+        self.assertEqual(scan["env"], {
+            "COMMIT": "${{ github.sha }}",
+            "DEFAULT_BRANCH": "${{ github.event.repository.default_branch }}",
+            "DEBIAN_SECURITY_REFRESH": "${{ steps.cache-date.outputs.utc_date }}",
+        })
         self.assertEqual(public_push["env"], {
             "IMAGE": "${{ steps.scan.outputs.public-image }}", "TAG": "${{ steps.scan.outputs.public-tag }}",
             "IMAGE_ID": "${{ steps.scan.outputs.image-id }}",
@@ -1103,6 +1107,116 @@ docker() {
                 f"image-id={image_id}", "public-image=ghcr.io/owner/repo-public", "public-tag=dev-000000000000",
             ]
             assert trace.read_text().splitlines() == ["loaded"]
+
+
+def test_image_build_uses_read_only_cache_on_pr_and_writes_only_on_main_push(tmp_path):
+    repo = DefaultBranchTests.REPO
+    dockerfile = (repo / "infra/Dockerfile").read_text(encoding="utf-8")
+    arg_pos = dockerfile.index("ARG DEBIAN_SECURITY_REFRESH=0\n")
+    apt_pos = dockerfile.index("apt-get upgrade")
+    assert arg_pos < apt_pos
+    refresh_block = dockerfile[arg_pos:apt_pos]
+    assert ': "${DEBIAN_SECURITY_REFRESH}"' in refresh_block
+
+    doc = yaml.load((repo / ".github/workflows/image.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    publish = doc["jobs"]["publish"]
+    steps = publish["steps"]
+    date_index = next(i for i, step in enumerate(steps) if step.get("id") == "cache-date")
+    cache_index = next(i for i, step in enumerate(steps) if step.get("id") == "buildx-cache")
+    scan_index = next(i for i, step in enumerate(steps) if step.get("id") == "scan")
+    assert date_index < cache_index < scan_index
+    assert "date -u +%Y-%m-%d" in steps[date_index]["run"]
+    cache_step = steps[cache_index]
+    assert re.fullmatch(r"actions/cache@[0-9a-f]{40}", cache_step["uses"])
+    assert cache_step["with"]["path"] == "${{ runner.temp }}/buildx-cache"
+    assert cache_step["with"]["key"] == (
+        "image-buildx-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-date.outputs.utc_date }}-"
+        "${{ hashFiles('infra/Dockerfile', 'package.json', 'package-lock.json', 'requirements/postgres.lock') }}"
+    )
+    assert cache_step["with"]["restore-keys"].strip() == "image-buildx-v1-${{ runner.os }}-${{ runner.arch }}-"
+
+    scan_step = steps[scan_index]
+    assert scan_step["env"]["DEFAULT_BRANCH"] == "${{ github.event.repository.default_branch }}"
+    assert scan_step["env"]["DEBIAN_SECURITY_REFRESH"] == "${{ steps.cache-date.outputs.utc_date }}"
+    scan_run = scan_step["run"]
+    assert '"$DEFAULT_BRANCH"' in scan_run
+    assert '== main' not in scan_run
+    stubs = """
+git() { :; }
+python3() { return "${SCAN_STATUS:-0}"; }
+docker() {
+  case "$1/$2" in
+    buildx/imagetools) printf '{}' ;;
+    buildx/create) : ;;
+    buildx/build)
+      shift 2
+      printf '%s\\n' "$@" > "$ARGS_FILE"
+      while (( $# )); do
+        case "$1" in
+          --iidfile) printf 'sha256:%064d' 0 > "$2"; shift ;;
+          --cache-to)
+            dest="${2#*dest=}"
+            dest="${dest%%,*}"
+            mkdir -p "$dest"
+            printf 'fresh' > "$dest/index.json"
+            shift
+            ;;
+        esac
+        shift
+      done
+      ;;
+    image/load) : ;;
+    *) return 90 ;;
+  esac
+}
+"""
+    for case_name, event_name, ref_type, ref_name, default_branch, warm, scan_status, expect_from, expect_to, expect_fresh in (
+        ("pr_warm_read_only", "pull_request", "branch", "feature", "main", True, 0, True, False, False),
+        ("main_push_warm", "push", "branch", "main", "main", True, 0, True, True, True),
+        ("custom_default_branch_push", "push", "branch", "trunk", "trunk", True, 0, True, True, True),
+        ("empty_default_branch_refused", "push", "branch", "main", "", True, 0, True, False, False),
+        ("main_push_cold", "push", "branch", "main", "main", False, 0, False, True, True),
+        ("main_push_scan_fail", "push", "branch", "main", "main", True, 1, True, True, False),
+        ("other_branch_push", "push", "branch", "release/v0.1.2", "main", True, 0, True, False, False),
+    ):
+        case_dir = tmp_path / case_name
+        case_dir.mkdir()
+        cache_dir = case_dir / "buildx-cache"
+        if warm:
+            cache_dir.mkdir()
+            (cache_dir / "index.json").write_text("warm", encoding="utf-8")
+        args_file = case_dir / "buildx-args"
+        gh_out = case_dir / "github-output"
+        gh_out.write_text("", encoding="utf-8")
+        env = {
+            **os.environ,
+            "RUNNER_TEMP": case_dir.as_posix(),
+            "GITHUB_OUTPUT": gh_out.as_posix(),
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GITHUB_SERVER_URL": "https://github.com",
+            "GITHUB_EVENT_NAME": event_name,
+            "GITHUB_REF_TYPE": ref_type,
+            "GITHUB_REF_NAME": ref_name,
+            "DEFAULT_BRANCH": default_branch,
+            "DEBIAN_SECURITY_REFRESH": "2026-12-14",
+            "COMMIT": "0" * 40,
+            "ARGS_FILE": args_file.as_posix(),
+            "SCAN_STATUS": str(scan_status),
+        }
+        result = subprocess.run([SHELL, "-c", stubs + scan_run], env=env, cwd=repo, capture_output=True, text=True, timeout=30)
+        assert result.returncode == scan_status, f"{case_name}: {result.stderr}"
+        args = args_file.read_text(encoding="utf-8").splitlines()
+        assert ("--cache-from" in args) is expect_from, case_name
+        assert ("--cache-to" in args) is expect_to, case_name
+        assert "DEBIAN_SECURITY_REFRESH=2026-12-14" in args, case_name
+        if expect_from:
+            assert f"type=local,src={cache_dir.as_posix()}" in args, case_name
+        if expect_to:
+            assert f"type=local,dest={(case_dir / 'buildx-cache-new').as_posix()},mode=max" in args, case_name
+        if expect_fresh:
+            assert (cache_dir / "index.json").read_text(encoding="utf-8") == "fresh", case_name
+        elif warm:
+            assert (cache_dir / "index.json").read_text(encoding="utf-8") == "warm", case_name
 
 
 def test_public_image_scan_verifies_upstream_content_and_scans_the_rest(tmp_path, capsys):

@@ -30,10 +30,23 @@ jobs:
         persist-credentials: false
         submodules: false
         lfs: false
+    - name: Compute UTC date for BuildKit cache
+      id: cache-date
+      run: echo "utc_date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+    - name: BuildKit layer cache
+      id: buildx-cache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: ${{ runner.temp }}/buildx-cache
+        key: image-buildx-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-date.outputs.utc_date }}-${{ hashFiles('infra/Dockerfile', 'package.json', 'package-lock.json', 'requirements/postgres.lock') }}
+        restore-keys: |
+          image-buildx-v1-${{ runner.os }}-${{ runner.arch }}-
     - name: Build and scan the image
       id: scan
       env:
         COMMIT: ${{ github.sha }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        DEBIAN_SECURITY_REFRESH: ${{ steps.cache-date.outputs.utc_date }}
       run: |
         set -euo pipefail
         base=$(sed -n 's/^ARG PYTHON_IMAGE=//p' infra/Dockerfile)
@@ -42,16 +55,34 @@ jobs:
         docker buildx imagetools inspect --format '{{json (index .Image "linux/amd64")}}' "$base" > "$base_config"
         archive="$RUNNER_TEMP/image.tar"
         iid="$RUNNER_TEMP/image-id"
+        cache_dir="$RUNNER_TEMP/buildx-cache"
+        cache_new="$RUNNER_TEMP/buildx-cache-new"
+        cache_args=()
+        if [[ -f "$cache_dir/index.json" ]]; then
+          cache_args+=(--cache-from "type=local,src=$cache_dir")
+        fi
+        write_cache=0
+        if [[ "${GITHUB_EVENT_NAME:-}" == push && "${GITHUB_REF_TYPE:-}" == branch && -n "${DEFAULT_BRANCH:-}" && "${GITHUB_REF_NAME:-}" == "$DEFAULT_BRANCH" ]]; then
+          write_cache=1
+          rm -rf "$cache_new"
+          cache_args+=(--cache-to "type=local,dest=$cache_new,mode=max")
+        fi
         docker buildx create --use --name publish >/dev/null
         docker buildx build --file infra/Dockerfile --platform linux/amd64 --provenance=false \
+          "${cache_args[@]}" \
           --output "type=docker,dest=$archive" --iidfile "$iid" \
           --build-arg PUBLIC_IMAGE=1 \
+          --build-arg DEBIAN_SECURITY_REFRESH="${DEBIAN_SECURITY_REFRESH:-}" \
           --build-arg ROTA_BUILD_COMMIT="$COMMIT" \
           --build-arg ROTA_BUILD_DATE="$(git log -1 --format=%cI "$COMMIT")" \
           --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
           --label org.opencontainers.image.revision="$COMMIT" .
         image_id=$(cat "$iid")
         python3 scripts/scan_public_image.py "$archive" "$base_config" "$image_id"
+        if (( write_cache )) && [[ -d "$cache_new" ]]; then
+          rm -rf "$cache_dir"
+          mv "$cache_new" "$cache_dir"
+        fi
         docker image load --quiet --input "$archive"
         echo "image-id=$image_id" >> "$GITHUB_OUTPUT"
         echo "public-image=ghcr.io/${GITHUB_REPOSITORY,,}-public" >> "$GITHUB_OUTPUT"

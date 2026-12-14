@@ -1,5 +1,4 @@
 """Database adapter for the domain's current people facts; no stored values are changed."""
-from unicodedata import normalize
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, or_, select
@@ -58,17 +57,17 @@ def shared_people_matches(actor, day, *name_filters):
 
 
 def picker_people(db, actor, organisation, day, *, search, offset, limit):
-    from .search import contains_literal, display_name_words, search_name_key
+    from .search import contains_literal, picker_search_ready, picker_search_terms, search_name_key
 
     P = m.Person
-    words = display_name_words(search)
+    terms = picker_search_terms(search)
     sharing = organisation.share_people_between_departments
-    if words:
-        # A repeated word adds no letters: "a A" is one character of a name, below the two the search needs.
-        if not sharing or sum(map(len, {normalize('NFC', word.lower()) for word in words})) < 2:
+    if terms:
+        # Count unique normalized letter/digit tokens so repeated or punctuated single-char queries stay empty.
+        if not sharing or not picker_search_ready(terms):
             return {'people': [], 'sharing': sharing, 'has_more': False}
         name_key = search_name_key(P.display_name)
-        choices = shared_people_matches(actor, day, *(contains_literal(name_key, search_name_key(word)) for word in words))
+        choices = shared_people_matches(actor, day, *(contains_literal(name_key, search_name_key(term)) for term in terms))
     else:
         choices = select(P.id, P.display_name.label('name')).where(*department_people_on(actor, day))
     columns = choices.selected_columns

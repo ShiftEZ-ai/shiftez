@@ -1,7 +1,7 @@
 """Literal text and explicit record references; never clinical applicability or graph traversal."""
 import json
 import re
-from unicodedata import normalize
+from unicodedata import category, normalize
 
 from sqlalchemy import Boolean, String, false, func, literal, or_, select, true
 from sqlalchemy.ext.compiler import compiles
@@ -37,6 +37,34 @@ _DISPLAY_SPACES = re.compile(
 
 def display_name_words(value):
     return [word for word in _DISPLAY_SPACES.split(normalize('NFC', value)) if word]
+
+
+def picker_search_terms(value):
+    """Unique canonical search words in order, matching search_name_key."""
+    return tuple(dict.fromkeys(normalize('NFC', word.lower()) for word in display_name_words(value)))
+
+
+def _minimum_search_tokens(terms):
+    tokens = set()
+    for term in terms:
+        current = []
+        for ch in term:
+            kind = category(ch)[0]
+            if kind == 'M':
+                continue
+            if kind in ('L', 'N'):
+                current.append(ch)
+            elif current:
+                tokens.add(''.join(current))
+                current = []
+        if current:
+            tokens.add(''.join(current))
+    return tokens
+
+
+def picker_search_ready(terms):
+    """Require at least two characters across unique normalized letter/digit tokens."""
+    return sum(map(len, _minimum_search_tokens(terms))) >= 2
 
 
 def _display_name_key(value):

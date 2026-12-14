@@ -126,7 +126,7 @@ import {reloadFor,justUpdated,serverBuild,noticeServerBuild,staleHooks,updateAft
 import {schedulingGroupsPage,NO_ROTA_COORDINATORS} from './scheduling_groups.js';
 import {planningOf,groupRow,type PlanningContext,type GroupState} from './groups_view.js';
 import {DRAFT_GROUPS,draftGroup,draftGlyph,draftHint,editableDraft,sandboxPill,rotaFor,newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel} from './drafts.js';
-import {lifecycleItem,lifecycleOf,archivedLine,archivedRotas,restoreRota} from './rota_lifecycle.js';
+import {lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,restoreRota} from './rota_lifecycle.js';
 import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,aboutOf,effectOf,createLabel,addressOf,kindAt,isSettings} from './config_kinds.js';
 import {TERMS,PARTICIPATION,onlyRotaCoordinator,unlinkedStaff} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
@@ -2166,16 +2166,19 @@ const captureConfigNavScroll=(scope:Element|null)=>{const nav=scope?.querySelect
 /** Keep the active Configuration/Programmes section visible inside .config-nav (desktop vertical rail and phone
  *  horizontal strip) without scrolling the outer window. */
 function revealConfigNav(scope:ParentNode|null,keepScroll=false){
-  const nav=scope?.querySelector<HTMLElement>('.config-nav');if(!nav)return;
+  const nav=scope instanceof HTMLElement&&scope.matches('.config-nav')?scope:scope?.querySelector<HTMLElement>('.config-nav');
+  if(!nav||!nav.isConnected)return;
   if(keepScroll&&configNavScroll){nav.scrollTop=configNavScroll.top;nav.scrollLeft=configNavScroll.left;}
   const a=nav.querySelector<HTMLElement>('[aria-current="page"],.active');if(!a)return;
-  const nr=nav.getBoundingClientRect(),ar=a.getBoundingClientRect(),pad=8;
-  if(nav.scrollWidth>nav.clientWidth+1&&(ar.left<nr.left+pad||ar.right>nr.right-pad)){
-    const target=nav.scrollLeft+(ar.left-nr.left)-(nav.clientWidth-ar.width)/2;
+  const nr=nav.getBoundingClientRect(),ar=a.getBoundingClientRect();
+  const left=nr.left+nav.clientLeft,right=left+nav.clientWidth,padX=nav.clientWidth>ar.width+16?8:0;
+  if(nav.scrollWidth>nav.clientWidth+1&&(ar.left<left+padX||ar.right>right-padX)){
+    const target=nav.scrollLeft+(ar.left-left)-(nav.clientWidth-ar.width)/2;
     nav.scrollLeft=Math.max(0,Math.min(nav.scrollWidth-nav.clientWidth,target));
   }
-  if(nav.scrollHeight>nav.clientHeight+1&&(ar.top<nr.top+pad||ar.bottom>nr.bottom-pad)){
-    const target=nav.scrollTop+(ar.top-nr.top)-(nav.clientHeight-ar.height)/2;
+  const top=nr.top+nav.clientTop,bottom=top+nav.clientHeight,padY=nav.clientHeight>ar.height+16?8:0;
+  if(nav.scrollHeight>nav.clientHeight+1&&(ar.top<top+padY||ar.bottom>bottom-padY)){
+    const target=nav.scrollTop+(ar.top-top)-(nav.clientHeight-ar.height)/2;
     nav.scrollTop=Math.max(0,Math.min(nav.scrollHeight-nav.clientHeight,target));
   }
 }
@@ -2300,6 +2303,8 @@ async function drawPage(live=false,readsBefore?:number){
       if(focused&&focused!==document.body&&focused.isConnected&&document.activeElement===document.body){focused.focus({preventScroll:true});if(caret&&caret[0]!==null&&caret[1]!==null&&(focused instanceof HTMLInputElement||focused instanceof HTMLTextAreaElement))try{focused.setSelectionRange(caret[0],caret[1]);}catch{/* a type without a caret */}}
       restoreTableScroll(main);restoreRulesScroll(main);revealConfigNav(main,true);
     }
+    const keptView=main.querySelector('#schedule-view');
+    if(keptView&&!keptView.hasAttribute('data-whole-loading'))keptView.removeAttribute('aria-busy');
     main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');
   };
   if(keep)main.removeAttribute('data-loaded-view');else{if(keptBanner)main.prepend(keptBanner);if(keptFailed)main.prepend(keptFailed);main.append(body);if(previous.length){body.append(...previous.filter(n=>n!==keptBanner&&n!==keptFailed));
@@ -2373,6 +2378,7 @@ async function drawPage(live=false,readsBefore?:number){
       liftHeader(content);liftFooterStatus(content);
       // The jobs may have been read while this page was still being built (markProposal then saw the previous footer).
       const shownDraft=view==='schedule'&&!schedSubPage()?scheduleCache.drafts.get(workspaceId)||plannerMemo?.window:undefined;if(shownDraft)markProposal(shownDraft);
+      if(!changedPage&&main.querySelector('.config-nav'))captureConfigNavScroll(main);
       const rehover=keepHover();body.inert=false;body.replaceChildren(content);if(shown)reveal(content);if(keep){const scroll=plannerScroll();keepFocus(main,()=>main.replaceChildren(body));scroll();}
       const feedSlot=view==='insights'?content.querySelector('[data-calendar-subscription]'):null;
       if(view==='home'||feedSlot&&me.person_id){
@@ -2698,6 +2704,7 @@ function clearSettledCheck(id:string,revision:number){
   if(checkCancelled.startsWith(prefix))checkCancelled='';
   if(checkUnstarted.startsWith(prefix))checkUnstarted='';
   if(checkStop?.rota===id&&(checkStop.revision<revision||!checkStop.refused&&!checkStop.explicit&&checkStop.revision===revision))checkStop=null;
+  if(fixCache.get(id)?.list.summary.checking)fixCache.delete(id);
   if(jobsOf(confirmedJobs(id)).some(j=>j.kind==='validation'&&['queued','running'].includes(j.status)))lastJobs=null;
 }
 /** The one automatic fallback (rule_check_api.ts checkTakeover). `checkTaken`: the jobs and rota versions already taken
@@ -2764,7 +2771,7 @@ const waitCheck=async(job:Row,key:string)=>{const id=String(job.id),last=checkGo
   if(checkOwn?.id===id)await checkOwn.done.catch(e=>{if(autoCheckKey===key)checkUnstarted=key;throw e;});
   return null;};
 const stopJob=(id:string)=>command('job.cancel',{reason:'Cancelled the rota check'},id).catch(e=>{if(!sessionChanged(e))reportError(e);});
-const cancelCheck=()=>{checkCancelled=autoCheckKey;autoChecking=false;if(checkJob?.key===autoCheckKey)void stopJob(checkJob.id);void redraw();};
+const cancelCheck=()=>{checkCancelled=autoCheckKey;autoChecking=false;const rotaId=autoCheckKey.split(':')[0];if(rotaId&&fixCache.get(rotaId)?.list.summary.checking)fixCache.delete(rotaId);if(checkJob?.key===autoCheckKey)void stopJob(checkJob.id);void redraw();};
 const DONE_JOB=['succeeded','failed','cancelled','applied','discarded'];
 /** The footer's "Checking the rota · m:ss" (B7, D76), alone on a first check and beside the kept counts on a re-check.
  *  Its Cancel is there only while the check is a job the server can stop (rule_check_api.ts checkCancellable): hidden
@@ -2866,10 +2873,12 @@ async function runManualCheck(w:Row,buttonEl?:HTMLButtonElement):Promise<void>{
     const v=(plannerRota?.id===id?plannerRota.validation:null)||reply?.validation||reply?.workspace?.validation||scheduleCache.drafts.get(id)?.workspace.validation||null;
     notify(v?(v.error_count?`Checked: ${v.error_count} must fix, ${v.warning_count} could improve.`:'Checked: nothing must be fixed.'):'Checked.',v?.error_count?'warning':'success');
   }catch(e){
+    reportError(e);
+  }finally{
+    if(manualCheckRota===id)manualCheckRota='';
     if(buttonEl&&alive(buttonEl)){buttonEl.disabled=false;buttonEl.removeAttribute('aria-busy');if(labelEl)labelEl.textContent=prevLabel||TERMS.needsCheck;}
     for(const b of gateBtns)if(alive(b)){b.disabled=false;b.removeAttribute('aria-busy');}
-    reportError(e);
-  }finally{if(manualCheckRota===id)manualCheckRota='';}
+  }
 }
 /** The ONE Fix list gate check-status model shared by the Schedule Fix panel (`drawFixPanel`) and the Fix list page
  *  (`fixPage`), backed by `summaryGateCheck` and wired to `runManualCheck` for draft coordinators only. */
@@ -2958,6 +2967,7 @@ function autoCheck(data:WorkspaceData,existing?:Row){
     if(patched){scheduleCache.drafts.set(w.id,patched);forgetWholeRead(w.id);}
     else if(checkViewDraft()===w.id)forgetSchedule();
     else{scheduleCache.drafts.delete(w.id);forgetWholeRead(w.id);}
+    if(fixCache.get(w.id)?.list.summary.checking)fixCache.delete(w.id);
     // Either way, never join a read begun before the check landed (kept replies are marked outdated above).
     readAfresh();
     if(checkViewDraft()!==w.id)return;
@@ -3619,7 +3629,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       ()=>notify(`${WAIT_WORDS.slow} the review…`,'info'));
     const approveButton=():HTMLButtonElement=>{const b=button(approveLabel,openApproval,'primary keep-label'),run=reviewRuns.get(w.id);if(!run)return b;
       notYet(b,approveWords).classList.add('is-busy');b.setAttribute('aria-busy','true');b.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),approveWords);
-      void run.then(()=>{if(!b.isConnected)return;const why=b.getAttribute('aria-describedby');b.replaceWith(approveButton());if(why)document.getElementById(why)?.remove();});return b;};
+      const restore=()=>{if(!b.isConnected)return;const why=b.getAttribute('aria-describedby');b.replaceWith(approveButton());if(why)document.getElementById(why)?.remove();};
+      void run.then(restore,restore);return b;};
     // D25 (maintenance): Home's "Rota to review" (?approve=<rota>) opens the review at once, on a phone too; asked once.
     if(routeQuery.get('approve')===w.id){routeQuery.delete('approve');writeAddress(routeHash(view,routeParts,routeQuery));
       if(canDecide)void openApproval();}
@@ -3709,14 +3720,16 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const kind=footerCheck({stalled,checking:!!checking,provisional:!!provisional,checked:!!w.validation,counts:!!fixSum,current:fresh,
       partial:unproven,jobsRead:!!heldJobs,ended:!!unfinished||cancelled,whole:!!draftData,draft});  // a window knows its freshness
     const health=(s:FixSummary)=>fixHealth(w.id,s,data,w,readyStep(w,reviewData),windowDraft?replay=>loadWhole(null,replay):undefined,draftData);
-    const withWords=(words:string)=>fixSum?(p=>(p.append(el('span',{class:'muted fix-checking'},el('span',{class:'spinner','aria-hidden':'true'}),words)),p))(health({...fixSum,checking:true}))
+    const activeSummary=(status?:string):FixSummary=>({...fixSum!,checking:true,stale:false,...(status?{check_status:status}:{})}) as FixSummary;
+    const idleSummary=(stale=false):FixSummary=>({...fixSum!,checking:false,stale}) as FixSummary;
+    const withWords=(words:string,status:string)=>fixSum?(p=>(p.append(el('span',{class:'muted fix-checking'},el('span',{class:'spinner','aria-hidden':'true'}),words)),p))(health(activeSummary(status)))
       :el('span',{class:'health-pill neutral'},icon('clock'),words);
-    rotaHealth=w.archived_at||outdated||footerIsPublished(w)?null:reading?wholeBusy=el('span',{class:'health-pill neutral'},el('span',{class:'spinner','aria-hidden':'true'}),WHOLE_LOADING):kind==='stalled'?(fixSum?staleHealth(health({...fixSum,stale:true} as FixSummary),validate):validate)
-      :kind==='checking'?(fixSum?(p=>(p.append(longCheck()),p))(health({...fixSum,checking:true})):longCheck())
-      :kind==='provisional'?withWords(checkingWords(provisional!.status)):kind==='waiting'?withWords(waitingWord('queued'))
-      :kind==='not-checked'?el('span',{class:'health-pill neutral'},icon('clock'),TERMS.notChecked):kind==='counts'?health(fixSum!)
+    rotaHealth=w.archived_at||outdated||footerIsPublished(w)?null:reading?wholeBusy=el('span',{class:'health-pill neutral'},el('span',{class:'spinner','aria-hidden':'true'}),WHOLE_LOADING):kind==='stalled'?(fixSum?staleHealth(health(idleSummary(true)),validate):validate)
+      :kind==='checking'?(fixSum?(p=>(p.append(longCheck()),p))(health(activeSummary(checkJob?.status??(checkSync?'running':'queued')))):longCheck())
+      :kind==='provisional'?withWords(checkingWords(provisional!.status),String(provisional!.status)):kind==='waiting'?withWords(waitingWord('queued'),'queued')
+      :kind==='not-checked'?el('span',{class:'health-pill neutral'},icon('clock'),TERMS.notChecked):kind==='counts'?health(idleSummary())
       :kind==='checked'?el('span',{class:'health-pill neutral'},icon('check'),TERMS.checked)
-      :kind==='stale'?staleHealth(health({...fixSum!,stale:true} as FixSummary),validate):kind==='check-now'?validate
+      :kind==='stale'?staleHealth(health(idleSummary(true)),validate):kind==='check-now'?validate
       :el('span',{class:'health-pill warn','data-tip':'The rota or its rules changed since the last check.'},icon('clock'),TERMS.needsCheck);
     // #1436: a draft's Submit and Merge into rota… (data-step; Approve and Publish keep the stale-input path) wait while the latest revision has no
     // complete check: held in place (D59 notYet), the reason beside them. A check under way "Waits for the rota check ·
@@ -3762,7 +3775,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
           ...publishedTools(free,false)),
         // Archive or Delete draft comes last on its own: the rota's own read (whole or compact) names it in
         // allowed_actions, so a rota past the list's first page has it too (rota_lifecycle.ts).
-        ...((life=>life?[el('hr',{class:'menu-sep'}),life]:[])(w.archived_at?null:lifecycleItem(w,item,()=>{workspaceId='';return refresh();})))));
+        ...((life=>life.length?[el('hr',{class:'menu-sep'}),...life]:[])(lifecycleItems(w,item,()=>{workspaceId='';return refresh();},false,w.archived_at?['workspace.restore']:[])))));
     },{label:'Rota tools',placement:'below-end',key:'rota-tools:'+w.id}),{class:'bare','aria-haspopup':'menu'});
     // A live update or check redraws the page: an open Rota tools menu stays open on the new button.
     queueMicrotask(()=>adoptPopover('rota-tools:'+w.id,tools!));
@@ -5538,11 +5551,12 @@ async function drawFixPanel(force=false){
         const h:FixHooks={...fixHooks(id,d),...fixFocusHooks(id,d,now,paint,true),check:gateCheck};
         // An issue list's Open all: exactly its causes, said with how many of the rota's, and Show all.
         const only=fixFocus?.rota===id&&fixFocus.only?new Set(fixFocus.only):null,shown=only?{...now,causes:now.causes.filter(c=>only.has(c.id))}:now;
+        const gateBusy=gateCheck?.kind==='waiting'||gateCheck?.kind==='running';
         body.replaceChildren(...(only?[el('p',{class:'fix-only'},`Showing ${shown.causes.length} of ${now.causes.length}`,
             button('Show all',()=>{if(fixFocus)fixFocus.only=undefined;paint();},'link-button'))]:[]),
-          ...fixPanelNodes({...shown,summary:{...now.summary,...(autoChecking&&workspaceId===id?{checking:!checkStalled(),checking_words:checkSaid(),checking_since:checkStarted}:{})}},h,readyStep(d?.workspace,d)));
+          ...fixPanelNodes({...shown,summary:{...now.summary,...(autoChecking&&workspaceId===id?{checking:!checkStalled(),checking_words:checkSaid(),checking_since:checkStarted}:{checking:gateBusy})}},h,readyStep(d?.workspace,d)));
         // #1436: the list is busy while its check runs (its gate's clock ticks unannounced); its end is said once.
-        if(autoChecking&&workspaceId===id&&!checkStalled()){body.setAttribute('aria-busy','true');startTick();}else body.removeAttribute('aria-busy');
+        if(gateBusy){body.setAttribute('aria-busy','true');startTick();}else body.removeAttribute('aria-busy');
         ringCause(focusedCause(now,d));keep(body);};
       paint();}});}
   finally{fixRefreshing=false;}
@@ -5716,7 +5730,7 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
   const checkSummary=(summary:FixSummary):FixSummary=>{const stop=data&&!data.workspace.validation_current?checkStopFor(data.workspace):null;
     if(stop)return {...summary,checking:false,check_stop:{lead:stop.lead,cause:stop.cause,tryAgain:stop.refused?undefined:checkAgain}};
     const running=autoChecking&&autoCheckKey.startsWith(id+':')&&!checkStalled();
-    if(running){startTick();return {...summary,checking:true,checking_words:checkSaid(),checking_since:checkStarted};}
+    if(running){startTick();return {...summary,checking:true,stale:false,check_status:checkJob?.status??(checkSync?'running':'queued'),checking_words:checkSaid(),checking_since:checkStarted} as FixSummary;}
     return summary;};
   const list=await fixListPage(column,id,Object.assign(pageHooks,{read:()=>fixListFor(id,data),checkSummary,step:readyStep(data?.workspace,data),shareable:permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN),planning:(p=>{if(!p)return null;const g=scopedGroup(id,p);return {...p,group_id:g?.group_id??null,group_version_id:g?.group_version_id??(g?p.group_version_id:null)};})(planningOf(data)),
     checks:()=>navigate(routeHash('schedule',['issues'],{draft:id,view:'checks'}).slice(1)),
@@ -5726,7 +5740,8 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
   if(mySerial!==renderSerial)return;
   if(data)commitPlannerBar(mySerial,()=>swapPlannerBar(fixBar(data,openAuto),target));
   const pageGate=rotaFixGateCheck(id,scheduleCache.drafts.get(id)||data,list.summary);
-  const summary=checkSummary({...list.summary,checking:pageGate.kind==='waiting'||pageGate.kind==='running'}),health=fixHealth(id,summary,data),retry=summary.check_stop?.tryAgain;
+  const pageActive=pageGate.kind==='waiting'||pageGate.kind==='running';
+  const summary=checkSummary({...list.summary,checking:pageActive,...(pageActive?{stale:false,check_status:pageGate.kind==='waiting'?'queued':'running'}:{})} as FixSummary),health=fixHealth(id,summary,data),retry=summary.check_stop?.tryAgain;
   target.append(footerStatus(retry?staleHealth(health,button(CHECK_AGAIN,retry,'secondary small')):health));
   // A mandatory shortfall can prevent submission. The approver can still inspect the closes on the Fix list.
   if(permits(CAPABILITY.APPROVER)&&((!data&&closureReadError)||data?.workspace.status==='draft')){
@@ -6746,8 +6761,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   const nav=el('nav',{class:'tabs config-nav','aria-label':grouped?'Configuration sections':'Sections'},...(grouped?CONFIG_GROUPS.filter(([,list])=>list.some(k=>kinds.includes(k))).map(([label,list])=>el('div',{class:'config-group'},el('span',{class:'config-group-label'},label),...list.filter(k=>kinds.includes(k)).map(navButton))):kinds.map(navButton)));
   target.append(el('div',{class:'config-layout'},nav,pane));
   if(kinds.includes('setup'))syncSetupProgress();
-  // Phones show the sections as one sideways strip: bring the current one into view.
-  requestAnimationFrame(()=>{const a=nav.querySelector<HTMLElement>('.active');if(a&&nav.scrollWidth>nav.clientWidth)nav.scrollLeft=a.offsetLeft-(nav.clientWidth-a.offsetWidth)/2;});
+  observeSize(nav,()=>revealConfigNav(nav));
   target=pane;
   // A section that fails to read says so inside its pane: the nav stays usable (C-22).
   try{await drawSection();}
@@ -10097,6 +10111,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   const failed=(e:unknown)=>{if(sessionChanged(e)||!panel.isConnected)return;
     // Nothing shown yet: the panel's wait ends in the failure, with Retry, never in a skeleton left loading (DL-045).
     if(!known&&!st().step){body.replaceChildren(readFailed('auto-schedule',e,()=>{drawStep();void load().catch(failed);}));return;}
+    feedback.inert=history.inert=false;feedback.removeAttribute('aria-busy');
     feedback.querySelector('.auto-paused')?.remove();
     // A refresh failure keeps the panel's last state, including a run still in progress; a failed START takes the
     // separate "The run didn't start" path in queue() and never reaches this note.

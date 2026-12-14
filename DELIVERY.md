@@ -122,9 +122,15 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   and unit tests selected from the verified diff. A `full-ci` label,
   changes to CI or test controls and tool configuration, dependency locks, generated inputs, shared fixtures or
   unresolved ownership select the full Unit inventory. The label applies when a new PR run starts.
-  Checks prints one `PR unit selection: FULL (...)` line per cause. When `main` moved past the PR base in ways that
-  can change ownership, the trusted selector reads ownership from the verified base tree instead. A TypeScript
-  source with no direct test owner selects the unit tests that read a compiled bundle importing it.
+  Every plan reads the shard weights (`ci/hosted-durations.json`) from `main`, so a default-branch PR that only
+  changes the weights selects unit tests that name the weights file or a CI helper module. Every dependency lock
+  change selects the full Unit inventory on default and release branches because the application source identity
+  hashes the locks.
+  Checks prints one `PR unit selection: FULL (...)` line per cause, and the plan records each cause's rule and
+  changed paths in `full_unit_causes`, including on release branches, on the initial bootstrap PR and when
+  required tests and multiple inputs fill the inventory. When `main` moved past the PR base in ways that can change
+  ownership, the trusted selector reads ownership from the verified base tree instead. A TypeScript source with no
+  direct test owner selects the unit tests that read a compiled bundle importing it.
   Python changes under `tests/` select `tests/test_shard_features.py` to check setup requirements across the
   candidate's entire Unit inventory.
   A verified removal-only change to `tests/quarantine.json` selects the Unit files containing the removed nodes
@@ -154,6 +160,10 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - `ci.yml` plans and checks each run, calls `ci-tests.yml` for unit and browser shards, and reports the verdict.
   Each shard manages its disposable PostgreSQL container with bounded startup and teardown. A teardown failure
   after evidence upload is reported as a warning, and the hosted runner discards the VM.
+  Unit limits use the p95 of each run's slowest shard plus 25%, rounded up to whole minutes and capped at the
+  existing limit on main. Scheduled and manually dispatched runs share the higher of their two event p95s
+  because full runs on the default branch collect per-test coverage. Other Unit runs use the PR gate sample,
+  including single jobs.
   `working-policy.yml` checks protected changes, `dependency-graph.yml` submits locked dependencies,
   `push-privacy.yml` screens each branch and tag push, and `image.yml` scans, attests and publishes deployable
   images and candidate handoffs. Limits live in the workflows. The [CI timing sample](.github/ci-timings.json)

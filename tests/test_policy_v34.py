@@ -805,12 +805,48 @@ class ImporterV34Tests(unittest.TestCase):
                     if name == 'ci.yml' and job_id in ('unit', 'pr-unit', 'browser'):
                         self.assertNotIn('timeout-minutes', job)
                     elif name == 'ci-tests.yml':
-                        unit_limit, unit_max = job_limit('ci.yml', 'unit')
-                        self.assertLessEqual(unit_limit, 60)
-                        self.assertLess(unit_max, unit_limit * 60)
+                        job_limit('ci.yml', 'unit')
+                        events = measured['ci.yml']['unit']['events']
+                        # Keep the full PR gate window and both populations that record per-test coverage.
+                        minimum_runs = {'pull_request': 150, 'schedule': 4, 'workflow_dispatch': 12}
+                        unit_p95 = {}
+                        seen_runs = set()
+                        for event_name, minimum in minimum_runs.items():
+                            self.assertIn(event_name, events)
+                            event = events[event_name]
+                            self.assertNotIn('timeout_minutes', event)
+                            rows = event['run_max_seconds']
+                            self.assertGreaterEqual(len(rows), minimum, event_name)
+                            self.assertTrue(seen_runs.isdisjoint(rows), event_name)
+                            seen_runs.update(rows)
+                            self.assertEqual(min(map(int, rows)), event['first_run'])
+                            self.assertEqual(max(map(int, rows)), event['last_run'])
+                            self.assertEqual(rows[str(event['max_run'])], event['max_seconds'])
+                            self.assertGreaterEqual(event['shard_jobs'], len(rows))
+                            if event_name != 'pull_request':
+                                self.assertEqual(event['shard_jobs'], len(rows) * settings['unit_shards'])
+                            maxima = sorted(rows.values())
+                            self.assertGreater(maxima[0], 0)
+                            self.assertEqual(len(maxima), event['runs'])
+                            self.assertEqual(maxima[-1], event['max_seconds'])
+                            p95 = maxima[math.ceil(len(maxima) * 0.95) - 1]
+                            self.assertEqual(event['p95_seconds'], p95)
+                            unit_p95[event_name] = p95
+                        # The shared full-run route uses the slower event. A fix cannot raise main's Unit cap.
+                        main_cap = 20
+                        full_p95 = max(unit_p95['schedule'], unit_p95['workflow_dispatch'])
+                        full_limit = min(main_cap, math.ceil(full_p95 * 1.25 / 60))
+                        pr_limit = min(main_cap, math.ceil(unit_p95['pull_request'] * 1.25 / 60))
+                        for event_name in minimum_runs:
+                            limit = pr_limit if event_name == 'pull_request' else full_limit
+                            self.assertLess(events[event_name]['max_seconds'], limit * 60)
                         # The observed browser tail still needs the original cap. See DELIVERY.md.
-                        self.assertEqual(job.get('timeout-minutes'),
-                                         "${{ inputs.suite == 'unit' && " + str(unit_limit) + " || 60 }}")
+                        self.assertEqual(job.get('timeout-minutes'), (
+                            "${{ inputs.suite == 'unit' && ((github.event_name == 'schedule' || "
+                            "github.event_name == 'workflow_dispatch') && "
+                            f"{full_limit} || {pr_limit}) || 60 "
+                            "}}"
+                        ))
                     elif job_id not in measured.get(name, {}):
                         # A new job keeps the default cap until the timing sample measures it.
                         self.assertEqual(job.get('timeout-minutes'), '10',

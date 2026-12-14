@@ -121,6 +121,27 @@ def test_action_catalogue_covers_command_branches_and_literal_audit_actions():
         for row in AUDIT_ACTION_CATALOGUE.values())
 
 
+def test_non_change_audit_actions_derive_from_catalogue_and_preserve_mutations():
+    from packages.contracts.audit import NON_CHANGE_AUDIT_ACTIONS
+
+    excluded = set(NON_CHANGE_AUDIT_ACTIONS)
+    assert excluded <= AUDIT_ACTION_CATALOGUE.keys()
+    assert {
+        'department_content.seen', 'notification.ack', 'notification.ack_all', 'notification.unack',
+        'notification.acknowledge', 'person.organisation_read', 'feedback.screenshot.read', 'schedule.export',
+        'import.preview', 'import.reference_preview', 'staff_import.preview',
+        'workspace.baseline.refresh.preview', 'workspace.merge.preview',
+        'ai_provider.test', 'integration.github.test', 'push.test',
+        'auth.sign_in', 'auth.sign_out', 'auth.session_revoke', 'session.logout',
+    } <= excluded
+    for mutation in (
+        'workspace.publish', 'workspace.approve', 'policy.activate', 'rule.acknowledge', 'rule.unacknowledge',
+        'request.decide', 'role.grant', 'catalogue.create', 'auth.config.update', 'account.first_sign_in',
+        'session.revoke', 'feedback.export_github',
+    ):
+        assert mutation not in excluded
+
+
 def test_refused_and_invitation_audit_words_are_plain_and_object_aware():
     refused = AUDIT_ACTION_CATALOGUE['command.refused']
     assert refused['noun'] == 'Refused changes' and refused['verb'] == 'was refused a change'

@@ -274,3 +274,101 @@ def test_bulk_session_creation_and_edit_use_the_same_shared_people_rules(h, shar
     assert updated['counts']['changed'] == 1
     assert h.detail(workspace)['shifts'][0]['location_id'] == h.seed['locations'][1]
     assert saved_people_on_session(h, workspace, row['id']) == expected
+
+
+def test_people_picker_unique_normalized_search_terms(h):
+    org = h.seed['organisation_id']
+    with transaction(h.app.state.engine, write=True) as db:
+        _, dotted, hyphenated, accented = other_department_people(
+            db, org, 'Dr. A. B. Sample', 'Synthetic A-B', 'Synthetic Caf\u00e9')
+        foreign = m.Organisation(name='Other synthetic org for search')
+        db.add(foreign)
+        db.flush()
+        _, foreign_person = other_department_people(db, foreign.id, 'Dr. A. B. Outsider')
+    set_sharing(h, True)
+
+    for short_query in (
+        'a', 'A', 'a a', 'a A', 'd D d', 'a\u00a0A', 'a\tA',
+        'e\u0301 \u00e9', 'a\u0301 A\u0301', '\u0130', 'q\u0308 q\u0308',
+        'a.', 'a .', 'a. a', 'a, A', 'a-a', '(a) A!', '--', '%%', '...',
+    ):
+        result = h.get('admin', '/api/people-picker?' + urlencode({'q': short_query}))
+        assert result == {'people': [], 'sharing': True, 'has_more': False}, f'expected empty for {short_query!r}'
+
+    found_ab = {row['id'] for row in h.get('admin', '/api/people-picker?' + urlencode({'q': 'a b'}))['people']}
+    assert {dotted, hyphenated} <= found_ab
+    assert foreign_person not in found_ab
+
+    assert [row['id'] for row in h.get('admin', '/api/people-picker?' + urlencode({'q': 'Dr.'}))['people']] == [dotted]
+    assert [row['id'] for row in h.get('admin', '/api/people-picker?' + urlencode({'q': 'Sample  sample'}))['people']] == [dotted]
+    for spelling in ('Caf\u00e9', 'Cafe\u0301'):
+        assert [row['id'] for row in h.get('admin', '/api/people-picker?' + urlencode({'q': spelling}))['people']] == [accented]
+
+    set_sharing(h, False)
+    assert h.get('admin', '/api/people-picker?' + urlencode({'q': 'Dr.'})) == {'people': [], 'sharing': False, 'has_more': False}
+
+
+def test_saved_nonmember_reselection_respects_sharing_and_slot_rules(h):
+    org = h.seed['organisation_id']
+    trainee, local_other = h.seed['people'][0], h.seed['people'][1]
+    workspace = h.workspace()
+    with transaction(h.app.state.engine, write=True) as db:
+        _, saved_sup, twin_sup = other_department_people(db, org, 'Synthetic Twin Supervisor', 'Synthetic Twin Supervisor')
+        foreign = m.Organisation(name='Other synthetic org for reselection')
+        db.add(foreign)
+        db.flush()
+        _, outsider = other_department_people(db, foreign.id, 'Synthetic Foreign Supervisor')
+        for membership in db.scalars(select(m.Membership).where(m.Membership.person_id == trainee)):
+            membership.ends_on = date(2026, 10, 5)
+    made = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
+                   people=[{'person_id': trainee, 'participation': 'trainee', 'start': '2026-10-05T08:00:00+02:00',
+                            'end': '2026-10-05T12:00:00+02:00'}])
+    workspace, shift_id = made['workspace'], made['shift_id']
+    with transaction(h.app.state.engine, write=True) as db:
+        assignment = db.scalar(select(m.Assignment).where(m.Assignment.shift_id == shift_id))
+        assignment.supervisor_person_id = saved_sup
+
+    # With sharing off, the session picker still identifies ONLY the saved org people on that shift.
+    page = h.get('coordinator', f"/api/people-picker?workspace_id={workspace['id']}&day=2026-10-05&shift_id={shift_id}")
+    assert page['sharing'] is False
+    assert trainee not in {row['id'] for row in page['people']}
+    assert saved_sup not in {row['id'] for row in page['people']}
+    assert set(page['saved_people']) == {trainee, saved_sup}
+    assert twin_sup not in page['saved_people'] and outsider not in page['saved_people']
+
+    row = h.detail(workspace)['shifts'][0]
+    payload = {key: row[key] for key in s.ShiftInput.model_fields}
+    restored_participants = [{'person_id': trainee, 'participation': 'trainee', 'supervisor_person_id': saved_sup,
+                              'start': row['start'], 'end': row['end']}]
+    # Restoring the saved former member and ambiguous saved supervisor in their own slots succeeds even with sharing off.
+    updated = h.command('coordinator', 'shift.update', {**payload, 'workspace_id': workspace['id'],
+        'shift_id': shift_id, 'participants': restored_participants}, revision=workspace['revision'])
+    workspace = updated['workspace']
+    assert saved_people_on_session(h, workspace, shift_id) == {(trainee, saved_sup)}
+
+    # Moving the saved supervisor onto a different participant or picking the namesake/outsider is still refused.
+    for bad in (
+        [{'person_id': local_other, 'participation': 'trainee', 'supervisor_person_id': saved_sup,
+          'start': row['start'], 'end': row['end']}],
+        [{'person_id': trainee, 'participation': 'trainee', 'supervisor_person_id': twin_sup,
+          'start': row['start'], 'end': row['end']}],
+        [{'person_id': trainee, 'participation': 'trainee', 'supervisor_person_id': outsider,
+          'start': row['start'], 'end': row['end']}],
+    ):
+        refused = h.command('coordinator', 'shift.update', {**payload, 'workspace_id': workspace['id'],
+            'shift_id': shift_id, 'participants': bad}, revision=workspace['revision'], status=404)
+        assert refused['error']['code'] == 'NOT_FOUND'
+
+    # Even with sharing enabled, the ambiguous namesake and outsider stay refused.
+    set_sharing(h, True)
+    for bad in (
+        [{'person_id': local_other, 'participation': 'trainee', 'supervisor_person_id': saved_sup,
+          'start': row['start'], 'end': row['end']}],
+        [{'person_id': trainee, 'participation': 'trainee', 'supervisor_person_id': twin_sup,
+          'start': row['start'], 'end': row['end']}],
+        [{'person_id': trainee, 'participation': 'trainee', 'supervisor_person_id': outsider,
+          'start': row['start'], 'end': row['end']}],
+    ):
+        refused = h.command('coordinator', 'shift.update', {**payload, 'workspace_id': workspace['id'],
+            'shift_id': shift_id, 'participants': bad}, revision=workspace['revision'], status=404)
+        assert refused['error']['code'] == 'NOT_FOUND'

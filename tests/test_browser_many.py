@@ -44,7 +44,7 @@ def test_known_unavailability_for_several_people(browser, live_server, h):
         whole_list(page)  # the whole list, not the decider's Waiting for you
         page.get_by_role('button', name='New request', exact=True).click()
         form = page.get_by_role('dialog')
-        form.get_by_role('radio', name=re.compile('^Leave or absence')).check()
+        form.get_by_role('radio', name=re.compile('^Record leave or absence')).check()
         pick(form, 'People', [people[i] for i in chosen])
         form.get_by_label('All day').uncheck()
         form.get_by_label('Unavailable from', exact=True).fill('2026-10-05T08:00')

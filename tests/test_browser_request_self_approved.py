@@ -84,7 +84,7 @@ def record_and_check_leave(browser, live_server, h, *, pending):
         whole_list(page)
         page.get_by_role('button', name='New request', exact=True).click()
         dialog = page.get_by_role('dialog')
-        dialog.get_by_role('radio', name='Leave or absence', exact=True).check()
+        dialog.get_by_role('radio', name='Record leave or absence', exact=True).check()
         people = dialog.locator('fieldset[name="People"]')
         own = people.locator(f'input[value="{person}"]')
         independent = people.locator(f'input[value="{other}"]')

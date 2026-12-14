@@ -1,5 +1,6 @@
 """Query/work budgets are deterministic on native, traced and shared CI runners."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from threading import Barrier, Event
 import weakref
@@ -15,14 +16,127 @@ from apps.api.auth import digest
 from apps.api.db import transaction
 from apps.api.services import availability, rota_summary as service
 from tests.test_backend_scale import measure, scale_department
-from tests.test_fix_list_performance import backend
 from tests.clock_support import freeze_clock
+from tests.unit_seed import (
+    PgTemplatePool,
+    SqliteScenarioPool,
+    fast_publish,
+    fast_shift,
+    fast_workspace,
+    restore_scenario,
+)
+
+
+@pytest.fixture(scope='module')
+def _wrp_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('workspace-read-perf'),
+        template_path,
+        seed,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
+def _wrp_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(request):
+    yield request.getfixturevalue('_wrp_sqlite_pool').prepare_test()
+
+
+@pytest.fixture
+def pg(request):
+    pool = request.getfixturevalue('_wrp_pg_pool')
+    with pool.test_harness() as harness:
+        yield harness
+
+
+@pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def backend(request):
+    if request.param == 'pg':
+        pool = request.getfixturevalue('_wrp_pg_pool')
+        with pool.test_harness() as harness:
+            yield harness
+        return
+    yield request.getfixturevalue('_wrp_sqlite_pool').prepare_test()
+
+
+def _clock_pin(instant):
+    @contextmanager
+    def _ctx():
+        previous = m.clock_now
+        m.clock_now = lambda: instant
+        try:
+            yield
+        finally:
+            m.clock_now = previous
+
+    return _ctx
+
+
+def _build_scale_department(h):
+    workspace, data, _, _ = scale_department(h)
+    return workspace, {'people': list(data['people']), 'focus_ids': list(data['focus_ids'])}
+
+
+def _build_collection_freshness(h, variant):
+    from tests.test_lifecycle_read_stamp import legacy_draft
+
+    if variant in ('expiry', 'quota'):
+        _projected_event(h)
+    if variant == 'quota':
+        # The occurrence is outside the usual padding, inside the quota period.
+        h.policy({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2027-02-01',
+                  'comparison': 'maximum', 'amount': 10, 'metric': 'duties'}, {'person_id': h.seed['people'][0]})
+        draft = fast_workspace(h, 'Planned ahead', start='2026-12-20', end='2027-01-10')
+    elif variant == 'first_baseline':
+        draft = legacy_draft(h)
+    else:
+        draft = fast_shift(h, fast_workspace(h, 'Current draft', start='2026-10-03', end='2026-10-25'))['workspace']
+    h.command('coordinator', 'workspace.validate', {'reason': 'Independent test lifecycle check'},
+              draft['id'], draft['revision'], hydrate_validation=False)
+    return draft
+
+
+def _build_review_expiry_submitted(h):
+    _projected_event(h)
+    draft = fast_workspace(h, 'Review a nonconflicting duty', start='2026-10-03', end='2026-10-25')
+    draft = fast_shift(h, draft, '2026-10-12T08:00:00+02:00', '2026-10-12T12:00:00+02:00')['workspace']
+    return h.command('coordinator', 'workspace.submit', {'reason': 'Independent test review decision'},
+                     draft['id'], draft['revision'], hydrate_validation=False)['workspace']
+
+
+def _build_amendment_health_base(h):
+    from tests.test_events import event as create_event, event_type, repeat
+    from tests.test_published_operational import issue
+
+    rule = h.policy({'kind': 'min_rest', 'hours': 12})
+    create_event(h, event_type(h, blocks_duties=True, default_audience={'everyone': True}),
+                 start='2026-12-06T09:00:00+02:00', end='2026-12-06T10:00:00+02:00',
+                 repeat=repeat(anchor='2026-12-06'))
+    issued, publication, [issued_shift] = issue(h, days=(4,))
+    amendment = fast_workspace(h, base=publication)
+    return rule, issued, publication, issued_shift, amendment
 
 
 def test_department_workspace_reads_fetch_only_baseline_metadata(backend, monkeypatch):
-    freeze_clock(monkeypatch, datetime(2026, 10, 15, tzinfo=timezone.utc))
     h = backend
-    workspace, _, *_ = scale_department(h)
+    workspace, _ = restore_scenario(h, 'scale_department', _build_scale_department)
+    freeze_clock(monkeypatch, datetime(2026, 10, 15, tzinfo=timezone.utc))
+    if 'coordinator' in h.clients:
+        h.clients.pop('coordinator').close()
     client = h.client('coordinator')
     detail = f"/api/workspaces/{workspace['id']}"
     paths = [detail, detail + '?view=compact', '/api/workspaces?limit=100&offset=0']
@@ -49,7 +163,7 @@ def test_list_checks_stream_without_loading_workspace_validation_entities(backen
     from apps.api.services.workspace_reads import stored_checks
     from apps.api.services.planning import health
     h = backend
-    workspaces = [h.shift(h.workspace('Stream ' + str(n)))['workspace'] for n in range(3)]
+    workspaces = [fast_shift(h, fast_workspace(h, 'Stream ' + str(n)))['workspace'] for n in range(3)]
     engine = h.app.state.engine
     with transaction(engine) as db:
         expected = {w['id']: health(db.get(m.Workspace, w['id'])) for w in workspaces}
@@ -82,7 +196,7 @@ def test_list_checks_stream_without_loading_workspace_validation_entities(backen
 
 def test_batch_fingerprints_release_each_rota_snapshot(backend, monkeypatch):
     h = backend
-    workspaces = [h.shift(h.workspace('Batch ' + str(n)))['workspace'] for n in range(3)]
+    workspaces = [fast_shift(h, fast_workspace(h, 'Batch ' + str(n)))['workspace'] for n in range(3)]
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
     original, references, retained = snapshots.domain_snapshot, [], []
@@ -112,10 +226,12 @@ def test_collection_reads_rebuild_only_rotas_under_review(backend, monkeypatch):
 
     h = backend
     freeze_clock(monkeypatch, datetime(2026, 10, 5, tzinfo=timezone.utc))
-    draft = h.shift(h.workspace('Draft'))['workspace']
-    other = h.shift(h.workspace('Other draft'))['workspace']
+    draft = fast_shift(h, fast_workspace(h, 'Draft'))['workspace']
+    other = fast_shift(h, fast_workspace(h, 'Other draft'))['workspace']
     draft_ids = {draft['id'], other['id']}
-    review = h.lifecycle(h.shift(h.workspace('Review'))['workspace'], 'submit')['workspace']
+    review_draft = fast_shift(h, fast_workspace(h, 'Review'))['workspace']
+    review = h.command('coordinator', 'workspace.submit', {'reason': 'Independent test review decision'},
+                       review_draft['id'], review_draft['revision'], hydrate_validation=False)['workspace']
     engine = h.app.state.engine
     # Invalidate the hint and projection stamp without changing the inputs to the check.
     with transaction(engine, write=True) as db:
@@ -292,8 +408,8 @@ def test_warmed_list_rolls_over_only_at_organisation_midnight(backend, monkeypat
     freeze_clock(monkeypatch, lambda: now)
 
     def draft(start, end):
-        row = h.workspace('Window ' + start, start=start, end=end)
-        return h.shift(row, start + 'T08:00:00+02:00', start + 'T12:00:00+02:00')['workspace']['id']
+        row = fast_workspace(h, 'Window ' + start, start=start, end=end)
+        return fast_shift(h, row, start + 'T08:00:00+02:00', start + 'T12:00:00+02:00')['workspace']['id']
 
     # At local midnight the 92-day bounds move from July 5 and January 5 to July 6 and January 6.
     leaving = draft('2026-07-05', '2026-07-06')
@@ -387,11 +503,11 @@ def test_collection_stamps_follow_private_and_shared_workspace_visibility(backen
     h = backend
     engine = h.app.state.engine
     freeze_clock(monkeypatch, datetime(2026, 10, 5, tzinfo=timezone.utc))
-    shared = h.shift(h.workspace('Shared draft'))['workspace']['id']
+    shared = fast_shift(h, fast_workspace(h, 'Shared draft'))['workspace']['id']
     private = h.command('coordinator', 'workspace.create', {
         'name': 'Private draft', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
-        'visibility': 'private', 'purpose': 'sandbox'})['workspace']
-    private = h.shift(private)['workspace']['id']
+        'visibility': 'private', 'purpose': 'sandbox'}, hydrate_validation=False)['workspace']
+    private = fast_shift(h, private)['workspace']['id']
     owner, reader = h.client('coordinator'), h.client('approver')
     with transaction(engine, write=True) as db:
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
@@ -447,11 +563,13 @@ def test_warm_review_collections_batch_baseline_settings(backend, monkeypatch):
     submitted, approved = set(), set()
     for index in range(6):
         day = f'2026-10-{12 + index}'
-        draft = h.workspace(f'Review {index}', start=day, end=f'2026-10-{13 + index}')
-        draft = h.shift(draft, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00')['workspace']
-        review = h.lifecycle(draft, 'submit')['workspace']
+        draft = fast_workspace(h, f'Review {index}', start=day, end=f'2026-10-{13 + index}')
+        draft = fast_shift(h, draft, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00')['workspace']
+        review = h.command('coordinator', 'workspace.submit', {'reason': 'Independent test review decision'},
+                           draft['id'], draft['revision'], hydrate_validation=False)['workspace']
         if index % 2:
-            h.lifecycle(review, 'approve', 'approver')
+            h.command('approver', 'workspace.approve', {'reason': 'Independent test review decision'},
+                      review['id'], review['revision'], hydrate_validation=False)
             approved.add(review['id'])
         else:
             submitted.add(review['id'])
@@ -534,25 +652,18 @@ def _check_direct_reads(client, wid, expected, previous=None):
 @pytest.mark.parametrize('change', ['expiry', 'expiry_matching_hint', 'quota_window', 'quota_matching_hint',
                                     'first_baseline', 'toolchain'])
 def test_collection_freshness_without_revision_changes(backend, monkeypatch, change):
-    from tests.test_lifecycle_read_stamp import legacy_draft
-
     h = backend
-    engine = h.app.state.engine
     now = datetime(2026, 10, 11, 7, 59, 59, tzinfo=timezone.utc)
+    variant = ('expiry' if change.startswith('expiry') else
+               'quota' if change.startswith('quota') else change)
+    draft = restore_scenario(
+        h, ('collection_freshness', variant),
+        lambda target: _build_collection_freshness(target, variant),
+        clock_context=_clock_pin(now),
+    )
+    engine = h.app.state.engine
     freeze_clock(monkeypatch, lambda: now)
-    if change.startswith(('expiry', 'quota')):
-        _projected_event(h)
-    if change.startswith('quota'):
-        # The occurrence is outside the usual padding, inside the quota period.
-        h.policy({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2027-02-01',
-                  'comparison': 'maximum', 'amount': 10, 'metric': 'duties'}, {'person_id': h.seed['people'][0]})
-        draft = h.workspace('Planned ahead', start='2026-12-20', end='2027-01-10')
-    elif change == 'first_baseline':
-        draft = legacy_draft(h)
-    else:
-        draft = h.shift(h.workspace('Current draft', start='2026-10-03', end='2026-10-25'))['workspace']
     wid = draft['id']
-    h.lifecycle(draft, 'validate')
     with transaction(engine, write=True) as db:
         saved = db.get(m.Workspace, wid).validation['fingerprint']
         if not change.endswith('matching_hint'):
@@ -610,13 +721,14 @@ def test_collection_freshness_without_revision_changes(backend, monkeypatch, cha
 def test_review_collection_health_expires_with_the_full_fingerprint(backend, monkeypatch, status):
     h = backend
     now = datetime(2026, 10, 11, 7, 59, 59, tzinfo=timezone.utc)
+    rota = restore_scenario(
+        h, 'review_expiry_submitted', _build_review_expiry_submitted,
+        clock_context=_clock_pin(now),
+    )
     freeze_clock(monkeypatch, lambda: now)
-    _projected_event(h)
-    draft = h.workspace('Review a nonconflicting duty', start='2026-10-03', end='2026-10-25')
-    draft = h.shift(draft, '2026-10-12T08:00:00+02:00', '2026-10-12T12:00:00+02:00')['workspace']
-    rota = h.lifecycle(draft, 'submit')['workspace']
     if status == 'approved':
-        rota = h.lifecycle(rota, 'approve', 'approver')['workspace']
+        rota = h.command('approver', 'workspace.approve', {'reason': 'Independent test review decision'},
+                         rota['id'], rota['revision'], hydrate_validation=False)['workspace']
     wid = rota['id']
     engine = h.app.state.engine
     client = h.client('coordinator')
@@ -668,8 +780,8 @@ def test_review_collection_health_expires_with_the_full_fingerprint(backend, mon
 
 def test_department_reads_reuse_current_work_without_snapshots_or_evaluation(backend, monkeypatch):
     h = backend
+    w, data = restore_scenario(h, 'scale_department', _build_scale_department)
     freeze_clock(monkeypatch)
-    w, data, _, _ = scale_department(h)
     # The scale helper imports rows directly; model the input revision of the supported command path.
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
@@ -696,7 +808,7 @@ def test_read_projection_stamp_ignores_deployment_source_digest(backend, monkeyp
     """Revision/toolchain currency keeps durable rows valid across an API-only restart."""
     from apps.api.services import read_projections
     h = backend
-    workspace = h.workspace()
+    workspace = fast_workspace(h)
     with transaction(h.app.state.engine) as db:
         first = read_projections.input_stamp(db, db.get(m.Workspace, workspace['id']))
         monkeypatch.setattr(read_projections, 'source_identity', lambda _db: 'different-deploy-source')
@@ -706,7 +818,7 @@ def test_read_projection_stamp_ignores_deployment_source_digest(backend, monkeyp
 
 def test_home_and_requests_use_durable_department_reads_after_process_cache_reset(h, monkeypatch):
     """Department reads remain shared when another API worker has no local cache."""
-    h.workspace()  # Durable department projections use a workspace as their storage anchor.
+    fast_workspace(h)  # Durable department projections use a workspace as their storage anchor.
     home_client = h.client('coordinator')
     first_home = home_client.get('/api/home')
     assert first_home.status_code == 200
@@ -731,7 +843,7 @@ def test_cached_requests_check_out_one_connection_at_a_time_and_record_activity(
     start = datetime(2026, 10, 15, tzinfo=timezone.utc)
     clock = [start]
     freeze_clock(monkeypatch, lambda: clock[0])
-    pg.workspace()
+    fast_workspace(pg)
     engine = pg.app.state.engine
     with transaction(engine, write=True) as db:
         department = db.get(m.Department, pg.seed['department_id'])
@@ -820,7 +932,7 @@ def test_cached_requests_check_out_one_connection_at_a_time_and_record_activity(
 
 def test_causes_summary_does_not_require_shift_rows(h):
     """The compact causes view deliberately omits shifts and still answers from a reusable check."""
-    workspace = h.workspace('Causes without shifts')
+    workspace = fast_workspace(h, 'Causes without shifts')
     response = h.client('coordinator').get(f"/api/workspaces/{workspace['id']}/summary?view=causes")
     assert response.status_code == 200
     assert set(response.json()) == {'workspace_id', 'revision', 'fingerprint', 'observations',
@@ -830,22 +942,21 @@ def test_causes_summary_does_not_require_shift_rows(h):
 @pytest.mark.parametrize('status', ['draft', 'submitted', 'approved'])
 def test_amendment_health_needs_current_ownership_even_with_an_equal_token(backend, monkeypatch, status):
     from apps.api.services.read_projection_warming import warm_all
-    from tests.test_events import event as create_event, event_type, repeat
-    from tests.test_published_operational import issue
 
     h = backend
+    base_time = datetime(2026, 10, 3, tzinfo=timezone.utc)
+    rule, issued, publication, issued_shift, amendment = restore_scenario(
+        h, 'amendment_health_base', _build_amendment_health_base,
+        clock_context=_clock_pin(base_time),
+    )
     engine = h.app.state.engine
-    freeze_clock(monkeypatch, datetime(2026, 10, 3, tzinfo=timezone.utc))
-    rule = h.policy({'kind': 'min_rest', 'hours': 12})
-    create_event(h, event_type(h, blocks_duties=True, default_audience={'everyone': True}),
-                 start='2026-12-06T09:00:00+02:00', end='2026-12-06T10:00:00+02:00',
-                 repeat=repeat(anchor='2026-12-06'))
-    issued, publication, [issued_shift] = issue(h, days=(4,))
-    amendment = h.workspace(base=publication)
+    freeze_clock(monkeypatch, base_time)
     if status != 'draft':
-        amendment = h.lifecycle(amendment, 'submit')['workspace']
+        amendment = h.command('coordinator', 'workspace.submit', {'reason': 'Independent test review decision'},
+                              amendment['id'], amendment['revision'], hydrate_validation=False)['workspace']
     if status == 'approved':
-        amendment = h.lifecycle(amendment, 'approve', 'approver')['workspace']
+        amendment = h.command('approver', 'workspace.approve', {'reason': 'Independent test review decision'},
+                              amendment['id'], amendment['revision'], hydrate_validation=False)['workspace']
     wid = amendment['id']
     h.command('coordinator', 'workspace.validate', {'automatic': True, 'reason': 'Check amendment'},
               wid, amendment['revision'], hydrate_validation=False)
@@ -1014,9 +1125,10 @@ def test_home_expires_amendments_on_check_version_alone(backend, monkeypatch):
     engine = h.app.state.engine
     freeze_clock(monkeypatch, datetime(2026, 10, 3, tzinfo=timezone.utc))
     _, publication, _ = issue(h, days=(4,))
-    amendment = h.workspace(base=publication)
+    amendment = fast_workspace(h, base=publication)
     wid = amendment['id']
-    h.lifecycle(amendment, 'validate')
+    h.command('coordinator', 'workspace.validate', {'reason': 'Independent test lifecycle check'},
+              wid, amendment['revision'], hydrate_validation=False)
     with transaction(engine) as db:
         row = db.get(m.Workspace, wid)
         saved = row.validation
@@ -1053,10 +1165,11 @@ def test_amendment_scope_reads_are_batched_and_legacy_proofs_are_recovered(backe
     engine = h.app.state.engine
     freeze_clock(monkeypatch, datetime(2026, 10, 3, tzinfo=timezone.utc))
     _, publication, [issued_shift] = issue(h, days=(4,))
-    drafts = [h.workspace(f'Amendment {i}', base=publication) for i in range(6)]
+    drafts = [fast_workspace(h, f'Amendment {i}', base=publication) for i in range(6)]
     ids = [w['id'] for w in drafts]
     for w in drafts:
-        h.lifecycle(w, 'validate')
+        h.command('coordinator', 'workspace.validate', {'reason': 'Independent test lifecycle check'},
+                  w['id'], w['revision'], hydrate_validation=False)
     assert warm_all(engine) > 0
     C = m.WorkspaceReadProjection
     with transaction(engine, write=True) as db:
@@ -1134,8 +1247,8 @@ def test_rule_map_reuses_warmed_check_and_expires_protected_time(backend, monkey
     person = h.seed['people'][0]
     broken = h.policy({'kind': 'max_hours', 'hours': 2, 'window': 'day'}, {'person_id': person})
     fine = h.policy({'kind': 'max_hours', 'hours': 100})
-    draft = h.workspace('Rule map currency', start='2026-10-11', end='2026-10-18')
-    draft = h.shift(draft, '2026-10-11T08:00:00+02:00', '2026-10-11T12:00:00+02:00')['workspace']
+    draft = fast_workspace(h, 'Rule map currency', start='2026-10-11', end='2026-10-18')
+    draft = fast_shift(h, draft, '2026-10-11T08:00:00+02:00', '2026-10-11T12:00:00+02:00')['workspace']
     wid = draft['id']
     _projected_event(h)
     client = h.client('coordinator')
@@ -1215,7 +1328,7 @@ def test_rule_map_reuses_warmed_check_and_expires_protected_time(backend, monkey
 
 def test_rule_map_projection_hit_does_not_rebuild_snapshot(backend, monkeypatch):
     h = backend
-    workspace = h.shift(h.workspace('Rule map projection'))['workspace']
+    workspace = fast_shift(h, fast_workspace(h, 'Rule map projection'))['workspace']
     path = f'/api/workspaces/{workspace["id"]}/rule-map'
     calls, original = [], main.domain_snapshot
 
@@ -1234,7 +1347,7 @@ def test_rule_map_projection_hit_does_not_rebuild_snapshot(backend, monkeypatch)
 def test_rule_map_returns_uncached_data_when_projection_write_is_locked(backend, caplog):
     h = backend
     h.policy({'kind': 'minimum_cover', 'minimum': 2})
-    workspace = h.shift(h.workspace('Rule map projection'))['workspace']
+    workspace = fast_shift(h, fast_workspace(h, 'Rule map projection'))['workspace']
     path = f'/api/workspaces/{workspace["id"]}/rule-map'
     expected = h.get('coordinator', path)
     assert expected['rules']
@@ -1263,7 +1376,7 @@ def test_rule_map_returns_uncached_data_when_projection_write_is_locked(backend,
 def test_stale_summary_is_recomputed_once_without_replacing_clinical_evidence(backend, monkeypatch):
     h = backend
     freeze_clock(monkeypatch)
-    w = h.shift(h.workspace(), people=[])['workspace']
+    w = fast_shift(h, fast_workspace(h), people=[])['workspace']
     stored = h.detail(w)['workspace']['validation']
     h.policy({'kind': 'minimum_cover', 'minimum': 2})
     calls, evaluate = [], service.evaluate
@@ -1289,7 +1402,7 @@ def test_stale_summary_is_recomputed_once_without_replacing_clinical_evidence(ba
 def test_concurrent_stale_reads_do_not_wait_on_a_refresh_lock(pg, monkeypatch):
     h = pg
     freeze_clock(monkeypatch)
-    w = h.shift(h.workspace(), people=[])['workspace']
+    w = fast_shift(h, fast_workspace(h), people=[])['workspace']
     h.policy({'kind': 'minimum_cover', 'minimum': 2})
     # Establish scoped currency first; its lock otherwise coalesces readers before the summary barrier.
     h.get('coordinator', '/api/workspaces')
@@ -1336,7 +1449,7 @@ def test_a_slow_read_never_holds_a_projection_row_that_a_writer_needs(pg, monkey
     """SW3-D-21: a writer holding the global write lock queued behind a read request's projection row locks."""
     h = pg
     freeze_clock(monkeypatch)
-    w = h.shift(h.workspace(), people=[])['workspace']
+    w = fast_shift(h, fast_workspace(h), people=[])['workspace']
     h.policy({'kind': 'minimum_cover', 'minimum': 2})
     engine = h.app.state.engine
     with transaction(engine, write=True) as db:
@@ -1369,7 +1482,9 @@ def test_home_reads_use_worker_fingerprints_without_building_snapshots(backend, 
 
     h = backend
     engine = h.app.state.engine
-    workspace = h.lifecycle(h.shift(h.workspace())['workspace'], 'submit')['workspace']
+    draft = fast_shift(h, fast_workspace(h))['workspace']
+    workspace = h.command('coordinator', 'workspace.submit', {'reason': 'Independent test review decision'},
+                          draft['id'], draft['revision'], hydrate_validation=False)['workspace']
     warm_all(engine)
     # An input revision can invalidate the hint while leaving the resolved token unchanged.
     with transaction(engine, write=True) as db:
@@ -1403,7 +1518,9 @@ def test_review_reads_reuse_resolved_currency_without_changing_command_checks(ba
     from apps.api.services import reviews
     h = backend
     freeze_clock(monkeypatch)
-    w = h.lifecycle(h.shift(h.workspace())['workspace'], 'submit')['workspace']
+    draft = fast_shift(h, fast_workspace(h))['workspace']
+    w = h.command('coordinator', 'workspace.submit', {'reason': 'Independent test review decision'},
+                  draft['id'], draft['revision'], hydrate_validation=False)['workspace']
     paths = ['/api/home', f'/api/workspaces/{w["id"]}']
     before = [h.get('approver', path) for path in paths]
     with transaction(h.app.state.engine) as db:
@@ -1417,7 +1534,7 @@ def test_review_reads_reuse_resolved_currency_without_changing_command_checks(ba
 def test_generation_job_reads_reuse_resolved_currency(backend, monkeypatch):
     h = backend
     freeze_clock(monkeypatch)
-    w = h.shift(h.workspace())['workspace']
+    w = fast_shift(h, fast_workspace(h))['workspace']
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
                     revision=w['revision'])['job']
     paths = ['/api/jobs', '/api/jobs/' + job['id']]
@@ -1433,7 +1550,7 @@ def test_rule_review_polls_reuse_each_drafts_feasibility_inputs(backend, monkeyp
     from tests.test_rule_catalogue_api import line, propose, approve
     h = backend
     current = approve(h, propose(h, 'duties_per_week', [line(numbers={'max': {'value': 4}})])['record'])
-    drafts = [h.shift(h.workspace(f'Review {n}'))['workspace'] for n in range(2)]
+    drafts = [fast_shift(h, fast_workspace(h, f'Review {n}'))['workspace'] for n in range(2)]
     pending = propose(h, 'duties_per_week', [line(numbers={'max': {'value': 3}})],
                       policy_id=current['id'], revision=current['revision'])['record']
     path = '/api/policies/' + pending['id'] + '/review'
@@ -1445,7 +1562,7 @@ def test_rule_review_polls_reuse_each_drafts_feasibility_inputs(backend, monkeyp
         return original(db, workspace, *args, **kwargs)
     monkeypatch.setattr(snapshots, 'domain_snapshot', counted)
     assert h.get('approver', path) == first and built == []
-    h.shift(drafts[0], '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
+    fast_shift(h, drafts[0], '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
     built.clear()
     review = h.get('approver', path)
     assert built == []
@@ -1455,8 +1572,8 @@ def test_rule_review_polls_reuse_each_drafts_feasibility_inputs(backend, monkeyp
 
 def test_department_workspace_list_batches_stored_check_stamps(backend):
     h = backend
-    workspace, _, *_ = scale_department(h)
-    extra = [h.workspace(f'Scale draft {index}')['id'] for index in range(4)]
+    workspace, _ = restore_scenario(h, 'scale_department', _build_scale_department)
+    extra = [fast_workspace(h, f'Scale draft {index}')['id'] for index in range(4)]
     client = h.client('coordinator')
     path = '/api/workspaces?limit=100&offset=0'
     first = client.get(path)
@@ -1482,9 +1599,9 @@ def test_department_workspace_list_batches_stored_check_stamps(backend):
 
 def test_department_amendment_reads_its_shift_links_once(backend):
     h = backend
-    original, *_ = scale_department(h)
-    issued = h.publish(h.detail(original)['workspace'])['published_view']['publication_id']
-    amendment = h.workspace('Synthetic amendment', start=original['starts_on'], end=original['ends_on'], base=issued)
+    original, _ = restore_scenario(h, 'scale_department', _build_scale_department)
+    issued = fast_publish(h, h.detail(original)['workspace'])['published_view']['publication_id']
+    amendment = fast_workspace(h, 'Synthetic amendment', start=original['starts_on'], end=original['ends_on'], base=issued)
     engine = h.app.state.engine
     with transaction(engine, write=True) as db:
         shift = db.scalar(select(m.Shift).where(m.Shift.workspace_id == amendment['id'])
@@ -1492,7 +1609,7 @@ def test_department_amendment_reads_its_shift_links_once(backend):
         shift.locked = True
         changed_id = shift.id
     h.command('coordinator', 'workspace.validate', {'reason': 'Check amended rota'},
-              amendment['id'], amendment['revision'])
+              amendment['id'], amendment['revision'], hydrate_validation=False)
     assert h.detail(amendment)['workspace']['validation_current']
     links = []
 

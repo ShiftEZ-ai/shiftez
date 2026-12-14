@@ -148,7 +148,7 @@ import {installFeedback,openFeedback,feedbackPage,SHORTCUT as FEEDBACK_KEY} from
 import {rotationBoard} from './rotation_board.js';
 import {peopleTimeline,timelineAvailable} from './person_timeline.js';
 import {awayOf} from './rota_availability.js';
-import {menu,menuSource,opens} from './dom.js';  // the shared menu (UX › controls S2b)
+import {menu,menuSource,opens,type MenuEntry as DomMenuEntry} from './dom.js';  // the shared menu (UX › controls S2b)
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {byLabel} from './dom.js';  // the one name order of every list of people
 import {overflowMore,type MoreNoun} from './dom.js';  // the one "+N" (DESIGN D8)
@@ -3779,11 +3779,11 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // A window cannot see all absences. If the draft has findings, check for them when Prepare cover is used.
     const coverAbsences=(d:WorkspaceData,ids:string[])=>!ids.length?notify('No one on duty in this rota has a recorded absence.','info')
       :ids.length>100?notify('More than 100 sessions have recorded absences: prepare cover from a selection.','info'):bulkImpactDialog(ctx(),d,ids,'release_unavailable',()=>{});
-    tools=iconButton('Rota tools','dots',()=>popover(tools!,(panel,close)=>{
+    const rotaToolEntries=(close:()=>void):DomMenuEntry[]=>{
       const free=(label:string,glyph:IconName,run:()=>unknown)=>menuItem(label,glyph,()=>{close();return run();}),item:typeof free=(...a)=>hold(free(...a));
       // Labelled sections, one icon per tool: check the rota, edit it, share it; discarding comes last on its own.
-      const section=(label:string,...items:HTMLElement[])=>items.length?[el('div',{role:'group','aria-label':label,class:'menu-group'},el('div',{class:'menu-heading','aria-hidden':'true'},label),...items)]:[];
-      panel.append(el('div',{class:'menu-list sched-tools',role:'menu','aria-label':'Rota tools'},
+      const section=(group:string,...items:HTMLElement[]):DomMenuEntry[]=>items.length?[{group,items}]:[];
+      return [
         ...section('Check',menuItem('Rules in this rota','rules',()=>{close();onWhole(()=>openRotaRules())();},{},(w.rule_adjustments||[]).length?plural((w.rule_adjustments||[]).length,'change'):''),free('Who’s available','people',onWhole(()=>openRotaRules('people'))),...(!w.archived_at&&((fixSum&&(fixSum.must||fixSum.could))||(draft&&(!fresh||pending||unfinished||cancelled||waiting)))?[hold(menuItem('Fix list','check',()=>{close();openIssues(w.id);},{},reading?'':fixSum?.must?`${fixSum.must} must fix`:fixSum?.could?`${fixSum.could} could improve`:waiting?'Checking…':'Not checked'))]:[]),...(toResolve?[menuItem('Resolve problems one by one','target',()=>{close();resolveNow(whole!);},{},plural(toResolve,'step'))]
             // A window: offered while the summary has must-fix items, its steps counted on the whole rota it reads.
             :draft&&fresh&&!whole&&fixSum?.must?[item('Resolve problems one by one','target',onWhole(()=>{const d=held(w.id);if(d)resolveNow(d);}))]:[]),
@@ -3801,10 +3801,13 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
           ...publishedTools(free,false)),
         // Archive or Delete draft comes last on its own: the rota's own read (whole or compact) names it in
         // allowed_actions, so a rota past the list's first page has it too (rota_lifecycle.ts).
-        ...((life=>life.length?[el('hr',{class:'menu-sep'}),...life]:[])(lifecycleItems(w,item,()=>{workspaceId='';return refresh();},false,w.archived_at?['workspace.restore']:[])))));
-    },{label:'Rota tools',placement:'below-end',key:'rota-tools:'+w.id}),{class:'bare','aria-haspopup':'menu'});
-    // A live update or check redraws the page: an open Rota tools menu stays open on the new button.
-    queueMicrotask(()=>adoptPopover('rota-tools:'+w.id,tools!));
+        ...((life=>life.length?['separator' as const,...life]:[])(lifecycleItems(w,item,()=>{workspaceId='';return refresh();},false,w.archived_at?['workspace.restore']:[]))),
+      ];
+    };
+    // D-057/D-172: a live update or check redraws the top bar; the open Rota tools menu moves to the new button and
+    // refreshes its entries from the current render's menuSource.
+    tools=opens(iconButton('Rota tools','dots',()=>menu(tools!,'Rota tools',rotaToolEntries,{placement:'below-end',cls:'sched-tools',keep:`.planner-bar button[data-rota-tools="${CSS.escape(w.id)}"]`}),{class:'bare','data-rota-tools':w.id}),'menu');
+    menuSource(tools,(_a,close)=>rotaToolEntries(close));
     // Draft edits save at once: their Undo is always one press away, not only in a toast or the tools menu.
     if(draft&&!w.archived_at)undoButton=undoBarButton(w,reading,w===undoDraft?toolbarRead:undefined);
     // SW3-A-06: after your own Undo (the server's can_redo), Redo sits beside it until the rota changes again. H-11: from
@@ -3815,12 +3818,18 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // The published rotas in view that this person may archive (allowed_actions), last and on their own; archiving is
     // planner editing, so a phone offers none (phone: false, as Change a published rota… in publishedTools).
     const pubs=desktopNow()?work.filter(r=>r.status==='published'&&period.days.some(d=>r.starts_on<=d&&d<r.ends_on)):[];
-    const archivable=(item:(label:string,glyph:IconName,run:()=>unknown)=>HTMLElement)=>{const items=pubs.map(r=>lifecycleItem(r,item,()=>refresh(),pubs.length>1)).filter(Boolean) as HTMLElement[];
-      return items.length?[el('hr',{class:'menu-sep'}),...items]:[];};
+    const archivable=(item:(label:string,glyph:IconName,run:()=>unknown)=>HTMLElement):DomMenuEntry[]=>{const items=pubs.map(r=>lifecycleItem(r,item,()=>refresh(),pubs.length>1)).filter(Boolean) as HTMLElement[];
+      return items.length?['separator' as const,...items]:[];};
     // The published schedule's tools sit where a draft's Rota tools do, in the top bar (S-18), not in the toolbar.
     const list=publishedTools((label,glyph,run)=>menuItem(label,glyph,run));
-    if(list.length){tools=iconButton('Schedule tools','dots',()=>popover(tools!,(panel,close)=>{panel.append(el('div',{class:'menu-list sched-tools',role:'menu','aria-label':'Schedule tools'},...publishedTools((label,glyph,run)=>menuItem(label,glyph,()=>{close();return run();})),...archivable((label,glyph,run)=>menuItem(label,glyph,()=>{close();return run();}))));},{label:'Schedule tools',placement:'below-end',key:'schedule-tools'}),{class:'bare','aria-haspopup':'menu'});
-      queueMicrotask(()=>adoptPopover('schedule-tools',tools!));}
+    const scheduleToolEntries=(close:()=>void):DomMenuEntry[]=>[
+      ...publishedTools((label,glyph,run)=>menuItem(label,glyph,()=>{close();return run();})),
+      ...archivable((label,glyph,run)=>menuItem(label,glyph,()=>{close();return run();})),
+    ];
+    if(list.length){
+      tools=opens(iconButton('Schedule tools','dots',()=>menu(tools!,'Schedule tools',scheduleToolEntries,{placement:'below-end',cls:'sched-tools',keep:'.planner-bar button[data-schedule-tools]'}),{class:'bare','data-schedule-tools':''}),'menu');
+      menuSource(tools,(_a,close)=>scheduleToolEntries(close));
+    }
   }
   const planning=w?planningOf(whole||draftData,fixCache.get(w.id)?.list):null;  // a window: its compact detail's
   const bar=el('div',{class:'planner-bar review-bar'},planner?switcher:el('div',{class:'department-title page-title'},el('h1',{},'Schedule')),statusPill||'',driftButton||'',planning&&w?groupScopeButton(w.id,planning):'',changeChip||'',el('span',{class:'grow'}),help||'',undoButton||'',redoButton||'',tools||'',auto||'',workflow);  // the main action (workflow) last, next to the bell

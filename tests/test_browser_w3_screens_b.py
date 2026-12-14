@@ -197,7 +197,9 @@ def test_requests_primary_action_per_role(browser, live_server, h):
     try:
         navigate(page,'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
-        expect(page.get_by_role('button', name='Approve', exact=True)).to_be_visible()
+        approve = page.get_by_role('button', name=re.compile(r'^Approve '))
+        expect(approve).to_be_visible()
+        expect(approve).to_have_text('Approve')
         expect(page.get_by_role('button', name='Approve request', exact=True)).to_have_count(0)
         for gone in ('Record leave', 'Submit a request', 'New request'):  # approvers decide in the list; nothing to create
             expect(page.get_by_role('button', name=gone, exact=True)).to_have_count(0)

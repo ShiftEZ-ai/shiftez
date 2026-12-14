@@ -429,7 +429,7 @@ def test_staff_ask_for_leave_and_an_approver_decides_it_on_a_phone(browser, live
         expect_loaded(page, 'requests')
         card = page.locator('#main .dt-card').filter(has_text='Leave').first
         expect(card).to_contain_text('Approving opens 1 place')
-        expect(card.get_by_role('button', name='Decline', exact=True)).to_be_visible()
+        expect(card.get_by_role('button', name=re.compile(r'^Decline '))).to_be_visible()
         shot(page, f'approvals-{theme}')
         # The request opens full width on a phone: no resize grip (#246).
         card.locator('.request-title strong').click()
@@ -437,7 +437,7 @@ def test_staff_ask_for_leave_and_an_approver_decides_it_on_a_phone(browser, live
         expect(page.locator('.panel-grip:visible')).to_have_count(0)
         page.keyboard.press('Escape')
         expect(page.get_by_role('region', name='Leave')).to_have_count(0)
-        card.get_by_role('button', name='Approve', exact=True).click()
+        card.get_by_role('button', name=re.compile(r'^Approve ')).click()
         page.get_by_role('dialog', name='Approve leave').get_by_role('button', name='Approve', exact=True).click()
         expect(page.locator('#toast-tray').get_by_text('Approved · ', exact=False)).to_be_visible()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')

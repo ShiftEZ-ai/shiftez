@@ -18,7 +18,7 @@ import {daysText,overtimeCapWords,numbersText,numberLabel,noNumberText,amountWor
 import {wishData,wishFields,wishesPanel,periodName,oneOffWish,wishKindLabel,wishWhenParts} from './wishes.js';
 import {swapActions,swapDeclinedBy,swapNext,swapOptions,offerFields,type SwapHistoryEvent} from './governance.js';
 import {addDays} from './planner_logic.js';
-import {personLink,personName,fullNameOf} from './person_label.js';
+import {personLink,personName,fullName,fullNameOf} from './person_label.js';
 import {REQUEST_STAGES,REQUEST_TYPES,TERMS,UNLINKED_STAFF,unlinkedStaff,type RequestStage,type RequestType} from './terms.js';
 import {REQUEST_SORT_FIELDS,MAX_REQUEST_DECISIONS,ABSENCE_REPORT_LABEL,type REQUEST_KINDS,type RuleLine,type RequestListPage as Page,type RequestListDetail,type RequestWishPoints as WishPoints} from './generated.js';
 import {ruleReview} from './rule_review.js';
@@ -331,9 +331,8 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
       ]:[]),
     ],
     onOpen:(r,position)=>showPanel(ctx,r,hooks,setQuery,r.id,position,()=>table.refresh(false)),
-    openLabel:r=>{const heading=title(r),who=many&&r.source!=='swap'?String(r.person_name||calendarOnly(r)||''):'';
-      const parts=[heading,who&&!heading.includes(who)?who:'',when(r,zone)].filter(Boolean);
-      return `Open ${parts.join(' · ')||'request'}`;},
+    rowLabel:r=>requestSummary(r,zone),
+    openLabel:r=>requestActionLabel('Open',r,zone),
     columns:[
       {key:'type',label:'Type',server:{field:'type',value:l=>keyOf(REQUEST_TYPES,l)||l},sort:r=>typeWord(r.type),text:r=>`${title(r)} ${typeWord(r.type)} ${calendarOnly(r)}`,facet:r=>typeWord(r.type),options:Object.values(REQUEST_TYPES),
         cell:r=>el('span',{class:'request-type'},el('span',{class:'request-icon','aria-hidden':'true'},icon(TYPE_ICON[r.type as RequestType]||'inbox')),
@@ -362,7 +361,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
           if(!why){b.setAttribute('data-tip',word);return b;}if(r.source==='swap'){b.setAttribute('data-tip',word);return el('div',{class:'request-stage'},b,el('small',{class:'muted'},why));}
           b.setAttribute('data-tip',`${word}: ${why}`);return b;}},
     ],
-    rowButtons:r=>actions(ctx,r,hooks).buttons,
+    rowButtons:r=>actions(ctx,r,hooks,true).buttons,
     rowActions:r=>actions(ctx,r,hooks).menu});
   showMore();
   // The search or filters may have changed while the first page was read (an earlier render applied a saved view's
@@ -642,7 +641,24 @@ const lastDay=(r:Row,zone:string)=>{const v=r.end||r.offered_assignment?.end;
   if(r.source==='pattern'||r.source==='scheduling_fact')return r.ends_on?lastIncludedDate(r.ends_on):'';  // ends_on is exclusive; none: End is empty
   return r.last_day||firstDay(r,zone);};
 export const requestWhenNode=(r:Row,zone:string)=>dateUnits(whenParts(r,zone));
-export {title as requestTitle,when as requestWhen,firstDay as requestFirstDay,lastDay as requestLastDay,sortKey as requestSortKey};
+const SPACE_VERBS=new Set(['Approve','Decline','Change','Open','Select']);
+/** Short human-readable summary of a request row for accessible names: person display name (or calendar subject),
+ *  request title, and formatted date/period. Never exposes raw login handles. */
+export function requestSummary(r:Row,zone:string):string{
+  const who=r.source==='swap'
+    ?[fullName(r.proposer_person_id,r.proposer_name),fullName(r.recipient_person_id,r.recipient_name)].filter(Boolean).join(' and ')
+    :fullName(r.person_id,r.person_name)||calendarOnly(r);
+  const heading=title(r),period=when(r,zone);
+  const parts=[who,heading&&heading!==who?heading:'',period].filter(Boolean);
+  return parts.join(', ')||heading||'request';
+}
+/** Contextual accessible name for a Request row control: keeps the visible label first (WCAG 2.5.3 Label in Name). */
+export function requestActionLabel(verb:string,r:Row,zone:string):string{
+  const summary=requestSummary(r,zone);
+  if(!summary)return verb;
+  return SPACE_VERBS.has(verb)?`${verb} ${summary}`:`${verb}: ${summary}`;
+}
+export {title as requestTitle,when as requestWhen,firstDay as requestFirstDay,lastDay as requestLastDay,sortKey as requestSortKey,actions as requestRowActions};
 // Dates never act on the day a fact was proposed: undated rows have no Start, End or date to sort on (the server's
 // sort_by=when reads a fact's starts_on too, undated last); Proposed is its own property.
 const proposedAt=(r:Row)=>String(r.proposed_at||r.created_at||'');
@@ -716,10 +732,11 @@ function stageDetail(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[]){
 export const withdrawRequest=(r:{id:string;revision:number},reason='Withdrawn')=>command('request.decide',{decision:'withdraw',reason},r.id,r.revision);
 /** Withdraw on a "Can't make it" report waiting for cover (Home's My requests and this list): one press, the coordinator
  *  is told. */
-export function withdrawReport(r:Row,after:()=>void){
+export function withdrawReport(r:Row,after:()=>void,zone?:string){
+  const parts=[absenceReason(r),...(zone?[fullName(r.person_id,r.person_name),when(r,zone)]:[])].filter(Boolean);
   // Home's summary row has no revision: the request's own row is read first.
   return button('Withdraw',async()=>{const revision=r.revision??(await get<{items:Row[]}>('/api/requests/all?id='+encodeURIComponent(r.id))).items[0]?.revision;
-    await withdrawRequest({id:r.id,revision});notify('Report withdrawn.');after();},'ghost small',{'aria-label':`Withdraw: ${absenceReason(r)}`});
+    await withdrawRequest({id:r.id,revision});notify('Report withdrawn.');after();},'ghost small',{'aria-label':`Withdraw: ${parts.join(', ')}`});
 }
 const mine=(ctx:Context,r:Row)=>r.created_by===ctx.me.identity_id||(!!ctx.me.person_id&&r.person_id===ctx.me.person_id);
 // Approval follows the request's subjects. Authorship also matters when withdrawing.
@@ -773,20 +790,20 @@ function declineMany(ctx:Context,open:Row[],done:()=>void){
   if(phoneQuery.matches)dialog.classList.add('bulk-sheet');
 }
 /** A row's next step for this person (buttons) and the rest (the ⋯ menu); the side panel shows both. */
-function actions(ctx:Context,r:Row,hooks:RequestHooks):{buttons:HTMLElement[];menu:RowAction[]}{
-  const coordinator=ctx.permits(CAPABILITY.COORDINATOR),buttons:HTMLElement[]=[],menu:RowAction[]=[];
+function actions(ctx:Context,r:Row,hooks:RequestHooks,contextual=false):{buttons:HTMLElement[];menu:RowAction[]}{
+  const coordinator=ctx.permits(CAPABILITY.COORDINATOR),zone=ctx.me.organisation.timezone,buttons:HTMLElement[]=[],menu:RowAction[]=[];
   const who=r.person_name||'They';
   if(r.source==='scheduling_fact'&&decidable(r)){
-    const family=FACT_FAMILY[r.kind],zone=ctx.me.organisation.timezone,said=[when(r,zone),detail(r,zone)].filter(Boolean).join(' · ');
+    const family=FACT_FAMILY[r.kind],said=[when(r,zone),detail(r,zone)].filter(Boolean).join(' · ');
     buttons.push(button('Approve',async()=>{const {fact}=await get<{fact:Row}>(`/api/requests/all?id=${encodeURIComponent(r.id)}`);
-      await ruleReview({...fact,name:title(r)},true,true,ctx.refresh,(kind,id)=>labelOf(ctx.catalogues[kind]?.find(x=>x.id===id)),ctx.me.organisation.timezone,false,[],title(r),said,ctx,family);},'secondary small'),
+      await ruleReview({...fact,name:title(r)},true,true,ctx.refresh,(kind,id)=>labelOf(ctx.catalogues[kind]?.find(x=>x.id===id)),zone,false,[],title(r),said,ctx,family);},'secondary small'),
       button('Decline',()=>confirmAction(`Decline ${title(r).toLowerCase()}`,`${r.person_name||r.calendar_entry_name||''} · ${said}. Nothing changes; the proposal stays in the history.`,
         async reason=>{await command(`${family}.decline`,{reason},r.id,r.revision);notify('Declined.');void ctx.refresh();},'Decline'),'ghost small'));
   }else if(decidable(r)){
     // A decision's dialog closes once it is saved; the list reloads behind it (LIVE-57), never under a "Saving…" dialog.
     const self=ownDecision(ctx,r),cover=publishedCover(r);
     const words=r.source==='pattern'?'counts as unavailable at these times in every rota check':isOvertime(r)?'may be offered overtime on these days, within the department’s limits':impactWords(r)||'is told';
-    buttons.push(button('Approve',()=>confirmAction(`Approve ${kindTitle(r).toLowerCase()}`,`${who} · ${when(r,ctx.me.organisation.timezone)}. ${words[0].toUpperCase()+words.slice(1)}.${cover?' '+cover:''}${r.source==='request'&&draftDuties(r)?' On rotas being planned, each overlapping duty shows as a conflict to replace.':''}`,
+    buttons.push(button('Approve',()=>confirmAction(`Approve ${kindTitle(r).toLowerCase()}`,`${who} · ${when(r,zone)}. ${words[0].toUpperCase()+words.slice(1)}.${cover?' '+cover:''}${r.source==='request'&&draftDuties(r)?' On rotas being planned, each overlapping duty shows as a conflict to replace.':''}`,
       reason=>approveWithBalance(r.id,confirmations=>decide(r,true,reason,confirmations.get(r.id)),()=>{notify(r.source==='pattern'?'Weekly availability approved.':`Approved · ${who} is told.`);void ctx.refresh();}),'Approve',self?selfApprovedBadge():undefined,!self,false,'Reason',true),'secondary small'),
       button('Decline',()=>confirmAction(`Decline ${kindTitle(r).toLowerCase()}`,'Say why, so they can plan around it.',async reason=>{await decide(r,false,reason);notify(r.source==='pattern'?'Weekly availability declined.':`Declined · ${who} is told.`);void ctx.refresh();},'Decline',self?selfApprovedBadge():undefined),'ghost small'));
   }
@@ -804,11 +821,11 @@ function actions(ctx:Context,r:Row,hooks:RequestHooks):{buttons:HTMLElement[];me
   // Their own "Can't make it" waiting for cover: Withdraw is one press on the row (the coordinator is told), with Undo.
   if(r.source==='request'&&r.stage==='waiting'&&r.created_by===ctx.me.identity_id&&REQUEST_FORM_KINDS.some(kind=>kind.value===r.kind))
     buttons.push(button('Change request',()=>formDialog('Change request','',form=>availabilityFields(ctx,form,true,{edit:r}),'Save changes'),'ghost small'));
-  if(isAbsenceReport(r)&&r.stage==='waiting'&&mine(ctx,r))buttons.push(withdrawReport(r,()=>void ctx.refresh()));
+  if(isAbsenceReport(r)&&r.stage==='waiting'&&mine(ctx,r))buttons.push(withdrawReport(r,()=>void ctx.refresh(),contextual?zone:undefined));
   else if(r.source==='request'&&(r.stage==='waiting'||r.stage==='approved'&&(isOvertime(r)||r.can_withdraw_approved_leave===true))
       &&(r.created_by===ctx.me.identity_id||ownRequest(ctx,r))){
     const overtime=isOvertime(r),label=overtime?'Withdraw offer':'Withdraw request';
-    const explanation=`${title(r)} · ${when(r,ctx.me.organisation.timezone)}. ${overtime?`${r.person_id===ctx.me.person_id?'You':r.person_name||'They'} will no longer be offered overtime on these days.`:r.stage==='approved'?'The approved leave is withdrawn.':'It will no longer wait for a decision.'}`;
+    const explanation=`${title(r)} · ${when(r,zone)}. ${overtime?`${r.person_id===ctx.me.person_id?'You':r.person_name||'They'} will no longer be offered overtime on these days.`:r.stage==='approved'?'The approved leave is withdrawn.':'It will no longer wait for a decision.'}`;
     menu.push({label,icon:'close',danger:true,run:()=>formDialog(label,explanation,()=>async()=>{
       await withdrawRequest(r);notify(overtime?'Offer withdrawn.':'Request withdrawn.');await ctx.refresh();
     },label)});
@@ -824,6 +841,9 @@ function actions(ctx:Context,r:Row,hooks:RequestHooks):{buttons:HTMLElement[];me
     async reason=>{await command('availability_pattern.end',{reason},r.id,r.revision);notify('Weekly availability ended.');await ctx.refresh();},'End pattern',undefined,true)});
   const first=(r.schedule_impact?.duties||r.impact||[])[0];
   if(first)menu.push({label:'Show in Schedule',icon:'calendar',run:()=>hooks.showDay(first.day,r.person_id)});
+  // List rows and cards repeat the same visible button text ("Approve", "Decline", ...), so each gets a distinct
+  // contextual accessible name starting with its visible label (WCAG 2.5.3). The single-request side panel keeps concise names.
+  if(contextual)for(const b of buttons){if(!b.hasAttribute('aria-label')){const text=(b.textContent||'').trim();if(text)b.setAttribute('aria-label',requestActionLabel(text,r,zone));}}
   return {buttons,menu};
 }
 

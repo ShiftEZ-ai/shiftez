@@ -101,7 +101,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   // One line: on a narrow footer it ends in "…" with the whole status in the shared tip. A card's own status (the rota a
   // planner drafts) says it even when the counts failed (H-14).
   let said=false;
-  const say=(text:string)=>{if(text){said=true;status.replaceChildren(el('span',{class:'truncate'},text));}};
+  const say=(text:string)=>{if(text){said=true;status.replaceChildren(el('span',{class:'truncate'},text));}else if(said){said=false;status.replaceChildren();}};
   const main=el('div',{class:'home-main'}),side=el('div',{class:'home-side'});
 
   // Get the app, then Turn on alerts: offered on a phone until Not now, on this device only (P1–P3, D31).
@@ -423,11 +423,11 @@ const shortDay=(day:string)=>new Intl.DateTimeFormat('en-GB',{day:'numeric',mont
 /** First day of the month `n` months from `day`'s. */
 const monthStart=(day:string,n:number)=>{const d=new Date(day.slice(0,7)+'-01T12:00:00Z');d.setUTCMonth(d.getUTCMonth()+n);return d.toISOString().slice(0,10);};
 
-/** Last month, this month and the next two: the days published (teal, where they fall, named as date ranges), the
- *  rota being planned (gold, its sessions filled) or not started yet (Start opens New draft for that month). From the
- *  live and published rotas of those months (one bounded read). */
+/** Last month, this month and the next two: the days published (where they fall, named as date ranges),
+ *  review/approval marks, or for draft planners the rota being planned (shaded by sessions filled, or Start for that month),
+ *  with one shared legend naming every drawn mark for this reader's role. From one bounded read. */
 function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
-  const coordinator=ctx.permits(CAPABILITY.COORDINATOR);
+  const roles=ctx.me.roles,canDraft=actsOn('draft',roles);
   const first=monthStart(today,-1),after=monthStart(today,3);
   let rotas:Row[]|null=null,reviewIds=new Set<string>(),reviewRows:ReviewRota[]=[],reviewKey='',drawnKey='';
   const node=card('rota','Rota',async()=>{
@@ -441,8 +441,10 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
     const byId=new Map(reviewRows.map(w=>[w.id,w]));
     const outdatedOf=(w:Row)=>rotaOutdated(byId.get(w.id)||w);
     const outside=reviewRows.filter(w=>w.status==='submitted'&&(w.ends_on<=first||w.starts_on>=after));
-    const gap=coordinator?missingSetupWords(ctx):'';
-    const published=rotas.filter(w=>w.status==='published'),live=rotas.filter(w=>w.status!=='published').sort((a,b)=>a.starts_on.localeCompare(b.starts_on));
+    const gap=canDraft?missingSetupWords(ctx):'';
+    // D-162: unsubmitted drafts belong only to roles that act on drafts; read-only roles see published facts and review state.
+    const visible=rotas.filter(w=>w.status!=='draft'||canDraft);
+    const published=visible.filter(w=>w.status==='published'),live=visible.filter(w=>w.status!=='published').sort((a,b)=>a.starts_on.localeCompare(b.starts_on));
     const covers=(day:string)=>published.find(w=>w.starts_on<=day&&day<w.ends_on);
     // Places filled of places needed (the rota summary's units), from a check that is still current.
     // A draft with no places to fill has no percentage (it is not "100% filled").
@@ -450,14 +452,16 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
     // Never "no places to fill" over a draft whose check found open places or sessions that need staff (H-01).
     // Places (headcount) and sessions needing staff (e.g. a missing lead) are different units, each worded as itself.
     const NO_MINIMUM='no staffing minimum set';
-    const noPercent=(w:Row)=>{const s=w.health?.fresh&&w.health.summary;if(!s)return w.health?.checked?'needs a check':'not checked';
+    const noPercent=(w:Row)=>{const s=w.health?.fresh&&w.health.summary;
+      if(!s)return summaryCheckWords(fixSummaryOf(w.health?.summary))||(w.health?.checked?'needs a check':'not checked');
       const places=Number(s.places_open||0),sessions=Number(s.sessions_with_gaps||0);
       // Only a rota with sessions can report a missing staffing minimum (CA-04, HOME-02).
       if(places)return `${places} open`;
       if(sessions)return `${plural(sessions,'session')} with open places`;
       return s.session_count===0?'':NO_MINIMUM;};
-    // No rota at all yet (a new department): one line instead of four empty months (H-25).
-    if(!rotas.length&&!outside.length)return [emptyLine('No rota yet.',null,'home-none')];
+    // No visible rota at all yet (a new department, or only private drafts for a read-only reader): one line (H-25).
+    if(!visible.length&&!outside.length){if(canDraft)say('');return [emptyLine('No rota yet.',null,'home-none')];}
+    const key=legend('Rota key');
     let footerDraft='',amendment='';
     const months=[0,1,2,3].map(k=>{
       const start=monthStart(today,k-1),end=monthStart(today,k),length=Math.round((Date.parse(end)-Date.parse(start))/864e5);
@@ -467,23 +471,44 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
       const shown=ranges.reduce((n,[a,b])=>n+(Date.parse(b)-Date.parse(a))/864e5+1,0);
       const inWork=live.filter(w=>w.starts_on<end&&w.ends_on>start);
       const reviews=inWork.filter(w=>reviewIds.has(w.id));
-      const otherActions=inWork.filter(w=>w.status!=='submitted'&&actsOn(w.status,ctx.me.roles));
-      const selected=reviews[0]||otherActions[0],pct=selected?filled(selected):null;
+      const otherActions=inWork.filter(w=>w.status!=='submitted'&&actsOn(w.status,roles)&&!(w.status==='approved'&&outdatedOf(w)&&!canDraft));
+      const selected=reviews[0]||otherActions[0];
+      const fallback=inWork.find(w=>w.status==='submitted')||inWork[0];
+      const shownRota=selected||fallback;
+      const isDraft=shownRota?.status==='draft',pct=isDraft?filled(shownRota):null;
       const at=(day:string)=>`${(Date.parse(day)-Date.parse(start))/864e5/length*100}%`;
+      const span=(fromDay:string,toDay:string)=>`${(Date.parse(toDay)-Date.parse(fromDay))/864e5/length*100}%`;
       const fill=(from:string,width:string,cls:string)=>{const f=el('span',{class:'fill '+cls});f.style.setProperty('--from',from);f.style.setProperty('--fill',width);return f;};
-      // A month already published shows its published days (a draft over it, e.g. an amendment, is named beside them).
-      // A draft whose share filled is unknown is a hatched gold bar, never the empty bar of "Not started" (H-03).
-      const bar=el('span',{class:'home-bar','aria-hidden':'true'},...(selected&&!shown?[pct===null?fill('0%','100%','draft unknown'):fill('0%',`${pct}%`,'draft')]
-        :ranges.map(([a,b])=>fill(at(a),`${((Date.parse(b)-Date.parse(a))/864e5+1)/length*100}%`,'published'))));
-      if(start<=today&&today<end){const mark=el('span',{class:'home-now',title:'Today, '+shortDay(today)});mark.style.setProperty('--at',`${((Date.parse(today)-Date.parse(start))/864e5+.5)/length*100}%`);bar.append(mark);}
-      let word:string,action:HTMLElement|string='',state:HTMLElement|string='';
+      // A month already published shows its published days (an amendment or draft over it is named beside them).
+      // Drafts use draft-shaded fills (hatched when fill share is unknown, H-03; 0% leaves the track empty);
+      // submitted/approved rotas use distinct review-state fills — every drawn mark registered in the one key.
+      const barFills:HTMLElement[]=[];
+      if(shown){
+        for(const [a,b] of ranges)barFills.push(key.mark(fill(at(a),`${((Date.parse(b)-Date.parse(a))/864e5+1)/length*100}%`,'published'),'published','lg-rota-published','Published',1));
+      }else if(shownRota){
+        if(isDraft){
+          if(pct===null)barFills.push(key.mark(fill('0%','100%','draft unknown'),'draft-unknown','lg-rota-draft-unknown','Draft (fill unknown)',3));
+          else if(pct>0)barFills.push(key.mark(fill('0%',`${pct}%`,'draft'),'draft','lg-rota-draft','Draft',2));
+        }else{
+          const fromDay=shownRota.starts_on>start?shownRota.starts_on:start,toDay=shownRota.ends_on<end?shownRota.ends_on:end;
+          if(outdatedOf(shownRota))barFills.push(key.mark(fill(at(fromDay),span(fromDay,toDay),'outdated'),'outdated','lg-rota-outdated',statusLabel('outdated'),5));
+          else if(shownRota.status==='submitted')barFills.push(key.mark(fill(at(fromDay),span(fromDay,toDay),'review'),'review','lg-rota-review',statusLabel('submitted'),4));
+          else if(shownRota.status==='approved')barFills.push(key.mark(fill(at(fromDay),span(fromDay,toDay),'approved'),'approved','lg-rota-approved',statusLabel('approved'),6));
+        }
+      }
+      const bar=el('span',{class:'home-bar','aria-hidden':'true'},...barFills);
+      const isToday=start<=today&&today<end;
+      if(isToday){const mark=el('span',{class:'home-now',title:'Today, '+shortDay(today)});mark.style.setProperty('--at',`${((Date.parse(today)-Date.parse(start))/864e5+.5)/length*100}%`);bar.append(key.mark(mark,'today','lg-rota-today','Today',7));}
+      let word='',action:HTMLElement|string='',state:HTMLElement|string='';
       const pubWord=shown===length?'Published':shown?'Published '+ranges.map(([a,b])=>leaveDates({type:'',starts_on:a,ends_on:b})).join(', '):'';
-      const stateWord=(w:Row)=>w.status==='draft'?(pubWord?'draft':'Draft'):statusLabel(outdatedOf(w)?'outdated':w.status);
+      const reviewOrApproved=!!shownRota&&(shownRota.status==='submitted'||shownRota.status==='approved');
       if(selected){
         const otherDrafts=selected.status==='draft'?otherActions.filter(w=>w.status==='draft').length-1:0;
         const more=reviews.length>1?` · +${plural(reviews.length-1,'rota')} to review`:otherDrafts?` +${plural(otherDrafts,'draft')}`:'';
-        word=[pubWord,selected.status==='submitted'?'':stateWord(selected),String(selected.name||'')+more,
-          pct!==null?`${pct}% filled`:coordinator&&!(selected.health?.fresh&&selected.health.summary)?'':noPercent(selected)].filter(Boolean).join(' · ');
+        const draftWord=selected.status==='draft'?(pubWord?'draft':'Draft'):'';
+        const draftProgress=selected.status==='draft'
+          ?(pct!==null?`${pct}% filled`:!(selected.health?.fresh&&selected.health.summary)?'':noPercent(selected)):'';
+        word=[pubWord,draftWord,String(selected.name||'')+more,draftProgress].filter(Boolean).join(' · ');
         // Open lands on this month with its named draft in edit (the Schedule's draft switcher holds the others), never on
         // whichever month the Schedule showed last (review maintenance item 11).
         // A waiting auto-schedule proposal (the server's: current, not applied or discarded) is said here and Review opens
@@ -495,32 +520,31 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
         if(replaced)state=badge(SUPERSEDED.state);
         action=selected.status==='submitted'?link('Review',()=>{ctx.setWorkspace(selected.id);ctx.navigate('schedule?approve='+encodeURIComponent(selected.id));},
           {'aria-label':`Review ${selected.name}`}):link(replaced?SUPERSEDED.next:ready?'Review':'Open',open,{'aria-label':replaced?`${SUPERSEDED.next} for ${selected.name}`:ready?`Review the auto-schedule proposal for ${selected.name}`:otherDrafts?`Open the ${monthName(start,'long')} drafts`:`Open ${selected.name}`});
-        // The footer speaks of this month's rota or the next one, never a past month's draft.
-        // F-03: the rota being planned, not an amendment of a published month (said only when nothing else is planned).
-        // D-161: the footer keeps the rota's status; only "no staffing minimum set" is said once, in Needs you.
-        const np=pct===null?noPercent(selected):'',tail=pct!==null?pct+'%':np&&np!==NO_MINIMUM?'· '+np:'';
-        const words=[monthName(start,'long'),selected.status==='draft'?'draft':'rota',tail].filter(Boolean).join(' ');
-        if(end>today){if(selected.base_publication_id)amendment||=words;else footerDraft||=words;}
-      }else if(inWork.length)word=[pubWord,inWork[0].status==='submitted'?'':stateWord(inWork[0])].filter(Boolean).join(' · ');
-      else if(shown)word=pubWord;
+        // The footer speaks only for a current/future draft that has status to add (never non-drafts, never
+        // "no staffing minimum set", never a bare month draft with nothing to say: D-161, F-03).
+        if(selected.status==='draft'&&end>today){
+          const np=pct===null?noPercent(selected):'',tail=pct!==null?pct+'%':np&&np!==NO_MINIMUM?'· '+np:'';
+          if(tail){const words=`${monthName(start,'long')} draft ${tail}`;if(selected.base_publication_id)amendment||=words;else footerDraft||=words;}
+        }
+      }else if(shown)word=pubWord;
       // A past month says "Not published" only when a later month was published (else nothing was ever published: H-25).
-      else{word=end<=today?(published.some(w=>w.ends_on>end)?'Not published':'No rota'):'Not started';
-        if(coordinator&&end>today&&!gap)action=link('Start',()=>workspaceForm(ctx,undefined,{name:`${monthName(start,'long')} rota`,starts_on:start,ends_on:end}),
+      // Future unpublished months read "Not started" only for draft planners; read-only roles see "Not published".
+      else if(!reviewOrApproved){word=end<=today?(published.some(w=>w.ends_on>end)?'Not published':'No rota'):(canDraft?'Not started':'Not published');
+        if(canDraft&&end>today&&!gap)action=link('Start',()=>workspaceForm(ctx,undefined,{name:`${monthName(start,'long')} rota`,starts_on:start,ends_on:end}),
           {'aria-label':`Start the ${monthName(start,'long')} rota`});}
-      const shownRota=selected||inWork[0];
-      if(shownRota?.status==='submitted')state=statusBadge(outdatedOf(shownRota)?'outdated':'submitted');
+      if(reviewOrApproved)state=statusBadge(outdatedOf(shownRota)?'outdated':shownRota.status);
       const parts=word?word.split(' · ').filter(Boolean):[];
       const meta=parts.length?el('span',{class:'muted home-month-state'},el('span',{class:'home-month-items'},...parts.map((v,i)=>el('span',{class:'home-month-part'},i?el('span',{class:'home-month-sep'},' · '):'',v)))):'';
-      return el('div',{class:'home-month','data-month':start.slice(0,7)},el('div',{class:'home-month-head'},el('strong',{},monthName(start)),action),bar,meta,state);
+      return el('div',{class:'home-month','data-month':start.slice(0,7)},el('div',{class:'home-month-head'},el('strong',{},monthName(start)),action),bar,meta,state,isToday?el('span',{class:'sr-only'},'Today, '+shortDay(today)):null);
     });
     // Only whoever plans the draft hears its status (D-099); the others read the months above. No dates in the footer
     // reviewed: the months show them.
-    if(coordinator)say(footerDraft||amendment);
+    if(canDraft)say(footerDraft||amendment);
     return [el('div',{class:'home-months'},...months),...outside.length?[el('ul',{class:'home-review-months'},...outside.map(w=>{
       const month=monthStart(w.starts_on,0);
       return el('li',{class:'home-month-head'},el('strong',{},`${monthName(month,'long')} ${month.slice(0,4)}`),
         statusBadge(rotaOutdated(w)?'outdated':'submitted'),link('Open',openMonth(w.id,month),{'aria-label':`Open ${w.name}`}));
-    }))]:[]];
+    }))]:[],key.root];
   }
   return {node,showReviews(ids:string[],rows:ReviewRota[]){
     const key=JSON.stringify([ids,rows]);

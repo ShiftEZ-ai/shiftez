@@ -344,3 +344,26 @@ def test_list_phone_card_wraps_large_supervision_team_without_changing_day_bar()
     assert 'flex-wrap:wrap' in card_team, card_team
     assert 'flex-wrap:wrap' in card_kids and 'max-width:100%' in card_kids, card_kids
     assert 'flex:0 0 auto' in card_row and 'max-width:100%' in card_row, card_row
+
+
+def test_home_rota_strip_keys_every_bar_mark_and_styles_review_states():
+    """Issue 288 (D-161/D-162): Home's Rota strip filters drafts through actsOn, draws every bar/today mark
+    through the shared legend(), and pairs review/approved/outdated bar marks with matching legend swatches."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    home = (SRC / 'home.ts').read_text(encoding='utf-8')
+
+    assert "actsOn('draft',roles)" in home
+    assert "legend('Rota key')" in home
+    assert '.home-rota .view-legend' in css
+    for cls in ('.home-bar>.fill.review', '.home-bar>.fill.outdated', '.home-bar>.fill.approved'):
+        assert cls in css, cls
+    for swatch in (
+        '.lg-swatch.lg-rota-published',
+        '.lg-swatch.lg-rota-draft',
+        '.lg-swatch.lg-rota-draft-unknown',
+        '.lg-swatch.lg-rota-review',
+        '.lg-swatch.lg-rota-outdated',
+        '.lg-swatch.lg-rota-approved',
+        '.lg-swatch.lg-rota-today',
+    ):
+        assert swatch in css, swatch

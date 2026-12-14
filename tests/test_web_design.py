@@ -313,3 +313,34 @@ def test_phone_people_timeline_keeps_names_readable_and_wrapping():
     assert 'phoneQuery' in timeline
     assert 'layoutRow(r,span,width,compact,spec.oneLine,spec.fold,twoLine)' in timeline
     assert "'data-ctip':!r.label||r.label===r.name?r.name:undefined" in timeline
+
+
+def test_list_phone_card_wraps_large_supervision_team_without_changing_day_bar():
+    """Schedule List phone cards (.dt-card-props) wrap side-by-side supervision teams onto further lines with
+    non-shrinking member rows so every name stays whole inside the card, while base .team-box.row and Day bar
+    (.sd-bar > .team-box) keep single-line nowrap clipping intact."""
+    raw = (SRC.parent / 'public/assets/schedule_teams.css').read_text(encoding='utf-8')
+    css = re.sub(r'/\*.*?\*/', '', raw, flags=re.S)
+    rules = [(s.strip(), b.strip()) for s, b in re.findall(r'([^{}]+)\{([^{}]*)\}', css)]
+
+    def decls_for(target):
+        matched = []
+        for selector, body in rules:
+            parts = [re.sub(r'\s+', ' ', p.strip()) for p in selector.split(',')]
+            if target in parts:
+                matched.extend(d.strip() for d in body.split(';') if d.strip())
+        return matched
+
+    # Base side-by-side team and Day bar stay single-line and clip on purpose.
+    assert 'flex-wrap:nowrap' in decls_for('.team-box.row'), decls_for('.team-box.row')
+    assert 'flex-wrap:nowrap' in decls_for('.team-box.row>.tm-kids'), decls_for('.team-box.row>.tm-kids')
+    assert 'overflow:hidden' in decls_for('.sd-bar>.team-box'), decls_for('.sd-bar>.team-box')
+    assert not any('.sd-bar' in sel and 'flex-wrap:wrap' in body for sel, body in rules), rules
+
+    # List card (.dt-card-props) wraps both the team container and its trainee list, keeping rows whole inside the card.
+    card_team = decls_for('.dt-card-props .team-box.row')
+    card_kids = decls_for('.dt-card-props .team-box.row>.tm-kids')
+    card_row = decls_for('.dt-card-props .team-box.row .tm-row')
+    assert 'flex-wrap:wrap' in card_team, card_team
+    assert 'flex-wrap:wrap' in card_kids and 'max-width:100%' in card_kids, card_kids
+    assert 'flex:0 0 auto' in card_row and 'max-width:100%' in card_row, card_row

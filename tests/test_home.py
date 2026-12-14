@@ -453,6 +453,108 @@ def test_recent_changes_filters_auth_before_limiting_and_keeps_department_scope(
     assert auth_ids <= {row['id'] for row in history['events']}
 
 
+def test_recent_changes_excludes_reads_and_acknowledgements_before_limiting(h):
+    now, actor = clock_now(), h.seed['identities']['staff']
+    read_actions = (
+        'department_content.seen', 'notification.ack', 'notification.ack_all', 'notification.unack',
+        'notification.acknowledge', 'person.organisation_read', 'feedback.screenshot.read', 'schedule.export',
+        'import.preview', 'import.reference_preview', 'staff_import.preview',
+        'workspace.baseline.refresh.preview', 'workspace.merge.preview',
+        'ai_provider.test', 'integration.github.test', 'push.test', 'session.logout',
+    )
+    change_actions = ('shift.update', 'workspace.publish', 'policy.activate', 'auth.config.update', 'rule.acknowledge')
+    read_ids = [str(uuid.uuid4()) for _ in range(51)]
+    with transaction(h.app.state.engine, write=True) as db:
+        other = m.Department(organisation_id=h.seed['organisation_id'], name='Other department')
+        db.add(other)
+        db.flush()
+        db.execute(insert(m.AuditEvent), [{'department_id': h.seed['department_id'], 'actor_id': actor,
+            'action': change_actions[n % len(change_actions)], 'created_at': now - timedelta(minutes=120 + n),
+            'reason': 'Synthetic change', 'detail': {}, 'correlation_id': f'real-change-{n}'} for n in range(45)])
+        db.execute(insert(m.AuditEvent), [{'id': event_id, 'department_id': h.seed['department_id'], 'actor_id': actor,
+            'action': read_actions[n % len(read_actions)], 'created_at': now - timedelta(minutes=n),
+            'reason': 'Synthetic read or receipt', 'detail': {}, 'correlation_id': f'read-{n}'}
+            for n, event_id in enumerate(read_ids)])
+        db.add(m.AuditEvent(department_id=other.id, actor_id=actor, action='workspace.publish',
+            created_at=now + timedelta(minutes=1), reason='Other department change', detail={}, correlation_id='foreign'))
+    for role in ('operator', 'auditor'):
+        recent = h.get(role, '/api/home')['recent_changes']
+        assert [row['correlation_id'] for row in recent] == [f'real-change-{n}' for n in range(40)]
+        assert {row['department_id'] for row in recent} == {h.seed['department_id']}
+        assert not ({row['action'] for row in recent} & set(read_actions))
+    # Full audit history still retains every read and read-acknowledgement event.
+    audit_ids = {row['id'] for row in h.get('auditor', '/api/audit?limit=100')['events']}
+    assert set(read_ids) <= audit_ids
+
+
+def test_recent_changes_excludes_live_notice_receipts_and_stays_empty_without_mutations(h):
+    notice = h.command('coordinator', 'catalogue.create', {
+        'catalogue': 'department_content', 'reason': 'Publish synthetic briefing',
+        'value': {'kind': 'announcement', 'name': 'Synthetic safety briefing',
+                  'description': 'Please confirm reading', 'importance': 'must_acknowledge',
+                  'starts_on': '2020-01-01', 'audience': {'roles': ['staff']}, 'notify': False},
+    })['record']
+    receipt = h.command('staff', 'department_content.seen', {'ids': [notice['id']]})['receipts'][notice['id']]
+    h.command('staff', 'notification.acknowledge', {'reason': 'Acknowledged by recipient'},
+              receipt['id'], receipt['revision'])
+    recent_actions = [row['action'] for row in h.get('auditor', '/api/home')['recent_changes']]
+    assert 'catalogue.create' in recent_actions
+    assert 'department_content.seen' not in recent_actions
+    assert 'notification.acknowledge' not in recent_actions
+    audit_actions = {row['action'] for row in h.get('auditor', '/api/audit?limit=100')['events']}
+    assert {'catalogue.create', 'department_content.seen', 'notification.acknowledge'} <= audit_actions
+
+    # When a department has only read, read-acknowledgement, and sign-in audit rows, recent_changes is empty.
+    with transaction(h.app.state.engine, write=True) as db:
+        dept = m.Department(organisation_id=h.seed['organisation_id'], name='Reads only department')
+        db.add(dept)
+        db.flush()
+        dept_id = dept.id
+    auditor_id = identity(h, 'reads-only-auditor', ['auditor'], department=dept_id)
+    now = clock_now()
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(insert(m.AuditEvent), [
+            {'department_id': dept_id, 'actor_id': auditor_id, 'action': action,
+             'created_at': now - timedelta(minutes=index), 'reason': 'Synthetic read activity',
+             'detail': {}, 'correlation_id': f'reads-only-{index}'}
+            for index, action in enumerate((
+                'department_content.seen', 'notification.ack', 'notification.acknowledge',
+                'person.organisation_read', 'schedule.export', 'auth.sign_in', 'session.logout',
+            ))
+        ])
+    assert h.get('reads-only-auditor', '/api/home')['recent_changes'] == []
+    reads_only_audit = {row['correlation_id'] for row in h.get('reads-only-auditor', '/api/audit?limit=50')['events']}
+    assert {f'reads-only-{index}' for index in range(7)} <= reads_only_audit
+
+
+def test_recent_changes_rebuilds_legacy_v16_projection_without_read_receipts(h, monkeypatch):
+    from apps.api.services import home
+
+    h.workspace('Synthetic Home anchor')
+    notice = h.command('coordinator', 'catalogue.create', {
+        'catalogue': 'department_content', 'reason': 'Publish synthetic notice',
+        'value': {'kind': 'announcement', 'name': 'Synthetic notice', 'description': 'Read receipt check',
+                  'importance': 'normal', 'starts_on': '2020-01-01', 'audience': {'roles': ['staff']}, 'notify': False},
+    })['record']
+    h.command('staff', 'department_content.seen', {'ids': [notice['id']]})
+    build = home._home_uncached
+
+    def legacy_v16(*args, **kwargs):
+        value = build(*args, **kwargs)
+        value['recent_changes'] = [{'id': 'legacy-read', 'action': 'department_content.seen', 'count': 1,
+            'created_at': clock_now().isoformat(), 'actor_display_name': 'Staff'}] + value['recent_changes']
+        return value
+
+    with monkeypatch.context() as old:
+        old.setattr(home, '_HOME_PROJECTION_VERSION', 16)
+        old.setattr(home, '_home_uncached', legacy_v16)
+        assert any(row['action'] == 'department_content.seen' for row in h.get('auditor', '/api/home')['recent_changes'])
+
+    rebuilt = h.get('auditor', '/api/home')['recent_changes']
+    assert all(row['action'] != 'department_content.seen' for row in rebuilt)
+    assert any(row['action'] == 'catalogue.create' for row in rebuilt)
+
+
 def test_ready_to_submit_requires_a_non_cancelled_session(h):
     empty = h.workspace('Checked empty draft')
     assert empty['validation']

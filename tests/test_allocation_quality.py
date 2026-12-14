@@ -416,3 +416,75 @@ def test_stale_approved_limit_cannot_apply_a_frozen_proposal(h, quota):
     assert receipt['addition_indexes'] == receipt['removal_indexes'] == []
     assert 'allocation_quality' not in receipt
     assert h.snapshot(workspace) == before
+
+
+def test_manifest_binds_advisory_apply_limit_and_version_without_its_label(h, quota):
+    from packages.domain.input_manifest import manifest
+
+    data = h.snapshot(h.shift(h.workspace(), people=[])['workspace'])
+    data['policies'] = deepcopy(data['policies'])
+    rule = next(p for p in data['policies'] if p['id'] == quota['id'])
+    before = manifest(data, include_review=True)
+    rule['name'] = 'Updated label'
+    renamed = manifest(data, include_review=True)
+    assert renamed['token'] == before['token']
+    rule['revision'] += 1
+    revised = manifest(data, include_review=True)
+    assert revised['token'] != before['token']
+    rule['definition']['rule']['lines'][0]['apply_max_deficit'] = 0
+    changed = manifest(data, include_review=True)
+    assert changed['token'] != revised['token']
+    assert changed['review_token'] == revised['review_token'] == renamed['review_token'] == before['review_token']
+
+
+@pytest.mark.parametrize('advance_revision', [False, True])
+def test_mixed_quota_apply_limit_requires_new_check_but_preserves_submission(h, advance_revision):
+    from apps.api.services import reviews
+    from packages.domain.input_manifest import manifest
+    from .test_rule_lines_inherit import n
+
+    first, second = h.seed['people'][:2]
+    dates = {'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
+    lines = [line(who=person(first), numbers={'target': n(1, 'medium')}, apply_max_deficit=1, **dates),
+             line(who=person(second), numbers={'max': n(3)}, **dates)]
+    policy = approve(h, propose(h, 'duties_per_period', lines)['record'])
+    w = h.lifecycle(h.shift(h.workspace())['workspace'], 'submit')['workspace']
+    before = h.snapshot(w)
+
+    def update(row, *, advisory):
+        definition = deepcopy(row.definition)
+        lines = definition['rule']['lines']
+        if advisory:
+            lines[0]['apply_max_deficit'] = 0
+        else:
+            lines[1]['numbers']['max']['value'] = 2
+        row.definition = definition
+        if advance_revision:
+            row.revision += 1
+
+    # A draft can see the live change before it reads that revision's evaluated copies.
+    for live in (False, True):
+        data = deepcopy(before)
+        side = data['_live_safety_staleness'] if live else data
+        side['policies'] = deepcopy(side['policies'])
+        row = next(p for p in side['policies'] if p['id'] == policy['id'])
+        row['definition']['rule']['lines'][0]['apply_max_deficit'] = 0
+        if advance_revision:
+            row['revision'] += 1
+        original = deepcopy(data)
+        evidence = manifest(data, include_review=True)
+        assert data == original
+        assert evidence['token'] != before['fingerprint']
+        assert evidence['review_token'] == before['input_manifest']['review_token']
+
+    for advisory in (True, False):
+        with transaction(h.app.state.engine, write=True) as db:
+            update(db.get(m.Policy, policy['id']), advisory=advisory)
+            db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+        after = h.snapshot(w)
+        assert [v['apply_max_deficit'] for v in allocation_quality_limits(after).values()] == [0]
+        assert after['fingerprint'] != before['fingerprint']
+        assert (after['input_manifest']['review_token'] == before['input_manifest']['review_token']) is advisory
+        with transaction(h.app.state.engine) as db:
+            assert reviews.inputs_match(db.get(m.Workspace, w['id']), after) is advisory
+        before = after

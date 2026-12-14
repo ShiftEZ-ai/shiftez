@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 
 from apps.worker.main import process_one
 from .test_browser import auto_setup, auto_result, wait_run_created, browser, live_server, navigate, open_rota, open_scheduling, pick_view, sign_in, wait_held, wait_until  # noqa: F401
-from .test_browser import holding
+from .test_browser import holding, route_fetch
 from .test_browser_cp_sat import cp_server, _apply, _joins  # noqa: F401
 from .test_browser_autoschedule_liveness import Worker
 
@@ -411,7 +411,7 @@ def test_an_unrelated_message_during_a_slow_refresh_cannot_take_a_draft_edits_un
         def without_delta(route):
             if (route.request.post_data_json or {}).get('kind') != 'generation.apply':
                 return route.continue_()
-            reply = route.fetch()
+            reply = route_fetch(route)
             route.fulfill(response=reply, json={**reply.json(), 'delta': None})
 
         # Account › Notifications reads this device's alert state; only that read passes the hold.
@@ -896,7 +896,7 @@ def test_a_queued_run_not_compared_yet_never_says_the_rota_changed(browser, cp_s
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=w['revision'])['job']
 
     def unprepared(route):
-        reply = route.fetch()
+        reply = route_fetch(route)
         body = reply.json()
         for j in body.get('jobs') or [body.get('job') or {}]:
             if j.get('id') == job['id']:

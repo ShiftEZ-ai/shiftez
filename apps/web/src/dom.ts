@@ -1592,6 +1592,7 @@ let pointer:{x:number;y:number}|null=null;
  *  opening a new hover card (a different duty sliding under the stationary pointer must not pop a card over it). */
 let suppressHoverAt:{x:number;y:number}|null=null;
 const samePoint=(a:{x:number;y:number},x:number,y:number)=>Math.abs(a.x-x)<=1&&Math.abs(a.y-y)<=1;
+export const restingHover=(e:PointerEvent)=>!!suppressHoverAt&&samePoint(suppressHoverAt,e.clientX,e.clientY);
 export function suppressRestingHover(){if(pointer)suppressHoverAt={...pointer};dropHoverCard();}
 const hoverKey=(n:HTMLElement)=>n.dataset.rk||n.getAttribute('aria-label')||'';
 /** Called before a redraw replaces the hovered element; the function it returns runs once the new one is drawn. */
@@ -1707,7 +1708,7 @@ export function enhanceTooltips(){
     // A touch is a tap, not a hover: no card on top of what the tap opens (S-11). Help buttons still answer the tap.
     if(e.pointerType==='touch')return;
     if(hoverNode?.contains(e.target as Node)){window.clearTimeout(hoverLeaveTimer);return;}
-    if(suppressHoverAt&&samePoint(suppressHoverAt,e.clientX,e.clientY))return;
+    if(restingHover(e))return;
     // A redraw that moves something under a resting mouse hovers it without the mouse moving: the card keyboard focus
     // holds stays (WCAG 1.4.13); only a mouse that moves takes it over.
     if(helpFromFocus&&focusHolds()&&pointer&&e.clientX===pointer.x&&e.clientY===pointer.y)return;

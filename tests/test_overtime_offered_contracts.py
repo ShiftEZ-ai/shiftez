@@ -25,7 +25,9 @@ def test_catalogue_suggests_new_overtime_lines_without_changing_ordinary_default
     entry = registry['fair_share']
     assert entry['default_settings'] == {'balance_goal': {'metric': 'duties'}}
     ordinary = s.BalanceGoal(kind='balance_goal', **entry['default_settings']['balance_goal'])
-    assert (ordinary.period, ordinary.share_by) == ('rota', 'available_days')
+    expected_window = {'period': 'rolling', 'period_months': 12, 'period_days': None}
+    assert {field: getattr(ordinary, field) for field in s.DEFAULT_FAIR_SHARE_WINDOW} == expected_window
+    assert ordinary.share_by == 'available_days'
     for metric, suggestion in entry['suggested_lines'].items():
         goal = s.BalanceGoal(kind='balance_goal', **suggestion['default_settings']['balance_goal'])
         assert (goal.metric, goal.period, goal.share_by) == (metric, 'quarter', 'offered')

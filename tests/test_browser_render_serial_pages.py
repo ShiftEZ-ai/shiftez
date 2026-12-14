@@ -164,3 +164,51 @@ def test_a_background_redraw_leaves_the_guard_with_the_page_shown(browser, live_
         for route in held:
             route.continue_()
         context.close()
+
+
+def test_a_refused_background_redraw_keeps_unsaved_department_settings_and_shows_notice(browser, live_server):
+    """A live update redraws Department settings in the background; while its read is in flight the administrator
+    types an unsaved change, and the read is refused (403). The typed value stays in the input, the unsaved-changes
+    guard still asks before leaving, the refusal notice is shown beside the form, and discarding lets a subsequent
+    redraw clear the notice."""
+    context, page = sign_in(browser, live_server, 'admin')
+    held = []
+    try:
+        someone_changed, settled = live_changes(page)
+        navigate(page, 'configuration/department')
+        name = page.get_by_label('Department name', exact=True)
+        expect(name).to_have_count(1)
+        # Mark catalogues dirty while focus holds the live redraw, then blur so the next settings pulse runs drawPage
+        # (settings refreshes /api/me only, so drawPage calls ensureCatalogues() inside its own try/catch).
+        name.focus()
+        someone_changed('people')
+        name.evaluate('el => el.blur()')
+        page.route(CATALOGUES, lambda route: held.append(route))
+        someone_changed('settings')
+        wait_held(page, held)
+        page.unroute(CATALOGUES)
+        # Type an unsaved change while the background redraw's catalogue read is in flight.
+        name.fill('Fictional unsaved department')
+        leave_asks(page, 'department')
+        # Refuse the in-flight background redraw read with 403.
+        held.pop().fulfill(status=403, json={'error': {'code': 'FORBIDDEN', 'message': 'Not available for your role.'}})
+        settled()
+        # The form keeps its typed value and unsaved guard, with the refusal notice shown beside it.
+        expect(name).to_have_value('Fictional unsaved department')
+        notice = page.locator('#main > .redraw-failed')
+        expect(notice).to_have_count(1)
+        expect(notice).to_have_attribute('role', 'status')
+        expect(notice).to_contain_text('Not available for your role.')
+        leave_asks(page, 'department')
+        expect(name).to_have_value('Fictional unsaved department')
+        # Discarding edits lets a clean redraw replace the form and clear the refusal notice.
+        bar = page.get_by_role('region', name='Unsaved changes', exact=True)
+        bar.get_by_role('button', name='Discard', exact=True).click()
+        bar.get_by_role('button', name='Discard?', exact=True).click()
+        settled()
+        expect(page.locator('#main > .redraw-failed')).to_have_count(0)
+        expect(name).not_to_have_value('Fictional unsaved department')
+    finally:
+        for route in held:
+            route.continue_()
+        context.close()

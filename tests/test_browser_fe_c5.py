@@ -14,6 +14,7 @@ import pytest
 from playwright.sync_api import expect
 from packages.contracts.schemas import ABSENCE_REPORT_LABEL
 
+from .browser_seed import seeded
 from .test_browser import browser, live_server, sign_in, navigate, condition, pick, open_config, set_layout  # noqa: F401
 from .test_browser import whole_list
 from .test_browser_schedule import show
@@ -35,6 +36,12 @@ def shot(page, name):
         page.screenshot(path=str(Path(SHOTS) / f'after-{name}.png'))
 
 
+@seeded
+def _published(h):
+    return published(h)
+
+
+@seeded
 def submitted(h, name='FE-C5 review', start='2026-10-04', end='2026-10-11'):
     w = h.workspace(name, start, end)
     w = h.shift(w, start=f'{start}T08:00:00+02:00', end=f'{start}T12:00:00+02:00')['workspace']
@@ -72,11 +79,10 @@ def test_an_approver_opens_the_review_from_home_on_a_phone(browser, live_server,
 
 def test_a_review_link_opens_on_the_rotas_own_week(browser, live_server, h):
     """SX-12: ?approve=<rota> opens the rota on its first week, as ?edit= does, never today's week (a rota months away)."""
-    published(h)  # a published rota covers today, as on the department's server
+    _published(h)  # a published rota covers today, as on the department's server
     rota = submitted(h, start='2027-03-07', end='2027-03-14')
-    context, page = sign_in(browser, live_server, 'approver', DESKTOP)
+    context, page = sign_in(browser, live_server, 'approver', DESKTOP, route=f'schedule?approve={rota["id"]}')
     try:
-        navigate(page, f'schedule?approve={rota["id"]}')
         dialog = page.get_by_role('dialog', name='Approve rota')
         expect(dialog).to_be_visible()
         dialog.get_by_role('button', name='Cancel', exact=True).click()
@@ -120,9 +126,8 @@ def check_approval_step(browser, live_server, all_roles, view):
     assert h.get('approver', f'/api/workspaces/{rota["id"]}')['review_progress']['can_decide'] is True
     assert h.get('programme_lead', f'/api/workspaces/{rota["id"]}')['review_progress']['can_decide'] is False
     for role, offered in (('programme_lead', False), ('approver', True)):
-        context, page = sign_in(browser, live_server, role, DESKTOP)
+        context, page = sign_in(browser, live_server, role, DESKTOP, route=f'schedule/{view}/2026-10-04?edit={rota["id"]}')
         try:
-            navigate(page, f'schedule/{view}/2026-10-04?edit={rota["id"]}')
             bar = page.locator('.planner-bar')
             # Return follows the server's return rule, not the decision step: both reviewers may send it back.
             return_button = bar.get_by_role('button', name='Return to coordinator', exact=True)
@@ -143,8 +148,8 @@ def test_a_staged_absence_opens_the_place_and_a_staged_closing_says_so_with_undo
     """SX-04: Mark absent on the only person shows "+1 open place" on the published grid at once. SX-06: the change
     list's Find someone opens the open place's picker. SX-07/SX-16: Close the session (one name) reads as the session's
     state in its panel with Undo, and the change list calls it Close."""
-    _, later = published(h)
-    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    _, later = _published(h)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP, route=f'schedule/week/{later.isoformat()}')
     try:
         panel = open_session(page, h, later, person=2)
         panel.get_by_role('button', name=re.compile('^Change .* on this session$')).click()
@@ -186,11 +191,11 @@ def test_a_staged_absence_opens_the_place_and_a_staged_closing_says_so_with_undo
 def test_someone_away_is_replaced_first_and_the_recorded_reason_is_not_asked_again(browser, live_server, h):
     """SX-05/SX-18 (D13/D38): an absence already recorded on a published duty puts Replace <them>… first in the panel,
     their menu no longer offers Mark absent, and Replace says the recorded absence instead of asking Sick/Leave/Other."""
-    _, later = published(h)
+    _, later = _published(h)
     taylor = h.seed['people'][2]
     h.command('coordinator', 'availability.record', {'person_id': taylor, 'kind': 'actual_absence',
               'start': f'{later.isoformat()}T13:00:00+02:00', 'end': f'{later.isoformat()}T16:00:00+02:00', 'private_reason': 'Fictional absence'})
-    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP, route=f'schedule/week/{later.isoformat()}')
     try:
         panel = open_session(page, h, later, person=2)
         expect(panel).to_contain_text('Someone on this session is away.')
@@ -217,7 +222,7 @@ def test_a_persons_panel_names_everyone_on_the_session_and_its_footer_is_one_lin
     w = h.workspace('FE-C5 two on one session')
     w = h.shift(w, people=[a, b])['workspace']
     names = {p['id']: p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people']}
-    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP, route=f'schedule/week/2026-10-04?edit={w["id"]}')
     try:
         show(page, f'schedule/week/2026-10-04?edit={w["id"]}')
         page.locator(f'#schedule-view {draft_chip(a, word=True)}').first.click()
@@ -243,9 +248,8 @@ def test_a_groups_last_day_is_saved_as_typed_and_the_count_follows_an_add(browse
     from .test_browser_p2_groups import group, person
     group(h, 'FE-C5 existing')
     coordinator, first = display(h, 'coordinator'), person(h)
-    context, page = sign_in(browser, live_server, 'admin', DESKTOP)
+    context, page = sign_in(browser, live_server, 'admin', DESKTOP, route='configuration/scheduling-groups')
     try:
-        navigate(page, 'configuration/scheduling-groups')
         main = page.locator('#main')
         expect(page.locator('.app-footer .page-status')).to_contain_text('1 scheduling group')
         main.get_by_role('button', name='New scheduling group').first.click()
@@ -282,7 +286,7 @@ def test_a_duty_already_reported_says_reported_on_the_schedule(browser, live_ser
     from .test_browser_fe_c4 import my_duties
     _, days, assignments = my_duties(h)
     day = days[1].isoformat()
-    context, page = sign_in(browser, live_server, 'staff', DESKTOP)
+    context, page = sign_in(browser, live_server, 'staff', DESKTOP, route=f'schedule/week/{day}')
     duty = page.locator(f'#schedule-view .pchip[data-assignment="{assignments[day]}"]:visible')
     try:
         show(page, f'schedule/week/{day}')
@@ -338,7 +342,7 @@ def test_an_iphone_is_not_promised_alerts_the_department_has_off(browser, push, 
 
 
 def test_department_notifications_say_ready_to_turn_on_and_name_the_coordinator_role(browser, push, live_server):
-    context, page = sign_in(browser, live_server, 'admin', DESKTOP)
+    context, page = sign_in(browser, live_server, 'admin', DESKTOP, route='configuration')
     try:
         open_config(page, 'Notifications')
         pane = page.locator('#main')
@@ -376,8 +380,16 @@ def cant_make_it(h, category='sick', reason='Fictional private explanation', not
     return me, report
 
 
-def requests_row(page, viewer):
-    navigate(page, 'requests')
+@seeded
+def cant_make_it_with_disclosure(h, mode, category='sick', reason='Fictional private explanation', note='Fictional family matter'):
+    from .test_leave_disclosure import setting
+    setting(h, mode)
+    return cant_make_it(h, category=category, reason=reason, note=note)
+
+
+def requests_row(page, viewer, *, open_first=True):
+    if open_first:
+        navigate(page, 'requests')
     if viewer != 'staff':
         whole_list(page)  # the whole list, not the decider's Waiting for you
     return page.locator('tr').filter(has_text=ABSENCE_REPORT_LABEL).first
@@ -400,13 +412,11 @@ def test_the_reason_and_note_of_a_cant_make_it_read_as_the_department_shows_them
     """SX-08 (maintenance: absence reasons follow leave_reason_display; the client shows exactly what the server sends): Details
     says what this reader may see, with no stray separator or empty column when less is sent; the status is Waiting for
     approval until it is approved, then Finding cover, for everyone."""
-    from .test_leave_disclosure import setting
-    setting(h, mode)
-    _, report = cant_make_it(h)
+    _, report = cant_make_it_with_disclosure(h, mode)
     shown = CANT_MAKE_IT_SHOWN[(mode, viewer)]
-    context, page = sign_in(browser, live_server, viewer, DESKTOP)
+    context, page = sign_in(browser, live_server, viewer, DESKTOP, route='requests')
     try:
-        row = requests_row(page, viewer)
+        row = requests_row(page, viewer, open_first=False)
         expect(row).to_contain_text('Waiting for approval')
         expect(row).not_to_contain_text('Finding cover')
         reads(page, row, shown)
@@ -422,12 +432,10 @@ def test_the_reason_and_note_of_a_cant_make_it_read_as_the_department_shows_them
 
 def test_a_legacy_reason_reads_other_to_a_decider_at_type(browser, live_server, h):
     """A report from before categories (free text only) reads "Other" at type: the free text is never a category."""
-    from .test_leave_disclosure import setting
-    setting(h, 'type')
-    cant_make_it(h, category=None, note='')
-    context, page = sign_in(browser, live_server, 'approver', DESKTOP)
+    cant_make_it_with_disclosure(h, 'type', category=None, note='')
+    context, page = sign_in(browser, live_server, 'approver', DESKTOP, route='requests')
     try:
-        reads(page, requests_row(page, 'approver'), 'Other')
+        reads(page, requests_row(page, 'approver', open_first=False), 'Other')
     finally:
         context.close()
 
@@ -435,16 +443,13 @@ def test_a_legacy_reason_reads_other_to_a_decider_at_type(browser, live_server, 
 def test_timeline_and_a_persons_work_open_with_an_approved_cant_make_it_in_range(browser, live_server, h):
     """maintenance v2: an approved Can't make it linked to its availability failed the timeline reads (500). People › Timeline
     and the person's own Schedule › Timeline both open, every timeline read answers, and neither shows an error."""
-    from .test_leave_disclosure import setting
-    setting(h, 'type')
-    me, report = cant_make_it(h)
+    me, report = cant_make_it_with_disclosure(h, 'type')
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Approved for the test'}, report['id'], report['revision'])
     name = next(p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people'] if p['id'] == me)
-    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP, route='people')
     statuses = []
     page.on('response', lambda r: statuses.append((r.url, r.status)) if '/timeline?' in r.url else None)
     try:
-        navigate(page, 'people')
         set_layout(page, 'Timeline')
         board = page.get_by_role('region', name='People timeline')
         expect(board.locator(f'.tl-row[data-row="{me}"]')).to_be_visible()
@@ -468,7 +473,7 @@ def test_timeline_and_a_persons_work_open_with_an_approved_cant_make_it_in_range
 def test_month_week_labels_start_at_one_edge(browser, live_server, h):
     w = h.workspace('FE-C5 month labels', '2026-10-01', '2026-11-01')
     w = h.shift(w)['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP, route=f'schedule/month/2026-10-04?edit={w["id"]}')
     try:
         show(page, f'schedule/month/2026-10-04?edit={w["id"]}')
         corners = page.locator('#schedule-view .mo-wk > .wk-corner')
@@ -496,7 +501,7 @@ def test_month_week_labels_start_at_one_edge(browser, live_server, h):
 
 def test_an_amendment_is_approved_as_changes_counted_as_home_counts_them(browser, live_server, h):
     a, b, c = h.seed['people']
-    tomorrow, _ = published(h)
+    tomorrow, _ = _published(h)
     pub = h.get('coordinator', '/api/publications')['publications'][0]['id']
     snap = h.get('coordinator', '/api/publications/' + pub)['snapshot']['shifts']
     s = next(x for x in snap if x['start'].startswith(tomorrow.isoformat()))
@@ -507,9 +512,8 @@ def test_an_amendment_is_approved_as_changes_counted_as_home_counts_them(browser
     second = h.command('coordinator', 'publication.change', {'kind': 'add', 'shift_id': s['id'], 'person_id': c, 'reason': 'Staff 03 added'}, pub, rev)
     sent = h.command('coordinator', 'publication.changes.submit', {'urgency': 'routine', 'reason': 'Cover for Staff 01'}, pub, second['workspace']['revision'])
     amendment = sent['workspace']['id']
-    context, page = sign_in(browser, live_server, 'approver', DESKTOP)
+    context, page = sign_in(browser, live_server, 'approver', DESKTOP, route=f'schedule?approve={amendment}')
     try:
-        navigate(page, f'schedule?approve={amendment}')
         dialog = page.get_by_role('dialog', name='Approve changes')
         expect(dialog).to_be_visible()
         what = dialog.get_by_role('region', name='What changes')
@@ -531,9 +535,8 @@ def test_a_run_follows_the_group_scope_shown(browser, live_server, h):
     rota, mine, _ = two_groups(h)
     settings(h, coordinator_identity_ids=[h.seed['identities']['coordinator']])  # the Rota Coordinator runs All groups
     rota = h.detail(rota)['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP, route=f"planner/{rota['id']}")
     try:
-        open_rota(page, rota['id'])
         page.locator('.planner-bar').get_by_role('button', name=f'Scheduling group: {mine["definition"]["name"]}').click()
         page.get_by_role('option', name='All groups').click()
         expect(page.locator('.planner-bar').get_by_role('button', name='Scheduling group: All groups')).to_be_visible()
@@ -560,9 +563,8 @@ def test_groups_need_rota_coordinators_and_work_without_making_a_rota(browser, l
     from .test_browser_p2_groups import person
     from .test_planning_groups_drafts import settings
     coordinator, first = display(h, 'coordinator'), person(h)
-    context, page = sign_in(browser, live_server, 'admin', DESKTOP)
+    context, page = sign_in(browser, live_server, 'admin', DESKTOP, route='configuration/scheduling-groups')
     try:
-        navigate(page, 'configuration/scheduling-groups')
         main = page.locator('#main')
         expect(main.get_by_text('None · needed before a group can be active')).to_be_visible()
         main.get_by_role('button', name='New scheduling group').first.click()
@@ -582,9 +584,8 @@ def test_groups_need_rota_coordinators_and_work_without_making_a_rota(browser, l
     w = h.workspace('FE-C5 plain shared rota')
     w = h.shift(w)['workspace']
     assert h.detail(w)['workspace']['purpose'] == 'integrated'  # the period's default rota, no designate
-    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         expect(page.locator('.planner-bar').get_by_role('button', name=re.compile('^Scheduling group: '))).to_be_visible()
         page.locator('.planner-bar').get_by_role('button', name='Rota tools').click()
         expect(page.get_by_role('menuitem', name='Make this the rota…')).to_have_count(0)

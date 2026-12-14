@@ -7,6 +7,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from .browser_seed import seeded
 from .test_browser import browser, live_server, sign_in, route_fetch, wait_held, save_dialog, planner_tool, planner_filter, filter_pick, navigate, view_settings, choose_radio, close_popover, retained_grid_scroll_listeners  # noqa: F401
 from datetime import date, timedelta
 
@@ -23,12 +24,21 @@ IN_SIGHT = """el => {const r = el.getBoundingClientRect();
   return inside && hit;}"""
 
 
+@seeded
 def booked(h):
     """A checked draft, 18-24 Oct, where Alex works two sessions at the same time on 20 Oct."""
     a = h.seed['people'][0]
     d = h.shift(h.workspace('Clash draft', '2026-10-18', '2026-10-25'), *at(20), people=[a])['workspace']
     d = h.shift(d, *at(20, '09', '13'), people=[a])['workspace']
     return checked(h, d)
+
+
+@seeded
+def published_with_warning(h):
+    h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'day'}, {'person_id': h.seed['people'][0]}, severity='advisory')
+    w = h.shift(h.workspace('Published with a warning'))['workspace']
+    h.lifecycle(w, 'validate')
+    h.publish(h.detail(w)['workspace'])
 
 
 def view(page, name='Week'):
@@ -39,7 +49,7 @@ def test_every_view_says_nothing_here_the_same_way_with_its_next_step(browser, l
     """S-01 / S-02: one empty card in every view: a draft with no sessions offers Add session; the filters hiding
     everything offer Show all; with no draft a coordinator is offered New rota. Month shows its days only."""
     _, d = october(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-18?edit={d['id']}")
     try:
         # The draft runs to 20 Oct; its last days have no sessions.
         show(page, f"schedule/week/2026-10-18?edit={d['id']}")
@@ -82,7 +92,7 @@ def test_a_double_booking_is_said_on_both_sessions_everywhere(browser, live_serv
     """S-07 / S-08 / S-35: both sessions carry the mark (24px tall); the person's hover card leads with it; the List says
     "Double-booked", never "Covered"; the Coverage cell shows the issue and has no day-column menus."""
     d = booked(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-20?edit={d['id']}")
     try:
         show(page, f"schedule/week/2026-10-20?edit={d['id']}")
         week = view(page)
@@ -119,7 +129,8 @@ def test_day_headers_tools_menu_and_footer_say_each_thing_once(browser, live_ser
     rows; the Rota tools menu shows whole (no inner scroll, no Undo copy) and its Delete draft or Archive entry shows whole; the
     footer does not repeat the period and zone; the session panel does not repeat its ring."""
     _, d = october(h)
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 1000})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 1000},
+                            route=f"schedule/week/2026-10-14?edit={d['id']}")
     try:
         show(page, f"schedule/week/2026-10-14?edit={d['id']}")
         grid = view(page).locator('.wk-grid')
@@ -142,7 +153,7 @@ def test_day_headers_tools_menu_and_footer_say_each_thing_once(browser, live_ser
 def test_two_quick_steps_move_two_weeks_while_the_first_still_loads(browser, live_server, h):
     """S-26: › pressed twice while the next week's sessions load moves two weeks, and the view says it is busy."""
     october(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week/2026-10-07?edit=none')
     try:
         show(page, 'schedule/week/2026-10-07?edit=none')
         held = []
@@ -168,7 +179,7 @@ def test_staff_see_their_own_duties_without_planner_maths(browser, live_server, 
     """S-19 / S-21 / S-34: staff's own schedule has no filled/needed tallies or bars (partial data); the phone agenda does
     not say "Your duty" or "You" on every item and marks today; no unexplained person colour."""
     october(h)
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='schedule/week/2026-10-07')
     try:
         show(page, 'schedule/week/2026-10-07')
         grid = view(page).locator('.wk-grid')
@@ -176,7 +187,7 @@ def test_staff_see_their_own_duties_without_planner_maths(browser, live_server, 
         expect(grid.locator('.wk-cov, .wk-bar, .wk-sum')).to_have_count(0)
     finally:
         context.close()
-    context, page = sign_in(browser, live_server, 'staff', PHONE)
+    context, page = sign_in(browser, live_server, 'staff', PHONE, route='schedule/week/2026-10-07')
     try:
         show(page, 'schedule/week/2026-10-07')
         agenda = view(page).locator('.ag')
@@ -192,7 +203,7 @@ def test_copy_picks_a_target_day_with_presets_and_an_optional_note(browser, live
     one plain line and says Exchange. Both keep their typed reason (OD-17 is the owner's)."""
     _, d = october(h)
     before = len([s for s in h.detail(d)['shifts'] if s['start'].startswith('2026-10-16')])
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-14?edit={d['id']}")
     try:
         show(page, f"schedule/week/2026-10-14?edit={d['id']}")
         # A draft opens on its window: this first press reads the whole rota, then ticks the box drawn whole.
@@ -230,7 +241,7 @@ def test_day_bars_mark_issues_and_the_export_leaves_live_chrome_out(browser, liv
     """S-15: a Day bar of a double-booked session carries the issue mark and says it in its name. S-24: the export sheet
     has no collapse chevrons or filled/needed bars."""
     d = booked(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/day/2026-10-20?edit={d['id']}")
     try:
         show(page, f"schedule/day/2026-10-20?edit={d['id']}")
         bars = view(page, 'Day').locator('button.sd-bar:not(.key)')
@@ -254,9 +265,8 @@ def test_an_undated_year_link_opens_where_it_is_and_the_draft_list_shows_dates_w
                       f'{now.isoformat()}T08:00:00+02:00', f'{now.isoformat()}T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
     h.publish(current)
     later = h.workspace('Far away draft', (now + timedelta(days=120)).isoformat(), (now + timedelta(days=127)).isoformat())
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/year')
     try:
-        page.evaluate("location.hash = 'schedule/year'")
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule', timeout=45000)
         assert later['id'] not in page.evaluate('location.hash')
         page.locator('.rota-switcher').click()
@@ -276,7 +286,7 @@ def test_new_rota_starts_on_the_next_full_week(browser, live_server, h):
     """S-32: with nothing planned ahead, New rota starts on the department's week start (Sunday here), not mid-week."""
     from datetime import date
     week_start = (h.get('coordinator', '/api/me')['organisation']['week_start'] + 1) % 7  # Python: Monday is 0
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week/2026-12-09?edit=none')
     try:
         show(page, 'schedule/week/2026-12-09?edit=none')
         view(page).locator('.empty-state').get_by_role('button', name='New rota', exact=True).click()
@@ -319,7 +329,7 @@ def test_copy_keeps_its_size_limit_when_the_target_day_changes(browser, live_ser
     for i in range(101):
         day, hour = 18 + i % 7, 6 + i // 7  # 101 sessions, at most one per hour per day
         w = h.shift(w, f'2026-10-{day}T{hour:02}:00:00+02:00', f'2026-10-{day}T{hour:02}:30:00+02:00', people=[])['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-18?edit={w['id']}")
     try:
         show(page, f"schedule/week/2026-10-18?edit={w['id']}")
         boxes = view(page).locator('.wk-check')
@@ -361,7 +371,7 @@ def test_a_person_filter_hiding_every_session_says_hidden_by_filters(browser, li
     all, in every view, never "No sessions" with Add session."""
     _, d = october(h)
     nobody = next(p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people'] if p['id'] == h.seed['people'][2])
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/{layout}/2026-10-14?edit={d['id']}")
     try:
         show(page, f"schedule/{layout}/2026-10-14?edit={d['id']}")
         filters = planner_filter(page)
@@ -417,7 +427,7 @@ def test_every_view_opens_the_one_session_panel(browser, live_server, h, layout)
     """S-09: List, Day and Coverage open the same session panel as the Week grid (no second "details" panel): the
     session's people and checks inline, Edit session first in its footer, then Lock and ⋯ (Close session…)."""
     d = booked(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/{layout}/2026-10-20?edit={d['id']}")
     try:
         show(page, f"schedule/{layout}/2026-10-20?edit={d['id']}")
         name = {'list': 'List', 'day': 'Day', 'coverage': 'Coverage'}[layout]
@@ -446,7 +456,7 @@ def test_schedule_tools_live_in_the_top_bar_with_or_without_a_draft(browser, liv
     """S-18: the same ⋯ in the same place: a draft's Rota tools and the published schedule's Schedule tools are both in
     the top bar, never at the end of the collection toolbar."""
     _, d = october(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week/2026-10-04?edit=none')
     try:
         show(page, 'schedule/week/2026-10-04?edit=none')
         expect(page.locator('.topbar').get_by_role('button', name='Schedule tools', exact=True)).to_be_visible()
@@ -485,7 +495,7 @@ def test_a_year_read_failure_releases_the_outgoing_grid_scroll_listener(browser,
 def open_another_rotas_year(browser, live_server, h, *, fail):
     _, d = october(h)
     held = []
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week/2026-12-02?edit=none')
     try:
         scroll_listeners = restored_week(page)
         expect(page.locator('#main .planner-body .empty-state')).to_be_visible()
@@ -529,7 +539,7 @@ def open_a_rota_that_fails_to_load(browser, live_server, h, *, from_draft):
     if from_draft:
         other = h.workspace('December draft', '2026-12-01', '2026-12-16')
         origin = checked(h, h.shift(other, *at(9, month=12), people=[h.seed['people'][0]])['workspace'])['id']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f'schedule/week/2026-12-02?edit={origin}')
     try:
         scroll_listeners = restored_week(page, edit=origin)
         held = []
@@ -555,7 +565,7 @@ def open_a_rota_that_fails_to_load(browser, live_server, h, *, from_draft):
 
 def test_a_stale_banner_keeps_the_grid_and_its_scroll_listener(browser, live_server, h):
     publication, _ = october(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week/2026-12-02?edit=none')
     try:
         scroll_listeners = restored_week(page, '2026-10-07', live_checked=True)
         grid = page.locator('.planner-main .wk-scroller').element_handle()
@@ -640,10 +650,11 @@ def test_every_view_draws_visible_rows(browser, live_server, h, layer):
         w = h.publish(w)["workspace"]
     edit = w["id"] if layer == "draft" else "none"
     shown = names(h, typ)
-    context, page = sign_in(browser, live_server, "coordinator")
+    context, page = sign_in(browser, live_server, "coordinator", route=f"schedule/{VIEWS[0]}/2026-10-04?edit={edit}")
     try:
-        for v in VIEWS:
-            navigate(page, f"schedule/{v}/2026-10-04?edit={edit}")
+        for i, v in enumerate(VIEWS):
+            if i:
+                navigate(page, f"schedule/{v}/2026-10-04?edit={edit}")
             expect_visible_row(page, shown, v)
         # Counts: duty rows whose cells show counts (View settings › Cells show).
         navigate(page, f"schedule/week/2026-10-04?edit={edit}")
@@ -660,10 +671,7 @@ def test_every_view_draws_visible_rows(browser, live_server, h, layer):
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
 def test_published_session_details_show_the_live_check(browser, live_server, h, scheme):
     """maintenance review: a published-only session's details show the published rota's live check, not "Not checked yet"."""
-    h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'day'}, {'person_id': h.seed['people'][0]}, severity='advisory')
-    w = h.shift(h.workspace('Published with a warning'))['workspace']
-    h.lifecycle(w, 'validate')
-    h.publish(h.detail(w)['workspace'])
+    published_with_warning(h)
     context, page = sign_in(browser, live_server, 'coordinator', color_scheme=scheme)
     try:
         with page.expect_response(lambda r: '/api/publications/' in r.url and r.url.endswith('/coverage')):
@@ -683,9 +691,8 @@ def test_published_schedule_agrees_with_approval_after_draft_qualifications_chan
 
     saved, _ = draft_with_late_qualifications(h)
     h.publish(saved['workspace'])
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week/2026-10-04?edit=none')
     try:
-        navigate(page, 'schedule/week/2026-10-04?edit=none')
         grid = page.locator('#schedule-view[data-live-checked]')
         expect(grid).to_be_visible()
         expect(grid.locator('.iss-mark.error')).to_have_count(0)
@@ -702,9 +709,8 @@ def test_personal_week_properties_say_row_details_and_keep_the_time_and_place_la
     on the row, and shows time clearly when Time is hidden; Time, Location, Service and Hours are row details there."""
     from .test_browser_requests import published, day
     published(h)
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route=f'schedule/week/{day()}')
     try:
-        navigate(page, f'schedule/week/{day()}')
         chip = page.locator('.wk-grid .pchip:not(.gap) .pchip-name').first
         expect(page.locator('.wk-rowhead .wk-fact-time').first).to_contain_text('08:00')
         expect(chip).to_contain_text('North consulting room')
@@ -730,9 +736,8 @@ def test_personal_week_properties_say_row_details_and_keep_the_time_and_place_la
 def test_planner_week_properties_keep_the_card_wording(browser, live_server, h):
     """The shared Properties page is unchanged where it is not your own duties: a coordinator's draft Week."""
     w = h.shift(h.workspace('Card wording rota'))['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
         panel = view_settings(page.locator('.planner-toolbar'), 'Properties')
         expect(panel).to_contain_text('On each card · drag to reorder')
         expect(panel.get_by_role('button', name='Hide Time', exact=True)).to_be_visible()
@@ -747,7 +752,7 @@ def test_saved_people_name_descending_round_trips_and_undo_restores_it(browser, 
     from .test_browser import pick_view
     w = h.shift(h.workspace('Saved order rota'), people=h.seed['people'][:2])['workspace']
     saved = lambda: {v['name']: v['definition']['planner'].get('people_sort', 'hours_desc') for v in h.get('coordinator', '/api/table-views?table=planner')['views']}
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
     bar = page.locator('.planner-toolbar')
 
     def direction(d):
@@ -764,7 +769,6 @@ def test_saved_people_name_descending_round_trips_and_undo_restores_it(browser, 
 
     names = lambda: page.locator('.people-grid .person-group .pg-name strong').all_inner_texts()
     try:
-        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
         pick_view(page, 'People')
         new_view('Hours order (test)')
         bar.get_by_role('button', name=re.compile('^Sort')).click()
@@ -799,11 +803,11 @@ def test_list_columns_are_saved_with_the_schedule_view(browser, live_server, h):
         h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': name,
             'definition': {'planner': {'mode': 'list', 'range': 'week'}, 'hidden': hidden}})
     saved = lambda: {v['name']: v['definition'].get('hidden', []) for v in h.get('coordinator', '/api/table-views?table=planner')['views']}
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/list')
     bar = page.locator('.planner-toolbar')
     column = lambda key: page.locator(f'[data-table=planner-list] thead th[data-col={key}]')
     try:
-        navigate(page, 'schedule/list'); planner_settled(page)
+        planner_settled(page)
         expect(column('service')).to_have_count(1)
         pick_view(page, 'No service (test)')
         expect(column('service')).to_have_count(0)
@@ -839,9 +843,9 @@ def test_phone_month_header_stays_in_its_grid_under_the_toolbar(browser, live_se
     """Design review (390, dark): the month's sticky day header and its Week corner are in sight inside the grid, and
     once the page scrolls the grid under the sticky toolbar they pass beneath it, never over the period row."""
     _, d = october(h)
-    context, page = sign_in(browser, live_server, 'coordinator', PHONE)
+    context, page = sign_in(browser, live_server, 'coordinator', PHONE, color_scheme='dark',
+                            route=f"schedule/month/2026-10-04?edit={d['id']}")
     try:
-        page.emulate_media(color_scheme='dark')
         show(page, f"schedule/month/2026-10-04?edit={d['id']}")
         # A phone opens the month as its list; the grid is one tap away (the capture's view).
         page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
@@ -877,7 +881,8 @@ def test_new_rota_appears_once_on_every_schedule_view(browser, live_server, h):
     """S-19: without a draft, New rota appears exactly once on Day, Week, Coverage and Month — in the empty state when
     a view is empty (never duplicated in the toolbar) and in the toolbar when sessions are present."""
     october(h)
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900},
+                            route='schedule/day/2028-04-10?edit=none')
     try:
         # Empty period across all four views: one New rota in the empty state, none in the toolbar.
         for slug, label in (('day', 'Day'), ('week', 'Week'), ('coverage', 'Coverage'), ('month', 'Month')):

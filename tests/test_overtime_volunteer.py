@@ -2,6 +2,7 @@
 import copy
 import gc
 from datetime import date, timedelta
+import json
 import time
 import uuid
 
@@ -18,9 +19,60 @@ from packages.domain.generation import allocation_settings, generate as greedy
 from packages.domain.time import aware
 from packages.domain.validation import evaluate
 from .governance_support import identity
+from .unit_seed import (
+    PgTemplatePool,
+    SqliteScenarioPool,
+    fast_shift,
+    fast_workspace,
+    restore_scenario,
+)
 
 
 REASON = "Synthetic independent overtime review"
+
+
+def _preauth_overtime_roles(harness):
+    for role in ("coordinator", "approver", "staff", "admin"):
+        harness.client(role)
+
+
+@pytest.fixture(scope="module")
+def _overtime_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp("overtime-volunteer"),
+        template_path,
+        seed,
+        base_setup=_preauth_overtime_roles,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_overtime_sqlite_pool, request):
+    if getattr(request, "param", "sqlite") == "postgresql":
+        yield request.getfixturevalue("pg")
+        return
+    yield _overtime_sqlite_pool.prepare_test()
+
+
+@pytest.fixture(scope="module")
+def _overtime_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_overtime_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def pg(_overtime_pg_pool):
+    with _overtime_pg_pool.test_harness() as harness:
+        yield harness
 
 
 @pytest.fixture(params=["h", pytest.param("pg", marks=pytest.mark.postgres)])
@@ -32,8 +84,7 @@ def conditions(field, *values):
     return {"match": "all", "conditions": [{"field": field, "op": "any", "values": list(values)}]}
 
 
-def offer_rule(h, volunteer_required=None, person=None, activate=None, *, cap_ends_on="2026-10-18", **more):
-    """`activate(rule)`: how the approval is sent (a browser test sends it through the live server, so pages hear it)."""
+def _build_offer_rule(h, volunteer_required=None, person=None, activate=None, *, cap_ends_on="2026-10-18", **more):
     person = person or h.seed["people"][0]
     cap = h.policy({"kind": "block_quota", "starts_on": "2026-10-04", "ends_on": cap_ends_on,
                     "metric": "duties", "comparison": "maximum", "amount": 2, "overtime": "only"},
@@ -48,11 +99,28 @@ def offer_rule(h, volunteer_required=None, person=None, activate=None, *, cap_en
             "numbers": {"apply": {"value": None, "level": "medium"}},
             "settings": {"allocation_overtime": settings}, **more}
     rule = h.command("coordinator", "rule.propose", {"catalogue_id": "overtime_offers", "lines": [line],
-        "reason": "Synthetic department overtime eligibility"})["record"]
+        "reason": "Synthetic department overtime eligibility"}, hydrate_validation=False)["record"]
     if activate:
         return activate(rule), cap
-    rule = h.command("approver", "policy.activate", {"reason": REASON}, rule["id"], rule["revision"])["record"]
+    rule = h.command("approver", "policy.activate", {"reason": REASON}, rule["id"], rule["revision"],
+                     hydrate_validation=False)["record"]
     return rule, cap
+
+
+def offer_rule(h, volunteer_required=None, person=None, activate=None, *, cap_ends_on="2026-10-18", **more):
+    """`activate(rule)`: how the approval is sent (a browser test sends it through the live server, so pages hear it)."""
+    if person is None and activate is None:
+        key = ("offer_rule", volunteer_required, cap_ends_on, json.dumps(more, sort_keys=True))
+        return restore_scenario(
+            h,
+            key,
+            lambda target: _build_offer_rule(
+                target, volunteer_required=volunteer_required, cap_ends_on=cap_ends_on, **more
+            ),
+        )
+    return _build_offer_rule(
+        h, volunteer_required=volunteer_required, person=person, activate=activate, cap_ends_on=cap_ends_on, **more
+    )
 
 
 def offer(h, role="staff", person=None, status=200, **more):
@@ -97,7 +165,7 @@ def test_new_lines_default_to_volunteer_only_and_wait_for_approval(database):
     rule, _ = offer_rule(h)
     line = rule["definition"]["rule"]["lines"][0]
     assert line["settings"]["allocation_overtime"]["volunteer_required"] is True
-    workspace = h.workspace()
+    workspace = fast_workspace(h)
     assert settings_for(h, workspace) is False
     row = offer(h)["record"]
     assert row["status"] == "submitted" and facts(h) == []
@@ -116,7 +184,7 @@ def test_whenever_free_and_existing_stored_lines_keep_previous_behavior(h, histo
             definition = copy.deepcopy(row.definition)
             definition["rule"]["lines"][0]["settings"]["allocation_overtime"].pop("volunteer_required")
             row.definition = definition
-    assert settings_for(h, h.workspace()) is True
+    assert settings_for(h, fast_workspace(h)) is True
     assert facts(h) == []
 
 
@@ -283,7 +351,7 @@ def test_real_duty_service_sets_allow_eligibility_creation_and_approval(database
         typ.definition = {**typ.definition, **({"purpose": "group"} if clinic_free else {
             "allow_shared_services": True, "shared_duty_reason": "Synthetic reviewed common duty"})}
     offer_rule(h, where=where)
-    workspace = h.workspace()
+    workspace = fast_workspace(h)
     h.command("coordinator", "shift.create", {"workspace_id": workspace["id"],
         "assignment_type_id": h.seed["type"], "location_id": h.seed["locations"][0], "service_ids": services,
         "start": "2026-10-05T08:00:00+02:00", "end": "2026-10-05T12:00:00+02:00", "participants": []},
@@ -335,7 +403,7 @@ def test_duty_service_contexts_are_bounded_to_the_requested_window(database, sta
     where = {"match": "all", "conditions": [
         {"field": "service_ids", "op": "any", "values": [sid]} for sid in h.seed["services"]]}
     offer_rule(h, where=where)
-    workspace = h.workspace()
+    workspace = fast_workspace(h)
     with transaction(h.app.state.engine, write=True) as db:
         typ = db.get(m.AssignmentType, h.seed["type"])
         typ.definition = {**typ.definition, "allow_shared_services": True,
@@ -429,7 +497,7 @@ def test_the_resolved_person_line_overrides_a_general_whenever_free_line(h):
     proposed = h.command("coordinator", "rule.propose", {"catalogue_id": "overtime_offers",
         "lines": [general, personal], "acknowledged_overlaps": [general["id"]], "reason": REASON})["record"]
     h.command("approver", "policy.activate", {"reason": REASON}, proposed["id"], proposed["revision"])
-    workspace = h.workspace()
+    workspace = fast_workspace(h)
     assert eligibility(h)["eligible"] is True
     assert settings_for(h, workspace) is False
     decide(h, offer(h)["record"])
@@ -464,7 +532,7 @@ def test_approval_copies_resolved_caps_and_keeps_request_history(database):
     assert fact["person_id"] == row["person_id"] and fact["status"] == "active"
     assert fact["request_id"] == row["id"]
     assert fact["data"]["line"]["settings"]["allocation_overtime"]["required_policy_ids"] == [cap["id"]]
-    workspace = h.workspace()
+    workspace = fast_workspace(h)
     assert settings_for(h, workspace) is True
     assert settings_for(h, workspace, service=1) is False
     detail = h.get("staff", "/api/requests/all?id=" + row["id"])
@@ -479,7 +547,7 @@ def test_approval_copies_resolved_caps_and_keeps_request_history(database):
 def test_an_approved_offer_does_not_survive_retirement_of_its_required_cap(h):
     _, cap = offer_rule(h)
     decide(h, offer(h)["record"])
-    workspace = h.workspace()
+    workspace = fast_workspace(h)
     assert settings_for(h, workspace) is True
     h.command("approver", "policy.retire", {"reason": "Synthetic cap no longer in force"}, cap["id"], cap["revision"])
     assert settings_for(h, workspace) is False
@@ -504,7 +572,7 @@ def test_weekly_offer_grants_only_its_dates_and_full_time_window(h):
     offer_rule(h)
     row = offer(h, dates=[], weekdays=[0, 2], start_time="08:00", end_time="12:00")["record"]
     decide(h, row)
-    workspace = h.workspace()
+    workspace = fast_workspace(h)
     assert settings_for(h, workspace, "2026-10-05") is True
     assert settings_for(h, workspace, "2026-10-07") is True
     assert settings_for(h, workspace, "2026-10-06") is False
@@ -523,7 +591,7 @@ def test_yearly_weekly_request_stores_one_fact_per_line_and_keeps_lifecycle(data
     assert (line["starts_on"], line["ends_on"], line["weekdays"]) == (
         min(offered).isoformat(), (max(offered) + timedelta(days=1)).isoformat(), [0, 2])
     assert "offer_dates" not in fact["data"]
-    data = h.snapshot(h.workspace())
+    data = h.snapshot(fast_workspace(h))
     resolved = list(active_rules(data["policies"], context=data))
     assert len([p for p in resolved if p.get("_overtime_request")]) == 1
     withdrawn = decide(h, row, "withdraw", "staff")["record"]
@@ -537,7 +605,7 @@ def test_compact_one_off_dates_preserve_gaps_in_allocation_and_fairness(database
     h = database
     offer_rule(h, cap_ends_on="2026-10-20")
     person = h.seed["people"][0]
-    workspace = h.workspace(end="2026-10-26")
+    workspace = fast_workspace(h, end="2026-10-26")
     first, last = date(2026, 10, 4), date(2026, 10, 26)
     assert offered_intervals(h.snapshot(workspace), first, last, [person])[person] == []
     dates = ["2026-10-05", "2026-10-19"]
@@ -558,7 +626,7 @@ def test_full_day_availability_is_clipped_to_the_lines_local_hours(h):
     line = fact["data"]["line"]
     assert (line["starts_on"], line["ends_on"], line["start_time"], line["end_time"]) == (
         "2026-10-05", "2026-10-06", "08:00", "12:00")
-    workspace = h.workspace()
+    workspace = fast_workspace(h)
     assert settings_for(h, workspace) is True
     assert settings_for(h, workspace, start_time="07:00") is False
     assert settings_for(h, workspace, end_time="13:00") is False
@@ -571,14 +639,14 @@ def test_full_day_availability_is_clipped_to_the_lines_local_hours(h):
 def test_overnight_overtime_needs_approved_offers_covering_both_calendar_days(h, hours, dates, permitted):
     offer_rule(h, start_time=hours[0], end_time=hours[1])
     decide(h, offer(h, dates=dates)["record"])
-    assert settings_for(h, h.workspace(), start_time="20:00", end_time="08:00", end_day="2026-10-06") is permitted
+    assert settings_for(h, fast_workspace(h), start_time="20:00", end_time="08:00", end_day="2026-10-06") is permitted
 
 
 def test_withdrawing_one_overnight_contributor_removes_full_duty_permission(h):
     offer_rule(h, where=None, start_time="20:00", end_time="08:00")
     first = decide(h, offer(h, dates=["2026-10-05"], service_id=h.seed["services"][0])["record"])["record"]
     second = decide(h, offer(h, dates=["2026-10-06"], service_id=h.seed["services"][0])["record"])["record"]
-    workspace = h.workspace()
+    workspace = fast_workspace(h)
     interval = {"start_time": "20:00", "end_time": "08:00", "end_day": "2026-10-06"}
     assert settings_for(h, workspace, **interval) is True
     assert settings_for(h, workspace, service=1, **interval) is False
@@ -632,7 +700,7 @@ def test_scope_narrowing_uses_valid_locations_and_their_ancestors(database, loca
     parent, child = h.seed["locations"]
     offer_rule(h, where=conditions("location_ids", parent) if location_scope else None)
     pending = offer(h)["record"]
-    workspace = h.shift(h.workspace(), location=1)["workspace"]
+    workspace = fast_shift(h, fast_workspace(h), location=1)["workspace"]
     with transaction(h.app.state.engine, write=True) as db:
         location = db.get(m.Location, parent)
         db.get(m.Location, child).parent_id = parent
@@ -766,7 +834,7 @@ def test_staff_can_withdraw_until_submission_and_undo_restores_previous_state(da
     assert row["status"] == ("approved" if approved else "submitted")
     assert (row["decision_reason"], row["decided_at"]) == (prior_reason, prior_decided_at)
     assert len(facts(h)) == int(approved)
-    workspace = h.shift(h.workspace(), people=[h.seed["people"][1]])["workspace"]
+    workspace = fast_shift(h, fast_workspace(h), people=[h.seed["people"][1]])["workspace"]
     h.lifecycle(workspace, "submit")
     refused = decide(h, row, "withdraw", "staff", status=409)
     assert refused["error"]["code"] == "OVERTIME_ROTA_SUBMITTED"
@@ -855,10 +923,10 @@ def test_overtime_and_residency_share_scoped_decisions_and_receipts(database, ro
 def test_submission_checks_actual_offer_dates_and_prevents_undo_reinstatement(h):
     offer_rule(h)
     row = decide(h, offer(h, dates=["2026-10-09"])["record"])["record"]
-    early = h.shift(h.workspace(end="2026-10-08"), people=[h.seed["people"][1]])["workspace"]
+    early = fast_shift(h, fast_workspace(h, end="2026-10-08"), people=[h.seed["people"][1]])["workspace"]
     h.lifecycle(early, "submit")
     row = decide(h, row, "withdraw", "staff")["record"]
-    covering = h.shift(h.workspace(start="2026-10-08", end="2026-10-11"),
+    covering = fast_shift(h, fast_workspace(h, start="2026-10-08", end="2026-10-11"),
                        start="2026-10-09T08:00:00+02:00", end="2026-10-09T12:00:00+02:00",
                        people=[h.seed["people"][1]])["workspace"]
     h.lifecycle(covering, "submit")
@@ -882,7 +950,7 @@ def test_reopening_a_previously_submitted_rota_does_not_unlock_overtime(database
     h = database
     offer_rule(h)
     row = decide(h, offer(h)["record"])["record"]
-    workspace = h.shift(h.workspace(), people=[h.seed["people"][1]])["workspace"]
+    workspace = fast_shift(h, fast_workspace(h), people=[h.seed["people"][1]])["workspace"]
     submitted = h.lifecycle(workspace, "submit")["workspace"]
     reopened = h.lifecycle(submitted, "reopen")["workspace"]
     assert reopened["status"] == "draft"
@@ -920,7 +988,7 @@ def test_person_overtime_facts_follow_the_same_volunteer_setting(h, mode):
             data = copy.deepcopy(stored.data)
             data["line"]["settings"]["allocation_overtime"].pop("volunteer_required")
             stored.data = data
-    workspace = h.workspace()
+    workspace = fast_workspace(h)
     assert eligibility(h)["eligible"] is True
     assert settings_for(h, workspace) is (mode != "new-default")
     if mode == "new-default":
@@ -962,7 +1030,7 @@ def test_person_offer_replacement_preserves_its_setting_unless_explicitly_change
     replacement = h.command("coordinator", "person.overtime.propose", payload)["fact"]
     assert replacement["data"]["line"]["settings"]["allocation_overtime"]["volunteer_required"] is wanted
     h.command("approver", "person.overtime.activate", {"reason": REASON}, replacement["id"], replacement["revision"])
-    assert settings_for(h, h.workspace()) is (not wanted)
+    assert settings_for(h, fast_workspace(h)) is (not wanted)
     with transaction(h.app.state.engine) as db:
         original = db.get(m.SchedulingFact, row["id"]).data["line"]["settings"]["allocation_overtime"]
         if previous_flag is None:
@@ -1013,9 +1081,9 @@ def test_rule_proposals_materialize_new_defaults_and_preserve_legacy_edits(h):
 
 @pytest.mark.parametrize("role", s.ROLE_NAMES)
 def test_overtime_request_role_permissions_use_authoritative_roles(h, role):
+    offer_rule(h)
     if role not in h.seed["identities"]:
         identity(h, role, [role])
-    offer_rule(h)
     eligibility(h, role=role, status=200 if role in {"staff", "coordinator", "admin"} else 403)
     may_create = role in {"staff", "coordinator", "admin"}
     created = offer(h, role, status=200 if may_create else 403)
@@ -1046,8 +1114,8 @@ def test_both_engines_use_overtime_only_on_approved_offered_dates(h, generate, i
     person = h.seed["people"][0]
     original, _ = offer_rule(h)
     h.policy({"kind": "max_hours", "hours": 1, "window": "week", "include_overtime": False})
-    workspace = h.shift(h.workspace(), people=[])["workspace"]
-    workspace = h.shift(workspace, start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00", people=[])["workspace"]
+    workspace = fast_shift(h, fast_workspace(h), people=[])["workspace"]
+    workspace = fast_shift(h, workspace, start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00", people=[])["workspace"]
 
     def candidate():
         data = h.snapshot(workspace)

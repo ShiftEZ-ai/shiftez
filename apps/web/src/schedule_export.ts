@@ -540,6 +540,7 @@ function zoomOf(copy:HTMLElement,s:Print,box:ReturnType<typeof pageBox>,host:HTM
   const start=s.scale==='fit_page'?Math.max(t,floor):t;
   const z=fitW(start);
   if(s.scale!=='fit_page')return {zoom:z,hitFloor:false};
+  if(room<=0)return {zoom:floor,hitFloor:true};
   const h=fitZoom(z,room,k=>at(box.width/k,k).getBoundingClientRect().height);
   const raw=h<z?fitW(h):h;
   if(raw<floor-1e-6)return {zoom:floor,hitFloor:true};
@@ -723,13 +724,20 @@ function layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTyp
   return {clipped,tall,floorLimited};
 }
 
+/** Apply paper dimensions and margins so off-screen layout and printed sheets share identical box metrics. */
+function setPageVars(node:HTMLElement,box:ReturnType<typeof pageBox>){
+  node.style.setProperty('--pw',box.pw+'mm');
+  node.style.setProperty('--ph',box.ph+'mm');
+  node.style.setProperty('--pm',box.m+'mm');
+}
+
 /** The document: pages of every chunk, each a sheet with its title block (first page of a chunk), the rows,
  *  the signature line (last page) and the compact footer baseline sharing the per-page key with `Page N of M`. */
 export function pagesOf(sources:ExportSource[],s:Print,opts?:PagesOptions):PagesResult{
-  const box=pageBox(s),host=el('div',{class:'export-offscreen export-png','aria-hidden':'true'});document.body.append(host);
+  const box=pageBox(s),host=el('div',{class:'export-offscreen export-png','aria-hidden':'true'});setPageVars(host,box);document.body.append(host);
   const printed=stamp(),inc=(k:Print['include'][number])=>s.include.includes(k),floor=floorOf(opts?.minScale),ws=opts?.weekStart??0;
   const doc=el('div',{class:'export-doc'+(s.colour==='greyscale'?' grey':'')});
-  doc.style.setProperty('--pw',box.pw+'mm');doc.style.setProperty('--ph',box.ph+'mm');doc.style.setProperty('--pm',box.m+'mm');
+  setPageVars(doc,box);
   const sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[]=[],owners:number[]=[];
   let clipped=false,tall=0,floorLimited=false;
   try{
@@ -753,10 +761,10 @@ export async function pagesOfAsync(sources:ExportSource[],s:Print,opts?:PagesOpt
   const stop=opts?.stop||(()=>false);
   if(stop())return null;
   const step=timeSlicer(FRAME_BUDGET_MS,stop);
-  const box=pageBox(s),host=el('div',{class:'export-offscreen export-png','aria-hidden':'true'});document.body.append(host);
+  const box=pageBox(s),host=el('div',{class:'export-offscreen export-png','aria-hidden':'true'});setPageVars(host,box);document.body.append(host);
   const printed=stamp(),inc=(k:Print['include'][number])=>s.include.includes(k),floor=floorOf(opts?.minScale),ws=opts?.weekStart??0;
   const doc=el('div',{class:'export-doc'+(s.colour==='greyscale'?' grey':'')});
-  doc.style.setProperty('--pw',box.pw+'mm');doc.style.setProperty('--ph',box.ph+'mm');doc.style.setProperty('--pm',box.m+'mm');
+  setPageVars(doc,box);
   const sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[]=[],owners:number[]=[];
   let clipped=false,tall=0,floorLimited=false;
   try{

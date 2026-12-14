@@ -9,7 +9,7 @@ import {leaveLayer} from './planner_people.js';
 import {addDays,isClosed,isWeekend,staffingTally,staffingWords} from './planner_logic.js';
 import {dimOf,personDim,isTime,dimensionReader,byValue,type Dim,type Column,type TimeAxis} from './schedule_dimensions.js';
 import {scheduleEmpty} from './schedule.js';
-import {distinctNames,fullNameOf} from './person_label.js';
+import {distinctNames,fullNameOf,paperLabels} from './person_label.js';
 import type {Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
 import {clashTag,clashText,clashesOf} from './double_booking.js';
@@ -58,8 +58,8 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   // Published sessions around or under a draft show as grey context chips; they are never counted (the draft's are).
   const shown=visible.filter(s=>inRange.has(dayOf(s))&&!isClosed(s)&&!(counts&&data.context&&s.context)&&(!weekView.onlyOpen||short(s))&&(!weekView.onlyIssues||broken.has(s.id))
     &&(!window||clock(s.end)>window.start&&clock(s.start)<window.end));
-  // The view's names: only people whose labels clash among those shown expand (person_label.ts distinctNames).
-  const named=distinctNames(shown.flatMap(s=>(s.participants as Row[]).map(p=>people.get(String(p.person_id))))),read=dimensionReader(ctx.catalogues,named);
+  // The view's names: only people whose labels clash among those shown expand (paper strips honorifics via paperLabels).
+  const named=(weekView.forPrint?paperLabels:distinctNames)(shown.flatMap(s=>(s.participants as Row[]).map(p=>people.get(String(p.person_id))))),read=dimensionReader(ctx.catalogues,named);
   const units:Unit[]=shown.flatMap(s=>{const day=dayOf(s);return byPerson?(s.participants as Row[]).map(p=>({s,pid:String(p.person_id),day})):[{s,pid:'',day}];});
   const values=(k:Dim,u:Unit)=>read(k,u.s,u.pid,u.day);
   const time=isTime(axes.columns)?bucketsOf(days,axes.columns,weekStart,zone,today):null;

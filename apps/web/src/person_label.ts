@@ -101,11 +101,12 @@ export function distinctNames(people:Iterable<Row|undefined>,label:PersonLabel=c
   }
   return person=>person?personLabel(person,label,undefined,expand.get(person.id)||0):fullNameOf(person);
 }
-/** Labels for paper (schedule_print.ts, planner_people.ts): strips configured honorifics (`honorific: 'none'`)
- *  and expands any colliding short labels across the exported person set back to distinguishing / full names. */
+/** Labels for paper (schedule_print.ts, planner_people.ts, planner_week.ts, schedule_grid.ts, schedule.ts):
+ *  strips configured honorifics (`honorific: 'none'`) without mutating caller snapshots, and expands colliding
+ *  short labels within the printed set back to distinguishing / full names. */
 export function paperLabels(people:Iterable<Row|undefined>,label:PersonLabel=current(),by?:PersonLabel):(person:Row|undefined)=>string{
-  const paper:PersonLabel={...label,honorific:'none'};
-  const matchBy:PersonLabel=by?{...by,honorific:'none'}:paper;
+  const paper:PersonLabel={...label,parts:[...label.parts],honorific:'none'};
+  const matchBy:PersonLabel=by?{...by,parts:[...by.parts],honorific:'none'}:paper;
   return distinctNames(people,paper,matchBy);
 }
 /** A name pill's narrower forms (LEAD-UIUX live audit L7): the short form (initial and family name, no title) and the

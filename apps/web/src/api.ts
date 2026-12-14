@@ -119,6 +119,9 @@ const catalogueRetryDelay=(header:string|null,attempt:number)=>{
   return Math.max(server,Math.min(1000*2**attempt,30_000));
 };
 export const RULES_UPDATING='Rules are updating… Try again in a moment.';
+/** Sign-in requests save no rota or department data: an unreachable server says so plainly instead of warning about a committed save. */
+export const SIGNIN_UNAVAILABLE_MESSAGE='Can’t reach the server. Check your connection and try again.';
+const SIGNIN_PATHS=new Set(['/auth/identify','/auth/login','/auth/oidc/departments','/auth/oidc/department','/auth/oidc/cancel']);
 /** maintenance: a read whose projection is being rebuilt stays pending (the page keeps its loading state) until it is ready.
  *  No older answer stands in meanwhile: this read's kept reply, every kept reply as current (keptReads) and every kept
  *  answer a catalogue change can alter (keptRead) are dropped. With a job: its live jobs change, else its lean status
@@ -156,11 +159,13 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   catch {
     if(!options.signal?.aborted)answered(true);
     requireSession(generation);left();
-    // Failed requests go into a feedback report's recent errors (method, path and outcome; never the query or body).
-    recordError(`${options.method||'GET'} ${path.split('?')[0]} · no response`,'network');
+    const endpoint=path.split('?')[0];
+    // Failed requests go into a diagnostic report's recent errors (method, path and outcome; never the query or body).
+    recordError(`${options.method||'GET'} ${endpoint} · no response`,'network');
     const lost=(code:string,message:string)=>new ApiError(code,message,0);
-    if(path==='/api/policies/check')throw lost('CHECK_NOT_RECEIVED','Rule check unavailable. No changes were saved. Try again when connected.');
-    if(path==='/api/planner/preview'||path==='/api/catalogue/preview'||path==='/api/planner/staffing-suggestions')throw lost('PREVIEW_NOT_RECEIVED','The preview was not received. Previews never save changes; retry to recalculate.');
+    if(SIGNIN_PATHS.has(endpoint))throw lost('SIGNIN_UNAVAILABLE',SIGNIN_UNAVAILABLE_MESSAGE);
+    if(endpoint==='/api/policies/check')throw lost('CHECK_NOT_RECEIVED','Rule check unavailable. No changes were saved. Try again when connected.');
+    if(endpoint==='/api/planner/preview'||endpoint==='/api/catalogue/preview'||endpoint==='/api/planner/staffing-suggestions')throw lost('PREVIEW_NOT_RECEIVED','The preview was not received. Previews never save changes; retry to recalculate.');
     if(reading)throw lost('READ_UNAVAILABLE','Connection lost. The server could not be reached.');
     // A write with no response may have committed: navigator.onLine read after the failure cannot prove it was not sent.
     throw lost('NETWORK_UNCERTAIN','Connection lost. A save may have committed. Retry the same operation; do not re-enter it as a new action.');
@@ -1044,7 +1049,7 @@ const startSession=<T>(path:string,body:string)=>sessionDeadline(path,signal=>
   sessionLock(()=>request<T>(path,{method:'POST',body,signal}).then(signedIn),signal));
 export const login=(username:string,password:string,departmentId?:string,rememberMe=false)=>startSession('/auth/login',JSON.stringify({username,password,department_id:departmentId,remember_me:rememberMe}));
 /** Which way this username or email signs in. Unknown names answer "password" (no account-exists signal). */
-export const identify=(identifier:string)=>request<IdentifierResponse>('/auth/identify',{method:'POST',body:JSON.stringify({identifier})});
+export const identify=(identifier:string)=>request<IdentifierResponse>('/auth/identify',{method:'POST',question:true,body:JSON.stringify({identifier})});
 /** Institutional sign-in that needs a department (/auth/callback → ?signin_choice=…): the server holds the verified identity
  *  under the opaque continuation; these read its allowed departments, redeem one (cookies set then) or cancel it. */
 export const oidcDepartments=(continuation:string)=>request<OIDCDepartmentChoices>('/auth/oidc/departments?'+new URLSearchParams({continuation}));

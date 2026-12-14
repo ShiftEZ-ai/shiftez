@@ -780,7 +780,7 @@ async function chooseDepartment(continuation:string,restart:string,recovered?:(r
       // Back where sign-in started, on this site only; then the app starts as after any sign-in.
       const to=new URL(session.return_to,location.origin);writeAddress(to.origin===location.origin?to.pathname+to.search+to.hash:'/');
       await done();await boot(root.querySelector<HTMLElement>('.login-layout'));}
-    catch(err){await done();form.remove();refused(err);}});
+    catch(err){await done();if(err instanceof ApiError&&err.code==='SIGNIN_UNAVAILABLE'){error.replaceChildren(note(err.message,'error',err));submit.focus();return;}form.remove();refused(err);}});
   wrap.insertBefore(form,actions);department.input.focus();
 }
 /** D15 (B7 signin): a sign-in from another address than the server's own is refused (ORIGIN_REJECTED). With the configured
@@ -1009,7 +1009,7 @@ async function showLogin(reason='',resume=''){
             signingInAs(username.input.value);location.assign(startUrl(remember.input.checked));return;
           }
           await release();showPassword(true);pw.input.focus();}
-        catch(err){await release();refused(err);username.input.focus();}
+        catch(err){await release();refused(err);(onChip?submit:username.input).focus();}
         return;}
       try{signingInAs(username.input.value);await login(username.input.value,pw.input.value,department?.input.value,remember.input.checked);if(resume){await resumeAs(resume);return;}}
       catch(err){await release();
@@ -1021,6 +1021,7 @@ async function showLogin(reason='',resume=''){
         refused(err);
         if(err instanceof ApiError&&err.code==='FORBIDDEN'){department?.input.focus();return;}
         if(err instanceof ApiError&&err.code==='UNPROVISIONED_IDENTITY')return;
+        if(err instanceof ApiError&&err.code==='SIGNIN_UNAVAILABLE'){submit.focus();return;}
         pw.input.setAttribute('aria-invalid','true');pw.input.setAttribute('aria-describedby',onChip?'login-account-who login-error':'login-error');pw.input.focus();pw.input.select();return;}
       await boot(root.querySelector<HTMLElement>('.login-layout'));});formWrap.append(form);
     // A local countdown belongs to the name it was for: another account starts with Continue available (the server still decides).

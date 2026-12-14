@@ -2,7 +2,7 @@
 import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import PAGE_LOAD_MS, browser, fonts_ready, live_server, sign_in, navigate, save_dialog  # noqa: F401
+from .test_browser import PAGE_LOAD_MS, browser, fonts_ready, live_server, sign_in, navigate, open_rota, save_dialog  # noqa: F401
 
 pytestmark = pytest.mark.browser
 CONTROLS = {'button', 'link', 'textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'option', 'spinbutton', 'slider', 'listbox'}
@@ -1495,5 +1495,71 @@ def test_request_rows_and_cards_expose_distinct_contextual_accessible_names(brow
         assert len(seen_select) == len(requests_seeded)
         assert len(seen_approve) == len(requests_seeded)
         assert len(seen_decline) == len(requests_seeded)
+    finally:
+        context.close()
+
+
+def test_idle_schedule_status_chips_never_keep_aria_busy(browser, live_server, h):
+    """Issue 1357: idle schedule topbar and footer status chips (Submit for review, Ready to submit / score,
+    could improve, must fix / capped score, and rota status) must not keep aria-busy='true' once settled."""
+    h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'day'}, {'person_id': h.seed['people'][0]}, severity='advisory')
+    ready_draft = h.shift(
+        h.workspace('Idle status ready', start='2026-10-04', end='2026-10-11'),
+        start='2026-10-04T08:00:00+02:00',
+        end='2026-10-04T12:00:00+02:00',
+        people=h.seed['people'][:1],
+    )['workspace']
+    h.lifecycle(ready_draft, 'validate')
+
+    blocked_draft = h.shift(
+        h.workspace('Idle status capped', start='2026-10-11', end='2026-10-18'),
+        start='2026-10-11T08:00:00+02:00',
+        end='2026-10-11T12:00:00+02:00',
+        people=[],
+    )['workspace']
+    h.lifecycle(blocked_draft, 'validate')
+
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        topbar = page.locator('.topbar .planner-bar')
+        footer = page.locator('.app-footer')
+
+        # Idle ready draft: Submit for review…, Draft status badge, Ready to submit · score, N could improve.
+        open_rota(page, ready_draft['id'])
+        submit = topbar.get_by_role('button', name='Submit for review…', exact=True)
+        status_pill = topbar.locator('.rota-status')
+        ready_pill = footer.locator('.health-pill.ok')
+        could_pill = footer.locator('.health-pill.could')
+        expect(submit).to_be_visible()
+        expect(status_pill).to_be_visible()
+        expect(ready_pill).to_be_visible()
+        expect(could_pill).to_be_visible()
+        expect(footer.locator('[data-check-line], .fix-checking')).to_have_count(0)
+        expect(submit).not_to_have_attribute('aria-busy', 'true')
+        expect(status_pill).not_to_have_attribute('aria-busy', 'true')
+        expect(ready_pill).not_to_have_attribute('aria-busy', 'true')
+        expect(could_pill).not_to_have_attribute('aria-busy', 'true')
+        expect(topbar.locator('[aria-busy="true"]')).to_have_count(0)
+        expect(footer.locator('[aria-busy="true"]')).to_have_count(0)
+
+        # Idle Fix list page for the ready draft: body and footer status chips stay idle.
+        navigate(page, f"schedule/issues?draft={ready_draft['id']}")
+        expect(page.locator('#main .fix-page .fix-body')).to_be_visible()
+        expect(page.locator('#main .fix-page .fix-body')).not_to_have_attribute('aria-busy', 'true')
+        expect(footer.locator('.health-pill.ok')).to_be_visible()
+        expect(footer.locator('[aria-busy="true"]')).to_have_count(0)
+        expect(topbar.locator('[aria-busy="true"]')).to_have_count(0)
+
+        # Idle draft with must-fix and capped score pill (.score-pill).
+        open_rota(page, blocked_draft['id'])
+        must_pill = footer.locator('.health-pill.err')
+        score_pill = footer.locator('.score-pill')
+        expect(must_pill).to_be_visible()
+        expect(score_pill).to_be_visible()
+        expect(footer.locator('[data-check-line], .fix-checking')).to_have_count(0)
+        expect(must_pill).not_to_have_attribute('aria-busy', 'true')
+        expect(score_pill).not_to_have_attribute('aria-busy', 'true')
+        expect(topbar.locator('[aria-busy="true"]')).to_have_count(0)
+        expect(footer.locator('[aria-busy="true"]')).to_have_count(0)
     finally:
         context.close()

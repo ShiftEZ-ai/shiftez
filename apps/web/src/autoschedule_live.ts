@@ -517,7 +517,7 @@ function start(id:string,first:LiveHooks):Run{
     const better=Math.max(progress.improvements??0,counted,model.seen);
     if(card)finishCard(card,dutiesChanged(result),better);
   }
-  function dispose(){window.clearInterval(timer);stopLinger?.();stopLinger=null;window.removeEventListener('rota-saved',applied);cancelAnimationFrame(pump);pump=0;strip.node.remove();if(current===run)current=null;}
+  function dispose(){window.clearInterval(timer);stopLinger?.();stopLinger=null;window.removeEventListener('rota-saved',applied);cancelAnimationFrame(pump);pump=0;strip.node.remove();if(view?.grid.getAttribute('aria-busy')==='true')view.grid.setAttribute('aria-busy','false');if(current===run)current=null;}
   return run;
 }
 

@@ -361,6 +361,9 @@ export function fixPanelNodes(list:FixList,h:FixHooks,step:FixStep='submit'):HTM
   return [fixGate(list.summary,undefined,undefined,step,gateCheckOf(h,list.summary)),...levels,h.key.follow(levels)];
 }
 
+/** Whether a FixSummary describes a check actively in flight (not idle, stale, stopped, or terminal). */
+const activeSummaryCheck=(s:FixSummary)=>!!s.checking&&!s.check_stop&&!(s as {stale?:boolean}).stale
+  &&(!s.check_status||s.check_status==='queued'||s.check_status==='running');
 /** THE rota health in the footer (A2/A7; UIUX-AUDIT C3: one health for a draft and the published rota): "⚠ 3 must fix"
  *  and "○ 5 could improve" (the D78 shapes and tones: Could improve is the gold circle everywhere); with nothing to fix,
  *  "✓ Ready · score 71.4" (or `clear`: "All clear" on the published rota). Each opens the Fix list's head (fixHead), read
@@ -372,11 +375,11 @@ export function fixPills(s:FixSummary,o:{load?:()=>Promise<FixList>;held?:()=>Fi
   const wrap=el('div',{class:'health-pills fix-pills',role:'group','aria-label':'Rota health'});
   if(s.submission_issue){wrap.append(el('span',{class:'health-pill neutral',role:'status'},s.submission_issue.message),
     o.hooks?.addSession?button('Add session',o.hooks.addSession,'secondary small'):'');return wrap;}
-  const score=s.must?null:s.score??null;
+  const score=s.must?null:s.score??null,checking=activeSummaryCheck(s);
   const pill=(tone:string,glyph:Parameters<typeof icon>[0]|null,num:string,label:string,full:string)=>{
     const b=el('button',{type:'button',class:'health-pill '+tone,'aria-haspopup':'dialog','aria-expanded':'false','aria-label':full,'data-ctip':full},
-      s.checking&&tone!=='neutral'?el('span',{class:'spinner','aria-hidden':'true'}):glyph?icon(glyph):'',el('span',{class:'num'},num),el('span',{class:'label'},label));
-    if(s.checking)b.setAttribute('aria-busy','true');
+      checking&&tone!=='neutral'?el('span',{class:'spinner','aria-hidden':'true'}):glyph?icon(glyph):'',el('span',{class:'num'},num),el('span',{class:'label'},label));
+    if(checking)b.setAttribute('aria-busy','true');
     // maintenance: the footer's one delegated handler (dom.ts footerAct), and a popover keyed to the pill, so a redraw of the
     // footer neither drops the press nor closes what it opened: the new pill takes the open popover over.
     const key='fix-pill:'+tone;
@@ -495,7 +498,9 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
     const shown=list.causes.filter(c=>inView(c)).sort((a,b)=>rankOf(a,view.sort)-rankOf(b,view.sort));h.all=shown;key.clear();
     const must=shown.filter(c=>c.level==='must'),could=shown.filter(c=>c.level==='could'),filtered=narrows(view);
     const summary=h.checkSummary?.(list.summary)??list.summary;
-    const parts:HTMLElement[]=[fixGate(summary,undefined,filtered?{count:must.length,view:active()?.name||'this view'}:undefined,h.step,gateCheckOf(h,summary))];
+    const gateState=gateCheckOf(h,summary)??summaryGateCheck(summary);
+    const gateBusy=gateState.kind==='waiting'||gateState.kind==='running';
+    const parts:HTMLElement[]=[fixGate(summary,undefined,filtered?{count:must.length,view:active()?.name||'this view'}:undefined,h.step,gateState)];
     if(list.summary.submission_issue&&h.addSession)parts.push(button('Add session',h.addSession,'primary small'));
     if(view.group==='rule'){
       const by=new Map<string,FixCause[]>();for(const c of shown){const k=h.ruleName?.(c.rule_lines[0]?.rule_id||'')||'Other';by.set(k,[...(by.get(k)||[]),c]);}
@@ -508,7 +513,7 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
       const row=(name:string,n:number,open?:()=>void)=>el('li',{class:'fix-outside'},el('strong',{},name),el('span',{class:'grow'}),badge(String(n),n?'err':'neutral','fix-count'),el('span',{class:'muted'},'must fix'),open?button('Open view',open,'link-button'):'');
       const rows=[...others.map(v=>row(v.name,rest.filter(c=>inView(c,stateOf(v.definition))).length,()=>{take(v);})),...(elsewhere.length?[row('Everyone else',elsewhere.length)]:[])];
       if(rows.length)parts.push(el('section',{class:'panel fix-panel','aria-label':'Outside this view'},el('div',{class:'fix-level'},el('h2',{},'Outside this view'),badge(String(rest.length),'neutral')),el('ul',{class:'fix-list'},...rows)));}
-    if(summary.checking)body.setAttribute('aria-busy','true');else body.removeAttribute('aria-busy');
+    if(gateBusy)body.setAttribute('aria-busy','true');else body.removeAttribute('aria-busy');
     body.replaceChildren(...parts);search();bar.sync();};
   // Search reads what each row says (its sentence, line and evidence, names included): nothing is counted again.
   let searching:Promise<void>|null=null;

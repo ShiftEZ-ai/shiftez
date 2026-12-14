@@ -3226,16 +3226,32 @@ export const capabilityForRole=(role:string)=>`ui.${role}` as Capability;
 /** Who holds a capability, for help text ("Developers and Auditors"). */
 export const holders=(p:Permission)=>CAPABILITIES[p].map(rolePlural).join(' and ');
 
+const fadeTracked=new WeakSet<HTMLElement>();
+/** Marks overflowing edges (`fade-start` / `fade-end`) on a horizontal tab strip and tracks manual scrolling. */
+export function syncTabStripFade(strip:HTMLElement){
+  if(!strip.isConnected)return;
+  strip.classList?.toggle('fade-start',strip.scrollLeft>1);
+  strip.classList?.toggle('fade-end',strip.scrollLeft+strip.clientWidth<strip.scrollWidth-1);
+  if(!fadeTracked.has(strip)&&typeof strip.addEventListener==='function'){
+    fadeTracked.add(strip);
+    strip.addEventListener('scroll',()=>syncTabStripFade(strip),{passive:true});
+    document.fonts?.ready?.then(()=>{if(strip.isConnected)revealSelectedTab(strip);});
+  }
+}
+
 /** Keeps the selected tab fully inside a scrolling horizontal tab strip without scrolling the page vertically. */
 export function revealSelectedTab(strip:HTMLElement){
+  if(!strip.isConnected)return;
   const tab=strip.querySelector<HTMLElement>('[role=tab][aria-selected="true"],.active');
-  if(!tab||!strip.isConnected||strip.scrollWidth<=strip.clientWidth)return;
-  const sr=strip.getBoundingClientRect(),tr=tab.getBoundingClientRect();
-  const cs=typeof getComputedStyle==='function'?getComputedStyle(strip):null;
-  const leftEdge=sr.left+(strip.clientLeft||0)+(cs?parseFloat(cs.paddingLeft)||0:0);
-  const rightEdge=sr.left+(strip.clientLeft||0)+strip.clientWidth-(cs?parseFloat(cs.paddingRight)||0:0);
-  if(tr.left<leftEdge)strip.scrollLeft+=Math.floor(tr.left-leftEdge);
-  else if(tr.right>rightEdge)strip.scrollLeft+=Math.ceil(tr.right-rightEdge);
+  if(tab&&strip.scrollWidth>strip.clientWidth){
+    const sr=strip.getBoundingClientRect(),tr=tab.getBoundingClientRect();
+    const cs=typeof getComputedStyle==='function'?getComputedStyle(strip):null;
+    const leftEdge=sr.left+(strip.clientLeft||0)+(cs?parseFloat(cs.paddingLeft)||0:0);
+    const rightEdge=sr.left+(strip.clientLeft||0)+strip.clientWidth-(cs?parseFloat(cs.paddingRight)||0:0);
+    if(tr.left<leftEdge)strip.scrollLeft+=Math.floor(tr.left-leftEdge);
+    else if(tr.right>rightEdge)strip.scrollLeft+=Math.ceil(tr.right-rightEdge);
+  }
+  syncTabStripFade(strip);
 }
 
 /** Tabs over panels, each built the first time it opens (arrows move focus; Enter/Space or a click selects). */

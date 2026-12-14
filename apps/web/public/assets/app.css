@@ -3205,6 +3205,9 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .auto-decides{grid-column:1/-1;margin:0;padding-left:20px;display:grid;gap:4px;font-size:13px;color:var(--ink-2)}
 .page-tabs-wrap{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
 .page-tabs{width:max-content;max-width:100%;overflow-x:auto;scrollbar-width:none}
+.page-tabs.fade-end{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 56px),transparent)}
+.page-tabs.fade-start{-webkit-mask-image:linear-gradient(to left,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to left,#000 calc(100% - 56px),transparent)}
+.page-tabs.fade-start.fade-end{-webkit-mask-image:linear-gradient(to right,transparent,#000 56px,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to right,transparent,#000 56px,#000 calc(100% - 56px),transparent)}
 @media(max-width:720px){
   .page-tabs{padding:2px}
   .page-tabs [role=tab]{padding:0 6px;gap:4px;font-size:12px}
@@ -3343,7 +3346,9 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .rk-row{border-top:1px solid var(--line-soft)}
 .rk-conflicts{margin-bottom:8px}
 .rt-letter{display:inline-block;min-width:1.4em;color:var(--accent-text)}
-.rt-conflict-in{display:flex;align-items:center;gap:8px;font-size:12.5px}
+.rt-conflict-in{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;font-size:12.5px;min-width:0}
+.rt-conflict-in>:not(.iss-mark,.button){flex:1 1 200px;min-width:0}
+.rt-conflict-in>.button{flex:none}
 @media print{.rt .dt-toolbar,.rt .dt-check,.rt .bulk-check,.rt-toggle,.rt .switch,.rt-ln-open,.rt-add,.rt-conflict .button{display:none!important}}
 .rk-row:first-child{border-top:0}
 .rk-row-head{width:100%;display:flex;align-items:flex-start;gap:8px;padding:7px 10px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
@@ -3357,7 +3362,7 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .rk-row.open>.rk-row-head{background:var(--subtle)}
 .rk-detail{padding:4px 12px 12px 34px;display:flex;flex-direction:column;gap:6px;background:var(--subtle);animation:rk-open .14s var(--ease)}
 .rk-detail>p{margin:0;font-size:12.5px;line-height:1.45;color:var(--ink-2)}
-.rk-acts{display:flex;align-items:center;gap:6px;margin-top:2px}
+.rk-acts{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:2px}
 @keyframes rk-open{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
 .rk-act{border:1px solid var(--line);border-radius:var(--r);background:var(--surface);padding:8px 10px}
 .rk-act>small{display:block;margin-top:4px;font-size:11.5px}
@@ -3938,9 +3943,6 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .ph-when{color:var(--ink-2);font-size:13px}
 .ph-row .row-buttons{display:flex;gap:2px}
 @container ph (max-width:480px){.ph-rows{grid-template-columns:minmax(0,1fr) auto}.ph-when{grid-column:1;grid-row:2}.ph-state{grid-column:2;grid-row:1}.ph-row .row-buttons{grid-column:2;grid-row:2;justify-self:end}}
-.person-panel .page-tabs.fade-end{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 56px),transparent)}
-.person-panel .page-tabs.fade-start{-webkit-mask-image:linear-gradient(to left,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to left,#000 calc(100% - 56px),transparent)}
-.person-panel .page-tabs.fade-start.fade-end{-webkit-mask-image:linear-gradient(to right,transparent,#000 56px,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to right,transparent,#000 56px,#000 calc(100% - 56px),transparent)}
 /* A person's requests: type, dates and impact as one button, status on the right. */
 .pr-request{display:flex;align-items:center;gap:12px;padding:6px 0;border-top:1px solid var(--line-soft)}
 .pr-request:first-child{border-top:0}
@@ -4762,6 +4764,10 @@ td .rt-always-word{padding:0;font-weight:500}
   .rt-ln-num{white-space:normal}
   .rt-wh{flex-wrap:wrap}
   .rt-conflict{padding-left:8px}
+  .rt-conflict-in{align-items:flex-start}
+  .rt-conflict-in>.iss-mark{margin-top:3px}
+  .rt-conflict-in>:not(.iss-mark,.button){flex-basis:calc(100% - 28px)}
+  .rt-conflict-in>.button{margin-left:20px}
 }
 tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 /* The issue table fits its pane: the sentence and the actions wrap rather than run past the edge (issue 1639). */

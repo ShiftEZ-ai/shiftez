@@ -177,3 +177,41 @@ def test_phone_planner_topbar_keeps_rota_title_readable_on_row_one():
         r'\.topbar \.planner-bar>\.actions>\.health-pill\{[^}]*max-width:100%;[^}]*white-space:normal',
         block,
     ), block
+
+
+def test_rules_conflict_action_wraps_and_page_tabs_share_scroll_fade_cues():
+    """Issue 1395: Rules conflict rows keep Open both full-width and wrapped inside narrow containers instead of
+    shrinking or clipping off the list edge, and every .page-tabs strip shares the fade-start/fade-end scroll cue."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    dom = (SRC / 'dom.ts').read_text(encoding='utf-8')
+    person_profile = (SRC / 'person_profile.ts').read_text(encoding='utf-8')
+
+    # Rules conflict row: wraps cleanly, text shrinks inside min-width:0, Open both never shrinks below its label.
+    assert re.search(r'\.rt-conflict-in\{[^}]*flex-wrap:wrap[^}]*min-width:0', css)
+    assert re.search(r'\.rt-conflict-in>:not\(\.iss-mark,\.button\)\{[^}]*min-width:0', css)
+    assert '.rt-conflict-in>.button{flex:none}' in css
+
+    marker = '@container work (max-width:720px){\n  .rt-row{padding-inline:8px}'
+    assert marker in css, 'missing narrow-column Rules list block'
+    start = css.index(marker)
+    depth = 0
+    end = start
+    for i in range(css.index('{', start), len(css)):
+        depth += {'{': 1, '}': -1}.get(css[i], 0)
+        if depth == 0:
+            end = i + 1
+            break
+    rt_narrow = css[start:end]
+    assert '.rt-conflict-in{align-items:flex-start}' in rt_narrow, rt_narrow
+    assert '.rt-conflict-in>:not(.iss-mark,.button){flex-basis:calc(100% - 28px)}' in rt_narrow, rt_narrow
+    assert '.rt-conflict-in>.button{margin-left:20px}' in rt_narrow, rt_narrow
+
+    # Shared .page-tabs scroll-fade cues cover every multi-tab page (Access, System, Person panel, etc.), not only
+    # .person-panel, with one handler in dom.ts.
+    assert '\n.page-tabs.fade-end{' in css
+    assert '\n.page-tabs.fade-start{' in css
+    assert '\n.page-tabs.fade-start.fade-end{' in css
+    assert '.person-panel .page-tabs.fade-' not in css
+    assert 'export function syncTabStripFade(' in dom
+    assert "classList.toggle('fade-start'" not in person_profile
+    assert "classList.toggle('fade-end'" not in person_profile

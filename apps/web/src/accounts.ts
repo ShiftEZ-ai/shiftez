@@ -1,6 +1,6 @@
 /** Sign-in accounts: the public invitation / password-reset page, changing your own password, and the admin's
  *  invitation, one-time link and session-limit dialogs (Access & roles). Passwords only ever go to the API. */
-import {brandRow,el,field,area,check,multi,button,note,formDialog,showDialog,notify,formatDate,sectionHead,withIcon,type Choice,CAPABILITY,roleForCapability,armed,badge,bidi,plural,type Tone,download as save} from './dom.js';
+import {brandRow,el,field,area,check,multi,button,note,formDialog,showDialog,notify,formatDate,sectionHead,withIcon,type Choice,CAPABILITY,roleForCapability,armed,badge,bidi,plural,type Tone,download as save,syncProblem,validationSummary} from './dom.js';
 import {documentTitle} from './brand.js';
 import {request,command,ApiError} from './api.js';
 import {dataTable} from './table_view.js';
@@ -12,27 +12,64 @@ import {accountSetUp} from './account_memory.js';
 import type {Row} from './types.js';
 import {peoplePickerScope} from './people_picker.js';
 
+const SHORT_PASSWORD='Too short: use at least 12 characters';
+const PASSWORD_HINT='At least 12 characters. A few unrelated words make a strong password.';
+
 /** A rough, local guide to how guessable a password is (the server enforces the actual rules). */
 export function strength(password:string):{label:string;tone:string}{
   const classes=[/[a-z]/,/[A-Z]/,/[0-9]/,/[^A-Za-z0-9]/].filter(r=>r.test(password)).length;
   const score=(password.length>=12?1:0)+(password.length>=16?1:0)+(password.length>=20?1:0)+(classes>=3?1:0)+(new Set(password).size>=8?1:0);
-  return password.length<12?{label:'Too short: use at least 12 characters',tone:'error'}:score<=2?{label:'Fair: a longer phrase is harder to guess',tone:'warning'}:{label:'Strong',tone:'success'};
+  return password.length<12?{label:SHORT_PASSWORD,tone:'error'}:score<=2?{label:'Fair: a longer phrase is harder to guess',tone:'warning'}:{label:'Strong',tone:'success'};
 }
 
-/** New password + confirmation with a live strength hint; `problems()` is what still blocks saving. */
+/** New password + confirmation: a short or disallowed password uses the shared field-error under the field (and its
+ *  aria-describedby / validation summary) while the standing hint gives way; `problems()` is what still blocks saving. */
 function newPassword(username:string,email=''){
   const first=field('New password','password','',{required:true,minLength:12,maxLength:256,autocomplete:'new-password'});
   const second=field('Repeat new password','password','',{required:true,autocomplete:'new-password'});
-  const hint=el('small',{class:'hint','aria-live':'polite'},'At least 12 characters. A few unrelated words make a strong password.');
-  first.wrap.append(hint);
-  const problems=()=>{const p=first.input.value,low=p.toLowerCase();
-    if(p.length<12)return 'Use at least 12 characters.';
+  const err=el('small',{class:'field-error',id:`${first.input.id}-error`,'data-auto':'','aria-live':'polite'});
+  err.hidden=true;
+  const hint=el('small',{class:'hint',id:`${first.input.id}-hint`,'aria-live':'polite'},PASSWORD_HINT);
+  first.wrap.append(err,hint);
+  const describeFirst=(id:string)=>{
+    const rest=(first.input.getAttribute('aria-describedby')||'').split(/\s+/).filter(x=>x&&x!==err.id&&x!==hint.id);
+    first.input.setAttribute('aria-describedby',[id,...rest].join(' '));};
+  describeFirst(hint.id);
+  const firstProblem=()=>{const p=first.input.value,low=p.toLowerCase();
+    if(!p)return '';
+    if(p.length<12)return SHORT_PASSWORD;
     if([username,email,email.split('@')[0]].filter(Boolean).some(x=>x.toLowerCase()===low))return 'Do not use your sign-in name or email address as the password.';
+    return '';};
+  const problems=()=>{const p=first.input.value;
+    if(p.length<12)return SHORT_PASSWORD;
+    const own=firstProblem();if(own)return own;
     if(p!==second.input.value)return 'The two passwords differ.';
     return '';};
-  const sync=()=>{const s=strength(first.input.value);hint.textContent=first.input.value?s.label:'At least 12 characters. A few unrelated words make a strong password.';hint.className='hint '+(first.input.value?s.tone:'');
-    second.input.setCustomValidity(second.input.value&&second.input.value!==first.input.value?'The two passwords differ.':'');};
-  first.input.addEventListener('input',sync);second.input.addEventListener('input',sync);
+  const syncSecond=()=>{
+    second.input.setCustomValidity(second.input.value&&second.input.value!==first.input.value?'The two passwords differ.':'');
+    syncProblem(second.input);};
+  const syncFirst=()=>{
+    const problem=firstProblem();
+    first.input.setCustomValidity(problem);
+    if(problem){
+      if(err.textContent!==problem)err.textContent=problem;
+      err.hidden=false;hint.hidden=true;
+      first.input.setAttribute('aria-invalid','true');
+      describeFirst(err.id);
+    }else{
+      const s=first.input.value?strength(first.input.value):null;
+      const label=s?s.label:PASSWORD_HINT;
+      err.hidden=true;err.textContent='';
+      hint.hidden=false;
+      if(hint.textContent!==label)hint.textContent=label;
+      hint.className=s?`hint ${s.tone}`:'hint';
+      first.input.removeAttribute('aria-invalid');
+      describeFirst(hint.id);
+    }
+    syncSecond();};
+  first.input.addEventListener('input',syncFirst);first.input.addEventListener('change',syncFirst);
+  second.input.addEventListener('input',syncSecond);second.input.addEventListener('change',syncSecond);
+  first.input.addEventListener('invalid',()=>{hint.hidden=true;describeFirst(err.id);});
   return {first,second,problems};
 }
 
@@ -50,12 +87,15 @@ export async function accountLinkPage(root:Element,token:string){
   box.append(el('h1',{},invite?`Welcome, ${info.display_name}`:'Choose a new password'),
     el('p',{},invite?'Set a password to finish setting up your account.':`For ${info.display_name}.`),
     el('p',{class:'muted'},'Your sign-in name is ',el('strong',{},info.username),`. This link works once and expires ${formatDate(info.expires_at)}.`));
-  const form=el('form',{}),error=el('div',{'aria-live':'assertive'}),submit=el('button',{type:'submit',class:'button primary'},invite?'Set password':'Save new password');
+  const form=el('form',{novalidate:true}),error=el('div',{id:'login-error','aria-live':'assertive'}),submit=el('button',{type:'submit',class:'button primary'},invite?'Set password':'Save new password');
   // A hidden username lets password managers store the new password under the right name.
   const user=el('input',{type:'text',name:'username',autocomplete:'username',value:info.username,hidden:true,readonly:true});
   const pw=newPassword(info.username);
   form.append(user,pw.first.wrap,pw.second.wrap,error,submit);box.append(form);
+  form.addEventListener('input',()=>error.replaceChildren());
+  form.addEventListener('change',()=>error.replaceChildren());
   form.addEventListener('submit',async e=>{e.preventDefault();error.replaceChildren();
+    if(!form.reportValidity()){const summary=validationSummary(form);if(summary)error.replaceChildren(note(summary,'error'));return;}
     const problem=pw.problems();if(problem){error.append(note(problem,'error'));return;}
     submit.disabled=true;submit.textContent='Saving…';
     try{const result=await request<{sign_in:string}>(`/api/account-links/${encodeURIComponent(token)}`,{method:'POST',body:JSON.stringify({password:pw.first.input.value})});

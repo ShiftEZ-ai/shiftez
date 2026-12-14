@@ -33,7 +33,7 @@ import {goalMeasure,METRIC_WORDS} from './balance_goal.js';
 import {menu,opens,refocusItem} from './dom.js';  // the shared menu (UX › controls S2b)
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
-import {moreWords,selfApprovedBadge} from './dom.js';  // the one "+N" and its words (UX › controls S9); the one Self-approved mark
+import {moreWords,overflowMore,selfApprovedBadge} from './dom.js';  // the one "+N" and its words (UX › controls S9); the one Self-approved mark
 import {routeHash,writeAddress} from './routes.js';
 import {STAFFING_COMBINATION_KIND} from './generated.js';
 import {staffingCombinationChanges,staffingCombinationEditor} from './staffing_combinations.js';
@@ -53,6 +53,8 @@ export type AppliedLine=Applied[string];
 /** One fix of an issue (rule_lines.attention): line ops for the draft; none = keep. */
 export type Fix={kind:string;recommended:boolean;numbers?:string[];ops:{line_id:string;remove?:boolean;numbers?:RuleLine['numbers'];ends_on?:string}[];line_id?:string;workspace_id?:string;workspace?:string};
 export type Issue={id:string;kind:string;rule_id:string;catalogue_id:string;lines:number[];line_ids:string[];people:number|null;facts:Row;fixes:Fix[];
+  /** Whether the issue belongs to a mandatory safety rule or safety line (strictest binds; never relaxed). */
+  safety?:boolean;
   /** Who acknowledged it for everyone, while its lines stay as they are (rule.acknowledge). */
   fingerprint:string;acknowledged:{by:string;by_id:string;at:string;note:string}|null};
 type RulesSourceOption={workspace_id:string|null;label:string;captured_at:string|null;changed:number|null};
@@ -263,17 +265,34 @@ export function treeText(tree:Conditions|null|undefined,names:Namer,none:string,
   return tree.conditions.map((c,i)=>'conditions' in c?'('+treeText(c,names,none,max)+')':c.value!=null||c.op==='empty'||c.op==='not_empty'?conditionsText({match:'all',conditions:[c]},(f,v)=>valueText(names,f,v))
     :(c.op==='none'?'except ':i&&isDateCondition(c)?'on ':'')+c.values.slice(0,max).map(v=>valueText(names,c.field,v)).join(c.op==='all'?' + ':', ')+(c.values.length>max?' '+moreWords(c.values.length-max):'')+entriesWords(c)).join(tree.match==='any'?' or ':' · ');
 }
+/** True when every leaf condition excludes values (`op: 'none'` or equivalent). */
+export const isNegatedTree=(tree:Conditions|null|undefined):boolean=>!!tree?.conditions?.length&&tree.conditions.every(c=>'conditions' in c?isNegatedTree(c):negativeOp(c.op));
+/** Concise exclusion group heading: show up to `limit` leading labels and keep the remainder inspectable. */
+export function exclusionHeading(items:readonly string[],limit=2):{text:string;remainder:string[];full:string}{
+  const clean=items.map(x=>x.trim()).filter(Boolean);
+  return {text:`Except ${clean.slice(0,limit).join(', ')}`,remainder:clean.slice(limit),full:`Except ${clean.join(', ')}`};
+}
 /** A who or where as pills, one per value, on one line: the first `shown` and "+N" opening the numbered list. */
 export function pills(ctx:Context,tree:Conditions|null|undefined,names:Namer,none:string,openTag:((tag:Row)=>void)|undefined,label:string,shown=2,key?:RuleViewKey):HTMLElement{
   // A rank pill names itself; a person, group or clinic pill's hue is in the view's key.
-  const plain=(text:string,kind:string,dot='')=>{const p=el('span',{class:`rp ${kind}`,title:text,...(kind.startsWith('duty-')?{'data-lg-self':''}:{})},dot?el('span',{class:'lg-swatch '+dot,'aria-hidden':'true'}):'',bidi(text));if(/\bexcept\b/.test(kind))ruleMark(p,'not');return key&&(HUED.has(kind)||kind.startsWith('duty-'))?key.mark(p,HUED.has(kind)?kind:'rank'):p;};
+  const plain=(text:string,kind:string,dot='')=>{
+    const negated=/\bexcept\b/.test(kind);
+    const p=el('span',{class:`rp ${kind}`,title:text,...(!negated&&kind.startsWith('duty-')?{'data-lg-self':''}:{}),...(negated?{'data-negated':'true'}:{})},dot?el('span',{class:'lg-swatch '+dot,'aria-hidden':'true'}):'',bidi(text));
+    if(negated)return ruleMark(p,'not');
+    return key&&(HUED.has(kind)||kind.startsWith('duty-'))?key.mark(p,HUED.has(kind)?kind:'rank'):p;
+  };
   if(!tree?.conditions?.length)return plain(none,'all');
   const items:PillItem[]=[],nouns:(readonly [string,string]|null)[]=[];
   const one=tree.match!=='any'||tree.conditions.length===1;
   for(const c of tree.conditions){
-    if('conditions' in c||!one||c.op==='all'&&c.values.length>1||c.entry_names?.length||c.value!=null||c.op==='empty'||c.op==='not_empty'){const tree1:Conditions='conditions' in c?c:{match:'all',conditions:[c]};items.push(plain(treeText(tree1,names,none),...joinedTone(tree1)));nouns.push(null);continue;}
+    if('conditions' in c||!one||c.op==='all'&&c.values.length>1||c.entry_names?.length||c.value!=null||c.op==='empty'||c.op==='not_empty'){
+      const tree1:Conditions='conditions' in c?c:{match:'all',conditions:[c]};
+      const tone=joinedTone(tree1);
+      items.push(plain(treeText(tree1,names,none),`${tone[0]}${isNegatedTree(tree1)?' except':''}`,tone[1]));
+      nouns.push(null);continue;
+    }
     for(const v of c.values){const t=names.tag(v);nouns.push(fieldNoun(t?'tags':c.field));
-      items.push(t?()=>{const r=ruleMark(tagRef(ctx,t,openTag),'tag');if(c.op==='none'){r.querySelector('.chip-text')?.prepend('not ');r.classList.add('rc-not');r.setAttribute('aria-label','Not '+r.getAttribute('aria-label'));ruleMark(r,'not');}return key?key.stamp(r):r;}:plain((c.op==='none'?'not ':'')+valueText(names,c.field,v),`${fieldTone(c.field,v)[0]}${c.op==='none'?' except':''}`,fieldTone(c.field,v)[1]));}
+      items.push(t?()=>{const r=ruleMark(tagRef(ctx,t,openTag),'tag');if(c.op==='none'){r.querySelector('.chip-text')?.prepend('not ');r.classList.add('rc-not');r.setAttribute('data-negated','true');const existing=r.getAttribute('aria-label')||r.textContent?.trim()||'';if(existing)r.setAttribute('aria-label',/^not\b/i.test(existing)?existing:'Not '+existing);ruleMark(r,'not');}return key?key.stamp(r):r;}:plain((c.op==='none'?'not ':'')+valueText(names,c.field,v),`${fieldTone(c.field,v)[0]}${c.op==='none'?' except':''}`,fieldTone(c.field,v)[1]));}
   }
   const list=pillList(items,{label,shown,nouns});list.classList.add('rc-pills');
   if(hasEach(tree)){const m=eachMark();list.append(key?key.mark(m,'each'):m);}
@@ -301,8 +320,12 @@ export function countWords(tree:Conditions|null|undefined,names:Namer,none:strin
   if(tree.conditions.some(c=>'conditions' in c))return plural(tree.conditions.flatMap(c=>'conditions' in c?c.conditions:[c]).length,'filter');
   // One or two values read as their names ("Physical Urgent Care · Evening shift"): a count would hide which.
   if(values.length<=2)return treeText(tree,names,none);
-  const kinds=[...new Set(values.map(v=>names.tag(v.value)?'tags':v.field))];
-  return kinds.length===1?plural(values.length,...(KIND_NOUN[kinds[0]]||['value','values'])):plural(values.length,'value');
+  const summarize=(list:typeof values)=>{const kinds=[...new Set(list.map(v=>names.tag(v.value)?'tags':v.field))];
+    return kinds.length===1?plural(list.length,...(KIND_NOUN[kinds[0]]||['value','values'])):plural(list.length,'value');};
+  const pos=values.filter(v=>!negativeOp(v.op)),neg=values.filter(v=>negativeOp(v.op));
+  if(!pos.length)return `except ${summarize(neg)}`;
+  if(neg.length)return `${summarize(pos)} · except ${summarize(neg)}`;
+  return summarize(pos);
 }
 /** Who or where across a rule's lines, counted by kind, broad to specific ("everyone, 4 ranks, 30 people"): a line
  *  naming none (or only exceptions) counts as `none`. */
@@ -667,11 +690,19 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
       }).catch(err=>{if(version!==checkVersion||controller.signal.aborted||sessionChanged(err))return;throw err;});},300);};
   const words=checkWords(e,()=>draft.lines,names);
   /** An acknowledgement holds for the overlap as it was seen: the same line giving way to the same lines. */
+  /** Pure safety overlaps apply strictly (strictest binds, never relaxed) and are not actionable warnings. */
+  const isPureSafetyBoth=(aId:string,bId:string)=>{
+    if(e.safety&&!e.mixed_safety)return true;
+    if(!e.mixed_safety)return false;
+    const a=draft.lines.find(l=>l.id===aId),b=draft.lines.find(l=>l.id===bId);
+    return !!a&&!!b&&setsSafety(e,a)&&setsSafety(e,b);
+  };
+  const actionableWarnings=()=>found?found.warnings.filter(w=>!(w.kind==='both'&&isPureSafetyBoth(String(w.line_id),String(w.other_id)))):[];
   /** Every issue of the check, by line: refused, the same line twice, narrower but weaker, both apply. */
   const issuesOf=(id:string)=>{if(!found)return [];const n=draft.lines.findIndex(l=>l.id===id);
     return [...found.issues.filter(x=>lineOfIssue(x)===n).map(x=>({kind:'refused',title:'This line is refused',message:x.message,other:''})),
       ...found.duplicates.filter(d=>d.line_ids.includes(id)).map(d=>({kind:'same',title:'The same line twice',message:words.same(d),other:(d.line_ids as string[]).find(x=>x!==id)||''})),
-      ...found.warnings.filter(w=>w.line_id===id||w.kind==='both'&&w.other_id===id).map(w=>({kind:String(w.kind),
+      ...actionableWarnings().filter(w=>w.line_id===id||w.kind==='both'&&w.other_id===id).map(w=>({kind:String(w.kind),
         title:WARNING_TITLES[w.kind]||'Narrower but weaker',message:words.warn(w),other:String(w.line_id===id?w.other_id:w.line_id)}))];};
   /** One compact bar above the table: how many lines have each issue, and a way to show only those lines. */
   function summary(){
@@ -679,7 +710,8 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     const ids=(pick:(id:string)=>boolean)=>draft.lines.filter(l=>pick(l.id)).length;
     const same=ids(id=>found!.duplicates.some(d=>d.line_ids.includes(id)));
     const refused=ids(id=>issuesOf(id).some(x=>x.kind==='refused')),general=found.issues.filter(x=>lineOfIssue(x)<0);
-    const count=(kind:string)=>found!.warnings.filter(w=>w.kind===kind).length,weaker=count('weaker'),both=count('both'),inherits=count('inherits'),short=count('pool_shortfall');
+    const warnings=actionableWarnings();
+    const count=(kind:string)=>warnings.filter(w=>w.kind===kind).length,weaker=count('weaker'),both=count('both'),inherits=count('inherits'),short=count('pool_shortfall');
     // SW3-B-22: why a line is refused is said where it is counted (it was only behind the ⚠'s click).
     const why=[...new Set(draft.lines.flatMap(l=>issuesOf(l.id).filter(x=>x.kind==='refused').map(x=>x.message)))];
     const parts=[refused?plural(refused,'line')+' refused'+(why.length===1?`: ${why[0]}`:''):'',same?plural(same,'duplicate line'):'',inherits?`${inherits} inherit${inherits===1?'s':''} a conflict`:'',
@@ -776,7 +808,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     {key:'days_group',label:'Days',hidden:true,cell:()=>'',facet:r=>daysText(r.line)},
     {key:'level',label:'Mandatory / advisory',hidden:true,cell:()=>'',facet:r=>levelOf(r.line,appliedOf(r.line.id))},
     {key:'valid_group',label:'Valid',hidden:true,cell:()=>'',facet:r=>validFacets(r.line,data.day)},
-    {key:'overlaps',label:'Overlaps',hidden:true,cell:()=>'',facet:r=>(found?issuesOf(r.line.id).some(x=>x.kind==='both'):(e.line_overlaps?.[r.line.id]||[]).some(o=>o.winner==null))?'Overlaps':'No overlap'},
+    {key:'overlaps',label:'Overlaps',hidden:true,cell:()=>'',facet:r=>(found?issuesOf(r.line.id).some(x=>x.kind==='both'):(e.line_overlaps?.[r.line.id]||[]).some(o=>o.winner==null&&o.people>0&&!isPureSafetyBoth(r.line.id,o.line_id)))?'Overlaps':'No overlap'},
     ...(editable?[{key:'check',label:'Check',class:'rc-col-narrow',cell:(r:LineRow)=>marks.stamp(checkCell(r.line))}]:[]),
   ];
   /** R6c: a line that gives way, or wins, shows ⚠; its popover says who is covered twice, which line wins and the fixes. */
@@ -793,9 +825,26 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     // that both apply (equal tiers) warn above, as "Both apply".
     return '';
   }
+  const excludedGroupItems=(key:string,groupRows:LineRow[])=>{
+    const sample=groupRows[0]?.line;
+    if(sample){
+      for(const [tree,fields] of [[sample.where,['service_ids','location_ids','assignment_type_ids']],[sample.who,['programme_ids']]] as const){
+        const neg=valuesOf(tree).filter(x=>(fields.includes(x.field as never)||names.tag(x.value))&&negativeOp(x.op));
+        if(neg.length&&'Except '+neg.map(x=>names.label(x.field,x.value)).join(', ')===key)return neg.map(x=>names.label(x.field,x.value));
+      }
+    }
+    return key.slice(7).split(', ').map(x=>x.trim()).filter(Boolean);
+  };
   const table=dataTable<LineRow>({id:'rule-line-db',noun:['line','lines'],rows,rowId:r=>r.line.id,searchLabel:'Search lines',searchPlaceholder:'Who, clinic or #tag',
     // Catalogue v2 opens on the lines that apply now or later; clearing the Valid filter shows the ended ones.
     defaults:{group:'clinic',sort:['specific','asc'],hidden:['no'],...(data.catalogue_version===2?{filters:{valid_group:[CURRENT]}}:{})},columns,empty:['No lines yet',editable?'Add a line: who, where and its numbers.':''],
+    groupLabel:(key,groupRows)=>key.startsWith('Except ')?exclusionHeading(excludedGroupItems(key,groupRows),2).text:key,
+    groupAction:(key,groupRows)=>{
+      if(!key.startsWith('Except '))return null;
+      const items=excludedGroupItems(key,groupRows),h=exclusionHeading(items,2);
+      return h.remainder.length?overflowMore(h.remainder.length,['exclusion','exclusions'],{all:items.length,title:'Excluded',
+        list:()=>items.map(label=>el('span',{class:'rp all except','data-negated':'true'},'not '+label))}):null;
+    },
     decorate:(r,node)=>{node.dataset.line=r.line.id;node.classList.toggle('is-pointed',r.line.id===pointed);
       if(!proposedIds.has(r.line.id)&&(saved.every(l=>l.id!==r.line.id)||JSON.stringify(saved.find(l=>l.id===r.line.id))!==JSON.stringify(r.line)))node.classList.add('rc-changed');},
     panelNumber:r=>r.n+1,onOpen:(r,at)=>proposedIds.has(r.line.id)?decideProposal():panel.open(r.line.id,at),
@@ -937,7 +986,13 @@ export function groupings(ctx:Context,names:Namer,today:string){
         return x.field==='category_ids'?[names.label(x.field,x.value)]:x.field==='person_ids'?ranks.get(x.value)||['No rank']:['Other groups'];}))];},
     person:(l:RuleLine)=>{const v=named(l).filter(x=>x.field==='person_ids'&&!names.tag(x.value));return v.length?v.map(x=>names.label(x.field,x.value)):'Not a person';},
     tags:(l:RuleLine)=>{const t=[...valuesOf(l.who),...valuesOf(l.where)].filter(x=>names.tag(x.value)).map(x=>names.label(x.field,x.value));return t.length?t:'No tag';},
-    of:(tree:Conditions|null|undefined,fields:string[],none:string)=>{const v=valuesOf(tree).filter(x=>fields.includes(x.field)||names.tag(x.value));return v.length?v.map(x=>names.label(x.field,x.value)):none;},
+    of:(tree:Conditions|null|undefined,fields:string[],none:string)=>{
+      const v=valuesOf(tree).filter(x=>fields.includes(x.field)||names.tag(x.value));
+      if(!v.length)return none;
+      const pos=v.filter(x=>!negativeOp(x.op));
+      if(pos.length)return pos.map(x=>names.label(x.field,x.value));
+      return ['Except '+v.map(x=>names.label(x.field,x.value)).join(', ')];
+    },
     clinicType:(l:RuleLine)=>{if(!l.where)return 'All clinics';const services=new Map((ctx.catalogues.services||[]).map(r=>[r.id,r]));
       return valuesOf(l.where).map(x=>names.tag(x.value)?names.label(x.field,x.value):x.field==='service_ids'?words(String(services.get(x.value)?.mode||'unspecified')):'Other places');},
     building:(l:RuleLine)=>{const v=valuesOf(l.where).filter(x=>x.field==='location_ids');return v.length?v.map(x=>top(x.value)):'No building';},
@@ -1325,8 +1380,10 @@ export function amountWords(e:RuleCatalogueEntry,l:RuleLine,inh?:Inherited,rule:
   const leads=Object.values(e.numbers).flat().some(x=>x.kind==='team_lead_requirement');
   const what=(v:number)=>leads?`${v} team lead${v===1?'':'s'}`:e.measures&&l.measure?`${v} ${measureWords(l.measure,v)} ${periodText(l)}`.trim():e.modes&&key==='min'?`${v} hour${v===1?'':'s'} between duties`
     :[v,v===1?ONE[unit]||unit:unit,rest].filter(x=>x!=='').join(' ');
-  const range=leads&&min!=null&&min===max?what(max):min!=null&&max!=null?`between ${min} and ${what(max)}`:max!=null?`at most ${what(max)}`:min!=null?`at least ${what(min)}`:`about ${what(target!)}`;
-  return {main,level,text:[range+(target!=null&&(min!=null||max!=null)?`, aiming for ${target}`:''),togetherWords(l,rule)].filter(Boolean).join(' ')};
+  const range=min!=null&&max!=null&&min===max?what(max):min!=null&&max!=null?`between ${min} and ${what(max)}`:max!=null?`at most ${what(max)}`:min!=null?`at least ${what(min)}`:`about ${what(target!)}`;
+  const isDuties=e.measures?l.measure==='duties':unit==='duties';
+  const zeroNote=isDuties&&max===0&&(min==null||min===0)&&(target==null||target===0)?' (no duties)':'';
+  return {main,level,text:[range+zeroNote+(target!=null&&(min!=null||max!=null)?`, aiming for ${target}`:''),togetherWords(l,rule)].filter(Boolean).join(' ')};
 }
 const andList=(xs:string[])=>xs.length<2?xs.join(''):xs.slice(0,-1).join(', ')+' and '+xs[xs.length-1];
 /** What Each splits, row by row: "6 in total across A and B, 6 at each of C" (nothing when everything counts together). */
@@ -1978,8 +2035,9 @@ function proposalNote(ctx:Context,e:Entry,names:Namer,refresh:()=>Promise<void>,
     ...(said.length?[el('p',{class:'dt-pop-label'},`The check · ${plural(said.length,'warning')}`),
       el('ul',{class:'rc-prop-warnings'},...capped(said.map(t=>el('li',{},icon('alert'),el('span',{},t+'.'))),['warning','warnings']))]:[])):'';
   const table=changes.length?changeTable(ctx,e,changes,unchanged,names,openTag,(rule.settings||{}) as Settings,key):'';
+  const source=String(p.source||'').trim();
   const who=el('p',{class:'rc-prop-who muted'},mine?'You proposed it':`Proposed by ${p.created_by_name||'another person'}`,p.created_at?` · ${formatDate(String(p.created_at),departmentTimeZone())}`:'',  // the department's day, not UTC's
-    p.source?el('span',{class:'rc-prop-reason',title:String(p.source)},` · “${String(p.source)}”`):'',
+    source?el('span',{class:'rc-prop-reason',title:source},` · “${source}”`):'',
     // As Simplify rules says it: the proposer who may self-approve is told the activation is recorded as self-approved.
     mine?(selfApproves?' · Your self-approval permission lets you activate it with a reason; it is recorded as self-approved.':' · Another person approves it.'):'');
   return el('section',{class:'notice warning rc-waiting','aria-label':'Proposed change, waiting for approval'},

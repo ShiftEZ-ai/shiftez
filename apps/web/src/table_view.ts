@@ -163,6 +163,8 @@ export interface TableSpec<T>{
     open?:()=>void}[];
   /** A card's title and its one compact line, instead of the first column and a labelled list (phones). */
   card?:(row:T,view:{group:string;then:string})=>{title:Child;line:Child};
+  /** Custom display text for a group heading while keeping `key` as the group identity. */
+  groupLabel?:(key:string,rows:T[])=>string;
   /** Beside each group's name (e.g. "Open rule →"). */
   groupAction?:(key:string,rows:T[])=>Child;
   /** Long groups show their first rows and "Show N more" (one click shows the rest of that group). */
@@ -1663,8 +1665,9 @@ export function dataTable<T>(spec:TableSpec<T>){
   const wholeGroups=(rows:T[],groupKey:string,then:string)=>{const m=new Map<string,T[]>();if(!groupKey)return m;
     for(const [k,rs] of grouped(rows,groupKey)){m.set(k,rs);if(then)for(const [k2,s] of grouped(rs,then))m.set(k+' › '+k2,s);}return m;};
   const groupHead=(k:string,rows:T[],closed:boolean,key:string)=>{const all=whole.get(key)||rows,ids=all.filter(pickable).map(spec.rowId);
+    const shownName=spec.groupLabel?.(k,all)??k;
     const box=ids.length?bulk?.group?.(ids,k==='—'?'without a value':k):null;
-    return [box?checkTarget(box):null,groupToggle(key,groupCount(key,k,all.length),closed,k),spec.groupAction?.(k,all)];};
+    return [box?checkTarget(box):null,groupToggle(key,groupCount(key,k,all.length),closed,shownName),spec.groupAction?.(k,all)];};
   // A list paged on the server knows how many a group holds beyond the rows read so far ("100 of 411").
   const groupCount=(key:string,k:string,loaded:number)=>{const total=key===k?spec.groupTotal?.(layoutNow().groupKey,k):undefined;return total&&total>loaded?`${loaded} of ${total}`:String(loaded);};
   // Groups opened past their limit this visit ("Show N more").

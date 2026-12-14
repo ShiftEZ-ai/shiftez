@@ -71,7 +71,9 @@ export function levelWords(level:string|null|undefined):string{
  *  "2 – 5 → 4" ("↰" inherited), in parts so an inherited number can be drawn muted; the strength is a labelled badge. */
 export function rangeParts(min:NumberPart|null,max:NumberPart|null,target:NumberPart|null):NumberPart[]{
   const out:NumberPart[]=[],at=(x:NumberPart,before:string)=>({...x,text:before+x.text});
-  if(min&&max)out.push(min,{text:' – '},max);else if(min)out.push(at(min,'≥ '));else if(max)out.push(at(max,'≤ '));
+  const same=!!min&&!!max&&min.text===max.text&&(min.from??'')===(max.from??'')&&(min.level??null)===(max.level??null);
+  if(same)out.push({...min!,reason:min!.reason||max!.reason});
+  else if(min&&max)out.push(min,{text:' – '},max);else if(min)out.push(at(min,'≥ '));else if(max)out.push(at(max,'≤ '));
   if(target)out.push(...(out.length?[{text:' '}]:[]),at(target,'→ '));
   return out;
 }
@@ -93,7 +95,7 @@ const runEnds=(parts:NumberPart[],i:number)=>{const next=parts.slice(i+1).find(x
 let weights:Record<string,number>={};
 export const setAdvisoryWeights=(w:Record<string,number>|undefined)=>{weights={...w};
   // Badges drawn before the weights arrived say them too.
-  for(const b of document.querySelectorAll<HTMLElement>('.rc-level[data-level=advisory][data-strength]'))b.dataset.tip=levelTip(b.dataset.strength);};
+  for(const b of document.querySelectorAll<HTMLElement>('.rc-level[data-level=advisory][data-strength]')){const tip=levelTip(b.dataset.strength);if(tip)b.dataset.tip=tip;else delete b.dataset.tip;}};
 /** A strength badge's tooltip: what the word does ("Counts 3× a low advisory rule in the schedule score"). */
 export const levelTip=(level:string|null|undefined)=>level==='mandatory'?'Must hold: the auto-schedule never breaks it'
   :isVaries(level)?['Differs by person, duty or clinic on this day',...(variesOf(level)!.length?[variesWords(variesOf(level)!)]:[])].join(': ')
@@ -104,9 +106,9 @@ export const levelTip=(level:string|null|undefined)=>level==='mandatory'?'Must h
 export const UNRESOLVED_PACK_NOTE='Some strengths couldn’t be read here because they depend on duty, role or period facts outside this pack. Each duty is still checked at the strength that applies to it; check those lines on a rota before signing.';
 /** A badge says a varying strength's words alone ("Strength varies"); its tooltip names the levels. */
 export const levelBadge=(level:string|null|undefined,reason?:string)=>{
-  const varies=isVaries(level),label=badge(levelWords(varies?VARIES:level),'','rc-level',{tip:reason||levelTip(level),
+  const why=reason?.trim()||'',varies=isVaries(level),label=badge(levelWords(varies?VARIES:level),'','rc-level',{tip:why||levelTip(level),
     'data-level':varies?VARIES:level==='mandatory'||level===UNRESOLVED?level:level?'advisory':'inherit','data-strength':level||undefined});
-  if(reason)label.append(el('span',{class:'sr-only'},`. ${reason}`));
+  if(why)label.append(el('span',{class:'sr-only'},`. ${why}`));
   return label;
 };
 /** Rule numbers drawn: plain text in the UI font, tabular numerals, weight 500 (`.rule-num`; never a pill, never mono);
@@ -243,7 +245,8 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name):string
   switch(rule.kind){
     case 'min_rest':return `At least ${plural(rule.hours,'hour')} rest between duties.`;
     case 'max_hours':return `At most ${plural(rule.hours,'hour')} ${windowWords(rule)}.`;
-    case 'max_duties':return `At most ${plural(rule.maximum,'duty','duties')}${rule.group_by==='supervisor'?' with each named supervisor':rule.group_by==='weekday'?' on each weekday':''} ${windowWords(rule)}.`;
+    case 'max_duties':{const scope=rule.group_by==='supervisor'?' with each named supervisor':rule.group_by==='weekday'?' on each weekday':'';
+      return Number(rule.maximum)===0?`No duties${scope} ${windowWords(rule)}.`:`At most ${plural(rule.maximum,'duty','duties')}${scope} ${windowWords(rule)}.`;}
     case 'max_consecutive_days':return `At most ${plural(rule.maximum,'day')} in a row.`;
     case 'max_consecutive_weekends':return `At most ${plural(rule.maximum,'weekend')} in a row.`;
     case 'minimum_cover':return `At least ${rule.minimum} ${who(rule.minimum)}${where?at+(rule.aggregation==='service_group'?' together':''):' per session'}.`;
@@ -261,8 +264,13 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name):string
       const counted=rule.assignment_type_ids?.length?types(rule.assignment_type_ids):'',amount=(a:unknown)=>{const q=quotaAmount(rule,a);
         return !counted?q:rule.metric==='duties'?q.replace(/^(\S+) /,`$1 ${counted} `):q.replace(/ (each|every|in any|over) /,` of ${counted} $1 `);};
       const aim=rule.target_amount!=null&&rule.comparison!=='target'?` · aim for ${rule.target_amount}`:'';
-      // A range reads as one: "Between 6 and 8 session units each week · aim for 7".
-      if(rule.comparison==='range')return `Between ${rule.amount} and ${amount(rule.maximum_amount)}${aim}.`;
+      const noDuties=rule.metric==='duties'?`No ${counted?counted+' ':''}duties ${quotaPeriod(rule)}${aim}.`:'';
+      // A range reads as one: "Between 6 and 8 session units each week · aim for 7"; equal bounds collapse to one number.
+      if(rule.comparison==='range'){
+        if(rule.amount===rule.maximum_amount)return Number(rule.amount)===0&&noDuties?noDuties:`${amount(rule.amount)}${aim}.`;
+        return `Between ${rule.amount} and ${amount(rule.maximum_amount)}${aim}.`;
+      }
+      if(rule.comparison==='maximum'&&Number(rule.amount)===0&&noDuties)return noDuties;
       return `${({minimum:'At least',maximum:'At most',target:'Aim for'} as Record<string,string>)[rule.comparison]||''} ${amount(rule.amount)}${aim}.`;}
     case 'run_length':return `Prefer ${[rule.minimum?`at least ${rule.minimum}`:'',rule.maximum?`at most ${rule.maximum}`:''].filter(Boolean).join(' and ')} working days in a row.`;
     case 'days_off_run':return `Prefer days off in blocks of at least ${plural(rule.minimum,'day')}.`;

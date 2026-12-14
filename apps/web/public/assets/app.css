@@ -669,8 +669,7 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
 :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):disabled{background:var(--line-2);cursor:not-allowed}
 :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):disabled:checked{background:var(--muted)}
-/* Forced colours drop the track and knob backgrounds; draw both in system colours so On/Off stays visible (WCAG 1.4.11). */
-@media (forced-colors:active){:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch){forced-color-adjust:none;border:1px solid CanvasText;background:Canvas}:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch)::after{background:CanvasText;box-shadow:none}:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):checked{background:Highlight}:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):checked::after{background:HighlightText}:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):disabled{border-color:GrayText;background:Canvas}:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):disabled::after{background:GrayText}}
+/* Forced colours styles for switches live in the forced-colors block at the end of this stylesheet. */
 @media (prefers-reduced-motion:reduce){:is(.form-grid,.switch-group)>.checkbox input,:is(.form-grid,.switch-group)>.checkbox input::after{transition:none}}
 .multi-field{border:1px solid var(--line);border-radius:var(--r);padding:10px 14px 12px;min-width:0}
 .multi-field legend{padding:0 4px}
@@ -6704,3 +6703,58 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
 :is(button,.button,[role=menuitem],[role=option],.picker-row,.sd-option):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true]){color:var(--muted)}
 :is(.button,.icon-button,.sd-option):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true],.ghost,.bare){background:var(--subtle);border-color:var(--line)}
  .selection-bar :is(button):is(:disabled,[aria-disabled=true]):not([aria-busy=true]){background:transparent;color:var(--muted-inverse)}  /* inverse bar; a disabled primary drops its fill */
+
+/* ---------- Forced colours (Windows high contrast, WCAG 1.4.11 & 2.4.7) ----------
+   System colour keywords only; sits last so forced-colour rules beat variant, hover and disabled overrides. */
+@media (forced-colors:active){
+  /* Switches and menu switch marks: distinct track, border and knob across off, on, disabled off and disabled on. */
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch){forced-color-adjust:none;border:1px solid ButtonText;background:Canvas}
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch)::after{top:1px;left:1px;background:ButtonText;border:1px solid ButtonText;box-shadow:none}
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):checked{background:Highlight;border-color:Highlight}
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):checked::after{background:HighlightText;border-color:HighlightText}
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):is(:disabled,[aria-disabled=true]){border-color:GrayText;background:Canvas}
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):is(:disabled,[aria-disabled=true])::after{background:GrayText;border-color:GrayText}
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):is(:disabled,[aria-disabled=true]):checked{border-color:GrayText;background:GrayText}
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):is(:disabled,[aria-disabled=true]):checked::after{background:Canvas;border-color:Canvas}
+  :is(.dt-col-pop,.menu-list) .switch-mark{forced-color-adjust:none;border:1px solid ButtonText;background:Canvas}
+  :is(.dt-col-pop,.menu-list) .switch-mark::after{top:1px;left:1px;background:ButtonText}
+  :is(.dt-col-pop,.menu-list) [aria-checked=true] .switch-mark{background:Highlight;border-color:Highlight}
+  :is(.dt-col-pop,.menu-list) [aria-checked=true] .switch-mark::after{left:13px;background:HighlightText}
+  :is(.dt-col-pop,.menu-list) :is(:disabled,[aria-disabled=true]) .switch-mark{border-color:GrayText;background:Canvas}
+  :is(.dt-col-pop,.menu-list) :is(:disabled,[aria-disabled=true]) .switch-mark::after{background:GrayText}
+  :is(.dt-col-pop,.menu-list) :is(:disabled,[aria-disabled=true])[aria-checked=true] .switch-mark{border-color:GrayText;background:GrayText}
+  :is(.dt-col-pop,.menu-list) :is(:disabled,[aria-disabled=true])[aria-checked=true] .switch-mark::after{background:Canvas}
+
+  /* Primary, solid, armed and disabled button labels: keep visible borders and readable labels in every state. */
+  .button:not(.ghost),.icon-button:not(.bare){border:1px solid ButtonText}
+  :is(button,.button,.icon-button,[role=menuitem],[role=option],.picker-row,.sd-option):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true]){color:GrayText;border-color:GrayText}
+  .button.primary,.button.dark,.sel-act.primary,.icon-button.phone-primary,.pc-dial.icon-button{forced-color-adjust:none;background:Highlight;border:1px solid ButtonText;color:HighlightText}
+  :is(.button.primary,.button.dark,.sel-act.primary,.icon-button.phone-primary,.pc-dial.icon-button):hover:not(:disabled,.is-disabled,.disabled,[aria-disabled=true]){background:ButtonFace;border-color:Highlight;color:ButtonText}
+  :is(.button.primary,.button.dark,.sel-act.primary,.icon-button.phone-primary,.pc-dial.icon-button):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true]){forced-color-adjust:none;background:ButtonFace;border-color:GrayText;color:GrayText}
+  .button.primary[aria-busy=true]:disabled{forced-color-adjust:none;background:Highlight;border-color:ButtonText;color:HighlightText}
+  .armed,.sel-act.armed{forced-color-adjust:none;background-color:Highlight!important;border-color:ButtonText!important;color:HighlightText!important}
+  .swatch:has(input:checked){outline:2px solid Highlight;outline-offset:2px}
+  .sr-day.on,.dp-day.picked,.step-link.current .step-num,.setup-step.done .setup-mark,.dt-tool-count,.sel-badge{forced-color-adjust:none;background:Highlight;color:HighlightText;border:1px solid ButtonText}
+
+  /* Status dots, marks and chips: explicit system borders and fills so dots never disappear without author backgrounds. */
+  .status-dot::before,.ops-tile.ok .ops-dot,.connection::before,.g-live::before,.rc-dot,.rota-status .dot,.wk-dot,.lg-dot,.person-dot,.home-dot,.pr-dot,.sd-dot,.why-dot,.review-step-dot,.ct-swatch>span,.swatch>span,.calendar-event.duty[class*=duty-]::before,.role-chip::before,.ag-what>strong::before,.history-list li::before,.fix-mark.could>i,.pg-wish,.pg-wish-key,.dt-toolbar .dt-tool.on:not(.dt-saved):has(>.dt-tool-count:empty)::after{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText;box-shadow:none}
+  .ops-dot,.status-dot.off::before,.ct-status.off::before,.rc-dot.none,.rc-dot.unchecked{forced-color-adjust:none;background:Canvas;border:1.5px solid GrayText;box-shadow:none}
+  .ops-tile.ok .ops-dot{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText;box-shadow:none}
+  .ops-tile.warn .ops-dot,.rc-dot.warn,.dirty-dot{forced-color-adjust:none;background:Canvas;border:2px solid Highlight;box-shadow:none}
+  .ops-tile.err .ops-dot,.rc-dot.err,.connection.offline::before,.nav-dot,.shell[data-nav=rail] .sidebar:not(.peek) .nav button.has-badge::after,.auto-button.has-proposal::after,.note-item:not(.read)::before{forced-color-adjust:none;background:Highlight;border:1px solid CanvasText;box-shadow:none}
+  .badge,.role-chip,.tag-chip,.code-chip{border:1px solid CanvasText}
+
+  /* Collapsed navigation headings and group headers: readable system text with a real border instead of a gradient. */
+  .nav-group-label{color:CanvasText;opacity:1}
+  .shell[data-nav=rail] .sidebar:not(.peek) .nav-group-label{color:CanvasText;opacity:1;padding:0 2px 6px;margin:0;overflow:hidden;text-overflow:ellipsis;background:none;border-bottom:1px solid CanvasText}
+  :is(.shell[data-nav=pinned] .sidebar,.sidebar.peek,.sidebar.navigation-open) .nav-group-label{color:CanvasText;opacity:1;padding:0 10px 6px;border-bottom:0}
+  :is(.group-toggle,.dt-group-toggle,.wk-toggle,.rule-group-toggle,.tl-gtoggle,.picker-group-toggle){color:ButtonText;opacity:1}
+  :is(.group-toggle,.dt-group-toggle,.wk-toggle,.rule-group-toggle,.tl-gtoggle,.picker-group-toggle)[aria-expanded=false]{border-bottom:1px solid CanvasText}
+  .gt-count{border:1px solid ButtonText;color:ButtonText}
+
+  /* Current page, tab and step markers: dashed outline, separate from the solid offset focus outline. */
+  :is([aria-current=page],[aria-current=step],.nav button.active,.config-nav .button.active,.tabs .button.active,.rule-tabs [role=tab][aria-selected=true],.sheet-tabs [role=tab][aria-selected=true],.pv-tab[aria-selected=true],.segmented>button:is([aria-checked=true],[aria-pressed=true],[aria-current=page]),.step-link.current){outline:2px dashed Highlight;outline-offset:-2px}
+  .setup-step.current{border:1px dashed Highlight;outline:2px dashed Highlight;outline-offset:2px}
+  :focus-visible:not(#main),:where(input,select,textarea):focus{outline:2px solid Highlight!important;outline-offset:2px}
+  :is([aria-current=page],[aria-current=step],.nav button.active,.config-nav .button.active,.tabs .button.active,.rule-tabs [role=tab][aria-selected=true],.sheet-tabs [role=tab][aria-selected=true],.pv-tab[aria-selected=true],.segmented>button:is([aria-checked=true],[aria-pressed=true],[aria-current=page]),.step-link.current):focus-visible{border:1px dashed CanvasText;outline:2px solid Highlight!important;outline-offset:2px}
+}

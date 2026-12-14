@@ -22,7 +22,7 @@ import type {LeadContextInput,StaffingSupervisionPlan} from './generated.js';
 import {whyTab,whyOne,effectWords,signed,type WhyState,type WhyRules} from './planner_why.js';
 import type {ToolbarSpec,SortKey} from './table_view.js';
 import {columnGrip,gripHeadingName} from './table_menu.js';
-import {displayName,distinctNames,namesHidden,personLink,fullNameOf} from './person_label.js';
+import {displayName,distinctNames,paperLabels,namesHidden,personLink,fullNameOf} from './person_label.js';
 import {PLANNER_TEAM_ROWS_DEFAULT,type ViewProperty,type PlannerTotal} from './generated.js';
 import {propertiesOf,sessionCode,itemParts,itemNodes,itemWords,ITEM_DRAWS,type ItemSurface,type PropKey} from './schedule_item.js';
 import {leaveText,issueKey,findingNumbers,FINDING_WORDS,publishedAbsenceLabel} from './findings.js';
@@ -515,7 +515,7 @@ export function agendaNames(
   you?:string|null,
 ):(person:Row|undefined)=>string{
   if(base!==displayName)return base;
-  return distinctNames(sessions.flatMap(s=>((s.participants||[]) as Row[]).flatMap(p=>[
+  return (weekView.forPrint?paperLabels:distinctNames)(sessions.flatMap(s=>((s.participants||[]) as Row[]).flatMap(p=>[
     String(p.person_id)===you?undefined:people.get(String(p.person_id)),
     p.supervisor_person_id&&String(p.supervisor_person_id)!==you?people.get(String(p.supervisor_person_id)):undefined,
   ])));
@@ -849,6 +849,13 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     return issueMarker(xs,{title,act:fixList,all:fixList,key});
   }
   const unit=period.unit||'week',days=period.days,inWeek=visible.filter(s=>days.includes(dayOf(s))&&(!weekView.onlyOpen||!!cover.get(s.id)?.gap)&&(!weekView.onlyIssues||errorsFor(s.id).length>0));
+  const viewName=hooks.name===displayName?(weekView.forPrint?paperLabels:distinctNames)([
+    ...inWeek.flatMap(s=>((s.participants||[]) as Row[]).flatMap(p=>[
+      people.get(String(p.person_id)),
+      p.supervisor_person_id?people.get(String(p.supervisor_person_id)):undefined,
+    ])),
+    ...(hooks.proposal?.additions||[]).map(a=>people.get(String(a.participant?.person_id||''))),
+  ]):hooks.name;
   const inDay=byDayOf(inWeek,dayOf),onDay=(day:string)=>inDay.get(day)||[];
   const hoursOf=(s:Row)=>{const h=(Date.parse(s.end)-Date.parse(s.start))/36e5;return `${Number.isInteger(h)?h:h.toFixed(1)} h`;};
   const serviceName=(s:Row)=>(s.service_ids as string[]).map(id=>labelOf(services.get(id))).sort().join(' + ')||'No service';
@@ -1310,7 +1317,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
    *  their own chip (menu, drag, marks), so a cell's limit counts the team once and never hides a trainee. With the
    *  view's Supervisor property off, the chips are drawn side by side (chipCount counts them so). Declarations, not
    *  const arrows: the grid above draws its cells before these lines run. */
-  function teamName(id:string){return people.has(id)?hooks.name(people.get(id)):'Named supervisor';}
+  function teamName(id:string){return people.has(id)?viewName(people.get(id)):'Named supervisor';}
   function teamBox(s:Row,team:TeamEntry<Row>[],members:HTMLElement[],problem:TeamProblem|null):HTMLElement[]{
     if(!showPairs())return members;
     // At most three trainee rows on screen; "+N more" opens the session with everyone (print shows everyone).
@@ -1340,7 +1347,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       if(isClosed(s))return [grey('Closed',`${s.type_snapshot.name} closed, published`)];
       const others=hiddenChip(s);
       return s.participants.length?[...teamGroups(drawnPeople(s).shown,s.participants as Row[]).flatMap(team=>drawnMarks(()=>teamBox(s,team,team.map(({p})=>{const person=people.get(p.person_id);
-        return grey(hooks.name(person),`${fullNameOf(person)}, ${sessionWords(s)}, published, read-only`,p.person_id);}),
+        return grey(viewName(person),`${fullNameOf(person)}, ${sessionWords(s)}, published, read-only`,p.person_id);}),
         teamProblem(team,s.participants as Row[])),n=>n)),...(others?[others]:[])]
         :[grey('No one',`${sessionWords(s)}, published, nobody assigned`)];
     }
@@ -1367,7 +1374,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     // The box says who supervises (its badge, indent and rank), so its members drop the SUP/TR tags.
     const problem=showPairs()?teamProblem(team,s.participants as Row[],pid=>errorsFor(s.id,pid)):null,boxed=showPairs()&&(team.length>1||!!problem);
     for(const {p,missing} of team){
-      const person=people.get(p.person_id),who=hooks.name(person),errs=errorsFor(s.id,p.person_id);
+      const person=people.get(p.person_id),who=viewName(person),errs=errorsFor(s.id,p.person_id);
       const tags=([p.participation==='trainee'?'tr':null,p.participation==='supervisor'?'sup':null,p.team_lead?'lead':null,p.overtime?'ot':null] as (MarkKey|null)[]).filter((k):k is MarkKey=>!!k);
       const missingWords=missing?', named supervisor not on this session':'';
       // In a team box, a supervision problem is the box's own line: the chip marks only a rule the box does not say.
@@ -1415,7 +1422,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     for(const a of adds){
       // The one person pill too (its short forms in a narrow cell); the dashed edge and the key say it is proposed.
       const id=a.participant.person_id,full=fullNameOf(people.get(id));
-      const add=personPill({base:el('span',{class:'proposed-add','aria-label':'Proposed: '+full,'data-tip':'Proposed: '+full}),hue:colour,label:'+ '+hooks.name(people.get(id)),full,person:id});
+      const add=personPill({base:el('span',{class:'proposed-add','aria-label':'Proposed: '+full,'data-tip':'Proposed: '+full}),hue:colour,label:'+ '+viewName(people.get(id)),full,person:id});
       seen(s,key.mark(add,'add',el('span',{class:'pchip proposed-add lg-mark','aria-hidden':'true'},'+ Name'),'Proposed addition'));
       // The session's mark too: Show on schedule finds the proposed people when the proposal fills its open places.
       out.push(tag(add,{kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true}));}

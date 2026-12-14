@@ -98,7 +98,7 @@ import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js'
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
 import {ASSIGN_KINDS,actionLabel,deltaWords,fixListPage,fixPanelNodes,lastFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
 import {scoreReview} from './score_review.js';
-import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityWords,adjustForRotaDialog,solverReceipt,outsideGroupLine,placeShortages,keptExisting,nothingWhy,fairShareStopWords} from './autoschedule_result.js';
+import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityWords,adjustForRotaDialog,solverReceipt,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
 import {openReconciliationPanel} from './reconciliation_panel.js';
 import {scoreCheckPage,scoreCheckTitle,type Step as ScoreStep} from './score_check.js';
 import {aiProviderPage} from './ai_provider.js';
@@ -138,7 +138,7 @@ import {integrationsPage} from './integrations.js';
 import {signInConfigPage} from './sign_in_config.js';
 import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
 import {openAmendment} from './published_amendment.js';
-import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,changeable,replaceNext,stagedCoverage,changedSessions,markDiff,type ChangeDiff,type PublishedHooks} from './published_changes.js';
+import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,sessionChangesSignature,changeable,replaceNext,stagedCoverage,changedSessions,markDiff,type ChangeDiff,type PublishedHooks} from './published_changes.js';
 import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,safetyRetirement,SAFETY_RETIREMENT_NOTICE} from './rule_catalogue.js';
 import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
@@ -2337,17 +2337,34 @@ async function drawPage(live=false,readsBefore?:number){
       // Auditors and programme leads read only person-fact approvals in Requests: they read the wishes here.
       if(!permits(CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)&&permits(CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD))t.append(await wishesPanel(ctx()));},workload:workloadPage,exports:exportsPage}),
     rules:async t=>{
+      const sourceQueryOpts=():RuleSourceTarget=>({
+        personId:routeQuery.get('person')||undefined,
+        lineId:routeQuery.get('line_id'),
+        line:routeQuery.has('line')?Number(routeQuery.get('line')):null,
+        sourceKind:routeQuery.get('source_kind')==='fact'?'fact':routeQuery.get('source_kind')==='policy'?'policy':undefined,
+      });
       // SW3-B-14: a catalogue rule's ?source= (Home › Rule change › Review) opens its rule page, where the proposal is,
       // without drawing the whole Rules list first (minutes under load) only to move away from it.
-      const source=!routeParts.length&&!routeQuery.has('exception')&&ruleCatalogueOn()?find('policies',routeQuery.get('source')||''):undefined;
+      const sourceId=!routeParts.length&&!routeQuery.has('exception')?routeQuery.get('source')||'':'';
+      const source=sourceId&&ruleCatalogueOn()?find('policies',sourceId):undefined;
       const entry=source&&source.status!=='retired'?catalogueEntryOf(source.definition?.rule):undefined;
-      if(entry){routeQuery.delete('source');return navigate(`rules/${encodeURIComponent(entry.id)}`);}
+      if(entry){
+        const opts=sourceQueryOpts();
+        const lines=(source?.definition?.rule?.lines||[]) as Row[];
+        const matchedLine=opts.lineId?lines.find(l=>l.id===opts.lineId):opts.line!=null?lines[opts.line]:undefined;
+        routeQuery.delete('source');routeQuery.delete('line_id');routeQuery.delete('line');routeQuery.delete('person');routeQuery.delete('source_kind');
+        return navigate(matchedLine?.id?`rules/${encodeURIComponent(entry.id)}/${encodeURIComponent(String(matchedLine.id))}`
+          :opts.lineId?`rules/${encodeURIComponent(entry.id)}/${encodeURIComponent(opts.lineId)}`
+          :`rules/${encodeURIComponent(entry.id)}`);
+      }
       if(ruleCatalogueOn())await ruleCataloguePage(ctx(),t,{parts:routeParts,openTag,navigate,setLeave:dirty=>setLeaveCheck(serial,dirty),whichRule:canLookupRules()?id=>whichRuleDialog(id||''):undefined,exceptions:exceptionsPanel,
-        staffing:permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?()=>dutyStaffingReviews(ctx()):undefined,openRule:p=>{void openRuleSource(p.id);},openLine:openRuleRow,inDraft:draftHealth,ahead:rulesRead,
+        staffing:permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?()=>dutyStaffingReviews(ctx()):undefined,openRule:p=>{void openRuleSource(p.id);},
+        resolveSource:(id,opts)=>openRuleSource(id,{lineId:opts?.lineId,personId:opts?.personId,quiet:true}),
+        openLine:openRuleRow,inDraft:draftHealth,ahead:rulesRead,
         source:rulesSource,frame:()=>{if(t.isConnected){liftHeader(t);liftFooterStatus(t);closeOrphanPopover();}}});else await rulesPage(t);
       // Needs you › Rule exception links the record itself (home.py: ?source=<rule>&exception=<id>).
       if(routeQuery.has('exception'))exceptionsPanel(routeQuery.get('exception')!);
-      else if(routeQuery.has('source'))await openRuleSource(routeQuery.get('source')!);
+      else if(routeQuery.has('source'))await openRuleSource(routeQuery.get('source')!,sourceQueryOpts());
       else if(routeQuery.has('simplify'))simplifyPanel(ctx(),refresh);
       // Needs you › Rule exceptions (the server's link_target "#rules?exceptions=1") opens what waits.
       else if(routeQuery.has('exceptions'))exceptionsPanel();},
@@ -3969,6 +3986,16 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // A published session (or anything in the published-only schedule) opens read-only.
   // A session without the planner's panel beside it (a published session, or a draft's on the phone's day list): the
   // same summary docked, with the session's actions when it is a draft one this person may change (S-09, S-22).
+  const sessionDockSig=(s:Row,hasActs:boolean)=>{
+    const stored=!draftData?(shown.workspace.validation as unknown as Row|undefined):null;
+    const live=liveCheck?liveCheck.evaluation as unknown as Row:null;
+    const validation=s.context?null:draftData?draftData.workspace.validation as Row|undefined:(live||stored);
+    const findings=((validation?.findings||[]) as Row[]).filter(f=>f.shift_id===s.id);
+    const pub=String(s.publication_id||source?.publication.id||'');
+    return JSON.stringify({s,hasActs,checks:!!draftData||publishedChecks,fresh:draftData?fresh:true,kept:reading,
+      hasValidation:!!validation,findings,pub,changes:pub?sessionChangesSignature(pub,String(s.id)):'',
+      held:hasActs?sessionsHeld(draftData):false,leaveUnavailable:!!(s.leave_status_unknown&&leaveUnavailable)});
+  };
   const sessionDock=(s:Row,acts?:{edit?:()=>void;more:MenuEntry[]},isRefresh=false)=>dockPanel({key:'session-details',width:384,refresh:isRefresh,
     title:`${formatDutyDays(s.start,s.end,zone())} · ${s.type_snapshot.name}`,
     sub:`${formatDutySpan(s.start,s.end,zone(),{weekday:true,omitSameDayDate:true})} · ${shiftPlace(sctx(),s)}${s.context||!draftData?' · Published':''}`,
@@ -3977,6 +4004,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     onClose:leaving=>{if(!leaving&&routeQuery.get('panel')==='session'&&routeQuery.get('shift')===String(s.id)){routeQuery.delete('shift');routeQuery.delete('panel');writeRoute();}},
     build:dock=>{const {body,close}=dock;
       body.dataset.sessionDock=String(s.id);
+      body.dataset.sessionDockSig=sessionDockSig(s,!!acts);
       if(acts)body.dataset.sessionDockActs='1';
       // A published-only schedule's checks are the live check of what is published (publishedLive), current when read.
       const stored=!draftData?(shown.workspace.validation as unknown as Row|undefined):null;
@@ -4414,9 +4442,12 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const openId=openDockBody.dataset.sessionDock||'';
     const updated=visibleData.shifts.find(x=>String(x.id)===openId)||shown.shifts.find(x=>String(x.id)===openId);
     if(updated){
-      const held=focusIn(openDockBody);
-      sessionDock(updated,openDockBody.dataset.sessionDockActs?weekHooks.sessionActions?.(updated):undefined,true);
-      held(document.querySelector<HTMLElement>('.dock-panel .dock-body[data-session-dock]'));
+      const nextActs=openDockBody.dataset.sessionDockActs?weekHooks.sessionActions?.(updated):undefined;
+      if(openDockBody.dataset.sessionDockSig!==sessionDockSig(updated,!!nextActs)){
+        const held=focusIn(openDockBody);
+        sessionDock(updated,nextActs,true);
+        held(document.querySelector<HTMLElement>('.dock-panel .dock-body[data-session-dock]'));
+      }
     }
   }
 }
@@ -5803,7 +5834,7 @@ const fixHooks=(id:string,data:WorkspaceData|null,w:Row|null|undefined=data?.wor
   addSession:w?.status==='draft'&&!w.archived_at&&permits(CAPABILITY.COORDINATOR)?()=>(data?Promise.resolve(data):wholeRota(id)).then(d=>shiftForm(ctx(),d)).catch(reportError):undefined,
   show:(c,all)=>{if(causeShifts(c).length)focusCause(id,all,all.indexOf(c));else if(data){workspaceId=id;draftNone=false;showAffected(data,c.evidence as Row[]);}},
   shows:c=>causeShifts(c).length>0||!!data&&c.person_ids.length>0,
-  openLine:l=>void openRuleSource(l.rule_id).catch(reportError),ruleName:rid=>String(find('policies',rid)?.name||''),
+  openLine:l=>void openRuleSource(l.rule_id,{personId:l.person_id??undefined,lineId:l.line_id,line:l.line,sourceKind:l.source_kind,revision:l.policy_revision}).catch(reportError),ruleName:rid=>String(find('policies',rid)?.name||''),
   label:(kind,x)=>{if(kind!=='shifts')return name(kind,x);const s=data?.shifts.find(y=>y.id===x);return s?`${s.type_snapshot?.name||'Session'} · ${dayName(s.start)} ${hours(s.start,s.end)}`:x;},
   start:x=>{starts??=new Map((data?.shifts||[]).map(s=>[s.id,String(s.start)]));return starts.get(x);}};};
 /** One cause's one action (maintenance action kinds), on its own rota. Nothing here changes the rota: each opens the step that
@@ -5816,12 +5847,18 @@ function fixAction(c:FixCause,id:string,data:WorkspaceData|null){
   const open=()=>{workspaceId=id;draftNone=false;if(day)planDay=day;navigate(routeHash('schedule',[schedView,planDay],{edit:id}).slice(1));};
   // D16: allowed for this rota with a justification, on the cause's exact binding line, people and dates.
   if(a.kind==='adjust_rota'){const l=c.rule_lines[0],w=data?.workspace||scheduleCache.drafts.get(id)?.workspace,one=sc.person_ids?.length===1?sc.person_ids[0]:'';
+    if(a.available===false||l?.source_kind==='fact'||l?.adjustable===false){
+      if(a.unavailable_reason)notify(a.unavailable_reason,'info');
+      if(l)void openRuleSource(l.rule_id,{personId:l.person_id||one||undefined,lineId:l.line_id,line:l.line,sourceKind:l.source_kind,revision:l.policy_revision}).catch(reportError);
+      return;
+    }
     // One person: the rule line panel prefilled from the binding line (B4: Apply to this rota, its effect, or propose).
     if(l?.line_id&&w&&one){void relaxForPerson(referenceContext(),{rule_id:l.rule_id,person_id:one,person_name:name('people',one),binding_line_id:l.line_id,
       number:l.slot!=null?String(l.slot):undefined,week_from:sc.starts_on||undefined,week_to:sc.ends_on||undefined,workspace_id:w.id,workspace_name:w.name,workspace_revision:w.revision}).catch(reportError);return;}
-    if(l&&w)adjustForRotaDialog({rule_id:l.rule_id,line_id:l.line_id,slot:l.slot,person_ids:sc.person_ids,starts_on:sc.starts_on,ends_on:sc.ends_on},w,
+    if(l&&w)adjustForRotaDialog({rule_id:l.rule_id,line_id:l.line_id,slot:l.slot,person_ids:sc.person_ids,starts_on:sc.starts_on,ends_on:sc.ends_on,
+        expected_policy_revision:l.policy_revision,finding_key:c.finding_keys?.[0],evidence_hash:c.evidence_hash},w,
       {ruleName:rid=>String(find('policies',rid)?.name||''),person:pid=>name('people',pid),done:refresh});
-    else if(l)void openRuleSource(l.rule_id).catch(reportError);return;}
+    else if(l)void openRuleSource(l.rule_id,{personId:l.person_id||one||undefined,lineId:l.line_id,line:l.line,sourceKind:l.source_kind,revision:l.policy_revision}).catch(reportError);return;}
   // The server's exact fix hints (maintenance scope.prefills): the sessions the rule needs, or who may work them. Several
   // hints are alternatives, offered side by side (fixActions), never merged into one wider scope.
   if(a.kind==='add_sessions'||a.kind==='open_eligibility'){
@@ -5837,7 +5874,8 @@ function fixAction(c:FixCause,id:string,data:WorkspaceData|null){
   // reviewed bulk step as the Schedule's "Refresh type versions" (its impact, then the armed confirm, then Undo).
   if((a.kind as string)==='refresh_sessions'){const ids=causeShifts(c);if(!ids.length)return;
     void (data?Promise.resolve(data):rotaWhole(id)).then(d=>bulkImpactDialog(ctx(),d,ids,'refresh_types',()=>{})).catch(reportError);return;}
-  if(a.kind==='open_line'||a.kind==='review_targets'){const l=c.rule_lines[0];if(l)void openRuleSource(l.rule_id).catch(reportError);else navigate('rules');return;}
+  if(a.kind==='open_line'||a.kind==='review_targets'){const l=c.rule_lines[0],one=sc.person_ids?.length===1?sc.person_ids[0]:c.person_ids?.length===1?c.person_ids[0]:undefined;
+    if(l)void openRuleSource(l.rule_id,{personId:l.person_id||one,lineId:l.line_id,line:l.line,sourceKind:l.source_kind,revision:l.policy_revision}).catch(reportError);else navigate('rules');return;}
   if(a.kind==='choose_cover'){const s=data?.shifts.find(x=>sc.shift_ids?.includes(x.id));
     if(s){workspaceId=id;draftNone=false;queueFill(id,s.id);toCalendar(s);navigate(routeHash('schedule',[schedView,planDay],{edit:id}).slice(1));}else open();return;}
   // A scoped run (Plan their weeks, Rebalance): Auto-schedule opens on What to fill with these people and dates, keeping
@@ -7501,15 +7539,56 @@ const loadRetired=async():Promise<Row[]>=>{
   if(visit===retiredVisit){retiredRules=policies;effectiveSources=effective;}return policies;
 };
 /** Findings keep their approved source identity; its reviewed destination is navigation metadata only. */
-async function openRuleSource(id:string,personId?:string){
+async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?:boolean})):Promise<boolean>{
+  const opts:RuleSourceTarget&{quiet?:boolean}=typeof target==='string'?{personId:target}:(target||{});
+  const openFact=async():Promise<boolean>=>{
+    if(opts.personId){
+      const facts=await get<{active:Row[];proposed:Row[];history:Row[]}>(`/api/people/${encodeURIComponent(opts.personId)}/scheduling-facts`).catch(()=>null);
+      if(facts&&[...facts.active,...facts.proposed,...facts.history].some(f=>f.id===id)){
+        navigate(routeHash('people',[],{open:opts.personId,tab:'facts',fact:id}).slice(1));return true;
+      }
+    }
+    const found=await get<{fact:Row}>(`/api/scheduling-facts/${encodeURIComponent(id)}`).catch(()=>null);
+    if(found?.fact){
+      const fact=found.fact;
+      if(fact.person_id){navigate(routeHash('people',[],{open:String(fact.person_id),tab:'facts',fact:id}).slice(1));return true;}
+      dockPanel({key:'rule',className:'rule-sheet',
+        title:String(fact.kind||'Scheduling fact').replaceAll('_',' '),
+        sub:`Revision ${fact.revision??1} · ${fact.status||'active'}`,width:600,
+        build:({body})=>{
+          body.append(el('p',{},fact.reason||'Read-only scheduling fact record.'));
+          if(fact.starts_on||fact.ends_on)body.append(el('p',{class:'muted'},`${fact.starts_on||''} – ${fact.ends_on||'Ongoing'}`));
+        }});
+      return true;
+    }
+    return false;
+  };
+  if(opts.sourceKind==='fact'&&await openFact())return true;
   let policy=find('policies',id);if(!policy?.definition)policy=(await loadRetired()).find(p=>p.id===id);
-  if(!policy&&personId){const facts=await get<{active:Row[];proposed:Row[];history:Row[]}>(`/api/people/${personId}/scheduling-facts`);
-    if([...facts.active,...facts.proposed,...facts.history].some(f=>f.id===id)){navigate(routeHash('people',[],{open:personId,tab:'facts',fact:id}).slice(1));return;}}
-  if(!policy?.definition){notify('This rule is no longer available. Refresh to see its source.','warning');return;}
-  // A catalogue rule in force opens as its catalogue rule page (rules/<entry>), where its lines, checks and history are;
+  if(!policy&&await openFact())return true;
+  if(!policy?.definition){if(!opts.quiet)notify('This rule is no longer available. Refresh to see its source.','warning');return false;}
+  // A catalogue rule in force opens as its catalogue rule page (rules/<entry>[/<lineId>]), where its lines, checks and history are;
   // the finding, fix panel and Resolve issues name it by policy id, which is not a catalogue address.
   const entry=policy.status!=='retired'&&ruleCatalogueOn()?catalogueEntryOf(policy.definition.rule):undefined;
-  if(entry){navigate(`rules/${encodeURIComponent(entry.id)}`);return;}
+  if(entry){
+    const lines=(policy.definition.rule.lines||[]) as Row[];
+    const revisionMismatch=opts.revision!=null&&policy.revision!=null&&policy.revision!==opts.revision;
+    if(opts.lineId){
+      if(!revisionMismatch&&lines.some(l=>l.id===opts.lineId)){
+        navigate(`rules/${encodeURIComponent(entry.id)}/${encodeURIComponent(opts.lineId)}`);return true;
+      }
+      // Line missing in current revision or revision changed: show read-only historical/mismatch sheet rather than jumping to line 1.
+      const noteText=revisionMismatch
+        ?`This finding came from revision ${opts.revision}, while revision ${policy.revision} is now active.`
+        :'The referenced line is no longer in the live revision of this rule.';
+      ruleSheet(policy,`${labelOf(policy)} · ${noteText}`);
+      return true;
+    }
+    if(opts.line!=null&&!revisionMismatch&&lines[opts.line]?.id){
+      navigate(`rules/${encodeURIComponent(entry.id)}/${encodeURIComponent(String(lines[opts.line].id))}`);return true;
+    }
+    navigate(`rules/${encodeURIComponent(entry.id)}`);return true;
+  }
   if(policy.status==='retired'&&permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD)){
     const {records}=await conversions();
     const active=await Promise.all(records.filter(r=>r.status==='active').map(r=>conversion(r.id)));
@@ -7522,6 +7601,7 @@ async function openRuleSource(id:string,personId?:string){
   const review=waiting.status==='proposed'&&may('policy.activate')?()=>ruleReview(waiting,permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),mayDecide(me!,'rule.activate',waiting.created_by===me!.identity_id),
     refresh,name,zone(),false,[],labelOf(waiting),'',ctx()):undefined;
   ruleSheet(policy,labelOf(policy),undefined,review);
+  return true;
 }
 const ruleDetailView=new Map<string,string>();
 /** Short states are badges; dates, scope and ownership keep visible labels. */
@@ -8327,8 +8407,16 @@ async function rulesPage(target:HTMLElement){
     sort:{options:[{key:'name',label:'Name'},{key:'people',label:'People reached'},{key:'start',label:'Start date'}],value:()=>rulesView.sort,set:v=>{rulesView.sort=v;renderRules();},active:()=>!!rulesView.sort}});
   // Older copies of the same family this proposal would duplicate (the approver chooses to retire them). The rule a
   // new version replaces, and the rules grouped into it, are retired by the server anyway: they are not choices.
+  // A newly proposed quota can also select an overlapping active combined policy (with per_person/merged lines) of the same kind/metric/comparison.
+  const quotaOverlapsCombined=(proposed:Row,active:Row)=>{
+    const pr=proposed.definition?.rule,ar=active.definition?.rule;
+    if(!pr||!ar||pr.kind!=='block_quota'||ar.kind!=='block_quota')return false;
+    if(!(active.definition.listed_only||active.definition.merged_ids?.length||active.definition.per_person?.length))return false;
+    return pr.metric===ar.metric&&pr.comparison===ar.comparison;
+  };
   const replacesFor=(p:Row)=>p.status!=='proposed'?[]:all.filter(o=>o.status==='active'&&o.id!==p.id&&o.id!==p.definition.replaces_id&&!(p.definition.merged_ids||[]).includes(o.id)
-    &&familyKey(o)===familyKey(p)&&targetKey(o.definition.scope)===targetKey(p.definition.scope)&&o.starts_on<(p.ends_on||'9999-12-31')&&(!o.ends_on||o.ends_on>p.starts_on));
+    &&o.starts_on<(p.ends_on||'9999-12-31')&&(!o.ends_on||o.ends_on>p.starts_on)
+    &&((familyKey(o)===familyKey(p)&&targetKey(o.definition.scope)===targetKey(p.definition.scope))||quotaOverlapsCombined(p,o)));
   const retireOrDecline=(picked:Row[]):BulkAction[]=>{
     const proposed=picked.filter(p=>p.status==='proposed'),active=picked.filter(p=>p.status==='active'),off=picked.filter(p=>problems.get(p.id)?.length);
     const activatable=proposed.filter(p=>mayDecide(me!,'rule.activate',p.created_by===me!.identity_id));
@@ -9339,7 +9427,7 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
 function clashHooks(data:WorkspaceData,close:()=>void){
   const go=(run:()=>unknown)=>()=>{close();return run();};
   return {ruleName:(id:string)=>String(find('policies',id)?.name||''),person:(id:string)=>name('people',id),
-    openRule:(id:string)=>go(()=>openRuleSource(id).catch(reportError))(),
+    openRule:(id:string,opts?:RuleSourceTarget)=>go(()=>openRuleSource(id,opts).catch(reportError))(),
     eligibility:()=>go(()=>{openFiltered('people',{status:['Active']});navigate('people');})(),
     clinic:(id:string)=>name('services',id),
     // The existing exception flow, on the day of the cause's first session (or its first day).
@@ -9418,6 +9506,20 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
         {key:'can',label:'Can work',num:true,sort:d=>Number(d.available_upper_bound??0),facet:d=>Number(d.available_upper_bound)===0?'Nobody':'Some',cell:d=>Number(d.available_upper_bound)===0?badge('Nobody','err'):String(d.available_upper_bound??'—')},
       ],
       rowButtons:d=>d.candidate_count?[button('Who and why',()=>candidateReview(result.id,name,zone(),Number(d._key),undefined,d),'small')]:[]}).root);
+  }
+  const extraDiagnostics:Row[]=otherDiagnostics(r.diagnostics);
+  if(extraDiagnostics.length){
+    const where=reviewable?details:body;
+    where.append(el('section',{class:'auto-diagnostics','aria-label':'Other scheduling diagnostics'},
+      el('h3',{},'Other scheduling diagnostics'),
+      el('ul',{class:'fix-list'},...extraDiagnostics.map(d=>{
+        const who=d.person_id?name('people',String(d.person_id)):'';
+        const ruleName=d.rule_id?String(find('policies',String(d.rule_id))?.name||''):'';
+        const text=String(d.message||d.code||'Scheduling diagnostic');
+        const meta=[who,ruleName,d.required!=null&&d.available_upper_bound!=null?`needs ${d.required}, at most ${d.available_upper_bound} available`:''].filter(Boolean).join(' · ');
+        const openBtn=d.rule_id?button('Open rule',()=>{close();void openRuleSource(String(d.rule_id),{personId:d.person_id?String(d.person_id):undefined,lineId:d.line_id?String(d.line_id):null,line:typeof d.line==='number'?d.line:null,sourceKind:d.source_kind==='fact'?'fact':undefined}).catch(reportError);},'link-button small'):'';
+        return el('li',{},el('strong',{},text),meta?el('p',{class:'muted'},meta):'',openBtn);
+      }))));
   }
   const capacityIssues=new Map<string,Row[]>(),others:Row[]=[];
   for(const issue of r.issues||[]){

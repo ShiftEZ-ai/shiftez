@@ -480,7 +480,11 @@ def lean_fix_list(value):
             'where': {'label': where['label']} if isinstance(where, dict) and 'label' in where else None,
             'session_findings': session_findings, 'finding_keys': finding_keys,
             'person_ids': list(cause.get('person_ids') or []), 'rule_id': rule.get('rule_id'),
-            'line_id': rule.get('line_id'), 'slot': rule.get('slot'), 'attribution': attribution(cause),
+            'line_id': rule.get('line_id'), 'line': rule.get('line'), 'slot': rule.get('slot'),
+            'source_kind': rule.get('source_kind'), 'policy_revision': rule.get('policy_revision'),
+            'comparison': rule.get('comparison'), 'catalogue_id': rule.get('catalogue_id'),
+            'adjustable': rule.get('adjustable'), 'exception_allowed': rule.get('exception_allowed'),
+            'attribution': attribution(cause),
             'acknowledgement': cause.get('acknowledgement'),
         }
 

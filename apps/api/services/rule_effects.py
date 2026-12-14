@@ -131,10 +131,18 @@ def adjustment_effect(db, actor, workspace_id, value):
     from .planning import draft, rule_adjustment_rows
     from .policies import effective_source
     workspace = draft(db, actor, workspace_id, value.expected_revision)
-    policy = effective_source(db, actor, scoped(db, m.Policy, value.adjustment.policy_id, actor))
+    row = db.scalar(select(m.Policy).where(m.Policy.id == value.adjustment.policy_id, m.Policy.department_id == actor.department_id))
+    if row is None:
+        from . import scheduling_facts
+        fact = db.scalar(scheduling_facts.scoped_query(db, actor).where(m.SchedulingFact.id == value.adjustment.policy_id))
+        if fact is not None:
+            require(False, 'RULE_NOT_ADJUSTABLE',
+                    "Personal scheduling facts cannot be adjusted per rota; propose a versioned change on the person's record instead.", 409)
+        row = scoped(db, m.Policy, value.adjustment.policy_id, actor)
+    policy = effective_source(db, actor, row)
     if value.adjustment.person_id:
         person_access(db, actor, value.adjustment.person_id)
-    rows = rule_adjustment_rows(workspace, policy, value.adjustment, actor.identity_id)
+    rows = rule_adjustment_rows(workspace, policy, value.adjustment, actor.identity_id, db=db)
     # Existing rule overrides suppress exactly this policy's adjustments and retain the complete dated context.
     base = domain_snapshot(db, workspace, policy_overrides=[policy])
     before = adjustment_snapshot(base, policy, workspace.rule_adjustments)
@@ -649,8 +657,16 @@ def review(db, actor, policy_id, *, decision=None):
 def relax_seed(db, actor, policy_id, value):
     require_role(actor, 'coordinator')
     person_access(db, actor, value.person_id)
-    policy = scoped(db, m.Policy, policy_id, actor)
-    require(policy.status == 'active' and policy.kind == 'catalogue', 'WORKFLOW_STATE', 'Choose an active catalogue line', 409)
+    policy = db.scalar(select(m.Policy).where(m.Policy.id == policy_id, m.Policy.department_id == actor.department_id))
+    if policy is None:
+        from . import scheduling_facts
+        fact = db.scalar(scheduling_facts.scoped_query(db, actor).where(m.SchedulingFact.id == policy_id))
+        if fact is not None:
+            require(False, 'RULE_NOT_ADJUSTABLE',
+                    "Personal scheduling facts cannot be adjusted per rota; propose a versioned change on the person's record instead.", 409)
+        policy = scoped(db, m.Policy, policy_id, actor)
+    require(policy.status == 'active' and policy.kind == 'catalogue', 'RULE_NOT_ADJUSTABLE',
+            'Only active catalogue rule lines support scoped rota allowances; open the rule to propose a versioned change.', 409)
     line = next((line for line in policy.definition['rule']['lines'] if line['id'] == value.binding_line_id), None)
     require(line is not None, 'NOT_FOUND', 'Rule line not found', 404)
     from packages.domain.rule_map import weakens_safety

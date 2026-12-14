@@ -47,6 +47,13 @@ export function loadChanges(pubs:string[],redraw:()=>void){
 onSessionReset(()=>{sets.clear();reading.clear();});
 /** SW3-B-05: a decision on the amendment itself (resubmit, approve, return) changes its changes' state: read again. */
 export const forgetChanges=(pub:string|null|undefined)=>{if(pub)sets.delete(pub);};
+/** Stable signature of the pending-change state rendered inside one published session's dock. */
+export const sessionChangesSignature=(pub:string,shiftId:string)=>{
+  if(!pub)return '';
+  const cur=sets.get(pub);
+  const mine=live(pub).filter(c=>c.shift_id===shiftId||c.target_shift_id===shiftId);
+  return JSON.stringify({status:cur?.status||null,mine});
+};
 
 // SX-16: closing a session has one name everywhere (panel, step, change list, approver): Close.
 const KIND:Record<string,string>={replace:'Replace',swap:'Swap',absence:'Absence',cancel:'Close',move:'Move',add:'Add'};

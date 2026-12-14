@@ -70,21 +70,41 @@ def _running_workspace_job(db, workspace_id):
         m.Job.status.in_({'queued', 'running'})).limit(1))
 
 
-def _context_dependents(workspace_id):
+def _context_dependents(workspace_id, department_id=None):
     # Dependents can include private targets. Return only whether deletion is possible.
     dependent = m.Workspace.__table__.alias()
-    return exists(select(1).where(dependent.c.context_draft_id == workspace_id))
+    clauses = [dependent.c.context_draft_id == workspace_id]
+    if department_id is not None:
+        clauses.append(dependent.c.department_id == department_id)
+    return exists(select(1).where(*clauses))
 
 
-def delete_draft_refused_clause(workspace_id):
-    return and_(
-        ~exists(select(1).where(m.WorkspaceBaseline.workspace_id == workspace_id)),
-        or_(exists(select(1).where(m.PublicationChangeList.workspace_id == workspace_id)),
-            _context_dependents(workspace_id)))
+def _has_baseline_clause(workspace_id, department_id=None):
+    clauses = [m.WorkspaceBaseline.workspace_id == workspace_id]
+    if department_id is not None:
+        clauses.append(m.WorkspaceBaseline.department_id == department_id)
+    return exists(select(1).where(*clauses))
+
+
+def delete_draft_refused_clause(workspace_id, *, archived, department_id=None):
+    change_list_clauses = [m.PublicationChangeList.workspace_id == workspace_id]
+    if department_id is not None:
+        change_list_clauses.append(m.PublicationChangeList.department_id == department_id)
+    return case(
+        (_has_baseline_clause(workspace_id, department_id), archived),
+        else_=or_(
+            exists(select(1).where(*change_list_clauses)),
+            _context_dependents(workspace_id, department_id),
+        ),
+    )
 
 
 def _delete_draft_refused(db, workspace):
-    return bool(db.scalar(select(delete_draft_refused_clause(workspace.id))))
+    return bool(db.scalar(select(delete_draft_refused_clause(
+        workspace.id,
+        archived=workspace.archived_at is not None,
+        department_id=workspace.department_id,
+    ))))
 
 
 def allowed_actions(db, actor, workspace, *, historical=False, published=False, delete_refused=None):
@@ -190,18 +210,18 @@ def archive(db, actor, command):
                 'DRAFT_DELETE_FORBIDDEN', 'This rota was submitted or published before; archive it instead', 409)
         # Draft baselines are immutable evidence. Keep a baseline-backed draft recoverable
         # instead of attempting the destructive path, which the baseline FK/guard rejects.
-        has_baseline = db.scalar(select(m.WorkspaceBaseline.id).where(
-            m.WorkspaceBaseline.workspace_id == workspace.id).limit(1)) is not None
-        if has_baseline:
+        if db.scalar(select(_has_baseline_clause(workspace.id, workspace.department_id))):
             require(workspace.archived_at is None, 'WORKFLOW_STATE',
                     'This draft is already archived; restore it before editing', 409)
             command = command.model_copy(update={'kind': 'workspace.archive'})
         else:
-            require(not db.scalar(select(_context_dependents(workspace.id))), 'WORKSPACE_REFERENCED',
+            require(not db.scalar(select(_context_dependents(workspace.id, workspace.department_id))),
+                    'WORKSPACE_REFERENCED',
                     'Another draft uses this rota for checks; archive it instead', 409)
             require(not _delete_draft_refused(db, workspace), 'DRAFT_DELETE_FORBIDDEN',
                     'This draft holds published changes; archive it instead.', 409)
             referenced = db.scalar(select(m.WorkspaceForkBase.id).where(
+                m.WorkspaceForkBase.department_id == workspace.department_id,
                 m.WorkspaceForkBase.source_workspace_id == workspace.id,
                 m.WorkspaceForkBase.workspace_id != workspace.id).limit(1))
             require(referenced is None, 'WORKSPACE_REFERENCED',

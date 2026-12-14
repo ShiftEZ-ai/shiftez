@@ -80,7 +80,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:()=>Command|Pr
       if(said)refused=body;
       // The server's refusal as sent (it names the blocker first); who and when are in the checks under it.
       const missing=error instanceof ApiError&&error.code==='SERVICE_REQUIRED'&&!form.querySelector('.missing-setup')?missingSetup(ctx,'services'):null;
-      output.replaceChildren(note((error as Error).message,'error',error),...(missing?[missing]:[]),...saveWithout(error),...(touching.length?[previewFindings(ctx,touching,touching.map(f=>f.shift_id),JSON.parse(body).kind==='draft.swap')]:[]));}
+      output.replaceChildren(note((error as Error).message,'error',error),...(missing?[missing]:[]),...saveWithout(error),...(touching.length?[previewFindings(ctx,touching,touching.map(f=>f.shift_id),['draft.swap','draft.move'].includes(JSON.parse(body).kind))]:[]));}
   }
   // RUL-E04: PERSON_UNAVAILABLE names who only the fill panel's reason can admit (details.people, in the server's order);
   // this form has no reason, so it offers to save without them.

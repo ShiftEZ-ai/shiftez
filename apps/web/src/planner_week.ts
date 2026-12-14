@@ -125,6 +125,8 @@ export interface WeekHooks {
   why?:WhyRules;
   /** Exchange this assignment with another (the Exchange dialog, first side filled): the chip menu's Exchange with… */
   exchange?:(assignment:string)=>void;
+  /** Move this assignment to an open session in the draft (draft.move): the chip menu's Move to… */
+  move?:(assignment:string,targetShift?:string)=>void;
   /** FIXLIST-UX: a marker's Fix opens the Planner's Fix list panel, at the cause holding this session when there is one.
    *  Returns false when it has none for it (the session's own panel opens instead). */
   fixList?:(focus?:{shift?:string})=>boolean;
@@ -1222,11 +1224,12 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     return personalChipWords({bands,phone:phoneQuery.matches,code:sessionCode(ctx,s),time:time(s),
       location:labelOf(locations.get(s.location_id)),groupBy:weekView.groupBy,thenBy,rowTimeShown:!!prop('time').on});
   }
-  /** Replace, Exchange and Remove on a person's chip (LIVE-36, SR-14): a coordinator's draft session that may change. */
+  /** Replace, Exchange, Remove and Move on a person's chip (LIVE-36, SR-14): a coordinator's draft session that may change. */
   const chipEntries=(s:Row,p:Row,lw:Row):MenuEntry[]=>!hooks.editable||hooks.open||s.locked||isClosed(s)||heldFixed(hooks,p)?[]:[
     {label:'Replace…',icon:'people',run:()=>openPanel({kind:'fill',shift:s.id,replace:p.id})},
     ...(hooks.exchange?[{label:'Exchange with…',icon:'swap' as IconName,run:()=>hooks.exchange!(p.id)}]:[]),
-    {label:'Remove from this session',icon:'trash',run:()=>void removeAssignment(lw,s,p.id).then(()=>hooks.refresh()).catch(reportError)}];
+    {label:'Remove from this session',icon:'trash',run:()=>void removeAssignment(lw,s,p.id).then(()=>hooks.refresh()).catch(reportError)},
+    ...(hooks.move?[{label:'Move to…',icon:'route' as IconName,run:()=>hooks.move!(p.id)}]:[])];
   // A person's hours and rest from the whole rota before the toolbar's filters and My duties (the hover card's facts, SI-03).
   const weekFrom=((ctx.me.organisation.week_start??6)+1)%7;let rota=hooks.rota||hooks.unfiltered||data.shifts,facts=new Map<string,Duty[]>();
   function personFacts(s:Row,pid:string):HTMLElement[]{
@@ -1283,7 +1286,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const drag=hooks.editable&&!hooks.open&&!s.locked;
     return [hcHead(hooks.code(person),fullNameOf(person),`${s.type_snapshot.name} · ${dayLabel(dayOf(s))} · ${time(s)}${tagText?' · '+tagText:''}`,`duty-${hue(s)}`),
       ...(lines.length?[el('ul',{class:'hc-lines'},...lines)]:[]),...(hooks.open?[]:[whyHere(cur.workspace,s,p.person_id)]),
-      el('div',{class:'hc-foot'},`Click to open · code ${hooks.code(person)}${drag?' · drag to exchange':''}`)];
+      el('div',{class:'hc-foot'},`Click to open · code ${hooks.code(person)}${drag?' · drag to move or exchange':''}`)];
   }
   /** Open places on a session as drawn (with a proposal shown, as it would leave them). */
   function openOn(s:Row):number{
@@ -1430,7 +1433,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     // With a proposal shown, the places it fills (or empties) are counted as it would leave them.
     const open=prop('open').on?Math.max(0,openBeside(c,boxShortfall(s))-adds.length+removed.size):0;
     if(open){
-      const g=tag(openKey(paintOpenGap(el('button',{type:'button',class:'pchip gap','data-open':'fill','data-shift':s.id,'aria-label':`${open} place${open>1?'s':''} open on ${sessionWords(s)}. ${hooks.editable?'Click to fill':'View staffing details'}.`}),open,prop('open').form==='count')),
+      const canDropMove=hooks.editable&&!hooks.open&&!s.locked&&!isClosed(s)&&!s.context;
+      const g=tag(openKey(paintOpenGap(el('button',{type:'button',class:'pchip gap','data-open':'fill','data-shift':s.id,...(canDropMove?{'data-move-target':'1'}:{}),'aria-label':`${open} place${open>1?'s':''} open on ${sessionWords(s)}. ${hooks.editable?'Click to fill':'View staffing details'}.`}),open,prop('open').form==='count')),
         {kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});
       out.push(g);
     }else if(prop('open').on&&!adds.length&&roleGap(data,s.id,c)&&!boxTells(s)){

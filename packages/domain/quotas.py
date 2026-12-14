@@ -1185,7 +1185,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                 else:
                     amount, proration = window_proration(data, policy, pid, amount, proration_cache, subject_context_budget)
             except ScopeContextLimit:
-                unresolved('QUOTA_SCOPE_LIMIT', 'Quota proration exceeds the bounded condition scope; narrow or reconcile this quota', policy, pid)
+                unresolved('QUOTA_SCOPE_LIMIT', 'Quota proration exceeds the bounded condition scope; narrow or reconcile this quota', policy)
                 if subject_context_budget[0] <= 0:
                     return report
                 continue

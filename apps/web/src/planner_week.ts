@@ -416,6 +416,22 @@ export const ROLE_GAP_WORDS={lead:'Needs a team lead',role:'Needs a skill or sup
 /** One key entry per meaning, whichever view draws it (dom.ts legend; live check 6cea25859 found People × Days'
  *  weekend and the phone agenda's open places drawn without theirs): an open place, a missing role, a weekend, today. */
 export const markOpen=<E extends Element>(key:Legend,n:E,swatch:HTMLElement)=>key.mark(n,'open',swatch,'Open place: needs someone',3);
+/** Paints an open-place chip's label forms: in count mode "+N"; in text mode "+ N open place(s)" with narrower
+ *  container-selected forms ("+N open", "+N") drawn via CSS attr(data-label) so textContent stays the full label
+ *  and narrow cells (e.g. beside a docked panel at 1440) never clip the word to "+1 op…". */
+export function paintOpenGap<E extends HTMLElement>(chip:E,open:number,countOnly=false):E{
+  const full=`+ ${open} open place${open>1?'s':''}`;
+  chip.dataset.openCount=String(open);
+  if(countOnly)chip.dataset.openForm='count';else delete chip.dataset.openForm;
+  if(!chip.dataset.tip||chip.dataset.tip.startsWith('+ '))chip.dataset.tip=full;
+  if(countOnly)chip.replaceChildren(el('span',{class:'pchip-text'},`+${open}`));
+  else chip.replaceChildren(
+    el('span',{class:'pchip-text gap-full'},full),
+    el('span',{class:'pchip-alt gap-short','aria-hidden':'true','data-label':`+${open} open`}),
+    el('span',{class:'pchip-alt gap-count','aria-hidden':'true','data-label':`+${open}`}),
+  );
+  return chip;
+}
 export const markRoleGap=<E extends Element>(key:Legend,n:E,role:'lead'|'role',swatch:HTMLElement)=>key.mark(n,'role-'+role,swatch,role==='lead'?'Team lead to choose':ROLE_GAP_WORDS[role],3);
 export const markWeekend=<E extends Element>(key:Legend,n:E)=>key.mark(n,'weekend',el('span',{class:'lg-swatch lg-weekend','aria-hidden':'true'}),'Weekend',5);
 export const markToday=<E extends Element>(key:Legend,n:E)=>key.mark(n,'today',el('span',{class:'lg-swatch lg-today','aria-hidden':'true'}),'Today',5);
@@ -1406,8 +1422,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     // With a proposal shown, the places it fills (or empties) are counted as it would leave them.
     const open=prop('open').on?Math.max(0,openBeside(c,boxShortfall(s))-adds.length+removed.size):0;
     if(open){
-      const g=tag(openKey(el('button',{type:'button',class:'pchip gap','data-open':'fill','data-shift':s.id,'aria-label':`${open} place${open>1?'s':''} open on ${sessionWords(s)}. ${hooks.editable?'Click to fill':'View staffing details'}.`},el('span',{class:'pchip-text'},prop('open').form==='count'?`+${open}`:`+ ${open} open place${open>1?'s':''}`)),
-        ),{kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});
+      const g=tag(openKey(paintOpenGap(el('button',{type:'button',class:'pchip gap','data-open':'fill','data-shift':s.id,'aria-label':`${open} place${open>1?'s':''} open on ${sessionWords(s)}. ${hooks.editable?'Click to fill':'View staffing details'}.`}),open,prop('open').form==='count')),
+        {kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});
       out.push(g);
     }else if(prop('open').on&&!adds.length&&roleGap(data,s.id,c)&&!boxTells(s)){
       // Every place filled, but a named role is missing (TL-02): said as such, never as an extra open place.

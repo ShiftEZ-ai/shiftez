@@ -236,6 +236,37 @@ def test_week_names_give_way_to_short_forms_in_narrow_cells_and_keep_the_full_na
         context.close()
 
 
+GAP_FORMS = """() => [...document.querySelectorAll('#schedule-view .wk-grid button.pchip.gap:not(.role-gap)')].map(g => {
+  const shown = [...g.children].find(n => getComputedStyle(n).display !== 'none');
+  return {cls: shown ? shown.className : '', clipped: shown ? shown.scrollWidth > shown.clientWidth + 1 : true,
+          tip: g.dataset.tip || '', name: g.getAttribute('aria-label') || ''};
+})"""
+
+
+def test_open_place_chips_step_down_without_clipping_beside_a_docked_panel(browser, live_server, h):
+    """At 1440 with a side panel open, open-place chips step down by their own container width ('+1 open' or '+1')
+    rather than clipping '+1 op…', while keeping the full wording in the accessible name and tip."""
+    typ = h.configure('assignment_types', {'name': 'Fictional open clinic', 'short_code': 'FOC', 'starts_on': '2020-01-01',
+                                           'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
+    w = h.workspace('Fictional open places')
+    for day in range(4, 11):
+        start, end = f'2026-10-{day:02d}T08:00:00+02:00', f'2026-10-{day:02d}T12:00:00+02:00'
+        w = h.shift(w, start, end, typ=typ, people=[])['workspace']
+    w = h.lifecycle(w, 'validate')['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}"); settled(page)
+        gaps = page.locator('#schedule-view .wk-grid button.pchip.gap:not(.role-gap)')
+        expect(gaps.first).to_be_visible()
+        gaps.first.click()
+        expect(page.locator('.wk-panel')).to_be_visible()
+        page.wait_for_function(f"() => ({GAP_FORMS})().every(g => g.cls && !g.clipped)")
+        docked = page.evaluate(GAP_FORMS)
+        assert docked and all(not g['clipped'] and g['tip'] == '+ 1 open place' and '1 place open' in g['name'] for g in docked), docked
+    finally:
+        context.close()
+
+
 
 def test_published_chips_beside_a_docked_panel_take_the_short_forms_too(browser, live_server, h):
     """UX live verify row 4: beside a docked panel the draft's chips took their short forms, but the published grey chips

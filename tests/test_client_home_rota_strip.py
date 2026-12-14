@@ -798,3 +798,29 @@ def test_partial_published_month_proposals_amendment_footer_and_phone_scope(clie
         assert phone['hasRotaCard'] is False
         assert phone['footer'] == ''
 
+
+def test_home_rota_strip_keys_every_bar_mark_and_styles_review_states():
+    """Issue 288 (D-161/D-162): Home's Rota strip filters drafts through actsOn, draws every bar/today mark
+    through the shared legend(), and pairs review/approved/outdated bar marks with matching legend swatches."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    css = (root / 'apps/web/public/assets/app.css').read_text(encoding='utf-8')
+    home = (root / 'apps/web/src/home.ts').read_text(encoding='utf-8')
+
+    assert "actsOn('draft',roles)" in home
+    assert "legend('Rota key')" in home
+    assert '.home-rota .view-legend' in css
+    for cls in ('.home-bar>.fill.review', '.home-bar>.fill.outdated', '.home-bar>.fill.approved'):
+        assert cls in css, cls
+    for swatch in (
+        '.lg-swatch.lg-rota-published',
+        '.lg-swatch.lg-rota-draft',
+        '.lg-swatch.lg-rota-draft-unknown',
+        '.lg-swatch.lg-rota-review',
+        '.lg-swatch.lg-rota-outdated',
+        '.lg-swatch.lg-rota-approved',
+        '.lg-swatch.lg-rota-today',
+    ):
+        assert swatch in css, swatch
+

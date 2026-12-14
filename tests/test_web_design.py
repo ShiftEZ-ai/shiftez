@@ -346,24 +346,15 @@ def test_list_phone_card_wraps_large_supervision_team_without_changing_day_bar()
     assert 'flex:0 0 auto' in card_row and 'max-width:100%' in card_row, card_row
 
 
-def test_home_rota_strip_keys_every_bar_mark_and_styles_review_states():
-    """Issue 288 (D-161/D-162): Home's Rota strip filters drafts through actsOn, draws every bar/today mark
-    through the shared legend(), and pairs review/approved/outdated bar marks with matching legend swatches."""
+def test_phone_setup_guide_keeps_done_actions_in_flow_and_wraps_health_rows():
+    """On phone viewports (<= 720px), Setup guide keeps completed-step Review actions in normal flex flow
+    (never absolutely positioned over the step title) and lets Data health rows wrap cleanly."""
     css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
-    home = (SRC / 'home.ts').read_text(encoding='utf-8')
+    app = (SRC / 'app.ts').read_text(encoding='utf-8')
 
-    assert "actsOn('draft',roles)" in home
-    assert "legend('Rota key')" in home
-    assert '.home-rota .view-legend' in css
-    for cls in ('.home-bar>.fill.review', '.home-bar>.fill.outdated', '.home-bar>.fill.approved'):
-        assert cls in css, cls
-    for swatch in (
-        '.lg-swatch.lg-rota-published',
-        '.lg-swatch.lg-rota-draft',
-        '.lg-swatch.lg-rota-draft-unknown',
-        '.lg-swatch.lg-rota-review',
-        '.lg-swatch.lg-rota-outdated',
-        '.lg-swatch.lg-rota-approved',
-        '.lg-swatch.lg-rota-today',
-    ):
-        assert swatch in css, swatch
+    assert '.setup-step.done .setup-body{flex-direction:row;align-items:center;justify-content:space-between;gap:8px}' in css
+    assert '.setup-step.done .setup-body .actions{position:static;transform:none;flex:none;margin-left:auto}' in css
+    assert '.health-list li{flex-wrap:wrap}' in css
+    assert '.health-list li>div{min-width:0;flex:1 1 200px}' in css
+    assert 'const sections=shownConfigSections();' in app
+    assert 'configurationFitsPhone(configSections(),' in app

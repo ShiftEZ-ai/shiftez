@@ -44,7 +44,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 61: also bind complete quota catalogues, overlaid bounds, and distinct scoped cover lines.
 # 62: check drafts against their captured booked places and services until Refresh.
 # 64: invalidate checks without advisory staffing combination findings.
-ENGINE_VERSION = "manual-core-64"
+# 65: invalidate checks for workload proration zero/unknown resolution and canonical rule-source citations.
+ENGINE_VERSION = "manual-core-65"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

@@ -3,6 +3,7 @@ import hashlib
 import json
 
 from packages.contracts.schemas import NEVER_OVERRIDDEN
+from .conditions import reported_rule_id
 
 
 def policy_id(name):
@@ -27,7 +28,8 @@ def policy_name(policy, *, data=None, row=None, person_ids=(), session_ids=(), s
         if static_cache is not None:
             static_cache[id(policy)] = static
     reference = {
-        'kind': 'policy', 'rule_id': policy['id'], 'revision': policy['revision'], 'name': policy['name'],
+        'kind': 'policy', 'rule_id': reported_rule_id(policy), 'revision': policy['revision'], 'name': policy['name'],
+        'source_kind': 'fact' if policy.get('_fact_source') else 'policy',
         'line_id': row.get('line_id', line.get('id')), 'line': row.get('line', line.get('line')),
         'slot': row.get('slot') or line.get('slot') or rule.get('comparison'),
         'rule_kind': rule.get('kind'), 'safety': rule.get('kind') in NEVER_OVERRIDDEN,
@@ -59,9 +61,10 @@ def policy_name(policy, *, data=None, row=None, person_ids=(), session_ids=(), s
     if data is not None:
         token = hashlib.sha256(encoded.encode()).hexdigest()
         data.setdefault('_solver_provenance', {}).setdefault(token, reference)
-        reference = {key: reference[key] for key in ('rule_id', 'revision', 'line_id', 'line', 'slot')}
-        reference['ref'] = token
-        encoded = json.dumps(reference, sort_keys=True, separators=(',', ':'))
+        header = {key: reference[key] for key in ('revision', 'line_id', 'line', 'slot')}
+        header['rule_id'] = policy['id']
+        header['ref'] = token
+        encoded = json.dumps(header, sort_keys=True, separators=(',', ':'))
     return 'policy:' + encoded
 
 

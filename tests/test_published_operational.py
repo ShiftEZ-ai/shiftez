@@ -15,17 +15,73 @@ from packages.domain.validation import finding_observations
 from .governance_support import identity
 from .test_general_requests import approve_meeting, meeting_request
 from .test_rotation_leave_policy import record_away, resident
+from .unit_seed import (
+    PgTemplatePool,
+    SqliteScenarioPool,
+    fast_publish,
+    fast_shift,
+    fast_workspace,
+    restore_scenario,
+)
+
+
+def _preauth_published_roles(harness):
+    for role in ('coordinator', 'approver', 'staff', 'admin'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _published_op_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('published-operational'),
+        template_path,
+        seed,
+        base_setup=_preauth_published_roles,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_published_op_sqlite_pool, request):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        yield request.getfixturevalue('pg')
+        return
+    yield _published_op_sqlite_pool.prepare_test()
+
+
+@pytest.fixture(scope='module')
+def _published_op_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_published_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def pg(_published_op_pg_pool):
+    with _published_op_pg_pool.test_harness() as harness:
+        yield harness
+
+
+def _build_issue(h, days=(4, 5, 6)):
+    w = fast_workspace(h, 'Issued duties')
+    ids = []
+    for day in days:
+        result = fast_shift(h, w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00')
+        w = result['workspace']
+        ids.append(result['shift_id'])
+    pub = fast_publish(h, w)['publication_id']
+    return w, pub, ids
 
 
 def issue(h, days=(4, 5, 6)):
-    w = h.workspace('Issued duties')
-    ids = []
-    for day in days:
-        result = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00')
-        w = result['workspace']
-        ids.append(result['shift_id'])
-    pub = h.publish(w)['publication_id']
-    return w, pub, ids
+    return restore_scenario(h, ('issue', tuple(days)), lambda target: _build_issue(target, days=days))
 
 
 def absence(h, kind, start='2026-10-06T09:00:00+02:00', end='2026-10-06T10:00:00+02:00'):
@@ -52,12 +108,13 @@ def report_duty(h, pub, assignment_id, status=200):
 
 def replace_reported_duty(h, pub, shift, *later):
     workspace = h.command('coordinator', 'workspace.create', {'name': 'Replacement rota',
-        'starts_on': shift['start'][:10], 'ends_on': '2026-10-11', 'replaces_publication_id': pub})['workspace']
-    new = h.shift(workspace, shift['start'], shift['end'], location=1, service=1)
+        'starts_on': shift['start'][:10], 'ends_on': '2026-10-11', 'replaces_publication_id': pub},
+        hydrate_validation=False)['workspace']
+    new = fast_shift(h, workspace, shift['start'], shift['end'], location=1, service=1)
     workspace = new['workspace']
     for duty in later:
-        workspace = h.shift(workspace, duty['start'], duty['end'], location=1, service=1)['workspace']
-    return h.publish(workspace)['publication_id'], new['shift_id']
+        workspace = fast_shift(h, workspace, duty['start'], duty['end'], location=1, service=1)['workspace']
+    return fast_publish(h, workspace)['publication_id'], new['shift_id']
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -195,12 +252,12 @@ def test_report_needs_an_unchanged_unambiguous_amendment(h, change):
     _, pub, _ = issue(h, (6,))
     issued, = h.get('staff', '/api/publications/'+pub)['snapshot']['shifts']
     report_duty(h, pub, issued['participants'][0]['id'])
-    draft = h.workspace('Amend duty service', base=pub)
+    draft = fast_workspace(h, 'Amend duty service', base=pub)
     clone, = h.detail(draft)['shifts']
     if change == 'service':
         draft = update_duty(h, draft, clone, service_ids=[h.seed['services'][1]])
     elif change == 'ambiguous lineage':
-        extra = h.shift(draft, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00')
+        extra = fast_shift(h, draft, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00')
         draft = extra['workspace']
         # Simulate ambiguous historical lineage while both assignments and their dates are valid.
         with transaction(h.app.state.engine, write=True) as db:
@@ -211,7 +268,7 @@ def test_report_needs_an_unchanged_unambiguous_amendment(h, change):
             row.type_snapshot = dict(reversed(row.type_snapshot.items()))
             from sqlalchemy.orm.attributes import flag_modified
             flag_modified(row, 'type_snapshot')
-    amended = h.publish(draft)['publication_id']
+    amended = fast_publish(h, draft)['publication_id']
     duties = h.get('staff', '/api/publications/'+amended)['snapshot']['shifts']
     changed = next(s for s in duties if s['id'] == clone['id'])
     if change == 'reordered snapshot':
@@ -229,14 +286,14 @@ def test_legacy_shorter_reservation_uses_own_bounds_on_published_reads(h, monkey
 
     person, peer = h.seed['people'][:2]
     identity(h, 'staff_peer', ['staff'], peer)
-    workspace = h.workspace('Issued reservations')
+    workspace = fast_workspace(h, 'Issued reservations')
     duties = []
     for day in (5, 6):
-        created = h.shift(workspace, f'2026-10-{day:02d}T09:00:00+02:00', f'2026-10-{day:02d}T12:00:00+02:00',
+        created = fast_shift(h, workspace, f'2026-10-{day:02d}T09:00:00+02:00', f'2026-10-{day:02d}T12:00:00+02:00',
                           people=[person, peer])
         workspace = created['workspace']
         duties.append(created['shift_id'])
-    pub = h.publish(workspace)['publication_id']
+    pub = fast_publish(h, workspace)['publication_id']
     staff = '/api/schedule/sessions?start=2026-10-05&end=2026-10-07'
     publication = '/api/publications/'+pub
     # Supply the legacy reservation to the real overlap reader without changing the issued rows or snapshot.
@@ -376,13 +433,21 @@ def update_duty(h, workspace, row, **changes):
     return h.command('coordinator', 'shift.update', {**payload, **changes}, revision=workspace['revision'])['workspace']
 
 
-def two_person_duty_amendment(h, *, end='2026-10-04T12:00:00+02:00'):
+def _build_two_person_duty_amendment(h, *, end='2026-10-04T12:00:00+02:00'):
     typ = h.configure('assignment_types', {'name': 'Two cover places', 'starts_on': '2026-10-01',
         'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']['id']
-    draft = h.shift(h.workspace(), end=end, typ=typ, people=h.seed['people'][:2])['workspace']
-    pub = h.publish(draft)['publication_id']
-    amendment = h.workspace('Leave cover amendment', base=pub)
+    draft = fast_shift(h, fast_workspace(h), end=end, typ=typ, people=h.seed['people'][:2])['workspace']
+    pub = fast_publish(h, draft)['publication_id']
+    amendment = fast_workspace(h, 'Leave cover amendment', base=pub)
     return pub, h.lifecycle(amendment, 'validate')['workspace']
+
+
+def two_person_duty_amendment(h, *, end='2026-10-04T12:00:00+02:00'):
+    return restore_scenario(
+        h,
+        ('two_person_duty_amendment', end),
+        lambda target: _build_two_person_duty_amendment(target, end=end),
+    )
 
 
 @pytest.mark.parametrize('submitted', [False, True], ids=['draft', 'review'])
@@ -495,13 +560,13 @@ def test_amendment_keeps_an_issued_person_warning_on_another_duty(h):
     person = h.seed['people'][0]
     typ = extra_type(h)['id']
     h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')
-    rota = h.shift(h.workspace())['workspace']
-    rota = h.shift(rota, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', typ=typ)['workspace']
-    pub = h.publish(rota)['publication_id']
+    rota = fast_shift(h, fast_workspace(h))['workspace']
+    rota = fast_shift(h, rota, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', typ=typ)['workspace']
+    pub = fast_publish(h, rota)['publication_id']
     issued = h.get('coordinator', f'/api/publications/{pub}')['original_validation']
     assert any(f['code'] == 'EXTRA_COVER_NOT_OVERTIME' and f['person_id'] == person for f in issued['findings'])
 
-    amendment = h.workspace(base=pub)
+    amendment = fast_workspace(h, base=pub)
     absence(h, 'leave', start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00')
     detail = h.detail(amendment)
     other = next(s for s in detail['shifts'] if s['assignment_type_id'] == typ)
@@ -645,7 +710,7 @@ def assert_qualification_loss_and_replacement(h, pub, amendment, code):
     assert fix['summary']['must'] == 0
     assert fix['summary']['places_filled'] == fix['summary']['places_total'] == 2
     assert frozen(h, pub) == issued
-    successor = h.publish(amendment)['publication_id']
+    successor = fast_publish(h, amendment)['publication_id']
     published = h.get('coordinator', f'/api/publications/{successor}')['original_validation']
     assert published['valid']
     assert [(row['places_filled'], row['places_needed']) for row in published['coverage']] == [(2, 2)]
@@ -688,7 +753,7 @@ def test_person_tag_restriction_rechecks_cover_on_unchanged_published_duty(h):
     assert_qualification_loss_and_replacement(h, pub, amendment, 'RESTRICTION')
 
 
-def _role_amendment(h, role):
+def _build_role_amendment(h, role):
     person, colleague = h.seed['people'][:2]
     start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
     skill = h.seed['capability' if role == 'seat' else 'supervisor_capability']
@@ -714,10 +779,14 @@ def _role_amendment(h, role):
                        'supervisor_person_id': person}]
         typ = h.configure('assignment_types', {'name': 'Dated cover qualification', 'starts_on': '2026-10-01',
                                                'definition': definition})['record']['id']
-    draft = h.shift(h.workspace(), typ=typ if role == 'seat' else None)['workspace']
-    draft = h.shift(draft, start, end, typ=typ, people=people)['workspace']
-    pub = h.publish(draft)['publication_id']
-    return pub, h.workspace(base=pub), _capability_grant(h, person, skill)
+    draft = fast_shift(h, fast_workspace(h), typ=typ if role == 'seat' else None)['workspace']
+    draft = fast_shift(h, draft, start, end, typ=typ, people=people)['workspace']
+    pub = fast_publish(h, draft)['publication_id']
+    return pub, fast_workspace(h, base=pub), _capability_grant(h, person, skill)
+
+
+def _role_amendment(h, role):
+    return restore_scenario(h, ('role_amendment', role), lambda target: _build_role_amendment(target, role))
 
 
 def _capability_grant(h, person, capability):
@@ -740,11 +809,11 @@ def _person_cover_amendment(h):
     scoped = line(who=who, starts_on='2026-10-06',
                   numbers={'min': {'value': 1, 'level': 'mandatory'}})
     live = approve(h, propose(h, rule, [scoped])['record'])
-    draft = h.shift(h.workspace())['workspace']
-    draft = h.shift(draft, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')['workspace']
-    pub = h.publish(draft)['publication_id']
+    draft = fast_shift(h, fast_workspace(h))['workspace']
+    draft = fast_shift(h, draft, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')['workspace']
+    pub = fast_publish(h, draft)['publication_id']
     stronger = {**scoped, 'numbers': {'min': {'value': 2, 'level': 'mandatory'}}}
-    return h.workspace(base=pub), lambda: approve(h, propose(h, rule, [stronger],
+    return fast_workspace(h, base=pub), lambda: approve(h, propose(h, rule, [stronger],
         policy_id=live['id'], revision=live['revision'])['record'])
 
 
@@ -863,11 +932,11 @@ def test_ordered_lead_group_changes_recheck_published_duties(h, case):
         settings={'team_lead_requirement': {'selection_order': order}})])['record'])
 
     start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
-    draft = h.shift(h.workspace())['workspace']
-    issued = h.shift(draft, start, end,
+    draft = fast_shift(h, fast_workspace(h))['workspace']
+    issued = fast_shift(h, draft, start, end,
                      people=[{'person_id': lead, 'start': start, 'end': end, 'team_lead': True}, colleague])
-    publication = h.publish(issued['workspace'])['publication_id']
-    amendment = h.workspace(base=publication)
+    publication = fast_publish(h, issued['workspace'])['publication_id']
+    amendment = fast_workspace(h, base=publication)
     duty = next(row for row in h.detail(amendment)['shifts'] if aware(row['start']) == aware(start))
 
     if case == 'tag':
@@ -904,10 +973,10 @@ def _publish_grant_lead_duty(h, lead, colleague, skills, *, ordered=True):
         numbers={'min': {'value': 1, 'level': 'mandatory'}},
         settings={'team_lead_requirement': settings})])['record'])
     start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
-    draft = h.shift(h.workspace())['workspace']
-    issued = h.shift(draft, start, end,
+    draft = fast_shift(h, fast_workspace(h))['workspace']
+    issued = fast_shift(h, draft, start, end,
                      people=[{'person_id': lead, 'start': start, 'end': end, 'team_lead': True}, colleague])
-    return h.publish(issued['workspace'])['publication_id'], issued['shift_id'], start
+    return fast_publish(h, issued['workspace'])['publication_id'], issued['shift_id'], start
 
 
 def _lead_skills(h, names):
@@ -948,7 +1017,7 @@ def test_grant_activation_reports_displaced_published_lead_and_notifies_coordina
     if action == 'restore':
         revoked = _revoked_lead_grant(h, payload)
     publication, shift_id, start = _publish_grant_lead_duty(h, lead, colleague, skills)
-    amendment = h.workspace(base=publication)
+    amendment = fast_workspace(h, base=publication)
     duty = next(row for row in h.detail(amendment)['shifts'] if aware(row['start']) == aware(start))
 
     if action == 'restore':
@@ -1071,21 +1140,21 @@ def test_grant_revoke_returns_published_impact_for_duties_that_used_it(h):
 def cover_rule_amendment(h):
     from .test_rule_catalogue_api import approve, line, propose
 
-    def amendment(case):
-        a, b = h.seed['people'][:2]
+    def _build(target, case):
+        a, b = target.seed['people'][:2]
         start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
-        draft = h.shift(h.workspace())['workspace']
+        draft = fast_shift(target, fast_workspace(target))['workspace']
         people, typ = [a], None
         if case == 'condition_trigger':
-            trigger_tag = h.configure('tags', {'name': 'Companion trigger', 'labels': ['people']})['record']
-            h.command('admin', 'tag.members', {'add': [{'kind': 'people', 'id': a}],
+            trigger_tag = target.configure('tags', {'name': 'Companion trigger', 'labels': ['people']})['record']
+            target.command('admin', 'tag.members', {'add': [{'kind': 'people', 'id': a}],
                       'reason': 'Identify the companion cover trigger'}, trigger_tag['id'], trigger_tag['revision'])
         if case == 'empty':
-            typ = h.configure('assignment_types', {'name': 'Optional cover', 'starts_on': '2026-10-01',
+            typ = target.configure('assignment_types', {'name': 'Optional cover', 'starts_on': '2026-10-01',
                 'definition': {'requirements': [{'minimum': 0}]}})['record']['id']
             people = []
-        draft = h.shift(draft, start, end, people=people, typ=typ)['workspace']
-        pub = h.publish(draft)['publication_id']
+        draft = fast_shift(target, draft, start, end, people=people, typ=typ)['workspace']
+        pub = fast_publish(target, draft)['publication_id']
         if case in {'absent', 'empty'}:
             rule = 'people_per_session'
             scoped = line(starts_on='2026-10-06', numbers={'min': {'value': 1, 'level': 'mandatory'}},
@@ -1096,7 +1165,13 @@ def cover_rule_amendment(h):
                        {'when_conditions': {'conditions': [{'field': 'tags', 'values': [trigger_tag['name']]}]}})
             scoped = line(starts_on='2026-10-06', numbers={'min': {'value': 2, 'level': 'mandatory'}},
                           settings={'minimum_cover': trigger})
-        return h.workspace(base=pub), lambda: approve(h, propose(h, rule, [scoped])['record'])
+        return fast_workspace(target, base=pub), rule, scoped
+
+    def amendment(case):
+        draft, rule, scoped = restore_scenario(
+            h, ('cover_rule_amendment', case), lambda target: _build(target, case)
+        )
+        return draft, lambda: approve(h, propose(h, rule, [scoped])['record'])
 
     return amendment
 
@@ -1124,56 +1199,74 @@ def qualification_fact_amendment(h):
         return h.configure(kind, {'name': record['name'], 'starts_on': record['starts_on'], 'ends_on': '2026-10-06'},
                            ident, record['revision'])
 
+    def _build(target, case):
+        start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
+        person, colleague = target.seed['people'][:2]
+        lead = {'person_id': person, 'start': start, 'end': end, 'team_lead': True}
+        typ = None
+        if case == 'rank_definition':
+            rank = target.configure('categories', {'name': 'Additional lead rank', 'starts_on': '2026-10-01'})['record']['id']
+            target.command('coordinator', 'membership.create', {'person_id': person, 'category_id': rank,
+                                                            'starts_on': '2026-10-01'})
+            typ = lead_type(target, lead={'minimum': 1, 'maximum': 1, 'capability_ids': [], 'category_ids': [rank]})
+            meta = ('retire_category', rank)
+            code = 'LEAD_GAP'
+        elif case in {'lead_tag', 'person_tag'}:
+            name = 'Lead cover group'
+            if case == 'lead_tag':
+                tag = target.configure('tags', {'name': name, 'labels': ['people']})['record']
+                target_member = {'kind': 'people', 'id': person}
+                tag = target.command('admin', 'tag.members', {'add': [target_member], 'reason': 'Record qualified lead group'},
+                                tag['id'], tag['revision'])['record']
+                meta = ('remove_tag_member', target_member, tag['id'], tag['revision'])
+            else:
+                row = next(p for p in target.get('admin', '/api/catalogues')['people'] if p['id'] == person)
+                row = target.configure('people', {'display_name': row['display_name'], 'tags': [name]},
+                                  person, row['revision'])['record']
+                meta = ('clear_person_tags', person, row['display_name'], row['revision'])
+            approve(target, propose(target, 'team_leads', [line(starts_on='2026-10-06',
+                numbers={'min': {'value': 1, 'level': 'mandatory'}},
+                who={'conditions': [{'field': 'tags', 'values': [name]}]})])['record'])
+            code = 'LEAD_GAP'
+        else:
+            rank = target.seed['trainee_category']
+            typ = target.configure('assignment_types', {'name': 'Dated supervision', 'starts_on': '2026-10-01',
+                'definition': {'requirements': [{'minimum': 1}], 'supervision': {'trainee_category_ids': [rank],
+                    'capability_id': target.seed['supervisor_capability'], 'trainees_per_supervisor': 1,
+                    'require_pairing': True}}})['record']['id']
+            # This colleague becomes a trainee by rank alone, with no one else on the duty.
+            meta = ('add_trainee_membership', colleague, rank)
+            code = 'SUPERVISION_GAP'
+        draft = fast_shift(target, fast_workspace(target))['workspace']
+        people = [colleague] if case == 'trainee_rank' else [lead, colleague]
+        draft = fast_shift(target, draft, start, end, typ=typ, people=people)['workspace']
+        pub = fast_publish(target, draft)['publication_id']
+        return fast_workspace(target, base=pub), meta, code
+
     def amendment(case):
         if case == 'skill_definition':
             _, draft, _ = _role_amendment(h, 'seat')
             return draft, lambda: retire('capabilities', h.seed['capability']), 'CAPABILITY_GAP'
 
-        start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
-        person, colleague = h.seed['people'][:2]
-        lead = {'person_id': person, 'start': start, 'end': end, 'team_lead': True}
-        typ = None
-        if case == 'rank_definition':
-            rank = h.configure('categories', {'name': 'Additional lead rank', 'starts_on': '2026-10-01'})['record']['id']
-            h.command('coordinator', 'membership.create', {'person_id': person, 'category_id': rank,
-                                                            'starts_on': '2026-10-01'})
-            typ = lead_type(h, lead={'minimum': 1, 'maximum': 1, 'capability_ids': [], 'category_ids': [rank]})
+        draft, meta, code = restore_scenario(
+            h, ('qualification_fact_amendment', case), lambda target: _build(target, case)
+        )
+        kind = meta[0]
+        if kind == 'retire_category':
+            _, rank = meta
             change = lambda: retire('categories', rank)
-            code = 'LEAD_GAP'
-        elif case in {'lead_tag', 'person_tag'}:
-            name = 'Lead cover group'
-            if case == 'lead_tag':
-                tag = h.configure('tags', {'name': name, 'labels': ['people']})['record']
-                target = {'kind': 'people', 'id': person}
-                tag = h.command('admin', 'tag.members', {'add': [target], 'reason': 'Record qualified lead group'},
-                                tag['id'], tag['revision'])['record']
-                change = lambda: h.command('admin', 'tag.members', {
-                    'remove': [target], 'reason': 'Remove lead group membership'}, tag['id'], tag['revision'])
-            else:
-                row = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == person)
-                row = h.configure('people', {'display_name': row['display_name'], 'tags': [name]},
-                                  person, row['revision'])['record']
-                change = lambda: h.configure('people', {'display_name': row['display_name'], 'tags': []},
-                                             person, row['revision'])
-            approve(h, propose(h, 'team_leads', [line(starts_on='2026-10-06',
-                numbers={'min': {'value': 1, 'level': 'mandatory'}},
-                who={'conditions': [{'field': 'tags', 'values': [name]}]})])['record'])
-            code = 'LEAD_GAP'
+        elif kind == 'remove_tag_member':
+            _, target_member, tag_id, tag_rev = meta
+            change = lambda: h.command('admin', 'tag.members', {
+                'remove': [target_member], 'reason': 'Remove lead group membership'}, tag_id, tag_rev)
+        elif kind == 'clear_person_tags':
+            _, person, display_name, rev = meta
+            change = lambda: h.configure('people', {'display_name': display_name, 'tags': []}, person, rev)
         else:
-            rank = h.seed['trainee_category']
-            typ = h.configure('assignment_types', {'name': 'Dated supervision', 'starts_on': '2026-10-01',
-                'definition': {'requirements': [{'minimum': 1}], 'supervision': {'trainee_category_ids': [rank],
-                    'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1,
-                    'require_pairing': True}}})['record']['id']
-            # This colleague becomes a trainee by rank alone, with no one else on the duty.
+            _, colleague, rank = meta
             change = lambda: h.command('coordinator', 'membership.create', {'person_id': colleague, 'category_id': rank,
                                                                             'starts_on': '2026-10-06'})
-            code = 'SUPERVISION_GAP'
-        draft = h.shift(h.workspace())['workspace']
-        people = [colleague] if case == 'trainee_rank' else [lead, colleague]
-        draft = h.shift(draft, start, end, typ=typ, people=people)['workspace']
-        pub = h.publish(draft)['publication_id']
-        return h.workspace(base=pub), change, code
+        return draft, change, code
 
     return amendment
 
@@ -1200,16 +1293,16 @@ def test_amendment_compares_the_skill_definition_used_at_issue(h):
     typ = h.configure('assignment_types', {'name': 'Dated cover qualification', 'starts_on': '2026-10-01',
         'definition': {'requirements': [{'minimum': 1, 'capabilities': [
             {'capability_id': skill['id'], 'minimum': 1}]}]}})['record']['id']
-    draft = h.shift(h.workspace())['workspace']
+    draft = fast_shift(h, fast_workspace(h))['workspace']
     skill = update(h, 'capabilities', skill, ends_on=None)
-    draft = h.shift(draft, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
+    draft = fast_shift(h, draft, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
                     typ=typ, people=[h.seed['people'][0]])['workspace']
-    pub = h.publish(draft)['publication_id']
+    pub = fast_publish(h, draft)['publication_id']
     with transaction(h.app.state.engine) as db:
         cover = db.get(m.Publication, pub).snapshot['fairness_qualification']['cover']
         assert cover['capabilities'][skill['id']]['ends_on'] == '2026-10-06'
         assert cover['authority']['_duty_capabilities'][skill['id']]['ends_on'] is None
-    amendment = h.workspace(base=pub)
+    amendment = fast_workspace(h, base=pub)
     update(h, 'capabilities', skill, ends_on='2026-10-06')
 
     _assert_role_service_scope(h, amendment, 'CAPABILITY_GAP')
@@ -1226,12 +1319,12 @@ def test_amendment_rechecks_unchanged_rule_with_changed_current_rank(h):
     approve(h, propose(h, 'people_per_session', [line(starts_on='2026-10-06',
         who={'conditions': [{'field': 'category_ids', 'values': [rank['id']]}]},
         numbers={'min': {'value': 1, 'level': 'mandatory'}})])['record'])
-    draft = h.shift(h.workspace())['workspace']
+    draft = fast_shift(h, fast_workspace(h))['workspace']
     rank = update(h, 'categories', rank, starts_on='2026-10-04')
-    draft = h.shift(draft, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
+    draft = fast_shift(h, draft, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
                     people=[person])['workspace']
-    pub = h.publish(draft)['publication_id']
-    amendment = h.workspace(base=pub)
+    pub = fast_publish(h, draft)['publication_id']
+    amendment = fast_workspace(h, base=pub)
     update(h, 'categories', rank, starts_on='2026-10-07')
 
     _assert_role_service_scope(h, amendment, 'SCOPED_COVERAGE_GAP')
@@ -1250,7 +1343,7 @@ def test_old_publication_rechecks_role_duties_without_frozen_qualifications(h, r
                 if key not in {'fairness_qualification', 'input_revision'}}
 
     monkeypatch.setattr(planning, 'publication_snapshot', legacy_snapshot)
-    _, amendment, _ = _role_amendment(h, role)
+    _, amendment, _ = _build_role_amendment(h, role)
     with transaction(h.app.state.engine) as db:
         workspace = db.get(m.Workspace, amendment['id'])
         data = domain_snapshot(db, workspace)
@@ -1304,8 +1397,8 @@ def test_amendment_check_version_expires_only_amendment_evidence(h, monkeypatch)
     from apps.api.snapshots import cheap_fingerprints
 
     _, amendment = two_person_duty_amendment(h)
-    rota = h.workspace(start='2026-10-11', end='2026-10-18')
-    rota = h.shift(rota, '2026-10-11T08:00:00+02:00', '2026-10-11T12:00:00+02:00')['workspace']
+    rota = fast_workspace(h, start='2026-10-11', end='2026-10-18')
+    rota = fast_shift(h, rota, '2026-10-11T08:00:00+02:00', '2026-10-11T12:00:00+02:00')['workspace']
     h.lifecycle(rota, 'validate')
     h.lifecycle(amendment, 'validate')
     with transaction(h.app.state.engine) as db:
@@ -1322,7 +1415,7 @@ def test_amendment_check_version_expires_only_amendment_evidence(h, monkeypatch)
 
 def test_amendment_rechecks_when_a_change_list_takes_ownership(h):
     _, publication_id, [shift_id] = issue(h, days=(4,))
-    amendment = h.workspace(base=publication_id)
+    amendment = fast_workspace(h, base=publication_id)
     before = h.detail(amendment)
     assert before['workspace']['validation_current']
     assert before['workspace']['validation']['scope'] == 'published_changes'
@@ -1370,7 +1463,7 @@ def test_duplicate_absences_and_open_amendment_are_one_task(h):
     before = frozen(h, pub)
     absence(h, 'leave')
     absence(h, 'recorded')
-    amendment = h.workspace('Repair issued duties', base=pub)
+    amendment = fast_workspace(h, 'Repair issued duties', base=pub)
     item, = attention(h)
     assert item['count'] == 1 and len(item['sample']) == 1
     assert item['action']['amendment_workspace_id'] == amendment['id']
@@ -1436,8 +1529,8 @@ def test_all_roles_only_receive_authorized_warnings_and_actions(h):
 
 def test_only_effective_future_heads_count(h):
     w, pub, ids = issue(h)
-    amendment = h.workspace('New issued head', base=pub)
-    new = h.publish(amendment)['publication_id']
+    amendment = fast_workspace(h, 'New issued head', base=pub)
+    new = fast_publish(h, amendment)['publication_id']
     absence(h, 'leave')
     assert {r['publication_id'] for i in attention(h) for r in i['sample']} == {new}
     assert h.get('coordinator', '/api/publications/' + pub)['operational']['conflicting_assignments'] == 0
@@ -1451,15 +1544,15 @@ def test_only_effective_future_heads_count(h):
 
 
 def test_partial_presence_and_endpoint_touching_are_exact(h):
-    w = h.workspace()
+    w = fast_workspace(h)
     start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
     # Two people meet cover while the first has a planned off-cover interval.
     parts = [{'person_id': h.seed['people'][0], 'start': start, 'end': end,
               'segments': [{'start': start, 'end': '2026-10-06T09:00:00+02:00'},
                            {'start': '2026-10-06T11:00:00+02:00', 'end': end}]},
              {'person_id': h.seed['people'][1], 'start': start, 'end': end}]
-    w = h.shift(w, start, end, people=parts)['workspace']
-    pub = h.publish(w)['publication_id']
+    w = fast_shift(h, w, start, end, people=parts)['workspace']
+    pub = fast_publish(h, w)['publication_id']
     absence(h, 'recorded', '2026-10-06T09:00:00+02:00', '2026-10-06T11:00:00+02:00')
     assert attention(h) == []
     absence(h, 'recorded', '2026-10-06T10:30:00+02:00', '2026-10-06T11:30:00+02:00')
@@ -1472,16 +1565,16 @@ def test_partial_presence_and_endpoint_touching_are_exact(h):
 def test_replacement_window_and_cancelled_duties_do_not_alert(h):
     from .test_schedule_overlaps import published_rota, replacement
     old = published_rota(h)
-    new = h.publish(replacement(h, old))['publication_id']
+    new = fast_publish(h, replacement(h, old))['publication_id']
     before = frozen(h, old)
     absence(h, 'recorded', '2026-10-09T08:00:00+02:00', '2026-10-09T12:00:00+02:00')
     assert attention(h) == []  # Old Oct 9 duty belongs to the replaced partition.
     assert frozen(h, old) == before
-    w = h.workspace('Cancelled issued duty', '2026-10-18', '2026-10-25')
-    created = h.shift(w, '2026-10-19T08:00:00+02:00', '2026-10-19T12:00:00+02:00')
+    w = fast_workspace(h, 'Cancelled issued duty', '2026-10-18', '2026-10-25')
+    created = fast_shift(h, w, '2026-10-19T08:00:00+02:00', '2026-10-19T12:00:00+02:00')
     w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [created['shift_id']],
         'action': 'cancel', 'reason': 'Cancelled synthetic clinic'}, revision=created['workspace']['revision'])['workspace']
-    h.publish(w)
+    fast_publish(h, w)
     absence(h, 'recorded', '2026-10-19T09:00:00+02:00', '2026-10-19T10:00:00+02:00')
     assert attention(h) == []
 
@@ -1519,7 +1612,7 @@ def test_current_warning_respects_issued_closure_and_retraction(h, initially_abs
         shift_id = h.detail(w)['shifts'][0]['id']
         w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [shift_id],
             'action': 'cancel', 'reason': 'Explicit coordinator closure'}, revision=w['revision'])['workspace']
-    pub = h.publish(w)['publication_id']
+    pub = fast_publish(h, w)['publication_id']
     before = frozen(h, pub)
     if initially_absent:
         h.command('coordinator', 'availability.retract', {'reason': 'Recorded absence ended'}, row['id'], row['revision'])
@@ -1536,7 +1629,7 @@ def test_amendment_target_ignores_changed_roster_and_keeps_issued_approval(h):
     _, pub, ids = issue(h, (6,))
     before = frozen(h, pub)
     absence(h, 'recorded')
-    amendment = h.workspace('Repair roster', base=pub)
+    amendment = fast_workspace(h, 'Repair roster', base=pub)
     clone, = h.detail(amendment)['shifts']
     update_duty(h, amendment, clone, participants=[{'person_id': h.seed['people'][1],
         'start': clone['start'], 'end': clone['end']}])
@@ -1547,17 +1640,17 @@ def test_amendment_target_ignores_changed_roster_and_keeps_issued_approval(h):
 
 @pytest.mark.parametrize('side', ['source', 'destination', 'both'])
 def test_duplicate_demands_are_ambiguous_beyond_home_page_and_person_filter(h, side):
-    w = h.workspace('Duplicated issued demand')
-    created = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')
+    w = fast_workspace(h, 'Duplicated issued demand')
+    created = fast_shift(h, w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')
     w, original = created['workspace'], created['shift_id']
     if side in ('source', 'both'):
         # The duplicate has no absent person, so Home never includes it in its warning sample.
-        w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
+        w = fast_shift(h, w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
                     people=[h.seed['people'][1]])['workspace']
-    pub = h.publish(w)['publication_id']
+    pub = fast_publish(h, w)['publication_id']
     before = frozen(h, pub)
     absence(h, 'recorded')
-    amendment = h.workspace('Ambiguous cloned demand', base=pub)
+    amendment = fast_workspace(h, 'Ambiguous cloned demand', base=pub)
     if side == 'source':
         # One destination still cannot establish which original duplicate it represents.
         clone = next(row for row in h.detail(amendment)['shifts']
@@ -1566,7 +1659,7 @@ def test_duplicate_demands_are_ambiguous_beyond_home_page_and_person_filter(h, s
             'shift_ids': [clone['id']], 'action': 'remove', 'reason': 'Synthetic duplicate removal'},
             revision=amendment['revision'])['workspace']
     elif side == 'destination':
-        amendment = h.shift(amendment, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
+        amendment = fast_shift(h, amendment, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
                             people=[])['workspace']
     action = warning_action(h, pub, original)
     assert action['amendment_shift_state'] == 'ambiguous' and action['amendment_shift_id'] is None
@@ -1583,7 +1676,7 @@ def test_changed_or_missing_amendment_demand_has_no_invented_target_and_refreshe
     _, pub, ids = issue(h, (6,))
     before = frozen(h, pub)
     absence(h, 'recorded')
-    amendment = h.workspace('Changed cloned demand', base=pub)
+    amendment = fast_workspace(h, 'Changed cloned demand', base=pub)
     clone, = h.detail(amendment)['shifts']
     client = h.client('coordinator')
     paths = ['/api/schedule/days?start=2026-10-04&end=2026-10-11',
@@ -1627,7 +1720,7 @@ def test_changed_or_missing_amendment_demand_has_no_invented_target_and_refreshe
 def test_only_exact_current_live_amendment_is_an_action_destination(h, unusable):
     _, pub, ids = issue(h, (6,))
     absence(h, 'recorded')
-    decoy = h.workspace('Unavailable amendment', base=pub)
+    decoy = fast_workspace(h, 'Unavailable amendment', base=pub)
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Workspace, decoy['id'])
         if unusable == 'archived':
@@ -1644,7 +1737,7 @@ def test_only_exact_current_live_amendment_is_an_action_destination(h, unusable)
     action = warning_action(h, pub, ids[0])
     assert action['amendment_workspace_id'] is None
     assert action['amendment_shift_id'] is None and action['amendment_shift_state'] == 'not_created'
-    current = h.workspace('Actual current amendment', base=pub)
+    current = fast_workspace(h, 'Actual current amendment', base=pub)
     clone, = h.detail(current)['shifts']
     action = warning_action(h, pub, ids[0])
     assert action['amendment_workspace_id'] == current['id']
@@ -1654,11 +1747,11 @@ def test_only_exact_current_live_amendment_is_an_action_destination(h, unusable)
 def test_matching_is_scoped_per_publication_and_noncoordinators_do_not_read_amendment_demand(h, monkeypatch):
     from apps.api.services import published_operational
     _, pub, ids = issue(h, (6,))
-    other = h.workspace('Next issued period', '2026-10-11', '2026-10-18')
-    other = h.shift(other, '2026-10-13T08:00:00+02:00', '2026-10-13T12:00:00+02:00')['workspace']
-    other_pub = h.publish(other)['publication_id']
-    amendment = h.workspace('Matching current base', base=pub)
-    h.workspace('Other publication amendment', '2026-10-11', '2026-10-18', base=other_pub)
+    other = fast_workspace(h, 'Next issued period', '2026-10-11', '2026-10-18')
+    other = fast_shift(h, other, '2026-10-13T08:00:00+02:00', '2026-10-13T12:00:00+02:00')['workspace']
+    other_pub = fast_publish(h, other)['publication_id']
+    amendment = fast_workspace(h, 'Matching current base', base=pub)
+    fast_workspace(h, 'Other publication amendment', '2026-10-11', '2026-10-18', base=other_pub)
     absence(h, 'recorded')
     clone, = h.detail(amendment)['shifts']
     assert warning_action(h, pub, ids[0])['amendment_shift_id'] == clone['id']
@@ -1674,8 +1767,8 @@ def test_matching_is_scoped_per_publication_and_noncoordinators_do_not_read_amen
 def test_current_amendment_selection_preserves_oldest_live_owner(h, status):
     _, pub, ids = issue(h, (6,))
     absence(h, 'recorded')
-    chosen = h.workspace('Selected live amendment', base=pub)
-    later = h.workspace('Later live amendment', base=pub)
+    chosen = fast_workspace(h, 'Selected live amendment', base=pub)
+    later = fast_workspace(h, 'Later live amendment', base=pub)
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Workspace, chosen['id']).status = status
         db.get(m.Workspace, chosen['id']).created_at = now()
@@ -1690,7 +1783,7 @@ def test_amendment_matching_batches_sql_and_visits_each_relevant_demand_once(h, 
     from apps.api import snapshots
     from apps.api.services import published_operational
     _, pub, _ = issue(h, (4, 5, 6, 7, 8, 9, 10))
-    amendment = h.workspace('Batch matching', base=pub)
+    amendment = fast_workspace(h, 'Batch matching', base=pub)
     engine = h.app.state.engine
     with transaction(engine) as db:
         publication = db.get(m.Publication, pub)
@@ -1817,7 +1910,7 @@ def test_amendment_rechecks_unchanged_duties_when_frozen_cover_is_incomplete(h, 
 
     monkeypatch.setattr(planning, 'publication_snapshot', incomplete_snapshot)
     _, pub, _ = issue(h, days=(4, 6))
-    amendment = h.workspace(base=pub)
+    amendment = fast_workspace(h, base=pub)
     with transaction(h.app.state.engine) as db:
         workspace = db.get(m.Workspace, amendment['id'])
         data = domain_snapshot(db, workspace)

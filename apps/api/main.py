@@ -3550,6 +3550,12 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return scheduling_facts.read_person_facts(db, actor_for(request, db), person_id, on=day)
 
+    @app.get("/api/scheduling-facts/{fact_id}")
+    def get_scheduling_fact(fact_id: s.ID, request: Request):
+        from .services import scheduling_facts
+        with transaction(engine) as db:
+            return scheduling_facts.read_fact(db, actor_for(request, db), fact_id)
+
     @app.get('/api/timeline', response_model=s.TimelineResponse, response_model_exclude_unset=True)
     def timeline(request: Request, start: s.date, end: s.date,
                  person_ids: list[s.ID] | None = Query(None, max_length=200),

@@ -1104,8 +1104,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   /** A group (or Then by) head row: toggle, its count and, per day, places filled / needed. */
   function headRow(by:Dim|'none',name:string,id:string,all:Row[],isCollapsed:boolean,sub:boolean){
     const colour=sub?'slate':groupHue(name,all);
-    const toggle=groupToggle(el('strong',{class:'clamp-2',title:name},name),all.length,!isCollapsed,()=>{collapsed.has(id)?collapsed.delete(id):collapsed.add(id);redraw();},
-      {cls:'wk-toggle',lead:el('span',{class:`wk-swatch duty-${colour}`,'aria-hidden':'true'})});
+    const toggle=groupToggle(el('strong',{class:'clamp-2'},name),all.length,!isCollapsed,()=>{collapsed.has(id)?collapsed.delete(id):collapsed.add(id);redraw();},
+      {cls:'wk-toggle',lead:el('span',{class:`wk-swatch duty-${colour}`,'aria-hidden':'true'}),attrs:{'data-ctip':name}});
     const gt=headTag(by,name,all);
     const ghead=headHue(el('div',{class:`wk-group-head duty-${colour}`,role:'rowheader'},toggle),sub?[]:all);
     // Rules for a group open Rules in context, which a draft mounts; a read-only grid (hooks.open) has none, so no dead button.
@@ -1604,7 +1604,7 @@ function leadPicker(ctx:Context,data:WorkspaceData,shift:Row,hooks:WeekHooks,peo
       el('p',{class:'wk-intro'},need.wholeDuty?'One person leads the whole duty.':'A lead is needed throughout the duty.',' ',need.maximum===1?'Choosing someone replaces any current lead.':''),
       need.conflict?note('The lead rules for this duty contradict each other or nobody may lead it. Check the rule.','warning'):'',
       el('ul',{class:'wk-cands'},...rows),
-      el('p',{class:'wk-h3-row'},...sources.map(x=>el('a',{href:`#rules/${encodeURIComponent(x.policy_id!)}${x.line_id?'/'+encodeURIComponent(x.line_id):''}`},'Who may lead')),
+      el('p',{class:'wk-h3-row'},...sources.map(x=>el('a',{href:`#rules?source=${encodeURIComponent(x.policy_id!)}${x.line_id?'&line_id='+encodeURIComponent(x.line_id):''}`},'Who may lead')),
         el('a',{href:'#insights/fairness'},'Team lead turns in Fairness')));
   };
   async function choose(pid:string,who:string,b:HTMLButtonElement,most:number|null){

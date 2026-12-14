@@ -22,6 +22,7 @@ from apps.api.services.availability import AVAILABILITY_LIST_LIMIT
 from packages.contracts import schemas as s
 from packages.domain.time import local_midnight
 
+from .browser_seed import seeded
 from .governance_support import identity
 from .test_browser import (  # noqa: F401
     browser, live_server, sign_in, navigate, planner_tool, pick_view, view_settings, close_popover, holding, wait_held,
@@ -74,11 +75,24 @@ def preset(page, dialog, name):
     return page.get_by_role('menu', name='Presets', exact=True).get_by_role('menuitemradio', name=re.compile('^' + re.escape(name)))
 
 
-def test_export_pages_the_view_and_saves_pdf_and_png(browser, live_server, h, tmp_path):
+@seeded
+def _checked_rota(h):
+    return checked_rota(h)
+
+
+@seeded
+def _checked_rota_with_views(h):
     checked_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    for name, extra in (('Every day', {}), ('Weekdays only', {'weekdays': [0, 1, 2, 3, 4]})):
+        h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': name,
+            'definition': {'planner': {'mode': 'week', 'range': 'week', 'week_start': 0, **extra}}})
+
+
+def test_export_pages_the_view_and_saves_pdf_and_png(browser, live_server, h, tmp_path):
+    _checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     try:
-        navigate(page, 'planner'); settled(page)
+        settled(page)
         page.evaluate('() => { window.print = () => { window.__printed = document.body.classList.contains("exporting") && document.querySelectorAll("#export-print .export-page").length; }; }')
         page.evaluate("() => document.documentElement.setAttribute('data-theme', 'dark')")
         dialog, preview = open_export(page)
@@ -146,10 +160,10 @@ def test_export_pages_the_view_and_saves_pdf_and_png(browser, live_server, h, tm
 
 
 def test_presets_save_share_default_and_delete(browser, live_server, h):
-    checked_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     try:
-        navigate(page, 'planner'); settled(page)
+        settled(page)
         dialog, preview = open_export(page)
         # The first built-in has the API's null target; a saved preset below must use its actual id.
         dialog.get_by_role('button', name=re.compile('^Preset: ')).click()
@@ -193,9 +207,9 @@ def test_presets_save_share_default_and_delete(browser, live_server, h):
     finally:
         context.close()
     # Someone else in the department opens Print with the department's default preset.
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route='planner')
     try:
-        navigate(page, 'planner'); settled(page)
+        settled(page)
         dialog, preview = open_export(page)
         expect(dialog.get_by_role('button', name='Preset: Ward handout', exact=True)).to_be_visible()
         expect(dialog.get_by_role('radiogroup', name='Margins').get_by_role('radio', name='Wide')).to_have_attribute('aria-checked', 'true')
@@ -213,16 +227,16 @@ def test_presets_save_share_default_and_delete(browser, live_server, h):
 
 
 def test_a_saved_view_keeps_the_print_settings_last_used_from_it(browser, live_server, h):
-    checked_rota(h)
+    _checked_rota(h)
     wide = h.command('coordinator', 'table_view.create', {'table_key': 'schedule_print', 'name': 'Wide margins',
         'definition': {'print': {'margins': 'wide'}}})['view']
     h.command('coordinator', 'table_view.set_default', {'table_key': 'schedule_print', 'scope': 'personal',
         'view_id': wide['id'], 'clear': False})
     weekly = h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': 'Weekly print',
         'definition': {'planner': {'mode': 'week', 'range': 'week'}}})['view']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     try:
-        navigate(page, 'planner'); settled(page)
+        settled(page)
         page.evaluate('() => { window.print = () => { window.__printed = true; }; }')
         pick_view(page, 'Weekly print'); settled(page)
         dialog, _ = open_export(page)
@@ -242,9 +256,9 @@ def test_a_saved_view_keeps_the_print_settings_last_used_from_it(browser, live_s
     finally:
         context.close()
     # A new session: the view's own settings come before this session's and the personal default.
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     try:
-        navigate(page, 'planner'); settled(page)
+        settled(page)
         dialog, _ = open_export(page)
         expect(dialog.get_by_label('Paper', exact=True)).to_have_value('a4')
         dialog.get_by_role('button', name='Cancel', exact=True).click()
@@ -258,10 +272,10 @@ def test_a_saved_view_keeps_the_print_settings_last_used_from_it(browser, live_s
 
 
 def test_range_page_breaks_and_csv(browser, live_server, h):
-    checked_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     try:
-        navigate(page, 'planner'); settled(page)
+        settled(page)
         dialog, preview = open_export(page)
         # This month, a page per week: the Week view drawn once per week, each week starting a page.
         dialog.get_by_label('Range', exact=True).select_option('month')
@@ -287,13 +301,10 @@ def test_range_page_breaks_and_csv(browser, live_server, h):
 
 
 def test_several_views_and_date_ranges_save_one_zip_with_its_contents(browser, live_server, h):
-    checked_rota(h)
-    for name, extra in (('Every day', {}), ('Weekdays only', {'weekdays': [0, 1, 2, 3, 4]})):
-        h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': name,
-            'definition': {'planner': {'mode': 'week', 'range': 'week', 'week_start': 0, **extra}}})
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _checked_rota_with_views(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     try:
-        navigate(page, 'planner'); settled(page)
+        settled(page)
         dialog, preview = open_export(page)
         dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
         # What: two saved views, in the order picked; Range › Choose dates: two weeks.
@@ -346,6 +357,7 @@ def test_several_views_and_date_ranges_save_one_zip_with_its_contents(browser, l
         context.close()
 
 
+@seeded
 def group_rota(h):
     """A published week with two people on one duty, and a People view whose filter is those two."""
     a, b, _ = h.seed['people']
@@ -356,8 +368,8 @@ def group_rota(h):
 
 def people_export(browser, live_server, role):
     """The People view of the published week, in Print or export as an image."""
-    context, page = sign_in(browser, live_server, role)
-    navigate(page, 'schedule/people/2026-10-04?edit=none'); settled(page)
+    context, page = sign_in(browser, live_server, role, route='schedule/people/2026-10-04?edit=none')
+    settled(page)
     dialog, preview = open_export(page)
     dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
     return context, page, dialog, preview
@@ -455,14 +467,8 @@ def test_group_images_draw_leave_as_away_alone_whatever_the_leave_display(browse
         context.close()
 
 
-@pytest.mark.parametrize('width,image,partial,cells', [
-    (1440, True, False, 'cards'), (390, False, False, 'cards'),
-    (1440, False, True, 'cards'), (390, True, True, 'cards'),
-    (1440, True, False, 'codes'), (390, False, False, 'codes'),
-    (390, True, False, 'counts'), (1440, False, False, 'counts'),
-], ids=['desktop-image', 'phone-print', 'desktop-print-partial', 'phone-image-partial',
-        'clinic-codes-image', 'clinic-codes-print', 'tag-counts-image', 'tag-counts-print'])
-def test_people_export_waits_for_selected_leave_and_keeps_the_result(browser, live_server, h, width, image, partial, cells):
+@seeded
+def _people_export_leave_rota(h, partial, cells):
     person = h.seed['people'][0]
     rota = h.shift(h.workspace(), '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')['workspace']
     if cells == 'codes':
@@ -490,18 +496,29 @@ def test_people_export_waits_for_selected_leave_and_keeps_the_result(browser, li
              'recorded_by': h.seed['identities']['coordinator']}
             for _ in range(AVAILABILITY_LIST_LIMIT + 1 if partial else 1)
         ])
+    return person, saved, first, last, private
+
+
+@pytest.mark.parametrize('width,image,partial,cells', [
+    (1440, True, False, 'cards'), (390, False, False, 'cards'),
+    (1440, False, True, 'cards'), (390, True, True, 'cards'),
+    (1440, True, False, 'codes'), (390, False, False, 'codes'),
+    (390, True, False, 'counts'), (1440, False, False, 'counts'),
+], ids=['desktop-image', 'phone-print', 'desktop-print-partial', 'phone-image-partial',
+        'clinic-codes-image', 'clinic-codes-print', 'tag-counts-image', 'tag-counts-print'])
+def test_people_export_waits_for_selected_leave_and_keeps_the_result(browser, live_server, h, width, image, partial, cells):
+    person, saved, first, last, private = _people_export_leave_rota(h, partial, cells)
     path = f'/api/availability?start={first}&end={last + timedelta(days=1)}'
     result = h.get('coordinator', path)
     assert result['availability_partial'] is partial and result['availability']
     warning = 'Leave may be incomplete for these days'
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
+    initial_route = 'schedule/people/2026-09-14?edit=none&range=week' if cells == 'cards' else 'schedule/week/2026-10-06?edit=none'
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900}, route=initial_route)
     try:
         if cells == 'cards':
-            navigate(page, 'schedule/people/2026-09-14?edit=none&range=week')
             view_settings(page.locator('.planner-toolbar'), 'Layers').get_by_label('Leave and wishes', exact=True).check()
             close_popover(page)
         else:
-            navigate(page, 'schedule/week/2026-10-06?edit=none')
             pick_view(page, saved)
             grid = page.locator('#schedule-view .sg-grid')
             if cells == 'counts':
@@ -691,12 +708,18 @@ def test_group_png_uses_the_current_whole_range_and_draws_members(browser, live_
         context.close()
 
 
-@pytest.mark.parametrize('width', [390, 1440], ids=['phone', 'desktop'])
-def test_print_revalidates_warm_leave_from_the_published_duties(browser, live_server, h, width):
+@seeded
+def _print_warm_leave_rota(h):
     w = h.shift(h.workspace(), '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')['workspace']
     pub = h.publish(w)['publication_id']
+    record = recorded_export_day(h, '2026-10-06')
+    return pub, record
+
+
+@pytest.mark.parametrize('width', [390, 1440], ids=['phone', 'desktop'])
+def test_print_revalidates_warm_leave_from_the_published_duties(browser, live_server, h, width):
     old, new = '2026-10-06', '2026-10-07'
-    record = recorded_export_day(h, old)
+    pub, record = _print_warm_leave_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
     try:
         pin_schedule_changes(page, h.get('coordinator', '/api/pulse'))
@@ -764,13 +787,14 @@ def test_people_and_group_images_draw_leave_for_their_month(browser, live_server
         assert body['availability_partial'] is True
 
     warning = 'Leave may be incomplete for these days'
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f'schedule/people/{shown_months[0]}?edit=none&range=month')
     try:
         # Change months in one session to exercise the range key as the People view is redrawn.
-        for first in shown_months:
+        for idx, first in enumerate(shown_months):
             expected = {(person, day.isoformat()) for person, day in slots
                         if day.replace(day=1) == first}
-            navigate(page, f'schedule/people/{first}?edit=none&range=month')
+            if idx:
+                navigate(page, f'schedule/people/{first}?edit=none&range=month')
             view_settings(page.locator('.planner-toolbar'), 'Layers').get_by_label('Leave and wishes', exact=True).check()
             close_popover(page)
             settled(page)
@@ -819,11 +843,11 @@ def test_people_and_group_images_draw_leave_for_their_month(browser, live_server
 # one read of the sessions is read in pieces within the limit, and saved.
 @pytest.mark.parametrize('format_label,save,page_break', [('Data (CSV)', 'Save CSV (.zip)', None), ('Image (PNG)', 'Save images (.zip)', 'none')])
 def test_a_set_longer_than_one_read_is_read_in_pieces_and_saved(browser, live_server, h, format_label, save, page_break):
-    checked_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     reads = sessions_reads(page)
     try:
-        navigate(page, 'planner'); settled(page)
+        settled(page)
         dialog, _ = open_export(page)
         dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name=format_label, exact=True).click()
         dialog.get_by_label('Range', exact=True).select_option('dates')
@@ -852,12 +876,12 @@ def test_a_set_longer_than_one_read_is_read_in_pieces_and_saved(browser, live_se
 # nothing is saved, the set is Not drawn and says why, and Save waits for a set that can be drawn.
 @pytest.mark.parametrize('format_label,save,page_break', [('Data (CSV)', 'Save CSV (.zip)', None), ('Image (PNG)', 'Save images (.zip)', 'none')])
 def test_a_set_whose_read_fails_is_not_drawn_and_nothing_is_saved(browser, live_server, h, format_label, save, page_break):
-    checked_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     downloads = []
     page.on('download', lambda download: downloads.append(download))
     try:
-        navigate(page, 'planner'); settled(page)
+        settled(page)
         dialog, _ = open_export(page)
         cut = later('2026-10-05', s.SCHEDULE_SESSIONS_MAX_DAYS)
         page.route(re.compile(rf'/api/schedule/sessions\?start={cut}&'), lambda route: route.abort())
@@ -894,10 +918,10 @@ def test_this_rota_is_its_own_days_read_in_pieces(browser, live_server, h):
     for day, person in (('2026-10-07', 0), ('2027-01-07', 1)):
         w = h.shift(w, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00', people=[h.seed['people'][person]], typ=typ)['workspace']
     h.lifecycle(w, 'validate')
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     reads = sessions_reads(page)
     try:
-        navigate(page, 'planner'); settled(page)
+        settled(page)
         dialog, _ = open_export(page)
         dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Data (CSV)', exact=True).click()
         dialog.get_by_label('Range', exact=True).select_option('rota')
@@ -915,12 +939,12 @@ def test_this_rota_is_its_own_days_read_in_pieces(browser, live_server, h):
 # A failed read inside an export draw (here the rota's own read, with no connection) fails the set with that read's
 # words: never the page kept on screen, the failure note or a programming error.
 def test_a_draw_whose_rota_read_fails_says_why_and_cannot_be_saved(browser, live_server, h):
-    checked_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     downloads = []
     page.on('download', lambda download: downloads.append(download))
     try:
-        navigate(page, 'planner'); settled(page)
+        settled(page)
         dialog, preview = open_export(page)
         page.route(re.compile(r'/api/workspaces/[^/?]+\?view=schedule'), lambda route: route.abort())
         # CSV draws the List, which reads the rota whole again.
@@ -934,10 +958,10 @@ def test_a_draw_whose_rota_read_fails_says_why_and_cannot_be_saved(browser, live
 
 def test_choosing_adding_and_removing_dates_are_settings_so_escape_closes(browser, live_server, h):
     # Range, Add dates and Remove these dates redraw the settings; none of them is an unsaved edit.
-    checked_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     try:
-        navigate(page, 'planner'); settled(page)
+        settled(page)
         dialog, preview = open_export(page)
         dialog.get_by_label('Range', exact=True).select_option('dates')
         dialog.get_by_role('button', name='Add dates', exact=True).click()
@@ -956,19 +980,16 @@ def test_choosing_adding_and_removing_dates_are_settings_so_escape_closes(browse
 def test_picking_another_set_while_one_draws_shows_the_set_picked(browser, live_server, h):
     # Issue 2242: a set of two weekly pages still drawing when another set is picked stops before its next page,
     # so its redraw never replaces the picked set's (which then copied no view).
-    checked_rota(h)
-    for name, extra in (('Every day', {}), ('Weekdays only', {'weekdays': [0, 1, 2, 3, 4]})):
-        h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': name,
-            'definition': {'planner': {'mode': 'week', 'range': 'week', 'week_start': 0, **extra}}})
+    _checked_rota_with_views(h)
     held, hold = [], [True]
 
     def release(match=lambda url: True):
         for route in [r for r in held if match(r.request.url)]:
             held.remove(route)
             route.continue_()
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     try:
-        navigate(page, 'planner'); settled(page)
+        settled(page)
         dialog, preview = open_export(page)
         dialog.get_by_role('button', name=re.compile('^What:')).click()
         choices = page.locator('.picker')
@@ -1033,9 +1054,8 @@ def test_a_phone_export_names_everyone_on_my_duties(browser, live_server, h):
         assert published['publication_id'] == publication
         assert {p['person_id'] for p in published['participants']} == permitted
 
-        context, page = sign_in(browser, live_server, role, {'width': 390, 'height': 844}, phone_notice=True)
+        context, page = sign_in(browser, live_server, role, {'width': 390, 'height': 844}, phone_notice=True, route='schedule/week/2026-10-04')
         try:
-            navigate(page, 'schedule/week/2026-10-04')
             item = page.locator(f'#schedule-view .ag-item[data-session="{duty["id"]}"]')
             expect(item).to_be_visible()
             expect(item).not_to_contain_text(people[viewer]['display_name'])
@@ -1080,11 +1100,11 @@ def test_bundle_serializes_in_flight_preview_and_defers_late_presets(browser, li
             bucket.remove(route)
             route.continue_()
 
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week/2026-10-04?edit=none')
     errors = []
     page.on('pageerror', lambda err: errors.append(str(err)))
     try:
-        navigate(page, 'schedule/week/2026-10-04?edit=none'); settled(page)
+        settled(page)
         page.route(re.compile(r'/api/table-views\?table=schedule_print'),
                    lambda route: held_presets.append(route) if hold_presets[0] else route.continue_())
         dialog, preview = open_export(page)
@@ -1157,12 +1177,12 @@ def test_bundle_serializes_in_flight_preview_and_defers_late_presets(browser, li
 def test_export_dialog_serializes_host_draws_when_set_changes_before_save(browser, live_server, h):
     # Direct shared-host proof for scenario (a): a stateful host mutated across awaits never sees overlapping
     # draw calls when the user switches sets during an in-flight preview draw and presses Save.
-    checked_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week/2026-10-05?edit=none')
     errors = []
     page.on('pageerror', lambda err: errors.append(str(err)))
     try:
-        navigate(page, 'schedule/week/2026-10-05?edit=none'); settled(page)
+        settled(page)
         page.evaluate('''async () => {
             const {exportDialog} = await window.importBundle('schedule_export.js');
             const {session} = await window.importBundle('print_presets.js');
@@ -1258,12 +1278,12 @@ def test_export_dialog_serializes_host_draws_when_set_changes_before_save(browse
 def test_preview_triggered_during_bundle_redraws_cleanly_after_bundle_finishes(browser, live_server, h):
     # Scenario (b): a preview triggered during an active bundle export (and a late preset read) is held until
     # the bundle finishes without overlapping it, then redraws cleanly once the bundle is idle.
-    checked_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week/2026-10-05?edit=none')
     errors = []
     page.on('pageerror', lambda err: errors.append(str(err)))
     try:
-        navigate(page, 'schedule/week/2026-10-05?edit=none'); settled(page)
+        settled(page)
         page.evaluate('''async () => {
             const {exportDialog} = await window.importBundle('schedule_export.js');
             const {session} = await window.importBundle('print_presets.js');
@@ -1353,7 +1373,7 @@ def test_preview_triggered_during_bundle_redraws_cleanly_after_bundle_finishes(b
 def test_closing_export_dialog_mid_bundle_stops_remaining_sets_and_restores_schedule(browser, live_server, h, exit_path):
     # Scenario (c): closing the export dialog mid-bundle stops remaining sets cleanly, restores the Schedule
     # behind the dialog, leaks no offscreen nodes or rejections, and allows reopening export cleanly.
-    checked_rota(h)
+    _checked_rota(h)
     held, hold = [], [False]
     requested_spans = []
 
@@ -1362,12 +1382,12 @@ def test_closing_export_dialog_mid_bundle_stops_remaining_sets_and_restores_sche
             held.remove(route)
             route.continue_()
 
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week/2026-10-04')
     downloads, errors = [], []
     page.on('download', lambda d: downloads.append(d))
     page.on('pageerror', lambda err: errors.append(str(err)))
     try:
-        navigate(page, 'schedule/week/2026-10-04'); settled(page)
+        settled(page)
         expect(page.locator('#schedule-view')).to_have_attribute('aria-label', 'Week view')
         expect(page.get_by_role('group', name='Schedule', exact=True)).to_contain_text('Oct')
         dialog, preview = open_export(page)
@@ -1423,14 +1443,14 @@ def test_closing_export_dialog_mid_bundle_stops_remaining_sets_and_restores_sche
 def test_set_draw_error_surfaces_releases_queue_and_recovers(browser, live_server, h):
     # Scenario (d): a set draw that throws surfaces the error, releases the draw queue/mutex,
     # unlocks controls, and allows subsequent previews and bundle saves to succeed.
-    checked_rota(h)
+    _checked_rota(h)
     fail_second = [True]
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week/2026-10-04')
     downloads, errors = [], []
     page.on('download', lambda d: downloads.append(d))
     page.on('pageerror', lambda err: errors.append(str(err)))
     try:
-        navigate(page, 'schedule/week/2026-10-04'); settled(page)
+        settled(page)
         dialog, preview = open_export(page)
         dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
         dialog.get_by_label('Range', exact=True).select_option('dates')
@@ -1508,10 +1528,11 @@ def test_data_driven_week_and_month_paper_renderer_invariants(browser, live_serv
     w = h.shift(w, s3_a, s3_b, typ=typ, people=[])['workspace']
     w = h.lifecycle(w, 'validate')['workspace']
 
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, color_scheme='dark')
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, color_scheme='dark',
+                            route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
         # 1. Week export
-        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}"); settled(page)
+        settled(page)
         dialog, preview = open_export(page)
         wk = preview.locator('.export-page').first.evaluate('''p => {
             const g = p.querySelector('.sp-grid.sp-week');
@@ -1621,10 +1642,10 @@ def test_data_driven_week_and_month_paper_renderer_invariants(browser, live_serv
 def test_footer_baseline_key_filters_per_page_and_keeps_marks_attached(browser, live_server, h):
     """Per-page key filtering includes only symbols rendered on each sheet, marks modes (Icons/Letters/Off)
     work cleanly, and the last word of a name never orphans its marks or first tag onto a separate line."""
-    checked_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    _checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, route='schedule/week')
     try:
-        navigate(page, 'schedule/week'); settled(page)
+        settled(page)
         res = page.evaluate('''async () => {
             const {pagesOf} = await window.importBundle('schedule_export.js');
             const {renderSchedulePrint} = await window.importBundle('schedule_print.js');
@@ -1732,10 +1753,10 @@ def test_footer_baseline_key_filters_per_page_and_keeps_marks_attached(browser, 
 
 
 def test_fit_width_never_falsely_warns_on_wide_people_export(browser, live_server, h):
-    checked_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/people/2026-10-04?edit=none')
     try:
-        navigate(page, 'schedule/people/2026-10-04?edit=none'); settled(page)
+        settled(page)
         dialog, preview = open_export(page)
         # Full month in People × Days is >2,000 px wide at zoom=1 and must scale down sharply under Fit width.
         dialog.get_by_label('Range', exact=True).select_option('month')
@@ -1759,11 +1780,10 @@ def test_fit_width_never_falsely_warns_on_wide_people_export(browser, live_serve
 
 
 def test_readability_floor_setting_horizontal_week_splitting_and_page_subtitles(browser, live_server, h):
-    checked_rota(h)
-    context, page = sign_in(browser, live_server, 'admin', {'width': 1440, 'height': 900})
+    _checked_rota(h)
+    context, page = sign_in(browser, live_server, 'admin', {'width': 1440, 'height': 900}, route='configuration/department')
     try:
         # 1. Department settings UI: edit Minimum print scale (%), save with audit reason, and Undo back to 80%.
-        navigate(page, 'configuration/department')
         scale_field = page.get_by_label('Minimum print scale (%)', exact=True)
         expect(scale_field).to_have_value('80')
         scale_field.fill('85')
@@ -1816,12 +1836,12 @@ def test_readability_floor_setting_horizontal_week_splitting_and_page_subtitles(
 
 
 def test_wall_sheet_preset_applies_a3_weekly_layout_and_preserves_what_range_and_format(browser, live_server, h):
-    checked_rota(h)
+    _checked_rota(h)
     h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': 'Wall check view',
         'definition': {'planner': {'mode': 'week', 'range': 'week', 'week_start': 0}}})
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, route='planner')
     try:
-        navigate(page, 'planner'); settled(page)
+        settled(page)
         dialog, _ = open_export(page)
         dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
         dialog.get_by_role('button', name=re.compile('^What:')).click()
@@ -1853,12 +1873,12 @@ def test_wall_sheet_preset_applies_a3_weekly_layout_and_preserves_what_range_and
 
 
 def test_making_images_progress_and_cancel_produces_zero_downloads(browser, live_server, h, tmp_path):
-    checked_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    _checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, route='schedule/week')
     downloads = []
     page.on('download', lambda d: downloads.append(d))
     try:
-        navigate(page, 'schedule/week'); settled(page)
+        settled(page)
         page.evaluate('''() => {
             window.__pngHold = [];
             const orig = HTMLCanvasElement.prototype.toBlob;

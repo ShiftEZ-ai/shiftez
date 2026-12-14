@@ -32,13 +32,22 @@ def submission_prerequisite(session_count):
 
 def fix_list_context(data):
     """Small presentation/source receipt; no second rule resolver or private absence text."""
-    from .conditions import active_rules, _requirements, PERSON_FIELDS
+    from .conditions import active_rules, _requirements, PERSON_FIELDS, reported_rule_id
     from packages.contracts.rule_catalogue import catalogue_entry, RULE_CATALOGUE_V2, entry_kinds
+    from packages.contracts.schemas import NEVER_OVERRIDDEN, safety_rule
+    from .rule_map import adjustable as rule_adjustable
     from .fix_list_facts import who_words, session_context
-    policies = {p['id']: p for p in data['policies']}
+    policies = {}
+    for p in data['policies']:
+        policies[p['id']] = p
+        sid = reported_rule_id(p)
+        existing = policies.get(sid)
+        if existing is None or (p.get('revision') or 0) > (existing.get('revision') or 0):
+            policies[sid] = p
     sources = {}
     for policy in active_rules(data['policies'], context=data):
-        original = policies.get(policy['id'], policy)
+        source_id = reported_rule_id(policy)
+        original = policies.get(source_id) or policies.get(policy['id'], policy)
         rule = original['definition']['rule']
         entry = catalogue_entry(rule['id'], rule.get('catalogue_version', 1)) if rule['kind'] == 'catalogue' else None
         line = policy.get('template_line') or {}
@@ -47,11 +56,48 @@ def fix_list_context(data):
         who = line.get('who') or {'match': 'all', 'conditions': [node for node in
             _requirements(policy['definition']['scope']) if 'conditions' in node or node['field'] in PERSON_FIELDS]}
         words = who_words(data, who) or (None, None)
-        sources[json.dumps([policy['id'], line.get('line'), line.get('slot')])] = {
+        source_kind = 'fact' if (policy.get('_fact_source') or original.get('_fact_source')) else 'policy'
+        is_safe = safety_rule(original['definition']) or policy['definition']['rule']['kind'] in NEVER_OVERRIDDEN
+        exception_allowed = bool(original['definition'].get(
+            'exception_allowed', policy['definition'].get('exception_allowed', False)))
+        has_per_person = bool(
+            original['definition'].get('listed_only')
+            or (original['definition'].get('per_person')
+                and (rule['kind'] == 'block_quota' or line.get('line') is not None))
+        )
+        can_adjust = False
+        unavailable_reason = None
+        if source_kind == 'fact':
+            unavailable_reason = "Personal scheduling facts cannot be adjusted per rota; propose a versioned change on the person's record instead."
+        elif is_safe:
+            unavailable_reason = 'Safety rules cannot be adjusted or relaxed for a rota.'
+        elif rule['kind'] == 'catalogue':
+            can_adjust = bool(line.get('id')) or rule_adjustable(rule)
+            if not can_adjust:
+                unavailable_reason = 'This rule has no single adjustable line for this rota; open the rule to propose a versioned change.'
+        elif has_per_person:
+            unavailable_reason = 'Combined rules with per-person lines cannot be adjusted as a whole for one person; propose a versioned rule change instead.'
+        elif rule_adjustable(rule):
+            can_adjust = True
+        else:
+            unavailable_reason = 'This rule does not allow per-rota adjustments; open the rule to propose a versioned change.'
+        person_id = policy.get('_fact_person_id') or original.get('_fact_person_id')
+        source_key = json.dumps([source_id, line.get('line'), line.get('slot')])
+        rev = max((r for r in (original.get('revision'), policy.get('revision')) if r is not None), default=None)
+        prev = sources.get(source_key)
+        if prev is not None and (prev.get('policy_revision') or 0) > (rev or 0):
+            continue
+        sources[source_key] = {
             'kind': policy['definition']['rule']['kind'], 'name': original['name'],
-            'line_id': line.get('id'), 'who': who, 'who_label': words[0], 'who_many': words[1],
+            'source_kind': source_kind, 'policy_revision': rev,
+            'line_id': line.get('id'), 'slot': line.get('slot'),
+            'comparison': policy['definition']['rule'].get('comparison'),
+            'who': who, 'who_label': words[0], 'who_many': words[1],
             'catalogue_id': entry['id'] if entry else None,
-            'template': entry['fix_template'] if entry else None}
+            'template': entry['fix_template'] if entry else None,
+            'adjustable': can_adjust, 'exception_allowed': exception_allowed,
+            **({'adjust_unavailable_reason': unavailable_reason} if unavailable_reason else {}),
+            **({'person_id': person_id} if person_id else {})}
     focus = set(data['focus_ids'])
     person_shifts = {}
     sessions = {}
@@ -195,18 +241,39 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             decision_parents[i] = decision_parents[decision_parents[i]]
             i = decision_parents[i]
         return i
-    signatures, linked = [], {}
+    signatures, linked, adjust_reasons = [], {}, []
+    _non_adjustable_codes = {
+        'QUOTA_PRORATION_UNRESOLVED', 'QUOTA_CONTEXT_MISSING', 'QUOTA_SCOPE_LIMIT',
+        'QUOTA_TIME_AMBIGUOUS', 'QUOTA_PRESENCE_INVALID', 'TARGET_OVERRIDE_STALE',
+    }
     for n, (identity, indices) in enumerate(candidates):
         family, level = identity[:2]
         safe = any(safety[i] for i in indices) if family != 'fairness' else False
         repairs = {hint.get('action') for i in indices for row in observations[i] for hint in row.get('fix_hints') or []}
+        cand_obs = [row for i in indices for row in observations[i]]
+        cand_sources = [source_for(row) for row in cand_obs if row.get('rule_id')]
+        adjust_reason = None
+        can_adjust_rota = level == 'must' and not safe and family != 'coverage' and not any(
+            row['code'] in _non_adjustable_codes for row in cand_obs)
+        if can_adjust_rota:
+            blocked_sources = [
+                src for src in cand_sources
+                if src.get('source_kind') == 'fact' or src.get('adjustable') is False
+            ]
+            if blocked_sources:
+                can_adjust_rota = False
+                adjust_reason = next(
+                    (src.get('adjust_unavailable_reason') for src in blocked_sources if src.get('adjust_unavailable_reason')),
+                    'This rule cannot be adjusted for a single rota; open its source to propose a versioned change.',
+                )
         action = (({'no_eligible_people': 'open_eligibility', 'empty_population': 'open_eligibility',
                     'person_unavailable': 'choose_cover'}.get(identity[2]) or
                    ('add_sessions' if 'add_sessions' in repairs else 'open_eligibility'
                     if identity[2] == 'capacity_short' else 'autoschedule_scoped')) if family == 'coverage' else
                   'rebalance' if family == 'fairness' else 'choose_cover' if family == 'leave_conflict' else 'add_sessions' if 'add_sessions' in repairs
                   else 'open_eligibility' if 'open_eligibility' in repairs
-                  else 'adjust_rota' if level == 'must' and not safe and family != 'coverage'
+                  else 'adjust_rota' if can_adjust_rota
+                  else 'open_line' if level == 'must' and not safe and family != 'coverage'
                   else 'autoschedule_scoped' if family == 'quota' else 'open_line')
         if family == 'structural_shortfall':
             action = 'open_line'
@@ -236,9 +303,13 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                 decision_parents[decision_root(n)] = decision_root(linked[key])
             linked[key] = n
         signatures.append(signature)
-    decisions = {}
+        adjust_reasons.append(adjust_reason)
+    decisions, decision_adjust_reasons = {}, {}
     for n, (_, indices) in enumerate(candidates):
-        decisions.setdefault(decision_root(n), []).extend(indices)
+        root_n = decision_root(n)
+        decisions.setdefault(root_n, []).extend(indices)
+        if adjust_reasons[n] and root_n not in decision_adjust_reasons:
+            decision_adjust_reasons[root_n] = adjust_reasons[n]
     groups = {((signatures[n][0] if signatures[n][0] != 'rules' else
                 'leave_conflict' if any(leave_classification(row) == DUTIES_DURING_APPROVED_LEAVE
                                         for i in indices for row in observations[i]) else
@@ -247,12 +318,12 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                signatures[n][5],
                # A rule-less decision is keyed by its codes (its linking tokens), so two never overwrite each other.
                tuple(sorted({row['rule_id'] for i in indices for row in observations[i] if row.get('rule_id')}
-                            or {findings[i]['code'] for i in indices})), signatures[n][6]): indices
+                            or {findings[i]['code'] for i in indices})), signatures[n][6]): (indices, decision_adjust_reasons.get(n))
               for n, indices in decisions.items()}
     accepted = {a['key']: a for a in accepted_issues if isinstance(a, dict)}
     assignment_limits = (check.get('fix_list_state') or {}).get('assignment_limits', {})
     causes = []
-    for identity, indices in groups.items():
+    for identity, (indices, adjust_unavailable_reason) in groups.items():
         family, level = identity[:2]
         keys = sorted({issue_key(findings[i]) for i in indices})
         evidence, lines, who, pids, sids, starts, ends, rule_names, templates = [], {}, {}, set(), set(), [], [], set(), []
@@ -284,11 +355,28 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                 if rid:
                     targets = detail.get('rule_lines') if observation['code'] == 'LEAD_COUNT_CONFLICT' else None
                     for target in targets or [{'policy_id': rid, 'line_index': line,
-                                               'line_id': source.get('line_id'), 'slot': slot}]:
+                                               'line_id': detail.get('line_id') or source.get('line_id'), 'slot': slot}]:
                         rule_id, number, bound = target['policy_id'], target['line_index'], target['slot']
-                        query = {'source': rule_id, **({'line': number} if number is not None else {})}
-                        lines[rule_id, str(number), bound] = {'rule_id': rule_id, 'line': number,
-                            'line_id': target['line_id'], 'slot': bound, 'href': '#rules?' + urlencode(query)}
+                        target_line_id = target.get('line_id')
+                        source_kind = source.get('source_kind') or detail.get('source_kind') or 'policy'
+                        person_ref = source.get('person_id') or (observation.get('person_id') if source_kind == 'fact' else None)
+                        query = {'source': rule_id,
+                                 **({'line_id': target_line_id} if target_line_id and (source_kind == 'fact' or number is None) else {}),
+                                 **({'line': number} if number is not None else {}),
+                                 **({'person': person_ref} if person_ref and source_kind == 'fact' else {})}
+                        lines[rule_id, str(number), bound] = {
+                            'rule_id': rule_id, 'line': number, 'line_id': target_line_id, 'slot': bound,
+                            'source_kind': source_kind,
+                            **({'policy_revision': source.get('policy_revision') or detail.get('policy_revision')}
+                               if (source.get('policy_revision') or detail.get('policy_revision')) is not None else {}),
+                            **({'comparison': source.get('comparison') or detail.get('comparison')}
+                               if (source.get('comparison') or detail.get('comparison')) is not None else {}),
+                            **({'catalogue_id': source.get('catalogue_id')} if source.get('catalogue_id') is not None else {}),
+                            **({'adjustable': source.get('adjustable')} if 'adjustable' in source else {}),
+                            **({'exception_allowed': source.get('exception_allowed')} if 'exception_allowed' in source else {}),
+                            **({'name': source.get('name')} if source.get('name') else {}),
+                            **({'person_id': person_ref} if person_ref else {}),
+                            'href': '#rules?' + urlencode(query)}
                 if observation.get('person_id'):
                     pids.add(observation['person_id'])
                 sids.update(detail.get('affected_shift_ids') or ([observation['shift_id']] if observation.get('shift_id') else []))
@@ -335,6 +423,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                     ratio = (f"{proration['configured_amount']:g} × {proration['working_days']}{day_unit} / "
                              f"{proration['full_working_days']} {full_unit}{horizon}, rounded up to {proration['amount']:g}. "
                              if proration['full_working_days'] else
+                             f"The window has no {full_unit}{horizon}; prorated to {proration['amount']:g}. "
+                             if proration['amount'] != proration['configured_amount'] else
                              f"The window has no {full_unit}; the configured amount of {proration['amount']:g} still applies. ")
                     explanation = (ratio +
                         f"The check covers {human_date_range(proration['starts_on'], proration['ends_on'])}, "
@@ -451,7 +541,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         # An impossible rule needs configuration repair; it is not simply an unfilled place.
         if impossible or extra_cover or companion:
             fact_sentence = None
-        fixes, eligible = ordered_fixes(action, scope, evidence, safety=identity[4], session_locks=session_locks)
+        fixes, eligible = ordered_fixes(action, scope, evidence, safety=identity[4], session_locks=session_locks,
+                                        adjust_unavailable_reason=adjust_unavailable_reason)
         fallback_sentence = sentence if family == 'leave_conflict' else template['sentence'].format(
             people_subject=people_subject, need=need, have=have, quota_phrase=quota_phrase,
             sessions_subject=sessions_subject, coverage_sentence=coverage_sentence)

@@ -1301,7 +1301,7 @@ export function adoptPopover(key: string, anchor: HTMLElement) {
 export function menuItem(label: string, name: IconName, action: () => unknown, attrs: Record<string, unknown> = {}, hint = '') {
   const {class:extra,...rest}=attrs;
   const b = el('button',{type:'button',role:'menuitem',...rest,class:`menu-item ${extra||''}`},icon(name),el('span',{},label),hint?el('span',{class:'hint'},hint):null);
-  b.addEventListener('click',()=>{try{const r=action();if(r instanceof Promise)r.catch(e=>{reportError(e);});}catch(e){reportError(e);}});
+  b.addEventListener('click',()=>{if(openPopover&&keptMenuPanels.has(openPopover.node)&&handOver(b))return;try{const r=action();if(r instanceof Promise)r.catch(e=>{reportError(e);});}catch(e){reportError(e);}});
   return b;
 }
 /** The shared reason for a control that cannot be used now. */
@@ -1365,19 +1365,29 @@ export function roleAction<T extends HTMLButtonElement>(b:T,may:boolean,stake:bo
 /** One menu item as data (menu() builds it with menuItem); `armed`: the same-button confirm. An element built by
  *  menuItem() may stand in for one when the caller updates it after opening (a count arriving later). */
 export type MenuItem={label:string;icon:IconName;run:()=>unknown;hint?:string;danger?:boolean;armed?:boolean;disabled?:boolean};
-export type MenuEntry=MenuItem|HTMLElement|'separator'|{group:string;items:MenuItem[]};
+export type MenuEntry=MenuItem|HTMLElement|'separator'|{group:string;items:(MenuItem|HTMLElement)[]};
 let childMenu:{node:HTMLElement;anchor:HTMLElement;close:(back:boolean)=>void}|null=null,openAtEnd=false;
-const menuSources=new WeakMap<Element,(anchor:HTMLElement)=>MenuEntry[]>();
+const menuSources=new WeakMap<Element,(anchor:HTMLElement,close:()=>void)=>MenuEntry[]>();
+const keptMenuPanels=new WeakSet<HTMLElement>();
+const menuRefreshes=new WeakMap<HTMLElement,()=>boolean>();
 /** The menus opened inside `host` (a list, a grid) that stay open across a redraw (menu()'s `keep`): `source` gives a
  *  menu button's items for its record as it is now, [] when it has none. The host on the page answers, so a kept menu
  *  never runs an item built from an earlier draw's record. */
-export function menuSource(host:Element,source:(anchor:HTMLElement)=>MenuEntry[]){menuSources.set(host,source);}
+export function menuSource(host:Element,source:(anchor:HTMLElement,close:()=>void)=>MenuEntry[]){menuSources.set(host,source);}
+/** Refreshes an open kept menu in place from its host's menuSource (or rehomes it first if its opener was replaced). */
+export function refreshMenu(host?:Element):boolean{
+  if(!openPopover)return false;
+  if(!openPopover.anchor.isConnected)return openPopover.rehome()&&(!host||host.contains(openPopover.anchor));
+  if(host&&!host.contains(openPopover.anchor))return false;
+  return menuRefreshes.get(openPopover.node)?.()??false;
+}
 /** An item of a kept popover (popover/menu `keep`) pressed in the instant between a redraw replacing its button and the
  *  hand-over: the hand-over happens now and the same item of the menu as it is now runs, or the menu closes. True when
  *  the press was handled so (the caller then runs nothing of its own, built from an earlier draw). */
 export function handOver(item:HTMLElement):boolean{
   const open=openPopover;if(!open?.node.contains(item)||alive(open.anchor))return false;
-  const again=open.rehome()?[...open.node.querySelectorAll<HTMLElement>('[role^=menuitem]')].find(b=>b.textContent===item.textContent):null;
+  const key=item.getAttribute('data-view-key');
+  const again=open.rehome()?[...open.node.querySelectorAll<HTMLElement>('[role^=menuitem]')].find(b=>key?b.getAttribute('data-view-key')===key:b.textContent===item.textContent):null;
   if(again&&again!==item)again.click();else open.close();return true;
 }
 /** After a kept menu's items were built again: the focus back on the item named `at` (the first one if it is gone). */
@@ -1394,33 +1404,38 @@ export function refocusItem(box:HTMLElement,at:string|null){
  *  the items its host gives for the record as it is now (menuSource) and the focus on the same item; it closes when
  *  nothing matches or the record has no actions left. */
 let menuSeq=0;
-export function menu(anchor:HTMLElement,label:string,items:MenuEntry[]|(()=>MenuEntry[]),o:{placement?:Placement;key?:string;head?:Child;keep?:string}={}):()=>void{
+export function menu(anchor:HTMLElement,label:string,items:MenuEntry[]|((close:()=>void)=>MenuEntry[]),o:{placement?:Placement;key?:string;head?:Child;keep?:string;cls?:string}={}):()=>void{
   opens(anchor,o.head?'dialog':'menu');
   const atEnd=openAtEnd;openAtEnd=false;
   const armPrefix=o.keep?`menu:${++menuSeq}\0`:'';
   let box:HTMLElement|null=null,shut=()=>{};
-  const keep=o.keep?()=>{
-    const next=document.querySelector<HTMLElement>(o.keep!)||pageBuilding?.querySelector<HTMLElement>(o.keep!)||null;let source:((anchor:HTMLElement)=>MenuEntry[])|undefined;
+  const refresh=(next:HTMLElement)=>{
+    let source:((anchor:HTMLElement,close:()=>void)=>MenuEntry[])|undefined;
     for(let n:Element|null=next;n&&!source;n=n.parentElement)source=menuSources.get(n);
-    const entries=next&&source?source(next):[];if(!box||!entries.length){if(armPrefix)disarmKey(armPrefix);return null;}
+    const entries=source?source(next,shut):[];if(!box||!entries.length){if(armPrefix)disarmKey(armPrefix);return false;}
     const active=document.activeElement instanceof HTMLElement&&box.contains(document.activeElement)?document.activeElement:null;
     const at=active?.textContent??null,wasArmed=!!active?.classList.contains('armed');
+    const viewKey=active?.closest<HTMLElement>('[data-view-key]')?.getAttribute('data-view-key')||null;
     // Detach old items before building replacements so armed() sees the armed item gone and draws its replacement armed.
     items=entries;box.replaceChildren();box.append(...list(shut));
     disarmKey(armPrefix,box);
     const armedItem=wasArmed?box.querySelector<HTMLElement>('[role^=menuitem].armed'):null;
-    if(armedItem)armedItem.focus();else refocusItem(box,at);
-    return next;
+    const keyed=viewKey?[...box.querySelectorAll<HTMLElement>('[data-view-key]')].find(b=>b.getAttribute('data-view-key')===viewKey&&!b.matches(':disabled,[aria-disabled=true]')):null;
+    if(armedItem)armedItem.focus();else if(keyed)keyed.focus();else refocusItem(box,at);
+    return true;
+  };
+  const keep=o.keep?()=>{
+    const next=document.querySelector<HTMLElement>(o.keep!)||pageBuilding?.querySelector<HTMLElement>(o.keep!)||null;
+    return next&&refresh(next)?next:null;
   }:undefined;
   const item=(x:MenuItem,close:()=>void,group='')=>{
     const m:HTMLElement=menuItem(x.label,x.icon,()=>{
-      if(keep&&handOver(m))return;
       close();return x.run();},{...(x.danger?{class:'danger'}:{}),...(x.disabled?{disabled:true}:{})},x.hint||'');
     return x.armed?armed(m,'Confirm?',undefined,armPrefix?`${armPrefix}${group}\0${x.label}`:undefined):m;};
   // A group is named in words above its items (role=group; the visible name is its accessible name).
-  const list=(close:()=>void)=>(typeof items==='function'?items():items).map(x=>
+  const list=(close:()=>void)=>(typeof items==='function'?items(close):items).map(x=>
     x==='separator'?el('hr',{class:'menu-sep'}):x instanceof HTMLElement?x
-    :'group' in x?el('div',{role:'group','aria-label':x.group,class:'menu-group'},el('div',{class:'menu-heading','aria-hidden':'true'},x.group),...x.items.map(i=>item(i,close,x.group)))
+    :'group' in x?el('div',{role:'group','aria-label':x.group,class:'menu-group'},el('div',{class:'menu-heading','aria-hidden':'true'},x.group),...x.items.map(i=>i instanceof HTMLElement?i:item(i,close,x.group)))
     :item(x,close));
   const last=(box:HTMLElement)=>{const all=[...box.querySelectorAll<HTMLElement>('[role^=menuitem]:not(:disabled)')];all[all.length-1]?.focus();};
   if(childMenu?.anchor===anchor){childMenu.close(true);return ()=>undefined;}
@@ -1428,14 +1443,20 @@ export function menu(anchor:HTMLElement,label:string,items:MenuEntry[]|(()=>Menu
   if(!parent){
     const close=popover(anchor,(panel,close)=>{
       shut=close;
-      if(o.head){panel.append(el('div',{class:'dt-pop-label'},o.head),box=el('div',{class:'menu-list',role:'menu','aria-label':label},...list(close)));return;}
-      // A plain action menu is the popup itself, not a dialog holding one.
-      panel.setAttribute('role','menu');panel.classList.add('menu-list');compositeKeys(panel);panel.append(...list(close));box=panel;},{label,placement:o.placement,key:o.key,keep});
+      if(o.head){panel.append(el('div',{class:'dt-pop-label'},o.head),box=el('div',{class:'menu-list',role:'menu','aria-label':label},...list(close)));}
+      else{
+        // A plain action menu is the popup itself, not a dialog holding one.
+        panel.setAttribute('role','menu');panel.classList.add('menu-list');compositeKeys(panel);panel.append(...list(close));box=panel;
+      }
+      if(o.cls)box.classList.add(...o.cls.split(' ').filter(Boolean));
+      if(keep){keptMenuPanels.add(panel);menuRefreshes.set(panel,()=>!!openPopover&&refresh(openPopover.anchor));}
+    },{label,placement:o.placement,key:o.key,keep});
     if(atEnd&&openPopover?.anchor===anchor)last(openPopover.node);
     return close||(()=>undefined);
   }
   childMenu?.close(false);
   const panel=el('div',{class:'popover menu-list',role:'menu','aria-label':label});
+  if(o.cls)panel.classList.add(...o.cls.split(' ').filter(Boolean));
   const close=(back:boolean)=>{if(childMenu?.node!==panel)return;childMenu=null;placer.dispose();panel.remove();anchor.setAttribute('aria-expanded','false');if(back)anchor.focus();};
   panel.append(...list(()=>close(false)));
   panel.addEventListener('keydown',e=>{if(e.key==='Tab'){e.preventDefault();close(true);}});
@@ -1612,10 +1633,13 @@ export function hoverCard(target:HTMLElement,build:()=>Node[],delay=280){
 const hoverRoots=new WeakMap<HTMLElement,(n:HTMLElement)=>HoverContent|null>();
 export function hoverWithin(root:HTMLElement,resolve:(n:HTMLElement)=>HoverContent|null){hoverRoots.set(root,resolve);}
 /** An expanded control, or a mark inside the open popover's control (a rule cell's strength badge under its editor),
- *  shows no help: help floating over that popover would also take its Esc (a redraw under a still pointer hovers it). */
-const shut=(n:HTMLElement)=>n.getAttribute('aria-expanded')==='true'||!!openPopover?.anchor.contains(n);
+ *  shows no help: help floating over that popover would also take its Esc (a redraw under a still pointer hovers it).
+ *  Inline group disclosures (.group-toggle) stay open by default and still show cut-label tips. */
+const shut=(n:HTMLElement)=>(n.getAttribute('aria-expanded')==='true'&&!n.classList.contains('group-toggle'))||!!openPopover?.anchor.contains(n);
 /** The shared classes that cut text with an ellipsis (app.css); hover shows what they cut. */
 export const CUT_TEXT='.truncate,.clamp-2';
+/** The element whose visibility or overflow decides whether a [data-ctip] control's label is cut. */
+const ctipLabel=(n:HTMLElement)=>n.querySelector<HTMLElement>('.label')||n.querySelector<HTMLElement>(CUT_TEXT)||n.firstElementChild||n;
 /** Nearest help wins: a mark inside a rich card's trigger explains the mark, never two overlapping tooltips. */
 function hoverContent(from:EventTarget|null):({target:HTMLElement}&HoverContent)|null{
   let resolve:((n:HTMLElement)=>HoverContent|null)|undefined;
@@ -1627,12 +1651,13 @@ function hoverContent(from:EventTarget|null):({target:HTMLElement}&HoverContent)
     let text=n.dataset.tip;
     if(!text&&n.dataset.ctip){
       // CSS is the source of whether a compact label is hidden. Truncated headings/vertical labels have no .label.
-      const label=n.querySelector<HTMLElement>('.label')||n.firstElementChild||n;
+      const label=ctipLabel(n);
       if(getComputedStyle(label).display==='none'||label.scrollWidth>label.clientWidth+1||label.scrollHeight>label.clientHeight+1)text=n.dataset.ctip;
     }
     // maintenance (WCAG 1.4.12, 1.4.13): every text cut by the shared truncation classes shows its full text here while it is
     // cut (text spacing, a narrow column), as a compact tip does; one with its own title or tip keeps that.
-    if(!text&&n.matches(CUT_TEXT)&&!n.title&&(n.scrollWidth>n.clientWidth+1||n.scrollHeight>n.clientHeight+1))text=n.textContent?.trim()||'';
+    const ctipOwner=n.parentElement?.closest<HTMLElement>('[data-ctip]');
+    if(!text&&n.matches(CUT_TEXT)&&!n.title&&!(ctipOwner&&ctipLabel(ctipOwner)===n)&&(n.scrollWidth>n.clientWidth+1||n.scrollHeight>n.clientHeight+1))text=n.textContent?.trim()||'';
     // Built when shown, from its source as it is then: a tip that went away meanwhile shows no box (never stale words).
     if(text){const target=n,cut=!n.dataset.tip&&!n.dataset.ctip;
       // A tip's " · " parts (a name and its rank) are isolated as on the page; a plain sentence stays one text.

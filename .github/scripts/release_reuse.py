@@ -208,7 +208,7 @@ def qualified_pr_run(run, repository, branch):
 
 
 def verify_candidate_run(run, *, repository, branch, push_sha, push_tree, push_base, push_plan,
-                         allowance_date, current_trusted_controls, current_workflow_controls,
+                         allowance_date, current_policy_controls, current_workflow_controls,
                          current_release_controls, inventory):
     run_id, pr_head_sha = qualified_pr_run(run, repository, branch)
     jobs = policy.decode(evidence.github_get(repository, f"runs/{run_id}/attempts/1/jobs?per_page=100"))
@@ -259,7 +259,7 @@ def verify_candidate_run(run, *, repository, branch, push_sha, push_tree, push_b
             or verdict.get("passed") is not True):
         raise ValueError("PR verdict evidence differs from the landed release tree, base or branch")
 
-    if (proof.get("trusted_controls_sha256") != current_trusted_controls
+    if (proof.get("trusted_controls_sha256") != current_policy_controls
             or proof.get("workflow_controls_sha256") != current_workflow_controls
             or proof.get("release_controls_sha256") != current_release_controls):
         raise ValueError("Trusted or release controls changed since the PR run")
@@ -305,7 +305,7 @@ def verify_candidate_run(run, *, repository, branch, push_sha, push_tree, push_b
         "reused_pr_head_sha": pr_head_sha,
         "reused_pr_sha": pr_sha,
         "reused_pr_plan_sha256": proof["plan_sha256"],
-        "trusted_controls_sha256": current_trusted_controls,
+        "trusted_controls_sha256": current_policy_controls,
         "workflow_controls_sha256": current_workflow_controls,
         "release_controls_sha256": current_release_controls,
     }
@@ -334,7 +334,7 @@ def verified_reports(push_plan, required_run=None):
             raise ValueError("Unexpected replica configuration for release push plan")
         allowance_date = push_plan["allowance_date"]
 
-        current_trusted_controls = controls_digest(revision("HEAD"))
+        current_policy_controls = controls_digest(revision("HEAD"))
         workflow_sha = ensure_object(os.environ.get("WORKFLOW_SHA") or os.environ["GITHUB_WORKFLOW_SHA"])
         current_workflow_controls = controls_digest(workflow_sha)
         base_controls = controls_digest(base)
@@ -352,7 +352,7 @@ def verified_reports(push_plan, required_run=None):
         push_base=base,
         push_plan=push_plan,
         allowance_date=allowance_date,
-        current_trusted_controls=current_trusted_controls,
+        current_policy_controls=current_policy_controls,
         current_workflow_controls=current_workflow_controls,
         current_release_controls=base_controls,
         inventory=inventory,

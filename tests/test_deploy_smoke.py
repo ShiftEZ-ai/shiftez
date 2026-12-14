@@ -6,7 +6,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import socket
 import threading
-import time
 from typing import Any, Callable
 
 import pytest
@@ -55,10 +54,8 @@ def _json_bytes(obj: Any) -> bytes:
     return json.dumps(obj).encode("utf-8")
 
 
-def _healthy_responder(release: str = "0.1.2+a1b2c3d", delay_seconds: float = 0.0):
+def _healthy_responder(release: str = "0.1.2+a1b2c3d"):
     def respond(path: str, _call_num: int) -> tuple[int, bytes, dict[str, str] | None]:
-        if delay_seconds > 0:
-            time.sleep(delay_seconds)
         if path == "/health/live":
             return 200, _json_bytes({"status": "alive", "version": "0.1.2", "release": release}), None
         if path in ("/health/ready", "/health/service"):
@@ -209,8 +206,11 @@ def test_retry_attempts_recovers_transient_failure(capsys):
     assert service_probe["ok"] is True
 
 
-def test_p95_latency_threshold_breach_requires_rollback(capsys):
-    with run_test_server(_healthy_responder(delay_seconds=0.04)) as base_url:
+def test_p95_latency_threshold_breach_requires_rollback(capsys, monkeypatch):
+    # Deterministic synthetic clock: each probe pair advances by 0.04s (40ms).
+    ticks = iter([0.04 * index for index in range(1, 100)])
+    monkeypatch.setattr(deploy_smoke.time, "perf_counter", lambda: next(ticks))
+    with run_test_server(_healthy_responder()) as base_url:
         exit_code = deploy_smoke.main(
             [
                 "--base-url",
@@ -226,7 +226,7 @@ def test_p95_latency_threshold_breach_requires_rollback(capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is False
     assert payload["rollback_required"] is True
-    assert payload["p95_ms"] > 10.0
+    assert payload["p95_ms"] == pytest.approx(40.0)
     assert any("p95_ms" in msg for msg in payload["failures"])
 
 

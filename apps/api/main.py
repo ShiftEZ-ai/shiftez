@@ -2413,16 +2413,26 @@ def create_app(settings: Settings | None = None, engine=None):
             overlap = schedule.flags(db, actor.department_id, rows)
             publications = {wid: pid for wid, pid in db.execute(select(m.Publication.workspace_id, m.Publication.id).where(
                 m.Publication.department_id == actor.department_id, m.Publication.workspace_id.in_([r.id for r in rows])))} if rows else {}
-            draft_ids = [r.id for r in rows if r.status == 'draft']
-            from .services.planning import delete_draft_refused_clause
-            delete_refused_ids = set(db.scalars(select(m.Workspace.id).where(
-                m.Workspace.department_id == actor.department_id,
-                m.Workspace.id.in_(draft_ids),
-                delete_draft_refused_clause(
+            from .services.planning import delete_draft_refused_clause, has_baseline_clause
+            row_ids = [r.id for r in rows]
+            draft_flags = {
+                wid: (bool(refused), bool(has_base))
+                for wid, refused, has_base in db.execute(select(
                     m.Workspace.id,
-                    archived=m.Workspace.archived_at.is_not(None),
-                    department_id=m.Workspace.department_id,
-                )))) if draft_ids else set()
+                    case(
+                        (m.Workspace.status == 'draft', delete_draft_refused_clause(
+                            m.Workspace.id,
+                            archived=m.Workspace.archived_at.is_not(None),
+                            department_id=m.Workspace.department_id,
+                        )),
+                        else_=False,
+                    ),
+                    has_baseline_clause(m.Workspace.id, m.Workspace.department_id),
+                ).where(
+                    m.Workspace.department_id == actor.department_id,
+                    m.Workspace.id.in_(row_ids),
+                ))
+            } if row_ids else {}
             forks = {row.workspace_id: row for row in db.scalars(select(m.WorkspaceForkBase).options(load_only(
                 m.WorkspaceForkBase.id, m.WorkspaceForkBase.workspace_id, m.WorkspaceForkBase.source_workspace_id,
                 m.WorkspaceForkBase.source_revision, m.WorkspaceForkBase.source_content_revision)).where(
@@ -2438,9 +2448,10 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.common import rota_names
             names = rota_names(db, actor.roles, actor.person_id, {r.id: r.name for r in rows})
             return {"workspaces": [{**record(r, exclude=("validation", "review_snapshot")), "name": names[r.id],
+                                    "has_baseline": draft_flags.get(r.id, (False, False))[1],
                                     "allowed_actions": allowed_actions(db, actor, r, historical=r.id in historical_ids,
                                                                         published=r.id in publications,
-                                                                        delete_refused=r.id in delete_refused_ids),
+                                                                        delete_refused=draft_flags.get(r.id, (False, False))[0]),
                                     **({'fork_base': {'id': forks[r.id].id, 'source_workspace_id': forks[r.id].source_workspace_id,
                                                        'source_revision': forks[r.id].source_revision,
                                                        'source_content_revision': forks[r.id].source_content_revision,

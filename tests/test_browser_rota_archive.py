@@ -157,12 +157,17 @@ def test_delete_draft_has_exactly_one_notification_with_undo_only_when_recoverab
     try:
         open_rota(page, w['id'])
         menu = rota_tools(page)
-        expect(menu.get_by_role('menuitem', name='Archive…', exact=True)).to_have_count(0)
-        menu.get_by_role('menuitem', name='Delete draft…', exact=True).click()
-        dialog = page.get_by_role('dialog', name=re.compile('^Delete draft · Unused draft'))
         if baseline:
+            expect(menu.get_by_role('menuitem', name='Delete draft…', exact=True)).to_have_count(0)
+            menu.get_by_role('menuitem', name='Archive…', exact=True).click()
+            dialog = page.get_by_role('dialog', name=re.compile('^Archive · Unused draft'))
+            expect(dialog.locator('button[type=submit]')).to_have_text('Archive')
             expect(dialog).not_to_contain_text('This can’t be undone.')
         else:
+            expect(menu.get_by_role('menuitem', name='Archive…', exact=True)).to_have_count(0)
+            menu.get_by_role('menuitem', name='Delete draft…', exact=True).click()
+            dialog = page.get_by_role('dialog', name=re.compile('^Delete draft · Unused draft'))
+            expect(dialog.locator('button[type=submit]')).to_have_text('Delete draft')
             expect(dialog).to_contain_text('This can’t be undone.')
         confirm(dialog)  # Both draft deletions arm; a draft's reason is optional.
         expect(dialog).to_be_hidden()
@@ -171,7 +176,7 @@ def test_delete_draft_has_exactly_one_notification_with_undo_only_when_recoverab
         expect(messages.get_by_role('alert')).to_have_count(0)
         toast = messages.get_by_role('status')
         expect(toast).to_be_visible()
-        expect(toast.get_by_text('Unused draft removed.' if baseline else 'Unused draft deleted.', exact=True)).to_be_visible()
+        expect(toast.get_by_text('Unused draft archived.' if baseline else 'Unused draft deleted.', exact=True)).to_be_visible()
         expect(toast.get_by_role('button', name='Undo', exact=True)).to_have_count(1 if baseline else 0)
         ids = {r['id'] for r in h.get('coordinator', '/api/workspaces?include_archived=true&limit=100')['workspaces']}
         assert (w['id'] in ids) is baseline
@@ -202,8 +207,8 @@ def test_a_refusal_shows_the_server_words(browser, live_server, h, status, code,
                 return route.fulfill(status=status, json={'error': {'code': code, 'message': words}})
             return route.continue_()
         page.route('**/api/commands', refuse)
-        rota_tools(page).get_by_role('menuitem', name='Delete draft…', exact=True).click()
-        dialog = page.get_by_role('dialog', name=re.compile('^Delete draft'))
+        rota_tools(page).get_by_role('menuitem', name='Archive…', exact=True).click()
+        dialog = page.get_by_role('dialog', name=re.compile('^Archive'))
         confirm(dialog)
         expect(dialog).to_contain_text(words)
         assert h.detail(w)['workspace']['id'] == w['id']
@@ -256,7 +261,7 @@ def test_the_rota_s_own_read_names_its_action_past_the_list_s_first_page(browser
             route.fulfill(response=response, json={**body, 'workspaces': rows})
         page.route(re.compile(r'/api/workspaces\?'), page_one)
         open_rota(page, w['id'])
-        expect(rota_tools(page).get_by_role('menuitem', name='Delete draft…', exact=True)).to_be_visible()
+        expect(rota_tools(page).get_by_role('menuitem', name='Archive…', exact=True)).to_be_visible()
     finally:
         context.close()
 

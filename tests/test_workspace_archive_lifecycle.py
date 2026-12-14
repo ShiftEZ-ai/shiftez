@@ -65,13 +65,19 @@ def test_archive_refuses_queued_or_running_jobs(h):
 
 def test_delete_draft_archives_baseline_backed_draft_and_keeps_audit(h):
     workspace = _make_status(h, "draft")
-    assert h.detail(workspace)["workspace"]["allowed_actions"] == ["workspace.archive", "workspace.delete_draft"]
+    detail = h.detail(workspace)["workspace"]
+    assert detail["allowed_actions"] == ["workspace.archive", "workspace.delete_draft"]
+    assert detail.get("baseline")
+    listed = next(row for row in h.get("coordinator", "/api/workspaces")["workspaces"] if row["id"] == workspace["id"])
+    assert listed["allowed_actions"] == ["workspace.archive", "workspace.delete_draft"]
+    assert listed["has_baseline"] is True
     with transaction(h.app.state.engine) as db:
         baseline_id = db.scalar(select(m.WorkspaceBaseline.id).where(
             m.WorkspaceBaseline.workspace_id == workspace["id"]))
     result = h.command("coordinator", "workspace.delete_draft", {"reason": "Remove untouched draft"},
                        workspace["id"], workspace["revision"])
     assert result["workspace"]["archived_at"] is not None
+    assert result["workspace"]["has_baseline"] is True
     assert result["workspace"]["allowed_actions"] == ["workspace.restore"]
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Workspace, workspace["id"]).archived_at is not None
@@ -132,12 +138,18 @@ def test_archived_legacy_draft_without_baseline_still_allows_permanent_delete(h)
     from tests.test_lifecycle_read_stamp import legacy_draft
 
     workspace = legacy_draft(h)
+    active_listed = next(row for row in h.get("coordinator", "/api/workspaces")["workspaces"]
+                         if row["id"] == workspace["id"])
+    assert active_listed["allowed_actions"] == ["workspace.archive", "workspace.delete_draft"]
+    assert active_listed["has_baseline"] is False
     archived = h.command("coordinator", "workspace.archive", {"reason": REASON},
                          workspace["id"], workspace["revision"])["workspace"]
+    assert archived["has_baseline"] is False
     path = f"/api/workspaces/{workspace['id']}"
     compact = h.get("coordinator", f"{path}?view=compact")["workspace"]
     listed = next(row for row in h.get("coordinator", "/api/workspaces?archived_only=true")["workspaces"]
                   if row["id"] == workspace["id"])
+    assert listed["has_baseline"] is False
     for payload in (archived, compact, h.get("coordinator", path)["workspace"], listed):
         assert payload["allowed_actions"] == ["workspace.restore", "workspace.delete_draft"]
     deleted = h.command("coordinator", "workspace.delete_draft", {"reason": "Remove unused legacy draft"},

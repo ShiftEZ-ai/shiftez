@@ -568,7 +568,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'workspace.archive':(_,x)=>({said:'Rota archived',undo:back('workspace.restore',{reason:'Undo archive'},x?.workspace)}),
   // A baseline-backed draft uses the delete command as a recoverable archive; legacy untouched drafts still have no reverse.
   'workspace.delete_draft':(_,x)=>deleteWasRecoverable(x)
-    ?{said:'Rota removed',undo:back('workspace.restore',{reason:'Undo removal'},x.workspace)}:{said:'Rota deleted',undo:[]},
+    ?{said:'Rota archived',undo:back('workspace.restore',{reason:'Undo archive'},x.workspace)}:{said:'Rota deleted',undo:[]},
   // Score check: a removed file and a discarded import keep their evidence; the server restores them.
   'score_import.remove_source':(p,x)=>({said:'File removed',undo:back('score_import.restore_source',{import_id:p.import_id,source_id:p.source_id},x)}),
   'score_import.discard':(p,x)=>({said:'Files discarded',undo:back('score_import.restore',{import_id:p.import_id},x)}),

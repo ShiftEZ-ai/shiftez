@@ -79,11 +79,15 @@ def _context_dependents(workspace_id, department_id=None):
     return exists(select(1).where(*clauses))
 
 
-def _has_baseline_clause(workspace_id, department_id=None):
+def has_baseline_clause(workspace_id, department_id=None):
     clauses = [m.WorkspaceBaseline.workspace_id == workspace_id]
     if department_id is not None:
         clauses.append(m.WorkspaceBaseline.department_id == department_id)
     return exists(select(1).where(*clauses))
+
+
+def _has_baseline(db, workspace):
+    return bool(db.scalar(select(has_baseline_clause(workspace.id, workspace.department_id))))
 
 
 def delete_draft_refused_clause(workspace_id, *, archived, department_id=None):
@@ -91,7 +95,7 @@ def delete_draft_refused_clause(workspace_id, *, archived, department_id=None):
     if department_id is not None:
         change_list_clauses.append(m.PublicationChangeList.department_id == department_id)
     return case(
-        (_has_baseline_clause(workspace_id, department_id), archived),
+        (has_baseline_clause(workspace_id, department_id), archived),
         else_=or_(
             exists(select(1).where(*change_list_clauses)),
             _context_dependents(workspace_id, department_id),
@@ -210,7 +214,7 @@ def archive(db, actor, command):
                 'DRAFT_DELETE_FORBIDDEN', 'This rota was submitted or published before; archive it instead', 409)
         # Draft baselines are immutable evidence. Keep a baseline-backed draft recoverable
         # instead of attempting the destructive path, which the baseline FK/guard rejects.
-        if db.scalar(select(_has_baseline_clause(workspace.id, workspace.department_id))):
+        if _has_baseline(db, workspace):
             require(workspace.archived_at is None, 'WORKFLOW_STATE',
                     'This draft is already archived; restore it before editing', 409)
             command = command.model_copy(update={'kind': 'workspace.archive'})
@@ -258,10 +262,12 @@ def archive(db, actor, command):
                 capture_draft_baseline(db, workspace, actor.identity_id,
                                        reason="Captured draft baseline when restoring draft")
         return {'workspace': {**record(workspace, exclude=('validation',)),
+                              'has_baseline': _has_baseline(db, workspace),
                               'allowed_actions': allowed_actions(db, actor, workspace)}}
 
     archive_workspace(db, actor, workspace, access, command.payload['reason'])
     return {'workspace': {**record(workspace, exclude=('validation',)),
+                          'has_baseline': _has_baseline(db, workspace),
                           'allowed_actions': allowed_actions(db, actor, workspace)}}
 
 
@@ -1597,6 +1603,7 @@ def set_context_draft(db, actor, command):
         workspace.revision += 1
         db.flush()
         return {'workspace': {**record(workspace, exclude=('validation',)),
+                              'has_baseline': _has_baseline(db, workspace),
                               'allowed_actions': allowed_actions(db, actor, workspace)}}
     require_open_draft(workspace)
     if value.context_draft_id:

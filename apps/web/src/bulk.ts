@@ -5,6 +5,7 @@ import {setTriState,triStateOf} from './check_tree.js';
 import {conditionBuilder,isTyped,type ConditionField} from './conditions.js';
 import {BULK_COLLECTIONS} from './generated.js';
 import type {Conditions} from './generated.js';
+import type {ContactTypeLabelSource} from './contacts.js';
 
 /** One bulk action on the selected records. `run` gets the ids and a callback that clears the selection once done.
  *  `primary`, `more` and `danger` place it in the selection bar (selection_bar.ts). */
@@ -54,6 +55,7 @@ export async function selectionIds(sel:SelectionValue,r?:Resolved):Promise<strin
  *  set once by app.ts, so these modules depend on no page. */
 export type BulkContext={conditionFields:(keys:string[])=>ConditionField[];choices:(field:FieldSpec,key:string,collection:string)=>Choice[]|undefined;
   permits:(...roles:string[])=>boolean;labelOf:(collection:string,id:string)=>string;open?:(collection:string,id:string)=>void;
+  /** The department's configured contact types, so bulk diffs label legacy contact fields consistently. */contactTypes?:()=>readonly ContactTypeLabelSource[];
   /** How many kept (staged) changes this person has, from the signed-in summary. */stagedCount?:()=>number;
   /** How many changes sent for independent review this person may review (someone else's), from the signed-in summary. */reviewCount?:()=>number;
   /** The signed-in identity (a kept change of one's own is resolved, another's is reviewed). */identity?:()=>string};

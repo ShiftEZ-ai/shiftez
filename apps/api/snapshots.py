@@ -593,6 +593,8 @@ def _baseline_hint(db, workspace):
 
 
 def _seed_baseline_hints(db, workspaces):
+    if not hasattr(db, 'scalar'):
+        return
     from .workspace_baselines import latest_many
 
     memo = db.info.setdefault('_baseline_hints', {})
@@ -683,8 +685,9 @@ def ordinary_draft_clause():
 
 
 def ordinary_draft(workspace):
-    return (workspace.status == 'draft' and workspace.archived_at is None
-            and not workspace.base_publication_id)
+    return (getattr(workspace, 'status', None) == 'draft'
+            and getattr(workspace, 'archived_at', None) is None
+            and not getattr(workspace, 'base_publication_id', None))
 
 
 def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, review=False):

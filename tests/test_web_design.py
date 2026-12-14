@@ -215,3 +215,26 @@ def test_rules_conflict_action_wraps_and_page_tabs_share_scroll_fade_cues():
     assert 'export function syncTabStripFade(' in dom
     assert "classList.toggle('fade-start'" not in person_profile
     assert "classList.toggle('fade-end'" not in person_profile
+
+
+def test_configuration_nav_reserves_footer_height_and_re_reveals_on_resize():
+    """Configuration nav reserves the desktop status-footer and topbar height from first paint, adds scroll padding and
+    bottom clearance for the active marker, drops trailing last-group margin, and observes nav size changes so active
+    sections stay fully inside the visible scrollport without a stale horizontal-only frame callback."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    app = (SRC / 'app.ts').read_text(encoding='utf-8')
+
+    nav_rule = re.search(r'\n\.config-nav\{([^}]+)\}', css)
+    assert nav_rule, 'missing desktop .config-nav rule'
+    body = nav_rule.group(1)
+    assert 'var(--topbar-height,var(--top-h))' in body, body
+    assert 'var(--status-footer-height,36px)' in body, body
+    assert 'var(--status-footer-height,0px)' not in body, body
+    assert 'scroll-padding:8px' in body, body
+    assert 'padding:2px 2px 6px' in body, body
+    assert '.config-group:last-child{margin-bottom:0}' in css
+
+    catalogue = app[app.index('async function renderCatalogue('):app.index('async function drawSection()')]
+    assert 'observeSize(nav,()=>revealConfigNav(nav))' in catalogue
+    assert 'nav.scrollLeft=a.offsetLeft' not in catalogue
+    assert "if(!changedPage&&main.querySelector('.config-nav'))captureConfigNavScroll(main);" in app

@@ -1706,6 +1706,23 @@ function setLeaveCheck(mySerial:number,check:(()=>boolean|string)|null){
 /** drawPage: draw `serial` is shown (`shown`: the guard it set, or none, takes over) or gave way (the page shown keeps the
  * guard it set last). Either way its held guard goes. */
 function drawnGuard(serial:number,shown:boolean){if(shown)leaveCheck=pendingLeave?.serial===serial?pendingLeave.check:null;pendingLeave=null;}
+/** What drawPage's catch branch does with the page already on screen when a draw fails:
+ *  - 'ignore': sessionChanged (account switch / left page) or outdated auto-reload — touch nothing.
+ *  - 'stale': unreachable (0 / 5xx) with a page already on screen — keep the page under the stale banner.
+ *  - 'keep-expired': 401 during a background redraw with unsaved edits — keep the page and guard intact underneath
+ *    the resume sign-in shade (ACCESS_REVOKED already bumped renderSerial via forgetSession; another account reloads).
+ *  - 'keep-notice': background redraw with unsaved edits or outdated-tab 'ask' — keep the page and its guard intact
+ *    and show the refusal or reload notice above it instead of wiping the form.
+ *  - 'replace': initial load, user navigation, or a clean page — show the failure/refusal page as usual. */
+function drawFailureAction(o:{waited:boolean;hasShown:boolean;unsaved:boolean;update:'reload'|'ask'|'none';
+  sessionEnded:boolean;unreachable:boolean;expired:boolean}):'ignore'|'stale'|'keep-expired'|'keep-notice'|'replace'{
+  if(o.sessionEnded)return 'ignore';
+  if(o.unreachable&&o.hasShown)return 'stale';
+  if(!o.waited&&o.hasShown&&o.expired&&o.unsaved)return 'keep-expired';
+  if(o.update==='reload')return 'ignore';
+  if(!o.waited&&o.hasShown&&(o.unsaved||o.update==='ask'))return 'keep-notice';
+  return 'replace';
+}
 // SW3-D-09: within Configuration the guard names the section you were going to ("Tags"), not the page you are on.
 const pageName=(target:string)=>{const [page,part]=target.replace(/^#/,'').split(/[?]/)[0].split('/');
   return page==='configuration'&&part?kindLabel(kindAt(part)):paths[page]?.title||'another page';};
@@ -2236,6 +2253,7 @@ async function drawPage(live=false,readsBefore?:number){
   // The same page already on screen: if this read fails at the server or the connection, it stays (with the stale banner).
   const shownBefore=!changedPage&&!keep&&document.querySelector('#main')?.getAttribute('data-loaded-view')===view&&document.querySelector('#main')?.getAttribute('data-loaded-tab')===(routeParts[0]||'')?[...document.querySelector('#main')!.childNodes]:[];
   const keptBanner=refreshFailed&&staleBanner&&shownBefore.includes(staleBanner.node)?staleBanner.node:null;
+  const keptFailed=shownBefore.find((n):n is HTMLElement=>n instanceof HTMLElement&&n.matches('.redraw-failed'))||null;
   const sk=keep||previous.length?null:pageSkeleton();
   // A redraw of the page on screen keeps its card while that page stays usable; the swap below brings it to the new copy.
   const waitDrafts=!keep&&!changedPage&&view==='schedule'?awaitPickerAdoption(PLANNER_DRAFTS):()=>{};
@@ -2268,7 +2286,23 @@ async function drawPage(live=false,readsBefore?:number){
   // the rebuilt page mounts), so a background redraw does not show the list at its top meanwhile.
   // Moving it also dropped the focus to the document (WCAG 2.4.3): its control keeps it while the page reads, so a key
   // pressed meanwhile (Tab, Alt M to the messages and back) starts from that control, not from the top of the page.
-  if(keep)main.removeAttribute('data-loaded-view');else{if(keptBanner)main.prepend(keptBanner);main.append(body);if(previous.length){body.append(...previous.filter(n=>n!==keptBanner));
+  const restoreFrame=()=>{if(!frameShown)return;
+    if(frameShown.title)document.querySelector('.topbar .page-title')?.replaceWith(frameShown.title);
+    document.querySelector('.topbar .page-actions')?.replaceChildren(...frameShown.actions);
+    document.querySelector('.app-footer .page-status')?.replaceChildren(...frameShown.status);};
+  const restoreShown=()=>{
+    restoreFrame();
+    if(!keep){
+      const focused=document.activeElement as HTMLElement|null;
+      const caret=focused instanceof HTMLInputElement||focused instanceof HTMLTextAreaElement?(()=>{try{return [focused.selectionStart,focused.selectionEnd] as const;}catch{return null;}})():null;
+      main.replaceChildren(...shownBefore.filter(n=>!(n instanceof Element&&(n.matches('.stale-banner')||n.matches('.redraw-failed')))));
+      staleShown(main).inert=false;
+      if(focused&&focused!==document.body&&focused.isConnected&&document.activeElement===document.body){focused.focus({preventScroll:true});if(caret&&caret[0]!==null&&caret[1]!==null&&(focused instanceof HTMLInputElement||focused instanceof HTMLTextAreaElement))try{focused.setSelectionRange(caret[0],caret[1]);}catch{/* a type without a caret */}}
+      restoreTableScroll(main);restoreRulesScroll(main);revealConfigNav(main,true);
+    }
+    main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');
+  };
+  if(keep)main.removeAttribute('data-loaded-view');else{if(keptBanner)main.prepend(keptBanner);if(keptFailed)main.prepend(keptFailed);main.append(body);if(previous.length){body.append(...previous.filter(n=>n!==keptBanner&&n!==keptFailed));
     if(active?.isConnected&&document.activeElement===document.body)active.focus({preventScroll:true});staleShown(body).inert=waited;restoreTableScroll(main);restoreRulesScroll(main);revealConfigNav(main,true);}else body.append(sk!);}
   // maintenance: a read meeting rules being rebuilt (api.ts projectionReady): the old content gives way to the page's skeleton.
   let waiting=sk;const updating=()=>{if(serial!==renderSerial||waiting||keep)return;waiting=pageSkeleton();body.inert=false;body.replaceChildren(waiting);};
@@ -2331,12 +2365,10 @@ async function drawPage(live=false,readsBefore?:number){
   if(serial===renderSerial&&frameShown&&(readerBusy()||savedMeanwhile)){
     if(quietRenderSerial===serial){quietRenderSerial=0;deferredPlannerBar=null;}
     if(savedMeanwhile)void refresh(true);
-    if(frameShown.title)document.querySelector('.topbar .page-title')?.replaceWith(frameShown.title);
-    document.querySelector('.topbar .page-actions')?.replaceChildren(...frameShown.actions);
-    document.querySelector('.app-footer .page-status')?.replaceChildren(...frameShown.status);
+    restoreFrame();
     drawnGuard(serial,false);
     main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');buildingPage(null);waitToolbar();waitDrafts();redrawOwed=refreshSkipped=true;return;}
-  if(serial===renderSerial){if(quietRenderSerial===serial)quietRenderSerial=0;renderedSerial=serial;drawnGuard(serial,true);pageFailed=false;renderedHash=location.hash;
+  if(serial===renderSerial){if(quietRenderSerial===serial)quietRenderSerial=0;renderedSerial=serial;drawnGuard(serial,true);pageFailed=false;keptFailed?.remove();renderedHash=location.hash;
       if(deferredPlannerBar?.serial===serial){const apply=deferredPlannerBar.apply;deferredPlannerBar=null;apply();}
       liftHeader(content);liftFooterStatus(content);
       // The jobs may have been read while this page was still being built (markProposal then saw the previous footer).
@@ -2392,17 +2424,36 @@ async function drawPage(live=false,readsBefore?:number){
     buildingPage(null);  // a failed build never stays the page being built (alive()); a superseded one was replaced by its successor's
     // An export draw fails its set with this read's words: never a copy of the page kept on screen, or of the failure note.
     drawFailure={what:failedPageName(),cause:e};
-    const unreachable=e instanceof ApiError&&(e.status===0||e.status>=500)&&!sessionChanged(e);
-    if(unreachable&&(keep&&main.querySelector('.planner-main:not([inert])')||shownBefore.length)){if(!keep){main.replaceChildren(...shownBefore.filter(n=>!(n instanceof Element&&n.matches('.stale-banner'))));staleShown(main).inert=false;restoreTableScroll(main);restoreRulesScroll(main);}
-      refreshFailed=true;main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');
-      showStale(true,e);orient();return;}
+    const hasShown=keep&&!!main.querySelector('.planner-main:not([inert])')||shownBefore.length>0;
+    const sessionEnded=sessionChanged(e);
+    const unreachable=!sessionEnded&&e instanceof ApiError&&(e.status===0||e.status>=500);
+    const expired=!sessionEnded&&e instanceof ApiError&&e.status===401;
+    const unsaved=unsavedNow()||!!document.querySelector('dialog[open]:not(.login-resume)');
+    const early=drawFailureAction({waited,hasShown,unsaved,update:'none',sessionEnded,unreachable,expired});
+    if(early==='ignore')return;
+    if(early==='stale'){restoreShown();refreshFailed=true;showStale(true,e);orient();return;}
+    if(early==='keep-expired'){restoreShown();redrawOwed=true;return;}
     // maintenance: this tab runs an older bundle than the server's: reload onto it once, or with something unsaved open
     // offer Reload to update (the update bar stays too). A connection failure is not the bundle's fault.
     const update=updateAfter(!(e instanceof ApiError&&e.status===0));
     if(update==='reload')return;
-    keptBanner?.remove();
-    pageFailed=true;leaveCheck=null;if(keep)main.replaceChildren(body);body.inert=false;const failed=readFailed(failedPageName(),e,update==='ask'?undefined:retryRefresh,undefined,view==='requests'?requestsWaiting():undefined);
-    if(update==='ask'&&!refused(e))failed.firstChild!.after(' ',button('Reload to update',()=>{if(!reloadFor(serverBuild))reloadToUpdate();},'primary small'));
+    const failedNotice=(retry?:()=>void)=>{
+      const failed=readFailed(failedPageName(),e,update==='ask'?undefined:retry,undefined,view==='requests'?requestsWaiting():undefined);
+      if(update==='ask'&&!refused(e))failed.firstChild!.after(' ',button('Reload to update',()=>{if(!reloadFor(serverBuild))reloadToUpdate();},'primary small'));
+      return failed;
+    };
+    if(drawFailureAction({waited,hasShown,unsaved,update,sessionEnded,unreachable,expired})==='keep-notice'){
+      restoreShown();
+      main.querySelector(':scope>.redraw-failed')?.remove();
+      const failed=failedNotice(()=>{if(leaving(()=>void retryRefresh(),failedPageName()))void retryRefresh();});
+      failed.classList.add('redraw-failed');
+      if(refused(e))failed.setAttribute('role','status');
+      main.prepend(failed);
+      redrawOwed=true;
+      return;
+    }
+    keptBanner?.remove();keptFailed?.remove();
+    pageFailed=true;leaveCheck=null;if(keep)main.replaceChildren(body);body.inert=false;const failed=failedNotice(retryRefresh);
     body.replaceChildren(failed,
     // A rota that fails to load must not trap the planner: every rota is one step away.
     view==='schedule'&&workspaceId?el('div',{class:'actions'},button('Show the schedule without this rota',()=>{workspaceId='';draftNone=true;void renderPage();},'secondary')):'');orient();}}

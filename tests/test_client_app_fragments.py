@@ -1236,3 +1236,231 @@ console.log(JSON.stringify({first: calls.slice(0, beforeStale), afterStale, afte
     ], got
     assert got['afterStale'] == [['wholeRota', 'r1', True, True], ['wholeRota', 'r1', True, True]], got
     assert got['afterFail'] == [['wholeRota', 'r1', True, True], ['wholeRota', 'r1', True, True]], got
+
+
+def test_refused_and_outdated_background_redraws_keep_an_unsaved_page(client_modules):
+    """Issue 3363: drawPage's catch branch must never wipe a guarded page with unsaved edits on a 4xx refusal, an
+    outdated-tab failure ('ask'), or a resumable 401 session expiry; clean pages, user navigation and sessionChanged
+    still follow their own paths."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    drawn = cut(source, r'\n(function drawnGuard\(serial, shown\) \{.*?\})\n')
+    draw_page = cut(source, r'\n(async function drawPage\(live = false, readsBefore\) \{.*?\n\})\n')
+    catch_block = cut(draw_page, r'\n(\s*catch \(e\) \{[\s\S]*\})\s*\}$')
+    action = cut(source, r'\n(function drawFailureAction\([^\n]*\) \{.*?\n\})\n')
+    restore_frame = cut(draw_page, r'\n(\s*const restoreFrame = \(\) => \{.*?\n\s*\};)\n')
+    restore_shown = cut(draw_page, r'\n(\s*const restoreShown = \(\) => \{.*?\n\s*\};)\n')
+    got = node(r"""
+class FakeEl {
+  constructor(tag='div'){this.tag=tag.toUpperCase();this.children=[];this.parentNode=null;this.className='';this.inert=false;this._attrs={};this._connected=false;}
+  focus(){document.activeElement=this;}
+  get isConnected(){let c=this;while(c){if(c._connected)return true;c=c.parentNode;}return false;}
+  get textContent(){return this.children.map(c=>typeof c==='string'?c:c.textContent||'').join('');}
+  get classList(){const s=this;return {add(...cs){s.className=[...new Set([...s.className.split(/\s+/).filter(Boolean),...cs])].join(' ');},contains(c){return s.className.split(/\s+/).includes(c);}};}
+  matches(sel){return sel.startsWith('.')&&this.className.split(/\s+/).includes(sel.slice(1));}
+  setAttribute(k,v){this._attrs[k]=String(v);}
+  getAttribute(k){return this._attrs[k]??null;}
+  querySelector(sel){
+    if(sel===':scope>.redraw-failed')return this.children.find(c=>c instanceof FakeEl&&c.matches('.redraw-failed'))||null;
+    if(sel==='.planner-main:not([inert])')return this.children.find(c=>c instanceof FakeEl&&c.matches('.planner-main')&&!c.inert)||null;
+    return null;
+  }
+  append(...nodes){for(const n of nodes){if(!n)continue;if(n instanceof FakeEl){n.remove();n.parentNode=this;}this.children.push(n);}}
+  prepend(...nodes){for(const n of [...nodes].reverse()){if(!n)continue;if(n instanceof FakeEl){n.remove();n.parentNode=this;}this.children.unshift(n);}}
+  replaceChildren(...nodes){for(const c of this.children)if(c instanceof FakeEl)c.parentNode=null;this.children=[];this.append(...nodes);}
+  replaceWith(next){if(!this.parentNode)return;const i=this.parentNode.children.indexOf(this);if(i>=0){if(next instanceof FakeEl){next.remove();next.parentNode=this.parentNode;}this.parentNode.children[i]=next;this.parentNode=null;}}
+  remove(){if(this.parentNode){this.parentNode.children=this.parentNode.children.filter(c=>c!==this);this.parentNode=null;}}
+  get firstChild(){return this.children[0]||null;}
+  after(...nodes){
+    if(!this.parentNode)return;
+    const i=this.parentNode.children.indexOf(this);
+    for(const [k,n] of nodes.entries()){
+      if(n instanceof FakeEl){n.remove();n.parentNode=this.parentNode;}
+      this.parentNode.children.splice(i+1+k,0,n);
+    }
+  }
+}
+globalThis.Element=FakeEl;
+globalThis.HTMLElement=FakeEl;
+globalThis.HTMLInputElement=class HTMLInputElement extends FakeEl{};
+globalThis.HTMLTextAreaElement=class HTMLTextAreaElement extends FakeEl{};
+const bodyRoot=new FakeEl('body');bodyRoot._connected=true;
+const topTitle=new FakeEl('div'),topActions=new FakeEl('div'),footStatus=new FakeEl('div');
+globalThis.document={body:bodyRoot,activeElement:bodyRoot,
+  querySelector:sel=>sel==='.topbar .page-title'?topTitle:sel==='.topbar .page-actions'?topActions:sel==='.app-footer .page-status'?footStatus:null};
+class ApiError extends Error{constructor(code,message,status){super(message);this.code=code;this.status=status;}}
+const sessionChanged=e=>e instanceof ApiError&&(e.code==='SESSION_CHANGED'||e.code==='PAGE_LEFT');
+const refused=e=>e instanceof ApiError&&e.status===403;
+const el=(tag,attrs,...kids)=>{const n=new FakeEl(tag);if(attrs?.class)n.className=attrs.class;n.append(...kids.filter(Boolean));return n;};
+const button=(label,onClick,cls)=>{const b=el('button',{class:cls||''},label);b.onClick=onClick;return b;};
+const readFailed=(name,e,retry)=>{
+  if(refused(e)){const n=el('div',{class:'notice info'},'Not available for your role.');n.setAttribute('role','note');return n;}
+  const n=el('div',{class:'notice error read-failed'},el('span',{},`Couldn’t load ${name}. ${e.message||''}`));
+  n.setAttribute('role','alert');
+  if(retry)n.firstChild.after(' ',button('Retry',retry,'secondary small'));
+  return n;
+};
+let leaveCheck=null,pendingLeave=null,renderSerial=1,quietRenderSerial=1,deferredPlannerBar=null;
+let drawFailure=null,refreshFailed=false,pageFailed=false,redrawOwed=false,workspaceId='',draftNone=false;
+let updateCalls=0,updateResult='none',staleCalls=[],orientCalls=0,leavingAllowed=true,leavingCalls=[],retryCalls=0,reloaded=0;
+const serverBuild='b2';
+const reloadFor=()=>{reloaded++;return true;};
+const reloadToUpdate=()=>{reloaded++;};
+const waitToolbar=()=>{},waitDrafts=()=>{},buildingPage=()=>{},failedPageName=()=>'Configuration';
+const requestsWaiting=()=>undefined,restoreTableScroll=()=>{},restoreRulesScroll=()=>{},revealConfigNav=()=>{};
+const staleShown=n=>n;
+const showStale=(on,e)=>staleCalls.push([on,e?.status??null]);
+const orient=()=>{orientCalls++;};
+const retryRefresh=()=>{retryCalls++;};
+const renderPage=()=>{};
+const leaving=(then,where)=>{leavingCalls.push(where);return leavingAllowed;};
+const updateAfter=failed=>{updateCalls++;return failed?updateResult:'none';};
+const dockDirty=()=>false,sheetStagedCount=()=>0;
+const unsavedNow=()=>!!leaveCheck?.()||dockDirty()||sheetStagedCount()>0;
+""" + drawn + "\n" + action + r"""
+function runCase({error, waited=false, hasShown=true, dirty=true, update='none', secondFail=false}){
+  const form=el('div',{class:'config-layout'},'form-content');
+  const main=new FakeEl('main');
+  const body=new FakeEl('div');
+  const shownBefore=hasShown?[form]:[];
+  const keptBanner=null,keptFailed=null,keep=false,view='configuration',routeParts=['department'],serial=1;
+  const savedTitle=el('div',{class:'page-title'},'Configuration');
+  const savedAction=el('button',{},'Save');
+  const savedStatus=el('span',{},'Department');
+  const frameShown=!waited&&hasShown?{title:savedTitle,actions:[savedAction],status:[savedStatus]}:null;
+  topActions.replaceChildren();footStatus.replaceChildren();
+  if(hasShown){body.append(form);main.append(body);}else main.append(body);
+  renderSerial=1;quietRenderSerial=1;deferredPlannerBar=null;
+  leaveCheck=dirty?()=>true:null;pendingLeave=null;
+  refreshFailed=false;pageFailed=false;redrawOwed=false;
+  updateCalls=0;updateResult=update;staleCalls=[];orientCalls=0;leavingAllowed=false;leavingCalls=[];retryCalls=0;reloaded=0;
+  """ + restore_frame + "\n" + restore_shown + r"""
+  const runOnce=(err)=>{
+    try{throw err;}
+    """ + catch_block + r"""
+  };
+  runOnce(error);
+  if(secondFail){
+    const shownBefore2=[...main.children];
+    shownBefore.splice(0,shownBefore.length,...shownBefore2);
+    runOnce(error);
+  }
+  const notices=main.children.filter(c=>c instanceof FakeEl&&c.matches('.redraw-failed'));
+  const noticeText=notices.map(n=>n.textContent);
+  const noticeRoles=notices.map(n=>n.getAttribute('role'));
+  const noticeButtonNodes=notices.flatMap(n=>n.children.filter(c=>c instanceof FakeEl&&c.tag==='BUTTON'));
+  const noticeButtons=noticeButtonNodes.map(b=>b.textContent);
+  // Clicking Retry on a kept unsaved form asks the leave guard first instead of discarding edits.
+  const retryBtn=noticeButtonNodes.find(b=>b.textContent==='Retry');
+  if(retryBtn)retryBtn.onClick();
+  return {
+    formKept: main.children.includes(form),
+    bodyWiped: !main.children.includes(form) && body.children.length>0,
+    guardKept: leaveCheck!==null,
+    pageFailed,
+    refreshFailed,
+    redrawOwed,
+    loadedView: main.getAttribute('data-loaded-view'),
+    loadedTab: main.getAttribute('data-loaded-tab'),
+    noticeCount: notices.length,
+    noticeText,
+    noticeRoles,
+    noticeButtons,
+    leavingCalls,
+    retryCalls,
+    updateCalls,
+    staleCalls,
+    frameRestored: topActions.children.includes(savedAction) && footStatus.children.includes(savedStatus),
+  };
+}
+const out={
+  refusedUnsaved: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:true}),
+  refusedUnsavedTwice: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:true, secondFail:true}),
+  notFoundUnsaved: runCase({error:new ApiError('NOT_FOUND','Record gone.',404), waited:false, hasShown:true, dirty:true}),
+  outdatedUnsaved: runCase({error:new TypeError('Unexpected shape'), waited:false, hasShown:true, dirty:true, update:'ask'}),
+  refusedClean: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:false}),
+  refusedNav: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:true, hasShown:false, dirty:false}),
+  expiredUnsaved: runCase({error:new ApiError('SESSION_EXPIRED','Session expired.',401), waited:false, hasShown:true, dirty:true}),
+  sessionChangedCase: runCase({error:new ApiError('SESSION_CHANGED','Account changed.',0), waited:false, hasShown:true, dirty:true}),
+  serverError: runCase({error:new ApiError('SERVER_ERROR','Service had a problem.',500), waited:false, hasShown:true, dirty:true}),
+};
+console.log(JSON.stringify(out));""")
+    # 1. Background 403 refusal with unsaved form: keeps form, guard, frame, shows refusal notice (no duplicate on repeat).
+    r = got['refusedUnsaved']
+    assert r['formKept'] and r['guardKept'] and not r['pageFailed'] and r['redrawOwed']
+    assert r['loadedView'] == 'configuration' and r['loadedTab'] == 'department'
+    assert r['frameRestored']
+    assert r['noticeCount'] == 1 and r['noticeText'] == ['Not available for your role.']
+    assert r['noticeRoles'] == ['status'] and r['noticeButtons'] == []
+
+    r2 = got['refusedUnsavedTwice']
+    assert r2['formKept'] and r2['guardKept'] and r2['noticeCount'] == 1
+
+    # 2. Other 4xx refusal (404) with unsaved form: keeps form & guard, shows notice with guarded Retry.
+    nf = got['notFoundUnsaved']
+    assert nf['formKept'] and nf['guardKept'] and not nf['pageFailed']
+    assert nf['noticeCount'] == 1 and 'Couldn’t load Configuration.' in nf['noticeText'][0]
+    assert nf['noticeButtons'] == ['Retry']
+    assert nf['leavingCalls'] == ['Configuration'] and nf['retryCalls'] == 0
+
+    # 3. Outdated tab ('ask') with unsaved form: keeps form & guard, shows notice with Reload to update.
+    od = got['outdatedUnsaved']
+    assert od['formKept'] and od['guardKept'] and not od['pageFailed']
+    assert od['noticeCount'] == 1 and od['noticeButtons'] == ['Reload to update']
+
+    # 4. Clean page or user navigation: still shows normal refusal page and clears guard.
+    assert not got['refusedClean']['formKept'] and got['refusedClean']['pageFailed'] and not got['refusedClean']['guardKept']
+    assert not got['refusedNav']['formKept'] and got['refusedNav']['pageFailed'] and not got['refusedNav']['guardKept']
+
+    # 5. Session expiry (401) during background redraw with unsaved edits: keeps form/guard underneath resume shade, no extra notice or update check.
+    ex = got['expiredUnsaved']
+    assert ex['formKept'] and ex['guardKept'] and not ex['pageFailed']
+    assert ex['noticeCount'] == 0 and ex['updateCalls'] == 0 and ex['redrawOwed']
+
+    # 6. sessionChanged: ignored cleanly (never marks pageFailed or shows notices or calls updateAfter).
+    sc = got['sessionChangedCase']
+    assert not sc['pageFailed'] and sc['noticeCount'] == 0 and sc['updateCalls'] == 0
+
+    # 7. Server error (500): keeps form under stale banner as before.
+    se = got['serverError']
+    assert se['formKept'] and se['guardKept'] and se['refreshFailed'] and se['staleCalls'] == [[True, 500]]
+
+
+def test_draw_failure_action_decision_matrix(client_modules):
+    """drawFailureAction classifies every drawPage catch outcome without conflating refusals, outdated tabs, session
+    expiry and session changes."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    helper = cut(source, r'\n(function drawFailureAction\([^\n]*\) \{.*?\n\})\n')
+    got = node(helper + r"""
+const base={waited:false,hasShown:true,unsaved:false,update:'none',sessionEnded:false,unreachable:false,expired:false};
+console.log(JSON.stringify({
+  sessionEnded: drawFailureAction({...base, sessionEnded:true, unsaved:true}),
+  unreachableShown: drawFailureAction({...base, unreachable:true, hasShown:true}),
+  unreachableNoShown: drawFailureAction({...base, unreachable:true, hasShown:false}),
+  expiredUnsavedBg: drawFailureAction({...base, expired:true, unsaved:true}),
+  expiredCleanBg: drawFailureAction({...base, expired:true, unsaved:false}),
+  expiredNav: drawFailureAction({...base, expired:true, waited:true, unsaved:true}),
+  reloadClean: drawFailureAction({...base, update:'reload', unsaved:false}),
+  askUnsavedBg: drawFailureAction({...base, update:'ask', unsaved:true}),
+  askDialogBg: drawFailureAction({...base, update:'ask', unsaved:false}),
+  askNav: drawFailureAction({...base, update:'ask', waited:true, unsaved:true}),
+  refusedUnsavedBg: drawFailureAction({...base, unsaved:true}),
+  refusedCleanBg: drawFailureAction({...base, unsaved:false}),
+  refusedNav: drawFailureAction({...base, waited:true, unsaved:true}),
+  refusedNoShown: drawFailureAction({...base, hasShown:false, unsaved:true}),
+}));""")
+    assert got == {
+        'sessionEnded': 'ignore',
+        'unreachableShown': 'stale',
+        'unreachableNoShown': 'replace',
+        'expiredUnsavedBg': 'keep-expired',
+        'expiredCleanBg': 'replace',
+        'expiredNav': 'replace',
+        'reloadClean': 'ignore',
+        'askUnsavedBg': 'keep-notice',
+        'askDialogBg': 'keep-notice',
+        'askNav': 'replace',
+        'refusedUnsavedBg': 'keep-notice',
+        'refusedCleanBg': 'replace',
+        'refusedNav': 'replace',
+        'refusedNoShown': 'replace',
+    }, got

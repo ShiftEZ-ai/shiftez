@@ -420,7 +420,7 @@ function prepareForm(ctx:Context,row:Row){
   },'Prepare draft amendment');
 }
 
-export type SwapHistoryEvent={action:string;actor?:string|null};
+export type SwapHistoryEvent={action:string;actor?:string|null;actor_person_id?:string|null};
 /** Who declined a swap when the invited colleague closed it instead of the proposer withdrawing it.
  *  Checks server-projected fields when present, else the swap's own history from GET /api/requests/all?id=
  *  where the closing swap.withdraw actor differs from the swap.offered actor. Null on self-withdrawal. */

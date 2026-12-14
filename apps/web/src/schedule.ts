@@ -190,14 +190,14 @@ export function periodLabel(view:SchedRange,p:Period){
 /** The one "nothing here" of every Schedule view (frontend audit S-01), the same card and next step everywhere: hidden
  *  by the filters → Show all; only your own duties shown → "You have no duties" (Show everyone where the reader may see
  *  them); a draft open → Add session; no draft → New rota (for someone who makes rotas), else simply nothing published. */
-type EmptyOptions={filtered:boolean;hooks?:Pick<WeekHooks,'create'|'onCreate'|'onShowAll'|'unlinked'|'mine'|'onShowEveryone'|'nextDuty'>;create?:boolean;published?:boolean};
+type EmptyOptions={filtered:boolean;hooks?:Pick<WeekHooks,'create'|'onCreate'|'onAddRecurring'|'onShowAll'|'unlinked'|'mine'|'onShowEveryone'|'nextDuty'>;create?:boolean;published?:boolean};
 /** Which "nothing here" a Schedule view shows and its words: the one source for scheduleEmpty and the List table's card. */
 export function scheduleEmptyWords(unit:string,o:EmptyOptions):{kind:'filtered'|'mine'|'create'|'unlinked'|'none';title:string;line:string}{
   const where=rangeWords(unit).where,h=o.hooks;
   if(o.filtered)return {kind:'filtered',title:'Hidden by filters',line:`Sessions ${where} do not match the filters or search.`};
   // maintenance: a view of your own duties says that, never "Nothing published" (the rota may be published without you on it).
   if(h?.mine)return {kind:'mine',title:`You have no duties ${where}`,line:''};
-  if(h?.create&&(o.create??true))return {kind:'create',title:`No sessions ${where}`,line:''};
+  if(h?.create&&(o.create??true))return {kind:'create',title:`No sessions ${where}`,line:h.onAddRecurring?'Add sessions one at a time or from recurring sessions.':''};
   if(h?.unlinked)return {kind:'unlinked',title:UNLINKED_STAFF.title,line:UNLINKED_STAFF.text};
   // A draft read by someone who does not edit it (an auditor) simply has no sessions here.
   return {kind:'none',title:o.published?`Nothing published ${where}`:`No sessions ${where}`,line:''};
@@ -210,7 +210,9 @@ export function scheduleEmpty(unit:string,o:EmptyOptions):HTMLElement{
       // The next personal duty is still useful when the reader can browse this period.
       void h?.nextDuty?.().then(n=>{if(n)node.append(button(n.label,n.go,'secondary'));},()=>undefined);
       return node;}
-    case 'create':return empty(w.title,w.line,h?.onCreate?withIcon(button(h.create!,h.onCreate,'primary'),'plus'):null,'plus');
+    case 'create':{const node=empty(w.title,w.line,h?.onCreate?withIcon(button(h.create!,h.onCreate,'primary'),'plus'):null,'plus');
+      if(h?.onAddRecurring)node.append(withIcon(button('Add recurring sessions',h.onAddRecurring,'secondary'),'calendar'));
+      return node;}
     case 'unlinked':return empty(w.title,w.line,null,'lock');
     default:return empty(w.title,w.line,null,'calendar');
   }

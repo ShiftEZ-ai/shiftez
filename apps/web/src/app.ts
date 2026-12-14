@@ -53,7 +53,7 @@ import {clashNote,cancelButtons,setClashRecheck,type Clash} from './double_booki
 import {personPill} from './person_pill.js';
 import {dutyColour,teamLayout,openSession,coverOf,sessionSummary,assignCandidate,inlineFill,removeAssignment,toggleHelp,helpOpen,closeWeekPanel,stopAsking,queueFill,type FillIssue,weekView,collapsed,shownGroups,SESSION_GROUPS,isSessionGroup,weekLayoutNow,plannerPanels,resolveQueue,startResolve,plannerSessions,type WeekHooks,type MenuTarget,type MenuEntry} from './planner_week.js';
 import {propertiesOf,setDepartmentProperties,itemParts,itemHead,sessionCode,shiftPlace,ITEM_DRAWS,type ItemSurface} from './schedule_item.js';
-import {setupGuidePage,setupSteps,dataHealth,missingSetup,stepDone,setupCounts,type RankCodeClash} from './setup_guide.js';
+import {setupGuidePage,setupSteps,dataHealth,attachEmptySetup,missingSetup,pickerEmpty,stepDone,setupCounts,type RankCodeClash} from './setup_guide.js';
 /** SW3-D-11: the last read outcome of ranks sharing a short code (Data health and its nav count). */
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
@@ -115,7 +115,7 @@ import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatche
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
 import type {CalendarFeedChangeInput,CalendarFeedSettingsInput,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
-import {personLabel,personLink,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf,groupExportLabel} from './person_label.js';
+import {personLabel,personLink,personRef,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf,groupExportLabel} from './person_label.js';
 import {personCard} from './person_card.js';
 import {CONTACT_KINDS,contactAudience,contactTypeLabel,legacyContactLabel} from './contacts.js';
 import {viewSettings,segment,labelBody,type ViewSettingsSpec} from './view_settings.js';
@@ -4011,7 +4011,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     onPanelChange:id=>{if(routeShift||routeQuery.get('panel')!=='session'||routeQuery.get('edit')!==w!.id)return;
       if(id)routeQuery.set('shift',id);else{routeQuery.delete('shift');routeQuery.delete('panel');}writeRoute();},
     menu:reading||w?.archived_at?undefined:t=>t.shift?.context?[]:plannerShortcuts(heldDraft(draftData),t,draft),onTable:p=>{listParts=p;},exchange:editing?a=>swapDialog(heldDraft(draftData),a):undefined,
-    create:editing?'Add session':undefined,onCreate:editing?()=>shiftForm(ctx(),draftData,undefined,shownDay(draftData)):undefined,onShowAll:()=>showAllSessions(),...mine,
+    create:editing?'Add session':undefined,onCreate:editing?()=>shiftForm(ctx(),draftData,undefined,shownDay(draftData)):undefined,
+    onAddRecurring:editing&&!sessionsHeld(draftData)?withDraft(seriesMaterialise):undefined,onShowAll:()=>showAllSessions(),...mine,
     // The session panel's footer (S-09): Edit session first, then ⋯ (close or reopen, cover, staffing).
     sessionActions:s=>editing&&!s.locked?{edit:()=>shiftForm(ctx(),draftData,s),
       more:[{label:s.cancelled?'Reopen session':'Close session',icon:'close' as IconName,run:()=>sessionsHeld(draftData)?notify(onlyRotaCoordinator('close'),'info'):bulkImpactDialog(ctx(),draftData,[s.id],s.cancelled?'reopen':'cancel',()=>{})},
@@ -6234,10 +6235,17 @@ function swapDialog(data:WorkspaceData,firstId='',secondId=''){
 /** `chosen`: the recurring session to start from (a breach's fix, or one just created for it). */
 function seriesMaterialise(data:WorkspaceData,chosen=''){
   formDialog('Add recurring sessions','Adds their sessions to this draft. If one has changed, use Update recurring sessions instead, so nothing is added twice.',form=>{
-    const options=choices(rows('recurring_series').filter(r=>r.active&&r.starts_on<data.workspace.ends_on&&(!r.ends_on||r.ends_on>data.workspace.starts_on)));
+    const active=rows('recurring_series').filter(r=>r.active);
+    const options=choices(active.filter(r=>r.starts_on<data.workspace.ends_on&&(!r.ends_on||r.ends_on>data.workspace.starts_on)));
+    const emptyGuide=()=>!active.length?pickerEmpty(ctx(),'recurring_series')
+      :!options.length?pickerEmpty(ctx(),'recurring_series',{always:true,lead:'No active recurring sessions cover these dates.',actionLabel:'Open Recurring sessions'}):null;
     // One field for one or several (the shared multiple-choice picker, with search and Select all).
-    const patterns=multiPick('Recurring sessions',options,chosen?[chosen]:options.length===1?[options[0].value]:[],undefined,'Choose recurring sessions');
-    form.append(el('div',{class:'pick-field span-2'},el('span',{class:'pick-label'},'Recurring sessions'),patterns.wrap));
+    const patterns=multiPick('Recurring sessions',options,chosen?[chosen]:options.length===1?[options[0].value]:[],undefined,'Choose recurring sessions',false,undefined,undefined,emptyGuide);
+    const fieldWrap=el('div',{class:'pick-field span-2'},el('span',{class:'pick-label'},'Recurring sessions'),patterns.wrap);
+    if(!active.length){const missing=missingSetup(ctx(),'recurring_series');if(missing)fieldWrap.append(missing);}
+    else if(!options.length){const outside=pickerEmpty(ctx(),'recurring_series',{always:true,lead:'No active recurring sessions cover these dates.',actionLabel:'Open Recurring sessions'});
+      if(outside){outside.className='hint missing-setup';outside.setAttribute('role','status');fieldWrap.append(outside);}}
+    form.append(fieldWrap);
     const save=draftImpact(form,ctx(),()=>{
       if(!patterns.values().length)throw new Error('Choose at least one recurring session.');
       return {kind:'series.expand',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,series_ids:patterns.values()}};
@@ -6248,6 +6256,7 @@ function seriesMaterialise(data:WorkspaceData,chosen=''){
 function seriesFollowing(data:WorkspaceData){
   formDialog('Update recurring sessions','Only this draft changes, from the date you choose: matching dates are updated in place and dates no longer in the series are removed. Earlier dates, published rotas and locked sessions stay as they are.',form=>{
     const series=select('Recurring session',choices(rows('recurring_series'))),from=field('From','date',data.workspace.starts_on,{required:true,min:data.workspace.starts_on,max:data.workspace.ends_on});
+    attachEmptySetup(ctx(),series,'recurring_series');
     const people=select('Assigned people',[{value:'preserve_offsets',label:'Keep the people already assigned'},{value:'clear',label:'Remove the people from the updated sessions'}],'preserve_offsets');
     const replace=check('I reviewed replacing manual changes, closed sessions and assigned people',false),reason=area('Change reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
     people.wrap.classList.add('span-2');// How dates and people carry over is explanation, not a warning: contextual help on the From field (S-13).
@@ -9840,7 +9849,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   const syncValidate=()=>disabledWhy(validate,!editable?TERMS.cannotChangeRota:active?TERMS.runGoing:'');
   // Nothing to fill: Run stays disabled, and this says why with the way forward, before anyone presses it.
   const nothing=editable&&!live.some(s=>!s.locked)?el('p',{class:'auto-stale',role:'status'},icon('alert'),live.length?'Every session is locked, so there is nothing to fill. Unlock sessions on the schedule to fill them.':'This draft has no sessions yet. ',
-    live.length?'':button('Add session',()=>shiftForm(ctx(),data),'link-button')):'';
+    ...(live.length?[]:[button('Add session',()=>shiftForm(ctx(),data),'link-button'),...(!sessionsHeld(data)?[' or ',button('Add recurring sessions',()=>seriesMaterialise(data),'link-button')]:[])])):'';
   // The rules this run follows open beside the Schedule (Rules for this rota), not on another page that loses the run (G-05).
   // The basic scheduler weighs only mandatory rules: what it leaves out is said before the run, not only in its result (RUL-E05).
   const NOT_WEIGHED:Record<string,string>={wishes:'dated wishes',work_patterns:'work patterns',fairness_targets:'fairness targets',advisory_limits:'advisory limits'};
@@ -11018,7 +11027,7 @@ function auditFeed(events:Row[]):DocumentFragment{
   const entries=runs.map(({e,n,last})=>{
     const {verb,what,chip,colour}=auditWords(e.action,n,e);
     const time=n>1&&formatTime(last.created_at,zone())!==formatTime(e.created_at,zone())?`${formatTime(last.created_at,zone())}–${formatTime(e.created_at,zone())}`:formatTime(e.created_at,zone());
-    const who=e.actor_display_name||'Account not available';
+    const who=e.actor_person_id?personName(e.actor_person_id,e.actor_display_name):(e.actor_display_name||'Account not available');
     const summary=`${who} ${verb} ${what}${verb==='submitted'?' for review':''}`;
     return {e,n,last,verb,what,chip,colour,time,who,baseLabel:`Copy reference for ${time} change, ${summary}`};
   });
@@ -11043,8 +11052,9 @@ function auditFeed(events:Row[]):DocumentFragment{
     const said=e.reason&&e.reason!==e.action&&!verb.startsWith(String(e.reason).toLowerCase())?e.reason:'';
     const allowances=(e.detail?.leave_allowance_changes||[]) as {leave_type_name:string|null;effective_year_start:string|null;before_days:number|null;after_days:number|null}[];
     const days=(value:number|null)=>value===null?'No allowance':plural(value,'calendar day');
+    const whoNode=e.actor_person_id?personRef(e.actor_person_id,e.actor_display_name,navigate,{strong:true,missing:'Account not available'}):el('strong',{},who);
     out.append(el('div',{class:'audit-row'},el('span',{class:'audit-time mono'},time),el('span',{class:`role-chip duty-${colour}`,title:chip},el('span',{class:'chip-text'},chip)),
-      el('div',{class:'audit-text'},el('span',{},el('strong',{},who),` ${verb}${what?` ${what===e.target_label?isolate(what):what}`:''}${verb==='submitted'?' for review':''}`,selfApproved(e)?badge('Self-approved','warn','audit-self',{tip:'Their own work, allowed by a self-approval permission'}):''),said?el('small',{title:said},'“'+said+'”'):null,
+      el('div',{class:'audit-text'},el('span',{},whoNode,` ${verb}${what?` ${what===e.target_label?isolate(what):what}`:''}${verb==='submitted'?' for review':''}`,selfApproved(e)?badge('Self-approved','warn','audit-self',{tip:'Their own work, allowed by a self-approval permission'}):''),said?el('small',{title:said},'“'+said+'”'):null,
         allowances.map(line=>el('span',{},`${line.leave_type_name||'Leave'}${line.effective_year_start?' from '+formatDate(line.effective_year_start):''} · ${days(line.before_days)} → ${days(line.after_days)}`))),copyRef));
   }
   rovingList(refs);

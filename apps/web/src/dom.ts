@@ -2658,7 +2658,8 @@ export function multi(label: string, choices: Choice[], values: string[]=[], emp
  *  unsaved-changes guard and tests read it like any other field; the button carries the whole list as its name. */
 export function multiPick(label:string,choices:Choice[],values:string[]=[],onChange?:(values:string[])=>void,emptyText='None selected',creatable=false,
   /** Below the list each time it opens ("5 inactive clinics not shown · Show"). */extra?:()=>HTMLElement|null,
-  /** Stable key so a redraw that replaces this field hands an open picker to its replacement trigger. */key?:string){
+  /** Stable key so a redraw that replaces this field hands an open picker to its replacement trigger. */key?:string,
+  /** Shown inside the open picker when there are no choices yet (e.g. a setup step link). */emptyState?:()=>Node|null){
   choices=distinct(choices);const chosen=new Set(values);
   const trigger=el('button',{type:'button',class:'pick-button','aria-haspopup':'dialog','aria-expanded':'false',...(key?{'data-focus-key':key}:{})}) as HTMLButtonElement;
   // The trigger's name lists every value, so its "+N" only shows (the one "+N", aria-hidden).
@@ -2700,7 +2701,7 @@ export function multiPick(label:string,choices:Choice[],values:string[]=[],onCha
   // Announce the change like a native control, so forms that listen for 'change' keep working.
   const changed=()=>{paint();onChange?.([...chosen]);holder.dispatchEvent(new Event('change',{bubbles:true}));};
   const onCreate=(text:string)=>{if(!choices.some(c=>c.value===text))choices.push({value:text,label:text});chosen.add(text);changed();};
-  const open=()=>{close=openPicker(trigger,wrap,{label,choices,multiple:true,selected:chosen,creatable,onPick:()=>{},onToggle:changed,extra:extra?.()||undefined,onCreate,...(key?{key}:{})});};
+  const open=()=>{close=openPicker(trigger,wrap,{label,choices,multiple:true,selected:chosen,creatable,onPick:()=>{},onToggle:changed,extra:extra?.()||undefined,onCreate,...(key?{key}:{}),...(emptyState?{emptyState}:{})});};
   trigger.addEventListener('click',()=>{if(trigger.getAttribute('aria-expanded')==='true')close?.();else open();});
   trigger.addEventListener('keydown',e=>{if(e.key==='ArrowDown'){e.preventDefault();open();}});
   paint();
@@ -2768,9 +2769,11 @@ export function showDialog(title: string, description: string, build: (body:HTML
   dialog.showModal();focusFirst(dialog,body);
   return {dialog,body,close,tryClose:g.tryClose,tryCloseThen:g.tryCloseThen};
 }
+/** Close one modal dialog cleanly through its registered closer (disposing its dirty guard and releasing toasts). */
+export function closeDialog(d:HTMLDialogElement){(closers.get(d)||(()=>{d.close();releaseToasts(d);d.remove();}))();}
 /** Going to another page closes the dialogs left open on the previous one, each through its own close (its `onClose`
  *  runs now, before the next page reads the state). */
-export function closeDialogs(){for(const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]'))(closers.get(d)||(()=>{d.close();releaseToasts(d);d.remove();}))();}
+export function closeDialogs(){for(const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]'))closeDialog(d);}
 /** Leaving a page (Back, a link, the menu) while an open form dialog holds unsaved changes: that dialog asks its own
  *  "Close anyway?" and nothing else happens; Discard changes closes it and goes on to `then`. Windows above it, unchanged,
  *  close first so the question can be answered. False when no open form has unsaved changes (leaving closes them all). */

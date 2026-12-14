@@ -11,9 +11,9 @@ from math import ceil
 from threading import Lock
 from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, func, literal, or_, select, union_all
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import aliased, load_only
 from apps.api import models as m
-from apps.api.auth import require_role
+from apps.api.auth import department_person, require_role
 from apps.api.serialization import record
 from apps.api.snapshots import collection_fresh_checks, inactive_series_shift_ids
 from packages.contracts.audit import NON_CHANGE_AUDIT_ACTIONS
@@ -30,7 +30,7 @@ from packages.domain.input_manifest import digest
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 17
+_HOME_PROJECTION_VERSION = 18
 
 
 def _pending_acknowledgements(actor, today):
@@ -260,10 +260,16 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             for w in unchecked:
                 add(75, "unchecked", 1, **first([w]))
             returned = [w for w in drafts if w.return_note]
+            from .people import visible_identity_references
+            returned_refs = visible_identity_references(
+                db, actor, [(w.return_note or {}).get("by") for w in returned[:2]], include_unaffiliated=True)
             add(12, "returned", len(returned), sample=[{
                 "rota_id": w.id, "rota_name": names[w.id],
                 "returned_at": (w.return_note or {}).get("at"),
-                "by": (w.return_note or {}).get("by_name"),
+                "by": (returned_refs.get((w.return_note or {}).get("by")) or {}).get("display_name")
+                      or (w.return_note or {}).get("by_name"),
+                **({"by_person_id": pid}
+                   if (pid := (returned_refs.get((w.return_note or {}).get("by")) or {}).get("person_id")) else {}),
                 "reason": (w.return_note or {}).get("reason")
             } for w in returned[:2]])
         if can("approver", "programme_lead"):
@@ -323,8 +329,8 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
     R = m.RequestRecord
     pending_requests = availability.pending_request_decisions(db, actor)
     waiting = db.scalar(select(func.count()).select_from(pending_requests.subquery())) or 0
-    add(25, "requests", waiting, sample=[{"person": n, "kind": k, "start": aware(a).isoformat(), "end": aware(b).isoformat()}
-        for k, a, b, n in db.execute(pending_requests.with_only_columns(R.kind, R.start, R.end, P.display_name)
+    add(25, "requests", waiting, sample=[{"person": n, "person_id": pid, "kind": k, "start": aware(a).isoformat(), "end": aware(b).isoformat()}
+        for k, a, b, n, pid in db.execute(pending_requests.with_only_columns(R.kind, R.start, R.end, P.display_name, R.person_id)
             .join(P, P.id == R.person_id).order_by(R.start, R.id).limit(2))] if waiting else [])
     if can("approver"):
         pending = scheduling_facts.pending_query(db, actor, decidable=True)
@@ -336,9 +342,17 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         self_actions = my_actions(db, actor)
         others = (Po.status == "proposed", *(() if 'rule.activate' in self_actions else (Po.created_by.not_in(my_ids),)))
         proposed = count(Po, *others)
-        proposal = db.execute(select(Po.id, Po.name, I.display_name).outerjoin(I, I.id == Po.created_by).where(
+        proposal = db.execute(select(Po.id, Po.name, Po.created_by).where(
             Po.department_id == dept, *others).order_by(Po.created_at, Po.seq).limit(1)).first() if proposed else None
-        add(65, "rules", proposed, sample=[{"name": proposal.name, "by": proposal.display_name}] if proposal else [],
+        proposal_ref = {}
+        if proposal:
+            from .people import visible_identity_references
+            proposal_ref = visible_identity_references(db, actor, [proposal.created_by], include_unaffiliated=True).get(
+                proposal.created_by, {})
+        add(65, "rules", proposed, sample=[{
+            "name": proposal.name, "by": proposal_ref.get("display_name"),
+            **({"by_person_id": proposal_ref["person_id"]} if proposal_ref.get("person_id") else {}),
+        }] if proposal else [],
             link_target="#rules?source=" + proposal.id if proposal else None)
         exceptions = (Pe.department_id == dept, Pe.status == "proposed",
                       *(() if 'exception.approve' in self_actions else (independence.subject_independent(
@@ -411,11 +425,17 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             .where(E.department_id == dept, E.action.not_in(NON_CHANGE_AUDIT_ACTIONS),
                    audit_log.authentication_read_scope(actor),
                    or_(E.detail["batch_id"].as_string().is_(None), E.detail["count"].as_integer().is_(None))).subquery()
-        recent = [{**record(e, exclude=("detail", "reason")), "actor_display_name": name, "count": count,
+        actor_person = aliased(m.Person)
+        recent = [{**record(e, exclude=("detail", "reason")), "actor_display_name": name, "actor_person_id": pid, "count": count,
                    "action": ('request.undo' if e.action.endswith('.undo') else 'request.decide')
-                             if e.detail.get('batch_id') else e.action} for e, name, count in db.execute(
-            select(E, m.Identity.display_name, grouped.c.count).join(grouped, grouped.c.id == E.id)
-            .outerjoin(m.Identity, m.Identity.id == E.actor_id).where(grouped.c.position == 1)
+                             if e.detail.get('batch_id') else e.action} for e, name, pid, count in db.execute(
+            select(E, audit_log.actor_display_name(E, actor_person), audit_log.actor_person_id(E, actor_person), grouped.c.count)
+            .join(grouped, grouped.c.id == E.id)
+            .outerjoin(m.Identity, m.Identity.id == E.actor_id)
+            .outerjoin(actor_person, and_(
+                actor_person.id == m.Identity.person_id,
+                department_person(actor.organisation_id, actor.department_id, person=actor_person)))
+            .where(grouped.c.position == 1)
             .order_by(E.created_at.desc(), E.seq.desc()).limit(40))]
 
     mine = []
@@ -500,4 +520,4 @@ def swap_sample(db, dept, where):
     proposer, recipient, start, end = rows[0]
     names = dict(db.execute(select(P.id, P.display_name).where(P.id.in_((proposer, recipient)))).all())
     return [{"proposer": names.get(proposer), "recipient": names.get(recipient), "proposer_id": proposer,
-             "start": aware(start).isoformat(), "end": aware(end).isoformat()}]
+             "recipient_id": recipient, "start": aware(start).isoformat(), "end": aware(end).isoformat()}]

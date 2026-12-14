@@ -16,7 +16,7 @@ import {leaveTypes,leaveTypeName} from './findings.js';
 import {TERMS,onlyRotaCoordinator} from './terms.js';
 import {singularOf} from './config_kinds.js';
 import {dockPanel,rowMark} from './side_panel.js';
-import {missingSetup,type SetupOpeners} from './setup_guide.js';
+import {attachEmptySetup,missingSetup,type SetupOpeners} from './setup_guide.js';
 import type {Me,Catalogues,Row,PersonRow,WorkspaceData} from './types.js';
 import {peoplePickerScope} from './people_picker.js';
 import {mayDecide} from './independence.js';
@@ -227,6 +227,7 @@ function requirementsBuilder(ctx:Context,initial:RequirementSegment[]=[],session
     const clauseBody=el('div',{});
     function addClause(v?:{capability_id:string;minimum:number}){
       const capability=select('Required capability',options(all(ctx,'capabilities')),v?.capability_id||'');
+      attachEmptySetup(ctx,capability,'capabilities','',false);
       const number=field('Qualified people required','number',v?.minimum??1,{required:true,min:1,max:50});
       const node=el('div',{class:'nested-card'},el('div',{class:'mini-grid'},capability.wrap,number.wrap));
       const row={node,read:()=>({capability_id:capability.input.value,minimum:Number(number.input.value)})};clauses.push(row);
@@ -347,6 +348,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         rota_name:rotaName.input.value.trim(),rota_aliases:aliasList(),...(!active.input.checked&&dateValue(inactiveFrom.input)?{inactive_from:dateValue(inactiveFrom.input)}:{})});
     }else if(kind==='programme_calendar_entries'){
       const programme=select('Programme',options(all(ctx,'programmes')),row?.programme_id||'');
+      attachEmptySetup(ctx,programme,'programmes','',false);
       const entryKind=select('Entry type',[{value:'academic_block',label:'Academic block'},{value:'break',label:'Break'},{value:'notice',label:'Notice'}],row?.kind||'academic_block');
       name.wrap.classList.add('span-2');end.input.required=true;form.append(name.wrap,programme.wrap,entryKind.wrap,dates,description.wrap,note('These dates do not assign employees or create leave. To keep the programme off duty at these times, use “Protected time” on the entry.'));
       if(row){const protection=el('div',{class:'span-2'});form.append(protection);
@@ -366,6 +368,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         assignment_type_ids:types.values(),service_ids:clinics.values(),strength:strength.input.value});
     }else if(kind==='programme_memberships'){
       const person=personField(row?.person_id||''),programme=select('Programme',options(all(ctx,'programmes')),row?.programme_id||'');
+      attachEmptySetup(ctx,programme,'programmes','',false);
       // An external rotator: a trainee of another programme placed here, managed by this department's programme lead.
       const external=check('External rotator',row?.external===true,'A trainee from another programme, placed here for these dates.');
       const home=field('Home programme','text',row?.home_programme||'',{maxlength:160,placeholder:'e.g. Visiting clinical programme'});
@@ -376,6 +379,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
     }else if(kind==='rotations'){
       const trainees=programmePeople(all(ctx,'programme_memberships'),all(ctx,'people'));
       const person=personField(row?.person_id||'',trainees),cohort=select('Cohort',options(all(ctx,'cohorts')),row?.cohort_id||''),service=select('Primary service (optional)',options(all(ctx,'services')),row?.service_id||'',false);
+      attachEmptySetup(ctx,cohort,'cohorts','',false);
       const rotationType=select('Rotation type',options(all(ctx,'rotation_types')),row?.rotation_type_id||'',false);
       const available=select('Department availability',[{value:'true',label:'Internal rotation · may assign eligible duties'},{value:'false',label:'External rotation · unavailable for departmental duties'}],String(row?.department_available??true));
       available.wrap.classList.add('span-2');end.input.required=true;form.append(person.wrap,cohort.wrap,rotationType.wrap,service.wrap,available.wrap,dates);
@@ -384,11 +388,13 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       // A programme lead's templates belong to a programme they lead (shared ones are the coordinators').
       const lead=!ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR),led=all(ctx,'programmes');
       const programme=lead?select('Programme',options(led),row?.programme_id||''):select('Programme (optional)',options(led),row?.programme_id||'',false);
+      if(lead)attachEmptySetup(ctx,programme,'programmes','',false);
       const blocks=rotationBlocks(ctx,row?.blocks||[]);
       name.wrap.classList.add('span-2');form.append(name.wrap,programme.wrap,active.wrap,description.wrap,blocks.wrap);
       value=()=>({name:name.input.value,programme_id:programme.input.value||null,description:description.input.value,active:active.input.checked,blocks:blocks.read()});
     }else if(kind==='cohorts'){
       const programme=select('Programme',options(all(ctx,'programmes')),row?.programme_id||'');end.input.required=true;
+      attachEmptySetup(ctx,programme,'programmes','',false);
       form.append(name.wrap,programme.wrap,dates);value=()=>({name:name.input.value,programme_id:programme.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)});
     }else if(kind==='leave_types'){
       // A type applies from its next use: leave already recorded or asked for keeps its type and whether it blocks.
@@ -485,7 +491,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         value=()=>({name:name.input.value,description:description.input.value,active:active.input.checked,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,colour:colour.input.value});
       }else if(kind==='locations'){
         const type=select('Location type',options(all(ctx,'location_types')),row?.location_type_id||'');
-        const missingType=missingSetup(ctx,'location_types');if(missingType)type.wrap.append(missingType);
+        attachEmptySetup(ctx,type,'location_types');
         const parent=select('Parent location or shared resource',options(all(ctx,'locations').filter(r=>r.id!==row?.id)),row?.parent_id||'',false);
         const capacity=field('Concurrent session capacity','number',row?.capacity??1,{min:1,max:1000,required:true});
         const calendar=openingHours(ctx,row),code=codeField('locations',row);
@@ -541,6 +547,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const supervise=check('Require continuous supervision for selected trainee groups',Boolean(d.supervision));
         const traineeCategories=multi('Trainee ranks · labels never imply seniority',rankOptions(ctx),d.supervision?.trainee_category_ids||[]);
         const supervisorCap=select('Verified supervisor capability',options(all(ctx,'capabilities')),d.supervision?.capability_id||'');
+        attachEmptySetup(ctx,supervisorCap,'capabilities','',false);
         const ratio=field('Maximum trainees per qualified supervisor','number',d.supervision?d.supervision.trainees_per_supervisor??'':1,{min:1,max:20,placeholder:'No limit'});
         const pairing=check('Require a named supervisor for each trainee',d.supervision?.require_pairing||false);
         const needsLead=check('This duty needs a team lead',Boolean(d.lead));
@@ -593,7 +600,8 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const needsPeople=()=>fixed.input.setCustomValidity(fixed.input.checked&&!assignees.values().length?'Choose the usual assignees first.':'');
         fixed.input.addEventListener('change',needsPeople);assignees.wrap.addEventListener('change',needsPeople);needsPeople();
         const services=multi('Clinics and services',options(all(ctx,'services')),d.service_ids||[]);
-        for(const [wrap,need] of [[typ.wrap,'assignment_types'],[location.wrap,'locations'],[services.wrap,'services']] as const){const missing=missingSetup(ctx,need);if(missing)wrap.append(missing);}
+        attachEmptySetup(ctx,typ,'assignment_types');attachEmptySetup(ctx,location,'locations');
+        const missingServices=missingSetup(ctx,'services');if(missingServices)services.wrap.append(missingServices);
         const anchor=field('First week of the pattern','date',d.anchor||dateValue(start.input),{required:true});
         const interval=field('Repeat every (weeks)','number',d.interval_weeks||1,{min:1,max:12,required:true});
         const occurrence=select('Monthly weekday',[{value:'',label:'Every matching week'},{value:'1',label:'First'},{value:'2',label:'Second'},{value:'3',label:'Third'},{value:'4',label:'Fourth'},{value:'5',label:'Fifth'},{value:'-1',label:'Last'}],d.month_occurrence==null?'':String(d.month_occurrence),false);
@@ -1046,8 +1054,8 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     for(const input of [start.input,end.input]){input.addEventListener('change',order);input.addEventListener('input',order);}
     start.input.addEventListener('input',syncTiming);
     typ.input.addEventListener('change',()=>{renderAttrs();if(!customTiming)useDefaultTiming();syncTiming();});renderAttrs();syncTiming();
-    // Nothing to choose from yet (a new department): said under the field, with where it is set up.
-    for(const [wrap,kind] of [[typ.wrap,'assignment_types'],[location.wrap,'locations']] as const){const missing=missingSetup(ctx,kind);if(missing)wrap.append(missing);}
+    // Nothing to choose from yet (a new department): said under the field and inside the picker, with where it is set up.
+    attachEmptySetup(ctx,typ,'assignment_types');attachEmptySetup(ctx,location,'locations');
     // Duty type, clinic, place, then when (SR-12).
     form.append(typ.wrap,services.wrap,location.wrap,start.wrap,end.wrap,timing,customBox);
     // Held (sessionsHeld): what defines the session (guard_changes compares all of it: duty type, clinics, place, times,
@@ -1186,8 +1194,9 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
   const said={membership:'Rank added.',eligibility:'Clinic authorised.',grant:'Skill granted.'};
   formDialog(titles[kind],'Membership labels do not establish clinical authority. Clinical records require an authorised credentialer.',form=>{
     const who=select('Person',peopleChoices(ctx),person?.id||'');
-    if(!person&&!all(ctx,'people').length){const missingWho=missingSetup(ctx,'people');if(missingWho)who.wrap.append(missingWho);}
+    attachEmptySetup(ctx,who,'people','',!person&&!all(ctx,'people').length);
     const category=select(kind==='membership'?TERMS.rank:'Skill',options(all(ctx,list)));
+    if(kind!=='eligibility')attachEmptySetup(ctx,category,list,'',false);
     const start=field('From','date',departmentToday(),{required:true}),end=field('Last day (optional)','date','');lastDayIncluded(end.input);
     const service=select('Only at clinic',options(all(ctx,'services')),'',false),evidence=area('Evidence you checked','');
     // Onboarding usually covers several clinics: eligibility takes many clinics, one record each, same dates.
@@ -1236,6 +1245,7 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
 export function programmeEligibilityForm(ctx:Context){
   formDialog('Authorise programme eligibility','Choose the dated roster and services. Only a credentialer can save clinical permissions.',form=>{
     const programme=select('Programme',options(all(ctx,'programmes')));
+    attachEmptySetup(ctx,programme,'programmes','',false);
     const services=multi('Eligible services',options(all(ctx,'services')),[]);
     const start=field('Valid from','date',departmentToday(),{required:true});
     const end=field('Valid until (included)','date','',{required:true});lastDayIncluded(end.input);
@@ -2123,6 +2133,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         readRule=()=>({kind:value,from_type_ids:from.values(),to_type_ids:to.values(),overtime_only:overtime.input.checked});
       }else if(value==='travel_buffer'){
         const from=select('Travel from location',options(all(ctx,'locations'))),to=select('Travel to location',options(all(ctx,'locations'))),minutes=field('Required transition minutes','number',30,{min:1,max:1440,required:true});
+        attachEmptySetup(ctx,from,'locations','',false);attachEmptySetup(ctx,to,'locations','',false);
         minutes.wrap.classList.add('span-2');config.append(el('div',{class:'form-grid'},from.wrap,to.wrap,minutes.wrap));readRule=()=>({kind:value,from_location_id:from.input.value,to_location_id:to.input.value,minutes:Number(minutes.input.value)});
       }else{
         const amount=field(value==='min_rest'?'Minimum rest hours':'Maximum consecutive duty days','number',value==='min_rest'?11:6,{min:1,max:value==='min_rest'?168:31,required:true,step:value==='min_rest'?'any':1});config.append(amount.wrap);readRule=()=>({kind:value,[value==='min_rest'?'hours':'maximum']:Number(amount.input.value)});

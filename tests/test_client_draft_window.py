@@ -690,7 +690,7 @@ def test_clear_settled_check_preserves_same_revision_refused_or_explicit_stop(cl
 let autoChecking=true,autoCheckKey='w:5:pending',checkSync=true,checkExplicit=false;
 let checkJob={id:'j1',key:'w:5:pending',activity:9},checkCancelled='w:5:pending',checkUnstarted='w:5:pending',checkGone='',lastJobs={id:'w',outcome:{status:'loaded',data:{jobs:[{kind:'validation',status:'queued'}]}}};
 let checkStop=null,checkDueTimer=0;
-const checksEnded=new Set(),woken=[],noted=[],adopted=[],window={clearTimeout(){}};
+const checksEnded=new Set(),fixCache=new Map([['w',{key:'k',list:{summary:{checking:true}}}]]),woken=[],noted=[],adopted=[],window={clearTimeout(){}};
 const checkWake=id=>woken.push(id),noteCheckActivity=(id,a)=>noted.push([id,a]),adoptCheckActivity=id=>adopted.push(id);
 """ + jobs_helpers(client_modules) + '\n' + app_function(client_modules, 'clearSettledCheck') + r"""
 // 1. Same-revision refused checkStop is preserved while stale job/checking state still clears.

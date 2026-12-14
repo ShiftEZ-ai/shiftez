@@ -181,23 +181,22 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   `push-privacy.yml` screens each branch and tag push, and `image.yml` scans, attests and publishes deployable
   images and candidate handoffs. Limits live in the workflows. The [CI timing sample](.github/ci-timings.json)
   records first-attempt timings by job producer and event, using each run's slowest leg of each matrix.
-  The Checks and browser-input entries mark which durations were replayed from combined jobs.
+  The Checks entry marks which durations were replayed from combined jobs.
 - File a bug for a red scheduled run that day and link the run.
 - Delivery reads the sweep's run list and workflow state daily. After more than 24 hours without a successful sweep on `main`, Delivery files a Bug and inspects the workflow state first.
   If the workflow was disabled inadvertently, Delivery re-enables it through the approved GitHub App. Otherwise, Delivery investigates scheduling.
 - Every check, build, image publish and release job runs on GitHub-hosted runners, never on a machine of ours. A
   guard fails any workflow whose `runs-on` is not a GitHub-hosted label.
-- Checks prepares the trusted plan and web build inputs. When Browser is selected, the browser-input job owns
-  the Chromium download and cache and runs alongside Static and Unit. It publishes Chromium
-  and image-bound packages for its producing attempt. Its package deadline leaves time to publish Chromium
-  and the image marker even when shards need their package fallback. Browser fan-out waits for the bundle, and
-  `ci-gate` verifies the run-scoped archive identity against the plan and the shards' bundle receipts.
+- Checks prepares the trusted plan and web build inputs.
   Suite shards follow measured times. Caches hold dependencies keyed by lock hash.
   Run archive downloads allow one second per 2 MB of the listed size, rounded up and bounded to 60–120 seconds.
   The first-attempt merge-group sample in issue 2684 transferred a 211 MB archive in at most 48 seconds on
   completed shards, with three downloads cut off at the old limit. Archive requests log elapsed time and received bytes.
   Default-branch PR shards receive the sealed Checks plan through a bounded job output and build web assets from
-  the exact candidate and installed locks. These shards fetch the browser bundle when they need it.
+  the exact candidate and installed locks. Browser shards pull the digest-pinned prebuilt browser toolchain image
+  in the background, fail closed if the image is unavailable or its `ci.toolchain.lock` label differs from the
+  candidate and protected policy lock, and run browser builds and tests inside that container with no online
+  system-package fallback.
   The gate keeps the Checks plan artifact for verification. The first unit shard replans independently, except
   on a unit-only PR, where the gate re-derives the selection and its shards.
 - The CI toolchain build runs when its recipe, workflow, build script, runtime installer or dependency inputs change.
@@ -207,7 +206,14 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   installed dependencies and runtimes. The Python and Node package managers are build tools.
   The scan blocks publication for fixable high or critical vulnerabilities. Any exception in the
   [ignore file](.github/ci-toolchain-trivy-ignore.yaml) requires independent review, a reason and an expiry.
-  The default branch publishes and attests the scanned image digest for CI adoption.
+  The default branch publishes and attests the scanned image digest for CI adoption. When a pull request or merge
+  queue entry changes any of the 15 candidate toolchain inputs while `CI_BROWSER_IMAGE` matches protected `main`,
+  browser shards build and verify `ci-toolchain:verified` from those locked inputs (with protected
+  `requirements/policy.lock`) using `.github/scripts/ci_toolchain.sh browser` so the PR can pass and merge without
+  online fallback. After any of the 16 toolchain inputs (including `requirements/policy.lock`) merges to `main`,
+  `ci-toolchain.yml` publishes and attests the new digest on `main`; immediately land a follow-up PR updating
+  `CI_BROWSER_IMAGE` in `ci-tests.yml` to that digest (any browser shard whose trusted base has the new lock
+  fails closed until the `CI_BROWSER_IMAGE` bump lands; land it first).
 - Workflows use only GitHub-owned and `docker/*` actions pinned by full commit SHA, with a read-only default token.
   A pull-request job has no secret and no write token; never run pull-request code with either, and never use
   `pull_request_target` on untrusted code. Workflows from forks get no secrets and need approval to run.
@@ -560,8 +566,7 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
 | Critical-path scope | [PR 3036](https://github.com/ShiftEZ-ai/shiftez-clinical/pull/3036) linked AGENTS.md to `ci/review_required_paths.txt`. The list covers paths outside the standard's critical classes, including dependencies, install files and broad API and infrastructure patterns. The publisher also retains a PR's critical classification when the diff shrinks. The Master Lead decides whether to narrow the list or retain a standing deviation. [Issue 2261](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/2261). | 2026-12-15 |
 | Existing test allowances | Legacy quarantine entries still honoured by the gate include known failures. The QA Lead clears ineligible entries as their causes are fixed. The Delivery Lead limits admission to proven flaky tests outside authorization, privacy, migration, concurrency and safety rules. Each entry needs a High Bug with a named owner and due date. Delivery enforces the 10-entry cap, makes entries block again at expiry after at most 14 days, and removes or escalates them in the daily check. [Issue 3219](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/3219). | 2026-12-11 |
 | Zero failed or skipped tests before a v0.1.1 tag | The approved exception retains visible failures and reviewed skips. On the exact release tree, the QA Lead verifies that every quarantined test has an open issue with an owner and a due date. At most 258 quarantined tests may fail. Hard-limit tests must stay out of quarantine, known failures and skips. Before the first production deploy, the QA Lead clears safety, tenancy, privacy and data-safety quarantine and halves the rest. [Issue 3244](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/3244). | Ends at the first production deploy, review 2026-12-10 |
-| CI setup retries | The hosted browser dependency install still retries a mirror or installation failure so it can produce test evidence. PR 3186 cuts the install from 3 attempts to 2 of 600 s each. Across 2,156 runs from 1 to 8 Dec, online fallback installs took 549 s at p99.9, and all 5 stalls recovered on the second attempt. The 2-attempt bound stays unproven on a live runner until an online fallback install runs; the last one ran on 3 Dec. The root fix in issue 1458 is one verified, version-matched browser package input, which retires the per-shard online installs. Test verdicts use first attempts as described above. | 2026-12-15 |
-| CI job limits | Browser retains its longer limit while shards can fall back to online dependency installation. The Delivery Lead applies the measured limit when the prebuilt, version-matched browser image replaces that fallback. [Issue 1458](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1458). | 2026-12-15 |
+| CI job limits | Browser retains its 60 min limit while first-attempt durations on the prebuilt browser image are collected; the Delivery Lead ratchets it to ceil(p95 * 1.25) once that sample is recorded ([issue 1458](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1458)). | 2026-12-15 |
 | Tier 1 feedback and merge-queue duration | Over the 24 hours to 08:00 UTC on 8 Dec, 218 completed PR runs into `main` took p50 17.6 min and p95 76.5 min from run creation to `ci-gate` completion, against the 2 min p95 target. Most runs that fanned out Unit shards ran at most four at once, below the configured limit of 12. `main` has no merge queue, so no merge-queue duration is measured. The inventory of jobs moved to Tier 3 still needs to be recorded. | 2026-12-11 |
 | Formatter and pre-commit coverage | Hosted static checks enforce whitespace, generated contracts, Python lint and TypeScript types. Language formatter checks and a staged-file pre-commit hook are pending. | 2026-12-23 |
 | Dependency update groups and PR review | The dependency graph submits the locked dependencies for alerts. Weekly grouped update configuration and a PR dependency-review workflow are absent. | 2026-12-23 |

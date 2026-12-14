@@ -475,7 +475,6 @@ def test_ci_gate_producers_step_allows_release_reuse_only_on_release_push(tmp_pa
         "unit": {"result": "skipped"},
         "pr-unit": {"result": "skipped"},
         "browser": {"result": "skipped"},
-        "browser-bundle": {"result": "skipped"},
     }
     cases = [
         ("push", "refs/heads/release/v1.2.3", base_needs, True),

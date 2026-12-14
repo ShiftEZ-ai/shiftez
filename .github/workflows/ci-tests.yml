@@ -35,6 +35,8 @@ jobs:
       CI_POSTGRES_NAME: ci-shard-postgres
       CI_POSTGRES_LABEL: ci.disposable-postgres=${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.suite }}-${{ inputs.shard }}-${{ inputs.replica }}
       CI_POSTGRES_IMAGE: postgres@sha256:41687100ce9a867948d534c52252b4f3edaf3222fcbbc6b46b7bb5a3be4577bb
+      CI_BROWSER_IMAGE: ghcr.io/shiftez-ai/shiftez-clinical-public@sha256:b076b2828e893230d5973469694995556203d6d8f295f66e9185a1f677667153
+      CI_BROWSER_PULL_SECONDS: '240'
       CI_POSTGRES_STARTUP_SECONDS: '90'
       # Keep timeout's monitored process alive after TERM so KILL reaches stalled clients in its group.
       CI_POSTGRES_SUPERVISOR: |
@@ -149,7 +151,7 @@ jobs:
         git -C .trusted-controls worktree add --quiet --detach "$GITHUB_WORKSPACE/candidate" "$CANDIDATE"
         test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE"
     - name: Load artifact transport from the workflow commit
-      if: env.SHARD_LOCAL_WEB != 'true' || inputs.suite == 'browser'
+      if: env.SHARD_LOCAL_WEB != 'true'
       working-directory: .
       env:
         WORKFLOW_SHA: ${{ github.workflow_sha }}
@@ -164,8 +166,6 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         ARTIFACT_ATTEMPT: ${{ inputs.artifact_attempt }}
-        BROWSER_BUNDLE: ${{ inputs.browser_bundle }}
-        CANDIDATE_SHA: ${{ steps.event-candidate.outputs.candidate }}
         SHARD_PLAN: ${{ inputs.shard_plan }}
         INCLUDE_PLAN: ${{ github.event_name == 'pull_request' && inputs.bootstrap != 'true' && (inputs.suite != 'unit' || inputs.shard != 1 || inputs.pr_unit_only) }}
       run: |
@@ -173,9 +173,6 @@ jobs:
         inputs=()
         if [ "$SHARD_LOCAL_WEB" != true ]; then
           inputs+=(--artifact "ci-web-$ARTIFACT_ATTEMPT" candidate/apps/web/dist)
-        fi
-        if [ "$SUITE" = browser ]; then
-          inputs+=(--browser-bundle "$RUNNER_TEMP/hosted-shared")
         fi
         if [ "$INCLUDE_PLAN" = true ]; then
           if [ "$SHARD_LOCAL_WEB" = true ]; then
@@ -246,15 +243,30 @@ jobs:
           printf '%s\n' "$status" > "$state/status.tmp" && mv "$state/status.tmp" "$state/status"
         ) < /dev/null > "$state/start.log" 2>&1 &
         printf '%s\n' "$!" > "$state/pid"
+    - name: Pull the prebuilt browser toolchain image
+      id: browser-image
+      if: inputs.suite == 'browser'
+      working-directory: .
+      run: |
+        state="$RUNNER_TEMP/ci-browser-image"
+        mkdir -p "$state"
+        ( status=0
+          timeout --kill-after=2s "${CI_BROWSER_PULL_SECONDS}s" bash -eu -c "$CI_POSTGRES_SUPERVISOR" \
+            browser-pull "$state" 3<<'PULL' || status=$?
+          docker image inspect "$CI_BROWSER_IMAGE" > /dev/null 2>&1 || docker pull --quiet --platform linux/amd64 "$CI_BROWSER_IMAGE" >&2
+        PULL
+          printf '%s\n' "$status" > "$state/status.tmp" && mv "$state/status.tmp" "$state/status"
+        ) < /dev/null > "$state/pull.log" 2>&1 &
+        printf '%s\n' "$!" > "$state/pid"
     - name: Restore the prebuilt core CI bundle
       id: core-bundle-cache
-      if: inputs.bootstrap != 'true'
+      if: inputs.suite == 'unit' && inputs.bootstrap != 'true'
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
         path: ${{ runner.temp }}/ci-core-bundle.tar.zst
         key: ci-core-bundle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/requirements/build.lock', 'candidate/requirements/test.lock', 'candidate/requirements/postgres.lock', 'candidate/requirements/hosted-lint.lock', 'candidate/requirements/ci-runtimes.json', 'candidate/package-lock.json') }}-${{ hashFiles('.trusted-controls/requirements/policy.lock') }}
     - name: Unpack the prebuilt core CI bundle in the background
-      if: steps.core-bundle-cache.outputs.cache-hit == 'true'
+      if: inputs.suite == 'unit' && steps.core-bundle-cache.outputs.cache-hit == 'true'
       working-directory: .
       run: |
         # The census setup overlaps the unpack. "Use the prebuilt core CI bundle" waits for it before first use.
@@ -285,7 +297,7 @@ jobs:
         git -C .trusted-controls worktree add --quiet --detach "$CENSUS_BASE_DIR" "$census"
         test "$(git -C "$CENSUS_BASE_DIR" rev-parse HEAD)" = "$census"
     - name: Install the committed runtime pins
-      if: steps.core-bundle-cache.outputs.cache-hit != 'true'
+      if: inputs.suite == 'unit' && steps.core-bundle-cache.outputs.cache-hit != 'true'
       run: |
         python_temp="$RUNNER_TEMP"
         if [ "$SUITE" = unit ]; then
@@ -295,9 +307,8 @@ jobs:
         RUNNER_TEMP="$python_temp" python3 .github/scripts/hosted_ci.py runtime --tool python
         python3 .github/scripts/hosted_ci.py runtime --tool node
         echo "CI_PYTHON_TEMP=$python_temp" >> "$GITHUB_ENV"
-        echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/public-ci-playwright" >> "$GITHUB_ENV"
     - name: Install hash-locked dependencies
-      if: steps.core-bundle-cache.outputs.cache-hit != 'true'
+      if: inputs.suite == 'unit' && steps.core-bundle-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
         retry_install() {
@@ -330,7 +341,7 @@ jobs:
         retry_install 'npm ci' npm ci --ignore-scripts \
           --fetch-retries=3 --fetch-retry-mintimeout=5000 --fetch-retry-maxtimeout=20000
     - name: Use the prebuilt core CI bundle
-      if: steps.core-bundle-cache.outputs.cache-hit == 'true'
+      if: inputs.suite == 'unit' && steps.core-bundle-cache.outputs.cache-hit == 'true'
       run: |
         status="$RUNNER_TEMP/ci-core-bundle.status"
         if ! timeout 120s bash -c 'until test -f "$1"; do sleep 0.2; done' wait "$status"; then
@@ -345,9 +356,108 @@ jobs:
         test -x "$bundle/public-ci-venv/bin/python3" && test -x "$bundle/node/bin/node" || exit 1
         ln -sfnT "$bundle/node_modules" node_modules
         printf '%s\n' "$bundle/public-ci-venv/bin" "$bundle/node/bin" >> "$GITHUB_PATH"
+        printf 'CI_PYTHON_TEMP=%s\n' "$bundle" >> "$GITHUB_ENV"
+    - name: Verify the prebuilt browser toolchain image
+      id: browser-toolchain
+      if: inputs.suite == 'browser'
+      working-directory: .
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+      run: |
+        set -euo pipefail
+        state="$RUNNER_TEMP/ci-browser-image"
+        started=$EPOCHSECONDS
+        if ! timeout --kill-after=2s "$((CI_BROWSER_PULL_SECONDS + 5))s" bash -eu -c 'read -r puller < "$1/pid"; while test ! -f "$1/status" && kill -0 "$puller" 2>/dev/null; do sleep 0.2; done; test -f "$1/status"' wait "$state" || [ "$(cat "$state/status")" != 0 ]; then
+          cat "$state/pull.log" 2>/dev/null || true
+          echo "::error::Prebuilt browser toolchain image pull failed or timed out ($CI_BROWSER_IMAGE); online fallback is retired"
+          exit 1
+        fi
+        pull_wait=$((EPOCHSECONDS - started))
+        recipe=infra/ci-toolchain.Dockerfile
+        build_files=(.github/scripts/ci_toolchain.sh .github/workflows/ci-toolchain.yml .github/ci-toolchain-trivy-ignore.yaml)
+        context_files=(package.json package-lock.json .github/scripts/hosted_ci.py .github/scripts/ci_toolchain_inputs.py)
+        locks=(ci-runtimes.json build.lock test.lock postgres.lock runtime.lock policy.lock hosted-lint.lock ci-toolchain.lock.json)
+        lock_inputs=("$recipe" "${build_files[@]}" "${context_files[@]}" "${locks[@]/#/requirements/}")
+        expected_lock=$(
+          for rel in "${lock_inputs[@]}"; do
+            source="candidate/$rel"
+            if [ "$rel" = "requirements/policy.lock" ]; then source=".trusted-controls/$rel"; fi
+            if [ ! -f "$source" ] || [ -L "$source" ]; then
+              echo "::error::Missing or linked toolchain lock input: $source" >&2
+              exit 1
+            fi
+            printf '%s  %s\n' "$(sha256sum -- "$source" | cut -d' ' -f1)" "$rel"
+          done | sha256sum | cut -d' ' -f1
+        )
+        [[ "$expected_lock" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Failed to compute expected ci.toolchain.lock digest"; exit 1; }
+        trusted_lock=$(
+          for rel in "${lock_inputs[@]}"; do
+            source=".trusted-controls/$rel"
+            if [ ! -f "$source" ] || [ -L "$source" ]; then
+              echo "::error::Missing or linked trusted toolchain lock input: $source" >&2
+              exit 1
+            fi
+            printf '%s  %s\n' "$(sha256sum -- "$source" | cut -d' ' -f1)" "$rel"
+          done | sha256sum | cut -d' ' -f1
+        )
+        [[ "$trusted_lock" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Failed to compute trusted ci.toolchain.lock digest"; exit 1; }
+        image_meta=$(docker image inspect --format '{{.Os}}/{{.Architecture}}|{{index .Config.Labels "ci.toolchain.lock"}}|{{range .RepoDigests}}{{.}} {{end}}' "$CI_BROWSER_IMAGE") || {
+          echo "::error::Prebuilt browser toolchain image is unavailable after pull: $CI_BROWSER_IMAGE"
+          exit 1
+        }
+        IFS='|' read -r actual_platform actual_lock actual_digests <<< "$image_meta"
+        if [ "$actual_platform" != "linux/amd64" ]; then
+          echo "::error::Prebuilt browser toolchain platform mismatch: got '$actual_platform', expected 'linux/amd64'"
+          exit 1
+        fi
+        if [[ " $actual_digests " != *" $CI_BROWSER_IMAGE "* ]]; then
+          echo "::error::Prebuilt browser toolchain RepoDigests do not contain pinned digest $CI_BROWSER_IMAGE"
+          exit 1
+        fi
+        if ! [[ "$actual_lock" =~ ^[0-9a-f]{64}$ ]]; then
+          echo "::error::Prebuilt browser toolchain lock label is missing or malformed: '${actual_lock:-<missing>}'"
+          exit 1
+        fi
+        if [ "$actual_lock" = "$expected_lock" ]; then
+          run_image="$CI_BROWSER_IMAGE"
+          toolchain_source="prebuilt"
+          printf '::notice::browser toolchain verified (%s, lock %s, pull wait %ss)\n' "$CI_BROWSER_IMAGE" "$expected_lock" "$pull_wait"
+        elif [ "$actual_lock" = "$trusted_lock" ] && [ "$expected_lock" != "$trusted_lock" ] && { [ "${EVENT_NAME:-}" = pull_request ] || [ "${EVENT_NAME:-}" = merge_group ]; }; then
+          build_dir=$(mktemp -d "$RUNNER_TEMP/ci-browser-build.XXXXXX")
+          mkdir -p "$build_dir/.github/scripts" "$build_dir/.github/workflows" "$build_dir/infra" "$build_dir/requirements"
+          for rel in "${lock_inputs[@]}"; do
+            source="candidate/$rel"
+            if [ "$rel" = "requirements/policy.lock" ]; then source=".trusted-controls/$rel"; fi
+            cp -- "$source" "$build_dir/$rel"
+          done
+          (
+            cd "$build_dir"
+            GITHUB_OUTPUT="$RUNNER_TEMP/ci-browser-build.out" bash .github/scripts/ci_toolchain.sh browser
+          )
+          rm -rf -- "$build_dir"
+          built_meta=$(docker image inspect --format '{{.Os}}/{{.Architecture}}|{{index .Config.Labels "ci.toolchain.lock"}}' ci-toolchain:verified) || {
+            echo "::error::Candidate browser toolchain image ci-toolchain:verified is unavailable after build"
+            exit 1
+          }
+          IFS='|' read -r built_platform built_lock <<< "$built_meta"
+          if [ "$built_platform" != "linux/amd64" ] || [ "$built_lock" != "$expected_lock" ]; then
+            echo "::error::Candidate browser toolchain verification mismatch: got '${built_platform:-<missing>}' lock '${built_lock:-<missing>}', expected 'linux/amd64' lock '$expected_lock'"
+            exit 1
+          fi
+          run_image="ci-toolchain:verified"
+          toolchain_source="candidate-build"
+          printf '::notice::browser toolchain built from candidate lock inputs (ci-toolchain:verified, lock %s, base lock %s)\n' "$expected_lock" "$trusted_lock"
+        else
+          echo "::error::Prebuilt browser toolchain lock mismatch: image ci.toolchain.lock='${actual_lock:-<missing>}' != expected '$expected_lock' (trusted '$trusted_lock'). Online fallback is retired; publish a matching browser image via ci-toolchain.yml and update CI_BROWSER_IMAGE."
+          exit 1
+        fi
+        mkdir -p "$RUNNER_TEMP/ci-browser-home/.cache" "$RUNNER_TEMP/ci-browser-home/.config" "$RUNNER_TEMP/ci-browser-tmp"
+        ln -sfnT /opt/ci/node_modules candidate/node_modules
         {
-          printf 'CI_PYTHON_TEMP=%s\n' "$bundle"
-          printf 'PLAYWRIGHT_BROWSERS_PATH=%s/public-ci-playwright\n' "$RUNNER_TEMP"
+          printf 'CI_BROWSER_RUN_IMAGE=%s\n' "$run_image"
+          printf 'CI_BROWSER_TOOLCHAIN_SOURCE=%s\n' "$toolchain_source"
+          printf 'CI_BROWSER_LOCK_DIGEST=%s\n' "$expected_lock"
+          printf 'CI_BROWSER_PULL_WAIT_SECONDS=%s\n' "$pull_wait"
         } >> "$GITHUB_ENV"
     - name: Build web inputs on the shard
       # A protected base with the older scanner still needs the web build.
@@ -357,47 +467,16 @@ jobs:
         && (inputs.suite == 'browser' || steps.shard-features.outputs.needs_web_build == 'true'
         || steps.shard-features.outputs.web_scan_version != '2')
       run: |
-        python scripts/build_web.py --skip-contracts
-        python scripts/compiled_client.py stamp
-    - name: Restore the locked Chromium and install system dependencies
-      if: inputs.suite == 'browser'
-      run: |
-        tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/hosted-shared/ci-browser.tar"
-        apt_bundle="$RUNNER_TEMP/public-ci-apt"
-        recorded_image=$(cat "$apt_bundle/image-version" 2>/dev/null || true)
-        shopt -s nullglob
-        debs=("$apt_bundle"/*.deb)
-        shopt -u nullglob
-        if [ -z "${ImageVersion:-}" ] || [ "$recorded_image" != "$ImageVersion" ]; then
-          fallback_reason='image version mismatch'
-        elif [ "${#debs[@]}" -eq 0 ]; then
-          fallback_reason='empty set'
-        # APT plans the whole set before dpkg runs: it orders a paired upgrade (a data package that Breaks the
-        # installed runtime package) and refuses an unsatisfiable set untouched, so the online fallback starts clean.
-        # APT takes a named .deb as present only inside its archive directory; elsewhere --no-download drops it.
-        elif sudo apt-get install -y --no-download --no-remove --no-install-recommends \
-            -o "Dir::Cache::Archives=$apt_bundle/" "${debs[@]}"; then
-          printf '::notice::browser system packages: offline (%s debs, image %s)\n' "${#debs[@]}" "$ImageVersion"
-          exit 0
+        if [ "$SUITE" = browser ]; then
+          docker run --rm --init --network host --ipc=host --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" \
+            -w "$GITHUB_WORKSPACE/candidate" \
+            -e HOME="$RUNNER_TEMP/ci-browser-home" -e TMPDIR="$RUNNER_TEMP/ci-browser-tmp" \
+            "$CI_BROWSER_RUN_IMAGE" sh -eu -c 'python scripts/build_web.py --skip-contracts && python scripts/compiled_client.py stamp'
         else
-          fallback_reason='offline install failed'
+          python scripts/build_web.py --skip-contracts
+          python scripts/compiled_client.py stamp
         fi
-        printf '::warning::browser system packages: fallback (%s)\n' "$fallback_reason"
-        # A stalled package mirror once held this step to the 60-min job limit. Issue 1458 sample, 891 fallback
-        # installs in the week to 8 Dec: a successful attempt took up to 549 s while still downloading; 5 attempts
-        # stalled silently, were killed at 600 s and each recovered on attempt 2; none needed a third. Every attempt
-        # with its kill allowance plus a p95 shard fits the job limit (tests/test_ci_install_deps.py).
-        printf '%s\n' 'Acquire::Retries "3";' 'Acquire::http::Timeout "60";' 'Acquire::https::Timeout "60";' \
-          | sudo tee /etc/apt/apt.conf.d/80-ci-retries > /dev/null
-        attempts=2 attempt_seconds=600
-        for ((attempt = 1; attempt <= attempts; attempt++)); do
-          # A killed attempt can leave its apt-get child holding the apt lock and dpkg half-configured:
-          # stop the leftovers and repair dpkg, so the retry fails only on the mirror.
-          if [ "$attempt" != 1 ]; then sudo pkill -KILL -x apt-get || true; sudo pkill -KILL -x dpkg || true; sudo dpkg --configure -a || true; fi
-          timeout --kill-after=30 "$attempt_seconds" python -m playwright install-deps chromium && break
-          if [ "$attempt" = "$attempts" ]; then echo "Browser system dependencies did not install in $attempts attempts"; exit 1; fi
-          echo "::warning::Browser system dependency install attempt $attempt failed or stalled; retrying"
-        done
     - name: Wait for the disposable shard database
       if: steps.postgres.outcome == 'success'
       working-directory: .
@@ -416,7 +495,7 @@ jobs:
         NEEDS_WEB_BUILD: ${{ inputs.suite == 'browser' || steps.shard-features.outputs.needs_web_build == 'true' || steps.shard-features.outputs.web_scan_version != '2' }}
       run: |
         mkdir -p .run/reports
-        python - <<'PY'
+        [ "${SUITE:-}" = browser ] || python - <<'PY'
         import json, os, platform, time
         from pathlib import Path
         evidence = {'runner_environment': os.environ['HOSTED_KIND'], 'cpu': os.cpu_count(),
@@ -439,9 +518,55 @@ jobs:
             evidence['postgres_skipped'] = True
         Path('.run/reports/setup.json').write_text(json.dumps(evidence, indent=2) + '\n')
         PY
+        if [ "${SUITE:-}" = browser ]; then
+          docker run --rm -i --init --network host --ipc=host --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" \
+            -w "$GITHUB_WORKSPACE/candidate" \
+            -e HOSTED_KIND -e NEEDS_POSTGRES -e TEST_POSTGRES_URL \
+            -e CI_BROWSER_RUN_IMAGE -e CI_BROWSER_IMAGE -e CI_BROWSER_TOOLCHAIN_SOURCE \
+            -e CI_BROWSER_LOCK_DIGEST -e CI_BROWSER_PULL_WAIT_SECONDS \
+            -e HOME="$RUNNER_TEMP/ci-browser-home" -e TMPDIR="$RUNNER_TEMP/ci-browser-tmp" \
+            "$CI_BROWSER_RUN_IMAGE" python - <<'PY'
+        import json, os, platform, time
+        from pathlib import Path
+        evidence = {'runner_environment': os.environ['HOSTED_KIND'], 'cpu': os.cpu_count(),
+                    'platform': platform.platform(), 'meminfo': Path('/proc/meminfo').read_text(),
+                    'browser_image': os.environ['CI_BROWSER_RUN_IMAGE'],
+                    'browser_pinned_image': os.environ['CI_BROWSER_IMAGE'],
+                    'browser_toolchain_source': os.environ['CI_BROWSER_TOOLCHAIN_SOURCE'],
+                    'browser_toolchain_lock': os.environ['CI_BROWSER_LOCK_DIGEST'],
+                    'browser_pull_wait_seconds': int(os.environ['CI_BROWSER_PULL_WAIT_SECONDS'])}
+        if os.environ.get('TEST_POSTGRES_URL'):
+            import psycopg
+            started = time.monotonic()
+            dsn = os.environ['TEST_POSTGRES_URL'].replace('postgresql+psycopg://', 'postgresql://', 1)
+            with psycopg.connect(dsn, connect_timeout=15) as db:
+                connections = db.execute('SHOW max_connections').fetchone()[0]
+                if int(connections) < 100:
+                    raise SystemExit('Postgres requires max_connections >= 100')
+                if not db.execute('SELECT rolcreatedb OR rolsuper FROM pg_roles WHERE rolname = current_user').fetchone()[0]:
+                    raise SystemExit('Postgres must allow disposable worker databases')
+            evidence['postgres_connect_seconds'] = time.monotonic() - started
+            evidence['postgres_max_connections'] = int(connections)
+        else:
+            if os.environ.get('NEEDS_POSTGRES') == 'true':
+                raise SystemExit('Postgres was required for this shard but TEST_POSTGRES_URL is unset')
+            evidence['postgres_skipped'] = True
+        Path('.run/reports/setup.json').write_text(json.dumps(evidence, indent=2) + '\n')
+        PY
+        fi
         ( while :; do date +%s; cat /proc/loadavg; head -1 /proc/stat; cat /proc/pressure/cpu /proc/pressure/io /proc/pressure/memory 2>/dev/null; sleep 15; done > .run/reports/cpu-samples.txt 2>&1 & )
         if [ "$NEEDS_WEB_BUILD" = true ]; then
-          python scripts/compiled_client.py
+          if [ "${SUITE:-}" = browser ]; then
+            docker run --rm --init --network host --ipc=host --user "$(id -u):$(id -g)" \
+              -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" \
+              -w "$GITHUB_WORKSPACE/candidate" \
+              -e RUNNER_TEMP -e GITHUB_ENV \
+              -e HOME="$RUNNER_TEMP/ci-browser-home" -e TMPDIR="$RUNNER_TEMP/ci-browser-tmp" \
+              "$CI_BROWSER_RUN_IMAGE" python scripts/compiled_client.py
+          else
+            python scripts/compiled_client.py
+          fi
         fi
     - name: Make the unit test runtime readable to synthetic identities
       if: inputs.suite == 'unit'
@@ -471,14 +596,44 @@ jobs:
           && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
           && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       run: |
-        python -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" run --suite "$SUITE" --shard "$SHARD_INDEX" --replica "$REPLICA" --base-sha "$BASE_SHA" --plan-sha256 "$PLAN_SHA256" --measurement "$MEASUREMENT"
-    - name: Retain the verified browser bundle identity
-      if: always() && inputs.suite == 'browser' && steps.shard-inputs.outputs.browser_bundle != ''
-      env:
-        BROWSER_BUNDLE: ${{ steps.shard-inputs.outputs.browser_bundle }}
-      run: |
-        mkdir -p .run/reports
-        printf '%s\n' "$BROWSER_BUNDLE" > .run/reports/browser-bundle.json
+        if [ "$SUITE" = browser ]; then
+          event_mount=()
+          if [ -n "${GITHUB_EVENT_PATH:-}" ] && [ -f "$GITHUB_EVENT_PATH" ]; then
+            case "$GITHUB_EVENT_PATH" in
+              "$RUNNER_TEMP"/*|"$GITHUB_WORKSPACE"/*) ;;
+              *) event_mount=(-v "$GITHUB_EVENT_PATH:$GITHUB_EVENT_PATH:ro") ;;
+            esac
+          fi
+          docker run --rm --init --network host --ipc=host --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" \
+            "${event_mount[@]}" \
+            -w "$GITHUB_WORKSPACE/candidate" \
+            -e HOME="$RUNNER_TEMP/ci-browser-home" \
+            -e XDG_CACHE_HOME="$RUNNER_TEMP/ci-browser-home/.cache" \
+            -e XDG_CONFIG_HOME="$RUNNER_TEMP/ci-browser-home/.config" \
+            -e TMPDIR="$RUNNER_TEMP/ci-browser-tmp" \
+            -e GITHUB_WORKSPACE -e RUNNER_TEMP \
+            -e GITHUB_EVENT_NAME -e GITHUB_EVENT_PATH -e GITHUB_SHA -e GITHUB_REF \
+            -e GITHUB_WORKFLOW_REF -e GITHUB_RUN_ID -e GITHUB_RUN_ATTEMPT \
+            -e GITHUB_REPOSITORY -e GITHUB_SERVER_URL -e GITHUB_STEP_SUMMARY \
+            -e TRUSTED_BOOTSTRAP -e ROTA_ALLOW_DISPOSABLE_TEST_DB -e ROTA_ALLOW_TEST_ROLES \
+            -e TEST_POSTGRES_URL -e ROTA_CLIENT_MODULES \
+            -e PW_TRACE_DIR -e PW_SCREENSHOT_DIR -e PW_TRACE_MODE \
+            -e UI_COVERAGE_DIR -e CI_RECORD_TEST_IMPACT \
+            -e CI_ALLOWANCE_DATE -e CI_CHECKS_PLAN -e CI_PR_UNIT_ONLY \
+            -e CENSUS_BASE_DIR -e CENSUS_BASE_SHA \
+            -e SUITE -e SHARD_INDEX -e UNIT_COUNT -e BROWSER_COUNT \
+            -e PLAN_SHA256 -e REPLICA -e BASE_SHA -e MEASUREMENT \
+            -e PIP_DISABLE_PIP_VERSION_CHECK \
+            "$CI_BROWSER_RUN_IMAGE" \
+            python -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" run \
+              --suite "$SUITE" --shard "$SHARD_INDEX" --replica "$REPLICA" \
+              --base-sha "$BASE_SHA" --plan-sha256 "$PLAN_SHA256" --measurement "$MEASUREMENT"
+        else
+          python -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" run \
+            --suite "$SUITE" --shard "$SHARD_INDEX" --replica "$REPLICA" \
+            --base-sha "$BASE_SHA" --plan-sha256 "$PLAN_SHA256" --measurement "$MEASUREMENT"
+        fi
     - name: Retain first-attempt reports and failure evidence
       id: evidence
       if: always()
@@ -552,9 +707,6 @@ jobs:
       artifact_attempt:
         type: string
         required: true
-      browser_bundle:
-        type: string
-        required: false
       suite:
         type: string
         required: true

@@ -19,10 +19,6 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-INSTALL = 'timeout --kill-after=30 "$attempt_seconds" python -m playwright install-deps chromium'
-LOOP = "for ((attempt = 1; attempt <= attempts; attempt++)); do"
-STOP = "sudo pkill -KILL -x apt-get || true; sudo pkill -KILL -x dpkg || true"
-REPAIR = "sudo dpkg --configure -a || true"
 
 # These harnesses parse fixture JSON even when ci-core has no jq binary.
 JQ_STUB = '''
@@ -246,131 +242,22 @@ docker() {
         assert not output.exists()
 
 
-def install_script():
-    jobs = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]
-    steps = [step for job in jobs.values() for step in job["steps"] if "install-deps" in step.get("run", "")]
-    assert len(steps) == 1 and "timeout-minutes" not in steps[0]
-    return steps[0]["run"]
-
-
 def checks_steps(job="checks"):
     jobs = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]
     return {step["name"]: step for step in jobs[job]["steps"] if "name" in step}
 
 
-def test_checks_prepares_one_image_bound_apt_bundle():
-    steps = checks_steps("browser-bundle")
-    download = steps["Prepare the browser system packages"]
-    archive = steps["Archive the browser downloads"]
-    script = download["run"]
-    document = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)
-    bundle = document["jobs"]["browser-bundle"]
-    assert ("needs.checks.outputs.quota_scope == ''"
-            " && needs.checks.outputs.release_reuse_run == ''"
-            " && needs.checks.outputs.browser_count != '0'") in bundle["if"]
-    assert "if" not in download and "if" not in archive and "if" not in steps["Prepare the locked Chromium bundle"]
-    deadline = bundle["steps"][1]
-    assert deadline["id"] == "package-deadline" and deadline["working-directory"] == "."
-    checkout = next(step for step in bundle["steps"] if step.get("with", {}).get("path") == ".trusted-controls")
-    assert bundle["steps"].index(deadline) < bundle["steps"].index(checkout)
-    assert download["env"]["PACKAGE_DEADLINE"] == "${{ steps.package-deadline.outputs.epoch }}"
-    assert bundle["steps"].index(download) < bundle["steps"].index(archive)
-    upload = next(step for step in bundle["steps"]
-                  if step.get("with", {}).get("name") == "ci-browser-${{ github.run_attempt }}")
-    assert bundle["steps"].index(archive) < bundle["steps"].index(upload) and "if" not in upload
-    assert "apt_work=" not in checks_steps()["Build web assets and compiled client modules"]["run"]
-    assert "apt_retry install --download-only -y --no-install-recommends" in script
-    assert "mirror+file:" in script and script.count("https://") >= 3
-    assert "arch=amd64" in script and 'Acquire::Languages "none"' in script
-    assert 'Dir::Etc::sourcelist "$apt_work/ubuntu.list"' in script and 'Dir::Etc::sourceparts "-"' in script
-    assert 'Acquire::Retries "0"' in script
-    assert 'Acquire::http::Timeout "5"' in script and 'Acquire::https::Timeout "5"' in script
-    assert 'run_before_package_deadline "$limit" sudo apt-get -c "$APT_CONFIG"' in script
-    assert "for attempt in 1 2 3; do" in script
-    assert '"${ImageVersion:' in script and '> "$apt_bundle/image-version"' in script
-    assert 'ci-browser.tar" public-ci-playwright public-ci-apt' in archive["run"]
-
-
-def test_browser_cache_requires_both_inputs_from_protected_history(tmp_path):
-    job = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]["browser-bundle"]
-    steps = job["steps"]
-    checkout, = (s for s in steps if s.get("uses", "").startswith("actions/checkout@"))
-    assert checkout["with"] == {
-        "ref": "refs/heads/${{ github.event.repository.default_branch }}", "path": ".trusted-controls",
-        "fetch-depth": "0", "filter": "blob:none", "persist-credentials": "false", "submodules": "false", "lfs": "false",
-    }
-    binding, = (s for s in steps if s.get("id") == "browser-candidate")
-    assert binding["working-directory"] == ".trusted-controls" and binding["shell"] == "bash"
-    assert binding["env"]["MEASUREMENT"] == "${{ needs.checks.outputs.measurement }}"
-    assert binding["env"]["BOOTSTRAP"] == "${{ needs.checks.outputs.bootstrap }}"
-    first_restore = next(s for s in steps if s.get("uses", "").startswith("actions/cache/restore@"))
-    assert steps.index(checkout) < steps.index(binding) < steps.index(first_restore)
-    controls = tmp_path / ".trusted-controls"
-    controls.mkdir()
-
-    def git(*args):
-        return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-                                        *args], cwd=controls, text=True).strip()
-
-    git("init", "-q", "-b", "main")
-    git("remote", "add", "origin", ".")
-    git("commit", "-qm", "Protected", "--allow-empty")
-    trusted = git("rev-parse", "HEAD")
-    git("switch", "-qc", "change")
-    git("commit", "-qm", "Candidate", "--allow-empty")
-    candidate = git("rev-parse", "HEAD")
-    git("switch", "-q", "main")
-    git("commit", "-qm", "Newer", "--allow-empty")
-    output = tmp_path / "output"
-
-    def bind(event, **extra):
-        git("switch", "-q", "main")
-        output.write_text("")
-        env = dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_WORKSPACE=str(tmp_path), GITHUB_OUTPUT=str(output),
-                   GITHUB_REF="refs/heads/main", GITHUB_SHA=trusted, DEFAULT_BRANCH="main", BOOTSTRAP="false",
-                   MEASUREMENT="false", TRUSTED_SHA=trusted, CANDIDATE_SHA=trusted, PR_HEAD=candidate)
-        result = subprocess.run(["bash", "-eo", "pipefail", "-c", binding["run"]], cwd=controls, env=env | extra,
-                                capture_output=True, text=True)
-        if result.returncode:
-            assert not output.read_text() and not (tmp_path / "candidate").exists()
-            return None
-        assert git("rev-parse", "HEAD") == extra.get("TRUSTED_SHA", trusted)
-        git("worktree", "remove", str(tmp_path / "candidate"))
-        return output.read_text().splitlines()
-
-    for event in ("workflow_dispatch", "schedule", "push"):
-        assert bind(event, TRUSTED_SHA=candidate) is None
-        assert bind(event, CANDIDATE_SHA=candidate, GITHUB_SHA=candidate) is None
-        assert bind(event) == ["protected=true", f"commit={trusted}"]
-    assert bind("schedule", GITHUB_SHA=candidate) == ["protected=true", f"commit={trusted}"]
-    assert bind("workflow_dispatch", MEASUREMENT="true", CANDIDATE_SHA=candidate) == [f"commit={candidate}"]
-    assert bind("pull_request", GITHUB_REF="refs/pull/1/merge", CANDIDATE_SHA=candidate) == [f"commit={candidate}"]
-
-
-def test_browser_bundle_cold_setup_requires_only_locked_python_before_chromium():
-    steps = list(checks_steps("browser-bundle").values())
-    for step in steps:
-        script = step.get("run", "")
-        assert "npm ci" not in script and "runtime --tool node" not in script
-    runtime, = [step for step in steps if step["name"] == "Install the committed browser Python runtime"]
-    dependencies, = [step for step in steps if step["name"] == "Install hash-locked browser Python dependencies"]
-    chromium, = [step for step in steps if step["name"] == "Prepare the locked Chromium bundle"]
-    packages, = [step for step in steps if step["name"] == "Prepare the browser system packages"]
-    assert steps.index(runtime) < steps.index(dependencies) < steps.index(chromium) < steps.index(packages)
-    assert runtime["run"].endswith(" runtime --tool python")
-    assert "--require-hashes --only-binary=:all: -r requirements/test.lock" in dependencies["run"]
-
-
 def test_chromium_download_is_off_the_static_and_unit_dependency_path():
-    jobs = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]
-    for job in ("checks", "static", "unit", "pr-unit"):
-        assert all("playwright install" not in step.get("run", "") for step in jobs[job].get("steps", [])), job
-    for job in ("static", "unit", "pr-unit", "browser-bundle"):
+    ci_text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    tests_text = (ROOT / ".github/workflows/ci-tests.yml").read_text(encoding="utf-8")
+    for text in (ci_text, tests_text):
+        assert "playwright install" not in text
+        assert "install-deps" not in text
+        assert "browser-bundle" not in text
+    jobs = yaml.load(ci_text, Loader=yaml.BaseLoader)["jobs"]
+    assert "browser-bundle" not in jobs
+    for job in ("static", "unit", "pr-unit", "browser"):
         assert jobs[job]["needs"] == "checks"
-    assert jobs["browser"]["needs"] == ["checks", "browser-bundle"]
-    assert "python -m playwright install --no-shell chromium" in (
-        checks_steps("browser-bundle")["Prepare the locked Chromium bundle"]["run"]
-    )
 
 
 def run_script(tmp_path, stand_ins, script, *, expected=0, shell=("bash", "-e", "-o", "pipefail")):
@@ -401,8 +288,7 @@ def test_checks_and_shard_retries_share_one_transient_error_pattern():
     assert len(patterns[0]) == len(patterns[1]) == 1 and patterns[0] == patterns[1]
     assert "server returned code (429|5[0-9][0-9])" in patterns[0][0] and "socket hang up" in patterns[0][0]
     retry_sites = {step["name"] for step in jobs["checks"]["steps"] if RETRY_CALL in step.get("run", "")}
-    assert retry_sites == INSTALL_RETRY_SITES.keys() - {"Prepare the locked Chromium bundle"}
-    assert jobs["browser-bundle"]["env"]["CI_RETRY_INSTALL"] == jobs["checks"]["env"]["CI_RETRY_INSTALL"]
+    assert retry_sites == INSTALL_RETRY_SITES.keys()
 
 
 @pytest.mark.parametrize(("pip_failures", "npm_failures", "transient", "expected_calls"), [
@@ -419,7 +305,7 @@ def test_shard_fallback_retries_only_transient_download_errors(
     steps = {step.get("name"): step for step in job["steps"]}
     fallback = steps["Install hash-locked dependencies"]
     assert fallback["if"] == steps["Install the committed runtime pins"]["if"] == (
-        "steps.core-bundle-cache.outputs.cache-hit != 'true'"
+        "inputs.suite == 'unit' && steps.core-bundle-cache.outputs.cache-hit != 'true'"
     )
     stubs = f"""
     export RUNNER_TEMP=$PWD CI_PYTHON_TEMP=$PWD GITHUB_WORKSPACE=$PWD GITHUB_PATH=$PWD/runtime-path
@@ -521,11 +407,6 @@ INSTALL_RETRY_SITES = {
         "ERROR: THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE",
     ),
     "Install hash-locked dependencies": ("npm", "npm error code ECONNRESET", "npm error code EINTEGRITY"),
-    "Prepare the locked Chromium bundle": (
-        "chromium",
-        "Error: Download failed: server returned code 503 body 'busy'. URL: https://example.org/browser.zip",
-        "Error: Download failed: server returned code 404 body 'missing'. URL: https://example.org/browser.zip",
-    ),
 }
 
 
@@ -533,8 +414,7 @@ INSTALL_RETRY_SITES = {
 @pytest.mark.parametrize(("failures", "transient"), [(1, True), (3, True), (1, False)])
 def test_checks_retries_only_transient_download_errors(tmp_path, site, failures, transient):
     tool, transient_line, permanent_line = INSTALL_RETRY_SITES[site]
-    job = "browser-bundle" if tool == "chromium" else "checks"
-    step = checks_steps(job)[site]
+    step = checks_steps()[site]
     assert RETRY_CALL in step["run"] and "shell" not in step
     (tmp_path / "message").write_text((transient_line if transient else permanent_line) + "\n", encoding="utf-8")
     stand_ins = checks_retry_body(tmp_path) + f"""
@@ -562,12 +442,8 @@ PYTHON
       [[ "$*" == 'ci --ignore-scripts --fetch-retries=3 --fetch-retry-mintimeout=5000 --fetch-retry-maxtimeout=20000' ]]
       fetch_stub npm
     }}
-    python() {{
-      test "$*" = '-m playwright install --no-shell chromium'
-      fetch_stub chromium
-    }}
     function sleep {{ printf '%s\\n' "$1" >> "$RUNNER_TEMP/delays"; }}
-    export -f fetch_stub npm python sleep
+    export -f fetch_stub npm sleep
     """
     script = step["run"].replace("${{ steps.policy-python.outputs.python }}", "$PWD/policy-python")
     recovered = transient and failures < 3
@@ -608,121 +484,7 @@ def test_checks_reuses_only_python_already_verified_for_the_same_runtime_lock(tm
         assert (tmp_path / "runtime-path").read_text().splitlines() == [str(tmp_path)]
 
 
-def run_checks_download(tmp_path, plan, status, failing="", *, stall_first_update=False,
-                        stall_updates=False, package_seconds=240):
-    (tmp_path / "playwright-plan").write_text(plan, encoding="utf-8", newline="\n")
-    stand_ins = f"""
-    RUNNER_TEMP=$PWD
-    ImageVersion=matching
-    unset EPOCHSECONDS
-    EPOCHSECONDS=1000
-    PACKAGE_DEADLINE=$((EPOCHSECONDS + {package_seconds}))
-    python() {{
-      test "$*" = '-m playwright install-deps --dry-run chromium' || return 2
-      test -f "$APT_CONFIG" && test -f "$RUNNER_TEMP/indexes" || return 2
-      cat "$RUNNER_TEMP/playwright-plan"
-      return {status}
-    }}
-    timeout() {{
-      test "$1" = '--kill-after=2s' || return 2
-      local duration=${{2%s}}
-      shift 2
-      if [ "$1" = python ]; then
-        test "$duration" = 12 || return 2
-        "$@"
-        return
-      fi
-      test "$1 $2 $3" = 'sudo apt-get -c' && test "$4" = "$APT_CONFIG" || return 2
-      shift 4
-      printf '%s %s\n' "$1" "$duration" >> "$RUNNER_TEMP/apt-attempts"
-      if [ '{int(stall_updates)}' = 1 ] && [ "$1" = update ]; then
-        EPOCHSECONDS=$((EPOCHSECONDS + duration))
-        return 124
-      fi
-      test "$1" = '{failing}' && return 1
-      if [ '{int(stall_first_update)}' = 1 ]; then
-        read -r _ _ _ mirror_uri _ < "$apt_work/ubuntu.list"
-        [[ "$mirror_uri" == mirror+file:* ]] || return 2
-        mapfile -t mirrors < "${{mirror_uri#mirror+file:}}"
-        test "${{#mirrors[@]}}" = 1 || return 2
-        priority=${{mirrors[0]##*$'\\t'}}
-        printf 'apt %s %s\\n' "$1" "$priority"
-        if [ "$1 $priority" = 'update priority:1' ]; then return 124; fi
-      fi
-      case "$1" in
-        update) touch "$RUNNER_TEMP/indexes"; echo 'apt update';;
-        install) test "$2 $3 $4 $5" = '--download-only -y --no-install-recommends -o' || return 2
-                 archives=${{6#Dir::Cache::archives=}}
-                 shift 6
-                 printf 'download %s\\n' "$@"
-                 for package in "$@"; do touch "$archives/${{package%%:*}}.deb"; done;;
-        *) return 2;;
-      esac
-    }}
-    """
-    script = checks_steps("browser-bundle")["Prepare the browser system packages"]["run"]
-    output = run_script(tmp_path, stand_ins, script)
-    apt_bundle = tmp_path / "public-ci-apt"
-    assert (apt_bundle / "image-version").read_text(encoding="utf-8") == "matching\n"
-    return output, sorted(deb.name for deb in apt_bundle.glob("*.deb"))
-
-
-def test_checks_downloads_each_package_in_the_playwright_plan(tmp_path):
-    output, debs = run_checks_download(tmp_path, "Missing system dependencies (2):\n  browser-fonts\n  browser-runtime:amd64\n", 1)
-    assert output == ["apt update", "download browser-fonts", "download browser-runtime:amd64"]
-    assert debs == ["browser-fonts.deb", "browser-runtime.deb"]
-    mirror_list, = tmp_path.glob("ci-apt.*/mirrors.list")
-    rows = mirror_list.read_text(encoding="utf-8").splitlines()
-    assert [row.partition("\t")[2] for row in rows] == ["priority:1", "priority:2", "priority:3"]
-
-
-def test_checks_uses_the_next_single_mirror_after_a_stalled_update(tmp_path):
-    output, debs = run_checks_download(
-        tmp_path, "Missing system dependencies (1):\n  browser-fonts\n", 1, stall_first_update=True,
-    )
-    assert output == [
-        "apt update priority:1",
-        "::warning::Browser APT update attempt 1 failed or stalled; retrying",
-        "apt update priority:2",
-        "apt update",
-        "apt install priority:2",
-        "download browser-fonts",
-    ]
-    assert debs == ["browser-fonts.deb"]
-
-
-def test_browser_package_deadline_preserves_upload_for_shard_fallback(tmp_path):
-    workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)
-    bundle = workflow["jobs"]["browser-bundle"]
-    steps = bundle["steps"]
-    deadline = next(step for step in steps if step.get("id") == "package-deadline")
-    directory = deadline.get("working-directory", workflow["defaults"]["run"]["working-directory"])
-    assert not (tmp_path / "candidate").exists()
-    run_script(tmp_path / directory, 'unset EPOCHSECONDS\nEPOCHSECONDS=1000\nGITHUB_OUTPUT="$PWD/output"',
-               deadline["run"])
-    deadline_epoch = 1000 + (int(bundle["timeout-minutes"]) - 1) * 60
-    assert (tmp_path / "output").read_text() == f"epoch={deadline_epoch}\n"
-    output, debs = run_checks_download(tmp_path, "Missing system dependencies (1):\n  browser-fonts\n", 1,
-                                      stall_updates=True, package_seconds=13)
-    assert (tmp_path / "apt-attempts").read_text().splitlines() == ["update 9", "update 2"]
-    assert output[-1] == "::warning::Browser APT index refresh failed; browser shards will use fallback"
-    assert debs == []
-    chromium = tmp_path / "public-ci-playwright"
-    chromium.mkdir()
-    (chromium / "chromium").touch()
-    archive = checks_steps("browser-bundle")["Archive the browser downloads"]
-    run_script(tmp_path, "RUNNER_TEMP=$PWD", archive["run"])
-    with tarfile.open(tmp_path / "ci-browser.tar") as bundle:
-        assert "public-ci-playwright/chromium" in bundle.getnames()
-        assert bundle.extractfile("public-ci-apt/image-version").read() == b"matching\n"
-
-
-def test_checks_keeps_only_the_image_when_every_package_is_installed(tmp_path):
-    assert run_checks_download(tmp_path, "All system dependencies are installed.\n", 0) == (["apt update"], [])
-
-
 def test_a_failed_parallel_web_build_fails_checks_even_when_browser_setup_succeeds(tmp_path):
-    assert run_checks_download(tmp_path, "All system dependencies are installed.\n", 0) == (["apt update"], [])
     script = checks_steps()["Build web assets and compiled client modules"]["run"]
     stand_ins = """
     DEPENDENCY_SETUP=success
@@ -732,48 +494,6 @@ def test_a_failed_parallel_web_build_fails_checks_even_when_browser_setup_succee
     }
     """
     run_script(tmp_path, stand_ins, script, expected=19)
-
-
-@pytest.mark.parametrize("plan, status", [
-    ("Missing system dependencies (1):\n  --invalid\n", 1),
-    ("Missing system dependencies (1):\n  browser-fonts\n", 2),
-])
-def test_checks_refuses_a_malformed_playwright_plan(tmp_path, plan, status):
-    output, debs = run_checks_download(tmp_path, plan, status)
-    assert output == ["apt update", "::warning::Playwright system package plan was invalid; browser shards will use fallback"]
-    assert debs == []
-
-
-def test_checks_refuses_a_playwright_plan_with_a_count_mismatch(tmp_path):
-    output, debs = run_checks_download(tmp_path, "Missing system dependencies (2):\n  browser-fonts\n", 1)
-    assert output == ["apt update", "::warning::Playwright system package plan was invalid; browser shards will use fallback"]
-    assert debs == []
-
-
-@pytest.mark.parametrize("failing, message", [
-    ("update", "::warning::Browser APT index refresh failed; browser shards will use fallback"),
-    ("install", "::warning::Browser APT package download failed; browser shards will use fallback"),
-])
-def test_a_failed_fetch_falls_back_without_failing_checks(tmp_path, failing, message):
-    output, debs = run_checks_download(tmp_path, "Missing system dependencies (1):\n  browser-fonts\n", 1, failing)
-    assert output[-1] == message and debs == []
-
-
-def test_browser_system_dependencies_are_bounded_and_retried():
-    script = install_script()
-    assert INSTALL + " && break" in script
-    assert LOOP in script
-    # A stalled attempt's apt-get child survives the timeout and holds the apt lock; it is stopped before the repair.
-    assert 'if [ "$attempt" != 1 ]; then ' + STOP + "; " + REPAIR + "; fi" in script
-    assert 'if [ "$attempt" = "$attempts" ]; then' in script and "exit 1" in script
-    assert "Acquire::Retries" in script and "Acquire::http::Timeout" in script
-
-
-def install_budget():
-    """The attempt count and per-attempt bound, read from their one definition in the install step."""
-    match = re.search(r"^attempts=(\d+) attempt_seconds=(\d+)$", install_script(), re.MULTILINE)
-    assert match, "the install step defines attempts and attempt_seconds on one line"
-    return int(match[1]), int(match[2])
 
 
 def shard_timeout_minutes():
@@ -786,101 +506,412 @@ def shard_timeout_minutes():
     return tuple(map(int, limits.groups()))
 
 
-def test_every_browser_install_attempt_and_a_p95_shard_fit_the_job_limit():
-    # Issue 1458: a fallback install that uses every attempt to its bound, each with its kill allowance, must still
-    # leave the slowest measured p95 browser shard time to run its tests and upload evidence inside the job limit.
-    # Configuration arithmetic only: every operand is a configured bound or the committed sample, never a clock.
-    attempts, attempt_bound = install_budget()
-    kill_after = int(re.search(r'timeout --kill-after=(\d+) "\$attempt_seconds"', install_script())[1])
-    _, _, browser_limit = shard_timeout_minutes()
-    sample = json.loads((ROOT / ".github/ci-timings.json").read_text(encoding="utf-8"))["jobs"]["browser"]
-    shard_p95 = max(event["p95_seconds"] for event in sample["events"].values())
-    assert attempts >= 1 and attempt_bound > 0
-    install_worst_case = attempts * (attempt_bound + kill_after)
-    assert install_worst_case + shard_p95 <= browser_limit * 60
+def browser_toolchain_steps():
+    job = shard_job()
+    steps = job["steps"]
+    pull = next(step for step in steps if step.get("id") == "browser-image")
+    verify = next(step for step in steps if step.get("id") == "browser-toolchain")
+    run_step = next(step for step in steps if step.get("name") == "Run the exact planned shard once")
+    return job, steps, pull, verify, run_step
 
 
-def run_browser_install(tmp_path, *, image="matching", with_debs=True, dpkg_status=0):
-    apt_bundle = tmp_path / "public-ci-apt"
-    apt_bundle.mkdir()
-    (apt_bundle / "image-version").write_text("matching\n", encoding="utf-8", newline="\n")
-    if with_debs:
-        (apt_bundle / "browser.deb").touch()
-    stand_ins = f"""
-    RUNNER_TEMP=$PWD
-    ImageVersion={image}
-    tar() {{ :; }}
-    sudo() {{
-      case "$1 $2" in
-        'apt-get install') test "${{*:3}}" = "-y --no-download --no-remove --no-install-recommends -o Dir::Cache::Archives=$RUNNER_TEMP/public-ci-apt/ $RUNNER_TEMP/public-ci-apt/browser.deb" \
-                             && test "$#" = 9 || return 2
-                           echo 'apt-get install'; return {dpkg_status};;
-        'tee /etc/apt/apt.conf.d/80-ci-retries') cat;;
-        *) return 2;;
-      esac
-    }}
-    timeout() {{ echo 'online install'; }}
-    """
-    return run_script(tmp_path, stand_ins, install_script())
+def test_browser_shards_use_pinned_toolchain_image_with_zero_online_fallback():
+    job, steps, pull, verify, run_step = browser_toolchain_steps()
+    assert "services" not in job
+    pinned = job["env"]["CI_BROWSER_IMAGE"]
+    assert re.fullmatch(r"ghcr\.io/shiftez-ai/shiftez-clinical-public@sha256:[0-9a-f]{64}", pinned)
+    assert job["env"]["CI_BROWSER_PULL_SECONDS"] == "240"
+
+    names = [step.get("name") for step in steps]
+    postgres_idx = next(i for i, step in enumerate(steps) if step.get("id") == "postgres")
+    assert steps[postgres_idx + 1] == pull
+    assert pull["if"] == "inputs.suite == 'browser'"
+    assert 'timeout --kill-after=2s "${CI_BROWSER_PULL_SECONDS}s" bash -eu -c "$CI_POSTGRES_SUPERVISOR"' in pull["run"]
+    assert 'docker pull --quiet --platform linux/amd64 "$CI_BROWSER_IMAGE"' in pull["run"]
+    assert ') < /dev/null > "$state/pull.log" 2>&1 &' in pull["run"]
+
+    assert verify["if"] == "inputs.suite == 'browser'"
+    assert names.index("Use the prebuilt core CI bundle") < steps.index(verify) < names.index("Build web inputs on the shard")
+
+    toolchain_script = (ROOT / ".github/scripts/ci_toolchain.sh").read_text(encoding="utf-8")
+    for prefix in ("recipe=", "build_files=(", "context_files=(", "locks=("):
+        expected_line = next(line for line in toolchain_script.splitlines() if line.startswith(prefix))
+        assert expected_line in verify["run"].splitlines(), prefix
+
+    workflow_text = (ROOT / ".github/workflows/ci-tests.yml").read_text(encoding="utf-8")
+    for retired in ("install-deps", "ci-browser.tar", "public-ci-apt", "PLAYWRIGHT_BROWSERS_PATH", "browser_bundle"):
+        assert retired not in workflow_text
+    assert "GH_TOKEN" not in run_step["run"] and "GITHUB_TOKEN" not in run_step["run"]
 
 
-def test_browser_uses_offline_packages_for_a_matching_image(tmp_path):
-    assert run_browser_install(tmp_path) == [
-        "apt-get install", "::notice::browser system packages: offline (1 debs, image matching)",
-    ]
+def populate_toolchain_lock_inputs(
+    workspace: Path,
+    *,
+    policy_override: bytes = b"trusted-policy\n",
+    candidate_overrides: dict[str, bytes] | None = None,
+):
+    workflow = yaml.load((ROOT / ".github/workflows/ci-toolchain.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    rels = workflow["on"]["push"]["paths"]
+    overrides = candidate_overrides or {}
+    for rel in rels:
+        base_bytes = policy_override if rel == "requirements/policy.lock" else f"base:{rel}\n".encode()
+        trusted_target = workspace / ".trusted-controls" / rel
+        trusted_target.parent.mkdir(parents=True, exist_ok=True)
+        trusted_target.write_bytes(base_bytes)
+
+        cand_bytes = overrides.get(rel, f"candidate-policy-ignored:{rel}\n".encode() if rel == "requirements/policy.lock" else base_bytes)
+        cand_target = workspace / "candidate" / rel
+        cand_target.parent.mkdir(parents=True, exist_ok=True)
+        cand_target.write_bytes(cand_bytes)
+
+    script = (ROOT / ".github/scripts/ci_toolchain.sh").read_text(encoding="utf-8")
+    recipe = next(line.split("=", 1)[1] for line in script.splitlines() if line.startswith("recipe="))
+    build_files = next(line.removeprefix("build_files=(").removesuffix(")").split()
+                       for line in script.splitlines() if line.startswith("build_files=("))
+    context_files = next(line.removeprefix("context_files=(").removesuffix(")").split()
+                         for line in script.splitlines() if line.startswith("context_files=("))
+    locks = next(line.removeprefix("locks=(").removesuffix(")").split()
+                 for line in script.splitlines() if line.startswith("locks=("))
+    ordered = [recipe, *build_files, *context_files, *(f"requirements/{name}" for name in locks)]
+
+    expected_outer = sha256()
+    trusted_outer = sha256()
+    for rel in ordered:
+        trusted_src = workspace / ".trusted-controls" / rel
+        cand_src = trusted_src if rel == "requirements/policy.lock" else (workspace / "candidate" / rel)
+        expected_outer.update(f"{sha256(cand_src.read_bytes()).hexdigest()}  {rel}\n".encode())
+        trusted_outer.update(f"{sha256(trusted_src.read_bytes()).hexdigest()}  {rel}\n".encode())
+    return expected_outer.hexdigest(), trusted_outer.hexdigest()
 
 
-def test_browser_falls_back_for_a_different_image(tmp_path):
-    assert run_browser_install(tmp_path, image="different") == [
-        "::warning::browser system packages: fallback (image version mismatch)", "online install",
-    ]
+def test_browser_toolchain_verify_accepts_matching_lock_and_prepares_runtime(tmp_path):
+    job, _, _, verify, _ = browser_toolchain_steps()
+    assert verify["env"]["EVENT_NAME"] == "${{ github.event_name }}"
+    expected_lock, trusted_lock = populate_toolchain_lock_inputs(tmp_path, policy_override=b"protected-policy-only\n")
+    assert expected_lock == trusted_lock
+    # Candidate's requirements/policy.lock intentionally differs from .trusted-controls/requirements/policy.lock.
+    assert (tmp_path / "candidate/requirements/policy.lock").read_bytes() != (
+        tmp_path / ".trusted-controls/requirements/policy.lock").read_bytes()
+
+    runner_temp = tmp_path / "runner-temp"
+    state = runner_temp / "ci-browser-image"
+    state.mkdir(parents=True)
+    (state / "pid").write_text("999999\n", encoding="utf-8")
+    (state / "status").write_text("0\n", encoding="utf-8")
+    pinned = job["env"]["CI_BROWSER_IMAGE"]
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    docker = stubs / "docker"
+    docker.write_text(
+        f"#!/bin/bash\nset -eu\n"
+        f"test \"$1 $2\" = 'image inspect'\n"
+        f"printf 'linux/amd64|{expected_lock}|{pinned} \\n'\n",
+        encoding="utf-8",
+    )
+    docker.chmod(0o755)
+    gh_env = tmp_path / "github-env"
+    env = {
+        **os.environ,
+        "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+        "RUNNER_TEMP": str(runner_temp),
+        "GITHUB_ENV": str(gh_env),
+        "EVENT_NAME": "schedule",
+        "CI_BROWSER_IMAGE": pinned,
+        "CI_BROWSER_PULL_SECONDS": "240",
+    }
+    result = subprocess.run(["bash", "-e", "-c", verify["run"]], cwd=tmp_path, env=env,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"::notice::browser toolchain verified ({pinned}, lock {expected_lock}," in result.stdout
+    assert (runner_temp / "ci-browser-home/.cache").is_dir()
+    assert (runner_temp / "ci-browser-home/.config").is_dir()
+    assert (runner_temp / "ci-browser-tmp").is_dir()
+    assert os.readlink(tmp_path / "candidate/node_modules") == "/opt/ci/node_modules"
+    env_lines = dict(line.split("=", 1) for line in gh_env.read_text(encoding="utf-8").splitlines())
+    assert env_lines["CI_BROWSER_RUN_IMAGE"] == pinned
+    assert env_lines["CI_BROWSER_TOOLCHAIN_SOURCE"] == "prebuilt"
+    assert env_lines["CI_BROWSER_LOCK_DIGEST"] == expected_lock
+    assert env_lines["CI_BROWSER_PULL_WAIT_SECONDS"].isdigit()
 
 
-def test_browser_falls_back_when_no_packages_were_bundled(tmp_path):
-    assert run_browser_install(tmp_path, with_debs=False) == [
-        "::warning::browser system packages: fallback (empty set)", "online install",
-    ]
-
-
-def test_browser_falls_back_when_the_offline_install_fails(tmp_path):
-    assert run_browser_install(tmp_path, dpkg_status=1) == [
-        "apt-get install", "::warning::browser system packages: fallback (offline install failed)", "online install",
-    ]
-
-
-def test_the_offline_set_is_planned_by_apt_not_raw_dpkg():
-    # Issue 1842: raw dpkg unpacked a bundled runtime package upgrade after refusing its paired data package, and the
-    # half-configured pair broke the online fallback too. APT orders the pair or refuses the set untouched.
-    script = install_script()
-    offline = script[:script.index(LOOP)]
-    assert "dpkg -i" not in offline and "--auto-deconfigure" not in offline
-    # The bundle is APT's archive directory for this call, or --no-download would drop every named .deb.
-    assert ('sudo apt-get install -y --no-download --no-remove --no-install-recommends \\\n'
-            '    -o "Dir::Cache::Archives=$apt_bundle/" "${debs[@]}"') in offline
-
-
-@pytest.mark.parametrize("behaviour, repairs, code", [
-    ("exit 0", 0, 0),
-    ("[ -f done ] && exit 0; touch done; exit 1", 1, 0),
-    ("exit 1", 2, 1),
-    ("exec sleep 5", 2, 1),  # a stalled install is killed and still retried after a dpkg repair
+@pytest.mark.parametrize("failure_mode", [
+    "pull_failed",
+    "pull_timeout",
+    "inspect_missing",
+    "wrong_platform",
+    "digest_not_in_repodigests",
+    "missing_lock_label",
+    "mismatched_lock_label",
+    "missing_lock_file",
+    "symlinked_lock_file",
 ])
-def test_the_install_loop_retries_and_repairs(tmp_path, behaviour, repairs, code):
-    bash, timeout = shutil.which("bash"), shutil.which("timeout")
-    assert bash and timeout, "bash and coreutils timeout are on every hosted runner"
-    attempts, _ = install_budget()
-    # Each attempt after the first starts with a repair, so the step's attempt count caps the repairs a case sees.
-    repairs = min(repairs, attempts - 1)
-    loop = install_script()
-    loop = loop[loop.index("attempts="):]
-    stand_in = (loop.replace(INSTALL, f"timeout --kill-after=1 1 bash -c '{behaviour}'")
-                .replace(STOP, "echo stop-leftovers").replace(REPAIR, "echo dpkg-repair"))
-    run = subprocess.run([bash, "-c", stand_in], cwd=tmp_path, capture_output=True, text=True, timeout=60)
-    assert run.returncode == code, run.stdout + run.stderr
-    assert run.stdout.count("dpkg-repair") == repairs, run.stdout
-    assert run.stdout.count("stop-leftovers\ndpkg-repair") == repairs, run.stdout
-    if code:
-        assert f"did not install in {attempts} attempts" in run.stdout
+def test_browser_toolchain_verify_fails_closed_on_missing_or_mismatched_image(tmp_path, failure_mode):
+    job, _, _, verify, _ = browser_toolchain_steps()
+    expected_lock, _ = populate_toolchain_lock_inputs(tmp_path)
+    pinned = job["env"]["CI_BROWSER_IMAGE"]
+    runner_temp = tmp_path / "runner-temp"
+    state = runner_temp / "ci-browser-image"
+    state.mkdir(parents=True)
+    (state / "pid").write_text("999999\n", encoding="utf-8")
+    (state / "pull.log").write_text("synthetic pull log\n", encoding="utf-8")
+    if failure_mode == "pull_failed":
+        (state / "status").write_text("1\n", encoding="utf-8")
+    elif failure_mode != "pull_timeout":
+        (state / "status").write_text("0\n", encoding="utf-8")
+
+    if failure_mode == "missing_lock_file":
+        (tmp_path / "candidate/package-lock.json").unlink()
+    elif failure_mode == "symlinked_lock_file":
+        target = tmp_path / "candidate/package-lock.json"
+        target.unlink()
+        target.symlink_to(tmp_path / "candidate/package.json")
+
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    if failure_mode == "pull_timeout":
+        timeout_stub = stubs / "timeout"
+        timeout_stub.write_text("#!/bin/sh\nexit 124\n", encoding="utf-8")
+        timeout_stub.chmod(0o755)
+
+    platform = "linux/arm64" if failure_mode == "wrong_platform" else "linux/amd64"
+    lock_label = "" if failure_mode == "missing_lock_label" else (
+        "0" * 64 if failure_mode == "mismatched_lock_label" else expected_lock
+    )
+    digests = "ghcr.io/shiftez-ai/shiftez-clinical-public@sha256:" + "0" * 64 if failure_mode == "digest_not_in_repodigests" else pinned
+    docker = stubs / "docker"
+    if failure_mode == "inspect_missing":
+        docker.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    else:
+        docker.write_text(f"#!/bin/sh\nprintf '{platform}|{lock_label}|{digests} \\n'\n", encoding="utf-8")
+    docker.chmod(0o755)
+
+    gh_env = tmp_path / "github-env"
+    env = {
+        **os.environ,
+        "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+        "RUNNER_TEMP": str(runner_temp),
+        "GITHUB_ENV": str(gh_env),
+        "EVENT_NAME": "schedule",
+        "CI_BROWSER_IMAGE": pinned,
+        "CI_BROWSER_PULL_SECONDS": "240",
+    }
+    result = subprocess.run(["bash", "-e", "-c", verify["run"]], cwd=tmp_path, env=env,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 1
+    assert "::error::" in (result.stdout + result.stderr)
+    assert not gh_env.exists()
+    assert not (tmp_path / "candidate/node_modules").exists()
+    assert "install-deps" not in (result.stdout + result.stderr)
+
+
+@pytest.mark.parametrize("event_name", ["pull_request", "merge_group"])
+def test_browser_toolchain_verify_builds_candidate_image_for_lock_input_pr(tmp_path, event_name):
+    job, _, _, verify, _ = browser_toolchain_steps()
+    pinned = job["env"]["CI_BROWSER_IMAGE"]
+    stub_builder = (
+        "#!/bin/bash\nset -eu\n"
+        'test "$1" = browser\n'
+        'test "$(cat requirements/policy.lock)" = "protected-policy-only"\n'
+        'test "$(cat package-lock.json)" = "updated-package-lock"\n'
+        'printf "built\\n" > "$RUNNER_TEMP/candidate-built.marker"\n'
+    ).encode()
+    expected_lock, trusted_lock = populate_toolchain_lock_inputs(
+        tmp_path,
+        policy_override=b"protected-policy-only\n",
+        candidate_overrides={
+            "package-lock.json": b"updated-package-lock\n",
+            ".github/scripts/ci_toolchain.sh": stub_builder,
+        },
+    )
+    assert expected_lock != trusted_lock
+
+    runner_temp = tmp_path / "runner-temp"
+    state = runner_temp / "ci-browser-image"
+    state.mkdir(parents=True)
+    (state / "pid").write_text("999999\n", encoding="utf-8")
+    (state / "status").write_text("0\n", encoding="utf-8")
+
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    docker = stubs / "docker"
+    docker.write_text(
+        f"#!/bin/bash\nset -eu\n"
+        f'test "$1 $2" = "image inspect"\n'
+        f'target="${{@: -1}}"\n'
+        f'if [ "$target" = "{pinned}" ]; then\n'
+        f"  printf 'linux/amd64|{trusted_lock}|{pinned} \\n'\n"
+        f'elif [ "$target" = "ci-toolchain:verified" ]; then\n'
+        f"  printf 'linux/amd64|{expected_lock}\\n'\n"
+        f'else\n  exit 1\nfi\n',
+        encoding="utf-8",
+    )
+    docker.chmod(0o755)
+
+    gh_env = tmp_path / "github-env"
+    env = {
+        **os.environ,
+        "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+        "RUNNER_TEMP": str(runner_temp),
+        "GITHUB_ENV": str(gh_env),
+        "EVENT_NAME": event_name,
+        "CI_BROWSER_IMAGE": pinned,
+        "CI_BROWSER_PULL_SECONDS": "240",
+    }
+    result = subprocess.run(["bash", "-e", "-c", verify["run"]], cwd=tmp_path, env=env,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (runner_temp / "candidate-built.marker").read_text(encoding="utf-8") == "built\n"
+    assert (
+        f"::notice::browser toolchain built from candidate lock inputs "
+        f"(ci-toolchain:verified, lock {expected_lock}, base lock {trusted_lock})"
+    ) in result.stdout
+    env_lines = dict(line.split("=", 1) for line in gh_env.read_text(encoding="utf-8").splitlines())
+    assert env_lines["CI_BROWSER_RUN_IMAGE"] == "ci-toolchain:verified"
+    assert env_lines["CI_BROWSER_TOOLCHAIN_SOURCE"] == "candidate-build"
+    assert env_lines["CI_BROWSER_LOCK_DIGEST"] == expected_lock
+    assert os.readlink(tmp_path / "candidate/node_modules") == "/opt/ci/node_modules"
+
+
+@pytest.mark.parametrize("case", [
+    "stale_pinned_image_on_pr",
+    "schedule_never_builds_candidate",
+    "push_never_builds_candidate",
+    "workflow_dispatch_never_builds_candidate",
+    "candidate_build_fails",
+    "candidate_build_wrong_lock",
+    "candidate_build_wrong_platform",
+])
+def test_browser_toolchain_verify_candidate_build_still_fails_closed(tmp_path, case):
+    job, _, _, verify, _ = browser_toolchain_steps()
+    pinned = job["env"]["CI_BROWSER_IMAGE"]
+    build_exit = 1 if case == "candidate_build_fails" else 0
+    stub_builder = (
+        f"#!/bin/bash\nprintf 'invoked\\n' > \"$RUNNER_TEMP/builder-invoked\"\nexit {build_exit}\n"
+    ).encode()
+    expected_lock, trusted_lock = populate_toolchain_lock_inputs(
+        tmp_path,
+        candidate_overrides={
+            "package-lock.json": b"updated-package-lock\n",
+            ".github/scripts/ci_toolchain.sh": stub_builder,
+        },
+    )
+    assert expected_lock != trusted_lock
+
+    event_name = {
+        "schedule_never_builds_candidate": "schedule",
+        "push_never_builds_candidate": "push",
+        "workflow_dispatch_never_builds_candidate": "workflow_dispatch",
+    }.get(case, "pull_request")
+    pinned_lock = "0" * 64 if case == "stale_pinned_image_on_pr" else trusted_lock
+    built_platform = "linux/arm64" if case == "candidate_build_wrong_platform" else "linux/amd64"
+    built_lock = "f" * 64 if case == "candidate_build_wrong_lock" else expected_lock
+
+    runner_temp = tmp_path / "runner-temp"
+    state = runner_temp / "ci-browser-image"
+    state.mkdir(parents=True)
+    (state / "pid").write_text("999999\n", encoding="utf-8")
+    (state / "status").write_text("0\n", encoding="utf-8")
+
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    docker = stubs / "docker"
+    docker.write_text(
+        f"#!/bin/bash\nset -eu\n"
+        f'target="${{@: -1}}"\n'
+        f'if [ "$target" = "{pinned}" ]; then\n'
+        f"  printf 'linux/amd64|{pinned_lock}|{pinned} \\n'\n"
+        f'elif [ "$target" = "ci-toolchain:verified" ]; then\n'
+        f"  printf '{built_platform}|{built_lock}\\n'\n"
+        f'else\n  exit 1\nfi\n',
+        encoding="utf-8",
+    )
+    docker.chmod(0o755)
+
+    gh_env = tmp_path / "github-env"
+    env = {
+        **os.environ,
+        "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+        "RUNNER_TEMP": str(runner_temp),
+        "GITHUB_ENV": str(gh_env),
+        "EVENT_NAME": event_name,
+        "CI_BROWSER_IMAGE": pinned,
+        "CI_BROWSER_PULL_SECONDS": "240",
+    }
+    result = subprocess.run(["bash", "-e", "-c", verify["run"]], cwd=tmp_path, env=env,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 1
+    assert not gh_env.exists()
+    assert not (tmp_path / "candidate/node_modules").exists()
+    if case in {
+        "stale_pinned_image_on_pr",
+        "schedule_never_builds_candidate",
+        "push_never_builds_candidate",
+        "workflow_dispatch_never_builds_candidate",
+    }:
+        assert not (runner_temp / "builder-invoked").exists()
+        assert "::error::Prebuilt browser toolchain lock mismatch" in (result.stdout + result.stderr)
+    else:
+        assert (runner_temp / "builder-invoked").exists()
+
+
+def test_browser_shard_container_invocation_binds_workspace_user_and_env(tmp_path):
+    job, _, _, _, run_step = browser_toolchain_steps()
+    pinned = job["env"]["CI_BROWSER_IMAGE"]
+    workspace = tmp_path / "workspace"
+    (workspace / "candidate").mkdir(parents=True)
+    runner_temp = tmp_path / "runner-temp"
+    runner_temp.mkdir()
+    outside_event = tmp_path / "outside-event.json"
+    outside_event.write_text("{}\n", encoding="utf-8")
+
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    args_file = tmp_path / "docker-args.txt"
+    docker = stubs / "docker"
+    docker.write_text(f"#!/bin/bash\nprintf '%s\\n' \"$@\" > {args_file}\n", encoding="utf-8")
+    docker.chmod(0o755)
+
+    env = {
+        **os.environ,
+        "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+        "SUITE": "browser",
+        "SHARD_INDEX": "3",
+        "REPLICA": "1",
+        "BASE_SHA": "a" * 40,
+        "PLAN_SHA256": "b" * 64,
+        "MEASUREMENT": "false",
+        "GITHUB_WORKSPACE": str(workspace),
+        "RUNNER_TEMP": str(runner_temp),
+        "GITHUB_EVENT_PATH": str(outside_event),
+        "GITHUB_WORKFLOW_REF": "ShiftEZ-ai/shiftez-clinical/.github/workflows/ci.yml@refs/heads/main",
+        "CI_BROWSER_IMAGE": pinned,
+        "CI_BROWSER_RUN_IMAGE": pinned,
+        "GH_TOKEN": "must-not-be-forwarded",
+        "GITHUB_TOKEN": "must-not-be-forwarded",
+    }
+    result = subprocess.run(["bash", "-e", "-c", run_step["run"]], cwd=workspace / "candidate",
+                            env=env, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    args = args_file.read_text(encoding="utf-8").splitlines()
+    assert args[:6] == ["run", "--rm", "--init", "--network", "host", "--ipc=host"]
+    assert args[args.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+    assert f"{workspace}:{workspace}" in args
+    assert f"{runner_temp}:{runner_temp}" in args
+    assert f"{outside_event}:{outside_event}:ro" in args
+    assert args[args.index("-w") + 1] == f"{workspace}/candidate"
+    assert f"HOME={runner_temp}/ci-browser-home" in args
+    assert f"XDG_CACHE_HOME={runner_temp}/ci-browser-home/.cache" in args
+    assert f"XDG_CONFIG_HOME={runner_temp}/ci-browser-home/.config" in args
+    assert f"TMPDIR={runner_temp}/ci-browser-tmp" in args
+    assert "GITHUB_WORKFLOW_REF" in args
+    assert "GH_TOKEN" not in args and "GITHUB_TOKEN" not in args
+    assert not any(arg.startswith(("GH_TOKEN=", "GITHUB_TOKEN=", "PLAYWRIGHT_BROWSERS_PATH=")) for arg in args)
+    image_idx = args.index(pinned)
+    assert args[image_idx + 1:] == [
+        "python", "-I", f"{workspace}/.trusted-controls/.github/scripts/trusted_ci.py", "run",
+        "--suite", "browser", "--shard", "3", "--replica", "1",
+        "--base-sha", "a" * 40, "--plan-sha256", "b" * 64, "--measurement", "false",
+    ]
 
 
 def test_the_shard_evidence_upload_is_retried_once():
@@ -1160,8 +1191,9 @@ def test_the_core_bundle_unpacks_in_the_background_and_is_checked_before_first_u
     restore = steps[names.index("Restore the prebuilt core CI bundle")]
     unpack = steps[names.index("Unpack the prebuilt core CI bundle in the background")]
     use = steps[names.index("Use the prebuilt core CI bundle")]
-    hit = "steps.core-bundle-cache.outputs.cache-hit == 'true'"
-    assert restore["id"] == "core-bundle-cache" and unpack["if"] == use["if"] == hit
+    hit = "inputs.suite == 'unit' && steps.core-bundle-cache.outputs.cache-hit == 'true'"
+    assert restore["id"] == "core-bundle-cache" and restore["if"] == "inputs.suite == 'unit' && inputs.bootstrap != 'true'"
+    assert unpack["if"] == use["if"] == hit
     # Steps between the unpack and its use keep the runner's own Python: the bundle joins PATH only once it is whole.
     assert "GITHUB_PATH" not in unpack["run"] and "GITHUB_ENV" not in unpack["run"]
     assert names.index(unpack["name"]) < names.index("Bind the census revision to the triggering event")
@@ -1209,8 +1241,7 @@ def test_the_core_bundle_unpacks_in_the_background_and_is_checked_before_first_u
     else:
         assert result.returncode == 0, result.stdout + result.stderr
         assert (tmp_path / "path").read_text().splitlines() == [f"{unpacked}/public-ci-venv/bin", f"{unpacked}/node/bin"]
-        assert (tmp_path / "env").read_text().splitlines() == [
-            f"CI_PYTHON_TEMP={unpacked}", f"PLAYWRIGHT_BROWSERS_PATH={runner}/public-ci-playwright"]
+        assert (tmp_path / "env").read_text().splitlines() == [f"CI_PYTHON_TEMP={unpacked}"]
         assert (candidate / "node_modules").resolve() == (unpacked / "node_modules").resolve()
 
 

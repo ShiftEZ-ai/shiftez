@@ -1417,3 +1417,83 @@ def test_more_icon_buttons_meet_3_to_1_contrast_in_light_and_dark(browser, live_
         assert not low, f'{scheme}: {low}'
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 900}, {'width': 390, 'height': 844}], ids=['desktop', 'phone'])
+def test_request_rows_and_cards_expose_distinct_contextual_accessible_names(browser, live_server, h, viewport):
+    """Issue 1390 (WCAG 2.5.3 Label in Name): every Request row/card checkbox, Approve button, and Decline button
+    names its person (display name) and formatted date/range so screen-reader users can distinguish multiple requests
+    at both 1440x900 (table rows) and 390x844 (phone cards) while keeping visible button text concise."""
+    first_id, second_id = h.seed['people'][:2]
+    names = {p['id']: p['display_name'] for p in h.get('approver', '/api/catalogues')['people']}
+    first_name, second_name = names[first_id], names[second_id]
+    multi_leave = h.command('coordinator', 'request.create', {
+        'person_id': first_id, 'kind': 'leave',
+        'start': '2026-10-20T00:00:00+02:00', 'end': '2026-10-23T00:00:00+02:00',
+        'private_reason': 'Fictional multi-day leave',
+    })['record']
+    leave_title = h.get('approver', f'/api/requests/all?id={multi_leave["id"]}')['item'].get('leave_type_name') or 'Leave'
+    requests_seeded = [
+        (
+            h.command('coordinator', 'request.create', {
+                'person_id': first_id, 'kind': 'meeting',
+                'start': '2026-10-04T09:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00',
+                'private_reason': 'Fictional first meeting',
+            })['record'],
+            first_name,
+            '4 Oct 2026',
+            f'{first_name}, Meeting, 4 Oct 2026 · 09:00–10:00',
+        ),
+        (
+            h.command('coordinator', 'request.create', {
+                'person_id': second_id, 'kind': 'meeting',
+                'start': '2026-10-06T09:00:00+02:00', 'end': '2026-10-06T10:00:00+02:00',
+                'private_reason': 'Fictional second meeting',
+            })['record'],
+            second_name,
+            '6 Oct 2026',
+            f'{second_name}, Meeting, 6 Oct 2026 · 09:00–10:00',
+        ),
+        (
+            multi_leave,
+            first_name,
+            '20 Oct 2026 – 22 Oct 2026',
+            f'{first_name}, {leave_title}, 20 Oct 2026 – 22 Oct 2026 · all day',
+        ),
+    ]
+    context, page = sign_in(browser, live_server, 'approver', viewport)
+    try:
+        navigate(page, 'requests')
+        item_selector = '#main article.dt-card[data-row]' if viewport['width'] <= 720 else '#main tbody tr[data-row]'
+        expect(page.locator(item_selector)).to_have_count(len(requests_seeded))
+        seen_select, seen_approve, seen_decline = set(), set(), set()
+        for record, person_display, expected_date, summary in requests_seeded:
+            row = page.locator(f'{item_selector}[data-row="{record["id"]}"]')
+            expect(row).to_be_visible()
+            select_name = f'Select {summary}'
+            approve_name = f'Approve {summary}'
+            decline_name = f'Decline {summary}'
+            assert person_display in summary and expected_date in summary
+
+            checkbox = page.get_by_role('checkbox', name=select_name, exact=True)
+            expect(checkbox).to_have_count(1)
+            expect(row.get_by_role('checkbox', name=select_name, exact=True)).to_be_visible()
+
+            approve = page.get_by_role('button', name=approve_name, exact=True)
+            expect(approve).to_have_count(1)
+            expect(row.get_by_role('button', name=approve_name, exact=True)).to_be_visible()
+            expect(approve).to_have_text('Approve')
+
+            decline = page.get_by_role('button', name=decline_name, exact=True)
+            expect(decline).to_have_count(1)
+            expect(row.get_by_role('button', name=decline_name, exact=True)).to_be_visible()
+            expect(decline).to_have_text('Decline')
+
+            seen_select.add(select_name)
+            seen_approve.add(approve_name)
+            seen_decline.add(decline_name)
+        assert len(seen_select) == len(requests_seeded)
+        assert len(seen_approve) == len(requests_seeded)
+        assert len(seen_decline) == len(requests_seeded)
+    finally:
+        context.close()

@@ -1,5 +1,7 @@
 """A duty swap on a phone with nothing typed: both messages and the confirmation note are optional, the expiry field is
 named for the date and time it holds, and "Nobody eligible" carries the reason the server's eligibility check gave."""
+import re
+
 import pytest
 from playwright.sync_api import expect
 
@@ -35,7 +37,7 @@ def test_a_swap_is_offered_answered_and_confirmed_on_a_phone_with_nothing_typed(
     context, page = sign_in(browser, live_server, 'staff_two', PHONE)
     try:
         navigate(page, 'requests')
-        page.locator('#main').get_by_role('button', name='Offer a duty in return', exact=True).click()
+        page.locator('#main').get_by_role('button', name=re.compile(r'^Offer a duty in return:')).click()
         dialog = page.get_by_role('dialog', name='Offer a duty in return')
         message = dialog.get_by_label('Message to them', exact=True)
         expect(message).to_have_value('')
@@ -48,7 +50,7 @@ def test_a_swap_is_offered_answered_and_confirmed_on_a_phone_with_nothing_typed(
     context, page = sign_in(browser, live_server, 'staff', PHONE)
     try:
         navigate(page, 'requests')
-        page.locator('#main').get_by_role('button', name='Confirm swap', exact=True).click()
+        page.locator('#main').get_by_role('button', name=re.compile(r'^Confirm swap:')).click()
         dialog = page.get_by_role('dialog', name='Confirm swap')
         expect(dialog.get_by_label('Reason', exact=True)).to_have_value('')
         no_horizontal_scroll(page)

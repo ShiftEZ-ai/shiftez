@@ -2227,8 +2227,8 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
   .topbar .planner-bar{display:contents}
   .topbar .planner-bar>.grow{display:none}
   .topbar.has-planner>.mobile-menu{order:0}
-  .topbar .planner-bar>.rota-switcher{order:1;flex:1 1 0;min-width:0;max-width:none;height:auto;min-height:34px;padding-block:4px}
-  .topbar .planner-bar>.rota-switcher h1{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.25;text-align:left}
+  .topbar .planner-bar>.rota-switcher{order:1;flex:1 1 0;min-width:0;max-width:none;height:auto;min-height:34px;padding:4px 6px 4px 4px;margin-left:0}
+  .topbar .planner-bar>.rota-switcher h1{min-width:0;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:break-word;line-height:1.25;text-align:left}
   .topbar .planner-bar>:is(.rota-status,.baseline-drift,.g-scope){order:5;flex:none;max-width:100%}  /* row 2: status never squeezes the rota title on row 1 */
   .topbar.has-planner>.actions{order:3}
   /* Row 2 (after a line break): icon + count pills, then icon-only actions (fitRow's 'tightest' step) */
@@ -2236,14 +2236,15 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
   .topbar.has-planner::after{content:'';order:4;flex-basis:100%;height:0}
   .topbar .planner-bar>.rules-pill{order:5;flex:none}
   .topbar .planner-bar>.health-pills{order:5;flex:1 1 0;min-width:0;overflow-x:auto;flex-wrap:nowrap;scrollbar-width:none}
-  .topbar .planner-bar>.icon-button,.topbar .planner-bar>.auto-button{order:6}
-  .topbar .planner-bar>.actions{order:7;flex:0 0 auto;justify-content:flex-end;flex-wrap:nowrap;gap:4px}
+  .topbar .planner-bar>:is(.icon-button,.auto-button,.button:not(.g-scope)){order:6}
+  .topbar .planner-bar>.actions{order:7;flex:0 1 auto;min-width:0;max-width:100%;justify-content:flex-end;flex-wrap:wrap;gap:4px}
+  .topbar .planner-bar>.actions>.health-pill{max-width:100%;height:auto;min-height:28px;white-space:normal}
   .topbar .planner-bar .button{min-height:34px}
   .topbar .planner-bar>.actions .button{padding-inline:10px;font-size:13px}
   .topbar .planner-bar.tightest>.auto-button>.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   .topbar .planner-bar.tightest>.auto-button{padding:0 9px}
   /* No draft open (staff, auditors, the published rota): nothing for row 2, so the tools stay on row 1 by the title. */
-  .topbar.has-planner:not(:has(.rota-switcher))::after{display:none}
+  .topbar.has-planner:not(:has(.rota-switcher,.rota-status))::after{display:none}
   .topbar .planner-bar:not(:has(.rota-switcher))>.icon-button{order:2}
 }
 @media(max-width:600px){.ov-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.ov-stat:last-child:nth-child(odd){grid-column:1/-1}.ov-stat{padding:10px 12px}.ov-stat strong{font-size:20px}.ov-stat small{font-size:11.5px;white-space:normal}}

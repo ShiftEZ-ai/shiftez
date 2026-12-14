@@ -1261,7 +1261,8 @@ def decide(page,label):
         dialog.get_by_label("Note for the approver (optional)" if submit else "Note (optional)",exact=True).fill("Independent UI acceptance review")
         save_dialog(dialog,"Submit for review" if label=="Submit for review" else "Publish")
         return
-    page.get_by_role("button",name=label,exact=True).click()
+    trigger = re.compile(rf"^{re.escape(label)}:") if label == "Confirm swap" else label
+    page.get_by_role("button",name=trigger,exact=trigger == label).click()
     dialog=page.get_by_role("dialog")
     # An independent rota approval takes an optional Note (BE-9); a self-approval and other decisions need a reason.
     dialog.get_by_label(re.compile("^(Note|Reason)$")).fill("Independent UI acceptance review")

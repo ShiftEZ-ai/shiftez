@@ -1,5 +1,7 @@
 """A person who decides their own request under a self-approval permission is told so before deciding, and the decided
 request says so afterwards: in its row and in its history, with the same Self-approved badge a rota decision wears."""
+import re
+
 import pytest
 from playwright.sync_api import expect
 
@@ -24,7 +26,7 @@ def test_a_self_approved_request_decision_says_so_in_the_dialog_row_and_history(
         whole_list(page)
         listed = page.locator(f'#main [data-row="{made["id"]}"]')
         expect(listed).to_have_count(1)
-        listed.get_by_role('button', name='Approve', exact=True).click()
+        listed.get_by_role('button', name=re.compile(r'^Approve ')).click()
         dialog = page.get_by_role('dialog')
         # Said before it is done: deciding your own request is a self-approval.
         expect(dialog.get_by_text('Self-approved', exact=True)).to_be_visible()
@@ -49,7 +51,7 @@ def test_an_independent_request_decision_wears_no_self_approved_badge(browser, l
         navigate(page, 'requests')
         whole_list(page)
         listed = page.locator(f'#main [data-row="{made["id"]}"]')
-        listed.get_by_role('button', name='Approve', exact=True).click()
+        listed.get_by_role('button', name=re.compile(r'^Approve ')).click()
         dialog = page.get_by_role('dialog')
         expect(dialog.get_by_role('button', name='Approve', exact=True)).to_be_visible()
         expect(dialog.get_by_text('Self-approved', exact=True)).to_have_count(0)
@@ -133,7 +135,7 @@ def test_admin_request_decision_announces_only_actual_self_approval(browser, liv
         navigate(page, 'requests')
         whole_list(page)
         row = page.locator(f'#main [data-row="{made["id"]}"]')
-        row.get_by_role('button', name='Approve', exact=True).click()
+        row.get_by_role('button', name=re.compile(r'^Approve ')).click()
         dialog = page.get_by_role('dialog')
         mark_count = 0 if on_behalf else 1
         expect(dialog.get_by_text('Self-approved', exact=True)).to_have_count(mark_count)

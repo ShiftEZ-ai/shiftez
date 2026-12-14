@@ -1,0 +1,101 @@
+name: Browser image negative proof
+on:
+  pull_request:
+    paths:
+      - .github/workflows/ci-browser-negative-proof.yml
+permissions:
+  contents: read
+jobs:
+  mismatched-lock:
+    name: Browser image mismatched-lock refusal
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      CI_BROWSER_IMAGE: ghcr.io/shiftez-ai/shiftez-clinical-public@sha256:8e82a30dbe8f5a95f6f35731ddc1cccbf7facc15321e977718601f979cbbe497
+    steps:
+    - name: Require GitHub-hosted execution
+      env:
+        HOSTED_KIND: ${{ runner.environment }}
+      working-directory: .
+      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - name: Pull older existing GHCR image
+      working-directory: .
+      run: |
+        set -euo pipefail
+        docker pull --quiet --platform linux/amd64 "$CI_BROWSER_IMAGE"
+    - name: Verify prebuilt browser toolchain lock
+      working-directory: .
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+      run: |
+        set -euo pipefail
+        recipe=infra/ci-toolchain.Dockerfile
+        build_files=(.github/scripts/ci_toolchain.sh .github/workflows/ci-toolchain.yml .github/ci-toolchain-trivy-ignore.yaml)
+        context_files=(package.json package-lock.json .github/scripts/hosted_ci.py .github/scripts/ci_toolchain_inputs.py)
+        locks=(ci-runtimes.json build.lock test.lock postgres.lock runtime.lock policy.lock hosted-lint.lock ci-toolchain.lock.json)
+        lock_inputs=("$recipe" "${build_files[@]}" "${context_files[@]}" "${locks[@]/#/requirements/}")
+        expected_lock=$(
+          for rel in "${lock_inputs[@]}"; do
+            if [ ! -f "$rel" ] || [ -L "$rel" ]; then
+              echo "::error::Missing or linked toolchain lock input: $rel" >&2
+              exit 1
+            fi
+            printf '%s  %s\n' "$(sha256sum -- "$rel" | cut -d' ' -f1)" "$rel"
+          done | sha256sum | cut -d' ' -f1
+        )
+        [[ "$expected_lock" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Failed to compute expected ci.toolchain.lock digest"; exit 1; }
+        trusted_lock="$expected_lock"
+        image_meta=$(docker image inspect --format '{{.Os}}/{{.Architecture}}|{{index .Config.Labels "ci.toolchain.lock"}}|{{range .RepoDigests}}{{.}} {{end}}' "$CI_BROWSER_IMAGE") || {
+          echo "::error::Prebuilt browser toolchain image is unavailable after pull: $CI_BROWSER_IMAGE"
+          exit 1
+        }
+        IFS='|' read -r actual_platform actual_lock actual_digests <<< "$image_meta"
+        if [ "$actual_platform" != "linux/amd64" ]; then
+          echo "::error::Prebuilt browser toolchain platform mismatch: got '$actual_platform', expected 'linux/amd64'"
+          exit 1
+        fi
+        if [[ " $actual_digests " != *" $CI_BROWSER_IMAGE "* ]]; then
+          echo "::error::Prebuilt browser toolchain RepoDigests do not contain pinned digest $CI_BROWSER_IMAGE"
+          exit 1
+        fi
+        if ! [[ "$actual_lock" =~ ^[0-9a-f]{64}$ ]]; then
+          echo "::error::Prebuilt browser toolchain lock label is missing or malformed: '${actual_lock:-<missing>}'"
+          exit 1
+        fi
+        if [ "$actual_lock" = "$expected_lock" ]; then
+          echo "::error::Expected a lock mismatch for negative proof, but actual_lock matched expected_lock ($expected_lock)"
+          exit 1
+        elif [ "$actual_lock" = "$trusted_lock" ] && [ "$expected_lock" != "$trusted_lock" ] && { [ "${EVENT_NAME:-}" = pull_request ] || [ "${EVENT_NAME:-}" = merge_group ]; }; then
+          echo "::error::Unexpected candidate-build branch in negative proof"
+          exit 1
+        else
+          echo "::error::Prebuilt browser toolchain lock mismatch: image ci.toolchain.lock='${actual_lock:-<missing>}' != expected '$expected_lock' (trusted '$trusted_lock'). Online fallback is retired; publish a matching browser image via ci-toolchain.yml and update CI_BROWSER_IMAGE."
+          exit 1
+        fi
+  missing-image:
+    name: Browser image missing-image refusal
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      CI_BROWSER_IMAGE: ghcr.io/shiftez-ai/shiftez-clinical-public@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    steps:
+    - name: Require GitHub-hosted execution
+      env:
+        HOSTED_KIND: ${{ runner.environment }}
+      working-directory: .
+      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - name: Pull missing GHCR image digest
+      working-directory: .
+      run: |
+        set -euo pipefail
+        if ! docker pull --quiet --platform linux/amd64 "$CI_BROWSER_IMAGE"; then
+          echo "::error::Prebuilt browser toolchain image pull failed ($CI_BROWSER_IMAGE); online fallback is retired"
+          exit 1
+        fi
+        echo "::error::Unexpectedly pulled missing browser toolchain image ($CI_BROWSER_IMAGE)"
+        exit 1

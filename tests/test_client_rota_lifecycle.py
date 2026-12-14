@@ -367,7 +367,17 @@ const baseRun = await runDialog(data.baseline_detail, (url, body) => {
 });
 let undoReason = null;
 if (baseRun.undoBtn) {
+  const restored = new Promise(resolve => {
+    const onSaved = e => {
+      if (e.detail?.kind === 'workspace.restore') {
+        window.removeEventListener('rota-saved', onSaved);
+        resolve(e.detail);
+      }
+    };
+    window.addEventListener('rota-saved', onSaved);
+  });
   baseRun.undoBtn.click();
+  await restored;
   await settle();
   const restoreCall = baseRun.sent.find(c => c.body?.kind === 'workspace.restore');
   undoReason = restoreCall?.body?.payload?.reason || null;

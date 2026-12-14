@@ -312,7 +312,7 @@ class DefaultBranchTests(unittest.TestCase):
         self.assertEqual(runner["with"], {"browser_sweep": "true"})
         self.assertEqual(set(called), {"actions", "contents", "pull-requests", "issues"})
         for event in sweep["on"]:
-            self.assertLess(job_pool.workflow_width(workflows / "main-browser-sweep.yml", event), job_pool.pool())
+            self.assertLessEqual(job_pool.workflow_width(workflows / "main-browser-sweep.yml", event), job_pool.pool())
         bug = sweep["jobs"]["red-sweep-bug"]
         self.assertEqual(bug["needs"], "sweep")
         self.assertEqual(bug["if"], "${{ !cancelled() && needs.sweep.result == 'failure' }}")

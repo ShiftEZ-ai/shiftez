@@ -508,9 +508,9 @@ FIX_LIST_WORDS = {
     'generation_fallback': 'The schedule was found, but its detailed Fix list could not be prepared.',
 }
 _FIX_FACT_SENTENCES = {
-    'people_per_session': {'missing': '{where} need {missing}',
+    'people_per_session': {'missing': '{where} {need} {missing}',
                            'eligibility': 'No {who_label} is set up for {where}'},
-    'kind_per_session': {'missing': '{where} need {missing}',
+    'kind_per_session': {'missing': '{where} {need} {missing}',
                          'eligibility': 'No {who_label} is set up for {where}'},
     'supervision': {'supervision': '{person} has no supervisor in {where}'},
     'workload_limit': {'workload': '{person} has {actual:g} duties; most {group} have {typical:g}'},

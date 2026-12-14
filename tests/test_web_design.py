@@ -137,6 +137,48 @@ def test_rules_header_duty_staffing_approvals_uses_compact_icon():
         assert re.search(r"compact\(button\('Duty staffing approvals',[^\n]+\),'clock'\)", src), name
 
 
+def test_narrow_planner_grid_keeps_one_vertical_scroll_box_and_no_nested_has():
+    """At <=1100px, Schedule views with their own inner scroller (.wk-scroller, .table-scroll, .tl, .ppl) stay in a
+    viewport-height flex pane so the document never scrolls their sticky day header under the sticky toolbar; views
+    without an inner scroller (phone Agenda, Day, Year) keep window scrolling. Also guard against nested :has()."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    no_comments = re.sub(r'/\*.*?\*/', '', css, flags=re.S)
+    # CSS Selectors 4 forbids nested :has() inside :has() — browsers drop the entire selector list.
+    for match in re.finditer(r':has\(', no_comments):
+        depth = 1
+        pos = match.end()
+        while pos < len(no_comments) and depth > 0:
+            if no_comments.startswith(':has(', pos):
+                raise AssertionError(f'Nested :has() selector at offset {pos}: {no_comments[match.start():pos + 40]!r}')
+            depth += {'(': 1, ')': -1}.get(no_comments[pos], 0)
+            pos += 1
+    assert 'max-height:75vh' not in no_comments
+    media_blocks = []
+    for match in re.finditer(r'@media\s*\(\s*max-width\s*:\s*1100px\s*\)\s*\{', no_comments):
+        depth, pos = 1, match.end()
+        while pos < len(no_comments) and depth > 0:
+            depth += {'{': 1, '}': -1}.get(no_comments[pos], 0)
+            pos += 1
+        media_blocks.append(no_comments[match.end():pos - 1])
+    narrow = '\n'.join(media_blocks)
+    assert re.search(
+        r'\.workspace-shell:has\([^{}]*\.wk-scroller[^{}]*\)\{height:100dvh;min-height:0\}',
+        narrow,
+    ), 'narrow Schedule grid views must contain .workspace-shell to 100dvh'
+    assert re.search(
+        r'\.page\.page-planner:has\([^{}]*\.wk-scroller[^{}]*\)\{[^{}]*overflow:hidden[^{}]*display:flex[^{}]*flex-direction:column',
+        narrow,
+    ), 'narrow Schedule grid views must keep .page.page-planner in flex containment'
+    assert re.search(
+        r'\.page\.page-planner:not\(:has\([^{}]*\.wk-scroller[^{}]*\)\)\{height:auto;overflow:visible;display:block\}',
+        narrow,
+    ), 'narrow non-grid Schedule views (phone Agenda) must preserve window scrolling'
+    assert re.search(
+        r'\.page-planner:not\(:has\([^{}]*\.wk-scroller[^{}]*\)\) \.view-legend',
+        narrow,
+    ), 'narrow sticky-legend bottom offset must apply only to window-scrolling Schedule views'
+
+
 def test_phone_planner_topbar_keeps_rota_title_readable_on_row_one():
     """Issue 1388 / S-39: on phone-narrow headers (<= 720px), the rota title gets the full row-1 slot between Menu and
     Bell/Account while status pills, direct planner buttons (e.g. Capture baseline), and workflow actions sit on row 2+

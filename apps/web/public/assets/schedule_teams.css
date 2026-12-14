@@ -41,3 +41,8 @@
 /* List People cell: a one-line team among the pills. */
 .pill-list:has(>.pill-item>.team-box){flex-wrap:wrap}
 .pill-item>.team-box.row{display:inline-flex;vertical-align:middle;max-width:100%}
+/* List card (phone and Cards layout): wrap a large side-by-side team onto further lines inside the card so every name
+   stays whole, without changing Day bar or other compact single-line views. */
+.dt-card-props .team-box.row,.dt-card-props .team-box.row>.tm-kids{flex-wrap:wrap}
+.dt-card-props .team-box.row>.tm-kids{max-width:100%}
+.dt-card-props .team-box.row .tm-row{flex:0 0 auto;max-width:100%}

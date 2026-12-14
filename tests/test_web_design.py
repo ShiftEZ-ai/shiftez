@@ -219,3 +219,64 @@ def test_phone_planner_topbar_keeps_rota_title_readable_on_row_one():
         r'\.topbar \.planner-bar>\.actions>\.health-pill\{[^}]*max-width:100%;[^}]*white-space:normal',
         block,
     ), block
+
+
+def test_rules_conflict_action_wraps_and_page_tabs_share_scroll_fade_cues():
+    """Issue 1395: Rules conflict rows keep Open both full-width and wrapped inside narrow containers instead of
+    shrinking or clipping off the list edge, and every .page-tabs strip shares the fade-start/fade-end scroll cue."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    dom = (SRC / 'dom.ts').read_text(encoding='utf-8')
+    person_profile = (SRC / 'person_profile.ts').read_text(encoding='utf-8')
+
+    # Rules conflict row: wraps cleanly, text shrinks inside min-width:0, Open both never shrinks below its label.
+    assert re.search(r'\.rt-conflict-in\{[^}]*flex-wrap:wrap[^}]*min-width:0', css)
+    assert re.search(r'\.rt-conflict-in>:not\(\.iss-mark,\.button\)\{[^}]*min-width:0', css)
+    assert '.rt-conflict-in>.button{flex:none}' in css
+
+    marker = '@container work (max-width:720px){\n  .rt-row{padding-inline:8px}'
+    assert marker in css, 'missing narrow-column Rules list block'
+    start = css.index(marker)
+    depth = 0
+    end = start
+    for i in range(css.index('{', start), len(css)):
+        depth += {'{': 1, '}': -1}.get(css[i], 0)
+        if depth == 0:
+            end = i + 1
+            break
+    rt_narrow = css[start:end]
+    assert '.rt-conflict-in{align-items:flex-start}' in rt_narrow, rt_narrow
+    assert '.rt-conflict-in>:not(.iss-mark,.button){flex-basis:calc(100% - 28px)}' in rt_narrow, rt_narrow
+    assert '.rt-conflict-in>.button{margin-left:20px}' in rt_narrow, rt_narrow
+
+    # Shared .page-tabs scroll-fade cues cover every multi-tab page (Access, System, Person panel, etc.), not only
+    # .person-panel, with one handler in dom.ts.
+    assert '\n.page-tabs.fade-end{' in css
+    assert '\n.page-tabs.fade-start{' in css
+    assert '\n.page-tabs.fade-start.fade-end{' in css
+    assert '.person-panel .page-tabs.fade-' not in css
+    assert 'export function syncTabStripFade(' in dom
+    assert "classList.toggle('fade-start'" not in person_profile
+    assert "classList.toggle('fade-end'" not in person_profile
+
+
+def test_configuration_nav_reserves_footer_height_and_re_reveals_on_resize():
+    """Configuration nav reserves the desktop status-footer and topbar height from first paint, adds scroll padding and
+    bottom clearance for the active marker, drops trailing last-group margin, and observes nav size changes so active
+    sections stay fully inside the visible scrollport without a stale horizontal-only frame callback."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    app = (SRC / 'app.ts').read_text(encoding='utf-8')
+
+    nav_rule = re.search(r'\n\.config-nav\{([^}]+)\}', css)
+    assert nav_rule, 'missing desktop .config-nav rule'
+    body = nav_rule.group(1)
+    assert 'var(--topbar-height,var(--top-h))' in body, body
+    assert 'var(--status-footer-height,36px)' in body, body
+    assert 'var(--status-footer-height,0px)' not in body, body
+    assert 'scroll-padding:8px' in body, body
+    assert 'padding:2px 2px 6px' in body, body
+    assert '.config-group:last-child{margin-bottom:0}' in css
+
+    catalogue = app[app.index('async function renderCatalogue('):app.index('async function drawSection()')]
+    assert 'observeSize(nav,()=>revealConfigNav(nav))' in catalogue
+    assert 'nav.scrollLeft=a.offsetLeft' not in catalogue
+    assert "if(!changedPage&&main.querySelector('.config-nav'))captureConfigNavScroll(main);" in app

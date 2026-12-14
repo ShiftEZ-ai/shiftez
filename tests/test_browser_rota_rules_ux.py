@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 
 from .legend_guard import assert_legend_matches
 
-from .test_browser import browser, live_server, sign_in, planner_tool, navigate, open_rota, route_fetch, filter_by  # noqa: F401
+from .test_browser import browser, fonts_ready, live_server, sign_in, planner_tool, navigate, open_rota, route_fetch, filter_by  # noqa: F401
 from .test_browser_rules_in_planner import rota, open_planner, MON
 from .rules_support import rule_action, rule_row
 
@@ -324,6 +324,73 @@ def test_the_rules_list_groups_by_question_with_one_sentence_per_rule(browser, l
         expect(row.locator('.rt-toggle')).to_have_attribute('aria-expanded', 'true')
         # the one-row Rules list removes the people table from the Rules list; line details open in the rule page instead.
         expect(main.get_by_role('table', name='Staffing in each session')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_rules_conflict_open_both_fits_inside_list_at_phone_width(browser, live_server, h):
+    """Issue 1395: at 390x844, the Rules conflict row's Open both button wraps cleanly below the conflict sentence inside
+    the Rules list without shrinking, overflowing its own label, or clipping past the right edge."""
+    from .test_browser_rule_catalogue import flag, catalogue_rule, line
+    flag(h)
+    rule = catalogue_rule(h, 'people_per_session', [line({'max': {'value': 3, 'level': 'mandatory'}})])
+    entry = next(e for e in h.get('coordinator', '/api/rules/catalogue')['entries'] if e['rule'] and e['rule']['id'] == rule['id'])
+    projection = {'groups': [{'key': 'staffing', 'letter': 'B', 'label': 'Staffing in each session', 'order': 1}],
+                  'rules': [{'rule_id': rule['id'], 'catalogue_id': entry['id'], 'question_group': 'staffing', 'safety': True,
+                             'level': 'mandatory', 'summary_sentence': 'Each session has at most 3 people.', 'line_ids': []}],
+                  'conflicts': [{'conflict_id': 'c1',
+                                 'sentence': 'These two can’t both be true: at most 3 people, and at least 4 in every session.',
+                                 'line_ids': ['x', 'y'], 'rule_ids': [rule['id'], rule['id']], 'line_refs': [12, 40],
+                                 'reach': {'sessions_count': 2}}]}
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844})
+    try:
+        page.route(re.compile(r'.*/api/rules-explained\?group_by=question.*'), lambda route: route.fulfill(json=projection))
+        navigate(page, 'rules')
+        main = page.locator('#main')
+        conflict = main.locator('li.rt-conflict')
+        expect(conflict).to_have_count(1)
+        open_both = conflict.get_by_role('button', name='Open both', exact=True)
+        expect(open_both).to_be_visible()
+        fonts_ready(page)
+        page.wait_for_function("""() => {
+            const btn = document.querySelector('#main li.rt-conflict button');
+            return !!btn && btn.getBoundingClientRect().height >= 43.5;
+        }""")
+
+        metrics = conflict.evaluate("""item => {
+            const scroll = item.closest('.rt-scroll');
+            const sr = scroll.getBoundingClientRect();
+            const ir = item.getBoundingClientRect();
+            const text = item.querySelector('.rt-conflict-in > :not(.iss-mark):not(.button)');
+            const tr = text.getBoundingClientRect();
+            const btn = item.querySelector('button');
+            const br = btn.getBoundingClientRect();
+            return {
+                innerWidth: window.innerWidth,
+                docScroll: document.documentElement.scrollWidth,
+                listScrollWidth: scroll.scrollWidth,
+                listClientWidth: scroll.clientWidth,
+                scrollLeft: sr.left, scrollRight: sr.right,
+                itemRight: ir.right,
+                textBottom: tr.bottom,
+                btnLeft: br.left, btnRight: br.right, btnTop: br.top,
+                btnWidth: br.width, btnHeight: br.height,
+                btnScrollWidth: btn.scrollWidth, btnClientWidth: btn.clientWidth,
+            };
+        }""")
+        assert metrics['docScroll'] <= metrics['innerWidth'] + 1, metrics
+        assert metrics['listScrollWidth'] <= metrics['listClientWidth'] + 1, metrics
+        assert metrics['btnLeft'] >= metrics['scrollLeft'] - 1, metrics
+        assert metrics['btnRight'] <= metrics['scrollRight'] + 1, metrics
+        assert metrics['btnRight'] <= metrics['itemRight'] + 1, metrics
+        assert metrics['btnRight'] <= metrics['innerWidth'] + 1, metrics
+        assert metrics['btnScrollWidth'] <= metrics['btnClientWidth'] + 1, metrics
+        assert metrics['btnWidth'] >= 43.5 and metrics['btnHeight'] >= 43.5, metrics
+        assert metrics['btnTop'] >= metrics['textBottom'] - 1, metrics
+
+        open_both.click()
+        row = main.locator(f'li.rt-item[data-rule="{entry["id"]}"]')
+        expect(row.locator('.rt-toggle')).to_have_attribute('aria-expanded', 'true')
     finally:
         context.close()
 

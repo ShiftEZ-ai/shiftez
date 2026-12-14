@@ -120,7 +120,7 @@ def test_each_role_sees_and_decides_only_what_it_may(browser, live_server, h, ro
         if role == 'programme_lead':
             expect(cards.filter(has_text='Staff 03(test)')).to_have_count(0)
         decides = role == 'approver'
-        expect(first.get_by_role('button', name='Approve', exact=True)).to_have_count(1 if decides else 0)
+        expect(first.get_by_role('button', name=re.compile(r'^Approve\b'))).to_have_count(1 if decides else 0)
         first.locator('.request-title strong, .dt-card-title').first.click()
         side = page.get_by_role('region', name='Personal workload')
         expect(side).to_contain_text(SUMMARY)
@@ -140,7 +140,7 @@ def test_each_role_sees_and_decides_only_what_it_may(browser, live_server, h, ro
                 side.get_by_role('button', name='Close panel', exact=True).click()
             else:
                 expect(first).to_contain_text('Declined')
-            expect(first.get_by_role('button', name='Approve', exact=True)).to_have_count(0)
+            expect(first.get_by_role('button', name=re.compile(r'^Approve\b'))).to_have_count(0)
             assert h.get('auditor', f'/api/people/{member}/scheduling-facts')['history'][0]['status'] == 'declined'
             toolbar(page, 'Saved views').get_by_role('menuitemradio', name=re.compile('^Waiting for approval')).click()
             expect(facts).to_have_count(1)

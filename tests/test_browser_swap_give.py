@@ -1,4 +1,5 @@
 """A give-away from Requests: the colleague accepts the duty without offering one back, the proposer confirms."""
+import re
 from datetime import timedelta
 
 import pytest
@@ -23,8 +24,8 @@ def test_a_give_away_is_accepted_and_confirmed_in_requests(browser, live_server,
     try:
         navigate(page, 'requests')
         expect(row(page, 'Swap')).to_contain_text('given away')
-        expect(row(page, 'Swap').get_by_role('button', name='Offer a duty in return', exact=True)).to_have_count(0)
-        row(page, 'Swap').get_by_role('button', name='Accept duty', exact=True).click()
+        expect(row(page, 'Swap').get_by_role('button', name=re.compile(r'^Offer a duty in return\b'))).to_have_count(0)
+        row(page, 'Swap').get_by_role('button', name=re.compile(r'^Accept duty:')).click()
         dialog = page.get_by_role('dialog', name='Accept duty')
         expect(dialog).to_contain_text('give nothing in return')
         dialog.get_by_label('Reason', exact=True).fill('Happy to cover')
@@ -36,7 +37,7 @@ def test_a_give_away_is_accepted_and_confirmed_in_requests(browser, live_server,
     context, page = sign_in(browser, live_server, 'staff')
     try:
         navigate(page, 'requests')
-        row(page, 'Swap').get_by_role('button', name='Confirm swap', exact=True).click()
+        row(page, 'Swap').get_by_role('button', name=re.compile(r'^Confirm swap:')).click()
         dialog = page.get_by_role('dialog', name='Confirm swap')
         expect(dialog).to_contain_text('you receive no duty in return')
         dialog.get_by_label('Reason', exact=True).fill('Thank you')
@@ -58,7 +59,7 @@ def test_accepting_a_give_away_can_be_undone(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'staff_two')
     try:
         navigate(page, 'requests')
-        row(page, 'Swap').get_by_role('button', name='Accept duty', exact=True).click()
+        row(page, 'Swap').get_by_role('button', name=re.compile(r'^Accept duty:')).click()
         dialog = page.get_by_role('dialog', name='Accept duty')
         dialog.get_by_label('Reason', exact=True).fill('Happy to cover')
         dialog.get_by_role('button', name='Accept duty', exact=True).click()
@@ -66,7 +67,7 @@ def test_accepting_a_give_away_can_be_undone(browser, live_server, h):
         toast.get_by_role('button', name='Undo', exact=True).click()
         expect(page.locator('#toast-tray').get_by_text('Undone.', exact=False)).to_be_visible()
         # Undo goes forward: the offer is open again for this colleague to accept.
-        expect(row(page, 'Swap').get_by_role('button', name='Accept duty', exact=True)).to_be_visible()
+        expect(row(page, 'Swap').get_by_role('button', name=re.compile(r'^Accept duty:'))).to_be_visible()
     finally:
         context.close()
 
@@ -86,7 +87,7 @@ def test_an_eligible_colleague_accepts_an_open_give_away_in_requests(browser, li
     try:
         navigate(page, 'requests')
         expect(row(page, 'Open give-away')).to_contain_text('given away')
-        row(page, 'Open give-away').get_by_role('button', name='Accept duty', exact=True).click()
+        row(page, 'Open give-away').get_by_role('button', name=re.compile(r'^Accept duty:')).click()
         dialog = page.get_by_role('dialog', name='Accept duty')
         dialog.get_by_label('Reason', exact=True).fill('I can take it')
         dialog.get_by_role('button', name='Accept duty', exact=True).click()
@@ -112,7 +113,7 @@ def test_accepting_an_open_give_away_can_be_undone(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'staff_two')
     try:
         navigate(page, 'requests')
-        row(page, 'Open give-away').get_by_role('button', name='Accept duty', exact=True).click()
+        row(page, 'Open give-away').get_by_role('button', name=re.compile(r'^Accept duty:')).click()
         dialog = page.get_by_role('dialog', name='Accept duty')
         dialog.get_by_label('Reason', exact=True).fill('I can take it')
         dialog.get_by_role('button', name='Accept duty', exact=True).click()
@@ -129,6 +130,6 @@ def test_accepting_an_open_give_away_can_be_undone(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'staff_two')
     try:
         navigate(page, 'requests')
-        expect(row(page, 'Open give-away').get_by_role('button', name='Accept duty', exact=True)).to_be_visible()
+        expect(row(page, 'Open give-away').get_by_role('button', name=re.compile(r'^Accept duty:'))).to_be_visible()
     finally:
         context.close()

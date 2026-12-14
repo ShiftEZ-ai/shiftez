@@ -145,6 +145,20 @@ AUDIT_ACTION_CATALOGUE['command.refused'] = {
     'group': 'access', 'colour': 'slate', 'verb': 'was refused a change',
 }
 
+# Verbs that record reads, read receipts, exports, previews, connection tests or routine sign-in/out activity
+# rather than modifications to department records. Derived from AUDIT_ACTION_CATALOGUE so new read-only actions
+# are excluded automatically from change-only feeds such as Home's Recent changes.
+NON_CHANGE_AUDIT_VERBS = frozenset({
+    'signed in on', 'signed out on', 'read', 'read all', 'undid reading', 'previewed', 'tested', 'exported',
+})
+# Actions whose verb is shared with real state changes ('acknowledged' with rule.acknowledge; 'ended' with
+# membership.end) yet themselves record only a personal read acknowledgement or session revocation.
+_EXTRA_NON_CHANGE_AUDIT_ACTIONS = frozenset({'auth.session_revoke', 'notification.acknowledge'})
+NON_CHANGE_AUDIT_ACTIONS = tuple(sorted(
+    {action for action, meta in AUDIT_ACTION_CATALOGUE.items() if meta['verb'] in NON_CHANGE_AUDIT_VERBS}
+    | _EXTRA_NON_CHANGE_AUDIT_ACTIONS
+))
+
 
 def audit_summary(action, count=1, subject=None):
     """The one sentence an audit entry shows after its actor (screen, search and CSV): "added a rank: <subject>"."""

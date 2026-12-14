@@ -595,10 +595,12 @@ export function selectSearch(select: HTMLSelectElement, lookup: () => PickerConf
   return () => { if (current?.anchor === select) current.close(); };
 }
 
+export const lookupFor = (select: HTMLSelectElement) => selectLookups.get(select)?.();
+
 function openFor(select: HTMLSelectElement, query = '') {
   if (select.disabled || select.multiple) return;
   const host = select.parentElement || document.body;
-  const choices = choicesOf(select), lookup = selectLookups.get(select)?.();
+  const choices = choicesOf(select), lookup = lookupFor(select);
   openPicker(select, host, {label: labelOf(select), choices, multiple: false, selected: new Set([select.value]), query,
     ...(select.dataset.pickerKey ? {key: select.dataset.pickerKey} : {}),
     lookup, lookupMore: Boolean(lookup), onPick: value => {

@@ -525,7 +525,7 @@ def test_a_multiple_choice_of_people_keeps_rank_sections_in_the_department_rank_
         navigate(page, 'requests')
         page.get_by_role('button', name='New request', exact=True).click()
         dialog = page.get_by_role('dialog', name='New request')
-        dialog.get_by_role('radio', name=re.compile('^Leave or absence')).check()
+        dialog.get_by_role('radio', name=re.compile('^Record leave or absence')).check()
         dialog.get_by_role('button', name=re.compile('^People:')).click()
         picker = page.locator('.picker')
         expect(picker.get_by_role('listbox')).to_have_attribute('aria-multiselectable', 'true')

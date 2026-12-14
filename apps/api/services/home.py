@@ -16,6 +16,7 @@ from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.serialization import record
 from apps.api.snapshots import collection_fresh_checks, inactive_series_shift_ids
+from packages.contracts.audit import NON_CHANGE_AUDIT_ACTIONS
 from packages.contracts.schemas import PERMISSIONS
 from packages.domain.time import aware
 from packages.domain.finding_causes import DUTIES_DURING_APPROVED_LEAVE
@@ -29,7 +30,7 @@ from packages.domain.input_manifest import digest
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 16
+_HOME_PROJECTION_VERSION = 17
 
 
 def _pending_acknowledgements(actor, today):
@@ -407,7 +408,8 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         grouped = select(E.id,
             func.count().over(partition_by=group).label("count"),
             func.row_number().over(partition_by=group, order_by=(E.created_at.desc(), E.seq.desc())).label("position"))\
-            .where(E.department_id == dept, E.action.not_like('auth.%'), audit_log.authentication_read_scope(actor),
+            .where(E.department_id == dept, E.action.not_in(NON_CHANGE_AUDIT_ACTIONS),
+                   audit_log.authentication_read_scope(actor),
                    or_(E.detail["batch_id"].as_string().is_(None), E.detail["count"].as_integer().is_(None))).subquery()
         recent = [{**record(e, exclude=("detail", "reason")), "actor_display_name": name, "count": count,
                    "action": ('request.undo' if e.action.endswith('.undo') else 'request.decide')

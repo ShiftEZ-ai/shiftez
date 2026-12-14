@@ -1261,7 +1261,8 @@ def decide(page,label):
         dialog.get_by_label("Note for the approver (optional)" if submit else "Note (optional)",exact=True).fill("Independent UI acceptance review")
         save_dialog(dialog,"Submit for review" if label=="Submit for review" else "Publish")
         return
-    page.get_by_role("button",name=label,exact=True).click()
+    trigger = re.compile(rf"^{re.escape(label)}:") if label == "Confirm swap" else label
+    page.get_by_role("button",name=trigger,exact=trigger == label).click()
     dialog=page.get_by_role("dialog")
     # An independent rota approval takes an optional Note (BE-9); a self-approval and other decisions need a reason.
     dialog.get_by_label(re.compile("^(Note|Reason)$")).fill("Independent UI acceptance review")
@@ -1378,7 +1379,7 @@ def test_no_code_category_location_type_publish_second_account_and_absence(brows
     navigate(coordinator,"requests")
     coordinator.get_by_role("button",name="New request",exact=True).click()
     dialog=coordinator.get_by_role("dialog")
-    dialog.get_by_role("radio",name=re.compile("^Leave or absence")).check()
+    dialog.get_by_role("radio",name=re.compile("^Record leave or absence")).check()
     pick(dialog,"People",["Staff 01(test)"])
     dialog.get_by_label("All day").uncheck()
     dialog.get_by_label("Unavailable from",exact=True).fill("2026-10-05T00:00")

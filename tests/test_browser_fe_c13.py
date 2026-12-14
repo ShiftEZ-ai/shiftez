@@ -123,9 +123,9 @@ def test_a_reviewers_pinned_actions_never_cover_status(browser, live_server, h, 
         page.evaluate("""() => {const k = Object.keys(localStorage).find(k => k.startsWith('rota.table.') && k.endsWith('requests'));
             const v = JSON.parse(localStorage.getItem(k)); v.widths = {type: 360}; localStorage.setItem(k, JSON.stringify(v));}""")
         page.reload()
-        actions = page.locator('#main .dt-table td.dt-actions-col').filter(has=page.get_by_role('button', name='Approve', exact=True))
+        actions = page.locator('#main .dt-table td.dt-actions-col').filter(has=page.get_by_role('button', name=re.compile(r'^Approve ')))
         expect(actions.first).to_be_visible()
-        rows = page.locator('#main .dt-table tbody tr').filter(has=page.get_by_role('button', name='Approve', exact=True))
+        rows = page.locator('#main .dt-table tbody tr').filter(has=page.get_by_role('button', name=re.compile(r'^Approve ')))
         overlap = rows.evaluate_all("""rs => rs.slice(0, 10).map(r => {const s = r.querySelector('td[data-col=status]').getBoundingClientRect(),
             a = r.querySelector('td.dt-actions-col').getBoundingClientRect(); return Math.max(0, s.right - a.left);})""")
         assert overlap and max(overlap) < 1, overlap

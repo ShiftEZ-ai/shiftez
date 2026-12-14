@@ -157,3 +157,97 @@ def test_rota_title_stays_readable_beside_long_status_badge(browser, live_server
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('scheme', ['light', 'dark'])
+def test_approver_phone_topbar_keeps_submitted_rota_name_readable(browser, live_server, h, scheme):
+    """Issue 1388: when an approver opens a submitted rota on a 390px phone (light or dark), the top bar keeps the rota
+    name readable across row 1 instead of cutting it to a single character beside the status pill, bell and account,
+    with no horizontal overflow, no control overlap, and an accurate --topbar-height measurement."""
+    name = 'Clinical Rota Under Review — November 2026'
+    w = h.workspace(name, '2026-11-01', '2026-11-08')
+    w = h.shift(w, '2026-11-02T08:00:00+02:00', '2026-11-02T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
+    w = h.lifecycle(w, 'validate')['workspace']
+    w = h.lifecycle(w, 'submit')['workspace']
+    context, page = sign_in(browser, live_server, 'approver', viewport=PHONE, phone_notice=True, color_scheme=scheme)
+    try:
+        navigate(page, f'schedule?approve={w["id"]}')
+        dialog = page.get_by_role('dialog', name='Approve rota')
+        expect(dialog).to_be_visible()
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(dialog).to_have_count(0)
+
+        title = page.locator('.topbar .rota-switcher h1')
+        status = page.locator('.topbar .rota-status')
+        approve = page.locator('.topbar .planner-bar').get_by_role('button', name='Approve rota', exact=True)
+        expect(title).to_be_visible()
+        expect(title).to_have_text(name)
+        expect(status).to_be_visible()
+        expect(status).to_contain_text('Waiting for approval')
+        expect(approve).to_be_visible()
+
+        page.wait_for_function("""() => {
+          const top = document.querySelector('.topbar.has-planner');
+          const h = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--topbar-height'));
+          return !!top && Number.isFinite(h) && Math.abs(h - top.getBoundingClientRect().height) <= 1;
+        }""")
+
+        layout = page.evaluate("""() => {
+          const rect = s => {
+            const e = document.querySelector(s);
+            if (!e) return null;
+            const r = e.getBoundingClientRect();
+            return {left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height};
+          };
+          const title = document.querySelector('.topbar .rota-switcher h1');
+          const tRect = title.getBoundingClientRect();
+          const topbar = document.querySelector('.topbar.has-planner');
+          const approve = [...document.querySelectorAll('.topbar .planner-bar button')]
+            .find(b => b.textContent.trim() === 'Approve rota');
+          const aRect = approve ? approve.getBoundingClientRect() : null;
+          return {
+            innerWidth: window.innerWidth,
+            scrollWidth: document.documentElement.scrollWidth,
+            topbarHeight: topbar.getBoundingClientRect().height,
+            topbarVar: parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--topbar-height')),
+            menu: rect('.topbar .mobile-menu'),
+            switcher: rect('.topbar .rota-switcher'),
+            title: {
+              left: tRect.left, right: tRect.right, top: tRect.top, bottom: tRect.bottom,
+              width: tRect.width, height: tRect.height,
+              clientWidth: title.clientWidth, scrollWidth: title.scrollWidth,
+              lineHeight: parseFloat(getComputedStyle(title).lineHeight),
+            },
+            bell: rect('.topbar .bell'),
+            account: rect('.topbar .mobile-account'),
+            status: rect('.topbar .rota-status'),
+            approve: aRect && {
+              left: aRect.left, right: aRect.right, top: aRect.top, bottom: aRect.bottom,
+              width: aRect.width, height: aRect.height,
+            },
+          };
+        }""")
+
+        assert layout['scrollWidth'] <= layout['innerWidth'] + 1, layout
+        assert abs(layout['topbarVar'] - layout['topbarHeight']) <= 1, layout
+        assert layout['title']['width'] >= 130, layout
+        assert layout['title']['scrollWidth'] <= layout['title']['clientWidth'] + 1, layout
+        assert layout['title']['height'] >= layout['title']['lineHeight'] * 1.5, layout
+        # Row 1: menu -> rota switcher -> bell -> account with no overlap and inside viewport.
+        assert layout['menu']['right'] <= layout['switcher']['left'] + 0.5, layout
+        assert layout['switcher']['right'] <= layout['bell']['left'] + 0.5, layout
+        assert layout['bell']['right'] <= layout['account']['left'] + 0.5, layout
+        assert layout['account']['right'] <= layout['innerWidth'] + 1, layout
+        # Row 2+: status and Approve rota sit below row 1, within viewport, and never overlap each other.
+        assert layout['status']['top'] >= layout['switcher']['bottom'] - 2, layout
+        assert layout['status']['left'] >= 0 and layout['status']['right'] <= layout['innerWidth'] + 1, layout
+        assert layout['approve'] is not None, layout
+        assert layout['approve']['height'] >= 43.5, layout
+        assert layout['approve']['left'] >= 0 and layout['approve']['right'] <= layout['innerWidth'] + 1, layout
+        assert layout['approve']['top'] >= layout['switcher']['bottom'] - 2, layout
+        assert (
+            layout['approve']['left'] >= layout['status']['right'] - 0.5
+            or layout['approve']['top'] >= layout['status']['bottom'] - 2
+        ), layout
+    finally:
+        context.close()

@@ -642,7 +642,7 @@ def test_live_57_decline_dialog_guards_and_closes_once_saved(browser, live_serve
     try:
         navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
-        rows(page).first.get_by_role('button', name='Decline', exact=True).click()
+        rows(page).first.get_by_role('button', name=re.compile(r'^Decline ')).click()
         dialog = page.get_by_role('dialog').filter(has=page.get_by_label('Reason', exact=True))
         dialog.get_by_label('Reason', exact=True).fill('No cover that day')
         page.keyboard.press('Escape')

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
-from packages.contracts.schemas import ROLE_NAMES
+from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE, ROLE_NAMES
 
 from .governance_support import identity
 from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, save_dialog  # noqa: F401
@@ -23,7 +23,7 @@ SHOTS = os.getenv('PHONE_SCOPE_SHOTS')
 # whoever reads the timeline .
 DESKTOP_ONLY = [('schedule/issues?view=checks', 'Fix list'), ('schedule/week?edit=00000000-0000-0000-0000-000000000000', 'Schedule planning'),
                 ('programmes', 'Programmes & rotations'), ('insights', 'Insights'), ('rules', 'Rules'),
-                ('configuration', 'Configuration'), ('access/people', 'Access & approvals'), ('system', 'System')]
+                ('configuration/auto_schedule', 'Configuration'), ('access/people', 'Access & approvals'), ('system', 'System')]
 
 
 def phone(browser, origin, role, theme='light', viewport=PHONE):
@@ -53,8 +53,8 @@ def shot(page, name):
 
 @pytest.mark.parametrize('role,theme,pages', [
     ('staff', 'light', ['home', 'schedule', 'requests', 'people']), ('staff', 'dark', ['home', 'schedule', 'requests', 'people']),
-    ('approver', 'dark', ['home', 'schedule', 'requests', 'people', 'access']), ('coordinator', 'light', ['home', 'schedule', 'requests', 'people', 'access']),
-    ('admin', 'dark', ['home', 'schedule', 'requests', 'people', 'access']), ('auditor', 'light', ['home', 'schedule', 'requests', 'people', 'access'])])
+    ('approver', 'dark', ['home', 'schedule', 'requests', 'people', 'access']), ('coordinator', 'light', ['home', 'schedule', 'requests', 'people', 'configuration', 'access']),
+    ('admin', 'dark', ['home', 'schedule', 'requests', 'people', 'configuration', 'access']), ('auditor', 'light', ['home', 'schedule', 'requests', 'people', 'access'])])
 def test_phone_navigation_lists_only_phone_views(browser, live_server, h, role, theme, pages):
     """QA-113: every account that may open them gets the published Schedule and Requests, with or without a person link;
     everyone gets Home, its phone version (H-04); whoever reads the team's timeline gets People as Where is everyone
@@ -79,7 +79,7 @@ def test_phone_navigation_lists_only_phone_views(browser, live_server, h, role, 
         expect(page.get_by_role('option', name=re.compile(r'^Rules'))).to_have_count(0)
         # Commands follow the same rule: no planning or setup actions, no People results.
         expect(page.get_by_role('option').first).to_be_visible()
-        expect(page.get_by_role('option', name=re.compile(r'New rota|announcement|Auto-schedule', re.I))).to_have_count(0)
+        expect(page.get_by_role('option', name=re.compile(r'New rota|New announcement|Auto-schedule', re.I))).to_have_count(0)
         expect(page.get_by_role('option', name=re.compile(r'Staff 01\(test\)'))).to_have_count(0)
         page.keyboard.press('Escape')
         if role == 'staff':
@@ -323,7 +323,7 @@ def test_continue_anyway_opens_the_page_with_a_banner_and_is_remembered_per_rout
         banner = page.locator('#main .phone-banner')
         expect(banner).to_contain_text('Not optimised for phones.')
         # The navigation still lists only the phone views (a coordinator's Schedule changes published sessions, D10).
-        assert nav(page) == ['home', 'schedule', 'requests', 'people', 'access']  # Review routes is a phone tab (QA-113)
+        assert nav(page) == ['home', 'schedule', 'requests', 'people', 'configuration', 'access']  # Review routes is a phone tab (QA-113)
         banner.get_by_role('button', name='Dismiss', exact=True).click()
         expect(banner).to_have_count(0)
         # Remembered for this route for the session (a reload too); dismissed stays dismissed this visit.
@@ -334,7 +334,7 @@ def test_continue_anyway_opens_the_page_with_a_banner_and_is_remembered_per_rout
         expect_loaded(page, 'rules')
         expect(page.locator('#main .phone-banner')).to_have_count(1)
         # Other routes still ask.
-        page.evaluate("location.hash = 'configuration'")
+        page.evaluate("location.hash = 'configuration/auto_schedule'")
         notice(page, 'Configuration')
         # Signing out leaves nothing in browser storage, the remembered choice included.
         page.get_by_role('button', name=re.compile(r'^Account menu, ')).click()
@@ -358,7 +358,7 @@ def test_multi_role_accounts_get_the_employee_views_on_a_phone(browser, live_ser
     assert not [i for i in h.get('coordinator', '/api/home')['attention'] if i.get('rota_id') == draft['id']]
     context, page = phone(browser, live_server, username, theme)
     try:
-        assert nav(page) == ['home', 'schedule', 'requests', 'people', 'access']  # Review routes is a phone tab (QA-113)
+        assert nav(page) == ['home', 'schedule', 'requests', 'people', 'configuration', 'access']  # Review routes is a phone tab (QA-113)
         expect_loaded(page, 'home')
         main = page.locator('#main')
         expect(main.locator('.home-rota, .ov-recent, .setup-card')).to_have_count(0)
@@ -429,7 +429,7 @@ def test_staff_ask_for_leave_and_an_approver_decides_it_on_a_phone(browser, live
         expect_loaded(page, 'requests')
         card = page.locator('#main .dt-card').filter(has_text='Leave').first
         expect(card).to_contain_text('Approving opens 1 place')
-        expect(card.get_by_role('button', name='Decline', exact=True)).to_be_visible()
+        expect(card.get_by_role('button', name=re.compile(r'^Decline '))).to_be_visible()
         shot(page, f'approvals-{theme}')
         # The request opens full width on a phone: no resize grip (#246).
         card.locator('.request-title strong').click()
@@ -437,7 +437,7 @@ def test_staff_ask_for_leave_and_an_approver_decides_it_on_a_phone(browser, live
         expect(page.locator('.panel-grip:visible')).to_have_count(0)
         page.keyboard.press('Escape')
         expect(page.get_by_role('region', name='Leave')).to_have_count(0)
-        card.get_by_role('button', name='Approve', exact=True).click()
+        card.get_by_role('button', name=re.compile(r'^Approve ')).click()
         page.get_by_role('dialog', name='Approve leave').get_by_role('button', name='Approve', exact=True).click()
         expect(page.locator('#toast-tray').get_by_text('Approved · ', exact=False)).to_be_visible()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
@@ -458,7 +458,7 @@ def test_desktop_keeps_everything_and_a_narrowed_window_takes_the_phone_scope(br
         # Narrowed below the phone breakpoint, the same rule applies at once; widened again, everything is back.
         page.set_viewport_size(PHONE)
         notice(page, 'Rules')
-        assert nav(page) == ['home', 'schedule', 'requests', 'people', 'access']  # a coordinator changes published sessions on a phone (D10)
+        assert nav(page) == ['home', 'schedule', 'requests', 'people', 'configuration', 'access']  # a coordinator changes published sessions on a phone (D10)
         page.set_viewport_size(DESKTOP)
         expect_loaded(page, 'rules')
         expect(page.locator('#main .desktop-only')).to_have_count(0)
@@ -557,5 +557,42 @@ def test_phone_schedule_toolbar_order_and_schedule_tools_escape_tooltip(browser,
         expect(page.get_by_role('menu', name='Schedule tools', exact=True)).to_have_count(0)
         page.clock.run_for(500)
         expect(page.locator('.help-tooltip')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_configuration_forms_and_lists_open_on_a_phone_while_auto_schedule_stays_gated(browser, live_server, h):
+    """Form and list Configuration pages (Setup guide, Locations, Department settings, Duty types, Sign-in) open
+    directly at 390 px with no desktop notice or phone banner, while Auto-schedule & scoring stays desktop-only."""
+    context, page = phone(browser, live_server, 'admin')
+    try:
+        navigate(page, 'configuration')
+        expect_loaded(page, 'configuration')
+        expect(page.locator('#main .desktop-only, #main .phone-banner')).to_have_count(0)
+        expect(page.locator('.config-nav [data-section="auto_schedule"]')).to_have_count(0)
+        for address, kind in (
+            ('configuration/setup', 'setup'),
+            ('configuration/locations', 'locations'),
+            ('configuration/department', 'department'),
+            ('configuration/assignment_types', 'assignment_types'),
+        ):
+            navigate(page, address)
+            expect_loaded(page, 'configuration')
+            expect(page.locator(f'.config-pane[data-kind="{kind}"]')).to_be_visible()
+            expect(page.locator('#main .desktop-only, #main .phone-banner')).to_have_count(0)
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), address
+        page.evaluate("location.hash = 'configuration/auto_schedule'")
+        notice(page, 'Configuration')
+    finally:
+        context.close()
+
+    h.client(INSTALLATION_ADMIN_ROLE)
+    context, page = phone(browser, live_server, INSTALLATION_ADMIN_ROLE)
+    try:
+        navigate(page, 'configuration/sign-in')
+        expect_loaded(page, 'configuration')
+        expect(page.locator('.config-pane[data-kind="sign_in"]')).to_be_visible()
+        expect(page.locator('#main .desktop-only, #main .phone-banner')).to_have_count(0)
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
     finally:
         context.close()

@@ -6,14 +6,54 @@ import {selectSearch} from './picker.js';
 import type {PeoplePickerPage} from './generated.js';
 
 type SharedPick = {id: string; name: string};
+export type SavedNonmember = {id: string; name: string};
 
-/** Other departments' matches for a search. The person saved in this field stays choosable after picking someone else:
- *  the server keeps a saved reference in its own slot, so a same-name namesake never blocks it. */
-export function searchChoices(people: PeoplePickerPage['people'], saved?: string): Choice[] {
-  return people.map(({id, name, ambiguous}) => ({
-    value: id, label: name, disabled: ambiguous !== false && id !== saved,
-    hint: ambiguous === false ? 'Other department' : 'Other department · More than one person has this name',
-  }));
+// Matches apps/api/services/search.py _DISPLAY_SPACES, picker_search_terms and picker_search_ready.
+const DISPLAY_SPACES = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
+
+export function searchTerms(query: string): string[] {
+  return [...new Set(query.normalize('NFC').split(DISPLAY_SPACES).filter(Boolean).map(word => word.toLowerCase().normalize('NFC')))];
+}
+
+export function meetsSearchMinimum(query: string): boolean {
+  const tokens = new Set<string>();
+  for (const term of searchTerms(query)) {
+    for (const match of term.replace(/\p{M}/gu, '').matchAll(/[\p{L}\p{N}]+/gu)) tokens.add(match[0]);
+  }
+  let chars = 0;
+  for (const token of tokens) chars += [...token].length;
+  return chars >= 2;
+}
+
+function canonicalName(value: string): string {
+  return value.normalize('NFC').split(DISPLAY_SPACES).filter(Boolean).join(' ').toLowerCase().normalize('NFC');
+}
+
+/** Other departments' matches for a search, plus this field's saved nonmember when it matches the query and is not
+ *  already listed. The server keeps a saved reference in its own slot, so a same-name namesake, an ended membership,
+ *  or sharing being off never blocks restoring it in an open session form. */
+export function searchChoices(
+  people: PeoplePickerPage['people'],
+  saved?: string,
+  savedNonmember?: SavedNonmember,
+  query?: string,
+): Choice[] {
+  const result: Choice[] = people.map(({id, name, ambiguous}) => {
+    const kept = id === saved;
+    return {
+      value: id, label: name, disabled: ambiguous !== false && !kept,
+      hint: ambiguous === false ? 'Other department'
+        : kept ? 'Other department · Saved on this session'
+        : 'Other department · More than one person has this name',
+    };
+  });
+  if (savedNonmember && savedNonmember.id === saved && !people.some(person => person.id === savedNonmember.id)) {
+    const terms = query === undefined ? [] : searchTerms(query);
+    if (query === undefined || (meetsSearchMinimum(query) && terms.every(term => canonicalName(savedNonmember.name).includes(term)))) {
+      result.push({value: savedNonmember.id, label: savedNonmember.name, disabled: false, hint: 'Saved on this session'});
+    }
+  }
+  return result;
 }
 
 /** `settled` runs after each people list for the current day finishes loading or fails, including a retry, so the form
@@ -24,7 +64,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
   const status = el('div', {class: 'hint span-2'});
   let day: string | undefined, state: 'empty' | 'loading' | 'ready' | 'failed' = 'empty', failure: unknown;
   let choices: Choice[] = [], sharing = false, pending: AbortController | undefined;
-  let retained = new Map<string, string>(), savedNames: Record<string, string> = {};
+  let retained = new Map<string, string>(), savedNames: Record<string, string> = {}, hasSavedNames = false;
 
   function draw() {
     status.replaceChildren(...state === 'loading' ? [skeleton('line', 'Loading people…')]
@@ -58,7 +98,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       do {
         page = await readPage(loaded.length);
         if (load.signal.aborted) return;
-        if (page.saved_people) savedNames = page.saved_people;
+        if (page.saved_people) { savedNames = page.saved_people; hasSavedNames = true; }
         loaded.push(...page.people.map(({id, name}) => ({...local.get(id), value: id, label: name})));
       } while (page.has_more);
 
@@ -73,6 +113,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       }
       const fresh = new Map<string, string>();
       await Promise.all([...selected].map(async ([id, name]) => {
+        if (!meetsSearchMinimum(name)) return;
         let offset = 0;
         while (!load.signal.aborted) {
           const result = await readPage(offset, name);
@@ -99,8 +140,8 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     settled?.();
   }
 
-  function picker(label: string, {value = '', saved, required = true, emptyLabel}: {
-    value?: string; saved?: Choice; required?: boolean; emptyLabel?: string;
+  function picker(label: string, {value = '', saved, savedActive = () => true, required = true, emptyLabel}: {
+    value?: string; saved?: Choice; savedActive?: () => boolean; required?: boolean; emptyLabel?: string;
   } = {}) {
     const field = select(label, saved ? [saved] : [], value, required, emptyLabel);
     let current = value, cleared = '';
@@ -108,15 +149,33 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     const warning = el('small', {class: 'hint', id: field.input.id + '-membership', 'aria-live': 'polite'});
     field.wrap.append(warning);
     field.input.setAttribute('aria-describedby', warning.id);
+    const savedNameOf = (): string | undefined => {
+      if (!saved || !savedActive()) return undefined;
+      if (hasSavedNames) return savedNames[saved.value];
+      return saved.label && saved.label !== 'Unavailable record' ? saved.label : undefined;
+    };
+    const activeSavedNonmember = (): SavedNonmember | undefined => {
+      if (!saved || choices.some(c => c.value === saved.value)) return undefined;
+      const name = savedNameOf();
+      return name ? {id: saved.value, name} : undefined;
+    };
+    const isSavedCurrent = () => Boolean(saved && savedActive() && current === saved.value);
     const explain = () => {
-      warning.textContent = cleared || (state === 'ready' && day && current && current === saved?.value && !choices.some(c => c.value === current)
+      warning.textContent = cleared || (state === 'ready' && day && current && isSavedCurrent() && !choices.some(c => c.value === current)
         ? `Not a current department member on ${showDay(day)}.` : '');
       warning.hidden = !warning.textContent;
     };
-    const closePicker = selectSearch(field.input, () => state === 'ready' && sharing ? async query => {
-      const {people, has_more} = await request<PeoplePickerPage>(url(0, query));
-      return {choices: searchChoices(people, saved?.value), more: has_more};
-    } : undefined);
+    const closePicker = selectSearch(field.input, () => {
+      if (state !== 'ready') return undefined;
+      const kept = activeSavedNonmember();
+      if (!sharing && !kept) return undefined;
+      return async query => {
+        if (!meetsSearchMinimum(query)) return {choices: [], more: false};
+        if (!sharing) return {choices: searchChoices([], kept?.id, kept, query), more: false};
+        const {people, has_more} = await request<PeoplePickerPage>(url(0, query));
+        return {choices: searchChoices(people, kept?.id, kept, query), more: has_more};
+      };
+    });
     const drawField = () => {
       closePicker();
       field.input.disabled = state !== 'ready';
@@ -124,8 +183,8 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
         const before = field.input.value;
         const nameBefore = field.input.selectedOptions[0]?.label;
         const next = select(label, choices, current, required, emptyLabel).input;
-        const remoteName = sharedPick && retained.get(current);
-        const keptName = saved && current === saved.value ? savedNames[current] || saved.label : remoteName;
+        const remoteName = retained.get(current);
+        const keptName = isSavedCurrent() ? savedNameOf() : remoteName;
         if (keptName && !Array.from(next.options).some(option => option.value === current)) {
           const option = new Option(keptName, current);
           option.dataset.searchOnly = '';
@@ -152,12 +211,16 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     field.input.addEventListener('change', () => {
       current = field.input.value;
       const option = field.input.selectedOptions[0];
-      if (option?.dataset.searchOnly !== undefined && current !== saved?.value) sharedPick = {id: current, name: option.label};
+      if (option?.dataset.searchOnly !== undefined && !isSavedCurrent()) sharedPick = {id: current, name: option.label};
       else if (sharedPick?.id !== current) sharedPick = undefined;
       cleared = '';
       explain();
     });
-    const tracked = {draw: drawField, sharedPick: () => sharedPick};
+    const tracked = {
+      draw: drawField,
+      sharedPick: () => sharedPick || (!isSavedCurrent() && current && !choices.some(c => c.value === current) && field.input.selectedOptions[0]
+        ? {id: current, name: field.input.selectedOptions[0].label} : undefined),
+    };
     fields.add(tracked);
     drawField();
     return {...field, dispose: () => { closePicker(); fields.delete(tracked); }};

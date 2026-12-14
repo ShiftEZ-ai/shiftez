@@ -669,8 +669,7 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
 :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):disabled{background:var(--line-2);cursor:not-allowed}
 :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):disabled:checked{background:var(--muted)}
-/* Forced colours drop the track and knob backgrounds; draw both in system colours so On/Off stays visible (WCAG 1.4.11). */
-@media (forced-colors:active){:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch){forced-color-adjust:none;border:1px solid CanvasText;background:Canvas}:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch)::after{background:CanvasText;box-shadow:none}:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):checked{background:Highlight}:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):checked::after{background:HighlightText}:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):disabled{border-color:GrayText;background:Canvas}:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):disabled::after{background:GrayText}}
+/* Forced colours styles for switches live in the forced-colors block at the end of this stylesheet. */
 @media (prefers-reduced-motion:reduce){:is(.form-grid,.switch-group)>.checkbox input,:is(.form-grid,.switch-group)>.checkbox input::after{transition:none}}
 .multi-field{border:1px solid var(--line);border-radius:var(--r);padding:10px 14px 12px;min-width:0}
 .multi-field legend{padding:0 4px}
@@ -906,7 +905,7 @@ button.health-pill:hover{filter:brightness(.97)}
 
 /* ---------- Configuration layout ---------- */
 .config-layout{display:grid;grid-template-columns:208px minmax(0,1fr);gap:18px;align-items:start}
-.config-nav{position:sticky;top:calc(var(--top-h) + var(--pt,24px));flex-direction:column;flex-wrap:nowrap;gap:1px;border:0;margin:0 -2px;padding:2px;max-height:calc(100dvh - var(--top-h) - var(--pt,24px) - var(--pb,40px) - var(--status-footer-height,0px));overflow-y:auto;overscroll-behavior:contain}
+.config-nav{position:sticky;top:calc(var(--topbar-height,var(--top-h)) + var(--pt,24px));flex-direction:column;flex-wrap:nowrap;gap:1px;border:0;margin:0 -2px;padding:2px 2px 6px;max-height:calc(100dvh - var(--topbar-height,var(--top-h)) - var(--pt,24px) - var(--pb,40px) - var(--status-footer-height,36px));overflow-y:auto;overscroll-behavior:contain;scroll-padding:8px}
 /* Sized from the page's own paddings (it starts and sticks one top padding below the bar), so a short page never scrolls. */
 /* It scrolls (so it clips): 2px of room inside keeps the active item's 1px line and focus ring whole; the -2px keeps the items' edge. */
 .config-nav .button{justify-content:flex-start;gap:8px;min-height:32px;padding:0 10px;border:0;border-radius:var(--r);margin:0;font-weight:500;color:var(--ink-2);white-space:nowrap}
@@ -1640,6 +1639,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
 
 /* configuration lists */
 .config-group{display:flex;flex-direction:column;gap:1px;margin-bottom:14px}
+.config-group:last-child{margin-bottom:0}
 .config-group-label{font-size:11px;font-weight:600;letter-spacing:.6px;text-transform:uppercase;color:var(--muted);padding:0 10px 6px}
 .catalogue-table{--cols:2;display:grid;grid-template-columns:minmax(220px,1.6fr) repeat(var(--cols),minmax(110px,1fr)) 96px auto;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);overflow:hidden}
 .ct-row{display:contents}
@@ -1977,9 +1977,9 @@ html:has(#main.page-planner){overflow-anchor:none}
 .page-planner .wk-layout{flex:1;min-height:0;align-items:flex-start}
 /* The grid's scroll across a redraw is put back by app.ts plannerScroll, which stops once anything else moves it. Scroll
    anchoring (per scroller: the html rule above does not reach it) moved it as the fitting grew rows above: no anchoring. */
-.page-planner .wk-scroller{overflow:auto;max-height:100%;overflow-anchor:none}
+.page-planner .wk-scroller{overflow:auto;min-height:0;max-height:100%;overflow-anchor:none}
 /* The Schedule grid (Timeline, Counts, any axes) and People fill the view under the toolbar like the Week grid; few rows keep their height. */
-.page-planner :is(.wk,.wk-content):has(>:is(.tl,.ppl)){display:flex;flex-direction:column}
+.page-planner :is(.wk,.wk-content):has(>:is(.tl,.ppl)){display:flex;flex-direction:column;min-height:0}
 .page-planner :is(.wk,.wk-content)>:is(.tl,.ppl){flex:0 1 auto;min-height:0;max-height:none}
 /* One scroll box (the grid's own), so its sticky day header and names stay in sight; the key stays under it. */
 :is(.tl,.ppl):has(>.week-scroller){display:flex;flex-direction:column;overflow:hidden}
@@ -1990,13 +1990,25 @@ html:has(#main.page-planner){overflow-anchor:none}
 .targets-body{display:flex;flex-direction:column;gap:10px}
 .targets-body .panel{margin:0;padding:0;border:0;box-shadow:none}
 @media(max-width:1180px){.page-planner .planner-body{flex-direction:column}.page-planner .auto-panel{max-height:70vh;position:sticky;bottom:calc(var(--status-footer-height,0px) + 8px);z-index:20}}  /* stacked: rises from the status footer (its Apply always in view), up to 70% of the height; scroll up for the schedule */
-@media(max-width:720px){.page.page-planner{height:auto;overflow:visible;display:block}.page-planner .planner-main{overflow:visible}.topbar .planner-bar{flex-wrap:wrap}}
+@media(max-width:720px){.topbar .planner-bar{flex-wrap:wrap}}
 @container work (max-width:720px){.topbar.has-planner{height:auto;min-height:var(--top-h);flex-wrap:wrap;padding:6px 12px}}
 /* The planner's own columns fill the page; anything else on it (an error, Restricted page) keeps its natural height. */
 .page-planner>div:has(.planner-body),.page-planner>div>div:has(.planner-body){display:flex;flex-direction:column;flex:1;min-height:0}
 .topbar .planner-bar .rota-switcher{min-width:160px;flex-shrink:1}
-@media(max-width:1100px){.page.page-planner{height:auto;overflow:visible;display:block}.page-planner>div,.page-planner>div>div{display:block}.page-planner .planner-main{overflow:visible}.page-planner :is(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)){max-height:75vh}}
-@media(max-width:1100px){.page-planner .planner-main{--sticky-top:var(--topbar-height,var(--top-h))}}  /* the page scrolls: under the top bar (on a phone it wraps to two rows) */
+/* At <=1100px, Schedule views with their own inner scroller (Week/Month grid, People, Coverage, List) stay in one
+   viewport-height flex pane so the document never scrolls their sticky day/column heads under the toolbar; views
+   without an inner scroller (phone Agenda, Day, Year) keep window scrolling under the wrapped top bar. */
+@media(max-width:1100px){
+  .workspace-shell:has(>.page-planner .wk-scroller,>.page-planner .wk-content .table-scroll,>.page-planner :is(.wk,.wk-content)>:is(.tl,.ppl)){height:100dvh;min-height:0}
+  .page.page-planner:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)){position:relative;flex:1 1 0;height:auto;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+  .page.page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))){height:auto;overflow:visible;display:block}
+  .page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)))>div,
+  .page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)))>div>div{display:block}
+  .page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))) .planner-main{overflow:visible;--sticky-top:var(--topbar-height,var(--top-h))}
+}
+@media(min-width:721px) and (max-width:1100px){
+  .page-planner:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)) :is(.wk-panel,.rk-panel,.auto-panel){flex:0 1 auto;min-height:0;max-height:50%}
+}
 .wk-grid:is(.compact,.mo) .pchip{min-height:var(--pill-h-compact)}
 .wk-grid.compact .wk-cell{padding:2px 3px;min-height:24px}
 .wk-grid.compact .wk-rowhead{padding:4px 8px 4px 26px}
@@ -2227,8 +2239,8 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
   .topbar .planner-bar{display:contents}
   .topbar .planner-bar>.grow{display:none}
   .topbar.has-planner>.mobile-menu{order:0}
-  .topbar .planner-bar>.rota-switcher{order:1;flex:1 1 0;min-width:0;max-width:none;height:auto;min-height:34px;padding-block:4px}
-  .topbar .planner-bar>.rota-switcher h1{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.25;text-align:left}
+  .topbar .planner-bar>.rota-switcher{order:1;flex:1 1 0;min-width:0;max-width:none;height:auto;min-height:34px;padding:4px 6px 4px 4px;margin-left:0}
+  .topbar .planner-bar>.rota-switcher h1{min-width:0;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:break-word;line-height:1.25;text-align:left}
   .topbar .planner-bar>:is(.rota-status,.baseline-drift,.g-scope){order:5;flex:none;max-width:100%}  /* row 2: status never squeezes the rota title on row 1 */
   .topbar.has-planner>.actions{order:3}
   /* Row 2 (after a line break): icon + count pills, then icon-only actions (fitRow's 'tightest' step) */
@@ -2236,14 +2248,15 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
   .topbar.has-planner::after{content:'';order:4;flex-basis:100%;height:0}
   .topbar .planner-bar>.rules-pill{order:5;flex:none}
   .topbar .planner-bar>.health-pills{order:5;flex:1 1 0;min-width:0;overflow-x:auto;flex-wrap:nowrap;scrollbar-width:none}
-  .topbar .planner-bar>.icon-button,.topbar .planner-bar>.auto-button{order:6}
-  .topbar .planner-bar>.actions{order:7;flex:0 0 auto;justify-content:flex-end;flex-wrap:nowrap;gap:4px}
+  .topbar .planner-bar>:is(.icon-button,.auto-button,.button:not(.g-scope)){order:6}
+  .topbar .planner-bar>.actions{order:7;flex:0 1 auto;min-width:0;max-width:100%;justify-content:flex-end;flex-wrap:wrap;gap:4px}
+  .topbar .planner-bar>.actions>.health-pill{max-width:100%;height:auto;min-height:28px;white-space:normal}
   .topbar .planner-bar .button{min-height:34px}
   .topbar .planner-bar>.actions .button{padding-inline:10px;font-size:13px}
   .topbar .planner-bar.tightest>.auto-button>.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   .topbar .planner-bar.tightest>.auto-button{padding:0 9px}
   /* No draft open (staff, auditors, the published rota): nothing for row 2, so the tools stay on row 1 by the title. */
-  .topbar.has-planner:not(:has(.rota-switcher))::after{display:none}
+  .topbar.has-planner:not(:has(.rota-switcher,.rota-status))::after{display:none}
   .topbar .planner-bar:not(:has(.rota-switcher))>.icon-button{order:2}
 }
 @media(max-width:600px){.ov-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.ov-stat:last-child:nth-child(odd){grid-column:1/-1}.ov-stat{padding:10px 12px}.ov-stat strong{font-size:20px}.ov-stat small{font-size:11.5px;white-space:normal}}
@@ -2471,13 +2484,14 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .page-title h1{margin:0;font-size:15.5px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .page-info{width:26px;height:26px;color:var(--muted)}
 .page-info svg{width:16px;height:16px}
-.page-actions{display:flex;align-items:center;gap:6px;margin-left:auto;min-width:0;overflow-x:auto;scrollbar-width:none;padding:4px;margin-block:-4px;margin-right:-4px}
+/* Top-bar actions: right-aligned, but never overflowing past the start (where nothing could scroll to them) */
+.page-actions{display:flex;align-items:center;gap:6px;margin-left:0;flex:1 1 auto;justify-content:safe flex-end;min-width:0;overflow-x:auto;scrollbar-width:none;padding:4px;margin-block:-4px;margin-right:-4px}
 .page-actions:empty{display:none}
 .page-actions .button{min-height:32px;height:32px;padding:0 12px;font-size:13px;white-space:nowrap;flex-shrink:0}
 /* Never narrower than its words: the row spills instead, so fitRow folds labels to icons (a phone's 44px min-width replaces the flex minimum). */
 .page-actions+.actions{margin-left:8px}
 .page{padding-top:16px}
-@media(max-width:720px){.page-title h1{font-size:14.5px;line-height:1.2;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:break-word;min-width:0}.page-actions .button{padding:0 10px}}
+@media(max-width:720px){.page-title h1{font-size:1.0357rem;line-height:1.2;white-space:normal;overflow:hidden;text-overflow:clip;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;line-clamp:2;-webkit-box-orient:vertical;min-width:0;max-width:100%}.page-actions .button{padding:0 10px}}
 .page-actions:empty+.actions{margin-left:auto}
 .panel:has(>.dt,>:only-child>.dt){padding:12px 16px}  /* a list panel, also one wrapped once (Requests): the same inset everywhere */
 
@@ -2545,18 +2559,30 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 /* (Not row actions: "Change" there stays a 24 px button, WCAG 2.5.8.) */
 .dt td:not(.dt-actions-col)>.button.ghost.small:first-child{padding-left:0;padding-right:0;background:none;font-weight:600;color:var(--ink);min-height:24px;height:auto}
 .dt td:not(.dt-actions-col)>.button.ghost.small:first-child:hover{text-decoration:underline}
-@media(max-width:720px){.topbar .page-title{flex:1 1 auto;min-width:0}.page-actions{flex:none;overflow:visible}}
+@media(max-width:720px){
+  .topbar .mobile-menu,.topbar>.actions{flex:none}
+  .topbar .page-title{flex:1 1 0;min-width:0}
+  .topbar .page-actions{flex:none;min-width:auto;overflow:visible;padding:0;margin:0}
+  .topbar .page-actions:not(:empty)+.actions{margin-left:0}
+}
 @media(max-width:720px){
   /* Worded actions take a second row; icons only (Home's and Requests' one primary, Inbox's Mark all as read) stay in
      the title row, before the bell (visual = reading order). */
   .topbar:has(.page-actions>:not(.icon-button)){height:auto;flex-wrap:wrap;row-gap:6px;padding-top:6px;padding-bottom:6px}
-  .topbar .page-actions:has(>:not(.icon-button)){order:10;flex:1 1 100%;margin-left:0;overflow-x:auto}
+  .topbar .page-actions:has(>:not(.icon-button)){order:10;flex:1 1 100%;min-width:0;margin-left:0;overflow:visible}
   .icon-button.phone-primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
   .config-layout{grid-template-columns:1fr!important}
   .config-nav{display:flex!important;flex-direction:row!important;flex-wrap:nowrap;overflow-x:auto;gap:6px;padding:2px 2px 6px;scrollbar-width:none;border:0}
   .config-group{display:contents}
   .config-group-label{display:none}
   .config-nav .button{flex:none;white-space:nowrap;border:1px solid var(--line);border-radius:var(--r-full);padding:0 12px;height:32px;min-height:32px}
+  .setup-hero{gap:14px}
+  .setup-hero h2{font-size:22px;min-width:0}
+  .setup-step{gap:10px;padding:12px}
+  .setup-step.done .setup-body{flex-direction:row;align-items:center;justify-content:space-between;gap:8px}
+  .setup-step.done .setup-body .actions{position:static;transform:none;flex:none;margin-left:auto}
+  .health-list li{flex-wrap:wrap}
+  .health-list li>div{min-width:0;flex:1 1 200px}
 }
 .lane-name{display:inline-flex;align-items:center;gap:6px;font-weight:600}
 .pchip-lite{display:inline-flex;padding:1px 8px;border-radius:var(--r-sm);background:var(--duty-bg);color:var(--duty-ink);font-size:12px;font-weight:600}
@@ -2661,8 +2687,6 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .dt-edit-scope{flex:none;font-size:11px;font-weight:650;padding:2px 7px;border-radius:var(--r-full);background:var(--accent-soft);color:var(--accent-text)}
 /* Month overview: one compact line per session, colour = duty type; open places stand out */
 .mday-list{display:flex;flex-direction:column;gap:8px}
-/* Top-bar actions: right-aligned, but never overflowing past the start (where nothing could scroll to them) */
-.page-actions{margin-left:0;flex:1 1 auto;justify-content:safe flex-end}
 /* One rule, many lines */
 .rule-detail .dt{margin-top:10px}
 /* A rule template's per-person table: one compact row per person (wraps on phones) */
@@ -2708,11 +2732,19 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 @media(max-width:720px){
   /* Buttons wrap cleanly on their second row instead of folding secondary actions into unlabeled icons; pickers take a full row. */
   .topbar .page-actions:not(:empty){flex-wrap:wrap;justify-content:flex-start;overflow:visible}
-  .topbar .page-actions:not(:empty):not(:has(>:not(.icon-button))){justify-content:flex-end}  /* icons only: beside the bell */
+  .topbar .page-actions:not(:empty):not(:has(>:not(.icon-button))){flex:none;justify-content:safe flex-end}  /* icons only: beside the bell, never shrinking over Menu */
   .topbar .page-actions .field{flex:1 1 100%;min-width:0}
   .topbar .page-actions .field select,.topbar .page-actions .field input{width:100%;max-width:none}
   .topbar .planner-bar .resolve-button{order:6}
   .topbar .planner-bar>.actions>.health-pill{padding:0 8px}
+}
+/* 200% zoom on a phone (195 CSS px): keep 44 px Menu and truncated title on row 1, and move actions to row 2 without overlap. */
+@media(max-width:300px){
+  .topbar:not(.has-planner){flex-wrap:wrap;padding:4px 8px;row-gap:4px;column-gap:6px}
+  .topbar:not(.has-planner) .page-title{flex:1 1 calc(100% - 52px);min-width:0}
+  .topbar:not(.has-planner) .page-title h1{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;-webkit-line-clamp:unset;line-clamp:unset}
+  .topbar:not(.has-planner) .page-actions:not(:empty):not(:has(>:not(.icon-button))){margin-left:auto}
+  .topbar:not(.has-planner):has(.page-actions>:not(.icon-button))>.actions{margin-left:auto}
 }
 @media(max-width:720px){
   .planner-toolbar.planner-options{flex-wrap:wrap;row-gap:8px;overflow:visible}
@@ -3204,6 +3236,9 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .auto-decides{grid-column:1/-1;margin:0;padding-left:20px;display:grid;gap:4px;font-size:13px;color:var(--ink-2)}
 .page-tabs-wrap{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
 .page-tabs{width:max-content;max-width:100%;overflow-x:auto;scrollbar-width:none}
+.page-tabs.fade-end{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 56px),transparent)}
+.page-tabs.fade-start{-webkit-mask-image:linear-gradient(to left,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to left,#000 calc(100% - 56px),transparent)}
+.page-tabs.fade-start.fade-end{-webkit-mask-image:linear-gradient(to right,transparent,#000 56px,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to right,transparent,#000 56px,#000 calc(100% - 56px),transparent)}
 @media(max-width:720px){
   .page-tabs{padding:2px}
   .page-tabs [role=tab]{padding:0 6px;gap:4px;font-size:12px}
@@ -3342,7 +3377,9 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .rk-row{border-top:1px solid var(--line-soft)}
 .rk-conflicts{margin-bottom:8px}
 .rt-letter{display:inline-block;min-width:1.4em;color:var(--accent-text)}
-.rt-conflict-in{display:flex;align-items:center;gap:8px;font-size:12.5px}
+.rt-conflict-in{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;font-size:12.5px;min-width:0}
+.rt-conflict-in>:not(.iss-mark,.button){flex:1 1 200px;min-width:0}
+.rt-conflict-in>.button{flex:none}
 @media print{.rt .dt-toolbar,.rt .dt-check,.rt .bulk-check,.rt-toggle,.rt .switch,.rt-ln-open,.rt-add,.rt-conflict .button{display:none!important}}
 .rk-row:first-child{border-top:0}
 .rk-row-head{width:100%;display:flex;align-items:flex-start;gap:8px;padding:7px 10px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
@@ -3356,7 +3393,7 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .rk-row.open>.rk-row-head{background:var(--subtle)}
 .rk-detail{padding:4px 12px 12px 34px;display:flex;flex-direction:column;gap:6px;background:var(--subtle);animation:rk-open .14s var(--ease)}
 .rk-detail>p{margin:0;font-size:12.5px;line-height:1.45;color:var(--ink-2)}
-.rk-acts{display:flex;align-items:center;gap:6px;margin-top:2px}
+.rk-acts{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:2px}
 @keyframes rk-open{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
 .rk-act{border:1px solid var(--line);border-radius:var(--r);background:var(--surface);padding:8px 10px}
 .rk-act>small{display:block;margin-top:4px;font-size:11.5px}
@@ -3937,9 +3974,6 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .ph-when{color:var(--ink-2);font-size:13px}
 .ph-row .row-buttons{display:flex;gap:2px}
 @container ph (max-width:480px){.ph-rows{grid-template-columns:minmax(0,1fr) auto}.ph-when{grid-column:1;grid-row:2}.ph-state{grid-column:2;grid-row:1}.ph-row .row-buttons{grid-column:2;grid-row:2;justify-self:end}}
-.person-panel .page-tabs.fade-end{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 56px),transparent)}
-.person-panel .page-tabs.fade-start{-webkit-mask-image:linear-gradient(to left,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to left,#000 calc(100% - 56px),transparent)}
-.person-panel .page-tabs.fade-start.fade-end{-webkit-mask-image:linear-gradient(to right,transparent,#000 56px,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to right,transparent,#000 56px,#000 calc(100% - 56px),transparent)}
 /* A person's requests: type, dates and impact as one button, status on the right. */
 .pr-request{display:flex;align-items:center;gap:12px;padding:6px 0;border-top:1px solid var(--line-soft)}
 .pr-request:first-child{border-top:0}
@@ -4273,8 +4307,8 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .page-planner .view-legend{position:sticky;bottom:0;z-index:3;flex:none;margin:0;padding:6px 12px;background:var(--surface)}
 /* Scrolled into view (focus, find, a link to a session) stops above the pinned key, never under it. */
 .page-planner .planner-main{scroll-padding-bottom:calc(var(--sticky-key-height,0px) + 8px)}
-/* Up to 1100 the page scrolls, not the Schedule's own pane: the key rests on the status footer, never under it. */
-@media(max-width:1100px){.page-planner .view-legend,.page-planner:has(.selection-bar:not([hidden])) .view-legend{bottom:var(--status-footer-height,0px)}}
+/* Up to 1100 views without an inner scroller scroll with the page: their key rests on the status footer, never under it. */
+@media(max-width:1100px){.page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))) .view-legend,.page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))):has(.selection-bar:not([hidden])) .view-legend{bottom:var(--status-footer-height,0px)}}
 /* Only the Schedule's key is pinned: a docked panel's key ends its tab and scrolls with it (pinned in the panel's padded
    scroller it left a gap that showed the rules list under it; test_browser_sticky [session]). */
 .page-planner .side-panel .view-legend{position:static}
@@ -4761,6 +4795,10 @@ td .rt-always-word{padding:0;font-weight:500}
   .rt-ln-num{white-space:normal}
   .rt-wh{flex-wrap:wrap}
   .rt-conflict{padding-left:8px}
+  .rt-conflict-in{align-items:flex-start}
+  .rt-conflict-in>.iss-mark{margin-top:3px}
+  .rt-conflict-in>:not(.iss-mark,.button){flex-basis:calc(100% - 28px)}
+  .rt-conflict-in>.button{margin-left:20px}
 }
 tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 /* The issue table fits its pane: the sentence and the actions wrap rather than run past the edge (issue 1639). */
@@ -5356,9 +5394,13 @@ button.tl-ag-item{cursor:pointer}
 .tl-part{padding:1px 8px;border:1px solid var(--control-line);border-radius:var(--r-full);background:var(--surface);color:var(--ink-2);font:inherit;font-size:11.5px;cursor:pointer}
 .tl-part[aria-pressed=true]{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-text)}
 .tl-part:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-@media (max-width:720px){.tl{--tl-name:150px}
+@media (max-width:720px){.tl{--tl-name:168px}
+  .tl-corner{padding:0 10px 7px}
+  .tl-who{padding:4px 10px;gap:6px}
+  .tl-nm b{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow-wrap:anywhere;font-size:13px;line-height:1.25}
+  .tl-nm small{line-height:1.25}
   /* Phones, one line: one person per row and the months swipe under a sticky name (84 px a month). */
-  .tl-one{--tl-name:116px;scroll-snap-type:x proximity;scroll-padding-left:var(--tl-name);overscroll-behavior-x:contain}
+  .tl-one{scroll-snap-type:x proximity;scroll-padding-left:var(--tl-name);overscroll-behavior-x:contain}
   .tl-one .tl-head,.tl-one .tl-body{min-width:calc(var(--tl-name) + var(--tl-months,12) * 84px)}
   .tl-one .tl-r2 .tl-cell{scroll-snap-align:start}}
 /* Programmes › Rotation board (rotation_board.ts): the board's own panels around the shared timeline. */
@@ -5700,11 +5742,21 @@ button.tl-ag-item{cursor:pointer}
 .dt-sort-root .cond-where{color:var(--muted);font-size:12.5px}
 .dt-sort-moves{display:inline-flex;align-items:center;gap:2px}
 .dt-sort-moves .icon-button{width:28px;height:28px}
+.rc-combinations{min-inline-size:0;display:grid;gap:8px}
+.rc-combination-groups>span{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.rc-combination-scroll{max-inline-size:100%;overflow:auto}
+.rc-combination-scroll table{min-inline-size:max-content;inline-size:100%;border-collapse:separate;border-spacing:0}
+.rc-combination-scroll caption{text-align:start;font-weight:600;padding-block:4px}
+.rc-combination-scroll :is(th,td){border-block-end:1px solid var(--line);padding:4px 6px;text-align:start}
+.rc-combination-scroll th:first-child{position:sticky;inset-inline-start:0;z-index:1;background:var(--surface)}
+.rc-combination-scroll input{inline-size:4.25rem;min-inline-size:3rem}
+.rc-combination-scroll .field-error{max-inline-size:15rem;white-space:normal}
+.rc-combination-diff{padding-inline-start:1.2em;margin-block:4px}
 .dt-prop{grid-template-columns:minmax(0,1fr) auto;cursor:default}
 .dt-prop-name{display:flex;align-items:center;gap:8px;min-width:0;cursor:pointer}
-/* Phones: the collection toolbar's popovers (Filter, Group, Sort, View settings) open as a bottom sheet. */
+/* Phones: the collection toolbar's popovers (Filter, Group, Sort, View settings) and a staffing group's editor open as a bottom sheet. */
 @media (max-width:720px){
-  .popover.dt-pop{left:0!important;right:0;top:auto!important;bottom:var(--status-footer-height,0px);width:auto;min-width:0;max-width:none!important;max-height:calc(85dvh - var(--status-footer-height,0px))!important;border-radius:var(--r-lg) var(--r-lg) 0 0}
+  .popover:is(.dt-pop,.rc-combination-pop){left:0!important;right:0;top:auto!important;bottom:var(--status-footer-height,0px);width:auto;min-width:0;max-width:none!important;max-height:calc(85dvh - var(--status-footer-height,0px))!important;border-radius:var(--r-lg) var(--r-lg) 0 0}
   .dt-filter-builder{min-width:0}
 }
 /* Rows a bulk change just changed: a "Changed" badge (text) and a quiet tint. */
@@ -6663,3 +6715,58 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
 :is(button,.button,[role=menuitem],[role=option],.picker-row,.sd-option):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true]){color:var(--muted)}
 :is(.button,.icon-button,.sd-option):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true],.ghost,.bare){background:var(--subtle);border-color:var(--line)}
  .selection-bar :is(button):is(:disabled,[aria-disabled=true]):not([aria-busy=true]){background:transparent;color:var(--muted-inverse)}  /* inverse bar; a disabled primary drops its fill */
+
+/* ---------- Forced colours (Windows high contrast, WCAG 1.4.11 & 2.4.7) ----------
+   System colour keywords only; sits last so forced-colour rules beat variant, hover and disabled overrides. */
+@media (forced-colors:active){
+  /* Switches and menu switch marks: distinct track, border and knob across off, on, disabled off and disabled on. */
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch){forced-color-adjust:none;border:1px solid ButtonText;background:Canvas}
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch)::after{top:1px;left:1px;background:ButtonText;border:1px solid ButtonText;box-shadow:none}
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):checked{background:Highlight;border-color:Highlight}
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):checked::after{background:HighlightText;border-color:HighlightText}
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):is(:disabled,[aria-disabled=true]){border-color:GrayText;background:Canvas}
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):is(:disabled,[aria-disabled=true])::after{background:GrayText;border-color:GrayText}
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):is(:disabled,[aria-disabled=true]):checked{border-color:GrayText;background:GrayText}
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):is(:disabled,[aria-disabled=true]):checked::after{background:Canvas;border-color:Canvas}
+  :is(.dt-col-pop,.menu-list) .switch-mark{forced-color-adjust:none;border:1px solid ButtonText;background:Canvas}
+  :is(.dt-col-pop,.menu-list) .switch-mark::after{top:1px;left:1px;background:ButtonText}
+  :is(.dt-col-pop,.menu-list) [aria-checked=true] .switch-mark{background:Highlight;border-color:Highlight}
+  :is(.dt-col-pop,.menu-list) [aria-checked=true] .switch-mark::after{left:13px;background:HighlightText}
+  :is(.dt-col-pop,.menu-list) :is(:disabled,[aria-disabled=true]) .switch-mark{border-color:GrayText;background:Canvas}
+  :is(.dt-col-pop,.menu-list) :is(:disabled,[aria-disabled=true]) .switch-mark::after{background:GrayText}
+  :is(.dt-col-pop,.menu-list) :is(:disabled,[aria-disabled=true])[aria-checked=true] .switch-mark{border-color:GrayText;background:GrayText}
+  :is(.dt-col-pop,.menu-list) :is(:disabled,[aria-disabled=true])[aria-checked=true] .switch-mark::after{background:Canvas}
+
+  /* Primary, solid, armed and disabled button labels: keep visible borders and readable labels in every state. */
+  .button:not(.ghost),.icon-button:not(.bare){border:1px solid ButtonText}
+  :is(button,.button,.icon-button,[role=menuitem],[role=option],.picker-row,.sd-option):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true]){color:GrayText;border-color:GrayText}
+  .button.primary,.button.dark,.sel-act.primary,.icon-button.phone-primary,.pc-dial.icon-button{forced-color-adjust:none;background:Highlight;border:1px solid ButtonText;color:HighlightText}
+  :is(.button.primary,.button.dark,.sel-act.primary,.icon-button.phone-primary,.pc-dial.icon-button):hover:not(:disabled,.is-disabled,.disabled,[aria-disabled=true]){background:ButtonFace;border-color:Highlight;color:ButtonText}
+  :is(.button.primary,.button.dark,.sel-act.primary,.icon-button.phone-primary,.pc-dial.icon-button):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true]){forced-color-adjust:none;background:ButtonFace;border-color:GrayText;color:GrayText}
+  .button.primary[aria-busy=true]:disabled{forced-color-adjust:none;background:Highlight;border-color:ButtonText;color:HighlightText}
+  .armed,.sel-act.armed{forced-color-adjust:none;background-color:Highlight!important;border-color:ButtonText!important;color:HighlightText!important}
+  .swatch:has(input:checked){outline:2px solid Highlight;outline-offset:2px}
+  .sr-day.on,.dp-day.picked,.step-link.current .step-num,.setup-step.done .setup-mark,.dt-tool-count,.sel-badge{forced-color-adjust:none;background:Highlight;color:HighlightText;border:1px solid ButtonText}
+
+  /* Status dots, marks and chips: explicit system borders and fills so dots never disappear without author backgrounds. */
+  .status-dot::before,.ops-tile.ok .ops-dot,.connection::before,.g-live::before,.rc-dot,.rota-status .dot,.wk-dot,.lg-dot,.person-dot,.home-dot,.pr-dot,.sd-dot,.why-dot,.review-step-dot,.ct-swatch>span,.swatch>span,.calendar-event.duty[class*=duty-]::before,.role-chip::before,.ag-what>strong::before,.history-list li::before,.fix-mark.could>i,.pg-wish,.pg-wish-key,.dt-toolbar .dt-tool.on:not(.dt-saved):has(>.dt-tool-count:empty)::after{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText;box-shadow:none}
+  .ops-dot,.status-dot.off::before,.ct-status.off::before,.rc-dot.none,.rc-dot.unchecked{forced-color-adjust:none;background:Canvas;border:1.5px solid GrayText;box-shadow:none}
+  .ops-tile.ok .ops-dot{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText;box-shadow:none}
+  .ops-tile.warn .ops-dot,.rc-dot.warn,.dirty-dot{forced-color-adjust:none;background:Canvas;border:2px solid Highlight;box-shadow:none}
+  .ops-tile.err .ops-dot,.rc-dot.err,.connection.offline::before,.nav-dot,.shell[data-nav=rail] .sidebar:not(.peek) .nav button.has-badge::after,.auto-button.has-proposal::after,.note-item:not(.read)::before{forced-color-adjust:none;background:Highlight;border:1px solid CanvasText;box-shadow:none}
+  .badge,.role-chip,.tag-chip,.code-chip{border:1px solid CanvasText}
+
+  /* Collapsed navigation headings and group headers: readable system text with a real border instead of a gradient. */
+  .nav-group-label{color:CanvasText;opacity:1}
+  .shell[data-nav=rail] .sidebar:not(.peek) .nav-group-label{color:CanvasText;opacity:1;padding:0 2px 6px;margin:0;overflow:hidden;text-overflow:ellipsis;background:none;border-bottom:1px solid CanvasText}
+  :is(.shell[data-nav=pinned] .sidebar,.sidebar.peek,.sidebar.navigation-open) .nav-group-label{color:CanvasText;opacity:1;padding:0 10px 6px;border-bottom:0}
+  :is(.group-toggle,.dt-group-toggle,.wk-toggle,.rule-group-toggle,.tl-gtoggle,.picker-group-toggle){color:ButtonText;opacity:1}
+  :is(.group-toggle,.dt-group-toggle,.wk-toggle,.rule-group-toggle,.tl-gtoggle,.picker-group-toggle)[aria-expanded=false]{border-bottom:1px solid CanvasText}
+  .gt-count{border:1px solid ButtonText;color:ButtonText}
+
+  /* Current page, tab and step markers: dashed outline, separate from the solid offset focus outline. */
+  :is([aria-current=page],[aria-current=step],.nav button.active,.config-nav .button.active,.tabs .button.active,.rule-tabs [role=tab][aria-selected=true],.sheet-tabs [role=tab][aria-selected=true],.pv-tab[aria-selected=true],.segmented>button:is([aria-checked=true],[aria-pressed=true],[aria-current=page]),.step-link.current){outline:2px dashed Highlight;outline-offset:-2px}
+  .setup-step.current{border:1px dashed Highlight;outline:2px dashed Highlight;outline-offset:2px}
+  :focus-visible:not(#main),:where(input,select,textarea):focus{outline:2px solid Highlight!important;outline-offset:2px}
+  :is([aria-current=page],[aria-current=step],.nav button.active,.config-nav .button.active,.tabs .button.active,.rule-tabs [role=tab][aria-selected=true],.sheet-tabs [role=tab][aria-selected=true],.pv-tab[aria-selected=true],.segmented>button:is([aria-checked=true],[aria-pressed=true],[aria-current=page]),.step-link.current):focus-visible{border:1px dashed CanvasText;outline:2px solid Highlight!important;outline-offset:2px}
+}

@@ -46,13 +46,13 @@ def _retained_rules(data, retirement_cutoff):
     if not retirement_cutoff:
         return resolved
     from .rule_catalogue_migration import lines_of
-    from .rule_lines import line_validity
+    from .rule_lines import line_validity, source_key
     cutoff = min(str(retirement_cutoff), str(data.get('workspace', {}).get('starts_on') or retirement_cutoff))
     retained = []
     for policy in resolved:
         if '_catalogue_sources' in policy:
             # Catalogue provenance already carries the resolver's effective line and quota dates.
-            source = policy['_catalogue_sources'].get(f"{policy['id']}:{policy['template_line']['id']}")
+            source = policy['_catalogue_sources'].get(source_key(policy, policy['template_line']))
             if source and source.get('ends_on') and str(source['ends_on']) <= cutoff:
                 continue
             policy = {**policy, '_catalogue_sources': {key: value for key, value in policy['_catalogue_sources'].items()
@@ -68,6 +68,34 @@ def _retained_rules(data, retirement_cutoff):
     return retained
 
 
+def _expanded_copies(data, retirement_cutoff=None):
+    resolved = _retained_rules(data, retirement_cutoff)
+    # The resolver's private idempotency guard carries no source or clinical value.
+    return [{k: v for k, v in p.items() if k != '_v2_source'}
+            for p in counting_views({**data, 'policies': resolved}, resolved)]
+
+
+def same_expanded(before, after):
+    """Compare draft copies exactly, without serializing a whole registry per line."""
+    registry_ids = {}
+
+    def copies(data):
+        seen = {}
+        counts = Counter()
+        for row in _expanded_copies(data):
+            link = None
+            if '_catalogue_sources' in row:
+                registry = row.pop('_catalogue_sources')
+                if id(registry) not in seen:
+                    # Intern the complete content across both sides. Each copy still names its own registry.
+                    seen[id(registry)] = registry_ids.setdefault(encoded(registry), len(registry_ids))
+                link = seen[id(registry)]
+            counts[link, encoded(row)] += 1
+        return counts
+
+    return copies(before) == copies(after)
+
+
 def strict_expanded(before, after, *, retirement_cutoff=None):
     """Resolved primitive and Count copies, retaining full provenance and multiplicity.
 
@@ -75,12 +103,8 @@ def strict_expanded(before, after, *, retirement_cutoff=None):
     complete effective copies is stronger than atomizing/merging their date spans.
     An explicit retirement cutoff omits ended history, bounded by the rota's start.
     """
-    def copies(data):
-        resolved = _retained_rules(data, retirement_cutoff)
-        # The resolver's private idempotency guard carries no source or clinical value.
-        return [{k: v for k, v in p.items() if k != '_v2_source'}
-                for p in counting_views({**data, 'policies': resolved}, resolved)]
-    return comparison(copies(before), copies(after), multiset=True)
+    return comparison(_expanded_copies(before, retirement_cutoff), _expanded_copies(after, retirement_cutoff),
+                      multiset=True)
 
 
 def canonical_full_model(data, *, cancelled=None):
@@ -169,6 +193,11 @@ def _solve(before, after, seconds, *, cancelled=None):
     return out
 
 
+def passed_components(proof):
+    return all(isinstance(proof.get(key), dict) and proof[key].get('equal') is True
+               for key in ('expanded', 'findings', 'quota', 'fairness', 'coverage', 'validation', 'score', 'model'))
+
+
 def strict_proof(before, after, *, model=True, solve=False, seconds=5, cancelled=None, retirement_cutoff=None):
     """One rota's strict evidence; omitted/failed model or unfinished search fails closed."""
     from . import fairness, generation, score, solver_rules, validation
@@ -210,7 +239,7 @@ def strict_proof(before, after, *, model=True, solve=False, seconds=5, cancelled
     if solve:
         out['solve'] = _solve(before, after, seconds, cancelled=cancelled)
         control.check()
-    out['identical'] = all(out[key]['equal'] is True for key in ('expanded', 'findings', 'quota', 'fairness', 'coverage', 'validation', 'score', 'model'))
+    out['identical'] = passed_components(out)
     if solve:
         out['identical'] = out['identical'] and all(x['equal'] is True for x in out['solve'].values())
     return out

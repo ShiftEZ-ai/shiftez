@@ -10,6 +10,8 @@ from apps.api import models as m
 from apps.api.db import transaction, retry_write
 from apps.worker.main import claim_job, finish_job, heartbeat_job, needs_more_time, prepare_deferred_generation, process_one
 from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS
+from .test_be18_command_latency import worker_up
+from .test_browser import ACTION_MS, holding, wait_held
 from .test_browser import minutes_words, auto_setup, footer_working, wait_run_created, browser, live_server, sign_in, navigate, open_rota, open_scheduling  # noqa: F401
 from .test_browser_cp_sat import cp_server  # noqa: F401
 from .test_browser_rule_catalogue import shot
@@ -18,25 +20,99 @@ from .test_staff_wishes import department_settings
 pytestmark = pytest.mark.browser
 
 
-def confirm(page, title, action, reason):
+def confirm(page, title, action, reason, *, pending=None):
     dialog = page.get_by_role('dialog', name=title, exact=True)
     dialog.get_by_label('Reason', exact=True).fill(reason)
     with page.expect_response(lambda response: response.url.endswith('/api/commands')
                               and response.request.method == 'POST') as reply:
         dialog.get_by_role('button', name=action, exact=True).click()
+        if pending:
+            pending(dialog)
     assert reply.value.ok, reply.value.text()
     expect(dialog).to_have_count(0)
     return reply.value.json()
 
 
-@pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
-def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server, h, width, scheme):
+def _continue_during_redraw(page, cp_server, panel, workspace, other, reason):
+    # Hold the real command before it reaches the server. The replacement must still show
+    # the old result. A response delivered to the opener alone cannot update that panel.
+    commands = cp_server + '/api/commands'
+    jobs = cp_server + '/api/jobs?workspace_id=' + workspace['id']
+    reads = []
+    mounted = panel.locator('.automatic-scheduling')
+    opener = mounted.element_handle()
+    panel.get_by_role('button', name='Continue for 3 min', exact=True).click()
+    with holding(page) as held:
+        held.hold(commands)
+
+        def replace(dialog):
+            nonlocal submit, replacement
+            wait_held(page, held[commands], seconds=ACTION_MS / 1000)
+            route, = held[commands]
+            assert route.request.post_data_json['kind'] == 'job.continue'
+            submit = dialog.locator('button[type=submit][aria-busy]').element_handle()
+            assert opener.evaluate('node => node.isConnected')
+            if other:
+                open_rota(page, other['id'])
+                open_scheduling(page)
+            else:
+                page.set_viewport_size({'width': 390, 'height': 900})
+                expect(page.locator('#schedule-view .ag')).to_be_attached()
+            page.wait_for_function('node => !node.isConnected', arg=opener)
+            expect(mounted.locator('.auto-head small')).to_have_text((other or workspace)['name'])
+            if not other:
+                expect(mounted.locator('[data-run-continue]')).to_have_text('Continue for 3 min')
+            replacement = mounted.element_handle()
+
+            # Exclude reads begun before the write answered, even if they finish later.
+            def answered(response):
+                if response.request == route.request:
+                    page.on('request', lambda request: reads.append(request) if request.url == jobs else None)
+
+            page.on('response', answered)
+            held.release(commands)
+
+        submit = replacement = None
+        result = confirm(page, 'Continue auto-schedule', 'Continue', reason, pending=replace)
+    # Navigating closes the dialog early. Its submit stays busy until the handler finishes.
+    page.wait_for_function('button => !button.disabled', arg=submit)
+    if other:
+        assert mounted.evaluate('(node, previous) => node === previous', replacement)
+        expect(mounted.locator('.auto-head small')).to_have_text(other['name'])
+    else:
+        assert not replacement.evaluate('node => node.isConnected')
+        assert reads, 'No workspace jobs read after Continue'
+        # The replacement may revalidate the opener's fresh list with its ETag.
+        response = reads[-1].response()
+        if response.status == 304:
+            previous = reads[0].response()
+            assert response.headers['etag'] == previous.headers['etag']
+            response = previous
+        assert response.ok
+        queued = [job['id'] for job in response.json()['jobs']
+                  if job['kind'] == 'generation' and job['status'] == 'queued']
+        assert queued == [result['job']['id']]
+        expect(mounted.locator('.auto-head small')).to_have_text(workspace['name'] + ' · queued')
+    return result
+
+
+@pytest.mark.parametrize('width,scheme,redraw', [
+    pytest.param(1440, 'light', None, id='1440-light'),
+    pytest.param(390, 'dark', None, id='390-dark'),
+    pytest.param(1440, 'light', 'resize', id='1440-light-resize'),
+    pytest.param(1440, 'light', 'navigate', id='1440-light-navigate'),
+])
+def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server, h, width, scheme, redraw):
     maximum = 8
     h.command('admin', 'department.settings', {**department_settings(h),
               'generation_defaults': {'max_search_minutes': maximum}}, h.seed['department_id'],
               h.get('admin', '/api/me')['organisation']['revision'])
+    other = h.workspace('Another draft') if redraw == 'navigate' else None
     workspace = h.shift(h.workspace('Minutes and continuation'), people=[])['workspace']
+    capture = f'{width}-{scheme}' + (f'-{redraw}' if redraw else '')
     before = h.detail(workspace)['shifts']
+    if width != 390:
+        worker_up(h)  # The page must leave both checks queued for this test's worker.
     context, page = sign_in(browser, cp_server, 'coordinator',
                             viewport={'width': width, 'height': 900}, color_scheme=scheme)
     try:
@@ -56,7 +132,7 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
             assert not minutes.evaluate('(input) => input.checkValidity()')
             assert not h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
         minutes.fill('7')
-        shot(page, f'autoschedule-minutes-{width}-{scheme}')
+        shot(page, f'autoschedule-minutes-{capture}')
         panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
         expect(panel.get_by_role('progressbar', name='Auto-schedule progress')).to_be_visible()
         wait_run_created(page)
@@ -98,16 +174,21 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         expect(panel).to_contain_text('preparation stopped early runs again.')
         # A later whole-rota check must leave the unfinished generation reachable, including after reload.
         # D76: the check is the footer's working item; the panel keeps showing the run that needs more time.
-        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.post_data_json.get('kind') == 'job.create'):
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.post_data_json.get('kind') == 'job.create') as check_one:
             panel.get_by_role('button', name='Check the whole rota', exact=True).click()
         if width != 390:  # on a phone the sheet covers the footer; its "+N" holds the check (test_browser_planner_phone)
             footer_working(page, 'Waiting to check')  # queued: the one wording rule (DL D-063, kept by DL-018 + Master 10 Nov)
         expect(panel.locator('.auto-outcome').filter(has_text='More search time needed')).to_be_visible()
         expect(panel.get_by_role('button', name='Cancel check', exact=True)).to_have_count(0)
         expect(panel.get_by_role('button', name='Stop and keep best', exact=True)).to_have_count(0)
+        if width != 390:
+            check_id = check_one.value.json()['job']['id']
+            pending = h.get('coordinator', f'/api/jobs/{check_id}/status')['job']
+            assert (pending['id'], pending['kind'], pending['status']) == (check_id, 'validation', 'queued')
         assert process_one(h.app.state.engine)
         checked = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]
         assert checked['kind'] == 'validation' and checked['status'] == 'succeeded'
+        assert checked['id'] == check_one.value.json()['job']['id']
         expect(panel.locator('.auto-outcome').filter(has_text='More search time needed')).to_be_visible()
         page.reload()
         open_rota(page, workspace['id'])
@@ -116,22 +197,53 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         more = panel.get_by_role('textbox', name='More search time', exact=True)
         more.fill('3')
         # Checking again redraws the panel without changing the generation being continued.
-        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.post_data_json.get('kind') == 'job.create'):
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.post_data_json.get('kind') == 'job.create') as check_two:
             panel.get_by_role('button', name='Check the whole rota', exact=True).click()
         if width != 390:
             footer_working(page, 'Waiting to check')  # queued: the one wording rule (DL D-063, kept by DL-018 + Master 10 Nov)
+            check_id = check_two.value.json()['job']['id']
+            pending = h.get('coordinator', f'/api/jobs/{check_id}/status')['job']
+            assert (pending['id'], pending['kind'], pending['status']) == (check_id, 'validation', 'queued')
         assert process_one(h.app.state.engine)
         expect(panel.locator('.auto-outcome').filter(has_text='More search time needed')).to_be_visible()
         expect(more).to_have_value(minutes_words(3))  # kept across the redraw, written as the app writes times (83ae3d14b)
-        shot(page, f'autoschedule-continue-{width}-{scheme}')
-        panel.get_by_role('button', name='Continue for 3 min', exact=True).click()
-        continued = confirm(page, 'Continue auto-schedule', 'Continue', 'Continue the synthetic prepared attempt')
+        shot(page, f'autoschedule-continue-{capture}')
+        if redraw:
+            # Isolate the controlled replacement from validation's own redraw. The
+            # original cases still continue at the first opportunity on both widths.
+            expect(panel.locator('.run-list li').filter(has_text='Full rota check')
+                   .filter(has_text='Checked')).to_have_count(2)
+        attempts = []
+
+        def record(request):
+            if request.url.endswith('/api/commands') and request.method == 'POST':
+                command = request.post_data_json
+                if command['kind'] == 'job.continue':
+                    attempts.append(command['target_id'])
+
+        page.on('request', record)
+        reason = 'Continue the synthetic prepared attempt'
+        if redraw:
+            continued = _continue_during_redraw(page, cp_server, panel, workspace, other, reason)
+        else:
+            panel.get_by_role('button', name='Continue for 3 min', exact=True).click()
+            continued = confirm(page, 'Continue auto-schedule', 'Continue', reason)
         resumed = continued['job']
         assert continued['preparation_expired']
         expect(page.locator('.toast').filter(has_text='Cached preparation expired. This attempt rebuilds from your saved inputs.')).to_be_visible()
         assert resumed['id'] != first['id'] and resumed['input_fingerprint'] == first['input_fingerprint']
         assert resumed['effective_options']['search_minutes'] == 3
+        second = check_two.value.json()['job']
+        assert (first['kind'], second['kind']) == ('generation', 'validation')
+        assert len({first['id'], checked['id'], second['id'], resumed['id']}) == 4
+        assert (resumed['kind'], resumed['status']) == ('generation', 'queued')
+        if other:
+            open_rota(page, workspace['id'])
+            open_scheduling(page)
         expect(panel.get_by_role('progressbar', name='Auto-schedule progress')).to_be_visible()
+        assert panel.get_by_role('button', name='Cancel auto-schedule', exact=True).is_visible()
+        assert panel.get_by_role('button', name=re.compile(r'^Continue\b')).count() == 0
+        assert attempts == [first['id']]
         claim = retry_write(engine, claim_job)
         assert claim['id'] == resumed['id']
         prepare_deferred_generation(engine, claim, h.settings)
@@ -159,7 +271,8 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         stopped = confirm(page, 'Stop and keep best', 'Stop and keep best', 'Keep all prepared work')['job']
         assert stopped['search_control']['stop']
         expect(panel.get_by_role('button', name='Keeping the best result…', exact=True)).to_be_disabled()
-        shot(page, f'autoschedule-stop-{width}-{scheme}')
+        shot(page, f'autoschedule-stop-{capture}')
+        assert attempts == [first['id']]
         assert h.detail(workspace)['shifts'] == before
         with transaction(engine) as db:
             events = set(db.execute(select(m.AuditEvent.target_id, m.AuditEvent.action, m.AuditEvent.reason).where(
@@ -167,7 +280,7 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         assert {(first['id'], 'job.continue', 'Continue the synthetic prepared attempt'),
                 (resumed['id'], 'job.add_time', 'Allow four more search minutes'),
                 (resumed['id'], 'job.add_time', 'Use the remaining search minute'),
-                (resumed['id'], 'job.stop_keep_best', 'Keep all prepared work')} <= events
+                (resumed['id'], 'job.stop_keep_best', 'Keep all prepared work')}.issubset(events)
     finally:
         context.close()
 

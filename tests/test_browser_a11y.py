@@ -119,6 +119,46 @@ def test_a_page_overtaken_while_it_reads_lets_its_headings_go(browser, live_serv
         context.close()
 
 
+def test_people_redrawn_twice_before_a_frame_releases_the_intermediate_table(browser, live_server, h):
+    """A mounted table can be replaced before a size sweep ever sees it connected."""
+    context, page = sign_in(browser, live_server, 'coordinator', route='people')
+    try:
+        page.add_init_script(OBSERVERS)
+        page.reload()
+        navigate(page, 'people')
+        people = page.locator('#main [data-table="people"]')
+        expect(people.locator('tbody tr[data-row]')).to_have_count(len(h.seed['people']))
+        search = people.get_by_role('searchbox', name='Search people', exact=True)
+        result = search.evaluate("""async input => {
+            const body = input.closest('[data-table="people"]').querySelector('.dt-body');
+            const redraw = value => {
+                input.value = value;
+                input.dispatchEvent(new Event('input', {bubbles: true}));
+                const scroll = body.querySelector(':scope > .table-scroll');
+                const headers = [...scroll.querySelectorAll('thead th[data-col]')];
+                const observed = new Set(window.__observed());
+                return {scroll, headers, rows: scroll.querySelectorAll('tbody tr[data-row]').length,
+                        watched: headers.length > 0 && [scroll, ...headers].every(n => n.isConnected && observed.has(n))};
+            };
+            // No frame between these two local redraws. Keep the actual nodes across the scheduled sweep.
+            const filtered = redraw('Staff 01');
+            const restored = redraw('');
+            await new Promise(requestAnimationFrame);
+            const observed = new Set(window.__observed());
+            const released = n => !n.isConnected && !observed.has(n);
+            const kept = n => n.isConnected && observed.has(n);
+            return {rows: [filtered.rows, restored.rows], watched: [filtered.watched, restored.watched],
+                    releasedScroll: released(filtered.scroll), releasedHeaders: filtered.headers.every(released),
+                    keptScroll: kept(restored.scroll), keptHeaders: restored.headers.every(kept)};
+        }""")
+        assert result == {
+            'rows': [1, len(h.seed['people'])], 'watched': [True, True],
+            'releasedScroll': True, 'releasedHeaders': True, 'keptScroll': True, 'keptHeaders': True,
+        }
+    finally:
+        context.close()
+
+
 def test_phone_menu_is_keyboard_operable_and_hidden_when_closed(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 844})
     try:

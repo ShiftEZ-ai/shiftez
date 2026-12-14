@@ -12,7 +12,7 @@ from apps.api.auth import require_role
 from apps.api.db import allow_long_idle
 from apps.api.errors import require
 from apps.api.serialization import record, json_value
-from apps.api.snapshots import domain_snapshot, snapshot_hash
+from apps.api.snapshots import domain_snapshot, prepared_snapshot_inputs, snapshot_hash
 from packages.contracts import schemas as s
 from packages.contracts.rule_catalogue import catalogue_counts
 from packages.domain import rule_catalogue_migration as migration
@@ -124,6 +124,13 @@ def _inputs(db, actor, rows=None):
             "records": {name: snapshot_hash({"rows": values}) for name, values in rows.items()}}
 
 
+def _with_manifest(candidate, manifest):
+    # The outer approval covers the inner migration hash as well as the API evidence.
+    result = {**candidate, "manifest": manifest}
+    result["plan_hash"] = snapshot_hash(result)
+    return result
+
+
 def plan(db, actor, *, proof=False, background=False, expected_manifest=None):
     require_role(actor, "coordinator", "admin", "approver", "auditor")
     proof = proof or background
@@ -177,8 +184,7 @@ def plan(db, actor, *, proof=False, background=False, expected_manifest=None):
         'expired_lines': sum(bool(line.get('ends_on') and line['ends_on'] <= today) for line in lines),
         'target_rules': len(candidate['targets']),
         'facts': dict(Counter(fact['kind'] for fact in candidate['scheduling_facts']))}
-    result = {**candidate, "manifest": manifest}
-    result["plan_hash"] = snapshot_hash(result)
+    result = _with_manifest(candidate, manifest)
     result['proof'] = None
     ready = None
     if proof and not candidate['blocked']:
@@ -250,6 +256,11 @@ def _proof(db, actor, candidate, rotas, *, cancelled=None, progress=None):
     from packages.domain.solver_control import Cancelled
     results = []
     included = [workspace for workspace in rotas if workspace.status in {'draft', 'submitted', 'approved'}]
+    if included:
+        inputs = prepared_snapshot_inputs(db, db.get(m.Organisation, actor.organisation_id))
+        # Resolve both views from raw rows. A materialized personal fact or
+        # prior binding must not short-circuit new conversion bindings.
+        converted = migration.after_snapshot(inputs, candidate)
     for index, workspace in enumerate(included):
         if cancelled and cancelled():
             raise Cancelled()
@@ -258,8 +269,11 @@ def _proof(db, actor, candidate, rotas, *, cancelled=None, progress=None):
         # Conversion proof compares the current department representation. Draft
         # evaluation remains baseline-pinned; proof must not mix that frozen view
         # with a later source revision after an undo.
-        before = domain_snapshot(db, workspace, current_scheduling=True)
-        after = migration.after_snapshot(before, candidate)
+        before = domain_snapshot(db, workspace, current_scheduling=True, shared_inputs=inputs)
+        after = domain_snapshot(db, workspace, current_scheduling=True, shared_inputs=converted)
+        # Both proof views concern the same saved rota. Keep its comparison
+        # fingerprint while retaining the projection's own manifest and rules.
+        after['fingerprint'] = before['fingerprint']
         results.append({"workspace_id": workspace.id, **strict_proof(before, after, cancelled=cancelled,
             retirement_cutoff=candidate.get('retirement_cutoff'))})
         if cancelled and cancelled():
@@ -327,6 +341,61 @@ def transition(db, actor, command):
     return {"record": _conversion_record(row)}
 
 
+def activation_payload(target):
+    """The exact public fields persisted on a newly approved destination."""
+    return s.PolicyInput.model_validate({**target['payload'],
+        'definition': stored_definition(target['payload']['definition'])}).model_dump(mode='json')
+
+
+def _receipt_hash(plan, manifest):
+    # These summaries were added after plan_v2 calculated the inner hash.
+    summaries = ('census', 'catalogue_counts', 'counts')
+    if not all(key in plan for key in summaries):
+        return None
+    migration_plan = migration.hashed_plan({k: v for k, v in plan.items() if k not in summaries})
+    if migration_plan['input_hash'] != plan.get('input_hash'):
+        return None
+    return _with_manifest({**migration_plan, **{key: plan[key] for key in summaries}}, manifest)['plan_hash']
+
+
+def _verified_receipt(row):
+    from packages.domain.rule_migration_proof import VERSION, passed_components
+
+    plan, proof = row.plan, row.proof
+    if (not row.proposed_by or not row.approved_by or not row.approved_at or row.approved_at < row.created_at
+            or not isinstance(proof, dict) or proof.get('identical') is not True
+            or not isinstance(proof.get('rotas'), list) or not isinstance(row.manifest, dict)
+            or row.manifest.get('input_revision') != row.input_revision or not isinstance(plan, dict)
+            or not isinstance(row.manifest.get('availability_revision'), int)
+            or not isinstance(row.manifest.get('records'), dict)
+            or not all(row.manifest['records'].get(cls.__tablename__) for cls in INPUT_TABLES)
+            or not isinstance(plan.get('source_manifest'), list) or not plan['source_manifest']):
+        return False
+    if proof['rotas']:
+        if not all(isinstance(r, dict) and r.get('workspace_id') and r.get('identical') is True
+                   and r.get('version') == VERSION and passed_components(r)
+                   and isinstance(r.get('input_hashes'), dict)
+                   and all(r['input_hashes'].get(side) for side in ('before', 'after'))
+                   for r in proof['rotas']):
+            return False
+    elif proof.get('expanded_equal') is not True:
+        return False
+    return bool(row.plan_hash) and _receipt_hash(plan, row.manifest) == row.plan_hash
+
+
+def approved_receipt(db, department_id, input_revision):
+    """Read and verify the single active receipt once per department input version."""
+    receipts = db.info.setdefault('_conversion_receipts', {})
+    key = department_id, input_revision
+    if key not in receipts:
+        c = m.CatalogueConversion
+        rows = db.execute(select(c.plan, c.proposed_by, c.approved_by, c.approved_at, c.created_at, c.proof,
+                                 c.manifest, c.input_revision, c.plan_hash).where(
+            c.department_id == department_id, c.status == 'active')).all()
+        receipts[key] = rows[0] if len(rows) == 1 and _verified_receipt(rows[0]) else None
+    return receipts[key]
+
+
 def _activate(db, actor, conversion, reason):
     moved = {b["source_policy_id"] for b in conversion.plan["bindings"]}
     sources = {p.id: p for p in db.scalars(select(m.Policy).where(
@@ -350,8 +419,7 @@ def _activate(db, actor, conversion, reason):
         for old in sources.values()])
     destinations = []
     for target in conversion.plan["targets"]:
-        payload = s.PolicyInput.model_validate({**target['payload'],
-            'definition': stored_definition(target['payload']['definition'])}).model_dump(mode='json')
+        payload = activation_payload(target)
         payload["starts_on"] = date.fromisoformat(payload["starts_on"])
         payload["ends_on"] = date.fromisoformat(payload["ends_on"]) if payload.get("ends_on") else None
         policy = m.Policy(id=target["row"]["id"], department_id=actor.department_id, kind="catalogue", status="active",

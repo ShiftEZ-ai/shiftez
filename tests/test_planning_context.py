@@ -359,10 +359,13 @@ def test_invalid_selections_and_foreign_workspace_have_no_read_access(h):
     assert response.status_code == 404
 
 
+# Keep the historical pytest IDs for collection continuity. The cases use the current engine at runtime.
 @pytest.mark.parametrize('status,algorithm,applied', [
-    ('applied', ALGORITHM_VERSION, False), ('dismissed', ALGORITHM_VERSION, False),
-    ('succeeded', 'old', False), ('succeeded', ALGORITHM_VERSION, True),
-    ('failed', ALGORITHM_VERSION, False)])
+    pytest.param('applied', ALGORITHM_VERSION, False, id='applied-bounded-greedy-44-False'),
+    pytest.param('dismissed', ALGORITHM_VERSION, False, id='dismissed-bounded-greedy-44-False'),
+    ('succeeded', 'old', False),
+    pytest.param('succeeded', ALGORITHM_VERSION, True, id='succeeded-bounded-greedy-44-True'),
+    pytest.param('failed', ALGORITHM_VERSION, False, id='failed-bounded-greedy-44-False')])
 def test_home_never_labels_applied_dismissed_or_stale_artifacts_current(h, status, algorithm, applied):
     w = h.workspace()
     data = h.snapshot(w)

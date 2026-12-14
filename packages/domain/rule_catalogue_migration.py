@@ -841,12 +841,23 @@ def source_policy(binding, destinations):
     return source
 
 
+def source_manifest_entry(policy):
+    return {'id': policy['id'], 'revision': policy.get('revision', 1), 'status': policy['status'],
+            'active': policy.get('active', True), 'hash': _digest(policy)}
+
+
+def hashed_plan(plan):
+    """Hash the migration inputs and then the full migration, before the API adds its evidence."""
+    result = {**plan, 'input_hash': _digest(plan['source_manifest'])}
+    return {**result, 'plan_hash': _digest(result)}
+
+
 def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=(), default_actor_id=None,
             today=None, publication_start=None):
     """One deterministic department proposal. A blocker prevents every part of its activation."""
     held = dict(held or {})
     result = {'version': 2, 'department_id': department_id, 'targets': [], 'scheduling_facts': [],
-              'bindings': [], 'source_manifest': [], 'blocked': [], 'report': []}
+              'bindings': [], 'source_manifest': [source_manifest_entry(p) for p in policies], 'blocked': [], 'report': []}
     cutoff = min(str(today), str(publication_start)) if today and publication_start else str(today) if today else None
     if cutoff:
         result['retirement_cutoff'] = cutoff
@@ -857,9 +868,6 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
                                   'reason': 'Resolve pending policy proposals before the department conversion',
                                   'proposal_ids': [p['id'] for p in policies if p['status'] == 'proposed']})
     targets = {}
-    for p in policies:
-        result['source_manifest'].append({'id': p['id'], 'revision': p.get('revision', 1), 'status': p['status'],
-                                          'active': p.get('active', True), 'hash': _digest(p)})
     # Undo retains destination history. A later reviewed generation must create fresh
     # records, while repeated previews of unchanged sources remain deterministic.
     generation = _digest([result['source_manifest'], cutoff]) if cutoff else _digest(result['source_manifest'])
@@ -1106,9 +1114,7 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
     for blocked in result['blocked']:
         for field in ('proposal_ids', 'person_ids', 'line_ids'):
             blocked.setdefault(field, [])
-    result['input_hash'] = _digest(result['source_manifest'])
-    result['plan_hash'] = _digest(result)
-    return result
+    return hashed_plan(result)
 
 
 def after_snapshot(data, proposal):

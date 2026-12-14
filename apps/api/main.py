@@ -3886,8 +3886,14 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/jobs")
     def jobs_list(request: Request, response: Response, workspace_id: str | None = None, status: str | None = None,
-                  limit: int = Query(100, ge=1, le=100), offset: int = Query(0, ge=0, le=1_000_000)):
-        with transaction(engine) as db:
+                  limit: int = Query(100, ge=1, le=100), offset: int = Query(0, ge=0, le=1_000_000),
+                  undo_revision: int | None = Query(None, ge=1)):
+        # The toolbar's target and the draft revision must come from one snapshot.
+        postgres = engine.dialect.name == 'postgresql'
+        reader = engine.execution_options(isolation_level='REPEATABLE READ') if undo_revision is not None and postgres else engine
+        with transaction(reader) as db:
+            if undo_revision is not None and not postgres:
+                db.execute(text('BEGIN'))
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "operator", "approver")
             from packages.domain.worker_contract import JOB_STATES
@@ -3919,6 +3925,19 @@ def create_app(settings: Settings | None = None, engine=None):
                                 (department.revision, organisation.revision, organisation.input_revision,
                                  organisation.availability_revision, settings.generation_engine, build()["release"],
                                  job_stamp(db, department_id=actor.department_id)))
+            toolbar = {}
+            if undo_revision is not None:
+                from .services.workspace_access import require_edit
+                require_role(actor, 'coordinator')
+                require_permission(actor, 'planning.read')
+                require(workspace is not None, 'SCHEMA_INVALID', 'Choose a draft for Undo', 422)
+                require_edit(db, actor, workspace)
+                if workspace.revision == undo_revision and workspace.status == 'draft' and workspace.archived_at is None:
+                    undo, _ = edit_availability(db, actor, workspace)
+                    toolbar = {'workspace': {'id': workspace.id, 'revision': workspace.revision,
+                                             'content_revision': workspace.content_revision, **undo}}
+                # A name or its visibility can change independently of the jobs and draft.
+                tag = revision_etag('jobs-list-undo', tag, undo_revision, toolbar)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
@@ -3944,7 +3963,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                'planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context',
                                'proof_scope', 'completion', 'continuation', 'sequence_bound'}
             from .workspace_baselines import workspace_generation_defaults
-            return {**({"generation_defaults": workspace_generation_defaults(db, workspace, department)}
+            return {**toolbar, **({"generation_defaults": workspace_generation_defaults(db, workspace, department)}
                        if workspace else {}),
                     "jobs": [{**job_record(row, include_result=False, include_progress_solution=False,
                                              input_snapshot={key: value for key, value in projection['input_snapshot'].items()

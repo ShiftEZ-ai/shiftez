@@ -435,7 +435,7 @@ const edgeMark=(s:Element)=>s.classList.toggle('more-right',s.scrollLeft+s.clien
 const unwatchEdge=new WeakMap<Element,()=>void>();
 /** Observed afresh: a scroller drawn off-page reports once it is laid out. */
 const watchEdge=(s:Element)=>{unwatchEdge.get(s)?.();unwatchEdge.set(s,observeSize(s,edgeMark));};
-function scrollEdge(s:HTMLElement){s.addEventListener('scroll',()=>edgeMark(s),{passive:true});watchEdge(s);return s;}
+function scrollEdge(s:HTMLElement){s.addEventListener('scroll',()=>edgeMark(s),{passive:true});return s;}
 
 const leads=()=>bulkContext().permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN);
 export function viewActions<D>(o:Omit<SavedViewMenu<D>,'close'|'apply'>){
@@ -1529,7 +1529,6 @@ export function dataTable<T>(spec:TableSpec<T>){
       const th=el('th',{scope:'col',class:cls,'aria-label':headingLabel||undefined,'data-col':c.key,'data-reorder':i>0&&others.length>1?'':undefined,...(sortableCols.includes(c)?{'aria-sort':on?(dir==='asc'?'ascending':'descending'):'none'}:{})},b,widthGrip(c));
       sized(th,v.widths?.[c.key]);if(i>0&&others.length>1)dragToOrder(th,c);return th;}),
       ...(spec.rowActions||spec.rowButtons?[el('th',{class:'dt-actions-col'},el('span',{class:'sr-only'},'Actions'))]:[]));
-    trackWidths(head);
     const width=head.childElementCount,tbody=el('tbody',{});
     const row=(r:T)=>rowOf(r,cols),heading=(k:string,rows:T[],closed:boolean,key:string,sub=false)=>headingRow(k,rows,closed,key,width,sub);
     const then=v.then&&v.then!==groupKey?v.then:'';
@@ -1541,9 +1540,10 @@ export function dataTable<T>(spec:TableSpec<T>){
     drawn={sig:'',items,tbody,groupKey,cols:cols.map(c=>c.key).join()};
     const hint=`dt-rove-${++roveSequence}`;
     // The hint follows the table: the table stays the scroller's first child (its height is the content's).
-    return scrollEdge(el('div',{class:'table-scroll',tabindex:0,'aria-label':`${spec.noun[1]} table`},
+    const scroll=scrollEdge(el('div',{class:'table-scroll',tabindex:0,'aria-label':`${spec.noun[1]} table`},
       // Every shared table is named by its caption (WCAG 1.3.1, QA-127e), visually hidden: the page heading says it.
       el('table',{class:'dt-table','aria-describedby':hint},el('caption',{class:'sr-only'},spec.noun[1].charAt(0).toUpperCase()+spec.noun[1].slice(1)),el('thead',{},head),tbody),el('span',{class:'sr-only',id:hint},ROVE_HINT)));
+    return {scroll,head};
   }
   // ---- Inline editing ----
   function cellOf(r:T,c:Column<T>){
@@ -1798,7 +1798,12 @@ export function dataTable<T>(spec:TableSpec<T>){
     const sig=JSON.stringify([scope,v.conditions,v.collapsed,v.hidden,v.wrap,v.order,v.widths,menuSlot,onlyChanged,recentlyChanged(spec.id)?.size||0,[...unlimited],own,shownCols().map(c=>c.key),v.preset||'']);  // a column that appears with a row (whenAny) redraws the head
     const appendable=layout==='table'&&!(groupKey&&(spec.groupLimit||v.then&&v.then!==groupKey))&&drawn?.sig===sig;
     if(!(appendable&&appendRows(shown,groupKey))){drawn=null;
-      if(layout==='table'){body.replaceChildren(tableOf(shown,groupKey));drawn!.sig=sig;}
+      if(layout==='table'){
+        const {scroll,head}=tableOf(shown,groupKey);
+        body.replaceChildren(scroll);
+        // A second redraw can remove this table before the first frame sees it connected.
+        watchEdge(scroll);trackWidths(head);drawn!.sig=sig;
+      }
       else drawLayout();}
     function drawLayout(){
     if(layout==='sheet')body.replaceChildren(sheetLayout!({collection:spec.collection!,table:spec.id,rows,rowId:spec.rowId as (r:unknown)=>string,refresh:()=>void reload(),

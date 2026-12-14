@@ -1,6 +1,6 @@
 """Query/work budgets are deterministic on native, traced and shared CI runners."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from threading import Barrier, Event
 import weakref
 
@@ -595,3 +595,282 @@ def test_department_amendment_reads_its_shift_links_once(backend):
     assert change['after']['id'] == changed_id and change['after']['locked'] and not change['before']['locked']
     assert all('wish_effects' not in participant for participant in change['after']['participants'])
     assert len(links) == 1, 'The review and full rota share the current session links'
+
+
+@pytest.mark.parametrize('change', ['first_baseline', 'clock', 'old_receipt'])
+def test_background_warming_revisits_stale_fingerprint_without_revision_change(backend, monkeypatch, change):
+    from apps.api.services.read_projection_warming import warm_all
+    from apps.api.services.read_projections import CANONICAL_AUDIENCE
+    from tests.test_events import event as create_event, event_type, repeat
+    from tests.test_lifecycle_read_stamp import legacy_draft
+
+    h = backend
+    now = datetime(2026, 10, 11, 7, 59, 59, tzinfo=timezone.utc)
+    freeze_clock(monkeypatch, lambda: now)
+    engine = h.app.state.engine
+    if change == 'clock':
+        create_event(h, event_type(h, blocks_duties=True, default_audience={'everyone': True}), repeat=repeat())
+        with transaction(engine, write=True) as db:
+            db.execute(delete(m.EventOccurrence))
+        draft = h.shift(h.workspace(start='2026-10-04', end='2026-10-18'))['workspace']
+    else:
+        draft = legacy_draft(h)
+    wid = draft['id']
+    h.lifecycle(draft, 'validate')
+
+    def state():
+        with transaction(engine) as db:
+            row = db.get(m.Workspace, wid)
+            org = db.get(m.Organisation, h.seed['organisation_id'])
+            return (row.revision, row.content_revision, org.input_revision, org.availability_revision)
+
+    def receipt():
+        with transaction(engine) as db:
+            row = db.get(m.WorkspaceReadProjection, (wid, CANONICAL_AUDIENCE, 'warm'))
+            return row and (dict(row.value), row.stamp)
+
+    def cached():
+        with transaction(engine) as db:
+            row = db.get(m.Workspace, wid)
+            return snapshots.fingerprints(db, [row], rebuild=lambda _: False).get(wid)
+
+    client = h.client('coordinator')
+
+    def collections(fresh, previous=None):
+        def forbidden(*args, **kwargs):
+            pytest.fail('Ordinary collection read rebuilt a snapshot')
+        with monkeypatch.context() as guard:
+            guard.setattr(snapshots, '_domain_snapshot', forbidden)
+            headers = {'If-None-Match': previous} if previous else {}
+            response, work = measure(h, 'workspace list', lambda: client.get('/api/workspaces', headers=headers))
+            assert response.status_code == 200
+            assert work['sql'].get('SELECT', 0) <= 25, work
+            for collection in (response.json(), h.get('coordinator', '/api/home/rotas?start=2026-10-01&end=2026-11-01')):
+                row = next(w for w in collection['workspaces'] if w['id'] == wid)
+                assert row['health']['checked'] and row['health']['fresh'] is fresh
+            home, work = measure(h, 'HOME', lambda: h.get('coordinator', '/api/home'))
+            assert work['sql'].get('SELECT', 0) <= 120, work
+            assert (wid in {row['rota_id'] for row in home['attention'] if row['key'] == 'unchecked'}) is (not fresh)
+            tag = response.headers['etag']
+            assert client.get('/api/workspaces', headers={'If-None-Match': tag}).status_code == 304
+            return tag
+
+    assert warm_all(engine) == 1
+    assert warm_all(engine) == 0
+    original = cached()
+    assert original == h.snapshot(draft)['fingerprint']
+    tag = collections(True)
+    revisions = state()
+    initial_value, initial_stamp = receipt()
+    if change == 'old_receipt':
+        with transaction(engine, write=True) as db:
+            W = m.WorkspaceReadProjection
+            receipt = db.get(W, (wid, CANONICAL_AUDIENCE, 'warm'))
+            receipt.value = {key: value for key, value in receipt.value.items()
+                             if key not in {'fingerprint_version', 'baseline_id', 'baseline_hash', 'event_expiry'}}
+        assert state() == revisions
+        assert warm_all(engine) == 1
+        assert warm_all(engine) == 0
+        assert cached() == original
+        return
+    if change == 'first_baseline':
+        h.command('coordinator', 'workspace.baseline.capture', {'reason': 'Capture the first baseline'},
+                  wid, draft['revision'], hydrate_validation=False)
+    else:
+        now += timedelta(seconds=1)
+    assert state() == revisions
+    assert cached() is None
+    stale = collections(False, tag)
+    assert warm_all(engine) == 1
+    assert warm_all(engine) == 0
+    current = cached()
+    assert current != original
+    assert current == h.snapshot(draft)['fingerprint']
+    collections(False, stale)
+    warmed_value, warmed_stamp = receipt()
+    assert warmed_stamp != initial_stamp
+    if change == 'first_baseline':
+        assert {key for key in initial_value if initial_value[key] != warmed_value[key]} == {
+            'baseline_id', 'baseline_hash'}
+    h.lifecycle(draft, 'validate')
+    assert receipt() is None
+    assert warm_all(engine) == 1
+    assert receipt() == (warmed_value, warmed_stamp)
+    assert warm_all(engine) == 0
+    collections(True)
+
+
+
+def test_only_a_visible_draft_projection_changes_the_list_validator(backend, monkeypatch):
+    from apps.api.services.read_projections import CANONICAL_AUDIENCE
+    from tests.governance_support import identity
+    from tests.test_organisation_isolation import second_organisation
+    from tests.test_planning_groups_drafts import private
+
+    h = backend
+    freeze_clock(monkeypatch, datetime(2026, 10, 5, 9, tzinfo=timezone.utc))
+    engine = h.app.state.engine
+    identity(h, 'peer-planner', ['coordinator'])
+    C = m.WorkspaceReadProjection
+    with transaction(engine, write=True) as db:
+        foreign = second_organisation(db, db.get(m.Identity, h.seed['identities']['staff']).password_hash)
+        imposter = foreign['identities']['b_coordinator']
+        other = m.Workspace(id=m.uid(), department_id=foreign['department_id'], name='Foreign draft',
+            created_by=imposter, last_edited_by=imposter, starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 11),
+            status='draft', revision=1, content_revision=1)
+        db.add(other)
+        db.flush()
+        other_id = other.id
+    shared = h.shift(h.workspace())['workspace']['id']
+    hidden = private(h)['id']
+    users = ('coordinator', 'peer-planner', 'approver', 'b_coordinator', 'staff')
+    clients = {role: h.client(role) for role in users}
+    path = '/api/workspaces'
+
+    def list_state():
+        tags = {}
+        visible = {'coordinator': {shared, hidden}, 'peer-planner': {shared}, 'approver': {shared},
+                   'b_coordinator': {other_id}}
+        for role, expected in visible.items():
+            reply = clients[role].get(path)
+            assert reply.status_code == 200
+            assert {w['id'] for w in reply.json()['workspaces']} == expected
+            tags[role] = reply.headers['etag']
+        assert clients['staff'].get(path).status_code == 403
+        return tags
+
+    def home_state():
+        result = {}
+        for role, client in clients.items():
+            reply = client.get('/api/home')
+            assert reply.status_code == 200
+            assert hidden not in reply.text
+            if role == 'b_coordinator':
+                assert shared not in reply.text
+            else:
+                assert other_id not in reply.text
+            result[role] = reply.json()
+        with transaction(engine) as db:
+            stamps = {(wid, audience): stamp for wid, audience, stamp in db.execute(
+                select(C.workspace_id, C.audience, C.stamp).where(C.kind == 'home'))}
+        assert stamps
+        return result, stamps
+
+    def update_fingerprint(wid):
+        with transaction(engine, write=True) as db:
+            assert db.get(C, (wid, CANONICAL_AUDIENCE, 'fingerprint')) is None
+            db.add(C(workspace_id=wid, audience=CANONICAL_AUDIENCE, kind='fingerprint',
+                     stamp='synthetic-outdated-stamp', value='synthetic-fingerprint'))
+
+    def foreign_stored_check():
+        with transaction(engine) as db:
+            row = db.get(C, (other_id, CANONICAL_AUDIENCE, 'stored_check'))
+            return row.stamp if row else None
+
+    assert foreign_stored_check() is None
+    initial = list_state()
+    assert foreign_stored_check() is not None
+    before_home = home_state()
+    tags = list_state()
+    assert initial['b_coordinator'] != tags['b_coordinator'], 'The raw draft was missing its stored check before the first read'
+    for role, tag in tags.items():
+        assert clients[role].get(path, headers={'If-None-Match': tag}).status_code == 304, role
+
+    update_fingerprint(hidden)
+    for role in users:
+        if role == 'staff':
+            assert clients[role].get(path, headers={'If-None-Match': tags['coordinator']}).status_code == 403
+            continue
+        response = clients[role].get(path, headers={'If-None-Match': tags[role]})
+        assert response.status_code == (200 if role == 'coordinator' else 304), role
+        if response.status_code == 200:
+            assert {w['id'] for w in response.json()['workspaces']} == {shared, hidden}
+    assert home_state() == before_home
+
+    tags = list_state()
+    update_fingerprint(other_id)
+    for role, tag in tags.items():
+        response = clients[role].get(path, headers={'If-None-Match': tag})
+        assert response.status_code == (200 if role == 'b_coordinator' else 304), role
+        if response.status_code == 200:
+            assert {w['id'] for w in response.json()['workspaces']} == {other_id}
+
+
+
+def test_clock_edge_revisits_only_ordinary_drafts_visible_to_each_reader(backend, monkeypatch):
+    from apps.api.services.read_projection_warming import warm_all
+    from tests.governance_support import identity
+    from tests.test_events import event as create_event, event_type, repeat
+    from tests.test_planning_groups_drafts import private
+
+    h = backend
+    engine = h.app.state.engine
+    now = datetime(2026, 10, 11, 7, 59, 59, tzinfo=timezone.utc)
+    freeze_clock(monkeypatch, lambda: now)
+    identity(h, 'peer-planner', ['coordinator'])
+    create_event(h, event_type(h, blocks_duties=True, default_audience={'everyone': True}), repeat=repeat())
+    with transaction(engine, write=True) as db:
+        db.execute(delete(m.EventOccurrence))
+    published = h.shift(h.workspace('Publish a rota'))['workspace']
+    issue = h.publish(published)
+    amendment = h.workspace('An amendment', base=issue['publication_id'])
+    review = h.shift(h.workspace('A rota under review', start='2026-10-11', end='2026-10-18'),
+                     '2026-10-12T10:00:00+02:00', '2026-10-12T12:00:00+02:00')['workspace']
+    review = h.lifecycle(review, 'submit')['workspace']
+    hidden = private(h)
+    h.lifecycle(hidden, 'validate')
+    expected = {published['id'], amendment['id'], review['id']}
+    C = m.WorkspaceReadProjection
+
+    def projections(kind):
+        with transaction(engine) as db:
+            return {(wid, audience): (stamp, value) for wid, audience, stamp, value in db.execute(
+                select(C.workspace_id, C.audience, C.stamp, C.value).where(C.kind == kind))}
+
+    assert warm_all(engine) == len(expected) + 1
+    assert warm_all(engine) == 0
+    warmed = projections('warm')
+    assert {wid for wid, _ in warmed} == expected | {hidden['id']}
+    draft_receipts = {'baseline_id', 'baseline_hash', 'event_expiry', 'fingerprint_version'}
+    for (wid, _), (_, receipt) in warmed.items():
+        if wid == hidden['id']:
+            assert draft_receipts <= receipt.keys()
+        else:
+            assert draft_receipts.isdisjoint(receipt)
+
+    path = '/api/workspaces'
+    planner_roles = ('coordinator', 'peer-planner', 'approver')
+    roles = (*planner_roles, 'staff')
+    clients = {role: h.client(role) for role in roles}
+    lists = {role: clients[role].get(path) for role in planner_roles}
+    homes = {role: h.get(role, '/api/home') for role in roles}
+    home_projections = projections('home')
+    for role, reply in lists.items():
+        assert reply.status_code == 200
+        assert clients[role].get(path, headers={'If-None-Match': reply.headers['etag']}).status_code == 304
+    now += timedelta(seconds=1)
+
+    queries = []
+    def observe(_conn, _cursor, statement, _params, _context, _many):
+        if 'events.repeat' in statement:
+            queries.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', observe)
+    try:
+        for role in ('peer-planner', 'approver'):
+            assert clients[role].get(path, headers={'If-None-Match': lists[role].headers['etag']}).status_code == 304
+        assert clients['staff'].get(path).status_code == 403
+        assert {role: h.get(role, '/api/home') for role in roles} == homes
+    finally:
+        event.remove(engine, 'before_cursor_execute', observe)
+    assert not queries
+    assert projections('home') == home_projections
+    changed = clients['coordinator'].get(path, headers={'If-None-Match': lists['coordinator'].headers['etag']})
+    assert changed.status_code == 200
+    assert {w['id'] for w in changed.json()['workspaces']} == {
+        w['id'] for w in lists['coordinator'].json()['workspaces']}
+    assert hidden['id'] in {w['id'] for w in changed.json()['workspaces']}
+    assert warm_all(engine) == 1
+    assert warm_all(engine) == 0
+    current = projections('warm')
+    assert {wid for (wid, audience) in current if current[wid, audience] != warmed[wid, audience]} == {hidden['id']}

@@ -61,6 +61,15 @@ class SnapshotInputSpec(NamedTuple):
     baseline: SnapshotInputBaseline
 
 
+# These department edits are display or workflow settings. Only before_flush
+# can prove their complete attribute history. Statement DML uses its own policy.
+TRACKED_DEPARTMENT_SETTING_EXCLUSIONS = frozenset({
+    'swap_offer_window_days', 'swap_open_offer_cap', 'swap_kinds_allowed', 'swap_open_offers',
+    'swap_review_route_id', 'swap_auto_prepare', 'swap_auto_publish',
+    'policy_retire_approvals_required', 'display_settings',
+})
+
+
 # One registry owns the tables that can change a prepared snapshot's inputs.
 # ``shape`` describes how the row is projected by ``_snapshot_inputs``; rows
 # with ``shape=None`` are read by the live domain-snapshot stages below.
@@ -584,11 +593,16 @@ def _baseline_hint(db, workspace):
 
 
 def _seed_baseline_hints(db, workspaces):
+    if not hasattr(db, 'scalar'):
+        return
     from .workspace_baselines import latest_many
 
-    baselines = latest_many(db, [workspace.id for workspace in workspaces])
     memo = db.info.setdefault('_baseline_hints', {})
-    for workspace in workspaces:
+    missing = [w for w in workspaces if (w.id, w.revision) not in memo]
+    if not missing:
+        return
+    baselines = latest_many(db, [w.id for w in missing])
+    for workspace in missing:
         row = baselines.get(workspace.id)
         memo[workspace.id, workspace.revision] = [row.id, row.payload_hash] if row else [None, None]
 
@@ -665,6 +679,17 @@ def context_draft_hint(db, workspace):
 REVIEW_CURRENCY_PROJECTION = 'review_currency'
 
 
+def ordinary_draft_clause():
+    W = m.Workspace
+    return (W.status == 'draft') & W.archived_at.is_(None) & W.base_publication_id.is_(None)
+
+
+def ordinary_draft(workspace):
+    return (getattr(workspace, 'status', None) == 'draft'
+            and getattr(workspace, 'archived_at', None) is None
+            and not getattr(workspace, 'base_publication_id', None))
+
+
 def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, review=False):
     """One shared acquisition per organisation for a visible batch; never authority across transactions.
 
@@ -682,7 +707,8 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, revi
     if checks is None:
         from .services.workspace_reads import stored_checks
         checks = stored_checks(db, workspaces)
-    from .services.read_projections import cached as cached_reads, input_stamp, CANONICAL_AUDIENCE
+    from .services.read_projections import cached as cached_reads, fingerprint_stamp, CANONICAL_AUDIENCE
+    from .services.events import projection_expiry
     kind = REVIEW_CURRENCY_PROJECTION if review else 'fingerprint'
     shared, result, pending, department_revisions = {}, {}, {}, {}
     context_hints = context_draft_hints(db, workspaces)
@@ -705,7 +731,8 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, revi
                 'department_revisions': revisions, 'baseline': _baseline_hint(db, workspace),
                 **draft_policy_hint(workspace), **context_hints.get(workspace.id, {})}
                 ) and cached.get('components', {}).get('toolchain') == current_toolchain
-                and (not review or cached.get('review_token'))):
+                and (not review or cached.get('review_token'))
+                and (review or not ordinary_draft(workspace) or projection_expiry(db, org.id) is None)):
             result[workspace.id] = currency(cached)
             continue
         pending[workspace.id] = workspace
@@ -715,7 +742,7 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, revi
         C = m.WorkspaceReadProjection
         stored = db.execute(select(C.workspace_id, C.stamp, C.value).where(C.workspace_id.in_(skipped),
             C.audience == CANONICAL_AUDIENCE, C.kind == kind)).all()
-        result.update({wid: value for wid, stamp, value in stored if stamp == input_stamp(db, pending[wid], context_hint=context_hints.get(wid, {}))})
+        result.update({wid: value for wid, stamp, value in stored if stamp == fingerprint_stamp(db, pending[wid], context_hint=context_hints.get(wid, {}))})
         for wid in skipped:
             del pending[wid]
     def build(wid):
@@ -732,7 +759,7 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, revi
             db.info.setdefault('read_snapshots', {})[wid] = data
         return currency(data['input_manifest']) if review else data['fingerprint']
     result.update(cached_reads(db, pending, kind,
-        {wid: input_stamp(db, workspace, context_hint=context_hints.get(wid, {}))
+        {wid: fingerprint_stamp(db, workspace, context_hint=context_hints.get(wid, {}))
          for wid, workspace in pending.items()}, build, audience=CANONICAL_AUDIENCE if review else None))
     return result
 
@@ -751,6 +778,7 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_cat
     full fingerprint reader. Other mismatches stay unconfirmed.
     """
     from packages.domain.input_manifest import digest, feasibility_token, toolchain
+    from .services.events import projection_expiry
     from .services.published_changes import PUBLISHED_CHECK_VERSION
 
     current_toolchain = digest(toolchain(quota_policy_limit()))
@@ -759,8 +787,9 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_cat
     result = {}
     catalogue_changes = []
     context_hints = context_draft_hints(db, workspaces)
-    if feasibility and workspaces:
+    if len(workspaces) > 1 or (feasibility and workspaces):
         _seed_baseline_hints(db, workspaces)
+    if feasibility:
         if checks:
             from .services.read_projections import CANONICAL_AUDIENCE, input_stamp
             C = m.WorkspaceReadProjection
@@ -799,11 +828,13 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_cat
         current = {**revision_stamps[organisation_id], 'content_revision': workspace.content_revision,
                    'baseline': _baseline_hint(db, workspace), **draft_policy_hint(workspace),
                    **context_hints.get(workspace.id, {})}
-        if currency_match(hint, current):
+        clock_dependent = (not feasibility and ordinary_draft(workspace)
+                           and projection_expiry(db, organisation_id) is not None)
+        if not clock_dependent and currency_match(hint, current):
             result[workspace.id] = (feasibility_token({'input_manifest': manifest})
                                     if feasibility else manifest['token'])
-        elif (confirm_catalogue_changes and not feasibility and workspace.status == 'draft'
-              and not getattr(workspace, 'base_publication_id', None)):
+        elif (confirm_catalogue_changes and not feasibility and not clock_dependent
+              and workspace.status == 'draft' and not getattr(workspace, 'base_publication_id', None)):
             # Access history can move the catalogue counter while the checked inputs stay the same.
             previous_departments = hint.get('department_revisions')
             current_departments = current['department_revisions']
@@ -814,6 +845,22 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_cat
                 catalogue_changes.append(workspace)
     if catalogue_changes:
         result.update(fingerprints(db, catalogue_changes, checks=checks))
+    if not feasibility:
+        # Only ordinary visible drafts consume canonical warmed fingerprints.
+        # Missing or expired proof leaves them unchecked without a rebuild.
+        pending = {w.id: w for w in workspaces if w.id not in result
+                   and ordinary_draft(w)
+                   and (checks.get(w.id) or {}).get('fingerprint')
+                   and ((checks[w.id].get('validation') or {}).get('scope') or checks[w.id].get('scope')) != 'published_changes'}
+        if pending:
+            from .services.read_projections import CANONICAL_AUDIENCE, fingerprint_stamp
+            C = m.WorkspaceReadProjection
+            _seed_baseline_hints(db, pending.values())
+            rows = db.execute(select(C.workspace_id, C.stamp, C.value).where(C.workspace_id.in_(pending),
+                C.audience == CANONICAL_AUDIENCE, C.kind == 'fingerprint'))
+            result.update({wid: value for wid, stamp, value in rows if isinstance(value, str)
+                           and stamp == fingerprint_stamp(db, pending[wid], context_hint=context_hints.get(wid, {}))})
+
     return result
 
 
@@ -1511,6 +1558,11 @@ def _with_fact_overrides(facts, overrides):
             for row in facts if row["id"] not in by_id] + list(by_id.values())
 
 
+def has_overtime_offers(snapshot):
+    return any(p["definition"]["rule"]["kind"] == "allocation_overtime"
+               or p["definition"]["rule"].get("id") == "overtime_offers" for p in snapshot.get("policies", ()))
+
+
 def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None, fact_overrides=None,
                       current_scheduling=False, mandatory_rules=True, current_mandatory=False, current_openings=False,
                       shared_inputs=None, scope_interval_cache=None, rule_map_bindings=False,
@@ -1841,8 +1893,8 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     adjustments = [r for r in (workspace.rule_adjustments or []) if r['policy_id'] not in overridden_ids]
     mixed_draft = policies_captured and workspace.status in CAPTURED_GENERATION_STATES
 
-    def resolve(policies, quality):
-        policies = bound_policies(checked_policy_shapes(policies), result, read_quality=quality,
+    def resolve(policies, quality, context=result):
+        policies = bound_policies(checked_policy_shapes(policies), context, read_quality=quality,
                                   match_goal_sources=mixed_draft, strict_goal_ids=strict_goal_ids)
         if adjustments:
             from .services.planning import adjusted_rules
@@ -1852,10 +1904,23 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
 
     if '_rule_map_policies' in result:
         result['_rule_map_policies'] = [resolve(policies, {}) for policies in result['_rule_map_policies']]
-    result["policies"] = resolve(result["policies"], read_quality)
+    original_policies = result["policies"]
+    result["policies"] = resolve(original_policies, read_quality)
     result["_catalogue_v2_materialized"] = True
     # Tags a rule names read as their members today: whoever is tagged now is included.
     with_tags(result)
+    if workspace.status in CAPTURED_GENERATION_STATES and has_overtime_offers(result):
+        from packages.domain.generation import overtime_authority
+        if mixed_draft:
+            # Captured obligations still bind. Read current adjusted rules separately for permission.
+            live = resolve(live_inputs["policies"], {}, live_inputs)
+            live = with_tags({"policies": live, "tags": live_inputs.get("tags"), "_catalogue_v2_materialized": True})
+            authority, offers = overtime_authority(live, live_inputs, workspace.department_id, adjustments)
+        else:
+            authority, offers = overtime_authority(result, {**result, "policies": original_policies},
+                                                  workspace.department_id, adjustments)
+        result["_overtime_authority"] = authority
+        result["_overtime_current_offers"] = offers
     candidate_policies = [p for p in result['policies'] if p['definition']['rule'].get('id') == 'companion_cover'
                           or p['definition']['rule'].get('when_conditions')]
     if candidate_policies:

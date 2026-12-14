@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import MetaData, Table, delete, insert, select, update
+from sqlalchemy import MetaData, Table, delete, insert, inspect, select, update
 
 from apps.api import models as m, snapshots
 from apps.api import db as database
@@ -386,6 +386,134 @@ def test_session_dml_uses_the_same_runtime_key_exclusions(backend, bulk):
         db.flush()
         assert org.input_revision == before
         assert department.generation_defaults == defaults
+
+
+def test_department_workflow_and_display_writes_preserve_both_input_revisions(backend):
+    h = backend
+    with transaction(h.app.state.engine, write=True) as db:
+        org = db.get(m.Organisation, h.seed['organisation_id'])
+        department = db.get(m.Department, h.seed['department_id'])
+        route = m.ReviewRoute(department_id=department.id, name='Synthetic swap route', purpose='swap',
+                              starts_on=datetime(2020, 1, 1).date(), definition={}, created_by=h.seed['identities']['admin'])
+        db.add(route)
+        db.flush()
+        before = (org.input_revision, org.availability_revision)
+        changes = {
+            'swap_offer_window_days': department.swap_offer_window_days + 1,
+            'swap_open_offer_cap': department.swap_open_offer_cap + 1,
+            'swap_kinds_allowed': department.swap_kinds_allowed[:1],
+            'swap_open_offers': not department.swap_open_offers,
+            'swap_review_route_id': route.id,
+            'swap_auto_prepare': not department.swap_auto_prepare,
+            'swap_auto_publish': not department.swap_auto_publish,
+            'policy_retire_approvals_required': 2,
+            'display_settings': {**department.display_settings, 'generation_controls': {'extension_minutes': 12}},
+        }
+        for name, value in changes.items():
+            assert getattr(department, name) != value, name
+            setattr(department, name, value)
+            db.flush()
+            assert (org.input_revision, org.availability_revision) == before, name
+
+
+def test_scheduling_changes_still_stamp_when_saved_with_swap_settings(backend):
+    h = backend
+    changes = {
+        'wish_settings': {'types': {'prefer_off': {'allowed': False}}},
+        'generation_defaults': {'mode': 'rebalance'},
+        'name': 'Renamed department',
+        'event_receipt_window_days': 11,
+    }
+    for name, value in changes.items():
+        with transaction(h.app.state.engine, write=True) as db:
+            org = db.get(m.Organisation, h.seed['organisation_id'])
+            department = db.get(m.Department, h.seed['department_id'])
+            before = (org.input_revision, org.availability_revision)
+            if name == 'generation_defaults':
+                assert GenerationOptions(**department.generation_defaults).mode != value['mode']
+                value = {**department.generation_defaults, **value}
+            assert getattr(department, name) != value, name
+            department.swap_open_offers = not department.swap_open_offers
+            setattr(department, name, value)
+            db.flush()
+            assert (org.input_revision, org.availability_revision) == (before[0] + 1, before[1]), name
+
+
+def test_tracked_department_setting_exclusions_require_known_history(backend):
+    assert snapshots.TRACKED_DEPARTMENT_SETTING_EXCLUSIONS <= set(m.Department.__table__.c.keys())
+    assert not snapshots.TRACKED_DEPARTMENT_SETTING_EXCLUSIONS & next(
+        spec.exclusions for spec in snapshots.snapshot_input_specs() if spec.model is m.Department)
+
+    h = backend
+    with transaction(h.app.state.engine, write=True) as db:
+        organisation = db.get(m.Organisation, h.seed['organisation_id'])
+        department = db.get(m.Department, h.seed['department_id'])
+        previous = organisation.input_revision, organisation.availability_revision
+        open_offers = department.swap_open_offers
+        db.expire(department, ['swap_open_offers'])
+        department.swap_open_offers = not open_offers
+        assert not inspect(department).attrs.swap_open_offers.history.deleted
+        db.flush()
+        assert (organisation.input_revision, organisation.availability_revision) == (previous[0] + 1, previous[1])
+
+
+@pytest.mark.parametrize('rollback', [False, True], ids=['commit', 'rollback'])
+def test_workflow_statement_with_a_scheduling_input_keeps_its_stamp_after_reopen(backend, rollback):
+    h = backend
+    engine = h.app.state.engine
+    department_id, organisation_id = h.seed['department_id'], h.seed['organisation_id']
+    other_organisation, other_department = m.uid(), m.uid()
+
+    def state(db, department_id, organisation_id):
+        department = db.get(m.Department, department_id)
+        organisation = db.get(m.Organisation, organisation_id)
+        return (department.swap_open_offers, department.generation_defaults,
+                organisation.input_revision, organisation.availability_revision)
+
+    with transaction(engine, write=True) as db:
+        db.add(m.Organisation(id=other_organisation, name='Other organisation', timezone='UTC'))
+        db.flush()
+        db.add(m.Department(id=other_department, organisation_id=other_organisation, name='Other department'))
+    with transaction(engine) as db:
+        before = state(db, department_id, organisation_id)
+        unrelated = state(db, other_department, other_organisation)
+    open_offers, defaults, input_revision, availability_revision = before
+    assert GenerationOptions(**defaults).mode != 'rebalance'
+    new_defaults = {**defaults, 'mode': 'rebalance'}
+
+    class CancelWrite(Exception):
+        pass
+
+    T = m.Department.__table__
+    try:
+        with transaction(engine, write=True) as db:
+            result = db.execute(update(T).where(T.c.id == department_id, T.c.organisation_id == organisation_id)
+                                .values(swap_open_offers=not open_offers), {'generation_defaults': new_defaults})
+            assert result.rowcount == 1
+            if rollback:
+                raise CancelWrite
+    except CancelWrite:
+        assert rollback
+
+    with transaction(engine) as db:
+        expected = before if rollback else (not open_offers, new_defaults, input_revision + 1, availability_revision)
+        assert state(db, department_id, organisation_id) == expected
+        assert state(db, other_department, other_organisation) == unrelated
+
+
+def test_only_initial_private_access_is_excluded_from_reference_changes():
+    exclusions = {spec.model: spec.exclusions for spec in snapshots.snapshot_input_specs()}
+    changed = database._snapshot_attribute_changes
+    workspace = m.Workspace(id=m.uid())
+    initial = m.WorkspaceAccessVersion(id=m.uid(), workspace_id=workspace.id, visibility='private', revision=1)
+    shared = m.WorkspaceAccessVersion(workspace_id=workspace.id, visibility='shared', revision=2, previous_id=initial.id)
+    assert 'access_version_id' in exclusions[m.Workspace]
+    assert not changed(workspace, 'access_version', None, initial, exclusions[m.Workspace])
+    assert changed(workspace, 'access_version', initial, shared, exclusions[m.Workspace])
+    assert changed(workspace, 'access_version', shared, initial, exclusions[m.Workspace])
+    assert changed(workspace, 'access_version', shared, None, exclusions[m.Workspace])
+    assert changed(m.TagMember(), 'tag', None, object(), exclusions[m.TagMember])
+    assert changed(m.RotationAttachment(), 'mentorship', None, object(), exclusions[m.RotationAttachment])
 
 
 def test_workspace_lifecycle_and_redate_stamp_once(h):

@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -36,22 +37,32 @@ def default_branch_analyses():
 @pytest.fixture
 def promote(tmp_path):
     workflow = yaml.load((REPO / ".github/workflows/image.yml").read_text(), Loader=yaml.BaseLoader)
-    script = workflow["jobs"]["staging-handoff"]["steps"][1]["run"]
+    script = workflow["jobs"]["staging-handoff"]["steps"][-1]["run"]
+    sys.path.insert(0, str(REPO / ".github/scripts"))
+    import image_promotion
     repository, tag = "owner/repo", "v1.2.3-rc.4"
     ref = f"refs/tags/{tag}"
     env = {
         "GITHUB_REPOSITORY": repository, "GITHUB_SHA": COMMIT,
         "GITHUB_REF_NAME": tag, "GITHUB_REF": ref,
         "GITHUB_WORKFLOW_REF": f"{repository}/.github/workflows/image.yml@{ref}",
-        "GITHUB_RUN_ID": "21", "GITHUB_RUN_ATTEMPT": "2", "BUILD_ATTEMPT": "2",
-        "DEFAULT_BRANCH": "main", "DIGEST": "sha256:" + "c" * 64,
-        "IMAGE_REPOSITORY": "ghcr.io/owner/repo-public", "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_RUN_ID": "21", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_SERVER_URL": "https://github.com",
+        "DEFAULT_BRANCH": "main", "RUNNER_TEMP": str(tmp_path),
     }
 
     def run(*, event="push", branch="main", ci_commit=COMMIT, verdict="success", reused="skipped",
-            analyses=None, alerts=None, default_branch_analyses=None, steps=None):
-        encoded_ref = {"main": "refs%2Fheads%2Fmain", "release/v1.2.3": "refs%2Fheads%2Frelease%2Fv1.2.3"}[branch]
-        ci = {"id": 51, "event": event, "run_attempt": 3, "head_sha": ci_commit, "head_branch": branch,
+            analyses=None, alerts=None, default_branch_analyses=None, steps=None, hotfix=False, attempt=3):
+        from urllib.parse import quote
+
+        release_tag = image_promotion.HOTFIX_CANDIDATE if hotfix else tag
+        release_ref = f"refs/tags/{release_tag}"
+        encoded_ref = quote(f"refs/heads/{branch}", safe="")
+        workflow_ref = f"{repository}/.github/workflows/image.yml@{release_ref}"
+        run_env = {**env, "GITHUB_REF_NAME": release_tag, "GITHUB_REF": release_ref,
+                   "GITHUB_WORKFLOW_REF": workflow_ref, "GITHUB_WORKFLOW_SHA": COMMIT,
+                   "GITHUB_REF_PROTECTED": "true", "GITHUB_EVENT_NAME": "push"}
+        ci = {"id": 51, "event": event, "run_attempt": attempt, "head_sha": ci_commit, "head_branch": branch,
+              "path": ".github/workflows/ci.yml",
               "head_repository": {"full_name": repository}, "created_at": "2026-01-01T00:00:00Z",
               "status": "completed", "conclusion": "success"}
         if steps is None:
@@ -59,12 +70,16 @@ def promote(tmp_path):
                 {"name": TRUSTED_VERDICT, "conclusion": verdict},
                 {"name": REUSED_REPORTS, "conclusion": reused},
             ]
-        gate = {"id": 61, "name": "ci-gate", "run_id": 51, "run_attempt": 3, "head_sha": COMMIT,
+        gate = {"id": 61, "name": "ci-gate", "run_id": 51, "run_attempt": attempt, "head_sha": COMMIT,
                 "status": "completed", "conclusion": "success", "steps": steps}
+        query = f"actions/workflows/ci.yml/runs?head_sha={COMMIT}"
+        if hotfix:
+            query += "&event=push"
         responses = {
-            f"git/ref/tags/{tag}": {"object": {"type": "commit", "sha": COMMIT}},
-            f"actions/workflows/ci.yml/runs?head_sha={COMMIT}&per_page=100": [{"workflow_runs": [ci]}],
-            "actions/runs/51/attempts/3/jobs?per_page=100": [{"jobs": [gate]}],
+            f"git/ref/tags/{release_tag}": {"object": {"type": "tag", "sha": OLDER_COMMIT}},
+            f"git/tags/{OLDER_COMMIT}": {"tag": release_tag, "message": "", "object": {"type": "commit", "sha": COMMIT}},
+            f"{query}&per_page=100": [{"workflow_runs": [ci]}],
+            f"actions/runs/51/attempts/{attempt}/jobs?per_page=100": [{"jobs": [gate]}],
             f"code-scanning/alerts?state=open&ref={encoded_ref}&per_page=100": [[]] if alerts is None else alerts,
         }
         analysis_pages = [[analysis()]] if analyses is None else analyses
@@ -76,15 +91,33 @@ def promote(tmp_path):
             )
         asset = tmp_path / "handoff.json"
         release_calls = []
+        uploaded = None
+        upload = f"https://uploads.github.com/repos/{repository}/releases/71/assets"
 
         def command(args, **kwargs):
+            nonlocal uploaded
             _, tool, endpoint, *options = args
             if tool == "release":
                 release_calls.append(args)
-                return ""
+                return '{"databaseId": 71}' if endpoint == "view" else ""
+            if endpoint == "--method":
+                assert options[:2] == ["POST", f"{upload}?name=handoff.json"]
+                uploaded = {"id": 81, "name": "handoff.json", "state": "uploaded",
+                            "digest": image_promotion.handoff_digest(asset.read_bytes())}
+                return json.dumps(uploaded)
             prefix = f"repos/{repository}/"
             assert tool == "api" and endpoint.startswith(prefix)
             path = endpoint.removeprefix(prefix)
+            if path == "actions/runs/21/attempts/2/jobs?per_page=100":
+                return json.dumps([{"jobs": [{"id": 82, "name": "Publish staging handoff", "head_sha": COMMIT,
+                                              "run_id": 21, "run_attempt": 2, "status": "in_progress"}]}])
+            if path == "releases/71":
+                return json.dumps({"id": 71, "tag_name": release_tag, "draft": not options, "prerelease": True,
+                                   "upload_url": upload + "{?name,label}"})
+            if path == f"releases/tags/{release_tag}":
+                return json.dumps({"id": 71, "tag_name": release_tag, "draft": False, "prerelease": True, "assets": [uploaded]})
+            if path == "releases/assets/81":
+                return asset.read_bytes()
             if path.startswith("code-scanning/analyses?"):
                 assert options == []
             if path.startswith("code-scanning/alerts?"):
@@ -98,7 +131,18 @@ def promote(tmp_path):
             release_calls.append(args)
             return SimpleNamespace(returncode=1, stderr="release not found\n")
 
-        with (patch.dict(os.environ, env, clear=True),
+        source_ref = image_promotion.HOTFIX_REF if hotfix else "refs/heads/main"
+        with (patch.object(image_promotion, "require_release_merge", return_value=OLDER_COMMIT),
+              patch.object(image_promotion, "require_release_privacy"),
+              patch.object(image_promotion, "require_release_version"),
+              patch.object(image_promotion, "require_strict_qualification") as strict,
+              patch.object(image_promotion, "readback") as readback,
+              patch.object(image_promotion, "manifest_digest", return_value="sha256:" + "c" * 64) as locator,
+              patch.object(image_promotion, "verify_source_build", return_value={
+                  "workflow_ref": f"{repository}/.github/workflows/image.yml@{source_ref}",
+                  "run_id": 31, "run_attempt": 1,
+              }),
+              patch.object(image_promotion, "promote"), patch.dict(os.environ, run_env, clear=True),
               patch.object(subprocess, "check_output", command), patch.object(subprocess, "run", view)):
             try:
                 exec(script, {})
@@ -106,6 +150,11 @@ def promote(tmp_path):
                 assert not release_calls
                 assert not asset.exists()
                 raise
+        if hotfix:
+            strict.assert_called_once_with(repository, COMMIT, OLDER_COMMIT, 51, attempt, gate)
+            readback.assert_called_once_with(f"ghcr.io/{repository}", f"ghcr.io/{repository}-public",
+                                             f"hotfix-{COMMIT}", "sha256:" + "c" * 64)
+            locator.assert_called_once_with(f"ghcr.io/{repository}-public:hotfix-{COMMIT}")
         return json.loads(asset.read_text(encoding="utf-8"))
 
     return run
@@ -275,3 +324,25 @@ def test_candidate_rejects_unreadable_code_scanning_endpoints(promote, endpoint)
 def test_candidate_rejects_malformed_alert_pages(promote, alerts):
     with pytest.raises(SystemExit, match="Invalid paginated code-scanning response"):
         promote(alerts=alerts)
+
+
+def test_hotfix_promotion_binds_full_suite_tree_and_release_source(promote, default_branch_analyses):
+    record = promote(hotfix=True, branch="release/v0.1.2", attempt=1, analyses=[[
+        analysis("/language:actions"), analysis("/language:javascript-typescript"), analysis("/language:python"),
+    ]], default_branch_analyses=default_branch_analyses)
+    assert record["gate"]["release_tree"] == OLDER_COMMIT
+    assert record["source_build"]["workflow_ref"].endswith("@refs/heads/release/v0.1.2")
+    assert record["gate"]["code_scanning"]["ref"] == "refs/heads/release/v0.1.2"
+
+
+@pytest.mark.parametrize(("branch", "event"), [("main", "push"), ("release/v0.1.2", "workflow_dispatch")])
+def test_hotfix_promotion_refuses_other_ci_sources(promote, branch, event):
+    with pytest.raises(SystemExit, match="No protected branch CI run"):
+        promote(hotfix=True, branch=branch, event=event)
+
+
+def test_hotfix_codeql_requires_default_category_coverage_even_with_branch_history(promote, default_branch_analyses):
+    with pytest.raises(SystemExit, match="missing categories"):
+        promote(hotfix=True, branch="release/v0.1.2", attempt=1, analyses=[[
+            analysis("/language:actions"), analysis("/language:actions", commit=OLDER_COMMIT),
+        ]], default_branch_analyses=default_branch_analyses)

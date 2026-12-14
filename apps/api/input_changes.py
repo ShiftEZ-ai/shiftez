@@ -20,11 +20,25 @@ def rules_changed(facts):
     for fact in facts:
         if fact['kind'] == 'live_safety':
             def active(side):
-                return {row['id']: (row.get('revision'), {key: row.get(key) for key in POLICY_INPUT_FIELDS})
-                        for row in (fact.get(side) or {}).get(kind, [])
-                        if row.get('status') == 'active' and row.get('active', True)}
-            if active('before') != active('after'):
+                policies = {}
+                for row in (fact.get(side) or {}).get(kind, []):
+                    if row.get('status') == 'active' and row.get('active', True):
+                        policies.setdefault(row['id'], {})[row.get('revision')] = tuple(
+                            row.get(key) for key in POLICY_INPUT_FIELDS)
+                return policies
+
+            before, after = active('before'), active('after')
+            if before.keys() != after.keys():
                 return True
+            for ident, previous in before.items():
+                current = after[ident]
+                if len(previous) == len(current) == 1 and (None in previous or None in current):
+                    # A rota-local binding can expose the revision of an unchanged
+                    # live rule. Its effect is checked separately on current inputs.
+                    if next(iter(previous.values())) != next(iter(current.values())):
+                        return True
+                elif previous != current:
+                    return True
     return False
 
 

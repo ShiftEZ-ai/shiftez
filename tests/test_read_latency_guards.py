@@ -18,6 +18,16 @@ class _CurrencyDB:
         self.gets = []
         self.revision_reads = 0
         self.catalogue_revision = 1
+        self.info = {}
+        self.event_reads = 0
+
+    def get_transaction(self):
+        return self
+
+    def scalars(self, query):
+        assert query.column_descriptions[0]['entity'] is m.Event
+        self.event_reads += 1
+        return []
 
     def get(self, cls, ident):
         self.gets.append((cls, ident))

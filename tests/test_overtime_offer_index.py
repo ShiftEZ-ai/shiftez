@@ -279,3 +279,77 @@ def test_overtime_conversion_lineage_requires_approved_rows_in_the_same_departme
     before = copy.deepcopy(data)
     assert overtime_cap_ids(data) == expected
     assert data == before
+
+
+@pytest.mark.parametrize('pin', ['offer', 'request'])
+def test_live_limit_must_cover_the_pinned_person_and_whole_duty(pin):
+    from packages.domain.generation import overtime_authority
+
+    data, line = department_offers()
+    pid, other = data['people']
+    key = ident('captured-limit')
+    required = {'required_policy_ids': [key]}
+    if pin == 'offer':
+        line['settings']['allocation_overtime'].update(required)
+    request_offer(data, pid, 'pinned', '2026-10-05', '2026-10-07', {'line_id': line['id']},
+                  start='00:00', end='24:00', settings={'allocation_overtime': required if pin == 'request' else {}})
+    cap = _workload_limit_version(data, key)
+    data['policies'].append(cap)
+    resolved = resolved_rule_context(data)
+    shift = probe('2026-10-05')
+    department = data['workspace']['department_id']
+
+    def allowed(current, *history, duty=shift):
+        rows = {'policies': [*history, current]}
+        before = copy.deepcopy(rows)
+        authority, _ = overtime_authority(rows, rows, department, ())
+        assert rows == before
+        return allocation_settings({**resolved, '_overtime_authority': authority}, duty, pid)[1]
+
+    assert allowed(cap)
+    retired = {**cap, 'status': 'retired', 'active': False, 'approved_by': ident('approver')}
+    assert not allowed(retired)
+    assert not allowed(_workload_limit_version(data, ident('unrelated')), retired)
+    revised = copy.deepcopy(cap)
+    revised['id'] = ident('approved-revision')
+    revised['definition']['replaces_id'] = key
+    assert allowed(revised, retired)
+    assert not allowed(revised, {**retired, 'approved_by': None})
+    later = copy.deepcopy(revised)
+    later['id'] = ident('later-revision')
+    later['definition']['replaces_id'] = revised['id']
+    intermediate = {**revised, 'status': 'retired', 'active': False, 'approved_by': ident('approver')}
+    assert allowed(later, retired, intermediate)
+    merged = copy.deepcopy(later)
+    sibling = _workload_limit_version(data, ident('sibling'), status='retired', active=False,
+                                      approved_by=ident('approver'))
+    merged['definition'].pop('replaces_id')
+    merged['definition']['merged_ids'] = [intermediate['id']]
+    assert allowed(merged, retired, intermediate, sibling)
+    assert not allowed(merged, retired, {**intermediate, 'approved_by': None}, sibling)
+    merged['definition']['merged_ids'].append(sibling['id'])
+    assert not allowed(merged, retired, intermediate, sibling)
+    sibling_line = sibling['definition']['rule']['lines'][0]
+    merged['definition']['rule']['lines'] = [sibling_line]
+    assert not allowed(merged, retired, intermediate, sibling)
+    fresh = {'policies': [retired, intermediate, sibling, merged]}
+    before = copy.deepcopy(fresh)
+    [entry], _ = overtime_authority(fresh, fresh, department, ())
+    assert set(entry['pins']) == {merged['id']}
+    merged['definition']['replaces_id'] = sibling['id']
+    [entry], _ = overtime_authority(fresh, fresh, department, ())
+    assert set(entry['pins']) == {merged['id'], sibling['id']}
+    merged['definition'].pop('replaces_id')
+    assert fresh == before
+    assert not allowed({**revised, 'department_id': ident('other-department')}, retired)
+    assert not allowed({**revised, 'active': False}, retired)
+    assert not allowed({**revised, 'ends_on': '2026-10-05'}, retired)
+    changed = revised['definition']['rule']['lines'][0]
+    changed['who'] = {'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [other]}]}
+    assert not allowed(revised, retired)
+    changed.pop('who')
+    changed['ends_on'] = '2026-10-06'
+    assert allowed(revised, retired, duty=probe('2026-10-05', '20:00', '00:00', '2026-10-06'))
+    assert not allowed(revised, retired, duty=probe('2026-10-05', '20:00', '01:00', '2026-10-06'))
+    changed['id'] = ident('different-line')
+    assert not allowed(revised, retired)

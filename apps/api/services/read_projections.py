@@ -51,6 +51,18 @@ def input_stamp(db, workspace, *, for_feasibility=False, context_hint=None):
         digest(toolchain(quota_policy_limit())), *policy_basis.values(), *context_hint.values()])
 
 
+def fingerprint_stamp(db, workspace, *, context_hint=None):
+    """Bind cached fingerprints to baseline identity and clock-only event expiry."""
+    from apps.api.snapshots import _baseline_hint, ordinary_draft
+    from .events import projection_expiry
+
+    stamp = input_stamp(db, workspace, context_hint=context_hint)
+    if not ordinary_draft(workspace):
+        return stamp
+    department = db.get(m.Department, workspace.department_id)
+    return digest([stamp, _baseline_hint(db, workspace), projection_expiry(db, department.organisation_id)])
+
+
 def _store(db, audience, kind, values, stamps, seen):
     """Store disposable values, isolating a lock from the reader's work.
 

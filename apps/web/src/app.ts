@@ -3215,8 +3215,15 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const earlyId=workspaceId,earlyData=early(earlyId);
   // The open rota's auto-schedule jobs are asked for with its sessions, not after the page is drawn (one round trip
   // less before the Auto-schedule panel can show its setup or a run in progress); the panel takes this read once.
+  // A remote edit lacks the reader's Undo target. Share the panel's activity read only when it already needs one.
+  const earlyWorkspace=warm(earlyId)?scheduleCache.drafts.get(earlyId)?.workspace:undefined;
+  const undoDraft=earlyWorkspace&&remoteDrafts.has(earlyWorkspace)&&earlyWorkspace.can_undo===true&&!undoEdit(earlyWorkspace)
+    &&editableDraft(earlyWorkspace,me!.identity_id)?earlyWorkspace:undefined;
+  const undoQuery=undoDraft?'&undo_revision='+undoDraft.revision:'';
   jobsEarly=planner&&needDraft&&earlyId&&permits(CAPABILITY.COORDINATOR)&&!windowFirst(earlyId)&&!keptPanelJobs(earlyId,!!memo)
-    ?{id:earlyId,woke:panelWakes,epoch:generationApplyEpoch,read:get<Row>('/api/jobs?workspace_id='+encodeURIComponent(earlyId)).then(jobs=>({jobs}),error=>({error}))}:null;
+    ?{id:earlyId,woke:panelWakes,epoch:generationApplyEpoch,read:get<Row>('/api/jobs?workspace_id='+encodeURIComponent(earlyId)+undoQuery,
+      {fresh:!!undoDraft}).then(jobs=>({jobs}),error=>({error}))}:null;
+  const toolbarRead=undoDraft&&jobsEarly?.read;
   const savedViewsOutcome:Promise<ReadOutcome<SavedView<PlannerSaved>[]>>=memo?.views
     ?Promise.resolve({status:memo.views.length?'loaded':'empty',data:memo.views})
     :readViews<PlannerSaved>('planner',plannerViewsLast);
@@ -3678,7 +3685,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // A live update or check redraws the page: an open Rota tools menu stays open on the new button.
     queueMicrotask(()=>adoptPopover('rota-tools:'+w.id,tools!));
     // Draft edits save at once: their Undo is always one press away, not only in a toast or the tools menu.
-    if(draft&&!w.archived_at)undoButton=undoBarButton(w,reading);
+    if(draft&&!w.archived_at)undoButton=undoBarButton(w,reading,w===undoDraft?toolbarRead:undefined);
     // SW3-A-06: after your own Undo (the server's can_redo), Redo sits beside it until the rota changes again. H-11: from
     // the Undo's own reply at once, not only once the draft has been read again (a minute under load).
     if(draft&&((draftData as {can_redo?:boolean}|null)?.can_redo||redoAfter?.id===w.id&&redoAfter.revision===w.revision))redoButton=hold(redoBarButton());
@@ -5281,11 +5288,14 @@ function heldAlready(c:LiveChange):boolean{
   const d=edit&&c.id?scheduleCache.drafts.get(c.id):undefined,rev=Number(edit?.workspace?.revision);
   return !!d&&!d.partial&&rev>0&&Number(d.workspace.revision)>=rev;
 }
+const remoteDrafts=new WeakSet<Row>();
 /** Another person's edit on its pulse (remoteEdit), applied as this page's own reply is: patchDraft (only at the held
  *  draft's base revision) and the Fix list delta. True only when the held draft now is that edit's: drawn from memory. */
 function applyRemoteEdit(r:Row):boolean{
   const id=String(r.workspace.id);if(!scheduleCache.drafts.has(id)||!patchDraft(r,''))return false;
-  if(scheduleCache.drafts.get(id)?.workspace.revision!==r.workspace.revision)return false;
+  const patched=scheduleCache.drafts.get(id);
+  if(!patched||patched.workspace.revision!==r.workspace.revision)return false;
+  remoteDrafts.add(patched.workspace);
   applyFixReply(r);return true;
 }
 /** ✓ chips last only while the server says their session left its cause: a delta (an Undo's too) or a full read that
@@ -5414,7 +5424,9 @@ function focusIn(root:HTMLElement|null):(to:HTMLElement|null)=>void{
   const at=document.activeElement as HTMLElement|null;
   if(!root||!at||!root.contains(at))return ()=>{};
   const cause=at.closest<HTMLElement>('[data-cause]')?.dataset.cause||'',name=at.getAttribute('aria-label')||at.textContent?.trim()||'';
-  return to=>{if(!to||to.contains(document.activeElement))return;
+  return to=>{const now=document.activeElement;
+    if(!to||(at.isConnected&&now===at))return;
+    if(now&&now!==document.body&&!(to.closest('.dock-panel')||to).contains(now))return;
     const scope=cause?to.querySelector<HTMLElement>(`[data-cause="${CSS.escape(cause)}"]`):to;
     const same=[...(scope||to).querySelectorAll<HTMLElement>('button,a[href],[tabindex]')].find(n=>(n.getAttribute('aria-label')||n.textContent?.trim()||'')===name);
     (same||scope?.querySelector<HTMLElement>('button')||null)?.focus({preventScroll:true});};
@@ -5422,8 +5434,11 @@ function focusIn(root:HTMLElement|null):(to:HTMLElement|null)=>void{
 /** Opens (or draws again, in place) the Fix list panel of `fixPanelRota` beside the Planner. Read again only when the
  *  rota or its check changed; a recheck in flight keeps the rows, with "Checking…". */
 async function drawFixPanel(force=false){
-  const id=fixPanelRota,data=scheduleCache.drafts.get(id)||null,n=++fixDraws;
+  const id=fixPanelRota,n=++fixDraws;
   if(!id||workspaceId!==id||!planOnDesk()){if(document.querySelector('.dock-panel.fix-side'))closeDock();return;}
+  let data:WorkspaceData|null=scheduleCache.drafts.get(id)||null;
+  if(!data)data=await wholeRota(id,true,true).catch(()=>null);
+  if(n!==fixDraws||fixPanelRota!==id||workspaceId!==id||!planOnDesk()||!data)return;
   let l:FixList;try{l=await fixListFor(id,data,force);}catch(e){reportError(e,couldntLoad('the Fix list')+' ');return;}
   if(n!==fixDraws||fixPanelRota!==id)return;
   // The footer said other counts (drawn before this read): draw it again from this list, once per list.
@@ -9592,7 +9607,8 @@ let panelVisibility:(()=>void)|null=null,stopPanelPoll:(()=>void)|null=null;
  *  started after a return never joins one started before it (readAfresh). */
 let panelWakes=0;document.addEventListener('visibilitychange',()=>{if(!document.hidden){panelWakes++;readAfresh();}});
 /** The open rota's job list, read alongside its sessions by the Schedule (renderSchedule) for the panel's first draw. */
-let jobsEarly:{id:string;read:Promise<{jobs:Row}|{error:unknown}>;woke:number;epoch:number}|null=null;
+type PanelJobsRead=Promise<{jobs:Row}|{error:unknown}>;
+let jobsEarly:{id:string;read:PanelJobsRead;woke:number;epoch:number}|null=null;
 const panelPulse=ownedListener('jobs-changed');
 let panelJob='',releasePanelJob:(()=>void)|null=null;
 function watchPanelJob(id:string){if(id===panelJob)return;releasePanelJob?.();panelJob=id;releasePanelJob=id?watchJob(id):null;}
@@ -11051,7 +11067,7 @@ window.addEventListener('offline',()=>{drops++;connectionInterrupted=true;stream
 const NO_UNDO='Nothing left to undo';
 const undoEdit=(w:Row):UndoEdit|null=>w.undo_edit?.revision===w.revision?w.undo_edit:null;
 const undoEditWords=(edit:UndoEdit)=>`${edit.own?'You':edit.author||'Another rota editor'} ${edit.label} · ${stamp(edit.at)}`;
-function undoBarButton(w:Row,reading=false){
+function undoBarButton(w:Row,reading=false,toolbarRead?:PanelJobsRead){
   let edit=undoEdit(w);
   const b=iconButton('Undo last edit','undo',()=>edit&&undoLast(w,edit),{class:'bare','data-undo-edit':''});
   if(reading)return notYet(b,WHOLE_LOADING);
@@ -11068,11 +11084,24 @@ function undoBarButton(w:Row,reading=false){
   else{
     // Live edit notifications carry the revision without the reader's edit description.
     b.setAttribute('aria-disabled','true');b.dataset.tip='Checking Undo availability…';
-    void rotaMeta(w.id,path=>get(path,{quiet:true,fresh:true})).then(({workspace})=>{
-      if(!b.isConnected)return;
-      const next=undoEdit(workspace);
-      if(next&&next.revision===w.revision)show(next);
-      else notYet(b,workspace.can_undo===false?NO_UNDO:'Undo availability is unknown');
+    const session=sessionKey(),serial=renderSerial;
+    const compact=()=>rotaMeta(w.id,path=>get(path,{quiet:true,fresh:true})).then(r=>r.workspace);
+    const read=toolbarRead?toolbarRead.then(result=>{
+      if('jobs' in result)return result.jobs.workspace as Row|undefined;
+      // A failed panel read must not take Undo down with it. Never bypass an access refusal.
+      if(session===sessionKey()&&serial===renderSerial&&result.error instanceof ApiError&&!sessionChanged(result.error)
+          &&(result.error.status===0||result.error.status>=500))return compact();
+      return undefined;
+    }):compact();
+    void read.then(workspace=>{
+      // The jobs reply can precede the deferred toolbar swap. Only update this render's button.
+      if(session!==sessionKey()||(!b.isConnected&&serial!==renderSerial))return;
+      if(toolbarRead&&scheduleCache.drafts.get(w.id)?.workspace.revision!==w.revision)return;
+      const current=workspace&&workspace.id===w.id&&workspace.revision===w.revision
+        &&(!toolbarRead||workspace.content_revision===w.content_revision)?workspace:null;
+      const next=current&&undoEdit(current);
+      if(next&&current?.can_undo===true)show(next);
+      else notYet(b,current?.can_undo===false?NO_UNDO:'Undo availability is unknown');
     },()=>{if(b.isConnected)notYet(b,'Undo availability is unknown');});
   }
   return armed(b,'Confirm Undo?',()=>!!edit&&!edit.own);

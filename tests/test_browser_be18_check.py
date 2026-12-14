@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker.main import process_one
-from .test_browser import browser, holding, live_server, sign_in, navigate, wait_held, wait_until
+from .test_browser import browser, holding, live_server, route_fetch, sign_in, navigate, wait_held, wait_until
 from .test_be18_command_latency import edit, worker_up
 from .browser_acceptance_support import shot
 
@@ -308,7 +308,7 @@ def test_undo_on_hand_edit_settles_footer_after_dropped_status_poll_and_sse_reco
         def route_status(route):
             state['polls'] += 1
             if state['polls'] == 1:
-                resp = route.fetch()
+                resp = route_fetch(route)
                 body = resp.json()
                 body['job'] = {**body['job'], 'status': 'running', 'delta': None}
                 state['drop_on'] = True
@@ -399,7 +399,7 @@ def test_undo_check_settles_after_dropped_settle_redraw_and_missed_worker_pulse(
         page.route(re.compile(r'/api/events\?(?:.*&)?job_id='), lambda route: job_streams.append(route))
 
         def status_without_delta(route):
-            resp = route.fetch()
+            resp = route_fetch(route)
             body = resp.json()
             if state['hold_status']:
                 if state['done']:
@@ -508,7 +508,7 @@ def test_undo_check_settles_when_fresh_rota_read_arrives_while_status_poll_is_st
         def stall_status(route):
             polls['count'] += 1
             if polls['count'] == 1:
-                resp = route.fetch()
+                resp = route_fetch(route)
                 body = resp.json()
                 body['job'] = {**body['job'], 'status': 'running', 'delta': None}
                 return route.fulfill(response=resp, json=body)

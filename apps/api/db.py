@@ -112,6 +112,7 @@ def _invalidate_snapshot_input_caches(session, organisation_ids=None):
                 del memo[key]
     session.info.pop('write_domain_snapshots', None)
     session.info.pop('_activation_projection_cache', None)
+    session.info.pop('_conversion_receipts', None)
     session.info.pop('_baseline_hints', None)
 
 
@@ -234,10 +235,18 @@ def snapshot_input_listener_classes():
 
 
 def _snapshot_attribute_changes(row, name, old, new, exclusions):
+    from sqlalchemy.orm.attributes import NO_VALUE
     from . import models as m
     # A selected operating calendar makes weekend days display-only.
     if name in exclusions or (name == 'weekend_days' and isinstance(row, m.Department)
                               and row.operating_calendar_id is not None):
+        return False
+    # A private draft gets its first access version after the draft insert. Later access
+    # changes can expose wish overrides to other rotas, even without a content edit.
+    if (isinstance(row, m.Workspace) and name == 'access_version' and 'access_version_id' in exclusions
+            and (old is None or old is NO_VALUE) and isinstance(new, m.WorkspaceAccessVersion)
+            and new.workspace_id == row.id and new.visibility == 'private'
+            and new.revision == 1 and new.previous_id is None):
         return False
     keys = {key.split('.', 1)[1] for key in exclusions if key.startswith(name + '.')}
     if keys and isinstance(old, (dict, type(None))) and isinstance(new, (dict, type(None))):
@@ -460,7 +469,7 @@ def _role_input_organisations(session, organisation_ids):
 def stamp_snapshot_inputs(session, _flush_context, _instances):
     """Every registry mutation stamps unless all changed attributes are excluded."""
     from . import models as m
-    from .snapshots import snapshot_input_specs
+    from .snapshots import TRACKED_DEPARTMENT_SETTING_EXCLUSIONS, snapshot_input_specs
     from sqlalchemy.orm.attributes import NO_VALUE
     specs = {spec.model: (spec.category, spec.exclusions) for spec in snapshot_input_specs()}
     general, availability, audience, related = set(), set(), set(), {}
@@ -486,7 +495,10 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
         if row in session.dirty and row not in session.deleted:
             changed = [attribute.key for attribute in state.attrs
                        for old in (attribute.history.deleted[-1] if attribute.history.deleted else NO_VALUE,)
-                       if attribute.history.has_changes() and (
+                       if attribute.history.has_changes()
+                       and not (isinstance(row, m.Department) and old is not NO_VALUE and attribute.history.added
+                                and attribute.key in TRACKED_DEPARTMENT_SETTING_EXCLUSIONS)
+                       and (
                            _snapshot_attribute_changes(row, attribute.key, old, getattr(row, attribute.key), exclusions)
                            or _wish_reservation_changes(row, attribute.key, old, getattr(row, attribute.key)))]
             if (not changed or _unread_status_change(session, row, changed)
@@ -914,6 +926,7 @@ def discard_rolled_back_snapshot(session, previous_transaction):
     session.info.pop('write_domain_snapshots', None)
     session.info.pop('_live_safety_sources', None)
     session.info.pop('_activation_projection_cache', None)
+    session.info.pop('_conversion_receipts', None)
     session.info.pop('_planning_group_authority_contexts', None)
     state = session.info.get('_snapshot_input_revisions')
     if state is not None and previous_transaction in state['savepoints']:
@@ -937,6 +950,7 @@ def discard_finished_snapshot_input_state(session, transaction):
         session.info.pop('_baseline_hints', None)
         session.info.pop('_request_workspace_criteria', None)
         session.info.pop('_snapshot_input_revisions', None)
+        session.info.pop('_conversion_receipts', None)
 
 
 def allow_long_idle(db, minutes: int):

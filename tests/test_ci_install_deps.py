@@ -1,13 +1,19 @@
+from contextlib import suppress
 from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 from io import BytesIO
 import json
+import math
 import os
 from pathlib import Path
 import re
+import select
 import shutil
+import signal
 import subprocess
+import sys
 import tarfile
+import tomllib
 
 import pytest
 import yaml
@@ -247,32 +253,122 @@ def install_script():
     return steps[0]["run"]
 
 
-def checks_steps():
+def checks_steps(job="checks"):
     jobs = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]
-    return {step["name"]: step for step in jobs["checks"]["steps"] if "name" in step}
+    return {step["name"]: step for step in jobs[job]["steps"] if "name" in step}
 
 
 def test_checks_prepares_one_image_bound_apt_bundle():
-    steps = checks_steps()
-    download = steps["Build web assets and compiled client modules"]
+    steps = checks_steps("browser-bundle")
+    download = steps["Prepare the browser system packages"]
     archive = steps["Archive the browser downloads"]
     script = download["run"]
-    prepared = "steps.affected-scope.outputs.scope == '' && steps.plan.outputs.browser_count != '0'"
-    assert archive["if"] == steps["Prepare the locked Chromium bundle"]["if"] == prepared
-    assert download["if"] == "steps.affected-scope.outputs.scope == ''"
-    assert download["env"]["BROWSER_COUNT"] == "${{ steps.plan.outputs.browser_count }}"
-    assert download["run"].index('if [ "$BROWSER_COUNT" = 0 ]') < download["run"].index("apt_work=")
+    document = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)
+    bundle = document["jobs"]["browser-bundle"]
+    assert "needs.checks.outputs.quota_scope == '' && needs.checks.outputs.browser_count != '0'" in bundle["if"]
+    assert "if" not in download and "if" not in archive and "if" not in steps["Prepare the locked Chromium bundle"]
+    deadline = bundle["steps"][1]
+    assert deadline["id"] == "package-deadline" and deadline["working-directory"] == "."
+    checkout = next(step for step in bundle["steps"] if step.get("with", {}).get("path") == ".trusted-controls")
+    assert bundle["steps"].index(deadline) < bundle["steps"].index(checkout)
+    assert download["env"]["PACKAGE_DEADLINE"] == "${{ steps.package-deadline.outputs.epoch }}"
+    assert bundle["steps"].index(download) < bundle["steps"].index(archive)
+    upload = next(step for step in bundle["steps"]
+                  if step.get("with", {}).get("name") == "ci-browser-${{ github.run_attempt }}")
+    assert bundle["steps"].index(archive) < bundle["steps"].index(upload) and "if" not in upload
+    assert "apt_work=" not in checks_steps()["Build web assets and compiled client modules"]["run"]
     assert "apt_retry install --download-only -y --no-install-recommends" in script
     assert "mirror+file:" in script and script.count("https://") >= 3
     assert "arch=amd64" in script and 'Acquire::Languages "none"' in script
     assert 'Dir::Etc::sourcelist "$apt_work/ubuntu.list"' in script and 'Dir::Etc::sourceparts "-"' in script
     assert 'Acquire::Retries "0"' in script
     assert 'Acquire::http::Timeout "5"' in script and 'Acquire::https::Timeout "5"' in script
-    # 3 x 120 s fits the Checks job's 10-min limit; a failed fetch leaves the shards their logged fallback.
-    assert 'timeout --kill-after=15 120 sudo apt-get -c "$APT_CONFIG"' in script
+    assert 'run_before_package_deadline "$limit" sudo apt-get -c "$APT_CONFIG"' in script
     assert "for attempt in 1 2 3; do" in script
     assert '"${ImageVersion:' in script and '> "$apt_bundle/image-version"' in script
     assert 'ci-browser.tar" public-ci-playwright public-ci-apt' in archive["run"]
+
+
+def test_browser_cache_requires_both_inputs_from_protected_history(tmp_path):
+    job = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]["browser-bundle"]
+    steps = job["steps"]
+    checkout, = (s for s in steps if s.get("uses", "").startswith("actions/checkout@"))
+    assert checkout["with"] == {
+        "ref": "refs/heads/${{ github.event.repository.default_branch }}", "path": ".trusted-controls",
+        "fetch-depth": "0", "filter": "blob:none", "persist-credentials": "false", "submodules": "false", "lfs": "false",
+    }
+    binding, = (s for s in steps if s.get("id") == "browser-candidate")
+    assert binding["working-directory"] == ".trusted-controls" and binding["shell"] == "bash"
+    assert binding["env"]["MEASUREMENT"] == "${{ needs.checks.outputs.measurement }}"
+    assert binding["env"]["BOOTSTRAP"] == "${{ needs.checks.outputs.bootstrap }}"
+    first_restore = next(s for s in steps if s.get("uses", "").startswith("actions/cache/restore@"))
+    assert steps.index(checkout) < steps.index(binding) < steps.index(first_restore)
+    controls = tmp_path / ".trusted-controls"
+    controls.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                        *args], cwd=controls, text=True).strip()
+
+    git("init", "-q", "-b", "main")
+    git("remote", "add", "origin", ".")
+    git("commit", "-qm", "Protected", "--allow-empty")
+    trusted = git("rev-parse", "HEAD")
+    git("switch", "-qc", "change")
+    git("commit", "-qm", "Candidate", "--allow-empty")
+    candidate = git("rev-parse", "HEAD")
+    git("switch", "-q", "main")
+    git("commit", "-qm", "Newer", "--allow-empty")
+    output = tmp_path / "output"
+
+    def bind(event, **extra):
+        git("switch", "-q", "main")
+        output.write_text("")
+        env = dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_WORKSPACE=str(tmp_path), GITHUB_OUTPUT=str(output),
+                   GITHUB_REF="refs/heads/main", GITHUB_SHA=trusted, DEFAULT_BRANCH="main", BOOTSTRAP="false",
+                   MEASUREMENT="false", TRUSTED_SHA=trusted, CANDIDATE_SHA=trusted, PR_HEAD=candidate)
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", binding["run"]], cwd=controls, env=env | extra,
+                                capture_output=True, text=True)
+        if result.returncode:
+            assert not output.read_text() and not (tmp_path / "candidate").exists()
+            return None
+        assert git("rev-parse", "HEAD") == extra.get("TRUSTED_SHA", trusted)
+        git("worktree", "remove", str(tmp_path / "candidate"))
+        return output.read_text().splitlines()
+
+    for event in ("workflow_dispatch", "schedule", "push"):
+        assert bind(event, TRUSTED_SHA=candidate) is None
+        assert bind(event, CANDIDATE_SHA=candidate, GITHUB_SHA=candidate) is None
+        assert bind(event) == ["protected=true", f"commit={trusted}"]
+    assert bind("schedule", GITHUB_SHA=candidate) == ["protected=true", f"commit={trusted}"]
+    assert bind("workflow_dispatch", MEASUREMENT="true", CANDIDATE_SHA=candidate) == [f"commit={candidate}"]
+    assert bind("pull_request", GITHUB_REF="refs/pull/1/merge", CANDIDATE_SHA=candidate) == [f"commit={candidate}"]
+
+
+def test_browser_bundle_cold_setup_requires_only_locked_python_before_chromium():
+    steps = list(checks_steps("browser-bundle").values())
+    for step in steps:
+        script = step.get("run", "")
+        assert "npm ci" not in script and "runtime --tool node" not in script
+    runtime, = [step for step in steps if step["name"] == "Install the committed browser Python runtime"]
+    dependencies, = [step for step in steps if step["name"] == "Install hash-locked browser Python dependencies"]
+    chromium, = [step for step in steps if step["name"] == "Prepare the locked Chromium bundle"]
+    packages, = [step for step in steps if step["name"] == "Prepare the browser system packages"]
+    assert steps.index(runtime) < steps.index(dependencies) < steps.index(chromium) < steps.index(packages)
+    assert runtime["run"].endswith(" runtime --tool python")
+    assert "--require-hashes --only-binary=:all: -r requirements/test.lock" in dependencies["run"]
+
+
+def test_chromium_download_is_off_the_static_and_unit_dependency_path():
+    jobs = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]
+    for job in ("checks", "static", "unit", "pr-unit"):
+        assert all("playwright install" not in step.get("run", "") for step in jobs[job].get("steps", [])), job
+    for job in ("static", "unit", "pr-unit", "browser-bundle"):
+        assert jobs[job]["needs"] == "checks"
+    assert jobs["browser"]["needs"] == ["checks", "browser-bundle"]
+    assert "python -m playwright install --no-shell chromium" in (
+        checks_steps("browser-bundle")["Prepare the locked Chromium bundle"]["run"]
+    )
 
 
 def run_script(tmp_path, stand_ins, script, *, expected=0, shell=("bash", "-e", "-o", "pipefail")):
@@ -302,7 +398,9 @@ def test_checks_and_shard_retries_share_one_transient_error_pattern():
     patterns = [TRANSIENT_PATTERN.findall(text) for text in (jobs["checks"]["env"]["CI_RETRY_INSTALL"], fallback["run"])]
     assert len(patterns[0]) == len(patterns[1]) == 1 and patterns[0] == patterns[1]
     assert "server returned code (429|5[0-9][0-9])" in patterns[0][0] and "socket hang up" in patterns[0][0]
-    assert sum(RETRY_CALL in step.get("run", "") for step in jobs["checks"]["steps"]) == len(CHECKS_RETRY_SITES)
+    retry_sites = {step["name"] for step in jobs["checks"]["steps"] if RETRY_CALL in step.get("run", "")}
+    assert retry_sites == INSTALL_RETRY_SITES.keys() - {"Prepare the locked Chromium bundle"}
+    assert jobs["browser-bundle"]["env"]["CI_RETRY_INSTALL"] == jobs["checks"]["env"]["CI_RETRY_INSTALL"]
 
 
 @pytest.mark.parametrize(("pip_failures", "npm_failures", "transient", "expected_calls"), [
@@ -414,7 +512,7 @@ def test_retry_install_retries_only_transient_download_errors(tmp_path, line, tr
     assert not list(tmp_path.glob("ci-install.*"))
 
 
-CHECKS_RETRY_SITES = {
+INSTALL_RETRY_SITES = {
     "Install the trusted workflow parser": (
         "pip",
         "ERROR: Could not install packages due to an OSError: Connection reset by peer",
@@ -429,11 +527,12 @@ CHECKS_RETRY_SITES = {
 }
 
 
-@pytest.mark.parametrize("site", sorted(CHECKS_RETRY_SITES))
+@pytest.mark.parametrize("site", sorted(INSTALL_RETRY_SITES))
 @pytest.mark.parametrize(("failures", "transient"), [(1, True), (3, True), (1, False)])
 def test_checks_retries_only_transient_download_errors(tmp_path, site, failures, transient):
-    tool, transient_line, permanent_line = CHECKS_RETRY_SITES[site]
-    step = checks_steps()[site]
+    tool, transient_line, permanent_line = INSTALL_RETRY_SITES[site]
+    job = "browser-bundle" if tool == "chromium" else "checks"
+    step = checks_steps(job)[site]
     assert RETRY_CALL in step["run"] and "shell" not in step
     (tmp_path / "message").write_text((transient_line if transient else permanent_line) + "\n", encoding="utf-8")
     stand_ins = checks_retry_body(tmp_path) + f"""
@@ -507,23 +606,37 @@ def test_checks_reuses_only_python_already_verified_for_the_same_runtime_lock(tm
         assert (tmp_path / "runtime-path").read_text().splitlines() == [str(tmp_path)]
 
 
-def run_checks_download(tmp_path, plan, status, failing="", *, stall_first_update=False, build_status=0):
+def run_checks_download(tmp_path, plan, status, failing="", *, stall_first_update=False,
+                        stall_updates=False, package_seconds=240):
     (tmp_path / "playwright-plan").write_text(plan, encoding="utf-8", newline="\n")
     stand_ins = f"""
     RUNNER_TEMP=$PWD
     ImageVersion=matching
-    BROWSER_COUNT=1
+    unset EPOCHSECONDS
+    EPOCHSECONDS=1000
+    PACKAGE_DEADLINE=$((EPOCHSECONDS + {package_seconds}))
     python() {{
-      if [ "$*" = 'scripts/build_web.py' ]; then return {build_status}; fi
-      if [ "$*" = 'scripts/compiled_client.py stamp' ]; then touch "$RUNNER_TEMP"/web-stamped; return; fi
       test "$*" = '-m playwright install-deps --dry-run chromium' || return 2
       test -f "$APT_CONFIG" && test -f "$RUNNER_TEMP/indexes" || return 2
       cat "$RUNNER_TEMP/playwright-plan"
       return {status}
     }}
     timeout() {{
-      test "$1 $2 $3 $4 $5" = '--kill-after=15 120 sudo apt-get -c' && test "$6" = "$APT_CONFIG" || return 2
-      shift 6
+      test "$1" = '--kill-after=2s' || return 2
+      local duration=${{2%s}}
+      shift 2
+      if [ "$1" = python ]; then
+        test "$duration" = 12 || return 2
+        "$@"
+        return
+      fi
+      test "$1 $2 $3" = 'sudo apt-get -c' && test "$4" = "$APT_CONFIG" || return 2
+      shift 4
+      printf '%s %s\n' "$1" "$duration" >> "$RUNNER_TEMP/apt-attempts"
+      if [ '{int(stall_updates)}' = 1 ] && [ "$1" = update ]; then
+        EPOCHSECONDS=$((EPOCHSECONDS + duration))
+        return 124
+      fi
       test "$1" = '{failing}' && return 1
       if [ '{int(stall_first_update)}' = 1 ]; then
         read -r _ _ _ mirror_uri _ < "$apt_work/ubuntu.list"
@@ -545,9 +658,8 @@ def run_checks_download(tmp_path, plan, status, failing="", *, stall_first_updat
       esac
     }}
     """
-    script = checks_steps()["Build web assets and compiled client modules"]["run"]
-    output = run_script(tmp_path, stand_ins, script, expected=build_status)
-    assert (tmp_path / "web-stamped").is_file() == (build_status == 0)
+    script = checks_steps("browser-bundle")["Prepare the browser system packages"]["run"]
+    output = run_script(tmp_path, stand_ins, script)
     apt_bundle = tmp_path / "public-ci-apt"
     assert (apt_bundle / "image-version").read_text(encoding="utf-8") == "matching\n"
     return output, sorted(deb.name for deb in apt_bundle.glob("*.deb"))
@@ -577,12 +689,47 @@ def test_checks_uses_the_next_single_mirror_after_a_stalled_update(tmp_path):
     assert debs == ["browser-fonts.deb"]
 
 
+def test_browser_package_deadline_preserves_upload_for_shard_fallback(tmp_path):
+    workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)
+    bundle = workflow["jobs"]["browser-bundle"]
+    steps = bundle["steps"]
+    deadline = next(step for step in steps if step.get("id") == "package-deadline")
+    directory = deadline.get("working-directory", workflow["defaults"]["run"]["working-directory"])
+    assert not (tmp_path / "candidate").exists()
+    run_script(tmp_path / directory, 'unset EPOCHSECONDS\nEPOCHSECONDS=1000\nGITHUB_OUTPUT="$PWD/output"',
+               deadline["run"])
+    deadline_epoch = 1000 + (int(bundle["timeout-minutes"]) - 1) * 60
+    assert (tmp_path / "output").read_text() == f"epoch={deadline_epoch}\n"
+    output, debs = run_checks_download(tmp_path, "Missing system dependencies (1):\n  browser-fonts\n", 1,
+                                      stall_updates=True, package_seconds=13)
+    assert (tmp_path / "apt-attempts").read_text().splitlines() == ["update 9", "update 2"]
+    assert output[-1] == "::warning::Browser APT index refresh failed; browser shards will use fallback"
+    assert debs == []
+    chromium = tmp_path / "public-ci-playwright"
+    chromium.mkdir()
+    (chromium / "chromium").touch()
+    archive = checks_steps("browser-bundle")["Archive the browser downloads"]
+    run_script(tmp_path, "RUNNER_TEMP=$PWD", archive["run"])
+    with tarfile.open(tmp_path / "ci-browser.tar") as bundle:
+        assert "public-ci-playwright/chromium" in bundle.getnames()
+        assert bundle.extractfile("public-ci-apt/image-version").read() == b"matching\n"
+
+
 def test_checks_keeps_only_the_image_when_every_package_is_installed(tmp_path):
     assert run_checks_download(tmp_path, "All system dependencies are installed.\n", 0) == (["apt update"], [])
 
 
 def test_a_failed_parallel_web_build_fails_checks_even_when_browser_setup_succeeds(tmp_path):
-    run_checks_download(tmp_path, "All system dependencies are installed.\n", 0, build_status=19)
+    assert run_checks_download(tmp_path, "All system dependencies are installed.\n", 0) == (["apt update"], [])
+    script = checks_steps()["Build web assets and compiled client modules"]["run"]
+    stand_ins = """
+    DEPENDENCY_SETUP=success
+    python() {
+      test "$*" = 'scripts/build_web.py' || return 2
+      return 19
+    }
+    """
+    run_script(tmp_path, stand_ins, script, expected=19)
 
 
 @pytest.mark.parametrize("plan, status", [
@@ -627,19 +774,28 @@ def install_budget():
     return int(match[1]), int(match[2])
 
 
+def shard_timeout_minutes():
+    limits = re.fullmatch(
+        r"\$\{\{ inputs\.suite == 'unit' && \(\(github\.event_name == 'schedule' \|\| "
+        r"github\.event_name == 'workflow_dispatch'\) && (\d+) \|\| (\d+)\) \|\| (\d+) \}\}",
+        shard_job()["timeout-minutes"],
+    )
+    assert limits
+    return tuple(map(int, limits.groups()))
+
+
 def test_every_browser_install_attempt_and_a_p95_shard_fit_the_job_limit():
     # Issue 1458: a fallback install that uses every attempt to its bound, each with its kill allowance, must still
     # leave the slowest measured p95 browser shard time to run its tests and upload evidence inside the job limit.
     # Configuration arithmetic only: every operand is a configured bound or the committed sample, never a clock.
     attempts, attempt_bound = install_budget()
     kill_after = int(re.search(r'timeout --kill-after=(\d+) "\$attempt_seconds"', install_script())[1])
-    job = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]["tests"]
-    limit = re.fullmatch(r"\$\{\{ inputs\.suite == 'unit' && \d+ \|\| (\d+) \}\}", job["timeout-minutes"])
+    _, _, browser_limit = shard_timeout_minutes()
     sample = json.loads((ROOT / ".github/ci-timings.json").read_text(encoding="utf-8"))["jobs"]["browser"]
     shard_p95 = max(event["p95_seconds"] for event in sample["events"].values())
-    assert limit and attempts >= 1 and attempt_bound > 0
+    assert attempts >= 1 and attempt_bound > 0
     install_worst_case = attempts * (attempt_bound + kill_after)
-    assert install_worst_case + shard_p95 <= int(limit[1]) * 60
+    assert install_worst_case + shard_p95 <= browser_limit * 60
 
 
 def run_browser_install(tmp_path, *, image="matching", with_debs=True, dpkg_status=0):
@@ -747,6 +903,21 @@ def shard_job():
     return workflow["jobs"]["tests"]
 
 
+def test_unit_shards_use_the_measured_timeout():
+    events = json.loads((ROOT / ".github/ci-timings.json").read_bytes())["jobs"]["unit"]["events"]
+    full, pr, _ = shard_timeout_minutes()
+    ceilings = {}
+    for event, limit in (("schedule", full), ("workflow_dispatch", full), ("pull_request", pr)):
+        maxima = sorted(events[event]["run_max_seconds"].values())
+        assert maxima, event
+        assert maxima[-1] < limit * 60, event
+        p95 = maxima[math.ceil(len(maxima) * 0.95) - 1]
+        ceilings[event] = math.ceil(p95 * 1.25 / 60)
+    # The protected workflow already allows 20 minutes. Measurements can only lower that bound here.
+    assert pr == min(20, ceilings["pull_request"])
+    assert full == min(20, max(ceilings["schedule"], ceilings["workflow_dispatch"]))
+
+
 def run_with_timeout_status(script, status, tmp_path, monkeypatch):
     timeout = tmp_path / "timeout"
     timeout.write_text(f'#!/bin/bash\nprintf "%s\\n" "$@"\nexit {status}\n', encoding="utf-8")
@@ -756,16 +927,289 @@ def run_with_timeout_status(script, status, tmp_path, monkeypatch):
                           capture_output=True, text=True, timeout=5)
 
 
+def shard_postgres_steps():
+    steps = shard_job()["steps"]
+    start = next(step for step in steps if step.get("id") == "postgres")
+    wait = next(step for step in steps if step.get("name") == "Wait for the disposable shard database")
+    check = next(step for step in steps if step.get("name") == "Check Postgres and retain runner/setup evidence")
+    return steps, start, wait, check
+
+
 def test_shard_postgres_startup_refuses_a_timeout(tmp_path, monkeypatch):
-    start = next(step for step in shard_job()["steps"] if step.get("id") == "postgres")
-    assert "timeout --kill-after=2s 90s bash -eu <<'POSTGRES'" in start["run"]
-    assert "--publish 127.0.0.1::5432/tcp" in start["run"]
+    steps, start, wait, check = shard_postgres_steps()
+    # Only the readiness wait sits on the path to the tests; the setup steps between them overlap start-up.
+    assert steps.index(start) + 1 < steps.index(wait) == steps.index(check) - 1
+    assert wait["if"] == "steps.postgres.outcome == 'success'"
+    assert "--publish 127.0.0.1::5432/tcp" in start["run"] and '"$CI_POSTGRES_IMAGE"' in start["run"]
+    job_env = shard_job()["env"]
+    assert job_env["CI_POSTGRES_STARTUP_SECONDS"] == "90"
+    assert 'timeout --kill-after=2s "${CI_POSTGRES_STARTUP_SECONDS}s" bash -eu' in start["run"]
     assert "pg_isready -q -h 127.0.0.1" in start["run"]
     assert "TEST_POSTGRES_URL=" in start["run"] and "CI_POSTGRES_CONTAINER=" in start["run"]
 
-    result = run_with_timeout_status(start["run"], 124, tmp_path, monkeypatch)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    for key in ("CI_POSTGRES_JOIN", "CI_POSTGRES_STARTUP_SECONDS"):
+        monkeypatch.setenv(key, job_env[key])
+    state = tmp_path / "ci-postgres"
+    state.mkdir()
+    (state / "start.log").touch()
+    result = run_with_timeout_status(wait["run"], 124, tmp_path, monkeypatch)
     assert result.returncode == 1, result.stderr
     assert "::error::Disposable shard PostgreSQL failed to become ready" in result.stdout
+
+
+def test_shard_pulls_the_database_image_early_without_blocking():
+    job = shard_job()
+    steps, start, _, _ = shard_postgres_steps()
+    pulls = [step for step in steps if 'docker pull --quiet "$CI_POSTGRES_IMAGE"' in step.get("run", "")]
+    assert pulls == [start]
+    assert start["if"] == "inputs.suite == 'browser' || steps.shard-features.outputs.needs_postgres == 'true'"
+    script = start["run"]
+    assert script.index('timeout --kill-after=2s') < script.index("docker pull") < script.index("docker run")
+    assert ') < /dev/null > "$state/start.log" 2>&1 &' in script
+    assert re.fullmatch(r"postgres@sha256:[0-9a-f]{64}", job["env"]["CI_POSTGRES_IMAGE"])
+
+
+def shard_postgres_harness(tmp_path, docker_script):
+    _, start, wait, _ = shard_postgres_steps()
+    job_env = shard_job()["env"]
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    docker = stubs / "docker"
+    docker.write_text("#!/bin/bash\nset -eu\n" + docker_script, encoding="utf-8")
+    docker.chmod(0o755)
+    settings = {key: value for key, value in job_env.items() if key.startswith("CI_POSTGRES_")}
+    env = {**os.environ, **settings, **start["env"], "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_ENV": str(tmp_path / "env")}
+    return start["run"], wait["run"], env
+
+
+@pytest.mark.parametrize("run_status", [0, 1])
+def test_shard_postgres_starts_in_the_background_and_is_ready_before_the_tests(tmp_path, run_status):
+    release = tmp_path / "release-start"
+    os.mkfifo(release)
+    start, wait, env = shard_postgres_harness(tmp_path, f"""
+case "$1" in
+  image) exit 0 ;;
+  run) printf '%s\\n' "$@" > "$RUNNER_TEMP/run-args"
+       read -r release < "$RUNNER_TEMP/release-start"
+       [ {run_status} = 0 ] || {{ echo 'synthetic pull failure' >&2; exit 1; }}; echo synthetic-container ;;
+  port) test "$2 $3" = 'synthetic-container 5432/tcp' && echo 127.0.0.1:54321 ;;
+  exec) test -f "$RUNNER_TEMP/probed" && exit 0; touch "$RUNNER_TEMP/probed"; exit 1 ;;
+  *) exit 2 ;;
+esac
+""")
+    with os.fdopen(os.open(release, os.O_RDWR), "w") as signal:
+        subprocess.run(["bash", "-e", "-c", start], env=env, check=True, timeout=10)
+        assert not (tmp_path / "ci-postgres/status").exists()
+        signal.write("start\n")
+        signal.flush()
+        result = subprocess.run(["bash", "-e", "-c", wait], env=env, capture_output=True, text=True, timeout=30)
+    args = (tmp_path / "run-args").read_text().splitlines()
+    assert args[:4] == ["run", "--detach", "--name", env["CI_POSTGRES_NAME"]] and args[-1] == env["CI_POSTGRES_IMAGE"]
+    assert "--pull=never" in args
+    assert args[args.index("--label") + 1] == env["CI_POSTGRES_LABEL"]
+    assert "127.0.0.1::5432/tcp" in args
+    if run_status:
+        assert result.returncode == 1
+        assert "synthetic pull failure" in result.stdout
+        assert "::error::Disposable shard PostgreSQL failed to become ready" in result.stdout
+        assert not (tmp_path / "env").exists()
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        credentials = f"{env['POSTGRES_USER']}:{env['POSTGRES_PASSWORD']}"
+        assert (tmp_path / "env").read_text().splitlines() == [
+            "CI_POSTGRES_CONTAINER=synthetic-container",
+            f"TEST_POSTGRES_URL=postgresql+psycopg://{credentials}@127.0.0.1:54321/{env['POSTGRES_DB']}",
+        ]
+
+
+@pytest.mark.parametrize("failure, expected_status", [("bundle", "0"), ("readiness", "137")])
+def test_shard_postgres_cleanup_waits_for_startup_to_settle(tmp_path, failure, expected_status):
+    steps = {step.get("name"): step for step in shard_job()["steps"]}
+    release = tmp_path / "release-pull"
+    os.mkfifo(release)
+    os.mkfifo(tmp_path / "pull-started")
+    start, wait, env = shard_postgres_harness(tmp_path, """
+case "$1" in
+  image) [ "$FAILURE" != bundle ] ;;
+  pull) printf 'pull\\n' > "$RUNNER_TEMP/pull-started"
+        read -r release < "$RUNNER_TEMP/release-pull" ;;
+  run) touch "$RUNNER_TEMP/container"; echo synthetic-container ;;
+  port) echo 127.0.0.1:54321 ;;
+  exec) if [ "$FAILURE" = readiness ]; then
+          kill -ALRM "$(cat "$RUNNER_TEMP/startup-timer")"
+          read -r never < "$RUNNER_TEMP/release-pull"
+        fi ;;
+  container) test -f "$RUNNER_TEMP/container" && echo synthetic-container ;;
+  rm) cat "$RUNNER_TEMP/ci-postgres/status" > "$RUNNER_TEMP/status-at-removal"
+      printf '%s\\n' "$@" > "$RUNNER_TEMP/remove-args"
+      rm "$RUNNER_TEMP/container" ;;
+  *) exit 2 ;;
+esac
+""")
+    # Trigger the real startup timer from pg_isready. For a cold pull, let the join step release it.
+    env.update(FAILURE=failure, REAL_TIMEOUT=shutil.which("timeout"))
+    timeout = tmp_path / "bin/timeout"
+    timeout.write_text("""#!/bin/bash
+set -eu
+if [ "$2" = "${CI_POSTGRES_STARTUP_SECONDS}s" ]; then
+  echo "$$" > "$RUNNER_TEMP/startup-timer"
+elif [ "$3" = bash ] && [ "$FAILURE" = bundle ]; then
+  printf 'start\\n' > "$RUNNER_TEMP/release-pull"
+fi
+exec "$REAL_TIMEOUT" "$@"
+""", encoding="utf-8")
+    timeout.chmod(0o755)
+    with os.fdopen(os.open(release, os.O_RDWR), "r"):
+        subprocess.run(["bash", "-e", "-c", start], env=env, check=True, timeout=5)
+        if failure == "bundle":
+            subprocess.run(["bash", "-c", 'read -r started < "$RUNNER_TEMP/pull-started"'], env=env,
+                           check=True, timeout=5)
+            (tmp_path / "ci-core-bundle.status").write_text("1\n", encoding="utf-8")
+            (tmp_path / "ci-core-bundle.log").write_text("synthetic corrupt bundle\n", encoding="utf-8")
+            failed_step = steps["Use the prebuilt core CI bundle"]["run"]
+        else:
+            failed_step = wait
+        result = subprocess.run(["bash", "-e", "-c", failed_step], env=env, capture_output=True, text=True, timeout=5)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert not (tmp_path / "env").exists()
+        assert (tmp_path / "ci-postgres/status").exists() == (failure == "readiness")
+        cleanup = steps["Remove the disposable shard database"]["run"]
+        result = subprocess.run(["bash", "-e", "-c", cleanup], env=env, capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0 and result.stdout == "", result.stdout + result.stderr
+    assert (tmp_path / "status-at-removal").read_text() == f"{expected_status}\n"
+    assert (tmp_path / "remove-args").read_text().splitlines() == ["rm", "--force", "--volumes", "synthetic-container"]
+    assert not (tmp_path / "container").exists()
+
+
+def run_shard_postgres_late_creation(tmp_path, register_at_lookup):
+    release = tmp_path / "blocked-client"
+    os.mkfifo(release)
+    start, wait, env = shard_postgres_harness(tmp_path, """
+case "$1" in
+  image) exit 0 ;;
+  run) printf '%s\\n' "$@" > "$RUNNER_TEMP/pending-create"
+       kill -ALRM "$(cat "$RUNNER_TEMP/startup-timer")"
+       read -r never < "$RUNNER_TEMP/blocked-client" ;;
+  container)
+    printf '%s\\n' "$@" > "$RUNNER_TEMP/list-args"
+    lookup=$(cat "$RUNNER_TEMP/lookup-count")
+    lookup=$((lookup + 1))
+    printf '%s\\n' "$lookup" > "$RUNNER_TEMP/lookup-count"
+    if [ "$lookup" = "$REGISTER_AT_LOOKUP" ] && [ -f "$RUNNER_TEMP/pending-create" ]; then
+      [ "$(cat "$RUNNER_TEMP/ci-postgres/status")" = 137 ]
+      # This lookup saw no container. The engine completes the pending create afterwards.
+      mv "$RUNNER_TEMP/pending-create" "$RUNNER_TEMP/late-container"
+    elif [ -f "$RUNNER_TEMP/late-container" ]; then
+      echo synthetic-container
+    fi ;;
+  rm) printf '%s\\n' "$@" > "$RUNNER_TEMP/remove-args"
+      rm "$RUNNER_TEMP/late-container" 2>/dev/null ;;
+  *) exit 2 ;;
+esac
+""")
+    (tmp_path / "lookup-count").write_text("0\n", encoding="utf-8")
+    env["REGISTER_AT_LOOKUP"] = str(register_at_lookup)
+    env["REAL_TIMEOUT"] = shutil.which("timeout")
+    timeout = tmp_path / "bin/timeout"
+    timeout.write_text("""#!/bin/bash
+if [ "$2" = "${CI_POSTGRES_STARTUP_SECONDS}s" ]; then
+  echo "$$" > "$RUNNER_TEMP/startup-timer"
+fi
+exec "$REAL_TIMEOUT" "$@"
+""", encoding="utf-8")
+    timeout.chmod(0o755)
+    # The stand-in advances on lookups, so cleanup's retry delay need not elapse in this test.
+    sleep = tmp_path / "bin/sleep"
+    env["REAL_SLEEP"] = shutil.which("sleep")
+    sleep.write_text('#!/bin/sh\n[ "$1" = 2 ] || exec "$REAL_SLEEP" "$@"\n', encoding="utf-8")
+    sleep.chmod(0o755)
+    with os.fdopen(os.open(release, os.O_RDWR), "r"):
+        subprocess.run(["bash", "-e", "-c", start], env=env, check=True, timeout=5)
+        result = subprocess.run(["bash", "-e", "-c", wait], env=env, capture_output=True, text=True, timeout=5)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert not (tmp_path / "env").exists()
+        cleanup = shard_job()["steps"][-1]["run"]
+        result = subprocess.run(["bash", "-e", "-c", cleanup], env=env, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stdout + result.stderr
+    args = (tmp_path / "list-args").read_text().splitlines()
+    assert f"name=^/{env['CI_POSTGRES_NAME']}$" in args and f"label={env['CI_POSTGRES_LABEL']}" in args
+    return result.stdout
+
+
+def test_shard_postgres_cleanup_removes_a_container_registered_after_the_client_times_out(tmp_path):
+    assert run_shard_postgres_late_creation(tmp_path, register_at_lookup=1) == ""
+    assert not (tmp_path / "late-container").exists(), "the engine registered a container after the first cleanup lookup"
+    assert (tmp_path / "remove-args").read_text().splitlines() == ["rm", "--force", "--volumes", "synthetic-container"]
+
+
+def test_shard_postgres_cleanup_warns_when_creation_outlasts_the_final_lookup(tmp_path):
+    output = run_shard_postgres_late_creation(tmp_path, register_at_lookup=5)
+    assert (tmp_path / "lookup-count").read_text().strip() == "5"
+    assert (tmp_path / "late-container").exists() and not (tmp_path / "remove-args").exists()
+    assert "::warning::Disposable shard PostgreSQL cleanup remains unresolved" in output
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_the_core_bundle_unpacks_in_the_background_and_is_checked_before_first_use(tmp_path, corrupt):
+    steps = shard_job()["steps"]
+    names = [step.get("name") for step in steps]
+    restore = steps[names.index("Restore the prebuilt core CI bundle")]
+    unpack = steps[names.index("Unpack the prebuilt core CI bundle in the background")]
+    use = steps[names.index("Use the prebuilt core CI bundle")]
+    hit = "steps.core-bundle-cache.outputs.cache-hit == 'true'"
+    assert restore["id"] == "core-bundle-cache" and unpack["if"] == use["if"] == hit
+    # Steps between the unpack and its use keep the runner's own Python: the bundle joins PATH only once it is whole.
+    assert "GITHUB_PATH" not in unpack["run"] and "GITHUB_ENV" not in unpack["run"]
+    assert names.index(unpack["name"]) < names.index("Bind the census revision to the triggering event")
+    assert names.index("Install hash-locked dependencies") < names.index(use["name"])
+    assert names.index(use["name"]) < names.index("Build web inputs on the shard")
+
+    runner = tmp_path / "runner"
+    runner.mkdir()
+    bundle = tmp_path / "bundle-source/shiftez-ci-core"
+    for tool in ("public-ci-venv/bin/python3", "node/bin/node"):
+        (bundle / tool).parent.mkdir(parents=True)
+        (bundle / tool).write_text("#!/bin/sh\n", encoding="utf-8")
+        (bundle / tool).chmod(0o755)
+    (bundle / "node_modules").mkdir()
+    # Hosted runners ship zstd (actions/runner-images Ubuntu 24.04 readme); test containers may not. GNU tar runs
+    # the zstd program from PATH, so a stand-in keeps this test about the workflow logic: it passes a valid bundle
+    # through and refuses a corrupt one the way zstd does.
+    assert 'tar --zstd -xf "$RUNNER_TEMP/ci-core-bundle.tar.zst" -C /tmp' in unpack["run"]
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    refusal = "echo 'zstd: /*stdin*\\: unsupported format' >&2; exit 1"
+    (stubs / "zstd").write_text(f"#!/bin/sh\n{refusal if corrupt else 'exec cat'}\n", encoding="utf-8")
+    (stubs / "zstd").chmod(0o755)
+    archive = runner / "ci-core-bundle.tar.zst"
+    if corrupt:
+        archive.write_bytes(b"not a bundle")
+    else:
+        with tarfile.open(archive, "w") as bundle_tar:
+            bundle_tar.add(bundle, arcname=bundle.name)
+    # The workflow unpacks under /tmp; this harness uses its own folder.
+    root = tmp_path / "unpacked"
+    root.mkdir()
+    candidate = tmp_path / "candidate"
+    candidate.mkdir()
+    env = {**os.environ, "RUNNER_TEMP": str(runner), "GITHUB_PATH": str(tmp_path / "path"),
+           "GITHUB_ENV": str(tmp_path / "env"), "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}"}
+    for step, cwd in ((unpack, tmp_path), (use, candidate)):
+        script = step["run"].replace("-C /tmp", f"-C {root}").replace("bundle=/tmp/", f"bundle={root}/")
+        result = subprocess.run(["bash", "-e", "-c", script], cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
+    unpacked = root / "shiftez-ci-core"
+    if corrupt:
+        assert result.returncode == 1
+        assert "unsupported format" in result.stdout
+        assert not (tmp_path / "path").exists() and not (candidate / "node_modules").exists()
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (tmp_path / "path").read_text().splitlines() == [f"{unpacked}/public-ci-venv/bin", f"{unpacked}/node/bin"]
+        assert (tmp_path / "env").read_text().splitlines() == [
+            f"CI_PYTHON_TEMP={unpacked}", f"PLAYWRIGHT_BROWSERS_PATH={runner}/public-ci-playwright"]
+        assert (candidate / "node_modules").resolve() == (unpacked / "node_modules").resolve()
 
 
 @pytest.mark.parametrize("cleanup_status", [0, 124])
@@ -778,14 +1222,124 @@ def test_shard_postgres_cleanup_is_bounded_and_preserves_the_result(tmp_path, mo
     assert cleanup["if"] == "always() && steps.postgres.outcome != '' && steps.postgres.outcome != 'skipped'"
     assert steps[-2]["name"] == "Retry the evidence upload once"
 
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setenv("CI_POSTGRES_NAME", job["env"]["CI_POSTGRES_NAME"])
+    monkeypatch.setenv("CI_POSTGRES_SUPERVISOR", job["env"]["CI_POSTGRES_SUPERVISOR"])
     result = run_with_timeout_status(cleanup["run"], cleanup_status, tmp_path, monkeypatch)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines()[:6] == [
-        "--kill-after=2s", "15s", "docker", "rm", "--force", "--volumes",
-    ]
-    assert result.stdout.splitlines()[6] == job["env"]["CI_POSTGRES_NAME"]
+    assert result.stdout.splitlines()[:5] == ["--kill-after=2s", "15s", "bash", "-eu", "-c"]
     assert ("::warning::" in result.stdout) == (cleanup_status != 0)
+
+
+def stalled_postgres_client(tmp_path, operation, timer):
+    start, wait, env = shard_postgres_harness(tmp_path, """
+if [ "$1" = "$STALL_OPERATION" ]; then
+  exec "$TEST_PYTHON" -I "$RUNNER_TEMP/stalled-client.py"
+fi
+case "$1" in
+  image) test "$STALL_OPERATION" != pull ;;
+  run|container) echo synthetic-container ;;
+  port) echo 127.0.0.1:54321 ;;
+  *) exit 2 ;;
+esac
+""")
+    env.update(STALL_OPERATION=operation, TEST_PYTHON=sys.executable, REAL_TIMEOUT=shutil.which("timeout"),
+               STALL_TIMER=timer)
+    timeout = tmp_path / "bin/timeout"
+    timeout.write_text("""#!/bin/bash
+if [ "$1" = --kill-after=2s ] && [ "$2" = "$STALL_TIMER" ]; then
+  echo "$$" > "$RUNNER_TEMP/client-timer"
+fi
+exec "$REAL_TIMEOUT" "$@"
+""", encoding="utf-8")
+    timeout.chmod(0o755)
+    (tmp_path / "stalled-client.py").write_text("""import os
+from pathlib import Path
+import signal
+
+root = Path(os.environ["RUNNER_TEMP"])
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+(root / "client-pid").write_text(str(os.getpid()))
+os.kill(int((root / "client-timer").read_text()), signal.SIGALRM)
+while True:
+    signal.pause()
+""", encoding="utf-8")
+    return start, wait, env
+
+
+def process_exited(target_pid: int) -> bool:
+    if hasattr(os, "pidfd_open"):
+        try:
+            fd = os.pidfd_open(target_pid)
+        except ProcessLookupError:
+            return True
+        try:
+            return bool(select.select([fd], [], [], 0)[0])
+        finally:
+            os.close(fd)
+    if Path("/proc").is_dir():
+        try:
+            stat = Path(f"/proc/{target_pid}/stat").read_text(encoding="utf-8")
+        except (FileNotFoundError, ProcessLookupError):
+            return True
+        state = stat.rsplit(") ", 1)[1].split(" ", 1)[0]
+        return state in {"Z", "X", "x"}
+    try:
+        os.kill(target_pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+def test_process_exited_falls_back_when_pidfd_open_is_absent(monkeypatch):
+    monkeypatch.delattr(os, "pidfd_open", raising=False)
+    with subprocess.Popen([sys.executable, "-c", "import signal; signal.pause()"]) as proc:
+        try:
+            assert not process_exited(proc.pid)
+        finally:
+            proc.kill()
+            proc.wait(timeout=5)
+    assert process_exited(proc.pid)
+
+
+@pytest.mark.parametrize("operation", ["pull", "run", "exec"])
+def test_shard_postgres_startup_kills_a_stalled_client(tmp_path, operation):
+    timer = shard_job()["env"]["CI_POSTGRES_STARTUP_SECONDS"] + "s"
+    start, wait, env = stalled_postgres_client(tmp_path, operation, timer)
+    pid = tmp_path / "client-pid"
+    try:
+        subprocess.run(["bash", "-e", "-c", start], env=env, check=True, timeout=5)
+        result = subprocess.run(["bash", "-e", "-c", wait], env=env, capture_output=True, text=True, timeout=5)
+        assert result.returncode == 1 and "failed to become ready" in result.stdout
+        assert (tmp_path / "ci-postgres/status").read_text().strip() != "0"
+        # Startup redirects both streams. pidfd_open or /proc/<pid>/stat also detects exit before reaping an orphan.
+        assert process_exited(int(pid.read_text())), f"{operation} client survived the startup deadline"
+    except BaseException:
+        if pid.exists():
+            with suppress(ProcessLookupError):
+                os.kill(int(pid.read_text()), signal.SIGKILL)
+        raise
+
+
+@pytest.mark.parametrize("operation", ["container", "rm"])
+def test_shard_postgres_cleanup_kills_a_stalled_client(tmp_path, operation):
+    _, _, env = stalled_postgres_client(tmp_path, operation, "15s")
+    cleanup = shard_job()["steps"][-1]["run"]
+    with subprocess.Popen(["bash", "-e", "-c", cleanup], env=env, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pid = tmp_path / "client-pid"
+            if pid.is_file():
+                with suppress(ProcessLookupError):
+                    os.kill(int(pid.read_text()), signal.SIGKILL)
+            process.kill()
+            process.communicate()
+            raise AssertionError("Cleanup left the stalled client holding its output streams") from None
+    assert (tmp_path / "client-pid").is_file(), stderr
+    assert process.returncode == 0, stderr
+    assert "::warning::Disposable shard PostgreSQL cleanup remains unresolved" in stdout
 
 
 def test_pull_request_checks_run_the_pipeline_tests_as_a_merge_group():
@@ -802,13 +1356,133 @@ def test_pull_request_checks_run_the_pipeline_tests_as_a_merge_group():
         assert module in pattern.split("|")
 
 
-def test_an_identical_pr_census_base_reuses_the_verified_checkout():
-    workflow = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
-    steps = workflow["jobs"]["tests"]["steps"]
-    checkout = next(step for step in steps if step.get("with", {}).get("path") == ".base-census")
-    reuse = next(step for step in steps if step.get("name") == "Reuse the verified commit for the PR base census")
-    assert "inputs.census_base_sha != inputs.trusted_sha" in checkout["if"]
-    assert "inputs.census_base_sha == inputs.trusted_sha" in reuse["if"]
-    assert "github.event_name == 'pull_request'" in reuse["if"]
-    assert 'test "$(git rev-parse HEAD)" = "$CENSUS_BASE_SHA"' in reuse["run"]
-    assert 'git worktree add --detach "$CENSUS_BASE_DIR" "$CENSUS_BASE_SHA"' in reuse["run"]
+def test_the_shard_clones_the_repository_once_with_the_protected_checkout_settings():
+    steps = shard_job()["steps"]
+    checkouts = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
+    # The protected default-branch clone and its bootstrap replacement share one path; every other revision is a worktree.
+    assert [step.get("if") for step in checkouts] == [None, "steps.bootstrap.outputs.bootstrap == 'true'"]
+    for checkout in checkouts:
+        assert checkout["with"]["path"] == ".trusted-controls"
+        assert {key: checkout["with"][key] for key in ("fetch-depth", "persist-credentials", "submodules", "lfs")} == {
+            "fetch-depth": "0", "persist-credentials": "false", "submodules": "false", "lfs": "false"}
+    names = [step.get("name") for step in steps]
+    pin = names.index("Pin the protected Checks controls")
+    for name, bound in (("Add the candidate from the protected clone", "Bind the candidate to the triggering event"),
+                        ("Add the census revision from the protected clone", "Bind the census revision to the triggering event")):
+        assert pin < names.index(bound) < names.index(name)
+
+
+def git_fixture(tmp_path):
+    env = {**os.environ, "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "Synthetic",
+           "GIT_AUTHOR_EMAIL": "synthetic@example.invalid", "GIT_COMMITTER_NAME": "Synthetic",
+           "GIT_COMMITTER_EMAIL": "synthetic@example.invalid"}
+
+    def git(*args, cwd):
+        return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git("init", "-q", "-b", "main", cwd=origin)
+    git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=origin)
+    transport = origin / ".github/scripts/ci_artifacts.py"
+    transport.parent.mkdir(parents=True)
+    commits = []
+    for version in ("base", "head"):
+        transport.write_text(f"print('{version}')\n", encoding="utf-8")
+        git("add", "-A", cwd=origin)
+        git("commit", "-q", "-m", version, cwd=origin)
+        commits.append(git("rev-parse", "HEAD", cwd=origin))
+    # A pull request merge commit lies outside every branch the protected clone fetched.
+    transport.write_text("print('merge')\n", encoding="utf-8")
+    git("add", "-A", cwd=origin)
+    tree = git("write-tree", cwd=origin)
+    merge = git("commit-tree", tree, "-p", commits[1], "-m", "merge", cwd=origin)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    git("clone", "-q", "--no-hardlinks", str(origin), ".trusted-controls", cwd=workspace)
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    (stubs / "sleep").write_text("#!/bin/sh\n", encoding="utf-8")
+    (stubs / "sleep").chmod(0o755)
+    env.update({"GITHUB_WORKSPACE": str(workspace), "CI_FETCH_REVISION": shard_job()["env"]["CI_FETCH_REVISION"],
+                "CENSUS_BASE_DIR": str(workspace / ".base-census"), "GITHUB_SHA": commits[1],
+                "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}"})
+    return workspace, env, git, commits, merge
+
+
+def run_shard_step(name, workspace, env):
+    step = next(step for step in shard_job()["steps"] if step.get("name") == name)
+    assert step["working-directory"] == "."
+    return subprocess.run(["bash", "-e", "-c", step["run"]], cwd=workspace, env=env, capture_output=True, text=True,
+                          timeout=60)
+
+
+@pytest.mark.parametrize("census_kind", ["base", "head", "merge", "measurement"])
+def test_shard_revisions_are_exact_worktrees_of_the_protected_clone(tmp_path, census_kind):
+    workspace, env, git, (base, head), merge = git_fixture(tmp_path)
+    census = {"base": base, "head": head, "merge": merge, "measurement": ""}[census_kind]
+    env.update({"CANDIDATE": merge, "CENSUS": census, "WORKFLOW_SHA": merge})
+    for name in ("Add the candidate from the protected clone", "Add the census revision from the protected clone",
+                 "Load artifact transport from the workflow commit"):
+        result = run_shard_step(name, workspace, env)
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert git("rev-parse", "HEAD", cwd=workspace / "candidate") == merge
+    assert git("status", "--porcelain", cwd=workspace / "candidate") == ""
+    # A root measurement has no census base and keeps the event commit.
+    assert git("rev-parse", "HEAD", cwd=workspace / ".base-census") == (census or head)
+    assert (workspace / ".artifact-transport/.github/scripts/ci_artifacts.py").read_text() == "print('merge')\n"
+    assert sorted(path.name for path in (workspace / ".artifact-transport").rglob("*") if path.is_file()) == [
+        "ci_artifacts.py"]
+
+
+def test_an_identical_pr_census_base_reuses_the_verified_checkout(tmp_path):
+    workspace, env, git, (base, head), _ = git_fixture(tmp_path)
+    clone = workspace / ".trusted-controls"
+    git("switch", "-q", "--detach", base, cwd=clone)
+    # Without a reachable origin, any fetch fails: the verified clone alone must provide the census base.
+    git("remote", "set-url", "origin", str(tmp_path / "missing-origin"), cwd=clone)
+    env["CENSUS"] = git("rev-parse", "HEAD", cwd=clone)
+    result = run_shard_step("Add the census revision from the protected clone", workspace, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert git("rev-parse", "HEAD", cwd=workspace / ".base-census") == base
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=workspace / ".base-census")
+    assert Path(common).resolve() == (clone / ".git").resolve()
+
+
+@pytest.mark.parametrize("revision, message", [
+    ("HEAD", "Revision is not a full commit SHA"),
+    ("main", "Revision is not a full commit SHA"),
+    ("f" * 40, "Revision fetch failed in 3 attempts"),
+])
+def test_shard_revisions_refuse_names_and_unknown_commits(tmp_path, revision, message):
+    workspace, env, git, _, _ = git_fixture(tmp_path)
+    env["CANDIDATE"] = revision
+    result = run_shard_step("Add the candidate from the protected clone", workspace, env)
+    assert result.returncode != 0
+    assert message in result.stdout
+    assert not (workspace / "candidate").exists()
+
+
+def test_impact_coverage_keeps_the_default_coverage_core(tmp_path):
+    # Measured 2026-12-08 with coverage 7.13.3 and Python 3.13.5: COVERAGE_CORE=sysmon records a line shared by several
+    # tests only under the first test's context, with no warning, so impact selection would miss the later tests.
+    for path in [*(ROOT / ".github/workflows").glob("*.yml"), ROOT / "pyproject.toml"]:
+        assert "COVERAGE_CORE" not in path.read_text(encoding="utf-8"), path
+    assert "core" not in tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["coverage"]["run"]
+    (tmp_path / "shared.py").write_text("def shared(value):\n    return value + 1\n", encoding="utf-8")
+    (tmp_path / "test_shared.py").write_text(
+        "import shared\n\ndef test_first():\n    assert shared.shared(1) == 2\n\n"
+        "def test_second():\n    assert shared.shared(2) == 3\n", encoding="utf-8")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    env = {**os.environ, "COVERAGE_FILE": str(tmp_path / "coverage"), "PYTHONPATH": str(tmp_path)}
+    env.pop("PYTEST_ADDOPTS", None)
+    env.pop("PYTEST_PLUGINS", None)
+    # The same capture flags as trusted_ci.py impact recording.
+    subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", "-n", "0", "--cov=shared",
+                    "--cov-context=test", "--cov-report=", "test_shared.py"],
+                   cwd=tmp_path, env=env, check=True, capture_output=True, timeout=120)
+    from coverage import CoverageData
+    data = CoverageData(basename=str(tmp_path / "coverage"))
+    data.read()
+    measured, = [name for name in data.measured_files() if name.endswith("shared.py")]
+    assert sorted(data.contexts_by_lineno(measured)[2]) == ["test_shared.py::test_first|run", "test_shared.py::test_second|run"]

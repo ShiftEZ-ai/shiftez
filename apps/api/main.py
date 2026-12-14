@@ -2412,8 +2412,13 @@ def create_app(settings: Settings | None = None, engine=None):
             draft_ids = [r.id for r in rows if r.status == 'draft']
             from .services.planning import delete_draft_refused_clause
             delete_refused_ids = set(db.scalars(select(m.Workspace.id).where(
+                m.Workspace.department_id == actor.department_id,
                 m.Workspace.id.in_(draft_ids),
-                delete_draft_refused_clause(m.Workspace.id)))) if draft_ids else set()
+                delete_draft_refused_clause(
+                    m.Workspace.id,
+                    archived=m.Workspace.archived_at.is_not(None),
+                    department_id=m.Workspace.department_id,
+                )))) if draft_ids else set()
             forks = {row.workspace_id: row for row in db.scalars(select(m.WorkspaceForkBase).options(load_only(
                 m.WorkspaceForkBase.id, m.WorkspaceForkBase.workspace_id, m.WorkspaceForkBase.source_workspace_id,
                 m.WorkspaceForkBase.source_revision, m.WorkspaceForkBase.source_content_revision)).where(

@@ -151,7 +151,8 @@ def presentation(context, check, evidence, shift_ids, person_ids, template, *, l
             amount = fact['need'] - fact['have']
             text = (FIX_LIST_WORDS['one_missing'].format(ordinal=ordinal(fact['have'] + 1), who=fact['who_label'])
                     if amount == 1 else FIX_LIST_WORDS['many_missing'].format(count=amount, who=many[fact['who_label']]))
-            sentence = template['missing'].format(where=where['label'], missing=text)
+            sentence = template['missing'].format(
+                where=where['label'], need='needs' if len(shift_ids) == 1 else 'need', missing=text)
         diagnoses = {(row.get('cause') or {}).get('code') for row in evidence}
         if where and diagnoses <= {'no_eligible_people', 'empty_population'} and template.get('eligibility'):
             sentence = template['eligibility'].format(who_label=fact['who_label'], where=where['label'])

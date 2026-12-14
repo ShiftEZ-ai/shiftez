@@ -3,7 +3,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 from .conftest import TEST_PASSWORD
-from .test_browser import route_fetch, browser, live_server, sign_in, navigate, pick_view  # noqa: F401
+from .test_browser import route_fetch, wait_held, browser, live_server, sign_in, navigate, pick_view  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -93,11 +93,7 @@ def test_a_prior_accounts_delayed_api_reply_is_discarded(browser, live_server, h
           window.importBundle('api.js').then(api => api.get('/api/catalogues'))
             .then(() => window.delayedReply = 'accepted', e => window.delayedReply = e.code);
         }""")
-        # Polled, not a fixed wait: on a loaded runner the request can take longer than any fixed pause to be held.
-        for _ in range(200):
-            if held:
-                break
-            page.wait_for_timeout(50)
+        wait_held(page, held, seconds=10)
         assert len(held) == 1
         switch_account(page, "staff")
         route, response = held[0]

@@ -82,10 +82,10 @@ def test_operations_follows_the_worker_only_while_it_has_work(browser, live_serv
         with page.expect_request_finished(ops):
             page.clock.run_for(25_000)
         expect(page.locator("#main")).to_have_attribute("data-loaded-view", "system")
-        page.wait_for_timeout(500)  # let that redraw settle before counting
+        expect(page.locator("#main")).to_contain_text("Nothing waiting")
         idle = len(reads)
         page.clock.run_for(65_000)
-        page.wait_for_timeout(500)
+        page.clock.run_for(500)
         assert len(reads) == idle
     finally:
         context.close()

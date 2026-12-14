@@ -12,24 +12,16 @@ from pathlib import Path
 
 ALLOWED = {
     "test_browser.py": 3,  # live_server's readiness poll; PW_API_DELAY_MS (opt-in load simulation); a 70 ms settle per surface
-    "test_browser_fairness_dashboard.py": 2,
-    "test_browser_improvements.py": 2,
-    "test_browser_operations.py": 2,
-    "test_browser_operator_footer.py": 1,
     "test_browser_planner.py": 2,  # SI-01: "past the help delay, still no help card" (nothing happens)
     "test_browser_planner_phone.py": 2,
     "test_browser_qa_staff.py": 4,  # "a later check with nothing changed does not redraw" needs a full poll interval
-    "test_browser_redesign.py": 1,
     "test_browser_recurring_sessions.py": 2,  # a Python-side poll of the API until saved; a deliberately slow check (held route) under test
     "test_browser_catalogue_hydration.py": 2,  # "the page/dialog stays on its skeleton while the lists are held" (nothing happens)
     "test_browser_qa_rules_rc12.py": 1,  # polls the worker queue from Python until the panel has queued the behaviour check
-    "test_browser_reference.py": 1,
     "test_browser_requests.py": 1,  # a held bulk record must outlast an unclaimed change's 1.2 s Undo message
-    "test_browser_release.py": 2,
+    "test_browser_release.py": 1,  # negative check: People view fires no forbidden availability fetch after mount
     "test_browser_rules_in_planner.py": 3,
     "test_browser_uiux_polling.py": 4,  # asserts what does NOT happen during a poll
-    "test_browser_uiux_sessions.py": 1,
-    "test_browser_uiux_today.py": 2,
 }
 FIXED_WAIT = re.compile(r"wait_for_timeout\(|\bsleep\(")
 

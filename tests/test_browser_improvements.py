@@ -9,7 +9,7 @@ from apps.api.db import transaction
 from .governance_support import identity
 from .test_browser_cp_sat import _joins, _check_after_apply
 from .test_events import event_type
-from .test_browser import auto_setup, auto_result, route_fetch, wait_held, wait_run_created, browser, live_server, sign_in, navigate, open_scheduling, open_rota, planner_tool  # noqa: F401
+from .test_browser import auto_setup, auto_result, holding, route_fetch, wait_held, wait_run_created, browser, live_server, sign_in, navigate, open_scheduling, open_rota, planner_tool  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -932,7 +932,7 @@ def test_nothing_is_cut_off_on_a_phone(browser, live_server, h, role):
         cut = {}
         for view in pages:
             navigate(page, view)
-            page.wait_for_timeout(500)
+            page.evaluate('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
             found = page.evaluate(PHONE_CUT_OFF)
             if found:
                 cut[view] = found
@@ -947,9 +947,15 @@ def test_leaving_the_planner_quickly_keeps_the_new_pages_top_bar(browser, live_s
     try:
         page.set_viewport_size({'width': 390, 'height': 844})
         # Straight to the planner and away again before its data arrives.
-        page.evaluate("location.hash='planner'; setTimeout(() => location.hash = 'overview', 0)")
-        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'home')
-        page.wait_for_timeout(1500)
+        with holding(page) as held:
+            held.hold('**/api/table-views*')
+            page.evaluate("location.hash='planner'")
+            wait_held(page, held['**/api/table-views*'])
+            page.evaluate("location.hash='overview'")
+            expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'home')
+            with page.expect_request_finished(lambda r: '/api/table-views' in r.url):
+                held.release('**/api/table-views*')
+        page.evaluate('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
         expect(page.locator('.topbar .planner-bar')).to_have_count(0)
         expect(page.locator('.topbar h1')).to_contain_text('Good')
     finally:

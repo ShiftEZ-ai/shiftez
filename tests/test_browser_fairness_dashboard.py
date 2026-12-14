@@ -261,13 +261,15 @@ def test_custom_dates_reload_once_they_rest(browser, live_server, h):
     try:
         october(page)
         expect(page.locator('.fx-page[data-ready=true]')).to_have_count(1)
+        page.clock.install()
         reads = []
         page.on('request', lambda r: '/api/fairness/goals' in r.url and reads.append(r.url))
         until = page.get_by_label('Until (included)', exact=True)
         until.select_text()
         page.keyboard.type('31/10/2028')  # quick keystrokes, each an input
+        with page.expect_request_finished(lambda r: '/api/fairness/goals' in r.url):
+            page.clock.run_for(1000)
         expect(page.locator('.fx-page[data-ready=true]')).to_have_count(1)
-        page.wait_for_timeout(1000)
         assert len(reads) == 1, reads
         expect(until).to_be_focused()
         assert 'ends_on=2028-11-01' in reads[0], reads
@@ -275,7 +277,8 @@ def test_custom_dates_reload_once_they_rest(browser, live_server, h):
         # Leaving the field applies at once.
         until.select_text()
         page.keyboard.type('31/10/2029')
-        page.get_by_label('Measure', exact=True).focus()
+        with page.expect_request_finished(lambda r: '/api/fairness/goals' in r.url):
+            page.get_by_label('Measure', exact=True).focus()
         expect(page.locator('.fx-page[data-ready=true]')).to_have_count(1)
         expect(until).to_have_value('Wed 31 Oct 2029')
         assert len(reads) == 2 and 'ends_on=2029-11-01' in reads[1], reads
@@ -528,7 +531,8 @@ def test_compare_drafts_shows_parts_goals_and_people(browser, live_server, h):
         # Every column, the change included, shows without scrolling the tables sideways.
         assert compare.locator('.table-scroll').evaluate_all('ts => ts.every(t => t.scrollWidth <= t.clientWidth + 1)')
         page.set_viewport_size({'width': 390, 'height': 844})  # phone: nothing wider than the sheet (tables scroll inside)
-        page.wait_for_timeout(100)
+        page.wait_for_function('() => window.innerWidth === 390')
+        page.evaluate('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
         assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1'), 'compare overflows at 390px'
     finally:
         context.close()

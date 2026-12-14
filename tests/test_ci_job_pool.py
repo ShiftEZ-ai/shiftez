@@ -24,12 +24,25 @@ def test_every_workflow_fits_the_job_pool():
 
 def test_a_limit_is_a_number_or_one_value_for_a_named_event_and_another_for_the_rest():
     choice = "${{ github.event_name == 'pull_request' && 3 || 26 }}"
+    default_pr = ("${{ github.event_name == 'pull_request' && "
+                  "github.base_ref == github.event.repository.default_branch && 3 || 26 }}")
     assert job_pool.parallel_limit(None, "push") is None
     assert job_pool.parallel_limit("12", "push") == 12
     assert job_pool.parallel_limit(choice, "pull_request") == 3
     assert job_pool.parallel_limit(choice, "schedule") == 26
     assert job_pool.parallel_limit(choice, None) == 26
-    for unbounded in ("${{ fromJSON(needs.checks.outputs.width) }}", "${{ inputs.width }}", "0"):
+    assert job_pool.parallel_limit(default_pr, "pull_request", default_branch=True) == 3
+    assert job_pool.parallel_limit(default_pr, "pull_request", default_branch=False) == 26
+    assert job_pool.parallel_limit(default_pr, "pull_request") == 26
+    assert job_pool.parallel_limit(default_pr, "push") == 26
+    assert job_pool.parallel_limit(default_pr, "schedule") == 26
+    assert job_pool.parallel_limit(default_pr, None) == 26
+    for unbounded in (
+        "${{ fromJSON(needs.checks.outputs.width) }}",
+        "${{ inputs.width }}",
+        "0",
+        "${{ github.event_name == 'push' && github.base_ref == github.event.repository.default_branch && 3 || 26 }}",
+    ):
         with pytest.raises(ValueError, match="no fixed upper bound"):
             job_pool.parallel_limit(unbounded, "push")
 
@@ -120,9 +133,28 @@ def test_the_check_fails_the_former_full_suite_waves(tmp_path):
         shutil.copy(job_pool.WORKFLOWS / name, workflow(tmp_path, name, ""))
     ci = tmp_path / ".github/workflows/ci.yml"
     text = ci.read_text(encoding="utf-8")
-    assert job_pool.workflow_width(ci, "pull_request") == 12 + 3 + 2
+    assert job_pool.workflow_width(ci, "pull_request", default_branch=True) == 12 + 3 + 2
+    assert job_pool.workflow_width(ci, "pull_request", default_branch=False) == 12 + 26 + 2
+    assert job_pool.workflow_width(ci, "pull_request") == 12 + 26 + 2
     assert job_pool.worst_case(ci) == 12 + 26 + 2
     former_unit = "max-parallel: ${{ github.event_name == 'pull_request' && 12 || 36 }}\n"
     ci.write_text(text.replace("max-parallel: 12\n", former_unit)
                   .replace("&& 3 || 26 }}", "&& 3 || 56 }}"), encoding="utf-8")
     assert job_pool.worst_case(ci) == 36 + 56 + 2 > job_pool.pool()
+
+
+def test_release_pull_requests_use_full_browser_wave_within_pool():
+    ci_path = job_pool.WORKFLOWS / "ci.yml"
+    jobs = job_pool.load(ci_path)["jobs"]
+    unit = jobs["unit"]["strategy"]["max-parallel"]
+    browser = jobs["browser"]["strategy"]["max-parallel"]
+    assert job_pool.parallel_limit(unit, "pull_request", default_branch=True) == 12
+    assert job_pool.parallel_limit(browser, "pull_request", default_branch=True) == 3
+    assert job_pool.parallel_limit(unit, "pull_request", default_branch=False) == 12
+    assert job_pool.parallel_limit(browser, "pull_request", default_branch=False) == 26
+    for event in ("push", "schedule", "workflow_dispatch"):
+        assert job_pool.parallel_limit(unit, event) == 12
+        assert job_pool.parallel_limit(browser, event) == 26
+    assert job_pool.workflow_width(ci_path, "pull_request", default_branch=True) == 17 <= job_pool.pool()
+    assert job_pool.workflow_width(ci_path, "pull_request", default_branch=False) == 40 <= job_pool.pool()
+    assert job_pool.worst_case(ci_path) == 40 <= job_pool.pool()

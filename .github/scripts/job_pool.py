@@ -12,9 +12,13 @@ from ci_settings import ROOT, load_ci_settings
 WORKFLOWS = ROOT / ".github/workflows"
 LOCAL_WORKFLOW = "./.github/workflows/"
 LIMIT = re.compile(r"[1-9][0-9]*")
-# The only expression form a limit may take: one fixed value for a named event and another for the rest.
-EVENT_LIMIT = re.compile(r"\$\{\{\s*github\.event_name\s*==\s*'([a-z_]+)'\s*&&\s*([1-9][0-9]*)\s*"
-                         r"\|\|\s*([1-9][0-9]*)\s*\}\}")
+# The only expression form a limit may take: one fixed value for a named event (optionally restricted
+# to default-branch pull requests) and another for the rest.
+EVENT_LIMIT = re.compile(
+    r"\$\{\{\s*github\.event_name\s*==\s*'([a-z_]+)'\s*"
+    r"(?:&&\s*(github\.base_ref\s*==\s*github\.event\.repository\.default_branch)\s*)?"
+    r"&&\s*([1-9][0-9]*)\s*\|\|\s*([1-9][0-9]*)\s*\}\}"
+)
 
 
 def pool(root=ROOT):
@@ -22,15 +26,25 @@ def pool(root=ROOT):
     return load_ci_settings(root)["pool"]
 
 
-def parallel_limit(value, event):
+def parallel_limit(value, event, *, default_branch=None):
     """A max-parallel value for one event; event None means any event, as for a called workflow."""
     if value is None:
         return None
     if LIMIT.fullmatch(value):
         return int(value)
     if match := EVENT_LIMIT.fullmatch(value.strip()):
-        named, chosen, other = match[1], int(match[2]), int(match[3])
-        return max(chosen, other) if event is None else chosen if event == named else other
+        named, default_only, chosen, other = match[1], bool(match[2]), int(match[3]), int(match[4])
+        if default_only and named != "pull_request":
+            raise ValueError(f"max-parallel {value!r} has no fixed upper bound")
+        if event is None:
+            return max(chosen, other)
+        if event != named:
+            return other
+        if not default_only:
+            return chosen
+        if default_branch is None:
+            return max(chosen, other)
+        return chosen if default_branch else other
     raise ValueError(f"max-parallel {value!r} has no fixed upper bound")
 
 
@@ -46,11 +60,11 @@ def matrix_rows(matrix):
     return (math.prod(len(values) for values in axes) if axes else 0) + len(include)
 
 
-def job_width(name, job, event, stack):
+def job_width(name, job, event, stack, *, default_branch=None):
     strategy = job.get("strategy", {})
     if not isinstance(strategy, dict):
         raise ValueError(f"{name}: strategy must be written out to be bounded")
-    limit = parallel_limit(strategy.get("max-parallel"), event)
+    limit = parallel_limit(strategy.get("max-parallel"), event, default_branch=default_branch)
     rows = matrix_rows(strategy["matrix"]) if "matrix" in strategy else 1
     if rows is None and limit is None:
         raise ValueError(f"{name}: a run-time matrix needs a fixed max-parallel")
@@ -59,7 +73,7 @@ def job_width(name, job, event, stack):
         if not job["uses"].startswith(LOCAL_WORKFLOW):
             raise ValueError(f"{name}: cannot bound the jobs of {job['uses']}")
         # Local calls resolve from the repository root of the calling workflow.
-        width *= workflow_width(stack[-1].parents[2] / job["uses"][2:], event, stack)
+        width *= workflow_width(stack[-1].parents[2] / job["uses"][2:], event, stack, default_branch=default_branch)
     return width
 
 
@@ -91,7 +105,7 @@ def load(path):
     return yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
 
 
-def workflow_width(path, event, stack=()):
+def workflow_width(path, event, stack=(), *, default_branch=None):
     """The most jobs a run of one workflow can hold at once for an event, counting called workflows' jobs.
 
     Job `if` conditions are not read, so jobs that exclude each other still both count.
@@ -99,7 +113,8 @@ def workflow_width(path, event, stack=()):
     if path in stack:
         raise ValueError(f"{path.name} calls itself")
     jobs = load(path)["jobs"]
-    widths = {name: job_width(f"{path.name} {name}", job, event, (*stack, path)) for name, job in jobs.items()}
+    widths = {name: job_width(f"{path.name} {name}", job, event, (*stack, path), default_branch=default_branch)
+              for name, job in jobs.items()}
     needs = {name: [job["needs"]] if isinstance(job.get("needs"), str) else job.get("needs", [])
              for name, job in jobs.items()}
     return widest(widths, needs)

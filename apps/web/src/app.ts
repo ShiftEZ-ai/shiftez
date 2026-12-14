@@ -370,26 +370,36 @@ function readAhead(boot=false){
 function takeAhead(id:string){const a=ahead;if(!a||a.id!==id||a.epoch!==scheduleEpoch)return null;ahead=null;return a;}
 /** A draft drawn from its window (its whole rota read on demand): a click, double click, right-click or menu key, x
  *  (select) or drag on a session, a person, a cell or a menu in `view` reads the whole rota first (`load`); the page is
- *  drawn whole and the same action runs again on it, once however many presses came meanwhile. A drag cannot be replayed
+ *  drawn whole and the same action runs again on it. A press on another control meanwhile waits for that one read through
+ *  `load`'s one waiting choice and runs instead (the latest wins); the same control pressed again runs once. A write
+ *  (WHOLE_WRITES, a drag) pressed while the whole rota loads only explains the wait (`load` with nothing to run: the
+ *  shared busy state) and never replaces the choice waiting; nor does a later press replace a write waiting. A drag cannot be replayed
  *  (the pointer has gone): it says to drag again. Paging, "+N more" and hovering stay on the window. `at`: where `view`
  *  is found again on the page drawn whole; `uses`: its controls that need the whole rota. WINDOW_ONLY: controls inside
  *  those that need only the window (a heading's resize grip changes the view, not the rota). */
 const WHOLE_USE='[data-session],[data-shift],[data-assignment],[data-rk],.ag-add,.rk-pin-btn,.wk-more,.wk-check-hit',WINDOW_ONLY='.pchip.more,.sg-more,[data-limit],.dt-resize';
 const WHOLE_LOADING='Loading the whole rota…';
+/** The controls in WHOLE_USE or the toolbar that change the rota (unlock a session, add one), not open or show something. */
+const WHOLE_WRITES='.wk-lock,.ag-add,.add-session';
 /** The class names that tell apart the controls one session draws (planner_week.ts), for finding a press again. */
 const WHOLE_KINDS=['pchip','gap','role-gap','empty','closed','others','sd-greychip','wk-lock','wk-check'];
 /** Said when the control pressed on the window is gone from the rota drawn whole (someone's edit meanwhile). */
 const WHOLE_GONE:Record<string,string>={'data-assignment':'This duty is no longer in the rota.','data-session':'This session is no longer in the rota.',
   'data-shift':'This session is no longer in the rota.'};
-function onWholeUse(view:HTMLElement,at:string,uses:string,load:(pressed:HTMLButtonElement|null,replay:()=>void)=>Promise<boolean>){
-  let going=false;
+function onWholeUse(view:HTMLElement,at:string,uses:string,load:(pressed:HTMLButtonElement|null,replay?:()=>void,write?:boolean,onDisplaced?:()=>void)=>Promise<boolean>){
+  let waiting:{hit:Element;write:boolean}|null=null;  // the control whose press waits for the whole rota
   const use=(e:Event)=>{const t=e.target instanceof Element?e.target:null;
     // Buttons produce a click; a non-button rule target handles Enter itself.
     const ruleEnter=e instanceof KeyboardEvent&&e.key==='Enter'&&t?.matches('[data-rk-pin="1"]:not(button,a,input,select,textarea)');
     if(e instanceof KeyboardEvent&&!(ruleEnter||e.key==='ContextMenu'||e.key==='F10'&&e.shiftKey||
       e.key.toLowerCase()==='x'&&!e.ctrlKey&&!e.metaKey&&!e.altKey))return;
     const hit=e.type==='dragstart'?t?.closest<HTMLElement>('[draggable=true]'):t?.closest<HTMLElement>(uses);if(!hit||t!.closest(WINDOW_ONLY))return;
-    e.preventDefault();e.stopImmediatePropagation();if(going)return;going=true;
+    e.preventDefault();e.stopImmediatePropagation();if(waiting?.hit===hit)return;
+    const pressed=t!.closest('button'),own=pressed&&view.contains(pressed)?pressed:null;
+    // The whole rota loading: for a press here (waiting) or a Rota tools choice (readWhole marks the page it loads for).
+    const write=e.type==='dragstart'||hit.matches(WHOLE_WRITES);
+    if((write||waiting?.write)&&(waiting||view.hasAttribute('data-whole-loading'))){void load(own,undefined,write);return;}
+    waiting={hit,write};
     // Found again by what it names, else by its place among controls of the same key (focusSpot). Taken before the busy
     // label replaces its text.
     const target=hit.matches('.wk-check-hit')?hit.querySelector<HTMLElement>('.wk-check')||hit:hit;
@@ -401,7 +411,7 @@ function onWholeUse(view:HTMLElement,at:string,uses:string,load:(pressed:HTMLBut
     const nth=attr?same(view).indexOf(target):-1;
     const refind=(root:HTMLElement)=>attr?nth>=0?same(root)[nth]||null:null
       :spot&&spot.nth>=0?sameKey(root,spot.key)[spot.nth]||null:null;
-    const pressed=t!.closest('button'),chipMenu=!!t!.closest('.pchip-more');
+    const chipMenu=!!t!.closest('.pchip-more');
     // A control of its own inside the item (a chip's ⋯) is replayed on that control, found again by its place and name.
     const inner=pressed&&pressed!==hit&&hit.contains(pressed)?{nth:[...hit.querySelectorAll('button')].indexOf(pressed),label:pressed.getAttribute('aria-label')}:null;
     const replay=()=>{const root=document.querySelector<HTMLElement>(at),item=root?refind(root):null,
@@ -421,7 +431,8 @@ function onWholeUse(view:HTMLElement,at:string,uses:string,load:(pressed:HTMLBut
         n.dispatchEvent(e instanceof KeyboardEvent?new KeyboardEvent(e.type,{key:e.key,code:e.code,bubbles:true,cancelable:true,...keys})
           :new MouseEvent(e.type,{bubbles:true,cancelable:true,clientX:r.left,clientY:r.bottom,button:m.button,...keys}));};
       if(ruleEnter)afterWired(n,send);else send();};
-    void load(pressed&&view.contains(pressed)?pressed:null,replay).finally(()=>{going=false;});};
+    const clear=()=>{if(waiting?.hit===hit)waiting=null;};
+    void load(own,replay,write,clear).finally(clear);};
   for(const type of ['click','dblclick','contextmenu','dragstart','keydown'])view.addEventListener(type,use,true);
 }
 /** Runs `go` once a selectable rule mark (data-rk-pin) is wired (rk-pinnable, a frame after the draw); anything else at
@@ -3316,23 +3327,40 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // First use reads and redraws once. The pressed button uses the shared busy state, and a failure keeps the window. `replay`: the press that
   // asked, run again on the page drawn whole (onWholeUse). A name card still open when the whole rota lands is shown
   // again on its chip drawn whole, with its rota hours and rest; focus stays where it was.
-  // A choice made while the whole rota loads (a second Rota tools entry, a press) waits for that one load and then runs
-  // instead of the earlier one: the latest wins, the same choice twice runs once, never dropped in silence (issue 3331).
-  let loadingWhole:Promise<boolean>|null=null,wholeNext:(()=>unknown)|undefined;
-  const loadWhole=(pressed:HTMLButtonElement|null=null,replay?:()=>unknown):Promise<boolean>=>{
-    // A control pressed while that load runs (Add session, Auto-schedule, a session) shows the wait (the shared busy
-    // state) until the load ends but is never queued: a write runs only when pressed on the page drawn whole.
-    if(loadingWhole&&pressed){const release=busy(pressed,WHOLE_LOADING);void loadingWhole.finally(()=>void release());}
-    else if(replay)wholeNext=replay;
-    return loadingWhole||=readWhole(pressed).finally(()=>{loadingWhole=null;});};
+  // A choice made while the whole rota loads (a second Rota tools entry, a non-write schedule press) waits for that one
+  // load and then runs instead of the earlier one: the latest wins, the same choice twice runs once, never dropped in
+  // silence (issue 3331). A write control (WHOLE_WRITES, a drag, Auto-schedule) pressed while a load runs only shows
+  // the shared busy state until the load ends and never replaces the waiting choice; a waiting write is never displaced.
+  let loadingWhole:Promise<boolean>|null=null,wholeNext:(()=>unknown)|undefined,wholeWrite=false,wholeDisplaced:(()=>void)|undefined,wholeRelease:(()=>unknown)|null=null,wholePanelBusy=false;
+  const wholeBusied=new Set<HTMLButtonElement>(),wholeWaits:(()=>unknown)[]=[];
+  const busyButton=(b:HTMLButtonElement)=>{wholeBusied.add(b);const r=busy(b,WHOLE_LOADING);
+    let done=false;return ()=>{if(done)return;done=true;return Promise.resolve(r()).finally(()=>{wholeBusied.delete(b);});};};
+  const loadWhole=(pressed:HTMLButtonElement|null=null,replay?:()=>unknown,write=false,onDisplaced?:()=>void):Promise<boolean>=>{
+    const panel=document.querySelector('#schedule-view');
+    const accept=!!replay&&!(loadingWhole&&(write||wholeWrite));
+    if(loadingWhole){
+      if(accept){
+        wholeDisplaced?.();
+        const prev=wholeRelease;wholeRelease=null;void prev?.();
+        wholeNext=replay;wholeWrite=write;wholeDisplaced=onDisplaced;
+        if(pressed&&!wholeBusied.has(pressed)){wholeRelease=busyButton(pressed);if(wholePanelBusy){panel?.removeAttribute('aria-busy');wholePanelBusy=false;}}
+        else if(!pressed){panel?.setAttribute('aria-busy','true');wholePanelBusy=true;}
+      }else{
+        onDisplaced?.();
+        if(pressed&&!wholeBusied.has(pressed))wholeWaits.push(busyButton(pressed));
+      }
+      return loadingWhole;
+    }
+    if(replay){wholeNext=replay;wholeWrite=write;wholeDisplaced=onDisplaced;}
+    return loadingWhole=readWhole(pressed).finally(()=>{loadingWhole=null;wholeWrite=false;wholeDisplaced=undefined;});};
   const readWhole=async(pressed:HTMLButtonElement|null):Promise<boolean>=>{const id=w!.id,panel=document.querySelector('#schedule-view'),
     day=planDay,layout=schedView,content=w!.content_revision;
     // The choice still waiting, taken once: what runs on the page drawn whole, or what a Retry runs; a load that ends
     // otherwise (the person left the rota) leaves none behind for a later load.
     const next=()=>{const f=wholeNext;wholeNext=undefined;return f;};
     const here=()=>workspaceId===id&&view==='schedule'&&!schedSubPage();
-    const release=pressed?busy(pressed,WHOLE_LOADING):null;
-    panel?.setAttribute('data-whole-loading','');if(!pressed)panel?.setAttribute('aria-busy','true');say(WHOLE_LOADING);
+    wholeRelease=pressed&&!wholeBusied.has(pressed)?busyButton(pressed):null;
+    panel?.setAttribute('data-whole-loading','');if(!pressed){panel?.setAttribute('aria-busy','true');wholePanelBusy=true;}say(WHOLE_LOADING);
     try{const kept=held(id);if(kept)wholeSeen.add(id);await (kept||wholeRota(id,true));
       if(!here())return false;
       // A refresh meanwhile (a check landing, a live change) forgot that read: read it once more at the new epoch.
@@ -3354,11 +3382,14 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       if(replay&&planDay===day&&schedView===layout){if(held(id)!.workspace.content_revision!==content)notify('The rota changed while it loaded · press again.','info');
         else try{await replay();}catch(e){reportError(e);}}
       return true;}
-    catch(e){const replay=next();
+    catch(e){const replay=next(),retryWrite=wholeWrite;
       // Its Retry belongs to the page that failed: pressed after a newer draw has replaced that page, it draws the page
-      // again instead, never reading or running the waiting choice for the old one (as the window's read failure does).
-      if(here()&&!sessionChanged(e))notify(couldntLoad('the whole rota'),'error',replay?{label:'Retry',run:()=>mySerial===renderSerial?loadWhole(null,replay):redraw()}:undefined,e);return false;}
-    finally{next();panel?.removeAttribute('data-whole-loading');if(!pressed)panel?.removeAttribute('aria-busy');void release?.();}};
+      // again instead, never reading or running the waiting choice for the old one (as the window's read failure does),
+      // and says so (on this rota's schedule only), so that choice is pressed again on the page drawn now, never dropped in silence.
+      if(here()&&!sessionChanged(e))notify(couldntLoad('the whole rota'),'error',replay?{label:'Retry',run:()=>{if(mySerial===renderSerial)return loadWhole(null,replay,retryWrite);
+        if(here())notify('The schedule was refreshed · press again.','info');return redraw();}}:undefined,e);return false;}
+    finally{next();panel?.removeAttribute('data-whole-loading');if(wholePanelBusy){panel?.removeAttribute('aria-busy');wholePanelBusy=false;}
+      const r=wholeRelease;wholeRelease=null;void r?.();for(const rel of wholeWaits.splice(0))void rel();}};
   // Runs `f` on the page drawn whole: now, or once loadWhole has drawn it.
   const onWhole=(f:()=>unknown)=>()=>windowDraft?loadWhole(null,f):f();
   // Picking a draft brings its days into view; a date in the address wins.
@@ -3719,7 +3750,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const bodyWrap=el('planner-scroll-box',{class:'planner-body'+(autoChecking&&draft&&!fresh?' is-working':'')});const mainCol=el('planner-scroll-box',{class:'planner-main'});bodyWrap.append(mainCol,side);
   let reloadScheduling:((onlyIfUnknown?:boolean)=>Promise<void>)|undefined,pendingOpenReload=false;
   // The top bar is redrawn in place (a rota check landing): a press it replaces mid-way still acts (dom.ts footerAct).
-  if(auto?.classList.contains('auto-button')&&windowDraft)footerAct(auto,'auto-schedule',()=>loadWhole(auto,()=>currentAuto()?.click()));
+  if(auto?.classList.contains('auto-button')&&windowDraft)footerAct(auto,'auto-schedule',()=>loadWhole(auto,()=>currentAuto()?.click(),true));
   else if(auto?.classList.contains('auto-button')&&!whole)auto.addEventListener('click',()=>{schedulingSettings.open=true;switchView('week');void redraw();});
   else if(auto?.classList.contains('auto-button'))footerAct(auto,'auto-schedule',()=>unpin(()=>{
     // A superseded bar hands the press to the current one; the current bar while its redraw is still being attached

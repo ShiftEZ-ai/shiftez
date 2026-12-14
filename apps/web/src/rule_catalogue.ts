@@ -1921,11 +1921,14 @@ export function columnUnit(e:Pick<RuleCatalogueEntry,'unit'|'measures'|'numbers'
   const fields=[...new Set((e.numbers[k]||[]).map(s=>s.field).filter((f):f is string=>!!f&&f in ONE))];
   return fields.length===1?fields[0]:'';
 }
-/** Keep short weekday ranges ("Sun–Sat", "Mon–Fri") unbroken on one line, while letting comma-separated day lists
- *  and trailing conditions wrap when the Days column is wrapped. */
-const whenCell=(text:string)=>{const at=text.indexOf(' · '),head=at<0?text:text.slice(0,at),tail=at<0?'':text.slice(at);
-  if(!head.includes(','))return tail?el('span',{title:text},el('span',{class:'rc-days-nowrap'},head),tail):el('span',{class:'rc-days-nowrap',title:text},head);
-  return el('span',{title:text},text);};
+const RANGE_TOKEN=/^(?:[A-Za-z]{3}–[A-Za-z]{3}|\d{2}:\d{2}–\d{2}:\d{2})$/;
+/** Keep short weekday ranges ("Sun–Sat", "Mon–Fri") and time windows ("08:00–16:00") unbroken on their dash, while
+ *  letting comma-separated day lists and restriction phrases wrap inside the Days column. */
+export const whenCell=(text:string)=>{
+  if(RANGE_TOKEN.test(text))return el('span',{class:'rc-days-nowrap',title:text},text);
+  const parts=text.split(/( )/).map(part=>RANGE_TOKEN.test(part)?el('span',{class:'rc-days-nowrap'},part):part);
+  return el('span',{title:text},...parts);
+};
 export const NUMBER_LABELS:Record<string,string>={min:'Min',max:'Max',target:'Target',priority:'Priority',session_priority:'Session priority',lead_priority:'Lead priority',apply:'Applies'};
 /** One number of a line: its own ("3!"), "None", inherited ("2↰") or "—". */
 /** One number of a line in a table cell: its own ("3"), "None", inherited ("2↰") or "—", with its strength. */

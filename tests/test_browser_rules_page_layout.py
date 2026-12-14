@@ -7,6 +7,7 @@ from playwright.sync_api import expect
 from .test_browser import browser, live_server, navigate, sign_in
 from .test_browser_rule_catalogue import flag
 from .test_browser_rule_catalogue_v2 import line, v2_rule
+from .test_rule_catalogue_conflicts import tag_people
 
 pytestmark = pytest.mark.browser
 
@@ -416,5 +417,112 @@ def test_rule_line_numbers_carry_contract_unit_and_days_stay_one_line(browser, l
             editor = page.get_by_role('dialog', name='Edit Min')
             expect(editor.locator('.rc-num-unit')).to_have_text(unit)
             page.keyboard.press('Escape')
+    finally:
+        context.close()
+
+
+def test_rule_page_lines_table_fits_long_values_and_check_column_without_manual_wrap(browser, live_server, h):
+    """Rule detail lines table stays within 1440px and 1280px desktop widths without horizontal scroll or Check clipping."""
+    flag(h, legacy=False)
+    person = h.seed['people'][0]
+    long_tag = tag_people(h, 'LongDepartmentScheduleExceptionTagIdentifier2026', [person])
+    long_clinic = h.configure('services', {
+        'name': 'SupercalifragilisticContinuityProcedureAndFollowupClinic2026',
+        'starts_on': '2020-01-01',
+    })['record']['id']
+    second_rank = h.configure('categories', {
+        'name': 'LongUnbrokenDepartmentClinicalTrainingRankIdentifier2026',
+        'starts_on': '2020-01-01',
+    })['record']['id']
+    long_note = 'LongUnbrokenReferenceTokenForScheduleAuditVerification20260901_0001 ' + ('extra detail ' * 10)
+    where_long = {'conditions': [{'field': 'service_ids', 'values': [long_clinic]}]}
+    lines = [
+        line(
+            {
+                'min': {'value': 1, 'level': 'medium'},
+                'max': {'value': 6, 'level': 'medium'},
+                'target': {'value': 4, 'level': 'medium'},
+            },
+            who=_who('category_ids', [h.seed['category']]),
+            where=where_long,
+            measure='duties',
+            period={'kind': 'calendar_week'},
+            weekdays=[0, 1, 2, 3, 4, 6],
+            starts_on='2026-09-01',
+            ends_on='2026-11-30',
+            note=long_note,
+        ),
+        line(
+            {
+                'min': {'value': 2, 'level': 'medium'},
+                'max': {'value': 5, 'level': 'mandatory'},
+                'target': {'value': 3, 'level': 'medium'},
+            },
+            who=_who('person_ids', [long_tag]),
+            where=where_long,
+            measure='duties',
+            period={'kind': 'calendar_week'},
+            weekdays=[0, 1, 2, 3, 4, 6],
+            starts_on='2026-09-01',
+            ends_on='2026-11-30',
+            note='Tag overlap row with ' + long_note,
+        ),
+        line(
+            {'max': {'value': 2, 'level': 'mandatory'}},
+            who=_who('category_ids', [second_rank]),
+            where=where_long,
+            measure='duties',
+            period={'kind': 'calendar_month'},
+            weekdays=list(range(7)),
+            note='Unreachable rank row to verify Reach badge wrapping',
+        ),
+        line(
+            {'apply': {'value': None, 'level': 'mandatory'}},
+            who=_who('person_ids', [person]),
+            where=where_long,
+            weekdays=list(range(7)),
+            settings={'restriction': {'start_time': '08:00', 'end_time': '16:00', 'leave_buffer_days': 3}},
+            note='Restriction timing and leave buffer row',
+        ),
+    ]
+    v2_rule(h, 'workload_limit', lines)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'rules/workload_limit')
+        table_scroll = page.locator('[data-table=rule-line-db] .table-scroll')
+        expect(table_scroll.locator('td[data-col=check] button.rc-overlap').first).to_be_visible()
+        for width in (1440, 1280):
+            page.set_viewport_size({'width': width, 'height': 900})
+            for nav in ('rail', 'pinned'):
+                shell = page.locator('.shell')
+                if shell.get_attribute('data-nav') != nav:
+                    page.locator('.pin-button').evaluate('b => b.click()')
+                expect(shell).to_have_attribute('data-nav', nav)
+                size = table_scroll.evaluate('e => ({width: e.clientWidth, scroll: e.scrollWidth})')
+                assert size['scroll'] <= size['width'] + 1, (width, nav, size)
+                root_overflow = page.evaluate('document.documentElement.scrollWidth - window.innerWidth')
+                assert root_overflow <= 1, (width, nav, root_overflow)
+                outer = table_scroll.bounding_box()
+                check_head = table_scroll.locator('thead th[data-col=check]')
+                expect(check_head).to_be_visible()
+                head_box = check_head.bounding_box()
+                assert head_box['x'] >= outer['x'] - 1 and head_box['x'] + head_box['width'] <= outer['x'] + outer['width'] + 1, (width, nav, head_box, outer)
+                overlaps = table_scroll.locator('td[data-col=check] button.rc-overlap')
+                assert overlaps.count() >= 2, (width, nav, overlaps.count())
+                for button in overlaps.all():
+                    expect(button).to_be_visible()
+                    box = button.bounding_box()
+                    assert box['x'] >= outer['x'] - 1 and box['x'] + box['width'] <= outer['x'] + outer['width'] + 1, (width, nav, box, outer)
+                    clipped = button.evaluate('e => e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1')
+                    assert not clipped, (width, nav, button.inner_text())
+                assert table_scroll.locator('td[data-col=days]').first.evaluate('e => getComputedStyle(e).whiteSpace') == 'normal'
+                assert table_scroll.locator('td[data-col=days] .rc-days-nowrap').first.evaluate('e => getComputedStyle(e).whiteSpace') == 'nowrap'
+                for selector in ('td[data-col=who] .tag-chip .chip-text', 'td[data-col=where] .rp', 'td[data-col=note] .dt-clip'):
+                    loc = table_scroll.locator(selector).first
+                    cell_fit = loc.evaluate('e => { const r = e.getBoundingClientRect(), td = e.closest("td").getBoundingClientRect(); return r.right <= td.right + 1; }')
+                    assert cell_fit, (width, nav, selector)
+        table_scroll.locator('td[data-col=check] button.rc-overlap').first.click()
+        expect(page.get_by_role('dialog', name='Both apply')).to_be_visible()
+        page.keyboard.press('Escape')
     finally:
         context.close()

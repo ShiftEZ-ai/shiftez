@@ -2,6 +2,7 @@
  *  suggestion, something confusing or a question with the page captured as it was and the details that help follow it
  *  up; Developers triage the reports here (System › Feedback) and reporters see where theirs stand (My feedback). */
 import {brand} from './brand.js';
+import {cssToken} from './theme.js';
 import {working} from './loading.js';
 import {el,icon,button,iconButton,showDialog,formInto,area,check,note,notify,empty,sectionHead,statusBadge,badge,plural,
   formatDate,formatTime,select,field,holders,setProblemReporter,phoneQuery,reportError,type Child,type IconName,emptyLine} from './dom.js';
@@ -16,6 +17,7 @@ import {APP_VERSION,FEEDBACK_KINDS,FEEDBACK_STATUSES,FEEDBACK_LIMITS,type Feedba
 import {WEB_COMMIT} from './build.js';
 import {theme} from './theme.js';
 import {parseRoute} from './routes.js';
+import {personName,personRef} from './person_label.js';
 import type {Me} from './types.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {readFailed} from './dom.js';  // a failed read (DL-045)
@@ -121,7 +123,10 @@ export function browserName(ua:string){
   const os=/Windows/.test(ua)?'Windows':/iPhone|iPad/.test(ua)?'iOS':/Android/.test(ua)?'Android':/Mac OS X/.test(ua)?'macOS':/Linux/.test(ua)?'Linux':'';
   return [name,os].filter(Boolean).join(' · ');
 }
-const reporterOf=(r:FeedbackRow)=>r.reporter_name||'Unknown';
+const reporterKnown=(r:Pick<FeedbackRow,'reporter_display_name'|'reporter_name'>)=>r.reporter_display_name||r.reporter_name||'';
+const reporterOf=(r:FeedbackRow)=>r.reporter_person_id?personName(r.reporter_person_id,reporterKnown(r)):(reporterKnown(r)||'Unknown');
+export const feedbackReporterNode=(r:Pick<FeedbackRow,'reporter_person_id'|'reporter_display_name'|'reporter_name'>,full=false)=>
+  personRef(r.reporter_person_id,reporterKnown(r),target=>host?.navigate(target),{full,missing:'Unknown'});
 const factList=(facts:[string,Child][])=>el('dl',{class:'request-facts fb-facts'},...facts.flatMap(([k,v])=>[el('dt',{},k),el('dd',{},v)]));
 
 // ---- Send feedback ----
@@ -282,7 +287,9 @@ export function openFeedback(o:{kind?:Kind;error?:string}={}){
       if(include.input.checked&&canvas){
         const out=document.createElement('canvas');out.width=canvas.width;out.height=canvas.height;const g=out.getContext('2d')!;g.drawImage(canvas,0,0);
         // Hidden areas are covered in the picture itself: what is under them never leaves this browser.
-        g.fillStyle='#64748B';for(const a of areas.filter(a=>a.kind==='hide'))g.fillRect(Math.floor(a.x*out.width),Math.floor(a.y*out.height),Math.ceil(a.w*out.width)+1,Math.ceil(a.h*out.height)+1);
+        const fill=cssToken('--redact-a')||(typeof getComputedStyle==='function'?getComputedStyle(document.documentElement).color:'');
+        if(fill)g.fillStyle=fill;
+        for(const a of areas.filter(a=>a.kind==='hide'))g.fillRect(Math.floor(a.x*out.width),Math.floor(a.y*out.height),Math.ceil(a.w*out.width)+1,Math.ceil(a.h*out.height)+1);
         {const {media_type,data}=await encode(out,FEEDBACK_LIMITS.screenshot_bytes);screenshot={media_type,data};}
         const m=areas.find(a=>a.kind==='mark');
         if(m){const r=(v:number)=>Math.round(v*10000)/10000;mark={x:r(m.x),y:r(m.y),w:Math.min(r(m.w),1-r(m.x)),h:Math.min(r(m.h),1-r(m.y))};}
@@ -327,7 +334,7 @@ export async function feedbackPage(target:HTMLElement,o:{mine:boolean;query:URLS
         save:async(list,value)=>{const out:FeedbackRow[]=[];for(const r of list)out.push(await update(r,{status:value as Status}));return out;},afterSave:async()=>{redraw();}}:undefined},
     {key:'page',label:'Page',facet:r=>host!.pageLabel(r.route),text:r=>host!.pageLabel(r.route)+' '+PATH(r.route),cell:r=>el('span',{class:'fb-page'},host!.pageLabel(r.route))},
     {key:'occurrences',label:'Occurrences',num:true,sort:r=>r.occurrences,text:r=>String(r.occurrences),cell:r=>el('span',{class:r.occurrences>1?'fb-count':'','data-tip':'Reported this many times'},String(r.occurrences))},
-    {key:'reporter',label:'Reporter',facet:reporterOf,cell:reporterOf},
+    {key:'reporter',label:'Reporter',facet:reporterOf,text:reporterOf,cell:r=>feedbackReporterNode(r)},
     {key:'version',label:'Version',facet:r=>r.app_version||'—',cell:r=>el('span',{class:'mono muted'},r.app_version||'—')},
     {key:'sent',label:'Sent',sort:r=>r.created_at,text:when,cell:r=>el('span',{class:'nowrap'},when(r))},
   ];
@@ -373,7 +380,7 @@ function reportPanel(r:FeedbackRow,o:{triage:boolean;github:boolean;mine:boolean
       if(r.duplicate_of)void get<FeedbackRow>('/api/feedback/'+encodeURIComponent(r.duplicate_of)).then(x=>links.prepend(el('p',{},'Same as ',link(x,o))),()=>links.prepend(el('p',{class:'muted'},'Same as an earlier report')));
       if(!o.mine)void get<FeedbackList>(`/api/feedback?duplicate_of=${encodeURIComponent(r.id)}&page_size=100`).then(l=>{if(l.rows.length)links.append(el('h3',{class:'fb-sub'},`Linked reports (${l.total})`),el('ul',{class:'fb-list'},...l.rows.map(x=>el('li',{},link(x,o)))));},()=>{});
       d.body.replaceChildren(said,actions,shot,...(reply?[el('h3',{class:'fb-sub'},o.triage?'Reply to the reporter':'From the team'),reply]:[]),links,triage,
-        el('h3',{class:'fb-sub'},'Details'),factList([...(o.mine?[]:[['Reporter',reporterOf(r)] as [string,Child]]),['Sent',`${formatDate(r.created_at,zone)} ${formatTime(r.created_at,zone)}`],...contextFacts(r,zone)]));
+        el('h3',{class:'fb-sub'},'Details'),factList([...(o.mine?[]:[['Reporter',feedbackReporterNode(r,true)] as [string,Child]]),['Sent',`${formatDate(r.created_at,zone)} ${formatTime(r.created_at,zone)}`],...contextFacts(r,zone)]));
     }});
 }
 const link=(x:FeedbackRow,o:Parameters<typeof reportPanel>[1])=>{const b=el('button',{type:'button',class:'link-button'},`${KINDS[x.kind]?.label||x.kind}: ${x.message.split('\n')[0].slice(0,80)}`);

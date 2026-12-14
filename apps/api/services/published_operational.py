@@ -156,6 +156,12 @@ def home_attention(db, actor, *, page_size=100, exclude_sessions=None):
                     sample.append(warning)
                     seen.add(warning['key'])
             sample = sorted(sample, key=lambda row: (row['start'], row['key']))[:2]
+    if sample:
+        from apps.api.auth import department_person
+        person_ids = {row['person_id'] for row in sample if row.get('person_id')}
+        names = dict(db.execute(select(m.Person.id, m.Person.display_name).where(
+            m.Person.id.in_(person_ids), department_person(actor.organisation_id, actor.department_id))).all()) if person_ids else {}
+        sample = [{**row, 'person': names.get(row['person_id'])} for row in sample]
     return s.PublishedOperationalAttention(count=total, sample=sample,
         action=sample[0]['action'] if sample else None).model_dump(mode='json') if total else None
 

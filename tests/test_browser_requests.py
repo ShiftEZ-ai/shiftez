@@ -281,7 +281,7 @@ def test_change_a_waiting_request_and_undo(browser, live_server, h, viewport):
     context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
     try:
         navigate(page, 'requests')
-        page.get_by_role('button', name='Change request', exact=True).click()
+        page.get_by_role('button', name=re.compile(r'^Change request:')).click()
         dialog = page.get_by_role('dialog', name='Change request', exact=True)
         expect(dialog.get_by_label('Reason', exact=True)).to_have_value('Initial request note')
         dialog.get_by_label('Request type', exact=True).select_option('meeting')
@@ -376,9 +376,9 @@ def test_each_role_sees_its_list_on_desktop_and_phone(browser, live_server, h, r
         if role == 'approver':
             # Weekly availability is the coordinator's to decide: read-only here, while leave can be approved.
             pattern = (main.locator('.dt-card') if viewport else rows(page)).filter(has_text='Every week').first
-            expect(pattern.get_by_role('button', name='Approve', exact=True)).to_have_count(0)
+            expect(pattern.get_by_role('button', name=re.compile(r'^Approve\b'))).to_have_count(0)
             first = (main.locator('.dt-card') if viewport else rows(page)).filter(has_text='Leave').first
-            expect(first.get_by_role('button', name='Approve', exact=True)).to_be_visible()
+            expect(first.get_by_role('button', name=re.compile(r'^Approve '))).to_be_visible()
         expect(page.locator('html')).to_have_attribute('data-theme', theme)
         if viewport:
             no_horizontal_scroll(page)
@@ -633,7 +633,7 @@ def test_staff_ask_for_leave_a_wish_and_a_swap_then_reviewers_decide(browser, li
     context, page = sign_in(browser, live_server, 'staff')
     try:
         navigate(page, 'requests')
-        row(page, 'Swap').get_by_role('button', name='Confirm swap', exact=True).click()
+        row(page, 'Swap').get_by_role('button', name=re.compile(r'^Confirm swap:')).click()
         page.get_by_role('dialog', name='Confirm swap').get_by_label('Reason', exact=True).fill('Agreed with my colleague')
         page.get_by_role('dialog', name='Confirm swap').get_by_role('button', name='Confirm swap', exact=True).click()
         expect(row(page, 'Swap')).to_contain_text('Accepted by colleague')
@@ -644,7 +644,7 @@ def test_staff_ask_for_leave_a_wish_and_a_swap_then_reviewers_decide(browser, li
         page.evaluate("location.hash='requests?type=swap'")
         expect_loaded(page, 'requests')
         expect(page.get_by_role('button', name=re.compile('^Remove filter Type: Swap'))).to_be_visible()
-        row(page, 'Swap').get_by_role('button', name='Prepare amendment', exact=True).click()
+        row(page, 'Swap').get_by_role('button', name=re.compile(r'^Prepare amendment:')).click()
         dialog = page.get_by_role('dialog', name='Prepare consented amendment')
         dialog.get_by_label('Preparation reason', exact=True).fill('Both agreed')
         dialog.get_by_role('button', name='Prepare draft amendment', exact=True).click()
@@ -920,6 +920,8 @@ def test_search_count_removing_a_view_above_a_pressed_choice(browser, live_serve
             expect(cards).to_have_attribute('data-row', waiting['id'])
             views.click()
             expect(preceding.locator('.hint')).to_have_text('1')
+            # Wait for the popover's opening animation before measuring or hovering; hovering mid-animation can scroll the menu.
+            menu.evaluate("m => Promise.allSettled(m.closest('.popover').getAnimations({subtree: true}).map(a => a.finished))")
             preceding_height = preceding.bounding_box()['height']
             pad_before = menu.evaluate('m => parseFloat(getComputedStyle(m).paddingBlockStart)')
             choice.hover()
@@ -1036,6 +1038,65 @@ def test_approvals_can_be_undone_singly_and_in_bulk(browser, live_server, h):
         expect(rows(page).get_by_text('Waiting for approval', exact=True)).to_have_count(3)
         assert {i['stage'] for i in h.get('approver', '/api/requests/all?type=leave')['items']} == {'waiting'}
     finally:
+        context.close()
+
+
+def test_an_approval_confirms_and_redraws_its_row_while_the_live_stream_fails(browser, live_server, h):
+    """Issue 2473: with every live-update stream answering 503, the approval's own reply says it is saved and redraws its
+    row as Approved; nothing waits for a pushed update."""
+    leave(h, on=day(1))
+    context, page = sign_in(browser, live_server, 'approver')
+    streams = []
+    try:
+        def down(route):
+            streams.append(route.request.url)
+            route.fulfill(status=503, body='')
+        page.route(lambda url: urlparse(url).path == '/api/events', down)
+        page.evaluate("() => location.hash = 'requests'")
+        page.reload()
+        expect_loaded(page, 'requests')
+        whole_list(page)
+        expect(row(page, 'Leave').get_by_text('Waiting for approval', exact=True)).to_be_visible()
+        wait_until(page, lambda: streams, 'the page never opened the live stream')
+        row(page, 'Leave').get_by_role('button', name=re.compile(r'^Approve ')).click()
+        page.get_by_role('dialog', name='Approve leave').get_by_role('button', name='Approve', exact=True).click()
+        expect(page.locator('#toast-tray').get_by_text('Approved · ', exact=False)).to_be_visible()
+        expect(row(page, 'Leave').get_by_text('Approved', exact=True)).to_be_visible()
+        expect(rows(page).get_by_text('Waiting for approval', exact=True)).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_an_approval_whose_reply_is_lost_confirms_and_redraws_while_the_live_stream_fails(browser, live_server, h):
+    """Issue 2473: the live-update stream answers 503 and the approval's first reply is lost as a 502 after it committed.
+    The same command is sent again with the same key; its receipt says Approved and redraws the row, once."""
+    record = leave(h, on=day(1))
+    context, page = sign_in(browser, live_server, 'approver')
+    decisions = []
+    try:
+        page.route(lambda url: urlparse(url).path == '/api/events', lambda route: route.fulfill(status=503, body=''))
+        def lose_first_reply(route):
+            if route.request.method != 'POST' or route.request.post_data_json.get('kind') != 'request.decide':
+                return route.fallback()
+            decisions.append(route.request.headers.get('idempotency-key'))
+            if len(decisions) > 1:
+                return route.fallback()
+            route_fetch(route)  # committed on the server; the answer never reaches the page
+            route.fulfill(status=502, content_type='text/html', body='<html>Bad Gateway</html>')
+        page.route('**/api/commands', lose_first_reply)
+        page.evaluate("() => location.hash = 'requests'")
+        page.reload()
+        expect_loaded(page, 'requests')
+        whole_list(page)
+        row(page, 'Leave').get_by_role('button', name=re.compile(r'^Approve ')).click()
+        page.get_by_role('dialog', name='Approve leave').get_by_role('button', name='Approve', exact=True).click()
+        expect(page.locator('#toast-tray').get_by_text('Approved · ', exact=False)).to_be_visible(timeout=30000)
+        expect(row(page, 'Leave').get_by_text('Approved', exact=True)).to_be_visible()
+        expect(rows(page).get_by_text('Waiting for approval', exact=True)).to_have_count(0)
+        assert len(decisions) >= 2 and len(set(decisions)) == 1, decisions
+        assert h.get('approver', '/api/requests/all?id=' + record['id'])['item']['stage'] == 'approved'
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
         context.close()
 
 
@@ -1383,7 +1444,7 @@ def test_a_declined_swap_is_open_again_after_undo(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'staff_two')
     try:
         navigate(page, 'requests?type=swap')
-        expect(row(page, 'Swap').get_by_role('button', name='Offer a duty in return', exact=True)).to_be_visible()
+        expect(row(page, 'Swap').get_by_role('button', name=re.compile(r'^Offer a duty in return:'))).to_be_visible()
         rows(page).first.locator('td').nth(1).click()
         expect(page.get_by_role('region', name=re.compile('Staff 02\\(test\\)')).locator('.request-history')).to_contain_text('Step undone')
     finally:
@@ -1579,9 +1640,10 @@ def test_your_own_request_reads_as_yours_and_a_decider_keeps_the_decision_in_rea
     try:
         navigate(page, f"requests?open={made['id']}")
         panel = page.locator('.request-panel')
+        expect(panel.locator('.request-history').get_by_text('Submitted', exact=True)).to_be_visible()
         foot = panel.locator('.request-foot')
         expect(foot.get_by_role('button', name='Approve', exact=True)).to_be_visible()
-        assert foot.evaluate('f => getComputedStyle(f).position') == 'sticky'
+        expect(foot).to_have_css('position', 'sticky')
         expect(panel.locator('.request-status')).not_to_contain_text('An approver decides')
         expect(panel.locator('.request-facts dt', has_text='Person')).to_have_count(1)
     finally:
@@ -1628,7 +1690,7 @@ def test_a_swap_grouped_under_both_people_keeps_its_action_in_each_group(browser
         copies = page.locator(f'#main tr[data-row="{swap_id}"]')
         expect(copies).to_have_count(2)
         for i in range(2):
-            expect(copies.nth(i).get_by_role('button', name='Prepare amendment', exact=True)).to_have_count(1)
+            expect(copies.nth(i).get_by_role('button', name=re.compile(r'^Prepare amendment:'))).to_have_count(1)
         assert not errors
     finally:
         for c in contexts:
@@ -1765,7 +1827,7 @@ def test_request_type_change_keeps_person(browser, live_server, h):
         # The shared people list: one flat list for a single choice, each person carrying their rank for the row.
         expect(person.locator('optgroup')).to_have_count(0)
         expect(person.locator('option[data-group]')).not_to_have_count(0)
-        dialog.get_by_role('radio', name=re.compile('^Leave or absence')).check()
+        dialog.get_by_role('radio', name=re.compile('^Record leave or absence')).check()
         # A short people list is checkboxes (a long one the shared picker's hidden <select multiple>).
         expect(dialog.locator('fieldset[name="People"] input:checked')).to_have_attribute('value', other['id'])
         dialog.get_by_role('radio', name=re.compile('^Other request')).check()
@@ -1984,7 +2046,7 @@ def test_request_cards_have_button_semantics_and_accessible_name_on_phone(browse
         expect(card).to_have_attribute('tabindex', '0')
         expect(card).to_have_attribute('role', 'button')
         expect(card).to_have_attribute('aria-label', re.compile(r'^Open .+'))
-        expect(card.get_by_role('button', name='Approve', exact=True)).to_be_visible()
+        expect(card.get_by_role('button', name=re.compile(r'^Approve '))).to_be_visible()
         card.focus()
         page.keyboard.press('Enter')
         panel = page.locator('.dock-panel.request-panel')

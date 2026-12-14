@@ -19,16 +19,16 @@ JSON_SCALAR_TYPES = (str, int, float, bool, type(None))
 # Private keys are transient unless they carry rule semantics or approved source provenance.
 SEMANTIC_PREPARATION_KEYS = frozenset({
     '_advisory_catalogue_slot', '_allocation_strengths', '_apply_quality', '_catalogue_v2_materialized', '_catalogue_sources',
-    '_captured_locations', '_current_locations', '_current_openings', '_preview_openings',
+    '_catalogue_source_id', '_captured_locations', '_current_locations', '_current_openings', '_preview_openings',
     '_current_safety_scope', '_current_safety_scope_inputs', '_skip_safety_scope', '_safety_person_tags',
     '_scoped_cover_key',
     '_count_scope', '_draft_type_safety', '_quota_full_window', '_protected_interval',
-    '_duty_capabilities', '_duty_categories',
+    '_draft_exclusions', '_duty_capabilities', '_duty_categories', '_fact_person_id', '_fact_source',
     '_lead_count_sources', '_lead_source', '_live_validity_changes', '_live_zero', '_live_zero_line_ids',
     '_live_mandatory_recheck',
     '_legacy_shadow_rows', '_legacy_own_lines',
     '_quota_line_indices', '_quota_template_people', '_zero_max_projection',
-    '_overtime_fact', '_overtime_request', '_overtime_source', '_overtime_dates',
+    '_overtime_authority', '_overtime_current_offers', '_overtime_fact', '_overtime_request', '_overtime_source', '_overtime_dates',
     '_source_default_only', '_source_identity', '_source_index', '_source_policy_id',
     '_solver_provenance',
     '_v2_source', '_v2_source_lines', '_v2_source_default', '_v2_row_indices',
@@ -121,6 +121,9 @@ def resume_key(snapshot, options, feasibility_only, diagnostic_proposal, *, lega
               if not name.startswith('_') and name not in {
                   'generation_options', 'generation_defaults', 'generation_options_overridden', 'diagnostic_proposal',
                   'continuation', 'generation_manifest'}}
+    for name in ('_overtime_authority', '_overtime_current_offers'):
+        if name in snapshot:
+            inputs[name] = snapshot[name]
     if not legacy:
         # Currency hints trigger re-reading inputs. They are not inputs to the prepared model.
         for field, hints in (

@@ -321,7 +321,8 @@ def test_required_static_installs_and_has_no_dependency_on_proof_workflow():
     static = jobs["static"]
     steps = {step.get("name"): step for step in static["steps"]}
     assert static["needs"] == "checks"
-    assert static["runs-on"] == "ubuntu-24.04" and static["timeout-minutes"] == "10"
+    assert static["runs-on"] == "ubuntu-24.04"
+    assert static["timeout-minutes"] == "${{ inputs.browser_sweep && 5 || 10 }}"
     assert "static" in jobs["ci-gate"]["needs"]
     assert re.fullmatch(r"ghcr\.io/shiftez-ai/shiftez-clinical-public@sha256:[0-9a-f]{64}",
                         static["container"]["image"])

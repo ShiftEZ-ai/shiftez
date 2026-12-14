@@ -267,3 +267,50 @@ def test_done_leaves_the_footer_after_its_moment_or_at_the_first_panel_interacti
         "pressed,disposed,afterStop}));"))
     assert out == {'ms': 3000, 'before': 0, 'outside': 0, 'timed': 1, 'afterTime': 0, 'end': 1, 'atOnce': 1,
                    'afterPress': 0, 'pressed': 1, 'disposed': 0, 'afterStop': 0}
+
+
+def test_open_place_chip_has_adaptive_narrow_forms_and_updates_cleanly(client_modules):
+    """Open-place chips render full text plus container-selected short ('+N open') and count ('+N') forms via
+    data-label so narrow cells at 1440 with a side panel open never clip '+1 op…', while textContent stays the full
+    label and count-only mode renders strictly '+N'."""
+    options = json.dumps((client_modules/'generation_options.js').as_uri())
+    week = json.dumps((client_modules/'planner_week.js').as_uri())
+    out = node(client_modules, 'autoschedule_live.js', FAKE_DOM + (
+        f"const pw=await import({week});"
+        "const btn=document.createElement('button');btn.className='pchip gap';btn.dataset.open='fill';"
+        "pw.paintOpenGap(btn,1,false);"
+        "const fullSnap={text:btn.textContent,open:btn.dataset.open,count:btn.dataset.openCount,tip:btn.dataset.tip,"
+        "short:btn.querySelector('.gap-short')?.dataset.label,compact:btn.querySelector('.gap-count')?.dataset.label,"
+        "shortHidden:btn.querySelector('.gap-short')?.getAttribute('aria-hidden')};"
+        "const countBtn=document.createElement('button');countBtn.className='pchip gap';"
+        "pw.paintOpenGap(countBtn,1,true);"
+        "const countSnap={text:countBtn.textContent,form:countBtn.dataset.openForm,alts:countBtn.querySelectorAll('.pchip-alt').length};"
+        # Live weekView updates an existing adaptive open-place chip cleanly across leave/fill transitions.
+        "const ctx={shift:()=>undefined,day:()=>'1',duty:()=>({code:'C',hue:'teal',name:'Clinic',time:''}),name:p=>p,label:p=>p};"
+        f"const settings=(await import({options})).animationSettings(undefined),f={{add(o){{o.first?.();o.write();o.last?.();o.play?.();}}}};"
+        "const grid=document.createElement('div'),cell=document.createElement('div');cell.className='wk-cell';grid.append(cell);"
+        "const p1=document.createElement('span');p1.className='pchip duty-teal';p1.dataset.shift='s1';p1.dataset.person='a';p1.dataset.livePreview='';"
+        "btn.dataset.shift='s1';cell.append(p1,btn);"
+        "const view=m.weekView(grid,ctx);"
+        "m.play(view,[{t:'leave',s:'s1',p:'a'}],settings,f,true);"
+        "const afterLeave={text:btn.textContent,open:btn.dataset.open,count:btn.dataset.openCount,tip:btn.dataset.tip,"
+        "short:btn.querySelector('.gap-short')?.dataset.label,compact:btn.querySelector('.gap-count')?.dataset.label};"
+        "m.play(view,[{t:'fill',s:'s1',p:'b'}],settings,f,true);"
+        "const afterFill={text:btn.textContent,open:btn.dataset.open,count:btn.dataset.openCount,tip:btn.dataset.tip,"
+        "short:btn.querySelector('.gap-short')?.dataset.label,compact:btn.querySelector('.gap-count')?.dataset.label};"
+        "console.log(JSON.stringify({fullSnap,countSnap,afterLeave,afterFill}));"))
+    assert out == {
+        'fullSnap': {'text': '+ 1 open place', 'open': 'fill', 'count': '1', 'tip': '+ 1 open place',
+                     'short': '+1 open', 'compact': '+1', 'shortHidden': 'true'},
+        'countSnap': {'text': '+1', 'form': 'count', 'alts': 0},
+        'afterLeave': {'text': '+ 2 open places', 'open': 'fill', 'count': '2', 'tip': '+ 2 open places',
+                       'short': '+2 open', 'compact': '+2'},
+        'afterFill': {'text': '+ 1 open place', 'open': 'fill', 'count': '1', 'tip': '+ 1 open place',
+                      'short': '+1 open', 'compact': '+1'},
+    }
+    from pathlib import Path
+    css = (Path(__file__).resolve().parents[1] / 'apps/web/public/assets/app.css').read_text(encoding='utf-8')
+    assert '.wk-cell .pchip.gap{container:gap/inline-size}' in css
+    assert '.export-body .wk-cell .pchip.gap{container-type:normal}' in css
+    assert '@container gap (width < 112px){.pchip.gap>.gap-full{display:none}.pchip.gap>.gap-short{display:block}}' in css
+    assert '@container gap (width < 60px){.pchip.gap>.gap-full,.pchip.gap>.gap-short{display:none}.pchip.gap>.gap-count{display:block;text-align:center}}' in css

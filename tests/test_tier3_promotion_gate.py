@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -36,16 +37,17 @@ def default_branch_analyses():
 @pytest.fixture
 def promote(tmp_path):
     workflow = yaml.load((REPO / ".github/workflows/image.yml").read_text(), Loader=yaml.BaseLoader)
-    script = workflow["jobs"]["staging-handoff"]["steps"][1]["run"]
+    script = workflow["jobs"]["staging-handoff"]["steps"][-1]["run"]
+    sys.path.insert(0, str(REPO / ".github/scripts"))
+    import image_promotion
     repository, tag = "owner/repo", "v1.2.3-rc.4"
     ref = f"refs/tags/{tag}"
     env = {
         "GITHUB_REPOSITORY": repository, "GITHUB_SHA": COMMIT,
         "GITHUB_REF_NAME": tag, "GITHUB_REF": ref,
         "GITHUB_WORKFLOW_REF": f"{repository}/.github/workflows/image.yml@{ref}",
-        "GITHUB_RUN_ID": "21", "GITHUB_RUN_ATTEMPT": "2", "BUILD_ATTEMPT": "2",
-        "DEFAULT_BRANCH": "main", "DIGEST": "sha256:" + "c" * 64,
-        "IMAGE_REPOSITORY": "ghcr.io/owner/repo-public", "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_RUN_ID": "21", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_SERVER_URL": "https://github.com",
+        "DEFAULT_BRANCH": "main", "RUNNER_TEMP": str(tmp_path),
     }
 
     def run(*, event="push", branch="main", ci_commit=COMMIT, verdict="success", reused="skipped",
@@ -62,7 +64,8 @@ def promote(tmp_path):
         gate = {"id": 61, "name": "ci-gate", "run_id": 51, "run_attempt": 3, "head_sha": COMMIT,
                 "status": "completed", "conclusion": "success", "steps": steps}
         responses = {
-            f"git/ref/tags/{tag}": {"object": {"type": "commit", "sha": COMMIT}},
+            f"git/ref/tags/{tag}": {"object": {"type": "tag", "sha": OLDER_COMMIT}},
+            f"git/tags/{OLDER_COMMIT}": {"tag": tag, "message": "", "object": {"type": "commit", "sha": COMMIT}},
             f"actions/workflows/ci.yml/runs?head_sha={COMMIT}&per_page=100": [{"workflow_runs": [ci]}],
             "actions/runs/51/attempts/3/jobs?per_page=100": [{"jobs": [gate]}],
             f"code-scanning/alerts?state=open&ref={encoded_ref}&per_page=100": [[]] if alerts is None else alerts,
@@ -76,15 +79,33 @@ def promote(tmp_path):
             )
         asset = tmp_path / "handoff.json"
         release_calls = []
+        uploaded = None
+        upload = f"https://uploads.github.com/repos/{repository}/releases/71/assets"
 
         def command(args, **kwargs):
+            nonlocal uploaded
             _, tool, endpoint, *options = args
             if tool == "release":
                 release_calls.append(args)
-                return ""
+                return '{"databaseId": 71}' if endpoint == "view" else ""
+            if endpoint == "--method":
+                assert options[:2] == ["POST", f"{upload}?name=handoff.json"]
+                uploaded = {"id": 81, "name": "handoff.json", "state": "uploaded",
+                            "digest": image_promotion.handoff_digest(asset.read_bytes())}
+                return json.dumps(uploaded)
             prefix = f"repos/{repository}/"
             assert tool == "api" and endpoint.startswith(prefix)
             path = endpoint.removeprefix(prefix)
+            if path == "actions/runs/21/attempts/2/jobs?per_page=100":
+                return json.dumps([{"jobs": [{"id": 82, "name": "Publish staging handoff", "head_sha": COMMIT,
+                                              "run_id": 21, "run_attempt": 2, "status": "in_progress"}]}])
+            if path == "releases/71":
+                return json.dumps({"id": 71, "tag_name": tag, "draft": not options, "prerelease": True,
+                                   "upload_url": upload + "{?name,label}"})
+            if path == f"releases/tags/{tag}":
+                return json.dumps({"id": 71, "tag_name": tag, "draft": False, "prerelease": True, "assets": [uploaded]})
+            if path == "releases/assets/81":
+                return asset.read_bytes()
             if path.startswith("code-scanning/analyses?"):
                 assert options == []
             if path.startswith("code-scanning/alerts?"):
@@ -98,7 +119,12 @@ def promote(tmp_path):
             release_calls.append(args)
             return SimpleNamespace(returncode=1, stderr="release not found\n")
 
-        with (patch.dict(os.environ, env, clear=True),
+        with (patch.object(image_promotion, "manifest_digest", return_value="sha256:" + "c" * 64),
+              patch.object(image_promotion, "main_build", return_value={
+                  "workflow_ref": f"{repository}/.github/workflows/image.yml@refs/heads/main",
+                  "run_id": 31, "run_attempt": 1,
+              }),
+              patch.object(image_promotion, "promote"), patch.dict(os.environ, env, clear=True),
               patch.object(subprocess, "check_output", command), patch.object(subprocess, "run", view)):
             try:
                 exec(script, {})
@@ -275,3 +301,76 @@ def test_candidate_rejects_unreadable_code_scanning_endpoints(promote, endpoint)
 def test_candidate_rejects_malformed_alert_pages(promote, alerts):
     with pytest.raises(SystemExit, match="Invalid paginated code-scanning response"):
         promote(alerts=alerts)
+
+
+def test_verify_ci_gate_accepts_verified_identical_tree_release_reuse():
+    sys.path.insert(0, str(REPO / ".github/scripts"))
+    import image_promotion
+
+    repository, branch = "owner/repo", "release/v1.2.3"
+    tree_sha, base_sha, pr_head_sha, pr_sha = ("e" * 40, "f" * 40, "1" * 40, "2" * 40)
+    ci = {"id": 51, "event": "push", "run_attempt": 1, "head_sha": COMMIT, "head_branch": branch,
+          "head_repository": {"full_name": repository}, "status": "completed", "conclusion": "success"}
+    gate = {"id": 61, "name": "ci-gate", "run_id": 51, "run_attempt": 1, "head_sha": COMMIT,
+            "status": "completed", "conclusion": "success", "steps": [
+                {"name": image_promotion.TRUSTED_VERDICT_STEP, "conclusion": "skipped"},
+                {"name": image_promotion.RELEASE_REUSE_STEP, "conclusion": "success"},
+            ]}
+    receipt = {
+        "schema": 1, "mode": "release-pr-identical-tree-reuse", "repository": repository, "branch": branch,
+        "push_sha": COMMIT, "push_tree": tree_sha, "base_sha": base_sha,
+        "push_run_id": 51, "push_run_attempt": 1,
+        "reused_pr_run_id": 41, "reused_pr_run_attempt": 1, "reused_pr_gate_job_id": 42,
+        "reused_pr_head_sha": pr_head_sha, "reused_pr_sha": pr_sha,
+        "reused_pr_plan_sha256": "a" * 64, "trusted_controls_sha256": "b" * 64,
+        "workflow_controls_sha256": "c" * 64, "release_controls_sha256": "d" * 64,
+    }
+    pr_run = {"id": 41, "run_attempt": 1, "event": "pull_request", "status": "completed", "conclusion": "success",
+              "head_sha": pr_head_sha, "repository": {"full_name": repository},
+              "head_repository": {"full_name": repository}, "path": image_promotion.CI_WORKFLOW}
+    pr_gate = {"id": 42, "name": "ci-gate", "run_id": 41, "run_attempt": 1, "head_sha": pr_head_sha,
+               "status": "completed", "conclusion": "success", "steps": [
+                   {"name": image_promotion.TRUSTED_VERDICT_STEP, "conclusion": "success"},
+                   {"name": image_promotion.REVIEW_VERDICT_STEP, "conclusion": "success"},
+               ]}
+
+    def make_api(*, tree=tree_sha, current_pr_run=pr_run, current_pr_gate=pr_gate):
+        responses = {
+            f"git/commits/{COMMIT}": {"tree": {"sha": tree}},
+            "actions/runs/41/attempts/1": current_pr_run,
+            "actions/runs/41/attempts/1/jobs?per_page=100": [{"jobs": [current_pr_gate]}],
+        }
+        return lambda path, *args: responses[path]
+
+    log_bytes = (
+        "2026-01-01T00:00:00Z " + image_promotion.RELEASE_REUSE_PREFIX
+        + json.dumps(receipt, sort_keys=True, separators=(",", ":")) + "\n"
+    ).encode()
+
+    with patch.object(subprocess, "check_output", return_value=log_bytes):
+        image_promotion.verify_ci_gate(make_api(), repository, COMMIT, ci, gate)
+
+    # Negative fail-closed checks:
+    for bad_ci in ({**ci, "head_branch": "main"}, {**ci, "event": "schedule"}, {**ci, "event": "workflow_dispatch"}):
+        with patch.object(subprocess, "check_output", return_value=log_bytes), \
+                pytest.raises(SystemExit, match="full-suite CI run"):
+            image_promotion.verify_ci_gate(make_api(), repository, COMMIT, bad_ci, gate)
+
+    with patch.object(subprocess, "check_output", return_value=b"no receipt\n"), \
+            pytest.raises(SystemExit, match="full-suite CI run"):
+        image_promotion.verify_ci_gate(make_api(), repository, COMMIT, ci, gate)
+
+    with patch.object(subprocess, "check_output", return_value=log_bytes), \
+            pytest.raises(SystemExit, match="full-suite CI run"):
+        image_promotion.verify_ci_gate(make_api(tree="9" * 40), repository, COMMIT, ci, gate)
+
+    for bad_pr_run in ({**pr_run, "run_attempt": 2}, {**pr_run, "conclusion": "failure"},
+                       {**pr_run, "event": "push"}, {**pr_run, "head_repository": {"full_name": "fork/repo"}}):
+        with patch.object(subprocess, "check_output", return_value=log_bytes), \
+                pytest.raises(SystemExit, match="full-suite CI run"):
+            image_promotion.verify_ci_gate(make_api(current_pr_run=bad_pr_run), repository, COMMIT, ci, gate)
+
+    bad_pr_gate = {**pr_gate, "steps": [{"name": image_promotion.TRUSTED_VERDICT_STEP, "conclusion": "success"}]}
+    with patch.object(subprocess, "check_output", return_value=log_bytes), \
+            pytest.raises(SystemExit, match="full-suite CI run"):
+        image_promotion.verify_ci_gate(make_api(current_pr_gate=bad_pr_gate), repository, COMMIT, ci, gate)

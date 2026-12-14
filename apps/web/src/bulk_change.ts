@@ -529,7 +529,7 @@ function changeForm(run:BulkRun){
   settings().then(s=>{max=s.bulk_direct_max;label();}).catch(()=>undefined);
   root.addEventListener('change',label);
   const count=run.ids?plural(run.ids.length,run.noun[0],run.noun[1])+' selected':'';
-  root.append(el('h3',{tabindex:-1},'Change'),list,el('div',{class:'cond-actions'},add),el('p',{class:'muted bulk-keep'},'Everything else keeps its current value.'),reason.wrap,error,
+  root.append(el('h3',{tabindex:-1},'Change'),list,el('div',{class:'cond-actions'},add),reason.wrap,error,
     el('div',{class:'bulk-foot'},el('span',{class:'muted'},count),direct,el('span',{class:'grow'}),next));
   root.addEventListener('submit',e=>{e.preventDefault();next.click();});
   return out;

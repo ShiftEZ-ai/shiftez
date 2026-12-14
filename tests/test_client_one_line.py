@@ -43,3 +43,23 @@ def test_published_then_draft_of_the_same_area_is_one_joined_run_with_its_words_
 def test_a_lone_sliver_with_nothing_beside_it_is_left_out_when_folding(client_modules):
     placed = layout(client_modules, [bar('sick', '2027-01-10', '2027-01-11', 'Sick leave', 'leave', code='SL')], True)
     assert placed == []
+
+
+def test_phone_two_line_names_reserve_uniform_row_height_and_center_bars(client_modules):
+    """On phone viewports, one-line rows reserve uniform height for two wrapped name lines and vertically centre bars;
+    desktop heights stay unchanged, and multi-lane rows keep a 44 px+ phone floor (and extra room for a subtitle)."""
+    script = (
+        "(()=>{const d=m.dayNumber('2027-01-01');"
+        "const one=(compact,two)=>{const r=m.layoutRow(input.row,[d,d+31],310,compact,true,true,two);"
+        "return {h:r.height,pad:r.pad,lane:r.placed[0].lane};};"
+        "const multi=(compact,two,sub)=>{const r=m.layoutRow({...input.row,bars:[input.row.bars[0]],sub},[d,d+31],310,compact,false,false,two);"
+        "return r.height;};"
+        "return {desk:[one(false,false),one(true,false)],phone:[one(false,true),one(true,true)],"
+        "multiDesk:[multi(false,false,''),multi(true,false,'')],"
+        "multiPhone:[multi(false,true,''),multi(true,true,''),multi(false,true,'Rank'),multi(true,true,'Rank')]};})()"
+    )
+    res = run_with_listeners(client_modules, 'timeline.js', script, {'row': {'id': 'p', 'name': 'Consultant Staff 01', 'bars': WORK}})
+    assert res['desk'] == [{'h': 36, 'pad': 6, 'lane': 6}, {'h': 30, 'pad': 3, 'lane': 3}]
+    assert res['phone'] == [{'h': 48, 'pad': 12, 'lane': 12}, {'h': 44, 'pad': 10, 'lane': 10}]
+    assert res['multiDesk'] == [44, 34]
+    assert res['multiPhone'] == [48, 44, 60, 54]

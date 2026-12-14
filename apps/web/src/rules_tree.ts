@@ -11,7 +11,7 @@ import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewIte
 import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {columnHeader,wrapAllColumns,columnGrip,sized,sizeColumn} from './table_menu.js';
-import {ruleMark,proposalPanel,movedNotes,groupings,specificFirst,exceptionTree,ruleCounts,ruleLevels,capturedRuleLevels,whoWins,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,replacedWords,whenWords,unitWords,setsSafety,safetyLock,tickGates,unitText,allowedRanksApply,appliesWord,numberLabel,measureText,periodText,countingEndText} from './rule_catalogue.js';
+import {ruleMark,proposalPanel,movedNotes,groupings,specificFirst,exceptionTree,ruleCounts,ruleLevels,capturedRuleLevels,whoWins,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,replacedWords,whenWords,unitWords,setsSafety,safetyLock,tickGates,unitText,allowedRanksApply,appliesWord,numberLabel,measureText,periodText,countingEndText,isNegatedTree} from './rule_catalogue.js';
 import {openPicker} from './picker.js';
 import {unexplainedLine,type DepartmentRules,type RuleSummary} from './rules_explained.js';
 import {levelBadge,levelWords} from './rule_view.js';
@@ -123,6 +123,48 @@ export function rulesText(d:DepartmentRules,name:(r:RuleSummary)=>string,lines:(
   return out.join('\n');
 }
 
+/** Pure safety overlaps apply strictly (strictest binds, never relaxed) and are not counted as attention. */
+export function isPureSafetyOverlap(e:Entry|undefined,x:Pick<Issue,'kind'|'safety'|'line_ids'>,live:ReadonlyMap<string,RuleLine>):boolean{
+  if(x.kind!=='both')return false;
+  if(e?.safety&&!e.mixed_safety)return true;
+  if(!e?.mixed_safety&&x.safety)return true;
+  if(e?.mixed_safety&&(x.line_ids||[]).length>0)return x.line_ids.every(id=>{const l=live.get(id);return !!l&&setsSafety(e,l);});
+  return false;
+}
+/** Whether a catalogue attention item is actionable from the Rules list (excludes pure safety overlaps and unreachable items). */
+export function isActionableIssue(x:Issue,byId:ReadonlyMap<string,Entry>,day:string,effective:(l:RuleLine)=>string=l=>effectiveOf(l,day)):boolean{
+  const e=byId.get(x.catalogue_id);
+  if(!e||!e.rule||!isOn(e))return false;
+  if(x.rule_id&&String(e.rule.id)!==String(x.rule_id))return false;
+  const live=new Map(linesOf(e).map(l=>[l.id,l]));
+  const ids=x.line_ids||[];
+  if(ids.length&&ids.some(id=>!live.has(id)))return false;
+  if(x.kind==='both'){
+    if(isPureSafetyOverlap(e,x,live))return false;
+    if(x.people===0)return false;
+    if(ids.some(id=>effective(live.get(id)!)!=='active'||e.reach?.[id]===0))return false;
+  }
+  return true;
+}
+/** Filter catalogue attention items down to actionable unacknowledged items usable from the Rules list. */
+export function actionableIssues(data:Pick<Catalogue,'entries'|'attention'|'day'>,opts:{includeAcknowledged?:boolean;applied?:ReadonlySet<string>;effective?:(l:RuleLine)=>string}={}):Issue[]{
+  const byId=new Map(data.entries.map(e=>[e.id,e]));
+  const eff=opts.effective??((l:RuleLine)=>effectiveOf(l,data.day));
+  return (data.attention||[]).filter(x=>(opts.includeAcknowledged||!x.acknowledged)&&(!opts.applied||!opts.applied.has(x.id))&&isActionableIssue(x,byId,data.day,eff));
+}
+/** Unique lines across actionable attention issues (an issue with no line ids counts as one). */
+export const attentionLineCount=(list:readonly Issue[]):number=>new Set(list.flatMap(x=>x.line_ids||[])).size+list.filter(x=>!(x.line_ids||[]).length).length;
+/** Whether one line overlap record represents an actionable overlap for the Rules list. */
+export function isActionableOverlap(e:Entry,line:RuleLine,overlap:{line_id:string;people:number;winner:string|null},live:ReadonlyMap<string,RuleLine>,day:string,effective:(l:RuleLine)=>string=l=>effectiveOf(l,day)):boolean{
+  if(overlap.winner!=null||overlap.people<=0)return false;
+  if(e.safety&&!e.mixed_safety)return false;
+  const other=live.get(overlap.line_id);
+  if(!other)return false;
+  if(effective(line)!=='active'||effective(other)!=='active')return false;
+  if(e.mixed_safety&&setsSafety(e,line)&&setsSafety(e,other))return false;
+  return true;
+}
+
 /** The Rules list's saved views (one shared read per session, table_view.ts fetchViews). */
 export const ruleTreeViews=()=>fetchViews<Saved>('rule-tree');
 /** `byQuestion`: the server's department projection (GET /api/rules-explained?group_by=question): the questions A–F in
@@ -174,7 +216,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
    *  The Filter offers them, and `shown()` evaluates the tree over them: a rule's
    *  own values, and each line's for the Lines ones (a rule shows with the lines that match). */
   const properties=(attention:boolean):Record<string,[string,string[],string]>=>{
-    const all:Record<string,[string,string[],string]>=attention?{kind:['Issue',Object.keys(KINDS).map(k=>KINDS[k].label),'Issue'],rule:['Rule',[...new Set(data.attention.map(x=>byId.get(x.catalogue_id)?.name||''))],'Issue']}
+    const all:Record<string,[string,string[],string]>=attention?{kind:['Issue',Object.keys(KINDS).map(k=>KINDS[k].label),'Issue'],rule:['Rule',[...new Set(actionableAll.map(x=>byId.get(x.catalogue_id)?.name||''))],'Issue']}
       :{state:['Rule state',['On','Off',WAITING,'Changed'],'Rule'],family:['Family',data.families.map(f=>f.name),'Rule'],issue:['Checks',['Overlaps',`Ends within ${RULE_ENDING_DAYS} days`,'Needs attention'],'Rule'],
         ...(v2?{availability:['Availability',['In use','Empty','Off','Ended only'],'Rule'] as [string,string[],string]}:{}),
         ...Object.fromEntries(Object.entries(LINE_FACETS).map(([k,[label]])=>[k,[`Lines: ${label}`,facetValues(k),'Lines']]))};
@@ -183,10 +225,12 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const choice=()=>'multiple_choice' as const;
   const save=()=>write(store,{...s,viewId});
   if(!captured)for(const id of [...applied]){const e=all.find(x=>x.rule?.id===id.split(':')[1]);if(!e||!changesOf(e))applied.delete(id);}
-  const issues=()=>data.attention.filter(x=>!x.acknowledged&&(captured||!applied.has(x.id))),acked=data.attention.filter(x=>x.acknowledged);
-  const attentionCount=(list:Issue[])=>new Set(list.flatMap(x=>x.line_ids||[])).size+list.filter(x=>!(x.line_ids||[]).length).length;
-  /** SW3-D-20: one number for what needs attention, in the badge's unit (lines), wherever it is said. */
-  const attentionTotal=()=>{const c=data.attention_counts;return applied.size||!c?attentionCount(issues()):c.lines||c.rules||0;};
+  const liveByRule=new Map(all.map(e=>[e.id,new Map(linesOf(e).map(l=>[l.id,l]))]));
+  const actionableAll=actionableIssues(data,{includeAcknowledged:true,effective});
+  const issues=()=>actionableAll.filter(x=>!x.acknowledged&&(captured||!applied.has(x.id))),acked=actionableAll.filter(x=>x.acknowledged);
+  const attentionCount=attentionLineCount;
+  /** One number for actionable items needing attention, matching the Needs attention view. */
+  const attentionTotal=()=>attentionCount(issues());
   /** Acknowledge issues for everyone (or take that back), with Undo; the page reads them again from the server. */
   async function ack(list:Issue[],on:boolean,note=''){
     if(!list.length)return false;
@@ -374,12 +418,16 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   // What needs attention, counted in lines (RU-02): an overlap is one issue per pair of lines, so 150 person lines read
   // as "146"; the lines involved are what someone acts on. An issue with no line counts as one.
   const attentionWords=(list:Issue[])=>{if(!list.length)return '';const n=attentionCount(list);return `${plural(n,'line')} need${n===1?'s':''} attention`;};
-  // The whole catalogue's count: the server's (unique rules and lines, attention_counts) until a fix is applied in this
-  // draft; then the issues still open here.
-  const attentionNow=()=>{const c=data.attention_counts;if(applied.size||!c)return attentionWords(issues());
-    return c.lines?`${plural(c.lines,'line')} need${c.lines===1?'s':''} attention`:c.rules?`${plural(c.rules,'rule')} need${c.rules===1?'s':''} attention`:'';};
+  // The whole catalogue's count strictly reflects the actionable issues shown in Needs attention.
+  const attentionNow=()=>attentionWords(issues());
+  const hasActionableOverlap=(e:Entry)=>{
+    if(e.safety&&!e.mixed_safety)return false;
+    const live=liveByRule.get(e.id)||new Map<string,RuleLine>();
+    if(e.line_overlaps)return lines(e).some(l=>(e.line_overlaps?.[l.id]||[]).some(ov=>isActionableOverlap(e,l,ov,live,data.day,effective)));
+    return e.overlaps>0;
+  };
   const facetsOf=(e:Entry)=>({state:[isOn(e)||ruleView(e).on&&lines(e).length?'On':'Off',...(e.proposed?[WAITING]:[]),...(ruleChanges(e)?['Changed']:[])],family:[families.get(e.family)||e.family],availability:[availability(e)],
-    issue:[...(e.overlaps?['Overlaps']:[]),...(lines(e).some(l=>{const d=endsIn(l);return d!==null&&d>=0&&d<=RULE_ENDING_DAYS;})?[`Ends within ${RULE_ENDING_DAYS} days`]:[]),...(issuesOf(e).length?['Needs attention']:[])]});
+    issue:[...(hasActionableOverlap(e)?['Overlaps']:[]),...(lines(e).some(l=>{const d=endsIn(l);return d!==null&&d>=0&&d<=RULE_ENDING_DAYS;})?[`Ends within ${RULE_ENDING_DAYS} days`]:[]),...(issuesOf(e).length?['Needs attention']:[])]});
   type Shown={e:Entry;lines:{line:RuleLine;n:number}[];hit:boolean};
   const shownLeaves=(x:Shown)=>!editable(x.e)?[]:x.lines.length?x.lines.map(({line})=>'l:'+line.id):leaves(x.e);
   function shown(v:State=s):Shown[]{
@@ -483,7 +531,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // A reader who cannot change rules reads the fact (On / Off), not a switch they cannot use.
     // A switch that cannot turn says why on hover (a rule waiting for approval, or one with nothing to switch on yet).
     const why=!editable(e)?WAITING:on?'':cannotStart(e);
-    const sw=!canEdit?(()=>{const b=badge(on?'On':'Off',on?'ok':'neutral');b.classList.add('rt-state');return b;})():el('input',{type:'checkbox',role:'switch',class:'switch','aria-label':`${e.name} on or off`,checked:on,disabled:!!why,'data-tip':why||'No reason'}) as HTMLInputElement;
+    const sw=!canEdit?(()=>{const b=badge(on?'On':'Off',on?'ok':'neutral');b.classList.add('rt-state');return b;})():el('input',{type:'checkbox',role:'switch',class:'switch','aria-label':`${e.name} on or off`,checked:on,disabled:!!why,'data-tip':why||undefined}) as HTMLInputElement;
     if(!on)ruleMark(sw,'off');
     if(sw instanceof HTMLInputElement)sw.addEventListener('change',()=>{if(!turn(e,sw.checked))sw.checked=!sw.checked;});
     const picked=el('span',{class:'rt-picked'},mine&&ls.length?`${mine} of ${ls.length} selected`:'');picks.push([picked,e]);
@@ -519,7 +567,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     for(const it of x.lines){const k=set(it.line)?JSON.stringify(it.line.where):'';groups.set(k,[...(groups.get(k)||[]),it]);}
     [...groups.values()].sort((a,b)=>Number(set(a[0].line))-Number(set(b[0].line))).forEach((g,i)=>{
       const where=g[0].line.where;
-      region.append(el('div',{class:'rt-wh'},el('span',{class:'rt-wh-label'},'Where'),pills(ctx,where,names,'All clinics',openTag,'Where',3,marks),el('span',{class:'dt-group-count'},String(g.length)),
+      region.append(el('div',{class:'rt-wh'},el('span',{class:'rt-wh-label'},'Where'),pills(ctx,where,names,'All clinics',openTag,'Where',isNegatedTree(where)?2:3,marks),el('span',{class:'dt-group-count'},String(g.length)),
         // How lines combine is a rule of reading: contextual help on the first where, never a line of text.
         i===0?helpButton(`How ${e.name}'s lines combine`,whoWins(e),'rt-help'):''),
         el('ol',{class:'rt-lns','aria-label':`${plural(g.length,'line')} at ${treeText(where,names,'all clinics')}`},...shaped(g)));
@@ -556,7 +604,11 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const levels=[...num.querySelectorAll<HTMLElement>('.rc-level')];for(const b of levels){if(b.previousSibling?.textContent===' ')b.previousSibling.remove();b.remove();}
     // Measure and period read in the unit words ("duties per calendar week"), not columns of their own.
     // shortcut: the unit shown is the in-force rule's, so a draft that changes the unit shows the old unit here (its page shows the new); upgrade when the catalogue sends each line's effective unit (a server field).
-    const unit=e.measures&&l.numbers.apply||mode||allowedRanksApply(e)&&l.numbers.apply?'':unitText(e,l,settingsOf(e))||unitWords(e,l,e.inherited?.[l.id]);if(unit)num.append(el('small',{class:'muted'},' '+unit));
+    const unit=e.measures&&l.numbers.apply||mode||allowedRanksApply(e)&&l.numbers.apply?'':unitText(e,l,settingsOf(e))||unitWords(e,l,e.inherited?.[l.id]);
+    const isDuties=e.measures?l.measure==='duties':e.unit==='duties';
+    const nVal=(k:string)=>l.numbers?.[k]?l.numbers[k]!.value??null:e.inherited?.[l.id]?.[k]?.value??null;
+    const zeroDuties=!noDuties&&isDuties&&nVal('max')===0&&(nVal('min')==null||nVal('min')===0)&&(nVal('target')==null||nVal('target')===0);
+    if(unit)num.append(el('small',{class:'muted'},' '+unit+(zeroDuties?' (no duties)':'')));
     // 12 + C1: a safety line (no duties, …) carries its lock.
     const lock=noDuties||e.mixed_safety&&setsSafety(e,l)?[safetyLock(),' ']:[];
     marks.numbers(num);
@@ -567,12 +619,13 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // every condition the resolver applies (a restriction's days, hours, window around leave) reads here.
     const dayWords=whenWords(e,l,settingsOf(e)),when:Child[]=[dayWords!==everyDay?dayWords:'',l.starts_on||l.ends_on?validNode(l):''].filter(Boolean);
     // Reach only when it is not a plain count: No one, Starts later, Ended.
+    const slotKinds=Object.keys(l.numbers||{}).filter(k=>k!=='apply').map(k=>k==='min'?'Minimum':k==='max'?'Maximum':k==='target'?'Target':k).join(' / ');
     return el('li',{class:'rt-ln'+(state?' rc-changed':''),'data-line':l.id},
       canEdit?box(`Select line ${n+1} of ${e.name}`,['l:'+l.id],!editable(e)):el('span',{}),
-      el('span',{class:'rt-n','aria-label':`Line ${n+1}`},String(n+1)),
+      el('span',{class:'rt-n','aria-label':`${e.name} · Line ${n+1}${slotKinds?` (${slotKinds})`:''}`},String(n+1)),
       el('span',{class:'rt-ln-who'},pills(ctx,l.who,names,'Everyone',openTag,'Who',2,marks)),
       el('span',{class:'rt-ln-what'},el('span',{class:'rt-ln-when'},...when.flatMap((w,i)=>i?[' · ',w]:[w])),el('span',{class:'rt-ln-num'},...lock,num,tail),
-        el('span',{class:'rt-ln-flags'},state?badge(state,'info'):'',ov.some(o=>o.winner==null)?badge('⚠ Overlaps','warn'):'',days!==null&&days>=0&&days<=RULE_ENDING_DAYS?badge(`⚠ Ends in ${plural(days,'day')}`,'warn'):'',
+        el('span',{class:'rt-ln-flags'},state?badge(state,'info'):'',ov.some(o=>isActionableOverlap(e,l,o,liveByRule.get(e.id)||new Map(),data.day,effective))?badge('⚠ Overlaps','warn'):'',days!==null&&days>=0&&days<=RULE_ENDING_DAYS?badge(`⚠ Ends in ${plural(days,'day')}`,'warn'):'',
           reached===0?reachNode(reached,l,data.day):'')),
       el('span',{class:'rt-ln-open'},captured?'':button('↗',()=>go(`rules/${e.id}/${l.id}`),'',{class:'icon-button bare','aria-label':`Open line ${n+1} of ${e.name}`,'data-tip':'Open in the rule'})));
   }
@@ -617,8 +670,18 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // Older-kind proposals after the catalogue's groups, in a section of their own with no heading: each row names its kind.
     const olders=olderShown(older,tree(),searching()?.name);
     if(olders.length)sections.push(el('section',{class:'rt-q'},el('ul',{class:'rt-list','aria-label':plural(olders.length,'older rule')+' waiting for approval'},...olders.map(olderItem))));
+    // Active non-catalogue rules (e.g. legacy / combined rules still in force) are shown inline and searchable on Rules.
+    const kept=captured?[]:keptRules(ctx);
+    const q=searching();
+    const keptVisible=tree()?[]:kept.filter(p=>!q||q.name(labelOf(p))||q.name(olderEffect(ctx,p)));
+    if(keptVisible.length){
+      const keptHead='rt-q-other-in-force';
+      sections.push(el('section',{class:'rt-q','aria-labelledby':keptHead},
+        el('div',{class:'rt-qhead'},el('span',{}),el('h3',{id:keptHead},'Also in force (not in catalogue)'),el('span',{class:'dt-group-count'},String(keptVisible.length))),
+        el('ul',{class:'rt-list','aria-label':plural(keptVisible.length,'other rule')+' in force'},...keptVisible.map(keptItem))));
+    }
     const n=rows.reduce((a,x)=>a+x.lines.length,0);
-    const listed=all.filter(current).length+olderShown(older,tree()).length,shownCount=rows.length+olders.length;
+    const listed=all.filter(current).length+olderShown(older,tree()).length+(tree()?0:kept.length),shownCount=rows.length+olders.length+keptVisible.length;
     count.textContent=(shownCount===listed?plural(listed,'rule'):`${shownCount} of ${listed} rules`)+(s.q?` · ${plural(n,'line')}`:'')
       +(sourceLabel?` · ${sourceLabel}`:'');toolbar.shown(shownCount,listed,['rule','rules']);
     const filtered=!!s.q.trim()||!!normalSearch(s.search_options)?.reference||Object.values(s.filters).some(v=>v.length)||!!s.conditions;
@@ -627,6 +690,14 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       :v2&&!filtered?empty('No rules in use',canEdit?'Add rule starts one, from its first line. Filter shows empty types and ended lines.':'No rule applies yet. Filter shows empty types and ended lines.',null,'rules')
       :empty(all.length?'No matching rules':'No rules',all.length?searchWords(s.search_options)||'Clear the search or a filter.':'',null,'search'));
     selectionShown();
+  }
+  function keptItem(p:Row):HTMLElement{
+    const run=()=>o.openRule?.(p);
+    const title=el('div',{class:'rt-title'},button(labelOf(p),run,'',{class:'link-button rt-rule-link'}),
+      levelBadge(String(p.effective_severity??p.definition?.severity??'mandatory'),p.severity_reason),
+      badge('In force · non-catalogue','neutral','rt-older'));
+    return marks.stamp(el('li',{class:'rt-item','data-kept-rule':p.id},el('div',{class:'rt-row'},el('span',{}),el('span',{}),el('span',{}),
+      el('div',{class:'rt-main'},title,el('div',{class:'rt-meta'},olderEffect(ctx,p))))));
   }
   /** An older-kind proposal: its name opens the decision panel Other pending rules' Review opens (check, Activate,
    *  Decline), with the same permissions; one who cannot check reads its rule sheet, as that panel's name link does. */

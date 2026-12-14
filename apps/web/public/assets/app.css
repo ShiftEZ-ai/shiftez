@@ -49,12 +49,14 @@
   /* The one person pill and its team (D78): every surface reads these, none sets its own.
      24 px is the WCAG 2.2 SC 2.5.8 target; a 20 px compact pill keeps a 24 px pitch with the 4 px gap. */
   --pill-h:24px;--pill-h-compact:20px;--pill-gap:4px;--pill-pad:4px;--pill-r:5px;--pill-fs:11.5px;--team-indent:8px;
-  --sh-sm:0 1px 2px rgba(15,23,42,.06);--sh-md:0 8px 24px rgba(15,23,42,.10);--sh-lg:0 20px 50px rgba(15,23,42,.22);
+  --sh-sm:0 1px 2px rgba(15,23,42,.06);--sh-md:0 8px 24px rgba(15,23,42,.10);--sh-lg:0 20px 50px rgba(15,23,42,.22);--sh-knob:0 1px 2px rgb(0 0 0/.3);--sh-emblem:0 0 0 1px rgb(0 0 0/.08);
   --nav-w:248px;--rail-w:64px;--top-h:52px;
   --ease:cubic-bezier(.2,.8,.2,1);
-  /* The same in both themes: a switch knob, the redaction pattern of a feedback screenshot, print, the brand wordmark's plate
-     and the dark-theme tile a logo is previewed on (Configuration › Name and logo). */
+  /* Shared values across themes, plus the light switch knob (dark overrides --knob below for >= 3:1 on --accent). */
   --knob:#FFFFFF;--print-bg:#FFFFFF;--print-wkend:#F1F3F6;--print-line:#CCCCCC;--print-line-2:#AAAAAA;--preview-dark:#131517;
+  --toast-close-hover:rgba(127,127,127,.18);--toast-action-hover:rgba(127,127,127,.15);--sel-hover:rgba(127,127,127,.28);--armed-bar:rgba(255,255,255,.7);
+  --export-hatch:rgb(0 0 0/.18);--export-hatch-cross:rgb(0 0 0/.16);--export-hatch-dot:rgb(0 0 0/.25);
+  --icon-bg-light:#FFFFFF;--icon-bg-accent:#0F7B6C;--icon-bg-dark:#16191B;
   --redact-a:#64748B;--redact-b:#475569;--redact-label:#334155;--redact-ink:#FFFFFF;
 }
 :root[data-theme=dark],.splash-mini.dark{
@@ -62,7 +64,7 @@
   --bg:#0E1011;--surface:#16191B;--subtle:#131517;--sub:#1C1F22;--hover:#1F2327;--overlay:rgba(0,0,0,.6);
   --line:#26292D;--line-2:#33373C;--line-soft:#202326;--control-line:#737980;
   --ink:#ECEDEE;--ink-2:#C9CDD1;--muted:#9BA1A8;--faint:#6B7178;
-  --tip-bg:#25292D;--tip-ink:#ECEDEE;--tip-line:#3A3F45;--tip-warn:#FCD34D;--tip-err:#FCA5A5;
+  --tip-bg:#25292D;--tip-ink:#ECEDEE;--tip-line:#737980;--tip-warn:#FCD34D;--tip-err:#FCA5A5;--knob:#16191B;
   --accent:#2BB39D;--accent-hover:#3CC3AD;--accent-ink:#06201B;--accent-soft:#16302B;--accent-text:#6FD6C3;--accent-ring:#1F4A42;
   --ok:#4ADE80;--ok-soft:#12291B;--ok-text:#86EFAC;--ok-line:#1D4A2E;
   --warn:#FBBF24;--warn-soft:#2A2310;--warn-text:#FCD34D;--warn-line:#4A3A12;
@@ -93,7 +95,7 @@
   --bg:#0E1011;--surface:#16191B;--subtle:#131517;--sub:#1C1F22;--hover:#1F2327;--overlay:rgba(0,0,0,.6);
   --line:#26292D;--line-2:#33373C;--line-soft:#202326;--control-line:#737980;
   --ink:#ECEDEE;--ink-2:#C9CDD1;--muted:#9BA1A8;--faint:#6B7178;
-  --tip-bg:#25292D;--tip-ink:#ECEDEE;--tip-line:#3A3F45;--tip-warn:#FCD34D;--tip-err:#FCA5A5;
+  --tip-bg:#25292D;--tip-ink:#ECEDEE;--tip-line:#737980;--tip-warn:#FCD34D;--tip-err:#FCA5A5;--knob:#16191B;
   --accent:#2BB39D;--accent-hover:#3CC3AD;--accent-ink:#06201B;--accent-soft:#16302B;--accent-text:#6FD6C3;--accent-ring:#1F4A42;
   --ok:#4ADE80;--ok-soft:#12291B;--ok-text:#86EFAC;--ok-line:#1D4A2E;
   --warn:#FBBF24;--warn-soft:#2A2310;--warn-text:#FCD34D;--warn-line:#4A3A12;
@@ -128,7 +130,7 @@
   --z-bottom-bar:60;--z-popover:2200;
   --bottom-bar-gap:8px;--selection-bar-h:44px;
   /* Muted text on an inverse surface (the selection bar: --ink fill, --bg text), derived so both themes keep >= 4.5:1. */
-  --muted-inverse:color-mix(in srgb,var(--bg) 65%,var(--ink));
+  --muted-inverse:color-mix(in srgb,var(--bg) 70%,var(--ink));
 }
 :root{font-family:var(--font);font-size:14px;color:var(--ink);background:var(--bg);font-synthesis:none;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;caret-color:var(--accent);scrollbar-color:var(--line-2) transparent}
 /* The window scrolls under a sticky top bar and status footer (and action bars): whatever the browser scrolls into view
@@ -159,7 +161,7 @@ button:disabled,button.is-disabled,button[aria-disabled=true],:is(select,input)[
 .popover[tabindex="-1"]:focus{outline:none}  /* a panel holding the focus only so Escape returns it (dom.ts popover) */
 /* Controls that fill a strip which clips or scrolls (tabs/panels, section lists, the sidebar, table headers, calendar days and row heads, the
    footer): the ring is drawn inside, so the strip never cuts it (tests/test_browser_overflow.py measures every ring). */
-:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome):focus-visible{outline-offset:-2px}
+:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome):focus-visible{outline-offset:-2px}
 /* The one control look (.field's) for every field, also those built outside field() (search boxes, inline editors,
    steppers): zero specificity, so a component's own class still sets its size; nothing is left in the browser's look. */
 :where(input:not([type=checkbox],[type=radio],[type=range],[type=file],[type=color],[type=hidden],[type=submit],[type=button],[type=reset]),select,textarea){padding:5px 10px;border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface);color:var(--ink)}
@@ -237,16 +239,16 @@ time,.ag-time{white-space:nowrap}
 .brand-text{display:flex;flex-direction:column;min-width:0;flex:1}
 .brand strong{font-size:14px;font-weight:650;letter-spacing:-.2px;white-space:nowrap;line-height:1.3}
 .brand small{display:block;color:var(--muted);font-size:12px;white-space:nowrap}
-.icon-button{width:32px;height:32px;flex:none;display:inline-grid;place-items:center;border:1px solid var(--line-2);border-radius:var(--r);background:var(--surface);color:var(--ink-2);padding:0}
+.icon-button{width:32px;height:32px;flex:none;display:inline-grid;place-items:center;border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface);color:var(--ink-2);padding:0}
 .icon-button:hover{background:var(--hover);color:var(--ink)}
-.icon-button[aria-pressed=true],.icon-button[aria-expanded=true]{background:var(--accent-soft);color:var(--accent-text);border-color:var(--accent-ring)}
+.icon-button[aria-pressed=true],.icon-button[aria-expanded=true]{background:var(--accent-soft);color:var(--accent-text);border-color:var(--accent)}
 .icon-button.bare{border-color:transparent;background:transparent}
 .icon-button.bare:hover{background:var(--hover)}
 /* WCAG 2.5.8: every icon-only button is at least a 24 px target, whatever its glyph or padding */
 :is(.icon-button,button.wk-lock){min-width:var(--target-min);min-height:var(--target-min)}
 .pin-button{width:28px;height:28px}
-.search-trigger{display:flex;align-items:center;gap:12px;height:36px;padding:0 10px;min-width:224px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);color:var(--muted);font-size:13px;text-align:left}
-.search-trigger:hover{border-color:var(--line-2);color:var(--ink-2)}
+.search-trigger{display:flex;align-items:center;gap:12px;height:36px;padding:0 10px;min-width:224px;border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface);color:var(--muted);font-size:13px;text-align:left}
+.search-trigger:hover{border-color:var(--muted);color:var(--ink-2)}
 .search-trigger>span{flex:1;white-space:nowrap}
 kbd,.kbd{font-family:var(--mono);font-size:11px;padding:1px 6px;border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;background:var(--subtle);color:var(--muted);white-space:nowrap}
 .nav{display:flex;flex-direction:column;gap:14px;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;margin:0 -4px;padding:0 4px;scrollbar-width:none}
@@ -256,7 +258,7 @@ kbd,.kbd{font-family:var(--mono);font-size:11px;padding:1px 6px;border:1px solid
 .nav button{position:relative;display:flex;align-items:center;gap:12px;height:36px;min-height:36px;min-width:224px;padding:0 10px 0 11px;border:0;border-radius:var(--r);background:transparent;color:var(--ink-2);font-size:13.5px;font-weight:500;text-align:left;white-space:nowrap}
 .nav button .icon{width:18px;height:18px;color:var(--muted)}
 .nav button:hover{background:var(--hover);color:var(--ink)}
-.nav button.active{background:var(--surface);color:var(--accent-text);font-weight:600;box-shadow:var(--sh-sm),0 0 0 1px var(--line)}
+.nav button.active{background:var(--surface);color:var(--accent-text);font-weight:600;box-shadow:var(--sh-sm),0 0 0 1px var(--control-line)}
 .nav button.active .icon{color:var(--accent-text)}
 .nav-count{margin-left:auto;font-size:11px;font-weight:650;padding:1px 7px;border-radius:var(--r-full);background:var(--coral-bg);color:var(--coral-ink)}
 .nav-dot{position:absolute;top:6px;left:24px;width:7px;height:7px;border-radius:var(--r-full);background:var(--coral);box-shadow:0 0 0 2px var(--subtle)}
@@ -301,7 +303,7 @@ kbd,.kbd{font-family:var(--mono);font-size:11px;padding:1px 6px;border:1px solid
 }
 
 /* ---------- Popovers & menus ---------- */
-.popover{position:fixed;z-index:var(--z-popover);min-width:240px;max-width:min(360px,calc(100vw - 24px));max-height:calc(100dvh - var(--status-footer-height,0px) - 16px);background:var(--surface);color:var(--ink);border:1px solid var(--line-2);border-radius:var(--r-lg);box-shadow:var(--sh-lg);overflow:auto;overscroll-behavior:contain;animation:pop .12s var(--ease)}
+.popover{position:fixed;z-index:var(--z-popover);min-width:240px;max-width:min(360px,calc(100vw - 24px));max-height:calc(100dvh - var(--status-footer-height,0px) - 16px);background:var(--surface);color:var(--ink);border:1px solid var(--control-line);border-radius:var(--r-lg);box-shadow:var(--sh-lg);overflow:auto;overscroll-behavior:contain;animation:pop .12s var(--ease)}
 @keyframes pop{from{opacity:0;transform:translateY(4px) scale(.98)}to{opacity:1;transform:none}}
 /* Opened upwards (popover() sets data-side): it rises into place instead, so its painted box never dips below where it
    is placed, over its button or the footer. Scale stays about the centre, as tether() takes it back out. */
@@ -311,9 +313,9 @@ kbd,.kbd{font-family:var(--mono);font-size:11px;padding:1px 6px;border:1px solid
    panel is open, a hover card rings what it describes, a side panel's item stays highlighted, and an arrow on the panel's
    edge points at the trigger. */
 .is-open{outline:2px solid var(--accent);outline-offset:1px}
-button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-soft);color:var(--accent-text);border-color:var(--accent-ring)}
+button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-soft);color:var(--accent-text);border-color:var(--accent)}
 .is-pointed,.is-explained{outline:2px solid var(--accent);outline-offset:1px}
-.pop-arrow{position:fixed;width:9px;height:9px;margin:0;padding:0;inset:auto;overflow:visible;background:var(--surface);border:1px solid var(--line-2);transform:translate(-50%,-50%) rotate(45deg);pointer-events:none;animation:arrow-in .14s var(--ease)}
+.pop-arrow{position:fixed;width:9px;height:9px;margin:0;padding:0;inset:auto;overflow:visible;background:var(--surface);border:1px solid var(--control-line);transform:translate(-50%,-50%) rotate(45deg);pointer-events:none;animation:arrow-in .14s var(--ease)}
 .pop-arrow.top{border-right-color:transparent;border-bottom-color:transparent}
 .pop-arrow.bottom{border-left-color:transparent;border-top-color:transparent}
 .pop-arrow.left{border-top-color:transparent;border-right-color:transparent}
@@ -341,7 +343,7 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 .dock-list{list-style:none;margin:0;padding:0;display:grid;gap:2px}
 /* groupToggle (dom.ts): one solid muted count chip, open or collapsed ("12 hidden"); never an arrow. */
 .group-toggle{display:inline-flex;align-items:center;gap:8px}
-.gt-count{flex:none;font-size:11.5px;font-weight:600;line-height:18px;color:var(--muted);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-full);padding:0 8px;white-space:nowrap}
+.gt-count{flex:none;font-size:11.5px;font-weight:600;line-height:18px;color:var(--muted);background:var(--surface);border:1px solid var(--control-line);border-radius:var(--r-full);padding:0 8px;white-space:nowrap}
 .wk-toggle .gt-count{margin-left:auto}
 @media (max-width:720px){.group-toggle{min-height:44px}}
 .menu-item{width:100%;display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px;min-height:34px;padding:6px 8px;border:0;border-radius:var(--r-sm);background:transparent;color:var(--ink);font-size:13px;text-align:left;text-decoration:none}
@@ -360,7 +362,7 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 .menu-item.danger{color:var(--err-text);font-weight:600}
 .menu-item.danger .icon{color:var(--err)}
 .menu-item[aria-checked=true]{background:var(--accent-soft);color:var(--accent-text);font-weight:600}
-.segmented{display:flex;padding:3px;gap:2px;border-radius:9px;background:var(--sub);border:1px solid var(--line)}
+.segmented{display:flex;padding:3px;gap:2px;border-radius:9px;background:var(--sub);border:1px solid var(--control-line)}
 .segmented button{flex:1;height:28px;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:var(--muted);font-size:12.5px;font-weight:600;white-space:nowrap}
 .segmented button:hover{color:var(--ink)}
 .segmented button[aria-checked=true],.segmented button[aria-pressed=true],.segmented button[aria-current=page]{background:var(--surface);color:var(--ink);box-shadow:inset 0 0 0 1px var(--control-line),var(--sh-sm)}  /* the chosen option's 3:1 boundary against the track (SC 1.4.11) */
@@ -384,13 +386,13 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 
 /* ---------- Buttons ---------- */
 .actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:36px;padding:0 14px;border:1px solid var(--line-2);border-radius:var(--r);background:var(--surface);color:var(--ink);font-size:13.5px;font-weight:600;line-height:1.2;text-decoration:none;white-space:nowrap}
+.button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:36px;padding:0 14px;border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface);color:var(--ink);font-size:13.5px;font-weight:600;line-height:1.2;text-decoration:none;white-space:nowrap}
 .button:hover{background:var(--hover);color:var(--ink)}
 .button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 .button.primary:hover{background:var(--accent-hover);border-color:var(--accent-hover);color:var(--accent-ink)}
 .button.ghost{background:transparent;border-color:transparent;color:var(--ink-2);padding:0 10px}
 .button.ghost:hover{background:var(--hover);color:var(--ink)}
-.button.danger{background:var(--surface);border-color:var(--err-line);color:var(--err-text)}
+.button.danger{background:var(--surface);border-color:var(--err);color:var(--err-text)}
 .button.danger:hover{background:var(--err-soft)}
 .button.small{min-height:30px;padding:0 10px;font-size:12.5px;border-radius:7px}
 .button.dark{background:var(--ink);border-color:var(--ink);color:var(--bg)}
@@ -451,7 +453,7 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 .notice.read-unavailable.is-compact{font-size:12.5px;line-height:1.45;padding:7px 10px;margin-bottom:8px}
 .notice.read-unavailable .button{flex:none}
 .ag-what small.ag-leave.unknown{color:var(--warn-text)}
-.empty-state{display:flex;align-items:center;gap:14px;text-align:left;padding:16px 18px;border:1px dashed var(--line-2);background:var(--subtle);border-radius:var(--r-lg)}
+.empty-state{display:flex;flex-wrap:wrap;align-items:center;gap:14px;text-align:left;padding:16px 18px;border:1px dashed var(--line-2);background:var(--subtle);border-radius:var(--r-lg)}
 .empty-text{min-width:0;flex:1 1 180px}
 .empty-state h2{font-size:14px;line-height:1.4;letter-spacing:0;margin:0 0 2px}
 .empty-state p{font-size:13px;color:var(--muted);margin:0}
@@ -663,14 +665,13 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
 :is(.form-grid,.switch-group)>.checkbox{flex-direction:row-reverse;justify-content:space-between;align-items:center;gap:12px;padding:7px 12px;min-height:38px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);font-weight:500;line-height:1.35}
 :is(.form-grid,.switch-group)>.checkbox .hint{font-weight:400}
 :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch){appearance:none;-webkit-appearance:none;position:relative;width:34px;height:20px;margin:0;border-radius:999px;background:var(--control-line);cursor:pointer;transition:background .15s}
-:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch)::after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--knob);box-shadow:0 1px 2px rgb(0 0 0/.3);transition:transform .15s}
+:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch)::after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--knob);box-shadow:var(--sh-knob);transition:transform .15s}
 :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):checked{background:var(--accent)}
 :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):checked::after{transform:translateX(14px)}
 :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):disabled{background:var(--line-2);cursor:not-allowed}
 :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):disabled:checked{background:var(--muted)}
-/* Forced colours drop the track and knob backgrounds; draw both in system colours so On/Off stays visible (WCAG 1.4.11). */
-@media (forced-colors:active){:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch){forced-color-adjust:none;border:1px solid CanvasText;background:Canvas}:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch)::after{background:CanvasText;box-shadow:none}:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):checked{background:Highlight}:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):checked::after{background:HighlightText}:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):disabled{border-color:GrayText;background:Canvas}:is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):disabled::after{background:GrayText}}
+/* Forced colours styles for switches live in the forced-colors block at the end of this stylesheet. */
 @media (prefers-reduced-motion:reduce){:is(.form-grid,.switch-group)>.checkbox input,:is(.form-grid,.switch-group)>.checkbox input::after{transition:none}}
 .multi-field{border:1px solid var(--line);border-radius:var(--r);padding:10px 14px 12px;min-width:0}
 .multi-field legend{padding:0 4px}
@@ -885,7 +886,7 @@ button.health-pill:hover{filter:brightness(.97)}
 /* Every collection the same: rows of the last answer while a filter, view or search is read (table_view.ts) */
 .dt-body[aria-busy="true"]{opacity:.55;transition:opacity .15s ease .3s}
 .sched-tools .armed{max-width:100%}.sched-tools .armed .armed-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.hovercard{position:fixed;inset:auto;margin:0;z-index:2300;width:300px;max-width:calc(100vw - 16px);box-sizing:border-box;background:var(--surface);color:var(--ink);border:1px solid var(--line-2);border-radius:var(--r-lg);box-shadow:var(--sh-lg);overflow:auto;overflow-wrap:anywhere;animation:pop .12s var(--ease);font-size:12.5px;pointer-events:none}
+.hovercard{position:fixed;inset:auto;margin:0;z-index:2300;width:300px;max-width:calc(100vw - 16px);box-sizing:border-box;background:var(--surface);color:var(--ink);border:1px solid var(--control-line);border-radius:var(--r-lg);box-shadow:var(--sh-lg);overflow:auto;overflow-wrap:anywhere;animation:pop .12s var(--ease);font-size:12.5px;pointer-events:none}
 .hc-head{display:flex;gap:9px;align-items:flex-start;padding:10px 12px;border-bottom:1px solid var(--line)}
 .hc-head strong{display:block;font-size:13px}
 .hc-head small{color:var(--muted);font-size:12px}
@@ -906,7 +907,7 @@ button.health-pill:hover{filter:brightness(.97)}
 
 /* ---------- Configuration layout ---------- */
 .config-layout{display:grid;grid-template-columns:208px minmax(0,1fr);gap:18px;align-items:start}
-.config-nav{position:sticky;top:calc(var(--top-h) + var(--pt,24px));flex-direction:column;flex-wrap:nowrap;gap:1px;border:0;margin:0 -2px;padding:2px;max-height:calc(100dvh - var(--top-h) - var(--pt,24px) - var(--pb,40px) - var(--status-footer-height,0px));overflow-y:auto;overscroll-behavior:contain}
+.config-nav{position:sticky;top:calc(var(--topbar-height,var(--top-h)) + var(--pt,24px));flex-direction:column;flex-wrap:nowrap;gap:1px;border:0;margin:0 -2px;padding:2px 2px 6px;max-height:calc(100dvh - var(--topbar-height,var(--top-h)) - var(--pt,24px) - var(--pb,40px) - var(--status-footer-height,36px));overflow-y:auto;overscroll-behavior:contain;scroll-padding:8px}
 /* Sized from the page's own paddings (it starts and sticks one top padding below the bar), so a short page never scrolls. */
 /* It scrolls (so it clips): 2px of room inside keeps the active item's 1px line and focus ring whole; the -2px keeps the items' edge. */
 .config-nav .button{justify-content:flex-start;gap:8px;min-height:32px;padding:0 10px;border:0;border-radius:var(--r);margin:0;font-weight:500;color:var(--ink-2);white-space:nowrap}
@@ -963,8 +964,8 @@ button.health-pill:hover{filter:brightness(.97)}
 .cov-cell.over{background:var(--info-soft);color:var(--info-text);border-color:var(--info-line)}
 .cov-cell.none{background:var(--subtle);color:var(--muted)}
 button.cov-cell:hover{filter:brightness(.97)}
-.cov-key{width:14px;height:10px;border-radius:3px;border:1px solid var(--line)}
-.cov-key.full{background:var(--ok-soft);border-color:var(--ok-line)}.cov-key.short{background:var(--warn-soft);border-color:var(--warn-line)}.cov-key.over{background:var(--info-soft);border-color:var(--info-line)}.cov-key.none{background:var(--subtle)}
+.cov-key{width:14px;height:10px;border-radius:3px;border:1px solid var(--control-line)}
+.cov-key.full{background:var(--ok-soft);border-color:var(--ok)}.cov-key.short{background:var(--warn-soft);border-color:var(--warn)}.cov-key.over{background:var(--info-soft);border-color:var(--info)}.cov-key.none{background:var(--subtle)}
 /* A must fix in a cell (a broken rule or a double booking): red outline and the shared issue mark (D78), named in the cell's label */
 .cov-cell.issue{border-color:var(--err);box-shadow:inset 0 0 0 1px var(--err);position:relative}
 .cov-cell>.iss-mark{position:absolute;top:2px;right:3px}
@@ -1008,8 +1009,8 @@ button.cov-cell:hover{filter:brightness(.97)}
 .rc-dot{width:8px;height:8px;border-radius:var(--r-full);background:var(--ok);flex:none}
 .rc-dot.warn{background:var(--warn)}.rc-dot.err{background:var(--err)}
 .rc-dot.changed{background:var(--info)}
-.rc-dot.none{background:transparent;box-shadow:inset 0 0 0 1.5px var(--faint)}
-.rc-dot.unchecked{background:var(--faint)}
+.rc-dot.none{background:transparent;box-shadow:inset 0 0 0 1.5px var(--control-line)}
+.rc-dot.unchecked{background:var(--control-line)}
 .rc-clean{display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:var(--r);background:var(--ok-soft);color:var(--ok-text);font-size:13px;font-weight:600}
 .rc-clean.info{background:var(--sub);color:var(--ink-2);font-weight:500}
 .rc-clean .icon{width:16px;height:16px}
@@ -1158,7 +1159,7 @@ button.cov-cell:hover{filter:brightness(.97)}
 .rota-switcher h1{margin:0;font-size:17px;font-weight:700;letter-spacing:-.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rota-switcher .icon{width:14px;height:14px;flex:none;color:var(--muted)}
 .rota-status{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;padding:3px 9px;border-radius:var(--r-full);background:var(--sub);color:var(--ink-2);white-space:nowrap}
-.rota-status .dot{width:6px;height:6px;border-radius:var(--r-full);background:var(--faint)}
+.rota-status .dot{width:6px;height:6px;border-radius:var(--r-full);background:var(--muted)}
 /* The rota's one status (rotaStatusPill: statusBadge's tone, L11) and the changes chip: the dot takes the tone too. */
 .rota-status.draft{background:var(--accent-soft);color:var(--accent-text)}.rota-status.draft .dot{background:var(--accent)}
 .rota-status.warn{background:var(--warn-soft);color:var(--warn-text)}.rota-status.warn .dot{background:var(--warn)}
@@ -1172,7 +1173,7 @@ button.cov-cell:hover{filter:brightness(.97)}
 .planner-bar>.actions{gap:8px;flex-wrap:nowrap}
 .planner-bar .button{min-height:32px}
 .auto-button .icon{color:var(--violet)}
-.auto-button[aria-expanded=true]{background:var(--accent-soft);border-color:var(--accent-ring);color:var(--accent-text)}
+.auto-button[aria-expanded=true]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-text)}
 /* A proposal waits for review: a dot on the button (its name says it too; the footer pill says it in words). */
 .auto-button.has-proposal{position:relative}
 .auto-button.has-proposal::after{content:'';position:absolute;top:3px;right:3px;width:7px;height:7px;border-radius:50%;background:var(--violet)}
@@ -1190,7 +1191,6 @@ button.cov-cell:hover{filter:brightness(.97)}
 .auto-icon{width:34px;height:34px;border-radius:9px;background:var(--violet-bg);color:var(--violet);display:grid;place-items:center;flex:none}
 .auto-icon .icon{width:18px;height:18px}
 .automatic-scheduling .scheduling-result{border:0;padding:0;font-size:13px}
-.automatic-scheduling .scheduling-result p{margin:0 0 6px}
 .automatic-scheduling .scheduling-result .button{margin:4px 6px 0 0}
 /* toolbar */
 .planner-toolbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 14px}
@@ -1297,13 +1297,12 @@ button.cov-cell:hover{filter:brightness(.97)}
 .wk-check-hit{position:absolute;top:0;right:0;width:24px;height:24px;display:grid;place-items:center;cursor:pointer;z-index:1}
 /* Only a cell's first line clears the selection box (and a session marker beside it); the lines below take the cell's
    full width (D78). planner_week.ts marks the first line `wk-first`; a team clears with its head row. */
-.wk-cell{--wk-clear:0px;--wk-pending-clear:0px}
+.wk-cell{--wk-clear:0px}
 .wk-cell:has(>.wk-check-hit){--wk-clear:calc(var(--pill-h) - 5px)}
 .wk-cell:has(>.wk-check-hit)>.wk-cell-mark{right:var(--pill-h)}
 .wk-cell:has(>.wk-cell-mark){--wk-clear:calc(var(--pill-h) * 2 - 5px)}
 .wk-cell:has(>.wk-cell-mark):not(:has(>.wk-check-hit)){--wk-clear:calc(var(--pill-h) - 5px)}
-.wk-cell:has(>.wk-cell-mark>.iss-mark + .wk-pending){--wk-pending-clear:var(--pill-h)}
-.wk-cell>.wk-first:not(.team-box),.wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:calc(var(--wk-clear) + var(--wk-pending-clear))}
+.wk-cell>.wk-first:not(.team-box),.wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:var(--wk-clear)}
 /* A session's own issue marker: at the cell's top right, or beside its "1 open" place when the issue is that place. */
 .wk-cell-mark{position:absolute;top:0;right:0;z-index:1;display:flex;align-items:center}
 .wk-pending{display:grid;place-items:center;width:var(--pill-h);height:var(--pill-h);color:var(--muted)}
@@ -1377,6 +1376,14 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 /* Its words end in … inside the dashed box, never over the marker or the selection box beside it. */
 .pchip.gap{overflow:hidden;text-overflow:ellipsis}
 .pchip.gap>.pchip-text{flex:1 1 auto;white-space:nowrap}
+/* An open-place chip steps down from "+ 1 open place" to "+1 open" to "+1" by its own content width (container "gap"),
+   so narrow cells (beside a docked panel, an issue marker or a Month column) never clip the word to "+1 op…".
+   The full wording stays in the button's accessible name, hover card, tip and textContent; paper keeps the full text. */
+.wk-cell .pchip.gap{container:gap/inline-size}
+.export-body .wk-cell .pchip.gap{container-type:normal}
+.pchip.gap>:is(.gap-short,.gap-count)::before{content:attr(data-label);content:attr(data-label) / ""}
+@container gap (width < 112px){.pchip.gap>.gap-full{display:none}.pchip.gap>.gap-short{display:block}}
+@container gap (width < 60px){.pchip.gap>.gap-full,.pchip.gap>.gap-short{display:none}.pchip.gap>.gap-count{display:block;text-align:center}}
 .pchip.empty{background:transparent;color:var(--muted);font-style:italic}
 .pchip.closed{background:var(--sub);color:var(--muted);font-weight:500}
 .pchip.proposed-add{border:1.5px dashed var(--ok);background:var(--ok-soft);color:var(--ok-text);cursor:default}
@@ -1385,6 +1392,7 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 /* While dragging a name: every name it can be exchanged with is outlined, locked sessions read as not droppable, and no
    hover card covers the targets (SI-22, SI-24). */
 .is-dragging .pchip.draggable:not(.dragging){outline:1px dashed color-mix(in srgb,var(--duty) 55%,transparent);outline-offset:1px}
+.is-dragging .pchip.gap[data-move-target]{outline:1px dashed var(--accent);outline-offset:1px}
 .is-dragging .wk-cell:has(.wk-lock) .pchip{opacity:.5;cursor:not-allowed}
 .is-dragging .hovercard{display:none}
 /* A name's menu, shown on hover or keyboard focus (SR-38); a mouse affordance inside the name (Shift+F10 for keys). */
@@ -1432,20 +1440,28 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
    "Supervision team" swatch's SUP/TR pills paint over its label (live, 12dc48a22). */
 .view-legend li>:first-child,.view-legend .lg-act>:first-child,.lg-pop>:first-child,.lg-pop>.lg-act>:first-child{flex:none;container-type:normal}
 .lg-swatch[class*=duty-]{display:inline-block;width:12px;height:10px;border-radius:3px;flex:none;background:var(--duty-bg);box-shadow:inset 0 0 0 1.5px var(--duty)}
-.lg-swatch.lg-same{display:inline-block;width:12px;height:10px;border-radius:3px;flex:none;background:var(--sub);box-shadow:inset 0 0 0 1.5px var(--line-2)}
+.lg-swatch.lg-same{display:inline-block;width:12px;height:10px;border-radius:3px;flex:none;background:var(--sub);box-shadow:inset 0 0 0 1.5px var(--control-line)}
 .lg-swatch.lg-people{display:inline-block;width:12px;height:10px;border-radius:3px;flex:none;background:linear-gradient(90deg,var(--teal-c) 0 33%,var(--violet) 33% 66%,var(--amber) 66%)}
 /* Ranks: each its own rank tint (C21), never a clinic, group or problem hue (Rules review maintenance). */
 .lg-swatch.lg-ranks{display:inline-block;width:12px;height:10px;border-radius:3px;flex:none;background:linear-gradient(90deg,var(--rank1) 0 33%,var(--rank2) 33% 66%,var(--rank4) 66%)}
 /* A rule switched off (Rules list): a small off switch. */
-.lg-off{display:inline-block;width:18px;height:10px;border-radius:999px;flex:none;background:radial-gradient(circle at 5px 50%,var(--surface) 0 3px,transparent 3.5px),var(--line-2)}
+.lg-off{display:inline-block;width:18px;height:10px;border-radius:999px;flex:none;background:radial-gradient(circle at 5px 50%,var(--surface) 0 3px,transparent 3.5px),var(--control-line)}
 .lg-swatch.lg-mine{display:inline-block;width:12px;height:10px;border-radius:3px;flex:none;background:var(--accent-soft);box-shadow:inset 0 0 0 1px var(--accent)}
-.lg-swatch:is(.lg-weekend,.lg-today,.lg-outside){display:inline-block;width:12px;height:10px;border-radius:3px;flex:none;box-shadow:inset 0 0 0 1px var(--line)}
+.lg-swatch:is(.lg-weekend,.lg-today,.lg-outside){display:inline-block;width:12px;height:10px;border-radius:3px;flex:none;box-shadow:inset 0 0 0 1px var(--control-line)}
 .lg-swatch:is(.lg-weekend,.lg-outside){background:var(--sub)}
-.lg-swatch.lg-today{background:color-mix(in srgb,var(--accent) 5%,transparent);box-shadow:inset 0 2px 0 var(--accent),inset 0 0 0 1px var(--line)}
+.lg-swatch.lg-today{background:color-mix(in srgb,var(--accent) 5%,transparent);box-shadow:inset 0 2px 0 var(--accent),inset 0 0 0 1px var(--control-line)}
 .lg-swatch.lg-today-num{display:inline-grid;place-items:center;min-width:16px;height:14px;padding:0 3px;border-radius:7px;flex:none;background:var(--ink);color:var(--bg);font-size:9.5px;font-weight:700}
 .lg-swatch.lg-today-ring{display:inline-block;width:12px;height:10px;border-radius:3px;flex:none;box-shadow:inset 0 0 0 1.5px var(--ink)}
+.lg-swatch:is(.lg-rota-published,.lg-rota-draft,.lg-rota-draft-unknown,.lg-rota-review,.lg-rota-outdated,.lg-rota-approved){display:inline-block;width:14px;height:8px;border-radius:var(--r-full);flex:none}
+.lg-swatch.lg-rota-published{background:var(--teal-c);border:1px solid var(--teal-c)}
+.lg-swatch.lg-rota-draft{background:var(--amber);border:1px solid var(--amber)}
+.lg-swatch.lg-rota-draft-unknown{background:repeating-linear-gradient(135deg,var(--amber) 0 4px,transparent 4px 8px);border:1px solid var(--amber)}
+.lg-swatch.lg-rota-review{background:var(--warn-soft);border:1px solid var(--warn)}
+.lg-swatch.lg-rota-outdated{background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--warn) 35%,transparent) 0 4px,transparent 4px 8px),var(--warn-soft);border:1px dashed var(--warn)}
+.lg-swatch.lg-rota-approved{background:var(--ok-soft);border:1px solid var(--ok)}
+.lg-swatch.lg-rota-today{display:inline-block;width:2px;height:12px;margin-inline:5px;border-radius:2px;flex:none;background:var(--ink);border:1px solid var(--ink)}
 .lg-date-mark{flex:none;font-size:10.5px;font-weight:600;color:var(--ink-2);text-decoration:underline dotted;text-underline-offset:2px}
-.lg-swatch[class*=heat-]{display:inline-block;width:12px;height:10px;border-radius:2px;flex:none;box-shadow:inset 0 0 0 1px var(--line)}
+.lg-swatch[class*=heat-]{display:inline-block;width:12px;height:10px;border-radius:2px;flex:none;box-shadow:inset 0 0 0 1px var(--control-line)}
 .lg-dot{display:inline-block;width:9px;height:9px;border-radius:50%;flex:none;background:var(--accent)}
 .lg-dot.warn{background:var(--warn)}.lg-dot.err{background:var(--err)}.lg-dot.info{background:var(--info)}.lg-dot.neutral{background:var(--slate)}
 .view-legend .lg-mark{flex:none;font-size:10.5px;line-height:16px;min-height:0;height:auto;padding:0 5px;cursor:default;pointer-events:none}
@@ -1633,6 +1649,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
 
 /* configuration lists */
 .config-group{display:flex;flex-direction:column;gap:1px;margin-bottom:14px}
+.config-group:last-child{margin-bottom:0}
 .config-group-label{font-size:11px;font-weight:600;letter-spacing:.6px;text-transform:uppercase;color:var(--muted);padding:0 10px 6px}
 .catalogue-table{--cols:2;display:grid;grid-template-columns:minmax(220px,1.6fr) repeat(var(--cols),minmax(110px,1fr)) 96px auto;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);overflow:hidden}
 .ct-row{display:contents}
@@ -1651,7 +1668,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
 .ct-status{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600}
 .ct-status::before{content:'';width:7px;height:7px;border-radius:var(--r-full)}
 .ct-status.on{color:var(--ink-2);font-weight:500}.ct-status.on::before{display:none} /* only Inactive / Ended stand out */
-.ct-status.off{color:var(--muted)}.ct-status.off::before{background:var(--faint)}
+.ct-status.off{color:var(--muted)}.ct-status.off::before{background:var(--muted)}
 .ct-actions{justify-content:flex-end;gap:6px;flex-wrap:wrap}
 .ct-warn{display:flex;align-items:center;gap:5px;font-size:12px;color:var(--warn-text);margin-top:3px}
 .ct-warn .icon{width:14px;height:14px}
@@ -1662,9 +1679,9 @@ tr.dt-linked>td{background:var(--accent-soft)}
 /* rules list */
 .rule-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0 12px}
 .rule-toolbar .field:has(>input[type=search]){min-width:min(290px,100%)}
-.rule-tabs{display:flex;gap:2px;padding:3px;border-radius:9px;background:var(--sub);border:1px solid var(--line)}
+.rule-tabs{display:flex;gap:2px;padding:3px;border-radius:9px;background:var(--sub);border:1px solid var(--control-line)}
 .rule-tabs [role=tab]{display:flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:var(--muted);font:inherit;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;flex-shrink:0}  /* a tab keeps its label's width (the phone 44px min-width would let it shrink); the row scrolls */
-.rule-tabs [role=tab][aria-selected=true]{background:var(--surface);color:var(--ink);box-shadow:var(--sh-sm)}
+.rule-tabs [role=tab][aria-selected=true]{background:var(--surface);color:var(--ink);box-shadow:inset 0 0 0 1px var(--control-line),var(--sh-sm)}
 .tab-count{font-size:11px;font-weight:600;padding:0 6px;border-radius:var(--r-full);background:var(--line);color:var(--ink-2)}
 .rule-tabs [aria-selected=true] .tab-count{background:var(--accent-soft);color:var(--accent-text)}
 .rule-date{flex-direction:row!important;flex-wrap:wrap;align-items:center;gap:8px}
@@ -1738,7 +1755,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
 .rl-range{position:relative;height:40px;margin:0 8px}
 .rl-track,.rl-fill{position:absolute;top:19px;height:4px;border-radius:4px}
 .rl-track{left:0;right:0;background:var(--sub)}
-.rl-fill{left:calc(var(--from)*1%);right:calc((100 - var(--to))*1%);background:var(--accent);opacity:.55}
+.rl-fill{left:calc(var(--from)*1%);right:calc((100 - var(--to))*1%);background:var(--accent)}
 .rl-tick{position:absolute;left:calc(var(--at)*1%);top:12px;width:2px;height:18px;background:var(--accent)}
 .rl-tick.target{width:10px;height:10px;top:16px;margin-left:-4px;border-radius:var(--r-full);background:var(--surface);border:2px solid var(--accent)}
 .rl-tick-label{position:absolute;bottom:20px;left:50%;transform:translateX(-50%);font:500 12px var(--font);font-variant-numeric:tabular-nums;color:var(--ink);white-space:nowrap}
@@ -1798,20 +1815,20 @@ tr.dt-linked>td{background:var(--accent-soft)}
 /* Rules collections and a rule's line table use the available workspace height; one native viewport owns both axes.
    Keep the page selector weak enough for shared selection-bar spacing to override its bottom padding. */
 @media screen{
-  .page.page-contained:where(:not(:has(>div>div>.rc-waiting)):has(.rt,>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll)){display:flex;flex-direction:column;overflow:hidden;scrollbar-gutter:auto;max-width:none;padding-bottom:16px}
+  .page.page-contained:where(:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice))):has(.rt,>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll)){display:flex;flex-direction:column;overflow:hidden;scrollbar-gutter:auto;max-width:none;padding-bottom:16px}
   /* A background redraw keeps the list on screen one wrapper deeper (app.ts renderPage): it keeps the same height, so
      its restored native position is not clamped to the top. */
   .page-contained :is(div:has(>.rt),div:has(>div>.rt),.rt,.rt-body),.page-contained>div:has(>div>div>.rt),
-  .page-contained:not(:has(>div>div>.rc-waiting))>div:has(>div>[data-table=rule-line-db]>.dt-body>.table-scroll),
-  .page-contained:not(:has(>div>div>.rc-waiting))>div>div:has(>[data-table=rule-line-db]>.dt-body>.table-scroll){display:flex;flex-direction:column;flex:1;min-height:0}
+  .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div:has(>div>[data-table=rule-line-db]>.dt-body>.table-scroll),
+  .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div:has(>[data-table=rule-line-db]>.dt-body>.table-scroll){display:flex;flex-direction:column;flex:1;min-height:0}
   .page-contained .rt>.dt-toolbar{flex:none}
   /* Rules restores native coordinates after redraw; browser anchoring must not adjust them again. */
   .page-contained .rt-body>.rt-scroll{min-height:0;max-height:none;overflow-anchor:none}
   /* Shrink a long line table around its summary, checks and actions; short lists keep their natural height.
-     Pending proposals keep page scrolling for their full change list and checks. Cards, grids and embedded tables keep their host layout. */
-  .page-contained:not(:has(>div>div>.rc-waiting))>div>div>[data-table=rule-line-db]:has(>.dt-body>.table-scroll),
-  .page-contained:not(:has(>div>div>.rc-waiting))>div>div>[data-table=rule-line-db]>.dt-body:has(>.table-scroll){display:flex;flex-direction:column;flex:0 1 auto;min-height:0}
-  #main.page-contained:not(:has(>div>div>.rc-waiting))>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll{min-height:0;max-height:none}
+     Pages with waiting proposals, notices or draft sections keep page scrolling for their full content. Cards, grids and embedded tables keep their host layout. */
+  .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]:has(>.dt-body>.table-scroll),
+  .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]>.dt-body:has(>.table-scroll){display:flex;flex-direction:column;flex:0 1 auto;min-height:0}
+  #main.page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll{min-height:0;max-height:none}
 }
 /* A dialog's own scroll never chains to the page behind it; a sheet too short to scroll does not move it either. */
 .dialog{overscroll-behavior:contain}
@@ -1883,7 +1900,7 @@ button.ov-stat{cursor:pointer}button.ov-stat:hover{border-color:var(--line-2);bo
 .ov-links{display:flex;flex-direction:column;margin-top:6px}
 .ov-link{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 4px;border:0;border-top:1px solid var(--line-soft);background:none;font:inherit;font-size:13.5px;color:var(--ink);cursor:pointer;text-align:left}
 .ov-link:first-child{border-top:0}.ov-link:hover{color:var(--accent-text)}
-.ov-link .icon{width:14px;height:14px;color:var(--faint)}
+.ov-link .icon{width:14px;height:14px;color:var(--muted)}
 .nav button.has-badge{position:relative}
 .shell[data-nav=rail] .sidebar:not(.peek) .nav button.has-badge::after{content:'';position:absolute;top:6px;right:7px;width:7px;height:7px;border-radius:var(--r-full);background:var(--coral);box-shadow:0 0 0 2px var(--subtle)}
 /* rule type cards */
@@ -1892,8 +1909,8 @@ button.ov-stat{cursor:pointer}button.ov-stat:hover{border-color:var(--line-2);bo
 .rule-card-group{display:flex;flex-direction:column;gap:6px}
 .rule-card-label{font-size:11px;font-weight:600;letter-spacing:.5px;text-transform:uppercase;color:var(--muted)}
 .rule-card-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(230px,100%),1fr));gap:8px}
-.rule-card{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);cursor:pointer}
-.rule-card:hover{border-color:var(--line-2)}
+.rule-card{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--control-line);border-radius:var(--r-lg);background:var(--surface);cursor:pointer}
+.rule-card:hover{border-color:var(--muted)}
 .rule-card:has(input:checked){border:2px solid var(--accent);padding:9px 11px;background:var(--accent-soft)}
 .rule-card:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
 .rule-card input{margin:3px 0 0;accent-color:var(--accent);flex:none}
@@ -1908,7 +1925,7 @@ button.ov-stat{cursor:pointer}button.ov-stat:hover{border-color:var(--line-2);bo
 .swatches{border:0;padding:0;margin:0}
 .swatches legend{font-weight:600;font-size:13px;margin-bottom:6px}
 .swatch-row{display:flex;gap:8px;flex-wrap:wrap}
-.swatch{position:relative;width:30px;height:30px;border-radius:var(--r);background:var(--duty-bg);border:1px solid var(--line);display:grid;place-items:center;cursor:pointer}
+.swatch{position:relative;width:30px;height:30px;border-radius:var(--r);background:var(--duty-bg);border:1px solid var(--control-line);display:grid;place-items:center;cursor:pointer}
 .swatch>span{width:12px;height:12px;border-radius:var(--r-full);background:var(--duty)}
 .swatch input{position:absolute;inset:0;opacity:0;margin:0;cursor:pointer}
 .swatch:has(input:checked){box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--duty)}
@@ -1970,9 +1987,9 @@ html:has(#main.page-planner){overflow-anchor:none}
 .page-planner .wk-layout{flex:1;min-height:0;align-items:flex-start}
 /* The grid's scroll across a redraw is put back by app.ts plannerScroll, which stops once anything else moves it. Scroll
    anchoring (per scroller: the html rule above does not reach it) moved it as the fitting grew rows above: no anchoring. */
-.page-planner .wk-scroller{overflow:auto;max-height:100%;overflow-anchor:none}
+.page-planner .wk-scroller{overflow:auto;min-height:0;max-height:100%;overflow-anchor:none}
 /* The Schedule grid (Timeline, Counts, any axes) and People fill the view under the toolbar like the Week grid; few rows keep their height. */
-.page-planner :is(.wk,.wk-content):has(>:is(.tl,.ppl)){display:flex;flex-direction:column}
+.page-planner :is(.wk,.wk-content):has(>:is(.tl,.ppl)){display:flex;flex-direction:column;min-height:0}
 .page-planner :is(.wk,.wk-content)>:is(.tl,.ppl){flex:0 1 auto;min-height:0;max-height:none}
 /* One scroll box (the grid's own), so its sticky day header and names stay in sight; the key stays under it. */
 :is(.tl,.ppl):has(>.week-scroller){display:flex;flex-direction:column;overflow:hidden}
@@ -1983,13 +2000,25 @@ html:has(#main.page-planner){overflow-anchor:none}
 .targets-body{display:flex;flex-direction:column;gap:10px}
 .targets-body .panel{margin:0;padding:0;border:0;box-shadow:none}
 @media(max-width:1180px){.page-planner .planner-body{flex-direction:column}.page-planner .auto-panel{max-height:70vh;position:sticky;bottom:calc(var(--status-footer-height,0px) + 8px);z-index:20}}  /* stacked: rises from the status footer (its Apply always in view), up to 70% of the height; scroll up for the schedule */
-@media(max-width:720px){.page.page-planner{height:auto;overflow:visible;display:block}.page-planner .planner-main{overflow:visible}.topbar .planner-bar{flex-wrap:wrap}}
+@media(max-width:720px){.topbar .planner-bar{flex-wrap:wrap}}
 @container work (max-width:720px){.topbar.has-planner{height:auto;min-height:var(--top-h);flex-wrap:wrap;padding:6px 12px}}
 /* The planner's own columns fill the page; anything else on it (an error, Restricted page) keeps its natural height. */
 .page-planner>div:has(.planner-body),.page-planner>div>div:has(.planner-body){display:flex;flex-direction:column;flex:1;min-height:0}
 .topbar .planner-bar .rota-switcher{min-width:160px;flex-shrink:1}
-@media(max-width:1100px){.page.page-planner{height:auto;overflow:visible;display:block}.page-planner>div,.page-planner>div>div{display:block}.page-planner .planner-main{overflow:visible}.page-planner :is(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)){max-height:75vh}}
-@media(max-width:1100px){.page-planner .planner-main{--sticky-top:var(--topbar-height,var(--top-h))}}  /* the page scrolls: under the top bar (on a phone it wraps to two rows) */
+/* At <=1100px, Schedule views with their own inner scroller (Week/Month grid, People, Coverage, List) stay in one
+   viewport-height flex pane so the document never scrolls their sticky day/column heads under the toolbar; views
+   without an inner scroller (phone Agenda, Day, Year) keep window scrolling under the wrapped top bar. */
+@media(max-width:1100px){
+  .workspace-shell:has(>.page-planner .wk-scroller,>.page-planner .wk-content .table-scroll,>.page-planner :is(.wk,.wk-content)>:is(.tl,.ppl)){height:100dvh;min-height:0}
+  .page.page-planner:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)){position:relative;flex:1 1 0;height:auto;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+  .page.page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))){height:auto;overflow:visible;display:block}
+  .page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)))>div,
+  .page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)))>div>div{display:block}
+  .page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))) .planner-main{overflow:visible;--sticky-top:var(--topbar-height,var(--top-h))}
+}
+@media(min-width:721px) and (max-width:1100px){
+  .page-planner:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)) :is(.wk-panel,.rk-panel,.auto-panel){flex:0 1 auto;min-height:0;max-height:50%}
+}
 .wk-grid:is(.compact,.mo) .pchip{min-height:var(--pill-h-compact)}
 .wk-grid.compact .wk-cell{padding:2px 3px;min-height:24px}
 .wk-grid.compact .wk-rowhead{padding:4px 8px 4px 26px}
@@ -2015,11 +2044,12 @@ html:has(#main.page-planner){overflow-anchor:none}
 .history-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;border-left:1px solid var(--line);margin-left:6px}
 .history-list li{position:relative;display:flex;flex-direction:column;gap:2px;padding:6px 0 10px 16px;font-size:13px}
 .history-list li::before{content:'';position:absolute;left:-6px;top:10px;width:10px;height:10px;border-radius:var(--r-full);background:var(--accent);box-shadow:0 0 0 3px var(--surface)}
-.history-list li.undone{opacity:.6}
+.history-list li.undone{color:var(--muted)}
+.history-list li.undone::before{background:var(--control-line)}
 .history-list small{color:var(--muted);font-size:12px}
 .names-toggles{display:flex;flex-direction:column;gap:6px;margin:6px 0}
 .tag-suggest{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:4px}
-button.tag-chip.suggest{cursor:pointer;border:1px dashed var(--line-2)}
+button.tag-chip.suggest{cursor:pointer;border:1px dashed var(--control-line)}
 button.tag-chip.suggest:hover{border-color:var(--accent)}
 /* number steppers and staffing timeline */
 .stepper-box{display:flex;align-items:stretch;border:1px solid var(--control-line);border-radius:var(--r);overflow:hidden;background:var(--surface);width:max-content}
@@ -2220,8 +2250,8 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
   .topbar .planner-bar{display:contents}
   .topbar .planner-bar>.grow{display:none}
   .topbar.has-planner>.mobile-menu{order:0}
-  .topbar .planner-bar>.rota-switcher{order:1;flex:1 1 0;min-width:0;max-width:none;height:auto;min-height:34px;padding-block:4px}
-  .topbar .planner-bar>.rota-switcher h1{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.25;text-align:left}
+  .topbar .planner-bar>.rota-switcher{order:1;flex:1 1 0;min-width:0;max-width:none;height:auto;min-height:34px;padding:4px 6px 4px 4px;margin-left:0}
+  .topbar .planner-bar>.rota-switcher h1{min-width:0;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:break-word;line-height:1.25;text-align:left}
   .topbar .planner-bar>:is(.rota-status,.baseline-drift,.g-scope){order:5;flex:none;max-width:100%}  /* row 2: status never squeezes the rota title on row 1 */
   .topbar.has-planner>.actions{order:3}
   /* Row 2 (after a line break): icon + count pills, then icon-only actions (fitRow's 'tightest' step) */
@@ -2229,14 +2259,15 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
   .topbar.has-planner::after{content:'';order:4;flex-basis:100%;height:0}
   .topbar .planner-bar>.rules-pill{order:5;flex:none}
   .topbar .planner-bar>.health-pills{order:5;flex:1 1 0;min-width:0;overflow-x:auto;flex-wrap:nowrap;scrollbar-width:none}
-  .topbar .planner-bar>.icon-button,.topbar .planner-bar>.auto-button{order:6}
-  .topbar .planner-bar>.actions{order:7;flex:0 0 auto;justify-content:flex-end;flex-wrap:nowrap;gap:4px}
+  .topbar .planner-bar>:is(.icon-button,.auto-button,.button:not(.g-scope)){order:6}
+  .topbar .planner-bar>.actions{order:7;flex:0 1 auto;min-width:0;max-width:100%;justify-content:flex-end;flex-wrap:wrap;gap:4px}
+  .topbar .planner-bar>.actions>.health-pill{max-width:100%;height:auto;min-height:28px;white-space:normal}
   .topbar .planner-bar .button{min-height:34px}
   .topbar .planner-bar>.actions .button{padding-inline:10px;font-size:13px}
   .topbar .planner-bar.tightest>.auto-button>.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   .topbar .planner-bar.tightest>.auto-button{padding:0 9px}
   /* No draft open (staff, auditors, the published rota): nothing for row 2, so the tools stay on row 1 by the title. */
-  .topbar.has-planner:not(:has(.rota-switcher))::after{display:none}
+  .topbar.has-planner:not(:has(.rota-switcher,.rota-status))::after{display:none}
   .topbar .planner-bar:not(:has(.rota-switcher))>.icon-button{order:2}
 }
 @media(max-width:600px){.ov-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.ov-stat:last-child:nth-child(odd){grid-column:1/-1}.ov-stat{padding:10px 12px}.ov-stat strong{font-size:20px}.ov-stat small{font-size:11.5px;white-space:normal}}
@@ -2245,7 +2276,7 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
 .cov-name{display:flex;align-items:center;gap:6px;font-weight:600}
 .cov-sub{display:block;font-family:var(--mono);font-size:11px;color:var(--muted);font-weight:400;margin-top:2px}
 .cov-total{text-align:center;font-variant-numeric:tabular-nums;font-weight:600;color:var(--ink-2)}
-.cov-total .short{color:var(--warn-text)}.cov-total .over{color:var(--info-text)}.cov-total .ok{color:var(--ok)}
+.cov-total .short{color:var(--warn-text)}.cov-total .over{color:var(--info-text)}.cov-total .ok{color:var(--ok-text)}
 .cov-sum th,.cov-sum td{border-top:2px solid var(--line);background:var(--subtle)}
 .pg-cell .pg-chip{height:auto;min-height:22px;padding:2px;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.15;width:100%}
 .pg-chip b{font-size:11px}.pg-chip-time{font-family:var(--mono);font-size:10px;font-weight:500}
@@ -2292,7 +2323,7 @@ button.pg-more{min-width:var(--target-min)}
 .dt-search-opt-text:empty{display:none}
 .dt-search-opt:hover:not(:disabled){background:var(--hover);color:var(--ink)}
 .dt-search-opt:disabled{cursor:default}
-.dt-search-opt.on{color:var(--accent-text);background:var(--accent-soft);border-color:var(--accent-ring)}
+.dt-search-opt.on{color:var(--accent-text);background:var(--accent-soft);border-color:var(--accent)}
 .dt-search-ref{flex:none;display:inline-flex;align-items:center;gap:2px;height:24px;padding-left:7px;border-radius:999px;background:var(--accent-soft);color:var(--accent-text);font-size:12px;font-weight:500;white-space:nowrap}
 .dt-search-ref[hidden]{display:none}
 .dt-search-ref-x{display:inline-grid;place-items:center;width:24px;height:24px;padding:0;border:0;border-radius:999px;background:transparent;color:inherit;cursor:pointer}
@@ -2305,7 +2336,7 @@ button.pg-more{min-width:var(--target-min)}
 .dt-tool{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;border:1px solid transparent;border-radius:var(--r);background:transparent;color:var(--ink-2);font:inherit;font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap;max-width:240px}
 .dt-tool>.icon{width:16px;height:16px;color:var(--muted)}
 .dt-tool:where(:enabled):hover{background:var(--hover);color:var(--ink)}  /* a disabled tool keeps its own fill; the Disabled block mutes its text */
-.dt-tool.on{color:var(--accent-text);background:var(--accent-soft);border-color:var(--accent-ring)}
+.dt-tool.on{color:var(--accent-text);background:var(--accent-soft);border-color:var(--accent)}
 .dt-tool.on>.icon{color:var(--accent-text)}
 .dt-tool:disabled>.icon{color:var(--muted)}  /* after .on: a disabled active tool's icon is muted with its text (Disabled block) */
 .dt-tool-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
@@ -2341,10 +2372,11 @@ button.pg-more{min-width:var(--target-min)}
 /* The filtered strip is the toolbar's last row, whatever a list appends after it (collectionToolbar). */
 .dt-toolbar>.dt-filtered{flex:1 0 100%;order:1;margin:0}
 .dt-chips{display:flex;gap:6px;flex-wrap:wrap}
-.dt-chip{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 6px 0 10px;border:1px solid var(--line);border-radius:var(--r-full);background:var(--surface);font:inherit;font-size:12px;cursor:pointer;color:var(--ink-2)}
-.dt-chip svg{width:12px;height:12px;opacity:.6}
-.dt-chip:hover{border-color:var(--line-2)}
-.dt-chip.group{background:var(--accent-soft);color:var(--accent-text);border-color:transparent}
+.dt-chip{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 6px 0 10px;border:1px solid var(--control-line);border-radius:var(--r-full);background:var(--surface);font:inherit;font-size:12px;cursor:pointer;color:var(--ink-2)}
+.dt-chip svg{width:12px;height:12px;color:var(--muted)}
+.dt-chip:hover{border-color:var(--muted)}
+.dt-chip.group{background:var(--accent-soft);color:var(--accent-text);border-color:var(--accent)}
+.dt-chip.group svg{color:currentColor}
 .dt-table{width:100%;border-collapse:separate;border-spacing:0}
 /* Main collections keep their native horizontal scrollbar and sticky headings within reach on long lists.
    Embedded planner, dock and dialog tables retain their host's scrolling. Short collections keep their natural height. */
@@ -2385,7 +2417,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .dt-wrap>.dt-sort .dt-column-label{white-space:normal;overflow-wrap:break-word}
 .dt-column-heading:has(>.dt-sort:not(.dt-column-options)){padding:0}
 .dt-column-options{display:inline-flex;width:28px;padding:0 6px;vertical-align:middle}
-.dt-column-options .dt-col-caret{opacity:.6}
+.dt-column-options .dt-col-caret{opacity:1}
 .dt-column-cell,.dt-table td[data-col]:not(.dt-wrap){white-space:nowrap}
 .dt-column-cell.dt-wrap{white-space:normal;overflow-wrap:break-word}
 .dt-table td.dt-wrap :is(.badge,.link-button){white-space:normal}  /* a wrapped column wraps its badge or link too */
@@ -2464,13 +2496,14 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .page-title h1{margin:0;font-size:15.5px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .page-info{width:26px;height:26px;color:var(--muted)}
 .page-info svg{width:16px;height:16px}
-.page-actions{display:flex;align-items:center;gap:6px;margin-left:auto;min-width:0;overflow-x:auto;scrollbar-width:none;padding:4px;margin-block:-4px;margin-right:-4px}
+/* Top-bar actions: right-aligned, but never overflowing past the start (where nothing could scroll to them) */
+.page-actions{display:flex;align-items:center;gap:6px;margin-left:0;flex:1 1 auto;justify-content:safe flex-end;min-width:0;overflow-x:auto;scrollbar-width:none;padding:4px;margin-block:-4px;margin-right:-4px}
 .page-actions:empty{display:none}
 .page-actions .button{min-height:32px;height:32px;padding:0 12px;font-size:13px;white-space:nowrap;flex-shrink:0}
 /* Never narrower than its words: the row spills instead, so fitRow folds labels to icons (a phone's 44px min-width replaces the flex minimum). */
 .page-actions+.actions{margin-left:8px}
 .page{padding-top:16px}
-@media(max-width:720px){.page-title h1{font-size:14.5px;line-height:1.2;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:break-word;min-width:0}.page-actions .button{padding:0 10px}}
+@media(max-width:720px){.page-title h1{font-size:1.0357rem;line-height:1.2;white-space:normal;overflow:hidden;text-overflow:clip;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;line-clamp:2;-webkit-box-orient:vertical;min-width:0;max-width:100%}.page-actions .button{padding:0 10px}}
 .page-actions:empty+.actions{margin-left:auto}
 .panel:has(>.dt,>:only-child>.dt){padding:12px 16px}  /* a list panel, also one wrapped once (Requests): the same inset everywhere */
 
@@ -2538,18 +2571,30 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 /* (Not row actions: "Change" there stays a 24 px button, WCAG 2.5.8.) */
 .dt td:not(.dt-actions-col)>.button.ghost.small:first-child{padding-left:0;padding-right:0;background:none;font-weight:600;color:var(--ink);min-height:24px;height:auto}
 .dt td:not(.dt-actions-col)>.button.ghost.small:first-child:hover{text-decoration:underline}
-@media(max-width:720px){.topbar .page-title{flex:1 1 auto;min-width:0}.page-actions{flex:none;overflow:visible}}
+@media(max-width:720px){
+  .topbar .mobile-menu,.topbar>.actions{flex:none}
+  .topbar .page-title{flex:1 1 0;min-width:0}
+  .topbar .page-actions{flex:none;min-width:auto;overflow:visible;padding:0;margin:0}
+  .topbar .page-actions:not(:empty)+.actions{margin-left:0}
+}
 @media(max-width:720px){
   /* Worded actions take a second row; icons only (Home's and Requests' one primary, Inbox's Mark all as read) stay in
      the title row, before the bell (visual = reading order). */
   .topbar:has(.page-actions>:not(.icon-button)){height:auto;flex-wrap:wrap;row-gap:6px;padding-top:6px;padding-bottom:6px}
-  .topbar .page-actions:has(>:not(.icon-button)){order:10;flex:1 1 100%;margin-left:0;overflow-x:auto}
+  .topbar .page-actions:has(>:not(.icon-button)){order:10;flex:1 1 100%;min-width:0;margin-left:0;overflow:visible}
   .icon-button.phone-primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
   .config-layout{grid-template-columns:1fr!important}
   .config-nav{display:flex!important;flex-direction:row!important;flex-wrap:nowrap;overflow-x:auto;gap:6px;padding:2px 2px 6px;scrollbar-width:none;border:0}
   .config-group{display:contents}
   .config-group-label{display:none}
   .config-nav .button{flex:none;white-space:nowrap;border:1px solid var(--line);border-radius:var(--r-full);padding:0 12px;height:32px;min-height:32px}
+  .setup-hero{gap:14px}
+  .setup-hero h2{font-size:22px;min-width:0}
+  .setup-step{gap:10px;padding:12px}
+  .setup-step.done .setup-body{flex-direction:row;align-items:center;justify-content:space-between;gap:8px}
+  .setup-step.done .setup-body .actions{position:static;transform:none;flex:none;margin-left:auto}
+  .health-list li{flex-wrap:wrap}
+  .health-list li>div{min-width:0;flex:1 1 200px}
 }
 .lane-name{display:inline-flex;align-items:center;gap:6px;font-weight:600}
 .pchip-lite{display:inline-flex;padding:1px 8px;border-radius:var(--r-sm);background:var(--duty-bg);color:var(--duty-ink);font-size:12px;font-weight:600}
@@ -2627,7 +2672,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .pick-values>[hidden]{display:none}
 .pick-values>.pick-more{font-variant-numeric:tabular-nums;padding:0 7px}
 .pick-button>.pick-values+.icon{margin-left:0}
-.rp[class*=duty-]{background:var(--duty-bg);color:var(--duty-ink);border-color:color-mix(in srgb,var(--duty) 35%,transparent)}
+.rp[class*=duty-]{background:var(--duty-bg);color:var(--duty-ink);border-color:var(--duty)}
 /* Rule rows with a bulk-select checkbox get their own narrow first column */
 .rule-banner-count{flex:none;padding:0 7px;width:auto}
 /* A run's problems (runIssues): issue cards grouped by kind, each kind with its count. */
@@ -2654,8 +2699,6 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .dt-edit-scope{flex:none;font-size:11px;font-weight:650;padding:2px 7px;border-radius:var(--r-full);background:var(--accent-soft);color:var(--accent-text)}
 /* Month overview: one compact line per session, colour = duty type; open places stand out */
 .mday-list{display:flex;flex-direction:column;gap:8px}
-/* Top-bar actions: right-aligned, but never overflowing past the start (where nothing could scroll to them) */
-.page-actions{margin-left:0;flex:1 1 auto;justify-content:safe flex-end}
 /* One rule, many lines */
 .rule-detail .dt{margin-top:10px}
 /* A rule template's per-person table: one compact row per person (wraps on phones) */
@@ -2686,11 +2729,12 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .toast.working>.spinner{width:14px;height:14px;border-color:color-mix(in srgb,currentColor 30%,transparent);border-top-color:currentColor}
 .toast[hidden]{display:none}
 .toast{display:flex;align-items:center;gap:10px}.toast>span{flex:1 1 auto;min-width:0}
-.toast .toast-close{width:24px;height:24px;min-height:24px;flex:none;color:inherit;background:none;border:0;opacity:.75}.toast .toast-close:hover,.toast .toast-close:focus-visible{opacity:1;background:rgba(127,127,127,.18)}
+.toast .toast-close{width:24px;height:24px;min-height:24px;flex:none;color:inherit;background:none;border:0}.toast .toast-close:hover,.toast .toast-close:focus-visible{background:var(--toast-close-hover)}
+.toast :is(.toast-close,.toast-action):focus-visible{outline:2px solid currentColor;outline-offset:1px}
 .toast-action+.toast-close{margin-left:-4px}
 @media(max-width:720px){#toast-tray{right:12px;bottom:12px;width:calc(100% - 24px)}}
 .toast-action{background:none;border:0;min-height:28px;padding:4px 10px;margin-left:auto;font:600 13px var(--font);color:inherit;text-decoration:underline;cursor:pointer;border-radius:var(--r-sm)}
-.toast-action:hover{background:rgba(127,127,127,.15)}
+.toast-action:hover{background:var(--toast-action-hover)}
 .health-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
 .health-list li{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
 .health-list small{display:block;margin-top:2px;line-height:1.4}
@@ -2701,11 +2745,19 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 @media(max-width:720px){
   /* Buttons wrap cleanly on their second row instead of folding secondary actions into unlabeled icons; pickers take a full row. */
   .topbar .page-actions:not(:empty){flex-wrap:wrap;justify-content:flex-start;overflow:visible}
-  .topbar .page-actions:not(:empty):not(:has(>:not(.icon-button))){justify-content:flex-end}  /* icons only: beside the bell */
+  .topbar .page-actions:not(:empty):not(:has(>:not(.icon-button))){flex:none;justify-content:safe flex-end}  /* icons only: beside the bell, never shrinking over Menu */
   .topbar .page-actions .field{flex:1 1 100%;min-width:0}
   .topbar .page-actions .field select,.topbar .page-actions .field input{width:100%;max-width:none}
   .topbar .planner-bar .resolve-button{order:6}
   .topbar .planner-bar>.actions>.health-pill{padding:0 8px}
+}
+/* 200% zoom on a phone (195 CSS px): keep 44 px Menu and truncated title on row 1, and move actions to row 2 without overlap. */
+@media(max-width:300px){
+  .topbar:not(.has-planner){flex-wrap:wrap;padding:4px 8px;row-gap:4px;column-gap:6px}
+  .topbar:not(.has-planner) .page-title{flex:1 1 calc(100% - 52px);min-width:0}
+  .topbar:not(.has-planner) .page-title h1{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;-webkit-line-clamp:unset;line-clamp:unset}
+  .topbar:not(.has-planner) .page-actions:not(:empty):not(:has(>:not(.icon-button))){margin-left:auto}
+  .topbar:not(.has-planner):has(.page-actions>:not(.icon-button))>.actions{margin-left:auto}
 }
 @media(max-width:720px){
   .planner-toolbar.planner-options{flex-wrap:wrap;row-gap:8px;overflow:visible}
@@ -2793,10 +2845,11 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .picker-count{margin-left:auto;font-weight:500}
 .picker-add{width:100%;border:0;background:none;font:inherit;color:var(--accent);font-weight:500;text-align:left}
 .picker-empty,.picker-more{margin:0;padding:10px 8px;font-size:13px;color:var(--muted)}
+.picker-empty .link-button{font-size:inherit}
 .picker-done{display:none}
 .picker-chips{flex:none;display:flex;flex-wrap:wrap;gap:6px;overflow-x:visible;padding-bottom:0}
-.picker-chip{display:inline-flex;align-items:center;gap:6px;flex:none;padding:3px 10px;border:1px solid var(--line-2);border-radius:var(--r-full);background:var(--surface);color:var(--ink-2);font:inherit;font-size:12.5px;cursor:pointer}
-.picker-chip:hover{border-color:var(--faint)}
+.picker-chip{display:inline-flex;align-items:center;gap:6px;flex:none;padding:3px 10px;border:1px solid var(--control-line);border-radius:var(--r-full);background:var(--surface);color:var(--ink-2);font:inherit;font-size:12.5px;cursor:pointer}
+.picker-chip:hover{border-color:var(--muted)}
 .picker-chip.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-text,var(--ink))}
 .picker-chip .picker-count{margin-left:0}
 /* Phones: a bottom sheet, big targets, 16 px text so the browser does not zoom */
@@ -2903,7 +2956,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 /* The value takes the rest of the row and gives way first; Match / Count (.cond-more) wrap below as their own line. */
 .cond-slot{flex:1 1 0;min-width:56px;display:flex;align-items:center;gap:6px}
 .cond-value{display:inline-flex;align-items:center;gap:6px;flex:0 1 auto;min-width:48px;max-width:100%;height:30px;padding:0 8px;border:1px solid var(--control-line);border-radius:7px;background:var(--surface);color:var(--ink);font:inherit;font-size:12.5px;cursor:pointer;overflow:hidden;white-space:nowrap}
-.cond-value:hover{border-color:var(--faint)}
+.cond-value:hover{border-color:var(--muted)}
 .cond-value .icon{width:14px;height:14px;flex:none;color:var(--muted)}
 .cond-value-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .cond-value-dates{flex:0 100 auto;min-width:0;overflow:hidden;text-overflow:clip;color:var(--muted)}
@@ -3055,7 +3108,7 @@ details>summary{padding:6px 0}
 }
 .pchip.is-new{animation:pv-pop .2s var(--ease)}
 /* A session changed by the last edit or auto-schedule: flashes, then keeps a quiet ring until the next change. */
-.wk-cell.is-changed{animation:pv-flash .2s ease-out;box-shadow:inset 0 0 0 1.5px var(--accent-ring)}
+.wk-cell.is-changed{animation:pv-flash .2s ease-out;box-shadow:inset 0 0 0 1.5px var(--accent)}
 .health-pill .num.num-moved{display:inline-block;animation:pv-count .18s var(--ease)}
 .planner-body{position:relative}
 .planner-body.is-working::before{content:'';position:absolute;z-index:7;top:-6px;left:0;right:0;height:2px;border-radius:2px;pointer-events:none;background:linear-gradient(90deg,transparent,var(--accent),transparent) no-repeat;background-size:40% 100%;animation:pv-working 1.1s linear infinite}
@@ -3067,7 +3120,7 @@ details>summary{padding:6px 0}
    for the 4 seconds it waits for the second click. The bar is a background layer, so tooltips (::after) still work. */
 /* Red at once: no fade from the control's own colours (the shared button transition), so the first press reads armed. */
 .armed{transition:none;background-color:var(--err-solid)!important;border-color:var(--err-solid)!important;color:var(--on-err)!important;
-  background-image:linear-gradient(rgba(255,255,255,.7),rgba(255,255,255,.7))!important;background-repeat:no-repeat!important;background-position:left bottom!important;
+  background-image:linear-gradient(var(--armed-bar),var(--armed-bar))!important;background-repeat:no-repeat!important;background-position:left bottom!important;
   animation:armed-countdown 4s linear forwards}
 @keyframes armed-countdown{from{background-size:100% 3px}to{background-size:0 3px}}
 .armed .icon{color:inherit}
@@ -3113,7 +3166,7 @@ details>summary{padding:6px 0}
 .ag-item{display:flex;align-items:flex-start;gap:10px;width:100%;padding:8px;border:0;border-radius:var(--r-sm);background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .ag-item:hover{background:var(--sub)}
 .ag-item.mine{background:var(--duty-bg,var(--accent-soft));box-shadow:inset 0 0 0 1px var(--duty,var(--accent))}
-.ag-what>strong::before{content:'';display:inline-block;width:8px;height:8px;margin-right:6px;border-radius:var(--r-full);background:var(--duty,var(--faint));vertical-align:.05em}
+.ag-what>strong::before{content:'';display:inline-block;width:8px;height:8px;margin-right:6px;border-radius:var(--r-full);background:var(--duty,var(--muted));vertical-align:.05em}
 .ag-item.cancelled{color:var(--muted)}.ag-item.cancelled strong{text-decoration:line-through}
 .ag-item.mine.cancelled{background:var(--sub);box-shadow:inset 0 0 0 1px var(--muted)}.ag-item.cancelled .ag-what>strong::before{background:var(--muted)}  /* DL-069: a closed item drops its hue; "· closed" names it */
 .ag-time{flex:none;min-width:84px;font-size:12px;color:var(--muted);padding-top:2px}
@@ -3121,12 +3174,12 @@ details>summary{padding:6px 0}
 .ag-what small{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
 .ag-what small.ag-leave{color:var(--amber-ink);font-weight:600}
 .ag-none{margin:0;padding:8px 12px;font-size:12.5px}
-.ag-gap{display:flex;align-items:baseline;justify-content:space-between;gap:8px;width:100%;padding:10px 12px;border:1px dashed var(--line);border-radius:var(--r-lg);background:transparent;color:var(--ink-2);font:inherit;font-size:12.5px;text-align:left;cursor:pointer}
+.ag-gap{display:flex;align-items:baseline;justify-content:space-between;gap:8px;width:100%;padding:10px 12px;border:1px dashed var(--control-line);border-radius:var(--r-lg);background:transparent;color:var(--ink-2);font:inherit;font-size:12.5px;text-align:left;cursor:pointer}
 .ag-gap:hover{background:var(--hover)}
 /* Planner on phones: open places on the session, and adding a session to that day from its header */
 .ag-what{flex:1}
 .ag-open{flex:none;align-self:center;padding:1px 7px;border:1px dashed var(--warn);border-radius:999px;font-size:11.5px;font-weight:600;color:var(--warn-text);background:var(--warn-soft)}
-.ag-open.err{border-style:solid;border-color:var(--err-line);color:var(--err-text);background:var(--err-soft)}
+.ag-open.err{border-style:solid;border-color:var(--err);color:var(--err-text);background:var(--err-soft)}
 .ag-head>:first-child{flex:1}.ag-head .ag-add{width:32px;height:32px;margin:-6px -6px -6px 0}
 
 /* ---------- Accessibility & performance ---------- */
@@ -3197,6 +3250,9 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .auto-decides{grid-column:1/-1;margin:0;padding-left:20px;display:grid;gap:4px;font-size:13px;color:var(--ink-2)}
 .page-tabs-wrap{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
 .page-tabs{width:max-content;max-width:100%;overflow-x:auto;scrollbar-width:none}
+.page-tabs.fade-end{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 56px),transparent)}
+.page-tabs.fade-start{-webkit-mask-image:linear-gradient(to left,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to left,#000 calc(100% - 56px),transparent)}
+.page-tabs.fade-start.fade-end{-webkit-mask-image:linear-gradient(to right,transparent,#000 56px,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to right,transparent,#000 56px,#000 calc(100% - 56px),transparent)}
 @media(max-width:720px){
   .page-tabs{padding:2px}
   .page-tabs [role=tab]{padding:0 6px;gap:4px;font-size:12px}
@@ -3239,7 +3295,6 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .auto-clear{display:flex;align-items:center;gap:6px;margin:0;color:var(--ok-text)}
 /* A run that could not fill every place: the numbers, then its main reasons. A stale result's reason on step 1. */
 .shortfall p{margin:0}
-.shortfall{margin-bottom:4px}
 .shortfall-reasons{margin:6px 0 0;padding-left:18px;display:flex;flex-direction:column;gap:4px}
 .auto-stale{display:flex;align-items:center;gap:6px;margin:0;font-weight:600}
 .auto-stale .icon{color:var(--warn-text);flex:none}
@@ -3270,7 +3325,7 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .auto-resume,.auto-choices{display:flex;flex-direction:column;gap:8px}
 .auto-resume>h3{margin:4px 0 0}
 .auto-choices .actions{margin:0;flex-wrap:wrap}
-.clash-where{margin:0 0 6px;font-size:12.5px}
+.auto-clash .clash-where{margin:0 0 6px;font-size:12.5px}
 .settings-form .form-grid{padding-top:12px}
 @media(min-width:1200px){.settings-form .form-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .settings-form .span-all{grid-column:1/-1;margin:4px 0 0}
@@ -3336,7 +3391,9 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .rk-row{border-top:1px solid var(--line-soft)}
 .rk-conflicts{margin-bottom:8px}
 .rt-letter{display:inline-block;min-width:1.4em;color:var(--accent-text)}
-.rt-conflict-in{display:flex;align-items:center;gap:8px;font-size:12.5px}
+.rt-conflict-in{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;font-size:12.5px;min-width:0}
+.rt-conflict-in>:not(.iss-mark,.button){flex:1 1 200px;min-width:0}
+.rt-conflict-in>.button{flex:none}
 @media print{.rt .dt-toolbar,.rt .dt-check,.rt .bulk-check,.rt-toggle,.rt .switch,.rt-ln-open,.rt-add,.rt-conflict .button{display:none!important}}
 .rk-row:first-child{border-top:0}
 .rk-row-head{width:100%;display:flex;align-items:flex-start;gap:8px;padding:7px 10px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
@@ -3350,7 +3407,7 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .rk-row.open>.rk-row-head{background:var(--subtle)}
 .rk-detail{padding:4px 12px 12px 34px;display:flex;flex-direction:column;gap:6px;background:var(--subtle);animation:rk-open .14s var(--ease)}
 .rk-detail>p{margin:0;font-size:12.5px;line-height:1.45;color:var(--ink-2)}
-.rk-acts{display:flex;align-items:center;gap:6px;margin-top:2px}
+.rk-acts{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:2px}
 @keyframes rk-open{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
 .rk-act{border:1px solid var(--line);border-radius:var(--r);background:var(--surface);padding:8px 10px}
 .rk-act>small{display:block;margin-top:4px;font-size:11.5px}
@@ -3485,7 +3542,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .ra-away,.tl-one .tl-bar.thin.ext{background:none;box-shadow:inset 0 0 0 1.5px var(--ink-2)}
 .ra-out,.tl-one .tl-bar.thin.tl-out{background:repeating-linear-gradient(45deg,var(--muted) 0 1px,transparent 1px 4px)}
 .ra-words{grid-row:1;grid-column:2;font-size:12px;text-align:right;white-space:nowrap;color:var(--ink-2)}
-.ra-words.ok{color:var(--ok)}
+.ra-words.ok{color:var(--ok-text)}
 /* Staff wishes: calendar with points meter (Availability), and quiet markers in the planner. */
 .wishes .wish-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:4px 0 10px}
 .wish-month{min-width:9em;text-align:center}
@@ -3497,7 +3554,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .wish-kinds .table-scroll{grid-column:1/-1}
 .wish-kinds input[type=number]{width:12ch}
 .wish-dow{font-size:11.5px;color:var(--muted);text-align:center;padding:2px 0}
-.wish-day{display:flex;flex-direction:column;align-items:stretch;gap:2px;min-height:58px;padding:4px;border:1px solid var(--line-soft);border-radius:8px;background:var(--surface);color:inherit;font:inherit;text-align:left;cursor:pointer}
+.wish-day{display:flex;flex-direction:column;align-items:stretch;gap:2px;min-height:58px;padding:4px;border:1px solid var(--control-line);border-radius:8px;background:var(--surface);color:inherit;font:inherit;text-align:left;cursor:pointer}
 .wish-day:hover:not(:disabled){border-color:var(--accent);background:var(--accent-soft)}
 .wish-day:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .wish-day:disabled{cursor:default}
@@ -3697,7 +3754,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .rule-summary{margin:0 0 4px;font-size:12.5px;color:var(--muted)}
 .rule-summary:empty{display:none}
 .rule-chips{margin:-4px 0 10px}
-.rule-toolbar .dt-tool.on{color:var(--accent-text);border-color:var(--accent-ring);background:var(--accent-soft)}
+.rule-toolbar .dt-tool.on{color:var(--accent-text);border-color:var(--accent);background:var(--accent-soft)}
 .popover.rule-filter-pop{width:min(600px,calc(100vw - 32px));max-width:none;max-height:min(560px,80vh)}
 .rule-filter-pop .cond-line{flex-wrap:wrap}
 .rule-filter-row{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:6px}
@@ -3814,7 +3871,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
    Needs you, Rota, Today by clinic, my duties, away today and notices (apps/web/src/home.ts; approved mockups
    HomeCoord / HomeStaff). Two columns (main + 340px) on desktop, one on phones. */
 .home-grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;align-items:start}
-@container work (min-width:1001px){.home-grid:has(.home-hero){grid-template-columns:minmax(0,1.4fr) minmax(340px,1fr)}}  /* SW3-C-14: a doctor's Home is a short main column; Coming up gets the room to keep each clinic on one line */
+@container work (min-width:1001px){.home-grid:has(.home-hero){grid-template-columns:minmax(0,1.3fr) minmax(340px,1fr)}}  /* SW3-C-14: a doctor's Home is a short main column; Coming up gets the room to keep each clinic on one line */
 .home-main,.home-side{display:flex;flex-direction:column;gap:16px;min-width:0}
 .home-main>.panel,.home-side>.panel{margin:0}
 .home-card{padding:14px 16px}
@@ -3854,7 +3911,10 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-bar{position:relative;display:block;height:8px;border-radius:var(--r-full);background:var(--line-soft)}
 .home-bar>.fill{position:absolute;top:0;bottom:0;left:var(--from,0);width:var(--fill,0%);border-radius:inherit;background:var(--teal-c)}
 .home-bar>.fill.draft{background:var(--amber)}
-.home-bar>.fill.draft.unknown{background:repeating-linear-gradient(135deg,var(--amber) 0 4px,transparent 4px 8px)}  /* filled share unknown (H-03) */
+.home-bar>.fill.draft.unknown{background:repeating-linear-gradient(135deg,var(--amber) 0 4px,transparent 4px 8px);border:1px solid var(--amber)}  /* filled share unknown (H-03) */
+.home-bar>.fill.review{background:var(--warn-soft);border:1px solid var(--warn)}
+.home-bar>.fill.outdated{background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--warn) 35%,transparent) 0 4px,transparent 4px 8px),var(--warn-soft);border:1px dashed var(--warn)}
+.home-bar>.fill.approved{background:var(--ok-soft);border:1px solid var(--ok)}
 .home-slot{display:none}
 .home-offline{margin-bottom:16px}
 #main:has(>.stale-banner) .home-offline{display:none}  /* the page-wide "Couldn’t refresh" line already says it, with its Retry */
@@ -3866,7 +3926,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-person{display:inline-flex;align-items:center;gap:3px;min-width:0;max-width:100%}
 .home-today .dt-column-cell.dt-wrap .rp{white-space:nowrap}
 .rp.open{background:transparent;color:var(--err-text);border:1px dashed var(--err)}
-.home-today .view-legend,.home-duty-list+.view-legend{margin-top:10px}
+.home-rota .view-legend,.home-today .view-legend,.home-duty-list+.view-legend{margin-top:10px}
 .home-today-tools{margin-top:8px}
 .home-filled{font-variant-numeric:tabular-nums}
 .home-chips .home-bar-mini{width:32px;flex:none}
@@ -3931,9 +3991,6 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .ph-when{color:var(--ink-2);font-size:13px}
 .ph-row .row-buttons{display:flex;gap:2px}
 @container ph (max-width:480px){.ph-rows{grid-template-columns:minmax(0,1fr) auto}.ph-when{grid-column:1;grid-row:2}.ph-state{grid-column:2;grid-row:1}.ph-row .row-buttons{grid-column:2;grid-row:2;justify-self:end}}
-.person-panel .page-tabs.fade-end{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 56px),transparent)}
-.person-panel .page-tabs.fade-start{-webkit-mask-image:linear-gradient(to left,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to left,#000 calc(100% - 56px),transparent)}
-.person-panel .page-tabs.fade-start.fade-end{-webkit-mask-image:linear-gradient(to right,transparent,#000 56px,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to right,transparent,#000 56px,#000 calc(100% - 56px),transparent)}
 /* A person's requests: type, dates and impact as one button, status on the right. */
 .pr-request{display:flex;align-items:center;gap:12px;padding:6px 0;border-top:1px solid var(--line-soft)}
 .pr-request:first-child{border-top:0}
@@ -3970,7 +4027,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* A goal row's standing in words wraps rather than squeezing the name. */
 .pr-num.pr-said{white-space:normal;max-width:24ch}
 .pr-num.err{color:var(--err-text)}.pr-num.warn{color:var(--warn-text)}.pr-num.info{color:var(--info-text)}
-.pr-dot{width:8px;height:8px;border-radius:var(--r-full);background:var(--faint)}
+.pr-dot{width:8px;height:8px;border-radius:var(--r-full);background:var(--control-line)}
 .pr-dot.err{background:var(--err)}.pr-dot.warn{background:var(--warn)}.pr-dot.info{background:var(--info)}
 @container ph (max-width:480px){.pr-line{grid-template-columns:minmax(0,1fr) auto}.pr-bar{grid-column:1/-1;grid-row:2}}
 .ph .audit-row{grid-template-columns:52px 176px 1fr auto} /* one chip column: every row's text starts at the same place */
@@ -4117,7 +4174,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .sd-greychip,.sd-ctx .pchip:not(.gap){--duty-bg:var(--sub);--duty-ink:var(--ink-2)}
 .sd-ctx .wk-day-top strong,.sd-ctx .wk-cov,.wk-day.mo-out .wk-day-top strong{color:var(--muted)}  /* a token, never opacity: 4.5:1 on the grey in both themes */
 .sd-start{background:var(--accent-soft)}
-.sd-start-key{display:inline-block;width:14px;height:12px;border-radius:3px;background:var(--accent-soft);box-shadow:inset 0 0 0 1px var(--accent-ring)}
+.sd-start-key{display:inline-block;width:14px;height:12px;border-radius:3px;background:var(--accent-soft);box-shadow:inset 0 0 0 1px var(--accent)}
 .sd-flag{font-size:11px;font-weight:600;color:var(--accent-text)}
 .sd-issue{font-size:11.5px;font-weight:600;color:var(--warn-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
 .sd-issue.err{color:var(--err-text)}
@@ -4168,7 +4225,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* Overlap choice: three options, a mini timeline each. */
 .sd-fit{display:flex;flex-direction:column;gap:10px}
 .sd-options{display:flex;flex-direction:column;gap:8px}
-.sd-option{display:flex;gap:10px;padding:12px 14px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);cursor:pointer}
+.sd-option{display:flex;gap:10px;padding:12px 14px;border:1px solid var(--control-line);border-radius:var(--r-lg);background:var(--surface);cursor:pointer}
 .sd-option.disabled{cursor:not-allowed}
 .sd-option input[type=radio]{accent-color:var(--accent);margin:3px 0 0;width:16px;height:16px;flex:none}
 .sd-option.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
@@ -4267,8 +4324,8 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .page-planner .view-legend{position:sticky;bottom:0;z-index:3;flex:none;margin:0;padding:6px 12px;background:var(--surface)}
 /* Scrolled into view (focus, find, a link to a session) stops above the pinned key, never under it. */
 .page-planner .planner-main{scroll-padding-bottom:calc(var(--sticky-key-height,0px) + 8px)}
-/* Up to 1100 the page scrolls, not the Schedule's own pane: the key rests on the status footer, never under it. */
-@media(max-width:1100px){.page-planner .view-legend,.page-planner:has(.selection-bar:not([hidden])) .view-legend{bottom:var(--status-footer-height,0px)}}
+/* Up to 1100 views without an inner scroller scroll with the page: their key rests on the status footer, never under it. */
+@media(max-width:1100px){.page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))) .view-legend,.page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))):has(.selection-bar:not([hidden])) .view-legend{bottom:var(--status-footer-height,0px)}}
 /* Only the Schedule's key is pinned: a docked panel's key ends its tab and scrolls with it (pinned in the panel's padded
    scroller it left a gap that showed the rules list under it; test_browser_sticky [session]). */
 .page-planner .side-panel .view-legend{position:static}
@@ -4352,7 +4409,7 @@ b.tl-more{color:var(--accent-text)}
 .rc-number-edit-row{display:flex;align-items:center;gap:6px}
 .rc-number-edit-row input{flex:1;min-width:0}
 .dt-card-compact .dt-card-line{font-size:12.5px;padding:2px 0 0 0}
-.rc-crumb{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:0 0 8px}.rc-crumb h2{margin:0;font-size:17px}
+.rc-crumb{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:0 0 8px}.rc-crumb h2{margin:0;font-size:17px;min-width:0;overflow-wrap:anywhere}
 .rc-summary{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px}
 .rc-facts .rule-facts{display:flex;flex-wrap:wrap;gap:4px 24px;padding-block:0;margin:-4px 0 12px}
 .rc-facts .rule-facts>div{display:flex;gap:6px;align-items:baseline}
@@ -4379,11 +4436,11 @@ b.tl-more{color:var(--accent-text)}
 .rc-history>li:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .rc-more .icon-button{position:relative;overflow:visible}
 .rc-more .nav-count{position:absolute;top:-5px;right:-7px;margin:0;padding:0 5px;font-size:10px;line-height:15px;font-variant-numeric:tabular-nums}
-.rc-waiting{display:grid;gap:8px;margin:0 0 12px}
+.rc-waiting{display:grid;gap:8px;margin:0 0 12px;min-width:0;max-width:100%}
 .rc-waiting-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 /* A waiting proposal in brief: one summary line, a small table of only the changed lines, warnings as items. */
 .rc-prop-summary{margin:0;font-size:13px;font-weight:600}
-.rc-prop-scroll{overflow-x:auto;border:1px solid var(--line);border-radius:var(--r);background:var(--surface)}
+.rc-prop-scroll{overflow-x:auto;max-width:100%;border:1px solid var(--line);border-radius:var(--r);background:var(--surface)}
 .rc-prop-table{width:100%;border-collapse:collapse;font-size:12.5px}
 .rc-prop-table th{padding:6px 10px;text-align:left;font-size:11.5px;font-weight:600;color:var(--muted);border-bottom:1px solid var(--line);white-space:nowrap}
 .rc-prop-table td{padding:6px 10px;vertical-align:top;border-top:1px solid var(--line);min-width:0;color:var(--ink)}
@@ -4405,9 +4462,9 @@ b.tl-more{color:var(--accent-text)}
 .rc-prop-who{margin:0;font-size:12.5px}
 .rc-prop-reason{overflow-wrap:anywhere}
 /* A rule number's strength in words (never a "!" to decode): Mandatory solid, Advisory outline, inherited dashed. */
-.badge.rc-level{margin-left:2px;padding:0 6px;font-size:11px;font-weight:600;line-height:18px;background:transparent;color:var(--ink-2);box-shadow:inset 0 0 0 1px var(--line-2)}
+.badge.rc-level{margin-left:2px;padding:0 6px;font-size:11px;font-weight:600;line-height:18px;background:transparent;color:var(--ink-2);box-shadow:inset 0 0 0 1px var(--control-line)}
 .badge.rc-level[data-level=mandatory]{background:var(--accent-soft);color:var(--accent-text);box-shadow:none}
-.badge.rc-level[data-level=inherit]{box-shadow:inset 0 0 0 1px var(--line-2);border-style:dashed;color:var(--muted)}
+.badge.rc-level[data-level=inherit]{box-shadow:inset 0 0 0 1px var(--control-line);border-style:dashed;color:var(--muted)}
 /* Review <rule>: one answer per rota, in words with an icon (colour is never the only signal). */
 .review-result{display:inline-flex;align-items:flex-start;gap:6px;min-width:0}
 .review-result>span{min-width:0;overflow-wrap:anywhere}
@@ -4572,13 +4629,14 @@ tr.is-explained>td{background:var(--accent-soft)}
 .sel-sep{width:1px;align-self:stretch;margin:4px;background:currentColor;opacity:.2;flex:none}
 .sel-act,.sel-clear{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 10px;border:0;border-radius:var(--r);background:transparent;color:inherit;font:inherit;font-size:13px;font-weight:550;white-space:nowrap;cursor:pointer;flex:none}
 .sel-act .icon,.sel-clear .icon{width:16px;height:16px}
-.sel-act:hover,.sel-act:focus-visible,.sel-clear:hover,.sel-clear:focus-visible,.sel-act.is-open{background:rgba(127,127,127,.28)}
+.sel-act:hover,.sel-act:focus-visible,.sel-clear:hover,.sel-clear:focus-visible,.sel-act.is-open{background:var(--sel-hover)}
 .sel-act.is-open{color:inherit;outline:0}
-.sel-act:focus-visible,.sel-clear:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.sel-act:focus-visible,.sel-clear:focus-visible{outline:2px solid currentColor;outline-offset:1px}
 .sel-act.primary{background:var(--accent);color:var(--accent-ink)}
 .sel-act.primary:hover{background:var(--accent-hover)}
 .sel-act.danger{color:var(--err-line)}
 .sel-act.armed{background:var(--err-solid);color:var(--on-err)}
+.sel-act.armed:focus-visible{outline-offset:-2px}
 .sel-clear kbd{font:inherit;font-size:12px;color:var(--muted-inverse);background:transparent;border-color:var(--muted-inverse)}  /* the bar is inverse: page kbd tokens would sit on the wrong surface */
 @media(max-width:720px){
   .sel-act:not(.primary) .label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -4590,7 +4648,7 @@ tr.is-explained>td{background:var(--accent-soft)}
 
 /* Column header menu (table_menu.ts) and pill lists: one line by default, "+N" opens the numbered list. */
 .dt-col-caret{display:inline-flex;opacity:0;transition:opacity .12s}
-.dt-sort:is(:hover,:focus-visible,.is-open) .dt-col-caret{opacity:.6}
+.dt-sort:is(:hover,:focus-visible,.is-open) .dt-col-caret{opacity:1}
 .dt-sort.is-open{color:var(--ink);background:var(--sub)}
 :is(.dt-col-pop,.menu-list) .switch-mark{margin-left:auto;width:28px;height:16px;border-radius:var(--r-full);background:var(--control-line);position:relative;flex:none}
 :is(.dt-col-pop,.menu-list) .switch-mark::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:var(--r-full);background:var(--surface);transition:left .12s}
@@ -4653,14 +4711,14 @@ tr.is-explained>td{background:var(--accent-soft)}
 /* ---- Rules database (rules_tree.ts, mockups R9/R9b/R10) and a rule's lines (rule_catalogue.ts, R6–R8) ---- */
 /* Who and where pills by kind: everyone grey, ranks and groups purple, people blue, clinics teal (#tags their own). */
 .rp{display:inline-block;vertical-align:middle;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;height:22px;line-height:20px;padding:0 8px;border-radius:var(--r-full);font-size:12px;font-weight:550;border:1px solid transparent}
-.rp.all{background:var(--sub);color:var(--ink-2);border-color:var(--line-2)}
-.rp.group{background:var(--violet-bg);color:var(--violet-ink);border-color:color-mix(in srgb,var(--violet) 35%,transparent)}
-.rp.person{background:var(--sky-bg);color:var(--sky-ink);border-color:color-mix(in srgb,var(--sky) 35%,transparent)}
-.rp.dotted{background:var(--surface);color:var(--ink-2);border-color:var(--line-2)}
+.rp.all{background:var(--sub);color:var(--ink-2);border-color:var(--control-line)}
+.rp.group{background:var(--violet-bg);color:var(--violet-ink);border-color:var(--violet)}
+.rp.person{background:var(--sky-bg);color:var(--sky-ink);border-color:var(--sky)}
+.rp.dotted{background:var(--surface);color:var(--ink-2);border-color:var(--control-line)}
 .rp>.lg-swatch{margin-right:5px;vertical-align:-1px}
-.rp.place{background:var(--teal-bg);color:var(--teal-ink);border-color:color-mix(in srgb,var(--teal-c) 35%,transparent)}
-/* "not …": muted, never struck through (strikethrough means an old value in the approval diff, K2). */
-.rp.except{color:var(--muted);background:var(--sub);border-color:var(--line-2)}
+.rp.place{background:var(--teal-bg);color:var(--teal-ink);border-color:var(--teal-c)}
+/* "not …": dashed border and muted tone, never struck through (strikethrough means an old value in the approval diff, K2). */
+.rp.except{color:var(--muted);background:var(--sub);border-style:dashed;border-color:var(--control-line)}
 .rt-table{table-layout:auto}
 .rt-table td,.rt-table th{vertical-align:middle}
 .rt-toggle{width:24px;height:24px}  /* WCAG 2.5.8: a 24 px target */
@@ -4699,7 +4757,9 @@ tr.is-explained>td{background:var(--accent-soft)}
    a track with nothing in it collapses to nothing. */
 .rt-lines{display:grid;grid-template-columns:24px 3ch fit-content(320px) auto auto minmax(7rem,1fr) max-content;column-gap:10px;
   padding:2px 12px 8px 50px;background:var(--subtle);border-top:1px solid var(--line-soft)}
-.rt-wh{grid-column:1/-1;display:flex;align-items:center;gap:8px;min-height:30px;padding-top:6px;font-size:12px;font-weight:600;color:var(--ink-2)}
+.rt-wh{grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;min-width:0;min-height:30px;padding-top:6px;font-size:12px;font-weight:600;color:var(--ink-2)}
+.rt-wh .pill-list{flex-wrap:wrap;min-width:0;max-width:100%}
+.rt-wh .pill-list>.pill-item>:is(.rp,.tag-chip){max-width:100%;height:auto;min-height:22px;white-space:normal;overflow-wrap:break-word;border-radius:var(--r-sm)}
 .rt-wh-label{color:var(--muted);font-weight:500}
 .rt-help{width:24px;height:24px}.rt-help .icon{width:14px;height:14px}
 .rt-lns{grid-column:1/-1;display:grid;grid-template-columns:subgrid;list-style:none;margin:0;padding:0}
@@ -4714,22 +4774,31 @@ tr.is-explained>td{background:var(--accent-soft)}
 .rt-sub,.rt-exc{grid-column:1/-1;display:grid;grid-template-columns:subgrid}
 .rt-exc{list-style:none;margin:0;padding:0}
 .rt-exc .rt-ln-who,.rt-exc-who{padding-left:20px}
-.rt-exc-who{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 6px}
-/* A rule's lines fit at 1440 with nothing scrolling sideways: the words-and-pills cells wrap (the numbers stay one
-   phrase each); its own selector beats the shared table's nowrap cells, and only on this table. */
-[data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where],[data-col=mode],[data-col=measure],[data-col=valid],[data-col=note],[data-col=check]){white-space:normal}
-[data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where]) .pill-list{flex-wrap:wrap}
-[data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where],[data-col=check]) :is(.rp,.badge,button.rc-overlap){white-space:normal;height:auto}
+.rt-exc-who{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 6px;min-width:0;max-width:100%}
+/* A rule's lines fit at 1440 (and 1280) with nothing scrolling sideways and Check always visible: words, days lists,
+   pills, tags and badges wrap inside their cells (atomic day/time ranges and .rule-num stay unbroken). */
+[data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where],[data-col=mode],[data-col=measure],[data-col=days],[data-col=valid],[data-col=reach],[data-col=note],[data-col=check]){white-space:normal}
+[data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where],[data-col=mode],[data-col=measure],[data-col=note]){overflow-wrap:anywhere}
+[data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where]) .pill-list{flex-wrap:wrap;align-items:flex-start;min-width:0;max-width:100%}
+[data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where]) .pill-list>.pill-item>:is(.rp,.tag-chip){max-width:100%;height:auto;min-height:22px;white-space:normal;overflow-wrap:anywhere;border-radius:var(--r-sm)}
+[data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where]) :is(.rp,.tag-chip,.badge){white-space:normal;height:auto;max-width:100%;overflow-wrap:anywhere;border-radius:var(--r-sm)}
+[data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where]) .tag-chip{text-align:left;line-height:1.35;padding-block:2px}
+[data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where]) .tag-chip .chip-text{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+[data-table=rule-line-db] .dt-table td[data-col=who] :is(.rt-instead,.rt-always-word){min-width:0;max-width:100%;overflow-wrap:anywhere}
+[data-table=rule-line-db] .dt-table td:is([data-col=reach],[data-col=check]) :is(.badge,button.rc-overlap){white-space:normal;height:auto;max-width:100%;overflow-wrap:break-word;text-align:left;line-height:1.3;padding:2px 6px;border-radius:var(--r-sm)}
+[data-table=rule-line-db] .dt-table td[data-col=check] button.rc-overlap{min-height:var(--target-min,24px)}
+[data-table=rule-line-db] .dt-table td[data-col^="n_"] .badge.rc-level{white-space:normal;height:auto;max-width:100%;text-align:left;line-height:1.3;padding:1px 5px;border-radius:var(--r-sm)}
 [data-table=rule-line-db] .dt-table td[data-col=valid] .rule-valid{flex-wrap:wrap}
-/* Their plain text too (Measure, Note): the shared one-line clip would hold each at 32ch and widen the table. Days stays
-   on one line ("Sun–Sat" never breaks after its dash). */
-[data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where],[data-col=mode],[data-col=measure],[data-col=valid],[data-col=note],[data-col=check]) .dt-clip{white-space:normal;overflow:visible;overflow-wrap:break-word}
-/* Its 13 columns fit beside the pinned navigation (1134px at 1440): denser cell sides, headings and Reach words wrap at
-   their spaces (the numbers stay one phrase each). */
-[data-table=rule-line-db] .dt-table td:not(.dt-check){padding-inline:6px}
-[data-table=rule-line-db] .dt-table th .dt-sort,[data-table=rule-line-db] .dt-table th[scope=col]:not(.dt-check):not(:has(>.dt-sort)){padding-inline:6px}
-[data-table=rule-line-db] .dt-table .dt-column-label{white-space:normal}
-[data-table=rule-line-db] .dt-table td[data-col=reach]{white-space:normal}
+/* Plain text cells (Mode, Measure, Note) wrap inside their column; overflow-wrap:anywhere bounds min-content on unbroken strings. */
+[data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where],[data-col=mode],[data-col=measure],[data-col=days],[data-col=valid],[data-col=reach],[data-col=note],[data-col=check]) .dt-clip{white-space:normal;overflow:visible;overflow-wrap:anywhere}
+/* Denser cell sides and wrapping headers keep all 13 columns inside 1440 (and 1280) with Check unclipped. */
+[data-table=rule-line-db] .dt-table td:not(.dt-check){padding-inline:5px;vertical-align:top}
+[data-table=rule-line-db] .dt-table th .dt-sort,[data-table=rule-line-db] .dt-table th[scope=col]:not(.dt-check):not(:has(>.dt-sort)){padding-inline:5px}
+[data-table=rule-line-db] .dt-table th .dt-sort{gap:2px;text-align:left}
+[data-table=rule-line-db] .dt-table th.num .dt-sort{text-align:right}
+[data-table=rule-line-db] .dt-table .dt-column-label{white-space:normal;overflow-wrap:break-word}
+[data-table=rule-line-db] .dt-table .dt-group-toggle{max-width:100%;min-width:0;text-align:left}
+[data-table=rule-line-db] .dt-table .dt-group-toggle>strong{min-width:0;overflow-wrap:anywhere}
 .rt-always-word{grid-column:1/-1;padding:6px 0 2px 50px;font-size:12px;font-weight:600;color:var(--muted)}
 .rt-always{grid-column:1/-1;display:grid;grid-template-columns:subgrid;list-style:none;margin:0;padding:0}
 td .rt-always-word{padding:0;font-weight:500}
@@ -4755,6 +4824,10 @@ td .rt-always-word{padding:0;font-weight:500}
   .rt-ln-num{white-space:normal}
   .rt-wh{flex-wrap:wrap}
   .rt-conflict{padding-left:8px}
+  .rt-conflict-in{align-items:flex-start}
+  .rt-conflict-in>.iss-mark{margin-top:3px}
+  .rt-conflict-in>:not(.iss-mark,.button){flex-basis:calc(100% - 28px)}
+  .rt-conflict-in>.button{margin-left:20px}
 }
 tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 /* The issue table fits its pane: the sentence and the actions wrap rather than run past the edge (issue 1639). */
@@ -4886,7 +4959,7 @@ span.rc-strength{cursor:default}
 .rc-settings .rc-settings-actions{position:sticky;bottom:-12px;margin:0 -12px -12px;padding:8px 12px;background:var(--surface);border-top:1px solid var(--line)}
 /* An excluded #tag reads "not #tag", muted like every exclusion. */
 .tag-chip.rc-not{border-style:dashed}
-.rc-lp-foot .button.is-disabled{opacity:.55;cursor:not-allowed}
+.rc-lp-foot .button.is-disabled{cursor:not-allowed}
 .rc-lp-foot{display:flex;align-items:center;gap:8px;padding:12px 0 0;border-top:1px solid var(--line)}
 /* The decision's reason for a disabled Approve sits just before it and may wrap; the actions keep the bottom line, so
    none moves under the pointer when the reason goes. */
@@ -4903,7 +4976,7 @@ span.rc-strength{cursor:default}
 .rc-inh-note{display:block;color:var(--muted);font-style:italic;font-size:11.5px;margin-top:2px}
 .chip-toggle{height:24px;padding:0 8px;margin-top:4px;border:1px solid var(--control-line);border-radius:var(--r-full);background:transparent;color:var(--ink-2);font:inherit;font-size:11.5px;font-weight:600;cursor:pointer}
 .chip-toggle:hover{background:var(--hover)}
-.chip-toggle[aria-pressed=true]{background:var(--accent-soft);color:var(--accent-text);border-color:var(--accent-ring)}
+.chip-toggle[aria-pressed=true]{background:var(--accent-soft);color:var(--accent-text);border-color:var(--accent)}
 .chip-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .rc-chips{display:inline-flex;gap:4px;margin-left:4px}
 /* Optimistic changes (loading.ts savingMark / savedMark / failedMark). */
@@ -5118,7 +5191,7 @@ p.rc-balance .hint{flex-basis:100%;color:var(--muted)}
 .sr-day.on{color:var(--accent-ink);background:var(--accent);font-weight:650;opacity:1}
 .sr-day>sup{position:absolute;top:-6px;right:-5px;min-width:14px;height:14px;padding:0 3px;border-radius:var(--r-full);background:var(--accent);color:var(--accent-ink);font-size:9.5px;line-height:14px;text-align:center}
 .sr-day-boxes{display:flex;gap:4px;flex-wrap:wrap}
-.sr-day-box{display:flex;flex-direction:column;align-items:center;gap:2px;padding:4px 6px;border:1px solid var(--line);border-radius:var(--r-sm);font-size:12px;cursor:pointer}
+.sr-day-box{display:flex;flex-direction:column;align-items:center;gap:2px;padding:4px 6px;border:1px solid var(--control-line);border-radius:var(--r-sm);font-size:12px;cursor:pointer}
 .sr-day-box:has(input:checked){border-color:var(--accent);background:var(--accent-soft);color:var(--accent-text)}
 .sr-days-edit,.sr-times-edit,.sr-dates-edit{display:flex;flex-direction:column;gap:8px;max-width:460px}
 .sr-times-edit .mini-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
@@ -5144,8 +5217,8 @@ p.rc-balance .hint{flex-basis:100%;color:var(--muted)}
 /* F-C4: a switch chip in a day cell keeps to the cell ("Closes if all away" cut with …; its words are in the tooltip) */
 .sw-cell .sr-switch{max-width:100%;min-width:0}
 .sw-cell .sr-switch .chip-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.sw-entry{display:flex;flex-wrap:wrap;align-items:center;gap:3px;width:100%;min-height:28px;padding:3px 4px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface);color:var(--ink);font:inherit;text-align:left;cursor:pointer}
-.sw-entry:hover{border-color:var(--line-2);background:var(--hover)}
+.sw-entry{display:flex;flex-wrap:wrap;align-items:center;gap:3px;width:100%;min-height:28px;padding:3px 4px;border:1px solid var(--control-line);border-radius:var(--r-sm);background:var(--surface);color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+.sw-entry:hover{border-color:var(--muted);background:var(--hover)}
 .sw-entry .rp{height:20px;line-height:18px;font-size:11.5px;padding:0 6px;max-width:100%}
 .sw-entry.sw-open{border-style:dashed}
 .sw-assign{font-size:11.5px;color:var(--muted);padding:0 2px}
@@ -5154,19 +5227,19 @@ p.rc-balance .hint{flex-basis:100%;color:var(--muted)}
 .sr-switch{display:inline-flex;align-items:center;gap:3px;height:20px;padding:0 6px;border:1px solid var(--line);border-radius:var(--r-full);font-size:11px;font-weight:600;color:var(--ink-2);white-space:nowrap}
 .sr-switch .icon{width:12px;height:12px}
 .sr-people-cell{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
-.sw-entry.sw-ended,.sw-entry.sw-inactive{opacity:.65}
+.sw-entry.sw-ended,.sw-entry.sw-inactive{background:var(--sub);color:var(--muted)}
 .sw-entry.sw-ended .sw-tag,.sw-entry.sw-inactive .sw-tag{color:var(--ink-2)}
 .sw-entry.sw-upcoming .sw-tag{color:var(--sky-ink)}
 .sw-gap{vertical-align:middle}
-.sw-add{display:grid;place-items:center;width:100%;min-height:28px;border:1px dashed var(--line);border-radius:var(--r-sm);background:transparent;color:var(--faint);cursor:pointer;opacity:.55}
+.sw-add{display:grid;place-items:center;width:100%;min-height:28px;border:1px dashed var(--control-line);border-radius:var(--r-sm);background:transparent;color:var(--muted);cursor:pointer}
 .sw-add svg{width:14px;height:14px}
-.sw-add:hover,.sw-add:focus-visible{opacity:1;color:var(--accent-text);border-color:var(--accent);background:var(--accent-soft)}
+.sw-add:hover,.sw-add:focus-visible{color:var(--accent-text);border-color:var(--accent);background:var(--accent-soft)}
 /* The recurring-session form: staff needed from the duty type, and the shared date list (date_picker.ts dateList). */
 .series-staff{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin:0;font-size:13px}
 .series-staff .link-button{margin-left:6px}
 .date-list .date-chips{display:flex;flex-wrap:wrap;gap:6px;list-style:none;margin:0;padding:6px;min-height:40px;border:1px solid var(--control-line,var(--line-2));border-radius:var(--r);background:var(--surface)}
 .date-list .date-chips:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-.date-chip{display:inline-flex;align-items:center;gap:2px;height:26px;padding:0 2px 0 9px;border-radius:var(--r-full);background:var(--sub);border:1px solid var(--line-2);font-size:12.5px;font-variant-numeric:tabular-nums}
+.date-chip{display:inline-flex;align-items:center;gap:2px;height:26px;padding:0 2px 0 9px;border-radius:var(--r-full);background:var(--sub);border:1px solid var(--control-line);font-size:12.5px;font-variant-numeric:tabular-nums}
 .date-chip .icon-button{width:24px;height:24px}
 .date-chip .icon-button svg{width:12px;height:12px}
 .date-none{align-self:center;font-size:12.5px;padding:0 4px}
@@ -5251,7 +5324,7 @@ button.tl-who:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .tl-lane{position:relative;min-width:0}
 .tl-bar{position:absolute;z-index:2;top:calc(var(--t)*1px);left:calc(var(--l)*1%);width:calc(var(--w)*1% - 2px);min-width:6px;height:24px;display:flex;align-items:center;gap:6px;padding:0 8px;
   overflow:hidden;white-space:nowrap;border:0;border-radius:var(--r-sm);background:var(--duty-bg,var(--sub));color:var(--duty-ink,var(--ink-2));
-  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--duty,var(--line-2)) 38%,transparent);font:inherit;font-size:12px;font-weight:500}
+  box-shadow:inset 0 0 0 1px var(--duty,var(--control-line));font:inherit;font-size:12px;font-weight:500}
 .tl-compact .tl-bar{font-size:11.5px}
 /* WCAG 2.5.8: a bar that opens something is at least 24 × 24 px (timeline.ts TARGET; lanes are 24 px high). */
 button.tl-bar{min-width:24px;cursor:pointer}
@@ -5269,7 +5342,7 @@ button.tl-bar:hover{filter:brightness(.97)}
 .tl-pending{z-index:2;border:1.5px dashed var(--amber);background:color-mix(in srgb,var(--amber-bg) 60%,transparent);color:var(--amber-ink);box-shadow:none}
 .tl-plan{justify-content:center;border:1px dashed var(--line-2);background:none;color:var(--muted);box-shadow:none}
 .tl-rail{height:14px;padding:0;background:none;box-shadow:none;font-size:11px}
-.tl-rail::before{content:"";position:absolute;left:0;right:0;top:calc(50% - 1.5px);height:3px;border-radius:2px;background:var(--duty);opacity:.85}
+.tl-rail::before{content:"";position:absolute;left:0;right:0;top:calc(50% - 1.5px);height:3px;border-radius:2px;background:var(--duty)}
 .tl-rail .tl-lbl{position:relative;margin-left:6px;padding:0 5px;border-radius:3px;background:var(--surface)}
 .tl-bar.tl-milestone{width:auto;min-width:0;height:14px;padding:0 0 0 10px;overflow:visible;background:none;box-shadow:none;font-size:11px;color:var(--duty-ink)}
 .tl-bar.tl-milestone::before{content:"";position:absolute;left:-4px;top:calc(50% - 4.5px);width:9px;height:9px;border-radius:1.5px;transform:rotate(45deg);background:var(--duty);box-shadow:0 0 0 2px var(--surface)}
@@ -5291,7 +5364,7 @@ button.tl-rail,button.tl-bar.tl-milestone{height:24px;min-width:24px}
 /* Hover card and View settings: swatches are the legend. */
 .tl-card-head{display:flex;align-items:center;gap:8px;margin-bottom:2px}
 .tl-card-foot{margin-top:8px;font-size:11.5px;color:var(--muted)}
-.tl-swatch{position:static;display:inline-block;flex:none;width:30px;min-width:0;height:12px;padding:0;border-radius:3px;background:var(--duty-bg,var(--sub));box-shadow:inset 0 0 0 1px var(--duty,var(--line-2))}
+.tl-swatch{position:static;display:inline-block;flex:none;width:30px;min-width:0;height:12px;padding:0;border-radius:3px;background:var(--duty-bg,var(--sub));box-shadow:inset 0 0 0 1px var(--duty,var(--control-line))}
 .tl-card-head .tl-swatch{width:12px}
 .tl-swatch.tl-rail{height:3px;background:var(--duty)}
 .tl-swatch.tl-rail::before{display:none}
@@ -5307,7 +5380,7 @@ button.tl-rail,button.tl-bar.tl-milestone{height:24px;min-width:24px}
 .tl-agenda{display:flex;flex-direction:column;gap:14px}
 .tl-ag-sec h3{display:flex;justify-content:space-between;margin:0 0 8px;font-size:12px;font-weight:600;color:var(--muted)}
 .tl-ag-item{display:flex;flex-direction:column;gap:2px;width:100%;min-height:44px;margin-bottom:8px;padding:9px 11px;border:0;border-radius:var(--r);background:var(--duty-bg,var(--sub));color:var(--duty-ink,var(--ink));
-  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--duty,var(--line-2)) 35%,transparent);font:inherit;text-align:left}
+  box-shadow:inset 0 0 0 1px var(--duty,var(--control-line));font:inherit;text-align:left}
 button.tl-ag-item{cursor:pointer}
 .tl-ag-item b{display:flex;align-items:center;gap:6px;font-size:14px;font-weight:600}
 .tl-ag-item b .icon{width:14px;height:14px}
@@ -5341,7 +5414,7 @@ button.tl-ag-item{cursor:pointer}
 .tl-bar.bare{justify-content:center;padding:0 2px}
 .tl-swatch.tl-leave{background:var(--slate-bg)}
 /* Outside the department (not started, left, a gap; the server's rank memberships): quiet, words muted. */
-.tl-out,.tl-swatch.tl-out{background:repeating-linear-gradient(45deg,color-mix(in srgb,var(--muted) 35%,transparent) 0 1px,transparent 1px 4px);color:var(--muted);box-shadow:inset 0 0 0 1px var(--line-2)}
+.tl-out,.tl-swatch.tl-out{background:repeating-linear-gradient(45deg,var(--control-line) 0 1px,transparent 1px 4px);color:var(--muted);box-shadow:inset 0 0 0 1px var(--control-line)}
 /* A group heading is the whole row's width (no bars beside it): a rank's name never ends in "…". */
 .tl-one .tl-group{grid-template-columns:minmax(0,1fr)}
 .tl-one .tl-gtoggle strong{overflow:visible}
@@ -5350,9 +5423,13 @@ button.tl-ag-item{cursor:pointer}
 .tl-part{padding:1px 8px;border:1px solid var(--control-line);border-radius:var(--r-full);background:var(--surface);color:var(--ink-2);font:inherit;font-size:11.5px;cursor:pointer}
 .tl-part[aria-pressed=true]{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-text)}
 .tl-part:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-@media (max-width:720px){.tl{--tl-name:150px}
+@media (max-width:720px){.tl{--tl-name:168px}
+  .tl-corner{padding:0 10px 7px}
+  .tl-who{padding:4px 10px;gap:6px}
+  .tl-nm b{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow-wrap:anywhere;font-size:13px;line-height:1.25}
+  .tl-nm small{line-height:1.25}
   /* Phones, one line: one person per row and the months swipe under a sticky name (84 px a month). */
-  .tl-one{--tl-name:116px;scroll-snap-type:x proximity;scroll-padding-left:var(--tl-name);overscroll-behavior-x:contain}
+  .tl-one{scroll-snap-type:x proximity;scroll-padding-left:var(--tl-name);overscroll-behavior-x:contain}
   .tl-one .tl-head,.tl-one .tl-body{min-width:calc(var(--tl-name) + var(--tl-months,12) * 84px)}
   .tl-one .tl-r2 .tl-cell{scroll-snap-align:start}}
 /* Programmes › Rotation board (rotation_board.ts): the board's own panels around the shared timeline. */
@@ -5364,16 +5441,16 @@ button.tl-ag-item{cursor:pointer}
 .rb-palette.closed span{writing-mode:vertical-rl;transform:rotate(180deg);font-weight:600;color:var(--muted)}
 .rb-palette-head{display:flex;align-items:center;justify-content:space-between}
 .rb-palette h3{display:flex;justify-content:space-between;margin:8px 0 2px;font-size:11px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;color:var(--muted)}
-.rb-chip{display:flex;flex-wrap:wrap;align-items:center;gap:7px;min-height:30px;padding:4px 8px 4px 4px;border:1px solid var(--line);border-radius:7px;background:var(--surface);
+.rb-chip{display:flex;flex-wrap:wrap;align-items:center;gap:7px;min-height:30px;padding:4px 8px 4px 4px;border:1px solid var(--control-line);border-radius:7px;background:var(--surface);
   font:inherit;color:var(--ink);text-align:left;cursor:grab;touch-action:none}
 .rb-chip:hover{background:var(--subtle)}
 .rb-chip:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .rb-chip.dragging{opacity:.45;border-style:dashed}
-.rb-chip>.icon{width:14px;height:14px;color:var(--faint)}
+.rb-chip>.icon{width:14px;height:14px;color:var(--muted)}
 .rb-chip-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rb-chip-len{font-family:var(--mono);font-size:11px;color:var(--muted)}
 .rb-stripe{display:flex;flex-basis:100%;gap:1px;height:6px;overflow:hidden;border-radius:3px}
-.rb-stripe i{flex:var(--n) 1 0;background:var(--duty);opacity:.8}
+.rb-stripe i{flex:var(--n) 1 0;background:var(--duty)}
 .rb-howto{display:flex;flex-direction:column;gap:5px;margin:0;padding:0;list-style:none;font-size:12px;line-height:1.4;color:var(--ink-2)}
 .rb-howto kbd{padding:0 4px;border:1px solid var(--line-2);border-bottom-width:2px;border-radius:4px;background:var(--subtle);font-family:var(--mono);font-size:10.5px;color:var(--ink)}
 .tl-bar.movable{cursor:grab}
@@ -5445,7 +5522,7 @@ button.tl-ag-item{cursor:pointer}
 .export-preset-row{display:flex;flex-direction:column;gap:4px}
 .export-preset{width:100%;justify-content:flex-start;gap:8px}
 .export-preset>.truncate{flex:1;text-align:left}
-.export-preset::after{content:"";width:7px;height:7px;margin:0 2px 3px 0;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);opacity:.7}
+.export-preset::after{content:"";width:7px;height:7px;margin:0 2px 3px 0;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
 .export-group{display:flex;flex-direction:column;gap:8px;padding-top:12px;border-top:1px solid var(--line)}
 .export-group-title{margin:0;font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
 .export-group .field{margin:0}
@@ -5526,12 +5603,12 @@ button.tl-ag-item{cursor:pointer}
 /* Greyscale keeps duty types apart: each hue a pattern as well as a grey (colour is never the only signal). */
 .export-doc.grey .export-page{filter:grayscale(1)}
 .export-doc.grey [class*="duty-"]:not(.wk-rowhead,.wk-group-head,.sp-cell){background-repeat:repeat}
-.export-doc.grey :is(.duty-sky,.duty-blue):not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(45deg,rgb(0 0 0/.18) 0 1px,transparent 1px 5px)}
-.export-doc.grey .duty-violet:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:radial-gradient(rgb(0 0 0/.25) .8px,transparent 1.2px);background-size:4px 4px}
-.export-doc.grey .duty-amber:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(0deg,rgb(0 0 0/.18) 0 1px,transparent 1px 4px)}
-.export-doc.grey .duty-coral:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(45deg,rgb(0 0 0/.16) 0 1px,transparent 1px 6px),repeating-linear-gradient(-45deg,rgb(0 0 0/.16) 0 1px,transparent 1px 6px)}
-.export-doc.grey .duty-indigo:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(90deg,rgb(0 0 0/.18) 0 1px,transparent 1px 4px)}
-.export-doc.grey .duty-pink:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(-45deg,rgb(0 0 0/.18) 0 1px,transparent 1px 5px)}
+.export-doc.grey :is(.duty-sky,.duty-blue):not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(45deg,var(--export-hatch) 0 1px,transparent 1px 5px)}
+.export-doc.grey .duty-violet:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:radial-gradient(var(--export-hatch-dot) .8px,transparent 1.2px);background-size:4px 4px}
+.export-doc.grey .duty-amber:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(0deg,var(--export-hatch) 0 1px,transparent 1px 4px)}
+.export-doc.grey .duty-coral:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(45deg,var(--export-hatch-cross) 0 1px,transparent 1px 6px),repeating-linear-gradient(-45deg,var(--export-hatch-cross) 0 1px,transparent 1px 6px)}
+.export-doc.grey .duty-indigo:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(90deg,var(--export-hatch) 0 1px,transparent 1px 4px)}
+.export-doc.grey .duty-pink:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(-45deg,var(--export-hatch) 0 1px,transparent 1px 5px)}
 /* As print lays it out: no scroll boxes or sticky parts, grids at the page's width, names in full. */
 .export-body{flex:none}
 .export-body .wk-grid{min-width:0}
@@ -5550,7 +5627,8 @@ button.tl-ag-item{cursor:pointer}
 .sp-marks{display:inline;margin-inline-start:3px}
 .sp-marks>*+*{margin-inline-start:2px}
 .sp-grid{font-variant-numeric:tabular-nums}
-.export-body .sp-week{--wk-head:120px;--wk-col:160px;--pill-fs:10.5px;--sp-gap:2px;--pill-pad:3px}
+.export-body .sp-week{grid-template-columns:var(--wk-head) repeat(var(--days),minmax(min-content,1fr));min-width:min-content;--wk-head:120px;--wk-col:160px;--pill-fs:10.5px;--sp-gap:2px;--pill-pad:3px}
+.export-body .sp-week :is(.wk-day,.sp-cell){min-width:var(--wk-col)}
 .export-body .sp-week .wk-day{padding:3px 5px;font-size:10.5px}
 .export-body .sp-week .wk-group-head{padding:2px 6px;font-size:10.5px}
 .export-body .sp-group-title{display:flex;align-items:center;gap:7px;width:100%;min-height:22px;padding:0 4px;color:var(--ink);font:inherit;font-size:10.5px;text-align:left;min-width:0}
@@ -5562,7 +5640,7 @@ button.tl-ag-item{cursor:pointer}
 .export-body .sp-week .sp-rowhead .sp-duty-pill{font-size:10px;padding:0 4px}
 .export-body .sp-week .sp-rowhead small{font-size:9px;line-height:1.2}
 .export-body .sp-week .sp-cell{padding:2px 3px;min-height:18px;gap:1px 3px}
-.sp-month{grid-template-columns:repeat(var(--days),minmax(0,1fr));--pill-fs:10px;--sp-gap:2px;--pill-pad:3px}
+.sp-month{grid-template-columns:repeat(var(--days),minmax(min-content,1fr));min-width:min-content;--pill-fs:10px;--sp-gap:2px;--pill-pad:3px}
 .export-body :is(.sp-week,.sp-month) .pchip{gap:var(--sp-gap)}
 .sp-grid .wk-day.weekend,.sp-grid .wk-cell.weekend{background:var(--print-wkend)}
 .sp-month .sp-mo-cell.mo-out{background:var(--surface);color:var(--muted)}
@@ -5590,7 +5668,7 @@ button.tl-ag-item{cursor:pointer}
 .export-body .sp-pchip .pchip-name{display:inline;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual}
 .export-body .sp-pchip .pchip-tags{display:inline;margin-inline-start:3px;white-space:normal;overflow-wrap:normal}
 .export-body .sp-pchip .pchip-tags .tag-chip{display:inline;vertical-align:baseline;font-size:9.5px;line-height:1.3;padding:0 3px;white-space:nowrap}
-.export-body .pchip{white-space:normal;height:auto}
+.export-body .pchip{white-space:normal;height:auto;overflow:visible;text-overflow:clip}
 .export-body :is(.pchip,.dt-table td) :is(.truncate,.pchip-name,.pchip-text,.pchip-with,.pchip-sub){white-space:normal;overflow:visible;text-overflow:clip;max-width:none}
 .export-body table.fixed-cols{table-layout:fixed}
 /* Paper never loses a name reviewed: it never breaks inside a word ("Wordbrea/k") and is never cut
@@ -5604,7 +5682,7 @@ button.tl-ag-item{cursor:pointer}
 .export-body .people-grid:not(.tl-grid){min-width:min-content}
 .export-body .people-grid:not(.tl-grid){grid-template-columns:var(--pg-head) repeat(var(--days),minmax(min-content,1fr)) repeat(var(--totals,1),96px)}
 .export-body .people-grid:not(.tl-grid).no-totals{grid-template-columns:var(--pg-head) repeat(var(--days),minmax(min-content,1fr))}
-.export-body .people-grid:not(.tl-grid) .pg-name :is(strong,small,.truncate){white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual}
+.export-body .people-grid .pg-name :is(strong,small,.truncate){white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual}
 .export-body .people-grid:not(.tl-grid) .pg-cell{container-type:normal;min-width:var(--pg-col)}
 .export-body .people-grid:not(.tl-grid) .pg-cell .pg-chip{flex-direction:row;flex-wrap:wrap;justify-content:center;align-items:baseline;gap:1px 4px;padding:2px 4px;overflow:visible;min-width:min-content}
 .export-body .people-grid:not(.tl-grid) .pg-chip :is(.pr,.pg-chip-meta){display:block;max-width:none;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual;text-align:center}
@@ -5670,7 +5748,7 @@ button.tl-ag-item{cursor:pointer}
 /* ---- Bulk changes ---- */
 /* Select-all box with its ▾ selection menu; the column widens for the caret and the sticky name column follows it. */
 .dt-check-head{display:inline-flex;align-items:center;gap:0}
-.dt-check-menu{display:inline-grid;place-items:center;width:24px;height:24px;padding:0;border:0;border-radius:var(--r-sm,6px);background:none;color:var(--muted)}
+.dt-check-menu{display:inline-grid;place-items:center;width:24px;height:24px;flex:none;padding:0;border:0;border-radius:var(--r-sm,6px);background:none;color:var(--muted)}
 .dt-check-menu:hover,.dt-check-menu[aria-expanded=true]{background:var(--hover);color:var(--ink)}
 .dt-check-menu .icon{width:12px;height:12px}
 /* WCAG 2.5.8 / S-21: the 24px select-all box and 24px caret sit after the shared 8px left padding (56px column), matching group and row boxes. */
@@ -5694,11 +5772,21 @@ button.tl-ag-item{cursor:pointer}
 .dt-sort-root .cond-where{color:var(--muted);font-size:12.5px}
 .dt-sort-moves{display:inline-flex;align-items:center;gap:2px}
 .dt-sort-moves .icon-button{width:28px;height:28px}
+.rc-combinations{min-inline-size:0;display:grid;gap:8px}
+.rc-combination-groups>span{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.rc-combination-scroll{max-inline-size:100%;overflow:auto}
+.rc-combination-scroll table{min-inline-size:max-content;inline-size:100%;border-collapse:separate;border-spacing:0}
+.rc-combination-scroll caption{text-align:start;font-weight:600;padding-block:4px}
+.rc-combination-scroll :is(th,td){border-block-end:1px solid var(--line);padding:4px 6px;text-align:start}
+.rc-combination-scroll th:first-child{position:sticky;inset-inline-start:0;z-index:1;background:var(--surface)}
+.rc-combination-scroll input{inline-size:4.25rem;min-inline-size:3rem}
+.rc-combination-scroll .field-error{max-inline-size:15rem;white-space:normal}
+.rc-combination-diff{padding-inline-start:1.2em;margin-block:4px}
 .dt-prop{grid-template-columns:minmax(0,1fr) auto;cursor:default}
 .dt-prop-name{display:flex;align-items:center;gap:8px;min-width:0;cursor:pointer}
-/* Phones: the collection toolbar's popovers (Filter, Group, Sort, View settings) open as a bottom sheet. */
+/* Phones: the collection toolbar's popovers (Filter, Group, Sort, View settings) and a staffing group's editor open as a bottom sheet. */
 @media (max-width:720px){
-  .popover.dt-pop{left:0!important;right:0;top:auto!important;bottom:var(--status-footer-height,0px);width:auto;min-width:0;max-width:none!important;max-height:calc(85dvh - var(--status-footer-height,0px))!important;border-radius:var(--r-lg) var(--r-lg) 0 0}
+  .popover:is(.dt-pop,.rc-combination-pop){left:0!important;right:0;top:auto!important;bottom:var(--status-footer-height,0px);width:auto;min-width:0;max-width:none!important;max-height:calc(85dvh - var(--status-footer-height,0px))!important;border-radius:var(--r-lg) var(--r-lg) 0 0}
   .dt-filter-builder{min-width:0}
 }
 /* Rows a bulk change just changed: a "Changed" badge (text) and a quiet tint. */
@@ -5733,7 +5821,7 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .bulk-value .date-box>input{flex:1;width:100%;min-width:0}
 .bulk-keep{margin:0;font-size:12.5px}
 .bulk-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
-.bulk-tile{display:grid;grid-template-columns:auto 1fr;align-items:center;column-gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:var(--r,8px);background:var(--surface);color:var(--ink-2);text-align:left;min-height:44px}
+.bulk-tile{display:grid;grid-template-columns:auto 1fr;align-items:center;column-gap:8px;padding:8px 10px;border:1px solid var(--control-line);border-radius:var(--r,8px);background:var(--surface);color:var(--ink-2);text-align:left;min-height:44px}
 .bulk-tile strong{font-size:18px;font-variant-numeric:tabular-nums;color:var(--ink)}
 .bulk-tile>span{grid-column:1/-1;font-size:12px}
 .bulk-tile:has(.icon)>span{grid-column:2}
@@ -5750,7 +5838,7 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 @keyframes bulk-progress{to{background-position:-200% 0}}
 @media (prefers-reduced-motion:reduce){.bulk-progress-bar{animation:none;background:var(--accent)}}
 .ba{font-family:var(--mono);font-size:12px}
-.ba-before{color:var(--muted);text-decoration:line-through;text-decoration-color:var(--faint)}
+.ba-before{color:var(--muted);text-decoration:line-through;text-decoration-color:var(--muted)}
 .ba-after{color:var(--ink);font-weight:500}
 .ba-arrow{color:var(--muted)}
 .bulk-group-fix{display:inline-flex;align-items:center;gap:6px;margin-left:auto}
@@ -5803,7 +5891,7 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .sheet-scroll{padding:3px}
 
 /* Double bookings (double_booking.ts): an icon and words on the session, the clash and its fix where the user works. */
-.clash-mark{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;min-height:24px;padding:1px 6px;border:1px solid var(--err-line);border-radius:var(--r-sm);background:var(--err-soft);color:var(--err-text);font:inherit;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap}
+.clash-mark{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;min-height:24px;padding:1px 6px;border:1px solid var(--err);border-radius:var(--r-sm);background:var(--err-soft);color:var(--err-text);font:inherit;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap}
 .clash-mark:hover{border-color:var(--err)}
 /* In a dense cell a double booking is the issue marker's must-fix triangle only (D78); its words stay its name, tip and
    popover (double_booking.ts). */
@@ -5833,7 +5921,7 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .pg-cell .pg-chip.asl-leaving{position:absolute;left:2px;right:2px;top:3px;width:auto;pointer-events:none}
 .pchip.asl-leaving{pointer-events:none}
 .asl-caret::after{content:"";display:inline-block;width:1.5px;height:1em;margin-left:1px;vertical-align:-2px;background:currentColor;opacity:.75}
-.pg-cell.asl-changed,.wk-cell.asl-changed{box-shadow:inset 0 0 0 1.5px var(--accent-ring)}
+.pg-cell.asl-changed,.wk-cell.asl-changed{box-shadow:inset 0 0 0 1.5px var(--accent)}
 .asl-strip{display:inline-flex;align-items:center;gap:10px;flex:none}
 .asl-stepbox{position:relative;display:inline-block;overflow:hidden;min-width:12ch;height:20px;line-height:20px;font-size:12.5px;font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
 .asl-step{display:inline-block}
@@ -5896,8 +5984,8 @@ input[type=search]::-webkit-search-cancel-button:hover{background:var(--ink)}
 .bm-item-main{min-width:0}
 .bm-name{font-weight:600;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bm-said{display:flex;align-items:center;flex-wrap:wrap;gap:2px;font-size:13.5px;color:var(--ink-2);margin-top:2px}
-.bm-sep{color:var(--faint);padding:0 4px}
-.bm-edit{border:0;background:transparent;padding:1px 4px;margin:0 -4px;border-radius:var(--r-xs);color:var(--ink);font:inherit;text-decoration:underline dotted var(--faint);text-underline-offset:4px;cursor:pointer}
+.bm-sep{color:var(--muted);padding:0 4px}
+.bm-edit{border:0;background:transparent;padding:1px 4px;margin:0 -4px;border-radius:var(--r-xs);color:var(--ink);font:inherit;text-decoration:underline dotted var(--control-line);text-underline-offset:4px;cursor:pointer}
 .bm-edit:hover,.bm-edit.is-open{background:var(--accent-soft);color:var(--accent-text);text-decoration-color:var(--accent)}
 .bm-ready{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;font-weight:600;color:var(--muted)}
 .bm-ready .icon{width:14px;height:14px;color:var(--ok)}
@@ -5930,7 +6018,7 @@ input[type=search]::-webkit-search-cancel-button:hover{background:var(--ink)}
 .bm-what b{font-weight:600}
 .bm-what small{display:block;color:var(--muted);font-size:12.5px;margin-top:3px}
 .bm-written{font-family:var(--mono);font-size:12.5px;padding:2px 7px;border-radius:var(--r-sm);background:var(--sub);color:var(--ink);box-shadow:inset 0 0 0 1px var(--line)}
-.bm-arrow{color:var(--faint);text-align:center}
+.bm-arrow{color:var(--muted);text-align:center}
 .bm-alarm{color:var(--err);display:grid}
 .bm-suggested{display:flex;align-items:center;gap:8px;height:32px;padding:0 10px;border:1px dashed var(--accent);border-radius:var(--r);background:var(--accent-soft);color:var(--accent-text);font:inherit;font-size:13px;min-width:0;text-align:left;cursor:pointer}
 .bm-suggested span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -5947,7 +6035,7 @@ input[type=search]::-webkit-search-cancel-button:hover{background:var(--ink)}
 .bm-duel thead th{padding:16px;border-bottom:1px solid var(--line)}
 .bm-duel .mid{width:200px;text-align:center;color:var(--muted);font-size:12.5px;font-weight:500;white-space:nowrap}
 .bm-duel .l{text-align:right}
-.bm-pick{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:var(--r);box-shadow:inset 0 0 0 1px var(--line);cursor:pointer;color:var(--ink);font-size:15px;font-weight:650;text-align:left}
+.bm-pick{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:var(--r);box-shadow:inset 0 0 0 1px var(--control-line);cursor:pointer;color:var(--ink);font-size:15px;font-weight:650;text-align:left}
 .bm-pick:hover{background:var(--hover)}
 .bm-pick.on{box-shadow:inset 0 0 0 1.5px var(--accent),0 0 0 3px var(--accent-ring)}
 .bm-pick:focus-within{outline:2px solid var(--accent);outline-offset:2px}
@@ -5980,7 +6068,7 @@ input[type=search]::-webkit-search-cancel-button:hover{background:var(--ink)}
 .bm-error{color:var(--err-text);font-size:12.5px;margin:0;grid-column:1/-1}
 .bm-error:empty{display:none}
 .bm-tab{display:inline-flex;align-items:center;gap:6px}
-.bm-matched .bm-sep{color:var(--faint)}
+.bm-matched .bm-sep{color:var(--muted)}
 .bm-pager{display:flex;align-items:center;gap:8px;justify-content:flex-end;margin-top:10px}
 .bm-matches{min-width:min(720px,80vw)}
 /* Configuration › Name and logo: each logo at its natural proportions on the light and the dark theme. */
@@ -6016,7 +6104,7 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .dt-group-folds{display:flex;gap:6px;padding:8px 0 0 0}
 .dt-group-folds[hidden]{display:none}
 /* People a person display leaves out of a session: one quiet "+N", red with ! when one of them breaks a rule. */
-.pchip.others{background:var(--subtle);border:1px solid var(--line);color:var(--ink-2);font-weight:600;justify-content:center}
+.pchip.others{background:var(--subtle);border:1px solid var(--control-line);color:var(--ink-2);font-weight:600;justify-content:center}
 .pchip.others.issue{border-color:var(--err);color:var(--err-text)}
 /* Month: a band says how many groups had nothing that week instead of drawing their empty lanes. */
 .wk-corner .mo-idle{display:block;font:400 10.5px var(--font);color:var(--muted);margin-top:2px}
@@ -6065,7 +6153,6 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .fix-gate.warn{background:var(--warn-soft);border-color:var(--warn-line)}
 .fix-gate.warn>.icon{color:var(--warn-text)}
 .fix-gate.err>.icon{color:var(--err)}
-.fix-gate.warn>.icon{color:var(--warn)}
 .fix-gate.ok>.icon{color:var(--ok)}
 .fix-gate strong{color:var(--ink)}
 .fix-gate .grow{flex:1;min-width:0}
@@ -6097,14 +6184,15 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .gap-safety{margin:0 0 10px 56px;font-size:12.5px;color:var(--muted);display:flex;align-items:center;gap:6px}
 .gap-safety .icon{width:14px;height:14px}
 /* Clash card (A3, INFEASIBLE): the two rules that cannot both hold, side by side in plain words */
-.clash{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;align-items:stretch;margin:12px 0}
+.clash{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;align-items:stretch;margin:0 0 12px}
 .clash-rule{border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;background:var(--surface);display:flex;flex-direction:column;gap:4px;min-width:0}
 .clash-rule small{color:var(--muted);font-size:12px}
 .clash-rule strong{font-weight:500;font-size:13px;line-height:1.4}
 .clash-rule .rule-num{font-size:15px;white-space:normal}
 .clash-dates>span{white-space:nowrap}
 .clash-vs{align-self:center;font-size:12px;font-weight:600;color:var(--muted)}
-.clash-math{font-size:13px;color:var(--ink-2);margin:0 0 12px;font-variant-numeric:tabular-nums}
+.auto-clash .clash-math{font-size:13px;color:var(--ink-2);margin:0 0 12px;font-variant-numeric:tabular-nums}
+.auto-clash .clash-bound{margin:0}
 .decisions{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
 .decisions li{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface)}
 .decisions li>span{flex:1;min-width:0;display:flex;flex-direction:column;font-size:13px}
@@ -6166,8 +6254,10 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .relax-effect>.icon{width:14px;height:14px;flex:none;color:var(--ok)}
 .relax-effect.bad>.icon{color:var(--err)}
 .relax-effect .spinner{width:14px;height:14px}
-.clash-safety{display:flex;align-items:flex-start;gap:8px;margin:12px 0 0;font-size:12.5px}
+.auto-clash .clash-safety{display:flex;align-items:flex-start;gap:8px;margin:12px 0 0;font-size:12.5px}
 .clash-safety .icon{width:14px;height:14px;flex:none;margin-top:2px}
+.auto-clash>:first-child{margin-top:0}
+.auto-clash>:last-child{margin-bottom:0}
 .auto-keep-working{font-size:12.5px;margin:8px 0 0}
 @media (max-width:720px){.relax-foot{flex-wrap:wrap}.relax-person small{white-space:normal}}
 /* R1–R3, R5 (research update): the level as a mark, the long tail, view counts, focus bar, per-item decisions */
@@ -6315,7 +6405,7 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .rc-lp-title>span{display:inline-flex;align-items:center;gap:4px}
 /* B5: the proposer's reason, quoted; a proposed line's clock badge beside its who. */
 .rc-quote{margin:0;padding:8px 12px;border-radius:var(--r);background:var(--subtle);color:var(--ink-2);font-size:13.5px;overflow-wrap:anywhere}
-.rc-proposed{display:inline-flex;align-items:center;gap:6px;min-width:0}
+.rc-proposed{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 6px;min-width:0;max-width:100%}
 .rc-proposed .badge{display:inline-flex;align-items:center;gap:4px;flex:none}
 .rc-proposed .badge .icon{width:12px;height:12px}
 /* B3: the line a relation names, tinted in the lines table. */
@@ -6464,7 +6554,7 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .icon-previews{display:flex;flex-wrap:wrap;gap:22px;align-items:flex-end;padding:14px 16px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--subtle)}
 .icon-previews figure{margin:0;display:flex;flex-direction:column;align-items:center;gap:4px;font-size:12px;color:var(--muted)}
 .icon-previews figure b{font-weight:500;color:var(--ink);font-size:12px;font-family:system-ui,-apple-system,sans-serif}
-.ic{display:grid;place-items:center;overflow:hidden;background:var(--emblem-bg);box-shadow:0 0 0 1px rgb(0 0 0/.08)}
+.ic{display:grid;place-items:center;overflow:hidden;background:var(--emblem-bg);box-shadow:var(--sh-emblem)}
 .ic img{width:100%;height:100%;object-fit:cover}
 .ic.ios{width:60px;height:60px;border-radius:14px}
 .ic.and{width:56px;height:56px;border-radius:50%}
@@ -6498,7 +6588,7 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 /* a decision at the end of a row: a segmented choice (merge) or a Reject toggle (approver) */
 .fix-row .segmented{flex:none}
 .fix-row .segmented button{height:26px;padding:0 9px}
-.g-reject[aria-pressed=true]{border-color:var(--err-line);background:var(--err-soft);color:var(--err-text)}
+.g-reject[aria-pressed=true]{border-color:var(--err);background:var(--err-soft);color:var(--err-text)}
 .g-item.rejected .home-need-text strong{text-decoration:line-through;text-decoration-color:var(--err)}
 /* icon pill: a row whose lead is a kind, not a count of checks */
 .g-ipill{display:inline-grid;place-items:center}
@@ -6608,7 +6698,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
    tests/test_browser_icon_alignment.py measures every visible target at 390. */
 @media(max-width:720px){
   :root{--target:44px}
-  :root :is(.button,.icon-button,.dt-tool,.segmented button,.rc-days button,.dt-search-opt,.dt-search-ref-x,.dt-search-wrap,.menu-item,.pv-tab,.mobile-account,
+  :root :is(.button,.icon-button,.dt-tool,.dt-check-menu,.segmented button,.rc-days button,.dt-search-opt,.dt-search-ref-x,.dt-search-wrap,.menu-item,.pv-tab,.mobile-account,
     .pick-button,.rota-switcher,.dt-group-toggle,.fix-chip,.fix-more,.skip-link,[role=tab],.nav button,.search-trigger,.brand-home,
     .link-button:not(.person-link),summary,select,input:not([type=checkbox],[type=radio],[type=range],[type=hidden],.dt-search)):not(.app-footer *){
     min-width:var(--target);min-height:var(--target)}
@@ -6620,7 +6710,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :root .checkbox{align-items:center}
   /* The native label activates the small selection box across its whole slot. */
   :root .dt-check-hit{display:inline-grid;width:var(--target);height:var(--target);place-items:center;vertical-align:middle;cursor:pointer}
-  :root .dt-table:has(.dt-check-head){--dt-check-w:calc(var(--target) + 24px)}  /* select-all's 44 px label beside its 24 px menu */
+  :root .dt-table:has(.dt-check-head){--dt-check-w:calc(var(--target) * 2)}  /* select-all's 44 px label beside its 44 px menu */
   :root input.switch::before{inset:min(0px,calc(50% - var(--target)/2))}
   /* The Rules list: selection, open and on/off each take a 44 px column, side by side. */
   :root .rt-row{grid-template-columns:repeat(3,var(--target)) minmax(0,1fr);column-gap:0}
@@ -6654,3 +6744,74 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
 :is(button,.button,[role=menuitem],[role=option],.picker-row,.sd-option):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true]){color:var(--muted)}
 :is(.button,.icon-button,.sd-option):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true],.ghost,.bare){background:var(--subtle);border-color:var(--line)}
  .selection-bar :is(button):is(:disabled,[aria-disabled=true]):not([aria-busy=true]){background:transparent;color:var(--muted-inverse)}  /* inverse bar; a disabled primary drops its fill */
+
+/* ---------- Forced colours (Windows high contrast, WCAG 1.4.11 & 2.4.7) ----------
+   System colour keywords only; sits last so forced-colour rules beat variant, hover and disabled overrides. */
+@media (forced-colors:active){
+  /* Switches and menu switch marks: distinct track, border and knob across off, on, disabled off and disabled on. */
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch){forced-color-adjust:none;border:1px solid ButtonText;background:Canvas}
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch)::after{top:1px;left:1px;background:ButtonText;border:1px solid ButtonText;box-shadow:none}
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):checked{background:Highlight;border-color:Highlight}
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):checked::after{background:HighlightText;border-color:HighlightText}
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):is(:disabled,[aria-disabled=true]){border-color:GrayText;background:Canvas}
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):is(:disabled,[aria-disabled=true])::after{background:GrayText;border-color:GrayText}
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):is(:disabled,[aria-disabled=true]):checked{border-color:GrayText;background:GrayText}
+  :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch):is(:disabled,[aria-disabled=true]):checked::after{background:Canvas;border-color:Canvas}
+  :is(.dt-col-pop,.menu-list) .switch-mark{forced-color-adjust:none;border:1px solid ButtonText;background:Canvas}
+  :is(.dt-col-pop,.menu-list) .switch-mark::after{top:1px;left:1px;background:ButtonText}
+  :is(.dt-col-pop,.menu-list) [aria-checked=true] .switch-mark{background:Highlight;border-color:Highlight}
+  :is(.dt-col-pop,.menu-list) [aria-checked=true] .switch-mark::after{left:13px;background:HighlightText}
+  :is(.dt-col-pop,.menu-list) :is(:disabled,[aria-disabled=true]) .switch-mark{border-color:GrayText;background:Canvas}
+  :is(.dt-col-pop,.menu-list) :is(:disabled,[aria-disabled=true]) .switch-mark::after{background:GrayText}
+  :is(.dt-col-pop,.menu-list) :is(:disabled,[aria-disabled=true])[aria-checked=true] .switch-mark{border-color:GrayText;background:GrayText}
+  :is(.dt-col-pop,.menu-list) :is(:disabled,[aria-disabled=true])[aria-checked=true] .switch-mark::after{background:Canvas}
+
+  /* Primary, solid, armed and disabled button labels: keep visible borders and readable labels in every state. */
+  .button:not(.ghost),.icon-button:not(.bare){border:1px solid ButtonText}
+  :is(button,.button,.icon-button,[role=menuitem],[role=option],.picker-row,.sd-option):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true]){color:GrayText;border-color:GrayText}
+  .button.primary,.button.dark,.sel-act.primary,.icon-button.phone-primary,.pc-dial.icon-button{forced-color-adjust:none;background:Highlight;border:1px solid ButtonText;color:HighlightText}
+  :is(.button.primary,.button.dark,.sel-act.primary,.icon-button.phone-primary,.pc-dial.icon-button):hover:not(:disabled,.is-disabled,.disabled,[aria-disabled=true]){background:ButtonFace;border-color:Highlight;color:ButtonText}
+  :is(.button.primary,.button.dark,.sel-act.primary,.icon-button.phone-primary,.pc-dial.icon-button):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true]){forced-color-adjust:none;background:ButtonFace;border-color:GrayText;color:GrayText}
+  .button.primary[aria-busy=true]:disabled{forced-color-adjust:none;background:Highlight;border-color:ButtonText;color:HighlightText}
+  .armed,.sel-act.armed{forced-color-adjust:none;background-color:Highlight!important;border-color:ButtonText!important;color:HighlightText!important}
+  .swatch:has(input:checked){outline:2px solid Highlight;outline-offset:2px}
+  .sr-day.on,.dp-day.picked,.step-link.current .step-num,.setup-step.done .setup-mark,.dt-tool-count,.sel-badge{forced-color-adjust:none;background:Highlight;color:HighlightText;border:1px solid ButtonText}
+
+  /* Status dots, marks and chips: explicit system borders and fills so dots never disappear without author backgrounds. */
+  .status-dot::before,.ops-tile.ok .ops-dot,.connection::before,.g-live::before,.rc-dot,.rota-status .dot,.wk-dot,.lg-dot,.person-dot,.home-dot,.pr-dot,.sd-dot,.why-dot,.review-step-dot,.ct-swatch>span,.swatch>span,.calendar-event.duty[class*=duty-]::before,.role-chip::before,.ag-what>strong::before,.history-list li::before,.fix-mark.could>i,.pg-wish,.pg-wish-key,.dt-toolbar .dt-tool.on:not(.dt-saved):has(>.dt-tool-count:empty)::after{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText;box-shadow:none}
+  .ops-dot,.status-dot.off::before,.ct-status.off::before,.rc-dot.none,.rc-dot.unchecked{forced-color-adjust:none;background:Canvas;border:1.5px solid GrayText;box-shadow:none}
+  .ops-tile.ok .ops-dot{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText;box-shadow:none}
+  .ops-tile.warn .ops-dot,.rc-dot.warn,.dirty-dot{forced-color-adjust:none;background:Canvas;border:2px solid Highlight;box-shadow:none}
+  .ops-tile.err .ops-dot,.rc-dot.err,.connection.offline::before,.nav-dot,.shell[data-nav=rail] .sidebar:not(.peek) .nav button.has-badge::after,.auto-button.has-proposal::after,.note-item:not(.read)::before{forced-color-adjust:none;background:Highlight;border:1px solid CanvasText;box-shadow:none}
+  .badge,.role-chip,.tag-chip,.code-chip,.rp{border:1px solid CanvasText}
+  .rp.except,.tag-chip.rc-not{border:1px dashed CanvasText}
+  .badge.rc-level[data-level=mandatory],.rc-strength[data-level=mandatory]{forced-color-adjust:none;background:Highlight;border:1px solid ButtonText;color:HighlightText}
+  .badge.rc-level[data-level=inherit],.rc-strength[data-level=inherit]{border:1px dashed CanvasText}
+  .rc-strength{border:1px solid ButtonText;color:ButtonText}
+  .badge.rt-att,button.rc-overlap{border:1px solid ButtonText}
+  .rc-checkbar{border:1px solid CanvasText;box-shadow:none}
+  .rc-says{border:1px solid CanvasText}
+  .rc-says.is-warn{border:2px dashed Highlight}
+  .rl-track{border:1px solid CanvasText}
+  .rl-fill,.rc-load-fill{forced-color-adjust:none;background:Highlight}
+  .rl-day{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText}
+  .rl-day.warn{background:Canvas;border:2px solid Highlight}
+  .rl-day.short{background:Highlight;border:1px solid CanvasText}
+  .rc-load-bar{forced-color-adjust:none;background:Canvas;border:1px solid CanvasText}
+  .rc-days button[aria-pressed=true],.chip-toggle[aria-pressed=true]{forced-color-adjust:none;background:Highlight;border:1px solid ButtonText;color:HighlightText}
+  .lg-off{forced-color-adjust:none;background:Canvas;border:1.5px solid GrayText}
+
+  /* Collapsed navigation headings and group headers: readable system text with a real border instead of a gradient. */
+  .nav-group-label{color:CanvasText;opacity:1}
+  .shell[data-nav=rail] .sidebar:not(.peek) .nav-group-label{color:CanvasText;opacity:1;padding:0 2px 6px;margin:0;overflow:hidden;text-overflow:ellipsis;background:none;border-bottom:1px solid CanvasText}
+  :is(.shell[data-nav=pinned] .sidebar,.sidebar.peek,.sidebar.navigation-open) .nav-group-label{color:CanvasText;opacity:1;padding:0 10px 6px;border-bottom:0}
+  :is(.group-toggle,.dt-group-toggle,.wk-toggle,.rule-group-toggle,.tl-gtoggle,.picker-group-toggle){color:ButtonText;opacity:1}
+  :is(.group-toggle,.dt-group-toggle,.wk-toggle,.rule-group-toggle,.tl-gtoggle,.picker-group-toggle)[aria-expanded=false]{border-bottom:1px solid CanvasText}
+  .gt-count{border:1px solid ButtonText;color:ButtonText}
+
+  /* Current page, tab and step markers: dashed outline, separate from the solid offset focus outline. */
+  :is([aria-current=page],[aria-current=step],.nav button.active,.config-nav .button.active,.tabs .button.active,.rule-tabs [role=tab][aria-selected=true],.sheet-tabs [role=tab][aria-selected=true],.pv-tab[aria-selected=true],.segmented>button:is([aria-checked=true],[aria-pressed=true],[aria-current=page]),.step-link.current){outline:2px dashed Highlight;outline-offset:-2px}
+  .setup-step.current{border:1px dashed Highlight;outline:2px dashed Highlight;outline-offset:2px}
+  :focus-visible:not(#main),:where(input,select,textarea):focus{outline:2px solid Highlight!important;outline-offset:2px}
+  :is([aria-current=page],[aria-current=step],.nav button.active,.config-nav .button.active,.tabs .button.active,.rule-tabs [role=tab][aria-selected=true],.sheet-tabs [role=tab][aria-selected=true],.pv-tab[aria-selected=true],.segmented>button:is([aria-checked=true],[aria-pressed=true],[aria-current=page]),.step-link.current):focus-visible{border:1px dashed CanvasText;outline:2px solid Highlight!important;outline-offset:2px}
+}

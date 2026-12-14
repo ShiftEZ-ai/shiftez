@@ -12,7 +12,7 @@ from math import gcd, lcm
 from fractions import Fraction
 from collections import defaultdict, deque
 from functools import cache
-from datetime import timedelta
+from datetime import date, timedelta
 from itertools import chain
 from zoneinfo import ZoneInfo
 
@@ -24,7 +24,7 @@ from . import leadership
 from .validation import (effective_type_definition, forbidden_transition_pairs, is_open_extra_cover,
                          staffing_peers, staffing_policy_key)
 from .participation import presence_intervals
-from .generation import (allocation_overtime_allowed, duty_labels, assignment_fixed, keep_assignment,
+from .generation import (allocation_index, allocation_overtime_allowed, duty_labels, assignment_fixed, keep_assignment,
                          replacement_summary, citation_finding_key, coverage_findings, can_promote_usual_assignee,
                          has_supervisor_preference, repair_minima)
 from .time import aware, duration_hours, overlaps
@@ -48,6 +48,7 @@ from .cp_sat_weekly_spread import add_weekly_spread
 from .recurrence import inactive, with_series_state, series_placement_allowed, series_definition
 from .fill_priority import FIRST_TRAINEE_STAGE_PREFIX, STAGE_ORDER, allocation_order_rules, stage_label
 from .rule_lines import protected_transition_conflicts, protected_transition_sides
+from .staffing_combinations import union_requirements, membership_classes
 
 CHECKPOINT_INTERVAL_SECONDS = 60
 _PERMITTED_DIAGNOSTIC_DEFICITS = frozenset({
@@ -739,6 +740,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     data['_allocation_match_cache'] = {}
     data['_workload_matches_cache'] = {}  # regular and overtime choices share the same dated scope facts
     has_overtime = any(p['definition']['rule']['kind'] == 'allocation_overtime' for p in data['policies'])
+    # The named-person index is independent of duty dates. Dated and role checks still run for its audience.
+    overtime_audience = (allocation_index(data, date.fromisoformat(str(period['starts_on'])),
+                                          date.fromisoformat(str(period['ends_on'])))['overtime'] if has_overtime else {})
+    wildcard_overtime = None in overtime_audience
     model = cp_model.CpModel()
     choices, participants, evidence, overtime_choices = {}, {}, [], {}
     reusable_evidence = {(row['shift_id'], row['person_id']): row for row in _candidate_evidence or []}
@@ -763,6 +768,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     from .score import rule_copy_key
     score_math = ScoreModel(model, options.scoring.model_dump())
     score_breaches = defaultdict(list)
+    combination_losses = defaultdict(list)
     quota_items, quota_strengths = [], []
     strengths = options.scoring.strengths.model_dump()
     data['_allocation_strengths'] = strengths
@@ -890,12 +896,23 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 participant['team_lead'] = False
 
             choices[sid, pid], participants[sid, pid] = x, participant
-            if sid in editable and not fixed and definition.get('extra_cover', False):
+            extra = definition.get('extra_cover', False)
+            editable_candidate = sid in editable and not fixed
+            editable_offer = editable_candidate and (wildcard_overtime or pid in overtime_audience)
+            ordinary_role = editable_offer and allocation_overtime_allowed(
+                data, shift, pid, participant={**participant, 'team_lead': False})
+            needs_lead = (editable_offer and not ordinary_role and (may_lead or was_lead)
+                          and allocation_overtime_allowed(data, shift, pid, participant={**participant, 'team_lead': True}))
+            if editable_candidate and extra:
+                if not ordinary_role:
+                    model.add(x <= (lead_terms[sid, pid] if needs_lead else 0))
                 overtime_choices[sid, pid] = x
                 by_person[pid].append((shift, participant, aware(participant['start']), aware(participant['end']), x))
-            elif sid in editable and not fixed and has_overtime and allocation_overtime_allowed(data, shift, pid):
+            elif ordinary_role or needs_lead:
                 regular, overtime = model.new_bool_var('regular'), model.new_bool_var('overtime')
                 model.add(regular + overtime == x)
+                if needs_lead:
+                    model.add(overtime <= lead_terms[sid, pid])
                 overtime_choices[sid, pid] = overtime
                 for is_overtime, choice in ((False, regular), (True, overtime)):
                     by_person[pid].append((shift, {**participant, 'overtime': is_overtime}, a, b, choice))
@@ -1172,6 +1189,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         if p['definition']['rule']['kind'] in {'minimum_cover', 'maximum_participants'}])
     staffing_keys = {id(policy): staffing_policy_key(policy) for policy in staffing
                      if policy['definition']['rule']['kind'] == 'minimum_cover'}
+    combination_staffing = defaultdict(list)
+    if not feasibility_only:
+        for policy in counting_views(data, [p for p in data['policies']
+                                           if p['definition']['rule']['kind'] == 'staffing_combinations']):
+            combination_staffing[policy['department_id']].append((policy, session_scope(policy['definition']['scope'])))
     paired_staffing = [(p, session_scope(p['definition']['scope'])) for p in staffing
                        if p['definition']['rule'].get('companion_count') == 'supervisor']
     data['_staffing_selection_cache'] = {}
@@ -1429,6 +1451,27 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 for interval in scope_intervals(data, policy['definition']['scope'], None, start, end)
                 for boundary in interval}
 
+    def combination_rank(policy, shift, a, b):
+        sid = shift['id']
+        rule = policy['definition']['rule']
+        eligible = staffing_credit(data, policy, shift, a, b, {pid: choices[sid, pid]
+                                   for pid in present_at(shift, a, b, True)})
+        classes = membership_classes(data, rule['groups'], shift, a, b, eligible)
+        totals = {mask: score_math.var(sum(terms), name='staffing_group_count') for mask, terms in classes.items()}
+        unions = {subset: sum(total for mask, total in totals.items() if mask & subset)
+                  for subset in range(1, 1 << len(rule['groups']))}
+
+        @cache
+        def enough(subset, demand):
+            return score_math.positive(unions[subset] - demand + 1)
+
+        alternatives = rule['combinations']
+        credits = [(len(alternatives) - rank) * score_math.minimum(
+            [enough(subset, demand) for subset, demand in union_requirements(row)], 1)
+            for rank, row in enumerate(alternatives)]
+        # The live score reads these variables even during mandatory-cover and quota stages.
+        return len(alternatives) - score_math.maximum([0, *credits], len(alternatives))
+
     for shift in shifts:
         control.check()
         sid = shift['id']
@@ -1451,9 +1494,24 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         for pid in by_shift[sid]:
             for a, b in presence(sid, pid):
                 bounds.update(t for t in (a, b) if start < t < end)
+        edges = sorted(bounds)
+        duty_intervals = list(zip(edges, edges[1:]))
+        has_combinations = False
+        if sid in focus:
+            department = data['types'][shift['assignment_type_id']]['department_id']
+            for policy, selector in combination_staffing.get(department, ()):
+                for a, b in duty_intervals:
+                    if not within_dates(policy, a, b, zone) or not scope_matches_throughout(data, selector, None, shift, a, b):
+                        continue
+                    has_combinations = True
+                    rank = combination_rank(policy, shift, a, b)
+                    count = len(policy['definition']['rule']['combinations'])
+                    combination_losses[rule_copy_key(policy), sid].append(score_math.ratio(rank, count))
+                    if sid in selected and sid in editable:
+                        desired_coverage.append(max(1, (b - a) // timedelta(minutes=1)) * rank)
         if sid not in editable:
             if sid in focus:
-                for a, b in zip(sorted(bounds), sorted(bounds)[1:]):
+                for a, b in duty_intervals:
                     interval_requirements = [r for r in definition['requirements']
                         if start + timedelta(minutes=r['from_minute']) <= a and b <= (
                             start + timedelta(minutes=r['to_minute']) if r.get('to_minute') is not None else end)]
@@ -1464,12 +1522,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         supervision = definition.get('supervision')
         mutable_people = [pid for pid in by_shift[sid] if (sid, pid) in decisions] if relative_fair_share or mode_balance else []
         whole_duty = bool(mutable_people) and all(presence(sid, pid) == [(start, end)] for pid in mutable_people)
-        can_cap = (whole_duty and not fixed_goal_demand and not supervision and sid not in lead_demand
+        can_cap = (whole_duty and not has_combinations and not fixed_goal_demand and not supervision and sid not in lead_demand
                    and not definition.get('lead')
                    and not is_open_extra_cover(definition) and all(not r['capabilities'] for r in definition['requirements']))
         places_to_fill = 0
         maximum_places = len(mutable_people)
-        duty_intervals = list(zip(sorted(bounds), sorted(bounds)[1:]))
         companion_pairing = supervision and any(
             p['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
             and cover_trigger_ids(data, p['definition']['rule'], shift, by_shift[sid])
@@ -1900,7 +1957,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         parts = {'coverage': coverage_component(target_model, coverage_score_rows,
                     target_options.scoring.desired_cover_factor, check=control.check),
                  'rules': rule_component(target_model, target_data, choices, participants, score_breaches,
-                    [(levels[level], loss, present) for (_, loss, present), level in zip(quota_items, quota_strengths)], levels)}
+                     [(levels[level], loss, present) for (_, loss, present), level in zip(quota_items, quota_strengths)],
+                     levels, combination_losses=combination_losses)}
         goal_presence, fixed_goals = [], []
         goals = add_score_goals(target_model, target_data, choices, participants, overtime_choices, pairings,
                                focus, levels, leads=lead_terms, presence=goal_presence,

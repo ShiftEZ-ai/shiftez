@@ -99,7 +99,7 @@ def publication_calendars(db, pubs, person_id, zone):
     P = m.Publication
     ids = [p.id for p in pubs]
     postgres = db.get_bind().dialect.name == 'postgresql'
-    fields = ('workspace', 'timezone', 'organisation', 'metric_version', 'date_sets', 'people', 'locations')
+    fields = ('workspace', 'timezone', 'organisation', 'metric_version', 'date_sets', 'people', 'locations', 'services')
     if postgres:
         issued = func.json_to_record(P.snapshot).table_valued(*[column(key, JSON) for key in fields]).render_derived(
             name='feed_metadata', with_types=True)

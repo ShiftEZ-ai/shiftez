@@ -2,7 +2,7 @@
  *  with the editable draft, Year/Month day dots, the Day timeline and the overlap choice. Week, People, Coverage and List
  *  reuse the planner renderers unchanged. */
 import {grants,type Capability,announce,el,icon,legend,legendMark,markTag,button,note,badge,empty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
-import {fullNameOf} from './person_label.js';
+import {displayName,distinctNames,fullNameOf,paperLabels} from './person_label.js';
 import {get,keptRead,pageReadSignal,request} from './api.js';
 import {addDays,touchesDay,isWeekend,rangeWords} from './planner_logic.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
@@ -190,14 +190,14 @@ export function periodLabel(view:SchedRange,p:Period){
 /** The one "nothing here" of every Schedule view (frontend audit S-01), the same card and next step everywhere: hidden
  *  by the filters → Show all; only your own duties shown → "You have no duties" (Show everyone where the reader may see
  *  them); a draft open → Add session; no draft → New rota (for someone who makes rotas), else simply nothing published. */
-type EmptyOptions={filtered:boolean;hooks?:Pick<WeekHooks,'create'|'onCreate'|'onShowAll'|'unlinked'|'mine'|'onShowEveryone'|'nextDuty'>;create?:boolean;published?:boolean};
+type EmptyOptions={filtered:boolean;hooks?:Pick<WeekHooks,'create'|'onCreate'|'onAddRecurring'|'onShowAll'|'unlinked'|'mine'|'onShowEveryone'|'nextDuty'>;create?:boolean;published?:boolean};
 /** Which "nothing here" a Schedule view shows and its words: the one source for scheduleEmpty and the List table's card. */
 export function scheduleEmptyWords(unit:string,o:EmptyOptions):{kind:'filtered'|'mine'|'create'|'unlinked'|'none';title:string;line:string}{
   const where=rangeWords(unit).where,h=o.hooks;
   if(o.filtered)return {kind:'filtered',title:'Hidden by filters',line:`Sessions ${where} do not match the filters or search.`};
   // maintenance: a view of your own duties says that, never "Nothing published" (the rota may be published without you on it).
   if(h?.mine)return {kind:'mine',title:`You have no duties ${where}`,line:''};
-  if(h?.create&&(o.create??true))return {kind:'create',title:`No sessions ${where}`,line:''};
+  if(h?.create&&(o.create??true))return {kind:'create',title:`No sessions ${where}`,line:h.onAddRecurring?'Add sessions one at a time or from recurring sessions.':''};
   if(h?.unlinked)return {kind:'unlinked',title:UNLINKED_STAFF.title,line:UNLINKED_STAFF.text};
   // A draft read by someone who does not edit it (an auditor) simply has no sessions here.
   return {kind:'none',title:o.published?`Nothing published ${where}`:`No sessions ${where}`,line:''};
@@ -210,7 +210,9 @@ export function scheduleEmpty(unit:string,o:EmptyOptions):HTMLElement{
       // The next personal duty is still useful when the reader can browse this period.
       void h?.nextDuty?.().then(n=>{if(n)node.append(button(n.label,n.go,'secondary'));},()=>undefined);
       return node;}
-    case 'create':return empty(w.title,w.line,h?.onCreate?withIcon(button(h.create!,h.onCreate,'primary'),'plus'):null,'plus');
+    case 'create':{const node=empty(w.title,w.line,h?.onCreate?withIcon(button(h.create!,h.onCreate,'primary'),'plus'):null,'plus');
+      if(h?.onAddRecurring)node.append(withIcon(button('Add recurring sessions',h.onAddRecurring,'secondary'),'calendar'));
+      return node;}
     case 'unlinked':return empty(w.title,w.line,null,'lock');
     default:return empty(w.title,w.line,null,'calendar');
   }
@@ -261,10 +263,39 @@ export function layered(draft:WorkspaceData|null,win:ScheduleLayer|null,mode:Lay
 // ---- Year and Month: one dot per day from the day summaries (GET /api/schedule/days) ----
 type DraftScheduleSource={id:string;kind:'draft';workspace_id:string;name:string;status:string;starts_on:string;ends_on:string;in_force_until:null;sequence:null;checked:boolean};
 type Source=PublishedScheduleSource|DraftScheduleSource;
-// `open`: sessions with a gap (legacy); `places_open`: open places, the rota summary's unit that the labels say.
-// A session short of a skill (not of people) has a gap but no open place: then the sessions are said.
-const placesOf=(e:{open:number;places_open?:number})=>e.places_open?plural(e.places_open,'open place'):plural(e.open,'session')+' short';
-type DayEntry={source:string;sessions:number;open:number;places_open?:number;errors:number;warnings:number;issue:string|null;duties?:Row[]};
+export type DayEntry={
+  source:string;sessions:number;open?:number;places_needed?:number;places_filled?:number;
+  places_open?:number;places_open_mandatory?:number;places_open_advisory?:number;
+  errors:number;warnings:number;issue:string|null;duties?:Row[];
+};
+export type DayTone=''|'warn'|'err'|'unchecked';
+/** Single backend open-place value for a day entry (with mandatory/advisory split). */
+export const openPlacesOf=(e:Pick<DayEntry,'places_open'|'places_open_mandatory'|'places_open_advisory'>)=>
+  e.places_open??((e.places_open_mandatory??0)+(e.places_open_advisory??0));
+const placesOf=(e:Pick<DayEntry,'places_open'|'places_open_mandatory'|'places_open_advisory'>)=>{
+  const n=openPlacesOf(e);return n?plural(n,'open place'):'';
+};
+/** Day health tone priority: error (mandatory issues or mandatory open places), warning (warnings or open places),
+ *  unchecked draft, then healthy. */
+export function dayTone(list:readonly DayEntry[],sources:ReadonlyMap<string,Pick<Source,'kind'|'checked'>>):DayTone{
+  if(list.some(e=>e.errors>0||(e.places_open_mandatory??0)>0))return 'err';
+  if(list.some(e=>e.warnings>0||openPlacesOf(e)>0))return 'warn';
+  if(list.some(e=>{const s=sources.get(e.source);return !!s&&s.kind==='draft'&&!s.checked;}))return 'unchecked';
+  return '';
+}
+/** Assistive-tool description for one source on a day: includes open-place, must-fix and could-improve counts. */
+export function describeDayEntry(e:DayEntry,s:Pick<Source,'name'|'kind'|'checked'>):string{
+  const open=openPlacesOf(e);
+  return [
+    s.name,
+    s.kind==='draft'?'draft':'published',
+    plural(e.sessions,'session'),
+    open?plural(open,'open place'):'',
+    e.errors?mustWords(e.errors):'',
+    e.warnings?couldWords(e.warnings):'',
+    s.kind==='draft'&&!s.checked&&!open&&!e.errors&&!e.warnings?'not checked yet':'',
+  ].filter(Boolean).join(', ');
+}
 type Days={sources:Source[];days:Record<string,DayEntry[]>;date_set_markers?:Record<string,DateSetMarker[]>};
 export interface CalendarOptions{
   view:'year'|'month';anchor:string;today:string;selected:string;
@@ -290,21 +321,20 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
   const shown=(e:DayEntry)=>{const s=sources.get(e.source);return !!s&&(s.kind==='published'||o.drafts.includes(s.id));};
   const entriesOf=(day:string)=>(data.days[day]||[]).filter(shown);
   const key=legend(o.view==='year'?'Published and draft days':'Key');
-  const toneOf=(list:DayEntry[])=>list.some(e=>e.errors)?'err':list.some(e=>e.open)?'warn':list.some(e=>!sources.get(e.source)!.checked&&sources.get(e.source)!.kind==='draft')?'unchecked':'';
-  const TONE:Record<string,string>={'':'No issues',warn:'Open places',err:LEVEL_WORDS.must,unchecked:'Not checked yet'};
+  const toneOf=(list:DayEntry[])=>dayTone(list,sources);
+  const TONE:Record<DayTone,string>={'':'No issues',warn:`${LEVEL_WORDS.could} or open places`,err:LEVEL_WORDS.must,unchecked:'Not checked yet'};
   const dot=(list:DayEntry[])=>{
     if(!list.length)return null;
     const state=list.length>1?'both':sources.get(list[0].source)!.kind==='draft'?'draft':'';const tone=toneOf(list);
     return stateDot(el('span',{class:`sd-dot ${tone} ${state}`.trim(),'aria-hidden':'true'}),state,tone);
   };
-  // A day's dot is two entries: its fill (published, draft or both) and its colour (the day's worst state).
-  const stateDot=(n:HTMLElement,state:string,tone:string)=>{
+  // A day's dot is two entries: its fill (published, draft or both) and its health state.
+  const stateDot=(n:HTMLElement,state:string,tone:DayTone)=>{
     const marked=key.mark(n,'s:'+state,el('span',{class:'sd-dot key '+state,'aria-hidden':'true'}),state==='both'?'Two rotas on one day':state==='draft'?'Draft':'Published',0);
     return o.checks===false?marked:key.mark(marked,'t:'+tone,el('span',{class:'sd-dot '+tone,'aria-hidden':'true'}),TONE[tone],1);
   };
   const marks=(day:string)=>data.date_set_markers?.[day];
-  const describe=(day:string,list:DayEntry[])=>`${formatDate(day,zone)}${marks(day)?.length?' · '+dateMarkWords(marks(day)):''}: ${list.length?list.map(e=>{const s=sources.get(e.source)!;
-    return `${s.name}, ${s.kind==='draft'?'draft':'published'}, ${plural(e.sessions,'session')}${e.open?`, ${placesOf(e)}`:''}${e.errors?`, ${mustWords(e.errors)}`:''}`;}).join('; '):'not planned'}${day===o.today?', today':''}`;
+  const describe=(day:string,list:DayEntry[])=>`${formatDate(day,zone)}${marks(day)?.length?' · '+dateMarkWords(marks(day)):''}: ${list.length?list.map(e=>describeDayEntry(e,sources.get(e.source)!)).join('; '):'not planned'}${day===o.today?', today':''}`;
   const edit=o.editId?sources.get(o.editId):undefined;
   // Opening a day keeps the draft being edited when it covers that day; another draft only when it does not (SR-08).
   const draftOn=(list:DayEntry[])=>o.editId&&list.some(e=>e.source===o.editId)?o.editId:list.map(e=>e.source).find(id=>sources.get(id)?.kind==='draft');
@@ -347,8 +377,11 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
     body=el('div',{class:'sd-month',role:'group','aria-label':periodLabel('month',{days:[monthStart(o.anchor)]} as Period)},...weekdays.map(w=>el('span',{class:'rc-head','aria-hidden':'true'},w)));
     const inMonth=(d:string)=>d.slice(0,7)===o.anchor.slice(0,7);
     for(let d=first;d<end;d=addDays(d,1)){
-      const list=entriesOf(d),top=list.find(e=>e.errors)||list.find(e=>e.open);
-      const text=!top?'':top.errors?(top.issue||mustWords(top.errors)):top.places_open?`${top.places_open} open`:`${top.open} short`;
+      const list=entriesOf(d);
+      const isErr=(e:DayEntry)=>e.errors>0||(e.places_open_mandatory??0)>0;
+      const top=list.find(isErr)||list.find(e=>openPlacesOf(e)>0)||list.find(e=>e.warnings>0);
+      const topOpen=top?openPlacesOf(top):0;
+      const text=!top?'':isErr(top)?(top.issue||(top.errors?mustWords(top.errors):`${topOpen} open`)):topOpen?`${topOpen} open`:couldWords(top.warnings);
       const duties=list.flatMap(e=>e.duties||[]);
       const cell=dayButton(d,'rc-cell'+(inMonth(d)?'':' empty')+(edit&&d===edit.starts_on?' sd-start':''),
         el('span',{class:'rc-date'},el('span',{class:'rc-num'},String(Number(d.slice(8)))),d.slice(8)==='01'?el('span',{class:'rc-month'},MONTHS[Number(d.slice(5,7))-1].slice(0,3)):null,duties.length?null:dot(list)),
@@ -356,7 +389,7 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
         // The key shows each duty as its chip is drawn (colour and code), so a short code is never left unexplained.
         ...duties.slice(0,2).map(u=>key.mark(el('span',{class:'pchip duty-'+typeColour(u.assignment_type_id,u.colour||'')},el('span',{class:'pchip-name'},dutyCode(u))),
           'd:'+u.assignment_type_id,el('span',{class:'pchip lg-mark duty-'+typeColour(u.assignment_type_id,u.colour||''),'aria-hidden':'true'},dutyCode(u)),String(u.name),2)),
-        text?el('span',{class:'sd-issue '+(top!.errors?'err':''),'aria-hidden':'true'},text):null,
+        text?el('span',{class:'sd-issue '+(isErr(top!)?'err':''),'aria-hidden':'true'},text):null,
         edit&&d===edit.starts_on?el('span',{class:'sd-flag','aria-hidden':'true'},'Draft starts'):null);
       if(edit&&d===edit.starts_on)key.mark(cell,'start',el('span',{class:'sd-start-key','aria-hidden':'true'}),'Draft starts',3);
       body.append(cell);
@@ -373,16 +406,16 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
     const openDay=el('button',{type:'button',class:'link-button'},'Open day',icon('chevronRight'));openDay.addEventListener('click',()=>o.open(selected,'day',draftId));
     inner.replaceChildren(el('div',{class:'rc-panel-head'},el('div',{class:'rc-panel-head-row'},el('h2',{},long),panelResizeButton()),dateMarks(marks(selected)),list.length?null:el('small',{class:'muted'},'Not planned')),
       list.length?el('div',{class:'rc-panel-body'},el('ul',{class:'rc-issues'},...list.map(e=>{const s=sources.get(e.source)!;
-        const tone=e.errors?'err':e.open?'warn':'',state=s.kind==='draft'?'draft':'';
+        const tone=dayTone([e],sources),state=s.kind==='draft'?'draft':'',open=openPlacesOf(e);
         return el('li',{class:'rc-issue'},stateDot(el('span',{class:`sd-dot ${tone} ${state}`.trim(),'aria-hidden':'true'}),state,tone),el('span',{class:'issue-text'},
           el('strong',{},`${s.name} · ${s.kind==='draft'?(s.status==='submitted'?statusLabel('submitted'):s.status==='approved'?'Approved':'Draft'):'Published'}`),
-          el('small',{},[plural(e.sessions,(e.duties?'duty':'session'),e.duties?'duties':'sessions'),e.open?placesOf(e):'',e.errors?mustWords(e.errors):'',e.warnings?couldWords(e.warnings):''].filter(Boolean).join(' · ')),
+          el('small',{},[plural(e.sessions,(e.duties?'duty':'session'),e.duties?'duties':'sessions'),open?placesOf(e):'',e.errors?mustWords(e.errors):'',e.warnings?couldWords(e.warnings):'',tone==='unchecked'?'Not checked yet':''].filter(Boolean).join(' · ')),
           e.issue?el('small',{},e.issue):null,...(e.duties||[]).map(u=>el('small',{class:'mono'},`${formatTime(u.start,zone)}–${formatTime(u.end,zone)} · ${u.name}`))));}))):'',
       el('div',{class:'sd-panel-foot'},openWeek,openDay));
   }
   renderPanel();
   target.replaceChildren(el('div',{class:'sd-cal '+(o.view==='year'?'is-year':'is-month')},body,panel),key.root);
-  return {attention:Object.keys(data.days).filter(d=>{const l=entriesOf(d);return l.some(e=>e.errors||e.open);}).length};
+  return {attention:Object.keys(data.days).filter(d=>{const tone=toneOf(entriesOf(d));return tone==='err'||tone==='warn';}).length};
 }
 const clock=(t:string)=>Number(t.slice(0,2))*60+Number(t.slice(3,5));
 
@@ -399,6 +432,10 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p])),locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l])),services=new Map((ctx.catalogues.services||[]).map(s=>[s.id,s]));
   const minute=(iso:string)=>{const l=toLocal(iso,zone);return (l.slice(0,10)<day?-1440:l.slice(0,10)>day?1440:0)+Number(l.slice(11,13))*60+Number(l.slice(14,16));};
   const shifts=visible.filter(s=>touchesDay(s,day,zone)&&(!weekView.onlyOpen||gapOf(data,s))&&(!window||minute(s.end)>clock(window.start)&&minute(s.start)<clock(window.end))).sort((a,b)=>String(a.start).localeCompare(String(b.start)));
+  const viewName=hooks.name===displayName?(weekView.forPrint?paperLabels:distinctNames)(shifts.flatMap(s=>((s.participants||[]) as Row[]).flatMap(p=>[
+    people.get(String(p.person_id)),
+    p.supervisor_person_id?people.get(String(p.supervisor_person_id)):undefined,
+  ]))):hooks.name;
   // Bars and their team cards only use blocking findings on the sessions drawn here.
   const errorsByShift=new Map<string,Row[]>(shifts.map(s=>[s.id,[]]));
   for(const finding of (data.workspace.validation?.findings||[]) as Row[]){
@@ -430,7 +467,7 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       const a=Math.max(0,minute(s.start)-from),b=Math.min(span,minute(s.end)-from);if(b<=0||a>=span)continue;
       const ends=lanes[overlay&&s.context?'published':'draft']??=[];let lane=ends.findIndex(e=>e<=a);if(lane<0)lane=ends.length;ends[lane]=b;laneCount=Math.max(laneCount,ends.length);
       // Each supervisor once, their trainees in brackets (planner_teams.ts); the shared TL mark.
-      const leadMark=legendMark('lead'),tl=(p:Row)=>on('lead')&&leadMark.on&&p.team_lead?' '+leadMark.short:'',nameOf=(id:string)=>hooks.name(people.get(id))||'named supervisor';
+      const leadMark=legendMark('lead'),tl=(p:Row)=>on('lead')&&leadMark.on&&p.team_lead?' '+leadMark.short:'',nameOf=(id:string)=>viewName(people.get(id))||'named supervisor';
       const drawn=drawnPeople(s),hidden=drawn.hidden.length;  // a person display's others: counted (Search › Show)
       // Teams as one-line team boxes (team_view.ts) where the bar is tall enough; the half bars of an overlay say them in words.
       const sessionErrs=errorsByShift.get(s.id)!;
@@ -455,7 +492,7 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       const bar=el('button',{type:'button',class:`sd-bar${layer==='draft'?' draft':''}${overlay?' half'+(layer==='draft'?' lower':''):''}${s.cancelled?' cancelled':''}`,
         'aria-label':`${layer==='draft'?'Draft':'Published'}, ${s.type_snapshot.name}, ${formatTime(s.start,zone)} to ${formatTime(s.end,zone)}${said.map(x=>', '+x).join('')}${on('people')?', '+fullWho:''}${open?`, ${plural(open,'open place')}`:gap<0?', every place filled, a team lead, skill or supervisor is missing':''}${issues?`, ${plural(issues,'issue')}`:''}${change?', '+change.toLowerCase():''}${notice?', '+notice:''}`},
         notice?el('strong',{},notice):null,time?el('time',{'data-part':'time'},time.text):null,text.length?el('span',{class:'truncate'},...text.flatMap((n,i)=>i?[' · ',n]:[n])):null,
-        ...boxed.map(x=>teamView(x.t,{density:'row',presentational:true,key,nameOf:id=>people.has(id)?hooks.name(people.get(id)):'Named supervisor',fullName:id=>fullNameOf(people.get(id))||'Named supervisor',rankOf:rank,problem:x.problem,layout:teamLayout()})),
+        ...boxed.map(x=>teamView(x.t,{density:'row',presentational:true,key,nameOf:id=>people.has(id)?viewName(people.get(id)):'Named supervisor',fullName:id=>fullNameOf(people.get(id))||'Named supervisor',rankOf:rank,problem:x.problem,layout:teamLayout()})),
         issues?(()=>{const g=issueGlyph('error',issues);g.classList.add('sd-issue');return key.mark(g,'issue',issueGlyph('error'),'Must fix: breaks a rule or double-booked',2);})():null,
         open?key.mark(badge('+'+open,'warn'),'open',badge('+1','warn'),'Open places',3):gap<0&&!told?badge('Needs role','warn'):null,change?key.mark(badge(change,'info'),'diff',badge('Changed','info'),'Differs from published',3):null);
       if(layer==='draft')bar.dataset.session=s.id;

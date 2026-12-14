@@ -30,8 +30,8 @@ LIST_MAX_BYTES = 8_000_000
 MAX_PAGES = 20
 ATTEMPTS = 3
 RETRY_STATUS = {408, 429, 500, 502, 503, 504}
-REPORT = re.compile(r"ci-test-([1-9][0-9]*)-[a-z]+-[1-9][0-9]*-[1-9][0-9]*")
-INPUT = re.compile(r"ci-(?:browser|web|plan)-[1-9][0-9]*")
+REPORT = re.compile(r"ci-test-([1-9][0-9]*)-([a-z]+)-([1-9][0-9]*)-([1-9][0-9]*)")
+INPUT = re.compile(r"ci-(?:web|plan)-[1-9][0-9]*")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 ID = re.compile(r"[1-9][0-9]*")
 HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
@@ -299,8 +299,7 @@ def download(repo, run, destinations, reports, report_attempt, scratch, unpack, 
             if archive.is_file():
                 received = archive.stat().st_size
                 elapsed = monotonic() - started
-                label = "Browser archive" if row["name"].startswith("ci-browser-") else row["name"]
-                print(f"{label} download: {received} of {size} bytes in {elapsed:.2f}s "
+                print(f"{row['name']} download: {received} of {size} bytes in {elapsed:.2f}s "
                       f"(limit {limit}s)", flush=True)
         digest = row["digest"]
         return {"id": artifact_id, "path": archive, "sha256": digest[7:], "github_digest": digest}
@@ -336,7 +335,7 @@ def main():
     if bool(args.artifact) == bool(args.reports):
         parser.error("Specify named inputs or a shard report directory")
     if args.report_suite is not None and args.reports is None:
-        parser.error("--report-suite requires --reports")
+        parser.error("Report validation requires --reports")
     destinations = {name: Path(path) for name, path in args.artifact}
     if len(destinations) != len(args.artifact) or any(not INPUT.fullmatch(name) for name in destinations):
         parser.error("Invalid or duplicate named artifact")

@@ -366,7 +366,7 @@ let ownInFlight=0;
 export const ownSavingNow=()=>ownInFlight>0;
 /** Draft edits (each keeps the arrangement before it: `draftEdit` below) and bulk changes: the ones that change a draft's
  *  inputs, so an auto-schedule proposal made from them can no longer be applied. */
-const DRAFT_EDITS=new Set(['shift.create','shift.update','shift.action','shift.copy','issues.resolve','draft.swap','workspace.target_override',
+const DRAFT_EDITS=new Set(['shift.create','shift.update','shift.action','shift.copy','issues.resolve','draft.swap','draft.move','workspace.target_override',
   'workspace.rule_adjust','workspace.resolve_overlap','workspace.context','series.expand','series.reconcile','import.apply','bulk.apply']);
 // Asked before such an edit is sent (app.ts guardDraftEdits: a waiting proposal); false keeps the draft as it is.
 let draftGuard:((kind:string,payload:Record<string,unknown>,target_id?:string)=>Promise<boolean>)|null=null;
@@ -479,6 +479,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     if(checking){checking=false;if(own)confirming--;replayed=true;}release();rememberUndo(kind,payload,result);}
   catch(caught) {ownKeys.delete(key);  // a held pulse must be read if no reply could update the page
     if(changesPages(kind))keptEpoch++;  // an unknown outcome may have committed
+    if(!automatic(kind,payload)&&(checking||unknownOutcome(caught)))clearKeptEntries();
     if(checking&&own)confirming--;inFlight--;if(own)ownInFlight--;window.dispatchEvent(new CustomEvent('rota-save-settled'));let e=caught;
     // A real refusal releases the key; an unconfirmed outcome (or a server fault) keeps it for the same command again.
     if(e instanceof ApiError && e.status>0 && e.status<500)release();
@@ -502,6 +503,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
   inFlight--;if(own)ownInFlight--;
   // The automatic rota check too: a reply kept before this answer, even one read while it ran, is read again.
   if(changesPages(kind))keptEpoch++;
+  if(!automatic(kind,payload))clearKeptEntries();
   // `activity` is the pulse value this change leads to: the page already shows it, so that pulse is not a reason to refresh.
   // `replayed`: confirmed after an unknown outcome; the page reads the rota again so it shows what the server has.
   window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind,payload,result,activity:(result as {activity?:number})?.activity,replayed}}));return result;
@@ -546,7 +548,7 @@ export const APPLY_CONFIRMED={reconciliation:{status:'applied'},confirmed:true} 
 export const deleteWasRecoverable=(reply:unknown)=>reply!=null&&(reply as {deleted?:unknown}).deleted!==true;
 const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'shift.create':draftEdit('Session added'),'shift.update':draftEdit('Session saved'),'shift.action':(p,x)=>draftEdit(p?.action==='cancel'?plural(p.shift_ids.length,'session')+' closed':p?.action==='reopen'?plural(p.shift_ids.length,'session')+' reopened':'Sessions updated')(p,x),
-  'shift.copy':draftEdit('Sessions copied'),'issues.resolve':draftEdit('Issues resolved'),'draft.swap':draftEdit('Assignments exchanged'),
+  'shift.copy':draftEdit('Sessions copied'),'issues.resolve':draftEdit('Issues resolved'),'draft.swap':draftEdit('Assignments exchanged'),'draft.move':draftEdit('Assignment moved'),
   // A retained or refused proposal offers no Undo (it would undo the edit before).
   'generation.apply':(p,x)=>applyWrote(x)?draftEdit('Suggestions applied to the draft')(p,x):{said:'',undo:[]},
   'workspace.target_override':draftEdit('Target saved'),'workspace.rule_adjust':draftEdit('Rule changed for this rota'),
@@ -879,9 +881,13 @@ const rotaPath=(id:string,view:Exclude<WorkspaceDetailView,'full'>)=>'/api/works
 export const rotaMeta=(id:string,reader:typeof get=get)=>reader<RotaMeta>(rotaPath(id,'compact'));
 const wholePath=(id:string)=>rotaPath(id,'schedule');
 export const rotaWhole=(id:string,reader:(path:string)=>Promise<WorkspaceData>=get<WorkspaceData>)=>reader(wholePath(id));
+/** Drops any in-flight reads for `path` across scopes so the next reader asks the server anew. */
+export function forgetInflight(path:string){
+  inflight.delete('page|'+path);inflight.delete('app|'+path);
+}
 /** A complete check landed: a new detail reader must not join a request that started before it. */
 export function forgetRotaRead(id:string){
-  const path=wholePath(id);inflight.delete('page|'+path);inflight.delete('app|'+path);
+  forgetInflight(wholePath(id));
 }
 const jobWatches=new Map<string,number>();
 export const watchedJobs=()=>[...jobWatches.keys()];
@@ -958,7 +964,7 @@ export function newest<A extends unknown[],T>(load:(...args:A)=>Promise<T>){
 export const background=<T=any>(path:string):Promise<T>=>read<T>(path,'app');
 /** A background read that never joins an earlier in-flight read for the same path (e.g. a new inbox rise). */
 export const freshBackground=<T=any>(path:string):Promise<T>=>{
-  inflight.delete('page|'+path);inflight.delete('app|'+path);
+  forgetInflight(path);
   return read<T>(path,'app');
 };
 export const readAfresh=()=>inflight.clear();
@@ -1027,12 +1033,13 @@ export function forgetReads(scopes:ReadonlySet<LiveScope>|null,changes:readonly 
       if(!ids?.length||ids.includes(null)){clear();break;}
       for(const [key,v] of [...g.entries])if((!answered||v.done)&&ids.some(id=>key.startsWith(id+'|')))g.entries.delete(key);}}
 }
+const clearKeptEntries=()=>{for(const g of keptGroups.values())g.entries.clear();};
 if(typeof window!=='undefined')window.addEventListener('rota-saved',e=>{const d=(e as CustomEvent).detail||{};
-  if(!automatic(String(d.kind||''),d.payload))for(const g of keptGroups.values())g.entries.clear();});
+  if(!automatic(String(d.kind||''),d.payload))clearKeptEntries();});
 const forgetKept=()=>{for(const g of keptGroups.values()){g.entries.clear();g.running.clear();g.queued.clear();}};
-/** Any change of the signed-in identity starts with no diagnostics: a sign-out that failed or timed out leaves the
- *  previous account's trace in the feedback context (its session did not end), so a sign-in clears it too. */
-const signedIn=<T>(reply:T):T=>{sessionGeneration++;sessionBinding=null;inflight.clear();clearFeedbackContext();rotatedNow();return reply;};
+/** Any change of the signed-in identity starts with no diagnostics or prior session caches: a sign-out that failed or
+ *  timed out leaves the previous account's trace in the feedback context and kept reads in memory, so sign-in clears both. */
+const signedIn=<T>(reply:T):T=>{sessionGeneration++;sessionBinding=null;inflight.clear();kept.clear();keptChars=0;forgetKept();clearFeedbackContext();rotatedNow();return reply;};
 const startSession=<T>(path:string,body:string)=>sessionDeadline(path,signal=>
   sessionLock(()=>request<T>(path,{method:'POST',body,signal}).then(signedIn),signal));
 export const login=(username:string,password:string,departmentId?:string,rememberMe=false)=>startSession('/auth/login',JSON.stringify({username,password,department_id:departmentId,remember_me:rememberMe}));

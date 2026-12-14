@@ -17,10 +17,11 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
 
 ### Scope for the current phase
 
-- **Mobile and phone viewports:** Support the schedule and main daily views only (schedule, duties and colleagues, inbox
-  and announcements, requests and swaps, calendar sync; see Phone scope below). Configuration, rules authoring and
-  auto-scheduling are desktop-only in the current phase: do not design, build or add mobile-only layouts or phone
-  browser tests for those workflows.
+- **Mobile and phone viewports:** Support the schedule and main daily views (schedule, duties and colleagues, inbox
+  and announcements, requests and swaps, calendar sync) plus form and list Configuration pages (Setup guide, Locations,
+  Department settings, Duty types, Sign-in and other form/list sections; see Phone scope below). Rules authoring,
+  auto-scheduling (including Configuration › Auto-schedule & scoring) and drag grids are desktop-only in the current
+  phase: do not design, build or add mobile-only layouts or phone browser tests for those desktop-only workflows.
 - **Language and direction:** Arabic and RTL support are deferred to a later phase; do not add new Arabic or RTL work
   in the current phase.
 
@@ -182,7 +183,7 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   its keyboard way) and the native × of search fields.
 - Touch targets (WCAG 2.2 SC 2.5.5 Target Size (Enhanced), level AAA, beyond the AA target): on a phone every interactive target is at least 44 × 44 CSS px, from one block
   in `app.css` (Touch targets) for the shared controls (buttons, icon buttons, collection toolbar tools, segmented
-  options, menu rows, tabs, search fields, pickers, link buttons, the skip link). A checkbox or radio keeps its 24 px box; its target is its whole label row (at least 44 px tall), or, with no visible label (row selection), the centred invisible 44 px `::after`. Pills and chips that act as buttons,
+  options, menu rows, tabs, search fields, pickers, link buttons, the skip link). A checkbox or radio keeps its 24 px box; its target is its whole label row (at least 44 px tall), or, with no visible label (row selection), a wrapping native `<label>` (`checkTarget` in `dom.ts`, `.dt-check-hit`, 44 × 44 px; beside select-all, `.dt-check-menu` takes its own 44 × 44 px box so the two targets never overlap). Pills and chips that act as buttons,
   issue markers, and the one-line footer keep their look and take a centred invisible 44 px `::after` as their target. A person's name in running
   text is exempt (SC 2.5.8 Inline). `tests/test_browser_icon_alignment.py` measures every visible target at 390.
   The phone footer row is 44 px (the target height); items keep their size (≤ 26 px, one line), and the bottom
@@ -253,11 +254,15 @@ and a desktop window narrowed below it gets the same rule at once.
   Decline with the schedule impact for coordinators and approvers) and the Inbox, plus the account menu. People with
   other roles get exactly these too, with or without a person link: every role gets
   Requests, the Schedule (read-only), the Inbox, approvals (Access & approvals › Review routes: Activate / Retire, each
-  route a card with its steps stacked) and the staff contact directory (People); only operator editing stays on the
-  desktop (planner editing, People & roles, Role history, self-approval, delegation, Rules, Configuration…). An
+  route a card with its steps stacked), the staff contact directory (People) and form/list Configuration pages (Setup
+  guide, Locations, Department settings, Duty types, Sign-in and the other form/list sections); only drag grids,
+  auto-scheduling and desktop-only operator editing stay on the desktop (planner editing, People & roles, Role history,
+  self-approval, delegation, Rules, Configuration › Auto-schedule & scoring, Programmes, department Insights, System). An
   unlinked account sees there what it would see on a desktop, never "Best on a desktop". One place decides: each page's
-  `phone` flag in the route table (`app.ts` `paths`) and, for a tabbed page, each tab's `phone` in `PAGE_TABS`
-  (`routes.ts`; the phone shows only those tabs), never a per-role check in a screen.
+  `phone` flag in the route table (`app.ts` `paths`), each tab's `phone` in `PAGE_TABS` (`routes.ts`; the phone shows
+  only those tabs) and each Configuration section's `desktopOnly` in `CONFIG_KINDS` (`config_kinds.ts`, read by
+  `configurationFitsPhone`; the phone hides desktop-only sections from the section strip), never a per-role check in a
+  screen.
   Planners also get the **Fix list**: Home lists their draft's row with **Fix list**,
   which opens readable and actionable there (search, filter, the evidence behind Show evidence, each cause's action under its row). An action
   that needs the planner (a scoped auto-schedule, a session's cover) lands on the desktop notice as any planning link.
@@ -288,7 +293,7 @@ and a desktop window narrowed below it gets the same rule at once.
   The workspace's decision permission controls review actions and direct opening on every view.
   Private drafts, merging, group planning and Submit stay desktop work.
 - **Everything else is for a desktop** (Schedule planning and the Fix list's All checks table, People, Programmes, Insights, Rules,
-  Configuration, Access & approvals, System): it shows "Best on a desktop", one line naming the page ("Rules is built
+  Configuration › Auto-schedule & scoring, Access & approvals, System): it shows "Best on a desktop", one line naming the page ("Rules is built
   for a larger screen."; one builder, `desktopNotice(page)` in `dom.ts`, also the Bulk editor's and Sheet view's), **Back to Home**
   (primary) and a quiet **Continue anyway**, which opens the page as it is on a phone, remembered for that page for the
   browser session, under a slim dismissible "Not optimised for phones." line. Schedule planning (a draft, opened to

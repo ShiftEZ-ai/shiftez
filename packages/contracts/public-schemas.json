@@ -2843,7 +2843,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Kind",
             "type": "string"
@@ -6324,6 +6325,7 @@
                 "run_length": "#/$defs/RunLength",
                 "shift_succession": "#/$defs/ShiftSuccession",
                 "spread_evenly": "#/$defs/SpreadEvenly",
+                "staffing_combinations": "#/$defs/StaffingCombinations",
                 "supervision_limit": "#/$defs/SupervisionLimit",
                 "team_lead_requirement": "#/$defs/TeamLeadRequirement",
                 "together_apart": "#/$defs/TogetherApart",
@@ -6404,6 +6406,9 @@
               },
               {
                 "$ref": "#/$defs/BalanceGoal"
+              },
+              {
+                "$ref": "#/$defs/StaffingCombinations"
               },
               {
                 "$ref": "#/$defs/CatalogueRule"
@@ -7082,7 +7087,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -7662,6 +7668,56 @@
           "kind"
         ],
         "title": "SpreadEvenly",
+        "type": "object"
+      },
+      "StaffingCombinations": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "staffing_combinations",
+            "title": "Kind",
+            "type": "string"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/$defs/Conditions"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Groups",
+            "type": "array",
+            "x-condition-fields": [
+              "capability_ids",
+              "category_ids",
+              "cohort_ids",
+              "eligible_service_ids",
+              "person_ids",
+              "programme_ids",
+              "rotation_type_ids",
+              "tags"
+            ]
+          },
+          "combinations": {
+            "items": {
+              "items": {
+                "maximum": 20,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "title": "Combinations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "groups",
+          "combinations"
+        ],
+        "title": "StaffingCombinations",
         "type": "object"
       },
       "StrengthMultipliers": {
@@ -10259,6 +10315,34 @@
             "default": null,
             "title": "Person Id"
           },
+          "source_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "policy",
+                  "fact"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Kind"
+          },
+          "policy_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Policy Revision"
+          },
           "line_id": {
             "anyOf": [
               {
@@ -10664,6 +10748,22 @@
             ],
             "default": null,
             "title": "Revision"
+          },
+          "source_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "policy",
+                  "fact"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Kind"
           },
           "line_id": {
             "anyOf": [
@@ -19989,6 +20089,7 @@
                 "run_length": "#/$defs/RunLength",
                 "shift_succession": "#/$defs/ShiftSuccession",
                 "spread_evenly": "#/$defs/SpreadEvenly",
+                "staffing_combinations": "#/$defs/StaffingCombinations",
                 "supervision_limit": "#/$defs/SupervisionLimit",
                 "team_lead_requirement": "#/$defs/TeamLeadRequirement",
                 "together_apart": "#/$defs/TogetherApart",
@@ -20069,6 +20170,9 @@
               },
               {
                 "$ref": "#/$defs/BalanceGoal"
+              },
+              {
+                "$ref": "#/$defs/StaffingCombinations"
               },
               {
                 "$ref": "#/$defs/CatalogueRule"
@@ -20654,7 +20758,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -21085,6 +21190,56 @@
           "kind"
         ],
         "title": "SpreadEvenly",
+        "type": "object"
+      },
+      "StaffingCombinations": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "staffing_combinations",
+            "title": "Kind",
+            "type": "string"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/$defs/Conditions"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Groups",
+            "type": "array",
+            "x-condition-fields": [
+              "capability_ids",
+              "category_ids",
+              "cohort_ids",
+              "eligible_service_ids",
+              "person_ids",
+              "programme_ids",
+              "rotation_type_ids",
+              "tags"
+            ]
+          },
+          "combinations": {
+            "items": {
+              "items": {
+                "maximum": 20,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "title": "Combinations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "groups",
+          "combinations"
+        ],
+        "title": "StaffingCombinations",
         "type": "object"
       },
       "SupervisionLimit": {
@@ -32262,7 +32417,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -34698,7 +34854,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -35437,6 +35594,19 @@
       "proposer_name": {
         "title": "Proposer Name",
         "type": "string"
+      },
+      "proposer_person_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Proposer Person Id"
       },
       "proposed_at": {
         "format": "date-time",
@@ -40140,6 +40310,18 @@
         "title": "Reporter Name",
         "type": "string"
       },
+      "reporter_display_name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Reporter Display Name"
+      },
       "kind": {
         "enum": [
           "problem",
@@ -40491,6 +40673,18 @@
           "reporter_name": {
             "title": "Reporter Name",
             "type": "string"
+          },
+          "reporter_display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reporter Display Name"
           },
           "kind": {
             "enum": [
@@ -58633,7 +58827,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -59936,7 +60131,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -69669,6 +69865,19 @@
               }
             ],
             "title": "Display Name"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person Id"
           }
         },
         "required": [
@@ -69769,6 +69978,19 @@
               }
             ],
             "title": "Actor Display Name"
+          },
+          "actor_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Actor Person Id"
           },
           "target_label": {
             "anyOf": [
@@ -70096,6 +70318,18 @@
             "title": "Person Id",
             "type": "string"
           },
+          "person": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person"
+          },
           "start": {
             "format": "date-time",
             "title": "Start",
@@ -70298,6 +70532,18 @@
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "title": "Person Id",
             "type": "string"
+          },
+          "person": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person"
           },
           "start": {
             "format": "date-time",
@@ -71608,6 +71854,45 @@
         "default": null,
         "title": "Ends On"
       },
+      "expected_policy_revision": {
+        "anyOf": [
+          {
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Expected Policy Revision"
+      },
+      "finding_key": {
+        "anyOf": [
+          {
+            "maxLength": 512,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Finding Key"
+      },
+      "evidence_hash": {
+        "anyOf": [
+          {
+            "maxLength": 128,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Evidence Hash"
+      },
       "reason": {
         "maxLength": 500,
         "minLength": 3,
@@ -71728,6 +72013,45 @@
             ],
             "default": null,
             "title": "Ends On"
+          },
+          "expected_policy_revision": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Policy Revision"
+          },
+          "finding_key": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Finding Key"
+          },
+          "evidence_hash": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence Hash"
           },
           "reason": {
             "maxLength": 500,
@@ -79600,6 +79924,18 @@
             "default": null,
             "title": "Line Id"
           },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
           "slot": {
             "anyOf": [
               {
@@ -79611,6 +79947,82 @@
             ],
             "default": null,
             "title": "Slot"
+          },
+          "source_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "policy",
+                  "fact"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Kind"
+          },
+          "policy_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Policy Revision"
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Comparison"
+          },
+          "catalogue_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Catalogue Id"
+          },
+          "adjustable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Adjustable"
+          },
+          "exception_allowed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Exception Allowed"
           },
           "acknowledgement": {
             "anyOf": [
@@ -86639,7 +87051,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -87829,7 +88242,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -95358,6 +95772,18 @@
             "title": "Person Id",
             "type": "string"
           },
+          "person": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person"
+          },
           "start": {
             "format": "date-time",
             "title": "Start",
@@ -98193,6 +98619,19 @@
             "title": "Proposer Name",
             "type": "string"
           },
+          "proposer_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Proposer Person Id"
+          },
           "proposed_at": {
             "format": "date-time",
             "title": "Proposed At",
@@ -100140,6 +100579,19 @@
             "title": "Actor",
             "type": "string"
           },
+          "actor_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Actor Person Id"
+          },
           "reason": {
             "title": "Reason",
             "type": "string"
@@ -100429,6 +100881,19 @@
           "proposer_name": {
             "title": "Proposer Name",
             "type": "string"
+          },
+          "proposer_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Proposer Person Id"
           },
           "proposed_at": {
             "format": "date-time",
@@ -102926,7 +103391,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"

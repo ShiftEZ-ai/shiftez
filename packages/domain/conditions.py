@@ -321,10 +321,8 @@ def safety_scope_uses_changes(definition, changes, *, tag_views=()):
 
 
 def reported_rule_id(policy):
-    """Use the original rule citation for a live copy with its own evaluation identity."""
-    if policy.get('_live_zero') or policy.get('_live_mandatory_recheck') or policy.get('_current_safety_scope'):
-        return policy.get('_source_policy_id', policy['id'])
-    return policy['id']
+    """Use the original rule citation for any copy with its own evaluation identity."""
+    return policy.get('_source_policy_id') or policy['id']
 
 
 def policy_rule_ids(policy):
@@ -982,19 +980,48 @@ def _rule_context(data, shift, start):
     return cache[key]
 
 
+def multiple_versions(policies):
+    """Rules for which line identity also needs a revision."""
+    first, versioned = {}, set()
+    for row in policies:
+        revision = row.get('revision', 1)
+        if first.setdefault(row['id'], revision) != revision:
+            versioned.add(row['id'])
+    return versioned
+
+
+def catalogue_source_policy(policy, versioned):
+    if policy['id'] not in versioned:
+        return policy
+    return {**policy, '_catalogue_source_id': f"{policy['id']}:{policy.get('revision', 1)}"}
+
+
+def _active_policy(policy):
+    return policy['status'] == 'active' and policy.get('active', True) and not policy.get('_v2_source_projection_only')
+
+
+def concurrent_active_versions(policies):
+    return multiple_versions(row for row in policies if _active_policy(row))
+
+
 def source_index(policies, cache=None):
     """Original catalogue applicability indexed once, namespaced by policy and line, including None-only lines."""
     entry = cache.get(id(policies)) if cache is not None else None
     if entry is None or entry[0] is not policies or entry[2] != len(policies):
         from .rule_lines import source_lines
         lines, seen, by_id, by_owner = {}, set(), {}, {}
+        versioned = None
         for p in policies:  # a reader holding stored catalogue rules (not yet read as copies) still finds their lines
             by_id.setdefault(p['id'], []).append(p)
             by_owner.setdefault((p['id'], (p.get('template_line') or {}).get('person_id')), []).append(p)
             for line in p.get('_legacy_own_lines', ()):
                 by_owner.setdefault((p['id'], line['template_line']['person_id']), []).append(line)
-            if '_catalogue_sources' not in p and p['definition']['rule']['kind'] != 'catalogue':
-                continue
+            if '_catalogue_sources' not in p:
+                if p['definition']['rule']['kind'] != 'catalogue' or not _active_policy(p):
+                    continue
+                if versioned is None:
+                    versioned = concurrent_active_versions(policies)
+                p = catalogue_source_policy(p, versioned)
             sources = source_lines(p)
             if id(sources) not in seen:
                 lines.update({key: {**source, 'key': key} for key, source in sources.items()})
@@ -1079,8 +1106,13 @@ def _source_points(sources, a, b, zone, cache=None):
 
 def selector_sources(policies, tree, cache=None):
     """Referenced catalogue descriptors and legacy policy rows, including sources of an inherited level."""
+    return selector_dependencies(policies, tree, cache)[0]
+
+
+def selector_dependencies(policies, tree, cache=None):
+    """Return referenced rows and the exact (source, number) pairs read for inherited levels."""
     if not tree:
-        return []
+        return [], []
     entry = cache.get(id(policies)) if cache is not None else None
     found = entry[5].get(id(tree)) if entry is not None and entry[0] is policies and entry[2] == len(policies) else None
     if found is not None and found[0] is tree:
@@ -1110,7 +1142,7 @@ def selector_sources(policies, tree, cache=None):
                     inherited.append((key, number))
     visit(tree)
     if not refs and not policy_refs and not owner_refs:
-        return []
+        return [], []
     entry = source_index(policies, cache)
     index = entry[1]
     for key, number in inherited:
@@ -1119,8 +1151,9 @@ def selector_sources(policies, tree, cache=None):
     if policy_refs or owner_refs:
         sources.extend(p for p in policies if p['id'] in policy_refs or p['id'] in owner_refs)
         sources.extend(line for p in policies if p['id'] in owner_refs for line in p.get('_legacy_own_lines', ()))
-    entry[5][id(tree)] = (tree, sources)
-    return sources
+    result = sources, inherited
+    entry[5][id(tree)] = (tree, result)
+    return result
 
 
 def selector_scopes(policies, scopes, cache=None):
@@ -1658,6 +1691,13 @@ def trainee_place_placement(policy, allocation_order):
     return 'tier' if allocation_order == 'tiered' or severity == 'mandatory' else 'weighted'
 
 
+def obligation_slot(policy):
+    """A number on a catalogue line or one side of a legacy quota."""
+    line = policy.get('template_line') or {}
+    rule = policy['definition']['rule']
+    return f"{line.get('id', line.get('line', ''))}:{rule['kind']}:{line.get('slot', rule.get('comparison', ''))}"
+
+
 def active_rules(policies, overrides=True, context=None, *, read_quality=None):
     """Active rules as every check reads them (the validator, the solver, quotas, the "Why?" panel).
 
@@ -1672,8 +1712,7 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
         context, policies = policies, policies.get('policies') or []
     read_quality = read_quality if read_quality is not None else read_quality_for(context)
     policies = bound_policies(policies, context, read_quality=read_quality)
-    live = [p for p in policies if p['status'] == 'active' and p.get('active', True)
-            and not p.get('_v2_source_projection_only')]
+    live = [p for p in policies if _active_policy(p)]
     replaced_by = {}
     if overrides:
         targets = {target for p in live for target in p['definition'].get('overrides') or []}
@@ -1685,12 +1724,13 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
                 # once per bound a range is checked as (as when ranges were split before their lines)
                 replaced_by.setdefault(target, []).extend([p['id']] * (2 if _is_range(p['definition']['rule']) else 1))
     out = []
+    versioned = multiple_versions(live)
     for p in live:
         if context and (check := context.get('_check_budget')):
             check()
         # A catalogue rule's lines are its copies (packages/domain/rule_lines.py); nothing overrides it.
         if p['definition']['rule']['kind'] == 'catalogue':
-            out.extend(expand(p))
+            out.extend(expand(catalogue_source_policy(p, versioned)))
             continue
         for copy in source_edits(_copies(p, replaced_by, line_field, line_rule)):
             definition = copy['definition']
@@ -1700,11 +1740,18 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
             if severity != stored:
                 copy = {**copy, 'definition': {**definition, 'severity': severity, 'strength': 'medium'}}
             out.append(copy)
-    if not any(p.get('_current_safety_scope') or p.get('_skip_safety_scope') for p in live):
+    if not any(p.get('_current_safety_scope') or p.get('_skip_safety_scope') or p.get('_draft_exclusions') for p in live):
         return out
     resolved = []
     for policy in out:
         definition = policy['definition']
+        # Resolve the complete live rule before selecting its additional obligations.
+        # Advisory lines can still supply exclusions and inherited strengths.
+        if excluded := policy.get('_draft_exclusions'):
+            if (excluded.get('advisory') if definition['severity'] == 'advisory'
+                    else obligation_slot(policy) in excluded.get('slots', ())):
+                continue
+            policy = {k: v for k, v in policy.items() if k != '_draft_exclusions'}
         safety = safety_rule(definition) and not policy.get('_advisory_catalogue_slot')
         if safety and policy.get('_skip_safety_scope'):
             continue

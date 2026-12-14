@@ -17,7 +17,7 @@
 .tm-kids{display:flex;flex-direction:column;gap:var(--pill-gap);min-width:0}
 .tm-kids:empty{display:none}
 .team-box.tree>.tm-kids{margin-inline-start:calc(var(--team-indent) / 2);padding-inline-start:calc(var(--team-indent) / 2);border-inline-start:1px solid var(--control-line)}
-.team-box.box{border:1px solid var(--line-2);border-radius:var(--r-sm);padding:2px}
+.team-box.box{border:1px solid var(--control-line);border-radius:var(--r-sm);padding:2px}
 .team-box.box>.tm-kids{padding-inline-start:var(--team-indent)}
 .tm-more{align-self:flex-start;flex:0 0 auto}
 .tm-person{display:flex;align-items:center;gap:var(--pill-gap);min-width:0}
@@ -41,3 +41,8 @@
 /* List People cell: a one-line team among the pills. */
 .pill-list:has(>.pill-item>.team-box){flex-wrap:wrap}
 .pill-item>.team-box.row{display:inline-flex;vertical-align:middle;max-width:100%}
+/* List card (phone and Cards layout): wrap a large side-by-side team onto further lines inside the card so every name
+   stays whole, without changing Day bar or other compact single-line views. */
+.dt-card-props .team-box.row,.dt-card-props .team-box.row>.tm-kids{flex-wrap:wrap}
+.dt-card-props .team-box.row>.tm-kids{max-width:100%}
+.dt-card-props .team-box.row .tm-row{flex:0 0 auto;max-width:100%}

@@ -70,21 +70,41 @@ def _running_workspace_job(db, workspace_id):
         m.Job.status.in_({'queued', 'running'})).limit(1))
 
 
-def _context_dependents(workspace_id):
+def _context_dependents(workspace_id, department_id=None):
     # Dependents can include private targets. Return only whether deletion is possible.
     dependent = m.Workspace.__table__.alias()
-    return exists(select(1).where(dependent.c.context_draft_id == workspace_id))
+    clauses = [dependent.c.context_draft_id == workspace_id]
+    if department_id is not None:
+        clauses.append(dependent.c.department_id == department_id)
+    return exists(select(1).where(*clauses))
 
 
-def delete_draft_refused_clause(workspace_id):
-    return and_(
-        ~exists(select(1).where(m.WorkspaceBaseline.workspace_id == workspace_id)),
-        or_(exists(select(1).where(m.PublicationChangeList.workspace_id == workspace_id)),
-            _context_dependents(workspace_id)))
+def _has_baseline_clause(workspace_id, department_id=None):
+    clauses = [m.WorkspaceBaseline.workspace_id == workspace_id]
+    if department_id is not None:
+        clauses.append(m.WorkspaceBaseline.department_id == department_id)
+    return exists(select(1).where(*clauses))
+
+
+def delete_draft_refused_clause(workspace_id, *, archived, department_id=None):
+    change_list_clauses = [m.PublicationChangeList.workspace_id == workspace_id]
+    if department_id is not None:
+        change_list_clauses.append(m.PublicationChangeList.department_id == department_id)
+    return case(
+        (_has_baseline_clause(workspace_id, department_id), archived),
+        else_=or_(
+            exists(select(1).where(*change_list_clauses)),
+            _context_dependents(workspace_id, department_id),
+        ),
+    )
 
 
 def _delete_draft_refused(db, workspace):
-    return bool(db.scalar(select(delete_draft_refused_clause(workspace.id))))
+    return bool(db.scalar(select(delete_draft_refused_clause(
+        workspace.id,
+        archived=workspace.archived_at is not None,
+        department_id=workspace.department_id,
+    ))))
 
 
 def allowed_actions(db, actor, workspace, *, historical=False, published=False, delete_refused=None):
@@ -190,18 +210,18 @@ def archive(db, actor, command):
                 'DRAFT_DELETE_FORBIDDEN', 'This rota was submitted or published before; archive it instead', 409)
         # Draft baselines are immutable evidence. Keep a baseline-backed draft recoverable
         # instead of attempting the destructive path, which the baseline FK/guard rejects.
-        has_baseline = db.scalar(select(m.WorkspaceBaseline.id).where(
-            m.WorkspaceBaseline.workspace_id == workspace.id).limit(1)) is not None
-        if has_baseline:
+        if db.scalar(select(_has_baseline_clause(workspace.id, workspace.department_id))):
             require(workspace.archived_at is None, 'WORKFLOW_STATE',
                     'This draft is already archived; restore it before editing', 409)
             command = command.model_copy(update={'kind': 'workspace.archive'})
         else:
-            require(not db.scalar(select(_context_dependents(workspace.id))), 'WORKSPACE_REFERENCED',
+            require(not db.scalar(select(_context_dependents(workspace.id, workspace.department_id))),
+                    'WORKSPACE_REFERENCED',
                     'Another draft uses this rota for checks; archive it instead', 409)
             require(not _delete_draft_refused(db, workspace), 'DRAFT_DELETE_FORBIDDEN',
                     'This draft holds published changes; archive it instead.', 409)
             referenced = db.scalar(select(m.WorkspaceForkBase.id).where(
+                m.WorkspaceForkBase.department_id == workspace.department_id,
                 m.WorkspaceForkBase.source_workspace_id == workspace.id,
                 m.WorkspaceForkBase.workspace_id != workspace.id).limit(1))
             require(referenced is None, 'WORKSPACE_REFERENCED',
@@ -1730,6 +1750,32 @@ def adjusted_rules(policy, entries):
 def rule_adjustment_rows(workspace, policy, value, identity_id, *, db=None):
     """One admission and scope replacement for the command and read-only candidate previews."""
     require(policy['status'] == "active", "RULE_NOT_ACTIVE", "Only active department rules can be adjusted for a rota", 409)
+    if value.expected_policy_revision is not None:
+        require(policy['revision'] == value.expected_policy_revision, 'STALE_FINDING',
+                'The department rule changed since this finding was checked; refresh the rota before allowing it.', 409)
+    if (value.finding_key or value.evidence_hash) and db is not None:
+        from packages.domain.rota_summary import issue_key, rota_summary, with_fix_list_context
+        snap = domain_snapshot(db, workspace)
+        current_check = evaluate(snap)
+        if value.finding_key:
+            active_keys = {issue_key(f) for f in current_check.get('findings', [])}
+            require(value.finding_key in active_keys, 'STALE_FINDING',
+                    'This violation is no longer active on the current draft; refresh the rota before allowing it.', 409)
+        if value.evidence_hash:
+            focus = set(snap.get('focus_ids') or ())
+            summary = rota_summary(with_fix_list_context(current_check, snap),
+                                   [row for row in snap['shifts'] if row['id'] in focus],
+                                   workspace.accepted_issues or [])
+            active_hashes = {cause.get('evidence_hash') for cause in summary['fix_list'].get('causes', [])}
+            require(value.evidence_hash in active_hashes, 'STALE_FINDING',
+                    'This violation changed or cleared on the current draft; refresh the rota before allowing it.', 409)
+    rule_def = policy['definition']
+    if (rule_def['rule']['kind'] != 'catalogue' and value.mode == 'set'
+            and (rule_def.get('listed_only')
+                 or (rule_def.get('per_person')
+                     and (rule_def['rule']['kind'] == 'block_quota' or value.person_id is not None)))):
+        require(False, 'RULE_NOT_ADJUSTABLE',
+                'Combined rules with per-person lines cannot be adjusted as a whole; propose a versioned rule change instead.', 409)
     scope = value.model_dump(mode='json', include={'line_id', 'number', 'person_id', 'starts_on', 'ends_on'})
     if value.line_id:
         rule = policy['definition']['rule']
@@ -1783,7 +1829,15 @@ def rule_adjust(db, actor, command):
     from .policies import effective_source
     value = s.RuleAdjustmentInput.model_validate(command.payload)
     workspace = draft(db, actor, command.target_id, command.expected_revision)
-    policy = effective_source(db, actor, scoped(db, m.Policy, value.policy_id, actor))
+    row = db.scalar(select(m.Policy).where(m.Policy.id == value.policy_id, m.Policy.department_id == actor.department_id))
+    if row is None:
+        from . import scheduling_facts
+        fact = db.scalar(scheduling_facts.scoped_query(db, actor).where(m.SchedulingFact.id == value.policy_id))
+        if fact is not None:
+            require(False, 'RULE_NOT_ADJUSTABLE',
+                    "Personal scheduling facts cannot be adjusted per rota; propose a versioned change on the person's record instead.", 409)
+        row = scoped(db, m.Policy, value.policy_id, actor)
+    policy = effective_source(db, actor, row)
     if value.person_id:
         person_access(db, actor, value.person_id)
     rows = rule_adjustment_rows(workspace, policy, value, actor.identity_id, db=db)

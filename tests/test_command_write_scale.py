@@ -52,7 +52,8 @@ def command_write_measurement(h, sample):
 
     metrics = {}
 
-    def timed(name, operation):
+    def timed(command_kind, operation, *, label=None):
+        name = label or command_kind
         statement_times = []
 
         def before(connection, cursor, statement, parameters, context, many):
@@ -77,9 +78,12 @@ def command_write_measurement(h, sample):
             logger.setLevel(previous_level)
             event.remove(engine, 'before_cursor_execute', before)
             event.remove(engine, 'after_cursor_execute', after)
-        completed = [record.duration_ms for record in captured.buffer if record.msg == 'write_completed']
+        # The request rate limit also commits a counter write, outside the serialized command.
+        completed = [record for record in captured.buffer
+                     if record.msg == 'write_completed' and hasattr(record, 'command_kind')]
         observations.setdefault('write_counts', {})[name] = len(completed)
-        measured.update(write_seconds=completed[0] / 1000,
+        assert [record.command_kind for record in completed] == [command_kind], name
+        measured.update(write_seconds=completed[0].duration_ms / 1000,
                         slowest_statement_seconds=round(max(statement_times), 6))
         metrics[name] = measured
         return result
@@ -105,10 +109,10 @@ def command_write_measurement(h, sample):
         {'reason': 'Synthetic scale publication'}, workspace['id'], workspace['revision']))
     observations['published'] = published
 
-    copied = timed('workspace.copy-next-year', lambda: post(h, 'workspace.create',
+    copied = timed('workspace.create', lambda: post(h, 'workspace.create',
         {'name': 'Synthetic next-year copy', 'starts_on': '2027-10-04', 'ends_on': '2027-11-01',
          'source_workspace_id': workspace['id'], 'source_revision': published['workspace']['revision'],
-         'copy_people': True}))
+         'copy_people': True}), label='workspace.copy-next-year')
     observations['copied'] = copied
     observations['copied_assignments'] = sum(len(s['participants']) for s in h.detail(copied['workspace'])['shifts'])
 

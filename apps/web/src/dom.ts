@@ -1592,6 +1592,7 @@ let pointer:{x:number;y:number}|null=null;
  *  opening a new hover card (a different duty sliding under the stationary pointer must not pop a card over it). */
 let suppressHoverAt:{x:number;y:number}|null=null;
 const samePoint=(a:{x:number;y:number},x:number,y:number)=>Math.abs(a.x-x)<=1&&Math.abs(a.y-y)<=1;
+export const restingHover=(e:PointerEvent)=>!!suppressHoverAt&&samePoint(suppressHoverAt,e.clientX,e.clientY);
 export function suppressRestingHover(){if(pointer)suppressHoverAt={...pointer};dropHoverCard();}
 const hoverKey=(n:HTMLElement)=>n.dataset.rk||n.getAttribute('aria-label')||'';
 /** Called before a redraw replaces the hovered element; the function it returns runs once the new one is drawn. */
@@ -1611,10 +1612,13 @@ export function hoverCard(target:HTMLElement,build:()=>Node[],delay=280){
 const hoverRoots=new WeakMap<HTMLElement,(n:HTMLElement)=>HoverContent|null>();
 export function hoverWithin(root:HTMLElement,resolve:(n:HTMLElement)=>HoverContent|null){hoverRoots.set(root,resolve);}
 /** An expanded control, or a mark inside the open popover's control (a rule cell's strength badge under its editor),
- *  shows no help: help floating over that popover would also take its Esc (a redraw under a still pointer hovers it). */
-const shut=(n:HTMLElement)=>n.getAttribute('aria-expanded')==='true'||!!openPopover?.anchor.contains(n);
+ *  shows no help: help floating over that popover would also take its Esc (a redraw under a still pointer hovers it).
+ *  Inline group disclosures (.group-toggle) stay open by default and still show cut-label tips. */
+const shut=(n:HTMLElement)=>(n.getAttribute('aria-expanded')==='true'&&!n.classList.contains('group-toggle'))||!!openPopover?.anchor.contains(n);
 /** The shared classes that cut text with an ellipsis (app.css); hover shows what they cut. */
 export const CUT_TEXT='.truncate,.clamp-2';
+/** The element whose visibility or overflow decides whether a [data-ctip] control's label is cut. */
+const ctipLabel=(n:HTMLElement)=>n.querySelector<HTMLElement>('.label')||n.querySelector<HTMLElement>(CUT_TEXT)||n.firstElementChild||n;
 /** Nearest help wins: a mark inside a rich card's trigger explains the mark, never two overlapping tooltips. */
 function hoverContent(from:EventTarget|null):({target:HTMLElement}&HoverContent)|null{
   let resolve:((n:HTMLElement)=>HoverContent|null)|undefined;
@@ -1626,12 +1630,13 @@ function hoverContent(from:EventTarget|null):({target:HTMLElement}&HoverContent)
     let text=n.dataset.tip;
     if(!text&&n.dataset.ctip){
       // CSS is the source of whether a compact label is hidden. Truncated headings/vertical labels have no .label.
-      const label=n.querySelector<HTMLElement>('.label')||n.firstElementChild||n;
+      const label=ctipLabel(n);
       if(getComputedStyle(label).display==='none'||label.scrollWidth>label.clientWidth+1||label.scrollHeight>label.clientHeight+1)text=n.dataset.ctip;
     }
     // maintenance (WCAG 1.4.12, 1.4.13): every text cut by the shared truncation classes shows its full text here while it is
     // cut (text spacing, a narrow column), as a compact tip does; one with its own title or tip keeps that.
-    if(!text&&n.matches(CUT_TEXT)&&!n.title&&(n.scrollWidth>n.clientWidth+1||n.scrollHeight>n.clientHeight+1))text=n.textContent?.trim()||'';
+    const ctipOwner=n.parentElement?.closest<HTMLElement>('[data-ctip]');
+    if(!text&&n.matches(CUT_TEXT)&&!n.title&&!(ctipOwner&&ctipLabel(ctipOwner)===n)&&(n.scrollWidth>n.clientWidth+1||n.scrollHeight>n.clientHeight+1))text=n.textContent?.trim()||'';
     // Built when shown, from its source as it is then: a tip that went away meanwhile shows no box (never stale words).
     if(text){const target=n,cut=!n.dataset.tip&&!n.dataset.ctip;
       // A tip's " · " parts (a name and its rank) are isolated as on the page; a plain sentence stays one text.
@@ -1707,7 +1712,7 @@ export function enhanceTooltips(){
     // A touch is a tap, not a hover: no card on top of what the tap opens (S-11). Help buttons still answer the tap.
     if(e.pointerType==='touch')return;
     if(hoverNode?.contains(e.target as Node)){window.clearTimeout(hoverLeaveTimer);return;}
-    if(suppressHoverAt&&samePoint(suppressHoverAt,e.clientX,e.clientY))return;
+    if(restingHover(e))return;
     // A redraw that moves something under a resting mouse hovers it without the mouse moving: the card keyboard focus
     // holds stays (WCAG 1.4.13); only a mouse that moves takes it over.
     if(helpFromFocus&&focusHolds()&&pointer&&e.clientX===pointer.x&&e.clientY===pointer.y)return;
@@ -2657,7 +2662,8 @@ export function multi(label: string, choices: Choice[], values: string[]=[], emp
  *  unsaved-changes guard and tests read it like any other field; the button carries the whole list as its name. */
 export function multiPick(label:string,choices:Choice[],values:string[]=[],onChange?:(values:string[])=>void,emptyText='None selected',creatable=false,
   /** Below the list each time it opens ("5 inactive clinics not shown · Show"). */extra?:()=>HTMLElement|null,
-  /** Stable key so a redraw that replaces this field hands an open picker to its replacement trigger. */key?:string){
+  /** Stable key so a redraw that replaces this field hands an open picker to its replacement trigger. */key?:string,
+  /** Shown inside the open picker when there are no choices yet (e.g. a setup step link). */emptyState?:()=>Node|null){
   choices=distinct(choices);const chosen=new Set(values);
   const trigger=el('button',{type:'button',class:'pick-button','aria-haspopup':'dialog','aria-expanded':'false',...(key?{'data-focus-key':key}:{})}) as HTMLButtonElement;
   // The trigger's name lists every value, so its "+N" only shows (the one "+N", aria-hidden).
@@ -2699,7 +2705,7 @@ export function multiPick(label:string,choices:Choice[],values:string[]=[],onCha
   // Announce the change like a native control, so forms that listen for 'change' keep working.
   const changed=()=>{paint();onChange?.([...chosen]);holder.dispatchEvent(new Event('change',{bubbles:true}));};
   const onCreate=(text:string)=>{if(!choices.some(c=>c.value===text))choices.push({value:text,label:text});chosen.add(text);changed();};
-  const open=()=>{close=openPicker(trigger,wrap,{label,choices,multiple:true,selected:chosen,creatable,onPick:()=>{},onToggle:changed,extra:extra?.()||undefined,onCreate,...(key?{key}:{})});};
+  const open=()=>{close=openPicker(trigger,wrap,{label,choices,multiple:true,selected:chosen,creatable,onPick:()=>{},onToggle:changed,extra:extra?.()||undefined,onCreate,...(key?{key}:{}),...(emptyState?{emptyState}:{})});};
   trigger.addEventListener('click',()=>{if(trigger.getAttribute('aria-expanded')==='true')close?.();else open();});
   trigger.addEventListener('keydown',e=>{if(e.key==='ArrowDown'){e.preventDefault();open();}});
   paint();
@@ -2767,9 +2773,11 @@ export function showDialog(title: string, description: string, build: (body:HTML
   dialog.showModal();focusFirst(dialog,body);
   return {dialog,body,close,tryClose:g.tryClose,tryCloseThen:g.tryCloseThen};
 }
+/** Close one modal dialog cleanly through its registered closer (disposing its dirty guard and releasing toasts). */
+export function closeDialog(d:HTMLDialogElement){(closers.get(d)||(()=>{d.close();releaseToasts(d);d.remove();}))();}
 /** Going to another page closes the dialogs left open on the previous one, each through its own close (its `onClose`
  *  runs now, before the next page reads the state). */
-export function closeDialogs(){for(const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]'))(closers.get(d)||(()=>{d.close();releaseToasts(d);d.remove();}))();}
+export function closeDialogs(){for(const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]'))closeDialog(d);}
 /** Leaving a page (Back, a link, the menu) while an open form dialog holds unsaved changes: that dialog asks its own
  *  "Close anyway?" and nothing else happens; Discard changes closes it and goes on to `then`. Windows above it, unchanged,
  *  close first so the question can be answered. False when no open form has unsaved changes (leaving closes them all). */
@@ -3225,16 +3233,32 @@ export const capabilityForRole=(role:string)=>`ui.${role}` as Capability;
 /** Who holds a capability, for help text ("Developers and Auditors"). */
 export const holders=(p:Permission)=>CAPABILITIES[p].map(rolePlural).join(' and ');
 
+const fadeTracked=new WeakSet<HTMLElement>();
+/** Marks overflowing edges (`fade-start` / `fade-end`) on a horizontal tab strip and tracks manual scrolling. */
+export function syncTabStripFade(strip:HTMLElement){
+  if(!strip.isConnected)return;
+  strip.classList?.toggle('fade-start',strip.scrollLeft>1);
+  strip.classList?.toggle('fade-end',strip.scrollLeft+strip.clientWidth<strip.scrollWidth-1);
+  if(!fadeTracked.has(strip)&&typeof strip.addEventListener==='function'){
+    fadeTracked.add(strip);
+    strip.addEventListener('scroll',()=>syncTabStripFade(strip),{passive:true});
+    document.fonts?.ready?.then(()=>{if(strip.isConnected)revealSelectedTab(strip);});
+  }
+}
+
 /** Keeps the selected tab fully inside a scrolling horizontal tab strip without scrolling the page vertically. */
 export function revealSelectedTab(strip:HTMLElement){
+  if(!strip.isConnected)return;
   const tab=strip.querySelector<HTMLElement>('[role=tab][aria-selected="true"],.active');
-  if(!tab||!strip.isConnected||strip.scrollWidth<=strip.clientWidth)return;
-  const sr=strip.getBoundingClientRect(),tr=tab.getBoundingClientRect();
-  const cs=typeof getComputedStyle==='function'?getComputedStyle(strip):null;
-  const leftEdge=sr.left+(strip.clientLeft||0)+(cs?parseFloat(cs.paddingLeft)||0:0);
-  const rightEdge=sr.left+(strip.clientLeft||0)+strip.clientWidth-(cs?parseFloat(cs.paddingRight)||0:0);
-  if(tr.left<leftEdge)strip.scrollLeft+=Math.floor(tr.left-leftEdge);
-  else if(tr.right>rightEdge)strip.scrollLeft+=Math.ceil(tr.right-rightEdge);
+  if(tab&&strip.scrollWidth>strip.clientWidth){
+    const sr=strip.getBoundingClientRect(),tr=tab.getBoundingClientRect();
+    const cs=typeof getComputedStyle==='function'?getComputedStyle(strip):null;
+    const leftEdge=sr.left+(strip.clientLeft||0)+(cs?parseFloat(cs.paddingLeft)||0:0);
+    const rightEdge=sr.left+(strip.clientLeft||0)+strip.clientWidth-(cs?parseFloat(cs.paddingRight)||0:0);
+    if(tr.left<leftEdge)strip.scrollLeft+=Math.floor(tr.left-leftEdge);
+    else if(tr.right>rightEdge)strip.scrollLeft+=Math.ceil(tr.right-rightEdge);
+  }
+  syncTabStripFade(strip);
 }
 
 /** Tabs over panels, each built the first time it opens (arrows move focus; Enter/Space or a click selects). */

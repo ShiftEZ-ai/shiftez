@@ -15,13 +15,14 @@ import {fixSummaryOf,checkedAgo,couldWords} from './fix_list.js';
 import type {Row} from './types.js';
 import {teamView} from './team_view.js';
 import {personPill} from './person_pill.js';
-import {personLink,nameText,personName} from './person_label.js';
+import {personLink,personRef,nameText,personName} from './person_label.js';
 import {isClosed,addDays} from './planner_logic.js';
 import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type HomeExpiringCredentials,type HomeRotaRow,type RequestListPage} from './generated.js';
 import {canCreateRequest,factWords,requestTitle,requestWhen,requestStageWord,isAbsenceReport,withdrawReport,withdrawRequest} from './requests.js';
 import {reportAbsence,openAbsenceReplacement,absenceWords,absenceCategoryWord} from './published_changes_api.js';
 import {SUPERSEDED} from './planning_context.js';
 import {actsOn} from './schedule.js';  // D-162: only a rota this reader acts on shows its planner state
+import {sessionPlace} from './schedule_item.js';
 import {UNLINKED_STAFF,unlinkedStaff} from './terms.js';
 import {openAmendment} from './published_amendment.js';
 import {offerRow,offerAlertsAfterReport} from './pwa.js';
@@ -60,9 +61,10 @@ type ReviewRota=Omit<HomeRotaRow,'health'|'proposal'>;
 export interface HomeData {attention:Item[];rotas:number|null;review_rotas?:ReviewRota[];my_requests:Row[];recent_changes:Row[];review_refresh_in_ms?:number}
 export const reviewAttention=(data:HomeData)=>data.attention.find(i=>i.key==='reviews');
 /** One row of Needs you: a count pill (tone and number), a title, one muted line of context and one action. */
-type Need={tone:BadgeTone;count:number;title:string;context:string;action:string;go:()=>void;to?:string;/** Shown on a phone too (a person's own published duty, a draft's blocking tasks and open places). */phone?:boolean;/** The server's key (a test and agent hook: data-need) */key?:string;
+type Need={tone:BadgeTone;count:number;title:string;context:string;renderContext?:()=>Child[];action:string;go:()=>void;to?:string;/** Shown on a phone too (a person's own published duty, a draft's blocking tasks and open places). */phone?:boolean;/** The server's key (a test and agent hook: data-need) */key?:string;
   /** G-02: several duties under one title, each line with its own action (then the row has none of its own). */items?:NeedItem[]};
-type NeedItem={context:string;action:string;go:()=>void};
+type NeedItem={context:string;renderContext?:()=>Child[];action:string;go:()=>void};
+const joinNodes=(parts:(Child|Child[]|null|undefined|false)[]):Child[]=>parts.filter((p):p is Child|Child[]=>p!==null&&p!==undefined&&p!==false&&p!=='').flatMap((p,i)=>[...(i?[' · ']:[]),...(Array.isArray(p)?p:[p])]);
 
 /** Whatever arrives while Home is still off-screen is kept; a visible skeleton settles first (loading.ts). */
 const put=(host:HTMLElement,content:Node[])=>host.isConnected?swap(host,...content):host.replaceChildren(...content);
@@ -101,7 +103,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   // One line: on a narrow footer it ends in "…" with the whole status in the shared tip. A card's own status (the rota a
   // planner drafts) says it even when the counts failed (H-14).
   let said=false;
-  const say=(text:string)=>{if(text){said=true;status.replaceChildren(el('span',{class:'truncate'},text));}};
+  const say=(text:string)=>{if(text){said=true;status.replaceChildren(el('span',{class:'truncate'},text));}else if(said){said=false;status.replaceChildren();}};
   const main=el('div',{class:'home-main'}),side=el('div',{class:'home-side'});
 
   // Get the app, then Turn on alerts: offered on a phone until Not now, on this device only (P1–P3, D31).
@@ -278,6 +280,7 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
       case 'leave_conflicts':{const who=(x:Row)=>String(x.assignment_id||x.person_id||'');
         each(i,{tone:'err',title:s(n,'Duty during approved leave','Duties during approved leave')},
           x=>({action:'Replace',context:[x.person,when(x),x.rota_name].filter(Boolean).join(' · '),
+            renderContext:()=>joinNodes([x.person||x.person_id?personRef(x.person_id,x.person,ctx.navigate):null,when(x),x.rota_name]),
             go:()=>ctx.navigate(`schedule/week/${dayOf(x)}?edit=${enc(x.rota_id)}&shift=${enc(x.shift_id)}${who(x)?'&replace='+enc(who(x)):''}`)}),
           {action:'Fix list',go:()=>{const r=(i.sample||[]).at(-1)?.rota_id;if(r&&hooks.fixList)hooks.fixList(r);else ctx.navigate(r?`schedule/issues?draft=${enc(r)}`:'schedule');}});
         continue;}
@@ -289,7 +292,7 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
         // Replace). Several are left to the server's counts (shortcut: a server-side merge when both lists are long).
         const same=(r:Row)=>!!x&&r.status==='approved'&&r.person_id===x.person_id&&r.replace_action?.shift_id===x.shift_id;
         if(n===1&&items.some(o=>o.key==='absence_reported'&&(o.sample||[]).some(same)))continue;
-        const a=i.action,own=!!x&&x.person_id===ctx.me.person_id&&!a,person=x&&!own?(ctx.catalogues.people||[]).find(p=>p.id===x.person_id)?.display_name:'';
+        const a=i.action,own=!!x&&x.person_id===ctx.me.person_id&&!a,person=x&&!own?(x.person||(ctx.catalogues.people||[]).find(p=>p.id===x.person_id)?.display_name||''):'';
         // SW3-C-01: Needs you holds what the reader can act on. Their own duty with no action for them is the
         // coordinator's to cover; the duty itself says so on the Schedule (its footer and session).
         if(own)continue;
@@ -302,12 +305,15 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
         const show=()=>ctx.navigate(x?`schedule/week/${day}?${a?`source=${enc(a.publication_id||x.publication_id)}&`:''}shift=${enc(a?.shift_id||x.shift_id)}${replace&&x.assignment_id?`&replace=${enc(x.assignment_id)}`:''}`:'schedule');
         row={tone:a?'err':'warn',title:publishedAbsenceLabel(n),
           action:amend?'Open amendment':replace?'Replace':'Show',go:amend||show,phone:!amend,
-          context:[person,x?when(x):'',n>1?`${n-1} more`:''].filter(Boolean).join(' · ')};break;}
+          context:[person,x?when(x):'',n>1?`${n-1} more`:''].filter(Boolean).join(' · '),
+          renderContext:x?()=>joinNodes([person||x.person_id?personRef(x.person_id,person,ctx.navigate):null,when(x),n>1?`${n-1} more`:'']):undefined};break;}
       case 'failed_notifications':row={tone:'err',title:s(n,'Notification not sent','Notifications not sent'),action:'Open',go:()=>ctx.navigate('system/operations'),context:'Delivery failed'};break;
       case 'failed_runs':row={tone:'err',title:s(n,'Auto-schedule run failed','Auto-schedule runs failed'),action:'Open',go:()=>ctx.navigate('system/operations'),context:'In the last 24 hours'};break;
-      case 'my_swaps':{const other=x?(x.proposer_id===ctx.me.person_id?x.recipient:x.proposer):'';
+      case 'my_swaps':{const otherId=x?(x.proposer_id===ctx.me.person_id?x.recipient_id:x.proposer_id):null;
+        const other=x?(x.proposer_id===ctx.me.person_id?x.recipient:x.proposer):'';
         row={tone:'info',title:s(n,'Swap offer for you','Swap offers for you'),action:'Answer',go:()=>ctx.navigate('requests?type=swap'),to:'requests',
-          context:x?`${other||'A colleague'} · ${when(x)}`:'Waiting for your reply'};break;}
+          context:x?`${other||'A colleague'} · ${when(x)}`:'Waiting for your reply',
+          renderContext:x?()=>joinNodes([personRef(otherId,other,ctx.navigate,{missing:'A colleague'}),when(x)]):undefined};break;}
       // ME-28: an amendment says what it is: "Amendment to review · 1 change · sick · <rota>".
       case 'reviews':{const a=n===1?i.amendment:undefined;
         // D25 (maintenance): the review opens at once, on a phone too (Schedule ?approve=<rota>).
@@ -315,7 +321,8 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
         if(a)row.context=[a.changes?plural(a.changes,'change'):'',a.reasons.map(r=>absenceWords(r)).filter(Boolean).join(', ').toLowerCase(),row.context].filter(Boolean).join(' · ');break;}
       case 'requests':{const leave=(i.sample||[]).every(r=>r.kind==='leave')&&n<=(i.sample||[]).length;
         row={tone:'warn',title:leave?s(n,'Leave request','Leave requests'):s(n,'Request to decide','Requests to decide'),action:'Review',go:()=>ctx.navigate('requests?status=waiting'),to:'requests',
-          context:x?`${x.person} ${span(x)}`+(n>1?` · ${n-1} more`:''):'Waiting for your decision'};break;}  // one short line: the first and how many more
+          context:x?`${x.person} ${span(x)}`+(n>1?` · ${n-1} more`:''):'Waiting for your decision',
+          renderContext:x?()=>joinNodes([[personRef(x.person_id,x.person,ctx.navigate),' ',span(x)],n>1?`${n-1} more`:'']):undefined};break;}  // one short line: the first and how many more
       case 'resubmit':row={tone:'warn',title:s(n,'Rota to resubmit','Rotas to resubmit'),...open('Open',i.rota_id?phoneRota(i):rota(i)),phone:!!i.rota_id,context:[named(i),'review out of date'].filter(Boolean).join(' · ')};break;
       case 'overlap':row={tone:'warn',title:s(n,'Overlapping rota','Overlapping rotas'),...open('Open',i.rota_id?phoneRota(i):rota(i)),phone:!!i.rota_id};break;
       // F7 (maintenance): a staff "Can't make it" reaches the coordinator at once; pending is said, approved asks for cover.
@@ -324,13 +331,15 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
         each(i,{tone:'warn',title:ABSENCE_REPORT_LABEL,phone:true},x=>{const a=x.replace_action as {shift_id?:string;assignment_id?:string}|undefined,
           replace=!!a?.shift_id&&!!a.assignment_id&&x.status==='approved';
           return {action:replace?'Replace':'Open',context:[x.person,when(x),x.status==='approved'?'needs cover':'waiting for approval'].filter(Boolean).join(' · '),
+            renderContext:()=>joinNodes([x.person||x.person_id?personRef(x.person_id,x.person,ctx.navigate):null,when(x),x.status==='approved'?'needs cover':'waiting for approval']),
             go:replace?()=>openAbsenceReplacement(ctx,String(x.request_id))
               :()=>ctx.navigate(`schedule/week/${dayOf(x)}?edit=none${a?.shift_id?'&shift='+enc(a.shift_id):''}`)};},
           {action:'Show',go:()=>ctx.navigate('requests?type=other')});
         continue;
       case 'patterns':row={tone:'warn',title:'Weekly availability',action:'Review',go:()=>ctx.navigate('requests?status=waiting'),to:'requests',context:'Waiting for approval'};break;
       case 'swaps_to_apply':row={tone:'info',title:s(n,'Swap to apply','Swaps to apply'),action:'Review',go:()=>ctx.navigate('requests?type=swap'),to:'requests',
-        context:x?`${x.proposer||'Someone'} ↔ ${x.recipient||'someone'} · ${when(x)}`:'Agreed by both'};break;
+        context:x?`${x.proposer||'Someone'} ↔ ${x.recipient||'someone'} · ${when(x)}`:'Agreed by both',
+        renderContext:x?()=>joinNodes([[personRef(x.proposer_id,x.proposer,ctx.navigate,{missing:'Someone'}),' ↔ ',personRef(x.recipient_id,x.recipient,ctx.navigate,{missing:'someone'})],when(x)]):undefined};break;
       case 'no_eligibility':row={tone:'warn',title:s(n,'Person without clinics','People without clinics'),action:'Show',go:people({services:['No current eligibility']}),context:'Today · no clinic to be assigned to'};break;
       case 'no_rank':row={tone:'warn',title:s(n,'Person without a rank','People without a rank'),action:'Show',go:people({rank:['No current rank']}),context:'Today · a current rank is required before scheduling'};break;
       case 'no_hours':row={tone:'warn',title:s(n,'Clinic without opening hours','Clinics without opening hours'),action:'Set hours',go:()=>hooks.openCatalogue('services'),context:'Sessions cannot be planned there'};break;
@@ -340,19 +349,23 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
       // (its banner and the returned changes are there).
       case 'returned':{const id=String(x?.rota_id||i.rota_id||'');
         row={tone:'warn',title:s(n,'Returned to you','Rotas returned to you'),action:'Open',go:()=>{if(id)ctx.setWorkspace(id);ctx.navigate('schedule');},
-          context:x?[x.rota_name,x.by,x.reason?`“${x.reason}”`:''].filter(Boolean).join(' · ')+(n>1?` · ${n-1} more`:''):named(i)};break;}
+          context:x?[x.rota_name,x.by,x.reason?`“${x.reason}”`:''].filter(Boolean).join(' · ')+(n>1?` · ${n-1} more`:''):named(i),
+          renderContext:x?()=>joinNodes([x.rota_name,x.by||x.by_person_id?personRef(x.by_person_id,x.by,ctx.navigate):null,x.reason?`“${x.reason}”`:'',n>1?`${n-1} more`:'']):undefined};break;}
       // The server's link_target opens the proposal or the exceptions waiting (maintenance); without it, the Rules page.
       case 'rules':row={tone:'duty-violet',title:s(n,'Rule change','Rule changes'),action:'Review',go:linked(i,'rules'),
-        context:x?[x.name,x.by?'proposed by '+x.by:'',n>1?`${n-1} more`:''].filter(Boolean).join(' · '):'Waiting for approval'};break;
+        context:x?[x.name,x.by?'proposed by '+x.by:'',n>1?`${n-1} more`:''].filter(Boolean).join(' · '):'Waiting for approval',
+        renderContext:x?()=>joinNodes([x.name,x.by||x.by_person_id?['proposed by ',personRef(x.by_person_id,x.by,ctx.navigate)]:null,n>1?`${n-1} more`:'']):undefined};break;
       case 'scheduling_facts':row={tone:'duty-violet',title:s(n,'Person fact to approve','Person facts to approve'),action:'Review',
         go:()=>ctx.navigate(n===1&&x?.link_target?String(x.link_target).slice(1):'requests?status=waiting'),to:'requests',
-        context:x?[x.person_name||x.calendar_entry_name,requestTitle(x),...factWords(x),requestWhen(x,zone),'proposed by '+x.proposer_name].filter(Boolean).join(' · ')+(n>1?` · ${n-1} more`:''):'Waiting for approval'};break;
+        context:x?[x.person_name||x.calendar_entry_name,requestTitle(x),...factWords(x),requestWhen(x,zone),'proposed by '+x.proposer_name].filter(Boolean).join(' · ')+(n>1?` · ${n-1} more`:''):'Waiting for approval',
+        renderContext:x?()=>joinNodes([x.person_id?personRef(x.person_id,x.person_name,ctx.navigate):x.calendar_entry_name,requestTitle(x),...factWords(x),requestWhen(x,zone),x.proposer_name||x.proposer_person_id?['proposed by ',personRef(x.proposer_person_id,x.proposer_name,ctx.navigate)]:null,n>1?`${n-1} more`:'']):undefined};break;
       // The first waiting request (its id is in the server's link): who, which rule and its dates, when the catalogues
       // this reader may see have them; otherwise only that it waits.
       case 'exceptions':{const id=new URLSearchParams(String(i.link_target||'').split('?')[1]||'').get('exception'),e=id?(ctx.catalogues.exceptions||[]).find(r=>r.id===id):undefined;
         const label=(kind:string,rid:string)=>String((ctx.catalogues[kind]||[]).find(r=>r.id===rid)?.[kind==='people'?'display_name':'name']||'');
         row={tone:'duty-violet',title:s(n,'Rule exception','Rule exceptions'),action:'Review',go:linked(i,'rules'),
-          context:e?[label('people',e.person_id),label('policies',e.policy_id),leaveDates({type:'',starts_on:e.starts_on,ends_on:lastIncludedDate(e.ends_on)}),n>1?`${n-1} more`:''].filter(Boolean).join(' · '):'Waiting for approval'};break;}
+          context:e?[label('people',e.person_id),label('policies',e.policy_id),leaveDates({type:'',starts_on:e.starts_on,ends_on:lastIncludedDate(e.ends_on)}),n>1?`${n-1} more`:''].filter(Boolean).join(' · '):'Waiting for approval',
+          renderContext:e?()=>joinNodes([e.person_id?personRef(e.person_id,label('people',e.person_id),ctx.navigate):null,label('policies',e.policy_id),leaveDates({type:'',starts_on:e.starts_on,ends_on:lastIncludedDate(e.ends_on)}),n>1?`${n-1} more`:'']):undefined};break;}
       case 'ready_to_submit':row={tone:'draft',title:'Ready to submit',...open('Open')};break;
       case 'in_review':row={tone:'info',title:'In review',...open('Open')};break;
       case 'rotations_soon':row={tone:'info',title:s(n,'Rotation changing','Rotations changing'),action:'Open',go:()=>ctx.navigate('programmes'),context:'Starts or ends in the next 2 weeks'};break;
@@ -384,8 +397,8 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
     body.replaceChildren(...[all.length?el('ul',{class:'home-needs-list'},...all.map((n,k)=>{const id=`home-need-${k}`;
       // The count pill is its number; its row's title says what it counts (its tone is the one status palette).
       return needRow((b=>{b.dataset.lgSelf='';return b;})(needCount(n.count,n.tone)),
-        needText(n.title,n.context,{id,cls:'truncate',tip:n.context}),
-        n.items?el('ul',{class:'home-need-items'},...n.items.map((x,j)=>el('li',{},el('small',{class:'truncate',id:`${id}-${j}`,title:x.context},x.context),
+        needText(n.title,n.renderContext?n.renderContext():n.context,{id,cls:'truncate',tip:n.context}),
+        n.items?el('ul',{class:'home-need-items'},...n.items.map((x,j)=>el('li',{},el('small',{class:'truncate',id:`${id}-${j}`,title:x.context},...(x.renderContext?x.renderContext():[x.context])),
           button(x.action,x.go,'secondary small',{'aria-describedby':`${id} ${id}-${j}`})))):button(n.action,n.go,'secondary small',n.action==='Review'
           ? {'aria-label':[n.action,n.title,n.context].filter(Boolean).join(', ')} : {'aria-describedby':id}),
         {tag:'li',cls:'',attrs:{'data-need':n.key||''}});})):elsewhere?'':el('p',{class:'home-clear'},'All clear ',el('span',{'aria-hidden':'true'},'✓')),elsewhere||'']);};
@@ -423,11 +436,11 @@ const shortDay=(day:string)=>new Intl.DateTimeFormat('en-GB',{day:'numeric',mont
 /** First day of the month `n` months from `day`'s. */
 const monthStart=(day:string,n:number)=>{const d=new Date(day.slice(0,7)+'-01T12:00:00Z');d.setUTCMonth(d.getUTCMonth()+n);return d.toISOString().slice(0,10);};
 
-/** Last month, this month and the next two: the days published (teal, where they fall, named as date ranges), the
- *  rota being planned (gold, its sessions filled) or not started yet (Start opens New draft for that month). From the
- *  live and published rotas of those months (one bounded read). */
+/** Last month, this month and the next two: the days published (where they fall, named as date ranges),
+ *  review/approval marks, or for draft planners the rota being planned (shaded by sessions filled, or Start for that month),
+ *  with one shared legend naming every drawn mark for this reader's role. From one bounded read. */
 function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
-  const coordinator=ctx.permits(CAPABILITY.COORDINATOR);
+  const roles=ctx.me.roles,canDraft=actsOn('draft',roles);
   const first=monthStart(today,-1),after=monthStart(today,3);
   let rotas:Row[]|null=null,reviewIds=new Set<string>(),reviewRows:ReviewRota[]=[],reviewKey='',drawnKey='';
   const node=card('rota','Rota',async()=>{
@@ -441,8 +454,10 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
     const byId=new Map(reviewRows.map(w=>[w.id,w]));
     const outdatedOf=(w:Row)=>rotaOutdated(byId.get(w.id)||w);
     const outside=reviewRows.filter(w=>w.status==='submitted'&&(w.ends_on<=first||w.starts_on>=after));
-    const gap=coordinator?missingSetupWords(ctx):'';
-    const published=rotas.filter(w=>w.status==='published'),live=rotas.filter(w=>w.status!=='published').sort((a,b)=>a.starts_on.localeCompare(b.starts_on));
+    const gap=canDraft?missingSetupWords(ctx):'';
+    // D-162: unsubmitted drafts belong only to roles that act on drafts; read-only roles see published facts and review state.
+    const visible=rotas.filter(w=>w.status!=='draft'||canDraft);
+    const published=visible.filter(w=>w.status==='published'),live=visible.filter(w=>w.status!=='published').sort((a,b)=>a.starts_on.localeCompare(b.starts_on));
     const covers=(day:string)=>published.find(w=>w.starts_on<=day&&day<w.ends_on);
     // Places filled of places needed (the rota summary's units), from a check that is still current.
     // A draft with no places to fill has no percentage (it is not "100% filled").
@@ -450,14 +465,16 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
     // Never "no places to fill" over a draft whose check found open places or sessions that need staff (H-01).
     // Places (headcount) and sessions needing staff (e.g. a missing lead) are different units, each worded as itself.
     const NO_MINIMUM='no staffing minimum set';
-    const noPercent=(w:Row)=>{const s=w.health?.fresh&&w.health.summary;if(!s)return w.health?.checked?'needs a check':'not checked';
+    const noPercent=(w:Row)=>{const s=w.health?.fresh&&w.health.summary;
+      if(!s)return summaryCheckWords(fixSummaryOf(w.health?.summary))||(w.health?.checked?'needs a check':'not checked');
       const places=Number(s.places_open||0),sessions=Number(s.sessions_with_gaps||0);
       // Only a rota with sessions can report a missing staffing minimum (CA-04, HOME-02).
       if(places)return `${places} open`;
       if(sessions)return `${plural(sessions,'session')} with open places`;
       return s.session_count===0?'':NO_MINIMUM;};
-    // No rota at all yet (a new department): one line instead of four empty months (H-25).
-    if(!rotas.length&&!outside.length)return [emptyLine('No rota yet.',null,'home-none')];
+    // No visible rota at all yet (a new department, or only private drafts for a read-only reader): one line (H-25).
+    if(!visible.length&&!outside.length){if(canDraft)say('');return [emptyLine('No rota yet.',null,'home-none')];}
+    const key=legend('Rota key');
     let footerDraft='',amendment='';
     const months=[0,1,2,3].map(k=>{
       const start=monthStart(today,k-1),end=monthStart(today,k),length=Math.round((Date.parse(end)-Date.parse(start))/864e5);
@@ -467,23 +484,44 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
       const shown=ranges.reduce((n,[a,b])=>n+(Date.parse(b)-Date.parse(a))/864e5+1,0);
       const inWork=live.filter(w=>w.starts_on<end&&w.ends_on>start);
       const reviews=inWork.filter(w=>reviewIds.has(w.id));
-      const otherActions=inWork.filter(w=>w.status!=='submitted'&&actsOn(w.status,ctx.me.roles));
-      const selected=reviews[0]||otherActions[0],pct=selected?filled(selected):null;
+      const otherActions=inWork.filter(w=>w.status!=='submitted'&&actsOn(w.status,roles)&&!(w.status==='approved'&&outdatedOf(w)&&!canDraft));
+      const selected=reviews[0]||otherActions[0];
+      const fallback=inWork.find(w=>w.status==='submitted')||inWork[0];
+      const shownRota=selected||fallback;
+      const isDraft=shownRota?.status==='draft',pct=isDraft?filled(shownRota):null;
       const at=(day:string)=>`${(Date.parse(day)-Date.parse(start))/864e5/length*100}%`;
+      const span=(fromDay:string,toDay:string)=>`${(Date.parse(toDay)-Date.parse(fromDay))/864e5/length*100}%`;
       const fill=(from:string,width:string,cls:string)=>{const f=el('span',{class:'fill '+cls});f.style.setProperty('--from',from);f.style.setProperty('--fill',width);return f;};
-      // A month already published shows its published days (a draft over it, e.g. an amendment, is named beside them).
-      // A draft whose share filled is unknown is a hatched gold bar, never the empty bar of "Not started" (H-03).
-      const bar=el('span',{class:'home-bar','aria-hidden':'true'},...(selected&&!shown?[pct===null?fill('0%','100%','draft unknown'):fill('0%',`${pct}%`,'draft')]
-        :ranges.map(([a,b])=>fill(at(a),`${((Date.parse(b)-Date.parse(a))/864e5+1)/length*100}%`,'published'))));
-      if(start<=today&&today<end){const mark=el('span',{class:'home-now',title:'Today, '+shortDay(today)});mark.style.setProperty('--at',`${((Date.parse(today)-Date.parse(start))/864e5+.5)/length*100}%`);bar.append(mark);}
-      let word:string,action:HTMLElement|string='',state:HTMLElement|string='';
+      // A month already published shows its published days (an amendment or draft over it is named beside them).
+      // Drafts use draft-shaded fills (hatched when fill share is unknown, H-03; 0% leaves the track empty);
+      // submitted/approved rotas use distinct review-state fills — every drawn mark registered in the one key.
+      const barFills:HTMLElement[]=[];
+      if(shown){
+        for(const [a,b] of ranges)barFills.push(key.mark(fill(at(a),`${((Date.parse(b)-Date.parse(a))/864e5+1)/length*100}%`,'published'),'published','lg-rota-published','Published',1));
+      }else if(shownRota){
+        if(isDraft){
+          if(pct===null)barFills.push(key.mark(fill('0%','100%','draft unknown'),'draft-unknown','lg-rota-draft-unknown','Draft (fill unknown)',3));
+          else if(pct>0)barFills.push(key.mark(fill('0%',`${pct}%`,'draft'),'draft','lg-rota-draft','Draft',2));
+        }else{
+          const fromDay=shownRota.starts_on>start?shownRota.starts_on:start,toDay=shownRota.ends_on<end?shownRota.ends_on:end;
+          if(outdatedOf(shownRota))barFills.push(key.mark(fill(at(fromDay),span(fromDay,toDay),'outdated'),'outdated','lg-rota-outdated',statusLabel('outdated'),5));
+          else if(shownRota.status==='submitted')barFills.push(key.mark(fill(at(fromDay),span(fromDay,toDay),'review'),'review','lg-rota-review',statusLabel('submitted'),4));
+          else if(shownRota.status==='approved')barFills.push(key.mark(fill(at(fromDay),span(fromDay,toDay),'approved'),'approved','lg-rota-approved',statusLabel('approved'),6));
+        }
+      }
+      const bar=el('span',{class:'home-bar','aria-hidden':'true'},...barFills);
+      const isToday=start<=today&&today<end;
+      if(isToday){const mark=el('span',{class:'home-now',title:'Today, '+shortDay(today)});mark.style.setProperty('--at',`${((Date.parse(today)-Date.parse(start))/864e5+.5)/length*100}%`);bar.append(key.mark(mark,'today','lg-rota-today','Today',7));}
+      let word='',action:HTMLElement|string='',state:HTMLElement|string='';
       const pubWord=shown===length?'Published':shown?'Published '+ranges.map(([a,b])=>leaveDates({type:'',starts_on:a,ends_on:b})).join(', '):'';
-      const stateWord=(w:Row)=>w.status==='draft'?(pubWord?'draft':'Draft'):statusLabel(outdatedOf(w)?'outdated':w.status);
+      const reviewOrApproved=!!shownRota&&(shownRota.status==='submitted'||shownRota.status==='approved');
       if(selected){
         const otherDrafts=selected.status==='draft'?otherActions.filter(w=>w.status==='draft').length-1:0;
         const more=reviews.length>1?` · +${plural(reviews.length-1,'rota')} to review`:otherDrafts?` +${plural(otherDrafts,'draft')}`:'';
-        word=[pubWord,selected.status==='submitted'?'':stateWord(selected),String(selected.name||'')+more,
-          pct!==null?`${pct}% filled`:coordinator&&!(selected.health?.fresh&&selected.health.summary)?'':noPercent(selected)].filter(Boolean).join(' · ');
+        const draftWord=selected.status==='draft'?(pubWord?'draft':'Draft'):'';
+        const draftProgress=selected.status==='draft'
+          ?(pct!==null?`${pct}% filled`:!(selected.health?.fresh&&selected.health.summary)?'':noPercent(selected)):'';
+        word=[pubWord,draftWord,String(selected.name||'')+more,draftProgress].filter(Boolean).join(' · ');
         // Open lands on this month with its named draft in edit (the Schedule's draft switcher holds the others), never on
         // whichever month the Schedule showed last (review maintenance item 11).
         // A waiting auto-schedule proposal (the server's: current, not applied or discarded) is said here and Review opens
@@ -495,32 +533,31 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
         if(replaced)state=badge(SUPERSEDED.state);
         action=selected.status==='submitted'?link('Review',()=>{ctx.setWorkspace(selected.id);ctx.navigate('schedule?approve='+encodeURIComponent(selected.id));},
           {'aria-label':`Review ${selected.name}`}):link(replaced?SUPERSEDED.next:ready?'Review':'Open',open,{'aria-label':replaced?`${SUPERSEDED.next} for ${selected.name}`:ready?`Review the auto-schedule proposal for ${selected.name}`:otherDrafts?`Open the ${monthName(start,'long')} drafts`:`Open ${selected.name}`});
-        // The footer speaks of this month's rota or the next one, never a past month's draft.
-        // F-03: the rota being planned, not an amendment of a published month (said only when nothing else is planned).
-        // D-161: the footer keeps the rota's status; only "no staffing minimum set" is said once, in Needs you.
-        const np=pct===null?noPercent(selected):'',tail=pct!==null?pct+'%':np&&np!==NO_MINIMUM?'· '+np:'';
-        const words=[monthName(start,'long'),selected.status==='draft'?'draft':'rota',tail].filter(Boolean).join(' ');
-        if(end>today){if(selected.base_publication_id)amendment||=words;else footerDraft||=words;}
-      }else if(inWork.length)word=[pubWord,inWork[0].status==='submitted'?'':stateWord(inWork[0])].filter(Boolean).join(' · ');
-      else if(shown)word=pubWord;
+        // The footer speaks only for a current/future draft that has status to add (never non-drafts, never
+        // "no staffing minimum set", never a bare month draft with nothing to say: D-161, F-03).
+        if(selected.status==='draft'&&end>today){
+          const np=pct===null?noPercent(selected):'',tail=pct!==null?pct+'%':np&&np!==NO_MINIMUM?'· '+np:'';
+          if(tail){const words=`${monthName(start,'long')} draft ${tail}`;if(selected.base_publication_id)amendment||=words;else footerDraft||=words;}
+        }
+      }else if(shown)word=pubWord;
       // A past month says "Not published" only when a later month was published (else nothing was ever published: H-25).
-      else{word=end<=today?(published.some(w=>w.ends_on>end)?'Not published':'No rota'):'Not started';
-        if(coordinator&&end>today&&!gap)action=link('Start',()=>workspaceForm(ctx,undefined,{name:`${monthName(start,'long')} rota`,starts_on:start,ends_on:end}),
+      // Future unpublished months read "Not started" only for draft planners; read-only roles see "Not published".
+      else if(!reviewOrApproved){word=end<=today?(published.some(w=>w.ends_on>end)?'Not published':'No rota'):(canDraft?'Not started':'Not published');
+        if(canDraft&&end>today&&!gap)action=link('Start',()=>workspaceForm(ctx,undefined,{name:`${monthName(start,'long')} rota`,starts_on:start,ends_on:end}),
           {'aria-label':`Start the ${monthName(start,'long')} rota`});}
-      const shownRota=selected||inWork[0];
-      if(shownRota?.status==='submitted')state=statusBadge(outdatedOf(shownRota)?'outdated':'submitted');
+      if(reviewOrApproved)state=statusBadge(outdatedOf(shownRota)?'outdated':shownRota.status);
       const parts=word?word.split(' · ').filter(Boolean):[];
       const meta=parts.length?el('span',{class:'muted home-month-state'},el('span',{class:'home-month-items'},...parts.map((v,i)=>el('span',{class:'home-month-part'},i?el('span',{class:'home-month-sep'},' · '):'',v)))):'';
-      return el('div',{class:'home-month','data-month':start.slice(0,7)},el('div',{class:'home-month-head'},el('strong',{},monthName(start)),action),bar,meta,state);
+      return el('div',{class:'home-month','data-month':start.slice(0,7)},el('div',{class:'home-month-head'},el('strong',{},monthName(start)),action),bar,meta,state,isToday?el('span',{class:'sr-only'},'Today, '+shortDay(today)):null);
     });
     // Only whoever plans the draft hears its status (D-099); the others read the months above. No dates in the footer
     // reviewed: the months show them.
-    if(coordinator)say(footerDraft||amendment);
+    if(canDraft)say(footerDraft||amendment);
     return [el('div',{class:'home-months'},...months),...outside.length?[el('ul',{class:'home-review-months'},...outside.map(w=>{
       const month=monthStart(w.starts_on,0);
       return el('li',{class:'home-month-head'},el('strong',{},`${monthName(month,'long')} ${month.slice(0,4)}`),
         statusBadge(rotaOutdated(w)?'outdated':'submitted'),link('Open',openMonth(w.id,month),{'aria-label':`Open ${w.name}`}));
-    }))]:[]];
+    }))]:[],key.root];
   }
   return {node,showReviews(ids:string[],rows:ReviewRota[]){
     const key=JSON.stringify([ids,rows]);
@@ -615,7 +652,7 @@ function todayTable(ctx:Context,today:string,phone=false){
       }),
         rest?el('li',{class:'muted home-today-more'},`${plural(rest,'more clinic')} · all filled`):null)];}
     const people=(list:Row[])=>list.length?el('div',{class:'home-chips'},...list.flatMap(s=>[
-      ...(s.participants as Row[]).slice().sort((a,b)=>name(a.person_id).localeCompare(name(b.person_id))).map(p=>personChip(p.person_id,data.people[p.person_id]?.display_name||'',p,key,`${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${s.type_snapshot.name}`)),
+      ...(s.participants as Row[]).slice().sort((a,b)=>name(a.person_id).localeCompare(name(b.person_id))).map(p=>personChip(p.person_id,data.people[p.person_id]?.display_name||'',p,key,`${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${s.type_snapshot.name}`,ctx.navigate)),
       openChip(s)])):el('span',{class:'muted'},'—');
     const sorted=[...rows].sort(([a],[b])=>a.localeCompare(b)),head=()=>['Clinic',...columns.map(c=>el('span',{class:'mono'},c))];
     const grid=(fill:(list:Row[])=>HTMLElement)=>table(head(),sorted.map(([name,cells])=>[el('span',{class:'rp place',title:name},name),...cells.map(fill)]));
@@ -627,12 +664,15 @@ function todayTable(ctx:Context,today:string,phone=false){
   },phone?'':link('Open in Schedule →',()=>ctx.navigate(`schedule/day/${today}`)));
 }
 
-/** A person on duty: the department's label, the full name with the duty in its tip and for screen readers. */
-const personChip=(id:string,known:string,p:Row,key:Legend,tip:string)=>el('span',{class:'home-person'},(n=>{n.dataset.tip=`${known||'Someone'} · ${tip}`;return n;})(nameText(id,known,{class:'rp person',missing:'Someone'})),
+/** A person on duty: the department's label as a shared person link, with the full name and duty in its tip. */
+const personChip=(id:string,known:string,p:Row,key:Legend,tip:string,navigate:(path:string)=>unknown)=>el('span',{class:'home-person'},(n=>{n.dataset.tip=`${known||'Someone'} · ${tip}`;return n;})(personRef(id,known,navigate,{class:'rp person',missing:'Someone'})),
   p.team_lead?key.tag('lead'):null,p.overtime?key.tag('ot'):null);
 
 // ---- My next duties (Coming up) and the staff hero ----
 const DUTY_LIST_LIMIT=8;
+
+/** Place label for a staff duty on Home (hero, Coming up, Can't make it?): shares sessionPlace with Schedule and ICS. */
+export const dutyPlace=(e:Row)=>sessionPlace(((e.services as Row[])||[]).map(s=>String(s.name||'')),e.location_name?String(e.location_name):'')||String(e.label||'');
 
 /** The person's next duties from one read: staff get the next one as the hero card and up to eight after it as Coming up;
  *  planners get My next duties. No footer status: the hero says it (D-111). */
@@ -640,7 +680,7 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
   const zone=ctx.me.organisation.timezone;
   const day=(iso:string)=>formatDay(iso,zone);
   const time=(e:Row)=>`${formatTime(e.start,zone)}–${formatTime(e.end,zone)}`;
-  const clinic=(e:Row)=>(e.services as Row[]||[]).map(s=>s.name).join(' + ')||e.location_name||e.label;
+  const place=dutyPlace;
   const hero=staff?el('section',{class:'panel home-hero','aria-labelledby':'home-hero-title'}):null;
   if(hero)hero.hidden=true;
   // Add to calendar sits on the hero when there is one, else beside All.
@@ -648,16 +688,16 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
   const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async()=>{
     const {duties,pairs}=await upcoming(ctx,DUTY_LIST_LIMIT+(staff?1:0),hooks.readDutyCalendar);
     const next=duties[0];
-    if(hero&&next){drawHero(ctx,hooks,hero,next,pairs,day(next.start),formatDutySpan(next.start,next.end,zone,{weekday:true,sameDaySep:' · '}),clinic(next));subscribe.hidden=true;}
+    if(hero&&next){drawHero(ctx,hooks,hero,next,pairs,day(next.start),formatDutySpan(next.start,next.end,zone,{weekday:true,sameDaySep:' · '}),place(next));subscribe.hidden=true;}
     else if(!next)subscribe.hidden=true;  // L18: nothing to add to a calendar yet
     if(list.isConnected)restoreHomeSubscription(hooks.subscription);
     const rest=staff?duties.slice(1):duties,key=legend('Tags');  // Coming up takes the column's height (LIVE-53)
     if(!rest.length)return [emptyLine(staff&&next?'No other duties found.':'You have no duties coming up.',null,'home-none')];
     // SW-05: every duty still ahead has the hero's actions behind its ⋯ (one swap-recipient read for the whole list).
     const offerable=staff?canOffer():null;
-    return [el('ul',{class:'home-duty-list'},...rest.map(e=>el('li',{},el('span',{class:'home-day'},day(e.start)),el('span',{class:'mono muted'},time(e)),
-      el('span',{class:'home-clinic',title:[e.label,e.location_name].filter(Boolean).join(' · ')},clinic(e)),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null,
-      offerable?dutyMenu(ctx,e,clinic(e),offerable):null))),key.root];
+    return [el('ul',{class:'home-duty-list'},...rest.map(e=>{const where=place(e);return el('li',{},el('span',{class:'home-day'},day(e.start)),el('span',{class:'mono muted'},time(e)),
+      el('span',{class:'home-clinic',title:[e.label,where].filter(Boolean).join(' · ')},where),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null,
+      offerable?dutyMenu(ctx,e,where,offerable):null);})),key.root];
   },el('span',{class:'home-links'},subscribe,
     // Staff-only accounts reach Insights (their hours and fairness) from here, not the sidebar.
     staff&&hooks.allowed('insights')?link('My hours',()=>ctx.navigate('insights'),{'aria-label':'My hours & fairness'}):null,
@@ -709,7 +749,10 @@ function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Recor
   const ranks=(e.pair_ranks||{}) as Record<string,string>,notHere=!!sup&&!!e.supervisor_not_on_session;
   const entry=(id:string,depth:number)=>({p:{person_id:id,rank:ranks[id]??(id===me?String(e.rank||''):'')},depth,missing:false,trainees:0});
   const team=!me||sup&&kids.length?null:notHere?[entry(me,0)]:sup?[entry(sup,0),entry(me,1)]:kids.length?[entry(me,0),...kids.map(id=>entry(id,1))]:null;
-  const withWho=team?'':[sup?'with '+(pairs[sup]||'your supervisor'):'',kids.length?'supervising '+kids.map(id=>pairs[id]||'a trainee').join(', '):''].filter(Boolean).join(' · ');
+  const withWhoNodes:Child[]=team?[]:joinNodes([
+    sup?['with ',personRef(pairs[sup]?sup:null,pairs[sup]||'your supervisor',ctx.navigate,{full:true})]:null,
+    kids.length?['supervising ',...kids.flatMap((id,idx)=>[...(idx?[', ']:[]),personRef(pairs[id]?id:null,pairs[id]||'a trainee',ctx.navigate,{full:true})])]:null,
+  ]);
   // Names with the label (the full name in the box's accessible name and each tip); the sentence above keeps the full one.
   const fullName=(id:string)=>id===me?'You':pairs[id]||(id===sup?'Your supervisor':'A trainee');
   const nameOf=(id:string)=>id!==me&&pairs[id]?personName(id,pairs[id]):fullName(id);
@@ -720,7 +763,7 @@ function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Recor
     member:x=>{const id=x.p.person_id;return id!==me&&pairs[id]?personPill({base:personLink(id,nameOf(id),ctx.navigate,pairs[id]),label:nameOf(id)}):personPill({label:nameOf(id),full:fullName(id)});}});
   const calendar=calendarButton(hooks.subscription);
   const [offer,cant]=dutyButtons(ctx,e,clinic,canOffer());
-  const facts=el('p',{},[clinic,withWho].filter(Boolean).join(' · '),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null);
+  const facts=el('p',{},...joinNodes([clinic,withWhoNodes.length?withWhoNodes:null]),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null);
   const reported=e.own_report_status;
   const status=reported==='approved'?'Reported · approved':'Reported · waiting for approval';
   hero.replaceChildren(el('small',{class:'home-hero-when'},reported?`${days===0?'Today':days===1?'Tomorrow':day} · you can’t make it`:when),
@@ -803,7 +846,7 @@ function awayToday(ctx:Context,today:string){
     const last=(e:Row)=>toLocal(new Date(Date.parse(e.end)-1).toISOString(),zone).slice(0,10);
     const LIMIT=8,key=legend('Key');
     return [el('ul',{class:'home-away-list'},...away.slice(0,LIMIT).map(e=>{const k=kind(e),until=last(e),dot=()=>el('span',{class:`home-dot duty-${hue(e,k)}`,'aria-hidden':'true'});
-      return el('li',{},key.mark(dot(),'k:'+k,dot(),k),nameText(e.person_id,names.get(e.person_id),{class:'truncate',missing:'Someone'}),
+      return el('li',{},key.mark(dot(),'k:'+k,dot(),k),el('span',{class:'truncate'},personRef(e.person_id,names.get(e.person_id),ctx.navigate,{missing:'Someone'})),
         el('small',{class:'muted'},`${k} · ${until<=today?'today':'to '+leaveDates({type:'',starts_on:until,ends_on:until})}`));}),
       away.length>LIMIT?el('li',{},link(`and ${plural(away.length-LIMIT,'more person','more people')}`,()=>ctx.navigate(`schedule/people/${today}?leave=1`))):null),key.root];
   });
@@ -879,7 +922,7 @@ function expiringCard(ctx:Context){
     };
     return [el('ul',{class:'home-request-list'},...groups.map(group=>{
       const what=group.kind==='clinic'?'Can work at '+(name('services',group.item_id)||'a clinic'):name('capabilities',group.item_id)||'A skill';
-      return el('li',{},needText(what,group.count===1?name('people',group.person_id)||'Someone':plural(group.count,'person','people'),{cls:'muted'}),
+      return el('li',{},needText(what,group.count===1?personRef(group.person_id,name('people',group.person_id),ctx.navigate,{missing:'Someone'}):plural(group.count,'person','people'),{cls:'muted'}),
         el('small',{},'Last day '+formatDate(group.last_day)));
     }))];
   });
@@ -893,7 +936,7 @@ function decidedCard(ctx:Context){
     const page=await get<RequestListPage>('/api/requests/all?type=leave,other&status=approved,declined&sort_by=decided&sort_direction=desc&limit=20');
     const decided=page.items.filter(r=>r.source==='request'&&r.decided_by).slice(0,5);
     if(!decided.length)return [emptyLine('No recent decisions to show.',null,'home-none')];
-    return [el('ul',{class:'home-request-list'},...decided.map(r=>el('li',{},needText([...(r.person_name?[nameText(r.person_id,r.person_name),' · ']:[]),requestTitle(r)],requestWhen(r,zone),{cls:'muted'}),statusBadge(r.stage,requestStageWord(r,ctx)))))];
+    return [el('ul',{class:'home-request-list'},...decided.map(r=>el('li',{},needText([...(r.person_name||r.person_id?[personRef(r.person_id,r.person_name,ctx.navigate),' · ']:[]),requestTitle(r)],requestWhen(r,zone),{cls:'muted'}),statusBadge(r.stage,requestStageWord(r,ctx)))))];
   },link('All requests',()=>ctx.navigate('requests')));
 }
 
@@ -905,13 +948,13 @@ function myRequests(ctx:Context,waiting:Row[],shown:number){
       el('span',{class:'home-aside home-links'},el('span',{class:'home-waiting'},waiting.length===shown&&shown>=5?'5+ waiting':`${waiting.length} waiting`),link('All',()=>ctx.navigate('requests'),{'aria-label':'All my requests'}))),
     el('ul',{class:'home-request-list'},...waiting.slice(0,3).map(r=>el('li',{},needText(requestTitle(r),requestWhen(r,zone),{cls:'muted'}),statusBadge(r.stage,requestStageWord(r,ctx)),
       // A "Can't make it" waiting for cover is withdrawn here too (B6).
-      isAbsenceReport(r)?withdrawReport(r,()=>void ctx.refresh()):null))));
+      isAbsenceReport(r)?withdrawReport(r,()=>void ctx.refresh(),zone):null))));
 }
 
 function recentChanges(events:Row[],hooks:HomeHooks,zone:string,ctx:Context){
   return el('section',{class:'panel home-card ov-recent','aria-labelledby':'home-recent-title'},
     el('div',{class:'home-head'},el('h2',{id:'home-recent-title'},'Recent changes'),el('span',{class:'home-aside'},link('Audit log',()=>ctx.navigate('system/audit')))),
     el('ul',{class:'ov-changes'},...events.slice(0,6).map(e=>{const w=hooks.auditWords(e.action,e.count||1);
-      return el('li',{},el('span',{class:'role-chip',title:w.chip},el('span',{class:'chip-text'},w.chip)),el('span',{class:'ov-change-text'},el('strong',{},e.actor_display_name||'Someone'),` ${w.verb}${w.what?` ${w.what}`:''}`),
+      return el('li',{},el('span',{class:'role-chip',title:w.chip},el('span',{class:'chip-text'},w.chip)),el('span',{class:'ov-change-text'},personRef(e.actor_person_id,e.actor_display_name,ctx.navigate,{missing:'Someone',strong:true}),` ${w.verb}${w.what?` ${w.what}`:''}`),
         el('small',{class:'muted'},formatDate(e.created_at,zone)+' '+formatTime(e.created_at,zone)));})));
 }

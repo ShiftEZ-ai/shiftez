@@ -336,23 +336,37 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
         assert ci[job]["with"]["artifact_attempt"] == source
         assert ci[job]["with"]["shard_plan"] == "${{ needs.checks.outputs.shard_plan }}"
     assert ci["checks"]["outputs"]["shard_plan"] == "${{ steps.shard-plan.outputs.encoded }}"
+    assert "browser-bundle" not in ci
+    assert "browser_bundle" not in ci["browser"]["with"]
     local_web = ("github.event_name == 'pull_request' && "
                  "github.event.pull_request.base.ref == github.event.repository.default_branch")
     checks_steps = ci["checks"]["steps"]
     web_upload = next(step for step in checks_steps if step.get("with", {}).get("name") == "ci-web-${{ github.run_attempt }}")
-    assert web_upload["if"] == f"steps.affected-scope.outputs.scope == '' && !({local_web})"
+    assert web_upload["if"] == (
+        f"steps.affected-scope.outputs.scope == '' && steps.release-reuse.outputs.run == '' && !({local_web})"
+    )
     assert reusable["on"]["workflow_call"]["inputs"]["artifact_attempt"] == {"type": "string", "required": "true"}
+    assert "browser_bundle" not in reusable["on"]["workflow_call"]["inputs"]
+    assert reusable["on"]["workflow_call"]["inputs"]["browser_sweep"] == {"type": "boolean", "default": "false"}
+    assert ci["browser"]["with"]["browser_sweep"] == "${{ needs.checks.outputs.browser_sweep == 'true' }}"
+    for job in ("unit", "pr-unit"):
+        assert "browser_sweep" not in ci[job]["with"]
     shards = reusable["jobs"]["tests"]
     assert shards["env"]["SHARD_LOCAL_WEB"] == "${{ " + local_web + " }}"
     shard_inputs = next(step for step in shards["steps"] if step.get("id") == "shard-inputs")
     assert shard_inputs["env"]["ARTIFACT_ATTEMPT"] == "${{ inputs.artifact_attempt }}"
-    for name in ("ci-web-", "ci-browser-", "ci-plan-"):
+    assert "BROWSER_BUNDLE" not in shard_inputs["env"]
+    assert "--browser-bundle" not in shard_inputs["run"]
+    assert "ci-browser-" not in shard_inputs["run"]
+    assert "Retain the verified browser bundle identity" not in {step.get("name") for step in shards["steps"]}
+    for name in ("ci-web-", "ci-plan-"):
         assert name + "$ARTIFACT_ATTEMPT" in shard_inputs["run"]
     shard_run = next(step for step in shards["steps"] if step.get("name") == "Run the exact planned shard once")
     assert shard_run["env"]["CI_CHECKS_PLAN"] == "${{ steps.shard-inputs.outputs.plan }}"
     assert " ".join(shard_run["env"]["UI_COVERAGE_DIR"].split()) == (
         "${{ inputs.suite == 'browser' && (github.event_name == 'pull_request' && format('{0}/ui-coverage', runner.temp) || "
-        "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' "
+        "!inputs.browser_sweep && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') "
+        "&& github.ref == 'refs/heads/main' "
         "&& '.run/reports/ui-coverage') || '' }}"
     )
     assert shard_run["env"]["CI_RECORD_TEST_IMPACT"] == (
@@ -362,22 +376,28 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     )
     assert shards["permissions"] == {"actions": "read", "contents": "read"}
     steps = shards["steps"]
-    for step_id, path, revision in (("event-candidate", "candidate", "candidate"),
-                                    ("event-census", ".base-census", "census")):
+    for step_id, variable, revision in (("event-candidate", "CANDIDATE", "candidate"),
+                                        ("event-census", "CENSUS", "census")):
         bound = next(step for step in steps if step.get("id") == step_id)
-        checkout = next(step for step in steps if step.get("with", {}).get("path") == path)
-        assert steps.index(bound) < steps.index(checkout)
-        assert checkout["with"]["ref"] == f"${{{{ steps.{step_id}.outputs.{revision} }}}}"
+        worktree = next(step for step in steps if step.get("env", {}).get(variable) == f"${{{{ steps.{step_id}.outputs.{revision} }}}}")
+        assert steps.index(bound) < steps.index(worktree)
+        assert 'bash -c "$CI_FETCH_REVISION" fetch_revision' in worktree["run"]
     transport = next(step for step in steps if step.get("name") == "Load artifact transport from the workflow commit")
-    assert transport["if"] == "env.SHARD_LOCAL_WEB != 'true' || inputs.suite == 'browser'"
+    assert transport["if"] == "env.SHARD_LOCAL_WEB != 'true'"
+    assert transport["env"]["WORKFLOW_SHA"] == "${{ github.workflow_sha }}"
     build = next(step for step in steps if step.get("name") == "Build web inputs on the shard")
     needs_web = ("inputs.suite == 'browser' || steps.shard-features.outputs.needs_web_build == 'true' "
                  "|| steps.shard-features.outputs.web_scan_version != '2'")
     assert build["if"] == f"({local_web}) && ({needs_web})"
-    assert build["run"].splitlines() == ["python scripts/build_web.py", "python scripts/compiled_client.py stamp"]
+    # Static checks, which ci-gate requires, run the generated-contract check once.
+    assert 'python scripts/build_web.py --skip-contracts' in build["run"]
+    assert 'python scripts/compiled_client.py stamp' in build["run"]
+    assert '"$CI_BROWSER_RUN_IMAGE" sh -eu -c' in build["run"]
     setup = next(step for step in steps if step.get("name") == "Check Postgres and retain runner/setup evidence")
     assert setup["env"]["NEEDS_WEB_BUILD"] == "${{ " + needs_web + " }}"
-    assert 'if [ "$NEEDS_WEB_BUILD" = true ]; then\n  python scripts/compiled_client.py\nfi' in setup["run"]
+    assert 'if [ "$NEEDS_WEB_BUILD" = true ]; then' in setup["run"]
+    assert '"$CI_BROWSER_RUN_IMAGE" python scripts/compiled_client.py' in setup["run"]
+    assert '\n    python scripts/compiled_client.py\n' in setup["run"]
     for job in ("unit", "browser"):
         assert ci[job]["permissions"] == shards["permissions"]
     for job in (*ci.values(), shards):
@@ -386,19 +406,23 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
             assert not step.get("with", {}).get("name", "").startswith("ci-dependencies-")
     steps = ci["ci-gate"]["steps"]
     run_verdict = "steps.producers.outputs.run_verdict == 'true'"
+    run_verdict_or_reuse = f"{run_verdict} || steps.producers.outputs.run_release_reuse == 'true'"
     transport = next(step for step in steps if step.get("name") == "Load artifact transport from the workflow commit")
     plan_artifact = next(step for step in steps if step.get("name") == "Download the exact Checks plan")
     download = next(step for step in steps if step.get("id") == "reports")
     verify = next(step for step in steps if "EXPECTED_NAMES" in step.get("env", {}))
     assert transport["with"]["ref"] == "${{ github.workflow_sha }}"
-    assert transport["if"] == plan_artifact["if"] == run_verdict
+    assert transport["if"] == plan_artifact["if"] == run_verdict_or_reuse
     assert plan_artifact["env"]["ARTIFACT_ATTEMPT"] == source
     assert download["if"] == verify["if"] == run_verdict
+    assert set(download["env"]) == {"GH_TOKEN"}
+    assert "--verify-browser-bundle" not in download["run"]
     assert verify["env"]["EXPECTED_NAMES"] == "${{ steps.reports.outputs.names }}"
     seal = next(step for step in steps if "Plan seal differs" in step.get("run", ""))
     verdict = next(step for step in steps if "trusted_verdict.py" in step.get("run", ""))
     assert "Verify reused merge-group reports" not in {step.get("name") for step in steps}
-    assert seal["if"] == verdict["if"] == run_verdict
+    assert seal["if"] == run_verdict_or_reuse
+    assert verdict["if"] == run_verdict
     assert steps.index(plan_artifact) < steps.index(seal) < steps.index(download) < steps.index(verify) < steps.index(verdict)
     verdict_run = verdict["run"]
     assert verdict_run.index("python3 -I .trusted-verdict/.github/scripts/latest_reports.py") < verdict_run.index("trusted_verdict.py")
@@ -461,7 +485,7 @@ def test_unit_only_first_shard_receives_the_sealed_checks_plan():
 
 @pytest.mark.parametrize(("suite", "local_web", "include_plan", "expected"), [
     ("unit", "true", "false", []),
-    ("browser", "true", "false", ["ci-browser-1"]),
+    pytest.param("browser", "true", "false", [], id="browser-true-false-expected1"),
     ("unit", "false", "true", ["ci-web-1", "ci-plan-1"]),
 ])
 def test_shard_transport_downloads_only_the_requested_inputs(tmp_path, suite, local_web, include_plan, expected):
@@ -469,7 +493,11 @@ def test_shard_transport_downloads_only_the_requested_inputs(tmp_path, suite, lo
     step = next(step for step in workflow["jobs"]["tests"]["steps"] if step.get("id") == "shard-inputs")
     transport = tmp_path / ".artifact-transport/.github/scripts/ci_artifacts.py"
     transport.parent.mkdir(parents=True)
-    transport.write_text("import sys\nprint('\\n'.join(sys.argv[4::3]))\n", encoding="utf-8")
+    transport.write_text(
+        "import sys\n"
+        "args = sys.argv[3:]\n"
+        "print('\\n'.join(args[1::3]))\n", encoding="utf-8",
+    )
     env = {**os.environ, "SHARD_LOCAL_WEB": local_web, "INCLUDE_PLAN": include_plan,
            "SUITE": suite, "ARTIFACT_ATTEMPT": "1", "RUNNER_TEMP": str(tmp_path),
            "GITHUB_OUTPUT": str(tmp_path / "outputs")}
@@ -510,7 +538,7 @@ def download_steps(tmp_path, monkeypatch, github_api_env):
     archives = Mock()
 
     def fetch(names, files=None, *, fault=None, report_attempt="1", destinations=None,
-              report_suite=None, sizes=None, limits=None, api_error=None):
+              report_suite=None, sizes=None, limits=None, api_error=None, metadata=None):
         sizes, limits = sizes or {}, limits or {}
         payloads, artifacts = {}, []
         for artifact_id, name in enumerate(names, 1):
@@ -530,7 +558,7 @@ def download_steps(tmp_path, monkeypatch, github_api_env):
                 row["digest"] = "sha256:" + digest
             if size is not None:
                 row["size_in_bytes"] = size
-            artifacts.append(row)
+            artifacts.append(row | (metadata or {}).get(name, {}))
 
         listing = "https://api.github.com/repos/example/project/actions/runs/10/artifacts?per_page=100"
         next_page = "https://api.github.com/repositories/42/actions/runs/10/artifacts?per_page=100&page=2"
@@ -695,7 +723,7 @@ def test_named_inputs_bind_exact_attempt_and_keep_each_destination(download_step
 def test_browser_archive_uses_size_bounded_deadline(download_steps, tmp_path, capsys, monkeypatch, size, limit):
     monkeypatch.setattr(ci_artifacts, "ARCHIVE_BYTES_PER_SECOND", 4)
     fetch, _, _ = download_steps
-    names = ["ci-browser-1", "ci-web-1", "ci-plan-1"]
+    names = ["ci-web-1", "ci-plan-1"]
     destinations = {name: tmp_path / name for name in names}
     assert fetch(names, destinations=destinations, sizes={names[0]: size}, limits={names[0]: limit}) == names
     assert f"of {size} bytes in " in capsys.readouterr().out
@@ -704,7 +732,7 @@ def test_browser_archive_uses_size_bounded_deadline(download_steps, tmp_path, ca
 @pytest.mark.parametrize("size", [None, -1, True, "211079956", 0, 2.5])
 def test_invalid_browser_archive_size_is_refused_before_download(download_steps, tmp_path, size):
     fetch, _, archives = download_steps
-    name = "ci-browser-1"
+    name = "ci-web-1"
     with pytest.raises(SystemExit, match="Invalid run artifact metadata"):
         fetch([name], destinations={name: tmp_path / name}, sizes={name: size})
     archives.assert_not_called()
@@ -712,13 +740,26 @@ def test_invalid_browser_archive_size_is_refused_before_download(download_steps,
 
 def test_browser_archive_timeout_is_terminal(download_steps, tmp_path, capsys):
     fetch, _, archives = download_steps
-    name = "ci-browser-1"
+    name = "ci-web-1"
     target = tmp_path / name
     with pytest.raises(SystemExit, match="timed out after 106s"):
         fetch([name], destinations={name: target}, fault="timeout", sizes={name: 211_079_956}, limits={name: 106})
     assert archives.call_count == 3
     assert "0 of 211079956 bytes in " in capsys.readouterr().out
     assert not target.exists()
+
+
+def test_ci_artifacts_refuses_retired_browser_archive_input(tmp_path):
+    assert ci_artifacts.INPUT.fullmatch("ci-browser-1") is None
+    assert ci_artifacts.INPUT.fullmatch("ci-web-1") is not None
+    assert ci_artifacts.INPUT.fullmatch("ci-plan-1") is not None
+    result = subprocess.run(
+        [sys.executable, "-I", str(ROOT / ".github/scripts/ci_artifacts.py"),
+         "--trusted-controls", str(ROOT), "--artifact", "ci-browser-1", str(tmp_path / "browser")],
+        capture_output=True, text=True,
+    )
+    assert result.returncode != 0
+    assert "Invalid or duplicate named artifact" in result.stderr
 
 
 @pytest.mark.parametrize("name", ["ci-web-1", "ci-plan-1", "ci-test-1-unit-1-1", "ci-test-1-browser-1-1"])
@@ -730,7 +771,7 @@ def test_run_artifact_deadline_scales_with_size_for_each_kind(download_steps, tm
     assert f"{name} download:" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("name", ["ci-plan-1", "ci-web-1", "ci-browser-1"])
+@pytest.mark.parametrize("name", ["ci-plan-1", "ci-web-1"])
 def test_fast_archive_failure_stops_without_retry(download_steps, tmp_path, capsys, name):
     fetch, _, archives = download_steps
     target = tmp_path / name

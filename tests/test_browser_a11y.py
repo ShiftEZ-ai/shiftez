@@ -2,7 +2,7 @@
 import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import PAGE_LOAD_MS, browser, fonts_ready, live_server, sign_in, navigate, save_dialog  # noqa: F401
+from .test_browser import PAGE_LOAD_MS, browser, fonts_ready, live_server, sign_in, navigate, open_rota, save_dialog  # noqa: F401
 
 pytestmark = pytest.mark.browser
 CONTROLS = {'button', 'link', 'textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'option', 'spinbutton', 'slider', 'listbox'}
@@ -115,6 +115,46 @@ def test_a_page_overtaken_while_it_reads_lets_its_headings_go(browser, live_serv
         page.wait_for_function(f'() => ({people_off_page})() > 0')  # People drew its list into the page it gave up
         page.wait_for_function("() => window.__observed().filter(n => n.tagName === 'TH').every(n => n.isConnected)")
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'rules')
+    finally:
+        context.close()
+
+
+def test_people_redrawn_twice_before_a_frame_releases_the_intermediate_table(browser, live_server, h):
+    """A mounted table can be replaced before a size sweep ever sees it connected."""
+    context, page = sign_in(browser, live_server, 'coordinator', route='people')
+    try:
+        page.add_init_script(OBSERVERS)
+        page.reload()
+        navigate(page, 'people')
+        people = page.locator('#main [data-table="people"]')
+        expect(people.locator('tbody tr[data-row]')).to_have_count(len(h.seed['people']))
+        search = people.get_by_role('searchbox', name='Search people', exact=True)
+        result = search.evaluate("""async input => {
+            const body = input.closest('[data-table="people"]').querySelector('.dt-body');
+            const redraw = value => {
+                input.value = value;
+                input.dispatchEvent(new Event('input', {bubbles: true}));
+                const scroll = body.querySelector(':scope > .table-scroll');
+                const headers = [...scroll.querySelectorAll('thead th[data-col]')];
+                const observed = new Set(window.__observed());
+                return {scroll, headers, rows: scroll.querySelectorAll('tbody tr[data-row]').length,
+                        watched: headers.length > 0 && [scroll, ...headers].every(n => n.isConnected && observed.has(n))};
+            };
+            // No frame between these two local redraws. Keep the actual nodes across the scheduled sweep.
+            const filtered = redraw('Staff 01');
+            const restored = redraw('');
+            await new Promise(requestAnimationFrame);
+            const observed = new Set(window.__observed());
+            const released = n => !n.isConnected && !observed.has(n);
+            const kept = n => n.isConnected && observed.has(n);
+            return {rows: [filtered.rows, restored.rows], watched: [filtered.watched, restored.watched],
+                    releasedScroll: released(filtered.scroll), releasedHeaders: filtered.headers.every(released),
+                    keptScroll: kept(restored.scroll), keptHeaders: restored.headers.every(kept)};
+        }""")
+        assert result == {
+            'rows': [1, len(h.seed['people'])], 'watched': [True, True],
+            'releasedScroll': True, 'releasedHeaders': True, 'keptScroll': True, 'keptHeaders': True,
+        }
     finally:
         context.close()
 
@@ -518,11 +558,13 @@ def test_phone_collection_row_target_and_separate_select_all_menu(browser, live_
         checkbox = head.get_by_role('checkbox')
         menu = head.get_by_role('button', name='Selection options', exact=True)
         head.scroll_into_view_if_needed()
+        check_hit = head.locator('.dt-check-hit').bounding_box()
         check_box, menu_box = checkbox.bounding_box(), menu.bounding_box()
+        assert check_hit and min(check_hit['width'], check_hit['height']) >= 44, check_hit
         assert check_box and min(check_box['width'], check_box['height']) >= 24, check_box
-        assert menu_box and min(menu_box['width'], menu_box['height']) >= 24, menu_box
-        assert check_box['x'] + check_box['width'] <= menu_box['x'], (check_box, menu_box)
-        page.touchscreen.tap(check_box['x'] + check_box['width'] - 1, check_box['y'] + check_box['height'] / 2)
+        assert menu_box and min(menu_box['width'], menu_box['height']) >= 44, menu_box
+        assert check_hit['x'] + check_hit['width'] <= menu_box['x'], (check_hit, menu_box)
+        page.touchscreen.tap(check_hit['x'] + check_hit['width'] - 1, check_hit['y'] + check_hit['height'] / 2)
         expect(checkbox).to_be_checked()
         expect(row).to_be_checked()
         expect(neighbour).to_be_checked()
@@ -680,6 +722,7 @@ def test_selection_boxes_switches_links_and_search_reach_the_target_size(browser
         table = main.locator('.dt-table')
         measure(table.locator('tbody td.dt-check .dt-check-hit'))
         measure(table.locator('th .dt-check-head .dt-check-hit'))
+        measure(table.locator('th .dt-check-head .dt-check-menu'))
         measure(table.locator('tbody td .link-button.person-link:not(.pchip):visible'))
         set_layout(page, 'Cards')
         cards = main.locator('.dt-card')
@@ -1375,5 +1418,151 @@ def test_more_icon_buttons_meet_3_to_1_contrast_in_light_and_dark(browser, live_
         assert measured, 'expected at least one visible More icon button'
         low = [m for m in measured if m['ratio'] < 3.0 or m['strokeWidth'] < 3.0]
         assert not low, f'{scheme}: {low}'
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 900}, {'width': 390, 'height': 844}], ids=['desktop', 'phone'])
+def test_request_rows_and_cards_expose_distinct_contextual_accessible_names(browser, live_server, h, viewport):
+    """Issue 1390 (WCAG 2.5.3 Label in Name): every Request row/card checkbox, Approve button, and Decline button
+    names its person (display name) and formatted date/range so screen-reader users can distinguish multiple requests
+    at both 1440x900 (table rows) and 390x844 (phone cards) while keeping visible button text concise."""
+    first_id, second_id = h.seed['people'][:2]
+    names = {p['id']: p['display_name'] for p in h.get('approver', '/api/catalogues')['people']}
+    first_name, second_name = names[first_id], names[second_id]
+    multi_leave = h.command('coordinator', 'request.create', {
+        'person_id': first_id, 'kind': 'leave',
+        'start': '2026-10-20T00:00:00+02:00', 'end': '2026-10-23T00:00:00+02:00',
+        'private_reason': 'Fictional multi-day leave',
+    })['record']
+    leave_title = h.get('approver', f'/api/requests/all?id={multi_leave["id"]}')['item'].get('leave_type_name') or 'Leave'
+    requests_seeded = [
+        (
+            h.command('coordinator', 'request.create', {
+                'person_id': first_id, 'kind': 'meeting',
+                'start': '2026-10-04T09:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00',
+                'private_reason': 'Fictional first meeting',
+            })['record'],
+            first_name,
+            '4 Oct 2026',
+            f'{first_name}, Meeting, 4 Oct 2026 · 09:00–10:00',
+        ),
+        (
+            h.command('coordinator', 'request.create', {
+                'person_id': second_id, 'kind': 'meeting',
+                'start': '2026-10-06T09:00:00+02:00', 'end': '2026-10-06T10:00:00+02:00',
+                'private_reason': 'Fictional second meeting',
+            })['record'],
+            second_name,
+            '6 Oct 2026',
+            f'{second_name}, Meeting, 6 Oct 2026 · 09:00–10:00',
+        ),
+        (
+            multi_leave,
+            first_name,
+            '20 Oct 2026 – 22 Oct 2026',
+            f'{first_name}, {leave_title}, 20 Oct 2026 – 22 Oct 2026 · all day',
+        ),
+    ]
+    context, page = sign_in(browser, live_server, 'approver', viewport)
+    try:
+        navigate(page, 'requests')
+        item_selector = '#main article.dt-card[data-row]' if viewport['width'] <= 720 else '#main tbody tr[data-row]'
+        expect(page.locator(item_selector)).to_have_count(len(requests_seeded))
+        seen_select, seen_approve, seen_decline = set(), set(), set()
+        for record, person_display, expected_date, summary in requests_seeded:
+            row = page.locator(f'{item_selector}[data-row="{record["id"]}"]')
+            expect(row).to_be_visible()
+            select_name = f'Select {summary}'
+            approve_name = f'Approve {summary}'
+            decline_name = f'Decline {summary}'
+            assert person_display in summary and expected_date in summary
+
+            checkbox = page.get_by_role('checkbox', name=select_name, exact=True)
+            expect(checkbox).to_have_count(1)
+            expect(row.get_by_role('checkbox', name=select_name, exact=True)).to_be_visible()
+
+            approve = page.get_by_role('button', name=approve_name, exact=True)
+            expect(approve).to_have_count(1)
+            expect(row.get_by_role('button', name=approve_name, exact=True)).to_be_visible()
+            expect(approve).to_have_text('Approve')
+
+            decline = page.get_by_role('button', name=decline_name, exact=True)
+            expect(decline).to_have_count(1)
+            expect(row.get_by_role('button', name=decline_name, exact=True)).to_be_visible()
+            expect(decline).to_have_text('Decline')
+
+            seen_select.add(select_name)
+            seen_approve.add(approve_name)
+            seen_decline.add(decline_name)
+        assert len(seen_select) == len(requests_seeded)
+        assert len(seen_approve) == len(requests_seeded)
+        assert len(seen_decline) == len(requests_seeded)
+    finally:
+        context.close()
+
+
+def test_idle_schedule_status_chips_never_keep_aria_busy(browser, live_server, h):
+    """Issue 1357: idle schedule topbar and footer status chips (Submit for review, Ready to submit / score,
+    could improve, must fix / capped score, and rota status) must not keep aria-busy='true' once settled."""
+    h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'day'}, {'person_id': h.seed['people'][0]}, severity='advisory')
+    ready_draft = h.shift(
+        h.workspace('Idle status ready', start='2026-10-04', end='2026-10-11'),
+        start='2026-10-04T08:00:00+02:00',
+        end='2026-10-04T12:00:00+02:00',
+        people=h.seed['people'][:1],
+    )['workspace']
+    h.lifecycle(ready_draft, 'validate')
+
+    blocked_draft = h.shift(
+        h.workspace('Idle status capped', start='2026-10-11', end='2026-10-18'),
+        start='2026-10-11T08:00:00+02:00',
+        end='2026-10-11T12:00:00+02:00',
+        people=[],
+    )['workspace']
+    h.lifecycle(blocked_draft, 'validate')
+
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        topbar = page.locator('.topbar .planner-bar')
+        footer = page.locator('.app-footer')
+
+        # Idle ready draft: Submit for review…, Draft status badge, Ready to submit · score, N could improve.
+        open_rota(page, ready_draft['id'])
+        submit = topbar.get_by_role('button', name='Submit for review…', exact=True)
+        status_pill = topbar.locator('.rota-status')
+        ready_pill = footer.locator('.health-pill.ok')
+        could_pill = footer.locator('.health-pill.could')
+        expect(submit).to_be_visible()
+        expect(status_pill).to_be_visible()
+        expect(ready_pill).to_be_visible()
+        expect(could_pill).to_be_visible()
+        expect(footer.locator('[data-check-line], .fix-checking')).to_have_count(0)
+        expect(submit).not_to_have_attribute('aria-busy', 'true')
+        expect(status_pill).not_to_have_attribute('aria-busy', 'true')
+        expect(ready_pill).not_to_have_attribute('aria-busy', 'true')
+        expect(could_pill).not_to_have_attribute('aria-busy', 'true')
+        expect(topbar.locator('[aria-busy="true"]')).to_have_count(0)
+        expect(footer.locator('[aria-busy="true"]')).to_have_count(0)
+
+        # Idle Fix list page for the ready draft: body and footer status chips stay idle.
+        navigate(page, f"schedule/issues?draft={ready_draft['id']}")
+        expect(page.locator('#main .fix-page .fix-body')).to_be_visible()
+        expect(page.locator('#main .fix-page .fix-body')).not_to_have_attribute('aria-busy', 'true')
+        expect(footer.locator('.health-pill.ok')).to_be_visible()
+        expect(footer.locator('[aria-busy="true"]')).to_have_count(0)
+        expect(topbar.locator('[aria-busy="true"]')).to_have_count(0)
+
+        # Idle draft with must-fix and capped score pill (.score-pill).
+        open_rota(page, blocked_draft['id'])
+        must_pill = footer.locator('.health-pill.err')
+        score_pill = footer.locator('.score-pill')
+        expect(must_pill).to_be_visible()
+        expect(score_pill).to_be_visible()
+        expect(footer.locator('[data-check-line], .fix-checking')).to_have_count(0)
+        expect(must_pill).not_to_have_attribute('aria-busy', 'true')
+        expect(score_pill).not_to_have_attribute('aria-busy', 'true')
+        expect(topbar.locator('[aria-busy="true"]')).to_have_count(0)
+        expect(footer.locator('[aria-busy="true"]')).to_have_count(0)
     finally:
         context.close()

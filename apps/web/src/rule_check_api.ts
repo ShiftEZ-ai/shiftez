@@ -51,6 +51,38 @@ export const CHECK_AGAIN='Check again';
 /** Why a draft's Submit waits (one reason from the save's start to the current revision's complete check),
  *  and why they still wait once that check stopped. */
 export const CHECK_WAIT='Waits for the rota check',CHECK_INCOMPLETE='Needs a complete check';
+/** Keeps one continuous start timestamp across saving and checking so elapsed time never steps backwards when the
+ *  server's `stale_since` arrives after the save's duration. */
+export function checkClockStart(
+  localSaveStart:number|null|undefined,
+  serverStaleSince:string|number|null|undefined,
+  fallback=0,
+):number{
+  const local=typeof localSaveStart==='number'&&Number.isFinite(localSaveStart)&&localSaveStart>0?localSaveStart:0;
+  const parsed=typeof serverStaleSince==='number'?serverStaleSince:serverStaleSince?Date.parse(serverStaleSince):NaN;
+  const server=Number.isFinite(parsed)&&parsed>0?parsed:0;
+  if(local&&server)return Math.min(local,server);
+  return local||server||fallback;
+}
+/** Tracks a rota's active save-to-check start timestamp so state 1 (saving) hands off smoothly into state 2 (checking)
+ *  and resets once checks settle or a new unrelated save cycle begins. */
+export function createSaveCheckClock(){
+  let active:{rota:string;started:number}|null=null;
+  return {
+    start(rota:string,now=Date.now()):number{
+      if(!rota)return now;
+      if(active?.rota===rota){active.started=Math.min(active.started,now);return active.started;}
+      active={rota,started:now};return now;
+    },
+    since(rota:string,serverStaleSince?:string|number|null,fallback=0):number{
+      const local=active?.rota===rota?active.started:0;
+      const picked=checkClockStart(local,serverStaleSince,fallback);
+      if(local&&picked&&picked<local)active={rota,started:picked};
+      return picked;
+    },
+    clear(rota?:string){if(!rota||active?.rota===rota)active=null;},
+  };
+}
 /** DL-018 + Master 10 Nov 2026, the one automatic fallback: should the page take a check over (stop its queued job,
  *  then run the check itself)? Only a job still queued at the bound (at once when no worker answers), and once: never
  *  a check that is running (it is being served), never one that ended, never again for a job or rota version already
@@ -103,6 +135,9 @@ export const checkingWords=(status?:string|null,waitedMs=0,worker?:CheckWorker|n
  *  claims a check (api.ts serverChecking decides); no workers are known there, so a queued one waits. */
 export const summaryCheckWords=(s?:{checking?:boolean;check_status?:string|null;check_queued_at?:string|null}|null)=>
   serverChecking(null,s)?checkingWords(s!.check_status,s!.check_queued_at?Date.now()-Date.parse(s!.check_queued_at):0):'';
+/** Whether a FixSummary describes a check actively in flight (not idle, stale, stopped, or terminal). */
+export const activeSummaryCheck=(s?:{checking?:boolean;check_stop?:unknown;stale?:boolean;check_status?:string|null}|null)=>
+  !!s?.checking&&!s.check_stop&&!s.stale&&(!s.check_status||s.check_status==='queued'||s.check_status==='running');
 /** A check that never started, said once: checkingWords past the bound, and a take-over that failed too. */
 export const CHECK_NOT_STARTED="Check hasn't started";
 /** What the Fix list gate says of a rota's check: the ONE model shared by `fixGate`, the Fix list page and the

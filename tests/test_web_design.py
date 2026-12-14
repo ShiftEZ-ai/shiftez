@@ -135,3 +135,348 @@ def test_rules_header_duty_staffing_approvals_uses_compact_icon():
     for name in ('app.ts', 'rules_tree.ts'):
         src = (SRC / name).read_text(encoding='utf-8')
         assert re.search(r"compact\(button\('Duty staffing approvals',[^\n]+\),'clock'\)", src), name
+
+
+def test_narrow_planner_grid_keeps_one_vertical_scroll_box_and_no_nested_has():
+    """At <=1100px, Schedule views with their own inner scroller (.wk-scroller, .table-scroll, .tl, .ppl) stay in a
+    viewport-height flex pane so the document never scrolls their sticky day header under the sticky toolbar; views
+    without an inner scroller (phone Agenda, Day, Year) keep window scrolling. Also guard against nested :has()."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    no_comments = re.sub(r'/\*.*?\*/', '', css, flags=re.S)
+    # CSS Selectors 4 forbids nested :has() inside :has() — browsers drop the entire selector list.
+    for match in re.finditer(r':has\(', no_comments):
+        depth = 1
+        pos = match.end()
+        while pos < len(no_comments) and depth > 0:
+            if no_comments.startswith(':has(', pos):
+                raise AssertionError(f'Nested :has() selector at offset {pos}: {no_comments[match.start():pos + 40]!r}')
+            depth += {'(': 1, ')': -1}.get(no_comments[pos], 0)
+            pos += 1
+    assert 'max-height:75vh' not in no_comments
+    media_blocks = []
+    for match in re.finditer(r'@media\s*\(\s*max-width\s*:\s*1100px\s*\)\s*\{', no_comments):
+        depth, pos = 1, match.end()
+        while pos < len(no_comments) and depth > 0:
+            depth += {'{': 1, '}': -1}.get(no_comments[pos], 0)
+            pos += 1
+        media_blocks.append(no_comments[match.end():pos - 1])
+    narrow = '\n'.join(media_blocks)
+    assert re.search(
+        r'\.workspace-shell:has\([^{}]*\.wk-scroller[^{}]*\)\{height:100dvh;min-height:0\}',
+        narrow,
+    ), 'narrow Schedule grid views must contain .workspace-shell to 100dvh'
+    assert re.search(
+        r'\.page\.page-planner:has\([^{}]*\.wk-scroller[^{}]*\)\{[^{}]*overflow:hidden[^{}]*display:flex[^{}]*flex-direction:column',
+        narrow,
+    ), 'narrow Schedule grid views must keep .page.page-planner in flex containment'
+    assert re.search(
+        r'\.page\.page-planner:not\(:has\([^{}]*\.wk-scroller[^{}]*\)\)\{height:auto;overflow:visible;display:block\}',
+        narrow,
+    ), 'narrow non-grid Schedule views (phone Agenda) must preserve window scrolling'
+    assert re.search(
+        r'\.page-planner:not\(:has\([^{}]*\.wk-scroller[^{}]*\)\) \.view-legend',
+        narrow,
+    ), 'narrow sticky-legend bottom offset must apply only to window-scrolling Schedule views'
+
+
+def test_phone_planner_topbar_keeps_rota_title_readable_on_row_one():
+    """Issue 1388 / S-39: on phone-narrow headers (<= 720px), the rota title gets the full row-1 slot between Menu and
+    Bell/Account while status pills, direct planner buttons (e.g. Capture baseline), and workflow actions sit on row 2+
+    and wrap within the viewport width without squeezing the title or overflowing horizontally."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    marker = '@container work (max-width:720px){\n  .topbar.has-planner{'
+    assert marker in css, 'missing narrow-column planner topbar block'
+    start = css.index(marker)
+    depth = 0
+    end = start
+    for i in range(css.index('{', start), len(css)):
+        depth += {'{': 1, '}': -1}.get(css[i], 0)
+        if depth == 0:
+            end = i + 1
+            break
+    block = css[start:end]
+
+    # Row 1: menu (0), rota-switcher (1) with full remaining width and no negative left margin, bell/account (3).
+    assert re.search(
+        r'\.topbar \.planner-bar>\.rota-switcher\{[^}]*order:1;[^}]*flex:1 1 0;[^}]*min-width:0;[^}]*margin-left:0',
+        block,
+    ), block
+    assert re.search(
+        r'\.topbar \.planner-bar>\.rota-switcher h1\{[^}]*white-space:normal;[^}]*-webkit-line-clamp:2;[^}]*overflow-wrap:break-word',
+        block,
+    ), block
+    # Line break at order 4 stays active whenever a rota switcher or status pill is present.
+    assert ".topbar.has-planner::after{content:'';order:4;flex-basis:100%;height:0}" in block
+    assert '.topbar.has-planner:not(:has(.rota-switcher,.rota-status))::after{display:none}' in block
+    # Row 2+: status pills (5), direct planner buttons including Capture baseline (6), and wrapping workflow actions (7).
+    assert re.search(r'\.topbar \.planner-bar>:is\(\.rota-status,\.baseline-drift,\.g-scope\)\{order:5;', block), block
+    assert '.topbar .planner-bar>:is(.icon-button,.auto-button,.button:not(.g-scope)){order:6}' in block
+    assert re.search(
+        r'\.topbar \.planner-bar>\.actions\{[^}]*order:7;[^}]*max-width:100%;[^}]*flex-wrap:wrap',
+        block,
+    ), block
+    assert re.search(
+        r'\.topbar \.planner-bar>\.actions>\.health-pill\{[^}]*max-width:100%;[^}]*white-space:normal',
+        block,
+    ), block
+
+
+def test_rules_conflict_action_wraps_and_page_tabs_share_scroll_fade_cues():
+    """Issue 1395: Rules conflict rows keep Open both full-width and wrapped inside narrow containers instead of
+    shrinking or clipping off the list edge, and every .page-tabs strip shares the fade-start/fade-end scroll cue."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    dom = (SRC / 'dom.ts').read_text(encoding='utf-8')
+    person_profile = (SRC / 'person_profile.ts').read_text(encoding='utf-8')
+
+    # Rules conflict row: wraps cleanly, text shrinks inside min-width:0, Open both never shrinks below its label.
+    assert re.search(r'\.rt-conflict-in\{[^}]*flex-wrap:wrap[^}]*min-width:0', css)
+    assert re.search(r'\.rt-conflict-in>:not\(\.iss-mark,\.button\)\{[^}]*min-width:0', css)
+    assert '.rt-conflict-in>.button{flex:none}' in css
+
+    marker = '@container work (max-width:720px){\n  .rt-row{padding-inline:8px}'
+    assert marker in css, 'missing narrow-column Rules list block'
+    start = css.index(marker)
+    depth = 0
+    end = start
+    for i in range(css.index('{', start), len(css)):
+        depth += {'{': 1, '}': -1}.get(css[i], 0)
+        if depth == 0:
+            end = i + 1
+            break
+    rt_narrow = css[start:end]
+    assert '.rt-conflict-in{align-items:flex-start}' in rt_narrow, rt_narrow
+    assert '.rt-conflict-in>:not(.iss-mark,.button){flex-basis:calc(100% - 28px)}' in rt_narrow, rt_narrow
+    assert '.rt-conflict-in>.button{margin-left:20px}' in rt_narrow, rt_narrow
+
+    # Shared .page-tabs scroll-fade cues cover every multi-tab page (Access, System, Person panel, etc.), not only
+    # .person-panel, with one handler in dom.ts.
+    assert '\n.page-tabs.fade-end{' in css
+    assert '\n.page-tabs.fade-start{' in css
+    assert '\n.page-tabs.fade-start.fade-end{' in css
+    assert '.person-panel .page-tabs.fade-' not in css
+    assert 'export function syncTabStripFade(' in dom
+    assert "classList.toggle('fade-start'" not in person_profile
+    assert "classList.toggle('fade-end'" not in person_profile
+
+
+def test_configuration_nav_reserves_footer_height_and_re_reveals_on_resize():
+    """Configuration nav reserves the desktop status-footer and topbar height from first paint, adds scroll padding and
+    bottom clearance for the active marker, drops trailing last-group margin, and observes nav size changes so active
+    sections stay fully inside the visible scrollport without a stale horizontal-only frame callback."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    app = (SRC / 'app.ts').read_text(encoding='utf-8')
+
+    nav_rule = re.search(r'\n\.config-nav\{([^}]+)\}', css)
+    assert nav_rule, 'missing desktop .config-nav rule'
+    body = nav_rule.group(1)
+    assert 'var(--topbar-height,var(--top-h))' in body, body
+    assert 'var(--status-footer-height,36px)' in body, body
+    assert 'var(--status-footer-height,0px)' not in body, body
+    assert 'scroll-padding:8px' in body, body
+    assert 'padding:2px 2px 6px' in body, body
+    assert '.config-group:last-child{margin-bottom:0}' in css
+
+    catalogue = app[app.index('async function renderCatalogue('):app.index('async function drawSection()')]
+    assert 'observeSize(nav,()=>revealConfigNav(nav))' in catalogue
+    assert 'nav.scrollLeft=a.offsetLeft' not in catalogue
+    assert "if(!changedPage&&main.querySelector('.config-nav'))captureConfigNavScroll(main);" in app
+
+
+def test_phone_people_timeline_keeps_names_readable_and_wrapping():
+    """On phone viewports (<= 720px), the timeline name column gives shared-prefix names room to wrap across two lines
+    instead of clipping every row to a narrow single-line prefix, while keeping full-name hover fallback and phone row
+    height in sync with the shared phone breakpoint."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    timeline = (SRC / 'timeline.ts').read_text(encoding='utf-8')
+
+    marker = '@media (max-width:720px){.tl{'
+    assert marker in css, 'missing phone timeline media block'
+    start = css.index(marker)
+    depth = 0
+    end = start
+    for i in range(css.index('{', start), len(css)):
+        depth += {'{': 1, '}': -1}.get(css[i], 0)
+        if depth == 0:
+            end = i + 1
+            break
+    block = css[start:end]
+
+    name_width = re.search(r'\.tl\{[^}]*--tl-name:(\d+)px', block)
+    assert name_width and int(name_width.group(1)) >= 160, block
+    assert not re.search(r'\.tl-one\{[^}]*--tl-name:\d+px', block), block
+    assert re.search(r'\.tl-who\{[^}]*padding:4px 10px', block), block
+    assert re.search(
+        r'\.tl-nm b\{[^}]*white-space:normal;[^}]*display:-webkit-box;[^}]*-webkit-line-clamp:2;[^}]*overflow-wrap:anywhere;[^}]*font-size:13px;[^}]*line-height:1\.25',
+        block,
+    ), block
+
+    assert 'phoneQuery' in timeline
+    assert 'layoutRow(r,span,width,compact,spec.oneLine,spec.fold,twoLine)' in timeline
+    assert "'data-ctip':!r.label||r.label===r.name?r.name:undefined" in timeline
+
+
+def test_list_phone_card_wraps_large_supervision_team_without_changing_day_bar():
+    """Schedule List phone cards (.dt-card-props) wrap side-by-side supervision teams onto further lines with
+    non-shrinking member rows so every name stays whole inside the card, while base .team-box.row and Day bar
+    (.sd-bar > .team-box) keep single-line nowrap clipping intact."""
+    raw = (SRC.parent / 'public/assets/schedule_teams.css').read_text(encoding='utf-8')
+    css = re.sub(r'/\*.*?\*/', '', raw, flags=re.S)
+    rules = [(s.strip(), b.strip()) for s, b in re.findall(r'([^{}]+)\{([^{}]*)\}', css)]
+
+    def decls_for(target):
+        matched = []
+        for selector, body in rules:
+            parts = [re.sub(r'\s+', ' ', p.strip()) for p in selector.split(',')]
+            if target in parts:
+                matched.extend(d.strip() for d in body.split(';') if d.strip())
+        return matched
+
+    # Base side-by-side team and Day bar stay single-line and clip on purpose.
+    assert 'flex-wrap:nowrap' in decls_for('.team-box.row'), decls_for('.team-box.row')
+    assert 'flex-wrap:nowrap' in decls_for('.team-box.row>.tm-kids'), decls_for('.team-box.row>.tm-kids')
+    assert 'overflow:hidden' in decls_for('.sd-bar>.team-box'), decls_for('.sd-bar>.team-box')
+    assert not any('.sd-bar' in sel and 'flex-wrap:wrap' in body for sel, body in rules), rules
+
+    # List card (.dt-card-props) wraps both the team container and its trainee list, keeping rows whole inside the card.
+    card_team = decls_for('.dt-card-props .team-box.row')
+    card_kids = decls_for('.dt-card-props .team-box.row>.tm-kids')
+    card_row = decls_for('.dt-card-props .team-box.row .tm-row')
+    assert 'flex-wrap:wrap' in card_team, card_team
+    assert 'flex-wrap:wrap' in card_kids and 'max-width:100%' in card_kids, card_kids
+    assert 'flex:0 0 auto' in card_row and 'max-width:100%' in card_row, card_row
+
+
+def test_phone_setup_guide_keeps_done_actions_in_flow_and_wraps_health_rows():
+    """On phone viewports (<= 720px), Setup guide keeps completed-step Review actions in normal flex flow
+    (never absolutely positioned over the step title) and lets Data health rows wrap cleanly."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    app = (SRC / 'app.ts').read_text(encoding='utf-8')
+
+    assert '.setup-step.done .setup-body{flex-direction:row;align-items:center;justify-content:space-between;gap:8px}' in css
+    assert '.setup-step.done .setup-body .actions{position:static;transform:none;flex:none;margin-left:auto}' in css
+    assert '.health-list li{flex-wrap:wrap}' in css
+    assert '.health-list li>div{min-width:0;flex:1 1 200px}' in css
+    assert 'const sections=shownConfigSections();' in app
+    assert 'configurationFitsPhone(configSections(),' in app
+
+
+def _parse_css_rules(raw: str) -> list[tuple[str | None, str, dict[str, str]]]:
+    """Return top-level and single-nested @media rules in source order as (media_query, selector, declarations)."""
+    css = re.sub(r'/\*.*?\*/', '', raw, flags=re.S)
+    rules: list[tuple[str | None, str, dict[str, str]]] = []
+    pos, length = 0, len(css)
+
+    def parse_decls(body: str) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for item in body.split(';'):
+            if ':' in item:
+                prop, val = item.split(':', 1)
+                out[prop.strip()] = re.sub(r'\s+', ' ', val.strip())
+        return out
+
+    def parse_block(text: str, media: str | None) -> None:
+        i, n = 0, len(text)
+        while i < n:
+            brace = text.find('{', i)
+            if brace == -1:
+                break
+            header = re.sub(r'\s+', ' ', text[i:brace].strip())
+            depth, j = 1, brace + 1
+            while j < n and depth > 0:
+                depth += {'{': 1, '}': -1}.get(text[j], 0)
+                j += 1
+            body = text[brace + 1:j - 1]
+            if header.startswith('@media'):
+                parse_block(body, header)
+            elif not header.startswith('@'):
+                decls = parse_decls(body)
+                for sel in header.split(','):
+                    s = re.sub(r'\s+', ' ', sel.strip())
+                    if s:
+                        rules.append((media, s, decls))
+            i = j
+
+    parse_block(css[pos:length], None)
+    return rules
+
+
+def test_phone_topbar_page_actions_cascade_prevents_overlap_at_large_text():
+    """Issue 313: the desktop .page-actions flex:1 1 auto rule must never override the phone (<=720px) flex:none rule;
+    phone top-bar controls stay non-shrinking at 44px, icon-only actions use safe flex-end, the title yields via
+    min-width:0, and narrow widths (<=300px, e.g. 195 CSS px at 200% zoom) wrap actions cleanly onto row 2
+    with single-line ellipsis truncation on row 1."""
+    raw = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    rules = _parse_css_rules(raw)
+
+    # Desktop base rule keeps flexible right-aligned actions; no later unconditional .page-actions rule resets flex
+    # after any @media(max-width:720px) rule for .page-actions.
+    unconditional_flex_indices = [
+        idx for idx, (media, sel, decls) in enumerate(rules)
+        if media is None and sel == '.page-actions' and 'flex' in decls
+    ]
+    phone_720_indices = [
+        idx for idx, (media, sel, decls) in enumerate(rules)
+        if media and 'max-width:720px' in media.replace(' ', '')
+        and sel in ('.page-actions', '.topbar .page-actions', '.topbar .page-actions:not(:empty):not(:has(>:not(.icon-button)))')
+        and 'flex' in decls
+    ]
+    assert unconditional_flex_indices, 'missing desktop base .page-actions flex rule'
+    assert phone_720_indices, 'missing phone <=720px .page-actions flex rule'
+    assert max(unconditional_flex_indices) < min(phone_720_indices), (
+        f'unconditional .page-actions flex rule at index {max(unconditional_flex_indices)} '
+        f'overrides phone rule at index {min(phone_720_indices)}'
+    )
+
+    # Effective phone (<=720px) cascade for icon-only .page-actions, .page-title, .mobile-menu, and direct .actions.
+    def effective_decls(target_selectors: set[str], allowed_media: set[str | None]) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for media, sel, decls in rules:
+            norm_media = media.replace(' ', '') if media else None
+            if norm_media in allowed_media and sel in target_selectors:
+                out.update(decls)
+        return out
+
+    phone_media = {None, '@media(max-width:720px)'}
+    icon_actions = effective_decls(
+        {'.page-actions', '.topbar .page-actions', '.topbar .page-actions:not(:empty)',
+         '.topbar .page-actions:not(:empty):not(:has(>:not(.icon-button)))'},
+        phone_media,
+    )
+    assert icon_actions.get('flex') == 'none', icon_actions
+    assert icon_actions.get('min-width') == 'auto', icon_actions
+    assert icon_actions.get('overflow') == 'visible', icon_actions
+    assert icon_actions.get('justify-content') == 'safe flex-end', icon_actions
+
+    # Worded phone page-actions still move onto row 2 at full width.
+    worded_actions = effective_decls({'.topbar .page-actions:has(>:not(.icon-button))'}, {'@media(max-width:720px)'})
+    assert worded_actions.get('order') == '10', worded_actions
+    assert worded_actions.get('flex') == '1 1 100%', worded_actions
+
+    # Menu button and direct topbar actions stay non-shrinking; title takes remaining space with min-width:0.
+    menu_decls = effective_decls({'.icon-button', '.mobile-menu', '.topbar .mobile-menu'}, phone_media)
+    assert menu_decls.get('flex') == 'none', menu_decls
+    direct_actions = effective_decls({'.topbar>.actions'}, {'@media(max-width:720px)'})
+    assert direct_actions.get('flex') == 'none', direct_actions
+    title_decls = effective_decls({'.page-title', '.topbar .page-title'}, phone_media)
+    assert title_decls.get('flex') == '1 1 0', title_decls
+    assert title_decls.get('min-width') == '0', title_decls
+    title_h1 = effective_decls({'.page-title h1'}, phone_media)
+    assert title_h1.get('overflow') == 'hidden', title_h1
+    assert title_h1.get('-webkit-line-clamp') == '2', title_h1
+    assert title_h1.get('min-width') == '0', title_h1
+
+    # Narrow phone width (<=300px, covering 195 CSS px): wrap row 2 and truncate row 1 title cleanly.
+    narrow_media = {'@media(max-width:300px)'}
+    narrow_topbar = effective_decls({'.topbar:not(.has-planner)'}, narrow_media)
+    assert narrow_topbar.get('flex-wrap') == 'wrap', narrow_topbar
+    narrow_title = effective_decls({'.topbar:not(.has-planner) .page-title'}, narrow_media)
+    assert narrow_title.get('min-width') == '0' and 'calc(100%' in narrow_title.get('flex', ''), narrow_title
+    narrow_h1 = effective_decls({'.topbar:not(.has-planner) .page-title h1'}, narrow_media)
+    assert narrow_h1.get('white-space') == 'nowrap', narrow_h1
+    assert narrow_h1.get('overflow') == 'hidden', narrow_h1
+    assert narrow_h1.get('text-overflow') == 'ellipsis', narrow_h1
+    narrow_icon_actions = effective_decls(
+        {'.topbar:not(.has-planner) .page-actions:not(:empty):not(:has(>:not(.icon-button)))'},
+        narrow_media,
+    )
+    assert narrow_icon_actions.get('margin-left') == 'auto', narrow_icon_actions

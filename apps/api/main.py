@@ -788,8 +788,19 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, "account-link-address", [peer_key(request)], 1000, 900, "Too many attempts; wait a few minutes and try again")
         enforce(engine, "account-link-use", [digest(token)], 10, 900, "Too many attempts; wait a few minutes and try again")
         from .services import accounts
-        return liveness_write(engine, lambda db: accounts.accept_link(db, token, data.password, settings, request.state.correlation_id),
-                              context={"route": "auth.account_link"})
+        from .auth import hash_within_password_budget
+        with transaction(engine) as db:
+            accounts.check_link_password(db, token, data.password, settings)
+        # Hash outside the account lock (issue 3213): role grants and disables queue on that lock.
+        password_hash = hash_within_password_budget(data.password)
+        outcome = {}
+
+        def operation(db):
+            outcome.update(accounts.accept_link(db, token, data.password, settings, request.state.correlation_id,
+                                                password_hash=password_hash))
+
+        liveness_write(engine, operation, context={"route": "auth.account_link"})
+        return outcome
 
     @app.post("/api/account/password")
     def change_password(data: s.PasswordChange, request: Request):
@@ -2319,10 +2330,12 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.conditional_reads import conditional_response
             from .services.workspace_reads import workspace_list_etag
             archived_only = archived_only or archived
+            max_days = settings.workspace_read_max_days
             representation = [limit, offset, start, end, current_only, archived, include_archived, archived_only, q,
-                              copy_starts_on, context_before, search_options.model_dump(mode="json") if search_options else None]
+                              copy_starts_on, context_before, search_options.model_dump(mode="json") if search_options else None,
+                              max_days]
             db.info['_request_parents'] = {}
-            tag = workspace_list_etag(db, actor, representation)
+            tag, today = workspace_list_etag(db, actor, representation)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
@@ -2341,9 +2354,8 @@ def create_app(settings: Settings | None = None, engine=None):
             # Keep the first page useful when a department retains years of rotas: current and
             # upcoming periods sort ahead of historical/far-future rows, while explicit filters
             # still expose the complete bounded history through offset/limit.
-            today = m.now().date()
-            near_until = today + timedelta(days=settings.workspace_read_max_days)
-            near_since = today - timedelta(days=settings.workspace_read_max_days)
+            near_until = today + timedelta(days=max_days)
+            near_since = today - timedelta(days=max_days)
             query = select(m.Workspace).options(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)).where(
                 m.Workspace.department_id == actor.department_id)
             if archived_only:
@@ -2354,7 +2366,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 query = query.where(~m.Workspace.id.in_(select(m.PublicationChangeList.workspace_id)))
             if search_options is not None:
                 from .services.search import predicate
-                query = query.where(predicate(db, actor, 'workspaces', q, search_options))
+                query = query.where(predicate(db, actor, 'workspaces', q, search_options, as_of=today))
             elif q.strip():
                 term = q.strip()
                 escape = lambda value: value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -2387,12 +2399,12 @@ def create_app(settings: Settings | None = None, engine=None):
                 m.AuditEvent.department_id == actor.department_id, m.AuditEvent.target_id.in_([r.id for r in rows]),
                 m.AuditEvent.action.in_({'workspace.submit', 'workspace.publish'})))) if rows else set()
             # Only submitted and approved rotas need an authoritative answer on a cold read.
-            from .snapshots import cheap_fingerprints
+            from .snapshots import collection_fresh_checks
             from .services.workspace_reads import stored_checks
             checks = stored_checks(db, rows)
-            visible = [r for r in rows if r.ends_on > near_since and r.starts_on < near_until]
-            current_inputs = cheap_fingerprints(db, visible, checks=checks)
-            _, outdated = reviews.read_input_status(db, rows, checks=checks)
+            review_inputs, outdated = reviews.read_input_status(db, rows, checks=checks)
+            visible = [r for r in rows if r.id in review_inputs or (r.ends_on > near_since and r.starts_on < near_until)]
+            fresh = collection_fresh_checks(db, visible, checks, review_inputs=review_inputs)
             # Competing rotas for the same days, and published rotas overlapped without a decision (schedule.flags).
             overlap = schedule.flags(db, actor.department_id, rows)
             publications = {wid: pid for wid, pid in db.execute(select(m.Publication.workspace_id, m.Publication.id).where(
@@ -2400,8 +2412,13 @@ def create_app(settings: Settings | None = None, engine=None):
             draft_ids = [r.id for r in rows if r.status == 'draft']
             from .services.planning import delete_draft_refused_clause
             delete_refused_ids = set(db.scalars(select(m.Workspace.id).where(
+                m.Workspace.department_id == actor.department_id,
                 m.Workspace.id.in_(draft_ids),
-                delete_draft_refused_clause(m.Workspace.id)))) if draft_ids else set()
+                delete_draft_refused_clause(
+                    m.Workspace.id,
+                    archived=m.Workspace.archived_at.is_not(None),
+                    department_id=m.Workspace.department_id,
+                )))) if draft_ids else set()
             forks = {row.workspace_id: row for row in db.scalars(select(m.WorkspaceForkBase).options(load_only(
                 m.WorkspaceForkBase.id, m.WorkspaceForkBase.workspace_id, m.WorkspaceForkBase.source_workspace_id,
                 m.WorkspaceForkBase.source_revision, m.WorkspaceForkBase.source_content_revision)).where(
@@ -2427,7 +2444,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                                                                                       forks[r.id].source_revision)
                                                                                      - forks[r.id].source_revision)}}
                                        if r.id in forks else {}),
-                                    "health": {**checks[r.id]['health'], 'fresh': bool(checks[r.id]['checked'] and checks[r.id]['fingerprint'] == current_inputs.get(r.id))}, "outdated": r.id in outdated,
+                                    "health": {**checks[r.id]['health'], 'fresh': r.id in fresh}, "outdated": r.id in outdated,
                                     "publication_id": publications.get(r.id), "overlap": overlap.get(r.id),
                                     "suggested_name": suggested_rota_name(r.starts_on, r.ends_on),
                                     "coverage_gaps": [g for g in gaps if r.id in (g['before_workspace_id'], g['after_workspace_id'])]}
@@ -2642,7 +2659,8 @@ def create_app(settings: Settings | None = None, engine=None):
             shift = next((s for s in data["shifts"] if s["id"] == shift_id), None)
             require(shift is not None, "NOT_FOUND", "Session not found in this rota", 404)
             validation = workspace.validation or {}
-            fresh = bool(validation) and validation.get("fingerprint") == data["fingerprint"]
+            from .services.rota_summary import saved_check_fresh
+            fresh = saved_check_fresh(db, workspace, data["fingerprint"])
             # A Balance goal's findings are per person over the period (no session): they count on each of that person's sessions.
             findings = [f for f in validation.get("findings", []) if f.get("rule_id") and (
                 f.get("shift_id") == shift_id or not f.get("shift_id") and f.get("code") in GOAL_FINDINGS)]
@@ -2685,7 +2703,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     if any(r["id"] == policy["id"] and (r["own_line"] or {}).get("id") == line for r in rows) or not applies(policy, person_id, start, end):
                         continue
                     hits = [f for f in findings if f["rule_id"] == policy["id"] and f.get("person_id") in (person_id, None)]
-                    status = ("broken" if any(f["severity"] == "error" for f in hits) else "warning" if hits
+                    status = ("unchecked" if workspace.base_publication_id and not fresh else
+                              "broken" if any(f["severity"] == "error" for f in hits) else "warning" if hits
                               else "passes" if fresh else "unchecked")
                     rows.append(row(policy, person_id, start, end, status, hits))
                 # Rules that would apply here but another rule replaces for this person.
@@ -2757,13 +2776,12 @@ def create_app(settings: Settings | None = None, engine=None):
                 return cached
             db.refresh(workspace, attribute_names=("validation",))
             validation = normalized_check(workspace.validation) or {}
-            # A stored check is compared with its dirty hint only.  Rebuilding a full
-            # scheduling snapshot just to label a cached map as fresh made the first
-            # rules read pay the whole rota cost before the map cache could help.
-            # The currency test reads only the stored check's scope and input manifest, as approval replies pass it;
-            # projecting the check first rebuilt its whole Fix list summary on every map read (issue 1227).
+            # The map omits scheduling inputs. Label it from a proven hint or the
+            # full warmed fingerprint without building a second snapshot or Fix list.
             from .snapshots import cheap_fingerprints
-            current = (cheap_fingerprints(db, [workspace], checks={workspace.id: workspace.validation}).get(workspace.id)
+            from .services.rota_summary import saved_check_fresh
+            checks = {workspace.id: workspace.validation}
+            current = (cheap_fingerprints(db, [workspace], checks=checks, stored_ids={workspace.id}).get(workspace.id)
                        if validation else None)
             began = time.perf_counter()
             adjusted = [r["policy_id"] for r in workspace.rule_adjustments or []]
@@ -2778,7 +2796,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 return rule_map(data, originals, masks=rule_masks(db, workspace))
             # One body per rota content for every planner who can open it; the viewer's names, proposals and
             # check status are added below on copies, so the shared value is never changed.
-            shared = cached_projection(db, [workspace.id], 'rule_map', {workspace.id: rule_map_content_stamp(db, workspace)},
+            stamps = {workspace.id: rule_map_content_stamp(db, actor, workspace)}
+            shared = cached_projection(db, [workspace.id], 'rule_map', stamps,
                                        build_map, audience=CANONICAL_AUDIENCE)[workspace.id]
             result = {**shared, 'markers': [dict(marker) for marker in shared['markers']],
                       'rules': [{**rule, 'adjusted': rule['adjusted'] and dict(rule['adjusted'])} for rule in shared['rules']]}
@@ -2786,7 +2805,7 @@ def create_app(settings: Settings | None = None, engine=None):
             # this avoids loading the full snapshot altogether.
             data = prepared.get('data') or {'workspace': {'starts_on': workspace.starts_on},
                                             'organisation': {'timezone': db.get(m.Organisation, actor.organisation_id).timezone}}
-            fresh = bool(validation) and validation.get("fingerprint") == current
+            fresh = saved_check_fresh(db, workspace, current)
             aliases = {source_id: rule['id'] for rule in result['rules']
                        for source_id in rule.pop('_display_source_ids', [])}
             findings = [{**finding, 'rule_id': aliases.get(finding.get('rule_id'), finding.get('rule_id'))}
@@ -3531,6 +3550,12 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return scheduling_facts.read_person_facts(db, actor_for(request, db), person_id, on=day)
 
+    @app.get("/api/scheduling-facts/{fact_id}")
+    def get_scheduling_fact(fact_id: s.ID, request: Request):
+        from .services import scheduling_facts
+        with transaction(engine) as db:
+            return scheduling_facts.read_fact(db, actor_for(request, db), fact_id)
+
     @app.get('/api/timeline', response_model=s.TimelineResponse, response_model_exclude_unset=True)
     def timeline(request: Request, start: s.date, end: s.date,
                  person_ids: list[s.ID] | None = Query(None, max_length=200),
@@ -3872,8 +3897,14 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/jobs")
     def jobs_list(request: Request, response: Response, workspace_id: str | None = None, status: str | None = None,
-                  limit: int = Query(100, ge=1, le=100), offset: int = Query(0, ge=0, le=1_000_000)):
-        with transaction(engine) as db:
+                  limit: int = Query(100, ge=1, le=100), offset: int = Query(0, ge=0, le=1_000_000),
+                  undo_revision: int | None = Query(None, ge=1)):
+        # The toolbar's target and the draft revision must come from one snapshot.
+        postgres = engine.dialect.name == 'postgresql'
+        reader = engine.execution_options(isolation_level='REPEATABLE READ') if undo_revision is not None and postgres else engine
+        with transaction(reader) as db:
+            if undo_revision is not None and not postgres:
+                db.execute(text('BEGIN'))
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "operator", "approver")
             from packages.domain.worker_contract import JOB_STATES
@@ -3905,6 +3936,19 @@ def create_app(settings: Settings | None = None, engine=None):
                                 (department.revision, organisation.revision, organisation.input_revision,
                                  organisation.availability_revision, settings.generation_engine, build()["release"],
                                  job_stamp(db, department_id=actor.department_id)))
+            toolbar = {}
+            if undo_revision is not None:
+                from .services.workspace_access import require_edit
+                require_role(actor, 'coordinator')
+                require_permission(actor, 'planning.read')
+                require(workspace is not None, 'SCHEMA_INVALID', 'Choose a draft for Undo', 422)
+                require_edit(db, actor, workspace)
+                if workspace.revision == undo_revision and workspace.status == 'draft' and workspace.archived_at is None:
+                    undo, _ = edit_availability(db, actor, workspace)
+                    toolbar = {'workspace': {'id': workspace.id, 'revision': workspace.revision,
+                                             'content_revision': workspace.content_revision, **undo}}
+                # A name or its visibility can change independently of the jobs and draft.
+                tag = revision_etag('jobs-list-undo', tag, undo_revision, toolbar)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
@@ -3930,7 +3974,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                'planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context',
                                'proof_scope', 'completion', 'continuation', 'sequence_bound'}
             from .workspace_baselines import workspace_generation_defaults
-            return {**({"generation_defaults": workspace_generation_defaults(db, workspace, department)}
+            return {**toolbar, **({"generation_defaults": workspace_generation_defaults(db, workspace, department)}
                        if workspace else {}),
                     "jobs": [{**job_record(row, include_result=False, include_progress_solution=False,
                                              input_snapshot={key: value for key, value in projection['input_snapshot'].items()
@@ -4494,12 +4538,18 @@ def create_app(settings: Settings | None = None, engine=None):
     def audit_query(db, actor, f):
         from datetime import datetime, time as clock, timedelta, timezone
         from zoneinfo import ZoneInfo
+        from sqlalchemy.orm import aliased
         from .services import audit_log
         zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
         e = m.AuditEvent
-        display_name = audit_log.actor_display_name(e)
+        actor_person = aliased(m.Person)
+        display_name = audit_log.actor_display_name(e, actor_person).label("actor_display_name")
+        actor_pid = audit_log.actor_person_id(e, actor_person).label("actor_person_id")
         person_acted = audit_log.system_role_grant_source(e).is_(None)
-        query = (select(e, display_name).outerjoin(m.Identity, m.Identity.id == e.actor_id)
+        query = (select(e, display_name, actor_pid).outerjoin(m.Identity, m.Identity.id == e.actor_id)
+                 .outerjoin(actor_person, and_(
+                     actor_person.id == m.Identity.person_id,
+                     department_person(actor.organisation_id, actor.department_id, person=actor_person)))
                  .where(e.department_id == actor.department_id).order_by(e.created_at.desc(), e.seq.desc()))
         query = query.where(audit_log.read_scope(actor))
         if f["person_id"]:
@@ -4566,24 +4616,32 @@ def create_app(settings: Settings | None = None, engine=None):
                 instant = aware(before_at).astimezone(timezone.utc)
                 query = query.where(audit_log._older(query, instant, before_id))
             if fold:
-                page = audit_log.folded(db, query, zone, limit, cursor, reason=reason)
+                page = audit_log.folded(db, query, zone, limit, cursor, reason=reason, actor=actor)
             else:
                 events = list(db.execute(query.add_columns(reason).offset(offset).limit(limit + 1)))
                 last = events[limit - 1][0] if len(events) > limit else None
                 page = {"events": [{**record(e), "reason": visible_reason, "kind": e.action.split('.', 1)[0],
-                                    "actor_display_name": display_name} for e, display_name, visible_reason in events[:limit]], "has_more": len(events) > limit,
+                                    "actor_display_name": display_name, "actor_person_id": actor_pid}
+                                   for e, display_name, actor_pid, visible_reason in events[:limit]], "has_more": len(events) > limit,
                         "next_cursor": {"before_at": json_value(last.created_at), "before_id": last.id} if last and ordered else None}
             # Probe the actor index once per identity instead of grouping years of event history.
-            actors = list(db.execute(select(m.Identity.id, m.Identity.display_name).where(
-                m.Identity.issuer != SWAP_AUTOMATION_ISSUER, select(m.AuditEvent.id).where(
-                    m.AuditEvent.department_id == actor.department_id,
-                    audit_log.system_role_grant_source(m.AuditEvent).is_(None),
-                    m.AuditEvent.actor_id == m.Identity.id, audit_log.authentication_read_scope(actor)).exists())
-                .order_by(m.Identity.display_name, m.Identity.id).limit(2001))) if people else []
+            from sqlalchemy.orm import aliased
+            actor_person = aliased(m.Person)
+            actor_name = func.coalesce(actor_person.display_name, m.Identity.display_name)
+            actors = list(db.execute(select(m.Identity.id, actor_name, actor_person.id)
+                .outerjoin(actor_person, and_(
+                    actor_person.id == m.Identity.person_id,
+                    department_person(actor.organisation_id, actor.department_id, person=actor_person)))
+                .where(
+                    m.Identity.issuer != SWAP_AUTOMATION_ISSUER, select(m.AuditEvent.id).where(
+                        m.AuditEvent.department_id == actor.department_id,
+                        audit_log.system_role_grant_source(m.AuditEvent).is_(None),
+                        m.AuditEvent.actor_id == m.Identity.id, audit_log.authentication_read_scope(actor)).exists())
+                .order_by(actor_name, m.Identity.id).limit(2001))) if people else []
             audit_log.mask_balance_details(db, actor, page['events'])
             return {**page, "events": audit_log.subjects(db, actor.department_id, page['events']),
                     "offset": offset, "limit": limit,
-                    "people": [{"id": i, "display_name": n} for i, n in actors[:2000]],
+                    "people": [{"id": i, "display_name": n, "person_id": pid} for i, n, pid in actors[:2000]],
                     "people_has_more": len(actors) > 2000, "person_id": f["person_id"], "target_id": f['target_id']}
 
     @app.get("/api/audit.csv")
@@ -4617,11 +4675,11 @@ def create_app(settings: Settings | None = None, engine=None):
                     query, zone, reason = audit_query(db, actor, f)
                     batch = list(db.execute(query.add_columns(reason).offset(offset).limit(min(1000, cap - offset))))
                     # what_changed is the on-screen sentence (packages/contracts/audit.py), subjects resolved per batch.
-                    for (e, name, visible_reason), event in zip(batch, subjects(db, actor.department_id, [
+                    for (e, name, _actor_pid, visible_reason), event in zip(batch, subjects(db, actor.department_id, [
                             {'id': e.id, 'actor_id': e.actor_id, 'kind': e.action.split('.', 1)[0],
                              'action': e.action, 'detail': e.detail, 'target_id': e.target_id}
-                            for e, _, _ in batch])):
-                        writer.writerow([safe_cell(v) for v in ((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), name or e.actor_id,
+                            for e, _, _, _ in batch])):
+                        writer.writerow([safe_cell(v) for v in ((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), name or "Account not available",
                                          e.action, event['summary'], visible_reason, "yes" if (e.detail or {}).get("self_approved") else "no", e.correlation_id)])
                 # Release the snapshot before yielding so a slow client cannot
                 # leave an idle-in-transaction connection holding locks.

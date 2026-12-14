@@ -5,7 +5,7 @@ import {readFailed,holdsLists,alive} from './dom.js';  // a failed read: refused
 import {get,command,newest,sessionChanged,sessionKey,ApiError} from './api.js';
 import {MEASURES} from './fairness.js';
 import type {CalendarResponse,PersonRotations,PersonAccounts,PersonAuthActivity,PersonAvailability,PersonFairness,PersonFairnessBucket,PersonScore,PersonScoreRota,PersonSession,PersonSessions,PersonWorkload} from './generated.js';
-import {skeleton,observeSize} from './loading.js';
+import {skeleton} from './loading.js';
 import {dateRange,dateValue,lastIncludedDate} from './date_picker.js';
 import {addDays} from './planner_logic.js';
 import {dataTable} from './table_view.js';
@@ -17,6 +17,7 @@ import {personFacts} from './person_facts.js';
 import {whereWhen} from './rule_view.js';
 import {prorated} from './findings.js';
 import {personTimelineTab} from './person_timeline.js';
+import {sessionPlace} from './schedule_item.js';
 import type {Row,Catalogues} from './types.js';
 
 export type PersonPanel=[string,string,()=>Node];
@@ -112,18 +113,13 @@ const SECTION_ICON:Record<string,IconName>={schedule:'calendar',workload:'scale'
 export const personSections=(ctx:Context,p:Row,rules:boolean):[key:string,name:string,icon:IconName][]=>
   personProfilePanels(ctx,p,{contact:()=>el('div'),records:()=>[],rules:rules?()=>el('div'):undefined,feed:()=>el('div')})
     .filter(([key])=>key!=='overview').map(([key,label])=>[key,FULL[key]||label,SECTION_ICON[key]||'menu']);
-/** The hub's tab row: short labels fit one row at the panel's width; where it still scrolls (a phone), the edges fade
- *  on the side with more, and the open tab is brought into view. */
+/** The hub's tab row: short labels fit one row at the panel's width; where it still scrolls (a phone), the shared
+ *  tab strip fades the side with more and keeps the open tab in view. */
 export function personTabs(label:string,list:PersonPanel[],shown:string,select:(key:string)=>void):HTMLElement{
-  let row:HTMLElement|null=null;
-  const reveal=(key:string)=>requestAnimationFrame(()=>{const t=row?.querySelector<HTMLElement>(`[id$="-${key}-tab"]`);if(!row||!t)return;
-    const l=t.offsetLeft-row.offsetLeft,r=l+t.offsetWidth;if(l<row.scrollLeft)row.scrollLeft=l;else if(r>row.scrollLeft+row.clientWidth)row.scrollLeft=r-row.clientWidth;});
-  const box=tabs(label,list,shown,k=>{select(k);reveal(k);});
-  row=box.querySelector<HTMLElement>('[role=tablist]')!;
+  const box=tabs(label,list,shown,select);
+  const row=box.querySelector<HTMLElement>('[role=tablist]')!;
   for(const [key,name] of Object.entries(FULL)){const t=row.querySelector<HTMLElement>(`[id$="-${key}-tab"]`);if(t){t.setAttribute('aria-label',name);t.dataset.tip=name;}}
-  const fade=()=>{row!.classList.toggle('fade-start',row!.scrollLeft>1);row!.classList.toggle('fade-end',row!.scrollLeft+row!.clientWidth<row!.scrollWidth-1);};
-  row.addEventListener('scroll',fade,{passive:true});observeSize(row,fade);
-  reveal(shown);return box;
+  return box;
 }
 
 const num=(n:number|null|undefined,d=1)=>n==null?'—':String(Math.round(n*10**d)/10**d);
@@ -369,7 +365,7 @@ function personWork(ctx:Context,p:Row,calendar:boolean):HTMLElement{
       if(data){
         // Rotations are listed once, from their own records below (with cohort, mentor and availability).
         const events=data.events.filter(r=>r.person_id===p.id&&r.kind!=='rotation');
-        const where=(r:CalendarEntry)=>r.kind==='duty'?[...(r.services||[]).map(s=>s.name),r.location_name].filter(Boolean).join(' · '):'';
+        const where=(r:CalendarEntry)=>r.kind==='duty'?sessionPlace((r.services||[]).map(s=>s.name),r.location_name):'';
         const pairs=(r:CalendarEntry)=>r.kind==='duty'?[...(r.supervisor_person_id?[[r.supervisor_person_id,'with']]:[]),...(r.trainee_ids||[]).map(id=>[id,'supervising'])]:[];
         const reason=(r:CalendarEntry)=>r.kind==='availability'?r.note:null;
         if(events.length)sections.push(el('section',{class:'ph-section'},el('h3',{},'Duties and time away'),dataTable<CalendarEntry>({id:'person-work',noun:['record','records'],rows:events,rowId:r=>r.kind+':'+r.id,toolbar:false,

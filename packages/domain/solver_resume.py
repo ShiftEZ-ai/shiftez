@@ -23,7 +23,7 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
     '_current_safety_scope', '_current_safety_scope_inputs', '_skip_safety_scope', '_safety_person_tags',
     '_scoped_cover_key',
     '_count_scope', '_draft_type_safety', '_quota_full_window', '_protected_interval',
-    '_draft_exclusions', '_duty_capabilities', '_duty_categories',
+    '_draft_exclusions', '_duty_capabilities', '_duty_categories', '_fact_person_id', '_fact_source',
     '_lead_count_sources', '_lead_source', '_live_validity_changes', '_live_zero', '_live_zero_line_ids',
     '_live_mandatory_recheck',
     '_legacy_shadow_rows', '_legacy_own_lines',

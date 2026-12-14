@@ -21,7 +21,9 @@ import {lastIncludedDate} from './date_picker.js';
  *  lines, who and since) to the fields this client reads: one place, and a renamed server field fails the build here. */
 export type FixLevel=FixListCause['level'];
 export type FixActionKind=FixListCause['action']['kind'];
-export interface FixRuleLine{rule_id:string;line_id?:string|null;line:number|null;slot?:string|number|null;href?:string|null}
+export interface FixRuleLine{rule_id:string;line_id?:string|null;line:number|null;slot?:string|number|null;href?:string|null;
+  source_kind?:'policy'|'fact';policy_revision?:number|null;comparison?:string|null;catalogue_id?:string|null;
+  adjustable?:boolean|null;exception_allowed?:boolean|null;name?:string|null;person_id?:string|null}
 /** `prefills`: the exact canonical fix hints behind an add_sessions / open_eligibility action (clinic, duty, place,
  *  days, dates, person), each an alternative; dates already clipped to the draft. */
 export interface FixScope{person_ids?:string[];shift_ids?:string[];starts_on?:string|null;ends_on?:string|null;keep_existing?:boolean;classification?:string;rule_lines?:FixRuleLine[];prefills?:FindingFixPrefill[]}
@@ -67,7 +69,9 @@ const rowFacts=(l:FixListLean):FixList=>({...l,summary:l.summary as FixSummary,r
     // Every finding key, the per-session ones included once (session_findings), however the lean view sends them.
     finding_keys:[...new Set([...c.finding_keys||[],...Object.values(c.session_findings||{})])],
     // Its first rule and binding line (line_id, slot: tests/test_fix_list_row_facts.py), the rest with the detail.
-    rule_lines:c.rule_id?[{rule_id:c.rule_id,line:null,line_id:(c as {line_id?:string}).line_id,slot:(c as {slot?:string|number}).slot}]:[],
+    rule_lines:c.rule_id?[{rule_id:c.rule_id,line:c.line??null,line_id:c.line_id??null,slot:c.slot??null,
+      source_kind:c.source_kind??undefined,policy_revision:c.policy_revision??null,comparison:c.comparison??null,
+      catalogue_id:c.catalogue_id??null,adjustable:c.adjustable??null,exception_allowed:c.exception_allowed??null}]:[],
     action:leanAction(c,c.action),fixes:(c.fixes||[]).map(f=>leanAction(c,f))}) as unknown as FixCause)});
 /** One cause's detail (its evidence, rule lines, who), read once per [rota, revision, fingerprint, cause] through api.ts
  *  keptRead: a second Show evidence, or the row drawn again, reads nothing. */
@@ -209,8 +213,15 @@ function evidence(c:FixCause,h:FixHooks,own?:HTMLElement|null):HTMLElement|null{
   if(h.show&&h.shows?.(c))parts.push(el('p',{},button('Show on schedule',()=>h.show!(c,h.all||[c]),'link-button')));
   // With Assign as the row's fix, the cause's own action (a scoped run, the rule) is one of its other fixes here.
   const more=h.act?[...(own?[own]:[]),...h.fixes?.(c)||[]]:[];if(more.length)parts.push(el('div',{class:'actions fix-more-actions'},...more));
+  const blockedAdjust=(c.fixes||[]).find(f=>f.kind==='adjust_rota'&&f.available===false&&f.unavailable_reason);
+  if(blockedAdjust?.unavailable_reason)parts.push(el('p',{class:'muted'},blockedAdjust.unavailable_reason));
   const lines=c.rule_lines||[];
-  if(lines.length)parts.push(el('p',{},...lines.flatMap((l,i)=>{const label=`${h.ruleName?.(l.rule_id)||'Rule'}${l.line!=null?` · line ${l.line+1}`:''}`;
+  const slotText=(l:FixRuleLine)=>{const raw=String(l.slot||l.comparison||'').toLowerCase();
+    return raw==='min'||raw==='minimum'?'Minimum':raw==='max'||raw==='maximum'?'Maximum':raw==='target'?'Target':raw?raw.replaceAll('_',' '):'';};
+  if(lines.length)parts.push(el('p',{},...lines.flatMap((l,i)=>{const name=l.name||h.ruleName?.(l.rule_id)||'Rule';
+    const slot=slotText(l);
+    const meta=l.source_kind==='fact'?'Person fact':l.policy_revision!=null?`rev ${l.policy_revision}`:'';
+    const label=[name,l.line!=null?`line ${l.line+1}`:'',slot,meta].filter(Boolean).join(' · ');
     return [...(i?[' · ']:[]),h.openLine?button(label,()=>h.openLine!(l),'link-button'):el('span',{},label)];})));
   return parts.length?el('div',{class:'fix-detail'},...parts):null;
 }

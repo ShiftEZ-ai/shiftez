@@ -2547,7 +2547,14 @@ export type FixListLeanCause = {
   "person_ids": Array<string>;
   "rule_id"?: string | null;
   "line_id"?: string | null;
+  "line"?: number | null;
   "slot"?: string | null;
+  "source_kind"?: "policy" | "fact" | null;
+  "policy_revision"?: number | null;
+  "comparison"?: string | null;
+  "catalogue_id"?: string | null;
+  "adjustable"?: boolean | null;
+  "exception_allowed"?: boolean | null;
   "acknowledgement"?: Record<string, unknown> | null;
   "attribution"?: FixListLeanAttribution | null;
 };
@@ -5370,6 +5377,9 @@ export type RuleAdjustmentInput = {
   "person_id"?: string | null;
   "starts_on"?: string | null;
   "ends_on"?: string | null;
+  "expected_policy_revision"?: number | null;
+  "finding_key"?: string | null;
+  "evidence_hash"?: string | null;
   "reason": string;
 };
 
@@ -6442,6 +6452,8 @@ export type SolverConflictDecision = {
   "kind": "open_rule" | "review_eligibility" | "propose_cap_change" | "person_exception" | "leave_open";
   "rule_id"?: string | null;
   "person_id"?: string | null;
+  "source_kind"?: "policy" | "fact" | null;
+  "policy_revision"?: number | null;
   "line_id"?: string | null;
   "line"?: number | null;
   "slot"?: string | null;
@@ -6500,6 +6512,7 @@ export type SolverConflictRequirement = {
   "name": string;
   "rule_id"?: string | null;
   "revision"?: number | null;
+  "source_kind"?: "policy" | "fact" | null;
   "line_id"?: string | null;
   "line"?: number | null;
   "slot"?: string | null;

@@ -241,11 +241,16 @@ def assert_unresolved_eligible_proration(data, quota, pid):
     assert checked['quota_report']['rows'] == []
     [finding] = [f for f in checked['findings'] if f['code'] == 'QUOTA_PRORATION_UNRESOLVED']
     assert (finding['rule_id'], finding['person_id']) == (quota['id'], pid)
-    assert finding['message'] == 'No eligible duty days are loaded in the planned part of this workload window'
+    assert finding['message'].startswith('No eligible duty days are loaded in the planned part of this workload window')
+    assert finding['start'] and finding['end']
+    assert finding['detail']['reason'] in {'missing_schedule_data', 'unprojected_duty_type', 'no_eligible_days_in_slice'}
     result = generate(data, 5, feasibility_only=True)
     assert result['status'] == 'invalid_inputs', result
     [issue] = [item for item in result['issues'] if item['code'] == finding['code']]
-    assert (issue['message'], issue['rule'], issue['person']) == (finding['message'], quota['id'], pid)
+    assert (issue['message'], issue['rule_id'], issue['person_id']) == (finding['message'], quota['id'], pid)
+    assert (issue['rule'], issue['person']) == (quota['id'], pid)
+    assert issue['start'] == finding['start'] and issue['end'] == finding['end']
+    assert issue['detail']['reason'] == finding['detail']['reason']
 
 
 def test_eligible_basis_is_unresolved_without_eligible_days_in_a_partly_planned_window(working_data):

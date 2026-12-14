@@ -228,7 +228,9 @@ jobs:
             --label "$CI_POSTGRES_LABEL" \
             --env POSTGRES_DB --env POSTGRES_USER --env POSTGRES_PASSWORD \
             --tmpfs /var/lib/postgresql/data --publish 127.0.0.1::5432/tcp \
-            "$CI_POSTGRES_IMAGE")
+            "$CI_POSTGRES_IMAGE" \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+            -c random_page_cost=1.1 -c checkpoint_timeout=1h -c max_wal_size=1GB)
           rm "$state/create-in-flight"
           binding=$(docker port "$container" 5432/tcp)
           [[ "$binding" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
@@ -510,6 +512,7 @@ jobs:
                     raise SystemExit('Postgres requires max_connections >= 100')
                 if not db.execute('SELECT rolcreatedb OR rolsuper FROM pg_roles WHERE rolname = current_user').fetchone()[0]:
                     raise SystemExit('Postgres must allow disposable worker databases')
+                evidence['postgres_fsync'] = db.execute('SHOW fsync').fetchone()[0]
             evidence['postgres_connect_seconds'] = time.monotonic() - started
             evidence['postgres_max_connections'] = int(connections)
         else:
@@ -546,6 +549,7 @@ jobs:
                     raise SystemExit('Postgres requires max_connections >= 100')
                 if not db.execute('SELECT rolcreatedb OR rolsuper FROM pg_roles WHERE rolname = current_user').fetchone()[0]:
                     raise SystemExit('Postgres must allow disposable worker databases')
+                evidence['postgres_fsync'] = db.execute('SHOW fsync').fetchone()[0]
             evidence['postgres_connect_seconds'] = time.monotonic() - started
             evidence['postgres_max_connections'] = int(connections)
         else:

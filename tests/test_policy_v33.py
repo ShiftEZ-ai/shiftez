@@ -147,6 +147,7 @@ class V33Tests(unittest.TestCase):
         self.assertEqual(wheel_save['with'], wheel_restore['with'])
         self.assertEqual(caches['ci.yml', 'browser-bundle', 'restore', 'public-ci-']['with'], wheel_restore['with'])
         self.assertEqual(wheel_restore['if'], "steps.affected-scope.outputs.scope == ''"
+                         " && steps.release-reuse.outputs.run == ''"
                          " && !(github.event_name == 'pull_request'"
                          " && github.event.pull_request.base.ref == github.event.repository.default_branch"
                          " && steps.plan.outputs.browser_count == '0'"
@@ -196,12 +197,13 @@ class V33Tests(unittest.TestCase):
         self.assertLess(browser_inputs.index(upload), browser_inputs.index(chromium_save))
         ordinary = "always() && !cancelled() && needs.checks.result == 'success'"
         no_scope = " && needs.checks.outputs.quota_scope == ''"
+        no_reuse = " && needs.checks.outputs.release_reuse_run == ''"
         self.assertEqual(doc['jobs']['static']['if'], ordinary + no_scope)
-        shard_job = ordinary + no_scope
+        shard_job = ordinary + no_scope + no_reuse
         self.assertEqual(doc['jobs']['unit']['if'], shard_job
                          + " && (needs.checks.outputs.pr_unit_only != 'true' || needs.checks.outputs.unit_count != '1')"
                          + " && needs.checks.outputs.unit_count != '0'")
-        self.assertEqual(doc['jobs']['browser']['if'], ordinary + " && needs.browser-bundle.result == 'success'" + no_scope
+        self.assertEqual(doc['jobs']['browser']['if'], ordinary + " && needs.browser-bundle.result == 'success'" + no_scope + no_reuse
                          + " && needs.checks.outputs.pr_unit_only != 'true' && needs.checks.outputs.browser_count != '0'"
                          + " && (!inputs.browser_sweep || github.run_attempt == 1)")
         self.assertEqual(doc['jobs']['ci-gate']['if'], "always()")

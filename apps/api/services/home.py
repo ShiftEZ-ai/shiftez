@@ -30,7 +30,7 @@ from packages.domain.input_manifest import digest
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 18
+_HOME_PROJECTION_VERSION = 19
 
 
 def _pending_acknowledgements(actor, today):
@@ -342,18 +342,23 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         self_actions = my_actions(db, actor)
         others = (Po.status == "proposed", *(() if 'rule.activate' in self_actions else (Po.created_by.not_in(my_ids),)))
         proposed = count(Po, *others)
-        proposal = db.execute(select(Po.id, Po.name, Po.created_by).where(
-            Po.department_id == dept, *others).order_by(Po.created_at, Po.seq).limit(1)).first() if proposed else None
-        proposal_ref = {}
-        if proposal:
+        proposals = list(db.execute(select(Po.id, Po.name, Po.created_by, Po.definition).where(
+            Po.department_id == dept, *others).order_by(Po.created_at, Po.seq).limit(50)).all()) if proposed else []
+        sampled = proposals[:3]
+        proposal_refs = {}
+        if sampled:
             from .people import visible_identity_references
-            proposal_ref = visible_identity_references(db, actor, [proposal.created_by], include_unaffiliated=True).get(
-                proposal.created_by, {})
+            proposal_refs = visible_identity_references(
+                db, actor, [row.created_by for row in sampled], include_unaffiliated=True)
+        combined_reach, sample_reaches = _proposed_rules_reach(db, actor, proposals, sample_limit=len(sampled)) if proposals else ("", [])
         add(65, "rules", proposed, sample=[{
-            "name": proposal.name, "by": proposal_ref.get("display_name"),
-            **({"by_person_id": proposal_ref["person_id"]} if proposal_ref.get("person_id") else {}),
-        }] if proposal else [],
-            link_target="#rules?source=" + proposal.id if proposal else None)
+            "name": row.name, "by": (proposal_refs.get(row.created_by) or {}).get("display_name"),
+            **({"by_person_id": pid}
+               if (pid := (proposal_refs.get(row.created_by) or {}).get("person_id")) else {}),
+        } for row in sampled],
+            reach=combined_reach,
+            sample_reaches=sample_reaches,
+            link_target=("#rules?source=" + proposals[0].id if proposed == 1 else "#rules?status=waiting") if proposals else None)
         exceptions = (Pe.department_id == dept, Pe.status == "proposed",
                       *(() if 'exception.approve' in self_actions else (independence.subject_independent(
                           db, actor, (Pe.person_id,), Pe.created_by, sql=True),)))
@@ -508,6 +513,182 @@ def home(db, actor, *, settings=None):
         while len(_HOME_CACHE) > _HOME_CACHE_LIMIT:
             _HOME_CACHE.popitem(last=False)
     return response(value)
+
+
+def _compact_labels(labels, *, limit=2):
+    unique = list(dict.fromkeys(label for label in labels if label))
+    if not unique:
+        return ""
+    if len(unique) <= limit:
+        return ", ".join(unique)
+    return f"{', '.join(unique[:limit])} and {len(unique) - limit} more"
+
+
+def _proposed_rules_reach(db, actor, proposals, *, sample_limit=3):
+    """Concise reach summary across waiting rule proposals (tenant-scoped, batched, zero N+1)."""
+    from packages.domain.rule_explainer import WHO_FIELDS, WHERE_FIELDS, _rank_text, _tree_values
+    who_fields = WHO_FIELDS | {"eligible_service_ids"}
+    where_fields = WHERE_FIELDS
+    scope_aliases = {
+        "person_id": "person_ids", "category_id": "category_ids", "programme_id": "programme_ids",
+        "rotation_type_id": "rotation_type_ids", "cohort_id": "cohort_ids", "service_id": "service_ids",
+        "location_id": "location_ids", "assignment_type_id": "assignment_type_ids",
+    }
+    who_order = ("person_ids", "category_ids", "tags", "programme_ids", "rotation_type_ids",
+                 "cohort_ids", "capability_ids", "eligible_service_ids")
+    where_order = ("service_ids", "location_ids", "assignment_type_ids")
+
+    def extract_scope(scope, fields):
+        out = {}
+        for field in fields:
+            raw = scope.get(field)
+            if not raw:
+                continue
+            target = scope_aliases.get(field, field)
+            bucket = out.setdefault(target, [])
+            for item in (raw if isinstance(raw, (list, tuple, set)) else (raw,)):
+                if item and item not in bucket:
+                    bucket.append(item)
+        for field, found in _tree_values(scope.get("conditions"), fields, positive_only=True).items():
+            target = scope_aliases.get(field, field)
+            bucket = out.setdefault(target, [])
+            for item in found:
+                if item and item not in bucket:
+                    bucket.append(item)
+        return out
+
+    parsed = []
+    ids_by_field = {}
+    all_ids = set()
+
+    def collect(values):
+        for field, vals in values.items():
+            if not vals:
+                continue
+            bucket = ids_by_field.setdefault(field, set())
+            for value in vals:
+                sval = str(value)
+                bucket.add(sval)
+                all_ids.add(sval)
+
+    for row in proposals:
+        definition = row.definition if isinstance(row.definition, dict) else {}
+        rule = definition.get("rule") if isinstance(definition.get("rule"), dict) else {}
+        any_everyone = False
+        any_all_where = False
+        who_vals = {field: [] for field in who_order}
+        where_vals = {field: [] for field in where_order}
+        if rule.get("kind") == "catalogue":
+            lines = rule.get("lines") or []
+            if not lines:
+                any_everyone = True
+                any_all_where = True
+            for line in lines:
+                if not isinstance(line, dict):
+                    continue
+                line_who = _tree_values(line.get("who"), who_fields, positive_only=True)
+                line_where = _tree_values(line.get("where"), where_fields, positive_only=True)
+                if not any(line_who.values()):
+                    any_everyone = True
+                else:
+                    collect(line_who)
+                    for field in who_order:
+                        who_vals[field].extend(line_who.get(field, ()))
+                if not any(line_where.values()):
+                    any_all_where = True
+                else:
+                    collect(line_where)
+                    for field in where_order:
+                        where_vals[field].extend(line_where.get(field, ()))
+        else:
+            scope = definition.get("scope") if isinstance(definition.get("scope"), dict) else {}
+            scoped_who = extract_scope(scope, who_fields)
+            scoped_where = extract_scope(scope, where_fields)
+            if not any(scoped_who.values()):
+                any_everyone = True
+            else:
+                collect(scoped_who)
+                for field in who_order:
+                    who_vals[field].extend(scoped_who.get(field, ()))
+            if not any(scoped_where.values()):
+                any_all_where = True
+            else:
+                collect(scoped_where)
+                for field in where_order:
+                    where_vals[field].extend(scoped_where.get(field, ()))
+        parsed.append((any_everyone, any_all_where, who_vals, where_vals))
+
+    dept = actor.department_id
+    tags = {tid: f"#{name}" for tid, name in db.execute(
+        select(m.Tag.id, m.Tag.name).where(m.Tag.department_id == dept, m.Tag.id.in_(all_ids))
+    ).all()} if all_ids else {}
+
+    def lookup(model, field_keys, col=None, *, person_scoped=False):
+        wanted = set()
+        for fk in field_keys:
+            wanted.update(ids_by_field.get(fk, ()))
+        wanted -= tags.keys()
+        if not wanted:
+            return {}
+        where = (department_person(actor.organisation_id, dept, person=model),) if person_scoped else (model.department_id == dept,)
+        if model is m.Category:
+            return {rid: _rank_text({"name": name, "short_code": code}) for rid, name, code in db.execute(
+                select(model.id, model.name, model.short_code).where(*where, model.id.in_(wanted))
+            ).all()}
+        name_col = col or model.name
+        return {rid: name for rid, name in db.execute(
+            select(model.id, name_col).where(*where, model.id.in_(wanted))
+        ).all() if name}
+
+    labels_by_field = {
+        "person_ids": lookup(m.Person, ("person_ids",), m.Person.display_name, person_scoped=True),
+        "category_ids": lookup(m.Category, ("category_ids",)),
+        "programme_ids": lookup(m.Programme, ("programme_ids",)),
+        "rotation_type_ids": lookup(m.RotationType, ("rotation_type_ids",)),
+        "cohort_ids": lookup(m.Cohort, ("cohort_ids",)),
+        "capability_ids": lookup(m.Capability, ("capability_ids",)),
+        "service_ids": lookup(m.Service, ("service_ids", "eligible_service_ids")),
+        "location_ids": lookup(m.Location, ("location_ids",)),
+        "assignment_type_ids": lookup(m.AssignmentType, ("assignment_type_ids",)),
+    }
+
+    def resolve_list(vals_map, order):
+        out = []
+        for field in order:
+            table = labels_by_field.get("service_ids" if field == "eligible_service_ids" else field, {})
+            for value in vals_map[field]:
+                sval = str(value)
+                if sval in tags:
+                    label = tags[sval]
+                elif field == "tags":
+                    label = sval if sval.startswith("#") else f"#{sval}"
+                else:
+                    label = table.get(sval)
+                    if label and field == "eligible_service_ids":
+                        label = f"Can work at {label}"
+                if label and label not in out:
+                    out.append(label)
+        return out
+
+    per_rule = []
+    formatted = []
+    for any_everyone, any_all_where, who_vals, where_vals in parsed:
+        who_labels = resolve_list(who_vals, who_order)
+        where_labels = resolve_list(where_vals, where_order)
+        who_text = "Everyone" if (any_everyone or not who_labels) else _compact_labels(who_labels)
+        where_text = "" if (any_all_where or not where_labels) else _compact_labels(where_labels)
+        text = f"{who_text} · {where_text}" if where_text else who_text
+        per_rule.append((any_everyone, any_all_where, who_labels, where_labels, text))
+        formatted.append(text)
+
+    if any(everyone and all_where for everyone, all_where, _, _, _ in per_rule):
+        combined = "Everyone"
+    elif per_rule and all(everyone or not who for everyone, _, who, _, _ in per_rule):
+        all_wheres = [w for _, _, _, wheres, _ in per_rule for w in wheres]
+        combined = f"Everyone · {_compact_labels(all_wheres)}" if all_wheres else "Everyone"
+    else:
+        combined = _compact_labels(formatted) or "Everyone"
+    return combined, formatted[:sample_limit]
 
 
 def swap_sample(db, dept, where):

@@ -1,4 +1,4 @@
-import {statusLabel,el,field,area,select,check,button,note,badge,viewOnlyBadge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,departmentToday} from './dom.js';
+import {statusLabel,el,field,area,select,check,button,note,badge,viewOnlyBadge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,dayRange,moreWords,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,departmentToday} from './dom.js';
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {byLabel,distinct} from './dom.js';  // the one name order and duplicate disambiguation of every list of people
 import {failedNote} from './dom.js';  // a failed check: refused (403) or an error with Retry (maintenance)
@@ -133,10 +133,91 @@ export function reviewRoutesFooterText(routes:readonly Row[],total=routes.length
   return `${plural(count,'review route')} · ${active?`${active} active`:'Built-in independent approval in use'}`;
 }
 
+export type RetireRouteStepSummary={role:string;approvals_required:number;label?:string};
+export type RetireRouteRef={id:string;name:string;steps:RetireRouteStepSummary[]};
+export type RetireAffectedRota={id:string;name:string;status:string;starts_on:string;ends_on:string};
+export type RouteRetireImpact={
+  affected_rotas:RetireAffectedRota[];
+  affected_rota_count:number;
+  in_use_as_swap_route?:boolean;
+  after_retirement:{
+    kind:'replacement_required'|'blocked_swap_setting'|'route'|'built_in'|'route_or_built_in'|'route_or_replacement';
+    routes:RetireRouteRef[];
+    proposed_replacements?:RetireRouteRef[];
+  };
+};
+
+function stepAuthorityText(steps:readonly RetireRouteStepSummary[]):string{
+  return steps.map(st=>{
+    const role=roleLabel(st.role||APPROVER_ROLE);
+    return (st.approvals_required||1)>1?plural(st.approvals_required,role.toLowerCase()):role;
+  }).join(', then ');
+}
+const routeRefText=(ref:RetireRouteRef)=>ref.steps?.length?`${ref.name} (${stepAuthorityText(ref.steps)})`:ref.name;
+
+/** Plain-language summary of who will approve rotas or swaps after this review route is retired. */
+export function retireAuthorityText(route:Row,impact?:RouteRetireImpact|null):string{
+  const after=impact?.after_retirement;
+  const proposed=after?.proposed_replacements||[];
+  const proposedNote=proposed.length?` Proposed replacement waiting for activation: ${proposed.map(routeRefText).join('; ')}.`:'';
+  if(impact?.in_use_as_swap_route||after?.kind==='blocked_swap_setting'){
+    return 'Selected for swap amendments in Department settings. Choose another swap review route or clear it there before retiring this route.';
+  }
+  if(after?.kind==='built_in'){
+    return 'Built-in independent approval — one independent approver.';
+  }
+  if(after?.kind==='route'){
+    const list=after.routes.map(routeRefText).join('; ');
+    return route.purpose==='swap'?`Swap amendments will use ${list}.`:`${list}.`;
+  }
+  if(after?.kind==='route_or_built_in'){
+    const list=after.routes.map(routeRefText).join('; ');
+    return `Swap amendments will use ${list} in its dates, or built-in independent approval (one independent approver) outside them.`;
+  }
+  if(after?.kind==='route_or_replacement'){
+    const list=after.routes.map(routeRefText).join('; ');
+    return `Swap amendments will use ${list} in its dates; dates covered by a retired rota route need a replacement route.${proposedNote}`;
+  }
+  if(route.purpose==='swap'){
+    return `Swap amendments in dates covered by a retired rota route cannot be submitted until a replacement route is activated or another swap route is chosen in Department settings.${proposedNote}`;
+  }
+  return `Nobody can submit or approve rotas in these dates until a replacement route is activated.${proposedNote||' Propose and activate a replacement route afterward.'}`;
+}
+
+/** Concrete consequence panel shown in the Retire review route confirmation dialog before submission. */
+export function retireImpactSummary(route:Row,impact?:RouteRetireImpact|null):HTMLElement{
+  const box=el('div',{class:'span-2 approve-summary retire-route-impact'});
+  if(impact){
+    const count=impact.affected_rota_count??impact.affected_rotas.length;
+    const shown=impact.affected_rotas||[];
+    const overflow=Math.max(0,count-shown.length);
+    if(count>0){
+      box.append(el('div',{class:'rota-rule-changes'},
+        el('strong',{},`Affected rotas under review (${count})`),
+        el('ul',{},
+          ...shown.map(w=>el('li',{},`${w.name} · ${dayRange(w.starts_on,lastIncludedDate(w.ends_on))} · ${statusLabel(w.status)}`)),
+          ...(overflow>0?[el('li',{class:'muted'},moreWords(overflow))]:[]))));
+    }else{
+      box.append(el('div',{class:'rota-rule-changes'},
+        el('strong',{},'Affected rotas under review'),
+        el('span',{class:'muted'},'None — no rota is currently under review on this route.')));
+    }
+  }
+  const authority=retireAuthorityText(route,impact);
+  if(impact?.in_use_as_swap_route||impact?.after_retirement?.kind==='blocked_swap_setting'){
+    box.append(note(authority,'warning'));
+  }else{
+    box.append(el('div',{class:'rota-rule-changes'},
+      el('strong',{},'Who approves afterward'),
+      el('span',{},authority)));
+  }
+  return box;
+}
+
 /** Review routes. On a phone (`phone`, maintenance) it is the approvals part only: each route a card, its steps stacked, and
  *  Activate / Retire as 44px targets; proposing routes, self-approval and delegation stay on the desktop. */
 export async function routingPage(ctx:Context,target:HTMLElement,o:{phone?:boolean}={}){
-  const data=await get<{routes:Row[];total:number;has_more:boolean}>(`/api/review-routes?limit=50&offset=${routeOffset}`);
+  const data=await get<{routes:Row[];total:number;has_more:boolean;retire_impacts?:Record<string,RouteRetireImpact>}>(`/api/review-routes?limit=50&offset=${routeOffset}`);
   const readOnly=reviewRoutesReadOnly(ctx,!!o.phone);
   // Header first (it moves into the top bar), then the footer status describing the active Review routes collection.
   target.append(sectionHead('Effective review routes','',
@@ -152,13 +233,14 @@ export async function routingPage(ctx:Context,target:HTMLElement,o:{phone?:boole
     // Its author decides it only under a self-approval permission (the server also counts later editors).
     if(permitted(ctx,CAPABILITY.APPROVER)&&['proposed','active'].includes(route.status)&&mayDecide(ctx.me,'route.decide',route.created_by===ctx.me.identity_id)){
       const action=route.status==='proposed'?'activate':'retire',own=route.created_by===ctx.me.identity_id;
+      const impact=action==='retire'?data.retire_impacts?.[route.id]:undefined;
       // F20: deciding your own proposal is said before it is done (it is recorded and announced as self-approved).
       actions.append(button(action==='activate'?'Activate route':'Retire route',()=>confirmAction(action==='activate'?'Activate review route':'Retire review route',
         (own?'You proposed this route: deciding it is self-approved, recorded and announced. ':'')+(action==='activate'?'Affected rotas will need fresh review; anything that must be fixed still stops them being submitted.':route.purpose==='swap'?'Affected rotas will need fresh approval.':'Then activate its replacement: until one is active, rotas in its dates cannot be submitted for review. Affected rotas will need fresh approval.'),async reason=>{
           await command('review_route.'+action,{reason},route.id,route.revision);
           notify(action==='activate'?`${route.name||'The review route'} is active. Rotas submitted from now use it.`:`${route.name||'The review route'} is retired. Affected rotas need fresh approval.`);
           await ctx.refresh();
-        }),action==='activate'?'primary':'secondary'));
+        },'Confirm',action==='retire'?retireImpactSummary(route,impact):undefined),action==='activate'?'primary':'secondary'));
     }
     const stepRows=(mode:string,steps:ReviewStep[])=>steps.map((step,index)=>[mode+' '+(index+1),step.label,roleLabel(step.role||APPROVER_ROLE),
       String(step.approvals_required||1),`${step.deadline_hours||48} hours`,step.escalation_role?roleLabel(step.escalation_role):'None']);

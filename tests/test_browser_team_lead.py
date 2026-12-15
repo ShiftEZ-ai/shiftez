@@ -3,7 +3,7 @@ from packages.domain.time import now as clock_now
 import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import browser, live_server, sign_in, navigate, save_dialog, open_session, route_fetch, wait_held  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, pick_calendar_layout, save_dialog, open_session, route_fetch, wait_held  # noqa: F401
 
 from .test_governed_leadership import activate, proposal, line, ordered_line
 
@@ -144,7 +144,7 @@ def test_filled_session_lead_context_is_fresh_or_visibly_unavailable(browser, li
         page.route('**/lead-context', hold)
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
         if width == 390:
-            page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+            pick_calendar_layout(page, 'Grid')
         gap = page.locator(f'.pchip.role-gap[data-shift="{shift["id"]}"]')
         expect(gap).to_have_accessible_name(re.compile('every place is filled'))
         expect(gap).not_to_contain_text('open place')

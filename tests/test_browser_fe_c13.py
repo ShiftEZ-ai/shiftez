@@ -7,7 +7,7 @@ from playwright.sync_api import expect
 from .browser_seed import seeded
 from .test_browser import browser, live_server, sign_in, navigate, keyboard_focus, wait_held  # noqa: F401
 from .legend_guard import legend_entries
-from .test_browser import whole_list, view_settings, close_popover
+from .test_browser import whole_list, view_settings, pick_calendar_layout, close_popover
 from .test_browser import fix_pill
 from .test_browser_fe_c4 import my_duties, PHONE, DESKTOP
 from .test_browser_schedule import show
@@ -68,9 +68,8 @@ def test_a_doctors_coming_up_keeps_each_clinic_on_one_line(browser, live_server,
 
 def grid(page, view, day):
     show(page, f'schedule/{view}/{day}')
-    switch = page.get_by_role('radio', name='Grid', exact=True)
-    if switch.count() and switch.get_attribute('aria-checked') != 'true':
-        switch.click()
+    if (page.viewport_size or {}).get('width', 1440) <= 720:
+        pick_calendar_layout(page, 'Grid')
     found = page.locator('#schedule-view .wk-grid')
     expect(found).to_be_visible()
     return found

@@ -3,7 +3,7 @@
 import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import browser, live_server, sign_in, navigate, pick_view, toolbar, close_popover, planner_filter, filter_pick, show_names, view_settings  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, pick_calendar_layout, pick_view, toolbar, close_popover, planner_filter, filter_pick, show_names, view_settings  # noqa: F401
 from .legend_guard import assert_legend_matches, legend_entries
 from .test_governed_leadership import activate, proposal, line
 from .test_browser_fairness_dashboard import published_month, october, section
@@ -57,7 +57,7 @@ def test_planner_legend_follows_filters_colour_by_names_and_layouts(browser, liv
                 for text in ('Clinical review session', 'Night cover'):
                     expect(entries.filter(has_text=text)).to_have_count(1)
                 expect(entries.filter(has_text='Unused duty')).to_have_count(0)
-            page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+            pick_calendar_layout(page, 'Grid')
         legend = key(page)
         expect(legend).to_have_count(1)
         with legend_entries(page, LEGEND) as entries:
@@ -189,7 +189,7 @@ def test_published_rota_and_team_calendar_keys_name_the_team_lead(browser, live_
         navigate(page, 'schedule/week/2026-10-04?edit=none')
         if viewport:
             expect(key(page)).to_contain_text('Night cover')
-            page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+            pick_calendar_layout(page, 'Grid')
         expect(key(page)).to_contain_text('Team lead')
         expect(key(page).locator('abbr.wk-tag.lead')).to_have_text('TL')
         expect(key(page)).to_contain_text('Clinical review session')

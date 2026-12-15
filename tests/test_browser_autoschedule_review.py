@@ -299,7 +299,7 @@ def test_admin_creates_moves_schedules_and_publishes_rota(browser, cp_server, h)
     try:
         navigate(page, f'schedule/week/{first}?edit=none')
         main = page.get_by_role('main')
-        main.get_by_role('button', name='New rota', exact=True).click()
+        page.get_by_role('button', name='New rota', exact=True).click()
         form = page.get_by_role('dialog', name='New rota', exact=True)
         form.get_by_label('First day', exact=True).fill(first)
         form.get_by_label('Last day', exact=True).fill(last)
@@ -310,7 +310,7 @@ def test_admin_creates_moves_schedules_and_publishes_rota(browser, cp_server, h)
         w = created.value.json()['workspace']
         assert (w['name'], w['starts_on'], w['status']) == (name, first, 'draft')
 
-        main.get_by_role('button', name='Add session', exact=True).click()
+        page.get_by_role('button', name='Add session', exact=True).click()
         form = page.get_by_role('region', name='Add session', exact=True)
         form.get_by_label('Duty type', exact=True).select_option(duty_type)
         form.get_by_label('Location', exact=True).select_option(h.seed['locations'][0])

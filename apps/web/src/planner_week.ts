@@ -35,7 +35,6 @@ import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {overflowMore,type MoreWords} from './dom.js';  // the one "+N" (DESIGN D8)
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
-import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 const nameOf=(c:Row)=>String(c.display_name||'');
 const say=(f:Row)=>f.leave?leaveText(f.leave):FINDING_WORDS[f.code]||f.message;
 
@@ -488,15 +487,10 @@ export function periodTitle(period:Period,_zone?:string){
   return period.days.length===1?shortDay(period.days[0]):`${shortDay(period.days[0])} – ${shortDay(period.days.at(-1)!)}`;
 }
 /** List or grid for a week: phones default to the day list, larger screens to the grid. The viewer's pick holds for this visit,
- *  shared by the published rota and the planner. */
+ *  shared by the published rota and the planner (chosen from View settings › Calendar layout). */
 let weekLayout:''|'grid'|'agenda'='';
-export const weekLayoutNow=()=>weekLayout||(phoneQuery.matches?'agenda':'grid');
-export function weekLayoutSwitch(redraw:()=>void){
-  const layout=weekLayoutNow();
-  // Icons only (named for screen readers and in the tooltip), so the switch fits beside the period on a phone.
-  return segmented('Calendar layout',[['agenda','Agenda',{icon:'menu',iconOnly:true}],['grid','Grid',{icon:'grid',iconOnly:true}]],layout,
-    key=>{weekLayout=key;redraw();},{cls:'pv-range',activation:'manual'});
-}
+export const weekLayoutNow=():'grid'|'agenda'=>weekLayout||(phoneQuery.matches?'agenda':'grid');
+export const setWeekLayout=(next:'grid'|'agenda')=>{weekLayout=next;};
 export function ownDutyNotice(s:Row,person:string|null,published:boolean){
   if(!published||!person||!s.participants.some((p:Row)=>p.person_id===person)||!unavailableOnDuty(s).has(person))return '';
   return s.approvedLeaveFor===person?'Leave approved':publishedAbsenceLabel(1,true);

@@ -15,7 +15,7 @@ from packages.contracts.schemas import ABSENCE_REPORT_LABEL
 from packages.domain.time import aware, local_midnight
 
 from .governance_support import identity
-from .test_browser import browser, live_server, navigate, open_rota, open_config, sign_in, route_fetch, holding, reconnect, restart_app, wait_held, wait_until  # noqa: F401
+from .test_browser import browser, live_server, navigate, open_rota, open_config, pick_calendar_layout, sign_in, route_fetch, holding, reconnect, restart_app, wait_held, wait_until  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_leave_types import selected
 from .test_published_operational import absence, approved_leave_and_reclassified_meeting, issue, replace_reported_duty, report_duty, update_duty
@@ -424,10 +424,9 @@ def test_staff_warm_leave_after_another_actor_undoes_rotation_approval(browser, 
         check(cleared, approved_words)
         check(weekly, approved_words)
         if viewport == PHONE:
-            switch = page.get_by_role('radiogroup', name='Calendar layout')
-            switch.get_by_role('radio', name='Grid', exact=True).click()
+            pick_calendar_layout(page, 'Grid')
             check(cleared, approved_words, grid=True)
-            switch.get_by_role('radio', name='Agenda', exact=True).click()
+            pick_calendar_layout(page, 'Agenda')
             check(cleared, approved_words)
         leave_reads = [url for url in reads if '/api/availability?' in url]
         assert bool(leave_reads) == (role == 'staff')
@@ -456,7 +455,7 @@ def test_staff_warm_leave_after_another_actor_undoes_rotation_approval(browser, 
         check(approved, approved_words)
         check(other, generic)
         if viewport == PHONE:
-            switch.get_by_role('radio', name='Grid', exact=True).click()
+            pick_calendar_layout(page, 'Grid')
             check(cleared, '', grid=True)
             check(weekly, generic, grid=True)
             check(approved, approved_words, grid=True)
@@ -510,7 +509,7 @@ def test_input_only_rotation_removal_refreshes_coverage_and_pinned_duty(browser,
     pinned = 'schedule/month/2026-10-06?edit=none&source='+pub
     def duty_words(away):
         if viewport == PHONE:
-            page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+            pick_calendar_layout(page, 'Grid')
         chip = page.locator(f'#schedule-view .pchip[data-shift="{sid}"][data-person="{person}"]')
         expect(chip).to_be_visible()
         if away:
@@ -568,7 +567,7 @@ def test_submitted_report_marks_only_its_own_published_duty(browser, live_server
     def open_duty(shift, reported):
         navigate(page, 'schedule/week/2026-10-05?edit=none')
         if viewport == PHONE:
-            page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+            pick_calendar_layout(page, 'Grid')
         aid = shift['participants'][0]['id']
         chip = page.locator(f'#schedule-view .pchip[data-assignment="{aid}"]')
         expect(chip).to_be_visible()
@@ -660,7 +659,7 @@ def test_warm_home_waits_for_calendar_after_week_observes_new_duties(browser, li
         assert duty['absence_reports'] == []
         assert len([s for s in week['shifts'] if s['absence_reports']]) == 1
         if viewport == PHONE:
-            page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+            pick_calendar_layout(page, 'Grid')
         chip = page.locator(f'.pchip[data-assignment="{current["participants"][0]["id"]}"]')
         expect(chip).to_be_visible()
         expect(chip).not_to_have_class(re.compile(r'\babsent\b'))

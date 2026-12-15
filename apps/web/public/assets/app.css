@@ -1258,28 +1258,27 @@ button.cov-cell:hover{filter:brightness(.97)}
 
 .planner-main{container-type:inline-size}
 /* The Schedule toolbar fits the space it has (the Auto-schedule panel takes a third of the screen): Filter, Group and
-   Sort become icons (named for screen readers and in their tooltips), then Add session and the saved view's name;
-   if it still does not fit it wraps to a second row. Nothing is clipped. */
-.planner-toolbar>.add-session{flex:none}
-/* SX-14 / S-19: an empty Schedule view offers its one next step (New rota or Add session) in its empty state, so the toolbar's copy goes on every view (Week, Month, Day, Coverage, Grid). */
-#main:has(#schedule-view .empty-state .button.primary) .planner-toolbar .add-session{display:none}
+   Sort become icons (named for screen readers and in their tooltips), then the saved view's name;
+   if it still does not fit it wraps to a second row while keeping DOM/Tab order. Nothing is clipped. */
+/* SX-14 / S-19: an empty Schedule view offers its one next step (New rota or Add session) in its empty state, so the header's copy goes on every view (Week, Month, Day, Coverage, Grid). */
+body:has(#schedule-view .empty-state .button.primary) .planner-bar .add-session{display:none}
+@container (min-width:681px){
+  .dt-toolbar.planner-toolbar>[data-toolbar-slot="search"]{margin-left:auto}
+}
 @container (max-width:1080px){
   .planner-toolbar .dt-tool:not(.dt-saved) .dt-tool-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   .planner-toolbar .dt-tool:not(.dt-saved){padding:0 var(--space-2)}
   .dt-toolbar.planner-toolbar>.dt-search-wrap{flex:1 1 180px;max-width:none}
 }
-/* 960: a 1440 window with the rail and a docked panel (Fix list, 440px) leaves a 904px column, where Add session's words
-   pushed it alone onto a third row (live check L7, 7 Nov 2026). */
+/* 960: a 1440 window with the rail and a docked panel (Fix list, 440px) leaves a 904px column. */
 @container (max-width:960px){
   .dt-toolbar.planner-toolbar>.dt-search-wrap{flex-basis:clamp(120px,calc(var(--ph,6) * 0.76ch + 48px),280px);min-width:min(100%,clamp(120px,calc(var(--ph,6) * 0.76ch + 48px),280px))}
-  .planner-toolbar>.add-session{font-size:0;gap:0;width:auto;aspect-ratio:1;padding:0;justify-content:center}
-  .planner-toolbar>.add-session svg{width:18px;height:18px}
   .planner-toolbar .dt-saved .dt-tool-label{max-width:96px}
 }
-/* Narrower still: wrap search onto its own full-width row only once the row's controls no longer leave room for it
-   (planner toolbars carry Filter and Add session; compact Staff toolbars stay on one row down to 680px). */
-@container (max-width:760px){.dt-toolbar.planner-toolbar:has(>.add-session,>.dt-tool:nth-of-type(5))>.dt-search-wrap{order:10;flex:1 1 100%;max-width:none}}
-@container (max-width:680px){.dt-toolbar.planner-toolbar>.dt-search-wrap{order:10;flex:1 1 100%;max-width:none}}
+/* Narrower still: wrap search onto its own full-width row in place (no CSS order override) once the row's controls no
+   longer leave room for it (planner toolbars carry Filter/Group/Sort/View; compact Staff toolbars stay on one row down to 680px). */
+@container (max-width:760px){.dt-toolbar.planner-toolbar:has(>.dt-tool:nth-of-type(5))>.dt-search-wrap{flex:1 1 100%;max-width:none}}
+@container (max-width:680px){.dt-toolbar.planner-toolbar>.dt-search-wrap{flex:1 1 100%;max-width:none}}
 .planner-main{width:100%}
 @media(max-width:1180px){.planner-body{flex-direction:column;align-items:stretch}.auto-panel{width:auto;align-self:stretch;position:static;max-height:none}}
 @media(max-width:720px){.toolbar-search{flex-basis:100%}.planner-bar .health-pills{flex-wrap:wrap}}
@@ -2368,7 +2367,8 @@ button.pg-more{min-width:var(--target-min)}
 /* Every collection toolbar spans its list's width and sits 14px above it (the Schedule's: .planner-toolbar). */
 .dt>.dt-toolbar,.rt>.dt-toolbar{margin-bottom:var(--space-1-5)}
 .dt-toolbar{display:flex;align-items:center;gap:var(--space-1-5);flex-wrap:wrap}
-.dt-toolbar>.button{height:32px;min-height:32px}  /* one height for the row: an action (Add session) is as tall as the tools beside it */
+.dt-toolbar>.button{height:32px;min-height:32px}  /* one height for the row */
+@media(min-width:721px){.dt-toolbar>[data-toolbar-slot="actions"].button{margin-left:auto}}
 
 .dt-search-wrap{display:flex;align-items:center;gap:var(--space-1-5);height:32px;padding:0 var(--space-2-5);border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface);flex:1 1 clamp(120px,calc(var(--ph,6) * 0.76ch + 48px),280px);max-width:280px;min-width:min(100%,clamp(120px,calc(var(--ph,6) * 0.76ch + 48px),280px));color:var(--muted)}
 .dt-search-wrap:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
@@ -2428,8 +2428,8 @@ button.pg-more{min-width:var(--target-min)}
 .dt-filtered,.dt-unresolved{display:flex;align-items:center;gap:var(--space-2);margin:0 0 var(--space-2);padding:var(--space-1-5) var(--space-2-5);border:1px solid var(--line);border-radius:var(--r-sm);background:var(--subtle);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--ink-2)}
 .dt-filtered[hidden],.dt-unresolved[hidden]{display:none}
 .dt-filtered .icon,.dt-unresolved .icon{width:14px;height:14px;color:var(--muted)}
-/* The filtered strip is the toolbar's last row, whatever a list appends after it (collectionToolbar). */
-.dt-toolbar>.dt-filtered{flex:1 0 100%;order:1;margin:0}
+/* The filtered strip is the toolbar's last DOM child and spans a full row (no CSS order override). */
+.dt-toolbar>.dt-filtered{flex:1 0 100%;margin:0}
 .dt-chips{display:flex;gap:var(--space-1-5);flex-wrap:wrap}
 .dt-chip{display:inline-flex;align-items:center;gap:calc(var(--space-1-5) - var(--space-px));height:26px;padding:0 var(--space-1-5) 0 var(--space-2-5);border:1px solid var(--control-line);border-radius:var(--r-full);background:var(--surface);font:inherit;font-size:var(--text-xs);cursor:pointer;color:var(--ink-2)}
 .dt-chip svg{width:12px;height:12px;color:var(--muted)}
@@ -2569,9 +2569,6 @@ th:hover>.dt-resize::after{background:var(--control-line)}
   .planner-toolbar{gap:var(--space-1-5);overflow-x:auto;scrollbar-width:none}
   .planner-toolbar .grow{display:none}
   .planner-toolbar .toolbar-search{flex:1 1 auto;min-width:110px}
-  
-  .planner-toolbar .add-session{font-size:0;gap:0;width:auto;aspect-ratio:1;padding:0;justify-content:center;flex:none}
-  .planner-toolbar .add-session svg{width:18px;height:18px}
   .planner-toolbar summary .label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 }
 
@@ -2819,41 +2816,26 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 @media(max-width:720px){
   .planner-toolbar.planner-options{flex-wrap:wrap;row-gap:var(--space-2);overflow:visible}
   .planner-toolbar>.wk-nav .wk-tz{flex-basis:100%;padding:0 var(--space-0-5)}
-  .planner-toolbar .toolbar-search{flex:1 1 100%;order:10}
+  .planner-toolbar .toolbar-search{flex:1 1 100%}
   .planner-toolbar .toolbar-search input{width:100%}
-  /* Every collection toolbar (DL-047, DESIGN.md phone toolbar): row 1 is the saved view (readable name, truncating only
-     when it meets the sibling icons) and the tools as icons; row 2 is period navigation where present; row 3 is the
-     layout switcher where present; then Search alone, full width. */
+  /* Every collection toolbar keeps exact DESIGN.md and DOM/Tab order (WCAG 2.2 SC 2.4.3 — zero CSS `order:` overrides):
+     Saved view → period (full row when present) → context → Search (full row) → Filter, Group, Sort, View settings as
+     44 px named icon tools → secondary actions → filtered strip. */
   .dt-toolbar{column-gap:var(--space-0-5)}
-  .dt-toolbar>.dt-saved{order:-2;min-width:0;flex:1 1 0;padding:0 var(--space-1-5);gap:var(--space-1);justify-content:flex-start}  /* a zero basis: the icons decide the row, the name takes what is left */
-  /* Give the saved-view button its own full row when sharing row 1 with sibling tools would crush its name or attention
-     badge: whenever an attention badge is shown (e.g. Rules, Requests), whenever Requests adds wish controls, or inside
-     a padded .panel collection (Access, Requests, People) with 4+ sibling tools. Full-bleed toolbars (.planner-toolbar,
-     Rules without warnings) keep the compact two-row layout. */
+  .dt-toolbar>.dt-saved{min-width:0;flex:1 1 0;padding:0 var(--space-1-5);gap:var(--space-1);justify-content:flex-start}
+  /* Give Saved view its own full row whenever sharing a row would squeeze its name or attention badge: attention badges,
+     context controls (Measure, Report breakdown, Record type), Requests with wish controls, or padded .panel lists. */
   .dt-toolbar>.dt-saved:has(>.dt-view-warn:not(:empty)),
+  .dt-toolbar:has(>[data-toolbar-slot="context"])>.dt-saved,
   .dt-toolbar:not(.planner-toolbar):has(>.dt-saved):has(>.request-wishes)>.dt-saved,
   .panel .dt-toolbar:not(.planner-toolbar):has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool ~ .dt-tool)>.dt-saved{flex:1 1 100%;max-width:100%}
   .dt-toolbar>.dt-saved>:is(.icon,.dt-dirty){flex:none}
   .dt-toolbar>.dt-saved>.dt-view-warn{flex:0 0 auto;flex-shrink:0}
   .dt-toolbar>.dt-saved>.dt-tool-label{flex:0 1 auto;min-width:0;max-width:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  /* On crowded planner toolbars (4+ sibling tools, or 3+ sibling tools with Add session/New rota), degrade Saved view
-     cleanly to a 44 px icon button with its accessible name when no attention badge is shown, never a cut label. */
-  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool ~ .dt-tool)>.dt-saved:not(:has(>.dt-view-warn:not(:empty))),
-  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool):has(>.add-session)>.dt-saved:not(:has(>.dt-view-warn:not(:empty))){position:relative;flex:none;width:var(--target);padding:0;gap:0;justify-content:center}
-  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool ~ .dt-tool)>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))>.dt-tool-label,
-  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool):has(>.add-session)>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))>.dt-tool-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool ~ .dt-tool)>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))>.icon:last-child,
-  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool):has(>.add-session)>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))>.icon:last-child{display:none}
-  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool ~ .dt-tool)>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))>.dt-dirty,
-  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool):has(>.add-session)>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))>.dt-dirty{position:absolute;top:5px;right:6px;line-height:1}
-  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool ~ .dt-tool)>.dt-saved.on:not(:has(>.dt-view-warn:not(:empty))):has(>.dt-dirty:empty)::after,
-  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool):has(>.add-session)>.dt-saved.on:not(:has(>.dt-view-warn:not(:empty))):has(>.dt-dirty:empty)::after{content:'';position:absolute;top:7px;right:7px;width:6px;height:6px;border-radius:50%;background:currentColor}
-  .dt-toolbar>.dt-tool:not(.dt-saved){order:-1;flex:none}
+  .dt-toolbar>.dt-tool:not(.dt-saved){flex:none}
   .dt-toolbar>.grow{display:none}
-  .dt-toolbar>:is(.wk-nav,.dt-period){order:1;flex:1 0 100%}
-  .dt-toolbar>.pv-range{order:2}
-  .dt-toolbar>.dt-search-wrap{order:10;flex:1 1 100%;max-width:none}
-  .dt-toolbar>.dt-filtered{order:11}
+  .dt-toolbar>.wk-nav,.dt-toolbar>.dt-period{flex:1 0 100%}
+  .dt-toolbar>.dt-search-wrap{flex:1 1 100%;max-width:none}
   .dt-toolbar .dt-tool:not(.dt-saved) .dt-tool-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   /* An icon-only tool in use says so by shape, not colour alone: Filter by its count, the others by a dot. */
   .dt-toolbar .dt-tool.on:not(.dt-saved){position:relative}
@@ -3152,7 +3134,6 @@ details>summary{padding:var(--space-1-5) 0}
 .pv-tab[aria-selected=true]::after{transform:scaleX(1)}
 .pv-tab:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 
-.pv-range{margin:0 0 var(--space-2);width:max-content}.pv-range button{flex:none;width:28px;padding:0}.dt-toolbar>.pv-range{margin:0}
 .published-toolbar{margin:0 0 var(--space-2)}
 /* Phones: other built-in views shrink to their icon (named for screen readers by aria-label), the tab row scrolls. */
 @media(max-width:720px){.pv-tab{padding:0 var(--space-2)}.pv-tab[aria-keyshortcuts][aria-selected=false]>span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}}
@@ -4175,14 +4156,13 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
   .dt-toolbar:has(>.request-wishes>.request-wish-summary:not([hidden])) .dt-tool:not(.dt-saved){padding:0 var(--space-2)}
   .dt-toolbar>.request-wishes meter{width:96px}
 }
-/* A phone's toolbar puts its icon tools on the first row and Search on the last: the Wish calendar is one of those icons,
-   open or closed, and the points take a row of their own above Search. Bar and words share that row while both fit: the
-   bar gives way (down to 48px) before the words would wrap; when even that is too wide, the whole line of words moves
-   under the bar. */
+/* On phones, Wish points and Wish calendar stay in their actions slot after View settings (matching DOM/Tab order, no CSS
+   `order:` overrides). When summary points are shown, the group takes a full row below the tools; without summary points,
+   the Wish calendar icon sits beside View settings. */
 @media(max-width:720px){
-  .dt-toolbar>.request-wishes{display:contents}
-  .dt-toolbar>.request-wishes>.dt-tool{order:-1;flex:none}
-  .dt-toolbar>.request-wishes>.request-wish-summary:not([hidden]){display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);order:5;flex:1 1 100%;min-width:0}
+  .dt-toolbar>.request-wishes{flex:0 1 auto}
+  .dt-toolbar>.request-wishes:has(>.request-wish-summary:not([hidden])){flex:1 1 100%}
+  .dt-toolbar>.request-wishes>.request-wish-summary:not([hidden]){display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);flex:1 1 0;min-width:0}
   .dt-toolbar>.request-wishes meter{flex:1 1 48px;min-width:48px;max-width:140px}
   .dt-toolbar>.request-wishes .request-wish-words{flex:0 1 auto;text-wrap:balance}  /* balanced only when a row of its own is too narrow */
 }
@@ -6896,7 +6876,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   .sr-day.on,.dp-day.picked,.step-link.current .step-num,.setup-step.done .setup-mark,.dt-tool-count,.sel-badge{forced-color-adjust:none;background:Highlight;color:HighlightText;border:1px solid ButtonText}
 
   /* Status dots, marks and chips: explicit system borders and fills so dots never disappear without author backgrounds. */
-  .status-dot::before,.ops-tile.ok .ops-dot,.connection::before,.g-live::before,.rc-dot,.rota-status .dot,.wk-dot,.lg-dot,.person-dot,.home-dot,.pr-dot,.sd-dot,.why-dot,.review-step-dot,.ct-swatch>span,.swatch>span,.calendar-event.duty[class*=duty-]::before,.role-chip::before,.ag-what>strong::before,.history-list li::before,.fix-mark.could>i,.pg-wish,.pg-wish-key,.dt-toolbar .dt-tool.on:not(.dt-saved):has(>.dt-tool-count:empty)::after,.dt-toolbar.planner-toolbar>.dt-saved.on:not(:has(>.dt-view-warn:not(:empty))):has(>.dt-dirty:empty)::after{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText;box-shadow:none}
+  .status-dot::before,.ops-tile.ok .ops-dot,.connection::before,.g-live::before,.rc-dot,.rota-status .dot,.wk-dot,.lg-dot,.person-dot,.home-dot,.pr-dot,.sd-dot,.why-dot,.review-step-dot,.ct-swatch>span,.swatch>span,.calendar-event.duty[class*=duty-]::before,.role-chip::before,.ag-what>strong::before,.history-list li::before,.fix-mark.could>i,.pg-wish,.pg-wish-key,.dt-toolbar .dt-tool.on:not(.dt-saved):has(>.dt-tool-count:empty)::after{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText;box-shadow:none}
   .ops-dot,.status-dot.off::before,.ct-status.off::before,.rc-dot.none,.rc-dot.unchecked{forced-color-adjust:none;background:Canvas;border:1.5px solid GrayText;box-shadow:none}
   .ops-tile.ok .ops-dot{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText;box-shadow:none}
   .ops-tile.warn .ops-dot,.rc-dot.warn,.dirty-dot{forced-color-adjust:none;background:Canvas;border:2px solid Highlight;box-shadow:none}

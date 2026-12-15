@@ -763,9 +763,12 @@ and a desktop window narrowed below it gets the same rule at once.
   empty, "Nothing waiting for you" with Show all requests; a link such as `#requests?type=swap` opens the whole list)) → period/navigation where present (period, dates, source) → Search → Filter →
   Group (named "Group: Clinic") → Sort → View settings (an icon with a tooltip: layout, and on the
   Schedule range, properties, Person label, colour, layers and density, each setting on its own page)
-  → actions. On a phone (≤ 720 px) the same toolbar is: row 1 the saved view (its name truncates, never
-  wraps) and the tools as named icons (Filter, Group, Sort, View settings; a tool in use shows its count or a dot);
-  row 2 the period navigation where present (a compound control, never squeezed); then Search alone, full width.
+  → secondary collection actions. On a phone (≤ 720 px) the toolbar keeps the exact same slot order matching visual and
+  Tab reading order (WCAG 2.2 SC 2.4.3, with no CSS `order:` overrides): Saved view first (readable name, full row when
+  needed), then period navigation (full width, never squeezed) and context controls where present, then Search alone at
+  full width, then Filter, Group, Sort and View settings as 44 px named icon tools (an active tool shows its count or a
+  dot), then secondary collection actions. Layout choices (including phone Schedule Agenda / Grid) live inside View
+  settings, and primary Add actions sit outside the collection toolbar in the page header bar.
   A person keeps one default view per list for a desktop and one for a phone: Set as my default sets the one for the screen in use, and the menu marks it Desktop default or Phone default; the department default is the same on every screen.
   Same outline popovers; a control is accent (with a
   count) only when it differs from the collection's defaults — a default sort or grouping is
@@ -982,10 +985,10 @@ and a desktop window narrowed below it gets the same rule at once.
   Only one draft is editable at a time; nothing published is edited in place.
 - One View picker: views (Year Month Week Day People Coverage List, keys Y M W D P C L),
   Layers (Published always on; one draft or No draft; Show drafts: Edit one / Side by side /
-  Overlay; Leave and wishes; Rotations; My duties), Colour by, Names, Density. One primary in the
-  toolbar: Add session with a draft, New rota without. Rota actions live in the top bar:
-  Auto-schedule, Submit for review… (a draft) or Publish… (an approved rota), Rota tools ⋯. A button names the step that
-  happens. The sidebar logo is the link Home.
+  Overlay; Leave and wishes; Rotations; My duties), Colour by, Names, Density (and on phones, Calendar layout: Agenda or
+  Grid). Primary creation and rota actions live outside the collection toolbar in the top bar: Add session with a draft,
+  New rota without, Auto-schedule, Submit for review… (a draft) or Publish… (an approved rota), Rota tools ⋯. A button
+  names the step that happens. The sidebar logo is the link Home.
 - **People × Days › Rotations** (Layers, on by default, saved with the view): a day with no duty and no leave names the person's rotation by its type's short name, muted and centred, with no chip or edge mark (a long name ends in …; tip and accessible name "Rotation · name"); protected time is an outlined, unfilled PT chip on any day, under that day's duties (tip and accessible name "Protected time · reason"). Both come from the person timeline as the server scopes it, are entries in the view's key and print as drawn.
 - Dots (Year, Month): one per day. Fill = state (solid published, hollow draft, half = two
   rotas on the day); colour = health (green no issues, amber open places, red rule broken,

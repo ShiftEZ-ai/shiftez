@@ -1232,9 +1232,9 @@ def form_submit(dialog):
 
 def save_dialog(dialog,label=None):
     """Save a form dialog: its own submit (a catalogue form's is "Add <thing>", "Save version"…) unless `label` names one."""
-    # A configuration form works out its impact by itself as it is filled in: wait until it is shown.
-    if dialog.get_by_role("heading",name="Review configuration consequences",exact=True).count():
-        expect(dialog.get_by_text(re.compile(r"active rotas? checked\.|Configuration checked\.|records will be saved\.")).first).to_be_visible(timeout=20000)
+    # A configuration form works out its impact by itself as it is filled in: wait until it settles.
+    if dialog.locator(".configuration-impact").count():
+        expect(dialog.locator(".configuration-impact")).to_have_attribute("data-impact-state",re.compile(r"^(?:clean|findings)$"),timeout=20000)
     draft=dialog.get_by_role("button",name="Calculate draft impact",exact=True)
     def submit():
         if draft.count():

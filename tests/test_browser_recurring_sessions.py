@@ -343,7 +343,7 @@ def test_form_requires_fields_limits_dates_beside_the_field_and_saves_on_first_c
         page.emulate_media(color_scheme='dark')
         shot(page, 'recurring-form-dark', animations='disabled')
         # Saved on the first click once the check is current and changes nothing.
-        expect(form.get_by_text(re.compile(r'Configuration checked\.'))).to_be_visible(timeout=20000)
+        expect(form.locator('.configuration-impact')).to_have_attribute('data-impact-state', 'clean', timeout=20000)
         form_submit(form).click()
         expect(form).to_have_count(0)
         made = h.get('admin', '/api/catalogues')['recurring_series'][0]

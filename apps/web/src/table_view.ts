@@ -74,6 +74,8 @@ export interface Column<T>{
   groupFirst?:boolean;
   /** Fixed unit shown in the column heading and card label (e.g. "hours", "minutes"), leaving edit labels concise. */
   unit?:string;
+  /** Row-specific label in card layout (e.g. "Calendar" instead of "Person" for a calendar-scoped fact). */
+  cardLabel?:(row:T)=>string;
   /** Inline editing (click the cell). With several rows selected, the value can go to all of them. */
   edit?:EditSpec<T>;
 }
@@ -1826,7 +1828,8 @@ export function dataTable<T>(spec:TableSpec<T>){
         // A card lists only what the record has: its facts are labelled, so an empty one ("—") needs no line (X-04).
         // A drawn value with no text (an icon, a swatch) still says something and stays.
         const emptyNode=val instanceof Element&&!said?.trim()&&!val.querySelector('svg,img,input,button,a,[class*=swatch],[class*=dot]');
-        return val===null||val===undefined||said?.trim()==='—'||typeof val==='string'&&!val.trim()||emptyNode?[]:[el('dt',{},c.unit?`${c.label} (${c.unit})`:c.label),el('dd',{},val)];})),
+        const propLabel=c.cardLabel?c.cardLabel(r):c.unit?`${c.label} (${c.unit})`:c.label;
+        return val===null||val===undefined||said?.trim()==='—'||typeof val==='string'&&!val.trim()||emptyNode?[]:[el('dt',{},propLabel),el('dd',{},val)];})),
       buttons.length?el('div',{class:'dt-card-actions'},...buttons):null),r);
   }
   // A group's heading counts, and its box selects, the whole group on every page, not only the rows on this page.

@@ -24,7 +24,7 @@ import {ruleConditionFields,safetyRule,catalogueEntryOf,MODE_LABELS,type Context
 import {rulesDatabase,ruleTreeViews} from './rules_tree.js';
 import {RULE_SCOPES,departmentRules,forgetDepartmentRules,type CapturedRulesSource} from './rules_explained.js';
 import {conversions,readsSimplify} from './rule_simplify.js';
-import {rangeParts,numbersEl,partsText,levelBadge,levelWords,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,VARIES,UNRESOLVED,variesLevel,isVaries,type NumberPart} from './rule_view.js';
+import {rangeParts,withUnitParts,isZeroMax,numbersEl,partsText,levelBadge,levelWords,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,VARIES,UNRESOLVED,variesLevel,isVaries,type NumberPart} from './rule_view.js';
 import {ruleReview} from './rule_review.js';
 import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext} from './generated.js';
 import type {Row} from './types.js';
@@ -184,8 +184,8 @@ export function numberParts(line:LineNumbers|undefined,inh?:Inherited,applies='a
 export const appliedLevel=(cell:AppliedLine[string]|undefined):string|undefined=>cell===undefined?undefined:cell?.length===1?cell[0]:cell?.length?variesLevel(cell):UNRESOLVED;
 export const numbersText=(line:LineNumbers|undefined,inh?:Inherited,applies?:string,unit='',applied?:AppliedLine)=>{const p=numberParts(line,inh,applies,applied);return p.length?partsText(p,unit):'';};
 /** The same, drawn in the one style (`numbersEl`): an inherited number muted, its tooltip naming the line it comes from. */
-export const numbersNode=(line:LineNumbers,inh:Inherited|undefined,from:(id:string)=>string,applies?:string,key?:RuleViewKey,applied?:AppliedLine):HTMLElement=>{
-  const n=numbersEl(numberParts(line,inh,applies,applied),from);return key?key.numbers(n):n;};
+export const numbersNode=(line:LineNumbers,inh:Inherited|undefined,from:(id:string)=>string,applies?:string,key?:RuleViewKey,applied?:AppliedLine,unit=''):HTMLElement=>{
+  const n=numbersEl(withUnitParts(numberParts(line,inh,applies,applied),unit),from);return key?key.numbers(n):n;};
 /** A prohibition is distinct from a zero workload quota. */
 /** A line's reach in a table cell: a count, "—" when not known, or flagged when the line reaches no one today. Reach is
  *  today's: a line that starts later or has ended says that (its Valid facts), never "No one". */
@@ -243,8 +243,9 @@ export function replacedWords(e:RuleCatalogueEntry,l:RuleLine,lines:readonly Rul
   const r=replaces?.[l.id];if(!r||r.length!==1||!r[0].numbers.length)return '';
   const b=lines.find(x=>x.id===r[0].replaced_line_id);if(!b)return '';
   // The values alone: a strength word is never part of what the line replaces.
-  const numbers=Object.fromEntries(r[0].numbers.filter(k=>b.numbers?.[k]).map(k=>[k,{value:b.numbers[k].value}])),text=numbersText({numbers} as RuleLine,undefined,appliesWord(e));
-  return text?[text,unitText(e,b,rule)||unitWords(e,b)].filter(Boolean).join(' '):'';
+  const unit=e.measures&&b.numbers.apply?'':unitText(e,b,rule)||unitWords(e,b);
+  const numbers=Object.fromEntries(r[0].numbers.filter(k=>b.numbers?.[k]).map(k=>[k,{value:b.numbers[k].value}]));
+  return numbersText({numbers} as RuleLine,undefined,appliesWord(e),unit);
 }
 
 const kindOf=(field:string)=>RULE_FIELDS.find(f=>f.key===field)?.kind||'';
@@ -1341,7 +1342,8 @@ function relationParts(e:RuleCatalogueEntry,names:Namer,r:Relation,w:RuleLine,ot
   // SW-10: when both apply the stricter number binds, so the broader line's number is said only where it is the stricter
   // one (a higher minimum, a lower maximum); a stricter number on this line is what binds and needs no sentence.
   const mine=(key:string)=>w.numbers?.[key]?.value,stricter=(key:'min'|'max')=>v(key)!=null&&(mine(key)==null||(key==='min'?v(key)!>mine(key)!:v(key)!<mine(key)!));
-  const still=stricter('min')?`${subject} still needs ${v('min')} ${unit(v('min')!)}`:stricter('max')?`${subject} still has at most ${v('max')} ${unit(v('max')!)}`:'';
+  const still=stricter('min')?`${subject} still needs ${v('min')} ${unit(v('min')!)}`
+    :stricter('max')?(v('max')===0?(unit(0)?`${subject} still has no ${unit(0)}`:`${subject} is still not allowed`):`${subject} still has at most ${v('max')} ${unit(v('max')!)}`):'';
   const t=relationText(r,{subject,broader:`${treeText(other.who,names,'Everyone')} ${numbersText(other,undefined,appliesWord(e))}`.trim(),still,
     strength:k?{label:(LONG_LABELS[k]||numberLabel(e,k)).toLowerCase(),theirs:lv(other,k),mine:lv(w,k)}:null});
   const link=el('button',{type:'button',class:'rc-reach-link'},t.link);link.addEventListener('click',open);
@@ -1401,6 +1403,7 @@ export function amountWords(e:RuleCatalogueEntry,l:RuleLine,inh?:Inherited,rule:
   const level=strengthOf(e,key,l,inh,applied);
   if(allowedRanksApply(e)){
     const only=!!l.numbers?.apply,ranks=MODE_LABELS.allowed_ranks;
+    if(isZeroMax(min,max,target))return {main:0,level,text:only?`No trainees; ${ranks.toLowerCase()}`:'No trainees'};
     if(max!=null)return {main:max,level,text:only?`Up to ${max}; ${ranks.toLowerCase()}`:`Up to ${max}`};
     if(only)return {main:null,level:strengthOf(e,'apply',l,inh,applied),text:ranks};
     return {main:null,level:undefined,text:`${e.name.toLowerCase()} — no number yet`};
@@ -1411,12 +1414,22 @@ export function amountWords(e:RuleCatalogueEntry,l:RuleLine,inh?:Inherited,rule:
   // A Workload line counts its measure over its period; elapsed rest is hours between duties.
   // Team leads count leads, not people: "1 team lead", and one number when the fewest and most agree.
   const leads=Object.values(e.numbers).flat().some(x=>x.kind==='team_lead_requirement');
+  if(isZeroMax(min,max,target)){
+    const zeroPhrase=leads?'no team leads'
+      :e.measures&&l.measure?`no ${measureWords(l.measure,0)} ${periodText(l)}`.trim()
+      :e.id==='spread_evenly'?'no gap between holders'
+      :e.id==='days_in_a_row'?'no working days'
+      :e.id==='weekends_in_a_row'?'no weekends worked'
+      :e.id==='consecutive_duty_days'?'no duties'
+      :e.modes?.includes('no_duties')?'no duties'
+      :unit?['no',unit,rest].filter(Boolean).join(' ')
+      :'not allowed';
+    return {main:0,level,text:[zeroPhrase,togetherWords(l,rule)].filter(Boolean).join(' ')};
+  }
   const what=(v:number)=>leads?`${v} team lead${v===1?'':'s'}`:e.measures&&l.measure?`${v} ${measureWords(l.measure,v)} ${periodText(l)}`.trim():e.modes&&key==='min'?`${v} hour${v===1?'':'s'} between duties`
     :[v,v===1?ONE[unit]||unit:unit,rest].filter(x=>x!=='').join(' ');
   const range=min!=null&&max!=null&&min===max?what(max):min!=null&&max!=null?`between ${min} and ${what(max)}`:max!=null?`at most ${what(max)}`:min!=null?`at least ${what(min)}`:`about ${what(target!)}`;
-  const isDuties=e.measures?l.measure==='duties':unit==='duties';
-  const zeroNote=isDuties&&max===0&&(min==null||min===0)&&(target==null||target===0)?' (no duties)':'';
-  return {main,level,text:[range+zeroNote+(target!=null&&(min!=null||max!=null)?`, aiming for ${target}`:''),togetherWords(l,rule)].filter(Boolean).join(' ')};
+  return {main,level,text:[range+(target!=null&&(min!=null||max!=null)?`, aiming for ${target}`:''),togetherWords(l,rule)].filter(Boolean).join(' ')};
 }
 const andList=(xs:string[])=>xs.length<2?xs.join(''):xs.slice(0,-1).join(', ')+' and '+xs[xs.length-1];
 /** What Each splits, row by row: "6 in total across A and B, 6 at each of C" (nothing when everything counts together). */
@@ -2374,7 +2387,7 @@ export function validEditor(l:Pick<RuleLine,'starts_on'|'ends_on'>,label='Valid'
   const from=field('From','date',l.starts_on||''),until=field('Last day (included)','date',l.ends_on||'');lastDayIncluded(until.input);
   return {node:dateRange(label,from,until),read:()=>({starts_on:dateValue(from.input)||null,ends_on:dateValue(until.input)||null})};
 }
-export const overtimeCapWords=(cap:number|null|undefined)=>cap==null?'':`At most ${plural(cap,'overtime duty')} in this period`;
+export const overtimeCapWords=(cap:number|null|undefined)=>cap==null?'':cap===0?'No overtime duties in this period':`At most ${plural(cap,'overtime duty')} in this period`;
 
 // ---- One rule per idea (catalogue v2): a Workload line's mode, measure and period; Rest between duties' modes ----
 /** "duty"/"duties", "scheduled hour"/"scheduled hours": a measure (the server's ids) in words. */

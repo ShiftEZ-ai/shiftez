@@ -397,6 +397,42 @@ class ImporterV34Tests(unittest.TestCase):
                     self.assertEqual(scan['env']['FORCED'], '${{ github.event.forced }}')
                     self.assertIn('--depth=2', scan['run'])
 
+    def test_protected_python_cannot_come_from_a_pull_request_cache(self):
+        workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
+        jobs = yaml.load((workflows / 'ci.yml').read_text(), Loader=yaml.BaseLoader)['jobs']
+        gate, static = (jobs[name]['steps'] for name in ('ci-gate', 'static'))
+        self.assertFalse(any(s.get('uses', '').startswith('actions/cache') for s in gate))
+        self.assertNotIn('ci-core-bundle', str(gate))
+        restore, = [s for s in static if s.get('uses', '').startswith('actions/cache')]
+        self.assertEqual(restore['if'], "github.event_name == 'pull_request'")
+        self.assertEqual(static[-1]['name'], 'Pipeline tests under the merge-group event')
+        system = '/usr/bin/python3 -I '
+        pinned = '/opt/ci/venv/bin/python -I '
+        image = jobs['ci-gate']['env']['CI_CORE_IMAGE']
+        self.assertRegex(image, r'^ghcr\.io/shiftez-ai/shiftez-clinical-public@sha256:[0-9a-f]{64}$')
+        self.assertEqual(gate[1]['name'], 'Start extracting the pinned verdict tools')
+        self.assertNotIn('if', gate[1])
+        self.assertIn('docker create --network none "$CI_CORE_IMAGE"', gate[1]['env']['EXTRACT_CORE'])
+        self.assertIn('sudo docker cp "$container:/opt/ci" /opt/ci', gate[1]['env']['EXTRACT_CORE'])
+        self.assertTrue(gate[1]['run'].rstrip().endswith('&'))
+        for steps, interpreter, scripts in (
+            (gate, system, ('ci_artifacts.py',)),
+            (gate, pinned, ('latest_reports.py', 'trusted_verdict.py', 'review_verdict.py', 'release_reuse.py')),
+            (static, system, ('trusted_ci.py', 'privacy_check.py', 'check_agent_context_budget.py')),
+        ):
+            for script in scripts:
+                commands = [(step, line.strip()) for step in steps for line in step.get('run', '').splitlines()
+                            if '/' + script in line and not line.strip().startswith('if test -f ')]
+                self.assertTrue(commands, script)
+                for step, line in commands:
+                    self.assertTrue(line.startswith(interpreter), line)
+                    if steps is static:
+                        self.assertLess(static.index(step), static.index(restore))
+        for step in gate:
+            if step.get('id') == 'producers' or 'EXPECTED_NAMES' in step.get('env', {}):
+                self.assertEqual(step['run'].splitlines()[0], "/usr/bin/python3 -I - <<'PY'")
+                self.assertEqual(step['run'].splitlines()[-1], 'PY')
+
     def test_ci_gate_runs_unconditionally_and_checks_actual_producer_results(self):
         workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
         jobs = yaml.load((workflows / 'ci.yml').read_text(), Loader=yaml.BaseLoader)['jobs']
@@ -407,7 +443,7 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertCountEqual(gate['needs'], ('pr-unit', *producers))
         step = next(step for step in gate['steps'] if step.get('id') == 'producers')
         self.assertNotIn('if', step)
-        self.assertEqual(step['shell'], 'python')
+        self.assertEqual(step.get('shell', gate['defaults']['run']['shell']), 'bash')
         self.assertEqual(step['env']['NEEDS_JSON'], '${{ toJSON(needs) }}')
         self.assertEqual(step['env']['PR_BASE'], '${{ github.event.pull_request.base.sha }}')
         fallback = "steps.producers.outputs.run_verdict == 'true'"
@@ -427,15 +463,19 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertEqual(pin['env']['TRUSTED_SHA'], '${{ needs.checks.outputs.trusted_sha }}')
         self.assertLess(pin['run'].index('merge-base --is-ancestor'), pin['run'].index('checkout --detach'))
         self.assertIn('test "$(git rev-parse HEAD)" = "$TRUSTED_SHA"', pin['run'])
-        self.assertEqual(len(affected_steps), 4)
+        self.assertEqual(len(affected_steps), 5)
         controls, candidate = affected_steps[:2]
         for checkout in (controls, candidate):
             self.assertEqual(checkout['if'], f"github.event_name == 'pull_request' && {affected}")
-        self.assertEqual(controls['with']['path'], '.trusted-controls')
+        self.assertEqual(controls['with']['path'], '.trusted-verdict')
         self.assertEqual(controls['with']['ref'], '${{ github.event.pull_request.base.sha }}')
-        self.assertEqual(candidate['with']['path'], 'candidate')
-        self.assertEqual(candidate['with']['ref'], '${{ github.sha }}')
-        self.assertIn('affected_unit_pilot.py\" test', affected_steps[2]['run'])
+        self.assertEqual(candidate['env']['CANDIDATE_SHA'], '${{ github.sha }}')
+        wait, pilot = affected_steps[2:4]
+        self.assertEqual(wait['if'], affected)
+        self.assertEqual(pilot['if'], affected)
+        self.assertEqual(gate['steps'][gate['steps'].index(pilot) - 1], wait)
+        self.assertEqual(pilot['run'], '/opt/ci/venv/bin/python -I "$GITHUB_WORKSPACE/.trusted-verdict/'
+                         '.github/scripts/affected_unit_pilot.py" test')
         for following in after_check:
             if following not in affected_steps:
                 self.assertTrue(fallback in following['if'] or release_reuse in following['if'], following)
@@ -443,6 +483,11 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertNotIn('Verify reused merge-group reports', by_name)
         trusted = by_name['Trusted source/node/canary/allowance verdict']
         self.assertEqual(trusted['if'], fallback)
+        join = by_name['Wait for the protected verdict tools']
+        self.assertEqual(join['if'], verdict_or_reuse)
+        self.assertEqual(join['run'], wait['run'])
+        self.assertEqual(gate['steps'][gate['steps'].index(trusted) - 1], join)
+        self.assertLess(gate['steps'].index(join), gate['steps'].index(by_name['Verify reused release pull-request evidence']))
         review = by_name['Verify independent critical review verdict']
         review_checkout = by_name['Load candidate history for independent review']
         technical_verdict = gate['steps'].index(trusted)
@@ -452,12 +497,18 @@ class ImporterV34Tests(unittest.TestCase):
             self.assertEqual(review_step['if'], fallback + " && github.event_name == 'pull_request'")
         pins = {s['uses'] for job in jobs.values() for s in job.get('steps', [])
                 if s.get('uses', '').startswith('actions/checkout@')}
-        self.assertEqual(pins, {review_checkout['uses']})
-        self.assertRegex(review_checkout['uses'], r'^actions/checkout@[0-9a-f]{40}$')
-        self.assertEqual(review_checkout['with'], {
-            'ref': '${{ needs.checks.outputs.candidate_sha }}', 'path': 'candidate', 'fetch-depth': '0',
-            'persist-credentials': 'false', 'submodules': 'false', 'lfs': 'false',
-        })
+        self.assertEqual(pins, {history['uses']})
+        self.assertRegex(history['uses'], r'^actions/checkout@[0-9a-f]{40}$')
+        for protected in (history, bootstrap, controls):
+            self.assertEqual(protected['with'], {
+                'ref': protected['with']['ref'], 'path': '.trusted-verdict', 'fetch-depth': '0',
+                'persist-credentials': 'false', 'submodules': 'false', 'lfs': 'false',
+            })
+        self.assertEqual(review_checkout['env']['CANDIDATE_SHA'], '${{ needs.checks.outputs.candidate_sha }}')
+        for worktree in (candidate, review_checkout):
+            self.assertEqual(worktree['working-directory'], '.trusted-verdict')
+            self.assertEqual(worktree['env']['PR_BASE'], '${{ github.event.pull_request.base.sha }}')
+            self.assertEqual(worktree['env']['PR_HEAD'], '${{ github.event.pull_request.head.sha }}')
         success = dict.fromkeys(producers, 'success')
         skipped = dict.fromkeys(producers, 'skipped')
         affected_results = dict(skipped, checks='success', **{'fast-static': 'success'})
@@ -516,7 +567,7 @@ class ImporterV34Tests(unittest.TestCase):
                 all_needs = needs | {'pr-unit': {'result': 'skipped'}}
                 env, output = (Path(directory) / name for name in ('env', 'output'))
                 result = subprocess.run(
-                    [sys.executable, '-I', '-c', step['run']],
+                    [sys.executable, '-I', '-c', '\n'.join(step['run'].splitlines()[1:-1])],
                     env={**os.environ, 'GITHUB_EVENT_NAME': event, 'PR_BASE': pr_base,
                          'NEEDS_JSON': json.dumps(all_needs),
                          'GITHUB_ENV': str(env), 'GITHUB_OUTPUT': str(output)},
@@ -569,7 +620,7 @@ class ImporterV34Tests(unittest.TestCase):
                  tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as directory:
                 environment, output = (Path(directory) / name for name in ('env', 'output'))
                 result = subprocess.run(
-                    [sys.executable, '-I', '-c', step['run']],
+                    [sys.executable, '-I', '-c', '\n'.join(step['run'].splitlines()[1:-1])],
                     env={**os.environ, 'GITHUB_EVENT_NAME': event, 'PR_TARGET': target, 'DEFAULT_BRANCH': 'main',
                          'NEEDS_JSON': json.dumps(valid | override),
                          'GITHUB_ENV': str(environment), 'GITHUB_OUTPUT': str(output)},
@@ -639,7 +690,7 @@ class ImporterV34Tests(unittest.TestCase):
                  tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as directory:
                 environment, output = (Path(directory) / name for name in ('env', 'output'))
                 result = subprocess.run(
-                    [sys.executable, '-I', '-c', step['run']],
+                    [sys.executable, '-I', '-c', '\n'.join(step['run'].splitlines()[1:-1])],
                     env={**os.environ, 'GITHUB_EVENT_NAME': event, 'GITHUB_REF': ref, 'PR_TARGET': '',
                          'DEFAULT_BRANCH': 'main', 'SWEEP_CALL': sweep_call,
                          'NEEDS_JSON': json.dumps(valid | override),

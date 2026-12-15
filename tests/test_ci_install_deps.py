@@ -1477,7 +1477,7 @@ def git_fixture(tmp_path):
     merge = git("commit-tree", tree, "-p", commits[1], "-m", "merge", cwd=origin)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    git("clone", "-q", "--no-hardlinks", str(origin), ".trusted-controls", cwd=workspace)
+    git("clone", "-q", "--no-local", str(origin), ".trusted-controls", cwd=workspace)
     stubs = tmp_path / "bin"
     stubs.mkdir()
     (stubs / "sleep").write_text("#!/bin/sh\n", encoding="utf-8")
@@ -1564,3 +1564,38 @@ def test_impact_coverage_keeps_the_default_coverage_core(tmp_path):
     data.read()
     measured, = [name for name in data.measured_files() if name.endswith("shared.py")]
     assert sorted(data.contexts_by_lineno(measured)[2]) == ["test_shared.py::test_first|run", "test_shared.py::test_second|run"]
+
+
+@pytest.mark.parametrize("revision", ["local", "missing", "invalid", "absent-base"])
+def test_ci_candidate_reuses_full_history_and_fails_closed(tmp_path, revision):
+    workspace, env, git, (base, head), merge = git_fixture(tmp_path)
+    clone = workspace / ".trusted-controls"
+    jobs = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]
+    for job in ("checks", "static", "ci-gate"):
+        assert not any(step.get("with", {}).get("path") == "candidate" for step in jobs[job]["steps"])
+    step = checks_steps()["Add the candidate from the protected clone"]
+    assert checks_steps("static")[step["name"]] == step
+    for name in ("Load candidate history for independent review", "Add the affected unit candidate"):
+        assert checks_steps("ci-gate")[name]["run"] == step["run"]
+    if revision == "local":
+        git("remote", "remove", "origin", cwd=clone)
+    if revision == "missing":
+        assert git("rev-list", "--all", cwd=clone).splitlines() == [head, base]
+        assert subprocess.run(["git", "cat-file", "-e", merge], cwd=clone, env=env).returncode != 0
+    sha = {"local": head, "invalid": "HEAD"}.get(revision, merge)
+    output = tmp_path / "output"
+    env.update(GITHUB_EVENT_NAME="pull_request", PR_BASE="0" * 40 if revision == "absent-base" else base,
+               PR_HEAD=head, CANDIDATE_SHA=sha, GITHUB_OUTPUT=str(output))
+    result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=clone, env=env,
+                            capture_output=True, text=True, timeout=30)
+    assert git("rev-parse", "HEAD", cwd=clone) == head
+    candidate = workspace / "candidate"
+    if revision in ("invalid", "absent-base"):
+        assert result.returncode and not candidate.exists() and not output.exists()
+        assert ("Invalid commit SHA" if revision == "invalid" else "failed in 3 attempts") in result.stdout
+    else:
+        assert result.returncode == 0, result.stderr
+        assert output.read_text() == f"commit={sha}\n"
+        assert git("rev-parse", "HEAD", cwd=candidate) == sha
+        assert git("merge-base", base, sha, cwd=candidate) == base
+        assert git("rev-parse", "--is-shallow-repository", cwd=candidate) == "false"

@@ -3628,7 +3628,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .wish-day:disabled{cursor:default}
 .wish-day.other-month{color:var(--muted)}
 .wish-day.weekend{background:var(--wkend)}.wish-dow.weekend{color:var(--ink-2)}
-.request-wish-summary:not([hidden]){display:contents}
+.request-wish-summary:not([hidden]){display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);flex:1 1 auto;min-width:0}
 .wish-day.today .wish-date{color:var(--accent-text);font-weight:700}
 .wish-date{font-size:var(--text-xs);color:var(--muted)}
 .wish-day.settled .wish-date{display:flex;align-items:center;justify-content:space-between}.wish-day.settled .icon{width:12px;height:12px}
@@ -4165,11 +4165,12 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 }
 .request-link-chips{display:inline-flex;flex-wrap:wrap;gap:var(--space-1-5)}
 .dt-pager.request-more{padding:var(--space-2) 0 var(--space-1)}
-.request-wishes{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5);min-width:0;max-width:100%;color:var(--ink-2);font-size:var(--text-sm)}
-.request-wishes meter{width:140px;height:10px}
-.request-wish-words{flex:1 1 12rem;min-width:0} /* D-081: on a narrow toolbar the words take the next line with the calendar icon beside them, never the icon alone */
+.request-wishes{display:flex;flex-wrap:nowrap;align-items:center;gap:var(--space-1-5);min-width:0;max-width:100%;color:var(--ink-2);font-size:var(--text-sm)}
+.request-wishes>.dt-tool{flex:none}
+.request-wishes meter{width:140px;height:10px;flex:none}
+.request-wish-words{flex:0 1 auto;min-width:0} /* D-081: on a narrow toolbar the words wrap inside the summary with the calendar icon beside them, never the icon alone */
 /* Keep the Wish calendar group on the toolbar's main row at desktop widths instead of stranding it alone on a second row. */
-@container work (min-width:901px){.dt-toolbar>.request-wishes{flex-wrap:nowrap}.dt-toolbar>.request-wishes .request-wish-words{flex:0 1 auto}}
+@container work (min-width:901px){.dt-toolbar>.request-wishes{flex-wrap:nowrap}.dt-toolbar>.request-wishes>.request-wish-summary:not([hidden]){flex:0 1 auto;flex-wrap:nowrap}.dt-toolbar>.request-wishes .request-wish-words{flex:0 1 auto}}
 @container work (max-width:1120px){
   .dt-toolbar:has(>.request-wishes) .dt-tool:not(.dt-saved) .dt-tool-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   .dt-toolbar:has(>.request-wishes) .dt-tool:not(.dt-saved){padding:0 var(--space-2)}
@@ -4180,12 +4181,14 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
   .dt-toolbar>.request-wishes meter{width:96px}
 }
 /* On phones, Wish points and Wish calendar stay in their actions slot after View settings (matching DOM/Tab order, no CSS
-   `order:` overrides). When summary points are shown, the group takes a full row below the tools; without summary points,
+   `order:` overrides). When summary points are shown, the group takes a full row below the tools with flex-wrap:nowrap
+   so the calendar icon stays beside the wish summary (never orphaned alone on its own row); without summary points,
    the Wish calendar icon sits beside View settings. */
 @media(max-width:720px){
   .dt-toolbar>.request-wishes{flex:0 1 auto}
-  .dt-toolbar>.request-wishes:has(>.request-wish-summary:not([hidden])){flex:1 1 100%}
+  .dt-toolbar>.request-wishes:has(>.request-wish-summary:not([hidden])){flex:1 1 100%;flex-wrap:nowrap}
   .dt-toolbar>.request-wishes>.request-wish-summary:not([hidden]){display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);flex:1 1 0;min-width:0}
+  .dt-toolbar>.request-wishes>.dt-tool{flex:none}
   .dt-toolbar>.request-wishes meter{flex:1 1 48px;min-width:48px;max-width:140px}
   .dt-toolbar>.request-wishes .request-wish-words{flex:0 1 auto;text-wrap:balance}  /* balanced only when a row of its own is too narrow */
 }

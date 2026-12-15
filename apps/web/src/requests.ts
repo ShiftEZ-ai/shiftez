@@ -1028,7 +1028,21 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
       ...(r.private_reason&&r.source!=='availability'?[['Reason (visible to approvers)',r.private_reason] as [string,string]]:[]),...(r.decision_reason?[['Decision reason',r.decision_reason] as [string,string]]:[])
     ];  // a swap's message is in its Details
     // "An approver decides" says nothing to the person who decides: their decision buttons are below.
-    const why=decidable(r)&&r.source!=='scheduling_fact'?'':stageDetail(r,ctx,history);
+    // Decision reason already sits in the facts list below; don't echo it a second time beside the status badge.
+    const decisionReason=typeof r.decision_reason==='string'?r.decision_reason.trim():'';
+    const rawWhy=decidable(r)&&r.source!=='scheduling_fact'?'':stageDetail(r,ctx,history);
+    const why=decisionReason&&rawWhy.trim()===decisionReason?'':rawWhy;
+    const shownHistory=history?history.filter(e=>!(e.action==='created'&&history.some(x=>x!==e&&eventWord(r,x.action)===eventWord(r,'created')))):null;
+    // The current decision's reason is already shown in Decision reason above; omit the duplicate line on that latest
+    // matching decision event while keeping the factual History entry (action, actor, Self-approved badge, timestamp)
+    // and any earlier distinct reasons intact.
+    let latestDecisionIdx=-1;
+    if(shownHistory&&decisionReason){
+      for(let i=shownHistory.length-1;i>=0;i--){
+        const e=shownHistory[i];
+        if(!e.action.endsWith('.undo')&&typeof e.reason==='string'&&e.reason.trim()===decisionReason){latestDecisionIdx=i;break;}
+      }
+    }
     // schedule_impact (published and draft duties) when the server sends it; otherwise the publication-only impact.
     const s:Row|undefined=r.schedule_impact,duties:Row[]=s?s.duties:r.impact||[],impact:number|undefined=s?s.count:r.impact_count;
     const waiting=r.stage==='waiting';
@@ -1046,13 +1060,14 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
           button('Show in Schedule',()=>{d.close();hooks.showDay(i.day,r.person_id);},'ghost small',{'aria-label':`Show ${shortDay(i.day)} in Schedule`})))):null,
         impact>duties.length?el('p',{class:'muted'},`and ${impact-duties.length} more`):null,
         cover?el('p',{},cover):null)]:[]),
-      el('section',{class:'request-section'},el('h3',{},'History'),!history?el('div',{class:'request-history-wait'},skeleton('lines','Loading the history…')):el('ol',{class:'request-history'},...history.filter(e=>!(e.action==='created'&&history.some(x=>x!==e&&eventWord(r,x.action)===eventWord(r,'created')))).map(e=>{
+      el('section',{class:'request-section'},el('h3',{},'History'),!shownHistory?el('div',{class:'request-history-wait'},skeleton('lines','Loading the history…')):el('ol',{class:'request-history'},...shownHistory.map((e,i)=>{
         const actorNode=requestHistoryActorNode(e,ctx);
+        const showWhy=!!e.reason&&!(e.action.endsWith('.undo')&&/^Undo\b/.test(e.reason))&&i!==latestDecisionIdx;
         return el('li',{},
-        el('span',{class:'request-history-what'},el('strong',{},eventWord(r,e.action,history.some(x=>x.action.endsWith('.undo')),e,history)),...(actorNode?[' · ',actorNode]:[]),e.self_approved?selfApprovedBadge():'',
+        el('span',{class:'request-history-what'},el('strong',{},eventWord(r,e.action,shownHistory.some(x=>x.action.endsWith('.undo')),e,shownHistory)),...(actorNode?[' · ',actorNode]:[]),e.self_approved?selfApprovedBadge():'',
           e.leave_balance_overdrawn?badge('Approved below zero','warn'):null),
         // An undo's reason is the generic "Undo": "Decision undone" says it all.
-        el('small',{class:'muted'},`${formatDate(e.at,zone)} ${formatTime(e.at,zone)}`),e.reason&&!(e.action.endsWith('.undo')&&/^Undo\b/.test(e.reason))?el('p',{class:'request-history-why'},e.reason):null);}))),
+        el('small',{class:'muted'},`${formatDate(e.at,zone)} ${formatTime(e.at,zone)}`),showWhy?el('p',{class:'request-history-why'},e.reason):null);}))),
       ...(buttons.length||menu.length?[el('div',{class:'request-actions request-foot'},...buttons,...menu.filter(a=>a.label!=='Show in Schedule').map(a=>{
         const b=button(a.label,()=>a.run(),a.danger?'danger small':'secondary small');return a.armed?armed(b):b;}))]:[]));
   };

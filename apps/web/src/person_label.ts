@@ -29,8 +29,8 @@ function levelNow(id:string){
     levelCache={rows:list,levels:new Map(list.filter(m=>(!m.starts_on||m.starts_on<=today)&&(!m.ends_on||m.ends_on>today)).map(m=>[m.person_id,ranks.get(m.category_id)||'']))};}
   return levelCache.levels.get(id)||'';
 }
-/** Forget the worked-out codes and ranks (a new session, or the department's code rules changed). */
-export const forgetNames=()=>{codeCache=null;levelCache=null;};
+/** Forget the worked-out codes, ranks and narrow labels (a new session, or the department's name rules changed). */
+export const forgetNames=()=>{codeCache=null;levelCache=null;narrowCache=null;};
 /** The facts a label part reads: the person's current rank and their unique code. */
 export function labelFacts(person:Row|undefined):Facts{return {level:person?levelNow(person.id):'',code:person?shortCode(person):''};}
 /** Every person name opens the one person hub (app.ts registers it); without it, People opens on them. */
@@ -127,12 +127,25 @@ export function paperLabels(people:Iterable<Row|undefined>,label:PersonLabel=cur
   const matchBy:PersonLabel=by?{...by,parts:[...by.parts],honorific:'none'}:paper;
   return distinctNames(people,paper,matchBy);
 }
-/** A name pill's narrower forms (LEAD-UIUX live audit L7): the short form (initial and family name, no title) and the
- *  person's code. The pill shows them only when its cell is too narrow for `shown` (person_pill.ts, app.css @container
- *  pill); the full name stays its tip and accessible name. Empty where a form says nothing new. */
+const NARROW_LABEL:PersonLabel={parts:['short'],honorific:'none'};
+let narrowCache:{people:Row[];names:Map<string,string>}|null=null;
+function narrowMap():Map<string,string>{
+  const people=source.rows('people');
+  if(narrowCache?.people===people)return narrowCache.names;
+  const resolve=distinctNames(people,NARROW_LABEL),names=new Map<string,string>(),counts=new Map<string,number>();
+  for(const p of people){const label=resolve(p);names.set(p.id,label);counts.set(label,(counts.get(label)||0)+1);}
+  // If two distinct people still collide after expanding to bare full name, omit the colliding narrow form.
+  for(const [id,label] of names)if((counts.get(label)||0)>1)names.set(id,'');
+  narrowCache={people,names};
+  return names;
+}
+/** A name pill's narrower forms (LEAD-UIUX live audit L7): the disambiguated short form (initial and family name, no
+ *  title — expanded where two people would read the same) and the person's unique code. The pill shows them only when
+ *  its cell is too narrow for `shown` (person_pill.ts, app.css @container pill); the full name stays its tip and
+ *  accessible name. Empty where a form says nothing new or would collide with another person. */
 export function narrowNames(id:string,shown:string):{narrow:string;tight:string}{
   const person=source.person(id);if(!person)return {narrow:'',tight:''};
-  const narrow=labelPart(person,'short','none'),tight=labelPart(person,'code','none');
+  const map=narrowMap(),narrow=map.has(id)?map.get(id)!:labelPart(person,'short','none'),tight=labelPart(person,'code','none');
   return {narrow:narrow&&narrow.length<shown.length?narrow:'',tight:tight&&tight.length<Math.min(shown.length,narrow.length||shown.length)?tight:''};
 }
 /** A person named with the effective default label, for screens without a view of their own: by id from the

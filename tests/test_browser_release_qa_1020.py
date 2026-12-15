@@ -159,7 +159,7 @@ def test_auditor_requests_empty_state_and_audit_log_words(browser, live_server, 
         navigate(page, 'system/audit')
         main = page.locator('#main')
         expect(main.locator('.audit-text').filter(has_text='changed the members of a tag').first).to_be_visible()
-        expect(main.locator('.audit-row .role-chip').filter(has_text=re.compile(r'^Tags$')).first).to_be_visible()
+        expect(main.locator('.audit-row .audit-kind').filter(has_text=re.compile(r'^Tags$')).first).to_be_visible()
         expect(main.locator('.audit-text').filter(has_text=re.compile(r' members tag'))).to_have_count(0)
     finally:
         context.close()

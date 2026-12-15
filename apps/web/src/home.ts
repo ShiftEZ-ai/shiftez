@@ -1,6 +1,6 @@
 import {brand} from './brand.js';
 import {skeleton,swap} from './loading.js';
-import {needRow,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,needText,needCount,CAPABILITY,departmentToday,phoneQuery} from './dom.js';
+import {needRow,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,type Tone,needText,needCount,CAPABILITY,departmentToday,phoneQuery} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
@@ -35,7 +35,7 @@ export interface HomeHooks {
   /** Opens a Configuration list (admins) or its form. */
   openCatalogue:(kind:string)=>void;
   /** Plain words for an audit action (the audit log's own wording). */
-  auditWords:(action:string,n:number)=>{chip:string;verb:string;what:string;colour:string};
+  auditWords:(action:string,n:number)=>{chip:string;verb:string;what:string;colour:Tone};
   /** The self-approved decisions this reader may see (the department's for audit readers, else their own), in the audit log's words. */
   selfApproved:()=>void;
   /** The calendar subscription panel (Insights › Exports has the same one). */
@@ -962,6 +962,6 @@ function recentChanges(events:Row[],hooks:HomeHooks,zone:string,ctx:Context){
   return el('section',{class:'panel home-card ov-recent','aria-labelledby':'home-recent-title'},
     el('div',{class:'home-head'},el('h2',{id:'home-recent-title'},'Recent changes'),el('span',{class:'home-aside'},link('Audit log',()=>ctx.navigate('system/audit')))),
     el('ul',{class:'ov-changes'},...events.slice(0,6).map(e=>{const w=hooks.auditWords(e.action,e.count||1);
-      return el('li',{},el('span',{class:'role-chip',title:w.chip},el('span',{class:'chip-text'},w.chip)),el('span',{class:'ov-change-text'},personRef(e.actor_person_id,e.actor_display_name,ctx.navigate,{missing:'Someone',strong:true}),` ${w.verb}${w.what?` ${w.what}`:''}`),
+      return el('li',{},badge(w.chip,w.colour,'audit-kind truncate',{'data-ctip':w.chip}),el('span',{class:'ov-change-text'},personRef(e.actor_person_id,e.actor_display_name,ctx.navigate,{missing:'Someone',strong:true}),` ${w.verb}${w.what?` ${w.what}`:''}`),
         el('small',{class:'muted'},formatDate(e.created_at,zone)+' '+formatTime(e.created_at,zone)));})));
 }

@@ -11091,15 +11091,16 @@ async function operationsPage(target:HTMLElement){
 }
 let auditOffset=0;
 // The audit log reads as sentences: who did what, grouped by day, with runs of the same change folded together.
-// Coral reads as a problem: sign-ins, devices and roles are ordinary records here (P-04), so neutral.
-const AUDIT_NOUN:Record<string,[string,string,string]>={review_route:['review route','review routes','amber'],workspace:['rota','rotas','violet'],shift:['session','sessions','teal'],catalogue:['setting','settings','amber'],policy:['rule','rules','indigo'],
-  exception:['rule exception','rule exceptions','indigo'],role:['role','roles','slate'],identity:['sign-in identity','sign-in identities','slate'],department:['department setting','department settings','amber'],
-  availability:['absence or leave record','absence or leave records','blue'],availability_pattern:['weekly availability','weekly availability','blue'],wish:['wish','wishes','blue'],table_view:['saved view','saved views','slate'],request:['request','requests','blue'],swap:['swap','swaps','pink'],membership:['rank','ranks','amber'],eligibility:['eligibility','eligibilities','amber'],
-  grant:['capability','capabilities','amber'],closure:['closure','closures','amber'],publication:['publication','publications','violet'],scheduling:['auto-schedule run','auto-schedule runs','violet'],
-  job:['check','checks','violet'],generation:['auto-schedule result','auto-schedule results','violet'],series:['recurring session','recurring sessions','teal'],
-  reference:['import','imports','amber'],notification:['notification','notifications','slate'],calendar_feed:['calendar link','calendar links','slate'],session:['device','devices','slate'],auth:['device','devices','slate'],self_approval:['self-approval permission','self-approval permissions','slate'],tag:['tag','tags','amber'],
+// Category chips use only the shared badge palette (Tone: ok, warn, err, info, draft, neutral); ordinary access and
+// system records (sign-ins, devices, roles) stay neutral, and text labels always identify the category.
+const AUDIT_NOUN:Record<string,[string,string,Tone]>={review_route:['review route','review routes','neutral'],workspace:['rota','rotas','draft'],shift:['session','sessions','draft'],catalogue:['setting','settings','warn'],policy:['rule','rules','info'],
+  exception:['rule exception','rule exceptions','info'],role:['role','roles','neutral'],identity:['sign-in identity','sign-in identities','neutral'],department:['department setting','department settings','warn'],
+  availability:['absence or leave record','absence or leave records','info'],availability_pattern:['weekly availability','weekly availability','info'],wish:['wish','wishes','info'],table_view:['saved view','saved views','neutral'],request:['request','requests','info'],swap:['swap','swaps','info'],membership:['rank','ranks','warn'],eligibility:['eligibility','eligibilities','warn'],
+  grant:['capability','capabilities','warn'],closure:['closure','closures','warn'],publication:['publication','publications','draft'],scheduling:['auto-schedule run','auto-schedule runs','draft'],
+  job:['check','checks','draft'],generation:['auto-schedule result','auto-schedule results','draft'],series:['recurring session','recurring sessions','draft'],
+  reference:['import','imports','warn'],notification:['notification','notifications','neutral'],calendar_feed:['calendar link','calendar links','neutral'],session:['device','devices','neutral'],auth:['device','devices','neutral'],self_approval:['self-approval permission','self-approval permissions','neutral'],tag:['tag','tags','warn'],
   // Not in the contract's catalogue (command_refusals.py writes it): the words a refused change reads with.
-  command:['change','refused changes','slate']};
+  command:['change','refused changes','err']};
 const AUDIT_VERB:Record<string,string>={change:'changed',withdraw_approval:'withdrew an approval to retire or restore',retire_pending:'approved a pending retirement of',restore_pending:'approved a pending restoration of',restore:'restored',members:'changed the members of',member_add:'added a member to',member_remove:'removed a member from',create:'added',update:'changed',publish:'published',approve:'approved',submit:'submitted',validate:'checked',reject:'returned',retire:'retired',activate:'activated',
   propose:'proposed',revoke:'revoked',grant:'granted',disable:'disabled',bind:'bound',end:'ended',record:'recorded',cancel:'closed',decide:'decided',action:'updated',settings:'updated',display:'updated',offer:'offered',counteroffer:'offered a duty in return for',confirm:'confirmed',withdraw:'withdrew',prepare:'prepared a rota change for',rule_adjust:'changed a rule for',decline:'declined',bulk_update:'changed',delete:'deleted',undo:'undid a change in',apply:'applied',link_rota:'linked a rota to',ack:'read',ack_all:'read all',activate_many:'activated',expand:'added sessions from',reconcile:'updated',sign_in:'signed in on',sign_out:'signed out on',session_revoke:'ended',refused:'was refused'};
 /** One wording for a history entry (overview and audit log): chip, verb and what, counting folded repeats. The contract's
@@ -11111,15 +11112,15 @@ function auditWords(action:string,n=1,e?:Row){
   // A configuration change names its list ("location type", not "setting") and, when it still exists, the record;
   // its chip stays the Settings group.
   const list=head==='catalogue'&&e?.detail?.catalogue as string|undefined,known=list&&singularOf(list)!=='record';
-  const cat=(AUDIT_ACTION_CATALOGUE as Record<string,{noun:string;plural:string;colour:string;verb:string}>)[action];
-  const noun:[string,string,string]|undefined=cat?[cat.noun,cat.plural,cat.colour]:AUDIT_NOUN[head],said:[string,string]|undefined=known?[singularOf(list),(kindLabel(list)||list).toLowerCase()]:noun&&[noun[0],noun[1]];
+  const cat=(AUDIT_ACTION_CATALOGUE as Record<string,{noun:string;plural:string;colour:Tone;verb:string}>)[action];
+  const noun:[string,string,Tone]|undefined=cat?[cat.noun,cat.plural,cat.colour]:AUDIT_NOUN[head],said:[string,string]|undefined=known?[singularOf(list),(kindLabel(list)||list).toLowerCase()]:noun&&[noun[0],noun[1]];
   let verb=cat?.verb||AUDIT_VERB[rest.at(-1)||'']||'changed';if(head==='job'&&verb==='added')verb='started';
   // Folded sign-ins count events, not devices (one browser signs in many times): "signed in 4 times".
   if(n>1&&head==='auth'&&/^signed (in|out) on$/.test(verb))return {noun,head,verb:verb.slice(0,-3),what:`${n} times`,chip:noun![1][0].toUpperCase()+noun![1].slice(1),colour:noun![2]};
   // Records without a name of their own (a rotation, an attachment) read by their kind alone.
   // SW3-D-22: the server's subject (event-time: whose role, which permission) first, else the record by its id.
   const named=known&&n===1&&e?.target_id?find(list,e.target_id):undefined,title=(n===1?e?.target_label:'')||named?.name||named?.display_name;
-  const chip=noun?noun[1][0].toUpperCase()+noun[1].slice(1):'Other',colour=noun?.[2]||'slate';
+  const chip=noun?noun[1][0].toUpperCase()+noun[1].slice(1):'Other',colour:Tone=noun?.[2]||'neutral';
   // Account & invitation actions name a person rather than "an account": keep each sentence natural and grammatical.
   if(action==='account.invite_accepted'){
     const what=n>1?`${n} times`:title&&title!==e?.actor_display_name?`for “${title}”`:'';
@@ -11200,7 +11201,7 @@ function auditFeed(events:Row[]):DocumentFragment{
     const allowances=(e.detail?.leave_allowance_changes||[]) as {leave_type_name:string|null;effective_year_start:string|null;before_days:number|null;after_days:number|null}[];
     const days=(value:number|null)=>value===null?'No allowance':plural(value,'calendar day');
     const whoNode=e.actor_person_id?personRef(e.actor_person_id,e.actor_display_name,navigate,{strong:true,missing:'Account not available'}):el('strong',{},who);
-    out.append(el('div',{class:'audit-row'},el('span',{class:'audit-time mono'},time),el('span',{class:`role-chip duty-${colour}`,title:chip},el('span',{class:'chip-text'},chip)),
+    out.append(el('div',{class:'audit-row'},el('span',{class:'audit-time mono'},time),badge(chip,colour,'audit-kind truncate',{'data-ctip':chip}),
       el('div',{class:'audit-text'},el('span',{},whoNode,` ${verb}${what?` ${what===e.target_label?isolate(what):what}`:''}${verb==='submitted'?' for review':''}`,selfApproved(e)?badge('Self-approved','warn','audit-self',{tip:'Their own work, allowed by a self-approval permission'}):''),said?el('small',{title:said},'“'+said+'”'):null,
         allowances.map(line=>el('span',{},`${line.leave_type_name||'Leave'}${line.effective_year_start?' from '+formatDate(line.effective_year_start):''} · ${days(line.before_days)} → ${days(line.after_days)}`))),copyRef));
   }

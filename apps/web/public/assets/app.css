@@ -2474,7 +2474,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 /* The row's actions stay in view when a wide table scrolls sideways (a narrow desktop). */
 .dt-table td.dt-actions-col{position:sticky;right:0;z-index:1;background:var(--surface)}
 .dt-table tbody tr:hover>td.dt-actions-col{background:var(--subtle)}
-.dt-table tbody tr.is-explained>td:is(*,:first-child,.dt-check+td,.dt-actions-col){background:var(--accent-soft)}  /* the row a side panel has open, sticky cells too */
+.dt-table tbody tr:is(.is-explained,.is-pointed)>td:is(*,:first-child,.dt-check+td,.dt-actions-col){background:var(--accent-soft)}  /* the row a side panel has open or points to, sticky cells too */
 .dt-table th.dt-actions-col{right:0;z-index:2}
 /* Exception requests in the Rules panel: Approve and Decline stack, so every column fits beside the page (9f7927f99). */
 .dock-panel [data-table=exceptions] td.dt-actions-col{white-space:normal}
@@ -4630,8 +4630,11 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
 }
 /* Tablets keep the navigation rail (or the pinned navigation) on screen: the panel starts beside it, not under it. */
 @media(min-width:721px) and (max-width:900px){.shell>.dock-panel{left:var(--rail-w)}.shell[data-nav=pinned]>.dock-panel{left:var(--nav-w)}}
-/* What a side panel has open is outlined in its list (panelHighlight). */
-tr.is-explained>td{background:var(--accent-soft)}
+/* What a side panel has open or points to is highlighted in its list (panelHighlight). Table rows use cell tinting
+   rather than a tr outline, which sticky and positioned editable cells slice into stray horizontal rules; cards and
+   list items keep an inset ring. */
+tr:is(.is-explained,.is-pointed){outline:0}
+tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .dt-card.is-explained,li.is-explained{outline:2px solid var(--accent);outline-offset:-2px}
 
 /* The one selection bar (selection_bar.ts): inverse, centred over its list and never wider, one row. */
@@ -6437,8 +6440,6 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .rc-proposed{display:inline-flex;align-items:center;flex-wrap:wrap;gap:var(--space-1) var(--space-1-5);min-width:0;max-width:100%}
 .rc-proposed .badge{display:inline-flex;align-items:center;gap:var(--space-1);flex:none}
 .rc-proposed .badge .icon{width:12px;height:12px}
-/* B3: the line a relation names, tinted in the lines table. */
-.dt-table tbody tr.is-pointed>td{background:var(--accent-soft)}
 /* Access & approvals: urgent approval state on one line. */
 .urgent-route-state{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;max-width:none}
 /* FE-B R end */
@@ -6856,6 +6857,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   .rc-checkbar{border:1px solid CanvasText;box-shadow:none}
   .rc-says{border:1px solid CanvasText}
   .rc-says.is-warn{border:2px dashed Highlight}
+  tr:is(.is-explained,.is-pointed)>td{border-top:2px solid Highlight;border-bottom:2px solid Highlight}
   .rl-track{border:1px solid CanvasText}
   .rl-fill,.rc-load-fill{forced-color-adjust:none;background:Highlight}
   .rl-day{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText}

@@ -149,7 +149,7 @@
 :root{font-family:var(--font);font-size:var(--text-base);color:var(--ink);background:var(--bg);font-synthesis:none;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;caret-color:var(--accent);scrollbar-color:var(--line-2) transparent}
 /* The window scrolls under a sticky top bar and status footer (and action bars): whatever the browser scrolls into view
    (focus, find, anchors) stops clear of them (WCAG 2.4.11). The heights are measured by dom.ts trackStatusFooter. */
-html{--scroll-pad-top:calc(var(--topbar-height,var(--top-h)) + 8px);--scroll-pad-bottom:calc(var(--status-footer-height,36px) + var(--bottom-actions-height,0px) + var(--sticky-key-height,0px) + 8px);scroll-padding-block:var(--scroll-pad-top) var(--scroll-pad-bottom)}
+html{--scroll-pad-top:calc(var(--topbar-height,var(--top-h)) + 8px);--scroll-pad-bottom:calc(var(--status-footer-height,36px) + var(--bottom-actions-height,0px) + var(--sticky-key-height,0px) + var(--toast-clearance,0px) + 8px);scroll-padding-block:var(--scroll-pad-top) var(--scroll-pad-bottom)}
 /* A control in one of those bars sits in that padding for good: its scroll box is shifted by the padding into the clear
    area, so focusing it (Tab) never scrolls the page to an end; a bar scrolled away is still brought back into view. */
 .topbar *{scroll-margin-block:calc(-1 * var(--scroll-pad-top)) var(--scroll-pad-top)}
@@ -174,7 +174,7 @@ button:disabled,button.is-disabled,button[aria-disabled=true],:is(select,input)[
 .popover[tabindex="-1"]:focus{outline:none}  /* a panel holding the focus only so Escape returns it (dom.ts popover) */
 /* Controls that fill a strip which clips or scrolls (tabs/panels, section lists, the sidebar, table headers, calendar days and row heads, the
    footer): the ring is drawn inside, so the strip never cuts it (tests/test_browser_overflow.py measures every ring). */
-:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome):focus-visible{outline-offset:-2px}
+:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome,.truncate .link-button,.ov-change-text .link-button):focus-visible{outline-offset:-2px}
 /* The one control look (.field's) for every field, also those built outside field() (search boxes, inline editors,
    steppers): zero specificity, so a component's own class still sets its size; nothing is left in the browser's look. */
 :where(input:not([type=checkbox],[type=radio],[type=range],[type=file],[type=color],[type=hidden],[type=submit],[type=button],[type=reset]),select,textarea){padding:calc(var(--space-1-5) - var(--space-px)) var(--space-2-5);border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface);color:var(--ink)}
@@ -483,8 +483,9 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 @keyframes fade-in{from{opacity:0}}
 @keyframes top-progress{0%{left:-35%}60%,100%{left:100%}}
 .loading{display:block;position:relative;padding:var(--space-2) 0;transition:opacity .15s var(--ease)}
-/* A page's skeleton fills its content area (loading.ts skeleton fill: measured down to the footer), never half a page. */
-.loading.sk-fill{height:var(--sk-room,auto);min-height:240px;overflow:hidden}
+/* A page's skeleton fills its content area (loading.ts skeleton fill: measured down to the footer), never overflowing past it. */
+.loading.sk-fill{height:var(--sk-room,calc(100dvh - var(--top-h) - var(--status-footer-height,var(--space-9)) - var(--space-16)));overflow:hidden}
+.page:not(.page-planner):has(.page-sk){padding-bottom:var(--space-4)}
 .loading.sk-wait{opacity:0}
 .sk-grid{display:flex;flex-direction:column;gap:var(--space-2-5)}
 .sk-item{display:flex;align-items:center;gap:var(--space-4);min-width:0}
@@ -494,6 +495,26 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 .sk-table .sk-item{padding:var(--space-3) 0;border-top:1px solid var(--line-soft)}
 .sk-table .sk:nth-child(1){width:28%}.sk-table .sk:nth-child(2){width:18%}.sk-table .sk:nth-child(3){width:22%}.sk-table .sk:nth-child(4){width:9%;margin-left:auto}
 .sk-table .sk-item:nth-child(3n) .sk:nth-child(1),.sk-lines .sk-item:nth-child(3) .sk{width:20%}.sk-table .sk-item:nth-child(3n+1) .sk:nth-child(3){width:15%}
+.sk-rules .sk-grid{gap:0}
+.sk-rules .sk-toolbar{display:flex;align-items:center;gap:var(--space-2);margin-bottom:var(--space-3)}
+.sk-rules .sk-tools{height:30px;width:min(320px,45%);border-radius:var(--r)}
+.sk-rules .sk-tool-chip{height:30px;width:76px;border-radius:var(--r)}
+.sk-rules .sk-group-head{display:flex;align-items:center;padding:var(--space-2-5) 0 var(--space-1-5)}
+.sk-rules .sk-group-head:not(:first-of-type){margin-top:var(--space-2)}
+.sk-rules .sk-group-head .sk{height:11px;width:24%;border-radius:var(--r-sm)}
+.sk-rules .sk-item{padding:var(--space-2) var(--space-3);border-top:1px solid var(--line-soft)}
+.sk-rules .sk-item .sk:nth-child(1){width:34%}.sk-rules .sk-item .sk:nth-child(2){width:24%}.sk-rules .sk-item .sk:nth-child(3){width:10%;margin-left:auto}
+.sk-rules .sk-item:nth-child(2n) .sk:nth-child(1){width:26%}.sk-rules .sk-item:nth-child(3n) .sk:nth-child(2){width:18%}
+.sk-form .sk-grid{gap:var(--space-4)}
+.sk-form .sk-form-card{display:flex;flex-direction:column;gap:var(--space-4);padding:var(--space-5);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}
+.sk-form .sk-form-head{width:28%;height:16px}
+.sk-form .sk-form-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-4)}
+.sk-form .sk-item{flex-direction:column;align-items:stretch;gap:var(--space-1-5)}
+.sk-form .sk-label{width:38%;height:11px}
+.sk-form .sk-input{width:100%;height:36px;border-radius:var(--r)}
+.sk-form .sk-form-actions{display:flex;align-items:center;gap:var(--space-2-5);padding-top:var(--space-2);border-top:1px solid var(--line-soft)}
+.sk-form .sk-action{width:108px;height:34px;border-radius:var(--r)}
+.sk-form .sk-action.secondary{width:76px}
 .sk-cards .sk-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:var(--space-3-5)}
 .sk-cards .sk-item,.sk-panel .sk-item{flex-direction:column;align-items:stretch;gap:var(--space-2-5)}
 .sk-cards .sk-item{padding:var(--space-4);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}
@@ -506,7 +527,8 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 .loading.sk-line{padding:calc(var(--space-1) - var(--space-px)) 0}.sk-line .sk{width:60%}
 /* A phone shows collections as cards: the table skeleton takes their shape too, so nothing jumps when they arrive. */
 @media(max-width:720px){.sk-table .sk-grid{gap:var(--space-2-5)}.sk-table .sk-item{flex-direction:column;align-items:stretch;gap:var(--space-2-5);padding:var(--space-3-5);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}
-  .loading.sk-table .sk-grid .sk-item .sk:nth-child(n){width:60%;margin:0}.loading.sk-table .sk-grid .sk-item .sk:nth-child(1){width:40%;height:14px}.loading.sk-table .sk-grid .sk-item .sk:nth-child(4){display:none}}
+  .loading.sk-table .sk-grid .sk-item .sk:nth-child(n){width:60%;margin:0}.loading.sk-table .sk-grid .sk-item .sk:nth-child(1){width:40%;height:14px}.loading.sk-table .sk-grid .sk-item .sk:nth-child(4){display:none}
+  .sk-form .sk-form-fields{grid-template-columns:1fr}.sk-rules .sk-tool-chip{display:none}}
 /* The long wait reviewed: nothing is drawn over a skeleton; past 15 s one quiet line in flow at its top,
    "Still loading · 0:18", its clock ticking. It takes its room from the skeleton's rows (clipped), never from below. */
 .loading>.sk-slow{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--space-1-5);margin:0 0 var(--space-1-5);line-height:18px;color:var(--muted);font-size:var(--text-sm)}
@@ -523,7 +545,8 @@ button[aria-busy=true]:disabled{cursor:progress}
 @keyframes fade-out{to{opacity:0}}
 .fade-out{position:fixed;inset:0;z-index:3000;animation:fade-out .15s var(--ease) forwards;pointer-events:none}
 @media (prefers-reduced-motion:reduce){.top-progress::after{left:0;width:100%;opacity:.7}.fade-out{display:none}}
-#toast-tray{position:fixed;right:20px;bottom:20px;width:min(420px,calc(100% - 40px));z-index:2600;display:flex;flex-direction:column;gap:var(--space-2)}
+#toast-tray{position:fixed;right:20px;bottom:max(20px,calc(var(--status-footer-height,0px) + var(--sticky-key-height,0px) + 8px));width:min(420px,calc(100% - 40px));z-index:2600;display:flex;flex-direction:column;gap:var(--space-2)}
+dialog #toast-tray{bottom:20px}
 /* An open action menu sits above messages (the person just opened it): its items stay clickable where a message overlaps. */
 .popover.menu-list{z-index:2700}
 .toast{background:var(--ink);color:var(--bg);border-radius:var(--r-lg);padding:var(--space-3) var(--space-4);font-size:calc((var(--text-sm) + var(--text-base)) / 2);line-height:1.5;box-shadow:var(--sh-lg);animation:pop .16s var(--ease)}
@@ -1519,6 +1542,8 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 /* A person name that links to their profile wraps like the text it stands in (long unbroken names included). A person
    pill dressed on the link (.pchip.person-link, D78) keeps the pill's own size and one line. */
 .link-button.person-link:not(.pchip){max-width:100%;overflow-wrap:break-word;white-space:inherit;font-size:inherit}  /* SW-13: wraps at spaces; a column is never narrower than its longest word */
+.link-button.person-link.truncate{white-space:nowrap}
+.home-need-text small.truncate .link-button.person-link:not(.pchip),.home-need-items small.truncate .link-button.person-link:not(.pchip){overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}
 .link-button:hover{color:var(--accent-hover);text-decoration:underline}
 .link-button.small{font-size:var(--text-xs)}
 .link-button:has(>svg){display:inline-flex;align-items:center;gap:var(--space-1)}.link-button>svg{width:14px;height:14px}
@@ -1834,6 +1859,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
 /* Rules collections and a rule's line table use the available workspace height; one native viewport owns both axes.
    Keep the page selector weak enough for shared selection-bar spacing to override its bottom padding. */
 @media screen{
+  .page.page-contained:has(.page-sk){overflow:hidden;scrollbar-gutter:auto;padding-bottom:var(--space-4)}
   .page.page-contained:where(:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice))):has(.rt,>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll)){display:flex;flex-direction:column;overflow:hidden;scrollbar-gutter:auto;max-width:none;padding-bottom:var(--space-4)}
   /* A background redraw keeps the list on screen one wrapper deeper (app.ts renderPage): it keeps the same height, so
      its restored native position is not clamped to the top. */
@@ -1842,12 +1868,13 @@ tr.dt-linked>td{background:var(--accent-soft)}
   .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div:has(>[data-table=rule-line-db]>.dt-body>.table-scroll){display:flex;flex-direction:column;flex:1;min-height:0}
   .page-contained .rt>.dt-toolbar{flex:none}
   /* Rules restores native coordinates after redraw; browser anchoring must not adjust them again. */
-  .page-contained .rt-body>.rt-scroll{min-height:0;max-height:none;overflow-anchor:none}
+  .page-contained .rt-body>.rt-scroll{min-height:0;max-height:none;overflow-anchor:none;padding-bottom:var(--toast-clearance,var(--space-0));scroll-padding-bottom:var(--toast-clearance,var(--space-0))}
   /* Shrink a long line table around its summary, checks and actions; short lists keep their natural height.
      Pages with waiting proposals, notices or draft sections keep page scrolling for their full content. Cards, grids and embedded tables keep their host layout. */
   .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]:has(>.dt-body>.table-scroll),
   .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]>.dt-body:has(>.table-scroll){display:flex;flex-direction:column;flex:0 1 auto;min-height:0}
-  #main.page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll{min-height:0;max-height:none}
+  #main.page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll{min-height:0;max-height:none;padding-bottom:var(--toast-clearance,var(--space-0));scroll-padding-bottom:var(--toast-clearance,var(--space-0))}
+  .page.page-contained:where(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice))):where(:has(.rt,[data-table=rule-line-db])){padding-bottom:calc(var(--space-10) + var(--toast-clearance,var(--space-0)))}
 }
 /* A dialog's own scroll never chains to the page behind it; a sheet too short to scroll does not move it either. */
 .dialog{overscroll-behavior:contain}
@@ -1990,8 +2017,8 @@ button.code-chip.code-open:hover{border-color:var(--accent)}
    anchoring follows that growth; the fit's clipped labels (position/width changes) suppress the way back, so the window
    kept the extra 36px. The redraw keeps the page where it was: no anchoring on the Schedule. */
 html:has(#main.page-planner){overflow-anchor:none}
-.page-planner .planner-main{display:flex;flex-direction:column;min-height:0;overflow:auto}
-@media(min-width:1101px){.page-planner .planner-main{--pad-top:4px;padding:var(--space-1)}.page-planner .planner-main .view-legend{bottom:-4px}}  /* room for the toolbar's focus rings */
+.page-planner .planner-main{display:flex;flex-direction:column;min-height:0;overflow:auto;--pad-top:4px;padding:var(--space-1)}  /* room for the toolbar's focus rings */
+.page-planner .planner-main .view-legend{bottom:-4px}
 /* The Schedule's sticky blocks share one offset chain: --sticky-top is where its toolbar sticks (the scrollport's edge, or
    under the top bar once the page scrolls); the day heads stack under the toolbar (dom.ts trackStatusFooter measures both). */
 .page-planner .planner-main{--sticky-top:calc(-1 * var(--pad-top,0px))}
@@ -2033,7 +2060,7 @@ html:has(#main.page-planner){overflow-anchor:none}
   .page.page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))){height:auto;overflow:visible;display:block}
   .page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)))>div,
   .page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)))>div>div{display:block}
-  .page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))) .planner-main{overflow:visible;--sticky-top:var(--topbar-height,var(--top-h))}
+  .page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))) .planner-main{overflow:visible;--pad-top:0px;padding:0;--sticky-top:var(--topbar-height,var(--top-h))}
 }
 @media(min-width:721px) and (max-width:1100px){
   .page-planner:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)) :is(.wk-panel,.rk-panel,.auto-panel){flex:0 1 auto;min-height:0;max-height:50%}
@@ -2186,7 +2213,7 @@ td small.mono{font-size:var(--text-xs)}
 .audit-row{display:grid;grid-template-columns:96px 180px 1fr auto;gap:var(--space-3);align-items:center;padding:var(--space-2) var(--space-1);border-bottom:1px solid var(--line-soft)}
 .audit-row:hover{background:var(--sub)}
 .audit-time{font-size:var(--text-xs);color:var(--muted);justify-self:start}
-.audit-row .role-chip{justify-self:start}
+.audit-row .audit-kind{justify-self:start;display:inline-block}
 .audit-text{display:flex;flex-direction:column;min-width:0}
 .audit-text small{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rule-tabs{max-width:100%;overflow-x:auto;scrollbar-width:none}.rule-tabs [role=tab]{white-space:nowrap}
@@ -2253,9 +2280,9 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
 .ov-changes{list-style:none;margin:var(--space-2) 0 0;padding:0;display:grid;grid-template-columns:fit-content(40%) minmax(0,1fr) auto;column-gap:var(--space-2-5)}
 .ov-changes li{grid-column:1/-1;display:grid;grid-template-columns:subgrid;align-items:center;padding:calc(var(--space-2) - var(--space-px)) 0;border-bottom:1px solid var(--line-soft);font-size:var(--text-sm)}
 .ov-changes li:last-child{border-bottom:0}
-.ov-changes .role-chip{justify-self:start}
+.ov-changes .audit-kind{justify-self:start;display:inline-block}
 .ov-change-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-@media(max-width:720px){.ov-changes{grid-template-columns:minmax(0,1fr) auto}.ov-changes li{row-gap:var(--space-1)}.ov-change-text{grid-column:1/-1;grid-row:2;white-space:normal}}  /* phone: the sentence gets its own full-width line */
+@media(max-width:720px){.ov-changes{grid-template-columns:minmax(0,1fr) auto}.ov-changes li{row-gap:var(--space-1)}.ov-change-text{grid-column:1/-1;grid-row:2;white-space:normal;overflow:visible;text-overflow:clip}.ov-change-text .link-button:focus-visible{outline-offset:2px}}  /* phone: the sentence gets its own full-width line */
 .toolbar .field:has(>select),.toolbar .field:has(>.date-box){flex:0 0 auto;min-width:0}.toolbar .field>select{width:auto;min-width:130px}
 .toolbar .field:has(>select),.toolbar .field:has(>.date-box){max-width:100%}
 .hbar-cell{display:flex;align-items:center;gap:var(--space-2-5);justify-content:flex-end}
@@ -2361,13 +2388,11 @@ button.pg-more{min-width:var(--target-min)}
 .dt-tool-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .dt-tool-count{min-width:17px;height:17px;padding:0 calc(var(--space-1-5) - var(--space-px));border-radius:var(--r-full);background:var(--accent);color:var(--accent-ink);font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);font-weight:700;display:inline-grid;place-items:center}
 .dt-tool-count:empty,.dt-dirty:empty,.dt-view-warn:empty{display:none}
-/* The views button: the shown view's count, and a warning that stays visible ("⚠ 2 waiting for you"). */
+/* The views button: the shown view's name and an attention badge that stays whole ("⚠ 2 waiting for you"). */
 .dt-tool.dt-saved{max-width:min(440px,100%)}
-.dt-view-warn{flex:none;display:inline-flex;align-items:center;gap:var(--space-1);height:20px;padding:0 calc(var(--space-2) - var(--space-px));border-radius:var(--r-full);background:var(--warn-soft);color:var(--warn-text);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600}
-.dt-view-warn .icon{width:12px;height:12px}
-/* Only a view with a warning keeps its name whole and shrinks the warning; a plain name still shrinks with an ellipsis. */
-@media(max-width:720px){.dt-toolbar>.dt-saved:has(>.dt-view-warn:not(:empty))>.dt-tool-label{flex:0 0 auto;max-width:60%}.dt-toolbar>.dt-saved>.dt-view-warn{flex:0 1 auto;min-width:0;overflow:hidden}
-  .dt-view-warn-words{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+.dt-view-warn{flex:0 0 auto;flex-shrink:0;display:inline-flex;align-items:center;gap:var(--space-1);height:20px;padding:0 calc(var(--space-2) - var(--space-px));border-radius:var(--r-full);background:var(--warn-soft);color:var(--warn-text);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;white-space:nowrap}
+.dt-view-warn .icon{flex:none;width:12px;height:12px}
+.dt-view-warn-words{white-space:nowrap}
 .menu-item.warn>.icon:first-child{color:var(--warn-text)}
 .dt-pop-foot{display:flex;justify-content:flex-end;border-top:1px solid var(--line);margin:var(--space-2) calc(-1 * var(--space-2)) calc(-1 * var(--space-2));padding:var(--space-1-5) var(--space-2)}
 .dt-direction,.dt-layouts{margin:0 var(--space-2) var(--space-1-5)}
@@ -2474,7 +2499,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 /* The row's actions stay in view when a wide table scrolls sideways (a narrow desktop). */
 .dt-table td.dt-actions-col{position:sticky;right:0;z-index:1;background:var(--surface)}
 .dt-table tbody tr:hover>td.dt-actions-col{background:var(--subtle)}
-.dt-table tbody tr.is-explained>td:is(*,:first-child,.dt-check+td,.dt-actions-col){background:var(--accent-soft)}  /* the row a side panel has open, sticky cells too */
+.dt-table tbody tr:is(.is-explained,.is-pointed)>td:is(*,:first-child,.dt-check+td,.dt-actions-col){background:var(--accent-soft)}  /* the row a side panel has open or points to, sticky cells too */
 .dt-table th.dt-actions-col{right:0;z-index:2}
 /* Exception requests in the Rules panel: Approve and Decline stack, so every column fits beside the page (9f7927f99). */
 .dock-panel [data-table=exceptions] td.dt-actions-col{white-space:normal}
@@ -2749,8 +2774,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .toast .toast-close{width:24px;height:24px;min-height:24px;flex:none;color:inherit;background:none;border:0}.toast .toast-close:hover,.toast .toast-close:focus-visible{background:var(--toast-close-hover)}
 .toast :is(.toast-close,.toast-action):focus-visible{outline:2px solid currentColor;outline-offset:1px}
 .toast-action+.toast-close{margin-left:calc(-1 * var(--space-1))}
-@media(max-width:720px){#toast-tray{right:12px;bottom:12px;width:calc(100% - 24px)}}
-.toast-action{background:none;border:0;min-height:28px;padding:var(--space-1) var(--space-2-5);margin-left:auto;font:600 var(--text-sm) var(--font);color:inherit;text-decoration:underline;cursor:pointer;border-radius:var(--r-sm)}
+@media(max-width:720px){#toast-tray{right:12px;bottom:max(calc(12px + env(safe-area-inset-bottom,0px)),calc(var(--status-footer-height,0px) + var(--sticky-key-height,0px) + 8px));width:calc(100% - 24px)}dialog #toast-tray{bottom:calc(12px + env(safe-area-inset-bottom,0px))}}
+.toast-action{flex:none;background:none;border:0;min-height:28px;padding:var(--space-1) var(--space-2-5);margin-left:auto;font:600 var(--text-sm) var(--font);color:inherit;text-decoration:underline;cursor:pointer;border-radius:var(--r-sm)}
 .toast-action:hover{background:var(--toast-action-hover)}
 .health-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:var(--space-2-5)}
 .health-list li{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2-5)}
@@ -2786,10 +2811,28 @@ th:hover>.dt-resize::after{background:var(--control-line)}
      layout switcher where present; then Search alone, full width. */
   .dt-toolbar{column-gap:var(--space-0-5)}
   .dt-toolbar>.dt-saved{order:-2;min-width:0;flex:1 1 0;padding:0 var(--space-1-5);gap:var(--space-1);justify-content:flex-start}  /* a zero basis: the icons decide the row, the name takes what is left */
-  /* Requests adds wish controls alongside four toolbar icons: give the active view selector its own full row so its title stays legible at 390px while 4-tool lists keep DL-047's two-row toolbar. */
-  .dt-toolbar:not(.planner-toolbar):has(>.dt-saved):has(>.request-wishes)>.dt-saved{flex:1 1 100%;max-width:100%}
-  .dt-toolbar>.dt-saved>.icon{flex:none}
-  .dt-toolbar>.dt-saved>.dt-tool-label{min-width:0;max-width:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  /* Give the saved-view button its own full row when sharing row 1 with sibling tools would crush its name or attention
+     badge: whenever an attention badge is shown (e.g. Rules, Requests), whenever Requests adds wish controls, or inside
+     a padded .panel collection (Access, Requests, People) with 4+ sibling tools. Full-bleed toolbars (.planner-toolbar,
+     Rules without warnings) keep the compact two-row layout. */
+  .dt-toolbar>.dt-saved:has(>.dt-view-warn:not(:empty)),
+  .dt-toolbar:not(.planner-toolbar):has(>.dt-saved):has(>.request-wishes)>.dt-saved,
+  .panel .dt-toolbar:not(.planner-toolbar):has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool ~ .dt-tool)>.dt-saved{flex:1 1 100%;max-width:100%}
+  .dt-toolbar>.dt-saved>:is(.icon,.dt-dirty){flex:none}
+  .dt-toolbar>.dt-saved>.dt-view-warn{flex:0 0 auto;flex-shrink:0}
+  .dt-toolbar>.dt-saved>.dt-tool-label{flex:0 1 auto;min-width:0;max-width:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  /* On crowded planner toolbars (4+ sibling tools, or 3+ sibling tools with Add session/New rota), degrade Saved view
+     cleanly to a 44 px icon button with its accessible name when no attention badge is shown, never a cut label. */
+  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool ~ .dt-tool)>.dt-saved:not(:has(>.dt-view-warn:not(:empty))),
+  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool):has(>.add-session)>.dt-saved:not(:has(>.dt-view-warn:not(:empty))){position:relative;flex:none;width:var(--target);padding:0;gap:0;justify-content:center}
+  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool ~ .dt-tool)>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))>.dt-tool-label,
+  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool):has(>.add-session)>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))>.dt-tool-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool ~ .dt-tool)>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))>.icon:last-child,
+  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool):has(>.add-session)>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))>.icon:last-child{display:none}
+  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool ~ .dt-tool)>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))>.dt-dirty,
+  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool):has(>.add-session)>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))>.dt-dirty{position:absolute;top:5px;right:6px;line-height:1}
+  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool ~ .dt-tool)>.dt-saved.on:not(:has(>.dt-view-warn:not(:empty))):has(>.dt-dirty:empty)::after,
+  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool):has(>.add-session)>.dt-saved.on:not(:has(>.dt-view-warn:not(:empty))):has(>.dt-dirty:empty)::after{content:'';position:absolute;top:7px;right:7px;width:6px;height:6px;border-radius:50%;background:currentColor}
   .dt-toolbar>.dt-tool:not(.dt-saved){order:-1;flex:none}
   .dt-toolbar>.grow{display:none}
   .dt-toolbar>:is(.wk-nav,.dt-period){order:1;flex:1 0 100%}
@@ -3964,7 +4007,9 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 @container work (max-width:1000px){.home-grid{grid-template-columns:minmax(0,1fr)}}
 @container work (max-width:600px){
   .home-months{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .home-need-text small.truncate,.home-need-items small.truncate{white-space:normal} /* phones have no hover title: a need's context wraps instead of being cut */
+  .home-need-text small.truncate,.home-need-items small.truncate{white-space:normal;overflow:visible;text-overflow:clip} /* phones have no hover title: a need's context wraps instead of being cut */
+  .home-need-text small.truncate .link-button.person-link:not(.pchip),.home-need-items small.truncate .link-button.person-link:not(.pchip){overflow:visible;text-overflow:clip;vertical-align:baseline}
+  .home-need-text small.truncate .link-button:focus-visible,.home-need-items small.truncate .link-button:focus-visible{outline-offset:2px}
   .home-needs-list li{flex-wrap:wrap}
   .home-needs-list li>.button{margin-left:calc(var(--space-9) + var(--space-0-5))}
   .home-hero h2{font-size:calc((var(--text-xl) + var(--text-2xl)) / 2)}
@@ -4622,8 +4667,11 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
 }
 /* Tablets keep the navigation rail (or the pinned navigation) on screen: the panel starts beside it, not under it. */
 @media(min-width:721px) and (max-width:900px){.shell>.dock-panel{left:var(--rail-w)}.shell[data-nav=pinned]>.dock-panel{left:var(--nav-w)}}
-/* What a side panel has open is outlined in its list (panelHighlight). */
-tr.is-explained>td{background:var(--accent-soft)}
+/* What a side panel has open or points to is highlighted in its list (panelHighlight). Table rows use cell tinting
+   rather than a tr outline, which sticky and positioned editable cells slice into stray horizontal rules; cards and
+   list items keep an inset ring. */
+tr:is(.is-explained,.is-pointed){outline:0}
+tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .dt-card.is-explained,li.is-explained{outline:2px solid var(--accent);outline-offset:-2px}
 
 /* The one selection bar (selection_bar.ts): inverse, centred over its list and never wider, one row. */
@@ -4933,8 +4981,8 @@ span.rc-strength{cursor:default}
 .rc-says-text{margin:0;overflow-wrap:anywhere}
 .rc-lp-count{text-transform:none;letter-spacing:0}
 .rc-lp-none{margin:0}
-.rc-reach-link{display:inline;padding:0 var(--space-px);border:0;border-radius:var(--radius-xs);background:transparent;font:inherit;color:var(--accent-text);text-decoration:underline dotted;text-underline-offset:3px;cursor:pointer;text-transform:none;letter-spacing:0}
-.rc-reach-link:hover,.rc-reach-link.is-open,.rc-reach-link[aria-expanded=true]{background:var(--accent-soft)}
+.rc-reach-link,.rc-line-link{display:inline;padding:0 var(--space-px);border:0;border-radius:var(--radius-xs);background:transparent;font:inherit;color:var(--accent-text);text-decoration:underline dotted;text-underline-offset:3px;cursor:pointer;text-transform:none;letter-spacing:0}
+.rc-reach-link:hover,.rc-reach-link.is-open,.rc-reach-link[aria-expanded=true],.rc-line-link:hover{background:var(--accent-soft)}
 .rc-load{flex:0 1 auto;min-width:0;display:inline-flex;align-items:center;gap:var(--space-1-5);font-family:var(--mono);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:400;line-height:normal;font-variant-numeric:tabular-nums}
 .rc-load-bar{flex:none;width:46px;height:5px;border-radius:calc(var(--radius-md) + var(--radius-2xs) / 2);background:var(--line);overflow:hidden}
 .rc-load-fill{display:block;width:var(--fill,0%);height:100%;background:var(--accent)}
@@ -5874,7 +5922,6 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .cellbar .button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent-text);border-color:var(--accent)}
 .sheet-grid th.rel,.sheet-grid td.rel{color:var(--muted);background:var(--subtle)}
 .sheet-grid td.cell{position:relative;cursor:cell;user-select:none;white-space:nowrap;outline:none}
-.sheet-grid td.cell.mono{font-family:var(--mono);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 .sheet-grid tbody tr:has(+.sheet-group-cont)>td:first-child{border-bottom-color:transparent}
 .sheet-grid tbody tr:has(+.sheet-group-start)>td{border-bottom-color:var(--line-2)}
 .sheet-grid td.cell.sel-range{background:var(--accent-soft)}
@@ -5897,7 +5944,7 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .now-chip b{font-family:var(--font);font-weight:600;color:var(--muted);padding-left:var(--space-1-5);border-left:1px solid var(--line)}
 /* After a bulk change: Undo last change + History beside the list's count (lifted into the footer). */
 .dt-foot-extra{display:inline-flex;align-items:center;gap:var(--space-2-5)}
-.dt-foot-extra:empty{display:none}
+.dt-foot-status:empty,.dt-foot-extra:empty{display:none}
 .bulk-more{display:flex;align-items:center;gap:var(--space-2-5);padding:var(--space-2) var(--space-1)}
 .bulk-more:empty{display:none}
 .sheet-scroll{padding:calc(var(--space-1) - var(--space-px))}
@@ -6223,9 +6270,6 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
   .fix-gate{flex-wrap:wrap}
   .fix-gate>.muted{flex-basis:100%;padding-left:calc(var(--space-6) + var(--space-0-5));font-size:var(--text-xs)}
   .fix-gate>.fix-check-status{flex-basis:100%;padding-left:calc(var(--space-6) + var(--space-0-5))}
-  .fix-page .dt-toolbar .dt-saved{display:none}
-  .fix-page .dt-toolbar .dt-glyph{order:0}  /* no saved view to share a row with: View settings stays last */
-  .fix-page .dt-toolbar .dt-search-wrap{flex:1}
   .clash{grid-template-columns:1fr}
   .clash-vs{justify-self:center}
   .gap-reason blockquote,.fix-quote,.gap-safety{margin-left:0}
@@ -6403,6 +6447,15 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .rc-says.is-warn{background:var(--warn-soft);border-color:var(--warn-line)}
 .rc-says.is-warn .rc-relation{border-top-color:var(--warn-line);color:var(--warn-text)}
 .rc-says.is-warn .rc-relation>.icon{color:var(--warn)}
+/* Compact gives-way note under "This line says": one short sentence with line links, full details on demand. */
+.rc-gives-way{margin:var(--space-2) 0 0;padding-top:var(--space-2);border-top:1px solid color-mix(in srgb,var(--accent) 22%,transparent);font-size:var(--text-sm);line-height:1.45;color:var(--ink-2)}
+.rc-gives-way[hidden]{display:none}
+.rc-gives-way-summary{margin:0;overflow-wrap:anywhere}
+.rc-gives-way-details{margin-top:var(--space-1)}
+.rc-gives-way-details>summary{padding:var(--space-0-5) 0;font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
+.rc-gives-way-details>.rc-prop-gives{margin-top:var(--space-1)}
+.rc-gives-way-meta{margin:var(--space-1) 0 0;font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
+.rc-says.is-warn .rc-gives-way{border-top-color:var(--warn-line)}
 /* B3–B5 effect lines: one row per overlapping draft, its outcome as a toned badge or elapsed "Checking · 0:14". */
 .rc-effect>li{justify-content:space-between;font-size:var(--text-sm);padding:var(--space-1) 0;gap:var(--space-2)}
 .rc-effect>li:has(details[open]){align-items:flex-start}
@@ -6420,8 +6473,6 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .rc-proposed{display:inline-flex;align-items:center;flex-wrap:wrap;gap:var(--space-1) var(--space-1-5);min-width:0;max-width:100%}
 .rc-proposed .badge{display:inline-flex;align-items:center;gap:var(--space-1);flex:none}
 .rc-proposed .badge .icon{width:12px;height:12px}
-/* B3: the line a relation names, tinted in the lines table. */
-.dt-table tbody tr.is-pointed>td{background:var(--accent-soft)}
 /* Access & approvals: urgent approval state on one line. */
 .urgent-route-state{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;max-width:none}
 /* FE-B R end */
@@ -6740,8 +6791,8 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .wk-day:has(>.dt-resize):has(>.wk-more){padding-right:var(--target-min)}
 .wk-day:has(>.dt-resize)>.wk-more{position:static;align-self:flex-end;flex:none}
 .cond-choice .segmented button{position:relative}  /* .fb-area-remove and .fb-area-handle are absolute already */
-.rc-reach-link{position:relative}  /* "line 3", "1 person": a link inside a sentence keeps its text size */
-:is(.cond-choice .segmented button,.fb-area-remove,.fb-area-handle,.rc-reach-link)::before{content:'';position:absolute;inset:min(0px,calc(50% - var(--target-min)/2))}
+.rc-reach-link,.rc-line-link{position:relative}  /* "line 3", "1 person": a link inside a sentence keeps its text size */
+:is(.cond-choice .segmented button,.fb-area-remove,.fb-area-handle,.rc-reach-link,.rc-line-link)::before{content:'';position:absolute;inset:min(0px,calc(50% - var(--target-min)/2))}
 /* A switch (34 × 20) reaches 24 px tall through ::before; ::after is its knob. */
 input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(--target-min)/2))}
 /* Touch targets on a phone (WCAG 2.2 SC 2.5.5): every shared control is at least
@@ -6825,7 +6876,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   .sr-day.on,.dp-day.picked,.step-link.current .step-num,.setup-step.done .setup-mark,.dt-tool-count,.sel-badge{forced-color-adjust:none;background:Highlight;color:HighlightText;border:1px solid ButtonText}
 
   /* Status dots, marks and chips: explicit system borders and fills so dots never disappear without author backgrounds. */
-  .status-dot::before,.ops-tile.ok .ops-dot,.connection::before,.g-live::before,.rc-dot,.rota-status .dot,.wk-dot,.lg-dot,.person-dot,.home-dot,.pr-dot,.sd-dot,.why-dot,.review-step-dot,.ct-swatch>span,.swatch>span,.calendar-event.duty[class*=duty-]::before,.role-chip::before,.ag-what>strong::before,.history-list li::before,.fix-mark.could>i,.pg-wish,.pg-wish-key,.dt-toolbar .dt-tool.on:not(.dt-saved):has(>.dt-tool-count:empty)::after{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText;box-shadow:none}
+  .status-dot::before,.ops-tile.ok .ops-dot,.connection::before,.g-live::before,.rc-dot,.rota-status .dot,.wk-dot,.lg-dot,.person-dot,.home-dot,.pr-dot,.sd-dot,.why-dot,.review-step-dot,.ct-swatch>span,.swatch>span,.calendar-event.duty[class*=duty-]::before,.role-chip::before,.ag-what>strong::before,.history-list li::before,.fix-mark.could>i,.pg-wish,.pg-wish-key,.dt-toolbar .dt-tool.on:not(.dt-saved):has(>.dt-tool-count:empty)::after,.dt-toolbar.planner-toolbar>.dt-saved.on:not(:has(>.dt-view-warn:not(:empty))):has(>.dt-dirty:empty)::after{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText;box-shadow:none}
   .ops-dot,.status-dot.off::before,.ct-status.off::before,.rc-dot.none,.rc-dot.unchecked{forced-color-adjust:none;background:Canvas;border:1.5px solid GrayText;box-shadow:none}
   .ops-tile.ok .ops-dot{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText;box-shadow:none}
   .ops-tile.warn .ops-dot,.rc-dot.warn,.dirty-dot{forced-color-adjust:none;background:Canvas;border:2px solid Highlight;box-shadow:none}
@@ -6839,6 +6890,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   .rc-checkbar{border:1px solid CanvasText;box-shadow:none}
   .rc-says{border:1px solid CanvasText}
   .rc-says.is-warn{border:2px dashed Highlight}
+  tr:is(.is-explained,.is-pointed)>td{border-top:2px solid Highlight;border-bottom:2px solid Highlight}
   .rl-track{border:1px solid CanvasText}
   .rl-fill,.rc-load-fill{forced-color-adjust:none;background:Highlight}
   .rl-day{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText}

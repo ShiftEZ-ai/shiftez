@@ -1,6 +1,6 @@
 # Delivery
 
-Follows engineering standard r55. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
+Follows engineering standard r62. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
 The QA Lead owns the Test policy section, nightly-test triage, `tests/quarantine.json`, known failures, known skips, the
 frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.md and the design contract is in DESIGN.md.
 
@@ -114,7 +114,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   concurrency group cancels superseded guards. Target 2–4 min.
 - **Hourly browser sweep.** Test the full browser suite on the selected main tree. Use the range since the
   last green sweep to investigate a red result.
-- **Tier 3, full suite.** Run on `main` at least daily. This tier takes browser and end-to-end tests, compatibility
+- **Tier 3, full suite.** Run on `main` at least daily (ideally every 6 h) with an end-to-end wall-clock target of
+  `<= 15–20 min` (`> 20 min` is flagged as a gap). This tier takes browser and end-to-end tests, compatibility
   matrices and full CodeQL out of PR admission, and runs the full unit, integration and property suites. High or
   critical code-scanning findings fail promotion. The exact main SHA that passes everything becomes the last
   known good revision (LKGR). Only that SHA qualifies for DEV promotion or a release candidate. If the suite or
@@ -173,10 +174,13 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   Only `main-browser-sweep.yml` may call `ci.yml`.
   Each shard manages its disposable PostgreSQL container with bounded startup and teardown. A teardown failure
   after evidence upload is reported as a warning, and the hosted runner discards the VM.
-  Unit limits use the p95 of each run's slowest shard plus 25%, rounded up to whole minutes and capped at the
-  existing limit on main. Scheduled and manually dispatched runs share the higher of their two event p95s
-  because full runs on the default branch collect per-test coverage. Other Unit runs use the PR gate sample,
-  including single jobs.
+  Job limits use `max(3 min, ceil(p95 * 1.5))` from each job's measured first-attempt sample, capped at any tighter
+  existing limit on `main`. Scheduled and manually dispatched Unit runs share the higher of their two event p95s
+  because full runs on the default branch collect per-test coverage; other Unit runs use the PR gate sample,
+  including single jobs. Browser shards use their measured prebuilt-image `max(3 min, ceil(p95 * 1.5))` cap
+  (`20 min` at 52 shards). The four jobs in `ci-toolchain.yml` (`validate`, `validate-core`, `publish`,
+  `publish-core`) remain at `12 min` as a tracked exception in § Monitored gaps because `ci-toolchain.yml` is a
+  `ci.toolchain.lock` input and is ratcheted on the next planned toolchain-lock refresh.
   `working-policy.yml` checks protected changes, `dependency-graph.yml` submits locked dependencies,
   `push-privacy.yml` screens each branch and tag push, and `image.yml` scans, attests and publishes deployable
   images and candidate handoffs. Limits live in the workflows. The [CI timing sample](.github/ci-timings.json)
@@ -556,36 +560,40 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
 | Rule | Reason | Review date |
 | --- | --- | --- |
 | Department history compatibility and drop sequencing | The previous release refuses the new schema. Replacing global uniqueness with a scoped key in one migration allows overlapping history (issue 2107) that the old schema cannot store. Master acceptance must name the qualified digest before production. Delivery removes this rule and row after the first production crossing or at expiry at the start of 19 December 2026 UTC, whichever comes first. No new start after expiry. Preserve all later writes. | 2026-12-18 |
-| Automatic dev deploys, LKGR promotion and candidate checks on dev | The Shared Resources Lead must fix migration execution in the dev deploy receiver and prove it applies a pending migration. The Delivery Lead then deploys the newest green `main` build, reads back the running digest and resource limits, and qualifies automatic deployment over two consecutive green builds. [Issue 1279](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1279). | 2026-12-10 |
-| GitHub deployment rows and candidate rollback rehearsal | The deploy audit is the record for receiver evidence while deployment-row integration and a recorded candidate rollback rehearsal are pending. The rollback command is in the operator runbook because it needs the receiving environment's configuration. | 2026-12-23 |
 | Synthetic non-production data | An approved dedicated install may hold a pseudonymised copy for realistic acceptance. Treat it as personal data and verify a backup before destructive migrations or replace the copy. | 2027-03-01 |
 | Scheduled production backups and quarterly restore evidence | The initial production alpha uses an approved pre-release snapshot and an initial restore rehearsal. Scheduled backups and quarterly production restore evidence apply after the alpha. | 2026-12-09 |
 | Backups on a second host, encrypted at rest | Owner decision, 4 Dec 2026: during the alpha, snapshots stay on the production host and are not separately encrypted. Losing that host loses the data and its snapshots together. Moving copies off the host and encrypting them is the next backup step, before staff are invited. | 2026-12-09 |
-| Nightly quarantine reporting | Separate nightly reporting for retained quarantine is tracked in issue 1003. Its implementation started on 8 Dec in a separate change. The scheduled nightly runs from 4 to 6 Dec were cancelled, and their causes are fixed on `main`. Proof waits for the first hosted nightly run after the issue 1003 change lands. | 2026-12-10 |
-| Tier 1 PR gate, review timing, verdict enforcement and required checks | The publisher refuses the first push of a critical head without an independent GO covering that head. The Delivery Lead retires that rule only after a separately reviewed policy and publisher cutover makes the independent reviewer App's `review-verdict` status a required check and Delivery verifies its enforcement and the review and code scanning evidence for the exact merge candidate. [Issue 2261](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/2261) and [issue 2354](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/2354). | 2026-12-12 |
 | Critical-path scope | [PR 3036](https://github.com/ShiftEZ-ai/shiftez-clinical/pull/3036) linked AGENTS.md to `ci/review_required_paths.txt`. The list covers paths outside the standard's critical classes, including dependencies, install files and broad API and infrastructure patterns. The publisher also retains a PR's critical classification when the diff shrinks. The Master Lead decides whether to narrow the list or retain a standing deviation. [Issue 2261](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/2261). | 2026-12-15 |
-| Existing test allowances | Legacy quarantine entries still honoured by the gate include known failures. The QA Lead clears ineligible entries as their causes are fixed. The Delivery Lead limits admission to proven flaky tests outside authorization, privacy, migration, concurrency and safety rules. Each entry needs a High Bug with a named owner and due date. Delivery enforces the 10-entry cap, makes entries block again at expiry after at most 14 days, and removes or escalates them in the daily check. [Issue 3219](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/3219). | 2026-12-11 |
 | Zero failed or skipped tests before a v0.1.1 tag | The approved exception retains visible failures and reviewed skips. On the exact release tree, the QA Lead verifies that every quarantined test has an open issue with an owner and a due date. At most 258 quarantined tests may fail. Hard-limit tests must stay out of quarantine, known failures and skips. Before the first production deploy, the QA Lead clears safety, tenancy, privacy and data-safety quarantine and halves the rest. [Issue 3244](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/3244). | Ends at the first production deploy, review 2026-12-10 |
-| CI job limits | Browser retains its 60 min limit while first-attempt durations on the prebuilt browser image are collected; the Delivery Lead ratchets it to ceil(p95 * 1.25) once that sample is recorded ([issue 1458](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1458)). | 2026-12-15 |
-| Tier 1 feedback and merge-queue duration | Over the 24 hours to 08:00 UTC on 8 Dec, 218 completed PR runs into `main` took p50 17.6 min and p95 76.5 min from run creation to `ci-gate` completion, against the 2 min p95 target. Most runs that fanned out Unit shards ran at most four at once, below the configured limit of 12. `main` has no merge queue, so no merge-queue duration is measured. The inventory of jobs moved to Tier 3 still needs to be recorded. | 2026-12-11 |
-| Formatter and pre-commit coverage | Hosted static checks enforce whitespace, generated contracts, Python lint and TypeScript types. Language formatter checks and a staged-file pre-commit hook are pending. | 2026-12-23 |
-| Dependency update groups and PR review | The dependency graph submits the locked dependencies for alerts. Weekly grouped update configuration and a PR dependency-review workflow are absent. | 2026-12-23 |
 | Code-scanning alert dismissal | Until the project App has security-events write, Delivery uses the authorised operator session for a reviewed dismissal and reads the outcome back. | 2026-12-23 |
-| Release and deploy speed targets | Timing evidence is incomplete, and recorded candidate qualification and production deploys exceeded their targets. The Delivery Lead clears the gap when recorded p95 meets each target. | 2026-12-18 |
 
 ## Monitored gaps
 
 | Rule | Owner | Due | Gap and verification |
 | --- | --- | --- | --- |
 | One attested artifact across environments | Delivery Lead | 2026-12-11 (overdue) | Candidate rebuilds produced separate digests for the same commit. Record the first candidate promotion from a successful Tier 3 LKGR build on `main`, with the verified provenance and the receiver's audited commit and digest. Record the first final-tag readback from both packages on [issue 1917](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1917) and verify that both resolve to that qualified candidate handoff digest. |
+| Automatic dev deploys, LKGR promotion and candidate checks on dev | Shared Resources Lead / Delivery Lead | 2026-12-10 (overdue) | Fix migration execution in the dev deploy receiver and prove it applies a pending migration, then deploy the newest green `main` build, read back the running digest and resource limits, and qualify automatic deployment over two consecutive green builds ([issue 1279](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1279)). |
+| GitHub deployment rows and candidate rollback rehearsal | Delivery Lead | 2026-12-23 | Integrate GitHub deployment rows with the deploy receiver and record a candidate rollback rehearsal on the receiving environment. |
+| Nightly quarantine reporting | QA Lead | 2026-12-10 (overdue) | Complete separate nightly reporting for retained quarantine (issue 1003) and verify on the first hosted nightly run after merge. |
+| Tier 1 PR gate, review timing, verdict enforcement and required checks | Delivery Lead | 2026-12-12 (overdue) | Complete the separately reviewed policy and publisher cutover making the independent reviewer App's `review-verdict` status a required check and verify enforcement ([issue 2261](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/2261), [issue 2354](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/2354)). |
+| Existing test allowances | QA Lead / Delivery Lead | 2026-12-11 (overdue) | Clear legacy known-failure entries from `tests/quarantine.json`, enforce the 10-entry cap, and block again after at most 14 days ([issue 3219](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/3219)). |
+| Tier 1 feedback and merge-queue duration | Delivery Lead | 2026-12-11 (overdue) | Bring Tier 1 PR feedback within the 2 min p95 target (p50 < 1 min) and record the inventory of jobs moved to Tier 3. `main` stays merge-queue-free. |
+| Formatter and pre-commit coverage | Delivery Lead | 2026-12-23 | Add language formatter checks in CI and a staged-file pre-commit hook alongside existing whitespace, contracts, Python lint and TypeScript typechecks. |
+| Dependency update groups and PR review | Delivery Lead | 2026-12-23 | Add weekly grouped dependency-update configuration and a PR `actions/dependency-review-action` workflow. |
+| Release and deploy speed targets | Delivery Lead | 2026-12-18 | Complete timing evidence and bring candidate qualification and production deploys within each target in § Releases. |
+| `ci-toolchain.yml` job timeouts (`validate`, `validate-core`, `publish`, `publish-core` at `12 min`) | Delivery Lead | 2027-01-15 | `.github/workflows/ci-toolchain.yml` is a `ci.toolchain.lock` input; ratchet its 4 jobs from `12 min` to measured `max(3 min, ceil(p95 * 1.5))` during the next planned toolchain-lock refresh so `ci.toolchain.lock` is not churned out of band. |
 
 ## Hotfixes
-- Track a hotfix on its own item and prepare the smallest safe backport using § Release branches. Hold
-  publication from a branch-only SHA without an eligible source build and record the hold on the hotfix item.
-- When the Master authorizes the release scope, land the fix through a protected PR to `main`. Include all changes
-  between the deployed revision and the selected `main` commit in the scope decision and qualification. Use that
-  exact commit for the main build, Tier 3 and code scanning, candidate and final tags. If the scope cannot be
-  authorized or any gate fails, publication stays held. Get the owner's yes before deploying to production.
+- **Roll-forward from `main` is the default fast path.** Runtime and configuration feature flags decouple deploy from
+  release so unfinished work stays safely off and `main` remains continuously shippable. For an urgent production fix
+  when `main` is shippable, land the smallest safe fix through a protected PR to `main`, run Tier 3 immediately, and
+  promote that exact commit through the same candidate and final tags, release gates and owner production approval.
+- **Release-branch backport fallback.** Use a temporary protected `release/*` branch (§ Release branches) only when
+  `main` cannot safely ship. Track the hotfix on its own item, prepare the smallest safe backport from the shipped tag,
+  and hold publication from any branch-only SHA without an eligible source build (recording the hold on the item).
+  When the Master authorizes a roll-forward scope on `main`, include all changes between the deployed revision and the
+  selected `main` commit in the scope decision and qualification; if scope cannot be authorized or any gate fails,
+  publication stays held. Get the owner's yes before deploying to production.
 - **Identical-tree `release/*` post-merge qualification reuse.** On a non-forced `push` to `refs/heads/release/*`,
   `ci.yml` (`release_reuse.py`) may skip the redundant post-merge Unit and Browser shard matrix and emit an auditable
   reuse receipt in `ci-gate` (`RELEASE_REUSE_RECEIPT_V1`, verified independently by `image_promotion.verify_ci_gate`
@@ -597,7 +605,7 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
   or artifact evidence fails closed to running the full post-merge Unit and Browser suites.
 - **Pre-`#3440` hotfix checklist.** Any hotfix branch cut from a shipped commit predating
   [PR 3440](https://github.com/ShiftEZ-ai/shiftez-clinical/pull/3440) inherits the older `.github/workflows/ci.yml`
-  `browser` `max-parallel: 3` cap on `pull_request` runs (instead of the two-wave `26` cap for 52 shards). Account
+  `browser` `max-parallel: 3` cap on `pull_request` runs (instead of the `21` cap for 52 shards). Account
   for that slower PR browser wall time in the hotfix schedule rather than editing `.github/workflows/ci.yml` inside
   the hotfix PR: modifying workflow or CI control files changes the release branch's control digest, triggers
   protected control review in `working_policy.py`, and forces full post-merge suite execution instead of identical-tree

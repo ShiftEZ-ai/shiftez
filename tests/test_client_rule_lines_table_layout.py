@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 from packages.contracts.rule_catalogue import RULE_CATALOGUE_V2
+from .test_client_autoschedule_live import FAKE_DOM, GLOBALS
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_CSS = ROOT / 'apps/web/public/assets/app.css'
@@ -186,3 +187,169 @@ def test_when_cell_only_keeps_atomic_day_and_time_ranges_unbroken(client_modules
     assert got['Conditions apply']['nowrap'] == []
     assert got['Sun, Thu · within 3 days of leave']['nowrap'] == []
     assert got['Sun–Sat 08:00–16:00 · within 3 days of leave']['nowrap'] == ['Sun–Sat', '08:00–16:00']
+
+
+def _extract_block(css: str, pattern: str) -> str:
+    match = re.search(pattern, css)
+    assert match, f'missing CSS block: {pattern}'
+    depth = 1
+    pos = match.end()
+    while pos < len(css) and depth > 0:
+        depth += {'{': 1, '}': -1}.get(css[pos], 0)
+        pos += 1
+    assert depth == 0, f'unbalanced braces in block: {pattern}'
+    return css[match.end():pos - 1]
+
+
+def _css_rules(css: str) -> list[tuple[str, dict[str, str]]]:
+    out = []
+    for m in re.finditer(r'([^{}@]+)\{([^{}]*)\}', css):
+        sel = ' '.join(m.group(1).split())
+        decls = {}
+        for part in m.group(2).split(';'):
+            if ':' in part:
+                k, v = part.split(':', 1)
+                decls[k.strip().lower()] = v.strip()
+        out.append((sel, decls))
+    return out
+
+
+def test_explained_and_pointed_table_rows_clear_tr_outline_and_tint_all_cells():
+    """Table rows highlighted by an open side panel or relation must clear the shared tr outline so sticky
+    leading columns and positioned editable cells cannot slice it into stray horizontal rules under non-editable
+    cells, while keeping uniform cell tinting across sticky columns and a forced-colors row edge."""
+    css = _rule_lines_css()
+    screens = _extract_block(css, r'@layer\s+screens\s*\{')
+    utilities = _extract_block(css, r'@layer\s+utilities\s*\{')
+    forced = _extract_block(utilities, r'@media\s*\(\s*forced-colors\s*:\s*active\s*\)\s*\{')
+    utilities_no_forced = utilities.replace(forced, '')
+
+    screen_rules = _css_rules(screens)
+    assert any(
+        sel == 'tr:is(.is-explained,.is-pointed)' and decls.get('outline') in ('0', 'none')
+        for sel, decls in screen_rules
+    ), 'table rows with .is-explained or .is-pointed must clear outline in @layer screens'
+
+    assert any(
+        sel == 'tr:is(.is-explained,.is-pointed)>td' and decls.get('background') == 'var(--accent-soft)'
+        for sel, decls in screen_rules
+    ), 'plain table rows with .is-explained or .is-pointed must tint their cells'
+
+    assert any(
+        sel == '.dt-table tbody tr:is(.is-explained,.is-pointed)>td:is(*,:first-child,.dt-check+td,.dt-actions-col)'
+        and decls.get('background') == 'var(--accent-soft)'
+        for sel, decls in screen_rules
+    ), 'dataTable rows with .is-explained or .is-pointed must tint sticky and regular cells uniformly'
+
+    assert not any(
+        sel == '.dt-table tbody tr.is-pointed>td' for sel, _ in screen_rules
+    ), 'redundant lower-specificity tr.is-pointed cell rule must stay unified with the sticky-safe selector'
+
+    # No rule outside forced-colors may add a stray outline, horizontal border or shadow to highlighted table rows.
+    for sel, decls in screen_rules + _css_rules(_extract_block(css, r'@layer\s+states\s*\{')) + _css_rules(utilities_no_forced):
+        if 'tr' not in sel or ('.is-explained' not in sel and '.is-pointed' not in sel):
+            continue
+        outline = decls.get('outline', '')
+        assert outline in ('', '0', 'none'), f'unexpected outline on table row selector {sel}: {outline}'
+        for prop in ('border', 'border-top', 'border-bottom', 'box-shadow'):
+            assert prop not in decls, f'unexpected {prop} on table row selector {sel}: {decls[prop]}'
+
+    # Non-table cards and list items keep their inset outline.
+    assert any(
+        sel == '.dt-card.is-explained,li.is-explained'
+        and decls.get('outline') == '2px solid var(--accent)'
+        and decls.get('outline-offset') == '-2px'
+        for sel, decls in screen_rules
+    ), 'cards and list items must keep their inset panel highlight outline'
+
+    # Forced-colors preserves a visible continuous edge per cell when author backgrounds are removed.
+    forced_rules = _css_rules(forced)
+    assert any(
+        sel == 'tr:is(.is-explained,.is-pointed)>td'
+        and decls.get('border-top') == '2px solid Highlight'
+        and decls.get('border-bottom') == '2px solid Highlight'
+        for sel, decls in forced_rules
+    ), 'forced-colors must preserve a continuous top/bottom Highlight edge on highlighted table row cells'
+
+
+def test_rule_line_panel_highlight_and_key_marks_emit_only_documented_marks(client_modules):
+    """Opening a rule line panel highlights rows by class only (no inline styles or unkeyed marks), and the rule
+    page's key stamps every documented mark while keeping neutral scope/measure text unstamped."""
+    dom_uri = (client_modules / 'dom.js').as_uri()
+    cat_uri = (client_modules / 'rule_catalogue.js').as_uri()
+    script = (
+        GLOBALS
+        + FAKE_DOM
+        + "globalThis.Element = globalThis.HTMLElement = N; document.createElementNS = (_ns, t) => new N(t);\n"
+        + f"const dom = await import({json.dumps(dom_uri)});\n"
+        + f"const cat = await import({json.dumps(cat_uri)});\n"
+        + """
+        const trBroad = dom.el('tr', {'data-row': 'l1', 'data-line': 'l1'});
+        const trMine = dom.el('tr', {'data-row': 'l2', 'data-line': 'l2'});
+        trBroad.classList.add('is-pointed');
+        dom.panelHighlight.highlight([trMine], false);
+
+        const ctx = {
+          catalogues: {
+            services: [{id: 's1', name: 'Clinic A'}],
+            people: [{id: 'p1', display_name: 'Dr Sample'}],
+            categories: [],
+            tags: [],
+          },
+        };
+        const names = cat.namer(ctx);
+        const key = cat.ruleViewKey();
+        const whereClinic = cat.pills(ctx, {match: 'all', conditions: [{field: 'service_ids', op: 'any', values: ['s1']}]}, names, 'All clinics', undefined, 'Where', 1, key);
+        const whereAll = cat.pills(ctx, null, names, 'All clinics', undefined, 'Where', 1, key);
+        const whoPerson = cat.pills(ctx, {match: 'all', conditions: [{field: 'person_ids', op: 'any', values: ['p1']}]}, names, 'Everyone', undefined, 'Who', 2, key);
+        const nums = cat.numbersNode({numbers: {max: {value: 5, level: 'mandatory'}}}, undefined, () => '', undefined, key);
+        const lock = key.stamp(cat.safetyLock());
+        await Promise.resolve();
+
+        const collectLg = node => {
+          const out = [];
+          const walk = n => {
+            if (!n || typeof n === 'string') return;
+            if (n.dataset?.lg) out.push(n.dataset.lg);
+            for (const c of n.kids || []) walk(c);
+          };
+          walk(node);
+          return out;
+        };
+        const entries = key.root.kids.map(li => li.dataset.lgK);
+        const stampedKeys = [...collectLg(whereClinic), ...collectLg(whoPerson), ...collectLg(nums), ...collectLg(lock)]
+          .flatMap(v => v.split(' ').map(x => x.split(':').slice(1).join(':')));
+
+        const rowState = {
+          broadClass: trBroad.className,
+          mineClass: trMine.className,
+          broadStyle: trBroad.attrs.style ?? null,
+          mineStyle: trMine.attrs.style ?? null,
+          broadLg: trBroad.dataset.lg ?? null,
+          mineLg: trMine.dataset.lg ?? null,
+        };
+        dom.panelHighlight.clear();
+        console.log(JSON.stringify({
+          rowState,
+          mineAfterClear: trMine.className,
+          whereAllLg: collectLg(whereAll),
+          entries,
+          stampedKeys,
+        }));
+        """
+    )
+    result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
+    got = json.loads(result.stdout)
+    assert got['rowState'] == {
+        'broadClass': 'is-pointed',
+        'mineClass': 'is-explained',
+        'broadStyle': None,
+        'mineStyle': None,
+        'broadLg': None,
+        'mineLg': None,
+    }
+    assert 'is-explained' not in got['mineAfterClear']
+    assert got['whereAllLg'] == []
+    assert set(got['stampedKeys']) == set(got['entries'])
+    assert {'place', 'person', 'numbers', 'mandatory', 'safety'} <= set(got['entries'])

@@ -780,10 +780,10 @@ class ImporterV34Tests(unittest.TestCase):
                 self.assertLessEqual(event.get('cancelled_runs', 0), event['runs'])
             p95_seconds = max(event['p95_seconds'] for event in events.values())
             self.assertAlmostEqual(record['p95_minutes'], p95_seconds / 60, places=6)
-            return math.ceil(p95_seconds * 1.25 / 60), max(event['max_seconds'] for event in events.values())
+            return max(3, math.ceil(p95_seconds * 1.5 / 60)), max(event['max_seconds'] for event in events.values())
 
         for name in ('ci.yml', 'ci-tests.yml', 'working-policy.yml', 'dependency-graph.yml', 'conflict-cancel.yml',
-                     'main-browser-sweep.yml'):
+                     'main-guard.yml', 'push-privacy.yml', 'main-browser-sweep.yml'):
             doc=yaml.load((root/name).read_text(),Loader=yaml.BaseLoader)
             jobs = doc['jobs']
             if name == 'working-policy.yml':
@@ -846,14 +846,14 @@ class ImporterV34Tests(unittest.TestCase):
                         limit, _ = job_limit(name, job_id)
                         self.assertEqual(job['timeout-minutes'], '3')
                         self.assertLessEqual(int(job['timeout-minutes']), limit)
-                    elif name == 'ci.yml' and job_id == 'fast-static':
-                        self.assertEqual(job.get('timeout-minutes'), '3')
                     elif name == 'ci.yml' and job_id == 'static':
                         limit, _ = job_limit(name, job_id)
                         self.assertEqual(job['timeout-minutes'], "${{ inputs.browser_sweep && 5 || " + str(limit) + " }}")
                     elif name == 'ci.yml' and job_id == 'browser-coverage':
                         self.assertIn("!inputs.browser_sweep", job['if'])
-                        self.assertIn(int(job['timeout-minutes']), range(1, 6))
+                        limit, measured_max = job_limit(name, job_id)
+                        self.assertLess(measured_max, limit * 60)
+                        self.assertEqual(job.get('timeout-minutes'), str(limit))
                     elif name == 'ci-tests.yml':
                         job_limit('ci.yml', 'unit')
                         events = measured['ci.yml']['unit']['events']
@@ -882,19 +882,24 @@ class ImporterV34Tests(unittest.TestCase):
                             p95 = maxima[math.ceil(len(maxima) * 0.95) - 1]
                             self.assertEqual(event['p95_seconds'], p95)
                             unit_p95[event_name] = p95
-                        # The shared full-run route uses the slower event. A fix cannot raise main's Unit cap.
+                        # The shared full-run route uses the slower event. A fix cannot raise existing Unit caps.
                         main_cap = 20
+                        pr_cap = 15
                         full_p95 = max(unit_p95['schedule'], unit_p95['workflow_dispatch'])
-                        full_limit = min(main_cap, math.ceil(full_p95 * 1.25 / 60))
-                        pr_limit = min(main_cap, math.ceil(unit_p95['pull_request'] * 1.25 / 60))
+                        full_limit = min(main_cap, max(3, math.ceil(full_p95 * 1.5 / 60)))
+                        pr_limit = min(pr_cap, max(3, math.ceil(unit_p95['pull_request'] * 1.5 / 60)))
                         for event_name in minimum_runs:
                             limit = pr_limit if event_name == 'pull_request' else full_limit
                             self.assertLess(events[event_name]['max_seconds'], limit * 60)
-                        # The observed browser tail still needs the original cap. See DELIVERY.md.
+                        browser_events = measured['ci.yml']['browser']['events']
+                        for event_name, event in browser_events.items():
+                            self.assertEqual(event['shard_jobs'], event['runs'] * settings['browser_shards'], event_name)
+                        browser_limit, browser_max = job_limit('ci.yml', 'browser')
+                        self.assertLess(browser_max, browser_limit * 60)
                         self.assertEqual(job.get('timeout-minutes'), (
                             "${{ inputs.suite == 'unit' && ((github.event_name == 'schedule' || "
                             "github.event_name == 'workflow_dispatch') && "
-                            f"{full_limit} || {pr_limit}) || 60 "
+                            f"{full_limit} || {pr_limit}) || {browser_limit} "
                             "}}"
                         ))
                     elif job_id not in measured.get(name, {}):

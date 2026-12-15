@@ -219,7 +219,8 @@ export async function offerAlertsAfterReport(){
   if(s?.readiness!=='ready'||await deviceState(s)!=='off')return;
   notify('Alert when it’s covered?','info',{label:'Turn on',run:async()=>{if(await turnOn(s))turnedOn();}});
 }
-/** Drawn on a phone's Home only (D31: nothing on a computer's Home or on sign-in). */
+/** Drawn on a phone's Home only (D31: nothing on a computer's Home or on sign-in).
+ *  Uses secondary actions so the dismissible offer never competes with Home's single primary action (D-041). */
 export function offerRow():HTMLElement{
   const slot=el('div',{class:'offer-slot'});
   const row=(name:string,title:string,line:string,lead:Node,action:HTMLButtonElement,offer:'install'|'alerts')=>el('section',{class:'panel app-offer','aria-label':title,'data-offer':name},
@@ -229,7 +230,7 @@ export function offerRow():HTMLElement{
     const way=installWay();
     if(way&&!dismissed('install')){
       const paint=(alerts:boolean)=>slot.replaceChildren(row('install',`Get the ${brand().short_name} app`,alerts?'Icon and duty alerts':'An icon on your Home Screen',brandEmblem(),
-        button(way==='prompt'?'Install':'How to add',()=>install(),'primary small'),'install'));
+        button(way==='prompt'?'Install':'How to add',()=>install(),'secondary small'),'install'));
       // SX-09: alerts are promised only where the department has them ready.
       paint(false);void pushStatus().then(s=>{if(s?.readiness==='ready'&&slot.querySelector('[data-offer=install]'))paint(true);},()=>{});return;}
     slot.replaceChildren();
@@ -237,7 +238,7 @@ export function offerRow():HTMLElement{
     const s=await pushStatus().catch(()=>null);
     if(s?.readiness!=='ready'||await deviceState(s)!=='off')return;
     slot.replaceChildren(row('alerts','Turn on alerts','Duty changes, swaps and requests',el('span',{class:'offer-icon','aria-hidden':'true'},icon('bell')),
-      button('Turn on',async()=>{if(await turnOn(s)){slot.replaceChildren();turnedOn();}},'primary small'),'alerts'));
+      button('Turn on',async()=>{if(await turnOn(s)){slot.replaceChildren();turnedOn();}},'secondary small'),'alerts'));
   };
   const stop=onInstallChange(()=>{if(!slot.isConnected){stop();return;}void draw();});
   void draw();

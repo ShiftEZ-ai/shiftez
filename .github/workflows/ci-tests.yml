@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: >-
       ${{ inputs.suite == 'unit' && ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-      && 20 || 15) || 60 }}
+      && 20 || 15) || 20 }}
     env:
       TRUSTED_BOOTSTRAP: ${{ inputs.bootstrap }}
       ROTA_ALLOW_DISPOSABLE_TEST_DB: 'yes'

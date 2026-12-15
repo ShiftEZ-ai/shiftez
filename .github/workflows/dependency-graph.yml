@@ -8,7 +8,7 @@ jobs:
   submit:
     name: Submit locked dependencies
     runs-on: ubuntu-24.04
-    timeout-minutes: 1
+    timeout-minutes: 3
     # The dependency submission API needs contents:write; this job runs only on pushes to main.
     permissions:
       contents: write

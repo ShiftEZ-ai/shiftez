@@ -419,6 +419,26 @@ def test_only_sweep_seals_the_serial_collection_before_execution(monkeypatch, tm
         assert receipt["sha256"][inventory.name] == hashlib.sha256(inventory.read_bytes()).hexdigest()
 
 
+def test_full_plan_orders_browser_shards_by_total_duration(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    browser = {"tests/test_browser_a.py": 10, "tests/test_browser_b.py": 9, "tests/test_browser_c.py": 8}
+    unit = {"tests/test_unit.py": 1}
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setattr(trusted_ci.maker, "context", lambda base: {"replicas": [1]})
+    monkeypatch.setattr(trusted_ci, "test_inventory", lambda: sorted(unit | browser))
+    monkeypatch.setattr(trusted_ci, "settings", lambda **kwargs: {"unit_shards": 1, "browser_shards": 2})
+    monkeypatch.setattr(trusted_ci.hosted, "load_durations", lambda path: {
+        "suites": {"unit": {"files": unit}, "browser": {"files": browser}},
+    })
+
+    plan = trusted_ci.plan(trusted_ci.hosted.git("rev-parse", "HEAD"), measurement=False)
+    shards = plan["suites"]["browser"]["shards"]
+    assert [sum(browser[path] for path in shard["files"]) for shard in shards] == [17, 10]
+    assert sorted(path for shard in shards for path in shard["files"]) == sorted(browser)
+
+
 def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
     import trusted_ci
@@ -1743,7 +1763,7 @@ def test_bootstrap_settings_reject_invalid_worker_counts(tmp_path, monkeypatch, 
     pytest.param([1], False, "merge_group", "main", "main", "unit", "4", id="renamed-main-group-retirement"),
     pytest.param([1], False, "push", "main", "main", "unit", "4", id="default-branch-push"),
     pytest.param([1], False, "push", "main", "dev", "unit", "4", id="non-default-push"),
-    pytest.param([1], False, "pull_request", "main", "main", "browser", "3", id="browser-workers"),
+    pytest.param([1], False, "pull_request", "main", "main", "browser", "4", id="browser-workers"),
 ])
 def test_pr_runner_retries_only_unlisted_nodes_on_an_eligible_plan(
         tmp_path, monkeypatch, replicas, smoke, event, branch, default, suite, expected_workers):

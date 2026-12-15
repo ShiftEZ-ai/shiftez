@@ -7,7 +7,7 @@ import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
 import {openAsOf,openFiltered} from './table_view.js';
 import {setupSteps,missingSetupWords,stepDone,setupCounts} from './setup_guide.js';
 import {workspaceForm,type Context} from './forms.js';
-import {upcoming,type DutyCalendar} from './agenda.js';
+import {turnaroundNode,upcoming,type DutyCalendar} from './agenda.js';
 import {get,command,sessionChanged,ApiError,pageReadSignal} from './api.js';
 import {summaryCheckWords} from './rule_check_api.js';
 import {publishedAbsenceLabel,leaveDates,leaveShown,leaveTypes} from './findings.js';
@@ -704,7 +704,7 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
     const offerable=staff?canOffer():null;
     return [el('ul',{class:'home-duty-list'},...rest.map(e=>{const where=place(e);return el('li',{},el('span',{class:'home-day'},day(e.start)),el('span',{class:'mono muted'},time(e)),
       el('span',{class:'home-clinic',title:[e.label,where].filter(Boolean).join(' · ')},where),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null,
-      offerable?dutyMenu(ctx,e,where,offerable):null);})),key.root];
+      offerable?dutyMenu(ctx,e,where,offerable):null,turnaroundNode(e.turnaround,'home-duty-turnaround'));})),key.root];
   },el('span',{class:'home-links'},subscribe,
     // Staff-only accounts reach Insights (their hours and fairness) from here, not the sidebar.
     staff&&hooks.allowed('insights')?link('My hours',()=>ctx.navigate('insights'),{'aria-label':'My hours & fairness'}):null,
@@ -771,10 +771,11 @@ function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Recor
   const calendar=calendarButton(hooks.subscription);
   const [offer,cant]=dutyButtons(ctx,e,clinic,canOffer());
   const facts=el('p',{},...joinNodes([clinic,withWhoNodes.length?withWhoNodes:null]),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null);
+  const turnaround=turnaroundNode(e.turnaround,'home-hero-turnaround');
   const reported=e.own_report_status;
   const status=reported==='approved'?'Reported · approved':'Reported · waiting for approval';
   hero.replaceChildren(el('small',{class:'home-hero-when'},reported?`${days===0?'Today':days===1?'Tomorrow':day} · you can’t make it`:when),
-    el('h2',{id:'home-hero-title'},span),facts,...(box?[box]:[]),
+    el('h2',{id:'home-hero-title'},span),facts,...(turnaround?[turnaround]:[]),...(box?[box]:[]),
     reported?el('div',{class:'home-hero-status'},badge(status,'warn','',{icon:'clock'})):el('div',{class:'actions'},offer,calendar,cant),key.root);
   hero.hidden=false;
 }

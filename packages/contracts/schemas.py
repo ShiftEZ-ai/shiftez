@@ -11782,6 +11782,13 @@ class CalendarEvent(ReadProjection):
     state: str
 
 
+class DutyTurnaround(ReadProjection):
+    rest_before_hours: float | None = None
+    rest_after_hours: float | None = None
+    consecutive_duty_days: int
+    tight_turnaround: bool = False
+
+
 class CalendarDuty(CalendarEvent):
     kind: Literal['duty']
     colour: str
@@ -11800,6 +11807,7 @@ class CalendarDuty(CalendarEvent):
     team_lead: bool
     overtime: bool
     own_report_status: PublishedAbsenceReportStatus | None = None
+    turnaround: DutyTurnaround | None = None
 
 
 class CalendarRotation(CalendarEvent):
@@ -12264,6 +12272,7 @@ class SwapRequestItem(RequestListItem):
     no_eligible_recipients: bool | None = None
     no_eligible_recipients_reason: str | None = None
     delivery_status: str | None = None
+    viewer_turnaround: DutyTurnaround | None = None
 
 
 class SchedulingFactRequestItem(SchedulingFactApproval):

@@ -18,7 +18,8 @@ import {timesOfDay,timeOfDayAt} from './times_of_day.js';
 import {issueMarker,issueGlyph,issueLabel,findingIssue,issueList,SEVERITY_WORDS,LEVEL_WORDS,type Issue as MarkIssue} from './issue_marker.js';
 import {mustWords} from './fix_list.js';
 import {routeHash} from './routes.js';
-import type {LeadContextInput,StaffingSupervisionPlan} from './generated.js';
+import {computeDutyTurnarounds,turnaroundNode} from './agenda.js';
+import type {DutyTurnaround,LeadContextInput,StaffingSupervisionPlan} from './generated.js';
 import {whyTab,whyOne,effectWords,signed,type WhyState,type WhyRules} from './planner_why.js';
 import type {ToolbarSpec,SortKey} from './table_view.js';
 import {columnGrip,gripHeadingName} from './table_menu.js';
@@ -529,7 +530,7 @@ export function personalChipWords(o:{
   const place=sessionPlace(named.has('service')?[]:[o.service],named.has('location')?'':o.location);
   return [skipTime?'':o.time,place].filter(Boolean).join(' · ')||'On duty';
 }
-export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'open'>,o:{data?:WorkspaceData;days:readonly string[];key:Legend;onlyMine?:boolean;sessions?:readonly Row[]}){
+export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'open'>,o:{data?:WorkspaceData;days:readonly string[];key:Legend;onlyMine?:boolean;sessions?:readonly Row[];turnarounds?:ReadonlyMap<string,DutyTurnaround>}){
   const zone=ctx.me.organisation.timezone,me=ctx.me.person_id,key=o.key,onlyMine=!!o.onlyMine;
   // Paper is read by people who did not print it: it names everyone on each duty, never "You", whatever the scope.
   const you=weekView.forPrint?null:me,dropOwn=onlyMine&&!weekView.forPrint;
@@ -583,12 +584,14 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
       const full=namesHidden()?all:'',tip=full||(who.join(', ').length>80?all:'');
       const named=who.length?who.join(', '):dropOwn||boxes||!on('people')?'':'No one yet';
       if(named)line.splice(whoAt,0,(n=>{const sw=led?markTag('lead'):null;return sw?key.mark(n,'tag:lead',sw,leadMark.label,markOrder(leadMark)):n;})(el('span',{class:'ag-part','data-part':'people'},named)));
+      const ownTurnaround=own&&!isClosed(s)?o.turnarounds?.get(String(s.id)):null;
       const b=el('button',{type:'button',class:`ag-item${own?' mine':''}${isClosed(s)?' cancelled':''}`,'data-session':s.id,'data-person':s.participants.map((p:Row)=>p.person_id).join(' '),...(own?{'aria-current':'true'}:{}),...(tip?{'data-tip':tip}:{})},
         time?el('span',{class:'ag-time mono','data-part':'time'},time.text):null,
         // What the session is, for a screen reader, when the view hides its time or duty name.
         !time||!head.some(x=>x.key==='duty')?el('span',{class:'sr-only'},`${s.type_snapshot.name}, ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`):null,
         el('span',{class:'ag-what'},el('strong',{},...itemNodes(head,key,()=>'ag-part').flatMap((n,i)=>i?[' · ',n]:[n]),isClosed(s)?' · closed':''),line.length?el('small',{class:'clamp-2',...(full?{'aria-hidden':'true'}:{})},...line.flatMap((n,i)=>i?[' · ',n]:[n])):null,boxes,
           full?el('span',{class:'sr-only'},[...itemWords(parts.filter(x=>x!==time&&!HEAD.has(x.key))),...(on('people')?[full]:[])].join(' · ')):null,
+          turnaroundNode(ownTurnaround,'ag-turnaround'),
           notice?el('small',{class:'ag-leave'},notice):own&&s.leave_status_unknown?el('small',{class:'ag-leave unknown'},'Leave status unavailable'):null,(n=>n&&key.mark(n,'clash',CLASH_SWATCH(),CLASH_WORDS))(clashTag(s))),
         open?markOpen(key,el('span',{class:'ag-open'},`${open} open`),el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'1 open'))
           :o.data&&!isClosed(s)&&!told&&roleGap(o.data,s.id,cover.get(s.id))?(role=>markRoleGap(key,el('span',{class:'ag-open'},ROLE_GAP_WORDS[role]),role,el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'!')))(roleGap(o.data,s.id,cover.get(s.id)) as 'lead'|'role'):broken.has(s.id)&&!told?agIssue(s):null);
@@ -622,7 +625,14 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
   const personal=!!(hooks as WeekHooks).mine||!!(hooks as WeekHooks).personOnly;
   const inDay=byDayOf(visible,dayOf),shiftDay=new Map(visible.map(s=>[s.id,dayOf(s)]));
   const shown=period.days.flatMap(day=>inDay.get(day)||[]);
-  const item=sessionItems(ctx,hooks,{data:planner?.data,days:period.days,key,onlyMine,sessions:shown});
+  // Viewer's own duties only (never colleagues') for compact rest-gap and consecutive-duty streak readout.
+  const ownDuties=me?((hooks as WeekHooks).unfiltered||visible).flatMap(s=>{
+    if(isClosed(s))return [];
+    const mine=(s.participants as Row[]).find(p=>p.person_id===me);
+    return mine?[{id:String(s.id),start:mine.start||s.start,end:mine.end||s.end}]:[];
+  }):[];
+  const turnarounds=ownDuties.length?computeDutyTurnarounds(ownDuties,zone):undefined;
+  const item=sessionItems(ctx,hooks,{data:planner?.data,days:period.days,key,onlyMine,sessions:shown,turnarounds});
   // Each day's findings, in the findings' order: one pass, not every finding per day.
   const findingsOn=byDayOf(findings.filter(f=>shiftDay.has(f.shift_id)),f=>shiftDay.get(f.shift_id)!);
   const dayNodes=period.days.map(day=>{

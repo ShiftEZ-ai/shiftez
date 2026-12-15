@@ -11,7 +11,8 @@ import type {Context} from './forms.js';
 import {dataTable,renderPager,type RowAction} from './table_view.js';
 import {pillList} from './table_menu.js';
 import type {Row,WorkspaceData} from './types.js';
-import type {ReviewStep,ReviewRouteInput,ReviewDelegationInput,SelfApprovalInput} from './generated.js';
+import {turnaroundNode,turnaroundWords} from './agenda.js';
+import type {DutyTurnaround,ReviewStep,ReviewRouteInput,ReviewDelegationInput,SelfApprovalInput} from './generated.js';
 import {mayDecide} from './independence.js';
 import {ROLE_NAMES,SWAP_LIMITS,SWAP_KINDS,MAX_APPROVALS_REQUIRED} from './generated.js';
 
@@ -291,9 +292,9 @@ export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTML
 
 // Same-day duties show the date once: "QA day shift · 1 Dec 2026 08:00–16:00 · Treatment area".
 function assignmentLabel(ctx:Context,a:Row){const z=zone(ctx);return `${a.type} · ${formatDutySpan(a.start,a.end,z)} · ${a.location}${a.segments?.length?' · presence '+a.segments.map((part:Row)=>formatDutySpan(part.start,part.end,z)).join('; ')+' (gaps remain reserved)':''}`;}
-function assignmentCard(ctx:Context,title:string,a:Row|null){
+function assignmentCard(ctx:Context,title:string,a:Row|null,turnaround?:DutyTurnaround|null,turnaroundSlot?:HTMLElement){
   return el('div',{class:'nested-card'},el('h3',{},title),a?el('div',{},el('strong',{},a.person),el('p',{},assignmentLabel(ctx,a)),
-    a.overtime?el('p',{},'Overtime'):null):el('p',{},'No duty has been offered in return yet.'));
+    a.overtime?el('p',{},'Overtime'):null,turnaroundSlot||turnaroundNode(turnaround,'swap-turnaround',{includeIsolated:true})):el('p',{},'No duty has been offered in return yet.'));
 }
 
 /** Keyed by the contract's SWAP_KINDS, so a new kind fails the build here. */
@@ -405,8 +406,15 @@ function counterofferForm(ctx:Context,row:Row,options:Row[]){
     // F11 (maintenance): a return duty that cannot work says why, in plain words, and cannot be chosen.
     const duty=select('Your duty in return',available.map(a=>({value:a.assignment_id,label:a.eligible===false&&a.message?`${assignmentLabel(ctx,a)} — ${a.message}`:assignmentLabel(ctx,a),...(a.eligible===false?{disabled:true}:{})})));
     if(available.some(a=>a.eligible!==false))duty.input.value=available.find(a=>a.eligible!==false)!.assignment_id;
+    const turnaroundSlot=el('div',{class:'swap-turnaround-slot'});
+    const syncTurnaround=()=>{
+      const picked=available.find(a=>a.assignment_id===duty.input.value);
+      const node=turnaroundNode(picked?.viewer_turnaround??row.viewer_turnaround,'swap-turnaround',{includeIsolated:true});
+      turnaroundSlot.replaceChildren(...(node?[node]:[]));
+    };
+    duty.input.addEventListener('change',syncTurnaround);syncTurnaround();
     const reason=area('Message to them','',3);reason.input.maxLength=500;  // optional (#1360)
-    form.append(assignmentCard(ctx,'You would receive',row.offered_assignment),duty.wrap,reason.wrap);
+    form.append(assignmentCard(ctx,'You would receive',row.offered_assignment,row.viewer_turnaround,turnaroundSlot),duty.wrap,reason.wrap);
     if(!available.length)form.append(note('You have no selectable future duty in this publication with the requested expiry. Withdraw this invitation and arrange a new one.','warning'));
     return async()=>{if(!duty.input.value)throw new Error('Choose an eligible duty or withdraw the invitation.');
       await command('swap.counteroffer',{assignment_id:duty.input.value,reason:reason.input.value},row.id,row.revision);notify('Sent. They confirm the pair next. The rota changes only after independent approval and publication.');await ctx.refresh();};
@@ -473,10 +481,10 @@ export function swapActions(ctx:Context,row:Row):{buttons:HTMLElement[];menu:Row
   const unclaimed=row.open_offer&&!row.recipient_person_id&&row.proposer_id!==ctx.me.identity_id;
   const give=row.kind==='give',recipient=staff&&state==='offered'&&(row.recipient_person_id===ctx.me.person_id||unclaimed);
   // A give-away is taken as it is; an exchange needs one of the recipient's own duties in return.
-  if(recipient&&give)out.push(button(TERMS.acceptDuty,()=>confirmAction(TERMS.acceptDuty,
-    `You would take ${assignmentLabel(ctx,row.offered_assignment)} and give nothing in return. ${row.proposer_name} confirms next, then a coordinator updates the rota.`,async reason=>{
+  if(recipient&&give){const gap=turnaroundWords(row.viewer_turnaround,{includeIsolated:true});out.push(button(TERMS.acceptDuty,()=>confirmAction(TERMS.acceptDuty,
+    `You would take ${assignmentLabel(ctx,row.offered_assignment)} and give nothing in return.${gap?` Your turnaround: ${gap}.`:''} ${row.proposer_name} confirms next, then a coordinator updates the rota.`,async reason=>{
       await command('swap.accept',{reason},row.id,row.revision);notify('Accepted. They confirm next, then a coordinator updates the rota.');await ctx.refresh();
-    },TERMS.acceptDuty,undefined,true,false,'Reason',true),'secondary small'));  // #1360: an optional note, stored as typed
+    },TERMS.acceptDuty,undefined,true,false,'Reason',true),'secondary small'));}  // #1360: an optional note, stored as typed
   if(recipient&&!give)out.push(button(TERMS.offerInReturn,async()=>{
     // The offered duty in full (participation, overtime) and your own duties to choose from.
     const [full,options]=await Promise.all([get<{swap:Row}>('/api/swaps/'+row.id),swapChoices({swap_id:row.id}).catch(()=>swapOptions())]);counterofferForm(ctx,full.swap,options.assignments);},'secondary small'));

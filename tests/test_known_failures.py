@@ -1671,8 +1671,9 @@ def test_main_quarantine_verdict_matches_known_failure_history(trusted_result, e
 def test_main_refuses_verified_recovery_outside_known_failures(trusted_result):
     options = {"branch": "main", "outcome": "failed", "retry": "passed"}
     expected, _ = trusted_result("old", old=True, **options)
-    actual, _ = trusted_result("new", **options)
+    actual, (captured, _, _) = trusted_result("new", **options)
     assert actual == expected == ("Release/known-skip execution contains a failure or error", None)
+    assert f"Recovered nodes: {RED}" in captured.out.splitlines()
 
 
 def test_aggregate_requires_every_source_bound_shard(tmp_path, monkeypatch):

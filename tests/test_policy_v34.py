@@ -653,7 +653,7 @@ class ImporterV34Tests(unittest.TestCase):
             'pr-unit': {'result': 'skipped'},
             'browser': {'result': 'success'},
         }
-        full = {'checks': {'result': 'success', 'outputs': plan | {'browser_sweep': 'false', 'unit_count': '34'}}}
+        full = {'checks': {'result': 'success', 'outputs': plan | {'browser_sweep': 'false', 'unit_count': '31'}}}
         all_producers = full | {'unit': {'result': 'success'}}
         sweep_error = 'Main browser sweep plan differs from the default-branch sweep event'
         cases = (
@@ -760,8 +760,8 @@ class ImporterV34Tests(unittest.TestCase):
                 self.assertIn('["head"] == os.environ["CANDIDATE_SHA"]', match['run'])
                 runner_jobs.remove('browser-coverage')
                 limits = {
-                    'unit': "${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 12 || 34 }}",
-                    'browser': "${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 3 || 21 }}",
+                    'unit': "${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 12 || 31 }}",
+                    'browser': "${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 3 || 24 }}",
                 }
                 for shard, limit in limits.items():
                     self.assertEqual(jobs[shard]['strategy'].get('max-parallel'), limit)
@@ -808,7 +808,7 @@ class ImporterV34Tests(unittest.TestCase):
 
         config = durations.with_name('bootstrap-settings.json')
         settings = json.loads(config.read_text(encoding='utf-8'))
-        shards = {'unit_shards': 34, 'browser_shards': 42}
+        shards = {'unit_shards': 31, 'browser_shards': 42}
         self.assertEqual(settings['merge_group_shards'], shards)
         self.assertEqual({key: settings[key] for key in shards}, shards)
         self.assertEqual((settings['unit_workers'], settings['browser_workers']), (4, 4))
@@ -867,8 +867,8 @@ class ImporterV34Tests(unittest.TestCase):
                 self.assertEqual(jobs['unit']['with']['pr_unit_only'],
                                  "${{ needs.checks.outputs.pr_unit_only == 'true' }}")
                 limits = {
-                    'unit': "${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 12 || 34 }}",
-                    'browser': "${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 3 || 21 }}",
+                    'unit': "${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 12 || 31 }}",
+                    'browser': "${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 3 || 24 }}",
                 }
                 for shard, limit in limits.items():
                     self.assertEqual(jobs[shard].get('uses'), './.github/workflows/ci-tests.yml')
@@ -925,7 +925,9 @@ class ImporterV34Tests(unittest.TestCase):
                             self.assertEqual(rows[str(event['max_run'])], event['max_seconds'])
                             self.assertGreaterEqual(event['shard_jobs'], len(rows))
                             if event_name != 'pull_request':
-                                self.assertEqual(event['shard_jobs'], len(rows) * settings['unit_shards'])
+                                sampled = event.get('sampled_unit_shards', settings['unit_shards'])
+                                self.assertEqual(sampled, 34, event_name)
+                                self.assertEqual(event['shard_jobs'], len(rows) * sampled)
                             maxima = sorted(rows.values())
                             self.assertGreater(maxima[0], 0)
                             self.assertEqual(len(maxima), event['runs'])

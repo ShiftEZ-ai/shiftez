@@ -11,7 +11,7 @@ import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
-import {FOCUS_CONTROLS,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton} from './dom.js';
+import {FOCUS_CONTROLS,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -128,7 +128,7 @@ import {planningOf,groupRow,type PlanningContext,type GroupState} from './groups
 import {DRAFT_GROUPS,draftGroup,draftGlyph,draftHint,editableDraft,sandboxPill,rotaFor,newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel} from './drafts.js';
 import {lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,restoreRota} from './rota_lifecycle.js';
 import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,aboutOf,effectOf,createLabel,addressOf,kindAt,isSettings,configSectionShape,isPhoneConfigKind,configurationFitsPhone} from './config_kinds.js';
-import {TERMS,PARTICIPATION,onlyRotaCoordinator,unlinkedStaff} from './terms.js';
+import {TERMS,PARTICIPATION,onlyRotaCoordinator,unlinkedCollectionBlocked} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {tagsPage,tagEditor,tagLabel,tagRefs,tagsFor} from './tags.js';
 import {PAGE_TABS,parseRoute,routeHash,routeRefusal,routeSeen,rememberAddress,ruleNotice,withoutPrototype,writeAddress} from './routes.js';
@@ -3323,6 +3323,38 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // A phone shows published duties; the planner opens on a desktop except for supported review steps.
   const plannerRole=permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
   const planner=plannerRole&&(!phoneLite()||phoneDraftOpen()),zoneNow=zone(),today=departmentToday(),ws=me!.organisation.week_start;
+  // D-010/D-049: an unlinked staff sign-in without team schedule access cannot read or browse duties, so show the
+  // shared not-linked empty state without the collection toolbar.
+  if(unlinkedCollectionBlocked(me!)){
+    if(workspaceId){if(!phoneLite())notify('That rota is not available. Showing the published schedule.','warning');workspaceId='';}
+    plannerRota=null;dragWorkspace=null;lastScheduleLayer=null;exportRota=null;exportSessions=[];exportVisibleSessions=[];
+    scheduleSettings=null;scheduleSync=null;drawFailure=null;
+    exportServerState={rota:null,unavailableReason:'Your account is not linked to a staff record.'};
+    const day=planDay||today,period=periodNow(day,ws);
+    scheduleExport=()=>({leavePartial:false,current_input_revision:0,current_availability_revision:0,title:'Schedule',
+      period:periodLabel(rangeNow(),period),department:me!.department.name,status:'Published',draft:false,by:me!.display_name,
+      filters:[],view:document.getElementById('schedule-view')!,data:undefined});
+    const list=publishedTools((label,glyph,run)=>menuItem(label,glyph,run));
+    let tools:HTMLButtonElement|null=null;
+    if(list.length){
+      const entries=(close:()=>void):DomMenuEntry[]=>publishedTools((label,glyph,run)=>menuItem(label,glyph,()=>{close();return run();}));
+      tools=opens(iconButton('Schedule tools','dots',()=>menu(tools!,'Schedule tools',entries,{placement:'below-end',cls:'sched-tools',keep:'.planner-bar button[data-schedule-tools]'}),{class:'bare','data-schedule-tools':''}),'menu');
+      menuSource(tools,(_a,close)=>entries(close));
+    }
+    const bar=el('div',{class:'planner-bar review-bar'},el('div',{class:'department-title page-title'},el('h1',{},'Schedule')),el('span',{class:'grow'}),tools||'');
+    commitPlannerBar(mySerial,()=>{
+      swapPlannerBar(bar,target);
+      fitRow(bar,['tight','tighter','tightest'],()=>phoneQuery.matches||bar.scrollWidth>bar.clientWidth+1);
+    });
+    const bodyWrap=el('planner-scroll-box',{class:'planner-body'});
+    const mainCol=el('planner-scroll-box',{class:'planner-main'});
+    const viewPanel=el('div',{id:'schedule-view',class:'schedule-view',role:'region','data-view-key':'unlinked','aria-label':'Schedule'});
+    viewPanel.append(unlinkedEmpty());
+    mainCol.append(viewPanel,footerStatus(''));
+    bodyWrap.append(mainCol);
+    target.append(bodyWrap);
+    return;
+  }
   const bareSchedule=!routeParts.length&&!routeQuery.size;
   // A view change, period move or search reuses what this visit already read (rota list, saved views, the draft, published
   // windows): no request. Any save, refresh or live update reads again (a conditional GET answers 304 when unchanged).
@@ -4102,7 +4134,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
           {label:'Find staffing or replacement options',icon:'search' as IconName,run:()=>staffingDialog(ctx(),draftData,s)}])]}:undefined,
     why:{policy:id=>referencePolicy(id),open:(id,person)=>{void openRuleSource(id,person).catch(e=>reportError(e));},allowOnce:(rule,person,iso)=>exceptionButton(rule,person,iso,'Allow once…')}}
     :{name:displayName,code:shortCode,details:readOnly,open:readOnly,view:readOnly,dnd:node=>node,proposal:null,editable:false,fresh:true,checks:publishedChecks,selected:new Set(),onSelect:()=>{},refresh,onTable:p=>{listParts=p;},tallies:planner,
-      create:planner&&permits(CAPABILITY.COORDINATOR)?'New rota':undefined,onCreate:planner&&permits(CAPABILITY.COORDINATOR)?()=>workspaceForm(ctx(),undefined,inView()):undefined,onShowAll:()=>showAllSessions(),unlinked:unlinkedStaff(me!),...mine};
+      create:planner&&permits(CAPABILITY.COORDINATOR)?'New rota':undefined,onCreate:planner&&permits(CAPABILITY.COORDINATOR)?()=>workspaceForm(ctx(),undefined,inView()):undefined,onShowAll:()=>showAllSessions(),unlinked:unlinkedCollectionBlocked(me!),...mine};
   let listParts:Parameters<NonNullable<WeekHooks['onTable']>>[0]={};
   // Motion: a new view fades in; paging slides the way you moved. Plain re-renders (live updates) do not animate.
   const viewKey=`${w?.id}|${plannerViewId}|${schedView}|${layerMode}`,viewPanel=el('div',{id:'schedule-view',class:'schedule-view',role:'region','data-view-key':viewKey,'data-redraw-key':`${viewKey}|${range}`,'aria-label':`${SCHED_VIEWS.find(v=>v.key===schedView)!.label} view`});

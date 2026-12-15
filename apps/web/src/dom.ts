@@ -1999,6 +1999,29 @@ if(typeof window!=='undefined'&&typeof document!=='undefined'&&typeof document.a
  *  never writes into another page's footer. Keep the node to update it later. An empty one keeps the footer clear.
  *  Without one, a page with a single list shows that list's row count there. */
 export const footerStatus=(...children:Child[])=>el('div',{class:'footer-status'},...children);
+const settingsSavedTimes=new Map<string,string>();
+const validIso=(value:unknown):string|null=>typeof value==='string'&&Number.isFinite(Date.parse(value))?value:null;
+/** Record when a settings screen's current revision was saved (reset on sign-out / account switch). */
+export function markSettingsSaved(key:string,at?:string|null):string{
+  wireMountReset();
+  const iso=validIso(at)||new Date().toISOString();
+  settingsSavedTimes.set(key,iso);
+  return iso;
+}
+/** Last save timestamp recorded in this session for `key`, if any. */
+export const settingsSavedAt=(key:string):string|null=>settingsSavedTimes.get(key)||null;
+/** Left-side footer text for settings screens: "Unsaved changes" while dirty, else "Saved HH:MM" or "Saved". */
+export function settingsFooterText(dirty:boolean,savedAt?:string|null|readonly (string|null|undefined)[],zone=departmentTimeZone()):string{
+  if(dirty)return 'Unsaved changes';
+  const candidates=Array.isArray(savedAt)?savedAt:[savedAt];
+  const latest=candidates.map(validIso).filter((v):v is string=>!!v).sort((a,b)=>Date.parse(b)-Date.parse(a))[0];
+  return latest?`Saved ${formatTime(latest,zone)}`:'Saved';
+}
+/** Paint a settings screen's footer status span in place (muted when saved, full ink when unsaved). */
+export function paintSettingsFooter(node:HTMLElement,dirty:boolean,savedAt?:string|null|readonly (string|null|undefined)[],zone=departmentTimeZone()):void{
+  node.textContent=settingsFooterText(dirty,savedAt,zone);
+  node.className=dirty?'':'muted';
+}
 type MountWaiter={node:Node;run:()=>void;abandon?:()=>void};
 /** The page the shell is building, detached until it is shown (app.ts renderPage): its reads may answer before then. */
 let pageBuilding:HTMLElement|null=null;
@@ -2010,6 +2033,7 @@ const giveUp=(page:HTMLElement|null,waiters:MountWaiter[])=>{if(page&&!page.isCo
 const abandonBuildingPage=()=>{
   const page=pageBuilding,waiters=mountWaiters;
   pageBuilding=null;mountWaiters=[];
+  settingsSavedTimes.clear();
   giveUp(page,waiters);
 };
 const wireMountReset=()=>{if(mountResetWired)return;mountResetWired=true;onSessionReset(abandonBuildingPage);};

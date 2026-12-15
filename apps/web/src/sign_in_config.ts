@@ -2,7 +2,7 @@
  *  organisation's institutional provider, or both. One environment-wide setting on /api/admin/auth-config: saving takes a
  *  reason, a same-button confirm and the revision it was read at (a change made elsewhere meanwhile is refused, never
  *  overwritten); one step can be undone; the server audits every change. The client secret is write-only. */
-import {alive,el,button,iconButton,field,check,select,sectionHead,note,notify,badge,ruleFacts,saveBar,confirmAction,byLabel,type Child} from './dom.js';
+import {alive,el,button,iconButton,field,check,select,sectionHead,note,notify,badge,ruleFacts,saveBar,confirmAction,byLabel,footerStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,type Child} from './dom.js';
 import {TERMS} from './terms.js';
 import {get,background,request,sessionChanged} from './api.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
@@ -21,7 +21,8 @@ export async function signInConfigPage(target:HTMLElement,setLeave:(dirty:(()=>b
   // People with a sign-in here, for linking them to their institutional subject. Unread: links are shown by ID only.
   const identities=await get<{identities?:{id:string;display_name?:string}[]}>('/api/access').then(a=>a.identities||[]).catch(e=>{if(sessionChanged(e))throw e;return [];});
   // The page draws straight into its Configuration pane, like every section: the shared head is the pane's own.
-  const host=target;
+  const host=target,savedKey=(st:AuthConfigStatus)=>'sign_in:'+st.revision;
+  const footText=el('span',{class:'muted'}),foot=footerStatus(footText);
 
   function draw(){
     setLeave(null);
@@ -104,12 +105,14 @@ export async function signInConfigPage(target:HTMLElement,setLeave:(dirty:(()=>b
     function sync(){const on=enabled.input.checked;institutional.hidden=!on;mode.wrap.hidden=!on;
       for(const f of [issuer,client])f.input.required=on;
       for(const {saved,confirm} of links.values()){const differs=saved!==null&&saved!==issuer.input.value.trim();confirm.wrap.hidden=!differs;confirm.input.required=on&&differs;}secret.input.disabled=!s.key_configured||!!clearSecret?.input.checked;}
-    function changed(){save.disabled=false;test.disabled=true;test.dataset.tip='Save first: the test uses the saved settings.';sync();}
+    const paintFooter=()=>paintSettingsFooter(footText,!save.disabled,[(s as {updated_at?:string|null}).updated_at,settingsSavedAt(savedKey(s))]);
+    function changed(){save.disabled=false;test.disabled=true;test.dataset.tip='Save first: the test uses the saved settings.';sync();paintFooter();}
     form.addEventListener('input',changed);form.addEventListener('change',changed);
     form.addEventListener('submit',e=>{e.preventDefault();save.click();});
-    setLeave(()=>!save.disabled);sync();
-    host.replaceChildren(sectionHead(kindLabel('sign_in'),'',undo),conflict,form,saveBar(save,()=>draw()));
+    setLeave(()=>!save.disabled);sync();paintFooter();
+    const keepFoot=!foot.parentElement||foot.parentElement===host;
+    host.replaceChildren(sectionHead(kindLabel('sign_in'),'',undo),conflict,form,saveBar(save,()=>draw()),...(keepFoot?[foot]:[]));
   }
-  function apply(next:AuthConfigStatus,message:string){s=next;if(host.isConnected)draw();notify(message);}
+  function apply(next:AuthConfigStatus,message:string){s=next;markSettingsSaved(savedKey(next),(next as {updated_at?:string|null}).updated_at);if(host.isConnected)draw();notify(message);}
   draw();
 }

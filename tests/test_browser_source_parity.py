@@ -2,6 +2,7 @@
 Settings (conditional credit, staffing selection, overtime runs, fairness distribution), a Workload line's counting
 period apart from its validity, auto-schedule fill priorities, recurring-session usual people and closures, the
 "Usual assignee" condition, and people's rota names. Desktop 1440, light and dark."""
+import json
 import os
 import re
 from pathlib import Path
@@ -9,9 +10,12 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import add_filter, browser, live_server, navigate, restart_app  # noqa: F401
+from .browser_seed import authenticated, seeded
+from .conftest import TEST_PASSWORD
+from .test_browser import (PAGE_LOAD_MS, add_filter, browser, expect_loaded, live_server, navigate,  # noqa: F401
+                           new_context, open_app, restart_app)
 from .test_browser_rule_catalogue import flag
-from .test_browser_rule_catalogue_v2 import line, reason, themed, v2_rule
+from .test_browser_rule_catalogue_v2 import line, reason, v2_rule
 from .test_browser_rule_filter_builder import pick
 
 pytestmark = pytest.mark.browser
@@ -45,14 +49,125 @@ def propose(page, why):
     expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')
 
 
-@pytest.mark.parametrize('theme', THEMES)
-def test_staffing_settings_conditional_credit_and_selection_order_save_and_reload(browser, live_server, h, theme):
+def themed(browser, origin, role, width=1440, theme='light', *, route=None):
+    context = new_context(browser, {'width': width, 'height': 1000 if width == 1440 else 844})
+    try:
+        prefs = json.dumps({'forms': 'all', 'theme': theme})
+        context.add_init_script(f"try{{if(!localStorage.getItem('rota.prefs'))localStorage.setItem('rota.prefs',{json.dumps(prefs)});}}catch(e){{}}")
+        cookies = getattr(getattr(browser, 'harness', None), 'browser_auth', {}).get(role, {})
+        if not authenticated(context, origin, cookies):
+            reply = context.request.post(origin + '/auth/login', data={'username': role, 'password': TEST_PASSWORD}, headers={'origin': origin})
+            assert reply.ok, f'Sign-in failed (HTTP {reply.status})'
+        page = open_app(context, origin, route=route)
+        expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible(timeout=20000)
+        if route is not None:
+            expect_loaded(page, route)
+            expect(page.locator('#main [role=alert]')).to_have_count(0)
+        else:
+            expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
+        return context, page
+    except BaseException:
+        context.close()
+        raise
+
+
+@seeded
+def _seed_staffing_rule(h):
     flag(h, legacy=False)
     v2_rule(h, 'people_per_session', [line({'min': {'value': 2, 'level': 'mandatory'}})])
+    return category(h, h.seed['trainee_category']), category(h, h.seed['category'])
+
+
+@seeded
+def _seed_team_leads_rule(h):
+    flag(h, legacy=False)
+    rule = v2_rule(h, 'team_leads', [line({'min': {'value': 1, 'level': 'mandatory'}})])
+    line_id = rule['definition']['rule']['lines'][0]['id']
+    ranks = [h.seed['category'], h.seed['trainee_category']]
+    return line_id, ranks, [category(h, rank) for rank in ranks]
+
+
+@seeded
+def _seed_line_settings_tristate(h):
+    flag(h, legacy=False)
     trainee, senior = category(h, h.seed['trainee_category']), category(h, h.seed['category'])
-    context, page = themed(browser, live_server, 'coordinator', 1440, theme)
+    tree = {'match': 'all', 'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [h.seed['trainee_category']]}]}
+    empty = {'credit_conditions': None, 'credit_minimum_others': 0, 'selection_order': []}
+    rule = v2_rule(h, 'people_per_session', [line({'min': {'value': 2, 'level': 'mandatory'}}, settings={'minimum_cover': empty})],
+                   settings={'minimum_cover': {'credit_conditions': tree, 'credit_minimum_others': 1, 'selection_order': [tree]}})
+    return trainee, senior, tree, empty, rule
+
+
+@seeded
+def _seed_days_in_a_row(h):
+    flag(h, legacy=False)
+    v2_rule(h, 'days_in_a_row', [line({'max': {'value': 6, 'level': 'mandatory'}})])
+
+
+@seeded
+def _seed_counting_period(h):
+    flag(h, legacy=False)
+    rule = v2_rule(h, 'workload_limit', [line({'max': {'value': 10, 'level': 'mandatory'}}, measure='duties', starts_on='2026-09-01',
+                                              period={'kind': 'fixed', 'days': 14, 'starts_on': '2026-09-01', 'ends_on': '2026-12-01'})])
+    return rule['definition']['rule']['lines'][0]['id']
+
+
+@seeded
+def _seed_proration_basis(h):
+    flag(h, legacy=False)
+    rule = v2_rule(h, 'workload_limit', [line({'min': {'value': 2, 'level': 'mandatory'}}, measure='duties',
+        period={'kind': 'block', 'starts_on': '2026-09-01', 'ends_on': '2026-12-01'})])
+    return rule['definition']['rule']['lines'][0]['id']
+
+
+@seeded
+def _seed_weekend_workload(h):
+    flag(h, legacy=False)
+    rule = v2_rule(h, 'workload_limit', [line({'max': {'value': 1, 'level': 'mandatory'}}, measure='duties',
+        starts_on='2026-09-01', period={'kind': 'fixed', 'days': 28, 'starts_on': '2026-09-01', 'ends_on': '2026-12-01'})])
+    return rule['definition']['rule']['lines'][0]['id']
+
+
+@seeded
+def _seed_fair_share(h):
+    flag(h, legacy=False)
+    v2_rule(h, 'fair_share', [line({'apply': {'value': None, 'level': 'medium'}})], settings={'balance_goal': {'metric': 'duties'}})
+    return next(s['name'] for s in h.get('admin', '/api/catalogues')['services'] if s['id'] == h.seed['services'][0])
+
+
+@seeded
+def _seed_usual_assignee_rule(h):
+    flag(h, legacy=False)
+    rule = v2_rule(h, 'people_per_session', [line({'min': {'value': 1, 'level': 'mandatory'}})])
+    return rule['definition']['rule']['lines'][0]['id'], person_name(h, h.seed['people'][0])
+
+
+@seeded
+def _seed_monday_series(h):
+    from .test_series_reconciliation import template
+    return template(h, days=(0,))
+
+
+@seeded
+def _seed_person_fairness_spread(h):
+    from .test_browser_person_profile import person, related
+    from .test_browser_rule_catalogue import catalogue_rule
+    goal = catalogue_rule(h, 'fair_share', [line({'apply': {'value': None, 'level': 'medium'}})],
+                          settings={'balance_goal': {'metric': 'duties', 'period': 'rota', 'distribution': 'period_spread'}})
+    related(h)
+    return goal, person(h)
+
+
+@seeded
+def _seed_alias_person(h):
+    return h.configure('people', {'display_name': 'Fictional alias person'})['record']
+
+
+@pytest.mark.parametrize('theme', THEMES)
+def test_staffing_settings_conditional_credit_and_selection_order_save_and_reload(browser, live_server, h, theme):
+    trainee, senior = _seed_staffing_rule(h)
+    context, page = themed(browser, live_server, 'coordinator', 1440, theme, route='rules/people_per_session')
     try:
-        navigate(page, 'rules/people_per_session')
         page.get_by_role('button', name='Settings', exact=True).click()
         pop = page.locator('.rc-settings')
         credit = pop.get_by_role('group', name='Counts only alongside others')
@@ -98,13 +213,9 @@ def test_staffing_settings_conditional_credit_and_selection_order_save_and_reloa
 
 @pytest.mark.parametrize('width', [1440, 390])
 def test_team_lead_groups_save_on_the_line_and_reload(browser, live_server, h, width):
-    flag(h, legacy=False)
-    rule = v2_rule(h, 'team_leads', [line({'min': {'value': 1, 'level': 'mandatory'}})])
-    line_id = rule['definition']['rule']['lines'][0]['id']
-    ranks = [h.seed['category'], h.seed['trainee_category']]
-    names = [category(h, rank) for rank in ranks]
+    line_id, ranks, names = _seed_team_leads_rule(h)
     label = 'Eligible groups in order'
-    context, page = themed(browser, live_server, 'coordinator', width)
+    context, page = themed(browser, live_server, 'coordinator', width, route=f'rules/team_leads/{line_id}')
     panel = page.locator('.rc-line-panel')
 
     def edit():
@@ -146,15 +257,10 @@ def test_team_lead_groups_save_on_the_line_and_reload(browser, live_server, h, w
 def test_line_settings_same_as_rule_none_or_own_round_trip(browser, live_server, h, theme):
     """Each line setting says "Same as rule" (absent), "None for this line" (null / []) or "Own value", and that is what
     is saved: none -> own -> same -> none, and same -> own, each through Keep -> propose -> approve -> reload."""
-    flag(h, legacy=False)
-    trainee, senior = category(h, h.seed['trainee_category']), category(h, h.seed['category'])
-    tree = {'match': 'all', 'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [h.seed['trainee_category']]}]}
-    empty = {'credit_conditions': None, 'credit_minimum_others': 0, 'selection_order': []}
-    rule = v2_rule(h, 'people_per_session', [line({'min': {'value': 2, 'level': 'mandatory'}}, settings={'minimum_cover': empty})],
-                   settings={'minimum_cover': {'credit_conditions': tree, 'credit_minimum_others': 1, 'selection_order': [tree]}})
+    trainee, senior, tree, empty, rule = _seed_line_settings_tristate(h)
     line_id = rule['definition']['rule']['lines'][0]['id']
     assert rule['definition']['rule']['lines'][0]['settings']['minimum_cover'] == empty
-    context, page = themed(browser, live_server, 'coordinator', 1440, theme)
+    context, page = themed(browser, live_server, 'coordinator', 1440, theme, route=f'rules/people_per_session/{line_id}')
 
     def open_settings(while_open=False):
         if while_open:
@@ -254,11 +360,9 @@ def test_line_settings_same_as_rule_none_or_own_round_trip(browser, live_server,
 
 @pytest.mark.parametrize('theme', THEMES)
 def test_days_in_a_row_overtime_extension_saves_and_validates(browser, live_server, h, theme):
-    flag(h, legacy=False)
-    v2_rule(h, 'days_in_a_row', [line({'max': {'value': 6, 'level': 'mandatory'}})])
-    context, page = themed(browser, live_server, 'coordinator', 1440, theme)
+    _seed_days_in_a_row(h)
+    context, page = themed(browser, live_server, 'coordinator', 1440, theme, route='rules/days_in_a_row')
     try:
-        navigate(page, 'rules/days_in_a_row')
         page.get_by_role('button', name='Settings', exact=True).click()
         pop = page.locator('.rc-settings')
         expect(pop.get_by_role('checkbox', name='Overtime days count toward the run')).to_be_checked()
@@ -282,17 +386,13 @@ def test_days_in_a_row_overtime_extension_saves_and_validates(browser, live_serv
 
 @pytest.mark.parametrize('theme', THEMES)
 def test_counting_period_is_apart_from_validity_and_its_early_end_needs_attention(browser, live_server, h, theme):
-    flag(h, legacy=False)
-    rule = v2_rule(h, 'workload_limit', [line({'max': {'value': 10, 'level': 'mandatory'}}, measure='duties', starts_on='2026-09-01',
-                                              period={'kind': 'fixed', 'days': 14, 'starts_on': '2026-09-01', 'ends_on': '2026-12-01'})])
-    first = rule['definition']['rule']['lines'][0]['id']
-    context, page = themed(browser, live_server, 'coordinator', 1440, theme)
+    first = _seed_counting_period(h)
+    context, page = themed(browser, live_server, 'coordinator', 1440, theme, route='rules')
     try:
         attention = h.get('coordinator', '/api/rules/catalogue?version=2')['attention']
         assert [(x['kind'], x['facts']) for x in attention if x['kind'] == 'counting_ends'] == [
             ('counting_ends', {'counting_end': '2026-12-01', 'validity_end': None})], attention
         # The rules list: a counting end before an open validity is a Needs attention issue, in words.
-        navigate(page, 'rules')
         page.locator('.rt-att').click()  # the rule's "1 needs attention" opens its issues
         expect(page.locator('#main')).to_contain_text('Counting ends early')
         expect(page.locator('#main')).to_contain_text('Counting ends 30 Nov 2026, before the line stops applying (no end)')
@@ -332,13 +432,9 @@ def test_counting_period_is_apart_from_validity_and_its_early_end_needs_attentio
 
 @pytest.mark.parametrize('theme', THEMES)
 def test_workload_line_saves_the_proration_basis(browser, live_server, h, theme):
-    flag(h, legacy=False)
-    rule = v2_rule(h, 'workload_limit', [line({'min': {'value': 2, 'level': 'mandatory'}}, measure='duties',
-        period={'kind': 'block', 'starts_on': '2026-09-01', 'ends_on': '2026-12-01'})])
-    line_id = rule['definition']['rule']['lines'][0]['id']
-    context, page = themed(browser, live_server, 'coordinator', 1440, theme)
+    line_id = _seed_proration_basis(h)
+    context, page = themed(browser, live_server, 'coordinator', 1440, theme, route=f'rules/workload_limit/{line_id}')
     try:
-        navigate(page, f'rules/workload_limit/{line_id}')
         panel = page.locator('.rc-line-panel')
         panel.locator('.rc-lp-tools-row').get_by_role('button', name='Edit…', exact=True).click()
         settings = page.locator('.rc-settings')
@@ -365,13 +461,9 @@ def test_workload_line_saves_the_proration_basis(browser, live_server, h, theme)
 
 @pytest.mark.parametrize('theme', THEMES)
 def test_weekend_workload_measure_saves_an_anchored_block(browser, live_server, h, theme):
-    flag(h, legacy=False)
-    rule = v2_rule(h, 'workload_limit', [line({'max': {'value': 1, 'level': 'mandatory'}}, measure='duties',
-        starts_on='2026-09-01', period={'kind': 'fixed', 'days': 28, 'starts_on': '2026-09-01', 'ends_on': '2026-12-01'})])
-    line_id = rule['definition']['rule']['lines'][0]['id']
-    context, page = themed(browser, live_server, 'coordinator', 1440, theme)
+    line_id = _seed_weekend_workload(h)
+    context, page = themed(browser, live_server, 'coordinator', 1440, theme, route=f'rules/workload_limit/{line_id}')
     try:
-        navigate(page, f'rules/workload_limit/{line_id}')
         panel = page.locator('.rc-line-panel')
         panel.get_by_label('Measure', exact=True).select_option('weekends')
         panel.get_by_label('Blocks start on', exact=True).fill('2026-09-03')
@@ -391,12 +483,9 @@ def test_weekend_workload_measure_saves_an_anchored_block(browser, live_server, 
 
 @pytest.mark.parametrize('theme', THEMES)
 def test_fair_share_distribution_share_with_its_duties_and_weight(browser, live_server, h, theme):
-    flag(h, legacy=False)
-    v2_rule(h, 'fair_share', [line({'apply': {'value': None, 'level': 'medium'}})], settings={'balance_goal': {'metric': 'duties'}})
-    service = next(s['name'] for s in h.get('admin', '/api/catalogues')['services'] if s['id'] == h.seed['services'][0])
-    context, page = themed(browser, live_server, 'coordinator', 1440, theme)
+    service = _seed_fair_share(h)
+    context, page = themed(browser, live_server, 'coordinator', 1440, theme, route='rules/fair_share')
     try:
-        navigate(page, 'rules/fair_share')
         page.get_by_role('button', name='Settings', exact=True).click()
         pop = page.locator('.rc-settings')
         pop.get_by_label('Share out', exact=True).select_option(label='A share of each person’s duties')
@@ -423,13 +512,9 @@ def test_fair_share_distribution_share_with_its_duties_and_weight(browser, live_
 
 @pytest.mark.parametrize('theme', THEMES)
 def test_usual_assignee_condition_scopes_a_line_to_sessions_a_person_runs(browser, live_server, h, theme):
-    flag(h, legacy=False)
-    rule = v2_rule(h, 'people_per_session', [line({'min': {'value': 1, 'level': 'mandatory'}})])
-    first = rule['definition']['rule']['lines'][0]['id']
-    usual = person_name(h, h.seed['people'][0])
-    context, page = themed(browser, live_server, 'coordinator', 1440, theme)
+    first, usual = _seed_usual_assignee_rule(h)
+    context, page = themed(browser, live_server, 'coordinator', 1440, theme, route=f'rules/people_per_session/{first}')
     try:
-        navigate(page, f'rules/people_per_session/{first}')
         panel = page.locator('.rc-line-panel')
         where = panel.locator('.rc-lp-section').filter(has=page.get_by_role('heading', name=re.compile('^Where')))
         add_filter(where)
@@ -446,9 +531,8 @@ def test_usual_assignee_condition_scopes_a_line_to_sessions_a_person_runs(browse
 
 @pytest.mark.parametrize('theme', THEMES)
 def test_fill_priorities_and_pair_budget_save_reload_and_validate(browser, live_server, h, theme):
-    context, page = themed(browser, live_server, 'admin', 1440, theme)
+    context, page = themed(browser, live_server, 'admin', 1440, theme, route='configuration/auto_schedule')
     try:
-        navigate(page, 'configuration/auto_schedule')
         fill = page.get_by_label('Fill priorities', exact=True)
         expect(fill).to_have_value('weighted')  # today's behaviour by default
         fill.select_option(label='Ranked and unranked places')
@@ -493,9 +577,8 @@ def test_fill_priorities_and_pair_budget_save_reload_and_validate(browser, live_
 
 
 def test_first_round_fill_time_share_on_phone(browser, live_server, h):
-    context, page = themed(browser, live_server, 'admin', 390, 'light')
+    context, page = themed(browser, live_server, 'admin', 390, 'light', route='configuration/auto_schedule')
     try:
-        navigate(page, 'configuration/auto_schedule')
         page.get_by_role('tab', name='Advanced', exact=True).click()
         first_round_share = page.get_by_label('First-round fill time share (0–0.5)', exact=True)
         expect(first_round_share).to_be_visible()
@@ -516,6 +599,7 @@ def person_name(h, person_id):
 RETIRED_CLOSE = 'No longer closes sessions: they stay open when every usual assignee is away.'
 
 
+@seeded
 def closing_series(h):
     """A recurring session whose one usual person is on leave for the whole of its Monday, materialised in a draft."""
     from .test_series_reconciliation import template, materialise
@@ -529,11 +613,9 @@ def closing_series(h):
 
 @pytest.mark.parametrize('theme', THEMES)
 def test_recurring_session_usual_people_options_save_and_validate(browser, live_server, h, theme):
-    from .test_series_reconciliation import template
-    source = template(h, days=(0,))
-    context, page = themed(browser, live_server, 'admin', 1440, theme)
+    source = _seed_monday_series(h)
+    context, page = themed(browser, live_server, 'admin', 1440, theme, route='configuration/recurring_series')
     try:
-        navigate(page, 'configuration/recurring_series')
         page.locator('.sw-entry').first.click()
         form = page.get_by_role('dialog', name=re.compile('^Edit recurring session'))
         fixed = form.get_by_role('checkbox', name='Keep the usual assignees on every session')
@@ -570,9 +652,8 @@ def test_a_stored_series_with_the_retired_close_switch_says_so_read_only_and_kee
     """DL-009: a series stored with close_when_all_usual_unavailable on shows one read-only line (no control), and a save
     keeps the stored value (the server reads and ignores it: sessions stay open, D38)."""
     source, _ = closing_series(h)
-    context, page = themed(browser, live_server, 'admin', 1440, 'light')
+    context, page = themed(browser, live_server, 'admin', 1440, 'light', route='configuration/recurring_series')
     try:
-        navigate(page, 'configuration/recurring_series')
         page.locator('.sw-entry').first.click()
         form = page.get_by_role('dialog', name=re.compile('^Edit recurring session'))
         expect(form.get_by_text(RETIRED_CLOSE)).to_be_visible()
@@ -606,9 +687,8 @@ def test_planner_keeps_a_session_open_when_its_usual_people_are_away(browser, li
     [session] = h.detail(workspace)['shifts']
     assert not session['closed'] and not session['cancelled'] and not session['participants']
     assert [(x['person_id'], x['code']) for x in session['template_skipped']] == [(h.seed['people'][0], 'UNAVAILABLE')]
-    context, page = themed(browser, live_server, 'coordinator', 1440, theme)
+    context, page = themed(browser, live_server, 'coordinator', 1440, theme, route=f'schedule/week/2026-10-05?edit={workspace["id"]}')
     try:
-        navigate(page, f'schedule/week/2026-10-05?edit={workspace["id"]}')
         expect(page.locator(f'button.pchip.gap[data-shift="{session["id"]}"]')).to_have_count(1)  # the grid's open place
         expect(page.locator('.pchip.closed')).to_have_count(0)
         shot(page, f'planner-closed-session-{theme}')
@@ -620,17 +700,13 @@ def test_planner_keeps_a_session_open_when_its_usual_people_are_away(browser, li
 
 @pytest.mark.parametrize('theme', THEMES)
 def test_person_fairness_shows_each_week_of_a_spread_goal(browser, live_server, h, theme):
-    from .test_browser_person_profile import open_person, person, related, section
+    from .test_browser_person_profile import open_person, section
     from .test_browser_person_record import tab, W
-    from .test_browser_rule_catalogue import catalogue_rule
-    goal = catalogue_rule(h, 'fair_share', [line({'apply': {'value': None, 'level': 'medium'}})],
-                          settings={'balance_goal': {'metric': 'duties', 'period': 'rota', 'distribution': 'period_spread'}})
-    related(h)
-    p = person(h)
+    goal, p = _seed_person_fairness_spread(h)
     served = next(g for g in h.get('coordinator', f"/api/people/{p['id']}/fairness")['goals'] if g['name'] == goal['name'])
     weeks = [b for b in served['people'][0]['buckets'] if b['bucket']]
     assert weeks, served
-    context, page = themed(browser, live_server, 'coordinator', 1440, theme)
+    context, page = themed(browser, live_server, 'coordinator', 1440, theme, route='people')
     try:
         shown = tab(open_person(page, p), W)
         shown.get_by_label('Period', exact=True).select_option(label='Requests rota')
@@ -648,10 +724,9 @@ def test_person_fairness_shows_each_week_of_a_spread_goal(browser, live_server, 
 
 @pytest.mark.parametrize('theme', THEMES)
 def test_person_rota_name_and_aliases_save_and_are_searchable(browser, live_server, h, theme):
-    person = h.configure('people', {'display_name': 'Fictional alias person'})['record']
-    context, page = themed(browser, live_server, 'admin', 1440, theme)
+    person = _seed_alias_person(h)
+    context, page = themed(browser, live_server, 'admin', 1440, theme, route=f'people?open={person["id"]}')
     try:
-        navigate(page, f'people?open={person["id"]}')
         page.get_by_role('tabpanel', name='Overview').get_by_role('button', name='Edit ' + person['display_name'], exact=True).click()
         dialog = page.get_by_role('dialog', name='Edit person')
         dialog.get_by_label('Name on the rota', exact=True).fill('Dr F. Alias (Paeds)')

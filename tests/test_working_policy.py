@@ -745,7 +745,7 @@ def pytest_runtest_makereport(item, call):
             if step.get("id") == "plan" or step.get("uses", "").startswith("actions/upload-artifact@"):
                 self.assertLess(steps.index(guard), i)
         for job in ("unit", "browser", "static"):
-            self.assertEqual(jobs[job]["needs"], "checks")
+            self.assertEqual(jobs[job]["needs"], ["checks", "fast-static"])
             self.assertIn("needs.checks.result == 'success'", jobs[job]["if"])
         self.assertNotIn("browser-bundle", jobs)
         standalone = yaml.load((workflows / "working-policy.yml").read_bytes(), Loader=yaml.BaseLoader)
@@ -830,11 +830,11 @@ def pytest_runtest_makereport(item, call):
         import yaml
         workflows = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
         workflow = yaml.load((workflows / "ci.yml").read_bytes(), Loader=yaml.BaseLoader)
-        static = workflow["jobs"]["static"]
+        fast_static = workflow["jobs"]["fast-static"]
         self.assertEqual(workflow["permissions"], {"contents": "read"})
-        self.assertEqual(static.get("permissions", workflow["permissions"]), {"contents": "read"})
+        self.assertEqual(fast_static.get("permissions", workflow["permissions"]), {"contents": "read"})
 
-        steps = static["steps"]
+        steps = fast_static["steps"]
         index = next(i for i, step in enumerate(steps) if step.get("id") == "contracts")
         check, regenerate, upload = steps[index:index + 3]
         self.assertEqual(check, {

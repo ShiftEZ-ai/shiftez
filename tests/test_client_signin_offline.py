@@ -285,7 +285,7 @@ const api = await import({json.dumps(api_url)});
 const dom = await import({json.dumps(dom_url)});
 const loading = await import({json.dumps(loading_url)});
 const {{ApiError, get, identify, login, oidcDepartments, oidcChoose, oidcCancel, sessionKey}} = api;
-const {{el, field, check, select, button, iconButton, note, avatar, announce, readFailed}} = dom;
+const {{el, field, check, select, button, iconButton, note, avatar, announce, readFailed, signedOutCard}} = dom;
 const {{busy}} = loading;
 
 let offline = false;
@@ -296,8 +296,6 @@ const takeSigninError = () => '';
 const setTableAccount = () => {{}};
 const forgetSession = () => {{}};
 const documentTitle = () => {{}};
-const brandRow = () => el('div', {{class: 'login-brand'}}, 'Test');
-const envBadge = () => el('span', {{}});
 const brand = () => ({{short_name: 'Test'}});
 const rememberedAccount = () => remembered;
 const forgetAccount = () => {{ remembered = null; }};

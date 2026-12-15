@@ -190,8 +190,8 @@ export interface TableSpec<T>{
   /** Built-in views that set a whole view (a layout, its grouping and settings), offered under Built-in after the
    *  default or status views: People › Where is everyone. Choosing one names the toolbar's Saved view until another view is chosen. */
   presets?:{label:string;definition:Partial<Definition>;/** Optional client-side filter applied while this preset is active. */where?:(row:T)=>boolean;/** Called when this preset becomes active (e.g. to load lazy preset data). */onApply?:()=>void}[];
-  /** Show only this preset (People on a phone: Where is everyone). Its state is kept apart from the list's own (another
-   *  device's choices stay), and there is no Saved view menu or other layout. */
+  /** Pin this preset's layout (People on a phone: Where is everyone). Its state is kept apart from the list's own (another
+   *  device's choices stay), and the Saved view control stays first while keeping the pinned layout. */
   pinned?:string;
   /** More about the rows counted, after the count ("41 sessions · 125 series"). */
   countNote?:(rows:T[])=>string;
@@ -815,13 +815,14 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;sync:()=>v
       state(sortBtn,'Sort',spec.sort.active?spec.sort.active():!!o,more.length?String(more.length+1):'',o&&v?[v,...more].map(words).filter(Boolean).join(', then '):'');}
     if(viewBtn&&spec.view){const l=spec.view.layouts?.find(x=>x[0]===spec.view!.value?.()),named=spec.view.label?.();
       viewBtn.classList.toggle('on',!!spec.view.active?.());viewBtn.setAttribute('aria-label','View settings'+(named||spec.view.active?.()&&l?': '+(named||l![1]):''));}
-    if(savedBtn&&spec.saved){const name=spec.saved.name(),dirty=spec.saved.dirty();savedBtn.querySelector('.dt-tool-label')!.textContent=name||spec.saved.defaultName?.()||'Default view';savedBtn.querySelector('.dt-dirty')!.textContent=dirty?'•':'';
+    if(savedBtn&&spec.saved){const name=spec.saved.name(),dirty=spec.saved.dirty(),shownName=name||spec.saved.defaultName?.()||'Default view';savedBtn.querySelector('.dt-tool-label')!.textContent=shownName;savedBtn.querySelector('.dt-dirty')!.textContent=dirty?'•':'';
       // The view's row count is the footer's; the views menu lists each view's count.
       const unavail=spec.saved.unavailable?.()||null;
       const warn=[spec.saved.warn?.()||'',unavail?'Saved views unavailable':''].filter(Boolean).join(' · ');
       const w=savedBtn.querySelector('.dt-view-warn')!;w.replaceChildren(...(warn?[icon('alert'),el('span',{class:'dt-view-warn-words'},warn)]:[]));
       savedBtn.classList.toggle('on',!!name);savedBtn.classList.toggle('is-unavailable',!!unavail);
-      savedBtn.setAttribute('aria-label',`Saved views${name||spec.saved.defaultName?.()?': '+(name||spec.saved.defaultName!()):''}${dirty?' (changed)':''}${warn?', '+warn:''}`);syncSaved?.();}
+      savedBtn.setAttribute('aria-label',`Saved views${name||spec.saved.defaultName?.()?': '+(name||spec.saved.defaultName!()):''}${dirty?' (changed)':''}${warn?', '+warn:''}`);
+      savedBtn.dataset.tip=`Saved views: ${shownName}${dirty?' (changed)':''}${warn?', '+warn:''}`;syncSaved?.();}
     paintStrip();
   };
   if(filterBtn){const f=spec.filter!;pop(filterBtn,'Filter',(panel,close)=>{
@@ -1247,6 +1248,8 @@ export function dataTable<T>(spec:TableSpec<T>){
   const paintPeriod=()=>{const w=window_(),today=departmentToday(),now=button('Today',()=>{from='';draw();},'ghost small');now.hidden=today>=w.start&&today<w.end;
     period.replaceChildren(iconButton('Previous','chevronLeft',()=>{from=w.step(-1);draw();}),el('strong',{},w.label),iconButton('Next','chevronRight',()=>{from=w.step(1);draw();}),now);};
   const defaultDefinition=():Definition=>({layout:spec.defaults?.layout||'table',hidden:spec.defaults?.hidden||[],filters:{...spec.defaults?.filters},group:spec.defaults?.group||'',sort:spec.defaults?.sort||null,q:'',then:spec.defaults?.then||'',wrap:spec.defaults?.wrap||[],order:[]});
+  const baseDefinition=():Definition=>pin?{...defaultDefinition(),...pin.definition,filters:{...defaultDefinition().filters,...pin.definition.filters}}:defaultDefinition();
+  const sameAsSaved=(d:Definition)=>same(definitionOf(v,spec.id),pin?.definition.layout?{...d,layout:pin.definition.layout}:d);
   const layouts=LAYOUTS.filter(l=>(!pin||l[0]===pin.definition.layout)&&(l[0]!=='board'||facetCols.length)&&(l[0]!=='calendar'||!!spec.calendar)&&(l[0]!=='timeline'||!!spec.timeline)&&(l[0]!=='sheet'||!!sheetLayout&&!!spec.collection));
   // Built-in views (a status tab strip, as views): each sets the filters it names; the shown one is the one whose
   // filters match on those properties, so filtering by hand names it too.
@@ -1368,17 +1371,19 @@ export function dataTable<T>(spec:TableSpec<T>){
               labels:{value:s.bar_label==='name'?'name':'short',set:l=>put({bar_label:l})}}:undefined});}
         else panel.append(wrapAllColumns(allWrapped(),on=>{setWrapAll(on);changed();}));if(drawable.length<=2)return;
         panel.append(...shownProperties(()=>orderedCols().slice(1).filter(c=>!c.whenAny||spec.rows.some(c.whenAny)),{hidden:()=>v.hidden,setHidden:h=>{v.hidden=h;drawLive();changed();},setOrder:keys=>{v.order=keys;drawLive();changed();}}));}},
-    saved:pin?undefined:{name:()=>{const b=builtinOn(),p=presetOn();return saved.find(x=>x.id===v.viewId)?.name||(b&&b.label!==builtins()[0].label?b.label:'')||p?.label||'';},
-      defaultName:()=>builtins().length?builtinOn()?.label||presetOn()?.label||'Custom view':presetOn()?.label||'',warn:()=>builtins().find(b=>b.warn)?.warn||'',dirty:()=>{const a=saved.find(x=>x.id===v.viewId);return !!a&&!same(definitionOf(v,spec.id),a.definition);},
+    saved:{name:()=>{const b=builtinOn(),p=presetOn();return saved.find(x=>x.id===v.viewId)?.name||(b&&b.label!==builtins()[0].label?b.label:'')||(p&&p.label!==pin?.label?p.label:'')||'';},
+      defaultName:()=>pin?pin.label:builtins().length?builtinOn()?.label||presetOn()?.label||'Custom view':presetOn()?.label||'',warn:()=>builtins().find(b=>b.warn)?.warn||'',dirty:()=>{const a=saved.find(x=>x.id===v.viewId);return !!a&&!sameAsSaved(a.definition);},
       unavailable:()=>viewsError?{error:viewsError,retry:()=>void retryViews()}:null,
-      items:close=>savedViewItems<Definition>({key:spec.id,noun:spec.noun[1],saved,scope:scope(),activeId:v.viewId,current:()=>definitionOf(v,spec.id),dirty:d=>!same(definitionOf(v,spec.id),d),
-        builtins:builtins().length
-          ?[...builtins().map(b=>({label:b.label,count:countOf(b),warn:b.warn,on:b.label===builtinOn()?.label,apply:()=>applyBuiltin(b)})),
-            ...(spec.presets||[]).map(x=>({label:x.label,on:presetOn()?.label===x.label,apply:()=>apply({...defaultDefinition(),...x.definition},'',false,x.label)}))]
-          :spec.presets?.length
-            ?[{label:'Default view',on:!presetOn(),apply:()=>apply(defaultDefinition(),'')},...spec.presets.map(x=>({label:x.label,on:presetOn()?.label===x.label,apply:()=>apply({...defaultDefinition(),...x.definition},'',false,x.label)}))]
-            :undefined,
-        apply:x=>apply(x?x.definition:defaultDefinition(),x?.id||''),done:(next,id)=>{saved=next;v.viewId=id;if(id)v.preset='';drawLive();},close,reset:()=>apply(defaultDefinition(),v.viewId,true)})},
+      items:close=>savedViewItems<Definition>({key:spec.id,noun:spec.noun[1],saved,scope:scope(),activeId:v.viewId,current:()=>definitionOf(v,spec.id),dirty:d=>!sameAsSaved(d),
+        builtins:pin
+          ?[{label:pin.label,on:!v.viewId,apply:()=>apply(baseDefinition(),'',true,pin.label)}]
+          :builtins().length
+            ?[...builtins().map(b=>({label:b.label,count:countOf(b),warn:b.warn,on:b.label===builtinOn()?.label,apply:()=>applyBuiltin(b)})),
+              ...(spec.presets||[]).map(x=>({label:x.label,on:presetOn()?.label===x.label,apply:()=>apply({...defaultDefinition(),...x.definition},'',false,x.label)}))]
+            :spec.presets?.length
+              ?[{label:'Default view',on:!presetOn(),apply:()=>apply(defaultDefinition(),'')},...spec.presets.map(x=>({label:x.label,on:presetOn()?.label===x.label,apply:()=>apply({...defaultDefinition(),...x.definition},'',false,x.label)}))]
+              :undefined,
+        apply:x=>apply(x?x.definition:baseDefinition(),x?.id||''),done:(next,id)=>{saved=next;v.viewId=id;if(id)v.preset=pin?.label||'';drawLive();},close,reset:()=>apply(baseDefinition(),v.viewId,true)})},
   };
   const bar=collectionToolbar({label:spec.noun[1][0].toUpperCase()+spec.noun[1].slice(1),key:`table:${stateId}`,scope:[period,...(spec.controls||[])],actions:spec.actions,...parts});
   // The count and, after a bulk change, Undo last change + History: lifted together into the page footer (dom.ts).
@@ -1910,7 +1915,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   const endWait=()=>{if(!waiting)return false;waiting=false;still(false);body.querySelector(':scope>.loading')?.removeAttribute('aria-busy');unsay(WAIT_WORDS.savedViews);return true;};
   let waiting=own&&!missed&&(!!v.viewId&&!v.hydrated||!preset&&!givenDay&&awaitsViews(spec.id,v));const ready=own&&(waiting||!openedLists.has(spec.id))?viewsIn(spec.id):undefined;
   if(ready){waiting=false;saved=ready;reportedSearch=searchKey();const open=opening(spec.id,ready,v,!!preset||givenDay);openedLists.add(spec.id);
-    if(open!==undefined&&((open?.id||'')!==v.viewId||!open&&!!v.preset)){v.hydrated=true;const d=open?open.definition:defaultDefinition();v.as_of=d.as_of||'';apply(d,open?.id||'');}
+    if(open!==undefined&&((open?.id||'')!==v.viewId||!open&&!!v.preset&&v.preset!==pin?.label)){v.hydrated=true;const d=open?open.definition:baseDefinition();v.as_of=d.as_of||'';apply(d,open?.id||'');}
     else{if(v.viewId&&!ready.some(x=>x.id===v.viewId))v.viewId='';
       else if(open){if(!v.q&&!normalSearch(v.search_options)){v.q=open.definition.q||'';v.search_options=normalSearch(open.definition.search_options);}
         if(!givenDay)v.as_of=open.definition.as_of||'';if(bar.search)bar.search.value=v.q;}
@@ -1939,7 +1944,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     viewsError=null;saved=outcome.data;const was=endWait();
     // Opened from elsewhere already filtered (a preset or a day): that is what the person asked to see.
     const open=openingView(spec.id,saved);
-    if(open!==undefined&&!preset&&!givenDay&&((open?.id||'')!==v.viewId||!open&&!!v.preset)){v.hydrated=true;apply(open?open.definition:defaultDefinition(),open?.id||'');return;}
+    if(open!==undefined&&!preset&&!givenDay&&((open?.id||'')!==v.viewId||!open&&!!v.preset&&v.preset!==pin?.label)){v.hydrated=true;apply(open?open.definition:baseDefinition(),open?.id||'');return;}
     // What each saved view's relative values mean today (its menu shows the dates or "per viewer").
     void resolveOperands(saved.flatMap(x=>relativeLines(x.definition.conditions)),scope()).then(()=>bar.sync());const named=v.viewId?saved.find(x=>x.id===v.viewId):undefined;
     if(v.viewId&&!named){v.viewId='';draw();return;}

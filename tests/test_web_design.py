@@ -101,6 +101,10 @@ def test_cards_config_help_events_and_calendar_layout_guards():
     assert '.help-tail{display:inline-flex;align-items:center;gap:var(--space-1);white-space:nowrap}' in css
     assert '--space-1:4px' in css
     assert not re.search(r"label\?\.after\([^)]*field-help", app)
+    for ts_file in sorted(SRC.glob('*.ts')):
+        src = ts_file.read_text(encoding='utf-8')
+        assert not re.search(r"querySelector\('label'\)\?\.after\([^)]*helpButton", src), ts_file.name
+        assert not re.search(r"querySelector\('legend'\)\?\.append\([^)]*helpButton", src), ts_file.name
 
     # S-31: Events table uses an inline-size container query so Alert selects reflow without sideways scroll or clipping.
     assert '.dn-panel{container:dn-panel/inline-size}' in css

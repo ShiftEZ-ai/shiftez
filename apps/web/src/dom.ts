@@ -3006,14 +3006,15 @@ const CUE_LABELS='.field label,.date-range>.field-label,fieldset>legend,.pick-fi
 /** Marks a form's fields as fieldCue decides; the labels that already say so by hand count and are left as they are.
  *  Run it again when a field's required state changes (a duty type that needs a clinic): the earlier cues go first. */
 export function markFields(root:HTMLElement){
+  const cueAnchor=(label:Element)=>label.parentElement?.classList.contains('field-head')?label.parentElement:label;
   for(const label of root.querySelectorAll('[data-cue]')){label.removeAttribute('data-cue');
-    const said=label.nextElementSibling;if(!said?.id.startsWith('field-cue-'))continue;
+    const said=cueAnchor(label).nextElementSibling;if(!said?.id.startsWith('field-cue-'))continue;
     for(const c of root.querySelectorAll(`[aria-describedby~="${said.id}"]`)){const rest=(c.getAttribute('aria-describedby')||'').split(' ').filter(x=>x&&x!==said.id).join(' ');
       if(rest)c.setAttribute('aria-describedby',rest);else c.removeAttribute('aria-describedby');}
     said.remove();}
   const rows:{label:Element;controls:Control[];required:boolean;said:boolean}[]=[];
   for(const label of root.querySelectorAll(CUE_LABELS)){
-    const host=label.parentElement;if(!host)continue;
+    const host=cueAnchor(label).parentElement;if(!host)continue;
     const legend=label.tagName==='LEGEND',controls=[...host.querySelectorAll<Control>(legend?'input[type=radio]':'input:not([type=hidden]):not([type=checkbox]):not([type=radio]),select,textarea')]
       .filter(c=>!c.disabled&&!(c as HTMLInputElement).readOnly);
     if(!controls.length)continue;
@@ -3029,7 +3030,7 @@ export function markFields(root:HTMLElement){
   for(const r of rows)if(cue&&!r.said&&r.required===(cue==='required')){
     r.label.setAttribute('data-cue',cue);
     if(cue!=='optional')continue;
-    const id=`field-cue-${++fieldSequence}`;r.label.after(el('span',{class:'sr-only',id},'optional'));
+    const id=`field-cue-${++fieldSequence}`;cueAnchor(r.label).after(el('span',{class:'sr-only',id},'optional'));
     for(const c of r.controls)c.setAttribute('aria-describedby',[c.getAttribute('aria-describedby'),id].filter(Boolean).join(' '));
   }
 }

@@ -1,11 +1,10 @@
-import {CAPABILITY,el,badge,icon,button,closeDialog,type IconName,emptyLine,unavailableNote,departmentToday} from './dom.js';import {openFiltered} from './table_view.js';
+import {CAPABILITY,el,badge,icon,button,closeDialog,type IconName,emptyLine,unavailableNote,departmentToday,footerStatus,plural} from './dom.js';import {openFiltered} from './table_view.js';
 import {closeDock} from './side_panel.js';
 import {closePicker,selectEmptyState} from './picker.js';
 import {TERMS} from './terms.js';
 import {CONFIG_KINDS,purposeOf} from './config_kinds.js';
 import type {Context} from './forms.js';
 import {seriesGroups} from './recurring_sessions.js';
-import {moreWords} from './dom.js';  // the one "+N" and its words (UX › controls S9)
 import {background,outcomeData,type ReadOutcome} from './api.js';
 
 /** `go` is missing when this person cannot do the step (only an admin changes configuration). `kind`: the catalogue it fills. */
@@ -124,7 +123,7 @@ export function attachEmptySetup(ctx:Context,field:{wrap:HTMLElement;input:HTMLS
   return node;
 }
 
-export interface HealthItem {title:string;detail:string;count:number;fix?:()=>void;fixLabel:string}
+export interface HealthItem {title:string;detail?:string;count:number;fix?:()=>void;fixLabel:string}
 /** What is missing or inconsistent in the setup, each with where to fix it. From records already loaded. */
 /** SW3-D-11: ranks sharing a short code, as the server finds them (GET /api/catalogues/categories/duplicate-codes). */
 export type RankCodeClash={short_code:string;ranks:{id:string;name:string}[]};
@@ -135,7 +134,6 @@ export function dataHealth(ctx:Context,open:SetupOpeners,clashes:RankCodeClash[]
   const day=departmentToday(),current=(r:{[k:string]:any})=>r.starts_on<=day&&(!r.ends_on||r.ends_on>day)&&!r.revoked;
   const people=all('people').filter(p=>p.active!==false);
   const eligible=new Set(all('eligibilities').filter(current).map(r=>r.person_id));
-  const names=(rows:{[k:string]:any}[])=>rows.slice(0,3).map(r=>r.display_name||r.name).join(', ')+(rows.length>3?' '+moreWords(rows.length-3):'');
   // Current rank: the server's fact (current_category_ids), the one Home's "without a rank" counts.
   const noRank=people.filter(p=>!(p.current_category_ids||[]).length),noClinic=people.filter(p=>!eligible.has(p.id));
   const waiting=all('policies').filter(r=>r.status==='proposed');
@@ -143,12 +141,18 @@ export function dataHealth(ctx:Context,open:SetupOpeners,clashes:RankCodeClash[]
   // Clinics without opening hours always leave the Opening hours step undone (stepDone), so the step says it, once.
   const has=(kind:string)=>all(kind).some(r=>r.active!==false);
   return [
-    {title:'People without a current rank',detail:names(noRank)+' · today · a current rank (department membership) is required before they can be scheduled.',count:has('categories')?noRank.length:0,fix:()=>{openFiltered('people',{rank:['No current rank'],status:['Active']});open.page('people');},fixLabel:'Show them'},
-    {title:'People not eligible for any clinic',detail:names(noClinic)+' · today · add clinic eligibility where they should be assigned.',count:has('services')?noClinic.length:0,fix:()=>{openFiltered('people',{services:['No current eligibility'],status:['Active']});open.page('people');},fixLabel:'Show them'},
-    {title:'Ranks sharing a short code',detail:clashList.map(c=>`${c.short_code}: ${c.ranks.map(r=>r.name).join(', ')}`).join(' · ')+' · give each rank its own code.',
+    {title:'People without a current rank',count:has('categories')?noRank.length:0,fix:()=>{openFiltered('people',{rank:['No current rank'],status:['Active']});open.page('people');},fixLabel:'Show them'},
+    {title:'People not eligible for any clinic',count:has('services')?noClinic.length:0,fix:()=>{openFiltered('people',{services:['No current eligibility'],status:['Active']});open.page('people');},fixLabel:'Show them'},
+    {title:'Ranks sharing a short code',detail:clashList.map(c=>`${c.short_code}: ${c.ranks.map(r=>r.name).join(', ')}`).join(' · '),
       count:clashList.length,fix:open.can&&!open.can('categories')?undefined:()=>open.catalogue('categories'),fixLabel:'Open ranks'},
-    {title:'Rules waiting for approval',detail:names(waiting)+' · they do not apply until an approver activates them.',count:waiting.length,fix:()=>open.page('rules'),fixLabel:'Review rules'},
+    {title:'Rules waiting for approval',count:waiting.length,fix:()=>open.page('rules'),fixLabel:'Review rules'},
   ].filter(i=>i.count>0);
+}
+
+/** Left-side footer status for Setup guide: required steps completed out of total (matching the ring and nav). */
+export function setupFooterText(steps:SetupStep[]):string{
+  const required=steps.filter(s=>!s.optional),counted=required.length?required:steps;
+  return `${counted.filter(stepDone).length} of ${plural(counted.length,'step')} done`;
 }
 
 /** The steps as a checklist beside Data health; `importStaff` adds Import spreadsheet to the People step until it is done. */
@@ -178,6 +182,7 @@ export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:Healt
     el('div',{},el('div',{class:'setup-hero'},ring,el('h2',{},heroTitle)),list),
     el('aside',{class:'setup-aside'},el('section',{class:'panel setup-health'},el('h3',{},'Data health'),
       ...(healthNote?[healthNote]:[]),
-      fixes?el('ul',{class:'health-list'},...health.map(i=>el('li',{},el('div',{},el('strong',{},`${i.count} · ${i.title}`),el('small',{class:'muted'},i.detail)),i.fix?button(i.fixLabel,i.fix,'secondary small'):el('small',{class:'muted'},'An admin fixes this'))))
-        :healthNote?'':emptyLine('Nothing missing today: everyone has a rank and a clinic and no rule is waiting.')))));
+      fixes?el('ul',{class:'health-list'},...health.map(i=>el('li',{},el('div',{},el('strong',{},`${i.count} · ${i.title}`),i.detail?el('small',{class:'muted'},i.detail):null),i.fix?button(i.fixLabel,i.fix,'secondary small'):el('small',{class:'muted'},'An admin fixes this'))))
+        :healthNote?'':emptyLine('Nothing missing today: everyone has a rank and a clinic and no rule is waiting.'))))
+    ,footerStatus(el('span',{class:'muted'},setupFooterText(steps))));
 }

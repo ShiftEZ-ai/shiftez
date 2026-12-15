@@ -4,6 +4,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from .browser_seed import seeded
 from .test_browser import browser, live_server, sign_in, navigate, keyboard_focus, wait_held  # noqa: F401
 from .legend_guard import legend_entries
 from .test_browser import whole_list, view_settings, close_popover
@@ -16,18 +17,42 @@ SIZES = [(DESKTOP, 'light'), (DESKTOP, 'dark'), (PHONE, 'light'), (PHONE, 'dark'
 LINES = "n => {const r=document.createRange();r.selectNodeContents(n);return new Set([...r.getClientRects()].map(b=>Math.round(b.top))).size}"
 
 
-@pytest.mark.parametrize('viewport,scheme', SIZES)
-def test_a_doctors_coming_up_keeps_each_clinic_on_one_line(browser, live_server, h, viewport, scheme):
-    """SW3-C-14: on a desktop Home, Coming up was a 340 px column where every clinic name wrapped to two or three lines
-    beside a mostly empty main column."""
+@seeded
+def _my_duties_seed(h):
+    return my_duties(h)
+
+
+@seeded
+def _my_duties_with_clinic_seed(h):
     my_duties(h)
     catalogues = h.get('coordinator', '/api/catalogues')
     clinic = next(s['name'] for s in catalogues['services'] if s['id'] == h.seed['services'][0])
     location = next(l['name'] for l in catalogues['locations'] if l['id'] == h.seed['locations'][0])
-    place = f'{clinic} · {location}'
-    context, page = sign_in(browser, live_server, 'staff', viewport, color_scheme=scheme)
+    return f'{clinic} · {location}'
+
+
+@seeded
+def _reviewer_requests_seed(h):
+    from .test_browser_requests import scale_requests, leave, day
+    scale_requests(h)
+    for n in range(3):
+        leave(h, on=day(n))
+
+
+@seeded
+def _submitted_fix_list_rota_seed(h):
+    w = h.shift(h.workspace('Back from the Fix list'))['workspace']
+    h.command('coordinator', 'workspace.submit', {'reason': 'Ready'}, w['id'], w['revision'])
+    return w
+
+
+@pytest.mark.parametrize('viewport,scheme', SIZES)
+def test_a_doctors_coming_up_keeps_each_clinic_on_one_line(browser, live_server, h, viewport, scheme):
+    """SW3-C-14: on a desktop Home, Coming up was a 340 px column where every clinic name wrapped to two or three lines
+    beside a mostly empty main column."""
+    place = _my_duties_with_clinic_seed(h)
+    context, page = sign_in(browser, live_server, 'staff', viewport, color_scheme=scheme, route='home')
     try:
-        navigate(page, 'home')
         clinics = page.locator('.home-duty-list .home-clinic')
         expect(clinics.first).to_be_visible()
         assert clinics.count() >= 2
@@ -55,8 +80,8 @@ def grid(page, view, day):
 def test_a_phone_month_of_my_duties_fits_with_codes_and_the_day_grid_says_each_fact_once(browser, live_server, h, scheme):
     """SW3-C-17: on a phone the Month grid was 904 px wide in a 358 px box (about 1.5 days in view), a Day/Week row's
     chip repeated its row's time and place, and long keys pushed controls off-screen."""
-    me, days, ids = my_duties(h)
-    context, page = sign_in(browser, live_server, 'staff', PHONE, color_scheme=scheme)
+    me, days, ids = _my_duties_seed(h)
+    context, page = sign_in(browser, live_server, 'staff', PHONE, color_scheme=scheme, route=f'schedule/month/{days[0].isoformat()}')
     try:
         month = grid(page, 'month', days[0].isoformat())
         box = month.evaluate('g => [g.getBoundingClientRect().width, g.parentElement.clientWidth]')
@@ -98,8 +123,8 @@ def test_a_phone_month_of_my_duties_fits_with_codes_and_the_day_grid_says_each_f
 def test_a_desktop_grid_of_my_duties_says_when_and_where_only_where_the_row_does_not(browser, live_server, h, scheme):
     """SW3-C-17 (desktop): my own duty's chip says when and where on a Month; on a Week its row says the time, so the
     chip says only the place (S-12; C4-F03 in test_browser_schedule_views)."""
-    me, days, ids = my_duties(h)
-    context, page = sign_in(browser, live_server, 'staff', DESKTOP, color_scheme=scheme)
+    me, days, ids = _my_duties_seed(h)
+    context, page = sign_in(browser, live_server, 'staff', DESKTOP, color_scheme=scheme, route=f'schedule/week/{days[0].isoformat()}')
     try:
         week = grid(page, 'week', days[0].isoformat())
         expect(week.locator('.wk-rowhead').first).to_contain_text('13:00–16:00')
@@ -114,17 +139,13 @@ def test_a_desktop_grid_of_my_duties_says_when_and_where_only_where_the_row_does
 def test_a_reviewers_pinned_actions_never_cover_status(browser, live_server, h, width, scheme):
     """SW3-C-21: at 1280 a reviewer's table (a widened Type column, Approve and Decline in the pinned actions column)
     scrolled sideways and the pinned actions covered Status ("Appro…"). The decisions stack in a narrower list."""
-    from .test_browser_requests import scale_requests, leave, day
-    scale_requests(h)
-    for n in range(3):
-        leave(h, on=day(n))
-    context, page = sign_in(browser, live_server, 'approver', {'width': width, 'height': 800}, color_scheme=scheme)
+    _reviewer_requests_seed(h)
+    context, page = sign_in(browser, live_server, 'approver', {'width': width, 'height': 800}, color_scheme=scheme, route='requests')
     try:
-        navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
         expect(page.locator('#main .dt-table td.dt-actions-col .button').first).to_be_visible()
         page.evaluate("""() => {const k = Object.keys(localStorage).find(k => k.startsWith('rota.table.') && k.endsWith('requests'));
-            const v = JSON.parse(localStorage.getItem(k)); v.widths = {type: 360}; localStorage.setItem(k, JSON.stringify(v));}""")
+            const v = JSON.parse(localStorage.getItem(k)); v.group = ''; v.widths = {type: 360}; localStorage.setItem(k, JSON.stringify(v));}""")
         page.reload()
         actions = page.locator('#main .dt-table td.dt-actions-col').filter(has=page.get_by_role('button', name=re.compile(r'^Approve ')))
         expect(actions.first).to_be_visible()
@@ -142,7 +163,7 @@ def test_a_reviewers_pinned_actions_never_cover_status(browser, live_server, h, 
 def test_help_shows_on_keyboard_focus_and_not_on_focus_the_app_sets(browser, live_server, h, viewport, scheme):
     """SW3-C-16: help tooltips appeared on focus the app set at load or handed back after a tapped popover
     (:focus-visible alone matches it), covering the period navigation. Help on focus follows keyboard input only."""
-    my_duties(h)
+    _my_duties_seed(h)
     context, page = sign_in(browser, live_server, 'staff', viewport, color_scheme=scheme)
     held = []
     try:
@@ -178,7 +199,7 @@ def test_help_shows_on_keyboard_focus_and_not_on_focus_the_app_sets(browser, liv
 def test_a_text_field_keeps_focus_and_its_caret_across_the_coverage_redraw(browser, live_server, h):
     """WCAG 2.4.3: the live coverage reply redraws the Schedule (app.ts loadLiveCoverage) without waiting for the person,
     unlike a live pulse; the field being typed in keeps focus and its caret (app.ts keepFocus)."""
-    my_duties(h)
+    _my_duties_seed(h)
     context, page = sign_in(browser, live_server, 'staff', DESKTOP)
     held = []
     try:
@@ -208,8 +229,7 @@ def test_back_from_the_fix_list_returns_to_the_rota_under_review(browser, live_s
     entry, because the Fix list and the rota are both "the Schedule". The Fix list is its own step."""
     from .test_browser import open_rota
     from .test_browser_fix_list import serve
-    w = h.shift(h.workspace('Back from the Fix list'))['workspace']
-    h.command('coordinator', 'workspace.submit', {'reason': 'Ready'}, w['id'], w['revision'])
+    w = _submitted_fix_list_rota_seed(h)
     context, page = sign_in(browser, live_server, 'approver', viewport, color_scheme=scheme)
     try:
         serve(page, w['id'], must=False)

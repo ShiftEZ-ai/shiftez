@@ -36,7 +36,7 @@ export const CONFIG_KINDS:Record<string,ConfigKind>={
   sign_in:{label:'Sign-in',address:'sign-in',group:'Department',settings:true},
   ai_provider:{label:'AI provider',address:'ai-provider',group:'Department',settings:true},
   branding:{label:'Name and logo',address:'name-and-logo',group:'Department',settings:true},
-  department_content:{label:TERMS.announcements,singular:'announcement',address:'announcements',group:'Department',purpose:'Shown under Notices on Home.'},
+  department_content:{get label(){return TERMS.announcements;},singular:'announcement',address:'announcements',group:'Department',purpose:'Shown under Notices on Home.'},
   event_types:{label:'Event types',singular:'event type',address:'event-types',group:'Department',colour:'own',purpose:'Kinds of department event, such as teaching or meetings: their usual time, who they are for and whether they take people off duties.'},
   // Programmes (their own page) and people share the same words.
   programmes:{label:'Programmes',singular:'programme',purpose:'Training programmes (for example a postgraduate clinical programme). Members, cohorts and rotations hang off a programme.'},
@@ -69,6 +69,15 @@ export const addressOf=(kind:string)=>kindOf(kind)?.address||kind;
 export const kindAt=(part:string)=>Object.keys(CONFIG_KINDS).find(k=>CONFIG_KINDS[k].address===part)||part;
 /** Settings pages: no record list, so no count. */
 export const isSettings=(kind:string)=>!!kindOf(kind)?.settings;
+const TABLE_SETTINGS_KINDS=new Set(['scheduling_groups','ai_provider']);
+/** The loading skeleton shape matching each Configuration or Programmes section's real layout. */
+export function configSectionShape(kind:string):'table'|'form'|'cards'|'timeline'{
+  const resolved=kindAt(kind);
+  if(resolved==='setup')return 'cards';
+  if(resolved==='board')return 'timeline';
+  if(isSettings(resolved)&&!TABLE_SETTINGS_KINDS.has(resolved))return 'form';
+  return 'table';
+}
 /** Whether a Configuration section opens on a phone: form and list sections open; desktop-only builders stay gated. */
 export const isPhoneConfigKind=(kind:string)=>{const spec=kindOf(kind);return !!spec?.group&&!spec.desktopOnly;};
 /** Whether a Configuration address opens on a phone for `sections`: a permitted phone section, bare `#configuration`

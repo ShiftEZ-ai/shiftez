@@ -73,7 +73,7 @@ export async function scoreReview(hooks:ScoreReviewHooks,reload:()=>void):Promis
     pick.addEventListener('change',()=>{const to=pick.value as typeof TIERS[number];pick.value=current;
       confirmAction(`Propose ${STRENGTH_LABELS[to]} for ${r.name}`,'One new version of the rule, applied once another authorised person approves it.',async reason=>{
         const slot=slotOf(l,r.rule!);await proposeLine(r.entry!,r.rule!.id,x=>{x.numbers[slot]={...x.numbers[slot],level:to};},reason);
-        notify('Proposed; it applies once another authorised person approves it.');reload();},'Propose');});
+        notify(`Proposed; ${r.name} applies once another authorised person approves it.`);reload();},'Propose');});
     return pick;};
   const weightCell=(r:Row):Child=>{
     if(r.must)return '—';
@@ -84,7 +84,7 @@ export async function scoreReview(hooks:ScoreReviewHooks,reload:()=>void):Promis
     f.input.addEventListener('change',()=>{const n=Number(f.input.value);if(!probeValidity(f.input)||!Number.isFinite(n)){f.input.value=was;return;}f.input.value=was;
       confirmAction(`Propose weight ${n} for ${r.name}`,'One new version of the rule, applied once another authorised person approves it.',async reason=>{
         await proposeLine(r.entry!,r.rule!.id,x=>{x.settings={...(x.settings||{}),balance_goal:{...(x.settings?.balance_goal||{}),weight:n}};},reason);
-        notify('Proposed; it applies once another authorised person approves it.');reload();},'Propose');});
+        notify(`Proposed; ${r.name} applies once another authorised person approves it.`);reload();},'Propose');});
     return f.input;};
   const table=dataTable<Row>({id:'score-review',noun:['rule line','rule lines'],rows,rowId:r=>r.key,pageSize:50,
     searchLabel:'Search rules',searchPlaceholder:'Rule, who or where',controls:[picker.wrap],

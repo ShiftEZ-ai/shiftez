@@ -519,14 +519,14 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const colourTip='Colours this duty on the schedule, calendars and rotas. Automatic picks a stable colour; changing it never needs the draft refreshed.';
         const colour=colourSwatches(d.colour||'',true,'');
         const colourDesc=el('small',{class:'sr-only',id:'duty-colour-help'},colourTip);
-        colour.wrap.querySelector('legend')?.append(' ',helpButton('About Colour',colourTip,'field-help'));
+        attachHelp(colour.wrap.querySelector('legend'),helpButton('About Colour',colourTip,'field-help'));
         colour.wrap.append(colourDesc);colour.wrap.setAttribute('aria-describedby',colourDesc.id);
         const maximumDuration=field('Maximum duration · minutes','number',d.maximum_duration_minutes||720,{required:true,min:15,max:2160});
         // These times are the duty's set hours: every session of it must book the whole span (not just a suggestion).
         const defaultStart=field('Session starts','text',d.default_timing?.start_time||'',{pattern:'([01][0-9]|2[0-3]):[0-5][0-9]',placeholder:'HH:mm'}),defaultEnd=field('Session ends','text',d.default_timing?.end_time||'',{pattern:'([01][0-9]|2[0-3]):[0-5][0-9]|24:00',placeholder:'HH:mm, including 24:00'});
         const hoursTip='Set hours: every session of this duty books this whole span. Changing them is checked against existing sessions before saving.';
         const hoursDesc=el('small',{class:'sr-only',id:defaultEnd.input.id+'-help'},hoursTip);
-        defaultEnd.wrap.querySelector('label')?.after(helpButton('About Session ends',hoursTip,'field-help'));
+        attachHelp(defaultEnd.wrap.querySelector('label'),helpButton('About Session ends',hoursTip,'field-help'));
         defaultEnd.wrap.append(hoursDesc);defaultEnd.input.setAttribute('aria-describedby',hoursDesc.id);
         const allowedCategories=multi('Permitted ranks',rankOptions(ctx),d.allowed_category_ids||[],'Any eligible rank');
         const allowedLocations=multi('Permitted location types',options(all(ctx,'location_types')),d.allowed_location_type_ids||[],'Any location type');

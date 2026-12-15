@@ -26,7 +26,7 @@ def test_audit_feed_renders_rule_names_and_versions(client_modules):
     feed = cut(source, r'\n(function auditFeed\(.*?\n\})\n')
     setup = f"""
 const {{AUDIT_ACTION_CATALOGUE}}=await import({json.dumps((client_modules/'generated.js').as_uri())});
-const {{el,isolate}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
+const {{el,isolate,badge}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
 document.createDocumentFragment=()=>new N('fragment');
 const zone=()=> 'UTC', toLocal=value=>value, formatTime=value=>value.slice(11,16);
 const rovingList=()=>{{}}, iconButton=()=>el('button',{{}});
@@ -1922,3 +1922,106 @@ console.log(JSON.stringify({navigated,matched1,matched2,hasNoMatching:emptyText.
     assert got['matched2'] == [], got
     assert got['hasNoMatching'] and got['hasClear'], got
 
+
+def test_audit_log_kind_chips_use_shared_badge_palette_only(client_modules):
+    """D-100: every audit category in AUDIT_NOUN and AUDIT_ACTION_CATALOGUE maps strictly to the shared badge Tone
+    palette (ok, warn, err, info, draft, neutral), renders via badge() with clear text labels and zero off-palette
+    hues or duty-* classes in both Audit log and Home Recent changes."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    home_js = (client_modules / 'home.js').read_text(encoding='utf-8')
+    words = cut(source, r'\n(const AUDIT_NOUN = .*?\nfunction auditWords\(.*?\n\})\n')
+    feed = cut(source, r'\n(function auditFeed\(.*?\n\})\n')
+    recent = cut(home_js, r'\n(function recentChanges\(.*?\n\})\n')
+    setup = f"""
+const {{AUDIT_ACTION_CATALOGUE}}=await import({json.dumps((client_modules/'generated.js').as_uri())});
+const {{el,isolate,badge,formatDate,formatTime}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
+const {{personRef}}=await import({json.dumps((client_modules/'person_label.js').as_uri())});
+document.createDocumentFragment=()=>new N('fragment');
+const zone=()=> 'UTC', toLocal=value=>value;
+const rovingList=()=>{{}}, iconButton=()=>el('button',{{}});
+const singularOf=()=>'record', kindLabel=()=>'', find=()=>undefined, plural=(n,one,many)=>`${{n}} ${{n===1?one:many}}`;
+const link=(label)=>el('button',{{type:'button'}},label);
+"""
+    got = node(DOM_GLOBALS + setup + words + feed + recent + r"""
+const SHARED_TONES = new Set(['ok', 'warn', 'err', 'info', 'draft', 'neutral']);
+
+const nounOffenders = Object.entries(AUDIT_NOUN)
+  .filter(([, entry]) => !SHARED_TONES.has(entry[2]))
+  .map(([k, entry]) => [k, entry[2]]);
+const catalogueOffenders = Object.entries(AUDIT_ACTION_CATALOGUE)
+  .filter(([, meta]) => !SHARED_TONES.has(meta.colour))
+  .map(([k, meta]) => [k, meta.colour]);
+const fallback = auditWords('unlisted_category.custom_event', 1);
+
+const sampleEvents = [
+  {kind:'workspace', action:'workspace.publish', actor_id:'a1', actor_display_name:'Coordinator', created_at:'2028-01-03T09:00:00Z', detail:{}},
+  {kind:'shift', action:'shift.create', actor_id:'a1', actor_display_name:'Coordinator', created_at:'2028-01-03T09:05:00Z', detail:{}},
+  {kind:'policy', action:'policy.activate', actor_id:'a2', actor_display_name:'Approver', created_at:'2028-01-03T09:10:00Z', detail:{}},
+  {kind:'request', action:'request.create', actor_id:'a3', actor_display_name:'Staff 01', created_at:'2028-01-03T09:15:00Z', detail:{}},
+  {kind:'swap', action:'swap.offer', actor_id:'a3', actor_display_name:'Staff 01', created_at:'2028-01-03T09:20:00Z', detail:{}},
+  {kind:'catalogue', action:'catalogue.update', actor_id:'a4', actor_display_name:'Administrator', created_at:'2028-01-03T09:25:00Z', detail:{}},
+  {kind:'role', action:'role.grant', actor_id:'a4', actor_display_name:'Administrator', created_at:'2028-01-03T09:30:00Z', detail:{}},
+  {kind:'auth', action:'auth.sign_in', actor_id:'a3', actor_display_name:'Staff 01', created_at:'2028-01-03T09:35:00Z', detail:{}},
+  {kind:'command', action:'command.refused', actor_id:'a3', actor_display_name:'Staff 01', created_at:'2028-01-03T09:40:00Z', detail:{}},
+  {kind:'unlisted', action:'unlisted.mystery', actor_id:'a4', actor_display_name:'Administrator', created_at:'2028-01-03T09:45:00Z', detail:{}},
+];
+
+const history = auditFeed(sampleEvents);
+const feedChips = history.children
+  .filter(child => child.className === 'audit-row')
+  .map(row => {
+    const chip = row.children[1];
+    return {
+      className: chip.className,
+      text: chip.textContent,
+      ctip: chip.getAttribute('data-ctip'),
+    };
+  });
+
+const recentCard = recentChanges(
+  sampleEvents.slice(0, 6).map(e => ({...e, count: 1})),
+  {auditWords},
+  'UTC',
+  {navigate: () => {}},
+);
+const recentList = recentCard.children.find(child => child.className === 'ov-changes');
+const recentChips = recentList.children.map(li => {
+  const chip = li.children[0];
+  return {
+    className: chip.className,
+    text: chip.textContent,
+    ctip: chip.getAttribute('data-ctip'),
+  };
+});
+
+console.log(JSON.stringify({
+  nounCount: Object.keys(AUDIT_NOUN).length,
+  catalogueCount: Object.keys(AUDIT_ACTION_CATALOGUE).length,
+  nounOffenders,
+  catalogueOffenders,
+  fallback: {chip: fallback.chip, colour: fallback.colour},
+  feedChips,
+  recentChips,
+}));
+""")
+    shared_tones = {'ok', 'warn', 'err', 'info', 'draft', 'neutral'}
+    assert got['nounCount'] >= 20
+    assert got['catalogueCount'] >= 100
+    assert got['nounOffenders'] == [], got['nounOffenders']
+    assert got['catalogueOffenders'] == [], got['catalogueOffenders']
+    assert got['fallback'] == {'chip': 'Other', 'colour': 'neutral'}, got['fallback']
+
+    expected_labels = [
+        'Rotas', 'Sessions', 'Rules', 'Requests', 'Swaps',
+        'Settings', 'Roles', 'Devices', 'Refused changes', 'Other',
+    ]
+    assert [c['text'] for c in got['feedChips']] == expected_labels
+    assert [c['text'] for c in got['recentChips']] == expected_labels[:6]
+    for chip in got['feedChips'] + got['recentChips']:
+        classes = set(chip['className'].split())
+        assert 'badge' in classes and 'audit-kind' in classes, chip
+        assert len(classes & shared_tones) == 1, chip
+        assert classes <= ({'badge', 'audit-kind', 'truncate'} | shared_tones), chip
+        assert 'role-chip' not in classes, chip
+        assert not any(c.startswith('duty-') for c in classes), chip
+        assert chip['text'] and chip['ctip'] == chip['text'], chip

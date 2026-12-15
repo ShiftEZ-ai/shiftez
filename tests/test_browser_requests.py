@@ -152,6 +152,12 @@ def row(page, text):
     return rows(page).filter(has_text=text).first
 
 
+def group_rows(page, group):
+    return page.locator('#main tbody').locator(
+        f'xpath=./tr[@data-row][preceding-sibling::tr[contains(@class,"dt-group")][1][.//*[@data-group="{group}"]]]'
+    )
+
+
 def confirm_withdrawal(page, h, record, action, explanation, feedback):
     path = '/api/requests/all?id=' + record['id']
     trigger = page.get_by_role('region').get_by_role('button', name=action, exact=True)
@@ -244,7 +250,7 @@ def test_withdraw_redraws_the_open_panel_from_the_list_row_on_a_phone(browser, l
 
 
 def new_request(page, kind):
-    page.get_by_role('button', name='New request', exact=True).click()
+    page.get_by_role('button', name='New request', exact=True).first.click()
     dialog = page.get_by_role('dialog', name='New request')
     dialog.get_by_role('radio', name=re.compile('^' + re.escape(kind))).check()
     return dialog
@@ -464,7 +470,8 @@ def test_requests_without_wishes_have_no_calendar_or_points_help(browser, live_s
         navigate(page, 'requests')
         expect(page.get_by_role('heading', name='No requests yet', exact=True)).to_be_visible()
         expect(page.get_by_role('button', name='Wish calendar', exact=True)).to_have_count(0)
-        expect(page.get_by_role('button', name='New request', exact=True)).to_be_visible()
+        expect(page.locator('.topbar .page-actions').get_by_role('button', name='New request', exact=True)).to_be_visible()
+        expect(page.locator('#main .empty-state').get_by_role('button', name='New request', exact=True)).to_be_visible()
     finally:
         context.close()
 
@@ -1032,10 +1039,10 @@ def test_approvals_can_be_undone_singly_and_in_bulk(browser, live_server, h):
         dialog = page.get_by_role('dialog', name='Approve 3 requests')
         dialog.get_by_label('Reason', exact=True).fill('Cover arranged for all three')
         dialog.get_by_role('button', name='Approve all', exact=True).click()
-        # Whole-row substring matching also finds "Approved" across the Approve/Decline buttons.
-        expect(rows(page).get_by_text('Approved', exact=True)).to_have_count(3)
+        # Grouped by Status, decided rows move under the Approved heading without repeating the status pill on every row.
+        expect(group_rows(page, 'Approved')).to_have_count(3)
         page.locator('#toast-tray .toast', has_text='3 requests approved.').get_by_role('button', name='Undo', exact=True).click()
-        expect(rows(page).get_by_text('Waiting for approval', exact=True)).to_have_count(3)
+        expect(group_rows(page, 'Waiting for approval')).to_have_count(3)
         assert {i['stage'] for i in h.get('approver', '/api/requests/all?type=leave')['items']} == {'waiting'}
     finally:
         context.close()
@@ -1056,13 +1063,13 @@ def test_an_approval_confirms_and_redraws_its_row_while_the_live_stream_fails(br
         page.reload()
         expect_loaded(page, 'requests')
         whole_list(page)
-        expect(row(page, 'Leave').get_by_text('Waiting for approval', exact=True)).to_be_visible()
+        expect(group_rows(page, 'Waiting for approval').filter(has_text='Leave').first).to_be_visible()
         wait_until(page, lambda: streams, 'the page never opened the live stream')
         row(page, 'Leave').get_by_role('button', name=re.compile(r'^Approve ')).click()
         page.get_by_role('dialog', name='Approve leave').get_by_role('button', name='Approve', exact=True).click()
         expect(page.locator('#toast-tray').get_by_text('Approved · ', exact=False)).to_be_visible()
-        expect(row(page, 'Leave').get_by_text('Approved', exact=True)).to_be_visible()
-        expect(rows(page).get_by_text('Waiting for approval', exact=True)).to_have_count(0)
+        expect(group_rows(page, 'Approved').filter(has_text='Leave').first).to_be_visible()
+        expect(group_rows(page, 'Waiting for approval')).to_have_count(0)
     finally:
         context.close()
 
@@ -1091,8 +1098,8 @@ def test_an_approval_whose_reply_is_lost_confirms_and_redraws_while_the_live_str
         row(page, 'Leave').get_by_role('button', name=re.compile(r'^Approve ')).click()
         page.get_by_role('dialog', name='Approve leave').get_by_role('button', name='Approve', exact=True).click()
         expect(page.locator('#toast-tray').get_by_text('Approved · ', exact=False)).to_be_visible(timeout=30000)
-        expect(row(page, 'Leave').get_by_text('Approved', exact=True)).to_be_visible()
-        expect(rows(page).get_by_text('Waiting for approval', exact=True)).to_have_count(0)
+        expect(group_rows(page, 'Approved').filter(has_text='Leave').first).to_be_visible()
+        expect(group_rows(page, 'Waiting for approval')).to_have_count(0)
         assert len(decisions) >= 2 and len(set(decisions)) == 1, decisions
         assert h.get('approver', '/api/requests/all?id=' + record['id'])['item']['stage'] == 'approved'
     finally:
@@ -1141,8 +1148,8 @@ def test_bulk_decision_and_undo_use_one_command_each(browser, live_server, h, ro
             dialog.get_by_role('button', name=re.compile(r'^Confirm decline 3\?')).click()
         wait_held(page, held)
         expect(dialog.get_by_role('button', name='Saving…', exact=True)).to_be_disabled()
-        expect(rows(page).get_by_text('Waiting for approval', exact=True)).to_have_count(3)
-        expect(rows(page).get_by_text('Approved' if decision == 'Approve' else 'Declined', exact=True)).to_have_count(0)
+        expect(group_rows(page, 'Waiting for approval')).to_have_count(3)
+        expect(group_rows(page, 'Approved' if decision == 'Approve' else 'Declined')).to_have_count(0)
         said = '3 requests ' + ('approved.' if decision == 'Approve' else 'declined.')
         expect(page.locator('#toast-tray .toast', has_text=said)).to_have_count(0)
         route, answer = held.pop(0)
@@ -1152,7 +1159,7 @@ def test_bulk_decision_and_undo_use_one_command_each(browser, live_server, h, ro
             expect(rows(page)).to_have_count(0)
             expect(page.locator('.app-footer')).to_contain_text('0 requests')
         else:
-            expect(rows(page).get_by_text('Approved' if decision == 'Approve' else 'Declined', exact=True)).to_have_count(3)
+            expect(group_rows(page, 'Approved' if decision == 'Approve' else 'Declined')).to_have_count(3)
         expect(nav_count).to_have_count(0)
         expect(nav_item).not_to_have_attribute('data-tip', re.compile(r'\d'))  # the kept frame drops the old count's tip
         # A real pulse after this confirmed save keeps the list and its badge; hover holds its Undo toast.
@@ -1163,7 +1170,7 @@ def test_bulk_decision_and_undo_use_one_command_each(browser, live_server, h, ro
         pulse.value.finished()
         page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
         toast.get_by_role('button', name='Undo', exact=True).click()
-        expect(rows(page).get_by_text('Waiting for approval', exact=True)).to_have_count(3)
+        expect(group_rows(page, 'Waiting for approval')).to_have_count(3)
         expect(nav_count).to_have_text('3')
         assert {i['stage'] for i in h.get(role, '/api/requests/all?type=' + ('leave' if source == 'request' else 'weekly'))['items']} == {'waiting'}
         assert commands == ['request.decide_many', 'request.undo']
@@ -1211,13 +1218,13 @@ def test_a_pre_save_requests_reload_cannot_replace_confirmed_decisions(browser, 
             dialog.get_by_role('button', name='Approve all', exact=True).click()
         assert committed.value.status == 200
         expect(dialog).to_have_count(0)
-        expect(rows(page).get_by_text('Approved', exact=True)).to_have_count(3)
+        expect(group_rows(page, 'Approved')).to_have_count(3)
         route, response = held.pop(0)
         with page.expect_response(lambda r: parse_qs(urlparse(r.url).query).get('q') == ['Staff 02']) as delivered:
             route.fulfill(response=response)
         delivered.value.finished()
         page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
-        expect(rows(page).get_by_text('Approved', exact=True)).to_have_count(3)
+        expect(group_rows(page, 'Approved')).to_have_count(3)
         expect(page.locator('#department-nav [data-route=requests] .nav-count')).to_have_count(0)
     finally:
         draining = True
@@ -1293,15 +1300,15 @@ def test_bulk_decision_preserves_unloaded_rows_and_undo_when_paging(browser, liv
         dialog.get_by_label('Reason', exact=True).fill('Cover arranged for the batch')
         dialog.get_by_role('button', name='Approve all', exact=True).click()
         # The list is read again in its order: waiting first, then the decided rows.
-        expect(rows(page).get_by_text('Waiting for approval', exact=True)).to_have_count(min(100, waiting - decided))
+        expect(group_rows(page, 'Waiting for approval')).to_have_count(min(100, waiting - decided))
         expect(rows(page)).to_have_count(100)
         page.get_by_role('button', name='Show more', exact=True).click()
         expect(rows(page)).to_have_count(200 if approved else 130)
-        expect(rows(page).get_by_text('Waiting for approval', exact=True)).to_have_count(waiting - decided)
+        expect(group_rows(page, 'Waiting for approval')).to_have_count(waiting - decided)
         shown = rows(page).evaluate_all("els => els.map(el => el.getAttribute('data-row'))")
         assert set(shown) <= ids and len(shown) == len(set(shown))
         page.locator('#toast-tray .toast', has_text=f'{decided} requests approved.').get_by_role('button', name='Undo', exact=True).click()
-        expect(rows(page).get_by_text('Waiting for approval', exact=True)).to_have_count(waiting)
+        expect(group_rows(page, 'Waiting for approval')).to_have_count(waiting)
         if approved and not refresh_first:
             # A real page refresh overtakes the pending final page. It must preserve the requested 230-row window,
             # rather than capturing the previous 200 rows and replacing Show more's result with that shorter list.
@@ -1571,7 +1578,7 @@ def test_new_request_is_names_only_and_a_phone_keeps_the_fields_at_the_top(brows
     context, page = sign_in(browser, live_server, 'staff', PHONE)
     try:
         navigate(page, 'requests')
-        page.get_by_role('button', name='New request', exact=True).click()
+        page.locator('#main .empty-state').get_by_role('button', name='New request', exact=True).click()
         dialog = page.get_by_role('dialog', name='New request')
         # Only the disabled Send says why (PR 2876); no subtitle says it again.
         expect(dialog.get_by_text('Choose what you need', exact=False)).to_have_text(['Choose what you need first.'])
@@ -1786,7 +1793,7 @@ def test_retract_leave_acts_at_once_with_undo(browser, live_server, h):
     try:
         navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
-        page.get_by_role('button', name=re.compile('^More actions for Annual')).first.click()
+        page.get_by_role('button', name=re.compile(r'^More actions for .+, Annual')).first.click()
         page.get_by_role('menuitem', name='Retract leave record', exact=True).click()
         dialog = page.get_by_role('dialog', name='Retract leave record')
         dialog.get_by_role('button', name='Retract', exact=True).click()
@@ -1916,7 +1923,7 @@ def test_new_request_disabled_send_explains_missing_kind(browser, live_server, h
     context, page = sign_in(browser, live_server, 'staff')
     try:
         navigate(page, 'requests')
-        page.get_by_role('button', name='New request', exact=True).click()
+        page.locator('#main .empty-state').get_by_role('button', name='New request', exact=True).click()
         dialog = page.get_by_role('dialog', name='New request')
         send = dialog.get_by_role('button', name='Send request', exact=True)
         expect(send).to_be_disabled()

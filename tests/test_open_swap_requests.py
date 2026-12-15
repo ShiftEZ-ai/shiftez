@@ -9,7 +9,60 @@ from apps.api.db import transaction
 from apps.api.services import availability, swaps
 from .governance_support import identity, transition
 from .test_open_swaps import audience_ready
-from .test_staff_swaps import fixed_clock, source_pair  # noqa: F401
+from .test_staff_swaps import _build_source_pair, _seed_ticks, fixed_clock, source_pair  # noqa: F401
+from .unit_seed import PgTemplatePool, SqliteScenarioPool, restore_scenario
+
+
+@pytest.fixture(scope="module")
+def _open_swap_requests_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp("open-swap-requests"),
+        template_path,
+        seed,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_open_swap_requests_sqlite_pool):
+    return _open_swap_requests_sqlite_pool.prepare_test()
+
+
+@pytest.fixture(scope="module")
+def _open_swap_requests_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def pg(_open_swap_requests_pg_pool):
+    with _open_swap_requests_pg_pool.test_harness() as harness:
+        yield harness
+
+
+def _build_open_offer(h, kind):
+    pid, first, second, source = _build_source_pair(h, third=True)
+    row = offer(h, pid, first, kind)
+    h.client("staff_two")
+    h.client("staff_three")
+    return pid, first, second, source, row
+
+
+def open_offer(h, kind):
+    return restore_scenario(
+        h,
+        ("open_offer", kind),
+        lambda target: _build_open_offer(target, kind),
+        clock_context=_seed_ticks,
+    )
 
 
 @pytest.fixture(params=["h", pytest.param("pg", marks=pytest.mark.postgres)], ids=["sqlite", "postgres"])
@@ -100,8 +153,7 @@ def test_open_offers_are_filtered_and_sorted_before_paging_without_private_searc
 @pytest.mark.parametrize("kind", ["exchange", "give"])
 def test_taken_open_offer_disappears_from_uninvolved_requests_and_home(both, kind):
     h = both
-    pid, first, second, _ = source_pair(h, third=True)
-    row = offer(h, pid, first, kind)
+    _, _, second, _, row = open_offer(h, kind)
     assert read(h)["counts"]["to_decide"] == 1
     assert row["id"] in {item["id"] for item in h.get("staff_three", "/api/home")["my_requests"]}
     row = (transition(h, row, "accept", "staff_two") if kind == "give" else
@@ -126,8 +178,7 @@ def test_home_personal_rows_stay_separate_from_team_decisions_and_open_offer_fil
     from .test_requests_unified import leave
 
     h = both
-    publication, first, _, _ = source_pair(h, third=True)
-    invitation = offer(h, publication, first, "give")
+    _, _, _, _, invitation = open_offer(h, "give")
     person = h.seed["people"][2]
     identity(h, "personal_planner", ["coordinator", "approver", *(["staff"] if staff else [])], person=person)
     own = leave(h, "coordinator", person)
@@ -147,8 +198,7 @@ def test_home_personal_rows_stay_separate_from_team_decisions_and_open_offer_fil
 @pytest.mark.parametrize("kind", ["exchange", "give"])
 def test_requests_keep_frozen_audience_but_recheck_response_after_availability_changes(both, kind):
     h = both
-    pid, first, _, source = source_pair(h, third=True)
-    row = offer(h, pid, first, kind)
+    _, _, _, source, row = open_offer(h, kind)
     assert read(h)["total"] == 1
     absence = h.command("coordinator", "availability.record", {"person_id": h.seed["people"][2],
         "start": "2026-10-04T08:00:00+02:00", "end": "2026-10-04T12:00:00+02:00",
@@ -173,10 +223,7 @@ def test_requests_keep_frozen_audience_but_recheck_response_after_availability_c
 @pytest.mark.postgres
 def test_claim_after_visibility_lookup_cannot_reveal_taken_offer_in_requests(pg, monkeypatch, kind, view):
     h = pg
-    pid, first, second, _ = source_pair(h, third=True)
-    row = offer(h, pid, first, kind)
-    h.client("staff_two")
-    h.client("staff_three")
+    _, _, second, _, row = open_offer(h, kind)
     visibility, claimed = swaps.visible_open_ids, []
 
     def claim_after_lookup(db, actor, *args, **kwargs):
@@ -207,9 +254,8 @@ def test_claim_after_visibility_lookup_cannot_reveal_taken_offer_in_requests(pg,
 @pytest.mark.parametrize("kind", ["exchange", "give"])
 def test_different_recipient_after_open_undo_cannot_read_previous_recipient_history(both, kind):
     h = both
-    pid, first, second, source = source_pair(h, third=True)
+    _, _, second, source, row = open_offer(h, kind)
     third = source["shifts"][2]["participants"][0]["id"]
-    row = offer(h, pid, first, kind)
     action = "accept" if kind == "give" else "counteroffer"
     row = transition(h, row, action, "staff_two", {"reason": "Previous recipient private response",
         **({"assignment_id": second} if kind == "exchange" else {})})["swap"]
@@ -234,8 +280,7 @@ def test_different_recipient_after_open_undo_cannot_read_previous_recipient_hist
 @pytest.mark.parametrize("kind", ["exchange", "give"])
 def test_home_summary_marks_an_open_offer_as_requests_does_without_a_recipient_id(both, kind):
     h = both
-    pid, first, second, _ = source_pair(h, third=True)
-    row = offer(h, pid, first, kind)
+    _, _, second, _, row = open_offer(h, kind)
     listed = next(item for item in read(h)["items"] if item["id"] == row["id"])
     for role in ("staff", "staff_three"):
         summary = next(item for item in h.get(role, "/api/home")["my_requests"] if item["id"] == row["id"])

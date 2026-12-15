@@ -455,9 +455,12 @@ export function reasoned<T extends HTMLElement>(chip:T,reason:string):T{
   if(reason&&reason!==word)chip.setAttribute('aria-label',reason.toLowerCase().startsWith(word.toLowerCase())?reason:`${word}: ${reason}`);
   return chip;
 }
+/** Single-source band order for legend() entries so meanings stay grouped regardless of draw order:
+ *  duty/colour swatches first ([0, 1)), then marks/tags ([1, 2)), codes (2), states (3), layers (4), day cues (5). */
+export const LEGEND_ORDER=Object.freeze({colour:0,mark:1,code:2,state:3,layer:4,day:5});
 /** A view's key (SSOT for every legend). Renderers add an entry for each colour, mark or code as they draw it, so the key
  *  lists only what is on screen now; it is hidden while empty. `mark`: classes for a swatch, or a drawn element.
- *  `order`: colours 0, marks 1, codes 2 (codes sort by key, so a code is easy to look up). */
+ *  `order`: LEGEND_ORDER bands (colour 0, mark 1, code 2, state 3, layer 4, day 5; order > 1 sorts by key). */
 type Paired={person_id:string;supervisor_person_id?:string|null};
 /** Who a participant is paired with on a session (SSOT): the supervisor they name, and the trainees who name them. */
 export const pairsOf=(participants:readonly Paired[],pid:string)=>({supervisor:participants.find(p=>p.person_id===pid)?.supervisor_person_id||null,
@@ -522,7 +525,7 @@ export function legend(label='Legend'){
       root.append(el('li',{class:'lg-more'},more));}});
   legendFits.set(root,()=>queued?paint():fit());
   observeSize(root,()=>{if(root.clientWidth!==width)fit();});
-  const add=(key:string,mark:string|HTMLElement,text:string,order=1,use?:LegendUse)=>{
+  const add=(key:string,mark:string|HTMLElement,text:string,order:number=LEGEND_ORDER.mark,use?:LegendUse)=>{
     if(items.has(key))return;
     items.set(key,{mark:typeof mark==='string'?el('span',{class:'lg-swatch '+mark,'aria-hidden':'true'}):mark,label:text,order,use});
     if(!queued){queued=true;queueMicrotask(()=>{if(queued)paint();});}  // painted already when a successor asked first
@@ -531,7 +534,7 @@ export function legend(label='Legend'){
   // One element may stand for several entries (a bar: its area's colour, worked in, not published yet): space-separated.
   // What each node was stamped as: `follow` rebuilds the key from the nodes still drawn.
   const stamps=new WeakMap<Element,[string,string|HTMLElement,string,number,LegendUse|undefined][]>();
-  const mark=<T extends Element>(node:T,key:string,swatch:string|HTMLElement,text:string,order=1,use?:LegendUse):T=>{
+  const mark=<T extends Element>(node:T,key:string,swatch:string|HTMLElement,text:string,order:number=LEGEND_ORDER.mark,use?:LegendUse):T=>{
     const was=(node.getAttribute('data-lg')||'').split(' ').filter(Boolean),me=`${id}:${key}`;
     if(!was.includes(me)){node.setAttribute('data-lg',[...was,me].join(' '));stamps.set(node,[...(stamps.get(node)||[]),[key,swatch,text,order,use]]);}
     add(key,swatch,text,order,use);return node;};
@@ -567,7 +570,9 @@ const hosts=new WeakMap<Element,Legend>();
 export const hostLegend=<T extends Element>(root:T,key:Legend):T=>{hosts.set(root,key);return root;};
 /** The key of the view `node` is drawn in (its nearest hosting ancestor), or null outside any keyed view. */
 export const legendAt=(node:Element):Legend|null=>{for(let n:Element|null=node;n;n=n.parentElement){const k=hosts.get(n);if(k)return k;}return null;};
-export const text = (value: unknown) => value == null ? '—' : String(value);
+/** The single empty-value dash shown in tables, sheets and detail fields (em dash). */
+export const EMPTY_DASH = '—';
+export const text = (value: unknown) => value == null ? EMPTY_DASH : String(value);
 /** One collator for every list's sort and value order (numbers in text compare as numbers: "Room 2" before "Room 10"). */
 export const collator = new Intl.Collator(undefined, {numeric: true});
 /** Choices by name: the order of every list of people, the same as a collection's sort by Name. */
@@ -929,11 +934,35 @@ export const brandRow=()=>{
   paintWordmark(row);
   return row;
 };
-/** Production or test, as an icon (the footer, sign-in): keyed on the deployment, not ROTA_ENV (DEV runs ROTA_ENV=production
- *  for strict security but is a test deployment). `text` is its name and tooltip; test is gold, production plain.
- *  Not a Tab stop: it does nothing (maintenance, WCAG 2.4.3); its name is read with the footer. */
+/** Production or test, as an icon (the footer, signed-out cards): keyed on the deployment, not ROTA_ENV (DEV runs
+ *  ROTA_ENV=production for strict security but is a test deployment). `text` is its name and tooltip; test uses warning
+ *  emphasis, production plain. Not a Tab stop: it does nothing (maintenance, WCAG 2.4.3); its name is read with its container. */
 export const envBadge=(production:boolean,text:string)=>el('span',{class:'env-badge status-icon'+(production?' production':''),role:'img','aria-label':text,'data-tip':text},
   icon(production?'shield':'flask'),el('span',{class:'sr-only'},production?'Production':'Test environment'));
+/** Shared environment badge for a known deployment (signed-out cards and footer); returns null when deployment is absent. */
+export const deploymentBadge=(deployment:string|null|undefined,detail=''):HTMLElement|null=>{
+  const value=typeof deployment==='string'?deployment.trim():'';
+  if(!value)return null;
+  const production=value==='production';
+  const label=production?'Production: real rotas and people':'Test environment: test accounts only';
+  return envBadge(production,detail?`${label} · ${detail}`:label);
+};
+/** Shared signed-out card (sign-in, invite, password reset, department choice, recovery): renders the brand row and the
+ *  one deployment badge. When `deployment` is omitted, reads /auth/config without blocking the card or failing on error. */
+export function signedOutCard(deployment?:string|null,...children:Child[]):HTMLElement{
+  const card=el('div',{class:'login-form'},deploymentBadge(deployment),brandRow(),...children);
+  if(deployment===undefined&&typeof fetch==='function'){
+    const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),READ_TIMEOUT);
+    void fetch('/auth/config',{credentials:'omit',cache:'no-store',signal:stop.signal})
+      .then(r=>r.ok?r.json():null)
+      .then(v=>{
+        const next=deploymentBadge((v as {deployment?:unknown}|null)?.deployment as string|undefined);
+        if(next&&![...card.children].some(n=>n.classList.contains('env-badge')))card.insertBefore(next,card.firstChild);
+      },()=>{})
+      .finally(()=>clearTimeout(timer));
+  }
+  return card;
+}
 let openPopover: {node: HTMLElement; anchor: HTMLElement; close: () => void; tryClose: () => void; key?: string; place: () => void; rehome: () => boolean} | null = null;
 /** The bottom edge of the usable viewport: the status footer's top (its height is --status-footer-height).
  *  Every popover, menu and picker treats it as the screen's bottom, so nothing opens under the footer. */
@@ -1308,28 +1337,36 @@ export function menuItem(label: string, name: IconName, action: () => unknown, a
 export const PAGE_WHY={first:'This is the first page.',last:'This is the last page.'} as const;
 const quietWhy=(why:string)=>why===PAGE_WHY.first||why===PAGE_WHY.last||why===TERMS.nothingChanged||why===TERMS.nothingToPropose||why===TERMS.keepBestStopped;
 const whyOf=new WeakMap<HTMLElement,HTMLElement>();
-function sayWhy(b:HTMLElement,why:string,more:Child[]=[],at?:HTMLElement){
+type Disableable=HTMLButtonElement|HTMLInputElement;
+function sayWhy(b:HTMLElement,why:string,more:Child[]=[],at?:HTMLElement,quiet=false){
   let hint=at||whyOf.get(b);if(!hint){hint=el('small',{class:'why-unavailable'});whyOf.set(b,hint);}
   hint.id||=`why-${++fieldSequence}`;
   const ids=(b.getAttribute('aria-describedby')||'').split(' ').filter(x=>x&&x!==hint!.id);
   hint.replaceChildren(...(why?[why,...more]:[]).filter((x):x is Node|string=>x instanceof Node||typeof x==='string'&&!!x));
   // A reason anyone can see from the control itself (a pager's end, an untouched form) is its description only, never words beside it.
-  if(!at){hint.hidden=!why;hint.classList.toggle('sr-only',quietWhy(why));}
+  if(!at){hint.hidden=!why;hint.classList.toggle('sr-only',quiet||quietWhy(why));}
   if(why)ids.push(hint.id);if(ids.length)b.setAttribute('aria-describedby',ids.join(' '));else b.removeAttribute('aria-describedby');
   if(at)return;
-  const place=()=>{if(!hint!.isConnected&&b.parentElement)b.after(hint!);};place();
-  // The shared observer only sees a button in the document: once placed, re-read a state set while it was detached.
-  if(!hint.isConnected)queueMicrotask(()=>{place();if(b.isConnected&&b instanceof HTMLButtonElement&&reasons.has(b))sayReason(b);});
+  const place=()=>{if(!hint!.isConnected&&hint!.parentElement!==b.parentElement&&b.parentElement)b.after(hint!);};place();
+  // The shared observer only sees a control in the document: once placed, re-read a state set while it was detached.
+  if(!hint.isConnected)queueMicrotask(()=>{place();if(b.isConnected&&reasons.has(b as Disableable))sayReason(b as Disableable);});
 }
-const reasons=new WeakMap<HTMLButtonElement,{why:string;more:Child[];at?:HTMLElement}>();
+const reasons=new WeakMap<Disableable,{why:string;more:Child[];at?:HTMLElement;quiet?:boolean}>();
 let reasonObserver:MutationObserver|null=null;
 const ensureReasonObserver=()=>{if(reasonObserver||typeof document==='undefined'||!document.body)return;
-  reasonObserver=new MutationObserver(records=>{for(const r of records){const b=r.target instanceof HTMLButtonElement?r.target:null;if(b&&reasons.has(b))sayReason(b);}});
+  reasonObserver=new MutationObserver(records=>{for(const r of records){const b=r.target as Disableable;if(reasons.has(b))sayReason(b);}});
   reasonObserver.observe(document.body,{subtree:true,attributes:true,attributeFilter:['disabled','aria-busy']});};
-const sayReason=(b:HTMLButtonElement)=>{const r=reasons.get(b)!;sayWhy(b,b.disabled&&b.getAttribute('aria-busy')!=='true'?r.why:'',r.more,r.at);};
-function because<T extends HTMLButtonElement>(b:T,why:string,more:Child[]=[],at?:HTMLElement):T{
+const sayReason=(b:Disableable)=>{
+  const r=reasons.get(b)!,shown=b.disabled&&b.getAttribute('aria-busy')!=='true'?r.why:'';
+  sayWhy(b,shown,r.more,r.at,!!r.quiet);
+  if(r.quiet){
+    const hit=b.parentElement?.classList.contains('dt-check-hit')?b.parentElement:null;
+    for(const n of hit?[b,hit]:[b]){if(shown)n.dataset.tip=shown;else delete n.dataset.tip;}
+  }
+};
+function because<T extends Disableable>(b:T,why:string,more:Child[]=[],at?:HTMLElement,quiet=false):T{
   ensureReasonObserver();
-  reasons.set(b,{why,more,at});sayReason(b);return b;
+  reasons.set(b,{why,more,at,quiet});sayReason(b);return b;
 }
 /** Each held control's reason now: a press says the words it is described with at that moment. */
 const heldWhy=new WeakMap<HTMLElement,string>();
@@ -1352,9 +1389,10 @@ export function releaseHold(n:HTMLButtonElement,tip:string){
   heldWhy.set(n,'');n.removeAttribute('aria-disabled');sayWhy(n,'');
   if(tip)n.dataset.tip=tip;else delete n.dataset.tip;
 }
-/** A disabled button's reason is visible beside it and referenced by aria-describedby. */
-export function disabledWhy<T extends HTMLButtonElement>(b:T,why:string,more:Child[]=[],at?:HTMLElement):T{
-  b.disabled=!!why;return because(b,why,more,at);
+/** A disabled control's reason is referenced by aria-describedby (visible beside it by default, or sr-only with a hover
+ *  tip when `quiet` is set for compact controls such as row selection checkboxes). */
+export function disabledWhy<T extends Disableable>(b:T,why:string,more:Child[]=[],at?:HTMLElement,quiet=false):T{
+  b.disabled=!!why;return because(b,why,more,at,quiet);
 }
 /** An action a role can never take, decided here for every screen (DESIGN.md › Interaction contract): a reader who may
  *  take it gets it; one with a stake in the record (owner, co-editor or assignee) sees it disabled with `why` in words;
@@ -1930,9 +1968,26 @@ function stackToasts(tray:Element){
     if(!inDialog&&left<innerWidth&&r.left>=left-1)continue;
     if(r.height&&r.top>innerHeight/2&&r.top<innerHeight)lift=Math.max(lift,innerHeight-r.top);
   }
+  const trayHeight=shown?((tray as HTMLElement).getBoundingClientRect().height||56):0;
+  if(!inDialog&&shown){
+    const baseBottom=innerHeight-(lift?lift+8:phoneQuery.matches?12:20),trayTop=baseBottom-trayHeight;
+    // Lift above any visible view key (.view-legend) that would sit under or below the toast tray (e.g. Rules, Schedule).
+    for(const key of host.querySelectorAll<HTMLElement>('.view-legend:not([hidden])')){
+      if(key.closest('dialog,.popover,.export-key,.wk-session-key')||!key.getClientRects().length)continue;
+      const r=key.getBoundingClientRect();
+      if(left<innerWidth&&r.left>=left-1)continue;
+      if(r.height&&r.top>innerHeight/2&&r.top<innerHeight&&r.bottom>trayTop-8)lift=Math.max(lift,innerHeight-r.top);
+    }
+  }
   (tray as HTMLElement).style.setProperty('bottom',lift?`${lift+8}px`:'');
   (tray as HTMLElement).style.setProperty('right',left<innerWidth?`${innerWidth-left+20}px`:'');
   (tray as HTMLElement).style.setProperty('max-width',left<innerWidth?`${Math.max(200,left-40)}px`:'');
+  const root=document.documentElement?.style;
+  if(root){
+    const clearance=!inDialog&&shown?`${Math.ceil(trayHeight)+16}px`:'';
+    if(clearance)root.setProperty('--toast-clearance',clearance);
+    else root.removeProperty('--toast-clearance');
+  }
 }
 /** Recalculates toast tray placement after a layout change (panel resize, uncover, window resize). */
 export function restackToasts(){const tray=document.querySelector('#toast-tray');if(tray?.childElementCount)stackToasts(tray);}
@@ -1999,6 +2054,29 @@ if(typeof window!=='undefined'&&typeof document!=='undefined'&&typeof document.a
  *  never writes into another page's footer. Keep the node to update it later. An empty one keeps the footer clear.
  *  Without one, a page with a single list shows that list's row count there. */
 export const footerStatus=(...children:Child[])=>el('div',{class:'footer-status'},...children);
+const settingsSavedTimes=new Map<string,string>();
+const validIso=(value:unknown):string|null=>typeof value==='string'&&Number.isFinite(Date.parse(value))?value:null;
+/** Record when a settings screen's current revision was saved (reset on sign-out / account switch). */
+export function markSettingsSaved(key:string,at?:string|null):string{
+  wireMountReset();
+  const iso=validIso(at)||new Date().toISOString();
+  settingsSavedTimes.set(key,iso);
+  return iso;
+}
+/** Last save timestamp recorded in this session for `key`, if any. */
+export const settingsSavedAt=(key:string):string|null=>settingsSavedTimes.get(key)||null;
+/** Left-side footer text for settings screens: "Unsaved changes" while dirty, else "Saved HH:MM" or "Saved". */
+export function settingsFooterText(dirty:boolean,savedAt?:string|null|readonly (string|null|undefined)[],zone=departmentTimeZone()):string{
+  if(dirty)return 'Unsaved changes';
+  const candidates=Array.isArray(savedAt)?savedAt:[savedAt];
+  const latest=candidates.map(validIso).filter((v):v is string=>!!v).sort((a,b)=>Date.parse(b)-Date.parse(a))[0];
+  return latest?`Saved ${formatTime(latest,zone)}`:'Saved';
+}
+/** Paint a settings screen's footer status span in place (muted when saved, full ink when unsaved). */
+export function paintSettingsFooter(node:HTMLElement,dirty:boolean,savedAt?:string|null|readonly (string|null|undefined)[],zone=departmentTimeZone()):void{
+  node.textContent=settingsFooterText(dirty,savedAt,zone);
+  node.className=dirty?'':'muted';
+}
 type MountWaiter={node:Node;run:()=>void;abandon?:()=>void};
 /** The page the shell is building, detached until it is shown (app.ts renderPage): its reads may answer before then. */
 let pageBuilding:HTMLElement|null=null;
@@ -2010,6 +2088,7 @@ const giveUp=(page:HTMLElement|null,waiters:MountWaiter[])=>{if(page&&!page.isCo
 const abandonBuildingPage=()=>{
   const page=pageBuilding,waiters=mountWaiters;
   pageBuilding=null;mountWaiters=[];
+  settingsSavedTimes.clear();
   giveUp(page,waiters);
 };
 const wireMountReset=()=>{if(mountResetWired)return;mountResetWired=true;onSessionReset(abandonBuildingPage);};
@@ -2095,10 +2174,11 @@ export function liftFooterStatus(content:HTMLElement){
   const own=content.querySelector<HTMLElement>('.footer-status'),lists=content.querySelectorAll('.dt');
   // A page's one list says its count in the footer only (E13), first, before the page's own status.
   const count=lists.length===1?lists[0].querySelector<HTMLElement>('.dt-count'):null;
-  // A list's count travels with what follows it there (after a bulk change: Undo last change and History).
+  // A list's count travels with what follows it there (sheet staged status, and after a bulk change: Undo last change and History).
+  const status=count?.parentElement?.querySelector<HTMLElement>(':scope>.dt-foot-status');
   const extra=count?.parentElement?.querySelector<HTMLElement>(':scope>.dt-foot-extra');
-  if(own&&count&&!own.querySelector('.dt-count'))own.prepend(count);
-  slot.replaceChildren(...(own?[own]:count?[footerStatus(count,extra)]:[]));
+  if(own&&count&&!own.querySelector('.dt-count')){own.prepend(...(status?[count,status]:[count]));if(extra)own.append(extra);}
+  slot.replaceChildren(...(own?[own]:count?[footerStatus(count,status,extra)]:[]));
   watchFooter(slot);
 }
 /* Footer overflow reviewed: the screen's status shows every item inline while it fits; as the
@@ -2563,14 +2643,14 @@ export function area(label: string, value = '', rows = 3): Field<HTMLTextAreaEle
 /** Every single-choice field. Options with a group are grouped; long lists get a search box that narrows them. */
 /** Every single-choice dropdown. A native <select> holds the value (forms, tests and screen readers rely on it);
  *  clicking or typing on it opens the shared searchable picker (see picker.ts). */
-export function select(label: string, choices: Choice[], value = '', required = true, emptyLabel = 'Not specified'): Field<HTMLSelectElement> {
+export function select(label: string, choices: Choice[], value = '', required = true, emptyLabel = 'Not specified', autoSelectSingle = true): Field<HTMLSelectElement> {
   watchErrors();choices=distinct(choices);
   const id=`field-${++fieldSequence}`,input=el('select',{id,name:label,required});
   if(!required&&!choices.some(c=>c.value===''))input.append(el('option',{value:''},emptyLabel));
   // Required with nothing chosen: a "Choose…" placeholder, so an untouched form cannot quietly save the first option.
-  // A single possible answer is chosen for you; the placeholder stays out of the picker's list.
+  // A single possible answer is chosen for you unless the caller asks for an explicit choice; the placeholder stays out of the picker's list.
   const open=choices.filter(c=>!c.disabled);
-  if(required&&!value&&open.length===1)value=open[0].value;
+  if(required&&!value&&autoSelectSingle&&open.length===1)value=open[0].value;
   if(required&&!value&&!choices.some(c=>c.value===''))input.append(el('option',{value:'',disabled:true,hidden:true,selected:true},'Choose…'));
   const groups=new Map<string,HTMLElement>();
   for(const c of choices){
@@ -2695,7 +2775,7 @@ export function multiPick(label:string,choices:Choice[],values:string[]=[],onCha
   function paint(){
     const picked=choices.filter(c=>chosen.has(c.value)),names=picked.map(c=>c.label);
     wrap.dataset.reviewValue=names.join(', ')||emptyText;
-    holder.replaceChildren(...choices.map(c=>el('option',{value:c.value,selected:chosen.has(c.value)},c.label)));
+    holder.replaceChildren(...choices.map(c=>el('option',{value:c.value,selected:chosen.has(c.value),disabled:!!c.disabled},c.label)));
     const full=names.length>20?`${names.slice(0,20).join(', ')} and ${names.length-20} more`:names.join(', ');
     box.replaceChildren(...(!picked.length?[el('span',{class:'pick-text muted'},emptyText)]
       :[...picked.map(c=>el('span',{class:`rp pick-chip ${c.tone||'all'}`,...(c.tone?.startsWith('duty-')?{'data-lg-self':''}:{})},c.label)),more]));
@@ -3006,14 +3086,15 @@ const CUE_LABELS='.field label,.date-range>.field-label,fieldset>legend,.pick-fi
 /** Marks a form's fields as fieldCue decides; the labels that already say so by hand count and are left as they are.
  *  Run it again when a field's required state changes (a duty type that needs a clinic): the earlier cues go first. */
 export function markFields(root:HTMLElement){
+  const cueAnchor=(label:Element)=>label.parentElement?.classList.contains('field-head')?label.parentElement:label;
   for(const label of root.querySelectorAll('[data-cue]')){label.removeAttribute('data-cue');
-    const said=label.nextElementSibling;if(!said?.id.startsWith('field-cue-'))continue;
+    const said=cueAnchor(label).nextElementSibling;if(!said?.id.startsWith('field-cue-'))continue;
     for(const c of root.querySelectorAll(`[aria-describedby~="${said.id}"]`)){const rest=(c.getAttribute('aria-describedby')||'').split(' ').filter(x=>x&&x!==said.id).join(' ');
       if(rest)c.setAttribute('aria-describedby',rest);else c.removeAttribute('aria-describedby');}
     said.remove();}
   const rows:{label:Element;controls:Control[];required:boolean;said:boolean}[]=[];
   for(const label of root.querySelectorAll(CUE_LABELS)){
-    const host=label.parentElement;if(!host)continue;
+    const host=cueAnchor(label).parentElement;if(!host)continue;
     const legend=label.tagName==='LEGEND',controls=[...host.querySelectorAll<Control>(legend?'input[type=radio]':'input:not([type=hidden]):not([type=checkbox]):not([type=radio]),select,textarea')]
       .filter(c=>!c.disabled&&!(c as HTMLInputElement).readOnly);
     if(!controls.length)continue;
@@ -3029,7 +3110,7 @@ export function markFields(root:HTMLElement){
   for(const r of rows)if(cue&&!r.said&&r.required===(cue==='required')){
     r.label.setAttribute('data-cue',cue);
     if(cue!=='optional')continue;
-    const id=`field-cue-${++fieldSequence}`;r.label.after(el('span',{class:'sr-only',id},'optional'));
+    const id=`field-cue-${++fieldSequence}`;cueAnchor(r.label).after(el('span',{class:'sr-only',id},'optional'));
     for(const c of r.controls)c.setAttribute('aria-describedby',[c.getAttribute('aria-describedby'),id].filter(Boolean).join(' '));
   }
 }

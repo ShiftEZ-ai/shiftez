@@ -311,3 +311,80 @@ def test_app_wires_shared_save_check_clock_without_bare_stale_since_reset():
     assert 'saveCheckClock.start(' in APP_TS
     assert 'saveCheckClock.since(' in APP_TS
     assert 'saveCheckClock.clear(' in APP_TS
+
+
+def test_published_week_view_check_ended_handles_null_workspace(client_modules):
+    """Published-only Week views (`?edit=none`, `w === null`) must not crash when `scheduleGrid` calls `hooks.checkEnded?.()`."""
+    check_ended_line = re.search(r'^\s*weekHooks\.checkEnded=(.+);$', APP_TS, re.M)
+    assert check_ended_line is not None
+    expr = check_ended_line.group(1)
+    assert 'w!' not in expr, f'weekHooks.checkEnded must guard null w instead of using w!: {expr}'
+    assert 'const checkStopFor=(w:Row|null|undefined)=>' in APP_TS
+
+    out = _run_node(
+        client_modules,
+        {'pw': 'planner_week.js'},
+        f"""
+let checkStop = {{rota: 'rota-1', revision: 3, lead: 'x', cause: 'y', refused: false}};
+const checkStopFor = (w) => w && checkStop?.rota === w.id && checkStop.revision === Number(w.revision) ? checkStop : null;
+const checkUnstarted = 'rota-1:3';
+const checkCancelled = 'rota-1:3';
+const autoCheckKey = 'rota-1:3';
+const checkStalled = () => true;
+const evalCheckEnded = (w) => ({expr})();
+
+out.nullReturnsFalse = evalCheckEnded(null) === false;
+out.undefReturnsFalse = evalCheckEnded(undefined) === false;
+out.draftReturnsTrue = evalCheckEnded({{id: 'rota-1', revision: 3}}) === true;
+out.checkStopNull = checkStopFor(null) === null;
+
+const ctx = {{
+  me: {{
+    id: 'u0',
+    person_id: 'p0',
+    organisation: {{timezone: 'UTC', week_start: 6}},
+    department: {{name: 'Clinical department'}},
+  }},
+  catalogues: {{
+    people: [{{id: 'p1', display_name: 'Clinician A', short_code: 'CA'}}],
+    services: [{{id: 'srv1', name: 'Outpatients'}}],
+    locations: [{{id: 'loc1', name: 'Room 1'}}],
+    categories: [],
+    memberships: [],
+    assignment_types: [{{id: 't1', name: 'Clinic', code: 'CL', colour: 'teal'}}],
+  }},
+  navigate() {{}},
+}};
+const period = {{unit: 'week', start: '2026-10-04', end: '2026-10-10', days: ['2026-10-04', '2026-10-05']}};
+const publishedData = {{
+  workspace: {{id: '', name: 'Published rota', status: 'published', revision: 1, starts_on: '2026-10-04', ends_on: '2026-10-10'}},
+  shifts: [
+    {{id: 's1', start: '2026-10-04T08:00:00Z', end: '2026-10-04T12:00:00Z', cancelled: false, locked: false,
+      type_snapshot: {{id: 't1', name: 'Clinic', code: 'CL', colour: 'teal'}}, location_id: 'loc1',
+      service_ids: ['srv1'], participants: [{{id: 'a-s1', person_id: 'p1', participation: 'independent'}}]}},
+  ],
+  coverage: [{{shift_id: 's1', required: 1, available: 1, gap: 0, open: 0, basic: 0}}],
+  leave: [],
+  wishes: [],
+}};
+const w = null;
+const grid = pw.weekGrid(ctx, publishedData, publishedData.shifts, period, () => {{}}, {{
+  editable: false,
+  selected: new Set(),
+  name: p => p ? p.display_name : '',
+  code: p => p ? p.short_code : '',
+  details() {{}},
+  refresh() {{}},
+  dnd: el => el,
+  checkEnded: {expr},
+  checking: false,
+  fresh: true,
+}});
+out.renderedShifts = grid.querySelectorAll('.wk-cell').filter(c => (c.dataset?.session || c.attrs?.['data-session']) === 's1').length;
+""",
+    )
+    assert out['nullReturnsFalse'] is True
+    assert out['undefReturnsFalse'] is True
+    assert out['draftReturnsTrue'] is True
+    assert out['checkStopNull'] is True
+    assert out['renderedShifts'] == 1

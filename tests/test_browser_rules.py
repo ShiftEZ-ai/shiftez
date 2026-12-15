@@ -81,7 +81,7 @@ def test_staff_weekly_availability_is_approved_by_a_coordinator(browser, live_se
     try:
         navigate(page,'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
-        page.get_by_role('button', name='Approve', exact=True).click()
+        page.get_by_role('button', name=re.compile(r'^Approve ')).click()
         page.get_by_role('dialog').get_by_role('button', name='Approve').click()
         expect(page.get_by_text('Weekly availability approved.')).to_be_visible()
         assert h.get('coordinator', '/api/availability-patterns')['patterns'][0]['status'] == 'active'

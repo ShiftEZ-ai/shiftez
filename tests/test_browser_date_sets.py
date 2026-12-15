@@ -305,7 +305,7 @@ def test_reactivating_a_calendar_preserves_unavailable_entry_names_until_explici
         dialog.get_by_label('Change reason', exact=True).fill('Reactivate without broadening the closure')
         if change == 'switch_set':
             dialog.get_by_label('Date set', exact=True).select_option(replacement['id'])
-        with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview') and r.request.post_data_json.get('target_id') == calendar['id']) as refused:
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.post_data_json.get('target_id') == calendar['id']) as refused:
             dialog.get_by_role('button', name='Save version', exact=True).click()
         reply = refused.value
         assert reply.request.post_data_json['payload']['value']['definition']['date_set_rules'][0]['entry_names'] == ['A']

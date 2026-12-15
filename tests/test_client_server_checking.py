@@ -128,12 +128,12 @@ def test_a_stopped_check_job_is_worded_by_its_code_from_the_one_map(client_modul
     assert 'Check failed' not in review_src and 'run it again' not in review_src
     assert 'checkStoppedWords(' in review_src and 'CHECK_AGAIN' in review_src
     catalogue_src = (ROOT / 'apps/web/src/rule_catalogue.ts').read_text(encoding='utf-8')
-    assert 'CHECK_AGAIN' in catalogue_src and 'checkStoppedWords(' in catalogue_src
+    assert 'CHECK_AGAIN' in catalogue_src and 'effectWords(' in catalogue_src
 
 
 def test_rule_review_uses_shared_planner_stopped_and_retry_words_and_retries_stopped_checks(client_modules):
     """D-064: rule_review.ts words failed, cancelled, timed-out, and resultless checks with checkStoppedWords and
-    CHECK_AGAIN from rule_check_api.ts, never renders them as passing, holds Activate, and preserves retry."""
+    CHECK_AGAIN from rule_check_api.ts, never renders them as passing, keeps Activate available, and preserves retry."""
     from .test_client_planning_context import DIALOG_DOM
     script = (
         GLOBALS + DIALOG_DOM + r"""
@@ -215,7 +215,7 @@ const readRows=()=>tableRows().map(tr=>{
   const btn=tds[2].querySelector('button');
   return {rota:tds[0].textContent,label:span.textContent,cls:span.className,button:btn?btn.textContent:null};
 });
-out.rows=readRows();
+out.rows=readRows();out.onOpen=commands.length;
 out.activateDisabled=document.body.querySelectorAll('button').find(b=>b.textContent==='Activate')?.disabled;
 out.unchecked=document.body.querySelector('.rc-unchecked')?.textContent;
 out.expected={
@@ -254,7 +254,8 @@ console.log(JSON.stringify(out));process.exit(0);
         assert 'Works with this rule' not in row['label']
         assert 'No new problems' not in row['label']
         assert 'ok' not in row['cls'].split()
-    assert out['activateDisabled'] is True
+    assert out['onOpen'] == 0
+    assert out['activateDisabled'] is False
     assert out['unchecked'] == '8 rotas not checked'
     assert out['retryCommand'] == {'kind': 'job.create', 'workspace': 'w-fail', 'checkKind': 'feasibility'}
     assert out['afterRetry'] == {'rota': 'Rota Failed', 'label': 'Waiting to check', 'cls': 'review-result', 'button': None}

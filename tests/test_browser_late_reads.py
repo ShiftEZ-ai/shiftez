@@ -27,7 +27,7 @@ def test_a_save_during_a_slow_list_read_shows_the_saved_record(browser, live_ser
         wait_held(page, held, 40)
         page.get_by_role('button', name='New rotation type', exact=True).click()
         dialog = fill_catalogue(page, 'Procedure-UCC')
-        expect(dialog.locator('.configuration-impact')).to_have_attribute('data-impact-state', 'clean', timeout=20000)  # worked out as it is filled in
+        expect(dialog.locator('.configuration-impact')).to_have_attribute('data-impact-state', 'idle')
         form_submit(dialog).click()
         expect(dialog.get_by_role('button', name='Saving…')).to_be_visible()  # saved; its refresh waits for the held one
         route, stale = held[0]

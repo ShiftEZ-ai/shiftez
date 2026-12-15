@@ -241,11 +241,11 @@ def test_known_line_effect_approves_and_activates_in_one_command_without_checkbo
     pending = propose(h, 'duties_per_week', [broad, extra], policy_id=current['id'], revision=current['revision'],
         acknowledged=[broad['id']])['record']
     use_checked_activation(h)
-    refused = h.command('approver', 'policy.activate', {'reason': 'Missing receipt cannot approve'},
-        pending['id'], pending['revision'], status=409)
-    assert refused['error']['code'] == 'RULE_CHECK_REQUIRED'
     job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',
         'rule_changes': [{'policy_id': pending['id'], 'expected_revision': pending['revision']}]}, revision=workspace['revision'])['job']
+    refused = h.command('approver', 'policy.activate', {'reason': 'Check is still queued',
+        'check_job_ids': [job['id']]}, pending['id'], pending['revision'], status=409)
+    assert refused['error']['code'] == 'RULE_CHECK_REQUIRED'
     assert process_one(h.app.state.engine)
     result = h.get('approver', '/api/jobs/' + job['id'])['job']['result']
     assert result['effect']['status'] == 'ready' and result['effect']['clears'] == 1, result['effect']

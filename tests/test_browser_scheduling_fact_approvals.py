@@ -292,7 +292,8 @@ def test_infeasible_rota_fact_approval_shows_new_mandatory_findings_before_ackno
         review = page.get_by_role('dialog', name='Review Calendar protection', exact=True)
         expect(review.get_by_text('Not checked', exact=True)).to_be_visible()
         approve = review.get_by_role('button', name='Approve', exact=True)
-        expect(approve).to_be_disabled()
+        expect(approve).to_be_enabled()
+        expect(review.get_by_label('Use completed checks for approval', exact=True)).not_to_be_visible()
         review.get_by_role('button', name='Check rota', exact=True).click()
         expect(review.get_by_text('Waiting to check', exact=True)).to_be_visible()
         job = h.get('approver', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]
@@ -332,6 +333,7 @@ def test_infeasible_rota_fact_approval_shows_new_mandatory_findings_before_ackno
         expect(summary.locator('.review-findings')).not_to_contain_text('5 Oct 2026 20:00–00:00')
         expect(summary.locator('.review-findings')).to_contain_text('6 Oct 2026 00:00–08:00')
 
+        review.get_by_label('Use completed checks for approval', exact=True).check()
         acknowledgement = review.get_by_label(
             'Activate even though some affected rotas are not checked or still have problems.', exact=True)
         expect(acknowledgement).to_be_visible()
@@ -390,7 +392,8 @@ def test_infeasible_rota_fact_approval_shows_new_mandatory_findings_before_ackno
         review.get_by_role('button', name='Refresh checks', exact=True).click()
         expect(review.get_by_text('Inputs changed — check again', exact=True)).to_be_visible()
         expect(summary).to_be_hidden()
-        expect(approve).to_be_disabled()
+        expect(approve).to_be_enabled()
+        expect(review.get_by_label('Use completed checks for approval', exact=True)).not_to_be_visible()
 
         # Recheck fresh inputs, verify acknowledgement resets for the new findings, then approve cleanly.
         review.get_by_role('button', name='Check rota', exact=True).click()
@@ -401,6 +404,7 @@ def test_infeasible_rota_fact_approval_shows_new_mandatory_findings_before_ackno
         for finding in findings:
             expected_text = FINDING_MESSAGES.get(finding['code'], finding['message'])
             expect(summary.locator('.review-findings')).to_contain_text(expected_text)
+        review.get_by_label('Use completed checks for approval', exact=True).check()
         expect(acknowledgement).to_be_visible()
         expect(acknowledgement).not_to_be_checked()
         acknowledgement.check()
@@ -518,6 +522,7 @@ def test_infeasible_rota_fact_approval_zero_saved_findings_shows_positive_compar
         expect(summary.locator('.review-findings')).to_have_count(0)
         expect(review.locator('table .review-result.ok')).to_have_count(0)
 
+        review.get_by_label('Use completed checks for approval', exact=True).check()
         acknowledgement = review.get_by_label(
             'Activate even though some affected rotas are not checked or still have problems.', exact=True)
         expect(acknowledgement).to_be_visible()
@@ -535,12 +540,14 @@ def test_infeasible_rota_fact_approval_zero_saved_findings_shows_positive_compar
                 people=[h.seed['people'][0]])
         review.get_by_role('button', name='Refresh checks', exact=True).click()
         expect(review.get_by_text('Inputs changed — check again', exact=True)).to_be_visible()
-        expect(approve).to_be_disabled()
+        expect(approve).to_be_enabled()
+        expect(review.get_by_label('Use completed checks for approval', exact=True)).not_to_be_visible()
         review.get_by_role('button', name='Check rota', exact=True).click()
         expect(review.get_by_text('Waiting to check', exact=True)).to_be_visible()
         assert process_one(h.app.state.engine)
         review.get_by_role('button', name='Refresh checks', exact=True).click()
         expect(summary).to_contain_text('No new mandatory problems were found on the saved assignments')
+        review.get_by_label('Use completed checks for approval', exact=True).check()
         expect(acknowledgement).not_to_be_checked()
         acknowledgement.check()
         with page.expect_response(lambda r: r.url.endswith('/api/commands')
@@ -627,6 +634,7 @@ def test_older_stored_unresolved_fact_check_result_preserves_unresolved_state(br
             expect(summary.locator('.review-findings')).to_have_count(0)
         expect(review).not_to_contain_text('No new mandatory problems were found on the saved assignments')
         expect(review).not_to_contain_text('No new problems from this rule')
+        review.get_by_label('Use completed checks for approval', exact=True).check()
         expect(review.get_by_label(
             'Activate even though some affected rotas are not checked or still have problems.',
             exact=True)).to_be_visible()

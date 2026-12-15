@@ -9,7 +9,7 @@ import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picke
 import {LINE_ENDING_DAYS,TERMS} from './terms.js';
 import {openPicker,withoutPickerMarks} from './picker.js';
 import {skeleton,busy,elapsed,working} from './loading.js';
-import {relationOf,lineEffect,effectRunning,waitingWord,CHECK_AGAIN,checkStoppedWords,effectWords,effectReady,effectRecheckable,relationText,broaderStrength,relaxSeed,promoteSeed,adjustmentEffect,proposalReview,checkEffect,approveAndActivate,type Relation,type Effect,type RelaxTarget,type Checked,type Adjustment,type ActiveChoices,activeChoices,forgetActiveChoices,applyAdjustment,workspaceRevision,type Review} from './rule_check_api.js';
+import {relationOf,lineEffect,effectRunning,waitingWord,CHECK_AGAIN,USE_CHECKS,proposalProtection,effectWords,effectRecheckable,relationText,broaderStrength,relaxSeed,promoteSeed,adjustmentEffect,proposalReview,checkEffect,approveAndActivate,type Relation,type Effect,type RelaxTarget,type Checked,type Adjustment,type ActiveChoices,activeChoices,forgetActiveChoices,applyAdjustment,workspaceRevision,type Review} from './rule_check_api.js';
 import {setRuleDraftCheck,ruleProposing,ruleKey,redrawWhenSettled,lineSelection,type BulkAction} from './bulk.js';
 import {openChange,runBulk} from './bulk_change.js';
 import {get,background,command,request,readAfresh,keptRead,keptAnswers,forgetRead,forgetInflight,newest,sessionChanged,sessionKey,onSessionReset,ApiError,readOutcome,type KeptReadOptions,type ReadOutcome,type Undone} from './api.js';
@@ -2234,15 +2234,15 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
   const canApprove=ctx.permits(CAPABILITY.APPROVER)&&mayDecide(ctx.me,'rule.activate',mine),canCheck=ctx.permits(CAPABILITY.APPROVER,CAPABILITY.COORDINATOR);
   // Checks started here, with when: shown as checking at once, before the server has queued them.
   const started=new Map<string,string>();
-  // maintenance: the panel opens at once and its effect review (a server read that can be slow) loads into it, with the shared
-  // long wait and Retry: Decline needs no review and is ready at once; Approve waits for the review it decides on.
+  // Draft results load independently of the safety check for self-approval.
   // The drafts' effect checks this panel queues: at most CHECKS_AT_ONCE at a time (the server runs them one by one), and
   // none once it is closed; a coordinator's close also cancels the ones it queued (approvers may not cancel jobs).
+  const safety=new AbortController();
   const life={closed:false,jobs:new Set<string>()},mayStop=ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.OPERATOR);
   let stopReviewPoll=()=>{};
   dockPanel({key:'rule-proposal',className:'rc-line-panel',title,width:560,
     sub:[p.created_by_name||(mine?'You':'Another person'),when].filter(Boolean).join(' · '),
-    onClose:()=>{life.closed=true;stopReviewPoll();
+    onClose:()=>{life.closed=true;safety.abort();stopReviewPoll();
       if(mayStop&&life.jobs.size)void command('bulk.apply',{item_kind:'job.cancel',reason:'Closed the rule review before its checks finished',
         items:[...life.jobs].map(id=>({target_id:id}))}).catch(()=>undefined);},
     build:d=>{
@@ -2257,29 +2257,25 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
         return box;}));
       drawSays({});
       const list=el('ul',{class:'rc-lp-list rc-effect'});
-      const waitsWhy='Waits until the effect of this change is known',approveWhy=el('small',{class:'why-unavailable'});
+      const approveWhy=el('small',{class:'why-unavailable'});
       const protection=note(TERMS.reducesSafetyProtection,'warning');
       protection.id='rc-safety-protection-'+String(p.id);protection.hidden=true;
       const selfApproval=canApprove&&mine?badge('Self-approved','warn'):null;
       const approve=button('Approve and activate',async()=>{
-        // A press before the effect is known (still loading, or its read failed) says why, never nothing.
-        if(!review){notify(waitsWhy,'info');return;}const ack=review.requires_acknowledgement&&understood.input.checked;
+        const ack=bind.input.checked&&review?.requires_acknowledgement&&understood.input.checked;
         // Your own change under a self-approval permission needs your reason and is marked Self-approved (§3): the one
         // Reason of this panel, asked once beside the decision (it also answers an incomplete check), sent as given.
-        const done=busy(approve);try{await approveAndActivate(String(p.id),Number(p.revision),mine||ack?why.input.value.trim():null,rows,!!ack);}finally{await done();}
+        await approveAndActivate(String(p.id),Number(p.revision),mine||ack?why.input.value.trim():null,bind.input.checked?rows:[],!!ack);
         d.close();notify(`${e.name}: ${on?'the change is active.':'the rule is off.'}`);await refresh();},'primary');approve.prepend(icon('check'));
       let review:Review|null=null,rows:Effect[]=[];
+      const bind=check(USE_CHECKS);
+      bind.input.addEventListener('change',()=>{understood.input.checked=false;paint();});
       const incompleteLabel='Approve without a complete check of these drafts';
       const understood=check(incompleteLabel),why=area('Reason','',2);why.input.maxLength=500;
       const ackLabel=understood.wrap.querySelector('.check-text>span')!;
-      const acknowledgement=el('div',{class:'rc-ack'},understood.wrap,why.wrap);
+      const acknowledgement=el('div',{class:'rc-ack'},bind.wrap,understood.wrap,why.wrap);
       for(const x of [understood.input,why.input])x.addEventListener(x===why.input?'input':'change',()=>paint());
-      // A check still under way (running, or started here and not picked up yet) shows its elapsed time, never the
-      // acknowledgement, which is offered once the checks stop and the approver can decide.
       const checking=()=>rows.some(effectRunning)||rows.some(x=>x.status==='not_checked'&&started.has(x.workspace_id));
-      // SW3-B-19: Check / Check again starts the drafts' checks on request (a refused start is said, never left as a check
-      // that never ends); Stop cancels a check that hangs (job.cancel: coordinators). Approving without a complete check
-      // is offered once no check runs, with a reason, as the server requires (rule_effects can_decide).
       let startError='',pollError:unknown=null,timer=0;
       const reviewSession=sessionKey();
       const offReviewReset=onSessionReset(()=>{window.clearTimeout(timer);timer=0;});
@@ -2292,24 +2288,24 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
           await checkEffect(String(p.id),Number(p.revision),one).then(r=>{const id=(r as Row|undefined)?.job?.id;if(id)life.jobs.add(String(id));},
             err=>{started.delete(one.workspace_id);if(!sessionChanged(err))startError='Some drafts couldn’t start their check.';});}};
         await Promise.all(Array.from({length:Math.min(CHECKS_AT_ONCE,queue.length)},worker));
-        for(const x of queue)started.delete(x.workspace_id);};  // closed before they were started
+        started.clear();};
       // Review answers apply in the order they were asked: an older read (a poll armed before Stop or Check again) never
       // overwrites a newer one, nor ends the polling with its out-of-date state.
       const reviewed=newest(()=>proposalReview(String(p.id)));
       const reread=async()=>{const r=await reviewed();if(!r||reviewSession!==sessionKey()||!d.body.isConnected)return;pollError='';review=r;rows=r.effect||[];drawSays(r.relations||{});paint();};
-      const recheck=button('Check',async()=>{understood.input.checked=false;const done=busy(recheck);try{await start(rows.filter(x=>!effectRunning(x)&&effectRecheckable(x)));await reread();void load();}
+      const recheck=button('Check',async()=>{bind.input.checked=false;understood.input.checked=false;const done=busy(recheck);try{await start(rows.filter(x=>!effectRunning(x)&&effectRecheckable(x)));await reread();void load();}
         catch(err){reportError(err);}finally{await done();}},'secondary small');
       const stop=mayStop?button('Stop',async()=>{const done=busy(stop!);
         try{await command('bulk.apply',{item_kind:'job.cancel',reason:'Stopped the rule check',
           items:rows.filter(effectRunning).filter(x=>x.job_id).map(x=>({target_id:String(x.job_id)}))});await reread();void load();}
         catch(err){reportError(err);}finally{await done();}},'secondary small'):null;
       const needsFirstCheck=(x:Effect)=>x.status==='not_checked'&&effectRecheckable(x)&&!started.has(x.workspace_id);
-      let paintedEffects='';
-      const paint=()=>{if(!review){disabledWhy(approve,waitsWhy,[],approveWhy);recheck.hidden=true;if(stop)stop.hidden=true;return;}
+      let paintedEffects='',protectionPending=canApprove&&mine,protectionFailed=false,weakens=false;
+      const paint=()=>{
         const effects=rows.map(x=>x.status==='not_checked'&&started.has(x.workspace_id)?{...x,status:'queued',started_at:started.get(x.workspace_id)}:x);
         // Keep the evidence open when only the acknowledgement controls repaint.
-        const effectKey=JSON.stringify([effects,review.summary]);
-        if(effectKey!==paintedEffects){list.replaceChildren(...effectRows(effects,review.summary||undefined));paintedEffects=effectKey;}
+        const effectKey=JSON.stringify([effects,review?.summary]);
+        if(effectKey!==paintedEffects){list.replaceChildren(...effectRows(effects,review?.summary||undefined));paintedEffects=effectKey;}
         const fresh=rows.some(needsFirstCheck);
         recheck.textContent=fresh?'Check':CHECK_AGAIN;recheck.hidden=!canCheck||checking()||!rows.some(effectRecheckable);
         if(stop)stop.hidden=!rows.some(effectRunning);
@@ -2317,13 +2313,15 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
           // maintenance: a review read that fails is said, with Retry, and polling goes on (it used to stop for good while the
           // elapsed time kept counting: the sweep's "Checking · 12:51").
           ...(pollError?[unavailableNote('the effect of this change',pollError,{retry:()=>{window.clearTimeout(timer);void poll();},what:'effect check',stale:true,compact:true})]:[]));
-        const ask=!!review.requires_acknowledgement&&review.can_decide!==false&&!checking();understood.wrap.hidden=!ask;acknowledgement.hidden=!(ask||mine);
+        bind.wrap.hidden=!rows.length||checking()||rows.some(x=>!x.job_id||!['ready','unresolved'].includes(x.status||''));
+        if(bind.wrap.hidden)bind.input.checked=false;
+        const ask=bind.input.checked&&!!review?.requires_acknowledgement&&review.can_decide!==false;
+        understood.wrap.hidden=!ask;acknowledgement.hidden=bind.wrap.hidden&&!mine;
         ackLabel.textContent=rows.some(x=>x.new_or_worse_count)?(rows.some(x=>x.status!=='ready')?
           'Approve despite added or worsened problems and incomplete checks':'Approve despite the added or worsened problems'):incompleteLabel;
-        why.wrap.hidden=!(mine||understood.input.checked);why.input.required=mine||ask&&understood.input.checked;
-        const decidable=review.can_decide??effectReady(rows);
-        protection.hidden=!review.weakens_safety;
-        const needsReviewer=mine&&!!review.weakens_safety;
+        why.wrap.hidden=!(mine||ask&&understood.input.checked);why.input.required=mine||ask&&understood.input.checked;
+        protection.hidden=!(weakens||review?.weakens_safety);
+        const needsReviewer=mine&&!protection.hidden;
         if(selfApproval)selfApproval.hidden=needsReviewer;
         const descriptions=(approve.getAttribute('aria-describedby')||'').split(' ').filter(id=>id&&id!==protection.id);
         if(!protection.hidden)descriptions.push(protection.id);
@@ -2332,11 +2330,12 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
         const blocker=rows.find(x=>x.activation_blocker);
         const blockedWhy=blocker?.activation_blocker==='RULE_CHECK_UNRESOLVED'?'A safety rule needs a complete check of every draft'
           :blocker&&effectWords(blocker)?.text;
-        disabledWhy(approve,needsReviewer?'Ask a different approver to activate this proposal':checking()?waitsWhy:!decidable?(blockedWhy||`${checkStoppedWords()} ${CHECK_AGAIN}.`)
+        if(!approve.hasAttribute('aria-busy'))disabledWhy(approve,needsReviewer?'Ask a different approver to activate this proposal'
+          :protectionPending?'Checking safety protection…':protectionFailed?'Could not check safety protection.'
+          :bind.input.checked&&review?.can_decide===false?(blockedWhy||'These checks cannot be used for approval.')
           :ask&&!understood.input.checked?'Tick the box above first':(mine||ask)&&why.input.value.trim().length<3?'Give a reason (3 characters or more)':'',[],approveWhy);};
-      // An effect not checked yet is checked now (each overlapping draft once), then read again until every one is known.
-      const load=async()=>{if(!d.body.isConnected||reviewSession!==sessionKey()){offReviewReset();return;}
-        if(canCheck)await start(rows.filter(needsFirstCheck));paint();
+      const load=()=>{if(!d.body.isConnected||reviewSession!==sessionKey()){offReviewReset();return;}
+        paint();
         window.clearTimeout(timer);if(reviewSession===sessionKey()&&d.body.isConnected&&(checking()||pollError))timer=window.setTimeout(()=>void poll(),3000);};
       const poll=()=>readOutcome(()=>reviewed(),r=>!r||!(r.effect?.length),review??undefined).then(outcome=>{
         if(reviewSession!==sessionKey()||!d.body.isConnected){offReviewReset();return;}
@@ -2349,34 +2348,37 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
       // The review: the shared skeleton while it is read ("Still loading · 0:18" past 15 s), then the effect; a failed
       // read says so in words with Retry (its error goes to Report this problem, never shown raw).
       const effect=el('div',{class:'rc-effect-box',id:'rc-effect-'+String(p.id)});let asked=0;
-      // Approve waits for the review it decides on: the shared busy state at once, described by the effect area (its long
-      // wait), and disabled with that reason until the review answers.
-      approve.setAttribute('aria-describedby',effect.id);approve.dataset.tip=waitsWhy;
-      // A Retry retires only the ask: hold the first busy state until the current answer or error releases it.
-      let waiting:(()=>Promise<void>)|null=null,settling=false;
-      // Held, not disabled: a press while it waits reaches the button and says why (aria-disabled keeps it out of use).
-      const hold=()=>{if(waiting)return;waiting=busy(approve,'Checking the effect…');approve.disabled=false;approve.setAttribute('aria-disabled','true');};
-      const release=async()=>{retireRetry();const done=waiting;waiting=null;await done?.();approve.removeAttribute('aria-disabled');};
-      const again=()=>{if(!settling)ask();};
-      // The current answer retires the live Retry before the release; focus inside it stays in the effect area (WCAG 2.4.3).
-      const retireRetry=()=>{settling=true;const held=effect.contains(document.activeElement);effect.replaceChildren(skeleton('lines','Checking the effect…'));
-        if(held){effect.tabIndex=-1;effect.focus({preventScroll:true});}};
-      const ask=()=>{const mine=++asked;effect.replaceChildren(skeleton('lines','Checking the effect…',{retry:again}));
-        void readOutcome(()=>proposalReview(String(p.id)),r=>!(r.effect?.length)).then(async outcome=>{
-          if(mine!==asked)return;await release();if(mine!==asked||!d.body.isConnected)return;
-          if(outcome.status==='unavailable'){approve.setAttribute('aria-disabled','true');
-            effect.replaceChildren(unavailableNote('the effect of this change',outcome.error,{retry:first,what:'effect check'}));return;}
-          const r=outcome.data;review=r;rows=r.effect||[];drawSays(r.relations||{});
-          effect.replaceChildren(list,failure,el('div',{class:'actions'},recheck,stop||''),canApprove?acknowledgement:'');
-          approve.removeAttribute('aria-describedby');delete approve.dataset.tip;paint();void load();
-        }).catch(async err=>{if(mine!==asked)return;await release();if(sessionChanged(err)){if(d.body.isConnected)d.close();return;}throw err;});};
-      const first=()=>{settling=false;hold();ask();};
+      const retryProtection=button('Retry safety check',()=>checkProtection(),'secondary small');
+      retryProtection.hidden=true;
+      const checkProtection=async()=>{
+        protectionPending=true;protectionFailed=false;retryProtection.hidden=true;paint();
+        try{weakens=(await proposalProtection(String(p.id),[],safety.signal)).weakens_safety;}
+        catch(error){if(life.closed||sessionChanged(error))return;protectionFailed=true;retryProtection.hidden=false;}
+        finally{protectionPending=false;if(!life.closed)paint();}
+      };
+      const ask=()=>{
+        const id=++asked,focused=effect.contains(document.activeElement);
+        effect.replaceChildren(skeleton('lines','Checking the effect…',{retry:()=>{if(id===asked)ask();}}));
+        if(focused){effect.tabIndex=-1;effect.focus({preventScroll:true});}
+        void readOutcome(()=>proposalReview(String(p.id)),r=>!(r.effect?.length)).then(outcome=>{
+          if(id!==asked||!d.body.isConnected||reviewSession!==sessionKey())return;
+          asked++;
+          const held=effect.contains(document.activeElement);
+          if(outcome.status==='unavailable'){
+            effect.replaceChildren(unavailableNote('the effect of this change',outcome.error,{retry:ask,what:'effect check'}));
+          }else{
+            review=outcome.data;rows=review.effect||[];drawSays(review.relations||{});
+            effect.replaceChildren(list,failure,el('div',{class:'actions'},recheck,stop||''));load();
+          }
+          if(held){effect.tabIndex=-1;effect.focus({preventScroll:true});}
+        }).catch(err=>{if(sessionChanged(err)){if(d.body.isConnected)d.close();return;}throw err;});
+      };
       d.body.classList.add('rc-lp-body');
-      d.body.append(says,protection,...(p.source?[section('Reason',el('p',{class:'rc-quote'},String(p.source)))]:[]),
-        section(el('span',{},'Effect',effectHelp(one?.line||now[0]||{} as RuleLine)),effect),
+      d.body.append(says,protection,retryProtection,...(p.source?[section('Reason',el('p',{class:'rc-quote'},String(p.source)))]:[]),
+        section(el('span',{},'Effect',effectHelp(one?.line||now[0]||{} as RuleLine)),effect),canApprove?acknowledgement:'',
         // Using a self-approval permission is said before deciding, as it is recorded.
         el('footer',{class:'rc-lp-foot rc-decide-foot'},decline||'',el('span',{class:'grow'}),selfApproval||'',canApprove?approveWhy:'',canApprove?approve:''));
-      paint();first();
+      paint();if(protectionPending)void checkProtection();ask();
     }});
   const o2=(id:string)=>{location.hash=`#rules/${e.id}/${id}`;};
 }

@@ -200,6 +200,9 @@ def test_review_rechecks_safety_when_older_copies_are_selected(browser, live_ser
 
     try:
         page.route(f"**/api/policies/{new['id']}/review", hold_first_preview)
+        # Keep both retries on screen together, independent of when the rota list would normally finish.
+        page.route('**/api/workspaces?limit=100&current_only=true',
+                   lambda route: route.fulfill(status=503, body='Service unavailable'), times=1)
         navigate(page, 'rules')
         row = page.locator(f'.rule-item[data-rule-ids~="{new["id"]}"]')
         row.get_by_role('button', name=re.compile(r'^Review(?: 1)?$')).click()
@@ -210,6 +213,8 @@ def test_review_rechecks_safety_when_older_copies_are_selected(browser, live_ser
         pending = review.get_by_text('Selected safety rules stay active pending retirement approval.', exact=True)
         expect(replacement).to_be_checked()
         wait_held(page, held)
+        rota_retry = review.get_by_role('button', name='Retry rota list', exact=True)
+        expect(rota_retry).to_be_visible()
         expect(activate).to_be_disabled()
         retry = review.get_by_role('button', name='Retry', exact=True)
         expect(retry).to_have_count(0)
@@ -219,6 +224,7 @@ def test_review_rechecks_safety_when_older_copies_are_selected(browser, live_ser
         expect(activate).to_be_enabled()
         retry.click()
         expect(review.get_by_text(warning, exact=True)).to_be_visible()
+        expect(rota_retry).to_be_visible()
         expect(pending).to_be_visible()
         expect(activate).to_have_accessible_description(warning)
         replacement.uncheck()

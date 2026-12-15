@@ -798,7 +798,7 @@ function recordedChange(ctx:Context,rows:Row[],table:string):BulkAction[]{
 }
 /** Approve or decline several atomically with one reason and one Undo (request.decide_many); each has its own audit event. */
 function bulkDecide(ctx:Context,rows:Row[]):BulkAction[]{
-  // A fact is approved after its own feasibility review, so it is decided one at a time.
+  // Each fact has its own decision and optional draft checks.
   const open=rows.filter(r=>r.source!=='scheduling_fact'&&decidable(r));if(!open.length)return [];
   return ([true,false] as const).map(approve=>({label:`${approve?'Approve':'Decline'} ${open.length}`,icon:approve?'check' as const:'close' as const,danger:!approve,
     run:(_:string[],done:()=>void)=>{

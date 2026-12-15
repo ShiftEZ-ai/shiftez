@@ -5,7 +5,7 @@ import {request,command,ApiError} from './api.js';
 import type {Command} from './generated.js';
 import type {Context} from './forms.js';
 import type {Row} from './types.js';
-import {findingNumbers} from './findings.js';
+import {findingNumbers,mandatoryFindingsRemain} from './findings.js';
 import {missingSetup} from './setup_guide.js';
 
 // ponytail: the engine's overlap finding ends with the rota's next step (validation.py TIME_OVERLAP), matched as text;
@@ -21,6 +21,15 @@ export function previewFindings(ctx:Context,findings:Row[],shiftIds:string[],exc
   // Both shown under their own heading: the checks on the sessions changed first, then the rest of the rota's.
   return el('div',{},relevant.length?el('section',{class:'preview-findings'},el('h4',{},`Checks for changed sessions · ${relevant.length}`),rows(relevant)):null,
     other.length?el('section',{class:'preview-findings'},el('h4',{},`Other rota checks · ${other.length}`),rows(other)):null);
+}
+
+/** Preview summary banner for single-session (`prompt=true`) and bulk (`prompt=false`) draft changes. */
+export function draftImpactSummary(counts:{added:number;removed:number;changed:number},errorCount:number,prompt=true):string{
+  const changes=`${counts.added} added, ${counts.removed} removed, ${counts.changed} changed`;
+  const remaining=mandatoryFindingsRemain(errorCount);
+  return prompt
+    ?`Not saved yet: review what this changes, then Save. ${changes}; ${remaining}.`
+    :`Not saved yet. ${changes}. ${remaining}.`;
 }
 
 /** The server executes the same mutation inside a rolled-back savepoint.
@@ -65,7 +74,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:()=>Command|Pr
       captured=body;fingerprint=result.source_fingerprint;
       form.dispatchEvent(new Event('impact-calculated'));
       // A preview is neutral (never success green): nothing is saved until Save.
-      output.replaceChildren(note(`Not saved yet: review what this changes, then Save. ${result.impact.counts.added} added, ${result.impact.counts.removed} removed, ${result.impact.counts.changed} changed; ${result.validation.error_count} mandatory findings remain.`,result.validation.valid?'info':'warning'),
+      output.replaceChildren(note(draftImpactSummary(result.impact.counts,result.validation.error_count),result.validation.valid?'info':'warning'),
         table(['Change','Before','After','Changed fields'],result.impact.changes.map((r:Row)=>[r.kind,describe(r.before),describe(r.after),r.fields.join(', ')||'Whole session'])));
       if(result.validation.findings.length)output.append(previewFindings(ctx,result.validation.findings,result.impact.changes.flatMap((r:Row)=>[r.before_id,r.after_id].filter(Boolean))));
     }catch(error){

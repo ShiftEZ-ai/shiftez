@@ -1,5 +1,8 @@
 import {el,plural,badge,spanLabel,formatTime,departmentTimeZone,weekdayNames} from './dom.js';
 
+/** Format a remaining mandatory finding count with singular/plural noun and verb agreement. */
+export const mandatoryFindingsRemain=(count:number)=>`${plural(count,'mandatory finding')} ${count===1?'remains':'remain'}`;
+
 /** Current operational warnings include leave, recorded absence and unavailable rotations; not all are approvals. */
 export const publishedAbsenceLabel=(count:number,own=false)=>own
   ?count===1?'Your duty overlaps unavailability':'Your duties overlap unavailability'

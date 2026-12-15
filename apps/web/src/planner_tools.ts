@@ -3,7 +3,7 @@ import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get,command,request} from './api.js';
 import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,staffingTally,staffingWords,type PlanRange} from './planner_logic.js';
-import {draftImpact,previewFindings} from './draft_impact.js';
+import {draftImpact,draftImpactSummary,previewFindings} from './draft_impact.js';
 import {shiftForm,type Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {Command,PlannerViewDefinition} from './generated.js';
@@ -131,7 +131,7 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
 export function bulkImpactDialog(ctx:Context,data:WorkspaceData,ids:string[],action:string,after:()=>void){
   const unique=[...new Set(ids)];
   const title=action==='cancel'?'Close sessions':action==='release_unavailable'?'Prepare automatic cover':'Preview '+action.replaceAll('_',' ');
-  const description=action==='release_unavailable'?'Remove only assignments affected by recorded absence or an external rotation. Sessions remain open; other fixed assignments stay protected. Then run auto-schedule to find eligible cover.':action==='cancel'?'Closed sessions stay visible with your reason and do not count as worked or filled duties. Do not include private leave details.':`Review the complete impact on ${unique.length} selected sessions before saving. This is a draft change, never publication.`;
+  const description=action==='release_unavailable'?'Remove only assignments affected by recorded absence or an external rotation. Sessions remain open; other fixed assignments stay protected. Then run auto-schedule to find eligible cover.':action==='cancel'?'Closed sessions stay visible with your reason and do not count as worked or filled duties. Do not include private leave details.':`Review the complete impact on ${plural(unique.length,'selected session')} before saving. This is a draft change, never publication.`;
   formDialog(title,description,form=>{
     const reason=area(action==='cancel'?'Closure reason':'Change reason','',3);reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
     const result=el('div',{class:'span-2','aria-live':'polite'});let preview:Row|null=null,previewBody='';
@@ -143,7 +143,7 @@ export function bulkImpactDialog(ctx:Context,data:WorkspaceData,ids:string[],act
       try{
         const value=await request<Row>('/api/planner/preview',{method:'POST',body:JSON.stringify({kind:'shift.action',payload:JSON.parse(body),expected_revision:data.workspace.revision})});
         preview=value;previewBody=body;
-        result.replaceChildren(note(`Not saved yet. ${value.impact.counts.added} added, ${value.impact.counts.removed} removed, ${value.impact.counts.changed} changed. ${value.validation.error_count} mandatory findings remain.`,value.validation.valid?'info':'warning'),impactTable(ctx,value.impact.changes));
+        result.replaceChildren(note(draftImpactSummary(value.impact.counts,value.validation.error_count,false),value.validation.valid?'info':'warning'),impactTable(ctx,value.impact.changes));
         if(value.validation.findings.length)result.append(previewFindings(ctx,value.validation.findings,unique));
       }catch(error){result.replaceChildren(note((error as Error).message,'error',error));throw error;}
     },'secondary');

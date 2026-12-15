@@ -809,7 +809,7 @@ details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px
 .person-cell>div:first-child{display:flex;align-items:center;gap:var(--space-2);min-width:0}.person-cell>div:first-child>strong{min-width:0}
 .code-chip{font-family:var(--mono);font-size:var(--text-2xs);font-weight:600;padding:var(--space-px) var(--space-1-5);border-radius:calc((var(--radius-xs) + var(--radius-sm)) / 2);background:var(--indigo-bg);color:var(--indigo-ink)}
 .wk-code{justify-self:start;align-self:flex-start;width:fit-content}  /* SW3-A-27: as wide as its code, never a bar */
-.tag-row{display:flex;flex-wrap:wrap;gap:var(--space-1)}
+.tag-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1)}
 .tag-chip{display:inline-flex;align-items:center;font-size:var(--text-2xs);font-weight:600;padding:var(--space-px) calc(var(--space-2) - var(--space-px));border-radius:calc((var(--radius-xs) + var(--radius-sm)) / 2);background:var(--violet-bg);color:var(--violet-ink);white-space:nowrap}
 :is(.role-chip,.tag-chip):has(>.chip-text){max-width:100%;min-width:0}
 .chip-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

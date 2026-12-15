@@ -18,7 +18,7 @@ jobs:
       vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
       && (!inputs.browser_sweep || github.run_attempt == 1)
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    timeout-minutes: 3
     env:
       # Run as: bash -c "$CI_RETRY_INSTALL" retry_install LABEL COMMAND [ARGUMENT...]
       # Up to 3 attempts, 5 s then 10 s apart, only after a transient network failure (reset, refused, timeout, DNS,
@@ -610,7 +610,7 @@ jobs:
     runs-on: ubuntu-24.04
     container:
       image: ghcr.io/shiftez-ai/shiftez-clinical-public@sha256:8e82a30dbe8f5a95f6f35731ddc1cccbf7facc15321e977718601f979cbbe497
-    timeout-minutes: 2
+    timeout-minutes: 3
     defaults:
       run:
         shell: bash
@@ -897,7 +897,7 @@ jobs:
     runs-on: ubuntu-24.04
     container:
       image: ghcr.io/shiftez-ai/shiftez-clinical-public@sha256:8e82a30dbe8f5a95f6f35731ddc1cccbf7facc15321e977718601f979cbbe497
-    timeout-minutes: ${{ inputs.browser_sweep && 5 || 10 }}
+    timeout-minutes: ${{ inputs.browser_sweep && 5 || 6 }}
     defaults:
       run:
         shell: bash
@@ -1017,7 +1017,7 @@ jobs:
       contents: read
       actions: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     continue-on-error: true
     defaults:
       run:

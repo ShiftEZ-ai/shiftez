@@ -2751,7 +2751,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .toast-action{background:none;border:0;min-height:28px;padding:var(--space-1) var(--space-2-5);margin-left:auto;font:600 var(--text-sm) var(--font);color:inherit;text-decoration:underline;cursor:pointer;border-radius:var(--r-sm)}
 .toast-action:hover{background:var(--toast-action-hover)}
 .health-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:var(--space-2-5)}
-.health-list li{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-2-5)}
+.health-list li{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2-5)}
 .health-list small{display:block;margin-top:var(--space-0-5);line-height:1.4}
 .health-list li>:last-child:not(:first-child){flex:none;white-space:nowrap}  /* the fix or "An admin fixes this" stays one line */
 /* Planner top bar: room for the health pills and Resolve */

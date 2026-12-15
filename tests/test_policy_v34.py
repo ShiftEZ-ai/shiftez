@@ -850,11 +850,10 @@ class ImporterV34Tests(unittest.TestCase):
                     setup['run'].splitlines(),
                 )
             if name == 'ci.yml':
-                # A label added by a person must not start a new run and cancel the running one, and marking a
-                # draft ready must not run the same head again (drafts already run CI on opened and synchronize).
-                # Edits must recheck the pull request body.
+                # Recheck the body on edits and refresh the gate when labels change.
+                # Drafts already run CI on open and synchronize, so marking them ready needs no extra run.
                 self.assertEqual(doc['on']['pull_request']['types'],
-                                 ['opened', 'synchronize', 'reopened', 'edited'])
+                                 ['opened', 'synchronize', 'reopened', 'edited', 'labeled', 'unlabeled'])
                 self.assertNotIn('needs', jobs['checks'])
                 self.assertNotIn('needs', jobs['fast-static'])
                 plan = next(step for step in jobs['checks']['steps'] if step.get('id') == 'plan')

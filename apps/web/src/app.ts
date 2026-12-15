@@ -9110,9 +9110,11 @@ function subscriptionPanel(visit:FeedVisit){
       :shown?.recovered?'Your previous link cannot be shown again. Choose ⋯ › New link to replace it.'
       :state.last_used_at?`Fetched by a calendar app · last ${formatDate(state.last_used_at,zone())} ${formatTime(state.last_used_at,zone())}.`
       :'Ready to add · No calendar request yet.';
+    const replaceHint=state.active&&!url&&!shown?.late&&!shown?.recovered;
     replace(el('div',{class:'panel-row'},el('div',{},el('h2',{class:'panel-title'},'Calendar subscription'),
       ...(url?[el('small',{class:'muted'},'Shown once. Your calendar app fetches updates on its own schedule (minutes to a day).'),el('br')]:[]),
-      el('small',{class:'muted'},status)),
+      el('small',{class:'muted'},status),
+      ...(replaceHint?[el('br'),el('small',{class:'muted'},'The link is shown once. Choosing ⋯ › New link replaces the current link and stops it working.')]:[])),
       el('span',{class:'grow'}),...(link?[]:[subscribe||'',more||''])),
       apps||'',link?el('div',{class:'subscription-link'},link,copy!,more!):'',detail||'');
   };

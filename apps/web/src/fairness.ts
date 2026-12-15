@@ -468,6 +468,8 @@ export async function drill(params:Record<string,string|string[]|null|undefined>
   }});
 }
 
+/** Shared Insights tab stack (Fairness and Workload): places the collection toolbar outside cards with one vertical rhythm. */
+export const insightsStack=(...children:Child[])=>el('div',{class:'fx-page'},...children);
 /** The one "nothing published" of Insights (Fairness, Workload, Exports; I-02): the next step for those who plan. */
 export const nothingPublished=(action:Node|null=null)=>empty('Nothing published yet','Appears once a rota is published.',action,'chart');
 /** Concise one-sentence empty states with a next step for Workload and Exports. */
@@ -556,7 +558,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     bar?.sync();
   }).catch(e=>{if(!sessionChanged(e))throw e;});};
 
-  const root=el('div',{class:'fx-page'});
+  const root=insightsStack();
   // The collection toolbar (redrawn with the page); the Distribution list repaints on Sort without a reload.
   let bar:ReturnType<typeof collectionToolbar>|null=null,repaint=()=>{},paintScope=()=>{},findQueued=false,invalidDates=false;
   const activeFilters=()=>(view.who?.conditions?.length||0)+WORK.filter(k=>view[k].length).length;

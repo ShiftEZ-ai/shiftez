@@ -1,4 +1,4 @@
-import {TERMS} from './terms.js';
+import {TERMS,UNLINKED_STAFF} from './terms.js';
 import {adoptPicker,closeOrphanPicker,enhanceSelects,openPicker,LONG_LIST} from './picker.js';
 import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
@@ -829,6 +829,9 @@ export const phoneQuery={
  *  Here, not in table_view.ts, so print_presets.ts reads it without importing the lists (an import cycle). */
 export const ownDefault=(d:TableViewDefaults)=>phoneQuery.matches?{screen:'phone' as const,set:d.phone_set,id:d.phone_view_id}:{screen:'desktop' as const,set:d.personal_set,id:d.personal_view_id};
 export const empty = (title: string, description: string, action?: Node|null, glyph: IconName = 'plus') => el('div', {class:'empty-state'}, el('span',{class:'empty-icon','aria-hidden':'true'},icon(glyph)), el('div',{class:'empty-text'},el('h2',{},title),description?el('p',{},description):null),action);
+/** Shared not-linked empty state for Home, Schedule and Requests (D-010/D-049): one card wrapper around the shared
+ *  empty-state body so an unlinked staff sign-in sees identical structure and guidance everywhere. */
+export const unlinkedEmpty = (cls = '') => el('section', {class:'panel unlinked-empty'+(cls?' '+cls:'')}, empty(UNLINKED_STAFF.title, UNLINKED_STAFF.text, null, 'lock'));
 /** "Best on a desktop" for a page made for a computer, on a phone: one line naming the page, then
  *  the page's way on (Back to Home, Continue anyway) when it has one. The only builder of this notice. */
 export const desktopNotice=(page:string,actions?:Node|null)=>el('section',{class:'desktop-only','aria-labelledby':'desktop-only-title'},

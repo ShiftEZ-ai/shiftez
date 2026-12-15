@@ -11,7 +11,7 @@ import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
-import {FOCUS_CONTROLS,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton} from './dom.js';
+import {FOCUS_CONTROLS,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -109,7 +109,7 @@ import {segmented} from './dom.js';  // the one segmented choice (UX › control
 import {autoSameSessions} from './scoreCheckApi.js';
 import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
 import {scorePill,scoreWhy,shownScore,scoreDelta} from './score.js';
-import {fairnessPage,resetFairness,restoreFairnessViews,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,EXPORTS_UNLINKED_LINE,exportDownloadRow,personalCalendarExportRow} from './fairness.js';
+import {fairnessPage,resetFairness,restoreFairnessViews,insightsStack,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,EXPORTS_UNLINKED_LINE,exportDownloadRow,personalCalendarExportRow} from './fairness.js';
 import {wishesPanel,wishTypeSettingsFields,wishKindLabel} from './wishes.js';
 import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
@@ -128,7 +128,7 @@ import {planningOf,groupRow,type PlanningContext,type GroupState} from './groups
 import {DRAFT_GROUPS,draftGroup,draftGlyph,draftHint,editableDraft,sandboxPill,rotaFor,newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel} from './drafts.js';
 import {lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,restoreRota} from './rota_lifecycle.js';
 import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,aboutOf,effectOf,createLabel,addressOf,kindAt,isSettings,configSectionShape,isPhoneConfigKind,configurationFitsPhone} from './config_kinds.js';
-import {TERMS,PARTICIPATION,onlyRotaCoordinator,unlinkedStaff} from './terms.js';
+import {TERMS,PARTICIPATION,onlyRotaCoordinator,unlinkedCollectionBlocked} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {tagsPage,tagEditor,tagLabel,tagRefs,tagsFor} from './tags.js';
 import {PAGE_TABS,parseRoute,routeHash,routeRefusal,routeSeen,rememberAddress,ruleNotice,withoutPrototype,writeAddress} from './routes.js';
@@ -3323,6 +3323,38 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // A phone shows published duties; the planner opens on a desktop except for supported review steps.
   const plannerRole=permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
   const planner=plannerRole&&(!phoneLite()||phoneDraftOpen()),zoneNow=zone(),today=departmentToday(),ws=me!.organisation.week_start;
+  // D-010/D-049: an unlinked staff sign-in without team schedule access cannot read or browse duties, so show the
+  // shared not-linked empty state without the collection toolbar.
+  if(unlinkedCollectionBlocked(me!)){
+    if(workspaceId){if(!phoneLite())notify('That rota is not available. Showing the published schedule.','warning');workspaceId='';}
+    plannerRota=null;dragWorkspace=null;lastScheduleLayer=null;exportRota=null;exportSessions=[];exportVisibleSessions=[];
+    scheduleSettings=null;scheduleSync=null;drawFailure=null;
+    exportServerState={rota:null,unavailableReason:'Your account is not linked to a staff record.'};
+    const day=planDay||today,period=periodNow(day,ws);
+    scheduleExport=()=>({leavePartial:false,current_input_revision:0,current_availability_revision:0,title:'Schedule',
+      period:periodLabel(rangeNow(),period),department:me!.department.name,status:'Published',draft:false,by:me!.display_name,
+      filters:[],view:document.getElementById('schedule-view')!,data:undefined});
+    const list=publishedTools((label,glyph,run)=>menuItem(label,glyph,run));
+    let tools:HTMLButtonElement|null=null;
+    if(list.length){
+      const entries=(close:()=>void):DomMenuEntry[]=>publishedTools((label,glyph,run)=>menuItem(label,glyph,()=>{close();return run();}));
+      tools=opens(iconButton('Schedule tools','dots',()=>menu(tools!,'Schedule tools',entries,{placement:'below-end',cls:'sched-tools',keep:'.planner-bar button[data-schedule-tools]'}),{class:'bare','data-schedule-tools':''}),'menu');
+      menuSource(tools,(_a,close)=>entries(close));
+    }
+    const bar=el('div',{class:'planner-bar review-bar'},el('div',{class:'department-title page-title'},el('h1',{},'Schedule')),el('span',{class:'grow'}),tools||'');
+    commitPlannerBar(mySerial,()=>{
+      swapPlannerBar(bar,target);
+      fitRow(bar,['tight','tighter','tightest'],()=>phoneQuery.matches||bar.scrollWidth>bar.clientWidth+1);
+    });
+    const bodyWrap=el('planner-scroll-box',{class:'planner-body'});
+    const mainCol=el('planner-scroll-box',{class:'planner-main'});
+    const viewPanel=el('div',{id:'schedule-view',class:'schedule-view',role:'region','data-view-key':'unlinked','aria-label':'Schedule'});
+    viewPanel.append(unlinkedEmpty());
+    mainCol.append(viewPanel,footerStatus(''));
+    bodyWrap.append(mainCol);
+    target.append(bodyWrap);
+    return;
+  }
   const bareSchedule=!routeParts.length&&!routeQuery.size;
   // A view change, period move or search reuses what this visit already read (rota list, saved views, the draft, published
   // windows): no request. Any save, refresh or live update reads again (a conditional GET answers 304 when unchanged).
@@ -4102,7 +4134,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
           {label:'Find staffing or replacement options',icon:'search' as IconName,run:()=>staffingDialog(ctx(),draftData,s)}])]}:undefined,
     why:{policy:id=>referencePolicy(id),open:(id,person)=>{void openRuleSource(id,person).catch(e=>reportError(e));},allowOnce:(rule,person,iso)=>exceptionButton(rule,person,iso,'Allow once…')}}
     :{name:displayName,code:shortCode,details:readOnly,open:readOnly,view:readOnly,dnd:node=>node,proposal:null,editable:false,fresh:true,checks:publishedChecks,selected:new Set(),onSelect:()=>{},refresh,onTable:p=>{listParts=p;},tallies:planner,
-      create:planner&&permits(CAPABILITY.COORDINATOR)?'New rota':undefined,onCreate:planner&&permits(CAPABILITY.COORDINATOR)?()=>workspaceForm(ctx(),undefined,inView()):undefined,onShowAll:()=>showAllSessions(),unlinked:unlinkedStaff(me!),...mine};
+      create:planner&&permits(CAPABILITY.COORDINATOR)?'New rota':undefined,onCreate:planner&&permits(CAPABILITY.COORDINATOR)?()=>workspaceForm(ctx(),undefined,inView()):undefined,onShowAll:()=>showAllSessions(),unlinked:unlinkedCollectionBlocked(me!),...mine};
   let listParts:Parameters<NonNullable<WeekHooks['onTable']>>[0]={};
   // Motion: a new view fades in; paging slides the way you moved. Plain re-renders (live updates) do not animate.
   const viewKey=`${w?.id}|${plannerViewId}|${schedView}|${layerMode}`,viewPanel=el('div',{id:'schedule-view',class:'schedule-view',role:'region','data-view-key':viewKey,'data-redraw-key':`${viewKey}|${range}`,'aria-label':`${SCHED_VIEWS.find(v=>v.key===schedView)!.label} view`});
@@ -8801,9 +8833,11 @@ async function workloadPage(target:HTMLElement){
   const maxHours=Math.max(1,...report.rows.map((r:any)=>Number(r.scheduled_hours)||0));
   // Hours as a bar against the busiest person, so imbalance shows at a glance.
   const hoursBar=(h:number,max:number)=>{const bar=el('span',{class:'hbar','aria-hidden':'true'},el('span',{}));(bar.firstChild as HTMLElement).style.setProperty('width',Math.round(h/max*100)+'%');return el('span',{class:'hbar-cell'},bar,el('span',{class:'num'},String(h)));};
-  target.append(el('section',{class:'panel'},el('div',{class:'panel-head'},el('h2',{class:'panel-title'},'Scheduled workload'),el('span',{class:'muted'},report.overtime_marked_shifts?plural(Number(report.overtime_marked_shifts),'overtime-marked session'):''),report.current?null:badge('Superseded','warn')),
+  const head=el('div',{class:'panel-head'},el('h2',{class:'panel-title'},'Scheduled workload'),el('span',{class:'muted'},report.overtime_marked_shifts?plural(Number(report.overtime_marked_shifts),'overtime-marked session'):''),report.current?null:badge('Superseded','warn'));
+  const stack=insightsStack(
     // Just your own row: say it in a line rather than a one-row table.
-    mine?el('p',{class:'workload-mine'},el('strong',{},plural(Number(report.rows[0].assignments),'duty','duties')),' · ',el('strong',{},`${report.rows[0].scheduled_hours} scheduled hours`),Number(report.rows[0].planned_overtime_assignments)?` · ${report.rows[0].planned_overtime_assignments} overtime (${report.rows[0].planned_overtime_hours} h)`:'',Number(report.rows[0].overtime_offered_hours)?` · ${report.rows[0].overtime_offered_hours} h overtime offered`:'',Number(report.rows[0].training_credit)?` · ${report.rows[0].training_credit} educational credits`:''):dataTable<Row>({id:'workload',noun:['person','people'],rows:report.rows.map((r:Row,i:number)=>({...r,_key:String(i)})),rowId:r=>r._key,searchLabel:'Search workload',searchPlaceholder:'Person',
+    // Otherwise the collection toolbar sits outside the card in the shared Insights stack (matching Fairness).
+    mine?el('section',{class:'panel'},head,el('p',{class:'workload-mine'},el('strong',{},plural(Number(report.rows[0].assignments),'duty','duties')),' · ',el('strong',{},`${report.rows[0].scheduled_hours} scheduled hours`),Number(report.rows[0].planned_overtime_assignments)?` · ${report.rows[0].planned_overtime_assignments} overtime (${report.rows[0].planned_overtime_hours} h)`:'',Number(report.rows[0].overtime_offered_hours)?` · ${report.rows[0].overtime_offered_hours} h overtime offered`:'',Number(report.rows[0].training_credit)?` · ${report.rows[0].training_credit} educational credits`:'')):dataTable<Row>({id:'workload',noun:['person','people'],panel:head,rows:report.rows.map((r:Row,i:number)=>({...r,_key:String(i)})),rowId:r=>r._key,searchLabel:'Search workload',searchPlaceholder:'Person',
       controls:[grouping.wrap],defaults:{sort:['hours','desc'],hidden:['training','ot_hours','reserved','off_cover',...(full?['rank']:[])]},
       presets:[
         ...(full?[{label:'Grouped by rank',definition:{group:'rank',sort:['hours','desc'] as SortKey}}]:[]),
@@ -8830,11 +8864,12 @@ async function workloadPage(target:HTMLElement){
         ...(report.rows.some((r:Row)=>r.overtime_offered_hours!=null)?[{key:'ot_offered',label:'Overtime offered (h)',num:true,hidden:report.rows.every((r:Row)=>!Number(r.overtime_offered_hours)),sort:(r:Row)=>Number(r.overtime_offered_hours),cell:(r:Row)=>r.overtime_offered_hours}]:[]),
         ...(report.metric_version!=='scheduled-v1'?[{key:'reserved',label:'Reserved hours',num:true,sort:(r:Row)=>Number(r.reserved_hours),cell:(r:Row)=>r.reserved_hours},{key:'off_cover',label:'Off-cover hours',num:true,sort:(r:Row)=>Number(r.off_cover_hours),cell:(r:Row)=>r.off_cover_hours}]:[]),
       ],onOpen:r=>void reportDuties(r,pub.current),rowButtons:r=>[button('View duties',()=>reportDuties(r,pub.current),'ghost small')]}).root,
-    ));
+  );
   // Nothing applies: no empty panel.
   const noQuotas=report.quotas&&!report.quotas.rows.length&&report.quotas.complete&&!report.quotas.empty_policy_ids?.length;
-  if(report.quotas&&!noQuotas)target.append(quotaPanel(report.quotas));
-  if(report.resources?.rows.length)target.append(el('section',{class:'panel'},sectionHead('Configured resource reservations',report.resources.basis),table(['Resource','Sessions','Unit-hours','Peak required units','Capacity at publication'],report.resources.rows.map((r:any)=>[r.name,r.sessions,r.unit_hours,r.peak_required_units,r.capacity_at_publication]))));
+  if(report.quotas&&!noQuotas)stack.append(quotaPanel(report.quotas));
+  if(report.resources?.rows.length)stack.append(el('section',{class:'panel'},sectionHead('Configured resource reservations',report.resources.basis),table(['Resource','Sessions','Unit-hours','Peak required units','Capacity at publication'],report.resources.rows.map((r:any)=>[r.name,r.sessions,r.unit_hours,r.peak_required_units,r.capacity_at_publication]))));
+  target.append(stack);
   // The footer counts people, not table rows (a weekly breakdown has several rows per person).
   if(!mine&&reportGrouping)target.append(footerStatus(el('span',{class:'muted'},plural(new Set(report.rows.map((r:Row)=>r.person_id)).size,'person','people')+' with duties')));
 }

@@ -19,17 +19,55 @@ from packages.domain.solver_resume import compress_state
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, finding_observations
 from tests.scheduler_departments import apply, department
+from .unit_seed import SqliteScenarioPool, fast_shift, fast_workspace, restore_scenario
 
 
-def tier_loop_data(h):
+def _preauth_roles(harness):
+    for role in ('coordinator', 'approver', 'admin'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _coverage_tier_loop_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('coverage-tier-loop'),
+        template_path,
+        seed,
+        base_setup=_preauth_roles,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_coverage_tier_loop_sqlite_pool):
+    return _coverage_tier_loop_sqlite_pool.prepare_test()
+
+
+def _build_tier_loop_data(h):
     h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'day'}, severity='advisory')
-    data = h.snapshot(h.shift(h.workspace(), people=[])['workspace'])
+    data = h.snapshot(fast_shift(h, fast_workspace(h), people=[])['workspace'])
     data['people'] = {pid: data['people'][pid] for pid in h.seed['people'][:2]}
     data['shifts'][0]['type_snapshot']['definition']['requirements'] = [
         {'minimum': 0, 'target': 1, 'maximum': 1, 'from_minute': 0, 'to_minute': None,
          'capabilities': [], 'distinct_capability_seats': False}]
     data['generation_options'] = {'shortlist_width': 0, 'allocation_order': 'tiered'}
     return data
+
+
+def tier_loop_data(h):
+    return restore_scenario(h, 'tier_loop_data', _build_tier_loop_data)
+
+
+def _cached_department(h, seed_num, *, people, days):
+    return restore_scenario(
+        h,
+        ('department', seed_num, people, days),
+        lambda target: department(target, seed_num, people=people, days=days, rules='none', leave_rate=0)[0],
+    )
 
 
 def synthetic_fill_tiers(monkeypatch, count):
@@ -340,7 +378,7 @@ def test_unknown_coverage_does_not_start_later_tiers(h, monkeypatch):
 
 @pytest.mark.parametrize('failure', [cp_model.UNKNOWN, cp_model.INFEASIBLE])
 def test_no_incumbent_coverage_failure_falls_through_to_full_pass(h, monkeypatch, failure):
-    data, _ = department(h, 7, people=5, days=2, rules='none', leave_rate=0)
+    data = _cached_department(h, 7, people=5, days=2)
     data['generation_options'] = {'shortlist_width': 1}
     original, searched = SolverControl.solve, []
 
@@ -531,9 +569,12 @@ def test_desired_shortfall_receipt_distinguishes_search_from_proof(h, monkeypatc
 @pytest.mark.parametrize('diagnostic', [False, True], ids=['strict', 'diagnostic'])
 @pytest.mark.parametrize('allocation_order', ['tiered', 'weighted'])
 def test_random_small_instances_preserve_the_required_only_optimum(h, monkeypatch, diagnostic, allocation_order):
-    h.policy({'kind': 'allocation_preference', 'priority': 0, 'session_priority': 10},
-             {'service_ids': [h.seed['services'][0]]}, 'advisory')
-    template = tier_loop_data(h)
+    def _build(target):
+        target.policy({'kind': 'allocation_preference', 'priority': 0, 'session_priority': 10},
+                      {'service_ids': [target.seed['services'][0]]}, 'advisory')
+        return _build_tier_loop_data(target)
+
+    template = restore_scenario(h, 'random_small_instances', _build)
     rng = Random(668)
     solve = SolverControl.solve
     observed_optima = set()
@@ -598,8 +639,11 @@ def test_random_small_instances_preserve_the_required_only_optimum(h, monkeypatc
 
 @pytest.mark.parametrize('mismatch', [False, True], ids=['normal', 'injected-mismatch'])
 def test_validator_required_cover_deficit_matches_the_coverage_receipt(h, monkeypatch, mismatch):
-    h.policy({'kind': 'minimum_cover', 'minimum': 2})
-    data = tier_loop_data(h)
+    def _build(target):
+        target.policy({'kind': 'minimum_cover', 'minimum': 2})
+        return _build_tier_loop_data(target)
+
+    data = restore_scenario(h, 'validator_required_cover_deficit', _build)
     data['generation_options']['allocation_order'] = 'weighted'
     first = data['shifts'][0]
     first['type_snapshot']['definition']['requirements'][0].update(minimum=3, target=4, maximum=4)
@@ -686,7 +730,11 @@ def test_diagnostic_rejects_errors_from_a_distinct_live_safety_rule(h, kind, cod
     from tests.test_engine_workload_review import policy as synthetic_policy
     from tests.test_governed_leadership import line as lead_line
 
-    data = h.snapshot(h.shift(h.workspace(), people=h.seed['people'][:2])['workspace'])
+    data = restore_scenario(
+        h,
+        'two_people_shift_snapshot',
+        lambda target: target.snapshot(fast_shift(target, fast_workspace(target), people=target.seed['people'][:2])['workspace']),
+    )
     scope = None
     if kind == 'restriction':
         rule = {'kind': 'restriction'}
@@ -712,7 +760,7 @@ def test_diagnostic_rejects_errors_from_a_distinct_live_safety_rule(h, kind, cod
 
 
 def test_diagnostic_rejects_unqualified_legacy_duty_lead(h):
-    data = h.snapshot(h.shift(h.workspace(), people=h.seed['people'][:1])['workspace'])
+    data = h.snapshot(fast_shift(h, fast_workspace(h), people=h.seed['people'][:1])['workspace'])
     shift = data['shifts'][0]
     shift['type_snapshot']['definition']['lead'] = {
         'minimum': 1, 'maximum': 1, 'capability_ids': [h.seed['supervisor_capability']], 'category_ids': [],
@@ -1018,7 +1066,7 @@ def test_first_round_search_reserves_time_before_earlier_fill_stages(
 
 @pytest.mark.parametrize('extend', [False, True], ids=['fixed-work', 'extend-wall-time'])
 def test_first_round_search_leaves_half_the_fill_budget_for_all_candidates(h, monkeypatch, extend):
-    data, _ = department(h, 7, people=6, days=2, rules='none', leave_rate=0)
+    data = _cached_department(h, 7, people=6, days=2)
     data['generation_options'] = {'shortlist_width': 1, 'first_round_fill_time_share': 0.5}
     frozen = copy.deepcopy(data)
     prefix = fill_priority.FIRST_TRAINEE_STAGE_PREFIX
@@ -1073,7 +1121,7 @@ def test_first_round_search_leaves_half_the_fill_budget_for_all_candidates(h, mo
 def test_first_round_reserve_protects_trainee_and_weighted_search(
         h, monkeypatch, earlier_count, first_count, shortlist, share, fill_share, cover_time):
     if shortlist:
-        data, _ = department(h, 7, people=6, days=2, rules='none', leave_rate=0)
+        data = _cached_department(h, 7, people=6, days=2)
     else:
         data = tier_loop_data(h)
         data['shifts'][0]['type_snapshot']['definition']['requirements'][0].update(minimum=1, target=1)
@@ -1155,8 +1203,8 @@ def test_mandatory_fill_receipts_and_rule_off_scarce_capacity_control(h):
     h.policy({'kind': 'allocation_preference', 'priority': 0, 'session_priority': 10},
              {'service_ids': [h.seed['services'][0]]}, 'advisory')
     h.policy({'kind': 'minimum_cover', 'minimum': 1}, {'assignment_type_id': required})
-    workspace = h.shift(h.workspace(), people=[], typ=desired)['workspace']
-    workspace = h.shift(workspace, people=[], typ=required, service=1, location=1)['workspace']
+    workspace = fast_shift(h, fast_workspace(h), people=[], typ=desired)['workspace']
+    workspace = fast_shift(h, workspace, people=[], typ=required, service=1, location=1)['workspace']
     data = h.snapshot(workspace)
     data['people'] = {pid: data['people'][pid] for pid in h.seed['people'][:2]}
     data['generation_options'] = {'allocation_order': 'tiered', 'shortlist_width': 0}
@@ -1179,21 +1227,25 @@ def test_mandatory_fill_receipts_and_rule_off_scarce_capacity_control(h):
 @pytest.mark.parametrize('engine,diagnostic', [(generate, False), (generate, True), (greedy_generate, False)])
 @pytest.mark.parametrize('allocation_order', ['tiered', 'weighted'])
 def test_short_mandatory_cover_cannot_be_traded_for_long_desired_cover(h, engine, diagnostic, allocation_order):
-    desired = h.configure('assignment_types', {'name': 'Long desired cover', 'starts_on': '2020-01-01',
-        'definition': {'requirements': [{'minimum': 0, 'target': 1, 'maximum': 1}]}})['record']['id']
-    required = h.configure('assignment_types', {'name': 'Short required cover', 'starts_on': '2020-01-01',
-        'definition': {'requirements': []}})['record']['id']
-    h.policy({'kind': 'minimum_cover', 'minimum': 1}, {'assignment_type_id': required})
-    h.policy({'kind': 'allocation_preference', 'priority': 0, 'session_priority': 10},
-             {'assignment_type_id': desired}, 'advisory')
-    workspace = h.shift(h.workspace(), people=[], typ=desired,
-        start='2026-10-05T08:00:00+02:00', end='2026-10-05T16:00:00+02:00')['workspace']
-    workspace = h.shift(workspace, people=[], typ=required, service=1, location=1,
-        start='2026-10-05T10:00:00+02:00', end='2026-10-05T11:00:00+02:00')['workspace']
-    data = h.snapshot(workspace)
-    data['people'] = {h.seed['people'][0]: data['people'][h.seed['people'][0]]}
+    def _build(target):
+        desired = target.configure('assignment_types', {'name': 'Long desired cover', 'starts_on': '2020-01-01',
+            'definition': {'requirements': [{'minimum': 0, 'target': 1, 'maximum': 1}]}})['record']['id']
+        required = target.configure('assignment_types', {'name': 'Short required cover', 'starts_on': '2020-01-01',
+            'definition': {'requirements': []}})['record']['id']
+        target.policy({'kind': 'minimum_cover', 'minimum': 1}, {'assignment_type_id': required})
+        target.policy({'kind': 'allocation_preference', 'priority': 0, 'session_priority': 10},
+                      {'assignment_type_id': desired}, 'advisory')
+        workspace = fast_shift(target, fast_workspace(target), people=[], typ=desired,
+            start='2026-10-05T08:00:00+02:00', end='2026-10-05T16:00:00+02:00')['workspace']
+        workspace = fast_shift(target, workspace, people=[], typ=required, service=1, location=1,
+            start='2026-10-05T10:00:00+02:00', end='2026-10-05T11:00:00+02:00')['workspace']
+        snapshot = target.snapshot(workspace)
+        snapshot['people'] = {target.seed['people'][0]: snapshot['people'][target.seed['people'][0]]}
+        required_id = next(s['id'] for s in snapshot['shifts'] if s['assignment_type_id'] == required)
+        return snapshot, required_id
+
+    data, required_id = restore_scenario(h, 'short_mandatory_cover', _build)
     data['generation_options'] = {'allocation_order': allocation_order, 'shortlist_width': 0}
-    required_id = next(s['id'] for s in data['shifts'] if s['assignment_type_id'] == required)
     def run(candidate):
         frozen = copy.deepcopy(candidate)
         result = (engine(candidate, 5, deterministic=True, diagnostic_proposal=diagnostic)
@@ -1212,14 +1264,18 @@ def test_short_mandatory_cover_cannot_be_traded_for_long_desired_cover(h, engine
 
 @pytest.mark.parametrize('engine,diagnostic', [(generate, False), (generate, True), (greedy_generate, False)])
 def test_mandatory_minimum_allows_requested_additional_desired_cover(h, engine, diagnostic):
-    duty = h.configure('assignment_types', {'name': 'Required and desired places', 'starts_on': '2020-01-01',
-        'definition': {'requirements': [{'minimum': 1, 'target': 2, 'maximum': 2}]}})['record']['id']
-    h.policy({'kind': 'minimum_cover', 'minimum': 1}, {'assignment_type_id': duty})
-    h.policy({'kind': 'allocation_preference', 'priority': 0, 'session_priority': 10},
-             {'assignment_type_id': duty}, 'advisory')
-    data = h.snapshot(h.shift(h.workspace(), people=[], typ=duty)['workspace'])
-    data['people'] = {pid: data['people'][pid] for pid in h.seed['people'][:2]}
-    data['generation_options'] = {'allocation_order': 'tiered', 'shortlist_width': 0}
+    def _build(target):
+        duty = target.configure('assignment_types', {'name': 'Required and desired places', 'starts_on': '2020-01-01',
+            'definition': {'requirements': [{'minimum': 1, 'target': 2, 'maximum': 2}]}})['record']['id']
+        target.policy({'kind': 'minimum_cover', 'minimum': 1}, {'assignment_type_id': duty})
+        target.policy({'kind': 'allocation_preference', 'priority': 0, 'session_priority': 10},
+                      {'assignment_type_id': duty}, 'advisory')
+        snapshot = target.snapshot(fast_shift(target, fast_workspace(target), people=[], typ=duty)['workspace'])
+        snapshot['people'] = {pid: snapshot['people'][pid] for pid in target.seed['people'][:2]}
+        snapshot['generation_options'] = {'allocation_order': 'tiered', 'shortlist_width': 0}
+        return snapshot
+
+    data = restore_scenario(h, 'mandatory_minimum_desired', _build)
     result = (engine(data, 5, deterministic=True, diagnostic_proposal=diagnostic)
               if engine is generate else engine(data, 5))
     assert len(result['additions']) == 2 and result['validation']['valid'], result
@@ -1230,7 +1286,7 @@ def test_allocation_tier_ignores_other_number_fields_and_fairness(h, monkeypatch
     person = h.seed['people'][0]
     h.policy({'kind': 'allocation_preference', 'session_priority': 1, 'priority': 100},
              {'person_id': person}, 'advisory')
-    data = h.snapshot(h.shift(h.workspace(), people=[])['workspace'])
+    data = h.snapshot(fast_shift(h, fast_workspace(h), people=[])['workspace'])
     monkeypatch.setattr(fairness_distribution, 'marginal_priority', lambda *args: pytest.fail('fairness entered tier'))
     key = allocation_tier(data, data['shifts'][0], person)
     control = copy.deepcopy(data)

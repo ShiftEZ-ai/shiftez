@@ -148,7 +148,8 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   // ---- Saved views (the server's, as every collection) ----
   // They arrive after the board is drawn: only the toolbar's Saved views button changes (nothing the reader looks at).
   let saved:Saved[]=[],viewsError:unknown=null,sync=()=>{};
-  const loadSaved=()=>{if(deps.mine)return;void readViews<TableViewDefinition>(TABLE,saved).then(outcome=>{
+  const noProgrammes=()=>!deps.mine&&!board.people.length&&!programmes().length;
+  const loadSaved=()=>{if(deps.mine||noProgrammes())return;void readViews<TableViewDefinition>(TABLE,saved).then(outcome=>{
     if(outcome.status==='unavailable'){viewsError=outcome.error;sync();return;}
     viewsError=null;saved=outcome.data;const open=openingView(TABLE,saved);
     if(open!==undefined&&(open?.id||'')!==view.viewId){applyView(open);return;}
@@ -208,6 +209,14 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   function draw(){
     const shown=ordered(board.people.filter(matches)),rows=new Map(shown.map(p=>[p.id,rowOf(p)]));
     const conflicts=[...rows.values()].filter(r=>r.zones?.length).length,waiting=board.changes.filter(c=>rows.has(c.person_id)).length;
+    // No dead ends (P-17): with no programmes yet, render only the empty state and its single next step without the timeline toolbar.
+    if(noProgrammes()){
+      sync=()=>{};
+      foot.replaceChildren();
+      box.append(empty('No programmes yet','Create a programme, add its trainees, then plan their rotations.',
+        board.can_plan?button('New programme',()=>catalogueForm(ctx,'programmes'),'primary'):null,'calendar'));
+      return;
+    }
     const toolbar=collectionToolbar({key:'rotation-board',label:'Rotation board',
       saved:deps.mine?undefined:{name:()=>saved.find(x=>x.id===view.viewId)?.name||'',dirty:()=>{const a=saved.find(x=>x.id===view.viewId);return !!a&&!sameAs(a.definition);},
         unavailable:()=>viewsError?{error:viewsError,retry:loadSaved}:null,
@@ -233,10 +242,10 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
           colourBy:{label:'Colour rotations by',options:COLOUR_BY,value:view.colourBy,set:v=>{view.colourBy=v as ColourBy;keep();reload();}}})},
       actions:actions()});
     box.append(toolbar.root);sync=toolbar.sync;toolbar.shown(shown.length,board.people.length,['trainee','trainees']);
-    // No dead ends (P-17): one primary that follows the setup order, a programme first, then its members.
-    if(!board.people.length){const first=!programmes().length;box.append(empty(deps.mine?'No rotations in these months':first?'No programmes yet':`No trainees in ${win.label}`,
-      deps.mine?'Your programme lead plans your rotations; they show here once saved.':first?'Create a programme, add its trainees, then plan their rotations.':'Add people to a programme, then plan their rotations.',
-      board.can_plan?first?button('New programme',()=>catalogueForm(ctx,'programmes'),'primary'):button('Add programme members',()=>catalogueForm(ctx,'programme_memberships'),'primary'):null,'calendar'));return;}
+    // No dead ends (P-17): once a programme exists, prompt for programme members before planning rotations.
+    if(!board.people.length){box.append(empty(deps.mine?'No rotations in these months':`No trainees in ${win.label}`,
+      deps.mine?'Your programme lead plans your rotations; they show here once saved.':'Add people to a programme, then plan their rotations.',
+      !deps.mine&&board.can_plan?button('Add programme members',()=>catalogueForm(ctx,'programme_memberships'),'primary'):null,'calendar'));return;}
     // Show all is the toolbar's filtered strip, just above.
     if(!shown.length){box.append(empty('No one matches',`None of ${plural(board.people.length,'trainee')} match${search?` “${search}” and`:''} these filters.`,null,'filter'));return;}
     // The key, always below the view (DL-063, D-147: no Legend toggle): only what this view draws, on a phone too.

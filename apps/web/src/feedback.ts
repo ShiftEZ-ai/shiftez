@@ -53,9 +53,9 @@ export function installFeedback(h:FeedbackHost){
   });
 }
 export const SHORTCUT='Ctrl Shift F';
-/** Empty-state guidance for My feedback: phones name a control that exists on a phone (no footer button or shortcut). */
+/** Empty-state guidance for My feedback: phones show "No feedback yet" only because the Send feedback button is already on the page (no footer control or shortcut). */
 export function myFeedbackEmptyCopy(phone=phoneQuery.matches):string{
-  return phone?'Send feedback from any page in the account menu.':`Send feedback from any page: the account menu, the footer, or ${SHORTCUT}.`;
+  return phone?'':`Send feedback from any page: the account menu, the footer, or ${SHORTCUT}.`;
 }
 
 // ---- What a report carries ----

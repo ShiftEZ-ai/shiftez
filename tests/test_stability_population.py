@@ -16,11 +16,61 @@ from packages.domain.validation import evaluate
 from packages.domain.rota_summary import rota_summary
 from tests.test_block_quotas import quota
 from tests.test_generation_population import scope, create, apply, result
+from .unit_seed import PgTemplatePool, SqliteScenarioPool, fast_shift, fast_workspace, restore_scenario
+
+
+def _preauth_roles(harness):
+    for role in ('coordinator', 'approver', 'admin'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _stability_population_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('stability-population'),
+        template_path,
+        seed,
+        base_setup=_preauth_roles,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
+def _stability_population_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def pg(_stability_population_pg_pool):
+    with _stability_population_pg_pool.test_harness() as harness:
+        yield harness
+
+
+@pytest.fixture
+def h(_stability_population_sqlite_pool, request):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        yield request.getfixturevalue('pg')
+        return
+    yield _stability_population_sqlite_pool.prepare_test()
+
+
+def _cached_scale_department(h):
+    from tests.test_backend_scale import scale_department
+    return restore_scenario(h, 'scale_department', scale_department)
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_validation_job_create_defers_snapshot_and_rendering(h, monkeypatch):
-    w = h.shift(h.workspace(), people=[])['workspace']
+    w = fast_shift(h, fast_workspace(h), people=[])['workspace']
     import apps.api.main as main
     original = main.JSONResponse
     renders = []
@@ -55,13 +105,16 @@ def test_validation_job_create_defers_snapshot_and_rendering(h, monkeypatch):
 
 @pytest.mark.parametrize('representation', ['scope', 'map'])
 def test_quota_minimum_target_population_keeps_maximum_and_safety(h, representation):
-    inside, outside = h.seed['people'][:2]
-    quota(h, scope={}, comparison='minimum', amount=1)
-    quota(h, scope={}, comparison='target', amount=1, severity='advisory')
-    quota(h, scope={'person_id': outside}, comparison='maximum', amount=0)
-    h.policy({'kind': 'restriction'}, {'person_id': outside})
-    w = h.shift(h.workspace(), people=[outside], seed_restricted=True)['workspace']
-    data = h.snapshot(w)
+    def _build(target):
+        inside, outside = target.seed['people'][:2]
+        quota(target, scope={}, comparison='minimum', amount=1)
+        quota(target, scope={}, comparison='target', amount=1, severity='advisory')
+        quota(target, scope={'person_id': outside}, comparison='maximum', amount=0)
+        target.policy({'kind': 'restriction'}, {'person_id': outside})
+        w = target.shift(fast_workspace(target), people=[outside], seed_restricted=True)['workspace']
+        return inside, outside, target.snapshot(w)
+
+    inside, outside, data = restore_scenario(h, 'quota_min_target_safety', _build)
     unscoped = evaluate(data)
     scoped = deepcopy(data)
     if representation == 'scope':
@@ -80,10 +133,13 @@ def test_quota_minimum_target_population_keeps_maximum_and_safety(h, representat
 
 @pytest.mark.parametrize('solver', [generation.generate, cp_sat.generate])
 def test_solver_and_validator_enforce_only_population_minima(h, solver):
-    inside = h.seed['people'][1]
-    quota(h, scope={}, comparison='minimum', amount=1)
-    w = h.shift(h.workspace(), people=[])['workspace']
-    data = h.snapshot(w)
+    def _build(target):
+        inside = target.seed['people'][1]
+        quota(target, scope={}, comparison='minimum', amount=1)
+        w = fast_shift(target, fast_workspace(target), people=[])['workspace']
+        return inside, target.snapshot(w)
+
+    inside, data = restore_scenario(h, 'solver_population_minima', _build)
     data['generation_scope'] = scope('person_ids', inside)
     generated = solver(data, 10)
     assert generated['status'] == 'candidate_feasible', generated
@@ -97,7 +153,7 @@ def test_applied_union_query_undo_redo_and_unrestricted_absorption(h, monkeypatc
     first, second = h.seed['people'][:2]
     typ = h.configure('assignment_types', {'name': 'Population passes', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 3}]}})['record']
-    w = h.shift(h.workspace(), typ=typ['id'], people=[])['workspace']
+    w = fast_shift(h, fast_workspace(h), typ=typ['id'], people=[])['workspace']
     original_changed = jobs.changed
     def receipt_before_changed(db, actor, workspace, *args, **kwargs):
         from sqlalchemy import select
@@ -111,7 +167,7 @@ def test_applied_union_query_undo_redo_and_unrestricted_absorption(h, monkeypatc
     w = apply(h, w, first_job)['workspace']
     assert planning_population_people(h.snapshot(w)) == {first}
     # A second empty session lets the next population contribute its own pass.
-    w = h.shift(w, typ=typ['id'], people=[], start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
+    w = fast_shift(h, w, typ=typ['id'], people=[], start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     second_job = create(h, w, scope('person_ids', second))
     while h.get('coordinator', '/api/jobs/' + second_job['id'])['job']['status'] == 'queued':
         assert process_one(h.app.state.engine)
@@ -136,7 +192,7 @@ def test_applied_union_query_undo_redo_and_unrestricted_absorption(h, monkeypatc
     with transaction(h.app.state.engine) as db:
         receipt = db.get(m.Job, second_job['id']).result['reconciliation']
     assert union_population({**data, 'shifts': [], 'focus_ids': []}, [receipt]) == sorted({first, second})
-    w = h.shift(w, typ=typ['id'], people=[], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
+    w = fast_shift(h, w, typ=typ['id'], people=[], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
     unrestricted_job = create(h, w)
     while h.get('coordinator', '/api/jobs/' + unrestricted_job['id'])['job']['status'] == 'queued':
         assert process_one(h.app.state.engine)
@@ -152,9 +208,9 @@ def test_applied_union_query_undo_redo_and_unrestricted_absorption(h, monkeypatc
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_department_scale_validation_queue_and_inline_check(h, monkeypatch, record_property):
-    from tests.test_backend_scale import scale_department, measure, post
+    from tests.test_backend_scale import measure, post
     from apps.worker.main import process_one
-    w, data, _, _ = scale_department(h)
+    w, data, _, _ = _cached_scale_department(h)
     quota(h, scope={}, comparison='minimum', amount=1)
     quota(h, scope={}, comparison='target', amount=8, severity='advisory')
     assert len(data['people']) >= 150 and len(data['focus_ids']) >= 535
@@ -186,9 +242,7 @@ def test_department_scale_validation_wall_budgets(h, monkeypatch, record_propert
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_department_scale_population_apply_preserves_authorised_cover_gap_budget(h):
     """A December-shaped population pass may move an existing scoped gap, but cannot add to its deficit budget."""
-    from tests.test_backend_scale import scale_department
-
-    w, data, _, _ = scale_department(h)
+    w, data, _, _ = _cached_scale_department(h)
     assert len(data['people']) >= 150 and len(data['focus_ids']) >= 500
     gap_type = h.configure('assignment_types', {'name': 'Scale weekend cover (test)', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 4}]}})['record']
@@ -197,7 +251,7 @@ def test_department_scale_population_apply_preserves_authorised_cover_gap_budget
     people = [pid for pid in data['people'] if pid not in assigned_people | unavailable][:4]
     assert len(people) == 4
     for day, assigned in zip(range(25, 31), [people[:3], people[:3], people[:3], people[:3], people[:3], people]):
-        w = h.shift(w, typ=gap_type['id'], people=assigned,
+        w = fast_shift(h, w, typ=gap_type['id'], people=assigned,
             start=f'2026-10-{day:02d}T08:00:00+02:00', end=f'2026-10-{day:02d}T12:00:00+02:00')['workspace']
     gap_rule = h.policy({'kind': 'minimum_cover', 'minimum': 4}, {'assignment_type_id': gap_type['id']})
     detail = h.detail(w)

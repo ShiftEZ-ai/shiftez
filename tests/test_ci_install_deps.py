@@ -257,7 +257,7 @@ def test_chromium_download_is_off_the_static_and_unit_dependency_path():
     jobs = yaml.load(ci_text, Loader=yaml.BaseLoader)["jobs"]
     assert "browser-bundle" not in jobs
     for job in ("static", "unit", "pr-unit", "browser"):
-        assert jobs[job]["needs"] == "checks"
+        assert jobs[job]["needs"] == ["checks", "fast-static"]
 
 
 def run_script(tmp_path, stand_ins, script, *, expected=0, shell=("bash", "-e", "-o", "pipefail")):

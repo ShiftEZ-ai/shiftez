@@ -1,9 +1,9 @@
 import {skeleton,observeSize} from './loading.js';
-import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,type Child,type Choice,CAPABILITY,departmentToday} from './dom.js';
+import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,WEEKDAYS,departmentTimeZone,type Child,type Choice,CAPABILITY,departmentToday} from './dom.js';
 import {nameText,personName,spokenName,fullNameOf} from './person_label.js';
 import {dateRange,dateValue,dayOf,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import {request,keptRead,keptAnswers,sessionChanged,type KeptReadOptions,type ApiError,type Undone} from './api.js';
-import {conditionBuilder,conditionsText,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
+import {conditionBuilder,conditionsSummary,conditionsText,scopeAsConditions,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
 import {ruleConditionFields,type Context} from './forms.js';
 import {tagLabel} from './tags.js';
 import {readViews,openingView,savedViewItems,collectionToolbar,type BuiltinView,type SavedView} from './table_view.js';
@@ -12,7 +12,7 @@ import {recordMatcher,type SearchOptions} from './search.js';
 import {scoreWhy,scoreTone,COMPONENT_LABELS} from './score.js';
 import {levelWords} from './rule_view.js';
 import {dockPanel} from './side_panel.js';
-import {METRIC_WORDS} from './balance_goal.js';
+import {GOAL_PERIODS,METRIC_WORDS} from './balance_goal.js';
 import {periodNav} from './planner_week.js';
 import {RULE_CATALOGUE_V2,type Conditions,type FairnessViewSettings} from './generated.js';
 import type {Row} from './types.js';
@@ -45,6 +45,7 @@ const WISH=(m:string)=>m.startsWith('wishes_');
 const SHARED_BY:Record<string,string>={available_days:'Shared by days each person is available',offered:'Shared by overtime each person offered',
   supervisable_sessions:'Shared by sessions each person can supervise',equal:'Shared equally'};
 const GROUP_WORDS=RULE_CATALOGUE_V2.find(e=>e.id==='fair_share')?.setting_option_labels?.comparison||{};
+const AIM_WORDS=RULE_CATALOGUE_V2.find(e=>e.id==='fair_share')?.setting_option_labels?.aim||{};
 const basisWords=(d:Row,zone:string)=>d.basis==='goal'?[SHARED_BY[d.share_by]||'',GROUP_WORDS[d.comparison]||'',
     d.period_start&&d.period_end?`${formatDate(d.period_start,zone)} – ${formatDate(lastIncludedDate(d.period_end),zone)}`:''].filter(Boolean).join(' · ')
   :`Reference (not a goal) · ${d.basis==='reference_offered'?'pro rata to overtime offered':'pro rata to days available'}`;
@@ -52,7 +53,7 @@ const basisWords=(d:Row,zone:string)=>d.basis==='goal'?[SHARED_BY[d.share_by]||'
 const BASIS_COLUMN:Record<string,[string,string,number]>={available_days:['Days available','available_days',0],offered:['Overtime offered (h)','overtime_offered_hours',1],
   supervisable_sessions:['Sessions they can supervise','supervisable_sessions',0]};
 /** A goal named once ("Weekly clinical target", never "… target target"). */
-const goalName=(goal:Row)=>String(goal.name).replace(/\b(\w+) \1$/i,'$1');
+const goalName=(goal:Row)=>String(goal.name||'').trim().replace(/\b(\w+) \1$/i,'$1');
 // Rotas are published ahead of today, so the "past" periods also take in next month.
 const PERIODS:Choice[]=[{value:'last_3_months',label:'Past 3 months + next month'},{value:'last_6_months',label:'Past 6 months + next month'},{value:'last_12_months',label:'Past 12 months + next month'},
   {value:'this_year',label:'This year'},{value:'next_3_months',label:'Next 3 months'},{value:'custom',label:'Custom dates'}];
@@ -79,6 +80,190 @@ export const countUnit=(n:number|null|undefined,unit:string|null|undefined,d=1)=
 };
 const num=(n:number|null|undefined,d=1)=>countUnit(n,null,d);
 const signed=(n:number,d=1)=>(n>0?'+':n<0?'−':'±')+num(Math.abs(n),d);
+
+export type GoalLabelLookup=(fieldKey:string,value:string)=>string;
+const PERIOD_LABEL:Record<string,string>={rota:'This rota',week:'Week',month:'Calendar month',quarter:'Quarter',year:'Year',block:'Rotation block',custom:'Custom dates'};
+const AIM_LABEL:Record<string,string>={equal_share:'Equal share',target:'Target',max_min:'Lift lowest share',min_per_pair:'Minimum per pair',workload_spread:'Workload spread',
+  ...(AIM_WORDS as Record<string,string>)};
+const DIST_LABEL:Record<string,string>={people:'Across people',share:'Share of duties',period_spread:'Spread over time',pair_limit:'Pair limit'};
+const SLOT_LABEL:Record<string,string>={min:'Minimum',max:'Maximum',target:'Target',apply:'Applied rule'};
+const PAIRING_LABEL:Record<string,string>={present:'On the same session',supervised:'Named supervisor'};
+const hasLabelPart=(text:string,part:string)=>{const needle=part.trim().toLocaleLowerCase();
+  return !!needle&&text.split(' · ').some(seg=>seg.trim().toLocaleLowerCase()===needle);};
+// G-03: goals sharing a rule's name (one per line of a Fair share rule) are told apart by their audience (the server's
+// audience_label: "Senior staff · Duties"), the rule's own name then beside the strength.
+const byAudience=(goal:Row,all:Row[])=>!!goal.audience_label&&new Set(all.filter(x=>goalName(x)===goalName(goal)).map(x=>x.audience_label)).size>1;
+const goalTitle=(goal:Row,all:Row[])=>byAudience(goal,all)?`${goal.audience_label} · ${measureLabel(goal.metric)}`:goalName(goal);
+const goalPeriod=(goal:Row,zone?:string)=>{const a=goal.starts_on||goal.period_start,b=goal.ends_on||goal.period_end;
+  return a&&b?`${formatDate(a,zone)} – ${formatDate(lastIncludedDate(b),zone)}`:'';};
+const weekdayWord=(value:unknown)=>{const s=String(value??'').trim();if(/^[0-6]$/.test(s))return WEEKDAYS[Number(s)];
+  const lower=s.toLocaleLowerCase();return WEEKDAYS.find(d=>d.toLocaleLowerCase()===lower||d.slice(0,3).toLocaleLowerCase()===lower)||s;};
+const resolveField=(resolve:GoalLabelLookup,field:string,value:unknown):string=>{const s=String(value??'').trim();if(!s)return '';
+  return field==='weekday'||field==='weekdays'?weekdayWord(s):resolve(field,s).trim()||s;};
+const listOf=(v:unknown):string[]=>Array.isArray(v)?v.map(x=>String(x??'').trim()).filter(Boolean):v!=null&&v!==''?[String(v).trim()].filter(Boolean):[];
+const uniqueJoin=(parts:string[],sep=', ')=>[...new Set(parts.filter(Boolean))].join(sep);
+const conditionPart=(v:unknown,resolve:GoalLabelLookup):string=>{
+  if(!v)return '';if(typeof v==='string')return v.trim();if(typeof v!=='object')return '';
+  const row=v as Row;if(Array.isArray(row.conditions))return conditionsSummary(row as unknown as Conditions,resolve);
+  const asTree=scopeAsConditions(row);return asTree?conditionsSummary(asTree,resolve):'';
+};
+const scopeSources=(g:Row):Row[]=>[g,g.scope,g.where,g.rule,g.definition?.scope,g.definition?.rule]
+  .filter((x):x is Row=>!!x&&typeof x==='object'&&!Array.isArray(x));
+const fieldListFact=(field:string,keys:string[],resolve:GoalLabelLookup)=>(g:Row)=>{
+  for(const src of scopeSources(g))for(const k of keys){const ids=listOf(src[k]);if(ids.length)return uniqueJoin(ids.map(v=>resolveField(resolve,field,v)));}
+  return '';
+};
+const goalBucket=(g:Row,resolve:GoalLabelLookup):string=>{
+  const raw=g.count_bucket;if(!Array.isArray(raw)||!raw.length)return '';
+  const atoms=raw.map(entry=>Array.isArray(entry)?[String(entry[0]??''),String(entry[1]??'')]:['',''])
+    .filter(([,val])=>!!val).map(([k,val])=>[k.includes(':')?k.slice(k.lastIndexOf(':')+1):k,val] as const);
+  return uniqueJoin(atoms.filter(([k])=>k!=='group').map(([field,val])=>resolveField(resolve,field,val)),' · ');
+};
+const goalTimeWindow=(g:Row):string=>{
+  for(const src of scopeSources(g)){
+    if(typeof src.time_window==='string'&&src.time_window.trim())return src.time_window.trim();
+    const a=String(src.start_time??src.time_start??'').trim(),b=String(src.end_time??src.time_end??'').trim();
+    if(a&&b)return `${a}–${b}`;
+  }
+  return '';
+};
+const goalWeekendDef=(g:Row):string=>{
+  const r=(g.rule||g.definition?.rule||g) as Row;
+  const start=g.weekend_start??r.weekend_start,days=g.weekend_days??r.weekend_days;
+  if(start==null&&days==null)return '';
+  const head=start!=null?weekdayWord(start):'Weekend';
+  return days!=null?`${head} (${plural(Number(days),'day')})`:head;
+};
+const unitFact=(g:Row)=>{const u=String(g.unit||'').trim();return !u?'':u==='h'?'Hours':u[0].toUpperCase()+u.slice(1);};
+const periodCadence=(g:Row,zone?:string)=>{
+  if(g.period_label&&String(g.period_label).trim())return String(g.period_label).trim();
+  const r=(g.rule||g.definition?.rule||g) as Row;
+  const p=String(g.period||r.period||'').trim();
+  const days=g.period_days??r.period_days,months=g.period_months??r.period_months;
+  if(p==='rolling')return days?`Last ${plural(Number(days),'day')}`:months?`Last ${plural(Number(months),'month')}`:'Rolling window';
+  if(days)return `Last ${plural(Number(days),'day')}`;
+  if(months)return `Last ${plural(Number(months),'month')}`;
+  if(p==='custom')return goalPeriod(g,zone)||'Custom dates';
+  return PERIOD_LABEL[p]||(p?GOAL_PERIODS.find(c=>c.value===p)?.label||p:'');
+};
+const targetNumber=(g:Row):number|null=>{
+  const r=(g.rule||g.definition?.rule||g) as Row;
+  const explicit=g.amount??g.target_amount??g.target??g.target_share??r.amount??r.target_amount??r.target??r.target_share;
+  if(explicit!=null&&explicit!==''&&!Number.isNaN(Number(explicit)))return Number(explicit);
+  if(g.aim==='target'||g.aim==='min_per_pair'||g.quota_target){
+    const rows=(g.pairs?.length?g.pairs:g.people) as Row[]|undefined;
+    if(rows?.length){const vals=[...new Set(rows.map(x=>x.expected).filter((x):x is number=>x!=null&&!Number.isNaN(Number(x))))];
+      if(vals.length===1)return Number(vals[0]);}
+  }
+  return null;
+};
+const aimFact=(g:Row)=>{const a=String(g.aim||'').trim(),amt=targetNumber(g);
+  if(a==='target'&&amt!=null)return `Target ${countUnit(amt,g.unit)}`;
+  if(a==='min_per_pair'&&amt!=null)return `At least ${countUnit(amt,g.unit)} per pair`;
+  return AIM_LABEL[a]||'';};
+const targetFact=(g:Row)=>{const amt=targetNumber(g);if(amt==null)return '';
+  const r=(g.rule||g.definition?.rule||g) as Row;
+  if(g.target_share!=null||r.target_share!=null)return `Target share ${num(amt)}`;
+  return g.aim==='min_per_pair'?`At least ${countUnit(amt,g.unit)} per pair`:`Target ${countUnit(amt,g.unit)}`;};
+const distFact=(g:Row)=>{const d=String(g.distribution||'').trim();
+  if(d==='period_spread')return g.distribution_period==='rota'?'Spread across the rota':'Spread by week';
+  return DIST_LABEL[d]||'';};
+const createdFact=(g:Row,zone?:string,withTime=false)=>{
+  const raw=g.created_at||g.effective_from||g.updated_at;if(!raw)return '';
+  const s=String(raw).trim();if(!/^\d{4}-\d{2}-\d{2}/.test(s))return `Added ${s}`;
+  return withTime&&/[T ]\d/.test(s)?`Added ${formatDate(s,zone)}, ${formatTime(s,zone||departmentTimeZone())}`:`Added ${formatDate(s.slice(0,10),zone)}`;
+};
+const shortIdTokens=(raws:string[]):string[]=>{
+  const nonEmpty=raws.filter(Boolean);if(new Set(nonEmpty).size<=1)return raws.map(()=>'');
+  let common=nonEmpty[0];
+  for(const s of nonEmpty.slice(1)){let i=0;while(i<common.length&&i<s.length&&common[i]===s[i])i++;common=common.slice(0,i);}
+  const cut=Math.max(common.lastIndexOf(':'),common.lastIndexOf('-'),common.lastIndexOf('/'));
+  const prefix=cut>=0?common.slice(0,cut+1):'';
+  const stripped=raws.map(s=>s?s.slice(prefix.length)||s:'');
+  const firstPart=stripped.map(s=>s.includes(':')?s.split(':')[0]:s);
+  const base=new Set(firstPart.filter(Boolean)).size===new Set(nonEmpty).size?firstPart:stripped;
+  const maxLen=Math.max(...base.map(s=>s.length));
+  if(maxLen<=12)return base;
+  for(let len=8;len<=maxLen;len+=2){
+    const cand=base.map(s=>s?s.slice(0,len).replace(/[-:/]+$/,''):'');
+    if(new Set(cand.filter(Boolean)).size===new Set(nonEmpty).size)return cand;
+  }
+  return base;
+};
+/** D-096: one name per goal, the same on its card and in Compare with: its title, then only while goals still collide,
+ *  the distinguishing scope (audience, count bucket, duty types, clinics, locations, where/when), measure (metric, unit,
+ *  aim/target, share, comparison, distribution, strength), period (cadence, dates, history), and — only when truly
+ *  identical across every domain attribute — version, added date, or a short rule/goal ID (never bare "(1)"/"(2)"). */
+export function goalLabels(all:Row[],resolve:GoalLabelLookup=(_field,value)=>value,zone?:string):Map<Row,string>{
+  const label=new Map(all.map(g=>[g,goalTitle(g,all)]));
+  const facts:((g:Row)=>string)[]=[
+    g=>String(g.audience_label||'').trim(),
+    g=>goalBucket(g,resolve),
+    g=>String(g.where_label||g.what_label||g.scope_label||'').trim(),
+    fieldListFact('assignment_type_ids',['assignment_type_ids','assignment_type_id','duty_type_ids','duty_types'],resolve),
+    fieldListFact('service_ids',['service_ids','service_id','services','clinics'],resolve),
+    fieldListFact('location_ids',['location_ids','location_id','locations'],resolve),
+    g=>conditionPart(g.where,resolve)||conditionPart(g.what,resolve)||conditionPart(g.within,resolve)||conditionPart(g.scope,resolve)||conditionPart(g.definition?.scope,resolve),
+    g=>conditionPart(g.who,resolve),
+    fieldListFact('category_ids',['category_ids','category_id','categories','ranks'],resolve),
+    fieldListFact('capability_ids',['capability_ids','capability_id'],resolve),
+    fieldListFact('programme_ids',['programme_ids','programme_id'],resolve),
+    fieldListFact('rotation_type_ids',['rotation_type_ids','rotation_type_id'],resolve),
+    fieldListFact('cohort_ids',['cohort_ids','cohort_id'],resolve),
+    fieldListFact('tags',['tags'],resolve),
+    fieldListFact('person_ids',['person_ids','person_id'],resolve),
+    g=>{const p=conditionPart(g.partners??g.rule?.partners??g.definition?.rule?.partners,resolve);return p?`With ${p}`:'';},
+    g=>PAIRING_LABEL[String((g.pairing??g.rule?.pairing??g.definition?.rule?.pairing)||'')]||'',
+    g=>String(g.when_label||'').trim()||conditionPart(g.when,resolve),
+    fieldListFact('weekdays',['weekdays','weekday'],resolve),
+    goalTimeWindow,
+    fieldListFact('date_set_ids',['date_set_ids','date_set_id'],resolve),
+    goalWeekendDef,
+    g=>g.metric?measureLabel(String(g.metric)):'',
+    unitFact,
+    g=>periodCadence(g,zone),
+    g=>goalPeriod(g,zone),
+    aimFact,
+    targetFact,
+    g=>SHARED_BY[String(g.share_by)]||'',
+    g=>String((GROUP_WORDS as Record<string,string>)[String(g.comparison)]||''),
+    g=>typeof g.balance_between_people==='boolean'?(g.balance_between_people?'Balanced across people':'Own target only'):'',
+    distFact,
+    g=>g.distribution_period==='rota'?'Across the rota':g.distribution_period==='week'?'By week':'',
+    g=>typeof g.quota_target==='boolean'?(g.quota_target?'Target rule':'Fair share rule'):'',
+    g=>SLOT_LABEL[String(g.slot||'')]||'',
+    g=>g.history_starts_on&&g.history_ends_on?`History ${formatDate(g.history_starts_on,zone)} – ${formatDate(lastIncludedDate(g.history_ends_on),zone)}`:'',
+    g=>typeof g.history==='boolean'?(g.history?'With history':'This rota only'):'',
+    g=>g.strength?levelWords(String(g.strength)):'',
+    g=>g.weight!=null&&!Number.isNaN(Number(g.weight))?`Weight ${num(Number(g.weight))}`:'',
+    g=>{const v=g.version??g.policy_version??g.revision;return v!=null&&v!==''?`Version ${v}`:'';},
+    g=>createdFact(g,zone,false),
+    g=>createdFact(g,zone,true),
+  ];
+  const groupAlike=()=>{const alike=new Map<string,Row[]>();for(const g of all)alike.set(label.get(g)!,[...(alike.get(label.get(g)!)||[]),g]);return alike;};
+  for(const fact of facts){
+    for(const same of groupAlike().values()){
+      if(same.length<2)continue;
+      const values=same.map(g=>fact(g).trim());
+      const next=same.map((g,i)=>{const cur=label.get(g)!,f=values[i];return f&&!hasLabelPart(cur,f)?`${cur} · ${f}`:cur;});
+      if(new Set(next).size>1)same.forEach((g,i)=>label.set(g,next[i]));
+    }
+  }
+  for(const idKey of ['policy_id','line_id','goal_id','id'] as const){
+    for(const same of groupAlike().values()){
+      if(same.length<2)continue;
+      const tokens=shortIdTokens(same.map(g=>String(g[idKey]??'').trim()));
+      const next=same.map((g,i)=>{const cur=label.get(g)!,t=tokens[i];return t?`${cur} · ID ${t}`:cur;});
+      if(new Set(next).size>1)same.forEach((g,i)=>label.set(g,next[i]));
+    }
+  }
+  return label;
+}
+/** A Compare-with option label: keeps the card's exact name, appending the measure only when not already named. */
+export const goalOptionLabel=(goal:Row,label:string,all:Row[])=>{
+  const m=goal.metric?measureLabel(String(goal.metric)):'';
+  return !m||byAudience(goal,all)||hasLabelPart(label,m)?label:`${label} · ${m}`;
+};
 
 type Saved={fairness:View};
 let drawSerial=0;
@@ -285,29 +470,12 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
   const cat=(kind:string)=>(ctx.catalogues[kind]||[]) as Row[];
   const fields:ConditionField[]=ruleConditionFields(ctx).filter(f=>PERSON_FIELDS.has(f.key));
   const labelFor=(fieldKey:string,value:string)=>{const kind=RULE_FIELDS.find(f=>f.key===fieldKey)?.kind;const r=kind?cat(kind).find(x=>x.id===value):undefined;return r?labelOf(r):tagLabel(ctx,value)||(kind?labelOf(r):value);};
+  const goalLookup:GoalLabelLookup=(fieldKey,value)=>{const kind=RULE_FIELDS.find(f=>f.key===fieldKey)?.kind;const r=kind?cat(kind).find(x=>x.id===value):undefined;return r?labelOf(r):tagLabel(ctx,value)||value;};
   // Supervision is done by people with a duty type's supervising skill: with no one chosen they are its audience, never
   // trainees (who have no share of it). Shown under the toolbar like any Who.
   const supervisors=():Conditions|null=>{const ids=[...new Set(cat('assignment_types').map(t=>t.definition?.supervision?.capability_id).filter(Boolean))] as string[];
     return ids.length?{match:'all',conditions:[{field:'capability_ids',op:'any',values:ids}]}:null;};
   const audience=()=>view.who??(view.metric==='supervision'?supervisors():null);
-  // G-03: goals sharing a rule's name (one per line of a Fair share rule) are told apart by their audience (the server's
-  // audience_label: "Consultants · Duties"), the rule's own name then beside the strength.
-  const byAudience=(goal:Row,all:Row[])=>!!goal.audience_label&&new Set(all.filter(x=>goalName(x)===goalName(goal)).map(x=>x.audience_label)).size>1;
-  const goalTitle=(goal:Row,all:Row[])=>byAudience(goal,all)?`${goal.audience_label} · ${measureLabel(goal.metric)}`:goalName(goal);
-  const goalPeriod=(goal:Row)=>{const a=goal.starts_on||goal.period_start,b=goal.ends_on||goal.period_end;
-    return a&&b?`${formatDate(a)} – ${formatDate(lastIncludedDate(b))}`:'';};
-  /** C3-F4: one name per goal, the same on its card and in Compare with: its title, then, only while goals of that name
-   *  still read alike, the facts the API sends that tell them apart: period, how it is shared, how it compares (the
-   *  contract's words), its strength and, last, a number in the rule's order ("(2)"), never "line N" (maintenance). */
-  const goalLabels=(all:Row[])=>{
-    const facts:((g:Row)=>string)[]=[goalPeriod,g=>SHARED_BY[String(g.share_by)]||'',g=>String((GROUP_WORDS as Record<string,string>)[String(g.comparison)]||''),
-      g=>g.strength?levelWords(g.strength):''];
-    const label=new Map(all.map(g=>[g,goalTitle(g,all)]));
-    for(const fact of facts){const alike=new Map<string,Row[]>();for(const g of all)alike.set(label.get(g)!,[...(alike.get(label.get(g)!)||[]),g]);
-      for(const same of alike.values())if(same.length>1&&new Set(same.map(fact)).size>1)for(const g of same){const f=fact(g);if(f)label.set(g,`${label.get(g)} · ${f}`);}}
-    const alike=new Map<string,Row[]>();for(const g of all)alike.set(label.get(g)!,[...(alike.get(label.get(g)!)||[]),g]);
-    for(const same of alike.values())if(same.length>1)same.sort((a,b)=>Number(a.line??0)-Number(b.line??0)).forEach((g,i)=>label.set(g,`${label.get(g)} (${i+1})`));
-    return label;};
   const savedOutcome=saved===null?await readViews<Saved>('fairness'):{status:saved.length?'loaded':'empty',data:saved} as const;
   let viewsError:unknown=savedOutcome.status==='unavailable'?savedOutcome.error:null;
   if(savedOutcome.status!=='unavailable'){
@@ -555,7 +723,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     if(!goals.length)return [h,empty('No balance goals',editor?'Add a Balance goal under Rules to track how evenly something is shared.':planner?'No goal tracks how evenly work is shared yet.':'Your coordinator has not set any goals for how evenly work is shared.',editor?button('Open rules',()=>ctx.navigate('rules'),'secondary small'):null,'rules')];
     // A card is named once ("Weekly clinical target", never "… target target"); goals of one rule that differ only by
     // their period (one per week) say which period (LIVE-42).
-    const labels=goalLabels(goals),title=(goal:Row)=>labels.get(goal)!;
+    const labels=goalLabels(goals,goalLookup,zone),title=(goal:Row)=>labels.get(goal)!;
     // Two goals that read and count the same are one card.
     const same=(goal:Row)=>JSON.stringify([title(goal),goal.metric,goal.score,((goal.pairs?.length?goal.pairs:goal.people) as Row[]).map(r=>[r.person_id,r.partner_id,r.actual,r.status])]);
     const shown=[...new Map(goals.map(goal=>[same(goal),goal])).values()];
@@ -591,8 +759,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const goal=d.basis==='goal';if(goal)groupNote='';  // a goal owns its scope and groups
     let rows=((d.people||[]) as Row[]).map(r=>goal?{...r,value:r.actual}:r);let only:Row|null=null;
     const pick=select('Compare with',[{value:'',label:'Reference (not a goal)'}],'');pick.wrap.hidden=true;
-    void goals.then(all=>{const list=all.filter(x=>!x.pairs?.length),labels=goalLabels(all);if(!list.length)return;
-      pick.input.append(...list.map(x=>el('option',{value:String(x.goal_id)},byAudience(x,all)?labels.get(x)!:`${labels.get(x)} · ${measureLabel(x.metric)}`)));
+    void goals.then(all=>{const list=all.filter(x=>!x.pairs?.length),labels=goalLabels(all,goalLookup,zone);if(!list.length)return;
+      pick.input.append(...list.map(x=>el('option',{value:String(x.goal_id)},goalOptionLabel(x,labels.get(x)!,all))));
       pick.input.value=goalPick;pick.wrap.hidden=false;},()=>{});  // no goals (or none read): the reference alone, no picker
     pick.input.addEventListener('change',()=>{goalPick=pick.input.value;draw(true);});
     const basis=goal?BASIS_COLUMN[d.share_by]:BASIS_COLUMN[d.share_by==='offered'?'offered':'available_days'];
@@ -776,9 +944,10 @@ export function compareDetail(detail:Row|null|undefined,before:string,after:stri
   const people=(detail.people||[]) as Row[];
   const peopleTable=(n:number)=>table(['Person',before,after,'Change'],people.slice(0,n).map(p=>[p.name,num(p.before),num(p.after),change(p.delta)]),'No one’s score changed.');
   const peopleBox=el('div',{},peopleTable(10));
+  const goals=(detail.goals||[]) as Row[],labels=goalLabels(goals);
   return el('div',{class:'fx-compare'},
     el('section',{},el('h3',{},'Score parts'),table(['Part',before,after,'Change'],(detail.components as Row[]).map(c=>[COMPONENT_LABELS[c.component]||c.component,pct(c.before),pct(c.after),change(c.delta,100)]))),
     // Balance goals only when the department has some: an empty table is noise.
-    (detail.goals as Row[]).length?el('section',{},el('h3',{},'Balance goals'),table(['Goal',before,after,'Change'],(detail.goals as Row[]).map(g=>[g.name,num(g.before),num(g.after),change(g.delta)]))):'',
+    goals.length?el('section',{},el('h3',{},'Balance goals'),table(['Goal',before,after,'Change'],goals.map(g=>[labels.get(g)!,num(g.before),num(g.after),change(g.delta)]))):'',
     el('section',{},el('h3',{},'People'),peopleBox,people.length>10?button(`Show all ${people.length}`,()=>peopleBox.replaceChildren(peopleTable(people.length)),'ghost small'):''));
 }

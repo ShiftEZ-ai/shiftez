@@ -2719,7 +2719,7 @@ export function multiPick(label:string,choices:Choice[],values:string[]=[],onCha
   function paint(){
     const picked=choices.filter(c=>chosen.has(c.value)),names=picked.map(c=>c.label);
     wrap.dataset.reviewValue=names.join(', ')||emptyText;
-    holder.replaceChildren(...choices.map(c=>el('option',{value:c.value,selected:chosen.has(c.value)},c.label)));
+    holder.replaceChildren(...choices.map(c=>el('option',{value:c.value,selected:chosen.has(c.value),disabled:!!c.disabled},c.label)));
     const full=names.length>20?`${names.slice(0,20).join(', ')} and ${names.length-20} more`:names.join(', ');
     box.replaceChildren(...(!picked.length?[el('span',{class:'pick-text muted'},emptyText)]
       :[...picked.map(c=>el('span',{class:`rp pick-chip ${c.tone||'all'}`,...(c.tone?.startsWith('duty-')?{'data-lg-self':''}:{})},c.label)),more]));

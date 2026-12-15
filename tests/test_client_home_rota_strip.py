@@ -244,7 +244,7 @@ document.body.append(main);
 
 const hooks = {
   openCatalogue: () => {},
-  auditWords: () => ({ chip: 'change', verb: 'updated', what: '', colour: 'slate' }),
+  auditWords: () => ({ chip: 'change', verb: 'updated', what: '', colour: 'neutral' }),
   selfApproved: () => {},
   subscription: { current: () => true, open: () => {} },
   readDutyCalendar: async () => ({ events: [], pair_names: {} }),

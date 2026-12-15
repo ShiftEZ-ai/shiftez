@@ -1,4 +1,4 @@
-import {el,icon,button,notify,armed,note,select,field,area,multiPick,badge,statusBadge,menu,opens,phoneQuery,plural,routineReason,departmentDateTime,type Choice,type Child,type Tone} from './dom.js';
+import {el,icon,button,notify,armed,note,select,field,area,multiPick,badge,statusBadge,menu,opens,phoneQuery,plural,routineReason,departmentDateTime,EMPTY_DASH,type Choice,type Child,type Tone} from './dom.js';
 import {coverLines,type Impacts} from './configuration_impact.js';
 import {working} from './loading.js';
 import {request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionReset} from './api.js';
@@ -66,7 +66,7 @@ const contactFieldLabel=(collection:string,key:string)=>collection==='people'&&O
 export const bulkFieldLabel=(collection:string,key:string)=>contactFieldLabel(collection,key)||registry(collection)?.fields[key]?.label||registry(collection)?.columns?.[key]?.label||humane(key);
 const fieldLabel=bulkFieldLabel;
 function valueText(collection:string,key:string,v:unknown):string{
-  if(v===null||v===undefined||v===''||(Array.isArray(v)&&!v.length))return '—';
+  if(v===null||v===undefined||v===''||(Array.isArray(v)&&!v.length))return EMPTY_DASH;
   if(isStructured(key,v))return recordText(key,v,knownName);
   if(Array.isArray(v))return v.map(x=>valueText(collection,key,x)).join(', ');
   if(typeof v==='boolean')return v?'Yes':'No';
@@ -112,7 +112,7 @@ const ba=(collection:string,r:Row):Child=>{
   // day, Evidence…), not its ids, revision or the record it hangs off (the row already names that).
   if(r.after&&Object.keys(r.after).length&&Object.values(r.before||{}).every(v=>v===null||v===undefined))return el('span',{class:'ba'},el('span',{class:'ba-after'},'New'),
     ...newValues(collection,r).flatMap(([f,v])=>[el('span',{class:'muted'},' · '+f+' '),el('span',{class:'ba-after'},v)]));
-  const parts=changeText(collection,r);return parts.length?el('span',{class:'ba'},...baParts(parts)):el('span',{class:'muted'},'—');};
+  const parts=changeText(collection,r);return parts.length?el('span',{class:'ba'},...baParts(parts)):el('span',{class:'muted'},EMPTY_DASH);};
 /** Group by person, clinic or tag in Preview and Results: from the record the server returned, else the list's row. */
 const related=(run:BulkRun,r:Row)=>{const rec={...(r.target_id?run.rowOf?.(String(r.target_id)):undefined),...r.record} as Record<string,unknown>,ctx=bulkContext();
   const person=run.collection==='people'?nameOf(run,r):rec.person_id?ctx.labelOf('people',String(rec.person_id)):String(rec['person.display_name']||'');
@@ -432,7 +432,7 @@ const HOW:Record<string,string>={set:'Set to',clear:'Clear',move_by:'Move by day
  *  day reads Until changed, as a relationship without an end does. */
 function nowValues(run:BulkRun,key:string):[string,number][]{
   const rows=(run.ids||[]).map(id=>run.rowOf?.(id)).filter((r):r is Record<string,unknown>=>!!r&&key in r);if(!rows.length)return [];
-  const m=new Map<string,number>();for(const r of rows){const v=valueText(run.collection,key,r[key]);const t=v==='—'?LAST_DAY.has(key)?'Until changed':'Not set':v;m.set(t,(m.get(t)||0)+1);}
+  const m=new Map<string,number>();for(const r of rows){const v=valueText(run.collection,key,r[key]);const t=v===EMPTY_DASH?LAST_DAY.has(key)?'Until changed':'Not set':v;m.set(t,(m.get(t)||0)+1);}
   const all=[...m.entries()].sort((a,b)=>b[1]-a[1]);return all.length>4?[...all.slice(0,3),[`${all.length-3} other values`,all.slice(3).reduce((a,x)=>a+x[1],0)]]:all;
 }
 /** The kind that carries field changes (the collection's edit / update / update-dates command); records whose one

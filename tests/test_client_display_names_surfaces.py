@@ -78,7 +78,7 @@ def test_home_needs_and_recent_changes_use_shared_person_links(client_modules):
 const home = await import({json.dumps((client_modules / 'home.js').as_uri())});
 const pl = await import({json.dumps((client_modules / 'person_label.js').as_uri())});
 const dom = await import({json.dumps((client_modules / 'dom.js').as_uri())});
-const {{ el, button, formatDate, formatTime }} = dom;
+const {{ el, button, badge, formatDate, formatTime }} = dom;
 const {{ personRef }} = pl;
 const link = (label, go, attrs = {{}}) => button(label, go, '', {{ class: 'link-button', ...attrs }});
 {recent_fn}
@@ -113,7 +113,7 @@ for (const row of needs) {{
   needLinks[row.key] = buttons.map(b => b.textContent);
 }}
 
-const hooks = {{ auditWords: () => ({{ chip: 'Rules', verb: 'proposed', what: 'a rule', colour: 'indigo' }}) }};
+const hooks = {{ auditWords: () => ({{ chip: 'Rules', verb: 'proposed', what: 'a rule', colour: 'info' }}) }};
 const recentNode = recentChanges([
   {{ action: 'policy.create', actor_display_name: 'Staff 01(test)', actor_person_id: 'p1', created_at: '2026-10-04T09:00:00Z', count: 1 }},
   {{ action: 'role.grant', actor_display_name: 'The upgrade', actor_person_id: null, created_at: '2026-10-04T08:00:00Z', count: 1 }},
@@ -148,7 +148,7 @@ def test_audit_feed_links_linked_actors_and_keeps_unlinked_plain(client_modules)
     feed = _cut(app_js, r'\n(function auditFeed\(.*?\n\})\n')
     script = EXTRA_DOM + f"""
 const {{ AUDIT_ACTION_CATALOGUE }} = await import({json.dumps((client_modules / 'generated.js').as_uri())});
-const {{ el, isolate }} = await import({json.dumps((client_modules / 'dom.js').as_uri())});
+const {{ el, isolate, badge }} = await import({json.dumps((client_modules / 'dom.js').as_uri())});
 const pl = await import({json.dumps((client_modules / 'person_label.js').as_uri())});
 const {{ personName, personRef }} = pl;
 const opened = [];

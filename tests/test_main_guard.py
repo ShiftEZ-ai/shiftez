@@ -59,7 +59,7 @@ def test_main_guard_coalesces_main_runs_with_read_only_hosted_execution(workflow
     for job in workflow["jobs"].values():
         assert job["if"] == "vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private"
         assert job["runs-on"] == "ubuntu-24.04"
-        assert job["timeout-minutes"] == "10"
+        assert job["timeout-minutes"] == "3"
         assert {"permissions", "environment", "concurrency", "continue-on-error", "needs"}.isdisjoint(job)
         assert job["steps"][0] == HOSTED_STEP
         assert all({"if", "continue-on-error"}.isdisjoint(step) for step in job["steps"])

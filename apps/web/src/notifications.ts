@@ -3,7 +3,7 @@
  *  and the department's defaults come from GET /api/me/push (build/contracts/PWA-BE.md); two events cannot be turned
  *  off (D28); email shows only where the department has email set up (D35); the lock-screen detail is the department's
  *  maximum and a person may choose less (D27). Shapes: build/contracts/PWA-BE.md and generated.ts. */
-import {alive,el,select,button,iconButton,icon,badge,note,notify,armed,sectionHead,saveBar,confirmAction,historyDialog,table,formatDate,withIcon,brandEmblem,type Child,CAPABILITY,roleForCapability} from './dom.js';
+import {alive,el,select,button,iconButton,icon,badge,note,notify,armed,sectionHead,saveBar,confirmAction,historyDialog,table,formatDate,withIcon,brandEmblem,footerStatus,type Child,CAPABILITY,roleForCapability} from './dom.js';
 import {TERMS} from './terms.js';
 import {get,background,command,sessionChanged} from './api.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
@@ -202,10 +202,22 @@ function sample(value:Detail){
   return el('div',{class:'mini-note','aria-hidden':'true'},brandEmblem(),el('b',{},title,el('small',{},'now')),el('span',{},line));
 }
 
+/** Left-side footer status for Configuration › Notifications: how many notification events are on. */
+export function notificationsFooterText(
+  pushEnabled:boolean,
+  events:Record<string,{alert:string;email:boolean}>,
+  emailConfigured:boolean,
+):string{
+  const list=Object.values(events);
+  const enabled=list.filter(e=>e.alert!=='off'||(emailConfigured&&e.email)).length;
+  const count=list.length?`${enabled} of ${list.length} on`:'0 on';
+  return pushEnabled?count:`Alerts off · ${count}`;
+}
+
 export async function notificationPolicyPage(target:HTMLElement,departmentId:string,setLeave:(dirty:(()=>boolean)|null)=>void){
   let s=await pushStatus(true);
-  if(!s){target.append(sectionHead(kindLabel('notifications'),''),note('Alerts on phones and computers need a newer server.','info'));return;}
-  const conflict=el('div',{});
+  if(!s){target.append(sectionHead(kindLabel('notifications'),''),note('Alerts on phones and computers need a newer server.','info'),footerStatus(el('span',{class:'muted'},'Alerts unavailable')));return;}
+  const conflict=el('div',{}),footText=el('span',{class:'muted'}),foot=footerStatus(footText);
   const draw=(st:PushStatus)=>{
     setLeave(null);
     conflict.replaceChildren();
@@ -217,7 +229,8 @@ export async function notificationPolicyPage(target:HTMLElement,departmentId:str
     const draft={push_enabled:pol.push_enabled,detail:pol.lock_screen_detail,
       events:Object.fromEntries(ids.map(id=>[id,{alert:alertOf(id),email:pol.events[id].email==='on'}]))};
     const save=button('Save…',()=>review(),'primary',{disabled:true,why:TERMS.nothingChanged});
-    const changed=()=>{save.disabled=!changes().length;};
+    const paintFooter=()=>{footText.textContent=notificationsFooterText(draft.push_enabled,draft.events,email);};
+    const changed=()=>{save.disabled=!changes().length;paintFooter();};
     const onOff=el('input',{type:'checkbox',class:'switch',role:'switch',checked:draft.push_enabled,'aria-labelledby':'dn-switch'});
     onOff.addEventListener('change',()=>{draft.push_enabled=onOff.checked;if(!missing)ready.lastChild!.textContent=readyWord();changed();});
     // What is missing stays visible: it changes whether anything is sent.
@@ -269,12 +282,15 @@ export async function notificationPolicyPage(target:HTMLElement,departmentId:str
       if(!before){notify('There is no earlier version to go back to.','info');return;}
       try{await command('notification.policy.undo',{department_id:departmentId,version_id:before,reason},undefined,revision);}catch(e){if(stale.refused(e))return;throw e;}
       s=(await pushStatus(true))||st;draw(s);notify('Last notifications change undone.');},'Undo'),'ghost'),'undo'):null;
+    paintFooter();
+    const keepFoot=!foot.parentElement||foot.parentElement===target;
     target.replaceChildren(sectionHead(kindLabel('notifications'),'',history,undo),
       revision>1?el('p',{class:'dn-ver'},`Version ${revision}`):'',conflict,head,
       el('section',{class:'panel dn-panel'},el('div',{class:'np-head'},el('h3',{},'Events'),help('Who hears it follows who an event involves and who may act on it; this page can narrow it, never widen it. Urgent sends at once with a short lifetime; it does not break through Focus or Do Not Disturb.')),
         table(['Event','Who hears it','Alert',...(email?['Email']:[])],rows,'No events.')),
       el('section',{class:'panel dn-panel'},el('div',{class:'np-head'},el('h3',{id:'dn-lock'},'On the lock screen'),help('The most an alert may show before the device is unlocked. People may choose less. No level shows a colleague’s name, a clinic note, a reason or patient data.')),cards),
-      saveBar(save,()=>draw(st)));
+      saveBar(save,()=>draw(st)),
+      ...(keepFoot?[foot]:[]));
     const eventsTable=target.querySelector('table');
     if(eventsTable){
       eventsTable.classList.add('dn-table');

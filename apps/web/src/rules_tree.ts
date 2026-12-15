@@ -766,7 +766,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
           keep:`.rt-body thead [data-key="column:${CSS.escape(c.key)}"]`});
         button.dataset.key='column:'+c.key;
         button.dataset.focusKey='rule-tree:col:'+c.key;
-        const h=el('th',{scope:'col',role:'columnheader','aria-label':c.label,'data-col':c.key,class:wrapped(c.key).trim()},button,grip(c.key,c.label));sized(h,s.widths[c.key]);return h;
+        const h=el('th',{scope:'col','aria-label':c.label,'data-col':c.key,role:'columnheader',class:wrapped(c.key).trim()},button,grip(c.key,c.label));sized(h,s.widths[c.key]);return h;
       }))),tbody))
       :shown.length?empty('No matching issues','Clear the search or a filter.',null,'check')
       :s.mode==='acknowledged'?empty('Nothing acknowledged','Issues someone acknowledged show here for everyone, with who and when, until their lines change.',null,'check')

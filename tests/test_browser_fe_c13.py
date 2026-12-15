@@ -145,7 +145,7 @@ def test_a_reviewers_pinned_actions_never_cover_status(browser, live_server, h, 
         whole_list(page)  # the whole list, not the decider's Waiting for you
         expect(page.locator('#main .dt-table td.dt-actions-col .button').first).to_be_visible()
         page.evaluate("""() => {const k = Object.keys(localStorage).find(k => k.startsWith('rota.table.') && k.endsWith('requests'));
-            const v = JSON.parse(localStorage.getItem(k)); v.widths = {type: 360}; localStorage.setItem(k, JSON.stringify(v));}""")
+            const v = JSON.parse(localStorage.getItem(k)); v.group = ''; v.widths = {type: 360}; localStorage.setItem(k, JSON.stringify(v));}""")
         page.reload()
         actions = page.locator('#main .dt-table td.dt-actions-col').filter(has=page.get_by_role('button', name=re.compile(r'^Approve ')))
         expect(actions.first).to_be_visible()

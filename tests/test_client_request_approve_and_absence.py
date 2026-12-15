@@ -236,13 +236,13 @@ def test_absence_report_labels_and_fallbacks_never_read_other_request(client_mod
     assert got['rows']['apiAbsence']['panelSubReviewer'] == 'Staff 01(test)'
     assert got['rows']['partialKindOnly']['panelSubReviewer'] == 'Staff 02(test)'
 
-    # Ordinary "Other request" rows keep their sub-label, and scheduling facts keep Person/Calendar fact.
+    # Named "other"-bucket rows omit the generic "Other request" sub-label; scheduling facts keep Person/Calendar fact.
     meeting = got['rows']['meetingOther']
     assert meeting['isAbsence'] is False
     assert meeting['title'] == 'Meeting'
     assert meeting['kindWord'] == 'Other request'
-    assert meeting['muted'] == ['Other request']
-    assert meeting['panelSubReviewer'] == 'Other request · Staff 01(test)'
+    assert meeting['muted'] == []
+    assert meeting['panelSubReviewer'] == 'Staff 01(test)'
 
     pf = got['rows']['personFact']
     assert pf['isAbsence'] is False and pf['kindWord'] == 'Person fact' and pf['muted'] == ['Person fact']

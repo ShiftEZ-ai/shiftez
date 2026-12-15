@@ -609,25 +609,31 @@ function overtimeWords(ctx:Context,r:Row){
 }
 
 // ---- Words for a row ----
-/** The panel's subtitle: type and person, without repeating the title ("Leave" over "Leave · Alex"). */
-/** The kind without its leave type ("Approve leave", not "Approve annual"). */
-const kindTitle=(r:Row)=>title({...r,leave_type_id:null});
-const panelSub=(r:Row,own=false)=>[kindWord(r),own?'':r.person_name||r.calendar_entry_name].filter(x=>x&&x!==title(r)).join(' · ');
-export const requestTypeText=(r:Row)=>[title(r),kindWord(r)!==title(r)?kindWord(r):'',calendarOnly(r)].filter(Boolean).join(' ');
+/** Secondary type label under a row's title: omitted when it matches the title, for leave (its icon and sr-only word say
+ *  it, LIVE-05), or when it is only the generic "Other request" bucket under a named request kind (Meeting, Clinic change…). */
+const typeSubWord=(r:Row)=>{
+  const kind=kindWord(r);
+  return !kind||kind===title(r)||r.type==='leave'||kind===REQUEST_TYPES.other?'':kind;
+};
+/** Type column cell: icon, request title once, sr-only "Leave" for named leave types, and only non-redundant sub-labels. */
 export function requestTypeCell(r:Row):HTMLElement{
-  const heading=title(r),kind=kindWord(r);
-  // Leave shows only its type ("Annual", LIVE-05): the icon says leave, so its word is still read out (hidden icon).
-  const sub=[heading!==kind&&r.type!=='leave'?kind:'',calendarOnly(r),nonBlocking(r)?NOT_BLOCKING:''].filter(Boolean).join(' · ');
+  const heading=title(r),kind=kindWord(r),sub=[typeSubWord(r),calendarOnly(r),nonBlocking(r)?NOT_BLOCKING:''].filter(Boolean).join(' · ');
   return el('span',{class:'request-type'},el('span',{class:'request-icon','aria-hidden':'true'},icon(rowIcon(r))),
+    // Leave shows only its type ("Annual", LIVE-05): the icon says leave, so its word is still read out (hidden icon).
     el('span',{class:'request-title'},el('strong',{},heading),r.type==='leave'&&heading!==kind?el('span',{class:'sr-only'},' '+kind):null,sub?el('small',{class:'muted'},sub):null));
 }
+/** The panel's subtitle: type and person, without repeating the title ("Leave" over "Leave · Alex") or generic "Other request". */
+/** The kind without its leave type ("Approve leave", not "Approve annual"). */
+const kindTitle=(r:Row)=>title({...r,leave_type_id:null});
+const panelSub=(r:Row,own=false)=>[kindWord(r)===REQUEST_TYPES.other?'':kindWord(r),own?'':r.person_name||r.calendar_entry_name].filter(x=>x&&x!==title(r)).join(' · ');
+export const requestTypeText=(r:Row)=>[title(r),kindWord(r)!==title(r)?kindWord(r):'',calendarOnly(r)].filter(Boolean).join(' ');
 /** The reader's own request (not a swap, which always has two people). */
 const ownRequest=(ctx:Context,r:Row)=>r.source!=='swap'&&!!ctx.me.person_id&&r.person_id===ctx.me.person_id;
 function title(r:Row){
   if(r.source==='scheduling_fact')return String(r.title);
   // Leave reads as its type ("Annual") as far as the department's leave setting allows the reader.
   if(isAbsenceReport(r))return absenceReason(r);
-  if(r.source==='request')return (r.kind==='leave'&&leaveTypeName(r))||REQUEST_KIND_WORDS[r.kind as keyof typeof REQUEST_KIND_WORDS]||'Request';
+  if(r.source==='request')return (r.kind==='leave'&&leaveTypeName(r))||REQUEST_KIND_WORDS[r.kind as keyof typeof REQUEST_KIND_WORDS]||typeWord(r.type)||'Request';
   if(r.source==='availability')return leaveTypeName(r)||RECORD_KINDS[r.kind]||'Unavailable';
   if(r.source==='pattern')return 'Every week';
   if(r.source==='wish')return r.duty_type?`${wishKindLabel(r.kind,true)==='Not'?'Not':'On'} ${r.duty_type}`:wishKindLabel(r.kind)+(r.limit!=null?` (${r.limit})`:'');

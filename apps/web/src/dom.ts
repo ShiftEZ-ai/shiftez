@@ -1,5 +1,5 @@
-import {TERMS} from './terms.js';
-import {adoptPicker,closeOrphanPicker,openPicker,LONG_LIST} from './picker.js';
+import {TERMS,UNLINKED_STAFF} from './terms.js';
+import {adoptPicker,closeOrphanPicker,enhanceSelects,openPicker,LONG_LIST} from './picker.js';
 import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
@@ -634,10 +634,12 @@ export function needCount(content:number|Child,tone:BadgeTone='neutral',o:{cls?:
     typeof content==='number'?(content>999?'999+':String(content)):content);
 }
 /** One status palette (SSOT) for every badge, pill and dot that shows a record's state:
- *  waiting for someone gold · done or in force green · a problem red · running blue · a draft teal · ended grey. */
+ *  waiting for approval or running blue (info; waiting badges carry a clock icon) · needs attention or resubmitting gold (warn) ·
+ *  done or in force green · a problem red · a draft teal · ended grey. */
 export type Tone='ok'|'warn'|'err'|'info'|'draft'|'neutral';
 const STATUS_TONES:Record<string,Tone>={
-  submitted:'warn',proposed:'warn',pending:'warn',waiting:'warn',reply:'warn',queued:'warn',reviewing:'warn',offered:'warn',counteroffered:'warn',accepted:'warn',invited:'warn',attention:'warn',partly_applied:'warn',
+  submitted:'info',proposed:'info',pending:'info',waiting:'info',reviewing:'info',
+  reply:'warn',queued:'warn',offered:'warn',counteroffered:'warn',accepted:'warn',invited:'warn',attention:'warn',partly_applied:'warn',
   // A rota whose review is out of date (the server's stale_inputs): waiting for its coordinator to resubmit.
   outdated:'warn',preview:'info',
   approved:'ok',published:'ok',active:'ok',succeeded:'ok',applied:'ok',covered:'ok',current:'ok',met:'ok',
@@ -646,6 +648,7 @@ const STATUS_TONES:Record<string,Tone>={
   // Feedback reports (feedback.ts): new waits for triage; being worked on is running; fixed is done.
   new:'warn',triaged:'info',in_progress:'info',fixed:'ok',wont_fix:'neutral',duplicate:'neutral',
   superseded:'neutral',cancelled:'neutral',retired:'neutral',withdrawn:'neutral',expired:'neutral',inactive:'neutral',archived:'neutral',undone:'neutral'};
+const STATUS_ICONS:Record<string,IconName>={submitted:'clock',proposed:'clock',pending:'clock',waiting:'clock',reviewing:'clock'};
 export const statusTone=(state:string):Tone=>STATUS_TONES[state]||'neutral';
 /** One wording (SSOT) for a record waiting on someone else's decision: a submitted request or rota, a proposed rule or
  *  exception and a swap in review all read "Waiting for approval". Other states keep their own word. */
@@ -657,8 +660,8 @@ export const rotaOutdated=(w:Record<string,unknown>,detail?:{review_progress?:{s
   ['submitted','approved'].includes(String(w.status))&&(detail?.review_progress?!!detail.review_progress.stale_inputs:!!w.outdated);
 /** Labelled facts (a definition list): "Rules · 27 → 9". */
 export const ruleFacts=(facts:[string,Child][])=>el('dl',{class:'rule-facts'},...facts.map(([label,value])=>el('div',{},el('dt',{},label),el('dd',{},value))));
-/** A badge for a record's state, coloured from the one status palette; `label` overrides the wording. */
-export const statusBadge=(state:string,label=statusLabel(state))=>badge(label,statusTone(state));
+/** A badge for a record's state, coloured from the one status palette; waiting-for-approval states carry a clock icon. `label` overrides the wording. */
+export const statusBadge=(state:string,label=statusLabel(state))=>badge(label,statusTone(state),'',STATUS_ICONS[state]?{icon:STATUS_ICONS[state]}:{});
 /** Facts in words on one line ("Independent approval · 0 of 1 approvals · due Thu 5 Nov"): each fact is its own item and
  *  the separator is drawn by CSS before it, clipped at the start of a line, so a wrap never leaves a dangling "·". */
 export const factLine=(facts:Child[],cls='')=>el('span',{class:['fact-line',cls].filter(Boolean).join(' ')},
@@ -826,6 +829,9 @@ export const phoneQuery={
  *  Here, not in table_view.ts, so print_presets.ts reads it without importing the lists (an import cycle). */
 export const ownDefault=(d:TableViewDefaults)=>phoneQuery.matches?{screen:'phone' as const,set:d.phone_set,id:d.phone_view_id}:{screen:'desktop' as const,set:d.personal_set,id:d.personal_view_id};
 export const empty = (title: string, description: string, action?: Node|null, glyph: IconName = 'plus') => el('div', {class:'empty-state'}, el('span',{class:'empty-icon','aria-hidden':'true'},icon(glyph)), el('div',{class:'empty-text'},el('h2',{},title),description?el('p',{},description):null),action);
+/** Shared not-linked empty state for Home, Schedule and Requests (D-010/D-049): one card wrapper around the shared
+ *  empty-state body so an unlinked staff sign-in sees identical structure and guidance everywhere. */
+export const unlinkedEmpty = (cls = '') => el('section', {class:'panel unlinked-empty'+(cls?' '+cls:'')}, empty(UNLINKED_STAFF.title, UNLINKED_STAFF.text, null, 'lock'));
 /** "Best on a desktop" for a page made for a computer, on a phone: one line naming the page, then
  *  the page's way on (Back to Home, Continue anyway) when it has one. The only builder of this notice. */
 export const desktopNotice=(page:string,actions?:Node|null)=>el('section',{class:'desktop-only','aria-labelledby':'desktop-only-title'},
@@ -2475,7 +2481,9 @@ function recheckProblem(c: Element) { if (isControl(c) && c.getAttribute('aria-i
 export function syncProblem(c: Control) { recheckProblem(c); }
 const multiField = (c: Control) => c.closest<HTMLElement>('fieldset.multi-field');
 const problemHost = (c: Control) => (multiField(c) || c.closest('.date-range,.field,.checkbox,.pick-field,fieldset') || c.parentElement) as HTMLElement;
-const pickTrigger = (c: Control) => c.closest('.pick')?.querySelector<HTMLElement>('.pick-button') || null;
+const pickTrigger = (c: Control) => c.closest('.pick')?.querySelector<HTMLElement>('.pick-button')
+  || c.closest('.file-input-box')?.querySelector<HTMLElement>('.file-input-trigger')
+  || null;
 /** A control wrapped in its <label> (check(), a date inside a labelled row) keeps its message inside that label, so the
  *  layout around it never gains a cell (a grid of dates, a row of boxes); the control is then named by the label's own
  *  parts (aria-labelledby, pinName), so the message is only ever its description, never part of its name (WCAG 4.1.2). */
@@ -2579,19 +2587,46 @@ function clearProblem(c: Control) {
  *  (clear of sticky headers and footers) and focused; a hidden value holder (a multiple-choice field) gives focus to its button. */
 function focusProblem(c: Control) {
   for (let d = c.closest('details'); d; d = d.parentElement?.closest('details') ?? null) d.open = true;
-  const target = c.offsetParent || c === document.activeElement ? c : c.closest('.pick')?.querySelector<HTMLElement>('button') || problemHost(c)?.querySelector<HTMLElement>('input:not([type=hidden]),select,textarea,button');
+  const proxy = pickTrigger(c);
+  const target = proxy || (c.offsetParent || c === document.activeElement ? c : problemHost(c)?.querySelector<HTMLElement>('input:not([type=hidden]):not(.file-input-native),select,textarea,button'));
   const host = problemHost(c);
   const tall = typeof window !== 'undefined' && (host?.getBoundingClientRect?.().height || 0) > window.innerHeight * 0.6;
   (tall ? target : host || target)?.scrollIntoView({block: 'center', inline: 'nearest'});
   target?.focus({preventScroll: true});
 }
+/** House file picker: visually hides the native <input type="file"> while keeping it the form's single value, label
+ *  target and validity control, paired with a house button and filename readout. */
+export function fileInput(input: HTMLInputElement, label: string): HTMLElement {
+  input.classList.add('file-input-native');
+  input.tabIndex = -1;
+  const name = el('span', {class: 'file-input-name muted'}, 'No file chosen');
+  const choose = withIcon(button('Choose file', () => { if (!input.disabled) input.click(); }, 'secondary small', {
+    class: 'button secondary small file-input-trigger',
+    'aria-label': `Choose file: ${label}`,
+  }), 'upload');
+  const sync = () => {
+    const files = input.files;
+    const text = !files || !files.length ? 'No file chosen'
+      : files.length === 1 ? files[0].name
+      : plural(files.length, 'file');
+    name.textContent = text;
+    name.classList.toggle('muted', !files?.length);
+    choose.disabled = input.disabled;
+  };
+  input.addEventListener('change', sync);
+  input.addEventListener('input', sync);
+  sync();
+  return el('div', {class: 'file-input-box'}, input, choose, name);
+}
 export function field(label: string, type = 'text', value: string | number = '', options: Record<string, unknown> = {}): Field {
   watchErrors();
   const id = `field-${++fieldSequence}`;
-  const input = el('input',{id,name: options.name || label, type,value,...options});
+  const {zone, ...inputOptions} = options;
+  const input = el('input',{id,name: inputOptions.name || label, type,value,...inputOptions});
   // Every date field is the shared date picker (date_picker.ts): native input.value stays the displayed day while
   // dateValue/setDateValue read and write ISO yyyy-mm-dd (or local ISO yyyy-mm-ddTHH:MM for 'datetime-local').
-  const wrap = el('div',{class:'field'},el('label',{for:id},label),type==='date'?dateInput(input):type==='datetime-local'?dateTimeInput(input,label):type==='time'?timeInput(input):input);
+  // Every file field uses the house file picker (fileInput) instead of raw browser chrome.
+  const wrap = el('div',{class:'field'},el('label',{for:id},label),type==='date'?dateInput(input):type==='datetime-local'?dateTimeInput(input,label,{zone:typeof zone==='string'?zone:undefined}):type==='time'?timeInput(input):type==='file'?fileInput(input,label):input);
   return {wrap,input};
 }
 /** A value the app suggests for a field (a rota name from its dates, a title from a rule's settings) until the person
@@ -2644,8 +2679,8 @@ export function area(label: string, value = '', rows = 3): Field<HTMLTextAreaEle
 /** Every single-choice dropdown. A native <select> holds the value (forms, tests and screen readers rely on it);
  *  clicking or typing on it opens the shared searchable picker (see picker.ts). */
 export function select(label: string, choices: Choice[], value = '', required = true, emptyLabel = 'Not specified', autoSelectSingle = true): Field<HTMLSelectElement> {
-  watchErrors();choices=distinct(choices);
-  const id=`field-${++fieldSequence}`,input=el('select',{id,name:label,required});
+  watchErrors();enhanceSelects();choices=distinct(choices);
+  const id=`field-${++fieldSequence}`,input=el('select',{id,name:label,required,...popup('dialog')});
   if(!required&&!choices.some(c=>c.value===''))input.append(el('option',{value:''},emptyLabel));
   // Required with nothing chosen: a "Choose…" placeholder, so an untouched form cannot quietly save the first option.
   // A single possible answer is chosen for you unless the caller asks for an explicit choice; the placeholder stays out of the picker's list.
@@ -2896,7 +2931,7 @@ export function askDirtyDialog(then?:()=>void){
  *  else its first other control (a lone ⋯ button, a link); the header's Close, which the browser picks, only when it is
  *  the sole control. Fields a form draws a moment later still get the focus, unless the person already moved it: the
  *  first other control is taken only once that moment has passed. */
-const FIRST_FIELD='input:not([type=hidden]):not([disabled]),select:not([disabled]),textarea:not([disabled]),.pick-button';
+const FIRST_FIELD='input:not([type=hidden]):not([disabled]):not(.file-input-native),select:not([disabled]),textarea:not([disabled]),.pick-button,.file-input-trigger:not([disabled])';
 const OTHER_CONTROL='a[href],button:not([disabled]),summary,[tabindex]:not([tabindex="-1"])';
 function focusFirst(dialog:HTMLDialogElement,body:HTMLElement){
   const visible=(n:HTMLElement)=>!!n.offsetParent||n.getClientRects().length>0;
@@ -3380,6 +3415,42 @@ export function tabs(label:string,items:[string,Child,()=>Node][],initial='',onS
   observeSize(list,()=>revealSelectedTab(list));
   show(entries.some(e=>e.key===initial)?initial:entries[0].key);
   return el('div',{class:'page-tabs-wrap'},list,body);
+}
+
+/** Target id for the Configuration/Programmes section content pane reached by its skip link (WCAG 2.2 SC 2.4.1). */
+export const SECTION_CONTENT_ID='config-section-content';
+
+/** Build an in-page skip link (visually hidden until focused) pointing to a landmark or section target (`#id`). */
+export function skipLink(targetId:string,label:string):HTMLAnchorElement{
+  return el('a',{class:'skip-link',href:`#${targetId}`},label) as HTMLAnchorElement;
+}
+
+/** Focus the target element of an in-page skip link without altering the route hash (WCAG 2.2 SC 2.4.1, N-02). */
+export function focusSkipTarget(link:Element|null,scope:ParentNode=document):HTMLElement|null{
+  const href=link?.getAttribute('href')||'';
+  if(!href.startsWith('#')||href.length<2)return null;
+  const id=href.slice(1);
+  const target=typeof (scope as Document).getElementById==='function'
+    ?(scope as Document).getElementById(id)
+    :scope.querySelector<HTMLElement>(`[id="${id.replace(/["\\]/g,'\\$&')}"]`);
+  if(!target)return null;
+  target.focus();
+  return target;
+}
+
+/** Configuration/Programmes two-column shell with a visually-hidden-until-focused skip link before the section menu
+ *  so keyboard users jump past all section items straight into the active section pane (WCAG 2.2 SC 2.4.1 & 2.4.3). */
+export function configSectionLayout(options:{
+  navLabel:string;
+  navItems:Child[];
+  sectionKind:string;
+  sectionLabel:string;
+}):{skip:HTMLAnchorElement;layout:HTMLElement;nav:HTMLElement;pane:HTMLElement}{
+  const skip=skipLink(SECTION_CONTENT_ID,`Skip to ${options.sectionLabel}`);
+  const nav=el('nav',{class:'tabs config-nav','aria-label':options.navLabel},...options.navItems);
+  const pane=el('div',{class:'config-pane',id:SECTION_CONTENT_ID,'data-kind':options.sectionKind,tabindex:-1});
+  const layout=el('div',{class:'config-layout'},nav,pane);
+  return {skip,layout,nav,pane};
 }
 
 // A file the client built, saved under a name every file system accepts.

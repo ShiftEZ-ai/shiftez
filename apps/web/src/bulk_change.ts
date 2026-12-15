@@ -1,4 +1,4 @@
-import {el,icon,button,notify,armed,note,select,field,area,multiPick,badge,menu,opens,phoneQuery,plural,routineReason,departmentDateTime,EMPTY_DASH,type Choice,type Child,type Tone} from './dom.js';
+import {el,icon,button,notify,armed,note,select,field,area,multiPick,badge,statusBadge,menu,opens,phoneQuery,plural,routineReason,departmentDateTime,EMPTY_DASH,type Choice,type Child,type Tone} from './dom.js';
 import {coverLines,type Impacts} from './configuration_impact.js';
 import {working} from './loading.js';
 import {request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionReset} from './api.js';
@@ -56,10 +56,10 @@ export type BulkRun={
   /** Always opens Preview, however small and clean the change (rows added from a paste are checked before they are saved). */review?:boolean};
 
 // ---- Words and tones (one each) ----
-const PREVIEW:Record<Outcome,[string,Tone]>={ready:['Ready','draft'],fixed:['Fixed','ok'],problem:['Problem','err'],waiting:['Waiting for approval','warn'],skipped:['Skipped','neutral'],unchanged:['No change','neutral'],
+const PREVIEW:Record<Outcome,[string,Tone]>={ready:['Ready','draft'],fixed:['Fixed','ok'],problem:['Problem','err'],waiting:['Waiting for approval','info'],skipped:['Skipped','neutral'],unchanged:['No change','neutral'],
   changed:['Changed','ok'],refused:['Refused','err'],staged:['Skipped','neutral']};
 type Result='changed'|'skipped'|'refused'|'waiting'|'unchanged';
-const RESULT:Record<Result,[string,Tone]>={changed:['Changed','ok'],skipped:['Skipped','neutral'],refused:['Refused','err'],waiting:['Waiting for approval','warn'],unchanged:['No change','neutral']};
+const RESULT:Record<Result,[string,Tone]>={changed:['Changed','ok'],skipped:['Skipped','neutral'],refused:['Refused','err'],waiting:['Waiting for approval','info'],unchanged:['No change','neutral']};
 const humane=(k:string)=>k.replace(/_ids?$/,'').replace(/_/g,' ').replace(/^./,c=>c.toUpperCase());
 const contactFieldLabel=(collection:string,key:string)=>collection==='people'&&Object.hasOwn(DEFAULT_LEGACY_CONTACT_LABELS,key)
   ?legacyContactLabel(key,[],bulkContext().contactTypes?.()||[]):'';
@@ -336,7 +336,7 @@ function openFlow(run:BulkRun,s:State){
       const table=dataTable<Row>({id:'bulk-preview',noun:['row','rows'],rows:shown,rowId:r=>String(r.index),pageSize:100,groupLimit:20,
         defaults:{group:'problem'},
         columns:[...relatedColumns(run,rows),
-          {key:'status',label:'Status',text:r=>PREVIEW[r.result][0],facet:r=>PREVIEW[r.result][0],cell:r=>badge(PREVIEW[r.result][0],PREVIEW[r.result][1])},
+          {key:'status',label:'Status',text:r=>PREVIEW[r.result][0],facet:r=>PREVIEW[r.result][0],cell:r=>r.result==='waiting'?statusBadge('waiting',PREVIEW.waiting[0]):badge(PREVIEW[r.result][0],PREVIEW[r.result][1])},
           {key:'record',label:'Record',text:r=>nameOf(run,r),cell:r=>{const id=r.target_id;const open=bulkContext().open;
             return id&&open?button(nameOf(run,r),()=>open(run.collection,String(id)),'',{class:'link-button'}):nameOf(run,r);}},
           {key:'change',label:'What changes',text:r=>changeWords(run.collection,r),cell:r=>ba(run.collection,r)},
@@ -361,7 +361,7 @@ function openFlow(run:BulkRun,s:State){
       return [el('h3',{tabindex:-1},'Preview — nothing saved yet'),
         ...(run.reviewNote?[el('p',{class:'muted'},run.reviewNote)]:[]),
         el('div',{class:'bulk-tiles',role:'group','aria-label':'Results of the check'},tile('ready','ready',ready,'check','draft'),tile('unchanged','no change needed',c.unchanged,'close','neutral'),
-          tile('problem','to resolve here',here,'alert','err'),tile('waiting','waiting for someone else',c.waiting+other,'clock','warn')),
+          tile('problem','to resolve here',here,'alert','err'),tile('waiting','waiting for someone else',c.waiting+other,'clock','info')),
         el('p',{class:'bulk-sum muted',role:'status'},`${ready} ready + ${c.unchanged} no change + ${here} to resolve + ${c.waiting+other} waiting${c.skipped?` + ${c.skipped} skipped`:''} = ${total}`),
         ...(s.preview?.cover_partial?[note('The full duty impact could not be checked. Nothing has been saved.','warning')]
           :s.preview?.published_impact?coverLines(s.preview):[]),
@@ -407,7 +407,7 @@ function openFlow(run:BulkRun,s:State){
       const resolve=reply.staged?.id?button(`Resolve ${reply.staged_count}`,()=>resolveStaged(run,reply.staged!.id),'secondary small'):null;
       const table=dataTable<typeof all[number]>({id:'bulk-results',noun:['row','rows'],rows,rowId:r=>String(r.index),pageSize:100,
         columns:[...relatedColumns(run,rows) as Column<typeof all[number]>[],
-          {key:'status',label:'Status',text:r=>RESULT[r.out][0],facet:r=>RESULT[r.out][0],cell:r=>badge(RESULT[r.out][0],RESULT[r.out][1])},
+          {key:'status',label:'Status',text:r=>RESULT[r.out][0],facet:r=>RESULT[r.out][0],cell:r=>r.out==='waiting'?statusBadge('waiting',RESULT.waiting[0]):badge(RESULT[r.out][0],RESULT[r.out][1])},
           {key:'record',label:'Record',text:r=>nameOf(run,r),cell:r=>{const id=r.target_id;const open=bulkContext().open;
             return id&&open?button(nameOf(run,r),()=>open(run.collection,String(id)),'',{class:'link-button','aria-label':'Open '+nameOf(run,r)}):nameOf(run,r);}},
           {key:'change',label:'Before → after',text:r=>changeWords(run.collection,r),cell:r=>ba(run.collection,r)},

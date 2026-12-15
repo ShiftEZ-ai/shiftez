@@ -291,7 +291,7 @@ export function generationLiveness(job:Row,worker?:GenerationWorker|null,now=ser
         label:'Worker not responding',tone:statusTone('attention')};
     }
     return {state:'active',nonresponding:false,restarted,attempt,heartbeatAgeMs,queueAgeMs,maxAgeMs,workerLiveness,
-      label:restarted?`Restarted · attempt ${attempt}`:'',tone:statusTone(restarted?'waiting':'running')};
+      label:restarted?`Restarted · attempt ${attempt}`:'',tone:statusTone(restarted?'attention':'running')};
   }
   if(status==='queued'){
     if(!job.id){
@@ -439,7 +439,7 @@ function livenessBanner(liveness:GenerationLiveness,queued:boolean):HTMLElement|
   if(!liveness.nonresponding&&!liveness.restarted)return '';
   const badges:HTMLElement[]=[];
   if(liveness.nonresponding)badges.push(badge(liveness.label,liveness.tone,'auto-liveness-badge',{icon:'alert'}));
-  if(liveness.restarted)badges.push(badge(`Restarted · attempt ${liveness.attempt}`,statusTone('waiting'),'auto-attempt-badge'));
+  if(liveness.restarted)badges.push(badge(`Restarted · attempt ${liveness.attempt}`,statusTone('attention'),'auto-attempt-badge'));
   const detail=liveness.nonresponding
     ?(!queued?(liveness.heartbeatAgeMs!=null?`Last update ${duration(Math.round(liveness.heartbeatAgeMs/1000))} ago`:'No recent worker heartbeat')
       :liveness.workerLiveness==='never_seen'?'No worker has checked in yet'

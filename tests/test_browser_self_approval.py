@@ -38,7 +38,7 @@ def test_admin_adds_and_ends_a_permission_and_approvers_can_see_it(browser, live
         # D5: Urgent is offered only while the rota route in force has urgent steps; setting it up is a route proposal.
         urgent = page.locator('.urgent-route')
         expect(urgent).to_contain_text('Off')
-        expect(urgent).to_contain_text('Urgent is not offered on published rotas')
+        expect(urgent).not_to_contain_text('Urgent is not offered on published rotas')
         urgent.get_by_role('button', name='Set up…', exact=True).click()
         route_form = page.get_by_role('dialog', name='Propose review route', exact=True)
         expect(route_form.get_by_label('Enable urgent amendment route', exact=True)).to_be_checked()

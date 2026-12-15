@@ -1022,8 +1022,7 @@ def test_auto_schedule_steps_review_issues_show_apply_and_undo(browser, cp_serve
         # Show proposal on grid: the proposal is drawn on the schedule; nothing is saved yet.
         panel.get_by_role('button', name='Show proposal on grid', exact=True).click()
         assert not any(s['participants'] for s in h.detail(w)['shifts'])
-        # Reversibility decides whether to apply, so it stays visible next to the button (not in a tooltip).
-        expect(panel.locator('.auto-foot')).to_contain_text('You can undo')
+        expect(panel.locator('.auto-foot')).not_to_contain_text('You can undo')
         _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'))
         toast = page.locator('.toast').filter(has_text='Suggestions applied')
         expect(toast).to_be_visible()

@@ -4,7 +4,7 @@ import type {Row} from './types.js';
 import {conditionBuilder,scopeAsConditions} from './conditions.js';
 import {ruleConditionFields,safetyRule,type Context} from './forms.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
-import {clock} from './loading.js';
+import {clock,skeleton} from './loading.js';
 import {waitingWord,checkStoppedWords,checkEndedStopped,CHECK_AGAIN,USE_CHECKS,proposalProtection} from './rule_check_api.js';
 import {TERMS} from './terms.js';
 
@@ -96,7 +96,7 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
     const unsavedJobs=new Map<string,string>();
     const trials=new Map<string,string>();
     const trialResults=new Map<string,Row>();
-    const list=el('div'),status=el('p',{role:'status','aria-live':'polite'});
+    const list=el('div'),status=el('div',{role:'status','aria-live':'polite'});
     const budget=select('Check duration',[{value:'10',label:'Quick · 10 seconds search per configuration'},{value:'60',label:'Extended · 60 seconds search per configuration'}],'10');
     const bind=check(USE_CHECKS);
     bind.wrap.hidden=true;bind.wrap.classList.add('span-2');
@@ -270,7 +270,7 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
     const checkControls=el('div',{class:'form-grid span-2'});
     body.append(status,list,checkControls,controls);list.hidden=true;
     const loadWorkspaces=async()=>{
-      status.textContent='Loading affected rotas…';
+      status.replaceChildren(skeleton('lines','Loading affected rotas…'));
       try{
         const page=await get('/api/workspaces?limit=100&current_only=true');
         if(!body.isConnected||generation!==sessionKey())return;

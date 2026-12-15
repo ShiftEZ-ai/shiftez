@@ -667,7 +667,7 @@ const RULE_MARKS={numbers:[()=>numbersEl([{text:'2 – 5 → 4'}]),'min – max 
   mandatory:[levelSwatch('mandatory'),'must hold'],advisory:[levelSwatch('advisory'),'preferred, by weight'],inherit:[levelSwatch(null),'strength from a broader line'],
   inherited:[()=>el('b',{},'↰'),'from a broader line'],person:[pillHue('sky'),'Person'],group:[pillHue('violet'),'Group'],rank:[()=>el('span',{class:'lg-swatch lg-ranks','aria-hidden':'true'}),'Rank, each in its own tint'],place:[pillHue('teal'),'Clinic'],
   each:[eachMark,'counted for each'],tag:[()=>el('span',{class:'tag-chip lg-mark duty-teal'},'#tag'),'a tag, in its own colour'],not:[()=>el('span',{class:'rp all except lg-mark'},'not ...'),'everyone except these'],
-  proposed:[()=>{const b=badge('Proposed','warn','lg-mark');b.prepend(icon('clock'));return b;},'a line waiting for approval'],starts_later:[()=>el('span',{class:'muted'},'Starts later'),'not in force yet'],ended:[()=>el('span',{class:'muted'},'Ended'),'no longer in force'],
+  proposed:[()=>badge('Proposed','info','lg-mark',{icon:'clock'}),'a line waiting for approval'],starts_later:[()=>el('span',{class:'muted'},'Starts later'),'not in force yet'],ended:[()=>el('span',{class:'muted'},'Ended'),'no longer in force'],
   no_one:[()=>badge('No one','warn','lg-mark'),'reaches no active person today'],gives_way:[()=>badge('Gives way','warn','lg-mark'),'a more specific line wins for some people'],overlaps:[()=>badge('Overlaps','warn','lg-mark'),'another line covers the same people'],
   overlap_seen:[()=>badge('Overlap seen','ok','lg-mark'),'an overlap marked as intended'],refused:[()=>badge('Refused','err','lg-mark'),'cannot be proposed as it is'],same:[()=>badge('Same line','err','lg-mark'),'repeats another line'],both:[()=>badge('Both apply','warn','lg-mark'),'two lines apply to the same people'],inherits:[()=>badge('Inherits a conflict','err','lg-mark'),'its broader line conflicts'],weaker:[()=>badge('Weaker','warn','lg-mark'),'weaker than another line'],
   safety:[()=>el('span',{class:'rk-lockmark lg-mark','aria-hidden':'true'},icon('lock')),TERMS.safetyRuleProtection],waiting:[()=>badge(WAITING,'info','lg-mark',{icon:'clock'}),'read only until approved or declined'],attention:[()=>badge('Needs attention',statusTone('attention'),'lg-mark',{icon:'alert'}),'open the issues to fix'],must_fix:[()=>badge('Must fix','err','lg-mark'),'blocks the rule until fixed'],consolidate:[()=>badge('Consolidate','warn','lg-mark'),'could be merged with other lines'],off:[()=>el('span',{class:'lg-off lg-mark','aria-hidden':'true'}),'Off: not in force'],
@@ -826,7 +826,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     {key:'who',label:'Who',search:'related',text:r=>treeText(r.line.who,names,'Everyone'),cell:r=>{const s=proposedIds.has(r.line.id)?undefined:shapeOf(r.line);
       const p=s?.under?el('span',{class:'rt-exc-who'},el('span',{class:'sr-only'},'Exception: '),pills(ctx,r.line.who,names,'Everyone',o.openTag,'Who',2,marks),s.instead?el('small',{class:'muted rt-instead'},`(instead of ${s.instead})`):'')
         :s?.always?el('span',{class:'rt-exc-who'},marks.stamp(safetyLock()),pills(ctx,r.line.who,names,'Everyone',o.openTag,'Who',2,marks),el('small',{class:'muted rt-always-word'},'Always applies')):pills(ctx,r.line.who,names,'Everyone',o.openTag,'Who',2,marks);
-      if(!proposedIds.has(r.line.id))return p;const b=ruleMark(badge('Proposed','warn'),'proposed');b.prepend(icon('clock'));return marks.stamp(el('span',{class:'rc-proposed'},p,b));}},
+      if(!proposedIds.has(r.line.id))return p;const b=ruleMark(statusBadge('proposed','Proposed'),'proposed');return marks.stamp(el('span',{class:'rc-proposed'},p,b));}},
     // The line's stored number, as the Rules list's rail, the line panel and the check's messages say it (View settings shows it).
     {key:'no',label:'No.',num:true,class:'rc-col-narrow',sort:r=>r.n,text:r=>String(r.n+1),cell:r=>String(r.n+1)},
     {key:'where',label:'Where',search:'related',text:r=>treeText(r.line.where,names,'All clinics'),cell:r=>pills(ctx,r.line.where,names,'All clinics',o.openTag,'Where',1,marks)},  // F-R2: one place +N, so Valid and Reach fit at 1440
@@ -985,7 +985,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     const intro=el('div',{class:'span-2'},...(turned?[el('p',{},el('b',{},'~ '),draft.on?'Turns the rule on':'Turns the rule off')]:[]),...(settingsChanged?[settingsChange(ctx,names,settingsOf(e),draft.settings)||'']:[]),
       ...(draft.balance!==balanceOf(e)?[el('p',{},el('b',{},'~ '),'Balance between people: '+balanceWords(draft.balance))]:[]),
       lineChanges(saved,draft.lines).length||!settingsChanged&&!turned&&draft.balance===balanceOf(e)?changeList(e,saved,draft.lines,names,draft.settings):'');
-    confirmAction(`Propose ${plural(changes(),'change')} to ${e.name}`,'One new version, applied once another authorised person approves it. Retiring it later brings back this version.',async reason=>{
+    confirmAction(`Propose ${plural(changes(),'change')} to ${e.name}`,'',async reason=>{
       const record=await propose(e,draft,reason).catch(err=>{
         // Duty types still set their own lead: the first version must be their conversion (offered, never guessed).
         if(err instanceof ApiError&&err.code==='LEAD_CONVERSION_REQUIRED')notify(err.message,'warning',{label:'Convert duty type leads',run:()=>convertLeads(e,names,refresh)});
@@ -2773,7 +2773,7 @@ export function datesDialog(groups:Chosen,done:()=>void,copy=false){
  *  the focus back to History, and fills in a page at a time from this rule's own history (CA-08: never the department's
  *  retired rules); Show more reads the next page. */
 function historyDialog(ctx:Context,e:Entry,names:Namer){
-  const {body}=showDialog(`History · ${e.name}`,'Every version, newest first. Retiring a version brings back the one before.',body=>body.append(skeleton('lines','Loading history…')));
+  const {body}=showDialog(`History · ${e.name}`,'',body=>body.append(skeleton('lines','Loading history…')));
   const versions:Row[]=[];let page=0;
   const read=()=>get<{policies:Row[];has_more:boolean}>(`/api/rules/catalogue/${encodeURIComponent(e.id)}/history?version=${e.catalogue_version||1}&page=${page+1}&limit=50`)
     .then(r=>{if(!body.isConnected)return;const first=versions.length;page++;versions.push(...r.policies);draw(r.has_more);

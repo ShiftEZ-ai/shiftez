@@ -170,7 +170,7 @@ button:disabled,button.is-disabled,button[aria-disabled=true],:is(select,input)[
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 /* Forced colours focus outline lives in the Forced colours block under @layer utilities. */
 /* The page's main area takes focus after a route change (so screen readers start there); it is a landmark, not a control: no ring. */
-#main[tabindex="-1"]:focus{outline:none}
+#main[tabindex="-1"]:focus,.config-pane[tabindex="-1"]:focus{outline:none}
 .popover[tabindex="-1"]:focus{outline:none}  /* a panel holding the focus only so Escape returns it (dom.ts popover) */
 /* Controls that fill a strip which clips or scrolls (tabs/panels, section lists, the sidebar, table headers, calendar days and row heads, the
    footer): the ring is drawn inside, so the strip never cuts it (tests/test_browser_overflow.py measures every ring). */
@@ -198,7 +198,7 @@ a:hover{color:var(--accent-hover)}
 /* A time or time range ("08:00–12:00") is one token: never broken after its dash, whatever the font (dates: .date-units). */
 time,.ag-time{white-space:nowrap}
 .eyebrow{font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:650;text-transform:uppercase;letter-spacing:.6px;color:var(--muted);margin-bottom:var(--space-2-5)}
-.skip-link{position:fixed;top:-100px;left:10px;background:var(--surface);color:var(--ink);padding:var(--space-2-5) var(--space-3-5);border-radius:var(--r);box-shadow:var(--sh-md);z-index:3000}
+.skip-link{position:fixed;top:-100px;left:10px;max-width:calc(100vw - var(--space-5));background:var(--surface);color:var(--ink);padding:var(--space-2-5) var(--space-3-5);border-radius:var(--r);box-shadow:var(--sh-md);z-index:3000}
 .skip-link:focus{top:10px}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 /* A hidden status after the shell or after a table sits at the top of its box, so it never adds 1px of scroll (E12: the
@@ -622,7 +622,17 @@ td small{font-size:var(--text-xs);color:var(--muted)}
 .field-head>.icon-button[data-help]{margin-block:calc(-1 * var(--space-1))}
 .help-tail{display:inline-flex;align-items:center;gap:var(--space-1);white-space:nowrap}
 .help-tail>.icon-button[data-help]{width:24px;height:24px;margin-left:0;flex:none}
-.field input:user-invalid,.field select:user-invalid,.field textarea:user-invalid,[aria-invalid=true]:is(input,select,textarea),.pick-button[aria-invalid=true],.multi-field:has([aria-invalid=true]){border-color:var(--err)}
+.field input:user-invalid,.field select:user-invalid,.field textarea:user-invalid,[aria-invalid=true]:is(input,select,textarea),.pick-button[aria-invalid=true],.file-input-box:has(.file-input-native[aria-invalid=true]),.file-input-box:has(.file-input-native:user-invalid),.multi-field:has([aria-invalid=true]){border-color:var(--err)}
+/* House file picker (dom.ts fileInput): visually hides the native file input while keeping it the form's value, label
+   target and validity control, paired with a house button and filename readout. */
+.file-input-box{position:relative;display:flex;align-items:center;gap:var(--space-2-5);flex-wrap:wrap;min-height:38px;padding:var(--space-1) var(--space-3) var(--space-1) var(--space-1-5);border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface);color:var(--ink)}
+.file-input-box:hover{border-color:var(--muted)}
+.file-input-box:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
+.file-input-box:has(.file-input-native:disabled){background:var(--sub);color:var(--muted)}
+.field .file-input-native{position:absolute;width:1px;height:1px;min-height:0;padding:0;margin:0;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.file-input-trigger{flex:none}
+.file-input-name{flex:1 1 140px;min-width:0;font-size:var(--text-sm);color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.file-input-name.muted{color:var(--muted)}
 /* Every dropdown opens the shared searchable picker (picker.ts), so it looks like one: the picker's caret, no native chrome. */
 :is(.field,.np-list,.dn-table) select:not([multiple]):not(.cond-line select,.cond-join select){appearance:none;-webkit-appearance:none;padding-right:calc(var(--space-7) + var(--space-0-5));
   background-image:var(--caret-left),var(--caret-right);background-position:calc(100% - 17px) 55%,calc(100% - 12px) 55%;background-size:5px 5px;background-repeat:no-repeat}
@@ -642,9 +652,10 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
 .date-box>.date-open{position:absolute;right:3px;width:32px;height:32px}
 .date-box:has(>.date-text:disabled,>.date-text[readonly])>.date-open{display:none}
 .field .date-box.range{gap:var(--space-1-5);flex-wrap:wrap;min-height:38px;padding:0 var(--space-10) 0 var(--space-1);border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface)}
-/* A date and time: the date field and a 24-hour time (date_picker.ts dateTimeInput). */
-.datetime-box{display:flex;gap:var(--space-1-5);min-width:0}.datetime-box>.date-box{flex:1 1 auto;min-width:0}.datetime-box>.date-box>input{width:100%;min-width:0}
+/* A date and time: the date field, a 24-hour time and optional time zone suffix (date_picker.ts dateTimeInput). */
+.datetime-box{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5);min-width:0}.datetime-box>.date-box{flex:1 1 9.5em;min-width:0}.datetime-box>.date-box>input{width:100%;min-width:0}
 .datetime-box>.time-text{flex:0 0 5.2em;width:5.2em;font-family:var(--mono);text-align:center}
+.datetime-box>.time-zone{flex:0 1 auto;min-width:0;font-size:var(--text-xs);color:var(--muted);white-space:nowrap}
 .field .date-box.range:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
 .field .date-box.range:has([aria-invalid=true]){border-color:var(--err)}
 .field .date-box.range>.date-text{flex:0 1 10.5em;width:10.5em;min-height:34px;padding:var(--space-1-5) calc(var(--space-2) - var(--space-px));border:0;box-shadow:none;background:transparent;font-weight:600}
@@ -799,7 +810,7 @@ details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px
 .person-cell>div:first-child{display:flex;align-items:center;gap:var(--space-2);min-width:0}.person-cell>div:first-child>strong{min-width:0}
 .code-chip{font-family:var(--mono);font-size:var(--text-2xs);font-weight:600;padding:var(--space-px) var(--space-1-5);border-radius:calc((var(--radius-xs) + var(--radius-sm)) / 2);background:var(--indigo-bg);color:var(--indigo-ink)}
 .wk-code{justify-self:start;align-self:flex-start;width:fit-content}  /* SW3-A-27: as wide as its code, never a bar */
-.tag-row{display:flex;flex-wrap:wrap;gap:var(--space-1)}
+.tag-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1)}
 .tag-chip{display:inline-flex;align-items:center;font-size:var(--text-2xs);font-weight:600;padding:var(--space-px) calc(var(--space-2) - var(--space-px));border-radius:calc((var(--radius-xs) + var(--radius-sm)) / 2);background:var(--violet-bg);color:var(--violet-ink);white-space:nowrap}
 :is(.role-chip,.tag-chip):has(>.chip-text){max-width:100%;min-width:0}
 .chip-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -955,7 +966,7 @@ button.health-pill:hover{filter:brightness(.97)}
 .config-nav .button:hover{background:var(--hover);color:var(--ink)}
 .config-nav .button.active{background:var(--surface);color:var(--accent-text);font-weight:600;box-shadow:var(--sh-sm),0 0 0 1px var(--line);border:0}
 .nav-count-muted{margin-left:auto;font-size:var(--text-xs);color:var(--muted);font-variant-numeric:tabular-nums}
-.config-pane{min-width:0}
+.config-pane{min-width:0;scroll-margin-top:calc(var(--topbar-height,var(--top-h)) + var(--pt,var(--space-6)))}
 @media(min-width:721px){html:has(.config-layout){scrollbar-gutter:stable}.config-pane>.section-head{min-height:36px}}
 /* Configuration › Scheduling groups: the planning settings sit under the groups list (P2-FE). */
 .planning-settings{margin-top:var(--space-4)}
@@ -1201,6 +1212,8 @@ button.cov-cell:hover{filter:brightness(.97)}
 .rota-switcher .icon{width:14px;height:14px;flex:none;color:var(--muted)}
 .rota-status{display:inline-flex;align-items:center;gap:var(--space-1-5);font-size:var(--text-xs);font-weight:700;padding:calc(var(--space-1) - var(--space-px)) calc(var(--space-2-5) - var(--space-px));border-radius:var(--r-full);background:var(--sub);color:var(--ink-2);white-space:nowrap}
 .rota-status .dot{width:6px;height:6px;border-radius:var(--r-full);background:var(--muted)}
+.rota-status:has(>.icon) .dot{display:none}
+.rota-status>.icon{margin-left:0}
 /* The rota's one status (rotaStatusPill: statusBadge's tone, L11) and the changes chip: the dot takes the tone too. */
 .rota-status.draft{background:var(--accent-soft);color:var(--accent-text)}.rota-status.draft .dot{background:var(--accent)}
 .rota-status.warn{background:var(--warn-soft);color:var(--warn-text)}.rota-status.warn .dot{background:var(--warn)}
@@ -1498,7 +1511,7 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .lg-swatch.lg-rota-published{background:var(--teal-c);border:1px solid var(--teal-c)}
 .lg-swatch.lg-rota-draft{background:var(--amber);border:1px solid var(--amber)}
 .lg-swatch.lg-rota-draft-unknown{background:repeating-linear-gradient(135deg,var(--amber) 0 4px,transparent 4px 8px);border:1px solid var(--amber)}
-.lg-swatch.lg-rota-review{background:var(--warn-soft);border:1px solid var(--warn)}
+.lg-swatch.lg-rota-review{background:var(--info-soft);border:1px solid var(--info)}
 .lg-swatch.lg-rota-outdated{background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--warn) 35%,transparent) 0 4px,transparent 4px 8px),var(--warn-soft);border:1px dashed var(--warn)}
 .lg-swatch.lg-rota-approved{background:var(--ok-soft);border:1px solid var(--ok)}
 .lg-swatch.lg-rota-today{display:inline-block;width:2px;height:12px;margin-inline:calc(var(--space-1-5) - var(--space-px));border-radius:var(--radius-2xs);flex:none;background:var(--ink);border:1px solid var(--ink)}
@@ -2350,6 +2363,8 @@ button.pg-more{min-width:var(--target-min)}
 
 /* ---------- Data table (one component for every list) ---------- */
 .dt,.rt{display:flex;flex-direction:column;gap:var(--space-2);min-width:0}
+.dt>.panel{display:flex;flex-direction:column;gap:var(--space-2)}
+.dt>.panel>.panel-head{margin-bottom:var(--space-0-5)}
 /* Every collection toolbar spans its list's width and sits 14px above it (the Schedule's: .planner-toolbar). */
 .dt>.dt-toolbar,.rt>.dt-toolbar{margin-bottom:var(--space-1-5)}
 .dt-toolbar{display:flex;align-items:center;gap:var(--space-1-5);flex-wrap:wrap}
@@ -3095,6 +3110,8 @@ fieldset.audience{display:flex;flex-direction:column;gap:var(--space-3-5);paddin
 .section-head{margin-bottom:var(--space-2-5)}
 .notice{padding:var(--space-2) var(--space-3);margin-bottom:var(--space-3)}
 .empty-state{padding:var(--space-3) var(--space-4)}
+.panel.unlinked-empty{padding:var(--space-3-5) var(--space-4)}
+.panel.unlinked-empty>.empty-state{border:0;background:transparent;padding:var(--space-1) 0}
 .row-link{padding:calc(var(--space-2-5) - var(--space-px)) 0}
 td{padding:calc(var(--space-2-5) - var(--space-px)) var(--space-3)}
 details>summary{padding:var(--space-1-5) 0}
@@ -3642,6 +3659,8 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .fx-page{--fx-row:30px;--fx-gap:16px;display:flex;flex-direction:column;gap:var(--fx-gap);margin-bottom:var(--fx-gap)}
 .fx-page.compact{--fx-row:24px;--fx-gap:10px}
 .fx-page .panel{margin:0}
+.fx-page>.dt{gap:var(--fx-gap)}
+.fx-page>.dt>.dt-toolbar{margin-bottom:0}
 .fx-page.compact .panel{padding:var(--space-3-5)}
 .fx-scope{display:flex;align-items:center;gap:var(--space-1-5);margin:var(--space-1-5) 0 0;font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 .fx-scope .icon{width:14px;height:14px;flex:none}
@@ -3774,7 +3793,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .fx-delta.up{color:var(--ok-text)}.fx-delta.down{color:var(--err-text)}
 @media (max-width:1100px){.fx-grid{grid-template-columns:minmax(0,1fr)}}
 @media (prefers-reduced-motion:no-preference){.fx-fill,.fx-bar-fill{transition:width .25s var(--ease),height .25s var(--ease)}}
-@media print{.fx-toolbar,.fx-table{display:none}}
+@media print{.fx-toolbar,.fx-page>.dt>.dt-toolbar,.fx-table{display:none}}
 .fx-head .field,.fx-head-tools .field{flex-direction:row}
 .fx-heat{width:auto}
 .fx-heat tbody th{min-width:120px}
@@ -3965,7 +3984,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-bar>.fill{position:absolute;top:0;bottom:0;left:var(--from,0);width:var(--fill,0%);border-radius:inherit;background:var(--teal-c)}
 .home-bar>.fill.draft{background:var(--amber)}
 .home-bar>.fill.draft.unknown{background:repeating-linear-gradient(135deg,var(--amber) 0 4px,transparent 4px 8px);border:1px solid var(--amber)}  /* filled share unknown (H-03) */
-.home-bar>.fill.review{background:var(--warn-soft);border:1px solid var(--warn)}
+.home-bar>.fill.review{background:var(--info-soft);border:1px solid var(--info)}
 .home-bar>.fill.outdated{background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--warn) 35%,transparent) 0 4px,transparent 4px 8px),var(--warn-soft);border:1px dashed var(--warn)}
 .home-bar>.fill.approved{background:var(--ok-soft);border:1px solid var(--ok)}
 .home-slot{display:none}
@@ -5884,9 +5903,9 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .bulk-tile>span{grid-column:1/-1;font-size:var(--text-xs)}
 .bulk-tile:has(.icon)>span{grid-column:2}
 .bulk-tile .icon{width:16px;height:16px;grid-row:1/3}
-.bulk-tile.draft .icon{color:var(--accent)}.bulk-tile.ok .icon{color:var(--ok)}.bulk-tile.err .icon{color:var(--err)}.bulk-tile.warn .icon{color:var(--warn)}.bulk-tile.neutral .icon{color:var(--muted)}
+.bulk-tile.draft .icon{color:var(--accent)}.bulk-tile.ok .icon{color:var(--ok)}.bulk-tile.err .icon{color:var(--err)}.bulk-tile.warn .icon{color:var(--warn)}.bulk-tile.info .icon{color:var(--info)}.bulk-tile.neutral .icon{color:var(--muted)}
 .bulk-tile[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-ring)}
-.bulk-tile.draft[aria-pressed=true]{background:var(--accent-soft)}.bulk-tile.ok[aria-pressed=true]{background:var(--ok-soft)}.bulk-tile.err[aria-pressed=true]{background:var(--err-soft)}.bulk-tile.warn[aria-pressed=true]{background:var(--warn-soft)}.bulk-tile.neutral[aria-pressed=true]{background:var(--sub)}
+.bulk-tile.draft[aria-pressed=true]{background:var(--accent-soft)}.bulk-tile.ok[aria-pressed=true]{background:var(--ok-soft)}.bulk-tile.err[aria-pressed=true]{background:var(--err-soft)}.bulk-tile.warn[aria-pressed=true]{background:var(--warn-soft)}.bulk-tile.info[aria-pressed=true]{background:var(--info-soft)}.bulk-tile.neutral[aria-pressed=true]{background:var(--sub)}
 .bulk-sum{margin:0;font-size:var(--text-xs);font-variant-numeric:tabular-nums}
 .bulk-clear{display:flex;align-items:center;gap:var(--space-1-5);margin:0;color:var(--ok-text);font-weight:500}
 .bulk-clear .icon{width:16px;height:16px}
@@ -6145,7 +6164,8 @@ input[type=search]::-webkit-search-cancel-button:hover{background:var(--ink)}
 .brand-preview img{display:block;width:auto;height:auto;max-width:220px;max-height:64px;object-fit:contain}
 .brand-preview-emblem img{max-height:40px}
 .brand-preview img.brand-plate{background:var(--print-bg);border-radius:var(--r)}
-.brand-pick{display:grid;gap:var(--space-2)}
+.brand-pick{display:grid;gap:var(--space-2);padding-top:var(--space-3);border-top:1px solid var(--line)}
+.brand-pick-title{margin:0;font-size:var(--text-base);font-weight:650;color:var(--ink)}
 
 /* ---- Ordinary-user Schedule and tables (2 Nov 2026): widths everywhere, compact teams, folded month bands ---- */
 /* Any table's resized column (table_menu.ts columnSizing / columnGrip), not only the shared collections'. */
@@ -6804,7 +6824,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :root{--target:44px}
   :root :is(.button,.icon-button,.dt-tool,.dt-check-menu,.segmented button,.rc-days button,.dt-search-opt,.dt-search-ref-x,.dt-search-wrap,.menu-item,.pv-tab,.mobile-account,
     .pick-button,.rota-switcher,.dt-group-toggle,.fix-chip,.fix-more,.skip-link,[role=tab],.nav button,.search-trigger,.brand-home,
-    .link-button:not(.person-link),summary,select,input:not([type=checkbox],[type=radio],[type=range],[type=hidden],.dt-search)):not(.app-footer *){
+    .link-button:not(.person-link),summary,select,input:not([type=checkbox],[type=radio],[type=range],[type=hidden],.dt-search,.file-input-native)):not(.app-footer *){
     min-width:var(--target);min-height:var(--target)}
   :root :is(.dt-tool:not(.dt-saved),.pv-tab){justify-content:center}
   :root .mobile-account{align-items:center;justify-content:center}
@@ -6911,7 +6931,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   /* Current page, tab and step markers: dashed outline, separate from the solid offset focus outline. */
   :is([aria-current=page],[aria-current=step],.nav button.active,.config-nav .button.active,.tabs .button.active,.rule-tabs [role=tab][aria-selected=true],.sheet-tabs [role=tab][aria-selected=true],.pv-tab[aria-selected=true],.segmented>button:is([aria-checked=true],[aria-pressed=true],[aria-current=page]),.step-link.current){outline:2px dashed Highlight;outline-offset:-2px}
   .setup-step.current{border:1px dashed Highlight;outline:2px dashed Highlight;outline-offset:2px}
-  :focus-visible:not(#main),:where(input,select,textarea):focus{outline:2px solid Highlight!important;outline-offset:2px}
+  :focus-visible:not(#main):not(.config-pane),:where(input,select,textarea):focus{outline:2px solid Highlight!important;outline-offset:2px}
   :is([aria-current=page],[aria-current=step],.nav button.active,.config-nav .button.active,.tabs .button.active,.rule-tabs [role=tab][aria-selected=true],.sheet-tabs [role=tab][aria-selected=true],.pv-tab[aria-selected=true],.segmented>button:is([aria-checked=true],[aria-pressed=true],[aria-current=page]),.step-link.current):focus-visible{border:1px dashed CanvasText;outline:2px solid Highlight!important;outline-offset:2px}
 }
 }

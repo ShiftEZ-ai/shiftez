@@ -468,6 +468,8 @@ export async function drill(params:Record<string,string|string[]|null|undefined>
   }});
 }
 
+/** Shared Insights tab stack (Fairness and Workload): places the collection toolbar outside cards with one vertical rhythm. */
+export const insightsStack=(...children:Child[])=>el('div',{class:'fx-page'},...children);
 /** The one "nothing published" of Insights (Fairness, Workload, Exports; I-02): the next step for those who plan. */
 export const nothingPublished=(action:Node|null=null)=>empty('Nothing published yet','Appears once a rota is published.',action,'chart');
 /** Concise one-sentence empty states with a next step for Workload and Exports. */
@@ -499,7 +501,7 @@ export function exportDownloadRow(
     why.textContent=wait&&available?'Choose a person to download.':'';
     if(wait&&available)go.setAttribute('aria-describedby',why.id);else go.removeAttribute('aria-describedby');};
   control?.input.addEventListener('change',ready);ready();
-  return el('li',{class:'export-row'},el('div',{class:'export-what'},el('strong',{},title),typeof what==='string'?el('small',{class:'muted'},what):what,why),control?.wrap||'',go);
+  return el('li',{class:'export-row'},el('div',{class:'export-what'},el('strong',{},title),typeof what==='string'?(what?el('small',{class:'muted'},what):''):what,why),control?.wrap||'',go);
 }
 
 /** Personal calendar row on Insights › Exports: staff download their own calendar directly; planners start on
@@ -512,11 +514,11 @@ export function personalCalendarExportRow(opts:{
   failed?:boolean;
   onDownload:(href:string,filename:string)=>void;
 }):HTMLElement{
-  if(!opts.full)return exportDownloadRow('Personal calendar','Your duties as a calendar file.','personal-rota.ics',()=>`${opts.base}?format=ics&person_id=${opts.selfPersonId}`,opts.onDownload);
+  if(!opts.full)return exportDownloadRow('Personal calendar','','personal-rota.ics',()=>`${opts.base}?format=ics&person_id=${opts.selfPersonId}`,opts.onDownload);
   const person=opts.people?.length?select('Person',opts.people,'',true,'Choose a person',false):null;
   return exportDownloadRow(
     'Personal calendar',
-    opts.failed?couldntLoad('the people in this version'):!opts.people?skeleton('line','Loading the people in this version…'):!opts.people.length?EXPORTS_NO_PEOPLE_LINE:'One person’s duties as a calendar file.',
+    opts.failed?couldntLoad('the people in this version'):!opts.people?skeleton('line','Loading the people in this version…'):!opts.people.length?EXPORTS_NO_PEOPLE_LINE:'',
     'personal-rota.ics',
     ()=>`${opts.base}?format=ics&person_id=${person!.input.value}`,
     opts.onDownload,
@@ -556,7 +558,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     bar?.sync();
   }).catch(e=>{if(!sessionChanged(e))throw e;});};
 
-  const root=el('div',{class:'fx-page'});
+  const root=insightsStack();
   // The collection toolbar (redrawn with the page); the Distribution list repaints on Sort without a reload.
   let bar:ReturnType<typeof collectionToolbar>|null=null,repaint=()=>{},paintScope=()=>{},findQueued=false,invalidDates=false;
   const activeFilters=()=>(view.who?.conditions?.length||0)+WORK.filter(k=>view[k].length).length;

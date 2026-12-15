@@ -1,5 +1,5 @@
-import {TERMS} from './terms.js';
-import {adoptPicker,closeOrphanPicker,openPicker,LONG_LIST} from './picker.js';
+import {TERMS,UNLINKED_STAFF} from './terms.js';
+import {adoptPicker,closeOrphanPicker,enhanceSelects,openPicker,LONG_LIST} from './picker.js';
 import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
@@ -455,9 +455,12 @@ export function reasoned<T extends HTMLElement>(chip:T,reason:string):T{
   if(reason&&reason!==word)chip.setAttribute('aria-label',reason.toLowerCase().startsWith(word.toLowerCase())?reason:`${word}: ${reason}`);
   return chip;
 }
+/** Single-source band order for legend() entries so meanings stay grouped regardless of draw order:
+ *  duty/colour swatches first ([0, 1)), then marks/tags ([1, 2)), codes (2), states (3), layers (4), day cues (5). */
+export const LEGEND_ORDER=Object.freeze({colour:0,mark:1,code:2,state:3,layer:4,day:5});
 /** A view's key (SSOT for every legend). Renderers add an entry for each colour, mark or code as they draw it, so the key
  *  lists only what is on screen now; it is hidden while empty. `mark`: classes for a swatch, or a drawn element.
- *  `order`: colours 0, marks 1, codes 2 (codes sort by key, so a code is easy to look up). */
+ *  `order`: LEGEND_ORDER bands (colour 0, mark 1, code 2, state 3, layer 4, day 5; order > 1 sorts by key). */
 type Paired={person_id:string;supervisor_person_id?:string|null};
 /** Who a participant is paired with on a session (SSOT): the supervisor they name, and the trainees who name them. */
 export const pairsOf=(participants:readonly Paired[],pid:string)=>({supervisor:participants.find(p=>p.person_id===pid)?.supervisor_person_id||null,
@@ -522,7 +525,7 @@ export function legend(label='Legend'){
       root.append(el('li',{class:'lg-more'},more));}});
   legendFits.set(root,()=>queued?paint():fit());
   observeSize(root,()=>{if(root.clientWidth!==width)fit();});
-  const add=(key:string,mark:string|HTMLElement,text:string,order=1,use?:LegendUse)=>{
+  const add=(key:string,mark:string|HTMLElement,text:string,order:number=LEGEND_ORDER.mark,use?:LegendUse)=>{
     if(items.has(key))return;
     items.set(key,{mark:typeof mark==='string'?el('span',{class:'lg-swatch '+mark,'aria-hidden':'true'}):mark,label:text,order,use});
     if(!queued){queued=true;queueMicrotask(()=>{if(queued)paint();});}  // painted already when a successor asked first
@@ -531,7 +534,7 @@ export function legend(label='Legend'){
   // One element may stand for several entries (a bar: its area's colour, worked in, not published yet): space-separated.
   // What each node was stamped as: `follow` rebuilds the key from the nodes still drawn.
   const stamps=new WeakMap<Element,[string,string|HTMLElement,string,number,LegendUse|undefined][]>();
-  const mark=<T extends Element>(node:T,key:string,swatch:string|HTMLElement,text:string,order=1,use?:LegendUse):T=>{
+  const mark=<T extends Element>(node:T,key:string,swatch:string|HTMLElement,text:string,order:number=LEGEND_ORDER.mark,use?:LegendUse):T=>{
     const was=(node.getAttribute('data-lg')||'').split(' ').filter(Boolean),me=`${id}:${key}`;
     if(!was.includes(me)){node.setAttribute('data-lg',[...was,me].join(' '));stamps.set(node,[...(stamps.get(node)||[]),[key,swatch,text,order,use]]);}
     add(key,swatch,text,order,use);return node;};
@@ -631,10 +634,12 @@ export function needCount(content:number|Child,tone:BadgeTone='neutral',o:{cls?:
     typeof content==='number'?(content>999?'999+':String(content)):content);
 }
 /** One status palette (SSOT) for every badge, pill and dot that shows a record's state:
- *  waiting for someone gold · done or in force green · a problem red · running blue · a draft teal · ended grey. */
+ *  waiting for approval or running blue (info; waiting badges carry a clock icon) · needs attention or resubmitting gold (warn) ·
+ *  done or in force green · a problem red · a draft teal · ended grey. */
 export type Tone='ok'|'warn'|'err'|'info'|'draft'|'neutral';
 const STATUS_TONES:Record<string,Tone>={
-  submitted:'warn',proposed:'warn',pending:'warn',waiting:'warn',reply:'warn',queued:'warn',reviewing:'warn',offered:'warn',counteroffered:'warn',accepted:'warn',invited:'warn',attention:'warn',partly_applied:'warn',
+  submitted:'info',proposed:'info',pending:'info',waiting:'info',reviewing:'info',
+  reply:'warn',queued:'warn',offered:'warn',counteroffered:'warn',accepted:'warn',invited:'warn',attention:'warn',partly_applied:'warn',
   // A rota whose review is out of date (the server's stale_inputs): waiting for its coordinator to resubmit.
   outdated:'warn',preview:'info',
   approved:'ok',published:'ok',active:'ok',succeeded:'ok',applied:'ok',covered:'ok',current:'ok',met:'ok',
@@ -643,6 +648,7 @@ const STATUS_TONES:Record<string,Tone>={
   // Feedback reports (feedback.ts): new waits for triage; being worked on is running; fixed is done.
   new:'warn',triaged:'info',in_progress:'info',fixed:'ok',wont_fix:'neutral',duplicate:'neutral',
   superseded:'neutral',cancelled:'neutral',retired:'neutral',withdrawn:'neutral',expired:'neutral',inactive:'neutral',archived:'neutral',undone:'neutral'};
+const STATUS_ICONS:Record<string,IconName>={submitted:'clock',proposed:'clock',pending:'clock',waiting:'clock',reviewing:'clock'};
 export const statusTone=(state:string):Tone=>STATUS_TONES[state]||'neutral';
 /** One wording (SSOT) for a record waiting on someone else's decision: a submitted request or rota, a proposed rule or
  *  exception and a swap in review all read "Waiting for approval". Other states keep their own word. */
@@ -654,8 +660,8 @@ export const rotaOutdated=(w:Record<string,unknown>,detail?:{review_progress?:{s
   ['submitted','approved'].includes(String(w.status))&&(detail?.review_progress?!!detail.review_progress.stale_inputs:!!w.outdated);
 /** Labelled facts (a definition list): "Rules · 27 → 9". */
 export const ruleFacts=(facts:[string,Child][])=>el('dl',{class:'rule-facts'},...facts.map(([label,value])=>el('div',{},el('dt',{},label),el('dd',{},value))));
-/** A badge for a record's state, coloured from the one status palette; `label` overrides the wording. */
-export const statusBadge=(state:string,label=statusLabel(state))=>badge(label,statusTone(state));
+/** A badge for a record's state, coloured from the one status palette; waiting-for-approval states carry a clock icon. `label` overrides the wording. */
+export const statusBadge=(state:string,label=statusLabel(state))=>badge(label,statusTone(state),'',STATUS_ICONS[state]?{icon:STATUS_ICONS[state]}:{});
 /** Facts in words on one line ("Independent approval · 0 of 1 approvals · due Thu 5 Nov"): each fact is its own item and
  *  the separator is drawn by CSS before it, clipped at the start of a line, so a wrap never leaves a dangling "·". */
 export const factLine=(facts:Child[],cls='')=>el('span',{class:['fact-line',cls].filter(Boolean).join(' ')},
@@ -823,6 +829,9 @@ export const phoneQuery={
  *  Here, not in table_view.ts, so print_presets.ts reads it without importing the lists (an import cycle). */
 export const ownDefault=(d:TableViewDefaults)=>phoneQuery.matches?{screen:'phone' as const,set:d.phone_set,id:d.phone_view_id}:{screen:'desktop' as const,set:d.personal_set,id:d.personal_view_id};
 export const empty = (title: string, description: string, action?: Node|null, glyph: IconName = 'plus') => el('div', {class:'empty-state'}, el('span',{class:'empty-icon','aria-hidden':'true'},icon(glyph)), el('div',{class:'empty-text'},el('h2',{},title),description?el('p',{},description):null),action);
+/** Shared not-linked empty state for Home, Schedule and Requests (D-010/D-049): one card wrapper around the shared
+ *  empty-state body so an unlinked staff sign-in sees identical structure and guidance everywhere. */
+export const unlinkedEmpty = (cls = '') => el('section', {class:'panel unlinked-empty'+(cls?' '+cls:'')}, empty(UNLINKED_STAFF.title, UNLINKED_STAFF.text, null, 'lock'));
 /** "Best on a desktop" for a page made for a computer, on a phone: one line naming the page, then
  *  the page's way on (Back to Home, Continue anyway) when it has one. The only builder of this notice. */
 export const desktopNotice=(page:string,actions?:Node|null)=>el('section',{class:'desktop-only','aria-labelledby':'desktop-only-title'},
@@ -2051,6 +2060,29 @@ if(typeof window!=='undefined'&&typeof document!=='undefined'&&typeof document.a
  *  never writes into another page's footer. Keep the node to update it later. An empty one keeps the footer clear.
  *  Without one, a page with a single list shows that list's row count there. */
 export const footerStatus=(...children:Child[])=>el('div',{class:'footer-status'},...children);
+const settingsSavedTimes=new Map<string,string>();
+const validIso=(value:unknown):string|null=>typeof value==='string'&&Number.isFinite(Date.parse(value))?value:null;
+/** Record when a settings screen's current revision was saved (reset on sign-out / account switch). */
+export function markSettingsSaved(key:string,at?:string|null):string{
+  wireMountReset();
+  const iso=validIso(at)||new Date().toISOString();
+  settingsSavedTimes.set(key,iso);
+  return iso;
+}
+/** Last save timestamp recorded in this session for `key`, if any. */
+export const settingsSavedAt=(key:string):string|null=>settingsSavedTimes.get(key)||null;
+/** Left-side footer text for settings screens: "Unsaved changes" while dirty, else "Saved HH:MM" or "Saved". */
+export function settingsFooterText(dirty:boolean,savedAt?:string|null|readonly (string|null|undefined)[],zone=departmentTimeZone()):string{
+  if(dirty)return 'Unsaved changes';
+  const candidates=Array.isArray(savedAt)?savedAt:[savedAt];
+  const latest=candidates.map(validIso).filter((v):v is string=>!!v).sort((a,b)=>Date.parse(b)-Date.parse(a))[0];
+  return latest?`Saved ${formatTime(latest,zone)}`:'Saved';
+}
+/** Paint a settings screen's footer status span in place (muted when saved, full ink when unsaved). */
+export function paintSettingsFooter(node:HTMLElement,dirty:boolean,savedAt?:string|null|readonly (string|null|undefined)[],zone=departmentTimeZone()):void{
+  node.textContent=settingsFooterText(dirty,savedAt,zone);
+  node.className=dirty?'':'muted';
+}
 type MountWaiter={node:Node;run:()=>void;abandon?:()=>void};
 /** The page the shell is building, detached until it is shown (app.ts renderPage): its reads may answer before then. */
 let pageBuilding:HTMLElement|null=null;
@@ -2062,6 +2094,7 @@ const giveUp=(page:HTMLElement|null,waiters:MountWaiter[])=>{if(page&&!page.isCo
 const abandonBuildingPage=()=>{
   const page=pageBuilding,waiters=mountWaiters;
   pageBuilding=null;mountWaiters=[];
+  settingsSavedTimes.clear();
   giveUp(page,waiters);
 };
 const wireMountReset=()=>{if(mountResetWired)return;mountResetWired=true;onSessionReset(abandonBuildingPage);};
@@ -2141,17 +2174,50 @@ export function footerKey(build?:(panel:HTMLElement)=>void,label='Key'){
   b.addEventListener('click',()=>popover(b,panel=>{panel.classList.add('footer-key-pop');lendOverflow(b,panel);build?.(panel);},{label:build?label:'More status',placement:'above-start'}));
   return b;
 }
-/** Called by the shell when a page is shown. */
+type LiftedCount={list:HTMLElement;toolbar:HTMLElement;count:HTMLElement;status:HTMLElement|null;extra:HTMLElement|null};
+const liftedSlot=new WeakMap<HTMLElement,{own:HTMLElement|null;anchor:Comment|null;count:LiftedCount|null}>();
+function restoreLiftedCount(held:LiftedCount|null){
+  if(!held)return;
+  if(held.count.parentElement!==held.toolbar)held.toolbar.append(held.count);
+  if(held.status&&held.status.parentElement!==held.toolbar)held.toolbar.append(held.status);
+  if(held.extra&&held.extra.parentElement!==held.toolbar)held.toolbar.append(held.extra);
+}
+/** Called by the shell when a page is shown (and by tabs() when an inner tab exposes a different collection). */
 export function liftFooterStatus(content:HTMLElement){
   const slot=document.querySelector<HTMLElement>('.app-footer .page-status');if(!slot)return;
-  const own=content.querySelector<HTMLElement>('.footer-status'),lists=content.querySelectorAll('.dt');
-  // A page's one list says its count in the footer only (E13), first, before the page's own status.
-  const count=lists.length===1?lists[0].querySelector<HTMLElement>('.dt-count'):null;
-  // A list's count travels with what follows it there (sheet staged status, and after a bulk change: Undo last change and History).
-  const status=count?.parentElement?.querySelector<HTMLElement>(':scope>.dt-foot-status');
-  const extra=count?.parentElement?.querySelector<HTMLElement>(':scope>.dt-foot-extra');
+  const prev=liftedSlot.get(slot);
+  const foundOwn=content.querySelector<HTMLElement>('.footer-status');
+  // Reuse an already-lifted .footer-status only when its anchor still sits inside this content (inner tab switches),
+  // never across route changes or replaced page trees.
+  const hasAnchor=!!(prev?.own&&prev.anchor&&typeof content.contains==='function'&&content.contains(prev.anchor));
+  const own=foundOwn||(hasAnchor?prev!.own:null);
+  let anchor:Comment|null=foundOwn?null:(hasAnchor?prev!.anchor:null);
+  if(foundOwn&&foundOwn.parentElement&&typeof document.createComment==='function'&&typeof foundOwn.before==='function'){
+    anchor=document.createComment('footer-status');
+    foundOwn.before(anchor);
+  }
+  const lists=[...content.querySelectorAll<HTMLElement>('.dt')].filter(n=>typeof n.closest!=='function'||!n.closest('[hidden],.dialog,.dock-panel'));
+  // A page's one visible list says its count in the footer only (E13), first, before the page's own status.
+  const targetList=lists.length===1?lists[0]:null;
+  if(prev?.count&&prev.count.list!==targetList)restoreLiftedCount(prev.count);
+  let lifted:LiftedCount|null=null;
+  if(targetList){
+    if(prev?.count&&prev.count.list===targetList){
+      lifted=prev.count;
+    }else{
+      const count=targetList.querySelector<HTMLElement>('.dt-count');
+      const toolbar=count?.parentElement||null;
+      if(count&&toolbar){
+        const status=toolbar.querySelector<HTMLElement>(':scope>.dt-foot-status');
+        const extra=toolbar.querySelector<HTMLElement>(':scope>.dt-foot-extra');
+        lifted={list:targetList,toolbar,count,status,extra};
+      }
+    }
+  }
+  const count=lifted?.count??null,status=lifted?.status??null,extra=lifted?.extra??null;
   if(own&&count&&!own.querySelector('.dt-count')){own.prepend(...(status?[count,status]:[count]));if(extra)own.append(extra);}
   slot.replaceChildren(...(own?[own]:count?[footerStatus(count,status,extra)]:[]));
+  liftedSlot.set(slot,{own,anchor,count:lifted});
   watchFooter(slot);
 }
 /* Footer overflow reviewed: the screen's status shows every item inline while it fits; as the
@@ -2448,7 +2514,9 @@ function recheckProblem(c: Element) { if (isControl(c) && c.getAttribute('aria-i
 export function syncProblem(c: Control) { recheckProblem(c); }
 const multiField = (c: Control) => c.closest<HTMLElement>('fieldset.multi-field');
 const problemHost = (c: Control) => (multiField(c) || c.closest('.date-range,.field,.checkbox,.pick-field,fieldset') || c.parentElement) as HTMLElement;
-const pickTrigger = (c: Control) => c.closest('.pick')?.querySelector<HTMLElement>('.pick-button') || null;
+const pickTrigger = (c: Control) => c.closest('.pick')?.querySelector<HTMLElement>('.pick-button')
+  || c.closest('.file-input-box')?.querySelector<HTMLElement>('.file-input-trigger')
+  || null;
 /** A control wrapped in its <label> (check(), a date inside a labelled row) keeps its message inside that label, so the
  *  layout around it never gains a cell (a grid of dates, a row of boxes); the control is then named by the label's own
  *  parts (aria-labelledby, pinName), so the message is only ever its description, never part of its name (WCAG 4.1.2). */
@@ -2552,19 +2620,46 @@ function clearProblem(c: Control) {
  *  (clear of sticky headers and footers) and focused; a hidden value holder (a multiple-choice field) gives focus to its button. */
 function focusProblem(c: Control) {
   for (let d = c.closest('details'); d; d = d.parentElement?.closest('details') ?? null) d.open = true;
-  const target = c.offsetParent || c === document.activeElement ? c : c.closest('.pick')?.querySelector<HTMLElement>('button') || problemHost(c)?.querySelector<HTMLElement>('input:not([type=hidden]),select,textarea,button');
+  const proxy = pickTrigger(c);
+  const target = proxy || (c.offsetParent || c === document.activeElement ? c : problemHost(c)?.querySelector<HTMLElement>('input:not([type=hidden]):not(.file-input-native),select,textarea,button'));
   const host = problemHost(c);
   const tall = typeof window !== 'undefined' && (host?.getBoundingClientRect?.().height || 0) > window.innerHeight * 0.6;
   (tall ? target : host || target)?.scrollIntoView({block: 'center', inline: 'nearest'});
   target?.focus({preventScroll: true});
 }
+/** House file picker: visually hides the native <input type="file"> while keeping it the form's single value, label
+ *  target and validity control, paired with a house button and filename readout. */
+export function fileInput(input: HTMLInputElement, label: string): HTMLElement {
+  input.classList.add('file-input-native');
+  input.tabIndex = -1;
+  const name = el('span', {class: 'file-input-name muted'}, 'No file chosen');
+  const choose = withIcon(button('Choose file', () => { if (!input.disabled) input.click(); }, 'secondary small', {
+    class: 'button secondary small file-input-trigger',
+    'aria-label': `Choose file: ${label}`,
+  }), 'upload');
+  const sync = () => {
+    const files = input.files;
+    const text = !files || !files.length ? 'No file chosen'
+      : files.length === 1 ? files[0].name
+      : plural(files.length, 'file');
+    name.textContent = text;
+    name.classList.toggle('muted', !files?.length);
+    choose.disabled = input.disabled;
+  };
+  input.addEventListener('change', sync);
+  input.addEventListener('input', sync);
+  sync();
+  return el('div', {class: 'file-input-box'}, input, choose, name);
+}
 export function field(label: string, type = 'text', value: string | number = '', options: Record<string, unknown> = {}): Field {
   watchErrors();
   const id = `field-${++fieldSequence}`;
-  const input = el('input',{id,name: options.name || label, type,value,...options});
+  const {zone, ...inputOptions} = options;
+  const input = el('input',{id,name: inputOptions.name || label, type,value,...inputOptions});
   // Every date field is the shared date picker (date_picker.ts): native input.value stays the displayed day while
   // dateValue/setDateValue read and write ISO yyyy-mm-dd (or local ISO yyyy-mm-ddTHH:MM for 'datetime-local').
-  const wrap = el('div',{class:'field'},el('label',{for:id},label),type==='date'?dateInput(input):type==='datetime-local'?dateTimeInput(input,label):type==='time'?timeInput(input):input);
+  // Every file field uses the house file picker (fileInput) instead of raw browser chrome.
+  const wrap = el('div',{class:'field'},el('label',{for:id},label),type==='date'?dateInput(input):type==='datetime-local'?dateTimeInput(input,label,{zone:typeof zone==='string'?zone:undefined}):type==='time'?timeInput(input):type==='file'?fileInput(input,label):input);
   return {wrap,input};
 }
 /** A value the app suggests for a field (a rota name from its dates, a title from a rule's settings) until the person
@@ -2617,8 +2712,8 @@ export function area(label: string, value = '', rows = 3): Field<HTMLTextAreaEle
 /** Every single-choice dropdown. A native <select> holds the value (forms, tests and screen readers rely on it);
  *  clicking or typing on it opens the shared searchable picker (see picker.ts). */
 export function select(label: string, choices: Choice[], value = '', required = true, emptyLabel = 'Not specified', autoSelectSingle = true): Field<HTMLSelectElement> {
-  watchErrors();choices=distinct(choices);
-  const id=`field-${++fieldSequence}`,input=el('select',{id,name:label,required});
+  watchErrors();enhanceSelects();choices=distinct(choices);
+  const id=`field-${++fieldSequence}`,input=el('select',{id,name:label,required,...popup('dialog')});
   if(!required&&!choices.some(c=>c.value===''))input.append(el('option',{value:''},emptyLabel));
   // Required with nothing chosen: a "Choose…" placeholder, so an untouched form cannot quietly save the first option.
   // A single possible answer is chosen for you unless the caller asks for an explicit choice; the placeholder stays out of the picker's list.
@@ -2869,7 +2964,7 @@ export function askDirtyDialog(then?:()=>void){
  *  else its first other control (a lone ⋯ button, a link); the header's Close, which the browser picks, only when it is
  *  the sole control. Fields a form draws a moment later still get the focus, unless the person already moved it: the
  *  first other control is taken only once that moment has passed. */
-const FIRST_FIELD='input:not([type=hidden]):not([disabled]),select:not([disabled]),textarea:not([disabled]),.pick-button';
+const FIRST_FIELD='input:not([type=hidden]):not([disabled]):not(.file-input-native),select:not([disabled]),textarea:not([disabled]),.pick-button,.file-input-trigger:not([disabled])';
 const OTHER_CONTROL='a[href],button:not([disabled]),summary,[tabindex]:not([tabindex="-1"])';
 function focusFirst(dialog:HTMLDialogElement,body:HTMLElement){
   const visible=(n:HTMLElement)=>!!n.offsetParent||n.getClientRects().length>0;
@@ -3346,13 +3441,52 @@ export function tabs(label:string,items:[string,Child,()=>Node][],initial='',onS
     const tab=el('button',{type:'button',role:'tab',id:`${id}-${key}-tab`,'aria-controls':`${id}-${key}`,'aria-selected':'false'},text);
     const panel=el('div',{role:'tabpanel',id:`${id}-${key}`,'aria-labelledby':`${id}-${key}-tab`,tabindex:0,hidden:true});
     list.append(tab);body.append(panel);return {key,tab,panel,build,built:false};});
+  const wrap=el('div',{class:'page-tabs-wrap'},list,body);
   const show=(key:string)=>{for(const e of entries){const on=e.key===key;e.tab.setAttribute('aria-selected',String(on));e.tab.tabIndex=on?0:-1;e.panel.hidden=!on;
     if(on&&!e.built){e.panel.append(e.build());e.built=true;}}onSelect?.(key);
+    const main=wrap.isConnected&&typeof wrap.closest==='function'&&!wrap.closest('.dialog,.dock-panel')?wrap.closest<HTMLElement>('#main'):null;
+    if(main)liftFooterStatus(main);
     if(typeof requestAnimationFrame==='function')requestAnimationFrame(()=>revealSelectedTab(list));};
   for(const e of entries)e.tab.addEventListener('click',()=>show(e.key));
   observeSize(list,()=>revealSelectedTab(list));
   show(entries.some(e=>e.key===initial)?initial:entries[0].key);
-  return el('div',{class:'page-tabs-wrap'},list,body);
+  return wrap;
+}
+
+/** Target id for the Configuration/Programmes section content pane reached by its skip link (WCAG 2.2 SC 2.4.1). */
+export const SECTION_CONTENT_ID='config-section-content';
+
+/** Build an in-page skip link (visually hidden until focused) pointing to a landmark or section target (`#id`). */
+export function skipLink(targetId:string,label:string):HTMLAnchorElement{
+  return el('a',{class:'skip-link',href:`#${targetId}`},label) as HTMLAnchorElement;
+}
+
+/** Focus the target element of an in-page skip link without altering the route hash (WCAG 2.2 SC 2.4.1, N-02). */
+export function focusSkipTarget(link:Element|null,scope:ParentNode=document):HTMLElement|null{
+  const href=link?.getAttribute('href')||'';
+  if(!href.startsWith('#')||href.length<2)return null;
+  const id=href.slice(1);
+  const target=typeof (scope as Document).getElementById==='function'
+    ?(scope as Document).getElementById(id)
+    :scope.querySelector<HTMLElement>(`[id="${id.replace(/["\\]/g,'\\$&')}"]`);
+  if(!target)return null;
+  target.focus();
+  return target;
+}
+
+/** Configuration/Programmes two-column shell with a visually-hidden-until-focused skip link before the section menu
+ *  so keyboard users jump past all section items straight into the active section pane (WCAG 2.2 SC 2.4.1 & 2.4.3). */
+export function configSectionLayout(options:{
+  navLabel:string;
+  navItems:Child[];
+  sectionKind:string;
+  sectionLabel:string;
+}):{skip:HTMLAnchorElement;layout:HTMLElement;nav:HTMLElement;pane:HTMLElement}{
+  const skip=skipLink(SECTION_CONTENT_ID,`Skip to ${options.sectionLabel}`);
+  const nav=el('nav',{class:'tabs config-nav','aria-label':options.navLabel},...options.navItems);
+  const pane=el('div',{class:'config-pane',id:SECTION_CONTENT_ID,'data-kind':options.sectionKind,tabindex:-1});
+  const layout=el('div',{class:'config-layout'},nav,pane);
+  return {skip,layout,nav,pane};
 }
 
 // A file the client built, saved under a name every file system accepts.

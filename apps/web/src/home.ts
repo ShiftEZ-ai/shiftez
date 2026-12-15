@@ -1,6 +1,6 @@
 import {brand} from './brand.js';
 import {skeleton,swap} from './loading.js';
-import {needRow,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,type Tone,needText,needCount,CAPABILITY,departmentToday,phoneQuery} from './dom.js';
+import {needRow,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,type Tone,needText,needCount,CAPABILITY,departmentToday,phoneQuery} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
@@ -23,7 +23,7 @@ import {reportAbsence,openAbsenceReplacement,absenceWords,absenceCategoryWord} f
 import {SUPERSEDED} from './planning_context.js';
 import {actsOn} from './schedule.js';  // D-162: only a rota this reader acts on shows its planner state
 import {sessionPlace} from './schedule_item.js';
-import {UNLINKED_STAFF,unlinkedStaff} from './terms.js';
+import {unlinkedStaff} from './terms.js';
 import {openAmendment} from './published_amendment.js';
 import {offerRow,offerAlertsAfterReport} from './pwa.js';
 import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
@@ -118,7 +118,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   main.append(needs.node);
   // A staff sign-in without a staff profile: say why no duties or requests show, and who links it (SCA-02); after Needs
   // you, never the page's first element (maintenance).
-  if(unlinkedStaff(me))main.append(el('section',{class:'panel home-card home-unlinked'},empty(UNLINKED_STAFF.title,UNLINKED_STAFF.text,null,'lock')));
+  if(unlinkedStaff(me))main.append(unlinkedEmpty('home-unlinked'));
   void reading.then(data=>{
     if(data instanceof Error)return;
     // Setup counts read deferred lists (rules, opening hours): the card waits for them, never showing false gaps.

@@ -3,7 +3,7 @@
  *  changed in place through the governed rule proposal (rule.propose: another person approves it; its Undo withdraws
  *  it); Must lines are listed, not editable here. The numbers are the server's (GET …/score-review): the same score,
  *  lines and contributions as the footer. */
-import {probeValidity,el,select,field,badge,plural,notify,confirmAction,helpButton,type Child} from './dom.js';
+import {probeValidity,el,select,field,badge,statusBadge,plural,notify,confirmAction,helpButton,type Child} from './dom.js';
 import {get,ApiError} from './api.js';
 import {dataTable} from './table_view.js';
 import {conditionsSummary} from './conditions.js';
@@ -66,7 +66,7 @@ export async function scoreReview(hooks:ScoreReviewHooks,reload:()=>void):Promis
   const tierCell=(r:Row):Child=>{
     if(r.must)return badge('Must','neutral');
     const l=r.line!,current=l.level==='off'?'':l.level;
-    if(!hooks.canPropose||!r.entry||!r.rule||r.entry.proposed||l.level==='off')return el('span',{},STRENGTH_LABELS[current as keyof typeof STRENGTH_LABELS]||'Off',r.entry?.proposed?badge('Proposed','info'):'');
+    if(!hooks.canPropose||!r.entry||!r.rule||r.entry.proposed||l.level==='off')return el('span',{},STRENGTH_LABELS[current as keyof typeof STRENGTH_LABELS]||'Off',r.entry?.proposed?statusBadge('proposed','Proposed'):'');
     // The shared select, its name in its aria-label (a label per row would be clutter in a table).
     const pick=select('Tier',TIERS.map(t=>({value:t,label:STRENGTH_LABELS[t]})),current).input;
     pick.classList.add('sr-tier');pick.setAttribute('aria-label',`Tier of ${r.name}${r.scope?' · '+r.scope:''}`);
@@ -86,7 +86,7 @@ export async function scoreReview(hooks:ScoreReviewHooks,reload:()=>void):Promis
         await proposeLine(r.entry!,r.rule!.id,x=>{x.settings={...(x.settings||{}),balance_goal:{...(x.settings?.balance_goal||{}),weight:n}};},reason);
         notify(`Proposed; ${r.name} applies once another authorised person approves it.`);reload();},'Propose');});
     return f.input;};
-  const table=dataTable<Row>({id:'score-review',noun:['rule line','rule lines'],rows,rowId:r=>r.key,pageSize:50,
+  const table=dataTable<Row>({id:'score-review',noun:['rule line','rule lines'],rows,rowId:r=>r.key,pageSize:50,scroll:'page',
     searchLabel:'Search rules',searchPlaceholder:'Rule, who or where',controls:[picker.wrap],
     defaults:{sort:['lost','desc']},empty:['No rule lines','No advisory or Must rule line is in force for this draft.'],
     columns:[

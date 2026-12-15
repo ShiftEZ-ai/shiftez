@@ -1513,6 +1513,7 @@ def test_real_quarantine_plugin_junit_reaches_trusted_verdict(tmp_path, trusted_
     today = utc_today()
     row = {**quarantine_row(), "added": "2000-01-01", "expires": today.isoformat()}
     (tmp_path / "quarantine.json").write_text(json.dumps([row]), encoding="utf-8")
+    (tmp_path / "quarantine-retired.json").write_text("[]", encoding="utf-8")
     (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     tests = tmp_path / "tests"
     tests.mkdir()

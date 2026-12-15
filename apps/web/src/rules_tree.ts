@@ -11,7 +11,7 @@ import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewIte
 import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {columnHeader,wrapAllColumns,columnGrip,sized,sizeColumn} from './table_menu.js';
-import {ruleMark,proposalPanel,movedNotes,groupings,specificFirst,exceptionTree,ruleCounts,ruleLevels,capturedRuleLevels,whoWins,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,replacedWords,whenWords,unitWords,setsSafety,safetyLock,tickGates,unitText,allowedRanksApply,appliesWord,numberLabel,measureText,periodText,countingEndText,isNegatedTree} from './rule_catalogue.js';
+import {ruleMark,proposalPanel,movedNotes,groupings,specificFirst,exceptionTree,ruleCounts,ruleLevels,capturedRuleLevels,whoWins,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,replacedWords,whenWords,unitWords,setsSafety,safetyLock,tickGates,unitText,allowedRanksApply,appliesWord,numberLabel,measureText,periodText,countingEndText,isNegatedTree,displayLineNote} from './rule_catalogue.js';
 import {openPicker} from './picker.js';
 import {unexplainedLine,type DepartmentRules,type RuleSummary} from './rules_explained.js';
 import {levelBadge,levelWords} from './rule_view.js';
@@ -402,7 +402,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   // ---- Rules: families › rules › lines ----
   /** A line's own words (numbers, days, dates, note) and, apart, each record its who and where name (a person,
    *  programme, #tag, clinic, by name and by id; "except" ones too): never the joined sentence, never who it binds. */
-  const ownText=(e:Entry,l:RuleLine)=>[numbersText(l,e.inherited?.[l.id],appliesWord(e)),unitText(e,l,settingsOf(e)),daysText(l),validText(l),l.note||''];
+  const ownText=(e:Entry,l:RuleLine)=>[numbersText(l,e.inherited?.[l.id],appliesWord(e)),unitText(e,l,settingsOf(e)),daysText(l),validText(l),displayLineNote(l.note,e.name)];
   const tagIds=new Map((ctx.catalogues.tags||[]).map(t=>[String(t.name).toLowerCase(),String(t.id)]));
   const operands=(t:Conditions|null|undefined):{field:string;value:string}[]=>(t?.conditions||[]).flatMap(c=>'conditions' in c?operands(c):(c.values||[]).map(v=>({field:c.field,value:String(v)})));
   // The rule's own tags (Configuration › Tags, kind policies) relate each of its lines, as the server's policy_lines search
@@ -695,7 +695,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const filtered=!!s.q.trim()||!!normalSearch(s.search_options)?.reference||Object.values(s.filters).some(v=>v.length)||!!s.conditions;
     // One list, no table and no columns: nothing is empty and nothing scrolls sideways.
     body.replaceChildren(shownCount?el('div',{class:'table-scroll rt-scroll',tabindex:0,'aria-label':'Rules and their lines'},header(rows),...sections)
-      :v2&&!filtered?empty('No rules in use',canEdit?'Add rule starts one, from its first line. Filter shows empty types and ended lines.':'No rule applies yet. Filter shows empty types and ended lines.',null,'rules')
+      :v2&&!filtered?empty('No rules in use',canEdit?'Add rule starts one, from its first line.':'',null,'rules')
       :empty(all.length?'No matching rules':'No rules',all.length?searchWords(s.search_options)||'Clear the search or a filter.':'',null,'search'));
     selectionShown();
   }
@@ -884,7 +884,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const total=totalChanges();
     const intro=el('div',{class:'span-2 rt-propose'},...rules.flatMap(e=>{const d=draftOf(e);return [el('h4',{},`${e.name} · ${plural(changesIn(e,d),'change')}`),
       (e.rule?d.on!==isOn(e):d.on)?el('p',{},d.on?'Turns the rule on.':'Turns the rule off; its lines are kept.'):'',changeList(e,linesOf(e),d.lines,names,d.settings)];}));
-    confirmAction(`Propose ${plural(total,'change')}`,`One new version of ${rules.length===1?rules[0].name:plural(rules.length,'rule')}, each applied once another authorised person approves it. Retiring a version later brings back the one before.`,async reason=>{
+    confirmAction(`Propose ${plural(total,'change')}`,'',async reason=>{
       let n=0,proposedId='';
       for(const [i,e] of rules.entries()){
         try{const d=draftOf(e),record=await propose(e,d,reason);proposedId=String(record.id||'');rememberProposed(proposedId,e,d);discardDraft(e.id);n++;}

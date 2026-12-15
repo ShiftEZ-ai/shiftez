@@ -1,7 +1,7 @@
 /** The Schedule page's own parts: views over one continuous timeline (period by anchor day), the published layer merged
  *  with the editable draft, Year/Month day dots, the Day timeline and the overlap choice. Week, People, Coverage and List
  *  reuse the planner renderers unchanged. */
-import {grants,type Capability,announce,el,icon,legend,legendMark,markTag,button,note,badge,empty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
+import {grants,type Capability,announce,el,icon,legend,LEGEND_ORDER,legendMark,markOrder,markTag,button,note,badge,empty,unlinkedEmpty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
 import {displayName,distinctNames,fullNameOf,paperLabels} from './person_label.js';
 import {get,keptRead,pageReadSignal,request} from './api.js';
 import {addDays,touchesDay,isWeekend,rangeWords} from './planner_logic.js';
@@ -213,7 +213,7 @@ export function scheduleEmpty(unit:string,o:EmptyOptions):HTMLElement{
     case 'create':{const node=empty(w.title,w.line,h?.onCreate?withIcon(button(h.create!,h.onCreate,'primary'),'plus'):null,'plus');
       if(h?.onAddRecurring)node.append(withIcon(button('Add recurring sessions',h.onAddRecurring,'secondary'),'calendar'));
       return node;}
-    case 'unlinked':return empty(w.title,w.line,null,'lock');
+    case 'unlinked':return unlinkedEmpty();
     default:return empty(w.title,w.line,null,'calendar');
   }
 }
@@ -330,8 +330,8 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
   };
   // A day's dot is two entries: its fill (published, draft or both) and its health state.
   const stateDot=(n:HTMLElement,state:string,tone:DayTone)=>{
-    const marked=key.mark(n,'s:'+state,el('span',{class:'sd-dot key '+state,'aria-hidden':'true'}),state==='both'?'Two rotas on one day':state==='draft'?'Draft':'Published',0);
-    return o.checks===false?marked:key.mark(marked,'t:'+tone,el('span',{class:'sd-dot '+tone,'aria-hidden':'true'}),TONE[tone],1);
+    const marked=key.mark(n,'s:'+state,el('span',{class:'sd-dot key '+state,'aria-hidden':'true'}),state==='both'?'Two rotas on one day':state==='draft'?'Draft':'Published',LEGEND_ORDER.state+(state===''?0:state==='draft'?0.1:0.2));
+    return o.checks===false?marked:key.mark(marked,'t:'+tone,el('span',{class:'sd-dot '+tone,'aria-hidden':'true'}),TONE[tone],LEGEND_ORDER.state+0.5);
   };
   const marks=(day:string)=>data.date_set_markers?.[day];
   const describe=(day:string,list:DayEntry[])=>`${formatDate(day,zone)}${marks(day)?.length?' · '+dateMarkWords(marks(day)):''}: ${list.length?list.map(e=>describeDayEntry(e,sources.get(e.source)!)).join('; '):'not planned'}${day===o.today?', today':''}`;
@@ -350,10 +350,10 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
     b.addEventListener('click',()=>select(day));b.addEventListener('dblclick',()=>o.open(day,'week',draftOn(list)));
     // Month shades weekends and fills today's number on the cell (Year shades no weekend).
     if(o.view==='month'&&isWeekend(day))markWeekend(key,b);
-    if(o.view==='month'&&day===o.today)key.mark(b,'today',el('span',{class:'lg-swatch lg-today-num','aria-hidden':'true'},String(Number(day.slice(8)))),'Today',5);
+    if(o.view==='month'&&day===o.today)key.mark(b,'today',el('span',{class:'lg-swatch lg-today-num','aria-hidden':'true'},String(Number(day.slice(8)))),'Today',LEGEND_ORDER.day);
     // Year rings today and underlines a named date (its words are its tip): both are marks, so both are in the key.
-    if(o.view==='year'&&day===o.today)key.mark(b,'today-ring',el('span',{class:'lg-swatch lg-today-ring','aria-hidden':'true'}),'Today',5);
-    if(o.view==='year'&&marks(day)?.length)key.mark(b,'date-mark',el('span',{class:'lg-date-mark','aria-hidden':'true'},'7'),'Named date (holiday or date off)',5);
+    if(o.view==='year'&&day===o.today)key.mark(b,'today-ring',el('span',{class:'lg-swatch lg-today-ring','aria-hidden':'true'}),'Today',LEGEND_ORDER.day);
+    if(o.view==='year'&&marks(day)?.length)key.mark(b,'date-mark',el('span',{class:'lg-date-mark','aria-hidden':'true'},'7'),'Named date (holiday or date off)',LEGEND_ORDER.day);
     cells.set(day,b);return b;
   };
   // One tab stop; arrows move by day and week, Page Up/Down by month, Enter opens the day (APG grid keys on a group of buttons).
@@ -371,7 +371,7 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
       const grid=el('div',{class:'sd-yd',role:'group','aria-label':MONTHS[m]},...weekdays.map(w=>el('span',{'aria-hidden':'true'},w)),...Array.from({length:lead},()=>el('span',{'aria-hidden':'true'})));
       for(let d=start;d<next;d=addDays(d,1))grid.append(dayButton(d,'sd-yday',el('span',{class:'sd-num','aria-hidden':'true'},String(Number(d.slice(8)))),dot(entriesOf(d))||el('span',{class:'sd-dot none','aria-hidden':'true','data-lg-self':''})));  // an invisible placeholder that keeps the numbers in line
       const draftStarts=edit&&edit.starts_on.slice(0,7)===start.slice(0,7);
-      body.append(el('section',{class:'sd-ym','aria-label':MONTHS[m]},el('div',{class:'sd-ym-head'},el('h2',{},MONTHS[m]),draftStarts?key.mark(el('small',{class:'sd-flag'},'Draft starts '+Number(edit!.starts_on.slice(8))),'start',el('span',{class:'sd-start-key','aria-hidden':'true'}),'Draft starts',3):null),grid));
+      body.append(el('section',{class:'sd-ym','aria-label':MONTHS[m]},el('div',{class:'sd-ym-head'},el('h2',{},MONTHS[m]),draftStarts?key.mark(el('small',{class:'sd-flag'},'Draft starts '+Number(edit!.starts_on.slice(8))),'start',el('span',{class:'sd-start-key','aria-hidden':'true'}),'Draft starts',LEGEND_ORDER.layer):null),grid));
     }
   }else{
     body=el('div',{class:'sd-month',role:'group','aria-label':periodLabel('month',{days:[monthStart(o.anchor)]} as Period)},...weekdays.map(w=>el('span',{class:'rc-head','aria-hidden':'true'},w)));
@@ -388,10 +388,10 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
         dateMarks(marks(d)),
         // The key shows each duty as its chip is drawn (colour and code), so a short code is never left unexplained.
         ...duties.slice(0,2).map(u=>key.mark(el('span',{class:'pchip duty-'+typeColour(u.assignment_type_id,u.colour||'')},el('span',{class:'pchip-name'},dutyCode(u))),
-          'd:'+u.assignment_type_id,el('span',{class:'pchip lg-mark duty-'+typeColour(u.assignment_type_id,u.colour||''),'aria-hidden':'true'},dutyCode(u)),String(u.name),2)),
+          'd:'+u.assignment_type_id,el('span',{class:'pchip lg-mark duty-'+typeColour(u.assignment_type_id,u.colour||''),'aria-hidden':'true'},dutyCode(u)),String(u.name),LEGEND_ORDER.colour)),
         text?el('span',{class:'sd-issue '+(isErr(top!)?'err':''),'aria-hidden':'true'},text):null,
         edit&&d===edit.starts_on?el('span',{class:'sd-flag','aria-hidden':'true'},'Draft starts'):null);
-      if(edit&&d===edit.starts_on)key.mark(cell,'start',el('span',{class:'sd-start-key','aria-hidden':'true'}),'Draft starts',3);
+      if(edit&&d===edit.starts_on)key.mark(cell,'start',el('span',{class:'sd-start-key','aria-hidden':'true'}),'Draft starts',LEGEND_ORDER.layer);
       body.append(cell);
     }
   }
@@ -493,15 +493,15 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
         'aria-label':`${layer==='draft'?'Draft':'Published'}, ${s.type_snapshot.name}, ${formatTime(s.start,zone)} to ${formatTime(s.end,zone)}${said.map(x=>', '+x).join('')}${on('people')?', '+fullWho:''}${open?`, ${plural(open,'open place')}`:gap<0?', every place filled, a team lead, skill or supervisor is missing':''}${issues?`, ${plural(issues,'issue')}`:''}${change?', '+change.toLowerCase():''}${notice?', '+notice:''}`},
         notice?el('strong',{},notice):null,time?el('time',{'data-part':'time'},time.text):null,text.length?el('span',{class:'truncate'},...text.flatMap((n,i)=>i?[' · ',n]:[n])):null,
         ...boxed.map(x=>teamView(x.t,{density:'row',presentational:true,key,nameOf:id=>people.has(id)?viewName(people.get(id)):'Named supervisor',fullName:id=>fullNameOf(people.get(id))||'Named supervisor',rankOf:rank,problem:x.problem,layout:teamLayout()})),
-        issues?(()=>{const g=issueGlyph('error',issues);g.classList.add('sd-issue');return key.mark(g,'issue',issueGlyph('error'),'Must fix: breaks a rule or double-booked',2);})():null,
-        open?key.mark(badge('+'+open,'warn'),'open',badge('+1','warn'),'Open places',3):gap<0&&!told?badge('Needs role','warn'):null,change?key.mark(badge(change,'info'),'diff',badge('Changed','info'),'Differs from published',3):null);
+        issues?(()=>{const g=issueGlyph('error',issues);g.classList.add('sd-issue');return key.mark(g,'issue',issueGlyph('error'),'Must fix: breaks a rule or double-booked',LEGEND_ORDER.mark);})():null,
+        open?key.mark(badge('+'+open,'warn'),'open',badge('+1','warn'),'Open places',LEGEND_ORDER.state):gap<0&&!told?badge('Needs role','warn'):null,change?key.mark(badge(change,'info'),'diff',badge('Changed','info'),'Differs from published',LEGEND_ORDER.state):null);
       if(layer==='draft')bar.dataset.session=s.id;
       // The bar is its layer (fill or dashed), its colour (Colour by, colourRule), and the TL, pairs and closed it says.
       const hue=colours.seen(s,bar);bar.classList.add('duty-'+hue);
-      key.mark(bar,'l:'+layer,el('span',{class:`sd-bar key ${layer==='draft'?'draft':''} duty-${hue}`,'aria-hidden':'true'}),layer==='draft'?'Draft':'Published',0);
-      if(on('lead')&&leadMark.on&&s.participants.some((p:Row)=>p.team_lead)){const sw=markTag('lead');if(sw)key.mark(bar,'tag:lead',sw,leadMark.label,2);}
-      if(showPairs('bar')&&overlay&&s.participants.some((p:Row)=>p.supervisor_person_id))key.mark(bar,'pair',el('span',{class:'pchip-with','aria-hidden':'true'},'(supervising …)'),'A supervisor and their named trainees',2);
-      if(s.cancelled)key.mark(bar,'closed',el('span',{class:'sd-bar key cancelled lg-mark duty-'+hue,'aria-hidden':'true'},'08:00'),'Session closed',3);
+      key.mark(bar,'l:'+layer,el('span',{class:`sd-bar key ${layer==='draft'?'draft':''} duty-${hue}`,'aria-hidden':'true'}),layer==='draft'?'Draft':'Published',LEGEND_ORDER.layer);
+      if(on('lead')&&leadMark.on&&s.participants.some((p:Row)=>p.team_lead)){const sw=markTag('lead');if(sw)key.mark(bar,'tag:lead',sw,leadMark.label,markOrder(leadMark));}
+      if(showPairs('bar')&&overlay&&s.participants.some((p:Row)=>p.supervisor_person_id))key.mark(bar,'pair',el('span',{class:'pchip-with','aria-hidden':'true'},'(supervising …)'),'A supervisor and their named trainees',LEGEND_ORDER.mark);
+      if(s.cancelled)key.mark(bar,'closed',el('span',{class:'sd-bar key cancelled lg-mark duty-'+hue,'aria-hidden':'true'},'08:00'),'Session closed',LEGEND_ORDER.state);
       bar.style.setProperty('--lane',String(lane));bar.style.setProperty('left',`calc(${(a/span*100).toFixed(2)}% + 3px)`);bar.style.setProperty('width',`calc(${((b-a)/span*100).toFixed(2)}% - 6px)`);
       bar.addEventListener('click',()=>s.context||hooks.open?(s.context?readOnly(s):hooks.open!(s)):hooks.details(s));
       hoverCard(bar,()=>[el('div',{class:'hc-head'},el('div',{},el('strong',{},s.type_snapshot.name),el('small',{},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${labelOf(locations.get(s.location_id))}`))),...(notice?[el('p',{},notice)]:[]),el('ul',{class:'hc-people'},...teamGroups(s.participants as Row[]).map(t=>el('li',{},teamView(t,{density:'card',nameOf:id=>fullNameOf(people.get(id))||'Named supervisor',rankOf:rank,

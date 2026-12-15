@@ -564,7 +564,8 @@ def test_big_department_renders_quickly(big_department_dashboard):
     expect(page.locator('.fx-drow')).to_have_count(153)
     expect(page.locator('table.fx-heat tbody tr')).to_have_count(30)
     expect(page.locator('table.fx-heat thead th.fx-col:not(.fx-total)')).to_have_count(30)
-    expect(page.locator('[data-section=exposure] .fx-legend')).to_contain_text('of 153 × 153')
+    expect(page.locator('[data-section=exposure] .fx-legend')).to_have_count(0)
+    expect(page.locator('[data-section=exposure] .fx-cap')).to_contain_text('of 153 × 153')
     expect(page.locator('[data-section=score] .fx-point')).to_have_count(12)
     # Long names end in … inside each goal card; the counts beside them stay whole.
     spill = page.locator('.fx-goal').evaluate_all('''cards => cards.filter(c => { const r = c.getBoundingClientRect().right;

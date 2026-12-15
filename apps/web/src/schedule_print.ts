@@ -2,7 +2,7 @@
  *  structured `PrintData` without cloning interactive screen DOM. Renders softly tinted service blocks with
  *  high-contrast pill headers, vertical start-time stacking separated by dashed rules, hierarchical `├`/`└`
  *  supervision trees, collision-aware `paperLabels`, and enforces `sessionsRendered === sessionsInView`. */
-import {colourOf,el,labelOf,legend,legendMark,markOf,markOrder,plural,rankColour,toLocal,WEEKEND_DAYS,type Legend,type LegendItem,type MarkKey,type MarkMode} from './dom.js';
+import {colourOf,el,labelOf,legend,LEGEND_ORDER,legendMark,markOf,markOrder,plural,rankColour,toLocal,WEEKEND_DAYS,type Legend,type LegendItem,type MarkKey,type MarkMode} from './dom.js';
 import type {Context} from './forms.js';
 import type {PersonLabel,ViewProperty} from './generated.js';
 import {fullNameOf,paperLabels} from './person_label.js';
@@ -198,14 +198,14 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
   const fullName=(id:string)=>data.people[id]?.display_name||id;
 
   // Legend stamping helpers (every mark drawn registers itself for per-page filtering).
-  const stampWeekend=<T extends Element>(n:T)=>key.mark(n,'weekend','lg-weekend','Weekend',4);
-  const stampOutside=<T extends Element>(n:T)=>key.mark(n,'outside','lg-outside','Outside this rota',5);
-  const stampCtx=<T extends Element>(n:T)=>key.mark(n,'ctx',el('span',{class:'pchip sd-greychip lg-mark','aria-hidden':'true'},'Name'),'Published, read-only',4);
-  const stampOpen=<T extends Element>(n:T)=>key.mark(n,'open',el('span',{class:'pchip gap lg-mark','aria-hidden':'true'},prop('open').form==='count'?'+1':'+ 1 open place'),'Open place',3);
-  const stampTree=<T extends Element>(n:T)=>key.mark(n,'team',el('span',{class:'sp-branch lg-mark','aria-hidden':'true'},'└'),'Supervision team',2);
+  const stampWeekend=<T extends Element>(n:T)=>key.mark(n,'weekend','lg-weekend','Weekend',LEGEND_ORDER.day);
+  const stampOutside=<T extends Element>(n:T)=>key.mark(n,'outside','lg-outside','Outside this rota',LEGEND_ORDER.day);
+  const stampCtx=<T extends Element>(n:T)=>key.mark(n,'ctx',el('span',{class:'pchip sd-greychip lg-mark','aria-hidden':'true'},'Name'),'Published, read-only',LEGEND_ORDER.layer);
+  const stampOpen=<T extends Element>(n:T)=>key.mark(n,'open',el('span',{class:'pchip gap lg-mark','aria-hidden':'true'},prop('open').form==='count'?'+1':'+ 1 open place'),'Open place',LEGEND_ORDER.state);
+  const stampTree=<T extends Element>(n:T)=>key.mark(n,'team',el('span',{class:'sp-branch lg-mark','aria-hidden':'true'},'└'),'Supervision team',LEGEND_ORDER.code);
   const stampColour=<T extends Element>(n:T,ck?:PrintColourKey):T=>{
     if(!ck)return n;
-    return key.mark(n,ck.key,ck.swatch||'duty-'+ck.colour,ck.label,0);
+    return key.mark(n,ck.key,ck.swatch||'duty-'+ck.colour,ck.label,LEGEND_ORDER.colour);
   };
   const stampMark=(k:MarkKey|'ext',override?:LegendItem):HTMLElement|null=>{
     if(markMode==='off')return null;

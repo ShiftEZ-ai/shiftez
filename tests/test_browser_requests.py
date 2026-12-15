@@ -1793,7 +1793,7 @@ def test_retract_leave_acts_at_once_with_undo(browser, live_server, h):
     try:
         navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
-        page.get_by_role('button', name=re.compile('^More actions for Annual')).first.click()
+        page.get_by_role('button', name=re.compile(r'^More actions for .+, Annual')).first.click()
         page.get_by_role('menuitem', name='Retract leave record', exact=True).click()
         dialog = page.get_by_role('dialog', name='Retract leave record')
         dialog.get_by_role('button', name='Retract', exact=True).click()

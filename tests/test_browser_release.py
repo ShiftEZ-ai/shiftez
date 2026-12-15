@@ -46,7 +46,7 @@ def test_new_session_asks_for_a_service_instead_of_a_failed_preview(browser, liv
         open_rota(page, w['id'])
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
         page.clock.install()
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        page.get_by_role('button', name='Add session', exact=True).click()
         dialog = page.locator('.dock-panel')
         page.clock.run_for(1500)  # the live preview would have run by now
         assert not [b for b in bad if '/api/planner/preview' in b]

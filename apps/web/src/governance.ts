@@ -1,4 +1,4 @@
-import {statusLabel,el,field,area,select,check,button,note,badge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,PAGE_WHY,departmentToday} from './dom.js';
+import {statusLabel,el,field,area,select,check,button,note,badge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,departmentToday} from './dom.js';
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {byLabel,distinct} from './dom.js';  // the one name order and duplicate disambiguation of every list of people
 import {failedNote} from './dom.js';  // a failed check: refused (403) or an error with Retry (maintenance)
@@ -8,7 +8,7 @@ import {dateRange,dateValue,lastDayIncluded,setDateValue,lastIncludedDate} from 
 import {get,command,instant,sessionChanged} from './api.js';
 import {TERMS} from './terms.js';
 import type {Context} from './forms.js';
-import {dataTable,type RowAction} from './table_view.js';
+import {dataTable,renderPager,type RowAction} from './table_view.js';
 import {pillList} from './table_menu.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {ReviewStep,ReviewRouteInput,ReviewDelegationInput,SelfApprovalInput} from './generated.js';
@@ -118,7 +118,7 @@ export async function routingPage(ctx:Context,target:HTMLElement,o:{phone?:boole
   const data=await get<{routes:Row[];total:number;has_more:boolean}>(`/api/review-routes?limit=50&offset=${routeOffset}`);
   const activeRoutes=data.routes.filter(r=>r.status==='active').length;
   // Header first (it moves into the top bar), then the note (its ⓘ tip); the footer status can sit anywhere.
-  target.append(sectionHead('Effective review routes','The review route applies automatically for the rota period.',
+  target.append(sectionHead('Effective review routes','',
     permitted(ctx,CAPABILITY.ADMIN)&&!o.phone?button('Propose review route',()=>routeForm(ctx),'primary'):null));
   // With no route, the Built-in independent approval card already says what is in use: the footer does not repeat it.
   if(data.routes.length)target.append(footerStatus(el('span',{class:'muted'},activeRoutes?plural(activeRoutes,'active review route'):'Built-in independent approval in use')));
@@ -153,11 +153,15 @@ export async function routingPage(ctx:Context,target:HTMLElement,o:{phone?:boole
   }
   if(!data.routes.length)target.append(el('section',{class:'panel route-default'},el('div',{class:'route-default-head'},statusBadge('active','In use'),el('strong',{},'Built-in independent approval')),
     el('div',{class:'review-steps'},el('span',{class:'review-step'},el('span',{class:'review-step-dot','aria-hidden':'true'}),'Coordinator submits'),el('span',{class:'route-arrow','aria-hidden':'true'},'→'),
-      el('span',{class:'review-step'},el('span',{class:'review-step-dot','aria-hidden':'true'}),'One independent approver'),el('span',{class:'route-arrow','aria-hidden':'true'},'→'),el('span',{class:'review-step'},el('span',{class:'review-step-dot','aria-hidden':'true'}),'Publish')),
-    el('p',{class:'muted'},'Every routine rota uses this until a review route is approved. Urgent amendments need an explicit route.')));
-  if(data.total>data.routes.length||routeOffset>0)target.append(el('div',{class:'actions'},el('span',{},`${data.total} routes · showing ${data.routes.length?routeOffset+1:0}–${routeOffset+data.routes.length}`),
-    button('Previous routes',()=>{routeOffset=Math.max(0,routeOffset-50);ctx.refresh();},'secondary',{disabled:routeOffset===0,why:PAGE_WHY.first}),
-    button('Next routes',()=>{routeOffset+=50;ctx.refresh();},'secondary',{disabled:!data.has_more,why:PAGE_WHY.last})));
+      el('span',{class:'review-step'},el('span',{class:'review-step-dot','aria-hidden':'true'}),'One independent approver'),el('span',{class:'route-arrow','aria-hidden':'true'},'→'),el('span',{class:'review-step'},el('span',{class:'review-step-dot','aria-hidden':'true'}),'Publish'))));
+  if(data.total>data.routes.length||routeOffset>0)target.append(renderPager(el('div',{class:'dt-pager'}),{
+    show:true,style:'button',buttonClass:'secondary',
+    status:`${data.total} routes · showing ${data.routes.length?routeOffset+1:0}–${routeOffset+data.routes.length}`,
+    prevLabel:'Previous routes',nextLabel:'Next routes',
+    hasPrevious:routeOffset>0,hasNext:!!data.has_more,
+    onPrevious:()=>{routeOffset=Math.max(0,routeOffset-50);ctx.refresh();},
+    onNext:()=>{routeOffset+=50;ctx.refresh();},
+  }));
   target.append(urgentSection(ctx,data.routes,o.phone));
   if(!permitted(ctx,CAPABILITY.ADMIN,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR))return;
   // Access administration is desktop work: one quiet line names it, with no way into the desktop notice (as Home).
@@ -522,7 +526,7 @@ function urgentSection(ctx:Context,routes:Row[],phone=false):HTMLElement{
   const change=permitted(ctx,CAPABILITY.ADMIN)&&!phone?button(live?'Change…':'Set up…',()=>routeForm(ctx,live,!!live,true),'secondary'):null;
   return el('section',{class:'urgent-route'},sectionHead('Urgent approval','',change),
     el('div',{class:'panel urgent-route-state'},steps.length?badge('On','ok'):badge('Off','neutral'),
-      el('span',{},steps.length?`${who} notified at once`:'Urgent is not offered on published rotas')));
+      steps.length?el('span',{},`${who} notified at once`):''));
 }
 
 type Action={key:string;label:string};
@@ -539,7 +543,7 @@ async function selfApprovalSection(ctx:Context):Promise<HTMLElement>{
   const list=dataTable<Row>({id:'self-approval',noun:['permission','permissions'],rows:data.permissions,rowId:r=>r.id,
     // F-A2: the reason wraps, so Status stays beside the row's actions at 1280 instead of under them.
     searchLabel:'Search permissions',searchPlaceholder:'Person, role or reason',defaults:{group:'state',wrap:['reason']},
-    empty:['Nobody can approve their own work',admin?'Every decision needs a second person. Add a permission when there are too few approvers.':'Every decision needs a second person.'],
+    empty:['Nobody can approve their own work',''],
     columns:[
       {key:'who',label:'Who',search:'related',text:who,cell:p=>el('strong',{},who(p))},
       {key:'actions',label:'May decide their own',text:p=>(p.actions as string[]).map(label).join(' '),cell:p=>{const unusable=(p.unusable_actions||[]) as string[],list=pillList((p.actions as string[]).map(a=>el('span',{class:'tag-chip'},label(a))),{label:['action','actions']});  // one line, +N (LIVE-56)

@@ -131,7 +131,7 @@ def test_auto_schedule_reports_kept_or_replaced_usual_assignees(browser, cp_serv
         # Replaced: the change is counted by the cause it works on in the panel; who was taken off and why, in the
         # planner's words (never the engine's text), in the run's full list of changes.
         changes = review.get_by_role('region', name='Changes')
-        expect(changes.get_by_role('heading')).to_have_text(re.compile(r'^\d+ changes?$'))
+        expect(changes.get_by_role('heading')).to_have_text('Changes')
         expect(review).not_to_contain_text('Known unavailability')
         panel.get_by_role('button', name='Review latest result', exact=True).click()
         dialog = page.get_by_role('dialog', name='Auto-schedule results')

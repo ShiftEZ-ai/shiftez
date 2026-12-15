@@ -39,7 +39,9 @@ def one_status(page, words):
     status = bar.locator('.rota-status')
     expect(status).to_have_count(1)
     expect(status).to_have_text(words)
-    expect(status).to_have_class(re.compile(r'\bbadge\b.*\bwarn\b|\bwarn\b.*\bbadge\b'))  # statusBadge, the palette's tone
+    tone = 'info' if words == 'Waiting for approval' else 'warn'
+    expect(status).to_have_class(re.compile(rf'\bbadge\b.*\b{tone}\b|\b{tone}\b.*\bbadge\b'))  # statusBadge, the palette's tone
+    expect(status.locator('[data-icon="clock"]')).to_have_count(1 if tone == 'info' else 0)
     assert status.get_attribute('aria-label') is None  # its accessible name is its words
     expect(bar.locator('.health-pill').filter(has_text=re.compile('Needs resubmitting|Waiting'))).to_have_count(0)
     expect(bar.locator('.pc-chip')).to_have_count(0)  # no second "change waiting" pill for the rota on screen

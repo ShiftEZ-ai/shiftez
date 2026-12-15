@@ -291,11 +291,11 @@ def test_changes_by_cause_name_the_cause_each_change_clears(client_modules):
     facts = {**FACTS, 'beforeCauses': before, 'changesByCause': [{'cause_id': None, 'changes': 1}, {'cause_id': 'c1', 'changes': 2}]}
     # FAKE_DOM matches selectors by class only (a tag selector matches every node), so rows are read by class.
     out = run(client_modules, "const n=m.changesByCause(a.facts,3),q=s=>n.querySelectorAll(s).map(x=>x.textContent);"
-              "console.log(JSON.stringify({rows:q('.home-need-text'),counts:q('.home-count')}));", {'facts': facts})
-    assert out == {'rows': ['1 session needs cover.2 changes · Sun 4 Oct · 1 check', 'Other changes1 change'], 'counts': ['2', '1']}
+              "console.log(JSON.stringify({heading:n.children[0]?.textContent,rows:q('.home-need-text'),counts:q('.home-count')}));", {'facts': facts})
+    assert out == {'heading': 'Changes', 'rows': ['1 session needs cover.Sun 4 Oct · 1 check', 'Other changes'], 'counts': ['2', '1']}
     gone = run(client_modules, "console.log(JSON.stringify(m.changesByCause(a.facts,1).querySelectorAll('.home-need-text').map(x=>x.textContent)));",
                {'facts': {**FACTS, 'beforeCauses': [], 'changesByCause': [{'cause_id': 'gone', 'changes': 1}]}})
-    assert gone == ['Other changes1 change']  # a cause the before list no longer names is never a blank row
+    assert gone == ['Other changes']  # a cause the before list no longer names is never a blank row
     empty = run(client_modules, "console.log(JSON.stringify(m.changesByCause(a.facts,0)));", {'facts': {**FACTS, 'beforeCauses': [], 'changesByCause': []}})
     assert empty == ''
     # A legacy stored breakdown whose rows sum to more/less than the deduplicated total is omitted so the caller falls

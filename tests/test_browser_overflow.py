@@ -280,11 +280,9 @@ def sweep(browser, live_server, h, role):
             page.set_viewport_size({'width': 1440, 'height': 900})  # the last check ended at 320: dock it on a desktop
             navigate(page, f'schedule/week?draft={w["id"]}')
             open_fix_list(page)
-            # The toolbar keeps Add session on a row with other controls (never alone on its own row).
-            alone = page.evaluate('''() => { const tb = document.querySelector('.planner-toolbar'), add = tb && tb.querySelector('.add-session');
-                if (!add) return false; const top = Math.round(add.getBoundingClientRect().top);
-                return [...tb.children].filter(c => c.checkVisibility() && Math.round(c.getBoundingClientRect().top) === top).length === 1; }''')
-            assert not alone, 'Add session sits alone on a toolbar row beside the docked Fix list'
+            # Add session lives outside the collection toolbar in the Schedule header bar (never stranded in the toolbar).
+            expect(page.locator('.planner-toolbar .add-session')).to_have_count(0)
+            expect(page.locator('.planner-bar .add-session')).to_be_visible()
             guard.check('schedule week with the Fix list docked')
             page.keyboard.press('Escape')
         if role in ('admin', 'coordinator', 'approver', 'staff'):

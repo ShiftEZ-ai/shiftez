@@ -1,4 +1,4 @@
-import {ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,closeOrphanPopover,multiPick,menuItem,menu,menuSource,opens,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,unavailableNote,departmentToday,plural,alive,whenPageMounts,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
+import {ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,closeOrphanPopover,multiPick,menuItem,menu,menuSource,opens,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,unavailableNote,departmentToday,plural,alive,whenPageMounts,PAGE_WHY,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
 import {dateInput,dateValue,setDateValue,showDay} from './date_picker.js';
 import {treeMatches,conditionBuilder,conditionsText,negativeOp,type BuilderOptions,exclusiveLastDay,shownLastDay,lineMatches,relativeLines,relativeSummary,resolveOperands,resolvedNow,resolvable,resolveFailure,retryResolve,operandText,type ConditionField,type ResolveScope,type ValueKind} from './conditions.js';
 import type {Condition,Conditions,TableViewDefaults} from './generated.js';
@@ -118,6 +118,8 @@ export interface TableSpec<T>{
   panelNumber?:(row:T)=>number;
   /** false: another toolbar owns search, filters and views (the planner), so none are drawn or applied here. */
   toolbar?:false;
+  /** Wrap the table's body and pager in a `.panel` card below the outside collection toolbar (optional header node inside `.panel`). */
+  panel?:Child|true;
   /** Called with each drawn row (table row or card), e.g. to tag it for the planner's rule highlight. */
   decorate?:(row:T,node:HTMLElement)=>void;
   /** Extra controls in the toolbar (page-specific inputs such as a date): page scope first. */
@@ -206,10 +208,66 @@ export interface TableSpec<T>{
   afterChange?:()=>unknown;
   /** The parent selection of a child list ("Show their…"): the server resolves this list within it. */
   parent?:()=>{collection:string;selection:import('./bulk.js').SelectionValue}|undefined;
+  /** Bounded viewport height down to the footer ('frame', default for standalone collections) or grow with the page
+   *  ('page', for tables embedded inside a multi-section document-scrolling page so no nested vertical scrollbar forms). */
+  scroll?:'frame'|'page';
   /** The list reads dated facts (ranks, tags, permissions) on a day: the Filter's "As of" row sets it (today by default)
    *  and the list reads its rows again for that day. `true`: the page reads them and draws the list anew; otherwise the
    *  list draws now. */
   asOf?:(day:string)=>boolean|void;
+}
+export interface PagerSpec{
+  /** Show the pager (omit to show whenever hasPrevious || hasNext). */
+  show?:boolean;
+  /** Range or page label shown between controls (e.g. "Page 2 of 5", "1–100 of 107", "1–50"). */
+  status:string;
+  hasPrevious:boolean;
+  hasNext:boolean;
+  onPrevious:()=>unknown;
+  onNext:()=>unknown;
+  /** Chevron icon buttons (default) or worded secondary buttons. */
+  style?:'icon'|'button';
+  /** Button variant class when style is 'button' (default 'secondary small'). */
+  buttonClass?:string;
+  prevLabel?:string;
+  nextLabel?:string;
+  /** Announce the status label as role="status" when true. */
+  statusRole?:boolean;
+  /** Disable both controls while a page read is in flight. */
+  loading?:boolean;
+}
+/** Shared collection pager: renders one `.dt-pager` control bar for both client-paged and server-paged lists. */
+export function renderPager(host:HTMLElement,spec:PagerSpec):HTMLElement{
+  host.classList.add('dt-pager');
+  const visible=spec.show??(spec.hasPrevious||spec.hasNext);
+  if(!visible){host.replaceChildren();return host;}
+  const prevLabel=spec.prevLabel||'Previous page',nextLabel=spec.nextLabel||'Next page';
+  const prevDisabled=!!spec.loading||!spec.hasPrevious,nextDisabled=!!spec.loading||!spec.hasNext;
+  const prev=spec.style==='button'
+    ?button(prevLabel,spec.onPrevious,spec.buttonClass??'secondary small',{disabled:prevDisabled,why:PAGE_WHY.first})
+    :iconButton(prevLabel,'chevronLeft',spec.onPrevious,{disabled:prevDisabled});
+  const next=spec.style==='button'
+    ?button(nextLabel,spec.onNext,spec.buttonClass??'secondary small',{disabled:nextDisabled,why:PAGE_WHY.last})
+    :iconButton(nextLabel,'chevronRight',spec.onNext,{disabled:nextDisabled});
+  const label=spec.status?el('span',{class:'muted',...(spec.statusRole?{role:'status'}:{})},spec.status):null;
+  host.replaceChildren(prev,...(label?[label]:[]),next);
+  return host;
+}
+export interface MorePagerSpec{
+  show:boolean;
+  /** Optional summary text before the button (e.g. "Showing 50 of 120"). */
+  status?:string;
+  label:string;
+  onMore:()=>unknown;
+  buttonClass?:string;
+}
+/** Shared progressive ("Show more") collection pager on the same `.dt-pager` container. */
+export function renderMorePager(host:HTMLElement,spec:MorePagerSpec):HTMLElement{
+  host.classList.add('dt-pager');
+  if(!spec.show){host.hidden=true;host.replaceChildren();return host;}
+  host.hidden=false;
+  host.replaceChildren(...(spec.status?[el('span',{class:'muted'},spec.status)]:[]),button(spec.label,spec.onMore,spec.buttonClass??'secondary small'));
+  return host;
 }
 type Layout='table'|'cards'|'board'|'calendar'|'sheet'|'timeline';
 /** What a list gives its Timeline layout on each draw. */
@@ -397,7 +455,7 @@ const missedViews=new Set<string>(),missedViewErrors=new Map<string,unknown>();
  *  nothing to wait for. A read that fails is the list's answer too: it draws for the day it has, with no second wait. */
 export async function tableAsOfReady(id:string,pinned?:string):Promise<string>{
   const state=tableStateId(id,pinned),day=()=>pendingAsOf.get(id)??views.get(state)?.as_of??'';
-  const given=()=>pendingFilters.has(id)||pendingAsOf.has(id),v=()=>views.get(state)||{viewId:stored(state).viewId||'',hydrated:false};
+  const given=()=>pendingFilters.has(id)||pendingConditions.has(id)||pendingAsOf.has(id),v=()=>views.get(state)||{viewId:stored(state).viewId||'',hydrated:false};
   // On first open, a read already on its way may supply the default. Once opened, only an unread named view can change the day.
   const openingRead=!openedLists.has(id)&&viewCache.get(id)?.session===sessionKey();
   if(given()||missedViews.has(id)&&!viewsIn(id)||!openingRead&&!awaitsViews(id,v()))return day();
@@ -533,19 +591,44 @@ export type SortKey=[string,'asc'|'desc'];
 export type SortValue=SortKey|null;
 /** One active filter value: the property, the value as shown, and how to drop it. */
 export type ActiveFilter={name:string;value:string;remove:()=>void;/** Shown as a row of the Filter's own builder (not listed again in its head). */row?:boolean};
+/** Canonical collection toolbar slot order (DESIGN.md). Both DOM/Tab order and visual order follow this sequence. */
+export const TOOLBAR_SLOTS=['saved','period','context','search','filter','group','sort','view','actions'] as const;
+export type ToolbarSlot=(typeof TOOLBAR_SLOTS)[number];
+const hasClass=(n:Element,cls:string)=>!!(n.classList?.contains(cls)||String(n.getAttribute?.('class')||'').split(/\s+/).includes(cls));
+const walkElements=(root:Element,visit:(n:Element)=>void)=>{visit(root);for(const child of Array.from(root.children||[]))walkElements(child,visit);};
+/** Structural slot guard: fails loudly when a control lands in the wrong collection-toolbar slot. */
+export function assertToolbarSlot(slot:'period'|'context'|'actions',node:Element):void{
+  walkElements(node,n=>{
+    const label=String(n.getAttribute?.('aria-label')||'').toLowerCase();
+    const role=String(n.getAttribute?.('role')||'').toLowerCase();
+    if(hasClass(n,'pv-range')||hasClass(n,'dt-layouts')||(role==='radiogroup'&&label.includes('layout')))
+      throw new Error(`collectionToolbar(${slot}): layout controls belong in View settings (view slot)`);
+    if(hasClass(n,'add-session')||(slot!=='actions'&&n.tagName?.toUpperCase()==='BUTTON'&&hasClass(n,'primary')))
+      throw new Error(`collectionToolbar(${slot}): primary Add actions belong outside the collection toolbar`);
+    if(hasClass(n,'dt-saved')||hasClass(n,'dt-search-wrap')||hasClass(n,'grow'))
+      throw new Error(`collectionToolbar(${slot}): Saved view, Search, and spacers cannot be placed in the ${slot} slot`);
+    if(hasClass(n,'dt-glyph')||(hasClass(n,'dt-tool')&&/^(filter|group|sort|view settings)\b/.test(label)))
+      throw new Error(`collectionToolbar(${slot}): Filter, Group, Sort, and View settings must use their named slots`);
+    if(slot!=='period'&&(hasClass(n,'wk-nav')||hasClass(n,'dt-period')||hasClass(n,'date-range')))
+      throw new Error(`collectionToolbar(${slot}): period navigation controls belong in the period slot`);
+  });
+}
 /**
  * One collection toolbar (single source of truth) for every list, the Schedule and dashboards. The order never changes:
- * Saved view (named after the view shown) → scope (period/navigation where present) → Search → Filter →
- * Group → Sort → View settings (an icon) → actions. Each part is optional; a screen passes only what it
- * supports and keeps its own state. Every button looks and behaves the same: an outline popover, an accent "on" state
- * with a count, and Clear inside the Filter popover.
+ * Saved view (named after the view shown) → period (date/period navigation where present) → context (scope/measure/breakdown)
+ * → Search → Filter → Group → Sort → View settings (an icon) → secondary collection actions. Each slot is optional; a screen
+ * passes only what it supports and keeps its own state. Every button looks and behaves the same: an outline popover, an
+ * accent "on" state with a count, and Clear inside the Filter popover.
  */
 export interface ToolbarSpec{
   /** Accessible name of the collection, e.g. "People". */
   label:string;
   /** Screens that redraw everything on a change (the planner) give a key, so an open popover stays open across redraws. */
   key?:string;
-  scope?:Child[];
+  /** Period/date navigation controls (‹ period ›, Today, Period, custom Dates, Effective on). Rendered right after Saved view. */
+  period?:Child|Child[];
+  /** Collection context controls (Measure, Report breakdown, Record type, parent chip, link chips). Rendered after period, before Search. */
+  context?:Child|Child[];
   /** `onInput` keeps what is typed at once, so leaving the page never drops a letter; `apply` (a redraw, a server read)
    *  waits `wait` ms for a pause in typing (at once without `wait`, and on Enter), and never runs once the box has left
    *  the page (a later view owns the state then). */
@@ -745,7 +828,7 @@ function searchOptionControls(o:SearchOptionsSpec,input:HTMLInputElement,typed:(
  *  holds before the search and filters, or undefined when the server applied them, and the noun): the toolbar then
  *  says what they hide, none left included ("Filtered: 9 of 43 people shown · Show all"), so no list filtered to
  *  nothing is a dead end. */
-export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;sync:()=>void;search:HTMLInputElement|null;searchPending:()=>boolean;shown:(count:number,of:number|undefined,noun:[string,string])=>void}{
+export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTMLElement;sync:()=>void;search:HTMLInputElement|null;searchPending:()=>boolean;shown:(count:number,of:number|undefined,noun:[string,string])=>void}{
   const tool=(label:string,glyph:IconName)=>el('button',{type:'button',class:'dt-tool',...popup('dialog'),'aria-label':label,'data-tip':label},icon(glyph),el('span',{class:'dt-tool-label'},label),el('span',{class:'dt-tool-count'}));
   const state=(b:HTMLElement,label:string,on:boolean,count='',detail='')=>{
     b.classList.toggle('on',on);b.querySelector('.dt-tool-count')!.textContent=count;
@@ -755,7 +838,21 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;sync:()=>v
     if(key)anchor.dataset.focusKey=key;
     anchor.addEventListener('click',()=>popover(anchor,(panel,close)=>{panel.classList.add('dt-pop');build(panel,close);},{label,placement:'below',key}));
     if(key)adoptPopover(key,anchor);};
-  const parts:HTMLElement[]=[];let search:HTMLInputElement|null=null,syncSearch:(()=>void)|undefined,timer=0;
+  const slotChildren=(slot:'period'|'context'|'actions',items:Child|Child[]|undefined):Child[]=>{
+    const list=Array.isArray(items)?items:items==null?[]:[items];
+    const out:Child[]=[];
+    for(const item of list){
+      if(item===null||item===undefined||item===false||item==='')continue;
+      if(typeof item!=='string'&&typeof item!=='number'&&'tagName' in item){
+        assertToolbarSlot(slot,item as Element);
+        (item as Element).setAttribute('data-toolbar-slot',slot);
+      }
+      out.push(item);
+    }
+    return out;
+  };
+  const stamp=(slot:ToolbarSlot,node:HTMLElement|null)=>{if(node)node.setAttribute('data-toolbar-slot',slot);return node;};
+  let searchWrap:HTMLElement|null=null,search:HTMLInputElement|null=null,syncSearch:(()=>void)|undefined,timer=0;
   if(spec.search){
     const o=spec.search;
     // The one panel search (dom.ts panelSearch): Esc clears what is typed first, and only then reaches the panel or dock
@@ -774,12 +871,12 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;sync:()=>v
     // The whole box takes the tap, as the label form does (a label here would hand a click to the options button).
     if(opts)wrap.addEventListener('mousedown',e=>{if(e.target===wrap){e.preventDefault();input.focus();}});
     // The box never shrinks below its placeholder ("Search trai", D-156): app.css sizes its minimum from the length.
-    wrap.style.setProperty('--ph',String(input.placeholder.length));search=input;parts.push(wrap);
+    wrap.style.setProperty('--ph',String(input.placeholder.length));search=input;searchWrap=stamp('search',wrap);
   }
-  const filterBtn=spec.filter?tool('Filter','filter'):null,groupBtn=spec.group?tool('Group','layers'):null,sortBtn=spec.sort?tool('Sort','sort'):null;
+  const filterBtn=stamp('filter',spec.filter?tool('Filter','filter'):null),groupBtn=stamp('group',spec.group?tool('Group','layers'):null),sortBtn=stamp('sort',spec.sort?tool('Sort','sort'):null);
   // View settings is an icon (named for screen readers and in its tooltip): the saved view's name says what is shown.
-  const viewBtn=spec.view?el('button',{type:'button',class:'dt-tool dt-glyph','aria-haspopup':'dialog','aria-expanded':'false','aria-label':'View settings','data-tip':spec.view.tip||'View settings'},icon('sliders')):null;
-  const savedBtn=spec.saved?el('button',{type:'button',class:'dt-tool dt-saved','aria-haspopup':'dialog','aria-expanded':'false','data-tip':'Switch, add or manage views'},icon('layers'),el('span',{class:'dt-tool-label'}),el('span',{class:'dt-dirty','aria-hidden':'true'}),el('span',{class:'dt-view-warn','aria-hidden':'true'}),icon('chevronDown')):null;
+  const viewBtn=stamp('view',spec.view?el('button',{type:'button',class:'dt-tool dt-glyph','aria-haspopup':'dialog','aria-expanded':'false','aria-label':'View settings','data-tip':spec.view.tip||'View settings'},icon('sliders')):null);
+  const savedBtn=stamp('saved',spec.saved?el('button',{type:'button',class:'dt-tool dt-saved','aria-haspopup':'dialog','aria-expanded':'false','data-tip':'Switch, add or manage views'},icon('layers'),el('span',{class:'dt-tool-label'}),el('span',{class:'dt-dirty','aria-hidden':'true'}),el('span',{class:'dt-view-warn','aria-hidden':'true'}),icon('chevronDown')):null);
   let syncSaved:(()=>void)|undefined;
   // The filtered strip: a search, or filters beyond the view's own (filter.count() leaves those out), hiding rows. Show
   // all clears exactly those, and the list draws again through its own search apply and filter set.
@@ -852,23 +949,23 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;sync:()=>v
       ||[...panel.querySelectorAll<HTMLElement>('button,input,select')].find(x=>!x.matches('.dt-clear'))) as HTMLElement|null)?.focus();
     draw();
     // Opened on the first rule (popover() focuses the first button, here Clear all): after it, in the same task.
-    queueMicrotask(()=>{const at=document.activeElement;if(panel.isConnected&&(!at||at.matches('.dt-clear')||!panel.contains(at)))refocus();});});parts.push(filterBtn);}
+    queueMicrotask(()=>{const at=document.activeElement;if(panel.isConnected&&(!at||at.matches('.dt-clear')||!panel.contains(at)))refocus();});});}
   // Group by lists the collection's own groupable fields (its columns), the default marked; "Then by" adds a second level.
   if(groupBtn){const g=spec.group!;pop(groupBtn,'Group',(panel,close)=>{
     if(g.then||g.order){groupList(panel,g,sync);return;}
     panel.append(...optionMenu('Group by',[{key:'',label:'No grouping'},...g.options],g.value(),k=>{close();g.set(k);sync();},'layers',g.defaultKey));
-    panel.append(el('p',{class:'dt-col-note'},'Saved with the view'));});parts.push(groupBtn);}
+    panel.append(el('p',{class:'dt-col-note'},'Saved with the view'));});}
   if(sortBtn){const o=spec.sort!;pop(sortBtn,'Sort',(panel,close)=>{
     if(o.then&&o.directions!==false){sortList(panel,o as Required<Pick<NonNullable<ToolbarSpec['sort']>,'options'|'value'|'set'|'then'>>,sync);return;}
     const v=o.value();
     panel.append(...optionMenu('Sort by',[{key:'',label:o.directions===false?o.defaultLabel||'Default order':'No sorting'},...o.options],v?.[0]||'',k=>{close();o.set(k?[k,v?.[0]===k?v[1]:'asc']:null);sync();},'sort'));
     if(v&&o.directions!==false)panel.append(el('div',{class:'dt-pop-label'},'Direction'),segmented('Sort direction',[['asc','Ascending',{icon:'chevronUp'}],['desc','Descending',{icon:'chevronDown'}]],v[1] as 'asc'|'desc',
       d=>{close();o.set([v[0],d]);sync();},{cls:'dt-direction',activation:'manual'}));
-  });parts.push(sortBtn);}
+  });}
   if(viewBtn){const o=spec.view!;pop(viewBtn,'View settings',(panel,close)=>{
     if(o.layouts?.length){const group=segmented('Layout',o.layouts.map(([key,text,glyph])=>[key,text,{icon:glyph}]),o.value?.()||null,key=>{o.set?.(key);sync();},{cls:'dt-layouts',activation:'manual'});
       panel.append(el('div',{class:'dt-pop-label'},'Layout'),group);}
-    o.build?.(panel,sync,close);});parts.push(viewBtn);}
+    o.build?.(panel,sync,close);});}
   if(savedBtn){const o=spec.saved!;pop(savedBtn,'Saved views',(panel,close)=>{
     const statusSlot=el('div',{class:'dt-views-status'});
     const paintStatus=()=>{const u=o.unavailable?.()||null;statusSlot.hidden=!u;
@@ -980,9 +1077,21 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;sync:()=>v
     paintStatus();
     panel.append(el('div',{class:'dt-pop-label'},'Saved views'),statusSlot,menu);
   });}
-  const root=el('div',{class:'dt-toolbar',role:'group','aria-label':spec.label},savedBtn,...(spec.scope||[]),...parts,...(spec.actions||[]),strip);
+  const slots:Record<ToolbarSlot,Child[]>={
+    saved:savedBtn?[savedBtn]:[],
+    period:slotChildren('period',spec.period),
+    context:slotChildren('context',spec.context),
+    search:searchWrap?[searchWrap]:[],
+    filter:filterBtn?[filterBtn]:[],
+    group:groupBtn?[groupBtn]:[],
+    sort:sortBtn?[sortBtn]:[],
+    view:viewBtn?[viewBtn]:[],
+    actions:slotChildren('actions',spec.actions),
+  };
+  strip.setAttribute('data-toolbar-slot','filtered');
+  const root=el('div',{class:'dt-toolbar',role:'group','aria-label':spec.label},...TOOLBAR_SLOTS.flatMap(slot=>slots[slot]),strip);
   sync();
-  return {root,sync,search,searchPending:()=>!!timer,shown:(count,of,noun)=>{drawn=[count,of,noun];paintStrip();}};
+  return {root,strip,sync,search,searchPending:()=>!!timer,shown:(count,of,noun)=>{drawn=[count,of,noun];paintStrip();}};
 }
 
 let tableAccount='';
@@ -1035,9 +1144,11 @@ export function holdTableState(id:string):()=>void{
     try{if(disk===null)localStorage.removeItem(key);else localStorage.setItem(key,disk);}catch{/* not persisted */}};
 }
 /** Open a list already filtered (e.g. from "55 people have no current rank"): applied once, on the next draw of that list. */
-const pendingFilters=new Map<string,Record<string,string[]>>(),pendingSearch=new Map<string,string>(),pendingAsOf=new Map<string,string>();
-/** `q` also fills the search box (Ctrl K › a person opens People searched for them). */
-export function openFiltered(id:string,filters:Record<string,string[]>,q=''){pendingFilters.set(id,filters);pendingSearch.set(id,q);}
+const pendingFilters=new Map<string,Record<string,string[]>>(),pendingConditions=new Map<string,Conditions|null>(),pendingSearch=new Map<string,string>(),pendingAsOf=new Map<string,string>();
+/** `q` also fills the search box (Ctrl K › a person opens People searched for them); `conditions` sets typed date/property rules. */
+export function openFiltered(id:string,filters:Record<string,string[]>,q='',conditions:Conditions|null=null){
+  pendingFilters.set(id,filters);pendingSearch.set(id,q);pendingConditions.set(id,conditions);
+}
 /** Open a list on a day ('' = today), e.g. a child list on its parent list's As of: applied on that list's next draw. */
 export function openAsOf(id:string,day:string){pendingAsOf.set(id,day);}
 /** A list's current filters, including ones queued by openFiltered (for pages that filter on the server). */
@@ -1077,7 +1188,7 @@ export const sameColumns=(id:string,c:Partial<TableColumns>|undefined)=>JSON.str
 /** The list's columns become `c`'s (none: the defaults, every column shown in its own order, one line, natural widths). */
 export function setTableColumns(id:string,c:Partial<TableColumns>|undefined){const n=columnsOf(id,c),next={...n,widths:n.widths||{}};
   const v=views.get(id);if(!v){pendingColumns.set(id,next);return;}Object.assign(v,next);save(id,v);}
-const clearTableMemory=()=>{views.clear();openedLists.clear();viewDefaults.clear();missedViews.clear();missedViewErrors.clear();pendingFilters.clear();pendingSearch.clear();pendingAsOf.clear();pendingColumns.clear();pendingSavedFocus.clear();viewCache.clear();serverTrees.clear();};
+const clearTableMemory=()=>{views.clear();openedLists.clear();viewDefaults.clear();missedViews.clear();missedViewErrors.clear();pendingFilters.clear();pendingConditions.clear();pendingSearch.clear();pendingAsOf.clear();pendingColumns.clear();pendingSavedFocus.clear();viewCache.clear();serverTrees.clear();};
 // A sign-out forgets the lists' state with the session: the next account starts with no inherited (hidden) filter.
 onSessionReset(clearTableMemory);
 /** Queries may contain private notes. Keep every local view with its canonical account and department; never adopt
@@ -1142,7 +1253,8 @@ export const restoreTableScroll=(scope:HTMLElement)=>tableScroll(scope,true);
 /** A main collection's table fills the page down to the status footer (app.css reads --dt-top: where its viewport
  *  starts in the page's own scroll). Few rows keep their natural height. Set after mounting, on draw and on resize. */
 function fitHeight(root:HTMLElement){
-  const s=root.querySelector<HTMLElement>(':scope>.dt-body>.table-scroll');if(!s?.isConnected)return;
+  if(root.dataset.scroll==='page'){root.style.removeProperty('--dt-top');return;}
+  const s=root.querySelector<HTMLElement>(':scope>.dt-body>.table-scroll, :scope>.panel>.dt-body>.table-scroll');if(!s?.isConnected)return;
   const host=s.closest<HTMLElement>('.page-contained');
   root.style.setProperty('--dt-top',`${Math.round(s.getBoundingClientRect().top+(host?host.scrollTop-host.getBoundingClientRect().top:scrollY))}px`);
 }
@@ -1175,7 +1287,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   const preset=pendingFilters.get(spec.id);// An explicit preset (Home's "Active") is the whole filter: no condition from an earlier visit stays under it.
   // A day given on purpose (the parent list's, a link's) wins over the one a named view brings back on its first read.
   const givenDay=pendingAsOf.has(spec.id);if(givenDay){v.as_of=pendingAsOf.get(spec.id)!;pendingAsOf.delete(spec.id);v.page=0;}
-  if(preset){pendingFilters.delete(spec.id);v.filters={...preset};v.conditions=null;v.q=pendingSearch.get(spec.id)||'';v.search_options=undefined;pendingSearch.delete(spec.id);v.page=0;v.viewId='';v.preset=pin?.label||'';}
+  if(preset){pendingFilters.delete(spec.id);v.filters={...preset};v.conditions=pendingConditions.get(spec.id)??null;pendingConditions.delete(spec.id);v.q=pendingSearch.get(spec.id)||'';v.search_options=undefined;pendingSearch.delete(spec.id);v.page=0;v.viewId='';v.preset=pin?.label||'';}
   // A list paged on the server draws every row it has loaded: one pager, the page's own (no Previous / Next here).
   const size=()=>spec.serverPaged?Math.max(1,spec.rows.length):spec.pageSize||50,facetCols=spec.columns.filter(c=>c.facet),typedCols=spec.columns.filter(c=>c.filter),sortableCols=spec.columns.filter(c=>c.sort!==false&&(c.sort||c.text)),drawable=spec.columns.filter(c=>!c.hidden);
   // The first column (the row's name) stays first; the others follow the view's order (Move left / right).
@@ -1224,7 +1336,7 @@ export function dataTable<T>(spec:TableSpec<T>){
       setTriState(b,triStateOf(ids.filter(id=>ext.set.has(id)).length,ids.length));b.addEventListener('click',e=>e.stopPropagation());
       b.addEventListener('change',()=>{for(const id of ids)b.checked?ext.set.add(id):ext.set.delete(id);extBoxes.forEach((x,id)=>x.checked=ext.set.has(id));extSync();ext.changed();});return b;}}:null;
   const pickable=(r:T)=>!spec.selectable||spec.selectable(r),boxOf=(r:T)=>bulk&&pickable(r)?checkTarget(bulk.box(spec.rowId(r),label(r))):null;
-  const root=el('div',{class:'dt','data-table':spec.id});
+  const root=el('div',{class:'dt','data-table':spec.id,...(spec.scroll==='page'?{'data-scroll':'page'}:{})});
   // "Show changed · N" is on: only the rows the last bulk change changed (read by matches(), so declared first).
   let onlyChanged=false;
   const count=el('span',{class:'dt-count muted',role:'status'});
@@ -1386,14 +1498,21 @@ export function dataTable<T>(spec:TableSpec<T>){
               :undefined,
         apply:x=>apply(x?x.definition:baseDefinition(),x?.id||''),done:(next,id)=>{saved=next;v.viewId=id;if(id)v.preset=pin?.label||'';drawLive();},close,reset:()=>apply(baseDefinition(),v.viewId,true)})},
   };
-  const bar=collectionToolbar({label:spec.noun[1][0].toUpperCase()+spec.noun[1].slice(1),key:`table:${stateId}`,scope:[period,...(spec.controls||[])],actions:spec.actions,...parts});
+  const bar=collectionToolbar({label:spec.noun[1][0].toUpperCase()+spec.noun[1].slice(1),key:`table:${stateId}`,period:period?[period]:undefined,context:spec.controls,actions:spec.actions,...parts});
   // The count, any sheet staged-change status, and after a bulk change Undo last change + History: lifted together into the page footer (dom.ts).
   const footStatus=el('span',{class:'footer-total muted dt-foot-status'}),footExtra=el('span',{class:'dt-foot-extra'});
-  const toolbar=bar.root,changedSlot=el('span',{class:'dt-changed-slot'});toolbar.append(changedSlot,el('span',{class:'grow'}),count,footStatus,footExtra);
+  const toolbar=bar.root,changedSlot=el('span',{class:'dt-changed-slot'});
+  // Keep the filtered strip last in DOM order so visual and reading order match without CSS `order:` overrides.
+  const tail=[changedSlot,el('span',{class:'grow'}),count,footStatus,footExtra];
+  if(typeof bar.strip.before==='function')bar.strip.before(...tail);
+  else{bar.strip.remove();toolbar.append(...tail,bar.strip);}
   if(own)root.append(toolbar);
   // Rows of an earlier bulk change kept to resolve: "Resolve N" on the list they belong to.
   const kept=spec.collection&&universal()?stagedNotice({collection:spec.collection,noun:spec.noun,table:spec.id,onDone:async()=>{await spec.afterChange?.();}}):null;
-  root.append(unresolvedNote,...(kept?[kept]:[]),...(bulk?.banner?[bulk.banner]:[]),body,pager);if(bulk)root.append(bulk.bar);bulk?.keys?.(body);
+  const content=[unresolvedNote,...(kept?[kept]:[]),...(bulk?.banner?[bulk.banner]:[]),body,pager];
+  if(spec.panel)root.append(el('section',{class:'panel'},...(spec.panel===true?[]:[spec.panel]),...content));
+  else root.append(...content);
+  if(bulk)root.append(bulk.bar);bulk?.keys?.(body);
   const values=(c:Column<T>)=>{const m=new Map<string,number>();for(const x of c.options||[])m.set(x,0);for(const r of base())for(const x of list(c.facet!(r)))m.set(x,(m.get(x)||0)+1);return [...m.entries()].sort((a,b)=>collator.compare(a[0],b[0]));};
   // The rows the current draw matches, kept until the next draw: ticking a row (bulk "matching") or reading the order
   // again never filters and sorts the whole list anew (AD-2). A draw or new rows start afresh.
@@ -1867,10 +1986,14 @@ export function dataTable<T>(spec:TableSpec<T>){
           sub:r=>shownCols().slice(1,4).map(c=>c.text?.(r)||'').filter(Boolean).join(' · ')}));}
     else body.replaceChildren(el('div',{class:'dt-board'},...grouped(shown,groupKey).map(([k,items])=>el('section',{class:'dt-lane'},el('header',{class:'dt-lane-head'},el('strong',{},k==='—'?'None':k),el('span',{class:'dt-group-count'},String((whole.get(k)||items).length))),...items.map(cardOf)))));
     }
-    pager.replaceChildren(...(pages>1&&layout!=='calendar'&&layout!=='timeline'?[
-      Object.assign(el('button',{type:'button',class:'icon-button','aria-label':'Previous page'},icon('chevronLeft')),{disabled:v.page===0,onclick:()=>{v.page--;draw();}}),
-      el('span',{class:'muted'},`Page ${v.page+1} of ${pages}`),
-      Object.assign(el('button',{type:'button',class:'icon-button','aria-label':'Next page'},icon('chevronRight')),{disabled:v.page>=pages-1,onclick:()=>{v.page++;draw();}})]:[]));
+    renderPager(pager,{
+      show:pages>1&&layout!=='calendar'&&layout!=='timeline',
+      status:`Page ${v.page+1} of ${pages}`,
+      hasPrevious:v.page>0,
+      hasNext:v.page<pages-1,
+      onPrevious:()=>{v.page--;draw();},
+      onNext:()=>{v.page++;draw();},
+    });
     fitLater(root);
     if(root.isConnected)closeOrphanPopover();
     markOpen(body,false,spec.onOpen?m=>{const order=drawnOrder(),i=order.findIndex(x=>rowMark(spec.rowId(x.r))===m);return i<0?undefined:positionOf(order,i);}:undefined);

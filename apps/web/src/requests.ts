@@ -6,10 +6,10 @@ import {readFailed,alive} from './dom.js';  // a failed read: refused (403) or a
  * every change is an existing command, so rules, audit and Undo are unchanged. */
 import {skeleton} from './loading.js';
 import {statusLabel,footerStatus,el,icon,button,armed,badge,note,notify,plural,field,area,select,multi,check,withIcon,iconButton,sectionHead,formDialog,confirmAction,
-  dateUnits,formatDate,formatTime,formatDay,toLocal,statusBadge,weekdayOptions,labelOf,phoneQuery,showDialog,grants,type IconName,emptyLine,disabledWhy} from './dom.js';
+  dateUnits,formatDate,formatTime,formatDay,toLocal,statusBadge,weekdayOptions,labelOf,phoneQuery,showDialog,grants,type IconName,emptyLine,unlinkedEmpty,disabledWhy} from './dom.js';
 import {get,background,command,newest,sessionKey,sessionChanged,holdUndo,onSessionReset,rotaMeta,pageReadSignal} from './api.js';
 import {dateRange,dateList,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
-import {dataTable,openFiltered,tableFilters,tableFiltered,tableAsOf,tableSearch,tableSearchOptions,tableSort,tableServerConditions,type RowAction} from './table_view.js';
+import {dataTable,renderMorePager,openFiltered,tableFilters,tableFiltered,tableAsOf,tableSearch,tableSearchOptions,tableSort,tableServerConditions,type RowAction} from './table_view.js';
 import {dockPanel,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {editRoles,type BulkAction} from './bulk.js';
 import {runBulk,openChange} from './bulk_change.js';
@@ -19,7 +19,7 @@ import {wishData,wishFields,wishesPanel,periodName,oneOffWish,wishKindLabel,wish
 import {swapActions,swapDeclinedBy,swapNext,swapOptions,offerFields,type SwapHistoryEvent} from './governance.js';
 import {addDays} from './planner_logic.js';
 import {personRef,personName,fullName,fullNameOf} from './person_label.js';
-import {REQUEST_STAGES,REQUEST_TYPES,REQUEST_KIND_WORDS,TERMS,UNLINKED_STAFF,unlinkedStaff,isAbsenceReport,requestTypeWord,requestKindWord,type RequestStage,type RequestType} from './terms.js';
+import {REQUEST_STAGES,REQUEST_TYPES,REQUEST_KIND_WORDS,TERMS,UNLINKED_STAFF,unlinkedCollectionBlocked,isAbsenceReport,requestTypeWord,requestKindWord,type RequestStage,type RequestType} from './terms.js';
 import {REQUEST_SORT_FIELDS,MAX_REQUEST_DECISIONS,type RuleLine,type RequestListPage as Page,type RequestListDetail,type RequestWishPoints as WishPoints} from './generated.js';
 import {ruleReview} from './rule_review.js';
 import {levelWords} from './rule_view.js';
@@ -183,6 +183,17 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   if(scope&&!team&&!ctx.permits(CAPABILITY.PROGRAMME_LEAD)&&!(ctx.permits(CAPABILITY.STAFF)&&scope===me.person_id)){
     target.append(note('You can view only your own requests.'));return;
   }
+  // Whose request it is, for every reader of other people's requests: a row is the reader's own only when it names them
+  // (a calendar fact names no person and still needs its subject shown).
+  const readsOthers=!person&&(team||ctx.permits(CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR));
+  // D-010/D-049: an unlinked staff sign-in with no team/review access cannot use the Requests collection, so show the
+  // shared not-linked empty state without collection controls.
+  if(!person&&unlinkedCollectionBlocked(me)&&!readsOthers&&!canCreateRequest(ctx)&&!me.staff_swap_access){
+    liveRefresh=null;
+    target.append(sectionHead('Requests',''),unlinkedEmpty(),footerStatus(''));
+    hooks.onCount?.(0);
+    return;
+  }
   const visit=sessionKey(),key=person?'person-requests':TABLE,state=person?{shown:SIZE,loaded:'',loadedSession:-1}:pageState;
   // Profiles share a view, but its legacy Person filter must not follow the reader to a different person.
   if(person){const filters={...tableFilters(key)};if('person' in filters){delete filters.person;openFiltered(key,filters,tableSearch(key));}}
@@ -231,18 +242,14 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   // The server orders by stage before paging, so a later page never belongs above rows already shown.
   const fill=()=>{rows.splice(0,rows.length,...page.items);byId.clear();for(const r of rows)byId.set(r.id,r);};
   fill();
-  // Whose request it is, for every reader of other people's requests: a row is the reader's own only when it names them
-  // (a calendar fact names no person and still needs its subject shown). A decider's first page is Waiting for you,
-  // often empty: the whole list they open next still names each person.
-  const readsOthers=!person&&(team||ctx.permits(CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR));
+  // A decider's first page is Waiting for you, often empty: the whole list they open next still names each person.
   const many=readsOthers&&(decides||page.items.some(r=>!r.person_id||r.person_id!==me.person_id));
-  const more=el('div',{class:'request-more'}),readStatus=el('div');
+  const more=el('div',{class:'dt-pager request-more'}),readStatus=el('div');
   // More than the rows shown: the server total is the screen's status (footer), not the table's count of loaded rows.
   // A profile's count is on its views button; the page's total is the footer status.
   const total=person?el('div',{},el('span',{class:'dt-count'})):footerStatus(el('span',{class:'dt-count'}));
   if(!person)target.append(total);
-  const showMore=()=>{more.hidden=!page.has_more;more.replaceChildren(...(page.has_more?[el('span',{class:'muted'},`Showing ${page.items.length} of ${page.total}`),
-    button('Show more',()=>reload(true),'secondary small')]:[]));
+  const showMore=()=>{renderMorePager(more,{show:!!page.has_more,status:`Showing ${page.items.length} of ${page.total}`,label:'Show more',onMore:()=>reload(true)});
     total.querySelector('.dt-count')?.replaceChildren(plural(page.total,'request'));
     if(!person)hooks.onCount?.(page.counts.to_decide);};  // "Showing n of N" ends the list (C14)
   const read=newest(load);
@@ -322,7 +329,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
     // A decider's first view is Waiting for you (counted as their queue, counts.to_decide); the others are counted on the
     // whole list, so while Waiting for you is shown their counts come from one light read without it.
     views:()=>{const mine=decides&&!!tableFilters(key)[FOR_ME]?.length,n=mine?everyStages():page.counts.stages||{},decide=person?0:page.counts.to_decide;  // the waiting-for-you count is department-wide
-      const factOnly=!team&&!decides&&!unlinkedStaff(me)&&!canCreateRequest(ctx);
+      const factOnly=!team&&!decides&&!unlinkedCollectionBlocked(me)&&!canCreateRequest(ctx);
       const stages=[{label:'All requests',filters:{},count:Object.values(n).reduce((a,x)=>a+x,0)},
         ...ORDER.filter(s=>n[s]||s==='waiting'||(tableFilters(key).status||[]).includes(stageWord(s))).map(s=>({label:stageWord(s),filters:{status:[stageWord(s)]},count:n[s]||0,
           warn:s==='waiting'&&decide&&!decides?`${decide} waiting for you`:undefined,
@@ -416,7 +423,7 @@ export const canCreateRequest=(ctx:Context)=>ctx.permits(CAPABILITY.COORDINATOR)
 export function requestsEmptyState(ctx:Context,canAskKinds:boolean):[string,string]{
   if(ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER))
     return ['Nothing to review','Requests from staff appear here: leave, weekly availability, wishes and swaps.'];
-  if(unlinkedStaff(ctx.me))return [UNLINKED_STAFF.title,UNLINKED_STAFF.text];
+  if(unlinkedCollectionBlocked(ctx.me))return [UNLINKED_STAFF.title,UNLINKED_STAFF.text];
   if(!canCreateRequest(ctx)){
     if(grants(ctx.me.roles,'request.decide'))
       return ['Nothing to review','Requests from your trainees and scheduling facts appear here.'];

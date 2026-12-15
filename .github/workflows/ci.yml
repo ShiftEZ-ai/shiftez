@@ -439,7 +439,11 @@ jobs:
       run: |
         python -m ruff check --select F821,F822,F823 --output-format=concise .
         python scripts/check_web_permission_literals.py
-        git show --format= --check HEAD
+        if git rev-parse --verify -q HEAD^2 >/dev/null; then
+          git diff --check HEAD^1 HEAD
+        else
+          git show --format= --check HEAD
+        fi
     - name: Typecheck
       run: node ./node_modules/typescript/bin/tsc --noEmit -p apps/web/tsconfig.json --incremental --tsBuildInfoFile "$RUNNER_TEMP/tsbuildinfo/web.tsbuildinfo"
     - name: Save TypeScript incremental state
@@ -1003,7 +1007,7 @@ jobs:
                         files.append(path)
         if files:
             workers = min(4, len(files)) if len(files) > 1 else 0
-            os.execlp("python", "python", "-m", "pytest", "-q", "-p", "no:cacheprovider",
+            os.execlp("python", "python", "-m", "pytest", "-q", "--durations=10", "-p", "no:cacheprovider",
                       "-n", str(workers), "--dist=worksteal", "--max-worker-restart=0", *files)
         PY
   browser-coverage:

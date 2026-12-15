@@ -1,5 +1,5 @@
 import {skeleton,observeSize} from './loading.js';
-import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,couldntLoad,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,WEEKDAYS,departmentTimeZone,type Child,type Choice,type Field,CAPABILITY,departmentToday} from './dom.js';
+import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,helpButton,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,couldntLoad,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,WEEKDAYS,departmentTimeZone,type Child,type Choice,type Field,CAPABILITY,departmentToday} from './dom.js';
 import {nameText,personName,spokenName,fullNameOf} from './person_label.js';
 import {dateRange,dateValue,dayOf,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import {request,keptRead,keptAnswers,sessionChanged,type KeptReadOptions,type ApiError,type Undone} from './api.js';
@@ -26,6 +26,7 @@ import {LONG_LIST} from './picker.js';
 
 export interface FairnessLinks {publication?:(id:string)=>void;  // absent: the viewer cannot open published rotas
   /** R-3: the rota in focus (the one the Schedule last opened), for the goals' default month. */focus?:()=>Row|null;
+  /** Shared Insights Version scope control lifted into the top bar across Fairness, Workload and Exports. */scopeControl?:Child;
   /** Called when Fairness changes the active Insights month or period so Workload/Exports follow it. */onPeriodChange?:()=>void;}
 type Section='score'|'goals'|'distribution'|'people'|'trends'|'exposure';
 type Period='last_3_months'|'last_6_months'|'last_12_months'|'this_year'|'next_3_months'|'custom';
@@ -468,6 +469,8 @@ export async function drill(params:Record<string,string|string[]|null|undefined>
   }});
 }
 
+/** Shared Insights tab stack (Fairness and Workload): places the collection toolbar outside cards with one vertical rhythm. */
+export const insightsStack=(...children:Child[])=>el('div',{class:'fx-page'},...children);
 /** The one "nothing published" of Insights (Fairness, Workload, Exports; I-02): the next step for those who plan. */
 export const nothingPublished=(action:Node|null=null)=>empty('Nothing published yet','Appears once a rota is published.',action,'chart');
 /** Concise one-sentence empty states with a next step for Workload and Exports. */
@@ -499,7 +502,7 @@ export function exportDownloadRow(
     why.textContent=wait&&available?'Choose a person to download.':'';
     if(wait&&available)go.setAttribute('aria-describedby',why.id);else go.removeAttribute('aria-describedby');};
   control?.input.addEventListener('change',ready);ready();
-  return el('li',{class:'export-row'},el('div',{class:'export-what'},el('strong',{},title),typeof what==='string'?el('small',{class:'muted'},what):what,why),control?.wrap||'',go);
+  return el('li',{class:'export-row'},el('div',{class:'export-what'},el('strong',{},title),typeof what==='string'?(what?el('small',{class:'muted'},what):''):what,why),control?.wrap||'',go);
 }
 
 /** Personal calendar row on Insights › Exports: staff download their own calendar directly; planners start on
@@ -512,11 +515,11 @@ export function personalCalendarExportRow(opts:{
   failed?:boolean;
   onDownload:(href:string,filename:string)=>void;
 }):HTMLElement{
-  if(!opts.full)return exportDownloadRow('Personal calendar','Your duties as a calendar file.','personal-rota.ics',()=>`${opts.base}?format=ics&person_id=${opts.selfPersonId}`,opts.onDownload);
+  if(!opts.full)return exportDownloadRow('Personal calendar','','personal-rota.ics',()=>`${opts.base}?format=ics&person_id=${opts.selfPersonId}`,opts.onDownload);
   const person=opts.people?.length?select('Person',opts.people,'',true,'Choose a person',false):null;
   return exportDownloadRow(
     'Personal calendar',
-    opts.failed?couldntLoad('the people in this version'):!opts.people?skeleton('line','Loading the people in this version…'):!opts.people.length?EXPORTS_NO_PEOPLE_LINE:'One person’s duties as a calendar file.',
+    opts.failed?couldntLoad('the people in this version'):!opts.people?skeleton('line','Loading the people in this version…'):!opts.people.length?EXPORTS_NO_PEOPLE_LINE:'',
     'personal-rota.ics',
     ()=>`${opts.base}?format=ics&person_id=${person!.input.value}`,
     opts.onDownload,
@@ -556,7 +559,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     bar?.sync();
   }).catch(e=>{if(!sessionChanged(e))throw e;});};
 
-  const root=el('div',{class:'fx-page'});
+  const root=insightsStack();
   // The collection toolbar (redrawn with the page); the Distribution list repaints on Sort without a reload.
   let bar:ReturnType<typeof collectionToolbar>|null=null,repaint=()=>{},paintScope=()=>{},findQueued=false,invalidDates=false;
   const activeFilters=()=>(view.who?.conditions?.length||0)+WORK.filter(k=>view[k].length).length;
@@ -673,7 +676,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       `${measureLabel(metric)} · ${person.name}${extra.other_name?' with '+extra.other_name:''}`,zone,links);
   };
 
-  // ---- toolbar: the shared collection toolbar. Saved view → scope (period, dates, measure) → Filter → Group → Sort → View settings ----
+  // ---- toolbar: the shared collection toolbar. Saved view → period (month, period, dates) → context (Measure) → Search → Filter → Group → Sort → View settings ----
   function toolbar(first:string,last:string){
     const period=select('Period',PERIODS,view.period);
     period.input.addEventListener('change',()=>{const p=period.input.value as Period;periodChosen=true;rotaMonth='';links.onPeriodChange?.();
@@ -703,7 +706,9 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const shownMonth=monthInView();
     const rotaNav=planner?periodNav(new Date(shownMonth+'-01T12:00:00Z').toLocaleString('en-GB',{month:'long',year:'numeric',timeZone:'UTC'}),'month',
       {days:[],page:0,has_previous:true,has_next:true,unit:'month',label:''},p=>{rotaMonth=addMonthsTo(shownMonth,p);links.onPeriodChange?.();draw();},'The rota whose score and Balance goals are shown'):null;
-    bar=collectionToolbar({label:'Fairness',key:'fairness',scope:[...(rotaNav?[rotaNav]:[]),period.wrap,...(view.period==='custom'?[dates]:[]),measure.wrap],
+    bar=collectionToolbar({label:'Fairness',key:'fairness',
+      period:[...(rotaNav?[rotaNav]:[]),period.wrap,...(view.period==='custom'?[dates]:[])],
+      context:[measure.wrap],
       // Planners find a person in the Distribution list at once (staff see only their own row).
       search:planner&&!view.hidden.includes('distribution')?{value:find,label:'Find a person',placeholder:'Find a person',onInput:q=>{find=q;},
         // A person's own name only (Contains or Exact text); one repaint per frame.
@@ -958,8 +963,6 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       return b;};
     const pairing=select('Together means',[{value:'present',label:'On the same session'},{value:'supervised',label:'Named supervisor'}],view.pairing);
     pairing.input.addEventListener('change',()=>change({pairing:pairing.input.value as View['pairing']}));
-    const h=el('div',{class:'fx-head'},el('h2',{},'Exposure'),el('small',{class:'muted'},'Sessions together, rows with columns. Choose a number to see the sessions.'),
-      el('div',{class:'fx-head-tools'},planner?conf('rows','Rows'):'',conf('cols','Columns'),pairing.wrap));
     let rows=x.rows as Row[],cols=x.cols as Row[],cells=x.cells as number[][];
     // A whole department is a 300 × 300 grid (90,000 cells): show the people with the most sessions together and say so.
     // shortcut: capped in the page; the API still returns the full matrix — add a server limit if its size shows in timings.
@@ -969,9 +972,14 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       const ri=rows.map((_,i)=>i).sort((a,b)=>totals[b]-totals[a]).slice(0,CAP),cj=cols.map((_,j)=>j).sort((a,b)=>colTotals[b]-colTotals[a]).slice(0,CAP);
       rows=ri.map(i=>rows[i]);cols=cj.map(j=>cols[j]);cells=ri.map(i=>cj.map(j=>cells[i][j]));totals.splice(0,totals.length,...ri.map(i=>totals[i]));
     }
-    const capped=rows.length<allRows||cols.length<allCols;
+    const capped=rows.length<allRows||cols.length<allCols,hasData=!!rows.length&&!!cols.length&&cells.flat().some(Boolean);
+    const title=el('div',{class:'fx-title'},el('h2',{},'Exposure'),
+      helpButton('About Exposure','Sessions together, rows with columns. Choose a number to see the sessions.','page-info'));
+    const capNote=capped&&hasData?el('small',{class:'muted fx-cap'},`The ${rows.length} × ${cols.length} people with the most sessions together (of ${allRows} × ${allCols}); choose ${planner?'Rows or Columns':'Columns'} to see others.`):'';
+    const h=el('div',{class:'fx-head'},title,capNote,
+      el('div',{class:'fx-head-tools'},planner?conf('rows','Rows'):'',conf('cols','Columns'),pairing.wrap));
     if(!rows.length||!cols.length)return [h,empty('Nobody to compare','No one matches the rows or the columns in this period.',null,'people')];
-    if(!cells.flat().some(Boolean))return [h,empty('No sessions together','No published session in this period puts these people together.',null,'people')];
+    if(!hasData)return [h,empty('No sessions together','No published session in this period puts these people together.',null,'people')];
     const max=Math.max(...cells.flat()),key=legend();
     // A level's sessions: level k holds the values in ((k-1)/5·max, k/5·max].
     const level=(v:number)=>Math.max(1,Math.ceil(v/max*5));
@@ -993,10 +1001,10 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       if(e.key==='Enter'||e.key===' '){e.preventDefault();open(td);return;}
       const d:Record<string,[number,number]>={ArrowUp:[-1,0],ArrowDown:[1,0],ArrowLeft:[0,-1],ArrowRight:[0,1]};if(!d[e.key])return;e.preventDefault();
       const next=cell(+td.dataset.i!+d[e.key][0],+td.dataset.j!+d[e.key][1]);if(next){td.tabIndex=-1;next.tabIndex=0;next.focus();}});
-    return [h,el('div',{class:'fx-heat-wrap',tabindex:-1},grid),key.root,capped?el('p',{class:'fx-legend muted'},`The ${rows.length} × ${cols.length} people with the most sessions together (of ${allRows} × ${allCols}); choose Rows or Columns to see others.`):''];
+    return [h,el('div',{class:'fx-heat-wrap',tabindex:-1},grid),key.root];
   }
 
-  target.append(sectionHead('Fairness',planner?'Counted from published rotas.':'Counted from published rotas. You see your own numbers.'),root,...(planner?[footerStatus(footScore)]:[]));
+  target.append(sectionHead('Fairness',planner?'Counted from published rotas.':'Counted from published rotas. You see your own numbers.',...(links.scopeControl?[links.scopeControl]:[])),root,...(planner?[footerStatus(footScore)]:[]));
   draw();
 }
 

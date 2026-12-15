@@ -8,7 +8,7 @@ import {shiftForm,type Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {Command,PlannerViewDefinition} from './generated.js';
 import {personPill} from './person_pill.js';
-import {plannerPanels,weekGrid,dayAgenda,sessionItems,weekLayoutNow,weekLayoutSwitch,weekView,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,dutyColour,coverOf,openPlaces,type WeekHooks,markWeekend} from './planner_week.js';
+import {plannerPanels,weekGrid,dayAgenda,sessionItems,weekLayoutNow,weekView,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,dutyColour,coverOf,openPlaces,type WeekHooks,markWeekend} from './planner_week.js';
 import {dataTable} from './table_view.js';
 import {teamParts,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -215,10 +215,8 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     return plannerPanels(ctx,data,period,week,nav,panelLayout).root;
   };
   if(layout==='coverage'||layout==='week'){
-    // Phones read the calendar day by day (the published rota's list), with the planner's session sheet and open places;
-    // the same List/Grid switch as the published rota keeps the grid one tap away.
+    // Phones read the calendar day by day by default; Agenda / Grid is chosen inside View settings (never the toolbar).
     const phone=layout==='week'&&phoneQuery.matches;
-    if(phone)target.append(weekLayoutSwitch(()=>onPage(page)));
     target.append(layout==='coverage'?withPanels(coverageMatrix(ctx,data,visible,period,onPage,week.fill,week))
       :phone&&weekLayoutNow()==='agenda'?dayAgenda(ctx,visible,period,onPage,week!,{data,add:week?.editable?day=>shiftForm(ctx,data,undefined,{day}):undefined})
       :weekGrid(ctx,data,visible,period,onPage,week!));

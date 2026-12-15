@@ -829,7 +829,7 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
         deselected = report.with_suffix(".deselected.json")
         collection_raw = report.with_suffix(".collection.xml")
         def pytest_command(project, selected, options):
-            return [sys.executable,"-m","pytest","-p","hosted_ci","-p","sentinel_plugin","-q",
+            return [sys.executable,"-m","pytest","-p","hosted_ci","-p","sentinel_plugin","-q","--durations=10",
                     *selected,*([str(folder)] if flags['canaries'] else []),"-m",hosted.execution_marker(suite),"-c",str(project/"pyproject.toml"),
                     "--rootdir="+str(project),"--continue-on-collection-errors",
                     "--timeout=600","--timeout-method=signal","-o","faulthandler_timeout=540",*options]

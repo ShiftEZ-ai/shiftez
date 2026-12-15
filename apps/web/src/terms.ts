@@ -78,6 +78,10 @@ export const UNLINKED_STAFF = {
 /** Only an account whose own work is personal (duties, requests) needs a profile: an admin holds every role but the explicit
  *  ones (EXPLICIT_ROLES; apps/api/auth.py), staff included, without being a staff member, so it never sees this (maintenance). */
 export const unlinkedStaff = (me: {roles: readonly string[]; person_id?: string | null}) => grants(me.roles,CAPABILITY.STAFF) && !grants(me.roles,CAPABILITY.ADMIN) && !me.person_id;
+/** Whether an unlinked staff sign-in has no team schedule or requests access and therefore cannot use Schedule or
+ *  Requests collections until linked (D-010/D-049): team readers keep full department collections even without a
+ *  linked staff profile. */
+export const unlinkedCollectionBlocked = (me: {roles: readonly string[]; person_id?: string | null}) => unlinkedStaff(me) && !grants(me.roles,'schedule.read_team');
 
 /** Requests: every kind (leave, unavailability, weekly patterns, wishes, swaps, other requests) shares one status flow.
  *  The server maps each record's own state to a stage (apps/api/services/availability.py REQUEST_STAGE and its

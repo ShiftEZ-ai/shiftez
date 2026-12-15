@@ -238,8 +238,8 @@ def test_compiled_collection_toolbar_emits_saved_view_and_warning_dom_contract(c
 
 
 def test_phone_fix_list_and_crowded_planner_saved_view_toolbar_rules():
-    """Fix list never hides Saved view on phone; crowded planner toolbars degrade Saved view to a 44 px icon button
-    with its accessible name rather than cutting its label, while compact staff toolbars and desktop layouts stay intact."""
+    """Fix list never hides Saved view on phone; planner toolbars keep Saved view first with its readable label (never
+    reordered behind or crushed beside sibling icon tools via CSS `order:`), while desktop layouts stay intact."""
     rules = _collect_rules(APP_CSS_PATH.read_text(encoding='utf-8'))
 
     # Fix list must never hide .dt-saved or override .dt-glyph / .dt-search-wrap ordering on phone.
@@ -255,53 +255,19 @@ def test_phone_fix_list_and_crowded_planner_saved_view_toolbar_rules():
         for layer, ats, sel, decls in rules
         if layer == 'screens' and '@media(max-width:720px)' in ats
     ]
-    crowded_bases = (
-        '.dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool ~ .dt-tool)'
-        '>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))',
-        '.dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool):has(>.add-session)'
-        '>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))',
-    )
+    # Zero CSS `order:` overrides on collection toolbar children so Saved view stays first on row 1 ahead of period/Search
+    # and never shares row 1 with Filter/Group/Sort/View settings.
+    for sel, decls in phone_screens:
+        if '.dt-toolbar' in sel or '.planner-toolbar' in sel:
+            assert 'order' not in decls, (sel, decls)
 
-    # Crowded planner .dt-saved degrades to a centred 44 px square icon button on row 1 (still order: -2 first).
-    button_rules = {sel: decls for sel, decls in phone_screens if sel in crowded_bases}
-    assert set(crowded_bases) <= set(button_rules), (crowded_bases, button_rules)
-    for base in crowded_bases:
-        decls = button_rules[base]
-        assert decls.get('flex') == 'none', (base, decls)
-        assert decls.get('width') == 'var(--target)', (base, decls)
-        assert decls.get('padding') == '0', (base, decls)
-        assert decls.get('gap') == '0', (base, decls)
-        assert decls.get('justify-content') == 'center', (base, decls)
-        assert decls.get('position') == 'relative', (base, decls)
-
-        # Label stays in the DOM for screen readers and accessible name (visually hidden, never display:none or cut).
-        label_matches = [d for sel, d in phone_screens if sel == f'{base}>.dt-tool-label']
-        assert label_matches, f'expected sr-only label rule for {base}'
-        lbl = label_matches[-1]
-        assert lbl.get('position') == 'absolute' and lbl.get('width') == '1px' and lbl.get('height') == '1px', lbl
-        assert lbl.get('clip-path') == 'inset(50%)' and lbl.get('display') != 'none', lbl
-
-        # Trailing chevron hides so the single layers icon sits dead-centre inside the 44 px square.
-        chevron_matches = [d for sel, d in phone_screens if sel == f'{base}>.icon:last-child']
-        assert chevron_matches and chevron_matches[-1].get('display') == 'none', chevron_matches
-
-        # Active non-default view keeps a shape indicator dot (not colour alone) without shifting the icon.
-        active_sel = base.replace('>.dt-saved:', '>.dt-saved.on:') + ':has(>.dt-dirty:empty)::after'
-        dot_matches = [d for sel, d in phone_screens if sel == active_sel]
-        assert dot_matches and dot_matches[-1].get('border-radius') == '50%' and dot_matches[-1].get('background') == 'currentColor', dot_matches
-
-    # Forced-colors support keeps the active planner Saved view indicator dot visible in high-contrast themes.
-    forced_dot = [
-        decls for _, ats, sel, decls in rules
-        if '@media(forced-colors:active)' in ats
-        and '.dt-toolbar.planner-toolbar>.dt-saved.on:not(:has(>.dt-view-warn:not(:empty))):has(>.dt-dirty:empty)::after' in sel
-        and decls.get('forced-color-adjust') == 'none'
-    ]
-    assert forced_dot, 'expected forced-colors rule for active compact planner Saved view dot'
-
-    # Desktop (> 720 px) never collapses .dt-saved>.dt-tool-label.
+    # Full-row period and search keep Saved view on row 1 with its full readable label (never hidden or degraded to an icon).
+    period_rules = [d for sel, d in phone_screens if sel in ('.dt-toolbar>.wk-nav', '.dt-toolbar>.dt-period')]
+    assert len(period_rules) == 2 and all(d.get('flex') == '1 0 100%' for d in period_rules), period_rules
+    search_rules = [d for sel, d in phone_screens if sel == '.dt-toolbar>.dt-search-wrap']
+    assert search_rules and search_rules[-1].get('flex') == '1 1 100%', search_rules
     for _, ats, sel, decls in rules:
-        if '.dt-saved' in sel and ':not(.dt-saved)' not in sel and '.dt-tool-label' in sel and '@media(max-width:720px)' not in ats:
+        if '.dt-saved' in sel and ':not(.dt-saved)' not in sel and '.dt-tool-label' in sel:
             assert decls.get('clip-path') != 'inset(50%)' and decls.get('display') != 'none', (ats, sel, decls)
 
 
@@ -415,21 +381,20 @@ def test_compiled_people_pinned_fix_list_and_planner_keep_saved_view_first(clien
     }});
     const fixInfo = inspectBar(fixHost.querySelector('.fix-page > .dt-toolbar'));
 
-    // 4. Schedule (planner): Saved view is first ahead of Filter, Group, Sort, View settings, and Add session,
-    // and retains full accessible name & tooltip across default, preset, and dirty states.
+    // 4. Schedule (planner): Saved view is first ahead of period, Search, Filter, Group, Sort, and View settings
+    // (Add session lives outside the collection toolbar in the Schedule header bar).
     let activePlannerView = '';
     let plannerDirty = false;
     const plannerBar = tv.collectionToolbar({{
       label: 'Schedule',
       key: 'schedule',
-      scope: [ui.el('div', {{class: 'wk-nav'}}), ui.el('span', {{class: 'grow'}})],
+      period: [ui.el('div', {{class: 'wk-nav'}})],
       search: {{value: '', label: 'Search sessions', placeholder: 'Search', onInput: () => {{}}}},
       filter: {{count: () => 0, clear: () => {{}}, build: () => {{}}}},
       group: {{options: [{{key: 'service', label: 'Clinic'}}], value: () => 'service', set: () => {{}}}},
       sort: {{options: [{{key: 'type', label: 'Duty type'}}], value: () => null, set: () => {{}}}},
       view: {{build: () => {{}}}},
       saved: {{name: () => activePlannerView, dirty: () => plannerDirty, items: () => []}},
-      actions: [ui.el('button', {{type: 'button', class: 'button primary add-session', 'aria-label': 'Add session'}}, 'Add session')],
     }});
     plannerBar.root.classList.add('planner-toolbar', 'planner-options');
     const plannerDefault = inspectBar(plannerBar.root);
@@ -487,7 +452,7 @@ def test_compiled_people_pinned_fix_list_and_planner_keep_saved_view_first(clien
     assert pl['ariaLabel'] == 'Saved views'
     assert pl['tip'] == 'Saved views: Default view'
     assert len(pl['siblingToolLabels']) == 4
-    assert pl['hasAddSession'] is True
+    assert pl['hasAddSession'] is False
 
     pl_dirty = data['plannerPresetDirty']
     assert pl_dirty['firstIsSaved'] is True

@@ -12,6 +12,7 @@ import {operatingCalendarFields,resourceRequirementsBuilder} from './resource_fo
 import {configurationImpact,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {pendingDutyStaffing} from './duty_staffing.js';
 import {runBulk} from './bulk_change.js';
+import {renderPager} from './table_view.js';
 import {leaveTypes,leaveTypeName} from './findings.js';
 import {TERMS,onlyRotaCoordinator} from './terms.js';
 import {singularOf} from './config_kinds.js';
@@ -291,7 +292,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
     const start=field(notice?'First day shown':'Effective from','date',preset?.starts_on||row?.starts_on||departmentToday(),{required:true});
     const end=field(notice?'Last day shown (optional)':kind==='mentorships'?'Last day (included, optional)':'Effective until (included)','date',preset?.ends_on||row?.ends_on||'');lastDayIncluded(end.input);
     const dates=dateRange('Dates',start,end);
-    const active=check(notice?'Show this announcement':'Active for future use',preset?.active??(row?.configured_active??row?.active)!==false,notice?'Switch off to hide it from everyone while keeping it in history.':'Inactive records stay in history but cannot be chosen for new work.');
+    const active=check(notice?'Show this announcement':'Active for future use',preset?.active??(row?.configured_active??row?.active)!==false,kind==='locations'?'':notice?'Switch off to hide it from everyone while keeping it in history.':'Inactive records stay in history but cannot be chosen for new work.');
     const reason=field('Change reason','text','',{maxlength:500,placeholder:'Optional note, e.g. new clinic from October'});
     // Records that belong to one person (mentorship, programme membership, rotation) are created for many people at
     // once: pick them all, and one record is saved for each. Editing a saved record keeps its one person.
@@ -368,7 +369,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       value=()=>({person_id:person.get(),mentor_id:mentor.input.value,programme_id:programme.input.value||null,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,
         assignment_type_ids:types.values(),service_ids:clinics.values(),strength:strength.input.value});
     }else if(kind==='programme_memberships'){
-      const person=personField(row?.person_id||''),programme=select('Programme',options(all(ctx,'programmes')),row?.programme_id||'');
+      const person=personField(row?.person_id||''),programme=select('Programme',options(all(ctx,'programmes')),row?.programme_id||preset?.programme_id||'');
       attachEmptySetup(ctx,programme,'programmes','',false);
       // An external rotator: a trainee of another programme placed here, managed by this department's programme lead.
       const external=check('External rotator',row?.external===true,'A trainee from another programme, placed here for these dates.');
@@ -495,8 +496,12 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         attachEmptySetup(ctx,type,'location_types');
         const parent=select('Parent location or shared resource',options(all(ctx,'locations').filter(r=>r.id!==row?.id)),row?.parent_id||'',false);
         const capacity=field('Concurrent session capacity','number',row?.capacity??1,{min:1,max:1000,required:true});
+        const capacityTip='Capacity counts simultaneous sessions consuming this resource, including sessions in child locations. It does not count people.';
+        const capacityDesc=el('small',{class:'sr-only',id:capacity.input.id+'-help'},capacityTip);
+        attachHelp(capacity.wrap.querySelector('label'),helpButton('About Concurrent session capacity',capacityTip,'field-help'));
+        capacity.wrap.append(capacityDesc);capacity.input.setAttribute('aria-describedby',capacityDesc.id);
         const calendar=openingHours(ctx,row),code=codeField('locations',row);
-        form.append(code.wrap,type.wrap,parent.wrap,capacity.wrap,calendar.wrap,note('Capacity counts simultaneous sessions consuming this resource, including sessions in child locations. It does not count people.'));
+        form.append(code.wrap,type.wrap,parent.wrap,capacity.wrap,calendar.wrap);
         value=()=>({name:name.input.value,active:active.input.checked,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,location_type_id:type.input.value,parent_id:parent.input.value||null,calendar_id:calendar.input.value||null,capacity:Number(capacity.input.value),short_code:code.input.value});
       }
       if(kind==='operating_calendars'){
@@ -981,7 +986,7 @@ export const sessionsHeld=(data:WorkspaceData|null|undefined)=>(data as {can_cha
 export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift?:Row;day?:string}){
   if(!shift&&sessionsHeld(data)){notify(onlyRotaCoordinator('add'),'info');return;}
   const ws=data.workspace;
-  dockPanel({key:'session-edit',rota:ws.id,width:620,mark:shift&&rowMark(shift.id),title:shift?'Edit session and participants':'Add session',sub:`Use ${ctx.me.organisation.timezone} local time. Changes stay in the draft until reviewed and published.`,build:d=>formInto(d.body,d.close,d.tryClose,form=>{
+  dockPanel({key:'session-edit',rota:ws.id,width:620,mark:shift&&rowMark(shift.id),title:shift?'Edit session and participants':'Add session',build:d=>formInto(d.body,d.close,d.tryClose,form=>{
     const base=shift||like?.shift,zone=ctx.me.organisation.timezone,day=like?.day||ws.starts_on;
     // A template keeps its clock times and day offset, moved to the chosen day.
     const moved=(value:string)=>{const local=toLocal(value,zone);if(shift||!like?.day)return local;const shiftBy=(Date.parse(local.slice(0,10))-Date.parse(toLocal(like.shift!.start,zone).slice(0,10)));return new Date(Date.parse(day)+shiftBy).toISOString().slice(0,10)+local.slice(10);};
@@ -1007,8 +1012,8 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     services.wrap.addEventListener('change',needService);typ.input.addEventListener('change',needService);needService();
     const typeTiming=()=>lookup(ctx,'assignment_types',typ.input.value)?.definition?.default_timing;
     const initialTimes=base?{start:moved(base.start),end:moved(base.end)}:defaultSessionTiming(day,typeTiming())||{start:`${day}T08:00`,end:`${day}T12:00`};
-    const start=field('Session start','datetime-local',initialTimes.start,{required:true,step:60});
-    const end=field('Session end','datetime-local',initialTimes.end,{required:true,step:60});
+    const start=field('Session start','datetime-local',initialTimes.start,{required:true,step:60,zone});
+    const end=field('Session end','datetime-local',initialTimes.end,{required:true,step:60,zone});
     // Each finished people list, a retry included, checks the draft again (participants-changed).
     const people=peoplePickerScope(ws.id,on=>peopleChoices(ctx,undefined,on),shift?.id,
       ()=>{if(form.isConnected)form.dispatchEvent(new Event('participants-changed'));});
@@ -1632,7 +1637,7 @@ export function perPersonEditor(ctx:Context,kind:string,given:PersonAmount[]=[],
   const num=()=>!!numberField&&!order&&lineHasNumber(ruleNow());
   const showProg=()=>on()&&shown.has('programme'),showDates=()=>!goal&&(!on()||shown.has('dates'));
   const changed=()=>wrap.dispatchEvent(new Event('change',{bubbles:true}));
-  const body=el('div',{class:'pp-rows'}),head=el('div',{class:'pp-head','aria-hidden':'true'}),pager=el('div',{class:'pp-pager'});
+  const body=el('div',{class:'pp-rows'}),head=el('div',{class:'pp-head','aria-hidden':'true'}),pager=el('div',{class:'dt-pager pp-pager'});
   const search=panelSearch('Find a line','Person or programme',undefined,'pp-search');
   const summary=el('span',{class:'muted'});
   const whoText=(r:PersonAmount)=>[nameOf(people,r.person_id),nameOf(programmes,r.programme_id)].filter(Boolean).join(' ');
@@ -1704,9 +1709,9 @@ export function perPersonEditor(ctx:Context,kind:string,given:PersonAmount[]=[],
     wrap.style.setProperty('--pp-cols',template);
     head.hidden=!rows.length;
     body.replaceChildren(...match.slice(page*LINE_PAGE,(page+1)*LINE_PAGE).map(rowNode));
-    const prev=el('button',{type:'button',class:'icon-button','aria-label':'Previous lines'},icon('chevronLeft')) as HTMLButtonElement,next=el('button',{type:'button',class:'icon-button','aria-label':'Next lines'},icon('chevronRight')) as HTMLButtonElement;
-    prev.disabled=page===0;next.disabled=page>=pages-1;prev.addEventListener('click',()=>{page--;draw();});next.addEventListener('click',()=>{page++;draw();});
-    pager.replaceChildren(...(pages>1?[prev,el('span',{class:'muted'},`${page*LINE_PAGE+1}–${Math.min((page+1)*LINE_PAGE,match.length)} of ${match.length}`),next]:[]));
+    renderPager(pager,{show:pages>1,status:`${page*LINE_PAGE+1}–${Math.min((page+1)*LINE_PAGE,match.length)} of ${match.length}`,
+      prevLabel:'Previous lines',nextLabel:'Next lines',hasPrevious:page>0,hasNext:page<pages-1,
+      onPrevious:()=>{page--;draw();},onNext:()=>{page++;draw();}});
     search.hidden=rows.length<=LINE_PAGE;
     summary.textContent=rows.length?` · ${rows.length} ${rows.length===1?'line':'lines'}`:'';
     addCol.hidden=!addable().length;

@@ -832,6 +832,10 @@ class ImporterV34Tests(unittest.TestCase):
                     elif name == 'main-browser-sweep.yml':
                         self.assertIn('timeout-minutes', job)
                         self.assertIn(int(job['timeout-minutes']), range(1, 6))
+                    elif name == 'working-policy.yml' and job_id == 'policy':
+                        limit, _ = job_limit(name, job_id)
+                        self.assertEqual(job['timeout-minutes'], '3')
+                        self.assertLessEqual(int(job['timeout-minutes']), limit)
                     elif name == 'ci.yml' and job_id == 'static':
                         limit, _ = job_limit(name, job_id)
                         self.assertEqual(job['timeout-minutes'], "${{ inputs.browser_sweep && 5 || " + str(limit) + " }}")

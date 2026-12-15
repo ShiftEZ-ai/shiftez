@@ -19,7 +19,7 @@ APP_CSS = APP_CSS_PATH.read_text(encoding='utf-8')
 TEAMS_CSS = TEAMS_CSS_PATH.read_text(encoding='utf-8')
 ALL_CSS = APP_CSS + '\n' + TEAMS_CSS
 
-NEUTRAL_SURFACES = ('--bg', '--surface', '--subtle', '--sub', '--hover')
+NEUTRAL_SURFACES = ('--bg', '--surface', '--subtle', '--sub', '--hover', '--wkend')
 ALL_HUES = tuple(sorted({
     m.group(1)
     for m in re.finditer(r'--([a-z0-9]+)-bg\s*:', APP_CSS)
@@ -547,6 +547,7 @@ def test_meaningful_controls_icons_and_marks_use_compliant_tokens_in_both_themes
         ('.cov-key.short', 'border-color', ('--surface', '--warn-soft'), 3.0),
         ('.cov-key.over', 'border-color', ('--surface', '--info-soft'), 3.0),
         ('.lg-swatch.lg-same', 'box-shadow', ('--surface', '--sub'), 3.0),
+        ('.lg-swatch:is(.lg-weekend,.lg-today,.lg-outside)', 'box-shadow', ('--surface', '--bg', '--wkend'), 3.0),
         ('.lg-off', 'background', ('--surface',), 3.0),
         ('.tl-out', 'background', ('--surface',), 3.0),
         ('.tl-out', 'box-shadow', ('--surface',), 3.0),

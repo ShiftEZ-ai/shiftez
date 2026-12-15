@@ -53,7 +53,7 @@
   --rank9-bg:#CAC577;--rank9:#554F02;--rank9-ink:#2D2A01;--rank10-bg:#DCADEB;--rank10:#653773;--rank10-ink:#391A42;
   --rank11-bg:#F2A7CC;--rank11:#763058;--rank11-ink:#441530;--rank12-bg:#B2CD84;--rank12:#405603;--rank12-ink:#212E00;
   /* Timeline: time away (hatched), weekend shading, duty density (heat strip, quiet to strong teal). */
-  --hatch:#D5DBE3;--wkend:rgba(15,23,42,.035);--heat0:#EEF1F4;--heat1:#BFE5DD;--heat2:#5EBFAE;--heat3:#0F7B6C;
+  --hatch:#D5DBE3;--wkend:#EDF2F7;--heat0:#EEF1F4;--heat1:#BFE5DD;--heat2:#5EBFAE;--heat3:#0F7B6C;
   /* Spacing scale (4 px base unit, half-steps for dense controls, 1 px hairline for border/optical nudges). */
   --space-0:0px;--space-px:1px;--space-0-5:2px;--space-1:4px;--space-1-5:6px;--space-2:8px;--space-2-5:10px;--space-3:12px;--space-3-5:14px;--space-4:16px;--space-4-5:18px;--space-5:20px;--space-6:24px;--space-7:28px;--space-8:32px;--space-9:36px;--space-10:40px;--space-12:48px;--space-14:56px;--space-16:64px;
   /* Radius scale; --r-* aliases stay so existing selectors keep working. */
@@ -102,7 +102,7 @@
   --rank7-bg:#543043;--rank7:#F9A7D1;--rank7-ink:#FFE2EF;--rank8-bg:#36431E;--rank8:#B4D181;--rank8-ink:#E5F0D4;
   --rank9-bg:#5C571B;--rank9:#E2DC84;--rank9-ink:#F9F7D9;--rank10-bg:#684672;--rank10:#F1C5FE;--rank10-ink:#FBF1FE;
   --rank11-bg:#76425D;--rank11:#FEC4E0;--rank11-ink:#FEF1F7;--rank12-bg:#4B5D28;--rank12:#C7E593;--rank12-ink:#EFFADD;
-  --hatch:#3A3F46;--wkend:rgba(255,255,255,.03);--heat0:#1F2328;--heat1:#174039;--heat2:#1F7F70;--heat3:#3CC3AD;
+  --hatch:#3A3F46;--wkend:#262C34;--heat0:#1F2328;--heat1:#174039;--heat2:#1F7F70;--heat3:#3CC3AD;
   --sh-sm:0 1px 2px rgba(0,0,0,.4);--sh-md:0 8px 24px rgba(0,0,0,.45);--sh-lg:0 20px 50px rgba(0,0,0,.6);
 }
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){
@@ -133,7 +133,7 @@
   --rank7-bg:#543043;--rank7:#F9A7D1;--rank7-ink:#FFE2EF;--rank8-bg:#36431E;--rank8:#B4D181;--rank8-ink:#E5F0D4;
   --rank9-bg:#5C571B;--rank9:#E2DC84;--rank9-ink:#F9F7D9;--rank10-bg:#684672;--rank10:#F1C5FE;--rank10-ink:#FBF1FE;
   --rank11-bg:#76425D;--rank11:#FEC4E0;--rank11-ink:#FEF1F7;--rank12-bg:#4B5D28;--rank12:#C7E593;--rank12-ink:#EFFADD;
-  --hatch:#3A3F46;--wkend:rgba(255,255,255,.03);--heat0:#1F2328;--heat1:#174039;--heat2:#1F7F70;--heat3:#3CC3AD;
+  --hatch:#3A3F46;--wkend:#262C34;--heat0:#1F2328;--heat1:#174039;--heat2:#1F7F70;--heat3:#3CC3AD;
   --sh-sm:0 1px 2px rgba(0,0,0,.4);--sh-md:0 8px 24px rgba(0,0,0,.45);--sh-lg:0 20px 50px rgba(0,0,0,.6);
 }}
 
@@ -650,7 +650,7 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
 .dp-month td{padding:0}
 .dp-day{width:36px;height:32px;border:0;border-radius:var(--r);background:transparent;color:var(--ink);font:inherit;font-variant-numeric:tabular-nums}
 .dp-day:hover{background:var(--hover)}
-.dp-day.weekend{background:var(--sub);color:var(--muted);border-radius:0}
+.dp-day.weekend{background:var(--wkend);color:var(--muted);border-radius:0}
 .dp-day.today{outline:1.5px solid var(--ink-2);outline-offset:-2px;border-radius:var(--r)}
 .dp-day.between{background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--ink);border-radius:0}
 .dp-day.preview{background:color-mix(in srgb,var(--accent) 9%,transparent)}
@@ -972,7 +972,7 @@ button.health-pill:hover{filter:brightness(.97)}
 
 .coverage-table th[scope=row]{display:flex;align-items:center;gap:var(--space-2);white-space:nowrap;color:var(--ink);font-size:var(--text-sm);background:var(--surface);position:static}
 .coverage-table td{padding:calc(var(--space-1-5) - var(--space-px));text-align:center}
-.coverage-table :is(th,td).weekend{background:var(--sub)}
+.coverage-table :is(th,td).weekend{background:var(--wkend)}
 /* Rows of one duty read as a group: the hairline only above its first row; the later rows indent under its dot. */
 .coverage-table tbody tr:has(+tr.cov-again){border-bottom-color:transparent}.cov-again .cov-sub{margin:0 0 0 var(--space-3-5)}
 .cov-cell{display:grid;place-items:center;width:100%;min-width:64px;height:36px;border:1px solid transparent;border-radius:var(--r-sm);font-family:var(--mono);font-size:var(--text-xs);font-weight:600}
@@ -1005,7 +1005,7 @@ button.cov-cell:hover{filter:brightness(.97)}
 .pg-name strong{font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}.pg-name small{font-size:var(--text-2xs);color:var(--muted)}
 .pg-day{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:var(--space-1) 0;border-left:1px solid var(--line-soft)}
 .pg-day small{font-size:var(--text-3xs)}.pg-day span{font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);color:var(--ink);font-variant-numeric:tabular-nums}
-.pg-day.weekend{background:var(--sub)}
+.pg-day.weekend{background:var(--wkend)}
 .pg-cell{display:flex;flex-direction:column;gap:var(--space-0-5);padding:calc(var(--space-1) - var(--space-px)) var(--space-0-5);border-left:1px solid var(--line-soft);min-height:34px}
 .pg-chip{height:22px;padding:0 var(--space-0-5);border:1px solid transparent;border-radius:calc((var(--radius-xs) + var(--radius-sm)) / 2);background:var(--duty-bg);color:var(--duty-ink);font-size:var(--text-3xs);font-weight:700;letter-spacing:.2px;overflow:hidden}
 .pg-chip:hover{border-color:var(--duty)}
@@ -1465,7 +1465,8 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .lg-off{display:inline-block;width:18px;height:10px;border-radius:var(--radius-full);flex:none;background:radial-gradient(circle at 5px 50%,var(--surface) 0 3px,transparent 3.5px),var(--control-line)}
 .lg-swatch.lg-mine{display:inline-block;width:12px;height:10px;border-radius:calc((var(--radius-2xs) + var(--radius-xs)) / 2);flex:none;background:var(--accent-soft);box-shadow:inset 0 0 0 1px var(--accent)}
 .lg-swatch:is(.lg-weekend,.lg-today,.lg-outside){display:inline-block;width:12px;height:10px;border-radius:calc((var(--radius-2xs) + var(--radius-xs)) / 2);flex:none;box-shadow:inset 0 0 0 1px var(--control-line)}
-.lg-swatch:is(.lg-weekend,.lg-outside){background:var(--sub)}
+.lg-swatch.lg-outside{background:var(--sub)}
+.lg-swatch.lg-weekend{background:var(--wkend)}
 .lg-swatch.lg-today{background:color-mix(in srgb,var(--accent) 5%,transparent);box-shadow:inset 0 2px 0 var(--accent),inset 0 0 0 1px var(--control-line)}
 .lg-swatch.lg-today-num{display:inline-grid;place-items:center;min-width:16px;height:14px;padding:0 calc(var(--space-1) - var(--space-px));border-radius:calc((var(--radius-sm) + var(--radius-md)) / 2);flex:none;background:var(--ink);color:var(--bg);font-size:calc(var(--text-3xs) * 0.95);font-weight:700}
 .lg-swatch.lg-today-ring{display:inline-block;width:12px;height:10px;border-radius:calc((var(--radius-2xs) + var(--radius-xs)) / 2);flex:none;box-shadow:inset 0 0 0 1.5px var(--ink)}
@@ -2660,7 +2661,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 
 .sidebar-bottom>.icon-button{align-self:flex-start;width:40px;height:36px}
 /* Weekend (Friday and Saturday) columns */
-:is(.wk-day,:not(.wk-open)>.wk-cell,.rc-cell,.pg-day).weekend{background-color:var(--sub)}
+:is(.wk-day,:not(.wk-open)>.wk-cell,.rc-cell,.pg-day).weekend{background-color:var(--wkend)}
 /* Period control beside the view picker in the planner toolbar */
 .planner-toolbar>.wk-nav{gap:var(--space-0-5);flex-wrap:nowrap;max-width:100%}
 .planner-toolbar>.wk-nav:has(.wk-tz){flex-wrap:wrap;row-gap:var(--space-0-5)}
@@ -3567,7 +3568,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .wish-day:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .wish-day:disabled{cursor:default}
 .wish-day.other-month{color:var(--muted)}
-.wish-day.weekend{background:var(--sub)}.wish-dow.weekend{color:var(--ink-2)}
+.wish-day.weekend{background:var(--wkend)}.wish-dow.weekend{color:var(--ink-2)}
 .request-wish-summary:not([hidden]){display:contents}
 .wish-day.today .wish-date{color:var(--accent-text);font-weight:700}
 .wish-date{font-size:var(--text-xs);color:var(--muted)}
@@ -5211,8 +5212,8 @@ p.rc-balance .hint{flex-basis:100%;color:var(--muted)}
 .sw-week tbody tr:last-child>*{border-bottom:0}
 .sw-week thead th{background:var(--subtle);font-size:var(--text-xs);font-weight:600;color:var(--muted);padding:var(--space-1-5) var(--space-2)}
 .sw-week .sw-slot-col{width:190px}
-.sw-week .weekend{background:color-mix(in srgb,var(--sub) 55%,transparent)}
-.sw-week thead th.weekend{background:var(--sub)}
+.sw-week .weekend{background:var(--wkend)}
+.sw-week thead th.weekend{background:var(--wkend)}
 .sw-slot{font-weight:400}
 .sw-slot-name{display:flex;align-items:center;gap:var(--space-2)}
 .sw-slot-name .ct-swatch{width:22px;height:22px}

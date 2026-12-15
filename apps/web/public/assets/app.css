@@ -2222,14 +2222,22 @@ td small.mono{font-size:var(--text-xs)}
 .audit-feed{display:flex;flex-direction:column}
 .audit-day{font-size:var(--text-xs);font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:var(--space-4-5) 0 var(--space-1-5);padding-bottom:var(--space-1-5);border-bottom:1px solid var(--line)}
 .audit-day:first-child{margin-top:var(--space-3)}
+.audit-day.audit-group{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-2);text-transform:none;letter-spacing:0}
+.audit-group-count{font-weight:500;font-variant-numeric:tabular-nums}
 .audit-row{display:grid;grid-template-columns:96px 180px 1fr auto;gap:var(--space-3);align-items:center;padding:var(--space-2) var(--space-1);border-bottom:1px solid var(--line-soft)}
+.audit-feed.audit-dated .audit-row{grid-template-columns:minmax(96px,auto) 180px 1fr auto}
+.audit-feed.audit-no-time .audit-row{grid-template-columns:180px 1fr auto}
+.audit-feed.audit-no-kind .audit-row{grid-template-columns:96px 1fr auto}
+.audit-feed.audit-dated.audit-no-kind .audit-row{grid-template-columns:minmax(96px,auto) 1fr auto}
+.audit-feed.audit-no-time.audit-no-kind .audit-row{grid-template-columns:1fr auto}
 .audit-row:hover{background:var(--sub)}
 .audit-time{font-size:var(--text-xs);color:var(--muted);justify-self:start}
 .audit-row .audit-kind{justify-self:start;display:inline-block}
 .audit-text{display:flex;flex-direction:column;min-width:0}
 .audit-text small{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.audit-feed.audit-wrap .audit-text small{white-space:normal;overflow:visible;text-overflow:clip}
 .rule-tabs{max-width:100%;overflow-x:auto;scrollbar-width:none}.rule-tabs [role=tab]{white-space:nowrap}
-@media (max-width:700px){.audit-row{grid-template-columns:auto 1fr auto;row-gap:var(--space-1)}.audit-row .audit-text{grid-column:1/-1;grid-row:2}}
+@media (max-width:700px){.audit-row,.audit-feed.audit-dated .audit-row{grid-template-columns:auto 1fr auto;row-gap:var(--space-1)}.audit-feed.audit-no-time .audit-row,.audit-feed.audit-no-kind .audit-row,.audit-feed.audit-dated.audit-no-kind .audit-row,.audit-feed.audit-no-time.audit-no-kind .audit-row{grid-template-columns:1fr auto;row-gap:var(--space-1)}.audit-row .audit-text{grid-column:1/-1;grid-row:2}.audit-feed.audit-no-time.audit-no-kind .audit-row .audit-text{grid-column:1;grid-row:1}}
 
 /* Bulk selection: row checkboxes and a floating action bar */
 .bulk-check{width:16px;height:16px;margin:0 var(--space-2-5) 0 0;flex:none;accent-color:var(--accent);cursor:pointer}

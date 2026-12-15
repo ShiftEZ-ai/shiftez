@@ -11,7 +11,7 @@ import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
-import {FOCUS_CONTROLS,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton} from './dom.js';
+import {FOCUS_CONTROLS,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -821,7 +821,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   dutyRevisions=latestDuties([]);
   forgetSchedule();scheduleExport=null;scheduleSettings=null;exportRota=null;exportSessions=[];plannerTargets=null;wholeSeen.clear();lastJobs=null;proposal=null;importTab='staff';schedulingSettings=freshScheduling();schedulingByRota.clear();
   rulesView={query:'',search_options:undefined,status:'',date:'',offset:0,topics:[],severity:[],who:null,collapsed:[],more:[],group:'topic',sort:null};rulesSavedId='';rulesPreset='';resetFairness();
-  auditFilter='';auditSearch='';auditFrom='';auditTo='';auditPerson='';auditOptions=undefined;auditViewId='';auditPreset='';auditConditions=null;auditOffset=0;
+  auditFilter='';auditSearch='';auditFrom='';auditTo='';auditPerson='';auditOptions=undefined;auditViewId='';auditPreset='';auditConditions=null;auditOffset=0;auditGroup=AUDIT_GROUP_DEFAULT;auditSort=null;auditThenSort=[];auditHidden=[];auditWrap=[];
   plannerViewId='';plannerPreset='';
   retiredRules=null;retiredVisit++;ruleDetailView.clear();
   renderSerial++;stream?.close();stream=null;me=null;catalogues={people:[]};hydrating=null;catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();workspaceId='';publicationId='';publicationPinned=false;insightsScopeSelect=null;insightsScopeRows=[];searchText='';schedSearch=undefined;schedFilters={};schedConditions=null;workspaceListOffset=0;operationsOffset=0;planMode='week';planRange='week';plannerRota=null;schedView='week';viewRange='';viewNames=null;viewDays={...DAYS_DEFAULT};gridColumns='day';gridCells='cards';gridRows='person';gridSubgroup='none';peopleCells='codes';planDay='';pickedDay='';layerMode=LAYER_DEFAULTS.mode;compareId='';mineOnly=LAYER_DEFAULTS.mine;staffAllDuties=false;draftNone=false;draftsShown=LAYER_DEFAULTS.draft;sourcePublication='';phoneReview='';phoneRota='';routeShifts=[];routeTime='';shortFocusScrolled=false;lastScheduleLayer=null;publishedLive=null;exportSessions=[];exportVisibleSessions=[];exportServerState={rota:null};selected.clear();clearSessionState();
@@ -11290,24 +11290,42 @@ const AUDIT_NON_MUTATION_VERBS=new Set(['signed in on','signed out on','first si
 const AUDIT_NON_MUTATION_ACTIONS=Object.entries(AUDIT_ACTION_CATALOGUE as Record<string,{verb:string}>)
   .filter(([,meta])=>AUDIT_NON_MUTATION_VERBS.has(meta.verb)).map(([action])=>action);
 const AUDIT_CHANGES_ONLY_CONDITIONS:Conditions={match:'all',conditions:[{field:'action',op:'none',values:AUDIT_NON_MUTATION_ACTIONS}]};
-type AuditSaved={filters?:Record<string,string[]>;conditions?:Conditions|null;q?:string;search_options?:SearchOptions|null};
+const AUDIT_GROUP_DEFAULT='day';
+const AUDIT_GROUP_OPTIONS:[string,string][]=[['day','Day'],['kind','Kind of change'],['person','Person']];
+const AUDIT_SORT_OPTIONS:[string,string][]=[['created_at','Time'],['person','Person'],['kind','Kind of change'],['action','Action'],['reason','Reason']];
+const AUDIT_DETAILS:[string,string][]=[['time','Time'],['kind','Kind of change'],['reason','Reason'],['reference','Copy reference']];
+const AUDIT_GROUP_KEYS=new Set(['',...AUDIT_GROUP_OPTIONS.map(([k])=>k)]);
+const AUDIT_SORT_KEYS=new Set(AUDIT_SORT_OPTIONS.map(([k])=>k));
+const AUDIT_DETAIL_KEYS=new Set(AUDIT_DETAILS.map(([k])=>k));
+type AuditSaved={filters?:Record<string,string[]>;conditions?:Conditions|null;q?:string;search_options?:SearchOptions|null;group?:string;sort?:SortValue;then_sort?:SortKey[];hidden?:string[];wrap?:string[]};
 let auditFilter='',auditSearch='',auditFrom='',auditTo='',auditPerson='',auditViewId='',auditPreset='';
 let auditConditions:Conditions|null=null;
+let auditGroup=AUDIT_GROUP_DEFAULT,auditSort:SortValue=null,auditThenSort:SortKey[]=[],auditHidden:string[]=[],auditWrap:string[]=[];
 /** Audit search options (search.ts), sent as filter.search_options to the page and its CSV alike. */
 let auditOptions:SearchOptions|undefined;
-/** The page's filters as server query parameters, so they span all history rather than one loaded page. */
+const hasAuditFilters=()=>Boolean(auditFilter||auditPerson||auditFrom||auditTo||auditSearch.trim()||auditConditions||normalSearch(auditOptions));
+/** The page's filters and sort order as server query parameters, so they span all history rather than one loaded page. */
 function auditQuery(){
   const p=new URLSearchParams(),group=AUDIT_GROUPS.find(g=>g[0]===auditFilter)!;
   if(auditFilter==='self')p.set('self_approved','true');else for(const a of group[2])p.append('action',a);
   for(const [k,v] of [['from',auditFrom],['to',auditTo],['actor_id',auditPerson],['q',auditSearch.trim()]])if(v)p.set(k,v);
   const so=normalSearch(auditOptions);
-  if(auditConditions||so)p.set('filter',JSON.stringify({...(auditConditions?{conditions:auditConditions}:{}),...(so?{search_options:so}:{})}));
+  const f:Record<string,unknown>={};
+  if(auditConditions)f.conditions=auditConditions;
+  if(so)f.search_options=so;
+  if(auditSort){
+    f.sort=auditSort;
+    if(auditThenSort.length)f.then_sort=auditThenSort;
+  }
+  if(Object.keys(f).length)p.set('filter',JSON.stringify(f));
   return p.toString();
 }
-/** History rows by day (System › Audit and a person's History): consecutive events with the same person, change and
- *  reason fold into one. */
-function auditFeed(events:Row[]):DocumentFragment{
+/** History rows (System › Audit and a person's History): consecutive events with the same person, change and reason on
+ *  one day fold into one, grouped by day by default or by kind/person/flat when configured in the collection toolbar. */
+function auditFeed(events:Row[],opts:{group?:string;hidden?:string[];preserveGroupOrder?:boolean}={}):DocumentFragment{
   const out=document.createDocumentFragment(),selfApproved=(e:Row)=>!!e.detail?.self_approved;
+  const groupBy=opts.group===undefined?'day':opts.group;
+  const hidden=new Set(opts.hidden||[]);
   const runs:{e:Row;n:number;last:Row}[]=[];
   for(const e of events){
     const r=runs.at(-1);
@@ -11322,17 +11340,18 @@ function auditFeed(events:Row[]):DocumentFragment{
   }
   const entries=runs.map(({e,n,last})=>{
     const {verb,what,chip,colour}=auditWords(e.action,n,e);
-    const time=n>1&&formatTime(last.created_at,zone())!==formatTime(e.created_at,zone())?`${formatTime(last.created_at,zone())}–${formatTime(e.created_at,zone())}`:formatTime(e.created_at,zone());
+    const firstTime=formatTime(e.created_at,zone()),lastTime=formatTime(last.created_at,zone());
+    const time=n>1&&lastTime!==firstTime?(String(e.created_at)<=String(last.created_at)?`${firstTime}–${lastTime}`:`${lastTime}–${firstTime}`):firstTime;
+    const dayKey=toLocal(e.created_at,zone()).slice(0,10);
     const who=e.actor_person_id?personName(e.actor_person_id,e.actor_display_name):(e.actor_display_name||'Account not available');
     const summary=`${who} ${verb} ${what}${verb==='submitted'?' for review':''}`;
-    return {e,n,last,verb,what,chip,colour,time,who,baseLabel:`Copy reference for ${time} change, ${summary}`};
+    return {e,n,last,verb,what,chip,colour,time,dayKey,who,baseLabel:`Copy reference for ${time} change, ${summary}`};
   });
   const labelCounts=new Map<string,number>(),seenLabels=new Map<string,number>(),refs:HTMLButtonElement[]=[];
   for(const row of entries)labelCounts.set(row.baseLabel,(labelCounts.get(row.baseLabel)||0)+1);
-  let day='';
-  for(const {e,verb,what,chip,colour,time,who,baseLabel} of entries){
-    const d=toLocal(e.created_at,zone()).slice(0,10);
-    if(d!==day){day=d;out.append(el('h3',{class:'audit-day'},new Intl.DateTimeFormat('en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(d+'T12:00:00Z'))));}
+  const shortDay=(d:string)=>new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(d+'T12:00:00Z'));
+  const longDay=(d:string)=>new Intl.DateTimeFormat('en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(d+'T12:00:00Z'));
+  const appendRow=({e,verb,what,chip,colour,time,dayKey,who,baseLabel}:(typeof entries)[number])=>{
     // The reference (account, correlation and action) is for support: one Copy reference button, distinct per row and roving-focused.
     const ref=`Account ${e.actor_id} · Reference ${e.correlation_id} · ${e.action}`;
     let copyLabel=baseLabel;
@@ -11342,16 +11361,38 @@ function auditFeed(events:Row[]):DocumentFragment{
       const seen=(seenLabels.get(candidate)||0)+1;seenLabels.set(candidate,seen);
       copyLabel=seen>1||!shortRef?`${candidate} #${seen}`:candidate;
     }
-    const copyRef=iconButton(copyLabel,'copy',async()=>{try{await navigator.clipboard.writeText(ref);notify('Reference copied.');}catch{notify('Copying is blocked here. The reference is '+ref,'info');}},{class:'audit-ref','data-tip':ref});
-    refs.push(copyRef);
+    const copyRef=hidden.has('reference')?null:iconButton(copyLabel,'copy',async()=>{try{await navigator.clipboard.writeText(ref);notify('Reference copied.');}catch{notify('Copying is blocked here. The reference is '+ref,'info');}},{class:'audit-ref','data-tip':ref});
+    if(copyRef)refs.push(copyRef);
     // A reason that only repeats the change ("Signed in" on a sign-in) is left out.
-    const said=e.reason&&e.reason!==e.action&&!verb.startsWith(String(e.reason).toLowerCase())?e.reason:'';
+    const said=!hidden.has('reason')&&e.reason&&e.reason!==e.action&&!verb.startsWith(String(e.reason).toLowerCase())?e.reason:'';
     const allowances=(e.detail?.leave_allowance_changes||[]) as {leave_type_name:string|null;effective_year_start:string|null;before_days:number|null;after_days:number|null}[];
     const days=(value:number|null)=>value===null?'No allowance':plural(value,'calendar day');
     const whoNode=e.actor_person_id?personRef(e.actor_person_id,e.actor_display_name,navigate,{strong:true,missing:'Account not available'}):el('strong',{},who);
-    out.append(el('div',{class:'audit-row'},el('span',{class:'audit-time mono'},time),badge(chip,colour,'audit-kind truncate',{'data-ctip':chip}),
+    const timeLabel=groupBy==='day'?time:`${shortDay(dayKey)} · ${time}`;
+    out.append(el('div',{class:'audit-row'},
+      hidden.has('time')?null:el('span',{class:'audit-time mono'},timeLabel),
+      hidden.has('kind')?null:badge(chip,colour,'audit-kind truncate',{'data-ctip':chip}),
       el('div',{class:'audit-text'},el('span',{},whoNode,` ${verb}${what?` ${what===e.target_label?isolate(what):what}`:''}${verb==='submitted'?' for review':''}`,selfApproved(e)?badge('Self-approved','warn','audit-self',{tip:'Their own work, allowed by a self-approval permission'}):''),said?el('small',{title:said},'“'+said+'”'):null,
-        allowances.map(line=>el('span',{},`${line.leave_type_name||'Leave'}${line.effective_year_start?' from '+formatDate(line.effective_year_start):''} · ${days(line.before_days)} → ${days(line.after_days)}`))),copyRef));
+        allowances.map(line=>el('span',{},`${line.leave_type_name||'Leave'}${line.effective_year_start?' from '+formatDate(line.effective_year_start):''} · ${days(line.before_days)} → ${days(line.after_days)}`))),
+      copyRef));
+  };
+  if(!groupBy){
+    for(const row of entries)appendRow(row);
+  }else{
+    const groups=new Map<string,(typeof entries)[number][]>();
+    for(const row of entries){
+      const key=groupBy==='day'?row.dayKey:groupBy==='kind'?row.chip:row.who;
+      const bucket=groups.get(key);if(bucket)bucket.push(row);else groups.set(key,[row]);
+    }
+    const keys=[...groups.keys()];
+    if((groupBy==='kind'||groupBy==='person')&&!opts.preserveGroupOrder)keys.sort((a,b)=>collator.compare(a,b));
+    for(const key of keys){
+      const items=groups.get(key)!;
+      out.append(groupBy==='day'
+        ?el('h3',{class:'audit-day'},longDay(key))
+        :el('h3',{class:'audit-day audit-group'},el('span',{},key),el('span',{class:'audit-group-count'},String(items.length))));
+      for(const row of items)appendRow(row);
+    }
   }
   rovingList(refs);
   return out;
@@ -11365,57 +11406,112 @@ async function auditPage(target:HTMLElement){
   const reload=async(first=true)=>{if(first)auditOffset=0;const next=await read(`/api/audit?offset=${auditOffset}&people=false&${auditQuery()}`);if(next){data=next;draw();}};
   const people=[{value:'',label:'Everyone'},...(data.people as Row[]).map(p=>({value:p.id,label:p.display_name||'Account not available'})).sort(byLabel)];
   const exportCsv=button('Export CSV',()=>download('/api/audit.csv?'+auditQuery()),'secondary small',{'data-tip':'Download every change matching these filters'});
-  let savedAudit:SavedView<AuditSaved>[]=[];
+  let savedAudit:SavedView<AuditSaved>[]=[],auditViewsError:unknown=null;
+  const validSort=(k:unknown):SortKey|null=>Array.isArray(k)&&k.length===2&&AUDIT_SORT_KEYS.has(String(k[0]))&&(k[1]==='asc'||k[1]==='desc')?[String(k[0]),k[1]]:null;
+  const validSorts=(sort:unknown,thenSort:unknown):[SortValue,SortKey[]]=>{
+    const first=validSort(sort);
+    if(!first)return [null,[]];
+    const seen=new Set([first[0]]),rest:SortKey[]=[];
+    for(const item of Array.isArray(thenSort)?thenSort:[]){
+      const key=validSort(item);
+      if(key&&!seen.has(key[0])){seen.add(key[0]);rest.push(key);}
+    }
+    return [first,rest];
+  };
+  const validGroup=(g:unknown)=>g===undefined?AUDIT_GROUP_DEFAULT:AUDIT_GROUP_KEYS.has(String(g))?String(g):AUDIT_GROUP_DEFAULT;
+  const validHidden=(h:unknown)=>[...new Set((Array.isArray(h)?h:[]).map(String).filter(k=>AUDIT_DETAIL_KEYS.has(k)))];
+  const validWrap=(w:unknown)=>Array.isArray(w)&&w.includes('reason')?['reason']:[];
   const auditDefinition=():AuditSaved=>({
     filters:{...(auditFilter?{kind:[auditFilter]}:{}),...(auditPerson?{actor_id:[auditPerson]}:{}),...(auditFrom?{from:[auditFrom]}:{}),...(auditTo?{to:[auditTo]}:{})},
     conditions:auditConditions,q:auditSearch,search_options:normalSearch(auditOptions)||null,
+    group:auditGroup,sort:auditSort,...(auditSort&&auditThenSort.length?{then_sort:auditThenSort}:{}),hidden:auditHidden,wrap:auditWrap,
   });
-  const auditSame=(d:AuditSaved)=>{const n=auditDefinition();return JSON.stringify([d.filters||{},d.conditions||null,d.q||'',normalSearch(d.search_options)||null])===JSON.stringify([n.filters||{},n.conditions||null,n.q||'',n.search_options||null]);};
+  const auditNorm=(d:AuditSaved)=>{
+    const [sort,thenSort]=validSorts(d.sort,d.then_sort);
+    return [d.filters||{},d.conditions||null,d.q||'',normalSearch(d.search_options)||null,validGroup(d.group),sort,thenSort,validHidden(d.hidden).sort(),validWrap(d.wrap)];
+  };
+  const auditSame=(d:AuditSaved)=>JSON.stringify(auditNorm(d))===JSON.stringify(auditNorm(auditDefinition()));
   const applyAuditView=(d:AuditSaved|null,id='',presetName='')=>{
     const f=d?.filters||{};
     auditFilter=AUDIT_GROUPS.some(([k])=>k===(f.kind?.[0]||''))?f.kind?.[0]||'':'';
     auditPerson=f.actor_id?.[0]||'';auditFrom=f.from?.[0]||'';auditTo=f.to?.[0]||'';
     auditConditions=d?.conditions?JSON.parse(JSON.stringify(d.conditions)):null;
     auditSearch=d?.q||'';auditOptions=normalSearch(d?.search_options);
+    auditGroup=d?validGroup(d.group):AUDIT_GROUP_DEFAULT;
+    [auditSort,auditThenSort]=d?validSorts(d.sort,d.then_sort):[null,[]];
+    auditHidden=d?validHidden(d.hidden):[];
+    auditWrap=d?validWrap(d.wrap):[];
     auditViewId=id;auditPreset=presetName;
     if(bar.search)bar.search.value=auditSearch;
     void reload().catch(failed);
   };
   const auditBuiltins=():BuiltinView[]=>[
     {label:'Default view',on:!auditViewId&&!auditPreset,apply:()=>applyAuditView(null,'','')},
-    {label:'Changes only',on:!auditViewId&&auditPreset==='Changes only',apply:()=>applyAuditView({filters:{},conditions:AUDIT_CHANGES_ONLY_CONDITIONS},'','Changes only')},
+    {label:'Changes only',on:!auditViewId&&auditPreset==='Changes only',apply:()=>applyAuditView({filters:{},conditions:AUDIT_CHANGES_ONLY_CONDITIONS,group:AUDIT_GROUP_DEFAULT},'','Changes only')},
   ];
-  // Filters go to the server, so they span all history rather than one loaded page of 100.
+  const loadAuditViews=()=>void fetchViews<AuditSaved>('audit').then(v=>{savedAudit=v;auditViewsError=null;const open=openingView('audit',v);
+    if(open!==undefined&&((open?.id||'')!==auditViewId||!open&&!!auditPreset)){if(alive(bar.root))applyAuditView(open?open.definition:null,open?.id||'','');return;}
+    if(auditViewId&&!v.some(x=>x.id===auditViewId))auditViewId='';
+    if(alive(bar.root))bar.sync();},e=>{if(sessionChanged(e))return;auditViewsError=e;if(alive(bar.root))bar.sync();});
+  // Filters and sort go to the server, so they span all history rather than one loaded page of 100.
   const bar=collectionToolbar({label:'Audit log',key:'audit',
     saved:{name:()=>savedAudit.find(x=>x.id===auditViewId)?.name||auditPreset,
       dirty:()=>{const a=savedAudit.find(x=>x.id===auditViewId);return !!a&&!auditSame(a.definition);},
+      unavailable:()=>auditViewsError?{error:auditViewsError,retry:loadAuditViews}:null,
       items:close=>savedViewItems<AuditSaved>({key:'audit',noun:'changes',saved:savedAudit,activeId:auditViewId,
         current:auditDefinition,dirty:d=>!auditSame(d),builtins:auditBuiltins(),close,
         apply:v=>applyAuditView(v?v.definition:null,v?.id||'',''),
-        done:(next,id)=>{savedAudit=next;auditViewId=id;if(id)auditPreset='';bar.sync();},
+        done:(next,id)=>{savedAudit=next;auditViewsError=null;auditViewId=id;if(id)auditPreset='';bar.sync();},
         reset:()=>applyAuditView(null,auditViewId,'')})},
     search:{value:auditSearch,label:'Search history',placeholder:'Reason or person',wait:300,onInput:q=>{auditSearch=q;},apply:()=>void reload().catch(failed),
       options:{value:()=>auditOptions,set:o=>{auditOptions=o;},can:serverCapability('audit')!}},
-    filter:{count:()=>[auditFilter,auditPerson,auditFrom,auditTo].filter(Boolean).length,clear:()=>{auditFilter=auditPerson=auditFrom=auditTo='';auditConditions=null;auditPreset='';void reload().catch(failed);},
+    filter:{count:()=>[auditFilter,auditPerson,auditFrom,auditTo].filter(Boolean).length,
+      result:()=>shown.textContent||'',
+      clear:()=>{auditFilter=auditPerson=auditFrom=auditTo='';auditConditions=null;auditPreset='';void reload().catch(failed);},
+      reset:()=>{auditFilter=auditPerson=auditFrom=auditTo='';void reload().catch(failed);},
       build:(panel,changed)=>{
         const kind=select('Kind of change',AUDIT_GROUPS.map(([value,label])=>({value,label})),auditFilter,false),person=select('Person',people,auditPerson,false);
         const from=field('From date','date',auditFrom),to=field('To date','date',auditTo);
         for(const [f,set] of [[kind,(v:string)=>{auditFilter=v;}],[person,(v:string)=>{auditPerson=v;}],[from,(v:string)=>{auditFrom=v;}],[to,(v:string)=>{auditTo=v;}]] as [{input:HTMLInputElement|HTMLSelectElement},(v:string)=>void][])
           f.input.addEventListener('change',()=>{set(f.input instanceof HTMLInputElement?dateValue(f.input):f.input.value);changed();void reload().catch(failed);});
         panel.append(el('div',{class:'dt-pop-fields'},kind.wrap,person.wrap,dateRange('Dates',from,to)));}},
+    group:{options:AUDIT_GROUP_OPTIONS.map(([key,label])=>({key,label})),value:()=>auditGroup,set:k=>{auditGroup=validGroup(k);draw();},
+      active:()=>auditGroup!==AUDIT_GROUP_DEFAULT,defaultKey:AUDIT_GROUP_DEFAULT},
+    sort:{options:AUDIT_SORT_OPTIONS.map(([key,label])=>({key,label})),value:()=>auditSort,
+      set:v=>{auditSort=validSort(v);auditThenSort=[];void reload().catch(failed);},
+      defaultLabel:'Newest first',active:()=>!!auditSort,
+      then:{value:()=>auditThenSort,set:keys=>{[auditSort,auditThenSort]=validSorts(keys[0]||null,keys.slice(1));void reload().catch(failed);}}},
+    view:{active:()=>auditHidden.length>0||auditWrap.length>0,tip:'View settings (details, wrapping)',
+      build:(panel,changed)=>{
+        const wrapBox=el('input',{type:'checkbox',role:'switch',checked:auditWrap.includes('reason')}) as HTMLInputElement;
+        wrapBox.addEventListener('change',()=>{auditWrap=wrapBox.checked?['reason']:[];draw();changed();});
+        panel.append(el('label',{class:'dt-pop-item dt-wrap-all'},wrapBox,el('span',{},'Wrap full reasons'),el('span',{})));
+        const props=el('div',{class:'dt-pop-list dt-props',role:'list','aria-label':'Shown details'},
+          ...AUDIT_DETAILS.map(([key,label])=>{
+            const cb=el('input',{type:'checkbox',checked:!auditHidden.includes(key)}) as HTMLInputElement;
+            cb.addEventListener('change',()=>{
+              auditHidden=cb.checked?auditHidden.filter(k=>k!==key):[...new Set([...auditHidden,key])];
+              draw();changed();
+            });
+            return el('div',{class:'dt-pop-item dt-prop',role:'listitem'},el('label',{class:'dt-prop-name'},cb,el('span',{},label)));
+          }));
+        panel.append(el('div',{class:'dt-pop-label'},'Shown details'),props,el('p',{class:'dt-col-note'},'Saved with the view'));
+      }},
     actions:[exportCsv]});
-  void fetchViews<AuditSaved>('audit').then(v=>{savedAudit=v;const open=openingView('audit',v);
-    if(open!==undefined&&((open?.id||'')!==auditViewId||!open&&!!auditPreset)){if(alive(bar.root))applyAuditView(open?open.definition:null,open?.id||'','');return;}
-    if(auditViewId&&!v.some(x=>x.id===auditViewId))auditViewId='';
-    if(alive(bar.root))bar.sync();}).catch(()=>undefined);
+  loadAuditViews();
   const draw=()=>{
     const events:Row[]=data.events,runs=events.length;
-    list.replaceChildren(auditFeed(events));
-    if(!runs)list.append(auditQuery()||auditOffset?empty('Nothing matches','Try another kind of change, other dates or clear the search.',null,'search'):empty('No decisions yet','Every change, approval and publication is recorded here.',null,'history'));
+    list.classList.toggle('audit-dated',auditGroup!=='day');
+    list.classList.toggle('audit-no-time',auditHidden.includes('time'));
+    list.classList.toggle('audit-no-kind',auditHidden.includes('kind'));
+    list.classList.toggle('audit-wrap',auditWrap.includes('reason'));
+    list.replaceChildren(auditFeed(events,{group:auditGroup,hidden:auditHidden,preserveGroupOrder:!!auditSort&&auditSort[0]===auditGroup}));
+    if(!runs)list.append(hasAuditFilters()||auditOffset?empty('Nothing matches','Try another kind of change, other dates or clear the search.',null,'search'):empty('No decisions yet','Every change, approval and publication is recorded here.',null,'history'));
     shown.textContent=events.length?`${auditOffset+1}–${auditOffset+events.length} changes`:'No changes';bar.shown(runs,undefined,['change','changes']);
+    const hasNext=typeof data.has_more==='boolean'?data.has_more:events.length>=100;
     renderPager(pager,{
-      show:auditOffset>0||events.length>=100,status:`Page ${auditOffset/100+1}`,
-      hasPrevious:auditOffset>0,hasNext:events.length>=100,
+      show:auditOffset>0||hasNext,status:`Page ${auditOffset/100+1}`,
+      hasPrevious:auditOffset>0,hasNext,
       onPrevious:()=>{auditOffset=Math.max(0,auditOffset-100);return reload(false);},
       onNext:()=>{auditOffset+=100;return reload(false);},
     });

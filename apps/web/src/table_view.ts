@@ -884,30 +884,24 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTML
   // all clears exactly those, and the list draws again through its own search apply and filter set.
   const strip=el('div',{class:'dt-filtered',role:'status',hidden:true});let drawn:[number,number|undefined,[string,string]]|null=null,said='';
   const searching=()=>!!search?.value.trim()||!!normalSearch(spec.search?.options?.value())?.reference;
+  // Focus stays in the toolbar (or next remaining chip) when the strip changes, including when the list rebuilds its toolbar.
+  const focusToolbar=(removed?:HTMLElement)=>{
+    if(root.isConnected){sync();
+      if(removed&&strip.contains(removed))return;
+      (removed&&(strip.querySelector<HTMLElement>('.dt-chip')||strip.querySelector<HTMLElement>('button'))||search||filterBtn)?.focus();}
+    else{const bar=document.querySelector(`.dt-toolbar[aria-label="${CSS.escape(spec.label)}"]`);  // the same order: remaining chip, Search, else Filter
+      (removed&&bar?.querySelector<HTMLElement>('.dt-filtered .dt-chip')||bar?.querySelector<HTMLElement>('.dt-search')||bar?.querySelector<HTMLElement>('.dt-tool[aria-label^="Filter"]'))?.focus();}};
   const showAll=()=>{const o=spec.search,f=spec.filter,typed=!!o&&searching();
     if(typed){search!.value='';o!.options?.set(undefined);o!.onInput('');}
     if(f&&f.count()>0)(f.reset||f.clear)();
     if(typed)o!.apply?.();
-    // Focus stays in the toolbar (the strip has gone), the one drawn again included when the list rebuilds its toolbar.
-    if(root.isConnected){sync();(search||filterBtn)?.focus();}
-    else{const bar=document.querySelector(`.dt-toolbar[aria-label="${CSS.escape(spec.label)}"]`);  // the same order: Search, else Filter
-      (bar?.querySelector<HTMLElement>('.dt-search')||bar?.querySelector<HTMLElement>('.dt-tool[aria-label^="Filter"]'))?.focus();}};
+    focusToolbar();};
   const chipOf=(a:ActiveFilter)=>{
     const label=a.name?`${a.name}: ${a.value}`:a.value;
     const b=el('button',{type:'button',class:'dt-chip','aria-label':`Remove filter ${label}`},
       ...(a.name?[el('span',{class:'muted'},a.name+':')]:[]),a.value,icon('close'));
-    b.addEventListener('click',()=>{
-      a.remove();
-      if(root.isConnected){
-        sync();
-        if(!b.isConnected)(strip.querySelector<HTMLElement>('.dt-chip')||strip.querySelector<HTMLElement>('button')||search||filterBtn)?.focus();
-      }else{
-        const bar=document.querySelector(`.dt-toolbar[aria-label="${CSS.escape(spec.label)}"]`);
-        (bar?.querySelector<HTMLElement>('.dt-filtered .dt-chip')||bar?.querySelector<HTMLElement>('.dt-search')||bar?.querySelector<HTMLElement>('.dt-tool[aria-label^="Filter"]'))?.focus();
-      }
-    });
-    return b;
-  };
+    b.addEventListener('click',()=>{a.remove();focusToolbar(b);});
+    return b;};
   const paintStrip=()=>{
     const act=spec.filter?.active?.()||[];
     const words=drawn&&filteredWords({searching:searching(),filters:spec.filter?.count()||0,count:drawn[0],of:drawn[1],noun:drawn[2],options:searchWords(spec.search?.options?.value())})||'';

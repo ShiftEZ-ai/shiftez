@@ -113,22 +113,151 @@ def test_a_failed_or_refused_check_stopped(client_modules):
 
 
 def test_a_stopped_check_job_is_worded_by_its_code_from_the_one_map(client_modules):
-    """DL-018, one state one verb: the line above the grid says "The check stopped", with the code's existing words only
-    when they add a fact the Check again beside it does not (Rule 1 on DL-018). The rule review's row (rule_review.ts)
-    reads the same map and keeps its own words: the phrase is typed once."""
+    """DL-018 + D-064, one state one verb: Planner and Rules review both word a stopped check via checkStoppedWords
+    and retry via CHECK_AGAIN, with a reason only when it adds a fact Check again does not (Rule 1 on DL-018)."""
     out = run(client_modules,
               "out.access=[r.checkStoppedWords('ACCESS_REVOKED'),r.checkStoppedWords('FORBIDDEN'),r.checkStoppedWords('ANYTHING',403)];"
               "out.lease=r.checkStoppedWords('WORKER_LEASE_EXPIRED');"
-              "out.unknown=[r.checkStoppedWords('CHECK_FAILED'),r.checkStoppedWords('INTERNAL',500),r.checkStoppedWords(),r.checkStoppedWords('constructor')];"
-              "out.review=[r.checkCodeLabel('ACCESS_REVOKED'),r.checkCodeLabel('WORKER_LEASE_EXPIRED'),r.checkCodeLabel('FORBIDDEN'),r.checkCodeLabel()];")
+              "out.unknown=[r.checkStoppedWords('CHECK_FAILED'),r.checkStoppedWords('INTERNAL',500),r.checkStoppedWords(),r.checkStoppedWords('constructor')];")
     assert out['access'] == ['The check stopped · your role cannot run it'] * 3
     assert out['lease'] == 'The check stopped.'  # "run it again" is the Check again button beside it
     assert out['unknown'] == ['The check stopped.'] * 4  # never "could not finish": one verb for one state
-    # The review's rows keep their words, and its reason is the banner's (one map, not two phrases).
-    assert out['review'] == ['Check failed · your role cannot run it', 'Check interrupted · run it again', '', '']
-    assert out['access'][0].endswith(out['review'][0].split(' · ')[1])
     sources = ''.join((ROOT / 'apps/web/src' / name).read_text(encoding='utf-8') for name in ('app.ts', 'rule_review.ts', 'rule_catalogue.ts'))
     assert 'your role cannot' not in sources and 'The check could not finish' not in sources
+    review_src = (ROOT / 'apps/web/src/rule_review.ts').read_text(encoding='utf-8')
+    assert 'Check failed' not in review_src and 'run it again' not in review_src
+    assert 'checkStoppedWords(' in review_src and 'CHECK_AGAIN' in review_src
+    catalogue_src = (ROOT / 'apps/web/src/rule_catalogue.ts').read_text(encoding='utf-8')
+    assert 'CHECK_AGAIN' in catalogue_src and 'checkStoppedWords(' in catalogue_src
+
+
+def test_rule_review_uses_shared_planner_stopped_and_retry_words_and_retries_stopped_checks(client_modules):
+    """D-064: rule_review.ts words failed, cancelled, timed-out, and resultless checks with checkStoppedWords and
+    CHECK_AGAIN from rule_check_api.ts, never renders them as passing, holds Activate, and preserves retry."""
+    from .test_client_planning_context import DIALOG_DOM
+    script = (
+        GLOBALS + DIALOG_DOM + r"""
+window.clearTimeout=globalThis.clearTimeout;
+window.setTimeout=globalThis.setTimeout;
+const checkMod=await import(""" + json.dumps((client_modules / 'rule_check_api.js').as_uri()) + r""");
+const reviewMod=await import(""" + json.dumps((client_modules / 'rule_review.js').as_uri()) + r""");
+const policy={id:'pol-1',name:'Rest limit',status:'proposed',revision:1,created_by:'coord-1',
+  starts_on:'2026-10-01',ends_on:'2026-10-31',definition:{rule:{kind:'max_hours',hours:48},scope:{}}};
+const rotas=[
+  {id:'w-fail',name:'Rota Failed',status:'draft',revision:1,starts_on:'2026-10-01',ends_on:'2026-10-31'},
+  {id:'w-lease',name:'Rota Lease',status:'draft',revision:2,starts_on:'2026-10-01',ends_on:'2026-10-31'},
+  {id:'w-revoked',name:'Rota Revoked',status:'draft',revision:3,starts_on:'2026-10-01',ends_on:'2026-10-31'},
+  {id:'w-forbidden',name:'Rota Forbidden',status:'draft',revision:4,starts_on:'2026-10-01',ends_on:'2026-10-31'},
+  {id:'w-cancel',name:'Rota Cancelled',status:'draft',revision:5,starts_on:'2026-10-01',ends_on:'2026-10-31'},
+  {id:'w-timeout',name:'Rota TimedOut',status:'draft',revision:6,starts_on:'2026-10-01',ends_on:'2026-10-31'},
+  {id:'w-empty',name:'Rota NoResult',status:'draft',revision:7,starts_on:'2026-10-01',ends_on:'2026-10-31'},
+  {id:'w-fresh',name:'Rota Unchecked',status:'draft',revision:8,starts_on:'2026-10-01',ends_on:'2026-10-31'},
+];
+const jobsByRota={
+  'w-fail':[{id:'j-fail',kind:'feasibility',status:'failed',error_code:'INTERNAL',checked_rules:[{policy_id:'pol-1',temporary_change:false}]}],
+  'w-lease':[{id:'j-lease',kind:'feasibility',status:'failed',error_code:'WORKER_LEASE_EXPIRED',checked_rules:[{policy_id:'pol-1',temporary_change:false}]}],
+  'w-revoked':[{id:'j-revoked',kind:'feasibility',status:'failed',error_code:'ACCESS_REVOKED',checked_rules:[{policy_id:'pol-1',temporary_change:false}]}],
+  'w-forbidden':[{id:'j-forbidden',kind:'feasibility',status:'failed',error_code:'FORBIDDEN',checked_rules:[{policy_id:'pol-1',temporary_change:false}]}],
+  'w-cancel':[{id:'j-cancel',kind:'feasibility',status:'cancelled',error_code:null,checked_rules:[{policy_id:'pol-1',temporary_change:false}]}],
+  'w-timeout':[{id:'j-timeout',kind:'feasibility',status:'timed_out',error_code:null,checked_rules:[{policy_id:'pol-1',temporary_change:false}]}],
+  'w-empty':[{id:'j-empty',kind:'feasibility',status:'succeeded',result:null,checked_rules:[{policy_id:'pol-1',temporary_change:false}]}],
+  'w-fresh':[],
+};
+const jobById=Object.fromEntries(Object.values(jobsByRota).flat().map(j=>[j.id,j]));
+const commands=[];
+globalThis.fetch=async(raw,opts={})=>{
+  const url=String(raw);
+  const ok=body=>new Response(JSON.stringify(body),{status:200,headers:{'content-type':'application/json'}});
+  if(url.startsWith('/api/workspaces?'))return ok({workspaces:rotas,has_more:false});
+  if(url.startsWith('/api/jobs?workspace_id=')){
+    const wid=url.split('workspace_id=')[1];
+    return ok({jobs:jobsByRota[wid]||[],generation_capability:{engine:'cp_sat'}});
+  }
+  if(url.startsWith('/api/jobs/')){
+    const jid=url.slice('/api/jobs/'.length);
+    return ok({job:jobById[jid]});
+  }
+  if(url.includes('/api/workspaces/')&&url.includes('view=compact')){
+    const wid=decodeURIComponent(url.split('/api/workspaces/')[1].split('?')[0]);
+    const w=rotas.find(x=>x.id===wid);
+    return ok({workspace:w});
+  }
+  if(url==='/api/commands'){
+    const body=JSON.parse(opts.body);
+    commands.push(body);
+    const created={id:'j-retry-1',kind:'feasibility',status:'queued',created_at:new Date().toISOString(),
+      checked_rules:[{policy_id:'pol-1',temporary_change:false}]};
+    jobsByRota[body.payload.workspace_id]=[created];
+    jobById[created.id]=created;
+    return ok({job:created});
+  }
+  if(url.startsWith('/api/policies/pol-1/review'))return ok({policy_id:'pol-1',weakens_safety:false});
+  throw new Error('Unexpected fetch: '+url);
+};
+const out={};
+out.stoppedHelper=[
+  reviewMod.reviewJobStopped(null),
+  reviewMod.reviewJobStopped({status:'queued'}),
+  reviewMod.reviewJobStopped({status:'running'}),
+  reviewMod.reviewJobStopped({status:'failed',check_stale:true}),
+  reviewMod.reviewJobStopped({status:'failed'}),
+  reviewMod.reviewJobStopped({status:'cancelled'}),
+  reviewMod.reviewJobStopped({status:'timed_out'}),
+  reviewMod.reviewJobStopped({status:'succeeded',result:null}),
+  reviewMod.reviewJobStopped({status:'succeeded',result:{no_new_problems:true}}),
+];
+await reviewMod.ruleReview(policy,true,true,async()=>{},(k,id)=>id,'UTC');
+const tableRows=()=>document.body.querySelector('tbody')?.querySelectorAll('tr')||[];
+await until('review rows drawn',()=>tableRows().length===rotas.length);
+const readRows=()=>tableRows().map(tr=>{
+  const tds=tr.children;
+  const span=tds[1].querySelector('.review-result');
+  const btn=tds[2].querySelector('button');
+  return {rota:tds[0].textContent,label:span.textContent,cls:span.className,button:btn?btn.textContent:null};
+});
+out.rows=readRows();
+out.activateDisabled=document.body.querySelectorAll('button').find(b=>b.textContent==='Activate')?.disabled;
+out.unchecked=document.body.querySelector('.rc-unchecked')?.textContent;
+out.expected={
+  stopped:checkMod.checkStoppedWords(),
+  lease:checkMod.checkStoppedWords('WORKER_LEASE_EXPIRED'),
+  revoked:checkMod.checkStoppedWords('ACCESS_REVOKED'),
+  forbidden:checkMod.checkStoppedWords('FORBIDDEN'),
+  again:checkMod.CHECK_AGAIN,
+};
+// Retry on the failed rota sends job.create and updates the row to Waiting to check.
+const failRow=tableRows()[0];
+failRow.querySelector('button').click();
+await until('retry queued',()=>commands.length===1&&readRows()[0].label==='Waiting to check');
+out.retryCommand={kind:commands[0].kind,workspace:commands[0].payload.workspace_id,checkKind:commands[0].payload.kind};
+out.afterRetry=readRows()[0];
+document.body.querySelector('dialog')?.dispatchEvent(new Event('close'));
+console.log(JSON.stringify(out));process.exit(0);
+"""
+    )
+    done = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout.strip().splitlines()[-1])
+    assert out['stoppedHelper'] == [False, False, False, False, True, True, True, True, False]
+    exp = out['expected']
+    by_rota = {row['rota']: row for row in out['rows']}
+    assert by_rota['Rota Failed'] == {'rota': 'Rota Failed', 'label': exp['stopped'], 'cls': 'review-result err', 'button': exp['again']}
+    assert by_rota['Rota Lease'] == {'rota': 'Rota Lease', 'label': exp['lease'], 'cls': 'review-result err', 'button': exp['again']}
+    assert by_rota['Rota Revoked'] == {'rota': 'Rota Revoked', 'label': exp['revoked'], 'cls': 'review-result err', 'button': exp['again']}
+    assert by_rota['Rota Forbidden'] == {'rota': 'Rota Forbidden', 'label': exp['forbidden'], 'cls': 'review-result err', 'button': exp['again']}
+    assert by_rota['Rota Cancelled'] == {'rota': 'Rota Cancelled', 'label': exp['stopped'], 'cls': 'review-result err', 'button': exp['again']}
+    assert by_rota['Rota TimedOut'] == {'rota': 'Rota TimedOut', 'label': exp['stopped'], 'cls': 'review-result err', 'button': exp['again']}
+    assert by_rota['Rota NoResult'] == {'rota': 'Rota NoResult', 'label': exp['stopped'], 'cls': 'review-result err', 'button': exp['again']}
+    assert by_rota['Rota Unchecked'] == {'rota': 'Rota Unchecked', 'label': 'Not checked', 'cls': 'review-result', 'button': 'Check rota'}
+    # Clinical safety: no stopped, failed, cancelled, timed-out, or empty-result check ever displays passing text or ok tone.
+    for row in out['rows']:
+        assert 'Works with this rule' not in row['label']
+        assert 'No new problems' not in row['label']
+        assert 'ok' not in row['cls'].split()
+    assert out['activateDisabled'] is True
+    assert out['unchecked'] == '8 rotas not checked'
+    assert out['retryCommand'] == {'kind': 'job.create', 'workspace': 'w-fail', 'checkKind': 'feasibility'}
+    assert out['afterRetry'] == {'rota': 'Rota Failed', 'label': 'Waiting to check', 'cls': 'review-result', 'button': None}
 
 
 def test_the_scope_alone_claims_no_running_check(client_modules):

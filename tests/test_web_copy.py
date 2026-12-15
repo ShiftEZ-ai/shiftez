@@ -177,3 +177,17 @@ def test_review_help_uses_plain_words_not_review_inputs_or_resubmission():
         if forbidden.search(value)
     ]
     assert not hits, f'jargon in client copy: {hits}'
+
+
+def test_no_zero_cap_prohibition_literals_in_user_text():
+    # D-242: a zero-maximum prohibition reads in plain words (no people, no duties, not allowed),
+    # never as a numerical zero cap ("at most 0", "≤ 0", "<= 0").
+    from .web_strings import web_literals
+    forbidden = re.compile(r'(?i)\bat\s+most\s+0\b|[≤<]=?\s*0(?:\b|$)')
+    hits = [
+        (name, line, value[:100])
+        for name, values in web_literals().items()
+        for line, value in values
+        if forbidden.search(value)
+    ]
+    assert not hits, f'zero-cap wording in client copy: {hits}'

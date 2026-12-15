@@ -5,6 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from .browser_seed import seeded
 from .test_browser import (browser, live_server, sign_in, navigate, close_popover, planner_filter,
                            filter_pick, toolbar, save_dialog, view_settings, show_names)
 from .test_browser_combined_acceptance import options, reference, save_view
@@ -16,6 +17,11 @@ from .browser_acceptance_support import shot
 
 from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
 pytestmark = pytest.mark.browser
+
+
+@seeded
+def _fixture(h, *, crowd=0, lead=False, absent=False):
+    return fixture(h, crowd=crowd, lead=lead, absent=absent)
 
 
 def canonical(h, w, session):
@@ -45,13 +51,14 @@ def show(page, mode, source='reference'):
 @pytest.mark.parametrize('source', ['reference', 'filter'])
 @pytest.mark.parametrize('mode', ['person', 'team'])
 def test_person_display_recovers_the_complete_roster_in_every_view(browser, live_server, h, mode, source):
-    w, session, people, _ = fixture(h, absent=True)
+    w, session, people, _ = _fixture(h, absent=True)
     before = encoded(canonical(h, w, session))
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
     findings = []
     try:
         for view in ('week', 'month', 'day', 'list'):
-            navigate(page, f"schedule/{view}/2026-10-04?edit={w['id']}")
+            if view != 'week':
+                navigate(page, f"schedule/{view}/2026-10-04?edit={w['id']}")
             show_names(page, 'full')
             show(page, mode, source)
             wanted = people[1:2] if mode == 'person' else people[:3]
@@ -105,15 +112,16 @@ def test_person_display_recovers_the_complete_roster_in_every_view(browser, live
 
 @pytest.mark.parametrize('mode', ['person', 'team'])
 def test_visible_person_remove_edit_add_and_undo_preserve_hidden_assignment_bytes(browser, live_server, h, mode):
-    w, session, people, _ = fixture(h, lead=True)
+    w, session, people, _ = _fixture(h, lead=True)
     before = encoded(canonical(h, w, session))
     target = people[1]
     hidden = set(people) - ({target} if mode == 'person' else set(people[:3]))
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
     differences = []
     try:
         for action in ('remove', 'edit', 'add'):
-            navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
+            if action != 'remove':
+                navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
             show(page, mode)
             grid = page.locator('#schedule-view')
             if action == 'remove':
@@ -163,7 +171,7 @@ def test_visible_person_remove_edit_add_and_undo_preserve_hidden_assignment_byte
 
 @pytest.mark.parametrize('kind', ['or', 'negative', 'text'])
 def test_unsupported_person_predicates_keep_the_whole_session(browser, live_server, h, kind):
-    w, session, people, _ = fixture(h)
+    w, session, people, _ = _fixture(h)
     predicate = {'field': 'person_ids', 'op': 'none' if kind == 'negative' else 'any', 'values': [people[1]]}
     definition = {'planner': {'mode': 'week', 'person_display': 'person'}}
     if kind == 'text':
@@ -172,9 +180,8 @@ def test_unsupported_person_predicates_keep_the_whole_session(browser, live_serv
         definition['conditions'] = {'match': 'any' if kind == 'or' else 'all', 'conditions':
                                     [predicate, {'field': 'person_ids', 'values': [people[3]]}] if kind == 'or' else [predicate]}
     saved = h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': 'Unsupported person predicate', 'definition': definition})['view']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
         toolbar(page.locator('.planner-toolbar'), 'Saved views').get_by_role('menuitemradio', name=saved['name'], exact=True).click()
         if kind == 'negative':
             # A negative Person filter legitimately removes this session; it cannot offer a person projection.
@@ -196,9 +203,8 @@ def test_rules_real_columns_and_schedule_widths_survive_save_reload_and_undo(bro
                                                     'definition': {'wrap': ['where'], 'hidden': ['days'],
                                                                    'order': ['where'], 'widths': {'where': 240}}})
     w = h.shift(h.workspace('Fictional widths'))['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         page.locator('#main button.dt-saved').click()
         page.get_by_role('menuitemradio', name='Legacy rule columns', exact=True).click()
         expect(page.locator('#main .rt-scroll')).to_be_visible()
@@ -233,9 +239,8 @@ def test_people_and_week_corner_names_exclude_their_resize_controls(browser, liv
     w = h.shift(h.workspace('Fictional corner names'))['workspace']
     people = h.get('coordinator', '/api/catalogues')['people']
     count = sum(p.get('active') is not False for p in people)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/people/2026-10-04?edit={w['id']}")
     try:
-        navigate(page, f"schedule/people/2026-10-04?edit={w['id']}")
         grid = page.get_by_role('grid', name='Duties by person and day', exact=True)
         expect(grid.get_by_role('columnheader', name=f'{count} people', exact=True)).to_be_visible()
         expect(grid.get_by_role('separator', name='Resize Row headings', exact=True)).to_be_visible()
@@ -255,7 +260,7 @@ def test_real_table_resize_cancellation_and_navigation_release_observers(browser
     flag(h)
     h.command('coordinator', 'rule.propose', {'catalogue_id': 'duties_per_week',
         'lines': [line({'max': {'value': 5, 'level': 'mandatory'}})], 'reason': 'Fictional detail table canary'})
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='people')
     try:
         page.add_init_script(OBSERVERS)
         page.add_init_script('''
@@ -311,8 +316,9 @@ def test_real_table_resize_cancellation_and_navigation_release_observers(browser
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (1440, 'dark'), (390, 'light'), (390, 'dark')])
 def test_compact_and_comfortable_team_names_recover_by_hover_focus_and_open(browser, live_server, h, width, scheme):
     from .test_browser_schedule_team_pills import calendar
-    w, session, people, _ = fixture(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900}, color_scheme=scheme)
+    w, session, people, _ = _fixture(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900},
+                            color_scheme=scheme, route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
         grid = calendar(page, w, 'Week')
         for density in ('Compact', 'Comfortable'):
@@ -349,9 +355,8 @@ def test_companion_rule_link_opens_canonical_entry_and_all_false_warning_is_trut
     w = h.shift(h.workspace('Fictional unresolved companion'), people=[trigger])['workspace']
     finding = next(f for f in w['validation']['findings'] if f['rule_id'] == rule['id'])
     assert finding['severity'] == 'error'
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/issues?draft={w['id']}&view=checks")
     try:
-        navigate(page, f"schedule/issues?draft={w['id']}&view=checks")
         with page.expect_response(lambda r: r.url.endswith('/api/planner/fill-options')) as answer:
             page.get_by_role('button', name='Find someone…', exact=True).click()
         eligible = [c for c in answer.value.json()['candidates'] if c['status'] in ('ok', 'warn')]

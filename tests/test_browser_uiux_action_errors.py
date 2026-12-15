@@ -83,7 +83,7 @@ def test_custom_eligibility_undo_explains_refused_save_and_preserves_confirmed_s
         # as STALE_* is one plain outcome, never the server's words beside shared conflict guidance.
         refusal = page.locator(".toast.error")
         expect(refusal).to_have_count(1)
-        expect(refusal).to_contain_text("Already undone, or the rota changed since. Nothing was undone.")
+        expect(refusal).to_contain_text("Already undone, or this eligibility changed since. Nothing was undone.")
         expect(page.locator(".toast").filter(has_text="Fictional Undo refused")).to_have_count(0)
         current = next(r for r in h.get("credentialer", "/api/catalogues")["eligibilities"] if r["id"] == row["id"])
         assert current["ends_on"] is None

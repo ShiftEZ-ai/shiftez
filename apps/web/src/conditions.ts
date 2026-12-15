@@ -1,4 +1,4 @@
-import {el,select,multiPick,iconButton,button,armed,icon,menu as openMenu,opens,departmentToday,departmentTimeZone,toLocal,rankColour,type Choice,type IconName,type MenuItem} from './dom.js';
+import {el,select,multiPick,iconButton,button,icon,menu as openMenu,opens,departmentToday,departmentTimeZone,toLocal,rankColour,type Choice,type IconName,type MenuItem} from './dom.js';
 import type {Condition,Conditions,RelativeOperand,ConditionDateParseResult} from './generated.js';
 import {CONDITION_FIELD_DEFINITIONS,CONDITION_OPERATORS,RELATIVE_TOKEN_CATALOGUE,TABLE_CONDITION_DEFINITIONS} from './generated.js';
 import {openPicker} from './picker.js';
@@ -432,7 +432,10 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
   function level(g:Conditions,depth:number,parent?:{remove:()=>void}):HTMLElement{
     const list=el('div',{class:'cond-list'});lists.set(g,list);
     g.conditions.forEach((n,i)=>{
-      const drop=()=>{g.conditions.splice(g.conditions.indexOf(n),1);if(!g.conditions.length&&parent)parent.remove();else draw();changed();};
+      const drop=()=>{const idx=g.conditions.indexOf(n);if(idx<0)return;
+        g.conditions.splice(idx,1);
+        if(!g.conditions.length&&parent){parent.remove();return;}
+        draw();changed();focusAfterRemoval(g,idx);};
       let join:HTMLElement;
       if(i===0)join=el('span',{class:'cond-where'},o.lead??'Where');
       else{const s=select('Joiner',[{value:'all',label:'And'},{value:'any',label:'Or'}],g.match||'all');join=s.wrap;
@@ -440,7 +443,7 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
       const cell=el('div',{class:'cond-join','data-join':`${depth}-${i}`},join);
       const at=()=>g.conditions.indexOf(n);
       const items:MenuItem[]=[{label:'Duplicate',icon:'copy',run:()=>{g.conditions.splice(at()+1,0,copy(n));draw();changed();focusRow(g,at()+1,'.cond-row-menu');}},
-        ...(depth===0&&!isGroup(n)?[{label:'Turn into group',icon:'layers' as const,run:()=>{g.conditions[at()]={match:'all',conditions:[n]};draw();changed();focusRow(g,at(),'.cond-row-menu');}}]:[]),
+        ...(depth===0&&!isGroup(n)?[{label:'Turn into group',icon:'layers' as const,run:()=>{const idx=at();g.conditions[idx]={match:'all',conditions:[n]};draw();changed();focusRow(g,idx,'.cond-row-menu');}}]:[]),
         {label:isGroup(n)?'Remove group':'Remove',icon:'trash',run:drop}];
       const menu=opens(el('button',{type:'button',class:'icon-button bare cond-row-menu','aria-label':isGroup(n)?'Group actions':'Filter actions','data-tip':'More'},icon('dots')),'menu');
       menu.addEventListener('click',()=>openMenu(menu,isGroup(n)?'Group actions':'Filter actions',items));
@@ -448,8 +451,9 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
     });
     const add=(n:Node)=>{g.conditions.push(n);draw();changed();focusRow(g,g.conditions.length-1,'.cond-line select');};
     const adder=opens(el('button',{type:'button',class:'link-button cond-add'},'+ Add filter rule',icon('chevronDown')),'menu');
+    adders.set(g,adder);
     adder.addEventListener('click',()=>openMenu(adder,'Add',[{label:'Add filter rule',icon:'plus',run:()=>add(blank())},...(depth===0?[{label:'Add filter group',icon:'layers' as const,run:()=>add({match:'all',conditions:[blank()]})}]:[])]));
-    const wipe=depth===0&&g.conditions.length?armed(button('Delete filter',()=>{model.conditions=o.startEmpty?[]:[blank()];model.match='all';draw();changed();},'',{class:'link-button cond-delete'}),'Delete every rule?'):null;
+    const wipe=depth===0&&g.conditions.length?button('Delete filter',()=>{model.conditions=o.startEmpty?[]:[blank()];model.match='all';draw();changed();focusAfterRemoval(model,0,'.cond-line select');},'',{class:'link-button cond-delete'}):null;
     return el('div',{class:'cond-level'},list,el('div',{class:'cond-actions'},adder,...(wipe?[el('span',{class:'grow'}),wipe]:[])));
   }
   function group(g:Conditions,remove:()=>void):HTMLElement{
@@ -491,9 +495,21 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
   function draw(){
     if(o.readOnly){root.classList.add('cond-readonly');root.replaceChildren(facts(model));review();return;}
     root.replaceChildren(level(model,0));review();}
-  // After a redraw, focus stays on the row it was on (its joiner, or a new row's field).
-  const lists=new WeakMap<Conditions,HTMLElement>();
-  const focusRow=(g:Conditions,i:number,what:string)=>{const rows=lists.get(g)?.children;rows?.[Math.min(i,rows.length-1)]?.querySelector<HTMLElement>(what)?.focus();};
+  // After a redraw, focus stays on the row it was on (its joiner, a new row's field, or the next control after removal).
+  const lists=new WeakMap<Conditions,HTMLElement>(),adders=new WeakMap<Conditions,HTMLElement>();
+  const rowControl=(row:Element|undefined,what:string)=>{
+    if(!row)return null;
+    if(what==='.cond-row-menu'){
+      const cell=[...row.children].find(c=>c.classList.contains('cond-menu-cell'));
+      return cell?.querySelector<HTMLElement>('.cond-row-menu')||row.querySelector<HTMLElement>('.cond-row-menu');
+    }
+    return row.querySelector<HTMLElement>(what);
+  };
+  const focusRow=(g:Conditions,i:number,what:string)=>{const rows=lists.get(g)?.children;if(!rows?.length)return;rowControl(rows[Math.min(i,rows.length-1)],what)?.focus();};
+  const focusAfterRemoval=(g:Conditions,i:number,what='.cond-row-menu')=>{
+    const rows=lists.get(g)?.children,row=rows?.length?rows[Math.min(i,rows.length-1)]:undefined;
+    (rowControl(row,what)||row?.querySelector<HTMLElement>('.cond-line select,button,select')||adders.get(g)||root.querySelector<HTMLElement>('.cond-add,button,select'))?.focus();
+  };
 
   /** Lines without a value are left out (Is empty needs none), a group left with one line is that line, nothing left is null. */
   function clean(t:Conditions):Conditions|null{

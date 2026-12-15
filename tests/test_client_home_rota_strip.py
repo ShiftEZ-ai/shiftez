@@ -289,7 +289,11 @@ if (rotaCard) {
   const months = rotaCard.querySelectorAll('.home-month').map(m => {
     const head = m.querySelector('.home-month-head');
     const btns = m.querySelectorAll('button').map(b => ({ text: b.textContent.trim(), label: b.getAttribute('aria-label') || '' }));
-    const badges = m.querySelectorAll('.badge').map(b => ({ cls: b.className, text: b.textContent.trim() }));
+    const badges = m.querySelectorAll('.badge').map(b => ({
+      cls: b.className,
+      text: b.textContent.trim(),
+      icon: b.querySelector('.icon')?.getAttribute('data-icon') || null,
+    }));
     const fills = m.querySelectorAll('.home-bar .fill').map(f => ({
       cls: f.className,
       from: f.style.getPropertyValue('--from'),
@@ -512,15 +516,15 @@ def test_read_only_roles_see_review_and_approved_states_with_labelled_marks_even
     am = {m['month']: m for m in approver['rota']['months']}
     assert am['2026-09']['stateText'] == 'Published'
     assert am['2026-10']['stateText'] == 'Oct submitted rota'
-    assert am['2026-10']['badges'] == [{'cls': 'badge warn', 'text': 'Waiting for approval'}]
+    assert am['2026-10']['badges'] == [{'cls': 'badge warn', 'text': 'Waiting for approval', 'icon': None}]
     assert am['2026-10']['buttons'] == [{'text': 'Review', 'label': 'Review Oct submitted rota'}]
     assert [f['cls'] for f in am['2026-10']['fills']] == ['fill review']
     assert am['2026-11']['stateText'] == 'Nov approved rota'
-    assert am['2026-11']['badges'] == [{'cls': 'badge ok', 'text': 'Approved'}]
+    assert am['2026-11']['badges'] == [{'cls': 'badge ok', 'text': 'Approved', 'icon': None}]
     assert am['2026-11']['buttons'] == [{'text': 'Open', 'label': 'Open Nov approved rota'}]
     assert [f['cls'] for f in am['2026-11']['fills']] == ['fill approved']
     assert am['2026-12']['stateText'] == ''
-    assert am['2026-12']['badges'] == [{'cls': 'badge warn', 'text': 'Needs resubmitting'}]
+    assert am['2026-12']['badges'] == [{'cls': 'badge warn', 'text': 'Needs resubmitting', 'icon': None}]
     assert am['2026-12']['buttons'] == []  # approver cannot reopen outdated approved rota
     assert [f['cls'] for f in am['2026-12']['fills']] == ['fill outdated']
     for m in approver['rota']['months']:
@@ -532,14 +536,15 @@ def test_read_only_roles_see_review_and_approved_states_with_labelled_marks_even
         'Published', 'Waiting for approval', 'Needs resubmitting', 'Approved', 'Today',
     ]
 
-    # 2. Auditor (pure read-only across all review states: labelled marks + badges, zero action buttons, zero drafts).
+    # 2. Auditor (pure read-only across all review states: waiting rota named with info/clock badge, zero action buttons, zero drafts).
     auditor = render_home(client_modules, roles=['auditor'], rotas=rotas)
     assert auditor['footer'] == ''
     _assert_legend_bijection(auditor['rota'])
     um = {m['month']: m for m in auditor['rota']['months']}
-    assert um['2026-10']['badges'] == [{'cls': 'badge warn', 'text': 'Waiting for approval'}]
-    assert um['2026-11']['badges'] == [{'cls': 'badge ok', 'text': 'Approved'}]
-    assert um['2026-12']['badges'] == [{'cls': 'badge warn', 'text': 'Needs resubmitting'}]
+    assert um['2026-10']['stateText'] == 'Oct submitted rota'
+    assert um['2026-10']['badges'] == [{'cls': 'badge info', 'text': 'Waiting for approval', 'icon': 'clock'}]
+    assert um['2026-11']['badges'] == [{'cls': 'badge ok', 'text': 'Approved', 'icon': None}]
+    assert um['2026-12']['badges'] == [{'cls': 'badge warn', 'text': 'Needs resubmitting', 'icon': None}]
     assert all(m['buttons'] == [] for m in auditor['rota']['months'])
     assert [e['key'] for e in auditor['rota']['legendEntries']] == ['published', 'review', 'outdated', 'approved', 'today']
 
@@ -555,9 +560,9 @@ def test_read_only_roles_see_review_and_approved_states_with_labelled_marks_even
     pm = {m['month']: m for m in prog['rota']['months']}
     assert pm['2026-10']['buttons'] == [{'text': 'Review', 'label': 'Review Oct submitted rota'}]
     assert pm['2026-11']['buttons'] == []
-    assert pm['2026-11']['badges'] == [{'cls': 'badge ok', 'text': 'Approved'}]
+    assert pm['2026-11']['badges'] == [{'cls': 'badge ok', 'text': 'Approved', 'icon': None}]
     assert pm['2026-12']['buttons'] == []
-    assert pm['2026-12']['badges'] == [{'cls': 'badge warn', 'text': 'Needs resubmitting'}]
+    assert pm['2026-12']['badges'] == [{'cls': 'badge warn', 'text': 'Needs resubmitting', 'icon': None}]
 
 
 def test_coordinator_avoids_repeated_planning_facts_across_strip_attention_and_footer(client_modules):
@@ -620,10 +625,11 @@ def test_coordinator_avoids_repeated_planning_facts_across_strip_attention_and_f
     _assert_legend_bijection(out_d['rota'])
     md = {m['month']: m for m in out_d['rota']['months']}
     assert out_d['footer'] == ''
-    assert md['2026-10']['badges'] == [{'cls': 'badge warn', 'text': 'Waiting for approval'}]
-    assert md['2026-11']['badges'] == [{'cls': 'badge ok', 'text': 'Approved'}]
+    assert md['2026-10']['stateText'] == 'Oct submitted'
+    assert md['2026-10']['badges'] == [{'cls': 'badge info', 'text': 'Waiting for approval', 'icon': 'clock'}]
+    assert md['2026-11']['badges'] == [{'cls': 'badge ok', 'text': 'Approved', 'icon': None}]
     assert md['2026-11']['buttons'] == [{'text': 'Open', 'label': 'Open Nov approved'}]
-    assert md['2026-12']['badges'] == [{'cls': 'badge warn', 'text': 'Needs resubmitting'}]
+    assert md['2026-12']['badges'] == [{'cls': 'badge warn', 'text': 'Needs resubmitting', 'icon': None}]
     assert md['2026-12']['buttons'] == [{'text': 'Open', 'label': 'Open Dec stale approved'}]  # coordinator can reopen
     assert all('draft' not in f['cls'] for m in out_d['rota']['months'] for f in m['fills'])
     assert all('% filled' not in m['fullText'] and 'needs a check' not in m['fullText'].lower() for m in out_d['rota']['months'])
@@ -675,11 +681,11 @@ def test_multi_role_coordinator_approver_keeps_review_and_draft_distinct_without
     # Oct: published bar + Published · Oct amendment + Waiting for approval badge + Review button.
     assert [f['cls'] for f in m['2026-10']['fills']] == ['fill published']
     assert m['2026-10']['stateText'] == 'Published · Oct amendment'
-    assert m['2026-10']['badges'] == [{'cls': 'badge warn', 'text': 'Waiting for approval'}]
+    assert m['2026-10']['badges'] == [{'cls': 'badge warn', 'text': 'Waiting for approval', 'icon': None}]
     assert m['2026-10']['buttons'] == [{'text': 'Review', 'label': 'Review Oct amendment'}]
     # Nov: review bar + Nov submitted + Waiting for approval badge + Review button (never draft bar).
     assert [f['cls'] for f in m['2026-11']['fills']] == ['fill review']
-    assert m['2026-11']['badges'] == [{'cls': 'badge warn', 'text': 'Waiting for approval'}]
+    assert m['2026-11']['badges'] == [{'cls': 'badge warn', 'text': 'Waiting for approval', 'icon': None}]
     # Dec: draft bar + 80% filled + Open; footer speaks only of the Dec draft.
     assert [f['cls'] for f in m['2026-12']['fills']] == ['fill draft']
     assert m['2026-12']['stateText'] == 'Draft · Dec draft · 80% filled'
@@ -715,7 +721,7 @@ def test_one_slot_per_month_and_outside_window_submitted_rotas(client_modules):
         assert m['badgeCount'] <= 1
     nov = next(m for m in out['rota']['months'] if m['month'] == '2026-11')
     assert nov['stateText'] == 'Nov A · +1 rota to review'
-    assert nov['badges'] == [{'cls': 'badge warn', 'text': 'Waiting for approval'}]
+    assert nov['badges'] == [{'cls': 'badge warn', 'text': 'Waiting for approval', 'icon': None}]
     assert len(out['rota']['outside']) == 2
     assert out['rota']['outside'][0]['badges'] == [{'cls': 'badge warn', 'text': 'Waiting for approval'}]
     assert out['rota']['outside'][1]['badges'] == [{'cls': 'badge warn', 'text': 'Needs resubmitting'}]
@@ -739,7 +745,7 @@ def test_partial_published_month_proposals_amendment_footer_and_phone_scope(clie
     assert [f['cls'] for f in cm['2026-10']['fills']] == ['fill published']
     assert 'proposal ready' in cm['2026-11']['stateText']
     assert cm['2026-11']['buttons'] == [{'text': 'Review', 'label': 'Review the auto-schedule proposal for Nov ready proposal'}]
-    assert cm['2026-12']['badges'] == [{'cls': 'badge', 'text': 'Replaced by a newer run'}]
+    assert cm['2026-12']['badges'] == [{'cls': 'badge', 'text': 'Replaced by a newer run', 'icon': None}]
     assert cm['2026-12']['buttons'] == [{'text': 'Review latest run', 'label': 'Review latest run for Dec superseded'}]
     # Main draft (Nov) beats amendment draft (Oct) in coordinator footer.
     assert coord['footer'] == 'November draft 70%'
@@ -776,7 +782,7 @@ def test_partial_published_month_proposals_amendment_footer_and_phone_scope(clie
     _assert_legend_bijection(amend_only['rota'])
     assert amend_only['footer'] == 'October draft 40%'
 
-    # 3. Published month with submitted amendment for read-only role keeps Published bar + review badge without duplication.
+    # 3. Published month with submitted amendment waiting on someone else names it with the info/clock badge.
     pub_with_review = render_home(
         client_modules,
         roles=['auditor'],
@@ -787,8 +793,8 @@ def test_partial_published_month_proposals_amendment_footer_and_phone_scope(clie
     )
     _assert_legend_bijection(pub_with_review['rota'])
     pm = {m['month']: m for m in pub_with_review['rota']['months']}
-    assert pm['2026-10']['stateText'] == 'Published'
-    assert pm['2026-10']['badges'] == [{'cls': 'badge warn', 'text': 'Waiting for approval'}]
+    assert pm['2026-10']['stateText'] == 'Published · Oct amendment'
+    assert pm['2026-10']['badges'] == [{'cls': 'badge info', 'text': 'Waiting for approval', 'icon': 'clock'}]
     assert [f['cls'] for f in pm['2026-10']['fills']] == ['fill published']
     assert [e['key'] for e in pub_with_review['rota']['legendEntries']] == ['published', 'today']
 
@@ -797,6 +803,107 @@ def test_partial_published_month_proposals_amendment_footer_and_phone_scope(clie
         phone = render_home(client_modules, roles=[role], rotas=rotas, phone=True)
         assert phone['hasRotaCard'] is False
         assert phone['footer'] == ''
+
+
+def test_waiting_rotas_named_when_unactionable_and_counted_when_actionable(client_modules):
+    """D-291 (issue 245): name the reader's actionable rota first and summarize other waiting rotas as a count;
+    when nothing is actionable in a month, name the waiting rota with the info/clock waiting-for-approval badge."""
+    # 1. Approver with actionable review(s) alongside rota(s) waiting on someone else.
+    approver_mixed = render_home(
+        client_modules,
+        roles=['approver'],
+        rotas=[
+            _rota('pub-sep', 'Sep published', 'published', '2026-09-01', '2026-10-01'),
+            _rota('wait-oct', 'Oct already reviewed', 'submitted', '2026-10-01', '2026-10-10'),
+            _rota('rev-oct', 'Oct ready for review', 'submitted', '2026-10-11', '2026-10-20'),
+            _rota('rev-nov-1', 'Nov review A', 'submitted', '2026-11-01', '2026-11-10'),
+            _rota('rev-nov-2', 'Nov review B', 'submitted', '2026-11-11', '2026-11-20'),
+            _rota('wait-nov-1', 'Nov waiting X', 'submitted', '2026-11-21', '2026-11-25'),
+            _rota('wait-nov-2', 'Nov waiting Y', 'submitted', '2026-11-26', '2026-12-01'),
+        ],
+        attention=[{
+            'key': 'reviews',
+            'count': 3,
+            'rota_id': 'rev-oct',
+            'rota_ids': ['rev-oct', 'rev-nov-1', 'rev-nov-2'],
+            'rota_name': 'Oct ready for review',
+            'rotas': 3,
+        }],
+    )
+    _assert_legend_bijection(approver_mixed['rota'])
+    am = {m['month']: m for m in approver_mixed['rota']['months']}
+    assert am['2026-09']['stateText'] == 'Published'
+    assert am['2026-09']['badges'] == []
+    assert am['2026-10']['stateText'] == 'Oct ready for review · +1 rota waiting'
+    assert am['2026-10']['badges'] == [{'cls': 'badge warn', 'text': 'Waiting for approval', 'icon': None}]
+    assert am['2026-10']['buttons'] == [{'text': 'Review', 'label': 'Review Oct ready for review'}]
+    assert am['2026-11']['stateText'] == 'Nov review A · +1 rota to review · +2 rotas waiting'
+    assert am['2026-11']['badges'] == [{'cls': 'badge warn', 'text': 'Waiting for approval', 'icon': None}]
+    assert am['2026-11']['buttons'] == [{'text': 'Review', 'label': 'Review Nov review A'}]
+    assert am['2026-12']['stateText'] == 'Not published'
+    assert am['2026-12']['badges'] == []
+
+    # 2. Coordinator with actionable draft + waiting rota, actionable approved + waiting rota, and waiting-only month.
+    coord_mixed = render_home(
+        client_modules,
+        roles=['coordinator'],
+        rotas=[
+            _rota('pub-sep', 'Sep pub', 'published', '2026-09-01', '2026-10-01'),
+            _rota('wait-oct', 'Oct waiting rota', 'submitted', '2026-10-01', '2026-11-01'),
+            _rota('draft-nov', 'Nov active draft', 'draft', '2026-11-01', '2026-11-15', fresh=True, places_needed=10, places_filled=5),
+            _rota('wait-nov', 'Nov submitted rota', 'submitted', '2026-11-16', '2026-12-01'),
+            _rota('app-dec', 'Dec approved rota', 'approved', '2026-12-01', '2026-12-15'),
+            _rota('wait-dec-1', 'Dec waiting A', 'submitted', '2026-12-16', '2026-12-22'),
+            _rota('wait-dec-2', 'Dec waiting B', 'submitted', '2026-12-23', '2027-01-01'),
+        ],
+    )
+    _assert_legend_bijection(coord_mixed['rota'])
+    cm = {m['month']: m for m in coord_mixed['rota']['months']}
+    assert cm['2026-09']['stateText'] == 'Published'
+    assert cm['2026-10']['stateText'] == 'Oct waiting rota'
+    assert cm['2026-10']['badges'] == [{'cls': 'badge info', 'text': 'Waiting for approval', 'icon': 'clock'}]
+    assert cm['2026-10']['buttons'] == []
+    assert [f['cls'] for f in cm['2026-10']['fills']] == ['fill review']
+    assert cm['2026-11']['stateText'] == 'Draft · Nov active draft · 50% filled · +1 rota waiting'
+    assert cm['2026-11']['badges'] == []
+    assert cm['2026-11']['buttons'] == [{'text': 'Open', 'label': 'Open Nov active draft'}]
+    assert [f['cls'] for f in cm['2026-11']['fills']] == ['fill draft']
+    assert cm['2026-12']['stateText'] == 'Dec approved rota · +2 rotas waiting'
+    assert cm['2026-12']['badges'] == [{'cls': 'badge ok', 'text': 'Approved', 'icon': None}]
+    assert cm['2026-12']['buttons'] == [{'text': 'Open', 'label': 'Open Dec approved rota'}]
+    assert coord_mixed['footer'] == 'November draft 50%'
+
+    # 3. Nothing actionable in a month with 1 or >1 waiting rotas (unpublished, published+amendment, and outdated submitted).
+    for role in ('coordinator', 'approver', 'programme_lead', 'auditor'):
+        waiting_only = render_home(
+            client_modules,
+            roles=[role],
+            rotas=[
+                _rota('pub-sep', 'Sep pub', 'published', '2026-09-01', '2026-10-01'),
+                _rota('amd-sep-1', 'Sep amendment A', 'submitted', '2026-09-10', '2026-09-15', base_publication_id='pub-sep'),
+                _rota('amd-sep-2', 'Sep amendment B', 'submitted', '2026-09-16', '2026-09-20', base_publication_id='pub-sep'),
+                _rota('wait-oct', 'Oct waiting solo', 'submitted', '2026-10-01', '2026-11-01'),
+                _rota('wait-nov-1', 'Nov waiting first', 'submitted', '2026-11-01', '2026-11-15'),
+                _rota('wait-nov-2', 'Nov waiting second', 'submitted', '2026-11-16', '2026-12-01'),
+                _rota('out-dec', 'Dec stale submitted', 'submitted', '2026-12-01', '2027-01-01', outdated=True),
+            ],
+        )
+        _assert_legend_bijection(waiting_only['rota'])
+        wm = {m['month']: m for m in waiting_only['rota']['months']}
+        assert wm['2026-09']['stateText'] == 'Published · Sep amendment A · +1 rota waiting'
+        assert wm['2026-09']['badges'] == [{'cls': 'badge info', 'text': 'Waiting for approval', 'icon': 'clock'}]
+        assert [f['cls'] for f in wm['2026-09']['fills']] == ['fill published']
+        assert wm['2026-10']['stateText'] == 'Oct waiting solo'
+        assert wm['2026-10']['badges'] == [{'cls': 'badge info', 'text': 'Waiting for approval', 'icon': 'clock'}]
+        assert [f['cls'] for f in wm['2026-10']['fills']] == ['fill review']
+        assert wm['2026-11']['stateText'] == 'Nov waiting first · +1 rota waiting'
+        assert wm['2026-11']['badges'] == [{'cls': 'badge info', 'text': 'Waiting for approval', 'icon': 'clock'}]
+        assert [f['cls'] for f in wm['2026-11']['fills']] == ['fill review']
+        # Outdated submitted rota stays Needs resubmitting (warn, no clock), never Waiting for approval.
+        assert wm['2026-12']['badges'] == [{'cls': 'badge warn', 'text': 'Needs resubmitting', 'icon': None}]
+        assert [f['cls'] for f in wm['2026-12']['fills']] == ['fill outdated']
+        assert all(m['buttons'] == [] for m in waiting_only['rota']['months'])
+        assert waiting_only['footer'] == ''
 
 
 def test_home_rota_strip_keys_every_bar_mark_and_styles_review_states():

@@ -97,20 +97,16 @@ export const takeOverJob=(id:string)=>command<{cancelled:boolean;job:Row}>('job.
 /** A check refused for the person's own access (the command's 403, or a job the worker failed for it): the reason is
  *  said and no "Check again" is offered, since the person cannot run one (DL-018). */
 export const checkRefused=(code?:string,status?:number)=>status===403||code==='FORBIDDEN'||code==='ACCESS_REVOKED';
-/** The ONE map of a failed check job's error code to its words: what the rule review's row says, then why, and whether
- *  the banner above the grid says that why too. It does only when the why is a fact the banner's "Check again" does not
- *  already say (DL-018 Rule 1): "run it again" is that button, so the banner drops it. Every screen that words a job's
- *  code reads it here (a new code is added once). */
-const CHECK_CODE_WORDS=new Map<string,[said:string,why:string,banner:boolean]>([['ACCESS_REVOKED',['Check failed','your role cannot run it',true]],
-  ['WORKER_LEASE_EXPIRED',['Check interrupted','run it again',false]]]);
-/** The rule review's row for a failed check job whose code is known ("Check failed · your role cannot run it"), else ''. */
-export const checkCodeLabel=(code?:string)=>{const w=CHECK_CODE_WORDS.get(code||'');return w?`${w[0]} · ${w[1]}`:'';};
-/** The line above the grid for a check JOB that stopped (DL-018, one state one verb: the pill says "Check stopped"):
- *  "The check stopped · <the code's why>" when the why adds a fact the Check again beside it does not (every access
- *  refusal reads as ACCESS_REVOKED: no Check again then), else "The check stopped." alone. The synchronous check's
- *  refusal keeps the server's own words. */
-export const checkStoppedWords=(code?:string,status?:number)=>{const w=CHECK_CODE_WORDS.get(checkRefused(code,status)?'ACCESS_REVOKED':code||'');
-  return w?.[2]?`The check stopped · ${w[1]}`:'The check stopped.';};
+/** The ONE map of a stopped check job's error code to its reason when that reason adds a fact the "Check again"
+ *  beside it does not (DL-018 Rule 1: "run it again" is that button, so it is not repeated). Planner and Rules
+ *  review both read `checkStoppedWords` here (a new code is added once). */
+const CHECK_STOPPED_REASONS=new Map<string,string>([['ACCESS_REVOKED','your role cannot run it']]);
+/** The words for a check JOB that stopped (DL-018, D-064, one state one verb across Planner and Rules review):
+ *  "The check stopped · <reason>" when the reason adds a fact the Check again beside it does not (every access
+ *  refusal reads as ACCESS_REVOKED), else "The check stopped." alone. The synchronous check's refusal keeps the
+ *  server's own words. */
+export const checkStoppedWords=(code?:string,status?:number)=>{const why=CHECK_STOPPED_REASONS.get(checkRefused(code,status)?'ACCESS_REVOKED':code||'');
+  return why?`The check stopped · ${why}`:'The check stopped.';};
 /** The id of the line above the grid that says why a check stopped: a pill disabled for it points here (DL-007). */
 export const CHECK_STOPPED_WHY='check-stopped-why';
 /** DL-024: did a check JOB that ended stop the rota's check? Failed: yes. Cancelled by anyone but this person (their
@@ -205,8 +201,8 @@ export function effectWords(x:Effect):{text:string;tone:'ok'|'warn'|'err'|'neutr
   if(x.status==='failed')return {text:'Check failed',tone:'err'};
   if(x.status==='not_checked')return {text:'Not checked',tone:'neutral'};
   if(x.status==='unresolved')return {text:'Check incomplete',tone:'warn'};
-  // A stopped check established nothing (never "No change").
-  if(x.status==='cancelled')return {text:'Check stopped',tone:'warn'};
+  // A stopped or non-ready check established nothing (never "No change").
+  if(x.status&&x.status!=='ready')return {text:checkingWords('failed'),tone:'warn'};
   // A finished check that still refuses activation says why, never "No change" beside a disabled Approve.
   if(x.activation_blocker==='RULE_CHECK_FAILED')return {text:'Check failed',tone:'err'};
   if(x.activation_blocker)return {text:'Check incomplete',tone:'warn'};

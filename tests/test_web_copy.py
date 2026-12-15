@@ -110,6 +110,24 @@ def test_people_counts_use_singular_plural_handling():
     assert not bad, f'unpluralized people count(s): {bad}'
 
 
+def test_finding_counts_use_singular_plural_handling():
+    # Never format a dynamic finding or blocker count as "1 mandatory findings" or "1 person-specific blockers".
+    bad = []
+    pattern = re.compile(
+        r"\$\{[^}]+\}\s+(?:(?:mandatory|advisory|relevant)\s+findings|person-specific\s+blockers)\b"
+    )
+    for p in sorted(SRC.glob('*.ts')):
+        if p.name == 'generated.ts':
+            continue
+        for lineno, raw in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
+            code = re.sub(r'//.*$', '', raw).strip()
+            if not code or code.startswith('*') or code.startswith('/*'):
+                continue
+            if pattern.search(code):
+                bad.append((p.name, lineno, code[:120]))
+    assert not bad, f'unpluralized finding/blocker count(s): {bad}'
+
+
 def test_general_clinical_wording_names_no_specialty_unit_or_rank():
     # S-23 / W-15 (AGENTS.md Product: General): user-facing client copy names no specific specialty, unit abbreviation
     # or senior rank as an example.

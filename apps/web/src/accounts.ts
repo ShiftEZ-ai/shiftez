@@ -1,6 +1,6 @@
 /** Sign-in accounts: the public invitation / password-reset page, changing your own password, and the admin's
  *  invitation, one-time link and session-limit dialogs (Access & roles). Passwords only ever go to the API. */
-import {brandRow,el,field,area,check,multi,button,note,formDialog,showDialog,notify,formatDate,sectionHead,withIcon,type Choice,CAPABILITY,roleForCapability,armed,badge,bidi,plural,type Tone,download as save,syncProblem,validationSummary} from './dom.js';
+import {signedOutCard,el,field,area,check,multi,button,note,formDialog,showDialog,notify,formatDate,sectionHead,withIcon,type Choice,CAPABILITY,roleForCapability,armed,badge,bidi,plural,type Tone,download as save,syncProblem,validationSummary} from './dom.js';
 import {documentTitle} from './brand.js';
 import {request,command,ApiError} from './api.js';
 import {dataTable} from './table_view.js';
@@ -74,9 +74,9 @@ function newPassword(username:string,email=''){
 }
 
 /** The page behind /invite/<token> and /reset/<token>: no session needed; the link itself is the credential. */
-export async function accountLinkPage(root:Element,token:string){
+export async function accountLinkPage(root:Element,token:string,deployment?:string|null){
   documentTitle('Account link');
-  const box=el('div',{class:'login-form'},brandRow());
+  const box=signedOutCard(deployment);
   root.replaceChildren(el('main',{id:'main',class:'login-layout'},el('section',{class:'login-form-wrap'},box)));
   const toSignIn=el('a',{class:'button secondary',href:'/'},'Go to sign-in');
   let info:{purpose:string;display_name:string;username:string;expires_at:string};

@@ -929,11 +929,35 @@ export const brandRow=()=>{
   paintWordmark(row);
   return row;
 };
-/** Production or test, as an icon (the footer, sign-in): keyed on the deployment, not ROTA_ENV (DEV runs ROTA_ENV=production
- *  for strict security but is a test deployment). `text` is its name and tooltip; test is gold, production plain.
- *  Not a Tab stop: it does nothing (maintenance, WCAG 2.4.3); its name is read with the footer. */
+/** Production or test, as an icon (the footer, signed-out cards): keyed on the deployment, not ROTA_ENV (DEV runs
+ *  ROTA_ENV=production for strict security but is a test deployment). `text` is its name and tooltip; test uses warning
+ *  emphasis, production plain. Not a Tab stop: it does nothing (maintenance, WCAG 2.4.3); its name is read with its container. */
 export const envBadge=(production:boolean,text:string)=>el('span',{class:'env-badge status-icon'+(production?' production':''),role:'img','aria-label':text,'data-tip':text},
   icon(production?'shield':'flask'),el('span',{class:'sr-only'},production?'Production':'Test environment'));
+/** Shared environment badge for a known deployment (signed-out cards and footer); returns null when deployment is absent. */
+export const deploymentBadge=(deployment:string|null|undefined,detail=''):HTMLElement|null=>{
+  const value=typeof deployment==='string'?deployment.trim():'';
+  if(!value)return null;
+  const production=value==='production';
+  const label=production?'Production: real rotas and people':'Test environment: test accounts only';
+  return envBadge(production,detail?`${label} · ${detail}`:label);
+};
+/** Shared signed-out card (sign-in, invite, password reset, department choice, recovery): renders the brand row and the
+ *  one deployment badge. When `deployment` is omitted, reads /auth/config without blocking the card or failing on error. */
+export function signedOutCard(deployment?:string|null,...children:Child[]):HTMLElement{
+  const card=el('div',{class:'login-form'},deploymentBadge(deployment),brandRow(),...children);
+  if(deployment===undefined&&typeof fetch==='function'){
+    const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),READ_TIMEOUT);
+    void fetch('/auth/config',{credentials:'omit',cache:'no-store',signal:stop.signal})
+      .then(r=>r.ok?r.json():null)
+      .then(v=>{
+        const next=deploymentBadge((v as {deployment?:unknown}|null)?.deployment as string|undefined);
+        if(next&&![...card.children].some(n=>n.classList.contains('env-badge')))card.insertBefore(next,card.firstChild);
+      },()=>{})
+      .finally(()=>clearTimeout(timer));
+  }
+  return card;
+}
 let openPopover: {node: HTMLElement; anchor: HTMLElement; close: () => void; tryClose: () => void; key?: string; place: () => void; rehome: () => boolean} | null = null;
 /** The bottom edge of the usable viewport: the status footer's top (its height is --status-footer-height).
  *  Every popover, menu and picker treats it as the screen's bottom, so nothing opens under the footer. */

@@ -465,7 +465,7 @@ function relaxCard(caps:Row[],h:ClashHooks):HTMLElement{
   const seed=()=>previewOutcome&&previewOutcome.status!=='unavailable'?previewOutcome.data:null;
   const now=()=>seed()?.adjustment?.amount,amount=()=>now()!=null?Number(now())+1:typed.value===''?NaN:Number(typed.value);
   const sync=()=>{const a=now();typedWrap.hidden=checking||a!=null;
-    words.textContent=[h.ruleName(first.rule_id),span(first.starts_on,first.ends_on),a!=null?`≤ ${Number(a)+1} instead of ≤ ${a} for one person`:'one person may work more'].filter(Boolean).join(' · ');
+    words.textContent=[h.ruleName(first.rule_id),span(first.starts_on,first.ends_on),a!=null?`≤ ${Number(a)+1} instead of ${Number(a)===0?'not allowed':`≤ ${a}`} for one person`:'one person may work more'].filter(Boolean).join(' · ');
     const eff=seed()?.effect;
     effect.replaceChildren(...(checking?[el('span',{class:'spinner','aria-hidden':'true'}),'Checking…']
       :previewOutcome?.status==='unavailable'?[unavailableNote('the adjustment preview',previewOutcome.error,{retry:()=>read(),what:'adjustment preview',after:'Enter a limit and reason to submit; the server validates the change.',compact:true,stale:true})]

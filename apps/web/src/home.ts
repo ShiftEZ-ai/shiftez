@@ -1,6 +1,6 @@
 import {brand} from './brand.js';
 import {skeleton,swap} from './loading.js';
-import {needRow,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,needText,needCount,CAPABILITY,departmentToday} from './dom.js';
+import {needRow,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,needText,needCount,CAPABILITY,departmentToday,phoneQuery} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
@@ -90,7 +90,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
 
   // One primary action: a coordinator starts a rota; anyone who asks for time off starts a request.
   const primary=!phone&&can(CAPABILITY.COORDINATOR)?withIcon(button('New rota',()=>workspaceForm(ctx),'primary'),'plus')
-    :canCreateRequest(ctx)&&hooks.allowed('requests')?(phone
+    :canCreateRequest(ctx)&&hooks.allowed('requests')?(phone||phoneQuery.matches
       // A phone: one icon in the title row, in reading order before the bell, instead of a row of its own.
       ?iconButton('New request','plus',()=>ctx.navigate('requests?new=1'),{class:'primary phone-primary'})
       :withIcon(button('New request',()=>ctx.navigate('requests?new=1'),'primary'),'plus')):null;
@@ -485,9 +485,12 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
       const inWork=live.filter(w=>w.starts_on<end&&w.ends_on>start);
       const reviews=inWork.filter(w=>reviewIds.has(w.id));
       const otherActions=inWork.filter(w=>w.status!=='submitted'&&actsOn(w.status,roles)&&!(w.status==='approved'&&outdatedOf(w)&&!canDraft));
+      // D-291: submitted rotas waiting on someone else (neither this reader's review nor outdated).
+      const waiting=inWork.filter(w=>w.status==='submitted'&&!reviewIds.has(w.id)&&!outdatedOf(w));
       const selected=reviews[0]||otherActions[0];
-      const fallback=inWork.find(w=>w.status==='submitted')||inWork[0];
+      const fallback=waiting[0]||inWork.find(w=>w.status==='submitted')||inWork[0];
       const shownRota=selected||fallback;
+      const waitingOnly=!selected&&waiting.length>0;
       const isDraft=shownRota?.status==='draft',pct=isDraft?filled(shownRota):null;
       const at=(day:string)=>`${(Date.parse(day)-Date.parse(start))/864e5/length*100}%`;
       const span=(fromDay:string,toDay:string)=>`${(Date.parse(toDay)-Date.parse(fromDay))/864e5/length*100}%`;
@@ -515,21 +518,21 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
       let word='',action:HTMLElement|string='',state:HTMLElement|string='';
       const pubWord=shown===length?'Published':shown?'Published '+ranges.map(([a,b])=>leaveDates({type:'',starts_on:a,ends_on:b})).join(', '):'';
       const reviewOrApproved=!!shownRota&&(shownRota.status==='submitted'||shownRota.status==='approved');
+      const waitingCount=(n:number)=>n?`+${plural(n,'rota')} waiting`:'';
       if(selected){
         const otherDrafts=selected.status==='draft'?otherActions.filter(w=>w.status==='draft').length-1:0;
         const more=reviews.length>1?` · +${plural(reviews.length-1,'rota')} to review`:otherDrafts?` +${plural(otherDrafts,'draft')}`:'';
         const draftWord=selected.status==='draft'?(pubWord?'draft':'Draft'):'';
         const draftProgress=selected.status==='draft'
           ?(pct!==null?`${pct}% filled`:!(selected.health?.fresh&&selected.health.summary)?'':noPercent(selected)):'';
-        word=[pubWord,draftWord,String(selected.name||'')+more,draftProgress].filter(Boolean).join(' · ');
         // Open lands on this month with its named draft in edit (the Schedule's draft switcher holds the others), never on
         // whichever month the Schedule showed last (review maintenance item 11).
         // A waiting auto-schedule proposal (the server's: current, not applied or discarded) is said here and Review opens
         // it on that draft (Auto-schedule › Review); the run stays the server's to check again.
         // A proposal a newer run replaced is not ready: its state (the shared badge) and Review opens the latest run.
         const replaced=selected.status==='draft'&&selected.proposal?.currency==='superseded',ready=selected.status==='draft'&&!!selected.proposal&&!replaced;
+        word=[pubWord,draftWord,String(selected.name||'')+more,draftProgress,ready?'proposal ready':'',waitingCount(waiting.length)].filter(Boolean).join(' · ');
         const open=openMonth(selected.id,start,ready||replaced?'&review=proposal':'');
-        if(ready)word+=' · proposal ready';
         if(replaced)state=badge(SUPERSEDED.state);
         action=selected.status==='submitted'?link('Review',()=>{ctx.setWorkspace(selected.id);ctx.navigate('schedule?approve='+encodeURIComponent(selected.id));},
           {'aria-label':`Review ${selected.name}`}):link(replaced?SUPERSEDED.next:ready?'Review':'Open',open,{'aria-label':replaced?`${SUPERSEDED.next} for ${selected.name}`:ready?`Review the auto-schedule proposal for ${selected.name}`:otherDrafts?`Open the ${monthName(start,'long')} drafts`:`Open ${selected.name}`});
@@ -539,13 +542,17 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
           const np=pct===null?noPercent(selected):'',tail=pct!==null?pct+'%':np&&np!==NO_MINIMUM?'· '+np:'';
           if(tail){const words=`${monthName(start,'long')} draft ${tail}`;if(selected.base_publication_id)amendment||=words;else footerDraft||=words;}
         }
+      }else if(waitingOnly){
+        word=[pubWord,String(waiting[0].name||''),waitingCount(waiting.length-1)].filter(Boolean).join(' · ');
       }else if(shown)word=pubWord;
       // A past month says "Not published" only when a later month was published (else nothing was ever published: H-25).
       // Future unpublished months read "Not started" only for draft planners; read-only roles see "Not published".
       else if(!reviewOrApproved){word=end<=today?(published.some(w=>w.ends_on>end)?'Not published':'No rota'):(canDraft?'Not started':'Not published');
         if(canDraft&&end>today&&!gap)action=link('Start',()=>workspaceForm(ctx,undefined,{name:`${monthName(start,'long')} rota`,starts_on:start,ends_on:end}),
           {'aria-label':`Start the ${monthName(start,'long')} rota`});}
-      if(reviewOrApproved)state=statusBadge(outdatedOf(shownRota)?'outdated':shownRota.status);
+      if(reviewOrApproved)state=outdatedOf(shownRota)?statusBadge('outdated')
+        :waitingOnly?badge(statusLabel('submitted'),'info','',{icon:'clock'})
+        :statusBadge(shownRota.status);
       const parts=word?word.split(' · ').filter(Boolean):[];
       const meta=parts.length?el('span',{class:'muted home-month-state'},el('span',{class:'home-month-items'},...parts.map((v,i)=>el('span',{class:'home-month-part'},i?el('span',{class:'home-month-sep'},' · '):'',v)))):'';
       return el('div',{class:'home-month','data-month':start.slice(0,7)},el('div',{class:'home-month-head'},el('strong',{},monthName(start)),action),bar,meta,state,isToday?el('span',{class:'sr-only'},'Today, '+shortDay(today)):null);
@@ -846,7 +853,7 @@ function awayToday(ctx:Context,today:string){
     const last=(e:Row)=>toLocal(new Date(Date.parse(e.end)-1).toISOString(),zone).slice(0,10);
     const LIMIT=8,key=legend('Key');
     return [el('ul',{class:'home-away-list'},...away.slice(0,LIMIT).map(e=>{const k=kind(e),until=last(e),dot=()=>el('span',{class:`home-dot duty-${hue(e,k)}`,'aria-hidden':'true'});
-      return el('li',{},key.mark(dot(),'k:'+k,dot(),k),el('span',{class:'truncate'},personRef(e.person_id,names.get(e.person_id),ctx.navigate,{missing:'Someone'})),
+      return el('li',{},key.mark(dot(),'k:'+k,dot(),k),personRef(e.person_id,names.get(e.person_id),ctx.navigate,{class:'truncate',missing:'Someone'}),
         el('small',{class:'muted'},`${k} · ${until<=today?'today':'to '+leaveDates({type:'',starts_on:until,ends_on:until})}`));}),
       away.length>LIMIT?el('li',{},link(`and ${plural(away.length-LIMIT,'more person','more people')}`,()=>ctx.navigate(`schedule/people/${today}?leave=1`))):null),key.root];
   });

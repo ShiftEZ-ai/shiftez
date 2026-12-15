@@ -221,8 +221,10 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   const landed=person?null:offered.then(yes=>yes?kinds=creatableRequestKinds(ctx,page,true):kinds);
   const open=(preset?:string,duty?:string)=>newRequest(ctx,kinds,preset,duty,landed);
   // A phone: the primary is one icon in the title row (as on Home), not a row of its own.
-  if(!person)target.append(sectionHead('Requests','',!kinds.length?null:phoneQuery.matches?iconButton(TERMS.newRequest,'plus',()=>open(),{class:'primary phone-primary'})
-    :withIcon(button(TERMS.newRequest,()=>open(),'primary'),'plus')));
+  const headerNew=!person&&kinds.length?(phoneQuery.matches?iconButton(TERMS.newRequest,'plus',()=>open(),{class:'primary phone-primary'})
+    :withIcon(button(TERMS.newRequest,()=>open(),'primary'),'plus')):null;
+  const head=!person?sectionHead('Requests','',headerNew):null;
+  if(head)target.append(head);
   if(!person&&!scope&&me.person_id)target.append(loadLeaveBalances('/api/my-leave-balances'));
   const wishes=!person&&page.wishes?wishControls(ctx,page.wishes):null;
   const list=el('div',{class:'requests'});
@@ -297,8 +299,18 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
       // This response only changes view counts. Rebuilding rows can interrupt Space on a focused checkbox.
       void load(1,q).then(p=>{if(every===asked){asked.stages=p.counts.stages||{};asked.done=true;table.refreshToolbar();}},()=>undefined);}
     return every.stages;};
+  // Desktop avoids duplicating the primary button when the empty state carries it (C-03); phones keep the title-row +.
+  const syncHeaderAction=(inEmpty:boolean)=>{
+    if(!headerNew||phoneQuery.matches||!alive(list))return;
+    const slot=list.isConnected&&!head?.isConnected?document.querySelector('.topbar .page-actions'):head?.querySelector('.actions');
+    if(inEmpty){headerNew.remove();}
+    else if(slot&&!headerNew.parentNode){slot.append(headerNew);}
+  };
   const table=dataTable<Row>({id:key,noun:['request','requests'],rows,rowId:r=>r.id,searchLabel:'Search requests',searchPlaceholder:readsOthers?'Person or type':'Request type',
     empty:requestsEmptyState(ctx,kinds.length>0),
+    emptyAction:!person&&kinds.length?()=>withIcon(button(TERMS.newRequest,()=>open(),'primary'),'plus'):undefined,
+    emptyIcon:'inbox',
+    onEmptyAction:syncHeaderAction,
     // Details, schedule impact and the swap's next step wrap by default: unwrapped, a reviewer's table (with Person and
     // the decision buttons) was wider than a 1440 screen and pushed Status out of sight under the row actions.
     defaults:{group:team?'status':'',wrap:['detail','impact','status'],filters:forMe},serverPaged:true,  // Show more
@@ -415,7 +427,7 @@ export function requestsEmptyState(ctx:Context,canAskKinds:boolean):[string,stri
       return ['Nothing to review','Requests from your trainees and scheduling facts appear here.'];
     return ['No requests yet','Proposed and decided scheduling facts appear here.'];
   }
-  return ['No requests yet',canAskKinds?`Ask for leave, a wish or a swap with ${TERMS.newRequest}.`:''];
+  return ['No requests yet',canAskKinds?'Ask for leave, a wish or a swap.':''];
 }
 export type KindChoice=[Kind,string,IconName];
 export function creatableRequestKinds(ctx:Context,page:Pick<Page,'wishes'>,overtime:boolean):KindChoice[]{

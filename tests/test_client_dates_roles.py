@@ -219,3 +219,50 @@ console.log(JSON.stringify({ownDescriptors,initial,formDataInitial,afterSet,reqW
     assert got['optDtWhitespace'] == {'iso': '', 'valid': True, 'msg': ''}, got
     assert got['minCheck'] == {'valid': False, 'msg': 'Choose Mon 12 Oct 2026 or later.'}, got
     assert got['typedValid'] == {'shown': '15/10/2026', 'iso': '2026-10-15', 'valid': True}, got
+
+
+def test_all_day_datetime_time_input_uses_aria_describedby_not_aria_description(client_modules):
+    """DESIGN.md forbids aria-description: optional all-day time inputs describe themselves via aria-describedby to a
+    visually hidden hint inside the datetime group, while timed inputs omit the hint."""
+    from tests.test_client_set_password import SET_PASSWORD_DOM
+
+    script = SET_PASSWORD_DOM + r"""
+const picker = await import(__PICKER_URI__);
+const allDayInput = document.createElement('input');
+const allDayGroup = picker.dateTimeInput(allDayInput, 'From', {allDay: 'start'});
+const timedInput = document.createElement('input');
+const timedGroup = picker.dateTimeInput(timedInput, 'Starts');
+document.body.append(allDayGroup, timedGroup);
+
+const allDayTime = allDayGroup.querySelector('input.time-text');
+const descId = allDayTime.getAttribute('aria-describedby');
+const descEl = descId ? document.getElementById(descId) : null;
+const timedTime = timedGroup.querySelector('input.time-text');
+
+console.log(JSON.stringify({
+  placeholder: allDayTime.getAttribute('placeholder'),
+  hasAriaDescription: allDayTime.hasAttribute('aria-description'),
+  descId,
+  descText: descEl?.textContent ?? null,
+  descSrOnly: descEl?.classList.contains('sr-only') ?? false,
+  descAriaHidden: descEl?.getAttribute('aria-hidden') ?? null,
+  descInGroup: Boolean(descEl && allDayGroup.contains(descEl)),
+  timedDescribedBy: timedTime.getAttribute('aria-describedby'),
+  timedHasAriaDescription: timedTime.hasAttribute('aria-description'),
+  anyAriaDescription: document.querySelectorAll('[aria-description]').length,
+}));
+""".replace('__PICKER_URI__', json.dumps((client_modules / 'date_picker.js').as_uri()))
+
+    res = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
+    assert res.returncode == 0, res.stderr
+    got = json.loads(res.stdout)
+    assert got['placeholder'] == 'All day'
+    assert got['hasAriaDescription'] is False
+    assert got['descId'] and got['descId'].startswith('dt-allday-')
+    assert got['descText'] == 'Leave the time blank for all day'
+    assert got['descSrOnly'] is True
+    assert got['descAriaHidden'] == 'true'
+    assert got['descInGroup'] is True
+    assert got['timedDescribedBy'] is None
+    assert got['timedHasAriaDescription'] is False
+    assert got['anyAriaDescription'] == 0

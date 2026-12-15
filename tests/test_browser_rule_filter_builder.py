@@ -8,6 +8,7 @@ from datetime import date, timedelta
 import pytest
 from playwright.sync_api import expect
 
+from .browser_seed import seeded
 from .governance_support import identity
 from .test_browser import add_filter, browser, choose, live_server, navigate, sign_in, press_escape  # noqa: F401
 from .test_browser_rule_catalogue import catalogue_rule, flag, line, shot, weekly
@@ -98,19 +99,60 @@ def approve(h):
     h.command('approver', 'policy.activate', {'reason': 'Agreed'}, waiting['id'], waiting['revision'])
 
 
+@seeded
+def _weekly_seed(h):
+    flag(h)
+    return weekly(h)
+
+
+@seeded
+def _count_seed(h):
+    flag(h)
+    s = h.seed
+    staffing = catalogue_rule(h, 'kind_per_session', [line({'min': {'value': 1, 'level': 'mandatory'}},
+        who={'match': 'all', 'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [s['category'], s['trainee_category']]}]})])
+    protected = catalogue_rule(h, 'protected_time', [line({'apply': {'value': None, 'level': 'mandatory'}},
+        where={'match': 'all', 'conditions': [{'field': 'service_ids', 'op': 'any', 'values': s['services']}]})])
+    return staffing, protected
+
+
+@seeded
+def _fair_share_seed(h):
+    flag(h)
+    s = h.seed
+    return catalogue_rule(h, 'fair_share', [line({'target': {'value': 2, 'level': 'medium'}},
+        who={'conditions': [{'field': 'person_ids', 'values': s['people'][:2]}]})],
+        settings={'balance_goal': {'metric': 'duties', 'aim': 'target', 'period': 'rota'}})
+
+
+@seeded
+def _compound_seed(h):
+    flag(h)
+    return compound(h)
+
+
+@seeded
+def _compound_reach_seed(h, with_programme_lead=False):
+    if with_programme_lead:
+        identity(h, 'programme_lead', ['programme_lead'])
+    flag(h)
+    rule = compound(h)
+    rota_this_week(h)
+    return rule
+
+
 @pytest.mark.parametrize('width,scheme', ALL_VIEWS)
 def test_filters_join_group_and_save_as_the_new_tree(browser, live_server, h, width, scheme):
     """Build "(Rank any of · or Skill has all of · or Alex) and Taylor is not" from an empty Who, count the clinics
     each, keep, propose, approve; then reload, edit back to Together and propose again."""
-    flag(h)
-    rule = weekly(h)
+    rule = _weekly_seed(h)
     everyone = rule['definition']['rule']['lines'][0]['id']
     s = h.seed
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 1000})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 1000},
+                            color_scheme=scheme, route=f'rules/duties_per_week/{everyone}')
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     try:
-        page.emulate_media(color_scheme=scheme)
         panel = open_line(page, 'duties_per_week', everyone)
         who, where = sides(panel)
         expect(who.locator('.cond-line')).to_have_count(0)  # no filter: everyone
@@ -178,9 +220,9 @@ def test_filters_join_group_and_save_as_the_new_tree(browser, live_server, h, wi
     assert proposed['where'] == {'match': 'all', 'conditions': [{'field': 'service_ids', 'op': 'any', 'values': s['services'], 'count': 'each'}]}
     approve(h)
     # Reload: the line reads back as built; Together again is one more proposal.
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 1000})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 1000},
+                            color_scheme=scheme, route=f'rules/duties_per_week/{everyone}')
     try:
-        page.emulate_media(color_scheme=scheme)
         panel = open_line(page, 'duties_per_week', everyone)
         who, where = sides(panel)
         expect(who.locator('.cond-group .cond-line')).to_have_count(3)
@@ -201,16 +243,12 @@ def test_filters_join_group_and_save_as_the_new_tree(browser, live_server, h, wi
 @pytest.mark.parametrize('width,scheme', VIEWS)
 def test_count_shows_only_where_it_changes_the_result(browser, live_server, h, width, scheme):
     """Staffing counts people of each kind: Who has Count. Protected time counts nothing: no Count anywhere."""
-    flag(h)
-    s = h.seed
-    staffing = catalogue_rule(h, 'kind_per_session', [line({'min': {'value': 1, 'level': 'mandatory'}},
-        who={'match': 'all', 'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [s['category'], s['trainee_category']]}]})])
-    protected = catalogue_rule(h, 'protected_time', [line({'apply': {'value': None, 'level': 'mandatory'}},
-        where={'match': 'all', 'conditions': [{'field': 'service_ids', 'op': 'any', 'values': s['services']}]})])
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 1000})
+    staffing, protected = _count_seed(h)
+    staffing_line = staffing['definition']['rule']['lines'][0]['id']
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 1000},
+                            color_scheme=scheme, route=f'rules/kind_per_session/{staffing_line}')
     try:
-        page.emulate_media(color_scheme=scheme)
-        panel = open_line(page, 'kind_per_session', staffing['definition']['rule']['lines'][0]['id'])
+        panel = open_line(page, 'kind_per_session', staffing_line)
         who, _ = sides(panel)
         row = who.locator('.cond-line').first
         row.get_by_role('radiogroup', name='Count').get_by_role('radio', name=re.compile('^Each')).click()
@@ -232,15 +270,11 @@ def test_count_shows_only_where_it_changes_the_result(browser, live_server, h, w
 
 @pytest.mark.parametrize('width,scheme', VIEWS)
 def test_fair_share_count_uses_catalogue_sides_and_saves_each_clinic(browser, live_server, h, width, scheme):
-    flag(h)
-    s = h.seed
-    rule = catalogue_rule(h, 'fair_share', [line({'target': {'value': 2, 'level': 'medium'}},
-        who={'conditions': [{'field': 'person_ids', 'values': s['people'][:2]}]})],
-        settings={'balance_goal': {'metric': 'duties', 'aim': 'target', 'period': 'rota'}})
+    rule = _fair_share_seed(h)
     line_id = rule['definition']['rule']['lines'][0]['id']
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 1000})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 1000},
+                            color_scheme=scheme, route=f'rules/fair_share/{line_id}')
     try:
-        page.emulate_media(color_scheme=scheme)
         panel = open_line(page, 'fair_share', line_id)
         who, where = sides(panel)
         expect(who.locator('.cond-count')).to_have_count(0)
@@ -267,7 +301,7 @@ def test_existing_lines_load_and_save_unchanged(browser, live_server, h):
     who = {'conditions': [{'field': 'category_ids', 'values': [s['category']]}, {'field': 'person_ids', 'op': 'none', 'values': [s['people'][2]]}]}
     rule = catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5, 'level': 'mandatory'}}, who=who, note='Legacy')])
     stored = rule['definition']['rule']['lines'][0]
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"rules/duties_per_week/{stored['id']}")
     try:
         panel = open_line(page, 'duties_per_week', stored['id'])
         w, _ = sides(panel)
@@ -288,15 +322,13 @@ def test_existing_lines_load_and_save_unchanged(browser, live_server, h):
 
 @pytest.mark.parametrize('width,scheme', ALL_VIEWS)
 def test_reach_lists_group_people_by_their_filter_with_load_and_links(browser, live_server, h, width, scheme):
-    flag(h)
-    rule = compound(h)
-    rota_this_week(h)
+    rule = _compound_reach_seed(h)
     compound_id = rule['definition']['rule']['lines'][1]['id']
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 1000})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 1000},
+                            color_scheme=scheme, route=f'rules/duties_per_week/{compound_id}')
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     try:
-        page.emulate_media(color_scheme=scheme)
         panel = open_line(page, 'duties_per_week', compound_id)
         heading = panel.locator('.rc-lp-title').first
         people = heading.get_by_role('button', name='2 people')
@@ -355,12 +387,10 @@ def test_reach_lists_group_people_by_their_filter_with_load_and_links(browser, l
 
 @pytest.mark.parametrize('width,scheme', ALL_VIEWS)
 def test_the_table_marks_lines_counted_for_each(browser, live_server, h, width, scheme):
-    flag(h)
-    lines = compound(h)['definition']['rule']['lines']
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900})
+    lines = _compound_seed(h)['definition']['rule']['lines']
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900},
+                            color_scheme=scheme, route='rules/duties_per_week')
     try:
-        page.emulate_media(color_scheme=scheme)
-        navigate(page, 'rules/duties_per_week')
         expect(page.locator(f'#main [data-row="{lines[1]["id"]}"] .cond-each-mark')).to_have_count(1)
         expect(page.locator(f'#main [data-row="{lines[0]["id"]}"] .cond-each-mark')).to_have_count(0)
         # "not Staff 03(test)" is muted, never struck through (strikethrough is an old value in the approval diff).
@@ -377,19 +407,17 @@ def test_the_table_marks_lines_counted_for_each(browser, live_server, h, width, 
                                                 for w, c in VIEWS] + [('staff', 1440, 'light')])
 def test_every_role_reads_the_filters_as_it_may(browser, live_server, h, role, width, scheme):
     """Admins edit; every Rules reader reads the same filters as facts; staff have no Rules page."""
-    if role == 'programme_lead':
-        identity(h, role, [role])
-    flag(h)
-    rule = compound(h)
-    rota_this_week(h)
-    context, page = sign_in(browser, live_server, role, {'width': width, 'height': 1000})
+    rule = _compound_reach_seed(h, with_programme_lead=(role == 'programme_lead'))
+    line_id = rule['definition']['rule']['lines'][1]['id']
+    target = None if role == 'staff' else f'rules/duties_per_week/{line_id}'
+    context, page = sign_in(browser, live_server, role, {'width': width, 'height': 1000},
+                            color_scheme=scheme, route=target)
     try:
-        page.emulate_media(color_scheme=scheme)
         if role == 'staff':
             page.evaluate("location.hash='rules'")
             expect(page.get_by_text('Restricted page')).to_be_visible()
             return
-        panel = open_line(page, 'duties_per_week', rule['definition']['rule']['lines'][1]['id'])
+        panel = open_line(page, 'duties_per_week', line_id)
         who, where = sides(panel)
         if role == 'admin':
             expect(who.locator('.cond-group .cond-line')).to_have_count(3)
@@ -436,12 +464,11 @@ def test_a_new_line_opens_itself_advisory_and_empty_and_says_what_is_on_screen(b
     """Audit H01/H5/M09: + New line opens that line (never the previously open one), with no numbers; a number typed
     takes the broader same-where line's strength (D8) and "This line says" follows every edit before Keep change; the
     other lines are untouched."""
-    flag(h)
-    rule = weekly(h)
+    rule = _weekly_seed(h)
     everyone = rule['definition']['rule']['lines'][0]['id']
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 1000})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 1000},
+                            color_scheme=scheme, route=f'rules/duties_per_week/{everyone}')
     try:
-        page.emulate_media(color_scheme=scheme)
         panel = open_line(page, 'duties_per_week', everyone)
         panel.get_by_role('button', name='Close panel', exact=True).click()
         page.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
@@ -478,11 +505,9 @@ def test_a_new_line_opens_itself_advisory_and_empty_and_says_what_is_on_screen(b
 
 def test_an_empty_new_line_closes_without_a_trace(browser, live_server, h):
     """A new line without a number is only a draft in the panel: closing drops it, no question, no change counted."""
-    flag(h)
-    weekly(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _weekly_seed(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules/duties_per_week')
     try:
-        navigate(page, 'rules/duties_per_week')
         page.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
         page.get_by_role('combobox', name='Search New line').fill('Demo learners')
         page.get_by_role('option', name=re.compile('^Demo learners')).first.click()
@@ -510,9 +535,8 @@ def test_an_excluded_tag_reads_not_and_groups_as_combined_filters(browser, live_
             {'field': 'category_ids', 'op': 'any', 'values': [s['trainee_category']]},
             {'field': 'person_ids', 'op': 'any', 'values': [s['people'][0]]}]}]})])
     lines = rule['definition']['rule']['lines']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules/duties_per_week')
     try:
-        navigate(page, 'rules/duties_per_week')
         expect(page.locator(f'#main [data-row="{lines[0]["id"]}"] .tag-chip')).to_contain_text('not #Night')
         # A rule's page groups its lines by place; grouped by who kind, a who of a group reads Combined filters.
         choose(page.locator('#main'), 'Group', 'Group by', 'Who kind')

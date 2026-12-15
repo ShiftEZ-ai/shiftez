@@ -90,9 +90,11 @@ def test_home_review_stays_current_until_a_publication_enters_its_check_window(b
     try:
         navigate(page, 'home')
         cell = page.locator(f'.home-month[data-month="{checked["starts_on"][:7]}"]')
-        badge = cell.locator('.badge.warn')
+        badge = cell.locator('.badge.info')
         resubmit = page.locator('.home-needs li[data-need=resubmit]')
+        expect(cell).to_contain_text('Rota waiting for review')
         expect(badge).to_have_text('Waiting for approval')
+        expect(badge.locator('.icon')).to_have_count(1)
         expect(resubmit).to_have_count(0)
 
         h.publish(distant)

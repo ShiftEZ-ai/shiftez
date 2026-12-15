@@ -126,15 +126,16 @@ def test_equal_bounds_collapse_and_zero_duties_is_explained(client_modules):
         """,
     )
     assert [x['text'] for x in got['eq']] == ['2']
-    assert [x['text'] for x in got['eqZero']] == ['0']
+    assert [x['text'] for x in got['eqZero']] == ['Not allowed']
     assert [x['text'] for x in got['diffLevel']] == ['2', ' – ', '2']
     assert [x['text'] for x in got['diffInh']] == ['2↰', ' – ', '2']
     assert got['pillEq'] == '2 duties'
     assert got['eqWords'] == '2 duties per calendar week'
-    assert 'at most 0 duties per calendar week' in got['zeroMaxWords']
-    assert 'no duties' in got['zeroMaxWords']
-    assert 'no duties' in got['zeroEqWords']
-    assert 'no duties' not in got['peopleZero']
+    assert got['zeroMaxWords'] == 'no duties per calendar week'
+    assert got['zeroEqWords'] == 'no duties per calendar week'
+    assert got['peopleZero'] == 'no people per session'
+    assert 'at most 0' not in got['zeroMaxWords'].lower()
+    assert 'at most 0' not in got['peopleZero'].lower()
     assert got['sentMaxZero'] == 'No duties per week.'
     assert 'Between 2 and 2' not in got['sentQuotaEq'] and '2 duties each week' in got['sentQuotaEq']
     assert 'no duties' in got['sentQuotaZero'].lower()

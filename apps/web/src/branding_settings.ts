@@ -116,9 +116,10 @@ export async function brandingPanel():Promise<HTMLElement>{
       // A validity set outside the field's own input/change (a read that lands later, Use default) is announced as one,
       // so the shared field-error UI (dom.ts watchErrors) clears or updates its message, aria-invalid and description.
       const settled=()=>file.input.dispatchEvent(new Event('input',{bubbles:true}));
-      const reset=button('Use default',()=>{choice=null;file.input.value='';file.input.setCustomValidity('');show(BRANDING_DEFAULTS[`${kind}_url` as const]);settled();},'ghost small');
+      const reset=button('Use default',()=>{choice=null;file.input.value='';file.input.setCustomValidity('');show(BRANDING_DEFAULTS[`${kind}_url` as const]);settled();},'secondary small');
+      const resetRow=el('div',{class:'actions'},reset);
       const show=(url:string)=>{const image=preview(kind,url,alt.input.value);
-        shown.replaceChildren(...(image?[image]:[]));reset.hidden=url===BRANDING_DEFAULTS[`${kind}_url` as const];};
+        shown.replaceChildren(...(image?[image]:[]));const isDefault=url===BRANDING_DEFAULTS[`${kind}_url` as const];reset.hidden=isDefault;resetRow.hidden=isDefault;};
       // A chosen file is the field's value only once it is read and checked: until then (and when refused) the field is
       // invalid, so Save cannot go ahead without the logo asked for. A file chosen later supersedes an earlier one.
       file.input.addEventListener('change',()=>{const f=file.input.files?.[0];choice=undefined;file.input.setCustomValidity('');
@@ -130,7 +131,8 @@ export async function brandingPanel():Promise<HTMLElement>{
           img.decode().then(()=>img.naturalWidth*img.naturalHeight<=BRANDING_IMAGE_LIMITS.image_pixels,()=>false).then(ok=>{
             if(file.input.files?.[0]!==f)return;if(!ok){refuse();return;}choice=f;file.input.setCustomValidity('');show(url);settled();});});reader.readAsDataURL(f);});
       show(current);
-      return {kind,choice:()=>choice,alt,file,wrap:el('fieldset',{class:'span-2 brand-pick'},el('legend',{},label),shown,el('div',{class:'actions'},reset),file.wrap,alt.wrap)};});
+      const headingId=`brand-pick-${kind}`;
+      return {kind,choice:()=>choice,alt,file,wrap:el('section',{class:'span-2 brand-pick','aria-labelledby':headingId},el('h3',{id:headingId,class:'brand-pick-title'},label),shown,resetRow,file.wrap,alt.wrap)};});
     const reason=area('Reason for the change','',2);reason.input.name='reason';reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
     formDialog('Name and logo','Shown on sign-in, in the navigation and in page titles, for every department.',form=>{
       form.append(app.wrap,short.wrap,institution.wrap,...picks.map(p=>p.wrap),reason.wrap);

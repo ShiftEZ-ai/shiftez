@@ -1,5 +1,5 @@
 import {TERMS} from './terms.js';
-import {adoptPicker,closeOrphanPicker,openPicker,LONG_LIST} from './picker.js';
+import {adoptPicker,closeOrphanPicker,enhanceSelects,openPicker,LONG_LIST} from './picker.js';
 import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
@@ -2445,7 +2445,9 @@ function recheckProblem(c: Element) { if (isControl(c) && c.getAttribute('aria-i
 export function syncProblem(c: Control) { recheckProblem(c); }
 const multiField = (c: Control) => c.closest<HTMLElement>('fieldset.multi-field');
 const problemHost = (c: Control) => (multiField(c) || c.closest('.date-range,.field,.checkbox,.pick-field,fieldset') || c.parentElement) as HTMLElement;
-const pickTrigger = (c: Control) => c.closest('.pick')?.querySelector<HTMLElement>('.pick-button') || null;
+const pickTrigger = (c: Control) => c.closest('.pick')?.querySelector<HTMLElement>('.pick-button')
+  || c.closest('.file-input-box')?.querySelector<HTMLElement>('.file-input-trigger')
+  || null;
 /** A control wrapped in its <label> (check(), a date inside a labelled row) keeps its message inside that label, so the
  *  layout around it never gains a cell (a grid of dates, a row of boxes); the control is then named by the label's own
  *  parts (aria-labelledby, pinName), so the message is only ever its description, never part of its name (WCAG 4.1.2). */
@@ -2549,11 +2551,36 @@ function clearProblem(c: Control) {
  *  (clear of sticky headers and footers) and focused; a hidden value holder (a multiple-choice field) gives focus to its button. */
 function focusProblem(c: Control) {
   for (let d = c.closest('details'); d; d = d.parentElement?.closest('details') ?? null) d.open = true;
-  const target = c.offsetParent || c === document.activeElement ? c : c.closest('.pick')?.querySelector<HTMLElement>('button') || problemHost(c)?.querySelector<HTMLElement>('input:not([type=hidden]),select,textarea,button');
+  const proxy = pickTrigger(c);
+  const target = proxy || (c.offsetParent || c === document.activeElement ? c : problemHost(c)?.querySelector<HTMLElement>('input:not([type=hidden]):not(.file-input-native),select,textarea,button'));
   const host = problemHost(c);
   const tall = typeof window !== 'undefined' && (host?.getBoundingClientRect?.().height || 0) > window.innerHeight * 0.6;
   (tall ? target : host || target)?.scrollIntoView({block: 'center', inline: 'nearest'});
   target?.focus({preventScroll: true});
+}
+/** House file picker: visually hides the native <input type="file"> while keeping it the form's single value, label
+ *  target and validity control, paired with a house button and filename readout. */
+export function fileInput(input: HTMLInputElement, label: string): HTMLElement {
+  input.classList.add('file-input-native');
+  input.tabIndex = -1;
+  const name = el('span', {class: 'file-input-name muted'}, 'No file chosen');
+  const choose = withIcon(button('Choose file', () => { if (!input.disabled) input.click(); }, 'secondary small', {
+    class: 'button secondary small file-input-trigger',
+    'aria-label': `Choose file: ${label}`,
+  }), 'upload');
+  const sync = () => {
+    const files = input.files;
+    const text = !files || !files.length ? 'No file chosen'
+      : files.length === 1 ? files[0].name
+      : plural(files.length, 'file');
+    name.textContent = text;
+    name.classList.toggle('muted', !files?.length);
+    choose.disabled = input.disabled;
+  };
+  input.addEventListener('change', sync);
+  input.addEventListener('input', sync);
+  sync();
+  return el('div', {class: 'file-input-box'}, input, choose, name);
 }
 export function field(label: string, type = 'text', value: string | number = '', options: Record<string, unknown> = {}): Field {
   watchErrors();
@@ -2561,7 +2588,8 @@ export function field(label: string, type = 'text', value: string | number = '',
   const input = el('input',{id,name: options.name || label, type,value,...options});
   // Every date field is the shared date picker (date_picker.ts): native input.value stays the displayed day while
   // dateValue/setDateValue read and write ISO yyyy-mm-dd (or local ISO yyyy-mm-ddTHH:MM for 'datetime-local').
-  const wrap = el('div',{class:'field'},el('label',{for:id},label),type==='date'?dateInput(input):type==='datetime-local'?dateTimeInput(input,label):type==='time'?timeInput(input):input);
+  // Every file field uses the house file picker (fileInput) instead of raw browser chrome.
+  const wrap = el('div',{class:'field'},el('label',{for:id},label),type==='date'?dateInput(input):type==='datetime-local'?dateTimeInput(input,label):type==='time'?timeInput(input):type==='file'?fileInput(input,label):input);
   return {wrap,input};
 }
 /** A value the app suggests for a field (a rota name from its dates, a title from a rule's settings) until the person
@@ -2614,8 +2642,8 @@ export function area(label: string, value = '', rows = 3): Field<HTMLTextAreaEle
 /** Every single-choice dropdown. A native <select> holds the value (forms, tests and screen readers rely on it);
  *  clicking or typing on it opens the shared searchable picker (see picker.ts). */
 export function select(label: string, choices: Choice[], value = '', required = true, emptyLabel = 'Not specified', autoSelectSingle = true): Field<HTMLSelectElement> {
-  watchErrors();choices=distinct(choices);
-  const id=`field-${++fieldSequence}`,input=el('select',{id,name:label,required});
+  watchErrors();enhanceSelects();choices=distinct(choices);
+  const id=`field-${++fieldSequence}`,input=el('select',{id,name:label,required,...popup('dialog')});
   if(!required&&!choices.some(c=>c.value===''))input.append(el('option',{value:''},emptyLabel));
   // Required with nothing chosen: a "Choose…" placeholder, so an untouched form cannot quietly save the first option.
   // A single possible answer is chosen for you unless the caller asks for an explicit choice; the placeholder stays out of the picker's list.
@@ -2866,7 +2894,7 @@ export function askDirtyDialog(then?:()=>void){
  *  else its first other control (a lone ⋯ button, a link); the header's Close, which the browser picks, only when it is
  *  the sole control. Fields a form draws a moment later still get the focus, unless the person already moved it: the
  *  first other control is taken only once that moment has passed. */
-const FIRST_FIELD='input:not([type=hidden]):not([disabled]),select:not([disabled]),textarea:not([disabled]),.pick-button';
+const FIRST_FIELD='input:not([type=hidden]):not([disabled]):not(.file-input-native),select:not([disabled]),textarea:not([disabled]),.pick-button,.file-input-trigger:not([disabled])';
 const OTHER_CONTROL='a[href],button:not([disabled]),summary,[tabindex]:not([tabindex="-1"])';
 function focusFirst(dialog:HTMLDialogElement,body:HTMLElement){
   const visible=(n:HTMLElement)=>!!n.offsetParent||n.getClientRects().length>0;

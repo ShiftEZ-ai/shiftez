@@ -327,13 +327,72 @@ def test_earliest_red_with_in_job_recovery_counts_once(plan, rerun):
     assert summary.read_text(encoding="utf-8").count("recovered on re-run (attempt 1)") == 1
 
 
+def test_pr_unit_web_inputs_bind_candidate_and_archive_before_extraction(tmp_path):
+    jobs = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]
+    fast = jobs["fast-static"]
+    steps = fast["steps"]
+    build = next(step for step in steps if step.get("name") == "Typecheck and build PR web inputs")
+    package = next(step for step in steps if step.get("id") == "pr-web")
+    upload = next(step for step in steps if step.get("with", {}).get("name") == "ci-pr-web-inputs-${{ github.run_attempt }}")
+    assert steps.index(build) < steps.index(package) < steps.index(upload)
+    assert build["if"] == package["if"] == upload["if"] == (
+        "github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch")
+    assert build["run"].splitlines() == ["python scripts/build_web.py --skip-contracts", "python scripts/compiled_client.py stamp"]
+    assert next(step for step in steps if step.get("name") == "Typecheck")["if"] == f"!({build['if']})"
+    assert package["env"]["CANDIDATE_SHA"] == "${{ github.sha }}"
+    assert upload["uses"] == "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
+    assert upload["with"]["path"] == "${{ runner.temp }}/web.tar"
+    assert upload["with"]["if-no-files-found"] == "error"
+    assert fast["outputs"] == {"web_manifest": "${{ steps.pr-web.outputs.manifest }}",
+                               "web_attempt": "${{ steps.pr-web.outputs.attempt }}"}
+    for job in ("unit", "pr-unit"):
+        assert jobs[job]["with"]["web_manifest"] == "${{ needs.fast-static.outputs.web_manifest }}"
+    reusable = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_bytes(), Loader=yaml.BaseLoader)
+    verify = next(step for step in reusable["jobs"]["tests"]["steps"] if step.get("name") == "Verify and extract PR web inputs")
+    sha = "a" * 40
+    transport = tmp_path / "pr-web"
+    transport.mkdir()
+    output = tmp_path / "outputs"
+    env = {**os.environ, "RUNNER_TEMP": str(transport), "GITHUB_OUTPUT": str(output),
+           "GITHUB_RUN_ATTEMPT": "3", "CANDIDATE_SHA": sha}
+    # Package a synthetic dist in a disposable checkout.
+    source = tmp_path / "source"
+    source.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=source, check=True)
+    (source / ".git/HEAD").write_text(sha + "\n")
+    dist = source / "apps/web/dist"
+    dist.mkdir(parents=True)
+    (dist / "client-source.sha256").write_text("stamp")
+    package_command = ["bash", "-ec", package["run"]]
+    assert subprocess.run(package_command, cwd=source, env={**env, "CANDIDATE_SHA": "b" * 40}).returncode != 0
+    assert not output.exists()
+    subprocess.run(package_command, cwd=source, env=env, check=True)
+    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert outputs["attempt"] == "3"
+    env.update(RUNNER_TEMP=str(tmp_path), WEB_MANIFEST=outputs["manifest"])
+    command = ["bash", "-ec", verify["run"]]
+    for change in ({"CANDIDATE_SHA": "0" * 40}, {"WEB_MANIFEST": ""}):
+        assert subprocess.run(command, cwd=tmp_path, env={**env, **change}).returncode != 0
+        assert not (tmp_path / "apps").exists()
+    archive = transport / "web.tar"
+    original = archive.read_bytes()
+    archive.write_bytes(original + b"changed")
+    assert subprocess.run(command, cwd=tmp_path, env=env).returncode != 0
+    assert not (tmp_path / "apps").exists()
+    archive.write_bytes(original)
+    subprocess.run(command, cwd=tmp_path, env=env, check=True)
+    assert (tmp_path / "apps/web/dist/client-source.sha256").read_text() == "stamp"
+
+
 def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     ci = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]
     reusable = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_bytes(), Loader=yaml.BaseLoader)
     assert ci["checks"]["outputs"]["artifact_attempt"] == "${{ github.run_attempt }}"
     source = "${{ needs.checks.outputs.artifact_attempt }}"
     for job in ("unit", "pr-unit", "browser"):
-        assert ci[job]["with"]["artifact_attempt"] == source
+        expected = source if job == "browser" else (
+            "${{ needs.fast-static.outputs.web_attempt || needs.checks.outputs.artifact_attempt }}")
+        assert ci[job]["with"]["artifact_attempt"] == expected
         assert ci[job]["with"]["shard_plan"] == "${{ needs.checks.outputs.shard_plan }}"
     assert ci["checks"]["outputs"]["shard_plan"] == "${{ steps.shard-plan.outputs.encoded }}"
     assert "browser-bundle" not in ci
@@ -388,7 +447,17 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     build = next(step for step in steps if step.get("name") == "Build web inputs on the shard")
     needs_web = ("inputs.suite == 'browser' || steps.shard-features.outputs.needs_web_build == 'true' "
                  "|| steps.shard-features.outputs.web_scan_version != '2'")
-    assert build["if"] == f"({local_web}) && ({needs_web})"
+    assert build["if"] == "env.SHARD_LOCAL_WEB == 'true' && inputs.suite == 'browser'"
+    download = next(step for step in steps if step.get("name") == "Download PR web inputs")
+    verify = next(step for step in steps if step.get("name") == "Verify and extract PR web inputs")
+    assert download["if"] == verify["if"] == (
+        "env.SHARD_LOCAL_WEB == 'true' && inputs.suite == 'unit' "
+        "&& (steps.shard-features.outputs.needs_web_build == 'true' || steps.shard-features.outputs.web_scan_version != '2')")
+    assert download["uses"] == "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
+    assert download["with"] == {"name": "ci-pr-web-inputs-${{ inputs.artifact_attempt }}", "path": "${{ runner.temp }}/pr-web"}
+    assert verify["env"] == {"CANDIDATE_SHA": "${{ steps.event-candidate.outputs.candidate }}",
+                             "WEB_MANIFEST": "${{ inputs.web_manifest }}"}
+    assert steps.index(download) < steps.index(verify) < steps.index(shard_run)
     # Static checks, which ci-gate requires, run the generated-contract check once.
     assert 'python scripts/build_web.py --skip-contracts' in build["run"]
     assert 'python scripts/compiled_client.py stamp' in build["run"]
@@ -402,7 +471,7 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
         assert ci[job]["permissions"] == shards["permissions"]
     for job in (*ci.values(), shards):
         for step in job.get("steps", []):
-            assert not step.get("uses", "").startswith("actions/download-artifact@")
+            assert step is download or not step.get("uses", "").startswith("actions/download-artifact@")
             assert not step.get("with", {}).get("name", "").startswith("ci-dependencies-")
     steps = ci["ci-gate"]["steps"]
     run_verdict = "steps.producers.outputs.run_verdict == 'true'"

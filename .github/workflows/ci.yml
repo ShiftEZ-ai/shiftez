@@ -327,7 +327,7 @@ jobs:
       run: printf '::notice::core-bundle-cache hit=%s\n' "${CACHE_HIT:-false}"
     - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       id: dependency-cache
-      # Default-branch PRs with Unit shards and no Browser shards build web inputs on the shards.
+      # Default-branch PRs with Unit shards and no Browser shards get web inputs from Fast static checks.
       if: *prepare_shard_inputs
       with: &dependency_cache
         path: |-
@@ -461,6 +461,9 @@ jobs:
   fast-static:
     environment: *pr_capacity
     name: Fast static checks
+    outputs:
+      web_manifest: ${{ steps.pr-web.outputs.manifest }}
+      web_attempt: ${{ steps.pr-web.outputs.attempt }}
     permissions:
       contents: read
     if: >-
@@ -518,6 +521,7 @@ jobs:
     - name: Link preinstalled Node modules
       run: ln -sfnT "$CI_NODE_MODULES" node_modules
     - name: Restore TypeScript incremental state
+      if: &typecheck_only "!(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch)"
       id: tsbuildinfo-cache
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
@@ -525,6 +529,7 @@ jobs:
         key: &tsbuildinfo_key tsbuildinfo-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/package-lock.json', 'candidate/apps/web/tsconfig.json') }}-${{ github.sha }}
         restore-keys: tsbuildinfo-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/package-lock.json', 'candidate/apps/web/tsconfig.json') }}-
     - name: Report TypeScript incremental cache status
+      if: *typecheck_only
       env:
         CACHE_HIT: ${{ steps.tsbuildinfo-cache.outputs.cache-hit }}
       run: printf '::notice::tsbuildinfo-cache hit=%s\n' "${CACHE_HIT:-false}"
@@ -538,7 +543,33 @@ jobs:
           git show --format= --check HEAD
         fi
     - name: Typecheck
+      if: *typecheck_only
       run: node ./node_modules/typescript/bin/tsc --noEmit -p apps/web/tsconfig.json --incremental --tsBuildInfoFile "$RUNNER_TEMP/tsbuildinfo/web.tsbuildinfo"
+    # The build runs the pinned tsc with emit. Generated contracts are checked separately below.
+    - name: Typecheck and build PR web inputs
+      if: &pr_web github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch
+      run: |
+        python scripts/build_web.py --skip-contracts
+        python scripts/compiled_client.py stamp
+    - name: Package PR web inputs
+      id: pr-web
+      if: *pr_web
+      env:
+        CANDIDATE_SHA: ${{ github.sha }}
+      run: |
+        test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+        test -s apps/web/dist/client-source.sha256
+        tar -C apps/web/dist -cf "$RUNNER_TEMP/web.tar" .
+        digest=$(sha256sum "$RUNNER_TEMP/web.tar")
+        echo "manifest=$CANDIDATE_SHA:${digest%% *}" >> "$GITHUB_OUTPUT"
+        echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: *pr_web
+      with:
+        name: ci-pr-web-inputs-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/web.tar
+        if-no-files-found: error
+        retention-days: 1
     - name: Save TypeScript incremental state
       if: >-
         (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
@@ -605,7 +636,8 @@ jobs:
       plan_sha256: ${{ needs.checks.outputs.plan_sha256 }}
       shard_plan: ${{ needs.checks.outputs.shard_plan }}
       allowance_date: ${{ needs.checks.outputs.allowance_date }}
-      artifact_attempt: ${{ needs.checks.outputs.artifact_attempt }}
+      artifact_attempt: ${{ needs.fast-static.outputs.web_attempt || needs.checks.outputs.artifact_attempt }}
+      web_manifest: ${{ needs.fast-static.outputs.web_manifest }}
       replica: ${{ matrix.replica }}
       pr_unit_only: ${{ needs.checks.outputs.pr_unit_only == 'true' }}
       base_sha: ${{ needs.checks.outputs.base_sha }}
@@ -638,7 +670,8 @@ jobs:
       plan_sha256: ${{ needs.checks.outputs.plan_sha256 }}
       shard_plan: ${{ needs.checks.outputs.shard_plan }}
       allowance_date: ${{ needs.checks.outputs.allowance_date }}
-      artifact_attempt: ${{ needs.checks.outputs.artifact_attempt }}
+      artifact_attempt: ${{ needs.fast-static.outputs.web_attempt || needs.checks.outputs.artifact_attempt }}
+      web_manifest: ${{ needs.fast-static.outputs.web_manifest }}
       base_sha: ${{ needs.checks.outputs.base_sha }}
       census_base_sha: ${{ needs.checks.outputs.census_base_sha }}
       candidate_sha: ${{ needs.checks.outputs.candidate_sha }}

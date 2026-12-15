@@ -5882,7 +5882,6 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .cellbar .button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent-text);border-color:var(--accent)}
 .sheet-grid th.rel,.sheet-grid td.rel{color:var(--muted);background:var(--subtle)}
 .sheet-grid td.cell{position:relative;cursor:cell;user-select:none;white-space:nowrap;outline:none}
-.sheet-grid td.cell.mono{font-family:var(--mono);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 .sheet-grid tbody tr:has(+.sheet-group-cont)>td:first-child{border-bottom-color:transparent}
 .sheet-grid tbody tr:has(+.sheet-group-start)>td{border-bottom-color:var(--line-2)}
 .sheet-grid td.cell.sel-range{background:var(--accent-soft)}
@@ -5905,7 +5904,7 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .now-chip b{font-family:var(--font);font-weight:600;color:var(--muted);padding-left:var(--space-1-5);border-left:1px solid var(--line)}
 /* After a bulk change: Undo last change + History beside the list's count (lifted into the footer). */
 .dt-foot-extra{display:inline-flex;align-items:center;gap:var(--space-2-5)}
-.dt-foot-extra:empty{display:none}
+.dt-foot-status:empty,.dt-foot-extra:empty{display:none}
 .bulk-more{display:flex;align-items:center;gap:var(--space-2-5);padding:var(--space-2) var(--space-1)}
 .bulk-more:empty{display:none}
 .sheet-scroll{padding:calc(var(--space-1) - var(--space-px))}

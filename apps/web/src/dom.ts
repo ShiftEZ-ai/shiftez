@@ -567,7 +567,9 @@ const hosts=new WeakMap<Element,Legend>();
 export const hostLegend=<T extends Element>(root:T,key:Legend):T=>{hosts.set(root,key);return root;};
 /** The key of the view `node` is drawn in (its nearest hosting ancestor), or null outside any keyed view. */
 export const legendAt=(node:Element):Legend|null=>{for(let n:Element|null=node;n;n=n.parentElement){const k=hosts.get(n);if(k)return k;}return null;};
-export const text = (value: unknown) => value == null ? '—' : String(value);
+/** The single empty-value dash shown in tables, sheets and detail fields (em dash). */
+export const EMPTY_DASH = '—';
+export const text = (value: unknown) => value == null ? EMPTY_DASH : String(value);
 /** One collator for every list's sort and value order (numbers in text compare as numbers: "Room 2" before "Room 10"). */
 export const collator = new Intl.Collator(undefined, {numeric: true});
 /** Choices by name: the order of every list of people, the same as a collection's sort by Name. */
@@ -2095,10 +2097,11 @@ export function liftFooterStatus(content:HTMLElement){
   const own=content.querySelector<HTMLElement>('.footer-status'),lists=content.querySelectorAll('.dt');
   // A page's one list says its count in the footer only (E13), first, before the page's own status.
   const count=lists.length===1?lists[0].querySelector<HTMLElement>('.dt-count'):null;
-  // A list's count travels with what follows it there (after a bulk change: Undo last change and History).
+  // A list's count travels with what follows it there (sheet staged status, and after a bulk change: Undo last change and History).
+  const status=count?.parentElement?.querySelector<HTMLElement>(':scope>.dt-foot-status');
   const extra=count?.parentElement?.querySelector<HTMLElement>(':scope>.dt-foot-extra');
-  if(own&&count&&!own.querySelector('.dt-count'))own.prepend(count);
-  slot.replaceChildren(...(own?[own]:count?[footerStatus(count,extra)]:[]));
+  if(own&&count&&!own.querySelector('.dt-count')){own.prepend(...(status?[count,status]:[count]));if(extra)own.append(extra);}
+  slot.replaceChildren(...(own?[own]:count?[footerStatus(count,status,extra)]:[]));
   watchFooter(slot);
 }
 /* Footer overflow reviewed: the screen's status shows every item inline while it fits; as the

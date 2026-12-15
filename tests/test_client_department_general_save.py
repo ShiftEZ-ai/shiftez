@@ -107,7 +107,7 @@ def _run_department_page(client_modules, body):
     app_src = (client_modules / 'app.js').read_text(encoding='utf-8')
     dept_fn = cut(app_src, r'\n(async function departmentSettingsPage\(target, mySerial\) \{.*?\n\})\n')
     rules_fn = cut(app_src, r'\n(function ruleCataloguePanel\(saved\) \{.*?\n\})\n')
-    where_fn = cut(app_src, r'\n(function whereaboutsPanel\(saved\) \{.*?\n\})\n')
+    where_fn = cut(app_src, r'\n(function whereaboutsPanel\(saved, onDirty\) \{.*?\n\})\n')
 
     dom_url = json.dumps((client_modules / 'dom.js').as_uri())
     gen_url = json.dumps((client_modules / 'generated.js').as_uri())
@@ -135,6 +135,7 @@ const {{SAFETY_RETIREMENT_NOTICE}} = await import(RC_URL);
 const {{
   el, field, select, multi, check, tabs, button, saveBar, sectionHead,
   helpButton, attachHelp, inlineCheck, note, readFailed, weekdayOptions,
+  footerStatus, markSettingsSaved, settingsSavedAt, paintSettingsFooter,
 }} = dom;
 const {{
   BULK_SETTING_FIELDS, COVER_ALERT_LEAD_TIMES, EVENT_HORIZON_MAX_DAYS,

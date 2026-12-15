@@ -1,6 +1,6 @@
 /** Sign-in accounts: the public invitation / password-reset page, changing your own password, and the admin's
  *  invitation, one-time link and session-limit dialogs (Access & roles). Passwords only ever go to the API. */
-import {brandRow,el,field,area,check,multi,button,note,formDialog,showDialog,notify,formatDate,sectionHead,withIcon,type Choice,CAPABILITY,roleForCapability,armed,badge,bidi,plural,type Tone,download as save,syncProblem,validationSummary} from './dom.js';
+import {brandRow,collator,el,field,area,check,multi,button,note,formDialog,showDialog,notify,formatDate,sectionHead,withIcon,type Choice,CAPABILITY,roleForCapability,armed,badge,bidi,plural,type Tone,download as save,syncProblem,validationSummary} from './dom.js';
 import {documentTitle} from './brand.js';
 import {request,command,ApiError} from './api.js';
 import {dataTable} from './table_view.js';
@@ -261,4 +261,99 @@ export function sessionsPanel(department:Row,sessions:{idle_minutes:number;max_h
     :`Signed out after ${minutes(sessions.idle_minutes)} without activity${sessions.max_unlimited?'; no maximum session length.':`, and ${hours(sessions.max_hours)} after signing in at the latest.`}`;
   return el('section',{class:'panel'},sectionHead('Sign-in sessions',description,withIcon(edit,'clock')),
     sessions.idle_unlimited||sessions.max_unlimited?note(unlimitedWarning,'warning'):null);
+}
+
+export interface SignInIdentity{
+  id:string;
+  display_name?:string|null;
+  disabled?:boolean|null;
+  issuer?:string|null;
+  [key:string]:unknown;
+}
+
+export interface SignInAccount{
+  username?:string|null;
+  email?:string|null;
+  accepted_at?:string|null;
+  invite_open?:boolean|null;
+  invite_expires_at?:string|null;
+  [key:string]:unknown;
+}
+
+export interface SignInDisplay{
+  primary:string;
+  secondary?:string;
+  mono?:boolean;
+  muted?:boolean;
+}
+
+const cleanSignInText=(v:unknown)=>String(v??'').trim();
+const sameSignInText=(a:string,b:string)=>!!a&&!!b&&a.toLowerCase()===b.toLowerCase();
+
+/** Status rank for active-first ordering in Access & approvals › People & roles. */
+export function signInStatusRank(identity:Pick<SignInIdentity,'disabled'>|Row,account?:SignInAccount|null):number{
+  if(identity.disabled)return 4;
+  if(account&&!account.accepted_at){
+    if(account.invite_open)return 1;
+    if(account.invite_expires_at)return 2;
+    return 3;
+  }
+  return 0;
+}
+
+/** Copy and order sign-in identities active-first, then by display name, sign-in name and id. */
+export function orderSignInIdentities<T extends SignInIdentity>(
+  identities:readonly T[],
+  accounts:Readonly<Record<string,SignInAccount|undefined>>={},
+):T[]{
+  return [...identities].sort((a,b)=>
+    signInStatusRank(a,accounts[a.id])-signInStatusRank(b,accounts[b.id])||
+    collator.compare(cleanSignInText(a.display_name),cleanSignInText(b.display_name))||
+    collator.compare(cleanSignInText(accounts[a.id]?.username),cleanSignInText(accounts[b.id]?.username))||
+    collator.compare(cleanSignInText(a.id),cleanSignInText(b.id)));
+}
+
+/** Concise "Signs in with" parts without repeating the adjacent Person name or an identical email. */
+export function signInDisplay(identity:Pick<SignInIdentity,'display_name'|'issuer'>|Row,account?:SignInAccount|null):SignInDisplay{
+  const shown=cleanSignInText(identity.display_name);
+  if(account){
+    const parts:string[]=[];
+    for(const raw of [account.username,account.email]){
+      const value=cleanSignInText(raw);
+      if(!value||sameSignInText(value,shown)||parts.some(p=>sameSignInText(p,value)))continue;
+      parts.push(value);
+    }
+    if(!parts.length)return {primary:'Sign-in name',muted:true};
+    return {primary:parts[0],...(parts[1]?{secondary:parts[1]}:{}),mono:true};
+  }
+  const issuer=cleanSignInText(identity.issuer);
+  if(!issuer||sameSignInText(issuer,shown))return {primary:'—',mono:true,muted:true};
+  return {primary:issuer,mono:true,muted:true};
+}
+
+/** Searchable/sortable sign-in text (keeps both username and email searchable without duplicates). */
+export function signInDetailsText(identity:Pick<SignInIdentity,'issuer'>|Row,account?:SignInAccount|null):string{
+  if(account){
+    const parts:string[]=[];
+    for(const raw of [account.username,account.email]){
+      const value=cleanSignInText(raw);
+      if(value&&!parts.some(p=>sameSignInText(p,value)))parts.push(value);
+    }
+    if(parts.length)return parts.join(' ');
+  }
+  return cleanSignInText(identity.issuer);
+}
+
+/** Accessible row label and Person-column search text without duplicating an identical username. */
+export function signInPersonText(identity:Pick<SignInIdentity,'display_name'>|Row,account?:SignInAccount|null):string{
+  const display=cleanSignInText(identity.display_name),user=cleanSignInText(account?.username);
+  return user&&!sameSignInText(display,user)?(display?`${display} ${user}`:user):display;
+}
+
+/** Render the concise "Signs in with" cell without repeating adjacent identity fields. */
+export function signInCell(identity:Pick<SignInIdentity,'display_name'|'issuer'>|Row,account?:SignInAccount|null):HTMLElement{
+  const d=signInDisplay(identity,account);
+  if(d.secondary)return el('span',{},el('span',{class:'mono'},d.primary),el('small',{class:'muted'},' · '+d.secondary));
+  if(d.muted)return el('small',{class:d.mono?'mono muted':'muted'},d.primary);
+  return el('span',{class:'mono'},d.primary);
 }

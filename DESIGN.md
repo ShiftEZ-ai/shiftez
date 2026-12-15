@@ -675,7 +675,7 @@ and a desktop window narrowed below it gets the same rule at once.
   `ConditionField.parent`). Only the value gives way (its dates first, then its name with "…"); rows wrap only when the
   builder is narrower than 440px. The ⋯ in a fixed right column opens a small menu inside the builder (`rowMenu`:
   Duplicate, Turn into group, Remove; a group's: Duplicate, Remove group), as does the **+ Add filter rule** menu (Add filter
-  rule / Add filter group); **Delete filter** (same-button confirm) clears every rule. Labels "Filter on", "Part",
+  rule / Add filter group); **Delete filter** clears every rule. Labels "Filter on", "Part",
   "Operator", "Joiner" stay visually hidden for assistive technology.
   - **Operators** come from the contract per field type (`CONDITION_OPERATORS`), in words ("Is within" with the hint "a
     moving range", kept because a saved filter that shifts with today would otherwise be mistaken for fixed dates), then a divider and **Is empty / Is not empty** on every type; choosing either replaces the value

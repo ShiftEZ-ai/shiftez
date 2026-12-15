@@ -1,8 +1,9 @@
 import type {WorkspaceData} from './types.js';
 import type {Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput} from './generated.js';
-import {WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS} from './generated.js';
+import {AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS} from './generated.js';
+import {CONFIG_KINDS} from './config_kinds.js';
 import {plainFindings,refusalText} from './findings.js';
-import {plural} from './dom.js';
+import {plural,pluralWord} from './dom.js';
 import {track,setRetryAfresh,readTimeout,timedOutWords} from './loading.js';
 import {recordError,recordRequest,clearFeedbackContext} from './feedback_context.js';
 
@@ -320,8 +321,8 @@ const CONFIRM_DELAYS=[1,2,4,8,15,30].map(s=>s*1000);  // then every 30 s
 // client; if that budget becomes configurable per deployment, serve it (e.g. on /api/me) and read it here.
 export const COMMAND_TIMEOUT_MS=150_000,REPLAY_TIMEOUT_MS=20_000,CONFIRM_WINDOW_MS=180_000;
 export const UNCONFIRMED_MESSAGE='Couldn’t confirm whether it saved. Check the rota before trying again.';
-/** The unconfirmed save's words name the record only when it is one: a command on a rota says "the rota" (as Undo's
- *  STALE_UNDO does, always a rota), any other "it" (Design Lead, D-061's rule). */
+/** The unconfirmed save's words name the record only when it is one: a command on a rota says "the rota" (just as
+ *  staleUndoWords names the rota only for a rota command), any other "it" (Design Lead, D-061's rule). */
 export const unconfirmedWords=(kind:string)=>/^(shift|workspace|draft|issues|publication|series)\./.test(kind)?UNCONFIRMED_MESSAGE
   :'Couldn’t confirm whether it saved. Check it before trying again.';
 let confirming=0;
@@ -761,9 +762,66 @@ export const redoable=(done:Undone):Row|null=>{const w=done.length===1&&done[0].
 /** Re-applies the rota's undone edit. The server refuses a stale one (the rota changed since) and re-checks the rest; the
  *  page patches the reply as it does an Undo's, and its "Redone." message offers Undo again. */
 export async function redoDraft(w:{id:string;revision:number}):Promise<Undone>{
-  const done=[{kind:'workspace.redo',result:await command('workspace.redo',{reason:'Redo'},w.id,w.revision).catch(e=>{throw undoRefused(e);})}];
+  const done=[{kind:'workspace.redo',result:await command('workspace.redo',{reason:'Redo'},w.id,w.revision).catch(e=>{throw undoRefused(e,'workspace.redo');})}];
   await applyUndone(done);return done;}
 export const STALE_UNDO='Already undone, or the rota changed since. Nothing was undone.';
+export type UndoTarget=string|{kind?:string;payload?:Record<string,unknown>}|null|undefined;
+const ROTA_UNDO=/^(shift|workspace|draft|issues|publication|series|generation)\./;
+const AUDIT_CATALOGUE=AUDIT_ACTION_CATALOGUE as Record<string,{noun:string;plural:string}>;
+const catalogueUndoSubject=(catalogue:unknown,many=false):string|null=>{
+  if(typeof catalogue!=='string'||!catalogue)return null;
+  const singular=CONFIG_KINDS[catalogue]?.singular;
+  if(!singular)return null;
+  if(singular==='opening hours')return 'these opening hours';
+  if(!many)return `this ${singular}`;
+  return `these ${singular==='person'?'people':pluralWord(singular)}`;
+};
+const auditEntryFor=(kind:string):{noun:string;plural:string}|undefined=>{
+  if(AUDIT_CATALOGUE[kind])return AUDIT_CATALOGUE[kind];
+  const parts=kind.split('.');
+  for(const prefix of parts.length>2?[`${parts[0]}.${parts[1]}.`,`${parts[0]}.`]:[`${parts[0]}.`]){
+    for(const [k,v] of Object.entries(AUDIT_CATALOGUE))if(k.startsWith(prefix))return v;
+  }
+  return undefined;
+};
+function staleUndoSubject(target?:UndoTarget,many=false):string{
+  const kind=typeof target==='string'?target:target?.kind||'';
+  const payload=typeof target==='object'&&target?target.payload:undefined;
+  if(!kind)return many?'these records':'this record';
+  if(kind==='bulk.apply'){
+    const items=Array.isArray(payload?.items)?payload.items as {kind?:string;item_kind?:string;payload?:Record<string,unknown>}[] : [];
+    const fallback=typeof payload?.item_kind==='string'?payload.item_kind:'';
+    if(!items.length)return fallback?staleUndoSubject({kind:fallback},true):'these records';
+    const parts=items.map(item=>({kind:item?.item_kind||item?.kind||fallback,payload:item?.payload}));
+    if(parts.every(p=>ROTA_UNDO.test(p.kind)))return 'the rota';
+    if(parts.length===1)return staleUndoSubject(parts[0],false);
+    const subjects=new Set(parts.map(p=>staleUndoSubject(p,true)));
+    return subjects.size===1?[...subjects][0]:'these records';
+  }
+  if(ROTA_UNDO.test(kind))return 'the rota';
+  const listMany=many||Array.isArray(payload?.items)&&payload.items.length>1;
+  if(kind.startsWith('catalogue.'))return catalogueUndoSubject(payload?.catalogue,listMany)||(listMany?'these records':'this record');
+  if(kind.startsWith('department_content.'))return catalogueUndoSubject('department_content',listMany)!;
+  if(kind.startsWith('person.'))return catalogueUndoSubject('people',listMany)!;
+  if(kind.startsWith('planning_group.'))return catalogueUndoSubject('scheduling_groups',listMany)!;
+  if(kind.startsWith('grant.'))return catalogueUndoSubject('capabilities',listMany)!;
+  if(kind.startsWith('calendar.protection.'))return 'this protected time';
+  if(kind.startsWith('notification.policy.')||kind.startsWith('notification.preferences.'))return 'these notification settings';
+  if(kind==='notification.unack'||kind==='notification.ack_all')return 'these notifications';
+  if(kind==='absence_report.settings')return 'these absence report settings';
+  if(kind.startsWith('branding.'))return `the ${CONFIG_KINDS.branding.label.toLowerCase()}`;
+  if(kind.startsWith('rule.catalogue.'))return 'these rules';
+  const isMany=listMany||kind.startsWith('request.')&&!!payload?.batch_id;
+  const entry=auditEntryFor(kind);
+  if(!entry)return isMany?'these records':'this record';
+  if(entry.noun.endsWith(' setting'))return `these ${entry.plural}`;
+  return isMany&&entry.plural!==entry.noun?`these ${entry.plural}`:`this ${entry.noun}`;
+}
+/** D-061: a stale Undo refusal names the affected record kind from shared terms, never "the rota" for other records. */
+export const staleUndoWords=(target?:UndoTarget)=>{
+  const subject=staleUndoSubject(target);
+  return subject==='the rota'?STALE_UNDO:`Already undone, or ${subject} changed since. Nothing was undone.`;
+};
 export type UndoEdit={id:string;revision:number;own:boolean;author:string|null;label:string;at:string};
 /** The toolbar's Undo follows this tab's queued edits. A confirmation always stays bound to the edit it named. */
 export function undoLatestDraft(id:string,edit:UndoEdit):Promise<{edit:UndoEdit;done:Undone}>{
@@ -776,7 +834,7 @@ export function undoLatestDraft(id:string,edit:UndoEdit):Promise<{edit:UndoEdit;
       target=latest.undo_edit;
     }
     const kind='workspace.undo',result=await writeDraft(writes,id,kind,{reason:'Undo',undo_of:target.id},id,target.revision)
-      .catch(error=>{throw undoRefused(error);});
+      .catch(error=>{throw undoRefused(error,kind);});
     return {edit:target,done:[{kind,result}]};
   });
 }
@@ -784,8 +842,8 @@ export function undoLatestDraft(id:string,edit:UndoEdit):Promise<{edit:UndoEdit;
 const isUndo=(kind:string,payload:Record<string,unknown>)=>undoing||kind==='workspace.undo'||kind==='workspace.redo'||/^(Undo|Redo)\b/.test(String(payload.reason||''));
 /** G-04: an Undo or Redo the server refused because the record moved on (STALE_*) is one plain outcome: nothing was undone. */
 //  One the server marks recoverable (a check ran at the same moment; nothing was applied) can simply be tried again.
-export const undoRefused=(e:unknown)=>!(e instanceof ApiError&&e.code.startsWith('STALE_'))?e:(e.details as {recoverable?:boolean}|undefined)?.recoverable
-  ?Object.assign(new Error('Not undone: the rota was being checked at the same moment. Nothing changed.'),{cause:e,retry:true}):Object.assign(new Error(STALE_UNDO),{cause:e});
+export const undoRefused=(e:unknown,target?:UndoTarget)=>!(e instanceof ApiError&&e.code.startsWith('STALE_'))?e:(e.details as {recoverable?:boolean}|undefined)?.recoverable
+  ?Object.assign(new Error('Not undone: the rota was being checked at the same moment. Nothing changed.'),{cause:e,retry:true}):Object.assign(new Error(staleUndoWords(target)),{cause:e});
 /** RUL-03: replies to a retire or restore that still waits for other approvers (nothing changed yet). */
 export const awaitingApproval=(replies:any[]):any[]=>replies.filter(r=>r?.approval&&!r.approval.complete&&r.record?.id);
 /** Withdraws the approvals those replies recorded: the whole Undo of a change that never applied. */
@@ -808,12 +866,13 @@ export function takeUndo():{said:string;done?:string;run:()=>Promise<Undone>}|nu
     // with the original edit ID. The server refuses if another edit is now next to undo.
     const sameEdit=first?.kind==='workspace.undo'&&first.edit!=null&&!!first.target_id&&contents.get(first.target_id)===first.edit;
     if(sameEdit&&known!==undefined)steps[0]={...first,expected_revision:known};
-    else if(known!==undefined&&first.expected_revision!=null&&known!==first.expected_revision)throw new Error(STALE_UNDO);
+    else if(known!==undefined&&first.expected_revision!=null&&known!==first.expected_revision)throw new Error(staleUndoWords(first));
     // The latest change is undone first, each change's steps in their order (an activation: retire, then restore).
     // Later steps may touch a record an earlier step just changed: carry its new revision forward.
     // A reply that kept records changed since (removed 0, kept 1) did not put the previous values back: say so.
-    const seen=new Map<string,number>(),done:Undone=[];let kept='';undoing=true;
+    const seen=new Map<string,number>(),done:Undone=[];let kept='',active:Step|undefined;undoing=true;
     try{for(const c of steps){
+      active=c;
       requireSession(generation);
       const r:any=await command(c.kind,c.payload,c.target_id??undefined,(c.target_id&&seen.get(c.target_id))||c.expected_revision||undefined);done.push({kind:c.kind,result:r});
       if(c.kind==='bulk.apply'&&c.payload?.undo_of){
@@ -823,7 +882,7 @@ export function takeUndo():{said:string;done?:string;run:()=>Promise<Undone>}|nu
       if(awaitingApproval([r]).length)break;
       if(Number(r?.kept)>0)kept=`${Number(r.removed??r.reverted??0)} undone; ${r.kept} changed since and kept.`;
       for(const row of [r?.record,r?.workspace,r?.department,r?.view,...(r?.records||[])])if(row?.id)seen.set(row.id,row.revision);}}
-    catch(e){if(sessionChanged(e))throw e;const why=undoRefused(e) as Error;throw done.length?new Error(`${done.length} of ${steps.length} undone. Stopped: ${why.message}`):why;}
+    catch(e){if(sessionChanged(e))throw e;const why=undoRefused(e,active) as Error;throw done.length?new Error(`${done.length} of ${steps.length} undone. Stopped: ${why.message}`):why;}
     // The page shows what was undone before Undo reports done, so nobody acts on a page that is about to change.
     finally{if(generation===sessionGeneration){undoing=false;if(done.length)await applyUndone(done);}}
     if(kept&&generation===sessionGeneration)throw new Error(`Not everything was undone: ${kept}`);

@@ -18,7 +18,8 @@ import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 type Spec={label:string;kind:'date'|'multi'|'scalar';how:readonly string[];required:boolean;nullable:boolean;schema:any};
 type Entry={label:string;catalogue:string|null;fields:Record<string,Spec>;columns:Record<string,{label:string;read_only:boolean}>;
   related_columns:Record<string,{label:string;collection:string;field:string;read_only:boolean}>;
-  actions:Record<string,{kind:string;destructive:boolean;governed:boolean;roles:readonly string[]}>;parent_of:Record<string,string>};
+  actions:Record<string,{kind:string;destructive:boolean;governed:boolean;roles:readonly string[]}>;parent_of:Record<string,string>;
+  status?:{options:{value:string;label:string}[];defaults:string[]}};
 const REGISTRY=BULK_COLLECTIONS as unknown as Record<string,Entry>;
 
 /** A column of the Sheet: a field of the record type (editable when the registry marks it bulk) or a related record's
@@ -69,7 +70,9 @@ export function sheetFields(collection:string,rows:SheetRow[]=[]):SheetField[]{
     .filter(([k])=>k!=='id'&&k!=='revision').map(([key,c])=>fieldOf(collection,key,c.label,e.fields[key],rows.map(r=>r[key]),editable));
   const related=Object.entries(e.related_columns).map(([key,c]):SheetField=>({key,label:c.label,related:true,editable:false,
     kind:/_ids$|^tags$/.test(c.field)?'multi':'text'}));
-  return [...own,...related];
+  const status:SheetField[]=collection==='eligibilities'&&e.status?.options?.length
+    ?[{key:'status',label:'Status',kind:'select',editable:false,choices:e.status.options.map(o=>({value:o.value,label:o.label}))}]:[];
+  return [...own,...related,...status];
 }
 
 /** One field of a type as the Sheet reads, types and pastes it (`values`: the column's values, for its choices). */
@@ -198,13 +201,19 @@ const SHEET_KEYS='Arrows move · Shift or Select range extends · Enter or F2 ed
  * (marked cell, struck "was" value, "changed, not saved" for screen readers) until Preview; Discard is a same-button
  * confirm.
  */
-export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refresh:()=>void;columns?:string[]}):HTMLElement{
+export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refresh:()=>void;columns?:string[];group?:string;sort?:[string,'asc'|'desc']|null}):HTMLElement{
   openEdit?.();openEdit=null;
   const rows=o.rows as SheetRow[],fields=sheetFields(o.collection,rows),entry=REGISTRY[o.collection];
   // Without the list's own column choice: the type's fields and the related records' names (the clinic of a permission).
-  const shown=(o.columns||fields.filter(f=>!f.related||/\.(name|display_name)$/.test(f.key)).map(f=>f.key)).map(k=>fields.find(f=>f.key===k)).filter((f):f is SheetField=>!!f&&f.key!==titleKey());
+  const titleCol=titleKey();
+  const shown=(o.columns||fields.filter(f=>!f.related&&f.key!=='status'||/\.(name|display_name)$/.test(f.key)).map(f=>f.key)).map(k=>fields.find(f=>f.key===k)).filter((f):f is SheetField=>!!f&&f.key!==titleCol);
   function titleKey(){return rows.some(r=>r['person.display_name']!=null)?'person.display_name':fields.some(f=>f.key==='display_name')?'display_name':'name';}
   const cols:(SheetField|null)[]=[null,...shown];   // column 0 is the record, never edited
+  // On clinic permissions ordered by person, visually group consecutive rows for the same person while keeping full sr-only names.
+  const groupPeople=o.collection==='eligibilities'&&titleCol==='person.display_name'&&(o.group==='person.display_name'||!o.group&&(o.sort===undefined||o.sort?.[0]==='person.display_name'));
+  const personKey=(row:SheetRow)=>`${row.person_id??''}\0${titleOf(row)}`;
+  const isRepeat=(r:number)=>groupPeople&&r>0&&personKey(rows[r])===personKey(rows[r-1]);
+  const isGroupStart=(r:number)=>groupPeople&&r>0&&personKey(rows[r])!==personKey(rows[r-1]);
   const staged=stagedOf(o.collection),canEdit=roleOk(editAction(o.collection)?.roles);
   // Cells staged after an Apply of their record continue from the record as read now (its new revision).
   for(const r of rows){const s=staged.get(r.id);if(s?.rebase){s.row=r;s.rebase=false;}}
@@ -227,7 +236,8 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
     const head=el('tr',{role:'row'},...cols.map((f,i)=>el('th',{scope:'col',role:'columnheader','aria-colindex':String(i+1),class:f?.related?'rel':''},f?f.label:fields.find(x=>x.key===titleKey())?.label||'Record')));
     cells=[];
     const body=el('tbody',{},...list.map((row,r)=>{const tds=cols.map((f,c)=>cell(row,f,r,c));cells.push(tds);
-      return el('tr',{role:'row','aria-rowindex':String(r+2),'data-row':row.id,class:staged.has(row.id)?'row-staged':''},...tds);}));
+      const cls=[staged.has(row.id)?'row-staged':'',isGroupStart(r)?'sheet-group-start':'',isRepeat(r)?'sheet-group-cont':''].filter(Boolean).join(' ');
+      return el('tr',{role:'row','aria-rowindex':String(r+2),'data-row':row.id,class:cls},...tds);}));
     const grid=el('table',{class:'dt-table sheet-grid',role:'grid','aria-label':`${entry?.label||'Records'} sheet`,'aria-multiselectable':'true',
       'aria-rowcount':String(rows.length+1),'aria-colcount':String(cols.length),...(canEdit?{}:{'aria-readonly':'true'})},el('thead',{},head),body);
     events(grid);
@@ -242,12 +252,14 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
   }
   const footer=el('span',{class:'dt-count muted'});
   function cell(row:SheetRow,f:SheetField|null,r:number,c:number){
-    const td=el('td',{role:'gridcell',tabindex:'-1','aria-colindex':String(c+1),class:'cell'+(f?.related?' rel':'')+(f&&/date|number/.test(f.kind)?' mono':'')}) as HTMLTableCellElement;
-    td.dataset.r=String(r);td.dataset.c=String(c);fill(td,row,f);return td;
+    const tone=f?f.kind==='date'||f.kind==='datetime'?' tabular':f.kind==='number'?' mono':'':'';
+    const td=el('td',{role:'gridcell',tabindex:'-1','aria-colindex':String(c+1),class:'cell'+(f?.related?' rel':'')+tone}) as HTMLTableCellElement;
+    td.dataset.r=String(r);td.dataset.c=String(c);fill(td,row,f,r);return td;
   }
-  function fill(td:HTMLTableCellElement,row:SheetRow,f:SheetField|null){
-    td.classList.remove('is-staged','is-changed');
-    if(!f){td.replaceChildren(el('strong',{},titleOf(row)));return;}
+  function fill(td:HTMLTableCellElement,row:SheetRow,f:SheetField|null,r:number){
+    td.classList.remove('is-staged','is-changed','cell-repeat');
+    if(!f){const repeat=isRepeat(r);td.classList.toggle('cell-repeat',repeat);
+      td.replaceChildren(repeat?el('span',{class:'sr-only'},titleOf(row)):el('strong',{},titleOf(row)));return;}
     if(!canEdit||!f.editable)td.setAttribute('aria-readonly','true');
     const s=staged.get(row.id)?.cells;
     if(s?.has(f.key)){td.classList.add('is-staged');
@@ -255,7 +267,7 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
     const done=changedCells.has(`${o.collection}|${row.id}|${f.key}`);if(done)td.classList.add('is-changed');
     td.replaceChildren(shownValue(f,row[f.key]),...(done?[el('span',{class:'sr-only'},', changed')]:[]));
   }
-  const repaint=()=>{cells.forEach((tds,r)=>{tds.forEach((td,c)=>fill(td,rows[r],cols[c]));tds[0].parentElement!.classList.toggle('row-staged',staged.has(rows[r].id));});paint(false);paintStage();};
+  const repaint=()=>{cells.forEach((tds,r)=>{tds.forEach((td,c)=>fill(td,rows[r],cols[c],r));tds[0].parentElement!.classList.toggle('row-staged',staged.has(rows[r].id));});paint(false);paintStage();};
   const range=()=>({r0:Math.min(cur.r,anchor.r),r1:Math.max(cur.r,anchor.r),c0:Math.min(cur.c,anchor.c),c1:Math.max(cur.c,anchor.c)});
   function paint(focus=true){
     if(!cells.length)return;
@@ -452,7 +464,7 @@ function watchWidth(root:HTMLElement,fit:()=>void){
   if(!widthWatched){widthWatched=true;phoneQuery.addEventListener('change',()=>{for(const [r,f] of sheets)if(r.isConnected)f();else sheets.delete(r);});}
 }
 
-useSheetLayout(o=>sheetGrid({collection:o.collection,table:o.table,rows:o.rows,refresh:o.refresh,columns:(o as {columns?:string[]}).columns}));
+useSheetLayout(o=>sheetGrid({collection:o.collection,table:o.table,rows:o.rows,refresh:o.refresh,columns:(o as {columns?:string[]}).columns,group:o.group,sort:o.sort}));
 
 // ---- System › Bulk editor ----
 async function sheetRows(collection:string,as_of:string,offset=0,limit=5000){
@@ -506,19 +518,51 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
     const key=editorType,e=REGISTRY[key],fields=sheetFields(key,rows),noun=nounOf(key);
     const changes=!!rows.length&&roleOk(editAction(key)?.roles)&&fields.some(f=>f.editable);
     const definitions=(TABLE_CONDITION_DEFINITIONS as unknown as Record<string,Record<string,{value_kind:string;operand_field?:string}>>)[key]||{};
-    const columns:Column<SheetRow>[]=fields.map(f=>{const d=definitions[f.key],kind=!f.related&&d&&['date','text','number'].includes(d.value_kind)?d.value_kind as 'date'|'text'|'number':null;
+    const isPermissions=key==='eligibilities'&&!!e.status?.options?.length;
+    const statusOptions=isPermissions?e.status!.options:[],statusLabels=statusOptions.map(o=>o.label);
+    const statusWord=(v:unknown)=>{const raw=typeof v==='string'?v:'';return statusOptions.find(o=>o.value===raw)?.label||raw;};
+    const activeDay=asOf||departmentToday();
+    const statusValue=(r:SheetRow)=>{
+      if(typeof r.status==='string'&&r.status)return r.status;
+      const start=typeof r.starts_on==='string'?r.starts_on.slice(0,10):'',end=typeof r.ends_on==='string'?r.ends_on.slice(0,10):'';
+      if(start&&start>activeDay)return 'future';
+      if(end&&end<=activeDay)return 'ended';
+      return 'current';
+    };
+    const statusOf=(r:SheetRow)=>statusWord(statusValue(r));
+    const defaultStatuses=isPermissions?(e.status!.defaults||[]).map(statusWord).filter(Boolean):[];
+    const columns:Column<SheetRow>[]=fields.map(f=>{
+      if(isPermissions&&f.key==='status'){
+        return {key:'status',label:'Status',options:statusLabels,ordered:statusLabels,text:statusOf,facet:statusOf,
+          cell:r=>statusOf(r)||'—',sort:r=>{const i=statusLabels.indexOf(statusOf(r));return i<0?statusLabels.length:i;}};
+      }
+      const d=definitions[f.key],kind=!f.related&&d&&['date','text','number'].includes(d.value_kind)?d.value_kind as 'date'|'text'|'number':null;
       const related=e.related_columns[f.key],id=related?related.field===d?.operand_field?f.key:e.parent_of[related.collection]:f.key;
       return {key:f.key,label:f.label,cell:r=>shownValue(f,r[f.key]),text:r=>shownValue(f,r[f.key]),
+        ...(f.kind==='date'||f.kind==='datetime'?{class:'tabular'}:{}),
         ...(kind?{filter:{kind,value:(r:SheetRow)=>r[f.key]}}:{}),
         ...(f.kind==='select'||f.kind==='multi'||f.kind==='toggle'||f.related?{facet:(r:SheetRow)=>{const v=r[f.key];return isBlank(v)?[]:Array.isArray(v)?v.map(x=>shownValue({...f,kind:'text'},x)):shownValue(f,v);}}:{}),
         ...(d?.operand_field&&id?{ids:(r:SheetRow)=>isBlank(r[id])?[]:Array.isArray(r[id])?(r[id] as unknown[]).map(String):String(r[id])}:{}),
         ...(f.kind==='date'||f.kind==='number'?{sort:(r:SheetRow)=>r[f.key] as string|number??''}:{})};});
-    const shownByDefault=new Set([...fields.filter(f=>!f.related).map(f=>f.key),'person.display_name','service.name']);
+    const shownByDefault=new Set([...fields.filter(f=>!f.related&&f.key!=='status').map(f=>f.key),'person.display_name','service.name']);
+    // Current permissions first within each person (then upcoming, then ended when shown), without mutating caller rows.
+    const statusRank=(r:SheetRow)=>{const i=statusLabels.indexOf(statusOf(r));return i<0?statusLabels.length:i;};
+    const tableRows=isPermissions?[...rows].map(r=>typeof r.status==='string'&&r.status?r:{...r,status:statusValue(r)})
+      .sort((a,b)=>statusRank(a)-statusRank(b)||String(a['service.name']||'').localeCompare(String(b['service.name']||''))||String(a.starts_on||'').localeCompare(String(b.starts_on||''))):rows;
+    const views=isPermissions?()=>[
+      {label:'Current & upcoming',filters:{status:defaultStatuses},empty:['No current clinic permissions','Ended clinic permissions are hidden in this view.'] as [string,string]},
+      {label:statusWord('current'),filters:{status:[statusWord('current')]},empty:['No current clinic permissions',''] as [string,string]},
+      {label:statusWord('ended'),filters:{status:[statusWord('ended')]},empty:['No ended clinic permissions',''] as [string,string]},
+      {label:'All permissions',filters:{status:[]}},
+    ]:undefined;
     // The sheet holds up to 5,000 rows of a type: past that it says so (filter or choose a day to narrow).
     const capped=total>rows.length?note(`Showing the first ${rows.length.toLocaleString('en')} of ${total.toLocaleString('en')} ${noun[1]}. Filter or choose an As of day to narrow; Paste from Excel matches only these.`,'warning'):null;
-    host.replaceChildren(...(capped?[capped]:[]),dataTable<SheetRow>({id:'bulk-editor-'+key,collection:key,noun,rows,rowId:r=>r.id,columns,
+    host.replaceChildren(...(capped?[capped]:[]),dataTable<SheetRow>({id:'bulk-editor-'+key,collection:key,noun,rows:tableRows,rowId:r=>r.id,columns,
       rowLabel:titleOf,searchLabel:'Search rows',searchPlaceholder:'Search rows',
-      defaults:{layout:'sheet',sort:[fields.some(f=>f.key==='person.display_name')?'person.display_name':fields.some(f=>f.key==='display_name')?'display_name':'name','asc'],hidden:fields.filter(f=>!shownByDefault.has(f.key)).map(f=>f.key)},
+      ...(views?{views}:{}),
+      defaults:{layout:'sheet',sort:[fields.some(f=>f.key==='person.display_name')?'person.display_name':fields.some(f=>f.key==='display_name')?'display_name':'name','asc'],
+        hidden:fields.filter(f=>!shownByDefault.has(f.key)).map(f=>f.key),
+        ...(defaultStatuses.length?{filters:{status:defaultStatuses}}:{})},
       asOf:day=>{asOf=day;void load();return true;},afterChange:load,
       controls:[typeButton()],
       // Structured columns (who / where, rule lines, details) are neither typed nor pasted: their own editors change them.

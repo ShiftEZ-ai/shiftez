@@ -11,6 +11,35 @@ from packages.domain.cp_sat import generate, _prepare
 from packages.domain.solver_control import SolverControl
 from packages.domain.solver_diagnostics import explain_conflict
 from packages.domain.solver_provenance import policy_name
+from .unit_seed import (
+    PgTemplatePool,
+    _attach_cookies,
+    _snapshot_cookies,
+    fast_shift,
+    fast_workspace,
+    restore_scenario,
+)
+
+
+def _preauth_roles(harness):
+    for role in ('admin', 'coordinator', 'approver'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _named_solver_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def pg(_named_solver_pg_pool):
+    with _named_solver_pg_pool.test_harness() as harness:
+        yield harness
 
 
 def policy(kind, line, *, ident='rules', slot=None, **rule):
@@ -136,7 +165,7 @@ def test_catalogue_compiler_preserves_line_ids_indexes_slots_and_quota_windows(p
     from tests.test_rule_lines import line, rule
     typ = pg.configure('assignment_types', {'name': 'Synthetic line provenance', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 0}]}})['record']['id']
-    workspace = pg.shift(pg.workspace(), typ=typ, people=[])['workspace']
+    workspace = fast_shift(pg, fast_workspace(pg), typ=typ, people=[])['workspace']
     data = pg.snapshot(workspace)
     minimum, maximum = line(numbers={'min': {'value': 2}}), line(numbers={'max': {'value': 0}},
         settings={'block_quota': {'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}})
@@ -162,7 +191,8 @@ def test_strict_unknown_never_claims_that_rules_clash(pg, monkeypatch):
         control.last_solve_deterministic_time = 0
         return cp_model.UNKNOWN
     monkeypatch.setattr(SolverControl, 'solve', unknown)
-    result = generate(shortfall(pg), 3, deterministic=True)
+    data = restore_scenario(pg, ('shortfall', False), lambda target: shortfall(target))
+    result = generate(data, 3, deterministic=True)
     assert result['status'] == 'needs_more_time' and result['weighted_status'] == 'UNKNOWN'
     assert not result.get('conflict')
 
@@ -230,10 +260,15 @@ def test_worker_and_api_retain_strict_proof_beside_a_diagnostic_proposal(pg, mon
     from packages.domain import cp_sat
     from tests.test_solver_diagnostic_continuation import shortfall
 
+    data = restore_scenario(pg, ('shortfall', True), lambda target: shortfall(target, quota=True))
+    cookies = {role: _snapshot_cookies(client) for role, client in pg.clients.items()}
+    for client in list(pg.clients.values()):
+        client.close()
+    pg.clients.clear()
     pg.app.state.engine.dispose()
     pg.settings = replace(pg.settings, generation_engine='cp_sat')
     pg.app = create_app(pg.settings)
-    data = shortfall(pg, quota=True)
+    _attach_cookies(pg, cookies)
     workspace = pg.detail(data['workspace']['id'])['workspace']
     job_id = pg.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation',
                         'generation_options': {'on_conflict': 'continue_flagged'}},

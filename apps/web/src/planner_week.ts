@@ -105,6 +105,8 @@ export interface WeekHooks {
   personOnly?:boolean;
   /** Turns My duties off (readers who may see everyone's duties); the empty view's Show everyone. */
   onShowEveryone?:()=>void;
+  /** Phone published Schedule hides desktop planning issue badges while retaining vacancy marks and the footer status pill. */
+  hidePlanningBadges?:boolean;
   /** The reader's next duty (label and where it opens): an empty view of your own duties offers it (L18). */
   nextDuty?:()=>Promise<{label:string;go:()=>void}|null>;
   /** Places filled / needed per day and group (planners). Staff's own duties are partial data: no tallies (S-19). */
@@ -530,7 +532,7 @@ export function personalChipWords(o:{
   const place=sessionPlace(named.has('service')?[]:[o.service],named.has('location')?'':o.location);
   return [skipTime?'':o.time,place].filter(Boolean).join(' · ')||'On duty';
 }
-export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'open'>,o:{data?:WorkspaceData;days:readonly string[];key:Legend;onlyMine?:boolean;sessions?:readonly Row[];turnarounds?:ReadonlyMap<string,DutyTurnaround>}){
+export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'open'>,o:{data?:WorkspaceData;days:readonly string[];key:Legend;onlyMine?:boolean;sessions?:readonly Row[];turnarounds?:ReadonlyMap<string,DutyTurnaround>;hidePlanningBadges?:boolean}){
   const zone=ctx.me.organisation.timezone,me=ctx.me.person_id,key=o.key,onlyMine=!!o.onlyMine;
   // Paper is read by people who did not print it: it names everyone on each duty, never "You", whatever the scope.
   const you=weekView.forPrint?null:me,dropOwn=onlyMine&&!weekView.forPrint;
@@ -594,7 +596,7 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
           turnaroundNode(ownTurnaround,'ag-turnaround'),
           notice?el('small',{class:'ag-leave'},notice):own&&s.leave_status_unknown?el('small',{class:'ag-leave unknown'},'Leave status unavailable'):null,(n=>n&&key.mark(n,'clash',CLASH_SWATCH(),CLASH_WORDS))(clashTag(s))),
         open?markOpen(key,el('span',{class:'ag-open'},`${open} open`),el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'1 open'))
-          :o.data&&!isClosed(s)&&!told&&roleGap(o.data,s.id,cover.get(s.id))?(role=>markRoleGap(key,el('span',{class:'ag-open'},ROLE_GAP_WORDS[role]),role,el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'!')))(roleGap(o.data,s.id,cover.get(s.id)) as 'lead'|'role'):broken.has(s.id)&&!told?agIssue(s):null);
+          :o.data&&!isClosed(s)&&!told&&roleGap(o.data,s.id,cover.get(s.id))?(role=>markRoleGap(key,el('span',{class:'ag-open'},ROLE_GAP_WORDS[role]),role,el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'!')))(roleGap(o.data,s.id,cover.get(s.id)) as 'lead'|'role'):!o.hidePlanningBadges&&broken.has(s.id)&&!told?agIssue(s):null);
       // Open places, rule issues and closures are written on the item; the key explains its colour (Colour by) and marks.
       b.classList.add('duty-'+colours.seen(s,b));
       if(own&&!onlyMine)key.mark(b,'mine',el('span',{class:'lg-swatch lg-mine','aria-hidden':'true'}),'Your duty');
@@ -632,7 +634,8 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
     return mine?[{id:String(s.id),start:mine.start||s.start,end:mine.end||s.end}]:[];
   }):[];
   const turnarounds=ownDuties.length?computeDutyTurnarounds(ownDuties,zone):undefined;
-  const item=sessionItems(ctx,hooks,{data:planner?.data,days:period.days,key,onlyMine,sessions:shown,turnarounds});
+  const hidePlanningBadges=!!(hooks as WeekHooks).hidePlanningBadges;
+  const item=sessionItems(ctx,hooks,{data:planner?.data,days:period.days,key,onlyMine,sessions:shown,turnarounds,hidePlanningBadges});
   // Each day's findings, in the findings' order: one pass, not every finding per day.
   const findingsOn=byDayOf(findings.filter(f=>shiftDay.has(f.shift_id)),f=>shiftDay.get(f.shift_id)!);
   const dayNodes=period.days.map(day=>{
@@ -640,7 +643,7 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
     const mine=items.filter(s=>!isClosed(s)&&s.participants.some((p:Row)=>p.person_id===me)).length;
     // The day's issues rolled up on its heading (D78), as the Week grid's day header does.
     const here=new Map(items.map(x=>[x.id,x]));
-    const dayIssues=(findingsOn.get(day)||[]).flatMap(f=>{const s=here.get(f.shift_id);
+    const dayIssues=hidePlanningBadges?[]:(findingsOn.get(day)||[]).flatMap(f=>{const s=here.get(f.shift_id);
       return s&&(f.severity==='error'||showAdvisory('agenda')&&f.severity==='warning')?[findingIssue(f,[`${s.type_snapshot.name} ${formatTime(s.start,zone)}`,f.person_id?fullNameOf(people.get(f.person_id)):''].filter(Boolean).join(' · '))]:[];});
     return el('section',{class:'ag-day','aria-label':formatDate(day,zone)},
       (planner?(h:HTMLElement)=>tag(h,{kind:'day',label:dayTitle(day),day,days:[day],shifts:items.map(s=>s.id)},{pin:true}):(h:HTMLElement)=>h)(el('h3',{class:'ag-head',...(day===today?{'aria-current':'date'}:{})},el('span',{},formatDay(day,'UTC')),day===today?el('span',{class:'ag-today'},'Today'):null,
@@ -849,6 +852,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // all M in Fix list" (a draft's Fix list; a published or read-only grid has none, so it says how many more).
   const fixList=hooks.editable&&!hooks.open&&w.status!=='published'?()=>{if(!hooks.fixList?.())ctx.navigate(routeHash('schedule',['issues'],{draft:w.id}).slice(1));}:undefined;
   function rollUp(shifts:readonly Row[],title:string,where:(s:Row)=>string):HTMLElement|null{
+    if(hooks.hidePlanningBadges)return null;
     // The view's setting once per roll-up and a session's place words once per session, not once per finding (issue 846).
     const xs:MarkIssue[]=[],advisory=showAdvisory();
     for(const s of shifts){let at:string|undefined;for(const f of byKey.get(s.id)||[])if(f.severity==='error'||advisory&&f.severity==='warning')
@@ -1263,7 +1267,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
    *  opens the session with everyone, red when one of them breaks a rule, so no problem is hidden with them. */
   function hiddenChip(s:Row,pending=false):HTMLElement|null{
     const ids=drawnPeople(s).hidden;if(!ids.length)return null;
-    const bad=pending?0:ids.filter(id=>errorsFor(s.id,id).length).length;
+    const bad=pending||hooks.hidePlanningBadges?0:ids.filter(id=>errorsFor(s.id,id).length).length;
     const b=el('button',{type:'button',class:'pchip others'+(bad?' issue':''),'data-shift':s.id,
       'aria-label':`${plural(ids.length,'other person','other people')} on ${sessionWords(s)}, not shown by the search${bad?`; ${bad} of them ${bad===1?'breaks':'break'} a rule`:''}. Open the session to see everyone.`},
       el('span',{class:'pchip-text'},`+${ids.length}`),bad?key.mark(issueGlyph('error',bad),'issue:error',issueGlyph('error'),SEVERITY_WORDS.error):'');
@@ -1315,6 +1319,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   /** A person's issues on a session (D78): must fix always, could improve with View › Rule marks; in a team box, a
    *  supervision problem is the box's own. */
   function personIssues(s:Row,p:Row,boxed:boolean):MarkIssue[]{
+    if(hooks.hidePlanningBadges)return [];
     const errs=errorsFor(s.id,p.person_id),marked=boxed?errs.some(f=>!BOX_CODES.has(String(f.code))):errs.length>0;
     return [...(marked?errs.filter(f=>!boxed||!BOX_CODES.has(String(f.code))):[]),...(showAdvisory()?warningsFor(s.id,p.person_id):[])].map(f=>findingIssue(f));
   }
@@ -1385,7 +1390,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     // The box says who supervises (its badge, indent and rank), so its members drop the SUP/TR tags.
     const problem=!pending&&showPairs()?teamProblem(team,s.participants as Row[],pid=>errorsFor(s.id,pid)):null,boxed=showPairs()&&(team.length>1||!!problem);
     for(const {p,missing} of team){
-      const person=people.get(p.person_id),who=viewName(person),errs=pending?[]:errorsFor(s.id,p.person_id);
+      const person=people.get(p.person_id),who=viewName(person),errs=pending||hooks.hidePlanningBadges?[]:errorsFor(s.id,p.person_id);
       const tags=([p.participation==='trainee'?'tr':null,p.participation==='supervisor'?'sup':null,p.team_lead?'lead':null,p.overtime?'ot':null] as (MarkKey|null)[]).filter((k):k is MarkKey=>!!k);
       const missingWords=missing?', named supervisor not on this session':'';
       // In a team box, a supervision problem is the box's own line: the chip marks only a rule the box does not say.
@@ -1458,7 +1463,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       out.push(none);}
     // The session's own issues (D78), one marker each place: its open-place findings beside its "1 open" place, every
     // other one at the cell's top right. A problem a team on it says is the team's marker's.
-    const own=pending?[]:sessionIssues(s);
+    const own=pending||hooks.hidePlanningBadges?[]:sessionIssues(s);
     // A must fix's Fix is its cause in the Fix list panel (D78 ↔ FIXLIST-UX), the same item the panel lists.
     const atCause=(fs:Row[])=>!hooks.open&&fs.some(f=>f.severity==='error')&&!!hooks.fixList?.({shift:s.id});
     if(own.length){

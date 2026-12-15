@@ -267,9 +267,10 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
         rankOf:id=>rankOn(ctx.catalogues,id,day),problem,layout:teamLayout(),hue:dutyColour(s),
         member:e=>led(personPill({label:nameOf(e.p.person_id)+tl(e.p,s),full:fullOf(e.p.person_id)}),e.p)}),s)];});};
     // The planner's toolbar owns search, filters and saved views for every layout; this table offers Group and Sort.
+    const listFiltered=!!(filtered||filters.search||filters.location_id||filters.assignment_type_id||(filters.person_id&&!week?.mine)||weekView.onlyOpen||weekView.onlyIssues);
     const list=dataTable<Row>({id:'planner-list',noun:['session','sessions'],rows:visible,rowId:s=>s.id,toolbar:false,pageSize:weekView.forPrint?Math.max(visible.length,1):undefined,print:weekView.forPrint,
       // The same words as every Schedule view (schedule.ts scheduleEmpty, S-01); the table's card has no button.
-      empty:(e=>[e.title,e.kind==='create'?e.line||`Use ${week!.create} to add one.`:e.line] as [string,string])(scheduleEmptyWords(period.unit,{filtered:narrowed,hooks:week,published:data.workspace.status==='published'})),defaults:{sort:['when','asc']},
+      empty:(e=>[e.title,e.kind==='create'?e.line||`Use ${week!.create} to add one.`:e.line] as [string,string])(scheduleEmptyWords(period.unit,{filtered:listFiltered,hooks:week,published:data.workspace.status==='published'})),defaults:{sort:['when','asc']},
       selection:week?.editable?{set:week.selected,changed:week.onSelect}:undefined,
       columns:[
         {key:'when',label:'When',sort:s=>String(s.start),facet:s=>formatDate(s.start,zone),text:s=>formatDate(s.start,zone),cell:s=>el('div',{class:'swap-duty'},el('strong',{},formatDate(s.start,zone)),el('small',{class:'muted mono'},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`))},

@@ -108,6 +108,65 @@ export function scheduleDefaultLanding(input:ScheduleLandingInput):ScheduleLandi
  *  rota in work is open. A published rota is never a draft to check: no check pill, no "Check again". */
 export const footerIsPublished=(w?:{[key:string]:unknown}|null)=>!w||!LIVE.includes(String(w.status));
 
+export interface PhoneScheduleScopeInput {
+  /** Phone employee Schedule is active (`phoneLite()` — phone scope on, <=720 px, not continued). */
+  phoneLite:boolean;
+  /** An explicit phone-supported draft review is open (`?approve=<rota>` or `?rota=<rota>`). */
+  phoneDraftOpen:boolean;
+  /** Reader holds `schedule.read_team` (coordinator, approver, admin, auditor, programme_lead). */
+  team:boolean;
+  /** Reader holds `ui.staff`. */
+  staff:boolean;
+  /** Reader holds a planning/review role (`coordinator`, `approver`, `programme_lead`, `auditor`). */
+  plannerRole:boolean;
+  /** Reader's linked `person_id`, or null/empty when unlinked. */
+  personId:string|null|undefined;
+  /** Reader explicitly chose Everyone (`?duties=all` or Layers › Everyone). */
+  allDuties:boolean;
+  /** Explicit desktop/saved-view `My duties` toggle. */
+  mineOnly:boolean;
+  /** Explicit target link (`?person=<other>`, `?shift=`, `?shifts=`, `?service=`, `?location=`, `?type=`, `?replace=`, `?source=`). */
+  explicitTarget:boolean;
+  /** Explicit historical/source publication (`?source=<id>`). */
+  hasSource:boolean;
+}
+
+export interface PhoneScheduleScope {
+  /** Normal phone published Schedule (`phoneLite && !phoneDraftOpen`). */
+  phonePublished:boolean;
+  /** Displayed sessions are filtered to the reader's own published duties (`personId`). */
+  ownOnly:boolean;
+  /** View settings › Layers offers the `[My duties | Everyone]` published-duties switch. */
+  canTogglePublishedScope:boolean;
+  /** Whether `Everyone` is currently chosen in the published-duties switch. */
+  showingEveryone:boolean;
+  /** Desktop planning badges (sidebar draft/review count, topbar `.pc-chip`, agenda rule issue markers, Year attention pill) are hidden. */
+  hidePlanningBadges:boolean;
+  /** Footer total unit: `'duty'` (`N duties in view`) vs `'session'` (`N sessions in view`). */
+  footerUnit:'duty'|'session';
+}
+
+/** Single source for phone Schedule own-duty defaults, published scope toggle, planning-badge hiding and footer unit.
+ *  - On normal phone published Schedule (`phoneLite && !phoneDraftOpen`), every linked role defaults to own published
+ *    duties (`ownOnly: true`) unless explicitly browsing Everyone (`?duties=all`) or opening a targeted session/colleague.
+ *  - Unlinked non-staff accounts keep read-only published schedule visibility without desktop planning badges.
+ *  - Explicit phone review links (`?approve=<id>`, `?rota=<id>`) keep full rota review and planning status intact. */
+export function phoneScheduleScope(input:PhoneScheduleScopeInput):PhoneScheduleScope{
+  const linked=!!input.personId;
+  const phonePublished=input.phoneLite&&!input.phoneDraftOpen;
+  const staffSelfBrowse=linked&&input.staff&&!input.team&&!input.hasSource;
+  const phoneTeamBrowse=linked&&phonePublished&&input.team&&!input.hasSource;
+  const canTogglePublishedScope=staffSelfBrowse||phoneTeamBrowse;
+  const showingEveryone=canTogglePublishedScope&&(input.allDuties||(phoneTeamBrowse&&input.explicitTarget));
+  const ownOnly=!linked?false
+    :!input.team?!input.allDuties&&!input.hasSource
+    :phonePublished?!input.allDuties&&!input.explicitTarget&&!input.hasSource
+    :input.mineOnly;
+  const hidePlanningBadges=phonePublished;
+  const footerUnit:'duty'|'session'=ownOnly||!input.plannerRole?'duty':'session';
+  return {phonePublished,ownOnly,canTogglePublishedScope,showingEveryone,hidePlanningBadges,footerUnit};
+}
+
 export type Period={days:string[];page:number;has_previous:boolean;has_next:boolean;unit:string;label:string;/** Monday 0 … Sunday 6 */weekStart?:number};
 /** How many days a view shows (its Range); each view has its own default, a saved view may choose another. */
 export type SchedRange='year'|'month'|'2weeks'|'week'|'3days'|'day'|'custom';

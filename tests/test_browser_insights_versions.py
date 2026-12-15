@@ -38,7 +38,7 @@ def test_versions_are_named_by_rota_and_dates_and_superseded_is_marked(browser, 
 
 def test_choosing_a_version_or_breakdown_does_not_read_the_version_list_again(browser, live_server, h):
     pubs = two_versions(h)
-    older = next(p for p in pubs if p['sequence'] == 1)
+    other = next(p for p in pubs if p['sequence'] == 2)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'insights/workload')
@@ -47,8 +47,8 @@ def test_choosing_a_version_or_breakdown_does_not_read_the_version_list_again(br
         page.on('request', lambda r: lists.append(r.url) if r.method == 'GET' and re.search(r'/api/publications(\?|$)', r.url) else None)
         page.get_by_label('Report breakdown', exact=True).select_option('week')
         expect(page.get_by_role('columnheader', name='From', exact=True).first).to_be_visible()
-        source(page).select_option(older['id'])
-        expect(source(page)).to_have_value(older['id'])
+        source(page).select_option(other['id'])
+        expect(source(page)).to_have_value(other['id'])
         expect(page.get_by_role('columnheader', name='From', exact=True).first).to_be_visible()
         assert lists == [], lists  # budget: 0 version-list reads for in-page changes (PI-9)
         # Another tab opened within the visit answers the list from the reply this tab kept (api.ts keptReads,

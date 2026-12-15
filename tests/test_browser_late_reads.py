@@ -70,7 +70,7 @@ def test_an_older_filtered_answer_never_draws_over_cleared_filters(browser, live
     try:
         navigate(page, 'system/audit')
         rows = page.locator('.audit-row')
-        rotas = page.locator('.audit-row .role-chip').filter(has_text=re.compile('^Rotas$'))
+        rotas = page.locator('.audit-row .audit-kind').filter(has_text=re.compile('^Rotas$'))
         expect(rotas).not_to_have_count(0)
         before = rows.count()
         page.route(re.compile(r'.*/api/audit\?.*action=catalogue.*'), lambda route: held.append((route, route_fetch(route))))

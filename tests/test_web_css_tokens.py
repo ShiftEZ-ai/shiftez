@@ -370,3 +370,39 @@ def test_weekend_tint_and_legend_swatch_are_visibly_distinct_and_readable_in_bot
     assert _weekend_token_issues('dark', '#4B5563', palettes['dark'])
     assert _weekend_token_issues('light', 'rgba(15,23,42,.035)', palettes['light'])
     assert _weekend_token_issues('light', '#FFFFFF', palettes['light'])
+
+
+def test_audit_log_kind_chips_use_shared_badge_tones_only():
+    """D-100: audit log categories in AUDIT_ACTION_CATALOGUE and AUDIT_NOUN use only the shared badge Tone palette
+    (ok, warn, err, info, draft, neutral), render through dom.ts badge() without duty-* hues, and no off-palette
+    audit badge tone classes exist in the stylesheet."""
+    from packages.contracts.audit import AUDIT_ACTION_CATALOGUE, AUDIT_TONES
+
+    tones = re.search(r"export type Tone=([^;]+);", DOM).group(1)
+    allowed = set(re.findall(r"'(\w+)'", tones))
+    assert AUDIT_TONES == allowed == {'ok', 'warn', 'err', 'info', 'draft', 'neutral'}
+
+    bad_catalogue = {action: meta['colour'] for action, meta in AUDIT_ACTION_CATALOGUE.items()
+                     if meta['colour'] not in allowed}
+    assert not bad_catalogue, f'off-palette audit catalogue tones: {bad_catalogue}'
+
+    app_ts = (ROOT / 'apps/web/src/app.ts').read_text(encoding='utf-8')
+    home_ts = (ROOT / 'apps/web/src/home.ts').read_text(encoding='utf-8')
+    audit_noun_block = app_ts[app_ts.index('const AUDIT_NOUN'):app_ts.index('const AUDIT_VERB')]
+    noun_entries = re.findall(r"(\w+):\[(?:'[^']*'),\s*(?:'[^']*'),\s*'([^']*)'\]", audit_noun_block)
+    assert noun_entries, 'AUDIT_NOUN entries not found'
+    bad_nouns = {k: tone for k, tone in noun_entries if tone not in allowed}
+    assert not bad_nouns, f'off-palette AUDIT_NOUN tones: {bad_nouns}'
+    assert 'Record<string,[string,string,Tone]>' in audit_noun_block
+
+    audit_feed_block = app_ts[app_ts.index('function auditFeed('):app_ts.index('async function auditPage(')]
+    assert "badge(chip,colour,'audit-kind" in audit_feed_block
+    assert 'duty-${colour}' not in audit_feed_block
+
+    recent_block = home_ts[home_ts.index('function recentChanges('):]
+    assert "badge(w.chip,w.colour,'audit-kind" in recent_block
+    assert "class:'role-chip'" not in recent_block
+
+    extra_badge_classes = set(re.findall(r'\.badge\.([a-z0-9-]+)', ALL_CSS)) - allowed - {'qualifier', 'rc-level', 'rt-att'}
+    assert not extra_badge_classes, f'unexpected off-palette badge classes in CSS: {sorted(extra_badge_classes)}'
+    assert '.audit-row .role-chip' not in ALL_CSS and '.ov-changes .role-chip' not in ALL_CSS

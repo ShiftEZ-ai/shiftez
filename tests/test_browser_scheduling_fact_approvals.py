@@ -133,13 +133,14 @@ def test_each_role_sees_and_decides_only_what_it_may(browser, live_server, h, ro
             reason(page, 'Not this term', 'Decline')
             expect(page.locator('#toast-tray').get_by_text('Declined.', exact=False)).to_be_visible()
             expect(facts).to_have_count(2)  # All requests retains the authorised fact history.
+            # Grouped by Status, rows and cards say the shared status once in the group heading.
+            status_group = first.locator(
+                'xpath=parent::div/preceding-sibling::div[contains(@class,"dt-card-group")][1]'
+                if width == 390 else 'xpath=preceding-sibling::tr[contains(@class,"dt-group")][1]'
+            )
+            expect(status_group.locator('.dt-group-toggle')).to_have_attribute('data-group', 'Declined')
             if width == 390:
-                # Cards say the shared status once in the group heading; the declined card must belong to that group.
-                status_group = first.locator('xpath=parent::div/preceding-sibling::div[contains(@class,"dt-card-group")][1]')
-                expect(status_group.locator('.dt-group-toggle')).to_have_attribute('data-group', 'Declined')
                 side.get_by_role('button', name='Close panel', exact=True).click()
-            else:
-                expect(first).to_contain_text('Declined')
             expect(first.get_by_role('button', name=re.compile(r'^Approve\b'))).to_have_count(0)
             assert h.get('auditor', f'/api/people/{member}/scheduling-facts')['history'][0]['status'] == 'declined'
             toolbar(page, 'Saved views').get_by_role('menuitemradio', name=re.compile('^Waiting for approval')).click()

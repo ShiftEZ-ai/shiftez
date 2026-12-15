@@ -86,11 +86,11 @@ class WorkflowPrivacyTests(unittest.TestCase):
         review, = [s for s in gate["steps"] if s.get("name") == "Verify independent critical review verdict"]
         self.assertEqual(review["env"], {"GITHUB_TOKEN": "${{ github.token }}"})
         protected_command = (
-            'python3 -I .trusted-verdict/.github/scripts/review_verdict.py '
+            '/opt/ci/venv/bin/python -I .trusted-verdict/.github/scripts/review_verdict.py '
             '--fetch-event "$GITHUB_EVENT_PATH" --repo candidate'
         )
         self.assertEqual(review["run"].splitlines()[-1], protected_command)
-        mock_python = 'python3() { printf "%s\n" "$*"; }\n'
+        mock_python = '/opt/ci/venv/bin/python() { printf "%s\n" "$*"; }\n'
         for bootstrap, status in (("false", 0), ("true", 1)):
             with self.subTest(bootstrap=bootstrap):
                 result = subprocess.run(
@@ -102,6 +102,49 @@ class WorkflowPrivacyTests(unittest.TestCase):
                     self.assertEqual(result.stdout.strip(), "Protected review verdict controls are required")
                 else:
                     self.assertIn(".trusted-verdict/.github/scripts/review_verdict.py", result.stdout)
+
+    def test_checks_uses_the_pinned_policy_runtime_before_restoring_candidate_tools(self):
+        root = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
+        jobs = workflow_privacy.load((root / "ci.yml").read_text(encoding="utf-8"))["jobs"]
+        checks, gate = jobs["checks"], jobs["ci-gate"]
+        steps = checks["steps"]
+        start = steps[1]
+        self.assertEqual(start["id"], "policy-start")
+        self.assertEqual(start["if"], "github.event_name == 'pull_request' || "
+                         "(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/'))")
+        self.assertEqual(checks["env"]["CI_CORE_IMAGE"], gate["env"]["CI_CORE_IMAGE"])
+        for field in ("env", "run"):
+            self.assertEqual(start[field], gate["steps"][1][field])
+        runtime, = [s for s in steps if s.get("id") == "policy-python"]
+        wait = steps[steps.index(runtime) - 1]
+        self.assertEqual(wait["if"], "steps.policy-start.outcome == 'success' && steps.bootstrap.outputs.bootstrap == 'false'")
+        self.assertEqual(wait["working-directory"], ".trusted-controls")
+        self.assertEqual(wait["run"], next(s["run"] for s in gate["steps"]
+                                           if s.get("name") == "Wait for the protected verdict tools"))
+        self.assertEqual(runtime["if"], start["if"])
+        self.assertEqual(runtime["env"], {"BOOTSTRAP": "${{ steps.bootstrap.outputs.bootstrap }}"})
+        self.assertEqual(runtime["run"].splitlines()[:6], [
+            'if [ "$BOOTSTRAP" = false ]; then',
+            '  test -x /opt/ci/venv/bin/python',
+            "  echo 'python=/opt/ci/venv/bin/python' >> \"$GITHUB_OUTPUT\"",
+            '  exit 0',
+            'fi',
+            'test "$BOOTSTRAP" = true',
+        ])
+        self.assertNotIn("cache", runtime["run"])
+        self.assertIn('install_runtime("python", pins["python"]', runtime["run"])
+        parser = steps[steps.index(runtime) + 1]
+        self.assertEqual(parser["if"], "github.event_name == 'pull_request' && steps.bootstrap.outputs.bootstrap == 'true'")
+        self.assertIn("--require-hashes", parser["run"])
+        first_cache = next(i for i, s in enumerate(steps) if s.get("uses", "").startswith("actions/cache"))
+        for name in ("Enforce working policy before test fan-out", "Plan unit and browser shards by committed duration",
+                     "Check text and workflow privacy for the affected unit scope", "Reject environment and status destination URLs"):
+            step, = [s for s in steps if s.get("name") == name]
+            self.assertLess(steps.index(runtime), steps.index(step))
+            self.assertLess(steps.index(step), first_cache)
+            self.assertIn("${{ steps.policy-python.outputs.python }}", str(step))
+            if "privacy" in name or "destination" in name:
+                self.assertTrue(step["run"].startswith('"$POLICY_PYTHON" -I '))
 
     def test_pr_web_build_moves_off_checks_only_when_browser_inputs_are_unused(self):
         root = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
@@ -120,7 +163,10 @@ class WorkflowPrivacyTests(unittest.TestCase):
                 self.assertEqual(steps[name]["if"], prepare)
 
         privacy = steps["Reject environment and status destination URLs"]
-        self.assertEqual(privacy["if"], ordinary_plan)
+        self.assertEqual(privacy["if"], "github.event_name == 'pull_request' && " + ordinary_plan)
+        other = steps["Check workflow privacy outside pull requests"]
+        self.assertEqual(other["if"], "github.event_name != 'pull_request' && " + ordinary_plan)
+        self.assertIn(".trusted-controls/.github/scripts/workflow_privacy.py", other["run"])
         self.assertEqual(privacy["env"]["POLICY_PYTHON"], "${{ steps.policy-python.outputs.python }}")
 
         checks_build = steps["Build web assets and compiled client modules"]

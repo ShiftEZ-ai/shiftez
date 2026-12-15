@@ -769,7 +769,7 @@ def pytest_runtest_makereport(item, call):
                          '"${{ steps.policy-python.outputs.python }}" -I .github/scripts/working_policy.py guard')
 
     def test_checks_plan_parses_trusted_workflows_for_a_new_test_file(self):
-        # A new PR test file makes the plan parse workflows. A cached core bundle sets no POLICY_YAML_PATH.
+        # A new PR test file makes the plan parse workflows. The pinned image sets no POLICY_YAML_PATH.
         import yaml
         workflows = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
         steps = yaml.load((workflows / "ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]["checks"]["steps"]
@@ -1918,8 +1918,10 @@ class BootstrapControlTests(unittest.TestCase):
                 checks = doc['jobs']['checks']['steps']
                 merge_ref = "${{ github.event_name == 'pull_request' && steps.bootstrap.outputs.bootstrap == 'false' && github.sha || steps.select.outputs.candidate_sha }}"
                 for job in ('checks', 'static'):
-                    checkout = next(step for step in doc['jobs'][job]['steps'] if step.get('with', {}).get('path') == 'candidate')
-                    self.assertEqual(checkout['with']['ref'], merge_ref)
+                    checkout = next(step for step in doc['jobs'][job]['steps'] if step.get('id') == 'candidate')
+                    self.assertEqual(checkout['env']['CANDIDATE_SHA'], merge_ref)
+                    self.assertEqual(checkout['working-directory'], '.trusted-controls')
+                    self.assertNotIn('if', checkout)
                 self.assertEqual(doc['jobs']['checks']['outputs']['candidate_sha'], '${{ steps.candidate.outputs.commit }}')
                 context_index = next(i for i, step in enumerate(checks) if step.get('id') == 'context')
                 plan_index = next(i for i, step in enumerate(checks) if step.get('id') == 'plan')

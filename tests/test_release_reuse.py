@@ -469,6 +469,8 @@ def test_record_writes_proof_only_for_passing_first_attempt_release_pr(monkeypat
 def test_ci_gate_producers_step_allows_release_reuse_only_on_release_push(tmp_path):
     workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     step = next(s for s in workflow["jobs"]["ci-gate"]["steps"] if s.get("id") == "producers")
+    command, *body, end = step["run"].splitlines()
+    assert command == "/usr/bin/python3 -I - <<'PY'" and end == "PY"
     base_needs = {
         "checks": {"result": "success", "outputs": {"release_reuse_run": "51:1"}},
         "fast-static": {"result": "success"},
@@ -491,7 +493,7 @@ def test_ci_gate_producers_step_allows_release_reuse_only_on_release_push(tmp_pa
         env_file = tmp_path / f"env-{index}"
         out_file = tmp_path / f"out-{index}"
         result = subprocess.run(
-            [sys.executable, "-I", "-c", step["run"]],
+            [sys.executable, "-I", "-c", "\n".join(body)],
             env={
                 **os.environ,
                 "GITHUB_EVENT_NAME": event_name,

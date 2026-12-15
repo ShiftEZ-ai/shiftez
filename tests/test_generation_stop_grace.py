@@ -74,7 +74,7 @@ def test_mid_solve_stop_wall_grace(h, request):
 
 @pytest.mark.parametrize('grace', [1, 10])
 @pytest.mark.parametrize('stop_at', ['callback', 'between_tiers'])
-def test_stop_after_proven_tier_keeps_incumbent_and_operator_reason(h, monkeypatch, grace, stop_at):
+def test_stop_after_proven_tier_keeps_incumbent_and_operator_reason(h, monkeypatch, stop_clock, grace, stop_at):
     h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'day'}, severity='advisory')
     data, update, solved, stops, kept = snapshot(h), {}, [], [], []
     data['generation_options'] = {'generation_stop_grace_seconds': grace}
@@ -83,6 +83,10 @@ def test_stop_after_proven_tier_keeps_incumbent_and_operator_reason(h, monkeypat
     original_solve = solver_control.SolverControl.solve
 
     def solve(solver, model, callback=None):
+        # Managed search compares remaining time with the first incumbent's latency.
+        # A zero latency would admit the next tier even with no time left after Stop.
+        if not solved:
+            stop_clock[0] += .01
         if callback is not None:
             stop_search = callback.stop_search
 
@@ -121,8 +125,11 @@ def test_stop_after_proven_tier_keeps_incumbent_and_operator_reason(h, monkeypat
 
     monkeypatch.setattr(cp_model.CpSolver, 'solve', solve)
     monkeypatch.setattr(solver_control.SolverControl, 'solve', solve_tier)
-    result = cp_sat.generate(data, 5, progress=progress, search_control=lambda: update)
+    control = solver_control.SolverControl(progress, search_control=lambda: update)
+    # Only managed search checks admission between tiers. Budget the callback case by solver work.
+    result = cp_sat.generate(data, 5, deterministic=stop_at == 'callback', _control=control)
     assert update['stop']
+    assert control.stop_deadline == stop_clock[0] + grace
     assert bool(stops) == (stop_at == 'callback')
     assert result['status'] == 'candidate_feasible' and result['validation']['valid']
     # Desired cover starts after required cover, so a stop before its first solve keeps the empty rota.
@@ -136,7 +143,7 @@ def test_stop_after_proven_tier_keeps_incumbent_and_operator_reason(h, monkeypat
     assert result['search_stop']['reason'] == result['stop_reason'] == 'operator_stop'
 
 
-def test_stop_during_coverage_at_its_floor_keeps_coverage_proven(h, monkeypatch):
+def test_stop_during_coverage_at_its_floor_keeps_coverage_proven(h, monkeypatch, stop_clock):
     data, update = snapshot(h), {}
     data['generation_options'] = {'generation_stop_grace_seconds': 10}
     native_solve = cp_model.CpSolver.solve
@@ -152,7 +159,7 @@ def test_stop_during_coverage_at_its_floor_keeps_coverage_proven(h, monkeypatch)
             update['stop'] = True
 
     monkeypatch.setattr(cp_model.CpSolver, 'solve', solve)
-    result = cp_sat.generate(data, 5, progress=progress, search_control=lambda: update)
+    result = cp_sat.generate(data, 5, deterministic=True, progress=progress, search_control=lambda: update)
     assert update['stop']
     assert result['status'] == 'candidate_feasible' and result['validation']['valid']
     coverage, = [row for row in result['objectives'] if row['name'] == 'coverage']
@@ -163,36 +170,35 @@ def test_stop_during_coverage_at_its_floor_keeps_coverage_proven(h, monkeypatch)
     assert not any('coverage was not proven' in warning for warning in result.get('warnings', ()))
 
 
-def test_stop_after_all_tiers_proven_keeps_optimal_reason(h):
+def test_stop_after_all_tiers_proven_keeps_optimal_reason(h, stop_clock):
     update = {}
 
     def progress(row):
         if row['stage'] == 'ready':
             update['stop'] = True
 
-    result = cp_sat.generate(snapshot(h), 5, progress=progress, search_control=lambda: update)
+    result = cp_sat.generate(snapshot(h), 5, deterministic=True, progress=progress, search_control=lambda: update)
     assert update['stop'] and result['optimality_proven']
     assert all(tier['proven_optimal'] for tier in result['objectives'])
     assert result['search_stop']['reason'] == result['stop_reason'] == 'optimal'
 
 
-def test_stop_with_late_cancel_keeps_cancelled_semantics(h):
+def test_stop_with_late_cancel_keeps_cancelled_semantics(h, stop_clock):
     update = {}
 
     def progress(row):
         if row['stage'] == 'ready':
             update.update(stop=True, cancel=True)
 
-    result = cp_sat.generate(snapshot(h), 5, progress=progress, search_control=lambda: update,
+    result = cp_sat.generate(snapshot(h), 5, deterministic=True, progress=progress, search_control=lambda: update,
                              cancelled=lambda: update.get('cancel', False))
     assert result['status'] == result['search_stop']['reason'] == 'cancelled'
     assert not result['optimality_proven'] and result['additions'] == []
 
 
 @pytest.mark.parametrize('phase', ['summary', 'scoring'])
-def test_stop_grace_expiry_keeps_checked_incumbent_without_score(h, monkeypatch, phase):
-    data, update, saved, now = snapshot(h), {}, [], [100.0]
-    monkeypatch.setattr(solver_control.time, 'monotonic', lambda: now[0])
+def test_stop_grace_expiry_keeps_checked_incumbent_without_score(h, monkeypatch, stop_clock, phase):
+    data, update, saved = snapshot(h), {}, []
     from packages.domain import score
     original = solver_summary.summarise if phase == 'summary' else score.schedule_score
 
@@ -202,12 +208,12 @@ def test_stop_grace_expiry_keeps_checked_incumbent_without_score(h, monkeypatch,
 
     def expire(*args, **kwargs):
         if update.get('stop'):
-            now[0] += 10
+            stop_clock[0] += 10
         return original(*args, **kwargs)
 
     monkeypatch.setattr(solver_summary if phase == 'summary' else score,
                         'summarise' if phase == 'summary' else 'schedule_score', expire)
-    result = cp_sat.generate(data, 5, progress=progress, search_control=lambda: update,
+    result = cp_sat.generate(data, 5, deterministic=True, progress=progress, search_control=lambda: update,
                              checkpoint=store_checkpoints(saved))
     assert result['status'] == 'candidate_feasible' and result['validation']['valid']
     assert result['additions'] and result['score'] is None
@@ -222,10 +228,9 @@ def test_stop_grace_expiry_keeps_checked_incumbent_without_score(h, monkeypatch,
     assert cp_sat.evaluate(after)['valid']
 
 
-def test_stop_grace_expiry_in_canonical_validation_is_resumable_not_applyable(h, monkeypatch):
-    data, update, saved, now = snapshot(h), {}, [], [100.0]
+def test_stop_grace_expiry_in_canonical_validation_is_resumable_not_applyable(h, monkeypatch, stop_clock):
+    data, update, saved = snapshot(h), {}, []
     original, stages = cp_sat.evaluate, []
-    monkeypatch.setattr(solver_control.time, 'monotonic', lambda: now[0])
 
     def progress(row):
         stages.append(row['stage'])
@@ -234,11 +239,11 @@ def test_stop_grace_expiry_in_canonical_validation_is_resumable_not_applyable(h,
 
     def expire(data, **kwargs):
         if stages[-1] == 'validating':
-            now[0] += 10
+            stop_clock[0] += 10
         return original(data, **kwargs)
 
     monkeypatch.setattr(cp_sat, 'evaluate', expire)
-    result = cp_sat.generate(data, 5, progress=progress, search_control=lambda: update,
+    result = cp_sat.generate(data, 5, deterministic=True, progress=progress, search_control=lambda: update,
                              checkpoint=store_checkpoints(saved))
     assert result['status'] == 'needs_more_time' and result['solver_status'] == 'FEASIBLE'
     assert result['additions'] == result['removals'] == []
@@ -296,10 +301,9 @@ def test_stop_grace_setting_is_validated(value):
         GenerationOptions(generation_stop_grace_seconds=value)
 
 
-def test_stop_deadline_is_shared_sticky_and_runtime_only(monkeypatch):
+def test_stop_deadline_is_shared_sticky_and_runtime_only(stop_clock):
     from packages.domain.solver_resume import resume_key
-    now, update = [100.0], {'stop': True}
-    monkeypatch.setattr(solver_control.time, 'monotonic', lambda: now[0])
+    update = {'stop': True}
     control = solver_control.SolverControl(search_control=lambda: update)
     options = GenerationOptions(generation_stop_grace_seconds=3)
     control.configure_stop_conditions(options)
@@ -307,10 +311,10 @@ def test_stop_deadline_is_shared_sticky_and_runtime_only(monkeypatch):
     control.poll()
     assert control.stop_deadline == 103
     update.clear()
-    now[0] = 102
+    stop_clock[0] = 102
     control.check()
     assert control.stop_deadline == 103 and control.remaining() == 0
-    now[0] = 103
+    stop_clock[0] = 103
     with pytest.raises(solver_control.StopGraceExpired):
         control.check()
     assert resume_key({'fingerprint': 'synthetic'}, options, False, False) == resume_key(
@@ -318,8 +322,7 @@ def test_stop_deadline_is_shared_sticky_and_runtime_only(monkeypatch):
 
 
 @pytest.mark.parametrize('age,remaining', [(2, 1), (7, 0)])
-def test_persisted_stop_request_age_consumes_the_same_grace(monkeypatch, age, remaining):
-    monkeypatch.setattr(solver_control.time, 'monotonic', lambda: 100)
+def test_persisted_stop_request_age_consumes_the_same_grace(monkeypatch, stop_clock, age, remaining):
     instant = solver_control.utc_now()
     monkeypatch.setattr(solver_control, 'utc_now', lambda: instant)
     update = {'stop': True, 'stop_requested_at': (solver_control.utc_now() - timedelta(seconds=age)).isoformat()}
@@ -375,6 +378,9 @@ def test_worker_mid_solve_stop_reaches_succeeded_ready_within_grace(cp_sat_engin
             if row['stage'] == 'improving' and not update:
                 kept.extend((p['shift_id'], p['person_id']) for p in row['solution']['pairs'])
                 current = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+                # Model immediate delivery even if the worker pauses while persisting the command.
+                requested = solver_control.utc_now()
+                monkeypatch.setattr(solver_control, 'utc_now', lambda: requested)
                 response = h.command('coordinator', 'job.stop_keep_best', {'reason': 'Local mid-solve regression'},
                                      job['id'], current['revision'])
                 assert response['job']['search_control']['stop'] is True
@@ -435,7 +441,7 @@ def test_coupled_projection_shares_the_same_stop_deadline(h, monkeypatch, stop_c
 
         monkeypatch.setattr(group_generation, 'evaluate' if expire_in == 'validation' else 'summarise', expire)
     control = solver_control.SolverControl(progress, search_control=lambda: update)
-    result = cp_sat.generate(data, 5, _control=control)
+    result = cp_sat.generate(data, 5, deterministic=True, _control=control)
     assert update['stop'] and control.stopped
     assert control.stop_deadline == 100 + GenerationOptions().generation_stop_grace_seconds
     assert not result['optimality_proven']

@@ -1066,8 +1066,8 @@ def requests_etag(db, actor, representation):
     # outbox payload; its revision changes when the worker freezes that payload.
     stamp.append(tuple(db.execute(select(func.count(), func.sum(m.Outbox.revision), func.max(m.Outbox.created_at))
         .where(m.Outbox.department_id == actor.department_id, m.Outbox.event_key.like('swap:%'))).one()))
-    # Expire durable projections built before withdrawal privacy was applied.
-    return revision_etag("requests-v6", actor.department_id, actor.identity_id, actor.person_id,
+    # Expire durable projections built before viewer turnaround facts were attached to swaps.
+    return revision_etag("requests-v7", actor.department_id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), representation, stamp)
 
 
@@ -1867,6 +1867,8 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
                 _impact(db, actor, [item])
                 _settled(db, actor, [item])
                 _links(db, team, [item])
+                if source == "swap" and "viewer_turnaround" not in item:
+                    swaps.attach_viewer_turnarounds(db, actor, [item])
                 history = [] if source == "swap" and swaps.public_offer(actor, row[0]) else _history(db, actor, source, row[0], item)
                 result = {"item": item, "history": history}
                 if source == "scheduling_fact":
@@ -1941,6 +1943,8 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
     _impact(db, actor, items)
     _settled(db, actor, items)
     _links(db, team, items)
+    swaps.attach_viewer_turnarounds(db, actor, [i for i in items if i["source"] == "swap"],
+                                    zone=swap_cache.get("zone") if swap_cache else None)
     del held
     return {"items": items, "total": total, "limit": limit, "offset": offset, "has_more": offset + limit < total,
             "counts": {**_counts(db, actor, pending=pending),

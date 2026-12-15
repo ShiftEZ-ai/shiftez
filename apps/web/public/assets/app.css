@@ -3236,6 +3236,9 @@ details>summary{padding:var(--space-1-5) 0}
 .ag-what{display:flex;flex-direction:column;min-width:0}
 .ag-what small{color:var(--muted);font-size:var(--text-xs);overflow-wrap:anywhere}
 .ag-what small.ag-leave{color:var(--amber-ink);font-weight:600}
+.ag-what small.ag-turnaround{margin-top:var(--space-0-5)}
+.ag-item.mine .ag-what small.ag-turnaround{color:var(--duty-ink,var(--muted))}
+.ag-item.mine .ag-what small.ag-turnaround.tight,.ag-what small.ag-turnaround.tight{color:var(--warn-text);font-weight:600}
 .ag-none{margin:0;padding:var(--space-2) var(--space-3);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 .ag-gap{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-2);width:100%;padding:var(--space-2-5) var(--space-3);border:1px dashed var(--control-line);border-radius:var(--r-lg);background:transparent;color:var(--ink-2);font:inherit;font-size:calc((var(--text-xs) + var(--text-sm)) / 2);text-align:left;cursor:pointer}
 .ag-gap:hover{background:var(--hover)}
@@ -3995,10 +3998,17 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-filled{font-variant-numeric:tabular-nums}
 .home-chips .home-bar-mini{width:32px;flex:none}
 .home-duty-list{margin-top:calc(var(--space-px) - var(--space-2));font-size:var(--text-sm)}
-.home-duty-list li{display:flex;align-items:center;gap:var(--space-2-5);padding:calc(var(--space-2) - var(--space-px)) 0;border-top:1px solid var(--line-soft);min-width:0}
+.home-duty-list li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-0-5) var(--space-2-5);padding:calc(var(--space-2) - var(--space-px)) 0;border-top:1px solid var(--line-soft);min-width:0}
 .home-day{width:74px;flex:none;font-weight:500}
 .home-duty-list .mono{width:84px;flex:none;font-family:var(--mono);font-size:var(--text-xs)}
 .home-duty-list .home-clinic{min-width:0;overflow-wrap:anywhere}  /* the whole clinic name, wrapped (LIVE-53) */
+.turnaround-meta{display:inline-flex;align-items:baseline;gap:var(--space-1);font-size:var(--text-xs);line-height:1.35;color:var(--muted);font-variant-numeric:tabular-nums;min-width:0;max-width:100%;overflow-wrap:anywhere}
+.turnaround-meta svg{width:14px;height:14px;flex:none;align-self:center}
+.turnaround-meta.tight{color:var(--warn-text);font-weight:500}
+.home-duty-list .home-duty-turnaround{flex:1 0 100%;margin-top:var(--space-0-5)}
+.home-hero .home-hero-turnaround{display:flex;margin:calc(-1 * var(--space-1-5)) 0 var(--space-2-5)}
+.nested-card .swap-turnaround{margin-top:var(--space-1)}
+.swap-turnaround-slot:empty{display:none}
 .home-away-list{font-size:var(--text-sm)}
 .home-away-list li{display:flex;align-items:center;gap:var(--space-2);padding:calc(var(--space-1-5) - var(--space-px)) 0;min-width:0}
 .home-away-list .truncate{flex:1;font-weight:500}

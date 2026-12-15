@@ -562,6 +562,7 @@ def test_changed_inputs_refuse_consent_atomically_on_postgres(pg, kind, stage):
         'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
         'kind': 'actual_absence', 'private_reason': 'PRIVATE synthetic consent blocker'})
     before = counts(h)
+    before_swap = h.get('staff', '/api/swaps/' + row['id'])['swap'] if row else None
     if stage == 'offer':
         result = h.command('staff', 'swap.offer', offer_payload(h, pid, first, kind), status=422)
     else:
@@ -575,7 +576,9 @@ def test_changed_inputs_refuse_consent_atomically_on_postgres(pg, kind, stage):
     assert 'PRIVATE' not in str(error)
     assert counts(h) == before
     if row:
-        assert h.get('staff', '/api/swaps/' + row['id'])['swap'] == row
+        after_swap = h.get('staff', '/api/swaps/' + row['id'])['swap']
+        assert after_swap == before_swap
+        assert {k: v for k, v in after_swap.items() if k != 'viewer_turnaround'} == row
 
 
 @pytest.mark.parametrize('kind', ['exchange', 'give'])

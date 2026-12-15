@@ -16,6 +16,7 @@ import {runBulk,openChange} from './bulk_change.js';
 import {availabilityFields,availabilityEditForm,calendarProtectionPanel,peopleChoices,catalogueEntryOf,REQUEST_FORM_KINDS,type Context} from './forms.js';
 import {daysText,overtimeCapWords,numbersText,numberLabel,noNumberText,amountWords} from './rule_catalogue.js';
 import {wishData,wishFields,wishesPanel,periodName,oneOffWish,wishKindLabel,wishWhenParts} from './wishes.js';
+import {turnaroundNode,turnaroundWords} from './agenda.js';
 import {swapActions,swapDeclinedBy,swapNext,swapOptions,offerFields,type SwapHistoryEvent} from './governance.js';
 import {addDays} from './planner_logic.js';
 import {personRef,personName,fullName,fullNameOf} from './person_label.js';
@@ -363,8 +364,11 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
       // Drawn while a loaded row has details (Show more or a search can bring one); what the server withheld leaves no column.
       {key:'detail',label:'Details',sort:false,text:detailOf,whenAny:r=>!!detailOf(r),cell:r=>{const content=detailNode(r,zone,ctx,false);return content?el('span',{class:'request-detail','data-private':''},...(Array.isArray(content)?content:[content])):'';}},
       // Your own request says you are on duty then (neutral); a reviewer reads what approving opens (gold).
-      {key:'impact',label:'Schedule',sort:false,whenAny:r=>r.impact_count!==undefined,text:r=>impactWords(r,ownRequest(ctx,r)),
-        cell:r=>{if(!impactWords(r,ownRequest(ctx,r)))return '';const own=ownRequest(ctx,r)&&affects(r);
+      // Staff swap cards show the viewing clinician's own resulting rest gap and consecutive-duty streak.
+      {key:'impact',label:'Schedule',sort:false,whenAny:r=>r.impact_count!==undefined||(r.source==='swap'&&!!r.viewer_turnaround),
+        text:r=>r.source==='swap'?turnaroundWords(r.viewer_turnaround,{includeIsolated:true}):impactWords(r,ownRequest(ctx,r)),
+        cell:r=>{if(r.source==='swap')return turnaroundNode(r.viewer_turnaround,'request-turnaround',{includeIsolated:true})||'';
+          if(!impactWords(r,ownRequest(ctx,r)))return '';const own=ownRequest(ctx,r)&&affects(r);
           return el('span',{class:'request-impact'+(affects(r)&&!own?' has-impact':'')},icon(own?'calendar':affects(r)?'alert':'check'),impactWords(r,ownRequest(ctx,r)));}},
       {key:'status',label:'Status',server:{field:'stage',value:l=>keyOf(STAGES,l)||l},facet:r=>stageWord(r.stage),options:ORDER.map(stageWord),ordered:ORDER.map(stageWord),
         // A swap says who it waits on in the row (it moves between two people); other kinds keep the reason in the tip.
@@ -406,7 +410,8 @@ export async function personRequests(ctx:Context,person:Row,hooks:RequestHooks):
   const all=el('a',{href:'#requests'+(ctx.me.person_id===person.id&&!ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?'':'?person='+encodeURIComponent(person.id)),class:'link-button'},'Open in Requests →');
   const row=(r:Row)=>{
     const open=el('button',{type:'button',class:'pr-request-open'},el('span',{class:'request-icon','aria-hidden':'true'},icon(rowIcon(r))),
-      el('span',{class:'ph-what'},el('strong',{},title(r)),el('small',{class:'muted'},when(r,zone)),impactWords(r,ownRequest(ctx,r))?el('small',{class:'muted'},impactWords(r,ownRequest(ctx,r))):''));
+      el('span',{class:'ph-what'},el('strong',{},title(r)),el('small',{class:'muted'},when(r,zone)),
+        r.source==='swap'&&r.viewer_turnaround?turnaroundNode(r.viewer_turnaround,'request-turnaround',{includeIsolated:true}):impactWords(r,ownRequest(ctx,r))?el('small',{class:'muted'},impactWords(r,ownRequest(ctx,r))):''));
     open.addEventListener('click',()=>showPanel(ctx,r,hooks,()=>{},r.id));
     const status=statusBadge(requestStage(r),requestStageWord(r,ctx));
     return el('li',{class:'pr-request','data-row':r.id},open,r.self_approved?el('span',{class:'request-stage'},status,selfApprovedBadge()):status);};
@@ -1010,7 +1015,9 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
     // Your own request does not name you again; a reviewer sees whose it is.
     const detailContent=detailNode(r,zone,ctx,true);
     const hasDetail=Array.isArray(detailContent)?detailContent.length>0:Boolean(detailContent);
+    const swapTurnaround=r.source==='swap'?turnaroundNode(r.viewer_turnaround,'request-turnaround',{includeIsolated:true}):null;
     const facts:[string,Node|string|(Node|string)[]][]=[...(own?[]:[[r.source==='swap'?'People':'Person',requestPeople(ctx,r)] as [string,Node]]),['Dates',requestWhenNode(r,zone)],...(nonBlocking(r)?[['Duties',NOT_BLOCKING] as [string,string]]:[]),...(hasDetail?[['Details',detailContent] as [string,string|(Node|string)[]]]:[]),
+      ...(swapTurnaround?[['Your turnaround',swapTurnaround] as [string,Node]]:[]),
       ...(r.private_reason&&r.source!=='availability'?[['Reason (visible to approvers)',r.private_reason] as [string,string]]:[]),...(r.decision_reason?[['Decision reason',r.decision_reason] as [string,string]]:[])
     ];  // a swap's message is in its Details
     // "An approver decides" says nothing to the person who decides: their decision buttons are below.

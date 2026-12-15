@@ -19,6 +19,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from tests.test_client_empty_state_actions import EMPTY_STATE_DOM
 from tests.test_client_form_answers import FORM_DOM
 from tests.test_css_cascade_layers_guard import _iter_css_nodes, _strip_css_comments
 
@@ -234,3 +235,264 @@ def test_compiled_collection_toolbar_emits_saved_view_and_warning_dom_contract(c
     assert acc['labelText'] == 'Default view'
     assert acc['warnEmpty'] is True
     assert acc['iconCount'] == 2
+
+
+def test_phone_fix_list_and_crowded_planner_saved_view_toolbar_rules():
+    """Fix list never hides Saved view on phone; crowded planner toolbars degrade Saved view to a 44 px icon button
+    with its accessible name rather than cutting its label, while compact staff toolbars and desktop layouts stay intact."""
+    rules = _collect_rules(APP_CSS_PATH.read_text(encoding='utf-8'))
+
+    # Fix list must never hide .dt-saved or override .dt-glyph / .dt-search-wrap ordering on phone.
+    for _, _, sel, decls in rules:
+        if '.fix-page' in sel and '.dt-saved' in sel:
+            assert decls.get('display') != 'none', (sel, decls)
+        if '.fix-page' in sel and '.dt-toolbar' in sel:
+            assert '.dt-glyph' not in sel, (sel, decls)
+            assert '.dt-search-wrap' not in sel, (sel, decls)
+
+    phone_screens = [
+        (sel, decls)
+        for layer, ats, sel, decls in rules
+        if layer == 'screens' and '@media(max-width:720px)' in ats
+    ]
+    crowded_bases = (
+        '.dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool ~ .dt-tool)'
+        '>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))',
+        '.dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool):has(>.add-session)'
+        '>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))',
+    )
+
+    # Crowded planner .dt-saved degrades to a centred 44 px square icon button on row 1 (still order: -2 first).
+    button_rules = {sel: decls for sel, decls in phone_screens if sel in crowded_bases}
+    assert set(crowded_bases) <= set(button_rules), (crowded_bases, button_rules)
+    for base in crowded_bases:
+        decls = button_rules[base]
+        assert decls.get('flex') == 'none', (base, decls)
+        assert decls.get('width') == 'var(--target)', (base, decls)
+        assert decls.get('padding') == '0', (base, decls)
+        assert decls.get('gap') == '0', (base, decls)
+        assert decls.get('justify-content') == 'center', (base, decls)
+        assert decls.get('position') == 'relative', (base, decls)
+
+        # Label stays in the DOM for screen readers and accessible name (visually hidden, never display:none or cut).
+        label_matches = [d for sel, d in phone_screens if sel == f'{base}>.dt-tool-label']
+        assert label_matches, f'expected sr-only label rule for {base}'
+        lbl = label_matches[-1]
+        assert lbl.get('position') == 'absolute' and lbl.get('width') == '1px' and lbl.get('height') == '1px', lbl
+        assert lbl.get('clip-path') == 'inset(50%)' and lbl.get('display') != 'none', lbl
+
+        # Trailing chevron hides so the single layers icon sits dead-centre inside the 44 px square.
+        chevron_matches = [d for sel, d in phone_screens if sel == f'{base}>.icon:last-child']
+        assert chevron_matches and chevron_matches[-1].get('display') == 'none', chevron_matches
+
+        # Active non-default view keeps a shape indicator dot (not colour alone) without shifting the icon.
+        active_sel = base.replace('>.dt-saved:', '>.dt-saved.on:') + ':has(>.dt-dirty:empty)::after'
+        dot_matches = [d for sel, d in phone_screens if sel == active_sel]
+        assert dot_matches and dot_matches[-1].get('border-radius') == '50%' and dot_matches[-1].get('background') == 'currentColor', dot_matches
+
+    # Forced-colors support keeps the active planner Saved view indicator dot visible in high-contrast themes.
+    forced_dot = [
+        decls for _, ats, sel, decls in rules
+        if '@media(forced-colors:active)' in ats
+        and '.dt-toolbar.planner-toolbar>.dt-saved.on:not(:has(>.dt-view-warn:not(:empty))):has(>.dt-dirty:empty)::after' in sel
+        and decls.get('forced-color-adjust') == 'none'
+    ]
+    assert forced_dot, 'expected forced-colors rule for active compact planner Saved view dot'
+
+    # Desktop (> 720 px) never collapses .dt-saved>.dt-tool-label.
+    for _, ats, sel, decls in rules:
+        if '.dt-saved' in sel and ':not(.dt-saved)' not in sel and '.dt-tool-label' in sel and '@media(max-width:720px)' not in ats:
+            assert decls.get('clip-path') != 'inset(50%)' and decls.get('display') != 'none', (ats, sel, decls)
+
+
+def test_compiled_people_pinned_fix_list_and_planner_keep_saved_view_first(client_modules):
+    """Compiled People (phone pinned Where is everyone + desktop), Fix list, and Schedule (planner) toolbars all emit
+    Saved view as the first toolbar control with full accessible name and tooltip."""
+    table_view_url = json.dumps((client_modules / 'table_view.js').as_uri())
+    fix_list_url = json.dumps((client_modules / 'fix_list.js').as_uri())
+    dom_helper_url = json.dumps((client_modules / 'dom.js').as_uri())
+
+    script = EMPTY_STATE_DOM + f"""
+    globalThis.MutationObserver = class {{ observe() {{}} disconnect() {{}} }};
+    globalThis.fetch = async () => ({{
+      ok: true, status: 200,
+      headers: new Headers({{'content-type': 'application/json'}}),
+      text: async () => JSON.stringify({{views: []}}),
+    }});
+    const ui = await import({dom_helper_url});
+    const tv = await import({table_view_url});
+    const fl = await import({fix_list_url});
+
+    const inspectBar = (barRoot) => {{
+      const kids = barRoot.children;
+      const first = kids[0];
+      const firstClasses = (first?.attrs?.class || '').split(/\\s+/);
+      const siblingTools = kids.slice(1).filter(n => (n.attrs?.class || '').split(/\\s+/).includes('dt-tool'));
+      const labelEl = first?.querySelector?.('.dt-tool-label');
+      const dirtyEl = first?.querySelector?.('.dt-dirty');
+      const warnEl = first?.querySelector?.('.dt-view-warn');
+      return {{
+        firstIsSaved: firstClasses.includes('dt-saved') && firstClasses.includes('dt-tool'),
+        isOn: firstClasses.includes('on'),
+        label: labelEl ? labelEl.textContent : '',
+        ariaLabel: first?.attrs?.['aria-label'] || '',
+        tip: first?.dataset?.tip || first?.attrs?.['data-tip'] || '',
+        dirty: dirtyEl ? dirtyEl.textContent : '',
+        warnEmpty: warnEl ? warnEl.children.length === 0 : true,
+        siblingToolLabels: siblingTools.map(n => n.attrs?.['aria-label'] || ''),
+        hasAddSession: kids.some(n => (n.attrs?.class || '').split(/\\s+/).includes('add-session')),
+      }};
+    }};
+
+    // 1. People on phone: pinned "Where is everyone" timeline keeps Saved view first, ahead of Filter/Group/Sort/View.
+    setPhoneMode(true);
+    const peopleRows = [
+      {{id: 'p1', name: 'Alex Taylor', rank: 'Consultant', status: 'Active'}},
+      {{id: 'p2', name: 'Sam Patel', rank: 'Registrar', status: 'Active'}},
+    ];
+    const peoplePresets = [
+      {{label: 'Where is everyone', definition: {{layout: 'timeline', group: 'rank', filters: {{status: ['Active']}}, timeline: {{one_line: true, zoom: 'year', bar_label: 'short', hidden: ['short'], density: 'comfortable'}}}}}},
+      {{label: 'Active staff by rank', definition: {{layout: 'table', group: 'rank', filters: {{status: ['Active']}}}}}},
+    ];
+    const peoplePhone = tv.dataTable({{
+      id: 'people',
+      noun: ['person', 'people'],
+      rows: peopleRows,
+      rowId: r => r.id,
+      pinned: 'Where is everyone',
+      presets: peoplePresets,
+      timeline: {{draw: () => ui.el('div', {{class: 'tl-stub'}}), layers: () => []}},
+      columns: [
+        {{key: 'name', label: 'Person', text: r => r.name, sort: r => r.name, cell: r => r.name}},
+        {{key: 'rank', label: 'Rank', text: r => r.rank, facet: r => r.rank, cell: r => r.rank}},
+        {{key: 'status', label: 'Status', text: r => r.status, facet: r => r.status, cell: r => r.status}},
+      ],
+      defaults: {{filters: {{status: ['Active']}}}},
+    }});
+    document.body.appendChild(peoplePhone.root);
+    const peoplePhoneBar = peoplePhone.root.querySelector('.dt-toolbar');
+    const peoplePhoneInfo = inspectBar(peoplePhoneBar);
+    // Open the Saved views menu on pinned People: built-in stays scoped to Where is everyone, never desktop table presets.
+    peoplePhoneBar.children[0].click();
+    const savedMenu = document.body.querySelector('.dt-saved-menu');
+    const pinnedMenuItems = (savedMenu ? savedMenu.all() : [])
+      .filter(n => String(n.attrs?.role || '').startsWith('menuitem'))
+      .map(n => ({{
+        text: n.textContent.trim(),
+        checked: n.attrs?.['aria-checked'] || null,
+      }}));
+
+    // 2. People on desktop: unpinned keeps Saved view first with Default view.
+    setPhoneMode(false);
+    const peopleDesk = tv.dataTable({{
+      id: 'people-desk',
+      noun: ['person', 'people'],
+      rows: peopleRows,
+      rowId: r => r.id,
+      presets: peoplePresets,
+      timeline: {{draw: () => ui.el('div', {{class: 'tl-stub'}}), layers: () => []}},
+      columns: [
+        {{key: 'name', label: 'Person', text: r => r.name, sort: r => r.name, cell: r => r.name}},
+        {{key: 'rank', label: 'Rank', text: r => r.rank, facet: r => r.rank, cell: r => r.rank}},
+      ],
+    }});
+    const peopleDeskInfo = inspectBar(peopleDesk.root.querySelector('.dt-toolbar'));
+
+    // 3. Fix list page: Saved view is emitted first ahead of Filter, Group, Sort.
+    setPhoneMode(true);
+    const fixHost = document.createElement('div');
+    document.body.appendChild(fixHost);
+    await fl.fixListPage(fixHost, 'w1', {{
+      step: 'submit',
+      read: async () => ({{
+        workspace_id: 'w1', revision: 1, fingerprint: 'fp1',
+        summary: {{must: 1, could: 0, score: 80, uncapped_score: 80, places_filled: 3, places_total: 4, places_open: 1,
+          checks_must: 1, checks_could: 0, fairness_checks: 0, acknowledged: 0, submit_blocked: true, checked_at: '2026-10-04T09:00:00Z'}},
+        causes: [],
+      }}),
+      checks: () => {{}},
+      fields: [{{key: 'category_ids', label: 'Rank', choices: [{{value: 'c1', label: 'Consultant'}}]}}],
+    }});
+    const fixInfo = inspectBar(fixHost.querySelector('.fix-page > .dt-toolbar'));
+
+    // 4. Schedule (planner): Saved view is first ahead of Filter, Group, Sort, View settings, and Add session,
+    // and retains full accessible name & tooltip across default, preset, and dirty states.
+    let activePlannerView = '';
+    let plannerDirty = false;
+    const plannerBar = tv.collectionToolbar({{
+      label: 'Schedule',
+      key: 'schedule',
+      scope: [ui.el('div', {{class: 'wk-nav'}}), ui.el('span', {{class: 'grow'}})],
+      search: {{value: '', label: 'Search sessions', placeholder: 'Search', onInput: () => {{}}}},
+      filter: {{count: () => 0, clear: () => {{}}, build: () => {{}}}},
+      group: {{options: [{{key: 'service', label: 'Clinic'}}], value: () => 'service', set: () => {{}}}},
+      sort: {{options: [{{key: 'type', label: 'Duty type'}}], value: () => null, set: () => {{}}}},
+      view: {{build: () => {{}}}},
+      saved: {{name: () => activePlannerView, dirty: () => plannerDirty, items: () => []}},
+      actions: [ui.el('button', {{type: 'button', class: 'button primary add-session', 'aria-label': 'Add session'}}, 'Add session')],
+    }});
+    plannerBar.root.classList.add('planner-toolbar', 'planner-options');
+    const plannerDefault = inspectBar(plannerBar.root);
+    activePlannerView = 'Compact weekly wall';
+    plannerDirty = true;
+    plannerBar.sync();
+    const plannerPresetDirty = inspectBar(plannerBar.root);
+
+    console.log(JSON.stringify({{
+      peoplePhoneInfo,
+      pinnedMenuItems,
+      peopleDeskInfo,
+      fixInfo,
+      plannerDefault,
+      plannerPresetDirty,
+    }}));
+    process.exit(0);
+    """
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=30)
+    data = json.loads(out.stdout)
+
+    # People on phone (pinned Where is everyone)
+    pp = data['peoplePhoneInfo']
+    assert pp['firstIsSaved'] is True
+    assert pp['isOn'] is False
+    assert pp['label'] == 'Where is everyone'
+    assert pp['ariaLabel'] == 'Saved views: Where is everyone'
+    assert pp['tip'] == 'Saved views: Where is everyone'
+    assert len(pp['siblingToolLabels']) == 4
+    assert pp['siblingToolLabels'][0].startswith('Filter')
+    menu_texts = [item['text'] for item in data['pinnedMenuItems']]
+    assert any('Where is everyone' in item['text'] and item['checked'] == 'true' for item in data['pinnedMenuItems']), data['pinnedMenuItems']
+    assert not any('Active staff by rank' in t for t in menu_texts), data['pinnedMenuItems']
+
+    # People on desktop (unpinned)
+    pd = data['peopleDeskInfo']
+    assert pd['firstIsSaved'] is True
+    assert pd['label'] == 'Default view'
+    assert pd['ariaLabel'] == 'Saved views'
+    assert pd['tip'] == 'Saved views: Default view'
+
+    # Fix list
+    fx = data['fixInfo']
+    assert fx['firstIsSaved'] is True
+    assert fx['label'] == 'Fix list'
+    assert fx['ariaLabel'] == 'Saved views: Fix list'
+    assert fx['tip'] == 'Saved views: Fix list'
+    assert [s.split(':')[0] for s in fx['siblingToolLabels']] == ['Filter', 'Group', 'Sort']
+
+    # Schedule (planner)
+    pl = data['plannerDefault']
+    assert pl['firstIsSaved'] is True
+    assert pl['isOn'] is False
+    assert pl['label'] == 'Default view'
+    assert pl['ariaLabel'] == 'Saved views'
+    assert pl['tip'] == 'Saved views: Default view'
+    assert len(pl['siblingToolLabels']) == 4
+    assert pl['hasAddSession'] is True
+
+    pl_dirty = data['plannerPresetDirty']
+    assert pl_dirty['firstIsSaved'] is True
+    assert pl_dirty['isOn'] is True
+    assert pl_dirty['label'] == 'Compact weekly wall'
+    assert pl_dirty['ariaLabel'] == 'Saved views: Compact weekly wall (changed)'
+    assert pl_dirty['tip'] == 'Saved views: Compact weekly wall (changed)'
+    assert pl_dirty['dirty'] == '•'

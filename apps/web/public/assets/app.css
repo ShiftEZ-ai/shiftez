@@ -2559,7 +2559,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .dt-card .note-item{padding:0}
 .rota-status svg{width:12px;height:12px;margin-left:var(--space-0-5)}
 .panel-title{font-size:var(--text-base);margin:var(--space-0-5) 0 var(--space-2-5)}
-.dt-none .empty-state{padding:var(--space-4-5) var(--space-4);min-height:0}.dt-none .empty-state .empty-icon{display:none}.dt-none .empty-state h2{font-size:var(--text-base);margin:0 0 var(--space-0-5)}
+.dt-none .empty-state{padding:var(--space-4-5) var(--space-4);min-height:0}.dt-none .empty-state .empty-icon{display:none}.dt-none .empty-state h2{font-size:var(--text-base);margin:0 0 var(--space-0-5)}.dt-none .empty-state>.button{margin-left:0;max-width:100%}
 .dt .ct-main{display:flex;flex-direction:row;align-items:center;gap:var(--space-2-5);padding:0;border:0;min-width:220px}.dt .ct-name{display:flex;flex-direction:column;min-width:0}.dt .ct-name small{color:var(--muted);font-size:var(--text-xs)}
 .page-sub{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--muted);margin-left:var(--space-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}@media(max-width:720px){.page-sub{display:none}}
 

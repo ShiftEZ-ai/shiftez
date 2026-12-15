@@ -11,9 +11,10 @@ from playwright.sync_api import expect
 
 from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE
 
+from .browser_seed import authenticated, seeded
 from .conftest import TEST_PASSWORD
 from .governance_support import identity
-from .test_browser import browser, live_server, new_context, open_app, open_config, route_fetch, sign_in, sign_in_with_form, fill_sign_in, expect_loaded  # noqa: F401
+from .test_browser import PAGE_LOAD_MS, browser, live_server, new_context, open_app, open_config, route_fetch, sign_in, sign_in_with_form, fill_sign_in, expect_loaded  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -371,9 +372,17 @@ def test_after_sign_out_another_accounts_password_names_the_remembered_one(brows
         context.close()
 
 
+@seeded
+def _role_ready(h, role):
+    if role not in h.seed["identities"] and role != INSTALLATION_ADMIN_ROLE:
+        identity(h, role, [role])
+    h.client(role)
+
+
 @pytest.mark.parametrize("failure", ["http", "network"])
-def test_token_rotation_is_stamped_only_when_it_succeeds(browser, live_server, failure):
+def test_token_rotation_is_stamped_only_when_it_succeeds(browser, live_server, h, failure):
     """A due rotation that fails (refused or no connection) is tried again at the next open, not 12 hours later."""
+    _role_ready(h, "staff")
     context, page = sign_in(browser, live_server, "staff")
     account = page.get_by_role("button", name=re.compile(r"^Account menu, "))
     try:
@@ -442,10 +451,9 @@ def save_with_reason(page, reason="Synthetic IT configuration"):
 
 @pytest.mark.parametrize("viewport,scheme", VIEWPORTS, ids=IDS)
 def test_sign_in_settings_default_off_save_test_and_undo(browser, live_server, h, viewport, scheme):
-    h.client(INSTALLATION_ADMIN_ROLE)
-    context, page = sign_in(browser, live_server, INSTALLATION_ADMIN_ROLE, viewport, color_scheme=scheme)
+    _role_ready(h, INSTALLATION_ADMIN_ROLE)
+    context, page = sign_in(browser, live_server, INSTALLATION_ADMIN_ROLE, viewport, color_scheme=scheme, route="configuration/sign-in")
     try:
-        open_config(page, "Sign-in")
         pane = page.locator(".config-pane")
         # Default: password only, the provider and the method hidden until institutional sign-in is turned on.
         expect(pane.get_by_label("Institutional sign-in", exact=True)).not_to_be_checked()
@@ -485,10 +493,9 @@ def test_sign_in_settings_default_off_save_test_and_undo(browser, live_server, h
 
 
 def test_sign_in_settings_conflict_secret_and_links(browser, live_server, h):
-    h.client(INSTALLATION_ADMIN_ROLE)
-    context, page = sign_in(browser, live_server, INSTALLATION_ADMIN_ROLE)
+    _role_ready(h, INSTALLATION_ADMIN_ROLE)
+    context, page = sign_in(browser, live_server, INSTALLATION_ADMIN_ROLE, route="configuration/sign-in")
     try:
-        open_config(page, "Sign-in")
         pane = page.locator(".config-pane")
         provider_form(page)
         # Linked accounts: rows are added and removed in place.
@@ -522,11 +529,16 @@ def test_sign_in_settings_conflict_secret_and_links(browser, live_server, h):
 
 @pytest.mark.parametrize("role", ["admin", "coordinator", "approver", "credentialer", "programme_lead", "auditor", "staff"])
 def test_only_admins_see_sign_in_settings(browser, live_server, h, role):
-    if role == "programme_lead":
-        identity(h, "programme_lead", ["programme_lead"])
-    context, page = sign_in(browser, live_server, role)
+    _role_ready(h, role)
+    context = new_context(browser)
     try:
-        page.goto(live_server + "/#configuration/sign-in")
+        cookies = getattr(getattr(browser, "harness", None), "browser_auth", {}).get(role, {})
+        if not authenticated(context, live_server, cookies):
+            reply = context.request.post(live_server + "/auth/login", data={"username": role, "password": TEST_PASSWORD}, headers={"origin": live_server})
+            assert reply.ok, f"Sign-in failed (HTTP {reply.status})"
+        page = open_app(context, live_server, route="configuration/sign-in")
+        expect(page.get_by_role("button", name=re.compile(r"^Account menu, "))).to_be_visible(timeout=20000)
+        expect(page.locator("#main[data-loaded-view]")).to_have_count(1, timeout=PAGE_LOAD_MS)
         expect(page.get_by_role("heading", name="Institutional provider")).to_have_count(0)
         expect(page.get_by_label("Institutional sign-in", exact=True)).to_have_count(0)
     finally:
@@ -680,10 +692,9 @@ def test_institutional_department_choice_refusals_say_why_and_restart_only_when_
         context.close()
 
 def test_remember_me_days_is_validated_saved_and_undone(browser, live_server, h):
-    h.client(INSTALLATION_ADMIN_ROLE)
-    context, page = sign_in(browser, live_server, INSTALLATION_ADMIN_ROLE)
+    _role_ready(h, INSTALLATION_ADMIN_ROLE)
+    context, page = sign_in(browser, live_server, INSTALLATION_ADMIN_ROLE, route="configuration/sign-in")
     try:
-        open_config(page, "Sign-in")
         days = page.locator(".config-pane").get_by_label("Remember me for (days)", exact=True)
         expect(days).to_have_value("30")
         days.fill("0")  # outside 1–90: the form says so and nothing opens
@@ -711,9 +722,8 @@ def test_links_show_their_issuer_and_are_reconfirmed_when_it_changes(browser, li
         "allowed_hosts": ["idp.test", "idp2.test"],
         "institutional_bindings": [{"identity_id": staff, "issuer": "https://idp.test", "subject": "synthetic-subject"}]})
     assert saved.status_code == 200, saved.text
-    context, page = sign_in(browser, live_server, INSTALLATION_ADMIN_ROLE)
+    context, page = sign_in(browser, live_server, INSTALLATION_ADMIN_ROLE, route="configuration/sign-in")
     try:
-        open_config(page, "Sign-in")
         pane = page.locator(".config-pane")
         link = pane.locator(".sign-in-link")
         expect(link.locator(".sign-in-link-issuer")).to_contain_text("https://idp.test")
@@ -752,7 +762,8 @@ CLEARED_NOTICE = "You signed in to a different account or department, so the uns
 
 
 def expire_editor(context, page, live_server):
-    page.goto(live_server + "/#configuration/department")
+    if not page.url.endswith("#configuration/department"):
+        page.goto(live_server + "/#configuration/department")
     editor = page.get_by_label("Department name", exact=True)
     editor.fill(RECOVERY_DRAFT)
     context.clear_cookies()
@@ -783,10 +794,13 @@ def return_to_recovery(page, events):
 
 @pytest.mark.parametrize("method", ["password", "provider", "provider-department", "focus"])
 @pytest.mark.parametrize("account", ["same", "different"])
-def test_session_recovery_keeps_edits_only_for_the_same_account(browser, live_server, method, account):
+def test_session_recovery_keeps_edits_only_for_the_same_account(browser, live_server, h, method, account):
     # The form records the username in this tab, including when the signed-in read does not supply it.
-    open_editor = sign_in if method == "focus" else sign_in_with_form
-    context, page = open_editor(browser, live_server, "admin")
+    if method == "focus":
+        _role_ready(h, "admin")
+        context, page = sign_in(browser, live_server, "admin", route="configuration/department")
+    else:
+        context, page = sign_in_with_form(browser, live_server, "admin")
     next_account = "admin" if account == "same" else "staff"
     provider = "https://idp.test/sign-in"
     started = []
@@ -892,8 +906,9 @@ def test_session_recovery_keeps_edits_only_for_the_same_account(browser, live_se
 
 
 @pytest.mark.parametrize("feature", ["BroadcastChannel", "randomUUID"])
-def test_same_tab_sign_in_requires_confirming_unsaved_entries_will_clear(browser, live_server, feature):
-    context, page = sign_in(browser, live_server, "admin")
+def test_same_tab_sign_in_requires_confirming_unsaved_entries_will_clear(browser, live_server, h, feature):
+    _role_ready(h, "admin")
+    context, page = sign_in(browser, live_server, "admin", route="configuration/department")
     started = []
 
     def start(route):

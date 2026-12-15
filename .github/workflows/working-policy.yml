@@ -60,6 +60,7 @@ jobs:
         POLICY_WORKFLOW_SHA: ${{ github.workflow_sha }}
         GITHUB_TOKEN: ${{ github.token }}
       run: |
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
         python -I .github/scripts/working_policy.py guard
     - name: Retain policy findings for publisher label custody
       if: always()

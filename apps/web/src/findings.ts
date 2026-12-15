@@ -259,7 +259,7 @@ const CAUSES:Record<string,{head:(what:string)=>string;why:(c:FindingCause,what:
   partial_window:{head:()=>'only part of the rule period is in this rota',why:c=>`In this rota ${num(c.days_available??0)} of ${num(c.days_in_window)} days; needs ${needs(c)}, has ${num(c.actual??0)}`},
   // The counts only: whether a run fills them is its fix (the Run auto-schedule hint), never claimed here.
   unfilled:{head:w=>`${w||'matching'} places are free but not assigned`,why:c=>`Needs ${needs(c)}; ${num(c.possible??0)} possible, ${num(c.actual??0)} assigned`},
-  above_limit:{head:()=>'more than the rule allows',why:c=>`${num(c.actual??0)} assigned; at most ${needs(c)}`},
+  above_limit:{head:()=>'more than the rule allows',why:c=>{const limit=c.proration?c.proration.amount:c.required;return `${num(c.actual??0)} assigned; ${limit!=null&&Number(limit)===0?'none allowed':`at most ${needs(c)}`}`;}},
 };
 const words=(code:string)=>CAUSES[code]||{head:()=>'the rule is not met',why:(c:FindingCause)=>`Needs ${needs(c)}`};
 /** A breach's cause as a headline: "there are no UCC sessions in this rota". */

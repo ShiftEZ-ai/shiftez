@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
+from .unit_seed import PgTemplatePool, SqliteScenarioPool, fast_shift, fast_workspace, restore_scenario
 
 
 REASON = 'Move one person into the selected open place'
@@ -17,12 +18,68 @@ DAY = ('2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00')
 NEXT = ('2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
 
 
-def pair(h, typ=None):
-    created = h.shift(h.workspace(), *DAY, typ=typ)
-    other = h.shift(created['workspace'], *NEXT, people=[], typ=typ)
+def _base_setup(h):
+    for role in ('coordinator', 'admin', 'approver'):
+        h.client(role)
+
+
+@pytest.fixture(scope='module')
+def _wave4_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(tmp_path_factory.mktemp('wave4-draft-actions'), template_path, seed,
+                              base_setup=_base_setup)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
+def _wave4_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_base_setup)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def pg(_wave4_pg_pool):
+    with _wave4_pg_pool.test_harness() as harness:
+        yield harness
+
+
+@pytest.fixture
+def h(request):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        yield request.getfixturevalue('pg')
+        return
+    harness = request.getfixturevalue('_wave4_sqlite_pool').prepare_test()
+    orig_app, orig_settings = harness._app, harness._settings
+    try:
+        yield harness
+    finally:
+        if harness._app is not orig_app or harness._settings is not orig_settings:
+            for client in list(harness._clients.values()):
+                client.close()
+            harness._clients.clear()
+            harness._app = orig_app
+            harness._settings = orig_settings
+
+
+def _build_pair(h, typ=None):
+    created = fast_shift(h, fast_workspace(h), *DAY, typ=typ)
+    other = fast_shift(h, created['workspace'], *NEXT, people=[], typ=typ)
     detail = h.detail(other['workspace'])
     rows = {row['id']: row for row in detail['shifts']}
     return detail['workspace'], rows[created['shift_id']], rows[other['shift_id']]
+
+
+def pair(h, typ=None):
+    if typ is None:
+        return restore_scenario(h, 'pair', _build_pair)
+    return _build_pair(h, typ=typ)
 
 
 def command(w, source, target):
@@ -39,7 +96,7 @@ def edit_command(w, shift, participants):
                          for row in participants]}}
 
 
-def supervised_type(h):
+def _build_supervised_type(h):
     trainee, supervisor = h.seed['people'][:2]
     rank = h.configure('categories', {'name': 'Synthetic optional trainee rank', 'starts_on': '2020-01-01'})['record']
     h.command('coordinator', 'membership.create', {'person_id': trainee, 'category_id': rank['id'],
@@ -50,6 +107,10 @@ def supervised_type(h):
         'definition': {'requirements': [{'minimum': 1}], 'supervision': {'trainee_category_ids': [rank['id']],
             'capability_id': capability, 'trainees_per_supervisor': 1, 'require_pairing': False}}})['record']['id']
     return typ, trainee, supervisor
+
+
+def supervised_type(h):
+    return restore_scenario(h, 'supervised_type', _build_supervised_type)
 
 
 def post(h, value, *, status=200, role='coordinator', key=None):
@@ -120,7 +181,7 @@ def test_invalid_move_rolls_back_content_revisions_and_evidence(h, case, code, s
     elif case == 'same_session':
         value['payload']['target_shift_id'] = source['id']
     elif case == 'foreign_workspace':
-        value['payload']['target_shift_id'] = h.shift(h.workspace('Other draft'), people=[])['shift_id']
+        value['payload']['target_shift_id'] = fast_shift(h, fast_workspace(h, 'Other draft'), people=[])['shift_id']
     elif case == 'stale_revision':
         value['expected_revision'] = 1
     elif case == 'stale_fingerprint':
@@ -152,8 +213,8 @@ def test_move_conflicts_are_not_partially_saved(h, case):
         h.policy({'kind': 'maximum_participants', 'maximum': 0}, {'weekdays': [0]})
     else:
         hours = ('08:00', '12:00') if case == 'overlap' else ('18:00', '22:00')
-        w = h.shift(w, f'2026-10-05T{hours[0]}:00+02:00', f'2026-10-05T{hours[1]}:00+02:00',
-                    service=1, location=1)['workspace']
+        w = fast_shift(h, w, f'2026-10-05T{hours[0]}:00+02:00', f'2026-10-05T{hours[1]}:00+02:00',
+                       service=1, location=1)['workspace']
         if case == 'rest':
             h.policy({'kind': 'min_rest', 'hours': 11})
     before = state(h, w)
@@ -193,7 +254,7 @@ def test_move_replies_with_its_admission_before_display_check(h, monkeypatch):
 
 def test_move_preserves_unrelated_existing_mandatory_problems(h):
     w, source, target = pair(h)
-    w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])['workspace']
+    w = fast_shift(h, w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])['workspace']
     result = post(h, command(w, source, target))
     assert h.detail(result['workspace'])['workspace']['validation']['valid'] is False
 
@@ -202,8 +263,8 @@ def test_move_preserves_unrelated_existing_mandatory_problems(h):
 def test_move_preserves_unrelated_existing_overlap_and_its_resolution_actions(h, mode):
     w, source, target = pair(h)
     interval = ('2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')
-    w = h.shift(w, *interval, people=[h.seed['people'][1]])['workspace']
-    w = h.shift(w, *interval, people=[h.seed['people'][1]], service=1, location=1)['workspace']
+    w = fast_shift(h, w, *interval, people=[h.seed['people'][1]])['workspace']
+    w = fast_shift(h, w, *interval, people=[h.seed['people'][1]], service=1, location=1)['workspace']
     before = state(h, w)
     existing = [row for row in before[0]['workspace']['validation']['findings'] if row['code'] == 'TIME_OVERLAP']
     assert existing and all(row['person_id'] == h.seed['people'][1] for row in existing)
@@ -231,17 +292,21 @@ def test_move_preserves_unrelated_existing_overlap_and_its_resolution_actions(h,
     assert validation['valid'] is False
 
 
-def refuses_a_new_missing_team_lead(h, action):
+def _build_lead_pair(h):
     typ = historical_type(h, {'name': 'Synthetic lead duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1}], 'lead': {'minimum': 1}}})
-    first = h.shift(h.workspace(), *DAY, typ=typ['id'], people=[{'person_id': h.seed['people'][0],
+    first = fast_shift(h, fast_workspace(h), *DAY, typ=typ['id'], people=[{'person_id': h.seed['people'][0],
         'start': DAY[0], 'end': DAY[1], 'team_lead': True}])
-    second = h.shift(first['workspace'], *NEXT, people=[])
+    second = fast_shift(h, first['workspace'], *NEXT, people=[])
     w = second['workspace']
     rows = {row['id']: row for row in h.detail(w)['shifts']}
+    return w, rows[first['shift_id']], rows[second['shift_id']]
+
+
+def refuses_a_new_missing_team_lead(h, action):
+    w, source, target = restore_scenario(h, 'lead_pair', _build_lead_pair)
     before = state(h, w)
-    source = rows[first['shift_id']]
-    value = command(w, source, rows[second['shift_id']]) if action == 'move' else edit_command(w, source, [])
+    value = command(w, source, target) if action == 'move' else edit_command(w, source, [])
     error = post(h, value, status=422)
     assert error['error']['code'] == ('MOVE_INVALID' if action == 'move' else 'EDIT_INVALID')
     assert any(f['code'] == 'LEAD_GAP' for f in error['error']['details']['findings'])
@@ -259,7 +324,7 @@ def test_edit_cannot_leave_a_new_missing_team_lead(h):
 def test_existing_team_lead_gap_does_not_block_building_the_draft(h):
     typ = historical_type(h, {'name': 'Synthetic incomplete lead duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1}], 'lead': {'minimum': 1}}})
-    created = h.shift(h.workspace(), *DAY, typ=typ['id'], people=[])
+    created = fast_shift(h, fast_workspace(h), *DAY, typ=typ['id'], people=[])
     w = created['workspace']
     shift = h.detail(w)['shifts'][0]
     assert any(f['code'] == 'LEAD_GAP' for f in h.detail(w)['workspace']['validation']['findings'])
@@ -293,9 +358,9 @@ def test_move_refuses_full_lead_gap_target_as_no_open_place(h):
         'definition': {'requirements': [{'minimum': 2, 'maximum': 2}],
                        'lead': {'minimum': 1, 'maximum': 1,
                                 'capability_ids': [h.seed['supervisor_capability']], 'category_ids': []}}})
-    w = h.workspace('Full lead target')
-    source = h.shift(w, *DAY, people=[h.seed['people'][2]])
-    target = h.shift(source['workspace'], *NEXT, typ=typ['id'], people=h.seed['people'][:2])
+    w = fast_workspace(h, 'Full lead target')
+    source = fast_shift(h, w, *DAY, people=[h.seed['people'][2]])
+    target = fast_shift(h, source['workspace'], *NEXT, typ=typ['id'], people=h.seed['people'][:2])
     w = target['workspace']
     rows = {row['id']: row for row in h.detail(w)['shifts']}
     before = state(h, w)
@@ -314,10 +379,10 @@ def test_move_cannot_leave_a_trainee_without_their_supervisor(h):
     typ = h.configure('assignment_types', {'name': 'Synthetic supervised duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1}], 'supervision': {'trainee_category_ids': [rank['id']],
             'capability_id': capability, 'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']
-    first = h.shift(h.workspace(), *DAY, typ=typ['id'], people=[
+    first = fast_shift(h, fast_workspace(h), *DAY, typ=typ['id'], people=[
         {'person_id': supervisor, 'start': DAY[0], 'end': DAY[1], 'participation': 'supervisor'},
         {'person_id': trainee, 'start': DAY[0], 'end': DAY[1], 'participation': 'trainee', 'supervisor_person_id': supervisor}])
-    second = h.shift(first['workspace'], *NEXT, people=[])
+    second = fast_shift(h, first['workspace'], *NEXT, people=[])
     w = second['workspace']
     rows = {row['id']: row for row in h.detail(w)['shifts']}
     source = rows[first['shift_id']]
@@ -327,19 +392,24 @@ def test_move_cannot_leave_a_trainee_without_their_supervisor(h):
     assert error['error']['code'] == 'MOVE_INVALID' and state(h, w) == before
 
 
-@pytest.mark.parametrize('action', ['move', 'edit'])
-def test_move_cannot_create_a_new_supervision_gap(h, action):
-    typ, trainee, supervisor = supervised_type(h)
-    first = h.shift(h.workspace(), *DAY, typ=typ, people=[
+def _build_supervision_gap_pair(h):
+    typ, trainee, supervisor = _build_supervised_type(h)
+    first = fast_shift(h, fast_workspace(h), *DAY, typ=typ, people=[
         {'person_id': supervisor, 'start': DAY[0], 'end': DAY[1], 'participation': 'supervisor'},
         {'person_id': trainee, 'start': DAY[0], 'end': DAY[1], 'participation': 'trainee'}])
-    second = h.shift(first['workspace'], *NEXT, people=[])
+    second = fast_shift(h, first['workspace'], *NEXT, people=[])
     w = second['workspace']
     rows = {row['id']: row for row in h.detail(w)['shifts']}
     source = rows[first['shift_id']]
     source['participants'].sort(key=lambda p: p['person_id'] != supervisor)
+    return w, source, rows[second['shift_id']]
+
+
+@pytest.mark.parametrize('action', ['move', 'edit'])
+def test_move_cannot_create_a_new_supervision_gap(h, action):
+    w, source, target = restore_scenario(h, 'supervision_gap_pair', _build_supervision_gap_pair)
     before = state(h, w)
-    value = (command(w, source, rows[second['shift_id']]) if action == 'move'
+    value = (command(w, source, target) if action == 'move'
              else edit_command(w, source, source['participants'][1:]))
     error = post(h, value, status=422)
     assert error['error']['code'] == ('MOVE_INVALID' if action == 'move' else 'EDIT_INVALID')
@@ -349,11 +419,11 @@ def test_move_cannot_create_a_new_supervision_gap(h, action):
 
 def test_existing_supervision_gap_does_not_block_unrelated_move(h):
     typ, trainee, _ = supervised_type(h)
-    gap = retained_staffing(h, h.workspace(), *DAY, typ=typ, people=[{'person_id': trainee,
+    gap = retained_staffing(h, fast_workspace(h), *DAY, typ=typ, people=[{'person_id': trainee,
         'start': DAY[0], 'end': DAY[1], 'participation': 'trainee'}])
-    source = h.shift(gap['workspace'], '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
+    source = fast_shift(h, gap['workspace'], '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
         people=[h.seed['people'][2]])
-    target = h.shift(source['workspace'], '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[])
+    target = fast_shift(h, source['workspace'], '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[])
     w = target['workspace']
     rows = {row['id']: row for row in h.detail(w)['shifts']}
     result = post(h, command(w, rows[source['shift_id']], rows[target['shift_id']]))
@@ -400,11 +470,11 @@ def test_move_uses_policy_headcount_even_when_type_has_no_minimum(h, aggregation
         'definition': {'requirements': [{'minimum': 0}]}})['record']
     h.policy({'kind': 'minimum_cover', 'minimum': 1, 'aggregation': aggregation},
              {'weekdays': [0], 'service_id': h.seed['services'][0]})
-    first = h.shift(h.workspace(), *DAY)
-    second = h.shift(first['workspace'], *NEXT, people=[], typ=typ['id'])
+    first = fast_shift(h, fast_workspace(h), *DAY)
+    second = fast_shift(h, first['workspace'], *NEXT, people=[], typ=typ['id'])
     w = second['workspace']
     if aggregation == 'service_group':
-        w = h.shift(w, *NEXT, people=[], typ=typ['id'], location=1)['workspace']
+        w = fast_shift(h, w, *NEXT, people=[], typ=typ['id'], location=1)['workspace']
     detail = h.detail(w)
     rows = {row['id']: row for row in detail['shifts']}
     target = rows[second['shift_id']]
@@ -417,14 +487,19 @@ def test_move_uses_policy_headcount_even_when_type_has_no_minimum(h, aggregation
     assert next(row for row in moved['shifts'] if row['id'] == target['id'])['participants']
 
 
-@pytest.mark.parametrize('side', ['source', 'target'])
-def test_move_preserves_usual_fixed_recurring_people(h, side):
+def _build_usual_fixed_series(h):
     from tests.test_source_parity_series import series
     from tests.test_series_reconciliation import materialise
     recurring = series(h, usual_assignees_fixed=True)
     w = materialise(h, recurring)
     fixed = h.detail(w)['shifts'][0]
-    created = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
+    return w, fixed
+
+
+@pytest.mark.parametrize('side', ['source', 'target'])
+def test_move_preserves_usual_fixed_recurring_people(h, side):
+    w, fixed = restore_scenario(h, 'usual_fixed_series', _build_usual_fixed_series)
+    created = fast_shift(h, w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
         people=[] if side == 'source' else [h.seed['people'][1]])
     rows = {row['id']: row for row in h.detail(created['workspace'])['shifts']}
     source, target = ((rows[fixed['id']], rows[created['shift_id']]) if side == 'source'
@@ -444,7 +519,7 @@ def test_closed_recurring_assignment_evidence_survives_move_and_unassign(h):
     w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [session['id']],
         'action': 'cancel', 'reason': 'Explicitly close the recurring session'}, revision=w['revision'])['workspace']
     closed = h.detail(w)['shifts'][0]
-    created = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])
+    created = fast_shift(h, w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])
     target = next(row for row in h.detail(created['workspace'])['shifts'] if row['id'] == created['shift_id'])
     before = state(h, created['workspace'])
     assert post(h, command(created['workspace'], closed, target), status=409)['error']['code'] == 'SESSION_CLOSED'
@@ -483,8 +558,8 @@ def test_move_and_unassign_cannot_edit_through_read_only_roles(h, role):
 
 def test_unassign_keeps_sessions_and_metadata_and_has_one_undo(h):
     w, source, target = pair(h)
-    w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
-                people=[h.seed['people'][1]])['workspace']
+    w = fast_shift(h, w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
+                   people=[h.seed['people'][1]])['workspace']
     before = state(h, w)
     selected = [row['id'] for row in before[0]['shifts']]
     value = {'kind': 'shift.action', 'expected_revision': w['revision'], 'payload': {
@@ -516,12 +591,12 @@ def test_unassign_refuses_fixed_selection_before_clearing_any_people(h, fixed_ki
         with transaction(h.app.state.engine, write=True) as db:
             db.get(m.Assignment, fixed['participants'][0]['id']).fixed = False
     else:
-        created = h.shift(h.workspace(), *DAY, people=[{
+        created = fast_shift(h, fast_workspace(h), *DAY, people=[{
             'person_id': h.seed['people'][0], 'start': DAY[0], 'end': DAY[1], 'fixed': True}])
         w = created['workspace']
         fixed = h.detail(w)['shifts'][0]
-    editable = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
-                       people=[h.seed['people'][1]])
+    editable = fast_shift(h, w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
+                          people=[h.seed['people'][1]])
     w = editable['workspace']
     before = state(h, w)
     payload = {'workspace_id': w['id'], 'shift_ids': [editable['shift_id'], fixed['id']],
@@ -564,7 +639,7 @@ def test_unassign_selection_is_bounded_and_all_or_nothing(h, case):
     w, source, target = pair(h)
     selected = [source['id'], target['id']]
     if case == 'foreign':
-        selected.append(h.shift(h.workspace('Foreign session'))['shift_id'])
+        selected.append(fast_shift(h, fast_workspace(h, 'Foreign session'))['shift_id'])
     elif case == 'missing':
         selected.append(str(uuid.uuid4()))
     elif case == 'too_many':

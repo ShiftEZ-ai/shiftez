@@ -4,7 +4,7 @@
  *  with its reason; History restores any earlier version (a new version too) and every save has Undo. The Rota
  *  Coordinators (who change session definitions and schedule people in no group) and the private-draft limits are the
  *  department's planning settings, versioned the same way. Admins change them (`planning.configure`); planners read. */
-import {el,field,area,button,note,empty,sectionHead,ruleFacts,formDialog,historyDialog,notify,withIcon,formatDate,plural,multiPick,grants,liftFooterStatus,type Choice,CAPABILITY,roleForCapability,roleAction,holders} from './dom.js';
+import {el,field,area,button,note,empty,sectionHead,ruleFacts,formDialog,historyDialog,notify,withIcon,formatDate,plural,multiPick,grants,liftFooterStatus,type Choice,CAPABILITY,roleForCapability,roleLabel,roleAction,holders} from './dom.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {get,command} from './api.js';
 import {conditionBuilder,type ConditionField} from './conditions.js';
@@ -22,7 +22,7 @@ export type PlanningSettings=Required<PlanningSettingsDefinition>;
 type SettingsVersion={id:string;revision:number;definition:PlanningSettings;actor_id:string;reason:string;created_at:string};
 /** GET /api/planning-settings (planning_groups.read_settings): the latest version, and the definition in force at the top. */
 export type PlanningSettingsRead={settings:SettingsVersion|null;definition:PlanningSettings};
-type Access={bindings:{identity_id:string;role:string;revoked?:boolean;starts_on:string;ends_on?:string|null}[];identities:{id:string;display_name?:string;disabled?:boolean}[]};
+export type SchedulingAccess={bindings:{identity_id:string;role:string;revoked?:boolean;starts_on:string;ends_on?:string|null}[];identities:{id:string;display_name?:string;disabled?:boolean}[]};
 
 export interface GroupDeps{me:Me;zone:string;today:string;
   /** The rule fields (forms.ts ruleConditionFields): the builder offers those the server accepts for a population. */
@@ -33,6 +33,28 @@ export interface GroupDeps{me:Me;zone:string;today:string;
 export const groupFields=(fields:ConditionField[])=>fields.filter(f=>(GENERATION_SCOPE_CAPABILITY.fields as readonly string[]).includes(f.key));
 export const groupStatus=(d:GroupDefinition,today:string)=>d.active===false?'Inactive':d.starts_on>today?'Upcoming':d.ends_on&&d.ends_on<=today?'Ended':'Active';
 
+/** Choices for Responsible, Session editors and Rota Coordinators: active schedulers first (selectable),
+ *  followed by other active department sign-ins shown unavailable with why and where to grant scheduling access.
+ *  Disabled sign-in accounts stay excluded. Matches apps/api/services/planning_groups.py validate_editors
+ *  (coordinator or admin via effective roles). */
+export function schedulingEditorChoices(access:SchedulingAccess,today:string,viewerRoles:readonly string[]=[]):Choice[]{
+  const live=(b:SchedulingAccess['bindings'][number])=>!b.revoked&&b.starts_on<=today&&(!b.ends_on||b.ends_on>today);
+  const coordinatorRole=roleForCapability(CAPABILITY.COORDINATOR),adminRole=roleForCapability(CAPABILITY.ADMIN);
+  const schedulers=new Set(access.bindings.filter(b=>(b.role===coordinatorRole||b.role===adminRole)&&live(b)).map(b=>b.identity_id));
+  const roleName=roleLabel(coordinatorRole);
+  const why=grants(viewerRoles,'role.grant')
+    ?`Needs scheduling permission · grant ${roleName} in Access & approvals`
+    :`Needs scheduling permission · ${holders('role.grant')} grant ${roleName} in Access & approvals`;
+  const eligible:Choice[]=[],unavailable:Choice[]=[];
+  for(const i of access.identities){
+    if(i.disabled)continue;
+    const label=String(i.display_name||'');
+    if(schedulers.has(i.id))eligible.push({value:i.id,label});
+    else unavailable.push({value:i.id,label,disabled:true,hint:why});
+  }
+  return [...eligible,...unavailable];
+}
+
 /** The one words for a department without Rota Coordinators (the group form here, a private draft's Merge in app.ts). */
 export const NO_ROTA_COORDINATORS='No Rota Coordinators yet';
 export async function schedulingGroupsPage(target:HTMLElement,deps:GroupDeps){
@@ -40,15 +62,13 @@ export async function schedulingGroupsPage(target:HTMLElement,deps:GroupDeps){
   const [{groups},settings,access]=await Promise.all([get<{groups:GroupVersion[]}>('/api/planning-groups?limit=100'),
     get<PlanningSettingsRead>('/api/planning-settings'),
     // Names and who may own a group (scheduling access). Read-only planners may not read Access: names fall back.
-    admin?get<Access>('/api/access'):Promise.resolve<Access>({bindings:[],identities:[]})]);
+    admin?get<SchedulingAccess>('/api/access'):Promise.resolve<SchedulingAccess>({bindings:[],identities:[]})]);
   const names=new Map(access.identities.map(i=>[i.id,String(i.display_name||'')]));
   // Names come from Access (admins); planners read the owners' names the group list carries (owner_names).
   const who=(id:string)=>names.get(id)||(id===deps.me.identity_id?'You':'');
   const people=(ids:string[],suffix='')=>{const known=ids.map(who).filter(Boolean).map(n=>n+suffix),rest=ids.length-known.length;
     return [...known,...(rest?[plural(rest,known.length?'other':'planner')]:[])].join(', ');};
-  const live=(b:Access['bindings'][number])=>!b.revoked&&b.starts_on<=deps.today&&(!b.ends_on||b.ends_on>deps.today);
-  const schedulers=new Set(access.bindings.filter(b=>b.role===roleForCapability(CAPABILITY.COORDINATOR)&&live(b)).map(b=>b.identity_id));
-  const editorChoices=():Choice[]=>access.identities.filter(i=>!i.disabled&&schedulers.has(i.id)).map(i=>({value:i.id,label:String(i.display_name)}));
+  const editorChoices=():Choice[]=>schedulingEditorChoices(access,deps.today,deps.me.roles);
   // SX-27: drawn again in place, the list's count goes back to the footer (the shell lifts it only when a page opens).
   const redraw=async()=>{target.replaceChildren();await schedulingGroupsPage(target,deps);if(target.isConnected)liftFooterStatus(target);};
 

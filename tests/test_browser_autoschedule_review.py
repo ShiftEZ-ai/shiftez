@@ -1004,6 +1004,8 @@ def test_applied_run_says_why_undo_is_gone(browser, cp_server, h):
         _run(page, h, panel)
         _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'))
         expect(_undo(panel)).to_be_visible()
+        # Let the post-apply rota check (BE-18) finish before fast-forwarding keptReads so its response cannot refresh k.at after fast_forward.
+        expect(panel.locator('.run-list li').filter(has_text='Full rota check')).to_be_visible()
         h.shift(h.detail(w)['workspace'], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])
         # The edit comes from elsewhere: the forked SQLite server pushes no pulse for it (_process_and_poll), and a kept
         # reply younger than fresh_ms is shown without a check (api.ts keptReply). Age the kept draft so the reopened

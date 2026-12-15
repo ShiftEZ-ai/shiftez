@@ -528,6 +528,20 @@ export function personalCalendarExportRow(opts:{
   );
 }
 
+/** Left-side footer status for Insights › Fairness: one consistent screen summary across every role,
+ *  showing only figures the viewer can see (Schedule score for planners when scored, plus the active
+ *  rota's visible balance goal count; empty when no published rota is in view). */
+export function fairnessFooterText(opts:{
+  planner:boolean;
+  workspace:Row|null|undefined;
+  schedule:Row|null|undefined;
+  goalsCount:number;
+}):string{
+  if(!opts.workspace)return '';
+  const goals=plural(opts.goalsCount,'balance goal');
+  return opts.planner&&opts.schedule?.score!=null?`Schedule score ${num(opts.schedule.score)} / 100 · ${goals}`:goals;
+}
+
 // ---- the page ----------------------------------------------------------------------------------------------------
 
 export async function fairnessPage(ctx:Context,target:HTMLElement,links:FairnessLinks){
@@ -563,8 +577,16 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
   // The collection toolbar (redrawn with the page); the Distribution list repaints on Sort without a reload.
   let bar:ReturnType<typeof collectionToolbar>|null=null,repaint=()=>{},paintScope=()=>{},findQueued=false,invalidDates=false;
   const activeFilters=()=>(view.who?.conditions?.length||0)+WORK.filter(k=>view[k].length).length;
-  // The headline schedule score, in the footer (planners only; staff never get the score).
-  const footScore=el('span',{class:'muted'});
+  // One deduplicated list of visible Balance goal cards, shared by the section and the footer count.
+  const visibleGoals=(goals:Row[])=>{
+    const labels=goalLabels(goals,goalLookup,zone),title=(goal:Row)=>labels.get(goal)!;
+    // Two goals that read and count the same are one card.
+    const same=(goal:Row)=>JSON.stringify([title(goal),goal.metric,goal.score,((goal.pairs?.length?goal.pairs:goal.people) as Row[]).map(r=>[r.person_id,r.partner_id,r.actual,r.status])]);
+    return {labels,title,shown:[...new Map(goals.map(goal=>[same(goal),goal])).values()]};
+  };
+  // The Fairness screen status in the footer, consistent across every role (schedule score for planners when scored,
+  // plus the active rota's balance goals; empty when no published rota is in view).
+  const footStatus=el('span',{class:'muted'});
 
   // Answers (fairnessRead, kept across rebuilds): a Measure or Group change asks again only for the sections that depend on it. A draw
   // cancels the reads still on their way that it no longer needs (typing dates), and a late answer from an older draw
@@ -577,6 +599,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     if(!keepToolbar)invalidDates=false;
     else if(invalidDates){bar?.sync();paintScope();return;}
     wanted=new Set();
+    footStatus.textContent='';
     root.className='fx-page'+(view.density==='compact'?' compact':'');
     const [first,last]=periodDates(view,today);
     const month=monthInView(),chosenMonth=rotaMonth,implicitPeriod=!periodChosen&&!viewId;
@@ -626,7 +649,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
         const {workspace}=await read('/api/fairness/goals');
         if(!live())return;
         if(!workspace){
-          unpublished=true;footScore.textContent='';
+          unpublished=true;footStatus.textContent='';
           keepFocus(root,()=>root.replaceChildren(nothingPublished(links.publication?button('Open Schedule',()=>{location.hash='schedule';},'secondary'):null)));
           if(root.isConnected)closeOrphanPopover();
           root.dataset.renderMs=String(Math.round(renderMs));root.dataset.ready='true';return;
@@ -639,12 +662,13 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
           action=button('Show upcoming published rota',showUpcoming,'secondary small');
         }
       }
-      if(planner&&live())footScore.textContent=g.schedule?`Schedule score ${num(g.schedule.score)} / 100`:'';
+      if(live())footStatus.textContent=fairnessFooterText({planner,workspace:g.workspace,schedule:g.schedule,goalsCount:visibleGoals((g.goals||[]) as Row[]).shown.length});
       if(need('score'))done('score',()=>scoreSection(g,action));
       if(need('goals'))done('goals',()=>goalsSection(g,first,last,need('score')?null:action));
       settle();
     }).catch(e=>{
       if(!live())return;
+      footStatus.textContent='';
       if(!need('score')&&!need('goals'))root.append(el('div',{},readFailed('the fairness report',e,()=>draw(true))));
       if(need('score'))fail('score')(e);if(need('goals'))fail('goals')(e);settle();
     });
@@ -689,7 +713,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     // the toolbar (and the caret) in place.
     let timer=0;
     const showInvalidRange=(a:string)=>{
-      invalidDates=true;++drawSerial;footScore.textContent='';
+      invalidDates=true;++drawSerial;footStatus.textContent='';
       for(const answers of [keptAnswers(DRAFT_READS),keptAnswers(PUBLISHED_READS)]){
         for(const [path,entry] of answers)if(!entry.done){entry.stop.abort();answers.delete(path);}}
       if(root.firstElementChild){
@@ -793,10 +817,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     if(!goals.length)return [h,empty('No balance goals',editor?'Add a Balance goal under Rules to track how evenly something is shared.':planner?'No goal tracks how evenly work is shared yet.':'Your coordinator has not set any goals for how evenly work is shared.',editor?button('Open rules',()=>ctx.navigate('rules'),'secondary small'):null,'rules')];
     // A card is named once ("Weekly clinical target", never "… target target"); goals of one rule that differ only by
     // their period (one per week) say which period (LIVE-42).
-    const labels=goalLabels(goals,goalLookup,zone),title=(goal:Row)=>labels.get(goal)!;
-    // Two goals that read and count the same are one card.
-    const same=(goal:Row)=>JSON.stringify([title(goal),goal.metric,goal.score,((goal.pairs?.length?goal.pairs:goal.people) as Row[]).map(r=>[r.person_id,r.partner_id,r.actual,r.status])]);
-    const shown=[...new Map(goals.map(goal=>[same(goal),goal])).values()];
+    const {title,shown}=visibleGoals(goals);
     return [h,el('div',{class:'fx-goals'},...shown.map(goal=>{
       const rows=(goal.pairs?.length?goal.pairs:goal.people) as Row[],out=rows.filter(r=>r.status!=='within'),nobody=!rows.length;
       const trend=(goal.trend||[]).map((t:Row)=>t.score);
@@ -1004,7 +1025,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     return [h,el('div',{class:'fx-heat-wrap',tabindex:-1},grid),key.root];
   }
 
-  target.append(sectionHead('Fairness',planner?'Counted from published rotas.':'Counted from published rotas. You see your own numbers.',...(links.scopeControl?[links.scopeControl]:[])),root,...(planner?[footerStatus(footScore)]:[]));
+  target.append(sectionHead('Fairness',planner?'Counted from published rotas.':'Counted from published rotas. You see your own numbers.',...(links.scopeControl?[links.scopeControl]:[])),root,footerStatus(footStatus));
   draw();
 }
 

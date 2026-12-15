@@ -14,33 +14,34 @@ pytestmark = pytest.mark.browser
 
 def test_a_failing_report_keeps_the_tabs_and_picker_and_recovers(browser, live_server, h):
     pubs = two_versions(h)
-    older = next(p for p in pubs if p['sequence'] == 1)
-    latest = next(p for p in pubs if p['sequence'] == 2)
-    failing = re.compile(r'/api/reports/' + older['id'])
+    current = next(p for p in pubs if p['sequence'] == 1)  # Oct (current month at TEST_NOW)
+    other = next(p for p in pubs if p['sequence'] == 2)  # Nov (next month)
+    failing = re.compile(r'/api/reports/' + other['id'])
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'insights/workload')
         expect(page.locator('[data-table="workload"]')).to_be_visible()
+        expect(source(page)).to_have_value(current['id'])
         page.route(failing, lambda route: route.fulfill(status=500, json={'detail': 'Report failed'}))
-        source(page).select_option(older['id'])
+        source(page).select_option(other['id'])
         main = page.locator('#main')
         expect(main.get_by_role('alert')).to_contain_text('Couldn’t load this version’s report.')
         # Still on the page: the tabs, the picker (on the failing version) and the loaded marker are all there.
         expect(page.get_by_role('tablist', name='Insights').get_by_role('tab')).to_have_text(['Fairness', 'Workload', 'Exports'])
-        expect(source(page)).to_have_value(older['id'])
+        expect(source(page)).to_have_value(other['id'])
         expect(main).to_have_attribute('data-loaded-tab', 'workload')
         # Retry asks again; once the report answers, the table is back on the same version.
         page.unroute(failing)
         main.get_by_role('button', name='Retry', exact=True).click()
         expect(page.locator('[data-table="workload"]')).to_be_visible()
-        expect(source(page)).to_have_value(older['id'])
-        # Failing again: Show the latest version leaves the failing one.
+        expect(source(page)).to_have_value(other['id'])
+        # Failing again: Show the latest version leaves the failing one for the current period's version.
         page.route(failing, lambda route: route.fulfill(status=500, json={'detail': 'Report failed'}))
-        source(page).select_option(latest['id'])
+        source(page).select_option(current['id'])
         expect(page.locator('[data-table="workload"]')).to_be_visible()
-        source(page).select_option(older['id'])
+        source(page).select_option(other['id'])
         main.get_by_role('button', name='Show the latest version', exact=True).click()
-        expect(source(page)).to_have_value(latest['id'])
+        expect(source(page)).to_have_value(current['id'])
         expect(page.locator('[data-table="workload"]')).to_be_visible()
     finally:
         context.close()
@@ -48,12 +49,12 @@ def test_a_failing_report_keeps_the_tabs_and_picker_and_recovers(browser, live_s
 
 def test_exports_draw_every_download_when_the_versions_people_fail(browser, live_server, h):
     pubs = two_versions(h)
-    latest = next(p for p in pubs if p['sequence'] == 2)
+    current = next(p for p in pubs if p['sequence'] == 1)  # Oct (current month at TEST_NOW)
     context, page = sign_in(browser, live_server, 'coordinator')
-    page.route(re.compile(r'/api/publications/' + latest['id'] + r'(\?|$)'), lambda route: route.fulfill(status=500, json={'detail': 'Snapshot failed'}))
+    page.route(re.compile(r'/api/publications/' + current['id'] + r'(\?|$)'), lambda route: route.fulfill(status=500, json={'detail': 'Snapshot failed'}))
     try:
         navigate(page, 'insights/exports')
-        expect(source(page)).to_have_value(latest['id'])
+        expect(source(page)).to_have_value(current['id'])
         # Only the Personal calendar row depends on the version's people: it says so; the other rows still download.
         calendar = page.locator('#main .export-row').filter(has_text='Personal calendar')
         expect(calendar).to_contain_text('Couldn’t load the people in this version.')
@@ -102,9 +103,9 @@ def test_exports_are_usable_while_the_versions_people_are_still_loading(browser,
     """I-13 (review maintenance): the downloads do not wait for the version's people. With that read held, the page is shown
     and another download works; the Personal calendar row fills in once the people arrive."""
     pubs = two_versions(h)
-    latest = next(p for p in pubs if p['sequence'] == 2)
+    current = next(p for p in pubs if p['sequence'] == 1)  # Oct (current month at TEST_NOW)
     held = []
-    snapshot = re.compile(r'/api/publications/' + latest['id'] + r'(\?|$)')
+    snapshot = re.compile(r'/api/publications/' + current['id'] + r'(\?|$)')
     context, page = sign_in(browser, live_server, 'coordinator')
     page.route(snapshot, lambda route: held.append(route))
     try:

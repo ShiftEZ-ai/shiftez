@@ -2796,6 +2796,18 @@ th:hover>.dt-resize::after{background:var(--control-line)}
   .dt-toolbar>.dt-saved>:is(.icon,.dt-dirty){flex:none}
   .dt-toolbar>.dt-saved>.dt-view-warn{flex:0 0 auto;flex-shrink:0}
   .dt-toolbar>.dt-saved>.dt-tool-label{flex:0 1 auto;min-width:0;max-width:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  /* On crowded planner toolbars (4+ sibling tools, or 3+ sibling tools with Add session/New rota), degrade Saved view
+     cleanly to a 44 px icon button with its accessible name when no attention badge is shown, never a cut label. */
+  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool ~ .dt-tool)>.dt-saved:not(:has(>.dt-view-warn:not(:empty))),
+  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool):has(>.add-session)>.dt-saved:not(:has(>.dt-view-warn:not(:empty))){position:relative;flex:none;width:var(--target);padding:0;gap:0;justify-content:center}
+  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool ~ .dt-tool)>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))>.dt-tool-label,
+  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool):has(>.add-session)>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))>.dt-tool-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool ~ .dt-tool)>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))>.icon:last-child,
+  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool):has(>.add-session)>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))>.icon:last-child{display:none}
+  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool ~ .dt-tool)>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))>.dt-dirty,
+  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool):has(>.add-session)>.dt-saved:not(:has(>.dt-view-warn:not(:empty)))>.dt-dirty{position:absolute;top:5px;right:6px;line-height:1}
+  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool ~ .dt-tool)>.dt-saved.on:not(:has(>.dt-view-warn:not(:empty))):has(>.dt-dirty:empty)::after,
+  .dt-toolbar.planner-toolbar:has(>.dt-saved ~ .dt-tool ~ .dt-tool ~ .dt-tool):has(>.add-session)>.dt-saved.on:not(:has(>.dt-view-warn:not(:empty))):has(>.dt-dirty:empty)::after{content:'';position:absolute;top:7px;right:7px;width:6px;height:6px;border-radius:50%;background:currentColor}
   .dt-toolbar>.dt-tool:not(.dt-saved){order:-1;flex:none}
   .dt-toolbar>.grow{display:none}
   .dt-toolbar>:is(.wk-nav,.dt-period){order:1;flex:1 0 100%}
@@ -6231,9 +6243,6 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
   .fix-gate{flex-wrap:wrap}
   .fix-gate>.muted{flex-basis:100%;padding-left:calc(var(--space-6) + var(--space-0-5));font-size:var(--text-xs)}
   .fix-gate>.fix-check-status{flex-basis:100%;padding-left:calc(var(--space-6) + var(--space-0-5))}
-  .fix-page .dt-toolbar .dt-saved{display:none}
-  .fix-page .dt-toolbar .dt-glyph{order:0}  /* no saved view to share a row with: View settings stays last */
-  .fix-page .dt-toolbar .dt-search-wrap{flex:1}
   .clash{grid-template-columns:1fr}
   .clash-vs{justify-self:center}
   .gap-reason blockquote,.fix-quote,.gap-safety{margin-left:0}
@@ -6842,7 +6851,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   .sr-day.on,.dp-day.picked,.step-link.current .step-num,.setup-step.done .setup-mark,.dt-tool-count,.sel-badge{forced-color-adjust:none;background:Highlight;color:HighlightText;border:1px solid ButtonText}
 
   /* Status dots, marks and chips: explicit system borders and fills so dots never disappear without author backgrounds. */
-  .status-dot::before,.ops-tile.ok .ops-dot,.connection::before,.g-live::before,.rc-dot,.rota-status .dot,.wk-dot,.lg-dot,.person-dot,.home-dot,.pr-dot,.sd-dot,.why-dot,.review-step-dot,.ct-swatch>span,.swatch>span,.calendar-event.duty[class*=duty-]::before,.role-chip::before,.ag-what>strong::before,.history-list li::before,.fix-mark.could>i,.pg-wish,.pg-wish-key,.dt-toolbar .dt-tool.on:not(.dt-saved):has(>.dt-tool-count:empty)::after{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText;box-shadow:none}
+  .status-dot::before,.ops-tile.ok .ops-dot,.connection::before,.g-live::before,.rc-dot,.rota-status .dot,.wk-dot,.lg-dot,.person-dot,.home-dot,.pr-dot,.sd-dot,.why-dot,.review-step-dot,.ct-swatch>span,.swatch>span,.calendar-event.duty[class*=duty-]::before,.role-chip::before,.ag-what>strong::before,.history-list li::before,.fix-mark.could>i,.pg-wish,.pg-wish-key,.dt-toolbar .dt-tool.on:not(.dt-saved):has(>.dt-tool-count:empty)::after,.dt-toolbar.planner-toolbar>.dt-saved.on:not(:has(>.dt-view-warn:not(:empty))):has(>.dt-dirty:empty)::after{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText;box-shadow:none}
   .ops-dot,.status-dot.off::before,.ct-status.off::before,.rc-dot.none,.rc-dot.unchecked{forced-color-adjust:none;background:Canvas;border:1.5px solid GrayText;box-shadow:none}
   .ops-tile.ok .ops-dot{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText;box-shadow:none}
   .ops-tile.warn .ops-dot,.rc-dot.warn,.dirty-dot{forced-color-adjust:none;background:Canvas;border:2px solid Highlight;box-shadow:none}

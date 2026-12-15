@@ -19,8 +19,8 @@ import {wishData,wishFields,wishesPanel,periodName,oneOffWish,wishKindLabel,wish
 import {swapActions,swapDeclinedBy,swapNext,swapOptions,offerFields,type SwapHistoryEvent} from './governance.js';
 import {addDays} from './planner_logic.js';
 import {personRef,personName,fullName,fullNameOf} from './person_label.js';
-import {REQUEST_STAGES,REQUEST_TYPES,TERMS,UNLINKED_STAFF,unlinkedStaff,type RequestStage,type RequestType} from './terms.js';
-import {REQUEST_SORT_FIELDS,MAX_REQUEST_DECISIONS,ABSENCE_REPORT_LABEL,type REQUEST_KINDS,type RuleLine,type RequestListPage as Page,type RequestListDetail,type RequestWishPoints as WishPoints} from './generated.js';
+import {REQUEST_STAGES,REQUEST_TYPES,REQUEST_KIND_WORDS,TERMS,UNLINKED_STAFF,unlinkedStaff,isAbsenceReport,requestTypeWord,requestKindWord,type RequestStage,type RequestType} from './terms.js';
+import {REQUEST_SORT_FIELDS,MAX_REQUEST_DECISIONS,type RuleLine,type RequestListPage as Page,type RequestListDetail,type RequestWishPoints as WishPoints} from './generated.js';
 import {ruleReview} from './rule_review.js';
 import {levelWords} from './rule_view.js';
 import {leaveTypeName} from './findings.js';
@@ -78,17 +78,14 @@ export function requestStageWord(r:Row,ctx?:Context,history?:readonly SwapHistor
     ||(offered&&!('recipient_person_id' in r)&&!!r.recipient_name&&!!r.person_id&&!!ctx.me.person_id&&r.person_id!==ctx.me.person_id));
   return waitingOnViewer?'Waiting for your reply':`Waiting for ${offered?r.recipient_name:r.proposer_name}`;
 }
-const typeWord=(t:string)=>REQUEST_TYPES[t as RequestType]||t;
-// A scheduling fact is listed under Other requests but named for what it is: a person's, or the calendar's (no person).
-const kindWord=(r:Row)=>r.source==='scheduling_fact'?(r.person_id?'Person fact':'Calendar fact'):typeWord(r.type);
+const typeWord=requestTypeWord;
+const kindWord=requestKindWord;
+const rowIcon=(r:Row):IconName=>isAbsenceReport(r)?'leave':TYPE_ICON[r.type as RequestType]||'inbox';
 const keyOf=(map:Record<string,string>,label:string)=>Object.keys(map).find(k=>map[k]===label);
 const RECORD_KINDS:Record<string,string>={recorded_leave:'Leave',approved_leave:'Approved leave',off_duty:'Day off',actual_absence:'Actual absence',external_commitment:'External commitment',protected_time:'Protected time'};
-/** Keyed by the contract's REQUEST_KINDS, so a new kind fails the build here. A rotation change is asked for from the
- *  rotation (rotation.request_change), not through the request form, so the contract's list does not carry it. */
-const REQUEST_KIND_WORDS:Record<typeof REQUEST_KINDS[number]|'rotation_change',string>={leave:'Leave',clinic_change:'Clinic change',meeting:'Meeting',administrative:'Administrative',overtime_availability:'Available for overtime',rotation_change:'Rotation change',absence_report:ABSENCE_REPORT_LABEL};
 /** Staff "Can't make it" on a published duty (D13). Its reason stays private request evidence (maintenance), so it is named by
  *  its kind only. */
-export const isAbsenceReport=(r:Row)=>r.source==='request'&&r.kind==='absence_report';
+export {isAbsenceReport,requestKindWord,requestTypeWord};
 export const absenceReason=(_r:Row)=>REQUEST_KIND_WORDS.absence_report;
 const ABSENCE_PROGRESS:Record<string,string>={waiting_for_approval:statusLabel('submitted'),finding_cover:'Finding cover'};
 // An overtime offer is consent to extra duties, decided by a coordinator; it never blocks duties.
@@ -346,7 +343,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
     rowLabel:r=>requestSummary(r,zone),
     openLabel:r=>requestActionLabel('Open',r,zone),
     columns:[
-      {key:'type',label:'Type',server:{field:'type',value:l=>keyOf(REQUEST_TYPES,l)||l},sort:r=>typeWord(r.type),text:r=>`${title(r)} ${typeWord(r.type)} ${calendarOnly(r)}`,facet:r=>typeWord(r.type),options:Object.values(REQUEST_TYPES),
+      {key:'type',label:'Type',server:{field:'type',value:l=>keyOf(REQUEST_TYPES,l)||l},sort:r=>kindWord(r),text:requestTypeText,facet:r=>typeWord(r.type),options:Object.values(REQUEST_TYPES),
         cell:requestTypeCell},
       {key:'person',label:'Person',server:{field:'person'},hidden:!many,text:r=>String(r.person_name||''),facet:person?undefined:r=>r.source==='swap'?[r.proposer_name,r.recipient_name].filter(Boolean):String(r.person_name||''),
         ids:r=>r.source==='swap'?[r.proposer_person_id,r.recipient_person_id].filter(Boolean):r.person_id,options:!person&&team?(ctx.catalogues.people||[]).map(p=>String(p.display_name)):undefined,cell:r=>requestPeople(ctx,r,true)},
@@ -401,7 +398,7 @@ export async function personRequests(ctx:Context,person:Row,hooks:RequestHooks):
   const items=[...page.items].sort((a,b)=>ORDER.indexOf(a.stage)-ORDER.indexOf(b.stage));
   const all=el('a',{href:'#requests'+(ctx.me.person_id===person.id&&!ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?'':'?person='+encodeURIComponent(person.id)),class:'link-button'},'Open in Requests →');
   const row=(r:Row)=>{
-    const open=el('button',{type:'button',class:'pr-request-open'},el('span',{class:'request-icon','aria-hidden':'true'},icon(TYPE_ICON[r.type as RequestType]||'inbox')),
+    const open=el('button',{type:'button',class:'pr-request-open'},el('span',{class:'request-icon','aria-hidden':'true'},icon(rowIcon(r))),
       el('span',{class:'ph-what'},el('strong',{},title(r)),el('small',{class:'muted'},when(r,zone)),impactWords(r,ownRequest(ctx,r))?el('small',{class:'muted'},impactWords(r,ownRequest(ctx,r))):''));
     open.addEventListener('click',()=>showPanel(ctx,r,hooks,()=>{},r.id));
     const status=statusBadge(requestStage(r),requestStageWord(r,ctx));
@@ -620,15 +617,16 @@ const typeSubWord=(r:Row)=>{
 };
 /** Type column cell: icon, request title once, sr-only "Leave" for named leave types, and only non-redundant sub-labels. */
 export function requestTypeCell(r:Row):HTMLElement{
-  const heading=title(r),sub=[typeSubWord(r),calendarOnly(r),nonBlocking(r)?NOT_BLOCKING:''].filter(Boolean).join(' · ');
-  return el('span',{class:'request-type'},el('span',{class:'request-icon','aria-hidden':'true'},icon(TYPE_ICON[r.type as RequestType]||'inbox')),
+  const heading=title(r),kind=kindWord(r),sub=[typeSubWord(r),calendarOnly(r),nonBlocking(r)?NOT_BLOCKING:''].filter(Boolean).join(' · ');
+  return el('span',{class:'request-type'},el('span',{class:'request-icon','aria-hidden':'true'},icon(rowIcon(r))),
     // Leave shows only its type ("Annual", LIVE-05): the icon says leave, so its word is still read out (hidden icon).
-    el('span',{class:'request-title'},el('strong',{},heading),r.type==='leave'&&heading!==kindWord(r)?el('span',{class:'sr-only'},' '+kindWord(r)):null,sub?el('small',{class:'muted'},sub):null));
+    el('span',{class:'request-title'},el('strong',{},heading),r.type==='leave'&&heading!==kind?el('span',{class:'sr-only'},' '+kind):null,sub?el('small',{class:'muted'},sub):null));
 }
 /** The panel's subtitle: type and person, without repeating the title ("Leave" over "Leave · Alex") or generic "Other request". */
 /** The kind without its leave type ("Approve leave", not "Approve annual"). */
 const kindTitle=(r:Row)=>title({...r,leave_type_id:null});
 const panelSub=(r:Row,own=false)=>[kindWord(r)===REQUEST_TYPES.other?'':kindWord(r),own?'':r.person_name||r.calendar_entry_name].filter(x=>x&&x!==title(r)).join(' · ');
+export const requestTypeText=(r:Row)=>[title(r),kindWord(r)!==title(r)?kindWord(r):'',calendarOnly(r)].filter(Boolean).join(' ');
 /** The reader's own request (not a swap, which always has two people). */
 const ownRequest=(ctx:Context,r:Row)=>r.source!=='swap'&&!!ctx.me.person_id&&r.person_id===ctx.me.person_id;
 function title(r:Row){
@@ -683,7 +681,7 @@ export function requestActionLabel(verb:string,r:Row,zone:string):string{
   if(!summary)return verb;
   return SPACE_VERBS.has(verb)?`${verb} ${summary}`:`${verb}: ${summary}`;
 }
-export {title as requestTitle,when as requestWhen,firstDay as requestFirstDay,lastDay as requestLastDay,sortKey as requestSortKey,actions as requestRowActions};
+export {title as requestTitle,panelSub as requestPanelSub,when as requestWhen,firstDay as requestFirstDay,lastDay as requestLastDay,sortKey as requestSortKey,actions as requestRowActions};
 // Dates never act on the day a fact was proposed: undated rows have no Start, End or date to sort on (the server's
 // sort_by=when reads a fact's starts_on too, undated last); Proposed is its own property.
 const proposedAt=(r:Row)=>String(r.proposed_at||r.created_at||'');
@@ -830,7 +828,7 @@ function actions(ctx:Context,r:Row,hooks:RequestHooks,contextual=false):{buttons
   if(r.source==='scheduling_fact'&&decidable(r)){
     const family=FACT_FAMILY[r.kind],said=[when(r,zone),detail(r,zone)].filter(Boolean).join(' · ');
     buttons.push(button('Approve',async()=>{const {fact}=await get<{fact:Row}>(`/api/requests/all?id=${encodeURIComponent(r.id)}`);
-      await ruleReview({...fact,name:title(r)},true,true,ctx.refresh,(kind,id)=>labelOf(ctx.catalogues[kind]?.find(x=>x.id===id)),zone,false,[],title(r),said,ctx,family);},'secondary small'),
+      await ruleReview({...fact,name:title(r)},true,true,ctx.refresh,(kind,id)=>labelOf(ctx.catalogues[kind]?.find(x=>x.id===id)),zone,false,[],title(r),said,ctx,family);},'primary small'),
       button('Decline',()=>confirmAction(`Decline ${title(r).toLowerCase()}`,`${r.person_name||r.calendar_entry_name||''} · ${said}. Nothing changes; the proposal stays in the history.`,
         async reason=>{await command(`${family}.decline`,{reason},r.id,r.revision);notify('Declined.');void ctx.refresh();},'Decline'),'ghost small'));
   }else if(decidable(r)){
@@ -838,7 +836,7 @@ function actions(ctx:Context,r:Row,hooks:RequestHooks,contextual=false):{buttons
     const self=ownDecision(ctx,r),cover=publishedCover(r);
     const words=r.source==='pattern'?'counts as unavailable at these times in every rota check':isOvertime(r)?'may be offered overtime on these days, within the department’s limits':impactWords(r)||'is told';
     buttons.push(button('Approve',()=>confirmAction(`Approve ${kindTitle(r).toLowerCase()}`,`${who} · ${when(r,zone)}. ${words[0].toUpperCase()+words.slice(1)}.${cover?' '+cover:''}${r.source==='request'&&draftDuties(r)?' On rotas being planned, each overlapping duty shows as a conflict to replace.':''}`,
-      reason=>approveWithBalance(r.id,confirmations=>decide(r,true,reason,confirmations.get(r.id)),()=>{notify(r.source==='pattern'?'Weekly availability approved.':`Approved · ${who} is told.`);void ctx.refresh();}),'Approve',self?selfApprovedBadge():undefined,!self,false,'Reason',true),'secondary small'),
+      reason=>approveWithBalance(r.id,confirmations=>decide(r,true,reason,confirmations.get(r.id)),()=>{notify(r.source==='pattern'?'Weekly availability approved.':`Approved · ${who} is told.`);void ctx.refresh();}),'Approve',self?selfApprovedBadge():undefined,!self,false,'Reason',true),'primary small'),
       button('Decline',()=>confirmAction(`Decline ${kindTitle(r).toLowerCase()}`,'Say why, so they can plan around it.',async reason=>{await decide(r,false,reason);notify(r.source==='pattern'?'Weekly availability declined.':`Declined · ${who} is told.`);void ctx.refresh();},'Decline',self?selfApprovedBadge():undefined),'ghost small'));
   }
   // An approved (or later retired) calendar protection is managed (Retire, Undo, Restore) in its own panel, reached from its

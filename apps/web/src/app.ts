@@ -28,7 +28,7 @@ import {samePrint} from './print_presets.js';
 import {scheduleGrid} from './schedule_grid.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
 import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,scheduleDefaultLanding,footerIsPublished,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,scheduleLeave,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
-import {orderPublishedVersions,publishedVersionPeriod,type PublishedVersionRow} from './published_versions.js';
+import {orderPublishedVersions,orderInsightsPublications,defaultInsightsPublication,publishedVersionPeriod,type PublishedVersionRow} from './published_versions.js';
 import {calendarPeriod,addDays,filterShifts,isClosed,closureText,absentFrom,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
 /** The Schedule's session search options (search.ts), saved with the planner view (search_options). */
@@ -109,7 +109,7 @@ import {segmented} from './dom.js';  // the one segmented choice (UX › control
 import {autoSameSessions} from './scoreCheckApi.js';
 import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
 import {scorePill,scoreWhy,shownScore,scoreDelta} from './score.js';
-import {fairnessPage,resetFairness,restoreFairnessViews,nothingPublished} from './fairness.js';
+import {fairnessPage,resetFairness,restoreFairnessViews,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,EXPORTS_UNLINKED_LINE,exportDownloadRow,personalCalendarExportRow} from './fairness.js';
 import {wishesPanel,wishTypeSettingsFields,wishKindLabel} from './wishes.js';
 import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
@@ -824,7 +824,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   auditFilter='';auditSearch='';auditFrom='';auditTo='';auditPerson='';auditOptions=undefined;auditViewId='';auditPreset='';auditConditions=null;auditOffset=0;
   plannerViewId='';plannerPreset='';
   retiredRules=null;retiredVisit++;ruleDetailView.clear();
-  renderSerial++;stream?.close();stream=null;me=null;catalogues={people:[]};hydrating=null;catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();workspaceId='';publicationId='';searchText='';schedSearch=undefined;schedFilters={};schedConditions=null;workspaceListOffset=0;operationsOffset=0;planMode='week';planRange='week';plannerRota=null;schedView='week';viewRange='';viewNames=null;viewDays={...DAYS_DEFAULT};gridColumns='day';gridCells='cards';gridRows='person';gridSubgroup='none';peopleCells='codes';planDay='';pickedDay='';layerMode=LAYER_DEFAULTS.mode;compareId='';mineOnly=LAYER_DEFAULTS.mine;staffAllDuties=false;draftNone=false;draftsShown=LAYER_DEFAULTS.draft;sourcePublication='';phoneReview='';phoneRota='';routeShifts=[];routeTime='';shortFocusScrolled=false;lastScheduleLayer=null;publishedLive=null;exportSessions=[];exportVisibleSessions=[];exportServerState={rota:null};selected.clear();clearSessionState();
+  renderSerial++;stream?.close();stream=null;me=null;catalogues={people:[]};hydrating=null;catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();workspaceId='';publicationId='';publicationPinned=false;searchText='';schedSearch=undefined;schedFilters={};schedConditions=null;workspaceListOffset=0;operationsOffset=0;planMode='week';planRange='week';plannerRota=null;schedView='week';viewRange='';viewNames=null;viewDays={...DAYS_DEFAULT};gridColumns='day';gridCells='cards';gridRows='person';gridSubgroup='none';peopleCells='codes';planDay='';pickedDay='';layerMode=LAYER_DEFAULTS.mode;compareId='';mineOnly=LAYER_DEFAULTS.mine;staffAllDuties=false;draftNone=false;draftsShown=LAYER_DEFAULTS.draft;sourcePublication='';phoneReview='';phoneRota='';routeShifts=[];routeTime='';shortFocusScrolled=false;lastScheduleLayer=null;publishedLive=null;exportSessions=[];exportVisibleSessions=[];exportServerState={rota:null};selected.clear();clearSessionState();
   document.querySelectorAll('dialog,body>.asl-result').forEach(d=>d.remove());
   document.querySelectorAll('body>[aria-live]').forEach(n=>n.replaceChildren());}
 /** Signed out mid-work (maintenance): `resume` is the account that was signed in. The page stays as it is, hidden under a
@@ -2335,7 +2335,7 @@ async function drawPage(live=false,readsBefore?:number){
       showDay:(day,person)=>navigate(routeHash('schedule',['week',day],{person}).slice(1)),onCount:setRequestsBadge}),
     people:peoplePage,
     programmes:t=>programmesPage(t,serial),
-    insights:t=>pageTabs(t,{fairness:async t=>{await fairnessPage(ctx(),t,allowed('schedule')?{publication:id=>{publicationId=id;navigate('published');},focus:()=>plannerRota}:{});
+    insights:t=>pageTabs(t,{fairness:async t=>{await fairnessPage(ctx(),t,{...(allowed('schedule')?{publication:id=>{publicationId=id;navigate('published');},focus:()=>plannerRota}:{}),onPeriodChange:()=>{publicationPinned=false;publicationId='';}});
       // Auditors and programme leads read only person-fact approvals in Requests: they read the wishes here.
       if(!permits(CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)&&permits(CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD))t.append(await wishesPanel(ctx()));},workload:workloadPage,exports:exportsPage}),
     rules:async t=>{
@@ -2348,7 +2348,8 @@ async function drawPage(live=false,readsBefore?:number){
       // SW3-B-14: a catalogue rule's ?source= (Home › Rule change › Review) opens its rule page, where the proposal is,
       // without drawing the whole Rules list first (minutes under load) only to move away from it.
       const sourceId=!routeParts.length&&!routeQuery.has('exception')?routeQuery.get('source')||'':'';
-      const source=sourceId&&ruleCatalogueOn()?find('policies',sourceId):undefined;
+      let source=sourceId&&ruleCatalogueOn()?find('policies',sourceId):undefined;
+      if(sourceId&&!source&&ruleCatalogueOn()){catalogueDirty++;await ensureCatalogues();source=find('policies',sourceId);}
       const entry=source&&source.status!=='retired'?catalogueEntryOf(source.definition?.rule):undefined;
       if(entry){
         const opts=sourceQueryOpts();
@@ -7577,7 +7578,9 @@ async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?
     return false;
   };
   if(opts.sourceKind==='fact'&&await openFact())return true;
-  let policy=find('policies',id);if(!policy?.definition)policy=(await loadRetired()).find(p=>p.id===id);
+  let policy=find('policies',id);
+  if(!policy?.definition){catalogueDirty++;await ensureCatalogues();policy=find('policies',id);}
+  if(!policy?.definition)policy=(await loadRetired()).find(p=>p.id===id);
   if(!policy&&await openFact())return true;
   if(!policy?.definition){if(!opts.quiet)notify('This rule is no longer available. Refresh to see its source.','warning');return false;}
   // A catalogue rule in force opens as its catalogue rule page (rules/<entry>[/<lineId>]), where its lines, checks and history are;
@@ -8659,7 +8662,8 @@ async function reportDuties(person:Row,current:unknown){
  * both tabs (and the breakdown is shared), so switching tabs keeps what you were looking at. */
 // The version list is read once per visit to these tabs: choosing a version or a breakdown redraws the page without
 // asking for it again (perf PI-9). Any other way in (a tab, a new page) reads it afresh.
-let publicationList:{rows:Promise<Row[]>}|null=null,keepPublicationList='';
+let publicationList:{rows:Promise<Row[]>}|null=null,keepPublicationList='',publicationPinned=false;
+const insightsPublicationContext=()=>({today:departmentToday(),...insightsPeriod(departmentToday(),plannerRota?.starts_on)});
 // Kept for this address only: a redraw that never reaches publicationSource (a cancelled leave, another tab) cannot
 // leave a stale list for a later visit.
 const redrawReport=()=>{keepPublicationList=location.hash;renderPage();};
@@ -8668,14 +8672,20 @@ async function publicationSource(target:HTMLElement,title:string,description:str
   keepPublicationList='';
   const pubs=await publicationList.rows.catch(e=>{publicationList=null;throw e;});
   if(!pubs.length)return null;
-  if(!pubs.some(p=>p.id===publicationId))publicationId=pubs[0].id;
+  const ordered=orderInsightsPublications(pubs as (Row&PublishedVersionRow)[],insightsPublicationContext());
+  if(!publicationPinned||!ordered.some(p=>p.id===publicationId)){publicationId=ordered[0].id;publicationPinned=false;}
   // "<rota name> · 1–31 Oct 2026", with Superseded only when it is (I-15): one term, Version, in the tooltip.
   const month=(d:string)=>formatDate(d.slice(0,8)+'15').replace(/^\d+ /,'');
-  const source=select('Version',pubs.map(p=>({value:p.id,group:month(p.starts_on),label:`${p.name||'Version '+p.sequence} · ${spanLabel(p.starts_on+'T00:00:00Z',p.ends_on+'T00:00:00Z','UTC')}${p.current?'':' · Superseded'}`})),publicationId);
+  const source=select('Version',ordered.map(p=>({value:p.id,group:month(p.starts_on),label:`${p.name||'Version '+p.sequence} · ${spanLabel(p.starts_on+'T00:00:00Z',p.ends_on+'T00:00:00Z','UTC')}${p.current?'':' · Superseded'}`})),publicationId);
   source.input.title='Published version';
-  source.input.addEventListener('change',()=>{publicationId=source.input.value;redrawReport();});
+  source.input.addEventListener('change',()=>{
+    publicationId=source.input.value;publicationPinned=true;
+    const picked=ordered.find(p=>p.id===publicationId);
+    if(picked?.starts_on)setInsightsMonth(String(picked.starts_on).slice(0,7));
+    redrawReport();
+  });
   target.append(sectionHead(title,description,source.wrap));
-  return pubs.find(p=>p.id===publicationId)!;
+  return ordered.find(p=>p.id===publicationId)!;
 }
 const breakdownSelect=()=>{const g=select('Report breakdown',[{value:'',label:'Whole publication'},{value:'week',label:'Weekly'},{value:'month',label:'Monthly'}],reportGrouping,false);  // '' (whole publication) is a valid choice
   g.input.addEventListener('change',()=>{reportGrouping=g.input.value;redrawReport();});return g;};
@@ -8689,9 +8699,10 @@ async function workloadPage(target:HTMLElement){
   let report:Row;
   try{report=await get('/api/reports/'+publicationId+'?format=json'+(reportGrouping?'&grouping='+reportGrouping:''));}
   catch(e){if(sessionChanged(e))throw e;
-    const latest=(await publicationList?.rows.catch(()=>[] as Row[]))?.[0];
+    const list=((await publicationList?.rows.catch(()=>[] as Row[]))||[]) as (Row&PublishedVersionRow)[];
+    const latest=defaultInsightsPublication(list,{today:departmentToday()});
     target.append(el('section',{class:'panel'},readFailed('this version’s report',e),el('div',{class:'actions'},refused(e)?'':button('Retry',redrawReport,'secondary small'),
-      latest&&latest.id!==publicationId?button('Show the latest version',()=>{publicationId=latest.id;redrawReport();},'secondary small'):'')));
+      latest&&latest.id!==publicationId?button('Show the latest version',()=>{publicationId=latest.id;publicationPinned=false;if(latest.starts_on)setInsightsMonth(String(latest.starts_on).slice(0,7));redrawReport();},'secondary small'):'')));
     return;}
   // Your own single row reads as a line; otherwise the breakdown sits in the workload table's toolbar (it only changes that table).
   const mine=report.rows.length===1&&!reportGrouping&&report.rows[0].person_id===me?.person_id;
@@ -8709,7 +8720,7 @@ async function workloadPage(target:HTMLElement){
         {label:'Overtime and extra duties',definition:{sort:['ot','desc'] as SortKey,then_sort:[['ot_hours','desc'],['ot_offered','desc']] as SortKey[],hidden:['training','reserved','off_cover',...(full?['rank']:[])]},
           where:(r:Row)=>Number(r.planned_overtime_assignments)>0||Number(r.planned_overtime_hours)>0||Number(r.overtime_offered_hours)>0},
       ],
-      empty:['Nobody in this version','No one has a published duty in this version.'],
+      empty:['Nobody in this version',workloadEmptyLine(allowed('schedule'))],
       columns:[
         {key:'person',label:'Person',text:r=>String(r.display_name),cell:r=>personSource(r.person_id,personName(r.person_id,String(r.display_name)))},
         ...(full?[{key:'rank',label:'Rank',ordered:rows('categories').map(r=>name('categories',r.id)),groupFirst:true,
@@ -8750,25 +8761,11 @@ async function exportsPage(target:HTMLElement){
   if(!pub)target.append(nothingPublished(allowed('schedule')?button('Open Schedule',()=>navigate('schedule'),'secondary'):null));
   else{
     const grouping=breakdownSelect(),q=()=>reportGrouping?'&grouping='+reportGrouping:'',base='/api/reports/'+pub.id;
-    const row=(title:string,what:Child,file:string,url:()=>string,control?:Field<HTMLSelectElement>|null,available=true)=>{
-      const go=withIcon(button('Download',()=>download(url(),file),'secondary',{'aria-label':'Download '+title}),'download');
-      // A picker with nothing chosen yet: Download waits for it, never the browser's own message (I-30). Nothing is red
-      // before anything is chosen (B7 exports): the picker's placeholder says what is needed, and the disabled Download
-      // gives the reason to screen readers.
-      const why=el('span',{class:'sr-only',id:`export-why-${title.replace(/\W+/g,'-').toLowerCase()}`},'');
-      const placeholder=control?.input.required?control.input.querySelector<HTMLOptionElement>('option[value=""]'):null;if(placeholder)placeholder.textContent='Choose a person';
-      const ready=()=>{const wait=!available||!!control&&control.input.required&&!control.input.value;go.disabled=wait;
-        why.textContent=wait&&available?'Choose a person to download.':'';if(wait&&available)go.setAttribute('aria-describedby',why.id);else go.removeAttribute('aria-describedby');};
-      control?.input.addEventListener('change',ready);ready();
-      return el('li',{class:'export-row'},el('div',{class:'export-what'},el('strong',{},title),typeof what==='string'?el('small',{class:'muted'},what):what,why),control?.wrap||'',go);
-    };
+    const row=(title:string,what:Child,file:string,url:()=>string,control?:Field<HTMLSelectElement>|null,available=true)=>
+      exportDownloadRow(title,what,file,url,download,control,available);
     // One person's duties as a calendar file (a copy); staff get their own, others pick one of the version's people.
-    const calendar=(people:Choice[]|null,failed=false)=>{
-      if(!full)return row('Personal calendar','Your duties as a calendar file.','personal-rota.ics',()=>`${base}?format=ics&person_id=${me!.person_id}`);
-      const person=people?.length?select('Person',people,people.some(p=>p.value===me?.person_id)?me!.person_id!:''):null;
-      return row('Personal calendar',failed?couldntLoad('the people in this version'):!people?skeleton('line','Loading the people in this version…'):!people.length?'No people in this version':'One person’s duties as a calendar file.',
-        'personal-rota.ics',()=>`${base}?format=ics&person_id=${person!.input.value}`,person,!!person);
-    };
+    const calendar=(people:Choice[]|null,failed=false)=>
+      personalCalendarExportRow({full,base,selfPersonId:me?.person_id,people,failed,onDownload:download});
     const pending=full||me?.person_id?calendar(null):'';
     // I-20: a staff member (no people list) needs their own calendar only; the department's files are the planners'.
     target.append(el('section',{class:'panel'},el('h2',{class:'panel-title'},'Downloads'),el('ul',{class:'export-list'},
@@ -8787,7 +8784,7 @@ async function exportsPage(target:HTMLElement){
   else if(!me?.person_id){
     const linkBtn=allowed('access')&&tabsFor('access').some(t=>t.key==='people')?button('Open Access & approvals',()=>navigate('access/people'),'secondary'):null;
     target.append(el('section',{class:'panel subscription-unlinked'},el('h2',{class:'panel-title'},'Personal calendar subscription'),
-      el('p',{class:'muted'},'Your account is not linked to a person record yet. Link it to subscribe to your own duties in a calendar app.'),
+      el('p',{class:'muted'},EXPORTS_UNLINKED_LINE),
       ...(linkBtn?[el('div',{class:'actions'},linkBtn)]:[])));
   }
 }
@@ -11534,11 +11531,19 @@ async function inboxPulse(unread:number,pushEnabled:boolean){
     for(const item of arrivals){
       // The account, the tab's visibility or the server's push switch may change while the browser call runs.
       if(inboxAlerts!==alerts||session!==sessionKey()||!document.hidden||!tabAlertsOn(tabPushEnabled))return;
+      const title=item.kind==='rule'?noteTitle(item):String(item.title);
       const options={body:String(item.message||''),tag:'rota-'+item.id,icon:'/api/pwa/apple-touch-icon.png'};
-      if(worker)await worker.showNotification(String(item.title),options);else new Notification(String(item.title),options);
+      if(worker)await worker.showNotification(title,options);else new Notification(title,options);
     }
   }else if(view!=='inbox'){
-    for(const item of arrivals)if(!runShown(item))notify(String(item.title),'info',{label:'Open inbox',run:()=>navigate('inbox')});
+    for(const item of arrivals)if(!runShown(item)){
+      const rule=item.kind==='rule';
+      const title=rule?noteTitle(item):String(item.title);
+      const action=rule&&permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)
+        ?{label:item.link?.policy_id?'Open proposal':'Open Rules',run:()=>{void openNote(item);}}
+        :{label:'Open inbox',run:()=>navigate('inbox')};
+      notify(title,'info',action);
+    }
   }
 }
 /** A finished run's message while that rota's Auto-schedule panel is open: the panel already shows the result. */

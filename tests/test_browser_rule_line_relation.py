@@ -327,7 +327,7 @@ def test_approver_sees_the_effect_and_approves_and_activates_in_one_step(browser
             with page.expect_response(lambda response: response.url.endswith(f"/policies/{proposal['id']}/review")):
                 page.clock.run_for(3500)  # the next poll (the panel's 3 s timer, on the page clock); its redraw must retain the original queue time
             expect(panel.locator('.elapsed-time')).to_have_text(re.compile(r'(?:[2-9]|[1-9]\d+):[0-5]\d'))
-        expect(approve).to_be_disabled()
+        expect(approve).to_be_enabled()
         shot(page, 'b5-approve-rule-line', 'checking', width, theme)
         # The effect is read again until it is known; then Approve and activate is one step, with no checkbox.
         review['effect'] = [{**effect, 'status': 'ready', 'clears': 1, 'adds': 0, 'effect': 'clears'}]
@@ -338,7 +338,7 @@ def test_approver_sees_the_effect_and_approves_and_activates_in_one_step(browser
         shot(page, 'b5-approve-rule-line', 'checked', width, theme)
         approve.click()
         expect(main.locator('.rc-waiting')).to_have_count(0)
-        assert decisions[-1]['target_id'] == proposal['id'] and decisions[-1]['payload'] == {'check_job_ids': []}  # no invented reason (maintenance)
+        assert decisions[-1]['target_id'] == proposal['id'] and decisions[-1]['payload'] == {}  # no invented reason (maintenance)
         active = next(e['rule'] for e in h.get('approver', '/api/rules/catalogue?version=2&include_hidden=true')['entries'] if e['id'] == 'workload_limit')
         assert active['id'] == proposal['id'] and active['status'] == 'active'
     finally:

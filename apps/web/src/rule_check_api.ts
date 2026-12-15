@@ -180,7 +180,7 @@ export function effectWords(x:Effect):{text:string;tone:'ok'|'warn'|'err'|'neutr
   if(x.clears)return {text:`Clears ${x.clears} problem${x.clears===1?'':'s'}`,tone:'ok'};
   return {text:'No change',tone:'neutral'};
 }
-/** Activation may go once every overlapping draft's effect is known (D6: failed or unfinished checks never authorize it). */
+/** Whether every draft has a completed effect comparison. */
 export const effectReady=(rows:Effect[])=>rows.every(x=>!x.status||x.status==='ready');
 /** A draft whose check can be run again: not finished, or finished and still refused (a proven conflict stays until the rule changes). */
 export const effectRecheckable=(x:Effect)=>x.activation_blocker!=='RULE_INTRODUCES_CONFLICT'&&(x.status!=='ready'||!!x.activation_blocker);
@@ -263,10 +263,10 @@ export const activeChoices=(read:typeof get=get)=>active??=read<ActiveChoices>('
 export const forgetActiveChoices=()=>{active=null;};
 
 // ---- The approver's decision (B5) ----
+export const USE_CHECKS='Use completed checks for approval';
 /** A proposal's relation and effect, only for drafts whose dates overlap its changed lines (rule_effects.review). */
 export type Review={policy_id:string;relations:Record<string,Relation>;effect:Effect[];ready:boolean;weakens_safety?:boolean;pending_retirement_ids?:string[];
-  /** A decision may be made when no check is running and there is no hard blocker. Added problems or an uncertain
-   *  effect need the approver's explicit acknowledgement and reason. */can_decide?:boolean;requires_acknowledgement?:boolean;
+  /** Conditions for an approval bound to the checks shown. */can_decide?:boolean;requires_acknowledgement?:boolean;
   /** Why no check was needed (maintenance: lines only of people who left before them), said instead of an empty effect. */summary?:string|null};
 const proposalReviewPath=(policyId:string)=>`/api/policies/${encodeURIComponent(policyId)}/review`;
 export const proposalReview=(policyId:string)=>get<Review>(proposalReviewPath(policyId));
@@ -282,7 +282,7 @@ export const checkEffect=(policyId:string,revision:number,x:Effect)=>command('jo
 /** Approve and activate in one step (the existing policy.activate; its effect check jobs are the evidence). An
  *  independent approval sends no reason unless one is given (maintenance optional note); self-approval passes its reason. */
 export const approveAndActivate=(policyId:string,revision:number,reason:string|null,rows:Effect[],acknowledge=false)=>command('policy.activate',
-  {...(reason?{reason}:{}),check_job_ids:rows.map(x=>x.job_id).filter(Boolean),...(acknowledge?{acknowledge_unresolved:true}:{})},policyId,revision);
+  {...(reason?{reason}:{}),...(rows.length?{check_job_ids:rows.map(x=>x.job_id).filter(Boolean)}:{}),...(acknowledge?{acknowledge_unresolved:true}:{})},policyId,revision);
 /** What the Schedule footer says of a rota's check: the ONE decision (app.ts draws each kind). Only a check that is not
  *  current may say "Needs a check" (`stale` keeps the last counts beside Check now, `check-now` is that button alone,
  *  `needs-check` the read-only pill). A current check says its counts, or "Checked" while no Fix list summary is held

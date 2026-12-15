@@ -52,8 +52,7 @@ def test_weekly_recurring_pattern_can_be_created_without_monthly_ordinal(browser
         form.get_by_role('group',name='Clinics and services',exact=True).get_by_role('checkbox').first.check()
         form.get_by_role('checkbox',name='Monday',exact=True).check()
         expect(form.get_by_label('Monthly weekday',exact=True)).to_have_value('')
-        if form.get_by_role('heading',name='Review configuration consequences',exact=True).count():
-            expect(form.get_by_text(re.compile(r'active rotas? checked\.|Configuration checked\.|records will be saved\.')).first).to_be_visible(timeout=20000)
+        expect(form.locator('.configuration-impact')).to_have_attribute('data-impact-state','idle')
         with page.expect_response(lambda response: response.url.endswith('/api/commands')
                 and response.request.method=='POST'
                 and response.request.post_data_json.get('kind')=='catalogue.create'
@@ -88,11 +87,11 @@ def test_opening_calendar_resource_and_exact_configuration_impact_in_real_ui(bro
         form=fill_catalogue(page,'Shared examination kits')
         form.get_by_label('Pool capacity · units',exact=True).fill('2')
         form.get_by_label('Opening hours',exact=True).select_option(label='Reviewed clinic opening')
-        # The impact is worked out as the form is filled in (no click), and nothing is saved by it.
-        expect(form.get_by_text('Configuration checked.',exact=True)).to_be_visible()
+        form.get_by_role('button',name='Preview impact',exact=True).click()
+        expect(form.locator('.configuration-impact')).to_have_attribute('data-impact-state','clean',timeout=20000)
+        expect(form.locator('.configuration-impact')).to_contain_text('No rota changes found.')
         assert h.get('admin','/api/catalogues')['resource_pools']==[]
-        # Save straight after a change: the impact for the new values is worked out first; it changes nothing, so the
-        # same click saves.
+        # The next edit invalidates the optional preview without delaying Save.
         form.get_by_label('Pool capacity · units',exact=True).fill('3')
         form_submit(form).click()
         expect(form).not_to_be_visible()

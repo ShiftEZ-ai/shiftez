@@ -23,6 +23,31 @@
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-obpblmjcjifhhjbinagmbfebmibeefjibmgbejdlpjmpfajlkhapgcfnaifbdeoh]."
     },
     {
+      "node": "tests/test_block_quotas.py::test_incomplete_policy_impact_cannot_be_activated_as_no_findings",
+      "owner": "maintainer",
+      "reason": "test_incomplete_policy_preview_reports_uncertainty_separately_from_activation checks that /api/policies/{id}/impact returns QUOTA_IMPACT_UNRESOLVED and leaves the proposal pending. A separate activation succeeds without check evidence."
+    },
+    {
+      "node": "tests/test_browser_audit_impact_review.py::test_changed_values_are_checked_before_saving_and_a_harmless_check_saves_on_the_same_click",
+      "owner": "maintainer",
+      "reason": "test_changed_values_save_while_an_optional_check_is_pending verifies the latest edits save while the requested preview is still pending."
+    },
+    {
+      "node": "tests/test_browser_audit_impact_review.py::test_review_keeps_completed_impact_and_creates_person_on_first_save[case-ijiedglmmkandnnphaphcpjblackhmcjkhbbikbdhpembkclkbjceeeighlkgpdo]",
+      "owner": "maintainer",
+      "reason": "test_person_saves_directly_without_preview checks the same viewport and confirms first-click creation without requesting a preview."
+    },
+    {
+      "node": "tests/test_browser_audit_impact_review.py::test_review_keeps_completed_impact_and_creates_person_on_first_save[case-mbfjiolopgiobkdijdenmapadckhgkfebcjlkhmmcjiejogigjflomdgpiifcgpp]",
+      "owner": "maintainer",
+      "reason": "test_person_saves_directly_without_preview checks the same viewport and confirms first-click creation without requesting a preview."
+    },
+    {
+      "node": "tests/test_browser_audit_impact_review.py::test_unchanged_form_rejects_stale_shared_inputs_and_explicit_recalculation_recovers",
+      "owner": "maintainer",
+      "reason": "test_routine_save_does_not_bind_an_optional_preview_after_shared_inputs_change checks that a stale optional preview cannot prevent a routine save."
+    },
+    {
       "node": "tests/test_browser_audit_rules_layout.py::test_search_keeps_horizontal_scroll_and_row_actions_capture_immediate_native_scroll",
       "owner": "maintainer",
       "reason": "The Rules table is replaced by the one-row Rules list, which has no columns, column menus or sideways scroll; the list layout and fit are asserted in the Rules page layout tests."
@@ -41,6 +66,36 @@
       "node": "tests/test_browser_autoschedule_fix_outcome.py::test_a_finished_runs_message_is_skipped_while_its_rotas_panel_is_open",
       "owner": "maintainer",
       "reason": "The same test now runs as its PostgreSQL case, so the live inbox signal reaches the server process the way it does in production; the unparametrized id is replaced by the [postgresql] case with the same assertions, plus a check that another rota's message still shows."
+    },
+    {
+      "node": "tests/test_browser_cp_sat.py::test_activation_says_a_fresh_check_is_needed_before_the_click",
+      "owner": "maintainer",
+      "reason": "test_activation_available_before_and_during_an_optional_check verifies that approval is available before and during a requested check."
+    },
+    {
+      "node": "tests/test_browser_fe_c10.py::test_a_self_activation_offers_check_and_stop_and_decides_once_stopped",
+      "owner": "maintainer",
+      "reason": "test_self_activation_keeps_its_reason_requirement_during_optional_checks exercises Check and Stop and keeps the self-approval reason mandatory."
+    },
+    {
+      "node": "tests/test_browser_fe_c2.py::test_an_uncertain_rule_effect_is_approved_only_with_an_explicit_reasoned_acknowledgement",
+      "owner": "maintainer",
+      "reason": "test_an_uncertain_rule_effect_can_be_attached_with_a_reasoned_acknowledgement verifies the reason and acknowledgement when including uncertain results."
+    },
+    {
+      "node": "tests/test_browser_qa049_proposal_decline.py::test_a_press_on_approve_while_the_effect_loads_says_why_then_activates",
+      "owner": "maintainer",
+      "reason": "test_approve_while_effect_read_is_pending_activates_immediately verifies that the independent approver can activate during a pending effect read."
+    },
+    {
+      "node": "tests/test_browser_qa049_proposal_decline.py::test_a_stale_effect_answer_never_reenables_approve",
+      "owner": "maintainer",
+      "reason": "test_stale_effect_answer_cannot_replace_current_results_or_hold_approval checks that a late response cannot replace the current results or block approval."
+    },
+    {
+      "node": "tests/test_browser_recurring_sessions.py::test_save_straight_after_typing_waits_for_the_check_and_saves_on_the_same_click",
+      "owner": "maintainer",
+      "reason": "test_save_straight_after_typing_needs_no_catalogue_preview verifies the recurring session saves without a catalogue preview."
     },
     {
       "node": "tests/test_browser_rule_balance.py::test_read_only_roles_read_balance_as_a_fact[case-hebibgoofehanmlbhoebkjkhpkfblijoondplpmlkaebljfgmegkdmlommhlging]",
@@ -828,6 +883,16 @@
       "reason": "Renamed to test_department_assignment_check_limits_global_rules_to_edited_people_and_matches_full_evaluation: saved checks reuse the prior complete check for unedited people instead of closing over every session a global rule reaches; the equality with the full evaluation is kept."
     },
     {
+      "node": "tests/test_policy_activation_performance.py::test_quota_activation_still_refuses_incomplete_unrelated_existing_quota",
+      "owner": "maintainer",
+      "reason": "test_quota_preview_refuses_incomplete_unrelated_existing_quota checks that /api/policies/{id}/impact returns QUOTA_IMPACT_UNRESOLVED and identifies the existing quota with missing context."
+    },
+    {
+      "node": "tests/test_policy_batch.py::test_batch_activation_checks_combined_impact_and_preserves_publications",
+      "owner": "maintainer",
+      "reason": "test_batch_impact_is_on_demand_and_activation_preserves_publications calls policy_impact, the service behind /api/policies/{id}/impact, with both policies. It verifies one combined draft evaluation, no evaluation of the published rota and no repeat evaluation on activation."
+    },
+    {
       "node": "tests/test_policy_importer_v32.py::PublicV32Cases::test_ordinary_pull_request_uses_two_replicas",
       "owner": "maintainer",
       "reason": "Renamed for the single replica on ordinary pull requests. The two-replica bootstrap assertion remains."
@@ -1021,6 +1086,11 @@
       "node": "tests/test_rule_catalogue_audience.py::test_different_rights_have_separate_bodies_in_both_read_orders[case-hebibgoofehanmlbhoebkjkhpkfblijoondplpmlkaebljfgmegkdmlommhlging]",
       "owner": "maintainer",
       "reason": "The credentialer no longer reads rules (rules.read), so it cannot be one of the two readers with different rights; the second reader is now the auditor, the case is kept as [auditor], and the credentialer is asserted to be refused."
+    },
+    {
+      "node": "tests/test_rule_catalogue_v2_api.py::test_converted_destination_activation_reports_impact_by_original_source_id",
+      "owner": "maintainer",
+      "reason": "test_converted_destination_preview_reports_impact_by_original_source_id checks that /api/policies/{id}/impact attributes findings to the original source rule and that activation returns no impact."
     },
     {
       "node": "tests/test_rule_catalogue_v2_conversion_cleanup.py::test_calendar_linked_advisory_keep_off_stays_a_rule_with_identical_findings[case-bkmghfffkelbkifngjmpgmnfkbfgaffjajlnoemfjlfalenffeajkfebnpbecaon]",

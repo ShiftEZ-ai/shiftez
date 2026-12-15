@@ -700,6 +700,7 @@ def test_rule_review_checks_and_independent_activation(browser, cp_server, h, bl
     navigate(page, 'rules')
     page.get_by_role('button', name='Review', exact=True).click()
     expect(page.get_by_role('cell', name=outcome, exact=True)).to_be_visible()
+    page.get_by_label('Use completed checks for approval', exact=True).check()
     if not blocks:
         expect(page.get_by_label(
             'Activate even though some affected rotas are not checked or still have problems.',
@@ -723,8 +724,8 @@ def _rule_status(h, workspace, policy):
     return next(p for p in h.snapshot(draft)['policies'] if p['id'] == policy['id'])['status']
 
 
-def test_activation_says_a_fresh_check_is_needed_before_the_click(browser, cp_server, h):
-    """No fresh rota check: the dialog says so beside Activate, with the check to run, before anyone presses it."""
+def test_activation_available_before_and_during_an_optional_check(browser, cp_server, h):
+    """A missing or running check is visible without holding activation."""
     workspace = h.shift(h.workspace('FM unchecked rota'), people=[])['workspace']
     policy = h.command('coordinator', 'policy.create', {
         'name': 'Monday protected teaching', 'owner': 'FM coordinator', 'source': 'Review scenario',
@@ -735,13 +736,12 @@ def test_activation_says_a_fresh_check_is_needed_before_the_click(browser, cp_se
     dialog = page.get_by_role('dialog')
     expect(dialog.get_by_role('cell', name='Not checked', exact=True)).to_be_visible()
     dialog.get_by_label('Reason', exact=True).fill('Independent review of FM teaching')
-    # Said before the click, beside the button, with the check to run; Activate waits for it.
-    gate = dialog.locator('.rule-gate')
-    expect(gate).to_have_text('Activation needs a fresh check of FM unchecked rota first. Check FM unchecked rota')
-    expect(dialog.get_by_role('button', name='Activate', exact=True)).to_be_disabled()
-    gate.get_by_role('button', name='Check FM unchecked rota', exact=True).click()
+    activate = dialog.get_by_role('button', name='Activate', exact=True)
+    expect(activate).to_be_enabled()
+    assert not h.get('approver', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
+    dialog.get_by_role('button', name='Check rota', exact=True).click()
     expect(dialog.get_by_role('cell', name='Waiting to check', exact=True)).to_be_visible()
-    expect(gate).to_have_text('Checking FM unchecked rota. Activate when it finishes.')
+    expect(activate).to_be_enabled()
     job = h.get('approver', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]
     _process_and_poll(page, h)
     result = h.get('approver', '/api/jobs/' + job['id'])['job']['result']

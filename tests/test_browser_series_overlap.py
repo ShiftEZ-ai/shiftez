@@ -58,13 +58,12 @@ def test_double_booking_journey_warns_live_saves_with_acknowledgement_marks_both
         check.get_by_role('button', name=re.compile(r'^Close this session: .*Mon 26 Oct')).click()
         expect(form.get_by_role('group', name='Excluded dates').locator('.date-chip')).to_have_count(1)
         expect(check).to_contain_text('Double-booked 3 times', timeout=10000)
-        # Save is refused until the remaining clashes are acknowledged (once the consequence check has settled, so its
-        # redraw cannot land on the refusal).
-        expect(form.get_by_text(re.compile(r'Configuration checked\.'))).to_be_visible(timeout=20000)
+        # Save still requires acknowledgement of the remaining clashes.
+        expect(form.locator('.configuration-impact')).to_have_attribute('data-impact-state', 'idle')
         form_submit(form).click()
         expect(form.get_by_text(re.compile('Tick “Save with these double bookings”'))).to_be_visible()
         form.get_by_role('checkbox', name='Save with these double bookings').check()
-        expect(form.get_by_text(re.compile(r'Configuration checked\.'))).to_be_visible(timeout=20000)
+        expect(form.locator('.configuration-impact')).to_have_attribute('data-impact-state', 'idle')
         form_submit(form).click()
         expect(form).to_have_count(0, timeout=15000)
         made = next(s for s in h.get('admin', '/api/catalogues')['recurring_series'] if s['id'] != peer['id'])
@@ -386,7 +385,7 @@ def test_full_form_cancels_a_saved_occurrence_with_the_server(browser, live_serv
         check = form.locator('.clash-check')
         own = check.get_by_role('button', name=re.compile('^Close this session: '))
         expect(own).to_have_count(1, timeout=10000)
-        expect(form.get_by_text(re.compile(r'Configuration checked\.'))).to_be_visible(timeout=20000)
+        expect(form.locator('.configuration-impact')).to_have_attribute('data-impact-state', 'idle')
         own.click()  # the server's command, at once (D42: its message carries Undo)
         expect(page.locator('.toast').filter(has_text='closed.')).to_be_visible(timeout=15000)
         expect(check).to_contain_text('No one is double-booked', timeout=10000)

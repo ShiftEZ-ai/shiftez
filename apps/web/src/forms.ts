@@ -662,8 +662,8 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       notify(String(result.message||'Announcement saved.'));await ctx.refresh();};
     const one=():Command=>({kind:row?'catalogue.update':'catalogue.create',payload:{catalogue:kind,value:value(),reason:routineReason(reason.input.value).replace(/^Routine update$/,'Configuration update')},target_id:row?.id,expected_revision:row?.revision});
     const people=forEachPerson as {values:()=>string[];labels:()=>string[]}|null;
-    const save=people?configurationImpact(form,()=>people.values().map(id=>{who=id;return one();}),people.labels)
-      :configurationImpact(form,one,undefined,c=>clashes?{...c,payload:{...c.payload,...clashes.ack()}}:c);
+    const save=people?configurationImpact(form,()=>people.values().map(id=>{who=id;return one();}),{names:people.labels})
+      :configurationImpact(form,one,{previous:row,finalize:c=>clashes?{...c,payload:{...c.payload,...clashes.ack()}}:c});
     return async()=>{
       if(people&&!people.values().length)throw new Error('Choose at least one person.');
       await clashes?.ready();

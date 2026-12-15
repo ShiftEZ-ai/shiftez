@@ -293,3 +293,143 @@ def test_home_open_offer_rows_read_as_requests_and_never_print_null(client_modul
         'requestsGive': ['Open give-away', 'Waiting for a colleague'],
     }, got
     assert 'null' not in out.stdout
+
+
+def test_home_phone_primary_aligns_with_phone_query_and_away_person_link_avoids_clip_wrapper(client_modules):
+    """Compiled home.ts in Node:
+    1. Home renders .phone-primary when phoneQuery.matches is true even with hooks.phone=false (desktop-continue),
+       matching requests.ts, and renders the full text New request button on desktop.
+    2. Away today renders linked people as button.link-button.person-link.truncate directly in li (no span.truncate
+       wrapper clipping its focus ring), while Needs you keeps person-link inside small.truncate with tooltip fallback."""
+    from .test_client_home_rota_strip import HOME_DOM
+
+    script = (
+        HOME_DOM
+        + r"""
+let phoneViewport = false;
+const mqlListeners = new Set();
+const mql = {
+  get matches() { return phoneViewport; },
+  addEventListener(_t, fn) { mqlListeners.add(fn); },
+  removeEventListener(_t, fn) { mqlListeners.delete(fn); },
+};
+globalThis.matchMedia = globalThis.window.matchMedia = q =>
+  (q.includes('720px') ? mql : { matches: false, addEventListener() {}, removeEventListener() {} });
+"""
+        + f"const domMod = await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
+        + f"const homeMod = await import({json.dumps((client_modules / 'home.js').as_uri())});\n"
+        + r"""
+const RealDate = Date;
+const fixedMs = RealDate.parse('2026-10-15T09:00:00Z');
+globalThis.Date = class extends RealDate {
+  constructor(...a) { super(...(a.length ? a : [fixedMs])); }
+  static now() { return fixedMs; }
+};
+
+globalThis.fetch = async url => {
+  const path = String(url);
+  const reply = body => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  if (path.startsWith('/api/home/rotas')) return reply({ workspaces: [], limit: 100, offset: 0, has_more: false });
+  if (path.startsWith('/api/home')) return reply({
+    attention: [{
+      key: 'leave_conflicts', count: 2,
+      sample: [
+        { person_id: 'p1', person: 'Staff 01(test)', start: '2026-10-16T08:00:00Z', end: '2026-10-16T12:00:00Z', rota_id: 'r1', rota_name: 'October', shift_id: 's1', assignment_id: 'a1' },
+      ],
+    }],
+    rotas: 1, review_rotas: [], my_requests: [], recent_changes: [],
+  });
+  if (path.startsWith('/api/schedule/sessions')) return reply({ shifts: [], coverage: [], findings: [], people: {}, services: {}, locations: {} });
+  if (path.startsWith('/api/calendar')) return reply({
+    events: [
+      { person_id: 'p1', kind: 'leave', leave_type_name: 'Annual', start: '2026-10-15T00:00:00Z', end: '2026-10-16T00:00:00Z', counts_as_unavailable: true },
+      { person_id: null, kind: 'leave', leave_type_name: 'Annual', start: '2026-10-15T00:00:00Z', end: '2026-10-16T00:00:00Z', counts_as_unavailable: true },
+    ],
+    people: [{ id: 'p1', display_name: 'Staff 01(test)' }],
+    pair_names: {},
+  });
+  if (path.startsWith('/api/content')) return reply({ items: [] });
+  return reply({});
+};
+
+const runCase = async ({ roles, hooksPhone, matchesPhone }) => {
+  phoneViewport = matchesPhone;
+  const main = document.createElement('main');
+  main.id = 'main';
+  document.body.append(main);
+  domMod.setWeekStart(0, 'UTC');
+  const ctx = {
+    me: {
+      identity_id: 'id-1', person_id: 'p1', display_name: 'Role Tester', roles,
+      organisation: { id: 'org-1', name: 'Org', timezone: 'UTC', week_start: 0 },
+      department: { id: 'dept-1', name: 'Dept' },
+      staff_swap_access: true,
+    },
+    permits: (...keys) => keys.some(k => domMod.hasAccess(roles, k)),
+    catalogues: { assignment_types: [], locations: [], services: [], people: [{ id: 'p1', display_name: 'Staff 01(test)' }], categories: [] },
+    navigate: () => {},
+    setWorkspace: () => {},
+    refresh: async () => {},
+  };
+  await homeMod.homePage(ctx, main, {
+    openCatalogue: () => {},
+    auditWords: () => ({ chip: 'change', verb: 'updated', what: '', colour: 'slate' }),
+    selfApproved: () => {},
+    subscription: { current: () => true, open: () => {} },
+    readDutyCalendar: async () => ({ events: [], pair_names: {} }),
+    allowed: () => true,
+    phone: hooksPhone,
+    reviewCount: () => {},
+  });
+  for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+  const actionBtn = main.querySelector('.section-head .actions button');
+  const awayLis = main.querySelectorAll('.home-away-list li');
+  const linkedLi = awayLis.find(li => li.querySelector('.person-link')) || null;
+  const unlinkedLi = awayLis.find(li => !li.querySelector('.person-link')) || null;
+  const awayLink = linkedLi?.querySelector('.person-link') || null;
+  const needSubSmall = main.querySelector('.home-need-items small.truncate');
+  const result = {
+    btnClass: actionBtn?.className || '',
+    btnAria: actionBtn?.getAttribute('aria-label') || '',
+    btnText: actionBtn?.textContent?.trim() || '',
+    awayLinkDirectInLi: awayLink ? awayLink.parentElement === linkedLi : null,
+    awayLinkHasTruncate: awayLink ? awayLink.classList.contains('truncate') : null,
+    awayWrapSpans: linkedLi ? linkedLi.querySelectorAll('span.truncate').length : null,
+    awayUnlinkedTag: unlinkedLi?.kids?.[1]?.tag?.toLowerCase() || null,
+    awayUnlinkedHasTruncate: unlinkedLi?.kids?.[1]?.classList?.contains('truncate') ?? null,
+    needHasLink: !!needSubSmall?.querySelector('.person-link'),
+    needHasTitle: Boolean(needSubSmall?.getAttribute('title')),
+  };
+  main.remove();
+  return result;
+};
+
+console.log(JSON.stringify({
+  phoneContinue: await runCase({ roles: ['staff'], hooksPhone: false, matchesPhone: true }),
+  phoneLite: await runCase({ roles: ['staff'], hooksPhone: true, matchesPhone: true }),
+  desktopStaff: await runCase({ roles: ['staff'], hooksPhone: false, matchesPhone: false }),
+  coordinatorHome: await runCase({ roles: ['coordinator'], hooksPhone: false, matchesPhone: false }),
+}));
+process.exit(0);
+"""
+    )
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=15)
+    got = json.loads(out.stdout)
+
+    # Desktop-continue at phone width must render .phone-primary icon button just like phoneLite.
+    for key in ('phoneContinue', 'phoneLite'):
+        assert 'phone-primary' in got[key]['btnClass'], (key, got[key])
+        assert 'icon-button' in got[key]['btnClass'], (key, got[key])
+        assert got[key]['btnAria'] == 'New request', (key, got[key])
+
+    # Desktop staff keeps full text primary button without .phone-primary.
+    assert 'phone-primary' not in got['desktopStaff']['btnClass'], got['desktopStaff']
+    assert got['desktopStaff']['btnText'] == 'New request', got['desktopStaff']
+
+    # Away today places .truncate directly on the person-link button (no clipping span.truncate wrapper).
+    coord = got['coordinatorHome']
+    assert coord['awayLinkDirectInLi'] is True, coord
+    assert coord['awayLinkHasTruncate'] is True, coord
+    assert coord['awayWrapSpans'] == 0, coord
+    assert coord['awayUnlinkedTag'] == 'span' and coord['awayUnlinkedHasTruncate'] is True, coord
+    assert coord['needHasLink'] is True and coord['needHasTitle'] is True, coord

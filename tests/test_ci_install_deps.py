@@ -963,7 +963,9 @@ def test_unit_shards_use_the_measured_timeout():
     browser_shards = json.loads((ROOT / "ci/bootstrap-settings.json").read_bytes())["browser_shards"]
     browser_events = jobs["browser"]["events"]
     for event_name, event in browser_events.items():
-        assert event["shard_jobs"] == event["runs"] * browser_shards, event_name
+        sampled = event.get("sampled_browser_shards", browser_shards)
+        assert sampled >= browser_shards, event_name
+        assert event["shard_jobs"] == event["runs"] * sampled, event_name
     browser_p95 = max(event["p95_seconds"] for event in browser_events.values())
     browser_max = max(event["max_seconds"] for event in browser_events.values())
     assert browser_max < browser * 60

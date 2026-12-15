@@ -485,9 +485,12 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
       const inWork=live.filter(w=>w.starts_on<end&&w.ends_on>start);
       const reviews=inWork.filter(w=>reviewIds.has(w.id));
       const otherActions=inWork.filter(w=>w.status!=='submitted'&&actsOn(w.status,roles)&&!(w.status==='approved'&&outdatedOf(w)&&!canDraft));
+      // D-291: submitted rotas waiting on someone else (neither this reader's review nor outdated).
+      const waiting=inWork.filter(w=>w.status==='submitted'&&!reviewIds.has(w.id)&&!outdatedOf(w));
       const selected=reviews[0]||otherActions[0];
-      const fallback=inWork.find(w=>w.status==='submitted')||inWork[0];
+      const fallback=waiting[0]||inWork.find(w=>w.status==='submitted')||inWork[0];
       const shownRota=selected||fallback;
+      const waitingOnly=!selected&&waiting.length>0;
       const isDraft=shownRota?.status==='draft',pct=isDraft?filled(shownRota):null;
       const at=(day:string)=>`${(Date.parse(day)-Date.parse(start))/864e5/length*100}%`;
       const span=(fromDay:string,toDay:string)=>`${(Date.parse(toDay)-Date.parse(fromDay))/864e5/length*100}%`;
@@ -515,21 +518,21 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
       let word='',action:HTMLElement|string='',state:HTMLElement|string='';
       const pubWord=shown===length?'Published':shown?'Published '+ranges.map(([a,b])=>leaveDates({type:'',starts_on:a,ends_on:b})).join(', '):'';
       const reviewOrApproved=!!shownRota&&(shownRota.status==='submitted'||shownRota.status==='approved');
+      const waitingCount=(n:number)=>n?`+${plural(n,'rota')} waiting`:'';
       if(selected){
         const otherDrafts=selected.status==='draft'?otherActions.filter(w=>w.status==='draft').length-1:0;
         const more=reviews.length>1?` · +${plural(reviews.length-1,'rota')} to review`:otherDrafts?` +${plural(otherDrafts,'draft')}`:'';
         const draftWord=selected.status==='draft'?(pubWord?'draft':'Draft'):'';
         const draftProgress=selected.status==='draft'
           ?(pct!==null?`${pct}% filled`:!(selected.health?.fresh&&selected.health.summary)?'':noPercent(selected)):'';
-        word=[pubWord,draftWord,String(selected.name||'')+more,draftProgress].filter(Boolean).join(' · ');
         // Open lands on this month with its named draft in edit (the Schedule's draft switcher holds the others), never on
         // whichever month the Schedule showed last (review maintenance item 11).
         // A waiting auto-schedule proposal (the server's: current, not applied or discarded) is said here and Review opens
         // it on that draft (Auto-schedule › Review); the run stays the server's to check again.
         // A proposal a newer run replaced is not ready: its state (the shared badge) and Review opens the latest run.
         const replaced=selected.status==='draft'&&selected.proposal?.currency==='superseded',ready=selected.status==='draft'&&!!selected.proposal&&!replaced;
+        word=[pubWord,draftWord,String(selected.name||'')+more,draftProgress,ready?'proposal ready':'',waitingCount(waiting.length)].filter(Boolean).join(' · ');
         const open=openMonth(selected.id,start,ready||replaced?'&review=proposal':'');
-        if(ready)word+=' · proposal ready';
         if(replaced)state=badge(SUPERSEDED.state);
         action=selected.status==='submitted'?link('Review',()=>{ctx.setWorkspace(selected.id);ctx.navigate('schedule?approve='+encodeURIComponent(selected.id));},
           {'aria-label':`Review ${selected.name}`}):link(replaced?SUPERSEDED.next:ready?'Review':'Open',open,{'aria-label':replaced?`${SUPERSEDED.next} for ${selected.name}`:ready?`Review the auto-schedule proposal for ${selected.name}`:otherDrafts?`Open the ${monthName(start,'long')} drafts`:`Open ${selected.name}`});
@@ -539,13 +542,17 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
           const np=pct===null?noPercent(selected):'',tail=pct!==null?pct+'%':np&&np!==NO_MINIMUM?'· '+np:'';
           if(tail){const words=`${monthName(start,'long')} draft ${tail}`;if(selected.base_publication_id)amendment||=words;else footerDraft||=words;}
         }
+      }else if(waitingOnly){
+        word=[pubWord,String(waiting[0].name||''),waitingCount(waiting.length-1)].filter(Boolean).join(' · ');
       }else if(shown)word=pubWord;
       // A past month says "Not published" only when a later month was published (else nothing was ever published: H-25).
       // Future unpublished months read "Not started" only for draft planners; read-only roles see "Not published".
       else if(!reviewOrApproved){word=end<=today?(published.some(w=>w.ends_on>end)?'Not published':'No rota'):(canDraft?'Not started':'Not published');
         if(canDraft&&end>today&&!gap)action=link('Start',()=>workspaceForm(ctx,undefined,{name:`${monthName(start,'long')} rota`,starts_on:start,ends_on:end}),
           {'aria-label':`Start the ${monthName(start,'long')} rota`});}
-      if(reviewOrApproved)state=statusBadge(outdatedOf(shownRota)?'outdated':shownRota.status);
+      if(reviewOrApproved)state=outdatedOf(shownRota)?statusBadge('outdated')
+        :waitingOnly?badge(statusLabel('submitted'),'info','',{icon:'clock'})
+        :statusBadge(shownRota.status);
       const parts=word?word.split(' · ').filter(Boolean):[];
       const meta=parts.length?el('span',{class:'muted home-month-state'},el('span',{class:'home-month-items'},...parts.map((v,i)=>el('span',{class:'home-month-part'},i?el('span',{class:'home-month-sep'},' · '):'',v)))):'';
       return el('div',{class:'home-month','data-month':start.slice(0,7)},el('div',{class:'home-month-head'},el('strong',{},monthName(start)),action),bar,meta,state,isToday?el('span',{class:'sr-only'},'Today, '+shortDay(today)):null);

@@ -655,17 +655,20 @@ function selectFor(target: EventTarget | null): HTMLSelectElement | null {
 // tooltip. The choice itself is already what a screen reader reads. Only a tooltip set here is ever removed.
 let ruler: CanvasRenderingContext2D | null = null;
 const NATIVE_ARROW = 24;
-function selectClipped(s: HTMLSelectElement): boolean {
-  const text = s.selectedOptions[0]?.textContent || '', cs = getComputedStyle(s);
-  ruler ??= document.createElement('canvas').getContext('2d');
-  if (!ruler || !text) return false;
+function selectClipped(s: HTMLSelectElement, text: string): boolean {
+  if (!text || typeof getComputedStyle !== 'function') return false;
+  ruler ??= document.createElement('canvas').getContext?.('2d') ?? null;
+  if (!ruler) return false;
+  const cs = getComputedStyle(s);
   ruler.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
   return ruler.measureText(text).width + parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + (cs.appearance === 'none' ? 0 : NATIVE_ARROW) > s.clientWidth;
 }
 function tipIfClipped(e: Event) {
   const s = e.target;
-  if (!(s instanceof HTMLSelectElement) || (s.title && s.dataset.autoTip === undefined)) return;
-  if (selectClipped(s)) { s.title = s.selectedOptions[0].textContent || ''; s.dataset.autoTip = ''; }
+  if (!(s instanceof HTMLSelectElement) || !s.dataset || (s.title && s.dataset.autoTip === undefined)) return;
+  const option = s.selectedOptions?.[0] ?? s.options?.[s.selectedIndex] ?? null;
+  const text = option?.textContent || '';
+  if (selectClipped(s, text)) { s.title = text; s.dataset.autoTip = ''; }
   else if (s.dataset.autoTip !== undefined) { s.removeAttribute('title'); delete s.dataset.autoTip; }
 }
 

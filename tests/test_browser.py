@@ -750,6 +750,11 @@ def retained_grid_scroll_listeners(page):
     return count
 
 
+def open_add_session(page):
+    """An empty schedule shows its primary action in the empty state and hides the header copy."""
+    page.locator(".planner-bar, #schedule-view .empty-state").get_by_role("button", name="Add session", exact=True).click()
+
+
 def new_draft(page):
     """New draft: the Schedule header primary while no draft is open, otherwise from the draft switcher."""
     button=page.locator(".planner-bar").get_by_role("button",name="New rota",exact=True)
@@ -1348,7 +1353,7 @@ def test_no_code_category_location_type_publish_second_account_and_absence(brows
     dialog.get_by_label("First day",exact=True).fill("2026-10-04")
     dialog.get_by_label("Last day",exact=True).fill("2026-10-10")
     save_dialog(dialog,"Create draft")
-    coordinator.get_by_role("button", name="Add session", exact=True).click()  # the header's, or an empty week's card's (SX-14: one shows)
+    open_add_session(coordinator)
     dialog=coordinator.locator(".dock-panel")
     dialog.get_by_label("Duty type",exact=True).select_option(label=type_name)
     dialog.get_by_label("Location",exact=True).select_option(label=location)

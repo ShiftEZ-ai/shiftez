@@ -5,7 +5,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from .governance_support import identity
-from .test_browser import filter_pick, browser, live_server, sign_in, navigate, open_rota, pick_view  # noqa: F401
+from .test_browser import open_add_session, filter_pick, browser, live_server, sign_in, navigate, open_rota, pick_view  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -46,7 +46,7 @@ def test_new_session_asks_for_a_service_instead_of_a_failed_preview(browser, liv
         open_rota(page, w['id'])
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
         page.clock.install()
-        page.get_by_role('button', name='Add session', exact=True).click()
+        open_add_session(page)
         dialog = page.locator('.dock-panel')
         page.clock.run_for(1500)  # the live preview would have run by now
         assert not [b for b in bad if '/api/planner/preview' in b]

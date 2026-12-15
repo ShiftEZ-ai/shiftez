@@ -991,7 +991,7 @@ def test_the_toolbar_fits_its_space_with_the_auto_schedule_panel_open(browser, l
         if width > 720:
             open_scheduling(page)
         bar = page.locator('.planner-toolbar')
-        expect(bar.get_by_role('button', name='Add session', exact=True)).to_be_visible()
+        expect(page.locator('.planner-bar').get_by_role('button', name='Add session', exact=True)).to_be_visible()
         for name in ('Filter', 'Sort') if width > 720 else ('Filter',):  # the phone's day agenda has no sort
             expect(bar.get_by_role('button', name=name, exact=True)).to_be_visible()
         clipped = bar.evaluate("""t => {const b = t.getBoundingClientRect();

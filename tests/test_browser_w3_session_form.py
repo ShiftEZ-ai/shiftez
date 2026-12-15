@@ -9,7 +9,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from .test_people_picker import other_department_people
-from .test_browser import browser, live_server, sign_in, navigate, save_dialog, open_session  # noqa: F401
+from .test_browser import open_add_session, browser, live_server, sign_in, navigate, save_dialog, open_session  # noqa: F401
 from .test_browser import open_rota
 
 pytestmark = pytest.mark.browser
@@ -193,7 +193,7 @@ def test_add_session_uses_shared_date_time_fields_and_order(browser, live_server
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, f"schedule/week/2026-10-12?edit={w['id']}")
-        page.get_by_role('button', name='Add session', exact=True).click()
+        open_add_session(page)
         form = page.locator('.dock-panel')
         text = form.inner_text()
         order = [text.index(x) for x in ('Duty type', 'Clinics', 'Location', 'Session start')]

@@ -1854,7 +1854,7 @@ def _unchecked_input(command):
 
 def _prepare_approval_context(db, actor, value, plan, settings):
     """Bind the complete executed activation union before its first mutation."""
-    if settings.generation_engine != "cp_sat" or not _has_approvals(value, [p["item"] for p in plan.values()]):
+    if not _has_approvals(value, [p["item"] for p in plan.values()]):
         return
     from apps.api.commands import authorization_command, authorize_command_context
     from packages.domain.rule_lines import fact_policy
@@ -1874,7 +1874,8 @@ def _prepare_approval_context(db, actor, value, plan, settings):
     activations = [(index, command) for index, command in commands if _approval(command.kind)
                    and not duty_staffing.handles(command.kind, command.payload)]
     indexes = sorted({index for index, _ in activations})
-    if not activations:
+    # If any item cites evidence, verify it against the entire executed union.
+    if not any(command.payload.get("check_job_ids") for _, command in activations):
         return
     contains_facts = False
     checking_feasibility = False

@@ -17,7 +17,7 @@ pytestmark = [pytest.mark.browser, pytest.mark.postgres]
 
 @pytest.fixture
 def h(pg):
-    # The fixture API and real HTTP server both enforce production's receipt requirement.
+    # Exercise optional receipt verification on the production engine.
     pg.app.state.engine.dispose()
     pg.settings = replace(pg.settings, generation_engine='cp_sat')
     pg.app = create_app(pg.settings)
@@ -63,8 +63,7 @@ def check_and_activate(page, h, workspace, proposal, title, adds_problems=False)
             and r.url.endswith('/api/commands') and r.post_data_json['kind'] == 'policy.activate' else None)
     review.get_by_label('Reason', exact=True).fill('Independent checked approval')
     shot(page, 'catalogue-review-controls-' + proposal['id'], full_page=False)
-    expect(review.locator('.rule-gate')).to_contain_text(f"Activation needs a fresh check of {workspace['name']} first.")
-    expect(review.get_by_role('button', name='Activate', exact=True)).to_be_disabled()
+    expect(review.get_by_role('button', name='Activate', exact=True)).to_be_enabled()
     assert policy(h, proposal['id'])['status'] == 'proposed'
     review.get_by_role('button', name='Check rota', exact=True).click()
     expect(review.get_by_text('Waiting to check', exact=True)).to_be_visible()
@@ -75,6 +74,7 @@ def check_and_activate(page, h, workspace, proposal, title, adds_problems=False)
     result = h.get('approver', '/api/jobs/' + job['id'])['job']['result']
     assert result['comparison_complete']
     review.get_by_role('button', name='Refresh checks', exact=True).click()
+    review.get_by_label('Use completed checks for approval', exact=True).check()
     acknowledgement = review.get_by_label(
         'Activate even though some affected rotas are not checked or still have problems.', exact=True)
     if adds_problems:
@@ -100,8 +100,7 @@ def check_and_activate(page, h, workspace, proposal, title, adds_problems=False)
 
 
 def check_and_approve_in_panel(page, h, workspace, proposal, title):
-    """B5 (FE-B, f1d80dcc4): a catalogue rule's approver decides in the docked panel; opening it starts the effect check of
-    each overlapping draft (the same CP-SAT feasibility job) and Approve and activate stays off until it is known."""
+    """The panel checks only on request. Activation stays available while the check runs."""
     review = page.get_by_role('region', name=title, exact=True)
     effect = review.locator('.rc-effect')
     expect(effect.locator('li')).to_have_count(1)
@@ -111,16 +110,19 @@ def check_and_approve_in_panel(page, h, workspace, proposal, title):
     page.on('request', lambda r: decisions.append(r.post_data_json) if r.method == 'POST'
             and r.url.endswith('/api/commands') and r.post_data_json['kind'] == 'policy.activate' else None)
     approve = review.get_by_role('button', name='Approve and activate', exact=True)
+    expect(effect).to_contain_text('Not checked')
+    expect(approve).to_be_enabled()
+    assert not any(any(c['policy_id'] == proposal['id'] for c in j.get('checked_rules', []))
+                   for j in h.get('approver', '/api/jobs?workspace_id=' + workspace['id'])['jobs'])
+    with page.expect_response(lambda r: r.request.method == 'POST' and r.url.endswith('/api/commands')
+                              and r.request.post_data_json['kind'] == 'job.create') as queued:
+        review.get_by_role('button', name='Check', exact=True).click()
+    assert queued.value.ok, queued.value.text()
     expect(effect).to_contain_text('Waiting to check · ')
     shot(page, 'catalogue-review-controls-' + proposal['id'], full_page=False)
-    expect(approve).to_be_disabled()
-    # Issue 1248: all the while the drafts are checked, the disabled Approve says why in words beside it.
+    expect(approve).to_be_enabled()
     reason = review.locator('.rc-lp-foot .why-unavailable')
-    expect(reason).to_have_text('Waits until the effect of this change is known')
-    expect(reason).to_be_visible()
-    expect(approve).to_have_accessible_description(re.compile('Waits until the effect of this change is known'))
-    # A check asked for and not started is shown as waiting; approving without it is offered only once it ended incomplete.
-    expect(review.get_by_label('Approve without a complete check of these drafts', exact=True)).not_to_be_visible()
+    expect(reason).to_have_text('')
     assert policy(h, proposal['id'])['status'] == 'proposed'
     # "Waiting to check" shows before the job is stored; on a loaded runner the list can still be empty: wait for the job.
     page.wait_for_function("""async id => { const r = await fetch('/api/jobs?workspace_id=' + id);
@@ -128,6 +130,7 @@ def check_and_approve_in_panel(page, h, workspace, proposal, title):
     job = h.get('approver', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]
     assert job['kind'] == 'feasibility'
     assert job['checked_rules'][0]['policy_id'] == proposal['id']
+    assert job['id'] == queued.value.json()['job']['id']
     assert process_one(h.app.state.engine)
     result = h.get('approver', '/api/jobs/' + job['id'])['job']['result']
     assert result['comparison_complete']
@@ -142,6 +145,7 @@ def check_and_approve_in_panel(page, h, workspace, proposal, title):
     expect(reason).to_have_text('')
     expect(review.get_by_label('Approve without a complete check of these drafts', exact=True)).not_to_be_visible()
     assert h.detail(workspace)['shifts'] == before
+    review.get_by_label('Use completed checks for approval', exact=True).check()
     approve.click()
     expect(review).to_have_count(0)
     # The check job is the evidence; an independent approval sends no invented reason or acknowledgement (maintenance).
@@ -203,6 +207,8 @@ def test_catalogue_approval_shows_and_acknowledges_added_problems(browser, live_
         review = page.get_by_role('region', name='Add a line for everyone · turns the rule on', exact=True)
         expect(review.get_by_text('Adds 1 problem', exact=True)).to_be_visible()
         approve = review.get_by_role('button', name='Approve and activate', exact=True)
+        expect(approve).to_be_enabled()
+        review.get_by_label('Use completed checks for approval', exact=True).check()
         expect(approve).to_be_disabled()
         reason = review.locator('.rc-lp-foot .why-unavailable')
         expect(reason).to_have_text('Tick the box above first')
@@ -264,6 +270,8 @@ def test_catalogue_approval_says_why_a_finished_check_refuses_activation(browser
         expect(effect.get_by_text(words, exact=True)).to_be_visible()
         expect(effect.get_by_text('Adds 1 problem', exact=True)).to_have_count(0)
         approve = review.get_by_role('button', name='Approve and activate', exact=True)
+        expect(approve).to_be_enabled()
+        review.get_by_label('Use completed checks for approval', exact=True).check()
         expect(approve).to_be_disabled()
         reason = review.locator('.rc-lp-foot .why-unavailable')
         expect(reason).to_be_visible()

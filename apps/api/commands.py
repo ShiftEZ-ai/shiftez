@@ -311,7 +311,7 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return feedback.create(db, actor, s.FeedbackCreate.model_validate(command.payload), settings)
     if command.kind.startswith(("person.workload.", "person.overtime.", "calendar.protection.")):
         from .services import scheduling_facts
-        return scheduling_facts.command(db, actor, command, require_checks=settings.generation_engine == 'cp_sat')
+        return scheduling_facts.command(db, actor, command)
     if command.kind.startswith("rule.catalogue."):
         from .services import rule_catalogue_v2
         if command.kind == 'rule.catalogue.check':
@@ -502,11 +502,11 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
     if kind in {"rule.acknowledge", "rule.unacknowledge"}:
         return rule_catalogue.acknowledge(db, actor, command, kind == "rule.acknowledge")
     if kind in {"policy.activate", "policy.retire", "policy.restore"}:
-        return policies.policy_transition(db, actor, command, require_checks=settings.generation_engine == 'cp_sat')
+        return policies.policy_transition(db, actor, command)
     if kind == "policy.withdraw_approval":
         return policies.withdraw_transition_approval(db, actor, command)
     if kind == "policy.activate_many":
-        return policies.activate_many(db, actor, command, require_checks=settings.generation_engine == 'cp_sat')
+        return policies.activate_many(db, actor, command)
     if kind in {"exception.create", "exception.approve", "exception.end", "exception.undo"}:
         return policies.policy_exception(db, actor, command)
     if kind == "availability.record":
@@ -1010,10 +1010,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     generation_plan = prepare(db, actor, command)
 
     activation_preparation = None
-    if activation_command:
-        # Admission evidence and impact are read-only work.  Prepare them from a
-        # repeatable snapshot before retry_write acquires the serialized writer;
-        # the writer verifies the compact stamp before making lifecycle changes.
+    if activation_command and command.payload.get('check_job_ids'):
+        # Only an explicitly checked approval needs a separate read snapshot.
+        # The writer verifies its stamp before making lifecycle changes.
         reader = (engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
                   if engine.dialect.name == 'postgresql' else engine)
         with transaction(reader) as db:
@@ -1023,8 +1022,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             actor = authenticate(db, token, csrf, write=True, settings=settings)
             require_role(actor, 'approver')
             if not existing_receipt(db, actor):
-                activation_preparation = policies.prepare_activation(
-                    db, actor, command, require_checks=settings.generation_engine == 'cp_sat')
+                activation_preparation = policies.prepare_activation(db, actor, command)
 
     github_check = None
     github_export = None

@@ -26,6 +26,7 @@ def test_programme_membership_for_several_people_previews_and_saves_one_each(bro
         form.get_by_label('Programme', exact=True).select_option(programme['id'])
         form.get_by_label('Effective from', exact=True).fill('2026-10-01')
         form.get_by_label('Effective until (included)', exact=True).fill('2026-10-31')
+        form.get_by_role('button', name='Preview impact', exact=True).click()
         expect(form.get_by_text('2 records will be saved.', exact=True)).to_be_visible(timeout=20000)
         form_submit(form).click()
         expect(page.get_by_text('2 records saved, one for each person.', exact=False)).to_be_visible()

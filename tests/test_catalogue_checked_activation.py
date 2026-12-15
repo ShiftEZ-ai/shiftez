@@ -37,14 +37,15 @@ def test_checked_catalogue_proposal_is_active_once_another_person_approves(reque
     assert pending['status'] == 'proposed'
     use_checked_activation(h)
     h.clients.clear()
-    # The proposer cannot activate it, and an approver needs the overlapping draft's check first.
+    # The proposer cannot activate it, and a queued job is not proof.
     h.command('coordinator', 'policy.activate', {'reason': 'Proposer approving'}, pending['id'], pending['revision'], status=403)
-    refused = h.command('approver', 'policy.activate', {'reason': 'No check yet'}, pending['id'], pending['revision'], status=409)
-    assert refused['error']['code'] == 'RULE_CHECK_REQUIRED'
-    assert status_of(h, pending['id'])['status'] == 'proposed'
     job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',
         'rule_changes': [{'policy_id': pending['id'], 'expected_revision': pending['revision']}]},
         revision=workspace['revision'])['job']
+    refused = h.command('approver', 'policy.activate', {'reason': 'Check is still queued',
+        'check_job_ids': [job['id']]}, pending['id'], pending['revision'], status=409)
+    assert refused['error']['code'] == 'RULE_CHECK_REQUIRED'
+    assert status_of(h, pending['id'])['status'] == 'proposed'
     assert process_one(h.app.state.engine)
     result = h.get('approver', '/api/jobs/' + job['id'])['job']['result']
     assert result['comparison_complete'] and result['effect']['status'] == 'ready', result.get('effect')

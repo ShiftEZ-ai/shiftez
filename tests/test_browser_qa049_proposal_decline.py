@@ -35,16 +35,16 @@ def test_the_decision_panel_opens_at_once_and_a_different_approver_declines(brow
     context, page = sign_in(browser, live_server, 'approver'); errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     try:
-        # The effect review hangs, as on live: nothing may wait on it but Approve.
+        # The effect review hangs, as on live: both decisions remain available.
         page.route(re.compile(rf".*/api/policies/{proposed['id']}/review$"), lambda route: held.append(route))
         navigate(page, 'rules/days_in_a_row')
         page.locator('#main').get_by_role('button', name='Review and approve', exact=True).click()
         panel = page.locator('.rc-line-panel')
         expect(panel).to_be_visible()  # at once, before the review answers
         expect(panel.locator('.rc-effect-box [aria-busy=true]')).to_have_count(1)  # the shared skeleton: Checking the effect…
-        approve = panel.locator('.rc-lp-foot .button.primary')  # relabelled "Checking the effect…" while it waits
-        expect(approve).to_be_disabled()
-        expect(approve).to_have_attribute('aria-busy', 'true')
+        approve = panel.locator('.rc-lp-foot .button.primary')
+        expect(approve).to_be_enabled()
+        expect(approve).not_to_have_attribute('aria-busy', 'true')
         decline = panel.get_by_role('button', name='Decline…', exact=True)
         expect(decline).to_be_enabled()
         decline.click()
@@ -105,7 +105,7 @@ def test_a_failed_review_read_says_so_with_retry_and_decline_still_works(browser
         context.close()
 
 
-def test_a_stale_effect_answer_never_reenables_approve(browser, live_server, h):
+def test_stale_effect_answer_cannot_replace_current_results_or_hold_approval(browser, live_server, h):
     """A Retry retires the first review: its late answer cannot release or paint over the second check."""
     _, proposed = proposal(h)
     base = h.get('approver', f"/api/policies/{proposed['id']}/review")
@@ -128,20 +128,20 @@ def test_a_stale_effect_answer_never_reenables_approve(browser, live_server, h):
         panel = page.locator('.rc-line-panel')
         approve = panel.locator('.rc-lp-foot .button.primary')
         wait_held(page, held)
-        expect(approve).to_be_disabled()
-        expect(approve).to_have_attribute('aria-busy', 'true')
+        expect(approve).to_be_enabled()
+        expect(approve).not_to_have_attribute('aria-busy', 'true')
         retry = panel.get_by_role('button', name='Retry', exact=True)
         expect(retry).to_be_visible(timeout=20000)
         retry.click()
-        expect(approve).to_be_disabled()
-        expect(approve).to_have_attribute('aria-busy', 'true')
+        expect(approve).to_be_enabled()
+        expect(approve).not_to_have_attribute('aria-busy', 'true')
         assert page.evaluate('document.activeElement !== document.body')
         wait_held(page, held, count=2)
 
         with page.expect_response(lambda r: r.url == held[0].request.url):
             held[0].fulfill(json=answer('first answer'))
-        expect(approve).to_be_disabled()
-        expect(approve).to_have_attribute('aria-busy', 'true')
+        expect(approve).to_be_enabled()
+        expect(approve).not_to_have_attribute('aria-busy', 'true')
         expect(panel.get_by_text('first answer', exact=True)).to_have_count(0)
 
         with page.expect_response(lambda r: r.url == held[1].request.url):
@@ -190,8 +190,8 @@ def test_a_retry_during_current_effect_release_cannot_start_a_new_check(browser,
         # A response event can arrive before the app parses the body and retires the first Retry.
         expect(retry).to_have_count(0)
         retry_handle.evaluate('button => button.click()')
-        expect(approve).to_be_disabled()
-        expect(approve).to_have_attribute('aria-busy', 'true')
+        expect(approve).to_be_enabled()
+        expect(approve).not_to_have_attribute('aria-busy', 'true')
         page.clock.run_for(400)
         expect(panel.get_by_text('first answer', exact=True)).to_be_visible()
         assert len(held) == 1
@@ -225,6 +225,7 @@ def test_the_panel_checks_two_drafts_at_a_time_and_none_after_it_closes(browser,
         navigate(page, 'rules/days_in_a_row')
         page.locator('#main').get_by_role('button', name='Review and approve', exact=True).click()
         panel = page.locator('.rc-line-panel')
+        panel.get_by_role('button', name='Check', exact=True).click()
         # Two at once; the route handler takes each as it is sent (both may leave before a request listener is on).
         wait_held(page, held, count=2)
         page.evaluate('() => new Promise(r => setTimeout(r, 0))')
@@ -246,10 +247,8 @@ def test_the_panel_checks_two_drafts_at_a_time_and_none_after_it_closes(browser,
         context.close()
 
 
-def test_a_press_on_approve_while_the_effect_loads_says_why_then_activates(browser, live_server, h):
-    """Issue 1157: a press on Approve and activate while the effect is still read was lost with nothing said. The button is
-    held (aria-disabled, its reason in the tip), so a press, by pointer or by key, says why; once the effect is known
-    the next press activates the change."""
+def test_approve_while_effect_read_is_pending_activates_immediately(browser, live_server, h):
+    """A stalled draft read does not hold the independent decision."""
     rule, proposed = proposal(h)
     held = []
 
@@ -266,22 +265,13 @@ def test_a_press_on_approve_while_the_effect_loads_says_why_then_activates(brows
         panel = page.locator('.rc-line-panel')
         approve = panel.locator('.rc-lp-foot .button.primary')
         wait_held(page, held)
-        expect(approve).to_be_disabled()
-        expect(approve).to_have_attribute('aria-busy', 'true')
-        expect(approve).to_have_attribute('data-tip', 'Waits until the effect of this change is known')
-        why = page.locator('#toast-tray .toast', has_text='Waits until the effect of this change is known')
-        approve.click(force=True)  # a real press on the held button, not waiting for it
-        expect(why).to_be_visible()
+        expect(approve).to_be_enabled()
+        expect(approve).not_to_have_attribute('aria-busy', 'true')
         approve.focus()
-        page.keyboard.press('Enter')
-        expect(why.first).to_be_visible()
-        entry = next(e for e in h.get('coordinator', '/api/rules/catalogue')['entries'] if e['id'] == 'days_in_a_row')
-        assert entry['proposed'] is not None  # nothing was activated while the effect was unknown
-        with page.expect_response(lambda r: r.url == held[0].request.url):
-            held[0].continue_()
-        expect(approve).to_be_enabled(timeout=15000)  # the real review, once released
-        expect(approve).not_to_have_attribute('aria-disabled', 'true')
-        approve.click()
+        with page.expect_request(lambda r: r.url.endswith('/api/commands')
+                                 and r.post_data_json['kind'] == 'policy.activate') as sent:
+            page.keyboard.press('Enter')
+        assert 'check_job_ids' not in sent.value.post_data_json['payload']
         expect(page.locator('#toast-tray .toast', has_text='Days in a row: the change is active.')).to_be_visible()
         expect(panel).to_have_count(0)
         entry = next(e for e in h.get('coordinator', '/api/rules/catalogue')['entries'] if e['id'] == 'days_in_a_row')

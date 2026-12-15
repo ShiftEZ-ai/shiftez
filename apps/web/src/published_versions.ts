@@ -226,3 +226,95 @@ export function orderPublishedVersions<T extends PublishedVersionRow>(
 
   return ordered;
 }
+
+export interface InsightsPublicationContext {
+  /** Department today (YYYY-MM-DD), e.g. from departmentToday(). */
+  today: string;
+  /** Shared Insights target month ('YYYY-MM'), e.g. from Fairness or focus rota. */
+  month?: string;
+  /** Whether the target month was explicitly chosen by the user in Insights. */
+  explicitMonth?: boolean;
+  /** Active Insights half-open period window [starts_on, ends_on), e.g. from Fairness. */
+  period?: readonly [string, string] | null;
+  /** Whether the Insights period window was explicitly chosen without picking a specific month. */
+  explicitPeriod?: boolean;
+}
+
+const MONTH_KEY = /^\d{4}-\d{2}$/;
+
+function monthDays(month: string): string[] {
+  if (!MONTH_KEY.test(month)) return [];
+  const y = Number(month.slice(0, 4)), m = Number(month.slice(5, 7));
+  if (!Number.isInteger(y) || m < 1 || m > 12) return [];
+  const total = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const out: string[] = [];
+  for (let d = 1; d <= total; d++) out.push(`${month}-${String(d).padStart(2, '0')}`);
+  return out;
+}
+
+function overlapsPeriod(span: readonly [string, string], period: readonly [string, string]): boolean {
+  const start = dayOnly(period[0]), end = dayOnly(period[1]);
+  return !!start && !!end && span[0] < end && span[1] > start;
+}
+
+/**
+ * Order published versions for Insights › Workload and › Exports so all three Insights tabs
+ * (Fairness, Workload, Exports) align on the same current period instead of opening on a
+ * future test rota returned first by /api/publications (highest sequence).
+ *
+ * Priority:
+ * - Explicit Insights period (when chosen without a month): active publications overlapping
+ *   that period first (covering today > closest upcoming > most recent past), then the rest.
+ * - Otherwise: publications overlapping the shared Insights month (default: department today's
+ *   month, preferring the version covering today) > covering today > publications overlapping
+ *   the active Insights period (closest upcoming > most recent past) > closest upcoming > most
+ *   recent past. Active (current) versions always rank ahead of superseded versions.
+ * Preserves caller input without mutating rows.
+ */
+export function orderInsightsPublications<T extends PublishedVersionRow>(
+  rows: readonly T[],
+  context: InsightsPublicationContext,
+): T[] {
+  if (!rows.length) return [];
+  const today = dayOnly(context.today);
+  const period = context.period && context.period[0] && context.period[1] ? context.period : null;
+
+  if (context.explicitPeriod && period && !context.explicitMonth) {
+    const inside: T[] = [], outside: T[] = [];
+    for (const row of rows) (overlapsPeriod(publicationSpan(row), period) ? inside : outside).push(row);
+    return [
+      ...orderPublishedVersions(inside, {today}).map(x => x.publication),
+      ...orderPublishedVersions(outside, {today}).map(x => x.publication),
+    ];
+  }
+
+  const month = context.month && MONTH_KEY.test(context.month) ? context.month : (today ? today.slice(0, 7) : '');
+  const days = month ? monthDays(month) : [];
+  const focusDay = today && (!month || today.slice(0, 7) === month) ? today : (days[0] || '');
+  const ordered = orderPublishedVersions(rows, {today, displayedDays: days, displayedDay: focusDay || undefined});
+
+  if (ordered[0] && (ordered[0].match === 'displayed' || ordered[0].match === 'today')) {
+    return ordered.map(x => x.publication);
+  }
+
+  if (period) {
+    const inside: T[] = [], outside: T[] = [];
+    for (const row of rows) (overlapsPeriod(publicationSpan(row), period) ? inside : outside).push(row);
+    if (inside.length) {
+      return [
+        ...orderPublishedVersions(inside, {today}).map(x => x.publication),
+        ...orderPublishedVersions(outside, {today}).map(x => x.publication),
+      ];
+    }
+  }
+
+  return ordered.map(x => x.publication);
+}
+
+/** Pick the default published version for Insights › Workload and › Exports without mutating rows. */
+export function defaultInsightsPublication<T extends PublishedVersionRow>(
+  rows: readonly T[],
+  context: InsightsPublicationContext,
+): T | null {
+  return orderInsightsPublications(rows, context)[0] ?? null;
+}

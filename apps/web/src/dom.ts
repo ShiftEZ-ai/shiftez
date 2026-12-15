@@ -1308,28 +1308,36 @@ export function menuItem(label: string, name: IconName, action: () => unknown, a
 export const PAGE_WHY={first:'This is the first page.',last:'This is the last page.'} as const;
 const quietWhy=(why:string)=>why===PAGE_WHY.first||why===PAGE_WHY.last||why===TERMS.nothingChanged||why===TERMS.nothingToPropose||why===TERMS.keepBestStopped;
 const whyOf=new WeakMap<HTMLElement,HTMLElement>();
-function sayWhy(b:HTMLElement,why:string,more:Child[]=[],at?:HTMLElement){
+type Disableable=HTMLButtonElement|HTMLInputElement;
+function sayWhy(b:HTMLElement,why:string,more:Child[]=[],at?:HTMLElement,quiet=false){
   let hint=at||whyOf.get(b);if(!hint){hint=el('small',{class:'why-unavailable'});whyOf.set(b,hint);}
   hint.id||=`why-${++fieldSequence}`;
   const ids=(b.getAttribute('aria-describedby')||'').split(' ').filter(x=>x&&x!==hint!.id);
   hint.replaceChildren(...(why?[why,...more]:[]).filter((x):x is Node|string=>x instanceof Node||typeof x==='string'&&!!x));
   // A reason anyone can see from the control itself (a pager's end, an untouched form) is its description only, never words beside it.
-  if(!at){hint.hidden=!why;hint.classList.toggle('sr-only',quietWhy(why));}
+  if(!at){hint.hidden=!why;hint.classList.toggle('sr-only',quiet||quietWhy(why));}
   if(why)ids.push(hint.id);if(ids.length)b.setAttribute('aria-describedby',ids.join(' '));else b.removeAttribute('aria-describedby');
   if(at)return;
-  const place=()=>{if(!hint!.isConnected&&b.parentElement)b.after(hint!);};place();
-  // The shared observer only sees a button in the document: once placed, re-read a state set while it was detached.
-  if(!hint.isConnected)queueMicrotask(()=>{place();if(b.isConnected&&b instanceof HTMLButtonElement&&reasons.has(b))sayReason(b);});
+  const place=()=>{if(!hint!.isConnected&&hint!.parentElement!==b.parentElement&&b.parentElement)b.after(hint!);};place();
+  // The shared observer only sees a control in the document: once placed, re-read a state set while it was detached.
+  if(!hint.isConnected)queueMicrotask(()=>{place();if(b.isConnected&&reasons.has(b as Disableable))sayReason(b as Disableable);});
 }
-const reasons=new WeakMap<HTMLButtonElement,{why:string;more:Child[];at?:HTMLElement}>();
+const reasons=new WeakMap<Disableable,{why:string;more:Child[];at?:HTMLElement;quiet?:boolean}>();
 let reasonObserver:MutationObserver|null=null;
 const ensureReasonObserver=()=>{if(reasonObserver||typeof document==='undefined'||!document.body)return;
-  reasonObserver=new MutationObserver(records=>{for(const r of records){const b=r.target instanceof HTMLButtonElement?r.target:null;if(b&&reasons.has(b))sayReason(b);}});
+  reasonObserver=new MutationObserver(records=>{for(const r of records){const b=r.target as Disableable;if(reasons.has(b))sayReason(b);}});
   reasonObserver.observe(document.body,{subtree:true,attributes:true,attributeFilter:['disabled','aria-busy']});};
-const sayReason=(b:HTMLButtonElement)=>{const r=reasons.get(b)!;sayWhy(b,b.disabled&&b.getAttribute('aria-busy')!=='true'?r.why:'',r.more,r.at);};
-function because<T extends HTMLButtonElement>(b:T,why:string,more:Child[]=[],at?:HTMLElement):T{
+const sayReason=(b:Disableable)=>{
+  const r=reasons.get(b)!,shown=b.disabled&&b.getAttribute('aria-busy')!=='true'?r.why:'';
+  sayWhy(b,shown,r.more,r.at,!!r.quiet);
+  if(r.quiet){
+    const hit=b.parentElement?.classList.contains('dt-check-hit')?b.parentElement:null;
+    for(const n of hit?[b,hit]:[b]){if(shown)n.dataset.tip=shown;else delete n.dataset.tip;}
+  }
+};
+function because<T extends Disableable>(b:T,why:string,more:Child[]=[],at?:HTMLElement,quiet=false):T{
   ensureReasonObserver();
-  reasons.set(b,{why,more,at});sayReason(b);return b;
+  reasons.set(b,{why,more,at,quiet});sayReason(b);return b;
 }
 /** Each held control's reason now: a press says the words it is described with at that moment. */
 const heldWhy=new WeakMap<HTMLElement,string>();
@@ -1352,9 +1360,10 @@ export function releaseHold(n:HTMLButtonElement,tip:string){
   heldWhy.set(n,'');n.removeAttribute('aria-disabled');sayWhy(n,'');
   if(tip)n.dataset.tip=tip;else delete n.dataset.tip;
 }
-/** A disabled button's reason is visible beside it and referenced by aria-describedby. */
-export function disabledWhy<T extends HTMLButtonElement>(b:T,why:string,more:Child[]=[],at?:HTMLElement):T{
-  b.disabled=!!why;return because(b,why,more,at);
+/** A disabled control's reason is referenced by aria-describedby (visible beside it by default, or sr-only with a hover
+ *  tip when `quiet` is set for compact controls such as row selection checkboxes). */
+export function disabledWhy<T extends Disableable>(b:T,why:string,more:Child[]=[],at?:HTMLElement,quiet=false):T{
+  b.disabled=!!why;return because(b,why,more,at,quiet);
 }
 /** An action a role can never take, decided here for every screen (DESIGN.md › Interaction contract): a reader who may
  *  take it gets it; one with a stake in the record (owner, co-editor or assignee) sees it disabled with `why` in words;
@@ -1930,9 +1939,26 @@ function stackToasts(tray:Element){
     if(!inDialog&&left<innerWidth&&r.left>=left-1)continue;
     if(r.height&&r.top>innerHeight/2&&r.top<innerHeight)lift=Math.max(lift,innerHeight-r.top);
   }
+  const trayHeight=shown?((tray as HTMLElement).getBoundingClientRect().height||56):0;
+  if(!inDialog&&shown){
+    const baseBottom=innerHeight-(lift?lift+8:phoneQuery.matches?12:20),trayTop=baseBottom-trayHeight;
+    // Lift above any visible view key (.view-legend) that would sit under or below the toast tray (e.g. Rules, Schedule).
+    for(const key of host.querySelectorAll<HTMLElement>('.view-legend:not([hidden])')){
+      if(key.closest('dialog,.popover,.export-key,.wk-session-key')||!key.getClientRects().length)continue;
+      const r=key.getBoundingClientRect();
+      if(left<innerWidth&&r.left>=left-1)continue;
+      if(r.height&&r.top>innerHeight/2&&r.top<innerHeight&&r.bottom>trayTop-8)lift=Math.max(lift,innerHeight-r.top);
+    }
+  }
   (tray as HTMLElement).style.setProperty('bottom',lift?`${lift+8}px`:'');
   (tray as HTMLElement).style.setProperty('right',left<innerWidth?`${innerWidth-left+20}px`:'');
   (tray as HTMLElement).style.setProperty('max-width',left<innerWidth?`${Math.max(200,left-40)}px`:'');
+  const root=document.documentElement?.style;
+  if(root){
+    const clearance=!inDialog&&shown?`${Math.ceil(trayHeight)+16}px`:'';
+    if(clearance)root.setProperty('--toast-clearance',clearance);
+    else root.removeProperty('--toast-clearance');
+  }
 }
 /** Recalculates toast tray placement after a layout change (panel resize, uncover, window resize). */
 export function restackToasts(){const tray=document.querySelector('#toast-tray');if(tray?.childElementCount)stackToasts(tray);}
@@ -2563,14 +2589,14 @@ export function area(label: string, value = '', rows = 3): Field<HTMLTextAreaEle
 /** Every single-choice field. Options with a group are grouped; long lists get a search box that narrows them. */
 /** Every single-choice dropdown. A native <select> holds the value (forms, tests and screen readers rely on it);
  *  clicking or typing on it opens the shared searchable picker (see picker.ts). */
-export function select(label: string, choices: Choice[], value = '', required = true, emptyLabel = 'Not specified'): Field<HTMLSelectElement> {
+export function select(label: string, choices: Choice[], value = '', required = true, emptyLabel = 'Not specified', autoSelectSingle = true): Field<HTMLSelectElement> {
   watchErrors();choices=distinct(choices);
   const id=`field-${++fieldSequence}`,input=el('select',{id,name:label,required});
   if(!required&&!choices.some(c=>c.value===''))input.append(el('option',{value:''},emptyLabel));
   // Required with nothing chosen: a "Choose…" placeholder, so an untouched form cannot quietly save the first option.
-  // A single possible answer is chosen for you; the placeholder stays out of the picker's list.
+  // A single possible answer is chosen for you unless the caller asks for an explicit choice; the placeholder stays out of the picker's list.
   const open=choices.filter(c=>!c.disabled);
-  if(required&&!value&&open.length===1)value=open[0].value;
+  if(required&&!value&&autoSelectSingle&&open.length===1)value=open[0].value;
   if(required&&!value&&!choices.some(c=>c.value===''))input.append(el('option',{value:'',disabled:true,hidden:true,selected:true},'Choose…'));
   const groups=new Map<string,HTMLElement>();
   for(const c of choices){

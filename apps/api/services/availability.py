@@ -1143,8 +1143,16 @@ def _sources(db, actor, team, person_id, types, stages, q=None, person_ids=(), o
             query = query.where(predicate(db, actor, 'scheduling_facts', q, search_options,
                 as_of=collection_filter.as_of, columns=[case(scheduling_facts.FACT_LABELS, value=F.kind)], people=(F.person_id,)))
         elif term:
-            proposers = select(m.Identity.id).where(m.Identity.display_name.ilike(like, escape="\\"))
-            calendars = select(m.ProgrammeCalendarEntry.id).where(m.ProgrammeCalendarEntry.name.ilike(like, escape="\\"))
+            from apps.api.auth import department_person
+            linked_person = aliased(m.Person)
+            linked_scope = and_(linked_person.id == m.Identity.person_id,
+                                department_person(actor.organisation_id, actor.department_id, person=linked_person))
+            proposer_name = func.coalesce(linked_person.display_name, m.Identity.display_name)
+            proposers = select(m.Identity.id).outerjoin(linked_person, linked_scope).where(
+                proposer_name.ilike(like, escape="\\"))
+            calendars = select(m.ProgrammeCalendarEntry.id).where(
+                m.ProgrammeCalendarEntry.department_id == actor.department_id,
+                m.ProgrammeCalendarEntry.name.ilike(like, escape="\\"))
             query = query.where(or_(F.person_id.in_(named), F.proposed_by.in_(proposers),
                                    F.calendar_entry_id.in_(calendars),
                                    case(scheduling_facts.FACT_LABELS, value=F.kind).ilike(like, escape="\\")))
@@ -1311,10 +1319,12 @@ def absence_report_record(row, actor=None, db=None, *, include_private_reason=Fa
 
 
 def _project(db, actor, team, source, row, names, recorded_details=False, swap_cache=None, rotation_names=None,
-             decidable=(), duty_cache=None, assignment_types=None, *, erased=None, shared=None):
+             decidable=(), duty_cache=None, assignment_types=None, *, erased=None, shared=None,
+             proposer_refs=None, calendar_entries=None):
     from . import swaps
     if source == "scheduling_fact":
-        return scheduling_facts.approval_item(db, actor, row, names)
+        return scheduling_facts.approval_item(db, actor, row, names,
+                                              proposer_refs=proposer_refs, calendar_entries=calendar_entries)
     if source == "request":
         # Staff see progress on their request, never the rota's identifier: _links reads the state, then drops the id.
         item = {**absence_report_record(row, actor, db, include_private_reason=True, erased=erased, shared=shared),
@@ -1926,8 +1936,20 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
     erased = erased_request_subjects(db, actor, (row for source, row, _ in shown if source == 'request'))
     shared = shared_decision_narratives(db, {row.id for source, row, _ in shown
                                             if source == 'request' and row.status in SHARED_DECISION_STATES})
+    fact_rows = [row for source, row, _ in shown if source == "scheduling_fact"]
+    proposer_refs = None
+    calendar_entries = None
+    if fact_rows:
+        from .people import visible_identity_references
+        proposer_refs = visible_identity_references(
+            db, actor, {row.proposed_by for row in fact_rows if row.proposed_by}, include_unaffiliated=True)
+        calendar_ids = {row.calendar_entry_id for row in fact_rows if row.calendar_entry_id}
+        calendar_entries = dict(db.execute(select(m.ProgrammeCalendarEntry.id, m.ProgrammeCalendarEntry.name).where(
+            m.ProgrammeCalendarEntry.department_id == actor.department_id,
+            m.ProgrammeCalendarEntry.id.in_(calendar_ids))).all()) if calendar_ids else {}
     items = [_project(db, actor, team, source, row, names, recorded_details, swap_cache,
-                      rotation_names, decidable, duty_cache, assignment_types, erased=erased, shared=shared)
+                      rotation_names, decidable, duty_cache, assignment_types, erased=erased, shared=shared,
+                      proposer_refs=proposer_refs, calendar_entries=calendar_entries)
              for source, row, _ in shown]
     decisions = _decision_times(db, [(source, row) for source, row, _ in shown])
     own = _self_approved(db, actor.department_id, [(source, row) for source, row, _ in shown])

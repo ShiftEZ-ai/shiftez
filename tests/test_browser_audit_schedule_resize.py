@@ -3,7 +3,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .browser_seed import seeded
-from .test_browser import browser, live_server, sign_in, navigate, planner_tool  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, planner_tool, view_settings, pick_calendar_layout, close_popover  # noqa: F401
 from .test_browser_rules_in_planner import rota, open_planner
 from .test_browser_phone_panels import assert_sheet
 from .rules_support import rule_action, rule_row
@@ -43,7 +43,9 @@ def test_schedule_reflows_when_crossing_phone_breakpoint(browser, live_server, h
         before = page.url
         page.set_viewport_size(PHONE)
         expect(region.locator(".ag")).to_be_visible()
-        expect(page.get_by_role("radio", name="Agenda", exact=True)).to_have_attribute("aria-checked", "true")
+        panel = view_settings(page.locator(".planner-toolbar"))
+        expect(panel.get_by_role("radio", name="Agenda", exact=True)).to_have_attribute("aria-checked", "true")
+        close_popover(page)
         expect(desktop).to_have_count(0)
         page.set_viewport_size(DESKTOP)
         expect(desktop).to_be_visible()
@@ -59,18 +61,24 @@ def test_schedule_preserves_explicit_phone_layout_across_breakpoints(browser, li
     w = _validated_rota(h, "Chosen phone layout")
     context, page = sign_in(browser, live_server, "coordinator", viewport=PHONE, route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        page.get_by_role("radio", name="Grid", exact=True).click()
+        pick_calendar_layout(page, "Grid")
         expect(page.locator(".wk-grid")).to_be_visible()
         page.set_viewport_size(DESKTOP)
-        expect(page.get_by_role("radiogroup", name="Calendar layout")).to_have_count(0)
+        panel = view_settings(page.locator(".planner-toolbar"))
+        expect(panel.get_by_role("radiogroup", name="Calendar layout")).to_have_count(0)
+        close_popover(page)
         page.set_viewport_size(PHONE)
-        expect(page.get_by_role("radio", name="Grid", exact=True)).to_have_attribute("aria-checked", "true")
+        panel = view_settings(page.locator(".planner-toolbar"))
+        expect(panel.get_by_role("radio", name="Grid", exact=True)).to_have_attribute("aria-checked", "true")
+        close_popover(page)
         expect(page.locator(".wk-grid")).to_be_visible()
-        page.get_by_role("radio", name="Agenda", exact=True).click()
+        pick_calendar_layout(page, "Agenda")
         page.set_viewport_size(DESKTOP)
         expect(page.locator(".wk-grid")).to_be_visible()
         page.set_viewport_size(PHONE)
-        expect(page.get_by_role("radio", name="Agenda", exact=True)).to_have_attribute("aria-checked", "true")
+        panel = view_settings(page.locator(".planner-toolbar"))
+        expect(panel.get_by_role("radio", name="Agenda", exact=True)).to_have_attribute("aria-checked", "true")
+        close_popover(page)
         expect(page.locator(".ag")).to_be_visible()
     finally:
         context.close()

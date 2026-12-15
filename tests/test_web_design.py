@@ -122,7 +122,7 @@ def test_search_wraps_size_from_placeholder_length_and_checkbox_column_aligns():
     empty-view toolbar rule covers every Schedule view, and table selection checkboxes share one left edge."""
     css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
     assert re.search(r'\.dt-search-wrap\{[^}]*var\(--ph', css)
-    assert '#main:has(#schedule-view .empty-state .button.primary) .planner-toolbar .add-session{display:none}' in css
+    assert 'body:has(#schedule-view .empty-state .button.primary) .planner-bar .add-session{display:none}' in css
     assert re.search(r'\.dt-check\{[^}]*padding-left:var\(--space-2\);[^}]*text-align:left', css)
     assert '--space-2:8px' in css
     assert '.dt-table:has(.dt-check-head) td.dt-check{text-align:center}' not in css

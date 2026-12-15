@@ -7,7 +7,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, expect_loaded, live_server, navigate, pick_view, sign_in, show_names  # noqa: F401
+from .test_browser import browser, expect_loaded, live_server, navigate, pick_calendar_layout, pick_view, sign_in, show_names  # noqa: F401
 from .test_browser_autoschedule_live import Stream
 from .test_browser_rule_catalogue import flag
 from .test_governed_leadership import activate, line, proposal
@@ -52,10 +52,8 @@ def fixture(h, *, crowd=0, lead=False, absent=False):
 def calendar(page, w, view):
     navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
     pick_view(page, view)
-    # Phone autoAgenda is a different renderer; choose the canonical Calendar Grid control.
-    switch = page.get_by_role('radiogroup', name='Calendar layout')
-    if switch.count():
-        switch.get_by_role('radio', name='Grid', exact=True).click()
+    # Phone autoAgenda is a different renderer; choose the canonical Calendar Grid control inside View settings.
+    pick_calendar_layout(page, 'Grid')
     show_names(page, 'full')
     grid = page.locator('#schedule-view .wk-grid')
     expect(grid).to_be_visible()

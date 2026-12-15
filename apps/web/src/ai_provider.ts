@@ -1,16 +1,16 @@
 /** Configuration › AI provider (Developers, CAPABILITIES['ai.providers']; PROPOSAL.md §2 and §4): whether rota files may be
  *  read with AI, and the provider profiles that read them. The API key is write-only: the server keeps it encrypted and
  *  answers only whether one is saved. Connection tests are queued, audited jobs. Every call goes through scoreCheckApi.ts. */
-import {el,button,duration,field,select,check,sectionHead,notify,badge,formDialog,table,formatDate,formatTime,empty,withIcon,unavailableNote} from './dom.js';
+import {el,button,duration,field,select,check,sectionHead,notify,badge,formDialog,table,formatDate,formatTime,empty,withIcon,unavailableNote,footerStatus,plural} from './dom.js';
 import {pageReadSignal,sessionKey,readOutcome,sessionChanged,outcomeData,type ReadOutcome} from './api.js';
 import * as api from './scoreCheckApi.js';
 
 export async function aiProviderPage(target:HTMLElement,zone:string){
   let [s,callsOutcome]=await Promise.all([api.readAiSettings(),readOutcome(()=>api.readAiCalls(),c=>c.length===0)]);
   let callsUpdatedAt:string|null=callsOutcome.status==='unavailable'?null:new Date().toISOString();
-  const body=el('div',{class:'ai-provider'});
+  const body=el('div',{class:'ai-provider'}),footText=el('span',{class:'muted'});
   const add=withIcon(button('Add provider',()=>edit(null),'primary'),'plus');
-  target.append(sectionHead('AI provider','',add),body);
+  target.append(sectionHead('AI provider','',add),body,footerStatus(footText));
   // Recent calls read again after a change or a finished Test (its call is recorded); only the newest read draws.
   let callsRead=0;
   const reloadCalls=()=>{const mine=++callsRead,last=outcomeData(callsOutcome);
@@ -62,6 +62,7 @@ export async function aiProviderPage(target:HTMLElement,zone:string){
           badge({valid:'Valid',invalid:'Invalid reply',error:'Error',pending:'Waiting'}[c.result],c.result==='valid'?'ok':c.result==='pending'?'neutral':'err')])));
       }
     }
+    footText.textContent=plural(s.profiles.length,'AI provider');
     body.replaceChildren(
       el('div',{class:'switch-group ai-switch'},onOff.wrap),
       s.profiles.length?table(['Name','Kind','Model','Data','API key',''],rows)

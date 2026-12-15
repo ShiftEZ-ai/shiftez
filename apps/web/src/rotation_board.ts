@@ -222,7 +222,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
         unavailable:()=>viewsError?{error:viewsError,retry:loadSaved}:null,
         items:close=>savedViewItems<TableViewDefinition>({key:TABLE,noun:'trainees',saved,activeId:view.viewId,current:definition,dirty:d=>!sameAs(d),close,apply:applyView,
           done:(next,id)=>{saved=next;viewsError=null;view.viewId=id;keep();toolbar.sync();},reset:()=>applyView(null)})},
-      scope:[periodNav()],
+      period:[periodNav()],
       search:deps.mine?undefined:{value:search,label:'Search trainees',placeholder:'Search trainees',wait:150,onInput:v=>{search=v;},apply:()=>{redraw();box.querySelector<HTMLInputElement>('.dt-search')?.focus();},
         // A trainee's own name only (Contains or Exact text).
         options:{value:()=>searchOptions,set:o=>{searchOptions=o;},can:{scopes:['all'],kinds:[]}}},

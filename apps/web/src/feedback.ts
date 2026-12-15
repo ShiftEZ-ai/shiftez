@@ -7,7 +7,7 @@ import {working} from './loading.js';
 import {el,icon,button,iconButton,showDialog,formInto,area,check,note,notify,empty,sectionHead,statusBadge,badge,plural,
   formatDate,formatTime,select,field,holders,setProblemReporter,phoneQuery,reportError,type Child,type IconName,emptyLine} from './dom.js';
 import {request,get,command,newest} from './api.js';
-import {dataTable,openTableState,tableState,openFiltered,tableSearch,tableSearchOptions,type Column} from './table_view.js';
+import {dataTable,renderMorePager,openTableState,tableState,openFiltered,tableSearch,tableSearchOptions,type Column} from './table_view.js';
 import {searchParam,type SearchOptions} from './search.js';
 import {dockPanel,rowMark,closeDock,type PanelPosition} from './side_panel.js';
 import {recentErrors,recentRequests,recentRoutes,redactCredentials} from './feedback_context.js';
@@ -318,12 +318,13 @@ export async function feedbackPage(target:HTMLElement,o:{mine:boolean;query:URLS
   const tableId=o.mine?'feedback-mine':'feedback';
   if(o.triage&&!o.mine&&!o.query.has('open'))openFiltered(tableId,{status:['New','Triaged','In progress']},tableSearch(tableId));
   // The first read asks for the search the list shows (kept across a redraw or a phone/desktop switch), as other server lists do.
-  let q=tableSearch(tableId).trim(),so=tableSearchOptions(tableId),page=1,data=(await load(1,q,so))!,rows:FeedbackRow[]=data.rows;
+  let q=tableSearch(tableId).trim(),so=tableSearchOptions(tableId),page=1,data=(await load(1,q,so))!;
+  const rows:FeedbackRow[]=[...data.rows];
   const when=(r:FeedbackRow)=>`${formatDate(r.created_at,zone)} ${formatTime(r.created_at,zone)}`;
   const firstLine=(r:FeedbackRow)=>r.message.split('\n')[0];
   const update=async(r:FeedbackRow,change:Partial<Pick<FeedbackRow,'status'|'duplicate_of'|'resolved_in'|'triage_note'>>)=>{
     const reply=await command<{report:FeedbackRow}>('feedback.update',{id:r.id,revision:r.revision,...change});
-    rows=rows.map(x=>x.id===reply.report.id?reply.report:x);return reply.report;};
+    const idx=rows.findIndex(x=>x.id===reply.report.id);if(idx>=0)rows[idx]=reply.report;return reply.report;};
   const columns:Column<FeedbackRow>[]=[
     {key:'report',label:'Report',text:r=>`${r.message} ${r.expected||''}`,sort:false,cell:r=>el('span',{class:'fb-row-title'},el('span',{class:'fb-row-msg'},firstLine(r)),
       r.has_screenshot?el('span',{class:'fb-has-shot','data-tip':'Has a screenshot','aria-label':'Has a screenshot',role:'img'},icon('camera')):null)},
@@ -338,26 +339,28 @@ export async function feedbackPage(target:HTMLElement,o:{mine:boolean;query:URLS
     {key:'version',label:'Version',facet:r=>r.app_version||'—',cell:r=>el('span',{class:'mono muted'},r.app_version||'—')},
     {key:'sent',label:'Sent',sort:r=>r.created_at,text:when,cell:r=>el('span',{class:'nowrap'},when(r))},
   ];
-  const list=el('div',{});
   const more=el('div',{class:'dt-pager fb-more'});
-  const count=el('span',{class:'muted'});
   const openRow=(r:FeedbackRow,position?:PanelPosition)=>reportPanel(r,{triage:o.triage,github:o.github,mine:o.mine,position,update,redraw});
-  function redraw(){
-    list.replaceChildren(dataTable<FeedbackRow>({id:tableId,noun:['report','reports'],rows,rowId:r=>r.id,columns,serverPaged:true,serverTotal:()=>data.total,
-      searchLabel:'Search feedback',searchPlaceholder:'Message, note or page',searchIn:'feedback',onSearch:(text,options)=>{q=text;so=options;page=1;return load(1,q,so).then(next=>{if(next){data=next;rows=next.rows;redraw();}},e=>{reportError(e);return false;});},
-      defaults:{sort:['sent','desc'],hidden:o.mine?['occurrences','version','reporter']:[]},
-      views:o.triage?()=>[{label:'Open',filters:{status:['New','Triaged','In progress']}},{label:'New',filters:{status:['New']}},{label:'All reports',filters:{status:[]}}]:undefined,
-      empty:o.mine?['No feedback yet',myFeedbackEmptyCopy()]:['No feedback yet',`Reports people send from inside ${brand().short_name} appear here.`],
-      onOpen:openRow,
-      card:r=>({title:firstLine(r),line:el('span',{class:'fb-card-line'},kindBadge(r.kind),statusOf(r.status),el('span',{class:'muted'},when(r)))}),
-    }).root);
-    count.textContent=`${plural(rows.length,'report')}${data.total>rows.length?` of ${data.total}`:''}`;
-    more.replaceChildren(...(data.total>rows.length?[button(`Show ${Math.min(PAGE,data.total-rows.length)} more`,async()=>{
-      const next=await load(page+1,q,so);if(!next)return;page++;data=next;rows=[...rows,...next.rows.filter(n=>!rows.some(r=>r.id===n.id))];redraw();},'secondary small')]:[]));
-  }
-  redraw();
+  const paintMore=()=>renderMorePager(more,{
+    show:data.total>rows.length,
+    label:`Show ${Math.min(PAGE,data.total-rows.length)} more`,
+    onMore:async()=>{
+      const next=await load(page+1,q,so);if(!next)return;
+      page++;data=next;rows.push(...next.rows.filter(n=>!rows.some(r=>r.id===n.id)));redraw(false);
+    },
+  });
+  const table=dataTable<FeedbackRow>({id:tableId,noun:['report','reports'],rows,rowId:r=>r.id,columns,serverPaged:true,serverTotal:()=>data.total,
+    searchLabel:'Search feedback',searchPlaceholder:'Message, note or page',searchIn:'feedback',onSearch:(text,options)=>{q=text;so=options;page=1;return load(1,q,so).then(next=>{if(next){data=next;rows.splice(0,rows.length,...next.rows);redraw(true);}},e=>{reportError(e);return false;});},
+    defaults:{sort:['sent','desc'],hidden:o.mine?['occurrences','version','reporter']:[]},
+    views:o.triage?()=>[{label:'Open',filters:{status:['New','Triaged','In progress']}},{label:'New',filters:{status:['New']}},{label:'All reports',filters:{status:[]}}]:undefined,
+    empty:o.mine?['No feedback yet',myFeedbackEmptyCopy()]:['No feedback yet',`Reports people send from inside ${brand().short_name} appear here.`],
+    onOpen:openRow,
+    card:r=>({title:firstLine(r),line:el('span',{class:'fb-card-line'},kindBadge(r.kind),statusOf(r.status),el('span',{class:'muted'},when(r)))}),
+  });
+  function redraw(resetScroll=false){table.refresh(resetScroll);paintMore();}
+  paintMore();
   target.append(o.mine?sectionHead('My feedback','',button('Send feedback',()=>openFeedback(),'primary',phoneQuery.matches?{}:{'data-tip':SHORTCUT})):'',
-    el('section',{class:'panel fb-panel'},list,more));
+    el('section',{class:'panel fb-panel'},table.root,more));
   const open=o.query.get('open');
   if(open){const r=rows.find(x=>x.id===open)||await get<FeedbackRow>('/api/feedback/'+encodeURIComponent(open)).catch(()=>null);if(r)openRow(r);}
 }

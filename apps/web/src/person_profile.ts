@@ -1,6 +1,6 @@
 /** The person hub's tabs (People › a person). Each tab reads its own permitted source; mutation forms, request
  *  decisions and rule sources stay with their canonical owners. Sections with nothing to say are left out. */
-import {isolate,el,button,field,select,note,empty,badge,statusBadge,armed,notify,roleLabel,grants,weekdayNames,dateUnits,formatDate,formatTime,toLocal,labelOf,tabs,type Child,type IconName,emptyLine,CAPABILITY,PAGE_WHY,departmentToday} from './dom.js';
+import {isolate,el,button,field,select,note,empty,badge,statusBadge,armed,notify,roleLabel,grants,weekdayNames,dateUnits,formatDate,formatTime,toLocal,labelOf,tabs,type Child,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
 import {readFailed,holdsLists,alive} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {get,command,newest,sessionChanged,sessionKey,ApiError} from './api.js';
 import {MEASURES} from './fairness.js';
@@ -8,7 +8,7 @@ import type {CalendarResponse,PersonRotations,PersonAccounts,PersonAuthActivity,
 import {skeleton} from './loading.js';
 import {dateRange,dateValue,lastIncludedDate} from './date_picker.js';
 import {addDays} from './planner_logic.js';
-import {dataTable} from './table_view.js';
+import {dataTable,renderPager} from './table_view.js';
 import {catalogueForm,type Context} from './forms.js';
 import {personRequests} from './requests.js';
 import {wishesPanel} from './wishes.js';
@@ -430,8 +430,10 @@ function personHistory(ctx:Context,p:Row,feed:(events:Row[])=>Node,signIns:boole
       list.replaceChildren(data.events.length?feed(data.events):empty(offset||fromDay||throughDay?'Nothing matches':'No changes yet',
         offset||fromDay||throughDay?'Try other dates.':'Changes to this person and their records show here.',null,'history'));
       // The pager shows only when there is more than one page.
-      pager.replaceChildren(...(offset||data.has_more?[button('Newer',()=>{offset=Math.max(0,offset-50);return load('Newer');},'secondary small',{disabled:!offset,why:PAGE_WHY.first}),
-        el('span',{class:'muted'},`${offset+1}–${offset+data.events.length}`),button('Older',()=>{offset+=50;return load('Older');},'secondary small',{disabled:!data.has_more,why:PAGE_WHY.last})]:[]));
+      renderPager(pager,{show:offset>0||data.has_more,style:'button',prevLabel:'Newer',nextLabel:'Older',
+        status:`${offset+1}–${offset+data.events.length}`,hasPrevious:offset>0,hasNext:!!data.has_more,
+        onPrevious:()=>{offset=Math.max(0,offset-50);return load('Newer');},
+        onNext:()=>{offset+=50;return load('Older');}});
       if(from&&(!document.activeElement||document.activeElement===document.body)){
         const next=[...pager.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];(next.find(b=>b.textContent===from)||next[0])?.focus({preventScroll:true});}
     }catch(e){if(!sessionChanged(e)){list.replaceChildren(failedWith('history',e,()=>load()));pager.replaceChildren();}}

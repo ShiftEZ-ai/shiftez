@@ -169,14 +169,14 @@ def test_new_rota_from_schedule_starts_after_latest_rota_unless_viewing_future_e
         expect(dialog).to_have_count(0)
 
         show(page, f'schedule/week/{day.isoformat()}?edit=none')
-        page.locator('#main').get_by_role('button', name='New rota', exact=True).click()
+        page.get_by_role('button', name='New rota', exact=True).click()
         dialog = page.get_by_role('dialog', name='New rota', exact=True)
         assert dialog_span(dialog) == expected_next
         dialog.get_by_role('button', name='Cancel', exact=True).click()
         expect(dialog).to_have_count(0)
 
         show(page, f'schedule/month/{future_month.isoformat()}?edit=none')
-        page.locator('#main').get_by_role('button', name='New rota', exact=True).click()
+        page.get_by_role('button', name='New rota', exact=True).click()
         dialog = page.get_by_role('dialog', name='New rota', exact=True)
         assert dialog_span(dialog) == expected_future
     finally:

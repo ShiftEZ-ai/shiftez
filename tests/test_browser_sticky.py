@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, expect
 
-from .test_browser import browser, live_server, sign_in, navigate, open_app, open_rota, pick_view, new_context, planner_tool, retained_grid_scroll_listeners, SCHEDULE_VIEWS  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_app, open_rota, pick_view, pick_calendar_layout, new_context, planner_tool, retained_grid_scroll_listeners, SCHEDULE_VIEWS  # noqa: F401
 from .test_browser_overflow import adversarial, crawl, surfaces, settle
 
 pytestmark = pytest.mark.browser
@@ -1016,7 +1016,7 @@ def test_the_week_grid_is_no_wider_than_its_columns_on_a_phone(browser, live_ser
     try:
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
         # A phone opens the week as the day list; the grid is the layout switch's other choice.
-        page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+        pick_calendar_layout(page, 'Grid')
         grid = page.locator('.planner-main .wk-grid')
         expect(grid).to_be_visible()
         # The check's findings are drawn (a state, waited for): a day head with a marker and its coverage, and a marker
@@ -1167,7 +1167,7 @@ def test_phone_week_grid_day_header_stays_below_toolbar_on_scroll(browser, live_
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844}, route=f"planner/{w['id']}")
     try:
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
-        page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+        pick_calendar_layout(page, 'Grid')
         for width, height in ((390, 844), (1100, 600)):
             page.set_viewport_size({'width': width, 'height': height})
             expect(page.locator('.planner-main .wk-scroller')).to_be_visible()

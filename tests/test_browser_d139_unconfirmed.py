@@ -107,7 +107,7 @@ def test_an_open_session_form_never_outlives_its_rota(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         open_rota(page, a['id'])
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        page.get_by_role('button', name='Add session', exact=True).click()
         form = page.locator('.dock-panel')
         form.get_by_label('Location', exact=True).select_option(h.seed['locations'][0])
         page.evaluate("id => { location.hash = 'planner/' + id; }", b['id'])
@@ -117,7 +117,7 @@ def test_an_open_session_form_never_outlives_its_rota(browser, live_server, h):
         bar.get_by_role('button', name='Discard changes', exact=True).click()
         expect(page.locator('.dock-panel')).to_have_count(0)
         expect(page).to_have_url(re.compile(re.escape(b['id'])))
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        page.get_by_role('button', name='Add session', exact=True).click()
         form = page.locator('.dock-panel')
         form.get_by_label('Duty type', exact=True).select_option(h.seed['type'])
         form.get_by_label('Location', exact=True).select_option(h.seed['locations'][0])

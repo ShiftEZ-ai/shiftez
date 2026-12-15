@@ -1,4 +1,4 @@
-import {statusLabel,el,field,area,select,check,button,note,badge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,PAGE_WHY,departmentToday} from './dom.js';
+import {statusLabel,el,field,area,select,check,button,note,badge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,departmentToday} from './dom.js';
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {byLabel,distinct} from './dom.js';  // the one name order and duplicate disambiguation of every list of people
 import {failedNote} from './dom.js';  // a failed check: refused (403) or an error with Retry (maintenance)
@@ -8,7 +8,7 @@ import {dateRange,dateValue,lastDayIncluded,setDateValue,lastIncludedDate} from 
 import {get,command,instant,sessionChanged} from './api.js';
 import {TERMS} from './terms.js';
 import type {Context} from './forms.js';
-import {dataTable,type RowAction} from './table_view.js';
+import {dataTable,renderPager,type RowAction} from './table_view.js';
 import {pillList} from './table_menu.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {ReviewStep,ReviewRouteInput,ReviewDelegationInput,SelfApprovalInput} from './generated.js';
@@ -154,9 +154,14 @@ export async function routingPage(ctx:Context,target:HTMLElement,o:{phone?:boole
   if(!data.routes.length)target.append(el('section',{class:'panel route-default'},el('div',{class:'route-default-head'},statusBadge('active','In use'),el('strong',{},'Built-in independent approval')),
     el('div',{class:'review-steps'},el('span',{class:'review-step'},el('span',{class:'review-step-dot','aria-hidden':'true'}),'Coordinator submits'),el('span',{class:'route-arrow','aria-hidden':'true'},'→'),
       el('span',{class:'review-step'},el('span',{class:'review-step-dot','aria-hidden':'true'}),'One independent approver'),el('span',{class:'route-arrow','aria-hidden':'true'},'→'),el('span',{class:'review-step'},el('span',{class:'review-step-dot','aria-hidden':'true'}),'Publish'))));
-  if(data.total>data.routes.length||routeOffset>0)target.append(el('div',{class:'actions'},el('span',{},`${data.total} routes · showing ${data.routes.length?routeOffset+1:0}–${routeOffset+data.routes.length}`),
-    button('Previous routes',()=>{routeOffset=Math.max(0,routeOffset-50);ctx.refresh();},'secondary',{disabled:routeOffset===0,why:PAGE_WHY.first}),
-    button('Next routes',()=>{routeOffset+=50;ctx.refresh();},'secondary',{disabled:!data.has_more,why:PAGE_WHY.last})));
+  if(data.total>data.routes.length||routeOffset>0)target.append(renderPager(el('div',{class:'dt-pager'}),{
+    show:true,style:'button',buttonClass:'secondary',
+    status:`${data.total} routes · showing ${data.routes.length?routeOffset+1:0}–${routeOffset+data.routes.length}`,
+    prevLabel:'Previous routes',nextLabel:'Next routes',
+    hasPrevious:routeOffset>0,hasNext:!!data.has_more,
+    onPrevious:()=>{routeOffset=Math.max(0,routeOffset-50);ctx.refresh();},
+    onNext:()=>{routeOffset+=50;ctx.refresh();},
+  }));
   target.append(urgentSection(ctx,data.routes,o.phone));
   if(!permitted(ctx,CAPABILITY.ADMIN,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR))return;
   // Access administration is desktop work: one quiet line names it, with no way into the desktop notice (as Home).

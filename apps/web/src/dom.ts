@@ -2174,17 +2174,50 @@ export function footerKey(build?:(panel:HTMLElement)=>void,label='Key'){
   b.addEventListener('click',()=>popover(b,panel=>{panel.classList.add('footer-key-pop');lendOverflow(b,panel);build?.(panel);},{label:build?label:'More status',placement:'above-start'}));
   return b;
 }
-/** Called by the shell when a page is shown. */
+type LiftedCount={list:HTMLElement;toolbar:HTMLElement;count:HTMLElement;status:HTMLElement|null;extra:HTMLElement|null};
+const liftedSlot=new WeakMap<HTMLElement,{own:HTMLElement|null;anchor:Comment|null;count:LiftedCount|null}>();
+function restoreLiftedCount(held:LiftedCount|null){
+  if(!held)return;
+  if(held.count.parentElement!==held.toolbar)held.toolbar.append(held.count);
+  if(held.status&&held.status.parentElement!==held.toolbar)held.toolbar.append(held.status);
+  if(held.extra&&held.extra.parentElement!==held.toolbar)held.toolbar.append(held.extra);
+}
+/** Called by the shell when a page is shown (and by tabs() when an inner tab exposes a different collection). */
 export function liftFooterStatus(content:HTMLElement){
   const slot=document.querySelector<HTMLElement>('.app-footer .page-status');if(!slot)return;
-  const own=content.querySelector<HTMLElement>('.footer-status'),lists=content.querySelectorAll('.dt');
-  // A page's one list says its count in the footer only (E13), first, before the page's own status.
-  const count=lists.length===1?lists[0].querySelector<HTMLElement>('.dt-count'):null;
-  // A list's count travels with what follows it there (sheet staged status, and after a bulk change: Undo last change and History).
-  const status=count?.parentElement?.querySelector<HTMLElement>(':scope>.dt-foot-status');
-  const extra=count?.parentElement?.querySelector<HTMLElement>(':scope>.dt-foot-extra');
+  const prev=liftedSlot.get(slot);
+  const foundOwn=content.querySelector<HTMLElement>('.footer-status');
+  // Reuse an already-lifted .footer-status only when its anchor still sits inside this content (inner tab switches),
+  // never across route changes or replaced page trees.
+  const hasAnchor=!!(prev?.own&&prev.anchor&&typeof content.contains==='function'&&content.contains(prev.anchor));
+  const own=foundOwn||(hasAnchor?prev!.own:null);
+  let anchor:Comment|null=foundOwn?null:(hasAnchor?prev!.anchor:null);
+  if(foundOwn&&foundOwn.parentElement&&typeof document.createComment==='function'&&typeof foundOwn.before==='function'){
+    anchor=document.createComment('footer-status');
+    foundOwn.before(anchor);
+  }
+  const lists=[...content.querySelectorAll<HTMLElement>('.dt')].filter(n=>typeof n.closest!=='function'||!n.closest('[hidden],.dialog,.dock-panel'));
+  // A page's one visible list says its count in the footer only (E13), first, before the page's own status.
+  const targetList=lists.length===1?lists[0]:null;
+  if(prev?.count&&prev.count.list!==targetList)restoreLiftedCount(prev.count);
+  let lifted:LiftedCount|null=null;
+  if(targetList){
+    if(prev?.count&&prev.count.list===targetList){
+      lifted=prev.count;
+    }else{
+      const count=targetList.querySelector<HTMLElement>('.dt-count');
+      const toolbar=count?.parentElement||null;
+      if(count&&toolbar){
+        const status=toolbar.querySelector<HTMLElement>(':scope>.dt-foot-status');
+        const extra=toolbar.querySelector<HTMLElement>(':scope>.dt-foot-extra');
+        lifted={list:targetList,toolbar,count,status,extra};
+      }
+    }
+  }
+  const count=lifted?.count??null,status=lifted?.status??null,extra=lifted?.extra??null;
   if(own&&count&&!own.querySelector('.dt-count')){own.prepend(...(status?[count,status]:[count]));if(extra)own.append(extra);}
   slot.replaceChildren(...(own?[own]:count?[footerStatus(count,status,extra)]:[]));
+  liftedSlot.set(slot,{own,anchor,count:lifted});
   watchFooter(slot);
 }
 /* Footer overflow reviewed: the screen's status shows every item inline while it fits; as the
@@ -3408,13 +3441,16 @@ export function tabs(label:string,items:[string,Child,()=>Node][],initial='',onS
     const tab=el('button',{type:'button',role:'tab',id:`${id}-${key}-tab`,'aria-controls':`${id}-${key}`,'aria-selected':'false'},text);
     const panel=el('div',{role:'tabpanel',id:`${id}-${key}`,'aria-labelledby':`${id}-${key}-tab`,tabindex:0,hidden:true});
     list.append(tab);body.append(panel);return {key,tab,panel,build,built:false};});
+  const wrap=el('div',{class:'page-tabs-wrap'},list,body);
   const show=(key:string)=>{for(const e of entries){const on=e.key===key;e.tab.setAttribute('aria-selected',String(on));e.tab.tabIndex=on?0:-1;e.panel.hidden=!on;
     if(on&&!e.built){e.panel.append(e.build());e.built=true;}}onSelect?.(key);
+    const main=wrap.isConnected&&typeof wrap.closest==='function'&&!wrap.closest('.dialog,.dock-panel')?wrap.closest<HTMLElement>('#main'):null;
+    if(main)liftFooterStatus(main);
     if(typeof requestAnimationFrame==='function')requestAnimationFrame(()=>revealSelectedTab(list));};
   for(const e of entries)e.tab.addEventListener('click',()=>show(e.key));
   observeSize(list,()=>revealSelectedTab(list));
   show(entries.some(e=>e.key===initial)?initial:entries[0].key);
-  return el('div',{class:'page-tabs-wrap'},list,body);
+  return wrap;
 }
 
 /** Target id for the Configuration/Programmes section content pane reached by its skip link (WCAG 2.2 SC 2.4.1). */

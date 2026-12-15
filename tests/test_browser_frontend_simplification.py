@@ -10,7 +10,7 @@ from playwright.sync_api import expect
 from apps.api.services.issues import issue_key
 from packages.domain.rota_summary import generation_fix_lists
 from .test_browser import (minutes_words, browser, live_server, sign_in, navigate, open_rota, open_scheduling, auto_setup, auto_result,
-                           choose, toolbar, close_popover, view_settings, save_dialog)
+                           choose, toolbar, close_popover, view_settings, pick_calendar_layout, save_dialog)
 from .test_browser_autoschedule_review import FOUR, _open
 from .test_browser_cp_sat import cp_server, _review
 from .test_browser_legends import LEGEND, two_duties, key
@@ -35,7 +35,7 @@ def test_configured_duty_times_then_by_and_legend_survive_saved_view_edits(brows
     try:
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
         if view['width'] == 390:
-            page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+            pick_calendar_layout(page, 'Grid')
         choose(bar, 'Group', 'Group by', 'Duty time')
         choose(bar, 'Group', 'Then by', 'Service')
         heads = page.locator('.wk-group:not(.wk-subgroup) .wk-toggle strong')
@@ -53,7 +53,7 @@ def test_configured_duty_times_then_by_and_legend_survive_saved_view_edits(brows
         assert (saved['group_by'], saved['subgroup'], saved['collapsed']) == ('time', 'service', ['06:13–07:42'])
         page.reload()
         if view['width'] == 390:  # Agenda/Grid is per-page; the saved view owns the grouping, not this phone switch.
-            page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+            pick_calendar_layout(page, 'Grid')
         expect(heads).to_have_text(['06:13–07:42', '08:00–12:00', '20:00–06:00'])
         expect(collapse).to_have_attribute('aria-expanded', 'false')
         collapse.click()
@@ -63,7 +63,7 @@ def test_configured_duty_times_then_by_and_legend_survive_saved_view_edits(brows
         expect(page.locator('.toast').filter(has_text='View updated')).to_be_visible()
         page.reload()
         if view['width'] == 390:
-            page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+            pick_calendar_layout(page, 'Grid')
         expect(page.locator('.wk-subgroup .wk-toggle strong')).to_have_text(['06:13–07:42', '08:00–12:00', '20:00–06:00'])
         saved = h.get('coordinator', '/api/table-views?table=planner')['views'][0]['definition']['planner']
         assert (saved['group_by'], saved['subgroup']) == ('service', 'time')

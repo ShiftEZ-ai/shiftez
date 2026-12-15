@@ -1,5 +1,5 @@
 import {TIMES_OF_DAY_DEFAULTS,TIMES_OF_DAY_LIMIT,type TimeOfDay} from './generated.js';
-import {el,button,field,select,saveBar,confirmAction,sectionHead,notify,inlineCheck,COLOUR_NAMES,PALETTE} from './dom.js';
+import {el,button,field,select,saveBar,confirmAction,sectionHead,notify,inlineCheck,footerStatus,plural,COLOUR_NAMES,PALETTE} from './dom.js';
 import {background,command,undoInPlace} from './api.js';
 import {drawnBase} from './settings_base.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
@@ -33,7 +33,7 @@ export function timesOfDayPage(target:HTMLElement,d:TimesOfDayDeps){
   const stale=watchChangedWhileEditing({slot:conflict,what:'times of day',scopes:['settings'],reload:d.reload,
     check:async()=>(await background<Me>('/api/me')).department.revision!==base.revision});
   const draft:TimeOfDay[]=[...timesOfDay(d.department)].map(t=>({...t})).sort((a,b)=>a.start.localeCompare(b.start));
-  const list=el('div',{class:'tod-list'}),actions=el('div',{class:'actions'});
+  const list=el('div',{class:'tod-list'}),actions=el('div',{class:'actions'}),footText=el('span',{class:'muted'});
   const save=button('Save',()=>{
     if(![...list.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select')].every(f=>f.reportValidity()))return;
     const want=draft.map(t=>({...t,name:t.name.trim()})).sort((a,b)=>a.start.localeCompare(b.start));
@@ -69,6 +69,7 @@ export function timesOfDayPage(target:HTMLElement,d:TimesOfDayDeps){
     // A duplicate is said on both rows: every row's checks run again when any field changes.
     list.oninput=list.onchange=()=>checks.forEach(c=>c());
     const full=draft.length>=TIMES_OF_DAY_LIMIT;
+    footText.textContent=plural(draft.length,'time of day','times of day');
     actions.replaceChildren(button('Add time of day',()=>{
       // A new one starts an hour after the last, with the first free code and colour and a name to type over.
       const last=draft[draft.length-1],m=last?(Number(last.start.slice(0,2))*60+Number(last.start.slice(3))+60)%1440:0;
@@ -82,5 +83,5 @@ export function timesOfDayPage(target:HTMLElement,d:TimesOfDayDeps){
   // Undo of a save (or of an earlier display change) draws this page again from the department it returns.
   undoInPlace(async done=>{if(!list.isConnected||done.some(x=>!['department.display','department.display.restore'].includes(x.kind)))return false;
     for(const x of done)await d.saved(x.result);return true;});
-  target.append(sectionHead(CONFIG_KINDS.times_of_day.label,''),conflict,el('section',{class:'panel'},list,actions),saveBar(save,d.discard));
+  target.append(sectionHead(CONFIG_KINDS.times_of_day.label,''),conflict,el('section',{class:'panel'},list,actions),saveBar(save,d.discard),footerStatus(footText));
 }

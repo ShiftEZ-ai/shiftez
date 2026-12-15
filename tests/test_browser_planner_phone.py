@@ -2,7 +2,7 @@
 import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import auto_setup, auto_result, footer_working, browser, live_server, sign_in, navigate, pick_view, planner_filter, filter_pick, toolbar, choose, close_popover, planner_tool, reconnect  # noqa: F401
+from .test_browser import auto_setup, auto_result, footer_working, browser, live_server, sign_in, navigate, pick_view, pick_calendar_layout, view_settings, planner_filter, filter_pick, toolbar, choose, close_popover, planner_tool, reconnect  # noqa: F401
 
 from .test_browser_phone_panels import assert_sheet
 from .rules_support import rule_row
@@ -77,12 +77,14 @@ def test_phone_planner_list_grid_switch_matches_the_published_rota(browser, live
     context, page = sign_in(browser, live_server, "coordinator", viewport=PHONE)
     try:
         navigate(page, "planner")
-        layout = page.get_by_role("radiogroup", name="Calendar layout")
+        expect(page.locator('.planner-toolbar').get_by_role('radiogroup', name='Calendar layout')).to_have_count(0)
+        panel = view_settings(page.locator('.planner-toolbar'))
+        layout = panel.get_by_role("radiogroup", name="Calendar layout")
         expect(layout.get_by_role("radio", name="Agenda")).to_have_attribute("aria-checked", "true")
-        expect(page.locator('.planner-toolbar').get_by_role('radiogroup', name='Calendar layout')).to_be_visible()
         expect(page.locator("#main .ag")).to_be_visible()
         # Grid shows the week grid; only the grid scrolls sideways, never the page.
         layout.get_by_role("radio", name="Grid").click()
+        close_popover(page)
         expect(page.locator(".wk-grid")).to_be_visible()
         expect(page.locator("#main .ag")).to_have_count(0)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
@@ -91,8 +93,8 @@ def test_phone_planner_list_grid_switch_matches_the_published_rota(browser, live
         expect(page.locator(".wk-grid")).to_be_visible()
         pick_view(page, "Week")
         expect(page.locator(".wk-grid")).to_be_visible()
-        # Back to List shows the day list again.
-        page.get_by_role("radiogroup", name="Calendar layout").get_by_role("radio", name="Agenda").click()
+        # Back to Agenda shows the day list again.
+        pick_calendar_layout(page, "Agenda")
         expect(page.locator("#main .ag")).to_be_visible()
         expect(page.locator(".wk-grid")).to_have_count(0)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
@@ -264,7 +266,7 @@ def test_fill_search_recovers_without_claiming_rules_reject_everyone(browser, li
             if viewport:
                 pick_view(page, 'Coverage')
                 page.locator('.cov-cell.short').first.click()
-                expect(page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Agenda')).to_have_attribute('aria-checked', 'true')
+                expect(page.locator('.ag')).to_be_visible()
                 expect(page.locator('.wk-grid')).to_have_count(0)
             else:
                 pick_view(page, 'Week')
@@ -359,7 +361,7 @@ def test_phone_fill_routes_resolve_and_help_share_the_agenda_panel(browser, live
         page.get_by_role('menuitem', name='Fill open place', exact=True).click()
         expect(page.locator('#schedule-view')).to_have_attribute('aria-label', 'Week view')
         expect(page.locator('.wk-cand.ok').first).to_be_visible()
-        expect(page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Agenda')).to_have_attribute('aria-checked', 'true')
+        expect(page.locator('.ag')).to_be_visible()
         page.keyboard.press('Escape')
         planner_tool(page, 'Resolve problems one by one')
         panel = page.locator('.wk-panel')
@@ -387,7 +389,7 @@ def test_phone_fill_routes_resolve_and_help_share_the_agenda_panel(browser, live
         assert h.get('coordinator', '/api/publications')['publications'] == []
         # A person panel retains real rule results after the same resolved cache is reused in another renderer.
         pick_view(page, 'Week')
-        page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid').click()
+        pick_calendar_layout(page, 'Grid')
         page.locator('button.pchip:not(.gap)').first.click()
         rules = page.get_by_label('Rules applied to this assignment', exact=True)
         expect(rules).not_to_contain_text('Loading the rules')
@@ -395,7 +397,7 @@ def test_phone_fill_routes_resolve_and_help_share_the_agenda_panel(browser, live
         own = next(r for r in result['people'] if r['person_id'] == expected[shifts[0]['id']])
         assert own['rules']
         expect(rule_row(rules, own['rules'][0]['name'])).to_be_visible()  # the row says a sentence; its rule is data-rk-name
-        page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Agenda').click()
+        pick_calendar_layout(page, 'Agenda')
         for view in ('Day', 'People', 'Coverage', 'List'):
             pick_view(page, view)
             expect(page.locator('.wk-panel')).to_contain_text('Working this session')

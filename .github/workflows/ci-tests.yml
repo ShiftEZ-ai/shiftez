@@ -586,6 +586,7 @@ jobs:
         cp -R -- packages "$source/"
         chmod -R a+rX -- "$runtime" "$CI_PYTHON_TEMP/public-ci-venv" "$source"
         echo "CI_UNIT_APP_SOURCE=$source" >> "$GITHUB_ENV"
+    # trusted_ci.py sets --durations=10 for both suites and clears ambient pytest options.
     - name: Run the exact planned shard once
       env:
         CI_ALLOWANCE_DATE: ${{ inputs.allowance_date }}

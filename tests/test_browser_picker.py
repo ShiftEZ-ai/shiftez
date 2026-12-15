@@ -88,7 +88,7 @@ def test_typing_on_a_dropdown_searches_ignoring_accents_and_enter_picks(browser,
     try:
         h.workspace('Picker draft')  # a draft: Add session opens the session form (a long single choice: Location)
         navigate(page, 'planner')
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        page.get_by_role('button', name='Add session', exact=True).click()
         location = page.locator('.dock-panel').get_by_label('Location', exact=True)
         location.focus()
         page.keyboard.type("zur")
@@ -385,7 +385,7 @@ def test_the_participant_picker_lists_people_by_name_whatever_order_they_were_ad
     try:
         h.workspace('Picker draft')
         navigate(page, 'planner')
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        page.get_by_role('button', name='Add session', exact=True).click()
         form = page.locator('.dock-panel')
         form.get_by_role('button', name='Add participant', exact=True).click()
         form.get_by_label('Participant', exact=True).last.click()

@@ -936,6 +936,16 @@ def shard_job():
     return workflow["jobs"]["tests"]
 
 
+def test_unit_and_browser_shards_report_slow_tests():
+    run = browser_toolchain_steps()[-1]["run"]
+    browser, unit = run.split("\nelse\n")
+    for branch in (browser, unit):
+        assert 'trusted_ci.py" run' in branch
+    runner = (ROOT / ".github/scripts/trusted_ci.py").read_text(encoding="utf-8")
+    command = runner.split("def pytest_command(", 1)[1].split("def collection_ok(", 1)[0]
+    assert '"--durations=10"' in command
+
+
 def test_unit_shards_use_the_measured_timeout():
     jobs = json.loads((ROOT / ".github/ci-timings.json").read_bytes())["jobs"]
     events = jobs["unit"]["events"]
@@ -1410,6 +1420,7 @@ def test_pull_request_checks_run_the_pipeline_tests_as_a_merge_group():
     assert step["if"] == "github.event_name == 'pull_request'"
     assert "GITHUB_EVENT_NAME=merge_group python" in step["run"]
     assert '"-m", "pytest"' in step["run"]
+    assert '"--durations=10"' in step["run"]
     assert step["env"]["AFFECTED_UNIT_FILES"] == "${{ needs.checks.outputs.affected_unit_files }}"
     assert 'if affected else glob.glob("tests/test_*.py")' in step["run"]
     pattern = step["run"].split('re.compile(rb"', 1)[1].split('"', 1)[0]

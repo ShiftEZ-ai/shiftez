@@ -172,7 +172,7 @@ def test_session_form_fits_phone_and_renders_dark(browser, live_server, h, viewp
         page.emulate_media(color_scheme=scheme)
         navigate(page, 'planner')
         # Phone has no List view: start from Add session and add a person.
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        page.get_by_role('button', name='Add session', exact=True).click()
         form = page.locator('.dock-panel')
         form.get_by_role('button', name='Add participant', exact=True).click()
         expect(form.get_by_role('checkbox', name=KEEP)).to_be_visible()
@@ -193,7 +193,7 @@ def test_add_session_uses_shared_date_time_fields_and_order(browser, live_server
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, f"schedule/week/2026-10-12?edit={w['id']}")
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        page.get_by_role('button', name='Add session', exact=True).click()
         form = page.locator('.dock-panel')
         text = form.inner_text()
         order = [text.index(x) for x in ('Duty type', 'Clinics', 'Location', 'Session start')]

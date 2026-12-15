@@ -751,14 +751,23 @@ def retained_grid_scroll_listeners(page):
 
 
 def new_draft(page):
-    """New draft: the toolbar primary while no draft is open, otherwise from the draft switcher."""
-    button=page.locator(".planner-toolbar").get_by_role("button",name="New rota",exact=True)
-    if button.count():
+    """New draft: the Schedule header primary while no draft is open, otherwise from the draft switcher."""
+    button=page.locator(".planner-bar").get_by_role("button",name="New rota",exact=True)
+    if button.count() and button.is_visible():
         button.click()
     else:
         page.get_by_role("button",name=re.compile(r"^(Switch draft · |Choose a draft)")).click()
         page.get_by_role("dialog",name="Drafts",exact=True).get_by_role("button",name="New rota",exact=True).click()
     expect(page.get_by_role("dialog",name="New rota",exact=True)).to_be_visible()
+
+
+def pick_calendar_layout(page, layout):
+    """Switch phone Schedule Calendar layout (Agenda / Grid) inside View settings and close the popover."""
+    panel = view_settings(page.locator(".planner-toolbar"))
+    group = panel.get_by_role("radiogroup", name="Calendar layout", exact=True)
+    if group.count():
+        group.get_by_role("radio", name=layout, exact=True).click()
+    close_popover(page)
 
 
 def open_config(page, section):
@@ -1339,7 +1348,7 @@ def test_no_code_category_location_type_publish_second_account_and_absence(brows
     dialog.get_by_label("First day",exact=True).fill("2026-10-04")
     dialog.get_by_label("Last day",exact=True).fill("2026-10-10")
     save_dialog(dialog,"Create draft")
-    coordinator.locator("#main").get_by_role("button", name="Add session", exact=True).click()  # the toolbar's, or an empty week's card's (SX-14: one shows)
+    coordinator.get_by_role("button", name="Add session", exact=True).click()  # the header's, or an empty week's card's (SX-14: one shows)
     dialog=coordinator.locator(".dock-panel")
     dialog.get_by_label("Duty type",exact=True).select_option(label=type_name)
     dialog.get_by_label("Location",exact=True).select_option(label=location)

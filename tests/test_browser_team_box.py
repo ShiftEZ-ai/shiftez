@@ -17,7 +17,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .browser_seed import seeded
-from .test_browser import browser, close_popover, live_server, navigate, open_rota, open_session, pick_view, route_fetch, sign_in, show_names, view_settings  # noqa: F401
+from .test_browser import browser, close_popover, live_server, navigate, open_rota, open_session, pick_calendar_layout, pick_view, route_fetch, sign_in, show_names, view_settings  # noqa: F401
 from .test_browser_rule_catalogue import flag
 
 from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
@@ -106,9 +106,7 @@ def open_view(page, w, view, layout='Grid', *, open_first=True):
     if open_first:
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
     pick_view(page, view)
-    switch = page.get_by_role('radiogroup', name='Calendar layout')
-    if switch.count():
-        switch.get_by_role('radio', name=layout, exact=True).click()
+    pick_calendar_layout(page, layout)
     show_names(page, 'full')
     expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
 
@@ -695,7 +693,7 @@ def test_phone_cell_issue_marker_does_not_cover_first_pill_marker(browser, live_
                             route=f"planner/{w['id']}")
     try:
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
-        page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+        pick_calendar_layout(page, 'Grid')
         grid = page.locator('.planner-main .wk-grid')
         expect(grid).to_be_visible()
         cell = grid.locator(f'.wk-cell[data-session~="{created["shift_id"]}"]')

@@ -73,7 +73,7 @@ def test_a_page_panel_replaces_an_open_docked_panel_after_its_guard(browser, liv
         navigate(page, 'planner')
         open_rota(page, w['id'])
         pick_view(page, 'Week')
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        page.get_by_role('button', name='Add session', exact=True).click()
         editor = page.locator('.dock-panel')
         expect(editor.get_by_role('heading', name='Add session')).to_be_visible()
         expect(editor.get_by_role('button', name=re.compile('^Back to'))).to_have_count(0)  # not opened from a panel
@@ -98,7 +98,7 @@ def test_page_panel_mounts_after_building_and_abandoned_build_never_disturbs_dir
         navigate(page, 'planner')
         open_rota(page, w['id'])
         pick_view(page, 'Week')
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        page.get_by_role('button', name='Add session', exact=True).click()
         editor = page.locator('.dock-panel')
         expect(editor.get_by_role('heading', name='Add session')).to_be_visible()
         editor.locator('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):visible, textarea:visible').first.fill('Unsaved draft text')

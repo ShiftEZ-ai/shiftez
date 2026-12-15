@@ -1629,11 +1629,16 @@ def test_rule_page_states_exception_eligibility(browser, live_server, h):
     """RU-06: a rule in force says on its page how person lines may differ (never weaker for a safety rule) and what it
     is checked against. FE-B (f1d80dcc4): "Person lines" replaced "Exception requests" on catalogue rules."""
     flag(h, legacy=False)
+    v2_rule(h, 'team_leads', [line({'min': {'value': 1, 'level': 'mandatory'}})])
     v2_rule(h, 'people_per_session', [line({'min': {'value': 1, 'level': 'mandatory'}})])
     v2_rule(h, 'days_in_a_row', [line({'max': {'value': 6, 'level': 'mandatory'}})])
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        for rule, allowed in (('people_per_session', 'Allowed, never weaker, with approval'), ('days_in_a_row', 'Allowed, with approval')):
+        for rule, allowed in (
+            ('team_leads', 'Allowed, never weaker, with approval'),
+            ('people_per_session', 'Allowed, with approval'),
+            ('days_in_a_row', 'Allowed, with approval'),
+        ):
             navigate(page, 'rules/' + rule)
             facts = page.locator('#main .rule-facts')
             expect(facts.locator('div').filter(has=page.get_by_text('Person lines', exact=True)).locator('dd')).to_have_text(allowed)

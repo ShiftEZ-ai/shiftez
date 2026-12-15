@@ -132,7 +132,7 @@ export async function brandingPanel():Promise<HTMLElement>{
       show(current);
       return {kind,choice:()=>choice,alt,file,wrap:el('fieldset',{class:'span-2 brand-pick'},el('legend',{},label),shown,el('div',{class:'actions'},reset),file.wrap,alt.wrap)};});
     const reason=area('Reason for the change','',2);reason.input.name='reason';reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
-    formDialog('Name and logo','Shown on sign-in, in the navigation and in page titles, for every department.',form=>{
+    formDialog('Name and logo','',form=>{
       form.append(app.wrap,short.wrap,institution.wrap,...picks.map(p=>p.wrap),reason.wrap);
       return async()=>{
         const images:Record<string,string|null>={};

@@ -291,7 +291,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
     const start=field(notice?'First day shown':'Effective from','date',preset?.starts_on||row?.starts_on||departmentToday(),{required:true});
     const end=field(notice?'Last day shown (optional)':kind==='mentorships'?'Last day (included, optional)':'Effective until (included)','date',preset?.ends_on||row?.ends_on||'');lastDayIncluded(end.input);
     const dates=dateRange('Dates',start,end);
-    const active=check(notice?'Show this announcement':'Active for future use',preset?.active??(row?.configured_active??row?.active)!==false,notice?'Switch off to hide it from everyone while keeping it in history.':'Inactive records stay in history but cannot be chosen for new work.');
+    const active=check(notice?'Show this announcement':'Active for future use',preset?.active??(row?.configured_active??row?.active)!==false,kind==='locations'?'':notice?'Switch off to hide it from everyone while keeping it in history.':'Inactive records stay in history but cannot be chosen for new work.');
     const reason=field('Change reason','text','',{maxlength:500,placeholder:'Optional note, e.g. new clinic from October'});
     // Records that belong to one person (mentorship, programme membership, rotation) are created for many people at
     // once: pick them all, and one record is saved for each. Editing a saved record keeps its one person.
@@ -495,8 +495,12 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         attachEmptySetup(ctx,type,'location_types');
         const parent=select('Parent location or shared resource',options(all(ctx,'locations').filter(r=>r.id!==row?.id)),row?.parent_id||'',false);
         const capacity=field('Concurrent session capacity','number',row?.capacity??1,{min:1,max:1000,required:true});
+        const capacityTip='Capacity counts simultaneous sessions consuming this resource, including sessions in child locations. It does not count people.';
+        const capacityDesc=el('small',{class:'sr-only',id:capacity.input.id+'-help'},capacityTip);
+        attachHelp(capacity.wrap.querySelector('label'),helpButton('About Concurrent session capacity',capacityTip,'field-help'));
+        capacity.wrap.append(capacityDesc);capacity.input.setAttribute('aria-describedby',capacityDesc.id);
         const calendar=openingHours(ctx,row),code=codeField('locations',row);
-        form.append(code.wrap,type.wrap,parent.wrap,capacity.wrap,calendar.wrap,note('Capacity counts simultaneous sessions consuming this resource, including sessions in child locations. It does not count people.'));
+        form.append(code.wrap,type.wrap,parent.wrap,capacity.wrap,calendar.wrap);
         value=()=>({name:name.input.value,active:active.input.checked,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,location_type_id:type.input.value,parent_id:parent.input.value||null,calendar_id:calendar.input.value||null,capacity:Number(capacity.input.value),short_code:code.input.value});
       }
       if(kind==='operating_calendars'){
@@ -981,7 +985,7 @@ export const sessionsHeld=(data:WorkspaceData|null|undefined)=>(data as {can_cha
 export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift?:Row;day?:string}){
   if(!shift&&sessionsHeld(data)){notify(onlyRotaCoordinator('add'),'info');return;}
   const ws=data.workspace;
-  dockPanel({key:'session-edit',rota:ws.id,width:620,mark:shift&&rowMark(shift.id),title:shift?'Edit session and participants':'Add session',sub:`Use ${ctx.me.organisation.timezone} local time. Changes stay in the draft until reviewed and published.`,build:d=>formInto(d.body,d.close,d.tryClose,form=>{
+  dockPanel({key:'session-edit',rota:ws.id,width:620,mark:shift&&rowMark(shift.id),title:shift?'Edit session and participants':'Add session',build:d=>formInto(d.body,d.close,d.tryClose,form=>{
     const base=shift||like?.shift,zone=ctx.me.organisation.timezone,day=like?.day||ws.starts_on;
     // A template keeps its clock times and day offset, moved to the chosen day.
     const moved=(value:string)=>{const local=toLocal(value,zone);if(shift||!like?.day)return local;const shiftBy=(Date.parse(local.slice(0,10))-Date.parse(toLocal(like.shift!.start,zone).slice(0,10)));return new Date(Date.parse(day)+shiftBy).toISOString().slice(0,10)+local.slice(10);};
@@ -1007,8 +1011,8 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     services.wrap.addEventListener('change',needService);typ.input.addEventListener('change',needService);needService();
     const typeTiming=()=>lookup(ctx,'assignment_types',typ.input.value)?.definition?.default_timing;
     const initialTimes=base?{start:moved(base.start),end:moved(base.end)}:defaultSessionTiming(day,typeTiming())||{start:`${day}T08:00`,end:`${day}T12:00`};
-    const start=field('Session start','datetime-local',initialTimes.start,{required:true,step:60});
-    const end=field('Session end','datetime-local',initialTimes.end,{required:true,step:60});
+    const start=field('Session start','datetime-local',initialTimes.start,{required:true,step:60,zone});
+    const end=field('Session end','datetime-local',initialTimes.end,{required:true,step:60,zone});
     // Each finished people list, a retry included, checks the draft again (participants-changed).
     const people=peoplePickerScope(ws.id,on=>peopleChoices(ctx,undefined,on),shift?.id,
       ()=>{if(form.isConnected)form.dispatchEvent(new Event('participants-changed'));});

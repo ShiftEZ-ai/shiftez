@@ -961,7 +961,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     const intro=el('div',{class:'span-2'},...(turned?[el('p',{},el('b',{},'~ '),draft.on?'Turns the rule on':'Turns the rule off')]:[]),...(settingsChanged?[settingsChange(ctx,names,settingsOf(e),draft.settings)||'']:[]),
       ...(draft.balance!==balanceOf(e)?[el('p',{},el('b',{},'~ '),'Balance between people: '+balanceWords(draft.balance))]:[]),
       lineChanges(saved,draft.lines).length||!settingsChanged&&!turned&&draft.balance===balanceOf(e)?changeList(e,saved,draft.lines,names,draft.settings):'');
-    confirmAction(`Propose ${plural(changes(),'change')} to ${e.name}`,'One new version, applied once another authorised person approves it. Retiring it later brings back this version.',async reason=>{
+    confirmAction(`Propose ${plural(changes(),'change')} to ${e.name}`,'',async reason=>{
       const record=await propose(e,draft,reason).catch(err=>{
         // Duty types still set their own lead: the first version must be their conversion (offered, never guessed).
         if(err instanceof ApiError&&err.code==='LEAD_CONVERSION_REQUIRED')notify(err.message,'warning',{label:'Convert duty type leads',run:()=>convertLeads(e,names,refresh)});
@@ -2742,7 +2742,7 @@ export function datesDialog(groups:Chosen,done:()=>void,copy=false){
  *  the focus back to History, and fills in a page at a time from this rule's own history (CA-08: never the department's
  *  retired rules); Show more reads the next page. */
 function historyDialog(ctx:Context,e:Entry,names:Namer){
-  const {body}=showDialog(`History · ${e.name}`,'Every version, newest first. Retiring a version brings back the one before.',body=>body.append(skeleton('lines','Loading history…')));
+  const {body}=showDialog(`History · ${e.name}`,'',body=>body.append(skeleton('lines','Loading history…')));
   const versions:Row[]=[];let page=0;
   const read=()=>get<{policies:Row[];has_more:boolean}>(`/api/rules/catalogue/${encodeURIComponent(e.id)}/history?version=${e.catalogue_version||1}&page=${page+1}&limit=50`)
     .then(r=>{if(!body.isConnected)return;const first=versions.length;page++;versions.push(...r.policies);draw(r.has_more);

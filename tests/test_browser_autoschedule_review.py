@@ -96,9 +96,9 @@ def test_partial_one_run_says_what_needs_you_then_apply_and_undo(browser, cp_ser
         expect(still.first).to_contain_text(cause['sentence'])
         expect(still.first.locator('.fix-tag')).to_have_text('Safety')
         expect(still.first.get_by_role('button', name='Who can work it', exact=True)).to_be_visible()
-        # What changes: grouped by the cause each change works on, with its count.
+        # What changes: grouped by the cause each change works on; Apply carries the total once.
         changes = review.get_by_role('region', name='Changes')
-        expect(changes.get_by_role('heading')).to_have_text('1 change')
+        expect(changes.get_by_role('heading')).to_have_text('Changes')
         expect(changes.locator('li')).to_have_count(len(job['result']['changes_by_cause']))
         # One press of Run is one run: the stopped run and its follow-on are not two rows (G-11).
         expect(panel.locator('.run-list')).to_have_count(0)
@@ -246,13 +246,11 @@ def test_success_ready_to_apply_one_score_apply_and_undo(browser, cp_server, h, 
         score = review.get_by_role('group', name='Result').locator('.auto-stat').filter(has_text='Score')
         expect(score).to_have_text(re.compile(r'^Score\s*\+' + re.escape(f"{job['result']['score_delta']:g}") + r'\s*vs now$'))
         expect(review.get_by_role('group', name='Result').locator('.auto-stat').filter(has_text='Open places')).to_contain_text('−2 from 2')
-        expect(review.get_by_role('region', name='Changes').get_by_role('heading')).to_have_text('2 changes')
-        # One primary action; Discard is a quiet link; reversibility on one line.
+        expect(review.get_by_role('region', name='Changes').get_by_role('heading')).to_have_text('Changes')
+        # One primary action; Discard is a quiet link; no "You can undo" helper text in the footer.
         expect(panel.locator('.button.primary')).to_have_count(1)
         expect(panel.get_by_role('button', name='Discard', exact=True)).to_have_class(re.compile(r'link-button'))
-        hint = panel.locator('.auto-foot .hint')
-        expect(hint).to_have_text('You can undo')
-        assert hint.evaluate('e => { const r = document.createRange(); r.selectNodeContents(e); return r.getClientRects().length; }') == 1
+        expect(panel.locator('.auto-foot')).not_to_contain_text('You can undo')
         details = panel.get_by_role('button', name='Review latest result', exact=True)
         assert details.evaluate('b => getComputedStyle(b).borderTopWidth') != '0px'
         shot(page, f'asr-success-{_name(view, scheme)}', full_page=False)
@@ -831,7 +829,7 @@ def test_department_scale_result_stays_a_few_lines(browser, cp_server, h, view, 
         expect(_still(review)).to_have_count(1)
         expect(review.get_by_role('button', name='11 more causes in the Fix list', exact=True)).to_be_visible()
         changes = review.get_by_role('region', name='Changes')
-        expect(changes.get_by_role('heading')).to_have_text('630 changes')
+        expect(changes.get_by_role('heading')).to_have_text('Changes')
         expect(changes.locator('li')).to_have_count(3)
         expect(changes.locator('li .home-count')).to_have_text(['400', '120', '110'])
         # No run-on lists of names: nothing in the panel names the people moved.
@@ -1039,10 +1037,9 @@ def test_change_count_matches_change_rows(browser, cp_server, h):
     try:
         _run(page, h, panel)
         changes = panel.get_by_role('region', name='Changes')
-        heading = changes.get_by_role('heading')
-        expect(heading).to_have_text(re.compile(r'^\d+ changes?$'), timeout=15000)
-        n = int(heading.inner_text().split(' ')[0])
-        assert sum(int(x) for x in changes.locator('li .home-count').all_inner_texts()) == n
+        expect(changes.get_by_role('heading')).to_have_text('Changes', timeout=15000)
+        n = sum(int(x) for x in changes.locator('li .home-count').all_inner_texts())
+        assert n > 0
         expect(panel.get_by_role('button', name=f"Apply {n} change{'s' if n != 1 else ''}", exact=True)).to_be_visible()
     finally:
         context.close()
@@ -1175,11 +1172,11 @@ def test_change_count_and_cause_breakdown_match_for_same_session_replacement(bro
         open_scheduling(page)
         auto_result(panel)
         changes = panel.get_by_role('region', name='Changes')
-        expect(changes.get_by_role('heading')).to_have_text('3 changes', timeout=15000)
+        expect(changes.get_by_role('heading')).to_have_text('Changes', timeout=15000)
         assert sum(int(x) for x in changes.locator('li .home-count').all_inner_texts()) == 3
         expect(panel.get_by_role('button', name='Apply 3 changes', exact=True)).to_be_visible()
 
-        # Legacy stored job whose changes_by_cause summed to 4 falls back cleanly to "What changes · 3" (no contradiction).
+        # Legacy stored job whose changes_by_cause summed to 4 falls back cleanly to "What changes" (no contradiction).
         legacy_mismatch[0] = True
         page.reload()
         open_rota(page, w['id'])
@@ -1187,7 +1184,7 @@ def test_change_count_and_cause_breakdown_match_for_same_session_replacement(bro
         auto_result(panel)
         expect(panel.get_by_role('region', name='Changes', exact=True)).to_have_count(0)
         what = panel.get_by_role('region', name='What changes', exact=True)
-        expect(what.get_by_role('heading')).to_have_text('What changes · 3', timeout=15000)
+        expect(what.get_by_role('heading')).to_have_text('What changes', timeout=15000)
         expect(panel.get_by_role('button', name='Apply 3 changes', exact=True)).to_be_visible()
     finally:
         context.close()

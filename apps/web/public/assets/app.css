@@ -619,9 +619,10 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
 .date-box>.date-open{position:absolute;right:3px;width:32px;height:32px}
 .date-box:has(>.date-text:disabled,>.date-text[readonly])>.date-open{display:none}
 .field .date-box.range{gap:var(--space-1-5);flex-wrap:wrap;min-height:38px;padding:0 var(--space-10) 0 var(--space-1);border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface)}
-/* A date and time: the date field and a 24-hour time (date_picker.ts dateTimeInput). */
-.datetime-box{display:flex;gap:var(--space-1-5);min-width:0}.datetime-box>.date-box{flex:1 1 auto;min-width:0}.datetime-box>.date-box>input{width:100%;min-width:0}
+/* A date and time: the date field, a 24-hour time and optional time zone suffix (date_picker.ts dateTimeInput). */
+.datetime-box{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5);min-width:0}.datetime-box>.date-box{flex:1 1 9.5em;min-width:0}.datetime-box>.date-box>input{width:100%;min-width:0}
 .datetime-box>.time-text{flex:0 0 5.2em;width:5.2em;font-family:var(--mono);text-align:center}
+.datetime-box>.time-zone{flex:0 1 auto;min-width:0;font-size:var(--text-xs);color:var(--muted);white-space:nowrap}
 .field .date-box.range:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
 .field .date-box.range:has([aria-invalid=true]){border-color:var(--err)}
 .field .date-box.range>.date-text{flex:0 1 10.5em;width:10.5em;min-height:34px;padding:var(--space-1-5) calc(var(--space-2) - var(--space-px));border:0;box-shadow:none;background:transparent;font-weight:600}

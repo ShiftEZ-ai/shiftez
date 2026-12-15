@@ -18,6 +18,56 @@ from packages.domain.rota_summary import rota_summary
 from packages.domain.solver_control import SolverControl
 from tests.legacy_lead import version_historical_lead
 from packages.domain.validation import evaluate, finding_observations
+from .unit_seed import (
+    PgTemplatePool,
+    SqliteScenarioPool,
+    fast_shift,
+    fast_workspace,
+    restore_scenario,
+)
+
+
+def _preauth(harness):
+    for role in ('coordinator', 'approver', 'admin', 'credentialer', 'staff'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _overtime_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('overtime-extra-cover'),
+        template_path,
+        seed,
+        base_setup=_preauth,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(request, _overtime_sqlite_pool):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        return request.getfixturevalue('pg')
+    return _overtime_sqlite_pool.prepare_test()
+
+
+@pytest.fixture(scope='module')
+def _overtime_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def pg(_overtime_pg_pool):
+    with _overtime_pg_pool.test_harness() as harness:
+        yield harness
 
 
 @pytest.fixture(params=[greedy_generate, cp_sat_generate], ids=['greedy', 'cp_sat'])
@@ -52,12 +102,17 @@ def test_contract_defaults_and_supported_unfilled_choices():
         TypeDefinition(extra_cover_unfilled='ignore')
 
 
-@pytest.mark.parametrize('recovering_checkpoint', [False, True], ids=['repair', 'lease-retry'])
-def test_saved_staffing_reports_actual_shortfalls_when_wider_search_times_out(h, monkeypatch, recovering_checkpoint):
+def _build_saved_staffing_timeout(h):
     typ = extra_type(h, requirements=[{'minimum': 1, 'target': 2, 'maximum': 2}])['id']
     person = h.seed['people'][0]
     h.policy({'kind': 'allocation_overtime'}, {'person_id': person, 'assignment_type_id': typ}, severity='advisory')
-    data = h.snapshot(h.shift(h.workspace(), typ=typ, people=[])['workspace'])
+    data = h.snapshot(fast_shift(h, fast_workspace(h), typ=typ, people=[])['workspace'])
+    return person, data
+
+
+@pytest.mark.parametrize('recovering_checkpoint', [False, True], ids=['repair', 'lease-retry'])
+def test_saved_staffing_reports_actual_shortfalls_when_wider_search_times_out(h, monkeypatch, recovering_checkpoint):
+    person, data = restore_scenario(h, 'saved_staffing_timeout', _build_saved_staffing_timeout)
     [shift] = data['shifts']
     saved = {'checkpoint_assignments': [[shift['id'], person]]}
     run, seed_tiers, timed_out = SolverControl.solve, [], []
@@ -100,7 +155,7 @@ def test_duty_type_settings_round_trip_through_catalogue_and_session(h):
                  if t['id'] == changed['id'])
     assert saved['definition']['extra_cover'] is True
     assert saved['definition']['extra_cover_unfilled'] == 'gap'
-    workspace = h.shift(h.workspace(), typ=saved['id'], people=[])['workspace']
+    workspace = fast_shift(h, fast_workspace(h), typ=saved['id'], people=[])['workspace']
     snapshot = h.detail(workspace)['shifts'][0]['type_snapshot']['definition']
     assert snapshot['extra_cover'] is True and snapshot['extra_cover_unfilled'] == 'gap'
 
@@ -108,7 +163,7 @@ def test_duty_type_settings_round_trip_through_catalogue_and_session(h):
 @pytest.mark.parametrize('unfilled', ['open', 'gap'])
 def test_unfilled_extra_cover_uses_normal_validation_and_publication_lifecycle(h, unfilled):
     duty_type = extra_type(h, unfilled)
-    result = h.shift(h.workspace(), typ=duty_type['id'], people=[])
+    result = h.shift(fast_workspace(h), typ=duty_type['id'], people=[])
     workspace, validation = result['workspace'], result['validation']
     code = 'OPEN_EXTRA_COVER' if unfilled == 'open' else 'COVERAGE_GAP'
     finding, = [f for f in validation['findings'] if f['code'] == code]
@@ -138,7 +193,7 @@ def test_manual_regular_placement_stays_possible_with_a_plain_advisory(h, overti
     duty_type = extra_type(h)
     person = h.seed['people'][0]
     h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')
-    result = h.shift(h.workspace(), typ=duty_type['id'], people=[{
+    result = h.shift(fast_workspace(h), typ=duty_type['id'], people=[{
         'person_id': person, 'start': '2026-10-04T08:00:00+02:00',
         'end': '2026-10-04T12:00:00+02:00', 'overtime': overtime,
     }])
@@ -155,7 +210,7 @@ def test_manual_regular_placement_stays_possible_with_a_plain_advisory(h, overti
 def test_optional_headcount_respects_requirement_intervals(h):
     duty_type = extra_type(h, requirements=[{'minimum': 1, 'to_minute': 120},
                                           {'minimum': 2, 'from_minute': 120}])
-    result = h.shift(h.workspace(), typ=duty_type['id'], people=[{
+    result = h.shift(fast_workspace(h), typ=duty_type['id'], people=[{
         'person_id': h.seed['people'][0], 'start': '2026-10-04T08:00:00+02:00',
         'end': '2026-10-04T12:00:00+02:00', 'overtime': True,
     }])
@@ -168,8 +223,7 @@ def test_optional_headcount_respects_requirement_intervals(h):
     assert summary['extra_cover_places_open'] == 1 and summary['sessions_with_gaps'] == 0
 
 
-@pytest.mark.parametrize('mode', ['fill_gaps', 'rebalance'])
-def test_both_engines_fill_only_whole_duty_overtime_eligible_people(h, generate, mode):
+def _build_whole_duty_eligible(h):
     duty_type = extra_type(h)
     regular, eligible, partial = h.seed['people'][:3]
     h.policy({'kind': 'allocation_overtime'}, {'person_id': eligible,
@@ -178,8 +232,13 @@ def test_both_engines_fill_only_whole_duty_overtime_eligible_people(h, generate,
         'service_id': h.seed['services'][1]}, severity='advisory')
     h.policy({'kind': 'allocation_overtime'}, {'person_id': partial,
         'end_time': '10:00'}, severity='advisory')
-    workspace = h.shift(h.workspace(), typ=duty_type['id'], people=[])['workspace']
-    data = h.snapshot(workspace)
+    workspace = fast_shift(h, fast_workspace(h), typ=duty_type['id'], people=[])['workspace']
+    return regular, eligible, partial, h.snapshot(workspace)
+
+
+@pytest.mark.parametrize('mode', ['fill_gaps', 'rebalance'])
+def test_both_engines_fill_only_whole_duty_overtime_eligible_people(h, generate, mode):
+    regular, eligible, partial, data = restore_scenario(h, 'whole_duty_eligible', _build_whole_duty_eligible)
     data['generation_options'] = {'mode': mode}
     shift = data['shifts'][0]
     assert allocation_settings(data, shift, eligible)[1]
@@ -197,11 +256,17 @@ def test_both_engines_fill_only_whole_duty_overtime_eligible_people(h, generate,
         assert result['optimality_proven']
 
 
+def _build_no_overtime_eligible(h, unfilled):
+    duty_type = extra_type(h, unfilled)
+    workspace = fast_shift(h, fast_workspace(h), typ=duty_type['id'], people=[])['workspace']
+    return workspace, h.snapshot(workspace)
+
+
 @pytest.mark.parametrize('unfilled', ['open', 'gap'])
 def test_no_overtime_eligible_people_never_get_regular_placements(h, generate, unfilled):
-    duty_type = extra_type(h, unfilled)
-    workspace = h.shift(h.workspace(), typ=duty_type['id'], people=[])['workspace']
-    result = generate(h.snapshot(workspace), 5)
+    workspace, data = restore_scenario(
+        h, ('no_overtime_eligible', unfilled), lambda t: _build_no_overtime_eligible(t, unfilled))
+    result = generate(data, 5)
     assert result['additions'] == []
     if unfilled == 'open':
         assert result['status'] == 'candidate_feasible', result
@@ -212,7 +277,7 @@ def test_no_overtime_eligible_people_never_get_regular_placements(h, generate, u
         assert result['summary']['open_extra_cover_places_count'] == 1
         assert result['summary']['open_extra_cover_session_count'] == 1
         assert len(result['summary']['open_extra_cover']) == 1
-        assert result['summary']['open_extra_cover'][0]['shift_id'] == h.snapshot(workspace)['shifts'][0]['id']
+        assert result['summary']['open_extra_cover'][0]['shift_id'] == data['shifts'][0]['id']
         assert job_outcome('succeeded', result) == 'complete'
         metadata = job_result_metadata(result)
         assert metadata['summary']['open_extra_cover_places_count'] == 1
@@ -228,25 +293,31 @@ def _draft_check_snapshot(h, workspace):
         return domain_snapshot(db, db.get(m.Workspace, workspace['id']), mandatory_rules=True)
 
 
-@pytest.mark.parametrize('safeguard', ['cap', 'rest', 'qualification'])
-def test_extra_cover_overtime_does_not_bypass_safety_or_qualifications(h, generate, safeguard):
+def _build_safeguard_scenario(h, safeguard):
     duty_type = extra_type(h)
     person = h.seed['people'][0]
     h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')
-    workspace = h.workspace()
+    workspace = fast_workspace(h)
     if safeguard == 'cap':
         h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
             'metric': 'duties', 'comparison': 'maximum', 'amount': 0, 'overtime': 'only'},
             {'person_id': person})
     elif safeguard == 'rest':
         h.policy({'kind': 'min_rest', 'hours': 24})
-        workspace = h.shift(workspace, start='2026-10-04T00:00:00+02:00',
+        workspace = fast_shift(h, workspace, start='2026-10-04T00:00:00+02:00',
             end='2026-10-04T04:00:00+02:00', people=[person])['workspace']
-    workspace = h.shift(workspace, typ=duty_type['id'], people=[])['workspace']
+    workspace = fast_shift(h, workspace, typ=duty_type['id'], people=[])['workspace']
     data = _draft_check_snapshot(h, workspace)
     data['people'] = {person: data['people'][person]}
     if safeguard == 'qualification':
         data['eligibilities'] = []
+    return data
+
+
+@pytest.mark.parametrize('safeguard', ['cap', 'rest', 'qualification'])
+def test_extra_cover_overtime_does_not_bypass_safety_or_qualifications(h, generate, safeguard):
+    data = restore_scenario(
+        h, ('safeguard_scenario', safeguard), lambda t: _build_safeguard_scenario(t, safeguard))
     result = generate(data, 5)
     assert result['status'] == 'candidate_feasible', result
     assert result['additions'] == [] and result['validation']['valid']
@@ -257,7 +328,7 @@ def test_validator_reports_late_overtime_only_maximum_on_extra_cover(h):
     duty_type = extra_type(h)
     person = h.seed['people'][0]
     h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')
-    workspace = h.shift(h.workspace(), typ=duty_type['id'], people=[])['workspace']
+    workspace = fast_shift(h, fast_workspace(h), typ=duty_type['id'], people=[])['workspace']
     cap = h.policy({'kind': 'block_quota', 'starts_on': workspace['starts_on'], 'ends_on': workspace['ends_on'],
                     'metric': 'duties', 'comparison': 'maximum', 'amount': 0, 'overtime': 'only'},
                    {'person_id': person})
@@ -288,7 +359,7 @@ def test_draft_check_reports_placement_after_an_approved_overtime_offer(h):
     person = h.seed['people'][0]
     offer_rule(h, where=conditions('assignment_type_ids', duty_type['id']))
     decide(h, offer(h)['record'])
-    inside = place_extra_cover(h, h.workspace(), duty_type, person, '2026-10-05')
+    inside = place_extra_cover(h, fast_workspace(h), duty_type, person, '2026-10-05')
     outside = place_extra_cover(h, inside['workspace'], duty_type, person, '2026-10-06')
     for validation in (outside['validation'], h.lifecycle(outside['workspace'], 'validate')['validation']):
         findings = [(f['shift_id'], f['person_id'], f['severity']) for f in validation['findings']
@@ -309,7 +380,7 @@ def test_late_mandatory_quotas_bind_a_new_run_and_draft_edit(h):
     rule = {'kind': 'block_quota', 'starts_on': starts_on, 'ends_on': ends_on,
             'metric': 'duties', 'comparison': 'maximum', 'amount': 2, 'overtime': 'only'}
     advice = h.policy({**rule, 'amount': 4}, {'person_id': person}, severity='advisory')
-    draft = h.shift(h.workspace(start=starts_on, end=ends_on), typ=duty_type['id'], people=[])['workspace']
+    draft = fast_shift(h, fast_workspace(h, start=starts_on, end=ends_on), typ=duty_type['id'], people=[])['workspace']
     general = h.policy(rule)
     cap = h.policy({**rule, 'amount': 0}, {'person_id': person})
 
@@ -342,6 +413,9 @@ def _approved_extra_cover_person_quota(h, monkeypatch, default_maximum):
     from tests.test_rule_catalogue_v2_api import proposed as propose_conversion
 
     freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+02:00'))
+    for client in list(h.clients.values()):
+        client.close()
+    h.clients.clear()
     duty_type = extra_type(h)
     allowed, capped = h.seed['people'][:2]
     for person in (allowed, capped):
@@ -349,10 +423,10 @@ def _approved_extra_cover_person_quota(h, monkeypatch, default_maximum):
     conversion = propose_conversion(h)
     h.command('approver', 'rule.catalogue.activate', {'reason': 'Independent conversion review'},
               conversion['id'], conversion['revision'])
-    draft = h.workspace()
+    draft = fast_workspace(h)
     for day in (4, 5, 6):
-        draft = h.shift(draft, typ=duty_type['id'], people=[], start=f'2026-10-{day:02}T08:00:00+02:00',
-                        end=f'2026-10-{day:02}T12:00:00+02:00')['workspace']
+        draft = fast_shift(h, draft, typ=duty_type['id'], people=[], start=f'2026-10-{day:02}T08:00:00+02:00',
+                           end=f'2026-10-{day:02}T12:00:00+02:00')['workspace']
     settings = {'block_quota': {'metric': 'duties', 'overtime': 'only',
                                  'starts_on': draft['starts_on'], 'ends_on': draft['ends_on']}}
     # Master ruling 19 Nov: for non-safety maxima the most specific approved line wins
@@ -419,7 +493,7 @@ def type_floor_definition(h, floor):
 @pytest.mark.parametrize('unfilled', ['open', 'gap'])
 def test_empty_extra_cover_type_floors_follow_unfilled_choice(h, floor, unfilled):
     duty_type = extra_type(h, unfilled, **type_floor_definition(h, floor))
-    result = h.shift(h.workspace(), typ=duty_type['id'], people=[])
+    result = h.shift(fast_workspace(h), typ=duty_type['id'], people=[])
     workspace, check = result['workspace'], result['validation']
     assert check['valid'] is (unfilled == 'open')
     assert {f['severity'] for f in finding_observations(check)} == ({'warning'} if unfilled == 'open' else {'error'})
@@ -432,16 +506,23 @@ def test_empty_extra_cover_type_floors_follow_unfilled_choice(h, floor, unfilled
         assert h.lifecycle(workspace, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
 
 
-@pytest.mark.parametrize('floor', ['capability', 'distinct_capabilities', 'lead'])
-@pytest.mark.parametrize('unfilled,volunteered', [('open', False), ('open', True), ('gap', False)])
-def test_empty_extra_cover_type_floors_do_not_block_ordinary_proposals_when_open(h, generate, floor, unfilled, volunteered):
+def _build_empty_type_floors_ordinary(h, floor, unfilled, volunteered):
     duty_type = extra_type(h, unfilled, **type_floor_definition(h, floor))
     if volunteered:
         h.policy({'kind': 'allocation_overtime'}, {'person_id': h.seed['people'][0],
             'assignment_type_id': duty_type['id']}, severity='advisory')
-    workspace = h.shift(h.workspace(), people=[])['workspace']
-    workspace = h.shift(workspace, typ=duty_type['id'], people=[])['workspace']
-    data = h.snapshot(workspace)
+    workspace = fast_shift(h, fast_workspace(h), people=[])['workspace']
+    workspace = fast_shift(h, workspace, typ=duty_type['id'], people=[])['workspace']
+    return h.snapshot(workspace)
+
+
+@pytest.mark.parametrize('floor', ['capability', 'distinct_capabilities', 'lead'])
+@pytest.mark.parametrize('unfilled,volunteered', [('open', False), ('open', True), ('gap', False)])
+def test_empty_extra_cover_type_floors_do_not_block_ordinary_proposals_when_open(h, generate, floor, unfilled, volunteered):
+    data = restore_scenario(
+        h, ('empty_type_floors_ordinary', floor, unfilled, volunteered),
+        lambda t: _build_empty_type_floors_ordinary(t, floor, unfilled, volunteered),
+    )
     ordinary = next(s for s in data['shifts'] if s['assignment_type_id'] == h.seed['type'])
     result = generate(data, 5)
     if unfilled == 'open':
@@ -454,22 +535,26 @@ def test_empty_extra_cover_type_floors_do_not_block_ordinary_proposals_when_open
         assert result['status'] == ('requirements_conflict' if generate is cp_sat_generate else 'candidate_with_gaps')
 
 
-@pytest.mark.parametrize('floor', ['capability', 'distinct_capabilities', 'lead'])
-def test_staffed_open_extra_cover_type_floors_stay_mandatory(h, generate, floor):
+def _build_staffed_open_type_floors(h, floor):
     duty_type = extra_type(h, **type_floor_definition(h, floor))
     person = h.seed['people'][0]
     h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')
     participants = [{'person_id': person, 'start': '2026-10-04T08:00:00+02:00',
                      'end': '2026-10-04T12:00:00+02:00', 'overtime': True}]
-    workspace = h.workspace()
+    workspace = fast_workspace(h)
     result = (retained_staffing(h, workspace, typ=duty_type['id'], people=participants) if floor == 'lead'
               else h.shift(workspace, typ=duty_type['id'], people=participants))
-    workspace, check = result['workspace'], result['validation']
+    return person, result['workspace'], result['validation'], h.snapshot(result['workspace'])
+
+
+@pytest.mark.parametrize('floor', ['capability', 'distinct_capabilities', 'lead'])
+def test_staffed_open_extra_cover_type_floors_stay_mandatory(h, generate, floor):
+    person, workspace, check, data = restore_scenario(
+        h, ('staffed_open_type_floors', floor), lambda t: _build_staffed_open_type_floors(t, floor))
     assert not check['valid']
     assert any(f['code'] == {'capability': 'CAPABILITY_GAP', 'distinct_capabilities': 'DISTINCT_PERSON_GAP',
                             'lead': 'LEAD_GAP'}[floor] and f['severity'] == 'error' for f in finding_observations(check))
     assert h.lifecycle(workspace, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
-    data = h.snapshot(workspace)
     data['people'] = {person: data['people'][person]}
     generated = generate(data, 5)
     assert generated['status'] == ('requirements_conflict' if generate is cp_sat_generate else 'candidate_with_gaps')
@@ -483,7 +568,7 @@ def test_empty_open_extra_cover_folds_type_floors_without_a_headcount_gap(h, flo
     else:
         definition['requirements'][0]['minimum'] = 0
     duty_type = extra_type(h, **definition)
-    result = h.shift(h.workspace(), typ=duty_type['id'], people=[])
+    result = h.shift(fast_workspace(h), typ=duty_type['id'], people=[])
     assert result['validation']['valid']
     assert {f['code'] for f in result['validation']['findings']} == {'OPEN_EXTRA_COVER'}
     summary = rota_summary(result['validation'])
@@ -491,22 +576,26 @@ def test_empty_open_extra_cover_folds_type_floors_without_a_headcount_gap(h, flo
     assert h.publish(result['workspace'])['publication_id']
 
 
-def test_engines_fill_open_extra_cover_when_the_volunteer_meets_skill_and_lead_floors(h, generate):
+def _build_volunteer_meets_floors(h):
     duty_type = extra_type(h, requirements=[{'minimum': 1, 'maximum': 1, 'capabilities': [
         {'capability_id': h.seed['capability'], 'minimum': 1}]}],
         lead={'minimum': 1, 'capability_ids': [h.seed['supervisor_capability']]})
     person = h.seed['people'][0]
     h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')
-    workspace = h.shift(h.workspace(), typ=duty_type['id'], people=[])['workspace']
-    result = generate(h.snapshot(workspace), 5)
+    workspace = fast_shift(h, fast_workspace(h), typ=duty_type['id'], people=[])['workspace']
+    return person, h.snapshot(workspace)
+
+
+def test_engines_fill_open_extra_cover_when_the_volunteer_meets_skill_and_lead_floors(h, generate):
+    person, data = restore_scenario(h, 'volunteer_meets_floors', _build_volunteer_meets_floors)
+    result = generate(data, 5)
     assert result['status'] == 'candidate_feasible', result
     participant, = [a['participant'] for a in result['additions']]
     assert participant['person_id'] == person and participant['overtime'] and participant['team_lead']
     assert result['validation']['valid']
 
 
-@pytest.mark.parametrize('floor', ['capability', 'lead'])
-def test_staffed_open_extra_cover_keeps_type_floors_in_unoccupied_intervals(h, generate, floor):
+def _build_staffed_unoccupied_intervals(h, floor):
     definition = {'requirements': [{'minimum': 0}]}
     if floor == 'lead':
         definition['lead'] = {'minimum': 1, 'capability_ids': [h.seed['capability']]}
@@ -520,58 +609,76 @@ def test_staffed_open_extra_cover_keeps_type_floors_in_unoccupied_intervals(h, g
         'end': '2026-10-04T12:00:00+02:00', 'overtime': True, 'team_lead': floor == 'lead',
         'segments': [{'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T09:00:00+02:00'},
                      {'start': '2026-10-04T11:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'}]}]
-    workspace = h.workspace()
+    workspace = fast_workspace(h)
     result = (retained_staffing(h, workspace, typ=duty_type['id'], people=participants) if floor == 'lead'
               else h.shift(workspace, typ=duty_type['id'], people=participants))
-    assert not result['validation']['valid']
+    return person, result['validation'], h.snapshot(result['workspace'])
+
+
+@pytest.mark.parametrize('floor', ['capability', 'lead'])
+def test_staffed_open_extra_cover_keeps_type_floors_in_unoccupied_intervals(h, generate, floor):
+    person, validation, data = restore_scenario(
+        h, ('staffed_unoccupied_intervals', floor), lambda t: _build_staffed_unoccupied_intervals(t, floor))
+    assert not validation['valid']
     assert any(f['code'] == ('LEAD_GAP' if floor == 'lead' else 'CAPABILITY_GAP')
                and f['severity'] == 'error' and f['start'] == '2026-10-04T07:00:00+00:00'
-               for f in finding_observations(result['validation']))
-    data = h.snapshot(result['workspace'])
+               for f in finding_observations(validation))
     data['people'] = {person: data['people'][person]}
     generated = generate(data, 5)
     assert generated['status'] == ('requirements_conflict' if generate is cp_sat_generate else 'candidate_with_gaps')
 
 
-def test_open_extra_cover_never_relaxes_minimum_cover_policies(h, generate):
+def _build_minimum_cover_policy(h):
     duty_type = extra_type(h)
     h.policy({'kind': 'minimum_cover', 'minimum': 1}, {'assignment_type_id': duty_type['id']})
-    workspace = h.shift(h.workspace(), typ=duty_type['id'], people=[])['workspace']
-    check = evaluate(h.snapshot(workspace))
+    workspace = fast_shift(h, fast_workspace(h), typ=duty_type['id'], people=[])['workspace']
+    return workspace, h.snapshot(workspace)
+
+
+def test_open_extra_cover_never_relaxes_minimum_cover_policies(h, generate):
+    workspace, data = restore_scenario(h, 'minimum_cover_policy', _build_minimum_cover_policy)
+    check = evaluate(data)
     assert not check['valid']
     assert any(f['severity'] == 'error' for f in finding_observations(check))
     assert any(f['code'] == 'OPEN_EXTRA_COVER' for f in finding_observations(check))
     assert h.lifecycle(workspace, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
-    result = generate(h.snapshot(workspace), 5)
+    result = generate(data, 5)
     assert result['status'] == ('requirements_conflict' if generate is cp_sat_generate else 'candidate_with_gaps')
     assert not result.get('optimality_proven', False)
 
 
-def test_open_extra_cover_never_relaxes_supervision(h, generate):
+def _build_supervision_scenario(h):
     duty_type = extra_type(h, requirements=[{'minimum': 0}], supervision={
         'trainee_category_ids': [h.seed['trainee_category']],
         'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1})
     person = h.seed['people'][0]
     h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')
-    result = retained_staffing(h, h.workspace(), typ=duty_type['id'], people=[{
+    result = retained_staffing(h, fast_workspace(h), typ=duty_type['id'], people=[{
         'person_id': person, 'start': '2026-10-04T08:00:00+02:00',
         'end': '2026-10-04T12:00:00+02:00', 'overtime': True, 'participation': 'trainee',
     }])
-    workspace = result['workspace']
-    assert not result['validation']['valid']
+    return person, result['workspace'], result['validation'], h.snapshot(result['workspace'])
+
+
+def test_open_extra_cover_never_relaxes_supervision(h, generate):
+    person, workspace, validation, data = restore_scenario(h, 'supervision_scenario', _build_supervision_scenario)
+    assert not validation['valid']
     assert any(f['code'] == 'SUPERVISION_GAP' and f['severity'] == 'error'
-               for f in finding_observations(result['validation']))
+               for f in finding_observations(validation))
     assert h.lifecycle(workspace, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
-    data = h.snapshot(workspace)
     data['people'] = {person: data['people'][person]}
     generated = generate(data, 5)
     assert generated['status'] == ('requirements_conflict' if generate is cp_sat_generate else 'candidate_with_gaps')
 
 
-def test_default_false_keeps_existing_validation_and_solver_choices(h, generate):
+def _build_default_false_scenario(h):
     h.policy({'kind': 'allocation_overtime'}, severity='advisory')
-    workspace = h.shift(h.workspace(), people=[])['workspace']
-    explicit = h.snapshot(workspace)
+    workspace = fast_shift(h, fast_workspace(h), people=[])['workspace']
+    return h.snapshot(workspace)
+
+
+def test_default_false_keeps_existing_validation_and_solver_choices(h, generate):
+    explicit = restore_scenario(h, 'default_false_scenario', _build_default_false_scenario)
     for duty_type in [*explicit['types'].values(), *(s['type_snapshot'] for s in explicit['shifts'])]:
         duty_type['definition'].update(extra_cover=False, extra_cover_unfilled='open')
     legacy = copy.deepcopy(explicit)
@@ -589,7 +696,7 @@ def test_default_false_keeps_existing_validation_and_solver_choices(h, generate)
 
 def test_job_history_preserves_optional_extra_cover_counts_and_complete_outcome(h):
     duty_type = extra_type(h)
-    workspace = h.shift(h.workspace(), typ=duty_type['id'], people=[])['workspace']
+    workspace = fast_shift(h, fast_workspace(h), typ=duty_type['id'], people=[])['workspace']
     source = h.snapshot(workspace)
     result = {
         'status': 'candidate_feasible',
@@ -626,14 +733,20 @@ def test_empty_extra_cover_lead_floor_follows_unfilled_choice_postgres(pg, unfil
 LATE_DAY = '2026-10-05'
 
 
-def _late_extra_cover_draft(h, duty_type=None, offer=None):
+def _build_late_extra_cover_draft(h, duty_type=None, offer=None):
     """One open extra-cover duty that only an overtime volunteer can fill."""
     duty_type = duty_type or extra_type(h)
     person = h.seed['people'][0]
     h.policy({'kind': 'allocation_overtime', **(offer or {})}, {'person_id': person}, severity='advisory')
-    draft = h.shift(h.workspace('Synthetic late extra-cover limit'), typ=duty_type['id'], people=[],
-                    start=f'{LATE_DAY}T08:00:00+02:00', end=f'{LATE_DAY}T12:00:00+02:00')['workspace']
+    draft = fast_shift(h, fast_workspace(h, 'Synthetic late extra-cover limit'), typ=duty_type['id'], people=[],
+                       start=f'{LATE_DAY}T08:00:00+02:00', end=f'{LATE_DAY}T12:00:00+02:00')['workspace']
     return draft, person
+
+
+def _late_extra_cover_draft(h, duty_type=None, offer=None):
+    if duty_type is None and offer is None:
+        return restore_scenario(h, 'late_extra_cover_draft', _build_late_extra_cover_draft)
+    return _build_late_extra_cover_draft(h, duty_type=duty_type, offer=offer)
 
 
 def _stored_baseline(h, draft):
@@ -761,12 +874,16 @@ def _end_credential(h, person, credential):
     h.command('credentialer', kind, {'ends_on': '2026-10-04', **reason}, target, revision)
 
 
+def _build_live_credential_end(h):
+    duty_type = extra_type(h, requirements=[{'minimum': 1, 'maximum': 1, 'capabilities': [
+        {'capability_id': h.seed['capability'], 'minimum': 1}]}])
+    return _build_late_extra_cover_draft(h, duty_type)
+
+
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 @pytest.mark.parametrize('credential', ['eligibility', 'grant'])
 def test_live_credential_end_closes_extra_cover_overtime(h, credential):
-    duty_type = extra_type(h, requirements=[{'minimum': 1, 'maximum': 1, 'capabilities': [
-        {'capability_id': h.seed['capability'], 'minimum': 1}]}])
-    draft, person = _late_extra_cover_draft(h, duty_type)
+    draft, person = restore_scenario(h, 'live_credential_end', _build_live_credential_end)
     captured = _stored_baseline(h, draft)
     _assert_volunteer_fills(h, draft, person)
     _end_credential(h, person, credential)

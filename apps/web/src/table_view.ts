@@ -1,4 +1,4 @@
-import {ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,closeOrphanPopover,multiPick,menuItem,menu,menuSource,opens,armed,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,unavailableNote,departmentToday,plural,alive,whenPageMounts,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
+import {ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,closeOrphanPopover,multiPick,menuItem,menu,menuSource,opens,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,unavailableNote,departmentToday,plural,alive,whenPageMounts,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
 import {dateInput,dateValue,setDateValue,showDay} from './date_picker.js';
 import {treeMatches,conditionBuilder,conditionsText,negativeOp,type BuilderOptions,exclusiveLastDay,shownLastDay,lineMatches,relativeLines,relativeSummary,resolveOperands,resolvedNow,resolvable,resolveFailure,retryResolve,operandText,type ConditionField,type ResolveScope,type ValueKind} from './conditions.js';
 import type {Condition,Conditions,TableViewDefaults} from './generated.js';
@@ -607,11 +607,13 @@ export function optionMenu(label:string,options:ToolOption[],value:string,pick:(
 function sortList(panel:HTMLElement,o:{options:ToolOption[];value:()=>SortValue;set:(v:SortValue)=>void;then:{value:()=>SortKey[];set:(k:SortKey[])=>void}},sync:()=>void){
   const keys=():SortKey[]=>{const v=o.value();return v?[v,...o.then.value()]:[];};
   const put=(next:SortKey[],focus?:{row:number;what:string})=>{o.then.set(next);sync();draw();
-    if(focus)(list.children[Math.min(focus.row,list.children.length-1)]?.querySelector<HTMLElement>(focus.what)||adder)?.focus();};
+    if(focus)((list.children.length&&focus.what?list.children[Math.min(focus.row,list.children.length-1)]?.querySelector<HTMLElement>(focus.what):null)
+      ||(!root.hidden&&!adder.hidden?adder:null)
+      ||start.querySelector<HTMLElement>('[role=menuitemradio],button,select'))?.focus();};
   const list=el('div',{class:'cond-list dt-sort-list',role:'list','aria-label':'Sorts'});
   const adder=el('button',{type:'button',class:'link-button cond-add'},'+ Add sort') as HTMLButtonElement;
   adder.addEventListener('click',()=>{const k=keys(),free=o.options.find(x=>!k.some(y=>y[0]===x.key));if(free)put([...k,[free.key,'asc']],{row:k.length,what:'select'});});
-  const wipe=armed(button('Delete sort',()=>put([],{row:0,what:''}),'',{class:'link-button cond-delete'}),'Delete every sort?');
+  const wipe=button('Delete sort',()=>put([],{row:0,what:''}),'',{class:'link-button cond-delete'});
   function draw(){
     const k=keys();
     list.replaceChildren(...k.map(([key,dir],i)=>{
@@ -647,7 +649,9 @@ function groupList(panel:HTMLElement,g:GroupSpec,sync:()=>void){
     const order=keys.filter(k=>dirs[k]==='desc').map(k=>[k,'desc'] as SortKey);
     if(g.levels)g.levels(keys,order);else{g.set(keys[0]||'');g.then?.set(keys[1]||'');g.order?.set(order);}
     sync();draw();
-    if(focus)(list.children[Math.min(focus.row,list.children.length-1)]?.querySelector<HTMLElement>(focus.what)||adder)?.focus();};
+    if(focus)((list.children.length&&focus.what?list.children[Math.min(focus.row,list.children.length-1)]?.querySelector<HTMLElement>(focus.what):null)
+      ||(!root.hidden&&!adder.hidden?adder:null)
+      ||start.querySelector<HTMLElement>('[role=menuitemradio],button,select'))?.focus();};
   const dirsNow=()=>Object.fromEntries(levels().map(k=>[k,dir(k)])) as Record<string,'asc'|'desc'>;
   const list=el('div',{class:'cond-list dt-sort-list dt-group-list',role:'list','aria-label':'Groups'});
   const adder=el('button',{type:'button',class:'link-button cond-add'},'+ Add subgroup') as HTMLButtonElement;

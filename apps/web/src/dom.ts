@@ -3301,6 +3301,42 @@ export function tabs(label:string,items:[string,Child,()=>Node][],initial='',onS
   return el('div',{class:'page-tabs-wrap'},list,body);
 }
 
+/** Target id for the Configuration/Programmes section content pane reached by its skip link (WCAG 2.2 SC 2.4.1). */
+export const SECTION_CONTENT_ID='config-section-content';
+
+/** Build an in-page skip link (visually hidden until focused) pointing to a landmark or section target (`#id`). */
+export function skipLink(targetId:string,label:string):HTMLAnchorElement{
+  return el('a',{class:'skip-link',href:`#${targetId}`},label) as HTMLAnchorElement;
+}
+
+/** Focus the target element of an in-page skip link without altering the route hash (WCAG 2.2 SC 2.4.1, N-02). */
+export function focusSkipTarget(link:Element|null,scope:ParentNode=document):HTMLElement|null{
+  const href=link?.getAttribute('href')||'';
+  if(!href.startsWith('#')||href.length<2)return null;
+  const id=href.slice(1);
+  const target=typeof (scope as Document).getElementById==='function'
+    ?(scope as Document).getElementById(id)
+    :scope.querySelector<HTMLElement>(`[id="${id.replace(/["\\]/g,'\\$&')}"]`);
+  if(!target)return null;
+  target.focus();
+  return target;
+}
+
+/** Configuration/Programmes two-column shell with a visually-hidden-until-focused skip link before the section menu
+ *  so keyboard users jump past all section items straight into the active section pane (WCAG 2.2 SC 2.4.1 & 2.4.3). */
+export function configSectionLayout(options:{
+  navLabel:string;
+  navItems:Child[];
+  sectionKind:string;
+  sectionLabel:string;
+}):{skip:HTMLAnchorElement;layout:HTMLElement;nav:HTMLElement;pane:HTMLElement}{
+  const skip=skipLink(SECTION_CONTENT_ID,`Skip to ${options.sectionLabel}`);
+  const nav=el('nav',{class:'tabs config-nav','aria-label':options.navLabel},...options.navItems);
+  const pane=el('div',{class:'config-pane',id:SECTION_CONTENT_ID,'data-kind':options.sectionKind,tabindex:-1});
+  const layout=el('div',{class:'config-layout'},nav,pane);
+  return {skip,layout,nav,pane};
+}
+
 // A file the client built, saved under a name every file system accepts.
 export const fileName=(name:string)=>name.replace(/[\\/:*?"<>|]+/g,'-');
 export function download(blob:Blob,name:string){

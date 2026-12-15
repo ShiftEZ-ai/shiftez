@@ -158,7 +158,7 @@ domHelpers.setWeekStart(1, 'UTC');
 
 const {{
   el, button, sectionHead, showDialog, note, formDialog, field, select, area,
-  notify, formatDate, formatTime, dateUnits, statusBadge, plural, withIcon,
+  notify, formatDate, formatTime, dateUnits, statusBadge, viewOnlyBadge, plural, withIcon,
   departmentToday, CAPABILITY, roleForCapability, roleLabel,
 }} = domHelpers;
 const {{lastDayIncluded, dateRange, dateValue, lastIncludedDate}} = datePicker;

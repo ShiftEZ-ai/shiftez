@@ -4931,8 +4931,8 @@ span.rc-strength{cursor:default}
 .rc-says-text{margin:0;overflow-wrap:anywhere}
 .rc-lp-count{text-transform:none;letter-spacing:0}
 .rc-lp-none{margin:0}
-.rc-reach-link{display:inline;padding:0 var(--space-px);border:0;border-radius:var(--radius-xs);background:transparent;font:inherit;color:var(--accent-text);text-decoration:underline dotted;text-underline-offset:3px;cursor:pointer;text-transform:none;letter-spacing:0}
-.rc-reach-link:hover,.rc-reach-link.is-open,.rc-reach-link[aria-expanded=true]{background:var(--accent-soft)}
+.rc-reach-link,.rc-line-link{display:inline;padding:0 var(--space-px);border:0;border-radius:var(--radius-xs);background:transparent;font:inherit;color:var(--accent-text);text-decoration:underline dotted;text-underline-offset:3px;cursor:pointer;text-transform:none;letter-spacing:0}
+.rc-reach-link:hover,.rc-reach-link.is-open,.rc-reach-link[aria-expanded=true],.rc-line-link:hover{background:var(--accent-soft)}
 .rc-load{flex:0 1 auto;min-width:0;display:inline-flex;align-items:center;gap:var(--space-1-5);font-family:var(--mono);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:400;line-height:normal;font-variant-numeric:tabular-nums}
 .rc-load-bar{flex:none;width:46px;height:5px;border-radius:calc(var(--radius-md) + var(--radius-2xs) / 2);background:var(--line);overflow:hidden}
 .rc-load-fill{display:block;width:var(--fill,0%);height:100%;background:var(--accent)}
@@ -6399,6 +6399,15 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .rc-says.is-warn{background:var(--warn-soft);border-color:var(--warn-line)}
 .rc-says.is-warn .rc-relation{border-top-color:var(--warn-line);color:var(--warn-text)}
 .rc-says.is-warn .rc-relation>.icon{color:var(--warn)}
+/* Compact gives-way note under "This line says": one short sentence with line links, full details on demand. */
+.rc-gives-way{margin:var(--space-2) 0 0;padding-top:var(--space-2);border-top:1px solid color-mix(in srgb,var(--accent) 22%,transparent);font-size:var(--text-sm);line-height:1.45;color:var(--ink-2)}
+.rc-gives-way[hidden]{display:none}
+.rc-gives-way-summary{margin:0;overflow-wrap:anywhere}
+.rc-gives-way-details{margin-top:var(--space-1)}
+.rc-gives-way-details>summary{padding:var(--space-0-5) 0;font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
+.rc-gives-way-details>.rc-prop-gives{margin-top:var(--space-1)}
+.rc-gives-way-meta{margin:var(--space-1) 0 0;font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
+.rc-says.is-warn .rc-gives-way{border-top-color:var(--warn-line)}
 /* B3–B5 effect lines: one row per overlapping draft, its outcome as a toned badge or elapsed "Checking · 0:14". */
 .rc-effect>li{justify-content:space-between;font-size:var(--text-sm);padding:var(--space-1) 0;gap:var(--space-2)}
 .rc-effect>li:has(details[open]){align-items:flex-start}
@@ -6736,8 +6745,8 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .wk-day:has(>.dt-resize):has(>.wk-more){padding-right:var(--target-min)}
 .wk-day:has(>.dt-resize)>.wk-more{position:static;align-self:flex-end;flex:none}
 .cond-choice .segmented button{position:relative}  /* .fb-area-remove and .fb-area-handle are absolute already */
-.rc-reach-link{position:relative}  /* "line 3", "1 person": a link inside a sentence keeps its text size */
-:is(.cond-choice .segmented button,.fb-area-remove,.fb-area-handle,.rc-reach-link)::before{content:'';position:absolute;inset:min(0px,calc(50% - var(--target-min)/2))}
+.rc-reach-link,.rc-line-link{position:relative}  /* "line 3", "1 person": a link inside a sentence keeps its text size */
+:is(.cond-choice .segmented button,.fb-area-remove,.fb-area-handle,.rc-reach-link,.rc-line-link)::before{content:'';position:absolute;inset:min(0px,calc(50% - var(--target-min)/2))}
 /* A switch (34 × 20) reaches 24 px tall through ::before; ::after is its knob. */
 input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(--target-min)/2))}
 /* Touch targets on a phone (WCAG 2.2 SC 2.5.5): every shared control is at least

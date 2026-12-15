@@ -1130,6 +1130,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         // on the drafts its dates overlap, from the server's check of the lines as edited (the same request reach makes).
         const saysBox=el('div',{class:'rc-says',role:'status','aria-live':'polite'},el('span',{class:'rc-says-label'},'This line says'),says);
         const relation=el('p',{class:'rc-relation'});relation.hidden=true;saysBox.append(relation);
+        let givesWay:HTMLElement=el('div',{class:'rc-gives-way',hidden:true}),givesWayKey='';saysBox.append(givesWay);
         const effectList=el('ul',{class:'rc-lp-list rc-effect'});
         const effectBox=el('div',{class:'rc-effect-box'}),effectSec=section(el('span',{},'Effect',effectHelp(w)),effectBox);  // in the panel once the check has an effect or fails
         const withW=()=>fresh?[...draft.lines,w]:draft.lines.map(l=>l.id===w.id?w:l);
@@ -1184,10 +1185,11 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
                 for(const [k,x] of Object.entries(canon.numbers||{}))if(w.numbers?.[k]&&!w.numbers[k].level&&x?.level)w.numbers[k]={...w.numbers[k],level:x.level};}
               checkedLine={key:JSON.stringify(w),applied:c.applied_strengths?.[w.id],messages:[...c.issues.filter(x=>lineOfIssue(x)===withW().findIndex(l=>l.id===w.id)).map(x=>String(x.message)),
                 ...c.duplicates.filter(x=>x.line_ids.includes(w.id)).map(x=>checkWords(e,withW,names).same(x)),
-                ...c.overlaps.filter(x=>x.line_id===w.id||x.winner_ids.includes(w.id)).map(x=>checkWords(e,withW,names).over(x)),
                 ...c.warnings.filter(x=>x.line_id===w.id||x.kind==='both'&&x.other_id===w.id).map(x=>checkWords(e,withW,names).warn(x))]};
+              const rel=relationOf(c,w.id);
               refreshStrengths();paint();
-              paintRelation(relationOf(c,w.id));
+              paintRelation(rel);
+              paintGivesWay(c.overlaps||[],rel);
               await fetchEffect();
             }).catch(err=>{if(!sessionChanged(err))throw err;});},again?3000:300);};  // a running effect is asked again until it is known
         /** D16: the adjustment's effect on this rota (nothing saved), once it has a number; the justification typed so far
@@ -1210,6 +1212,17 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
                 drawNumbers();follow();relate();return;}
               for(const [key,level] of Object.entries(r.default_severity||{}))if(w.numbers[key])w.numbers[key]={...w.numbers[key],level:level as RuleLine['numbers'][string]['level']};
               drawNumbers();follow();}:undefined) as (Node|string)[]));
+        }
+        function paintGivesWay(overlaps:Row[],rel:Relation|null){
+          const currentLines=withW();
+          const shownRel=rel?.overrides&&draft.lines.some(l=>l.id===rel.line_id)?rel:null;
+          const key=JSON.stringify([w.id,overlaps,shownRel?.line_id??null,currentLines]);
+          if(key===givesWayKey)return;
+          givesWayKey=key;
+          const built=lineGivesWay(e,()=>currentLines,names,w.id,overlaps,
+            targetId=>s.openLine?s.openLine(targetId):o.navigate(`rules/${e.id}/${targetId}`),shownRel);
+          if(built){givesWay.replaceWith(built);givesWay=built;}
+          else{givesWay.hidden=true;givesWay.replaceChildren();}
         }
         const counting=canCheck?()=>checkLines(e,{on:true,lines:fresh?[...draft.lines,w]:draft.lines.map(l=>l.id===w.id?w:l),settings:draft.settings,day:s.day})
           .then(r=>(r.counting_attention||[]).find(x=>x.line_id===w.id)||null):undefined;
@@ -1565,13 +1578,90 @@ export function checkWords(e:RuleCatalogueEntry,lines:()=>RuleLine[],names:Namer
   // A line in brief, as the relation row says the broader one (who and number, no strength); in full where two read alike.
   const brief=(l:RuleLine)=>`${treeText(l.who,names,'Everyone',4)} ${numberParts(l,undefined,appliesWord(e)).map(x=>x.text).join('')}`.trim();
   const short=(id:string)=>{const all=lines(),l=all.find(x=>x.id===id);if(!l)return 'A line';const b=brief(l);return all.some(x=>x!==l&&brief(x)===b)?said(id):b;};
-  return {same:(d:Row)=>`${said(d.line_ids[0])} is there twice: what it counts, who, where, days and dates overlap`,
+  return {said,short,same:(d:Row)=>`${said(d.line_ids[0])} is there twice: what it counts, who, where, days and dates overlap`,
     over:(x:Row)=>`${said(x.line_id)} gives way to ${(x.winner_ids as string[]).map(said).join(' and ')}${(x.numbers as string[]|undefined)?.length?` on its ${(x.numbers as string[]).join(' and ')}`:''} for ${plural(x.people,'person','people')} today`,
     /** "Everyone ≤ 5 gives way to Senior grade ≤ 6 for 11 people": an overlap in one short line, as information. */
     gives:(x:Row)=>`${short(x.line_id)} gives way to ${(x.winner_ids as string[]).map(short).join(' and ')} for ${plural(x.people,'person','people')}`,
     warn:(w:Row)=>w.kind==='pool_shortfall'?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} today: neither is more specific, so each of their numbers holds`
       :w.kind==='inherits'?`${said(w.line_id)} inherits ${Object.entries(w.inherited as Record<string,number>).map(([k,v])=>`${k} ${v}`).join(' and ')} from ${said(w.other_id)}, which contradicts its own numbers: give it None`
       :`${said(w.line_id)} is narrower but weaker than ${said(w.other_id)}: safety lines all apply, so the broader one still binds`};
+}
+const LINE_GIVES_INLINE_MAX=2;
+/** Compact "gives way" note for the line panel, sharing `checkWords().short` and `.rc-prop-gives` with the review notice:
+ *  one short sentence naming related lines as concise links (capped inline, with "+ N more" count), and full line details
+ *  plus the full list behind an on-demand Details disclosure. */
+export function lineGivesWay(
+  e:RuleCatalogueEntry,
+  lines:()=>RuleLine[],
+  names:Namer,
+  lineId:string,
+  overlaps:Row[],
+  openLine?:(id:string)=>void,
+  relation?:Relation|null,
+):HTMLElement|null{
+  const relevant=overlaps.filter(x=>{
+    if(x.line_id===lineId)return true;
+    if(!(x.winner_ids as string[]|undefined)?.includes(lineId))return false;
+    return !(relation?.overrides&&x.line_id===relation.line_id);
+  });
+  if(!relevant.length)return null;
+  const words=checkWords(e,lines,names),all=lines();
+  const link=(id:string):Child=>{
+    const label=words.short(id);
+    if(!openLine||id===lineId||!all.some(l=>l.id===id))return label;
+    const b=el('button',{type:'button',class:'rc-line-link','data-line-id':id},label);
+    b.addEventListener('click',()=>openLine(id));
+    return b;
+  };
+  const joinLinks=(ids:string[]):Child[]=>{
+    const shown=ids.slice(0,LINE_GIVES_INLINE_MAX),rest=ids.length-shown.length;
+    const out:Child[]=[];
+    shown.forEach((id,i)=>{
+      if(i>0)out.push(rest===0&&i===shown.length-1?' and ':', ');
+      out.push(link(id));
+    });
+    if(rest>0)out.push(` and ${plural(rest,'more line')}`);
+    return out;
+  };
+  const mine=relevant.filter(x=>x.line_id===lineId);
+  const others=relevant.filter(x=>x.line_id!==lineId);
+  const sentences:Child[]=[];
+  if(mine.length){
+    const winnerIds=[...new Set(mine.flatMap(x=>(x.winner_ids as string[])||[]))];
+    const people=mine.length===1&&typeof mine[0].people==='number'?mine[0].people:null;
+    sentences.push('Gives way to ',...joinLinks(winnerIds),people!=null?` for ${plural(people,'person','people')}`:'','.');
+  }
+  if(others.length){
+    if(sentences.length)sentences.push(' ');
+    const broaderIds=[...new Set(others.map(x=>String(x.line_id)))];
+    const sole=others.length===1&&((others[0].winner_ids as string[])||[]).length===1&&typeof others[0].people==='number'?others[0].people:null;
+    sentences.push(...joinLinks(broaderIds),broaderIds.length===1?' gives way to this line':' give way to this line',sole!=null?` for ${plural(sole,'person','people')}`:'','.');
+  }
+  const fullOf=(id:string)=>{const l=all.find(x=>x.id===id);return l?lineWords(e,l,names):'';};
+  const detailsBody:Child[]=[];
+  for(const x of mine){
+    const nums=(x.numbers as string[]|undefined)?.length?` on its ${(x.numbers as string[]).join(' and ')}`:'';
+    const forWho=typeof x.people==='number'?` for ${plural(x.people,'person','people')} today`:'';
+    if(nums||forWho)detailsBody.push(el('p',{class:'muted rc-gives-way-meta'},`This line gives way${nums}${forWho}.`));
+    const items=((x.winner_ids as string[])||[]).map(wid=>{
+      const full=fullOf(wid),shortLabel=words.short(wid);
+      return el('li',{},link(wid),full&&shortLabel!==`“${full}”`?el('span',{class:'muted'},` — ${full}`):'');
+    });
+    if(items.length)detailsBody.push(el('ul',{class:'rc-prop-gives'},...capped(items,['line','lines'])));
+  }
+  if(others.length){
+    const items=others.map(x=>{
+      const bid=String(x.line_id),full=fullOf(bid),shortLabel=words.short(bid);
+      const nums=(x.numbers as string[]|undefined)?.length?` on its ${(x.numbers as string[]).join(' and ')}`:'';
+      const winners=(x.winner_ids as string[])||[];
+      const forWho=typeof x.people==='number'?(winners.length===1?` for ${plural(x.people,'person','people')} today`:` (${plural(x.people,'person','people')} today across ${plural(winners.length,'specific line')})`):'';
+      return el('li',{},link(bid),...(full&&shortLabel!==`“${full}”`?[el('span',{class:'muted'},` — ${full}`),' · ']:[' ']),`gives way to this line${nums}${forWho}.`);
+    });
+    detailsBody.push(el('ul',{class:'rc-prop-gives'},...capped(items,['line','lines'])));
+  }
+  return el('div',{class:'rc-gives-way'},
+    el('p',{class:'rc-gives-way-summary'},...sentences),
+    el('details',{class:'rc-gives-way-details'},el('summary',{},'Details'),...detailsBody));
 }
 /** The check's warnings by kind, as a line's issue title. */
 const WARNING_TITLES:Record<string,string>={both:'Both apply',weaker:'Narrower but weaker',inherits:'Inherits a conflict',pool_shortfall:'Rule cannot be met'};

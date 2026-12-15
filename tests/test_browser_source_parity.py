@@ -665,8 +665,8 @@ def test_a_stored_series_with_the_retired_close_switch_says_so_read_only_and_kee
         # series with a clash does; the retired switch adds no other step.
         tick = form.get_by_text(re.compile('Tick “Save with these double bookings”'))
         expect(tick).to_be_visible()
-        # The impact check the change reason started may settle after the refusal: the refusal stays said until answered.
-        expect(form.locator('.configuration-impact')).to_have_attribute('data-impact-state', 'clean', timeout=20000)
+        # The refusal stays visible without requesting a preview.
+        expect(form.locator('.configuration-impact')).to_have_attribute('data-impact-state', 'idle')
         expect(tick).to_be_visible()
         form.get_by_role('checkbox', name='Save with these double bookings').check()
         form.get_by_role('button', name=re.compile('^Save')).click()

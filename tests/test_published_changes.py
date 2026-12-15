@@ -843,11 +843,12 @@ def test_narrowing_legacy_rule_checks_every_context_without_changing_publication
     payload = {'reason': 'Narrow the legacy weekday requirement; accept unresolved fixed-duty candidate comparisons',
                'check_job_ids': [], 'acknowledge_unresolved': True}
     for workspace in (draft, pending):
-        denied = h.command('approver', 'policy.activate', payload, proposal['id'], proposal['revision'], status=409)
-        assert denied['error']['code'] == 'RULE_CHECK_REQUIRED'
         job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',
             'rule_changes': [{'policy_id': proposal['id'], 'expected_revision': proposal['revision']}]},
             revision=workspace['revision'])['job']
+        denied = h.command('approver', 'policy.activate', {**payload,
+            'check_job_ids': [*payload['check_job_ids'], job['id']]}, proposal['id'], proposal['revision'], status=409)
+        assert denied['error']['code'] == 'RULE_CHECK_REQUIRED'
         assert process_one(h.app.state.engine)
         checked = h.get('approver', '/api/jobs/' + job['id'])['job']
         assert checked['status'] == 'succeeded'

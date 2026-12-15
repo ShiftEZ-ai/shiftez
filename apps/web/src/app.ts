@@ -7397,7 +7397,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
       let result:Impacts|undefined;
       const save=configurationImpact(form,()=>({kind:kind==='memberships'?'membership.end':kind==='eligibilities'?'eligibility.end':'grant.revoke',
         payload:{ends_on:dateValue(day.input)?addDays(dateValue(day.input),1):null,reason:reason.input.value.trim()},target_id:r.id,expected_revision:r.revision}),
-        undefined,undefined,reply=>{result=reply;});
+        {cover:true,onSaved:reply=>{result=reply;}});
       // Said before the refresh is awaited: a slow read must not let the shared fallback claim this save's Undo (dom.ts notify).
       return async()=>{await save();
         impactNotice(`${named(r[key])} ${kind==='grants'?'revoked':'ends '+formatDate(dateValue(day.input))}.`,result);await refresh();};},verb),
@@ -7425,7 +7425,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
         ...(dateValue(first.input)!==r.starts_on?{starts_on:dateValue(first.input)}:{}),
         ...((dateValue(last.input)||null)!==(r.ends_on||null)?{ends_on:dateValue(last.input)||null}:{}),reason:reason.input.value.trim()}});
       const save=configurationImpact(form,change,
-        undefined,undefined,reply=>{result=reply;});
+        {cover:true,onSaved:reply=>{result=reply;}});
       // Shortening asks again unless the current clinic preview found no published cover loss.
       let clearPreview='';
       form.addEventListener('impact-calculated',event=>{

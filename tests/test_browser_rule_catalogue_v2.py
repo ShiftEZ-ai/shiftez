@@ -1511,8 +1511,8 @@ def test_person_fact_review_checks_the_exact_fact_against_affected_rotas(browser
         panel.get_by_role('button', name=re.compile('^Approve')).click()
         dialog = page.get_by_role('dialog', name=re.compile('^Review'))
         expect(dialog.get_by_text('Not checked', exact=True)).to_be_visible()
-        expect(dialog.locator('.rule-gate')).to_contain_text('needs a fresh check')
-        expect(dialog.get_by_role('button', name='Approve', exact=True)).to_be_disabled()
+        expect(dialog.get_by_role('button', name='Approve', exact=True)).to_be_enabled()
+        assert not h.get('approver', f"/api/jobs?workspace_id={w['id']}")['jobs']
         assert h.get('auditor', f"/api/people/{fact['person_id']}/scheduling-facts")['active'] == []
         dialog.get_by_role('button', name='Check all affected rotas', exact=True).click()
         expect(dialog.get_by_text('Waiting to check', exact=True)).to_be_visible()
@@ -1522,6 +1522,7 @@ def test_person_fact_review_checks_the_exact_fact_against_affected_rotas(browser
         [job] = h.get('approver', f"/api/jobs?workspace_id={w['id']}")['jobs']
         checked = h.get('approver', '/api/jobs/' + job['id'])['job']
         assert checked['result']['bindings'][0]['fact_id'] == fact['id']
+        dialog.get_by_label('Use completed checks for approval', exact=True).check()
         reason(page, 'Independent checked approval', 'Approve')
         expect(dialog).to_have_count(0)
         assert [f['id'] for f in h.get('auditor', f"/api/people/{fact['person_id']}/scheduling-facts")['active']] == [fact['id']]

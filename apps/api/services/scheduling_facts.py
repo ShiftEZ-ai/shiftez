@@ -305,7 +305,7 @@ def _require_independent_protection(db, actor, proposal, before, after):
             record(before), record(after) if after is not None else None))
 
 
-def command(db, actor, command, require_checks=False):
+def command(db, actor, command):
     kinds, action = _family(command)
     if action == "propose":
         return propose(db, actor, command)
@@ -341,7 +341,7 @@ def command(db, actor, command, require_checks=False):
         _references(db, actor, s.SchedulingFactInput.model_validate({**{k: v for k, v in row.data.items() if k in s.SchedulingFactInput.model_fields}, "kind": row.kind,
             "person_id": row.person_id, "calendar_entry_id": row.calendar_entry_id, "on": row.on, "reason": row.reason}),
             exception_allowed=bool(row.data.get('exception_allowed')))
-        if require_checks:
+        if value.check_job_ids or (db.info.get("bulk") or {}).get("approval_context"):
             from .policies import require_context_receipts
             source = record(row)
             candidate = {**source, "status": "active"}

@@ -116,10 +116,8 @@ def test_a_new_line_picked_from_the_rules_list_opens_in_its_editor(browser, live
         context.close()
 
 
-def test_a_self_activation_offers_check_and_stop_and_decides_once_stopped(browser, live_server, h):
-    """SW3-B-19: the self-activation panel says Self-approved before deciding, offers Check again and Stop for a check that
-    never finishes (no worker runs here), and once stopped allows "Approve without a complete check" with a reason, as
-    the server requires (no decision while a check runs)."""
+def test_self_activation_keeps_its_reason_requirement_during_optional_checks(browser, live_server, h):
+    """Self-approval always needs a reason, including during a check and after Stop."""
     from .test_browser_dev_findings import solo
     from .test_browser_rule_catalogue import flag, line
     flag(h)
@@ -136,6 +134,7 @@ def test_a_self_activation_offers_check_and_stop_and_decides_once_stopped(browse
         expect(effect.get_by_text(workspace['name'], exact=True)).to_be_visible()
         expect(review.get_by_text('Self-approved', exact=True)).to_be_visible()
         approve = review.get_by_role('button', name='Approve and activate', exact=True)
+        review.get_by_role('button', name='Check', exact=True).click()
         expect(effect).to_contain_text('Waiting to check · ')
         expect(approve).to_be_disabled()
         # maintenance: a review read that fails is said and polling goes on (it used to stop while the timer kept counting).
@@ -146,13 +145,13 @@ def test_a_self_activation_offers_check_and_stop_and_decides_once_stopped(browse
         review.get_by_role('button', name='Stop', exact=True).click()
         expect(effect).to_contain_text('Check stopped')
         expect(review.get_by_role('button', name='Check again', exact=True)).to_be_visible()
-        review.get_by_label('Approve without a complete check of these drafts', exact=True).check()
+        expect(review.get_by_label('Use completed checks for approval', exact=True)).not_to_be_visible()
         review.get_by_label('Reason', exact=True).fill('Worker is down; the line only lowers a cap')
         expect(approve).to_be_enabled()
-        # Check again starts a fresh check: the decision waits for it again.
+        # A new check keeps the reason and leaves approval available.
         review.get_by_role('button', name='Check again', exact=True).click()
         expect(effect).to_contain_text('Waiting to check · ')
-        expect(approve).to_be_disabled()
+        expect(approve).to_be_enabled()
     finally:
         context.close()
 
@@ -177,6 +176,7 @@ def test_check_again_stays_waiting_and_polling_when_an_older_review_read_arrives
         effect = review.locator('.rc-effect')
         approve = review.get_by_role('button', name='Approve and activate', exact=True)
         expect(effect.get_by_text(workspace['name'], exact=True)).to_be_visible()
+        review.get_by_role('button', name='Check', exact=True).click()
         expect(effect).to_contain_text('Waiting to check · ')
         expect(approve).to_be_disabled()
         stop_btn = review.get_by_role('button', name='Stop', exact=True)

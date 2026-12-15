@@ -25,10 +25,12 @@ def test_duty_staffing_proposal_and_independent_review(browser, live_server, h, 
         form.get_by_label('Name', exact=True).fill(proposed_name)
         form.get_by_label('Minimum staff', exact=True).fill('1')
         form.get_by_label('Change reason', exact=True).fill(reason)
+        form.get_by_role('button', name='Preview impact', exact=True).click()
         expect(form.get_by_text('This change reduces a staffing limit.', exact=False)).to_be_visible(timeout=20000)
         with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'
-                                  and r.request.post_data_json['kind'] == 'rule.propose') as saved:
+                                  and r.request.post_data_json['kind'] == 'catalogue.update') as saved:
             form.get_by_role('button', name='Save version', exact=True).click()
+        assert 'expected_fingerprint' not in saved.value.request.post_data_json
         assert saved.value.json()['staffing_proposal']['source_revision'] == duty['revision']
         expect(form).not_to_be_visible()
         assert current(h, duty)['definition']['requirements'][0]['minimum'] == 2

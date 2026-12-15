@@ -6,8 +6,10 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import (PAGE_LOAD_MS, browser, holding, live_server, navigate,  # noqa: F401
-                           planner_tool, sign_in, wait_held)
+from .browser_seed import authenticated, seeded
+from .conftest import TEST_PASSWORD
+from .test_browser import (PAGE_LOAD_MS, browser, expect_loaded, holding, live_server, navigate,  # noqa: F401
+                           new_context, open_app, planner_tool, sign_in, wait_held)
 from .test_browser_planner import needing_type
 
 pytestmark = pytest.mark.browser
@@ -15,8 +17,8 @@ CHIP = '#schedule-view button.pchip[data-assignment]'
 TARGETS = 'Workload targets for this rota'
 
 
-@pytest.fixture
-def window_rota(h):
+@seeded
+def build_window_rota(h):
     typ = needing_type(h, 'Window duty')
     w = h.workspace('Window actions', end='2026-10-18')
     w = h.shift(w, typ=typ)['workspace']
@@ -24,6 +26,11 @@ def window_rota(h):
                 people=[], typ=typ)['workspace']
     w = h.shift(w, start='2026-10-12T08:00:00+02:00', end='2026-10-12T12:00:00+02:00', typ=typ)['workspace']
     return h.lifecycle(w, 'validate')['workspace']
+
+
+@pytest.fixture
+def window_rota(h):
+    return build_window_rota(h)
 
 
 def record_reads(page, w):
@@ -57,18 +64,35 @@ def assert_window_reads(reads, w, start, end, compact=1):
 
 
 @contextmanager
-def opened_window(browser, live_server, w, layout='week', viewport=None):
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=viewport)
+def _open_route(browser, live_server, role, w, route, *, viewport=None, on_request=None):
+    context = new_context(browser, viewport)
     try:
+        cookies = getattr(getattr(browser, 'harness', None), 'browser_auth', {}).get(role, {})
+        if not authenticated(context, live_server, cookies):
+            reply = context.request.post(live_server + '/auth/login', data={'username': role, 'password': TEST_PASSWORD},
+                                         headers={'origin': live_server})
+            assert reply.ok, f'Sign-in failed (HTTP {reply.status})'
+        context.add_init_script("try{if(!localStorage.getItem('rota.prefs'))localStorage.setItem('rota.prefs',JSON.stringify({forms:'all'}))}catch(e){}")
         errors = []
-        page.on('pageerror', lambda error: errors.append(str(error)))
-        reads = record_reads(page, w)
-        navigate(page, f"schedule/{layout}/2026-10-04?edit={w['id']}")
-        expect(page.locator('#schedule-view:not([data-reading])')).to_be_visible(timeout=PAGE_LOAD_MS)
+        context.on('page', lambda p: p.on('pageerror', lambda error: errors.append(str(error))))
+        reads = record_reads(context, w)
+        if on_request is not None:
+            context.on('request', on_request)
+        page = open_app(context, live_server, route=route)
+        expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible(timeout=20000)
+        expect_loaded(page, route)
+        expect(page.locator('#main [role=alert]')).to_have_count(0)
         yield page, reads
         assert not errors, errors
     finally:
         context.close()
+
+
+@contextmanager
+def opened_window(browser, live_server, w, layout='week', viewport=None):
+    with _open_route(browser, live_server, 'coordinator', w, f"schedule/{layout}/2026-10-04?edit={w['id']}", viewport=viewport) as (page, reads):
+        expect(page.locator('#schedule-view:not([data-reading])')).to_be_visible(timeout=PAGE_LOAD_MS)
+        yield page, reads
 
 
 @pytest.mark.parametrize(('layout', 'start', 'end'), [
@@ -349,19 +373,15 @@ def test_a_stale_window_checks_itself_without_reading_the_whole_rota(browser, li
     h.policy({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'metric': 'duties',
               'comparison': 'target', 'amount': 2, 'prorate_department_days': True, 'reference_days': 28}, severity='advisory')
     w = h.refresh_draft_baseline(h.detail(window_rota)['workspace'])
-    context, page = sign_in(browser, live_server, 'coordinator')
-    try:
-        reads = record_reads(page, w)
-        checks = []
+    checks = []
 
-        def command_sent(request):
-            if request.method == 'POST' and urlsplit(request.url).path == '/api/commands':
-                body = request.post_data_json
-                if body['kind'] == 'workspace.validate' or body['kind'] == 'job.create' and body['payload'].get('kind') == 'validation':
-                    checks.append(body)
+    def command_sent(request):
+        if request.method == 'POST' and urlsplit(request.url).path == '/api/commands':
+            body = request.post_data_json
+            if body['kind'] == 'workspace.validate' or body['kind'] == 'job.create' and body['payload'].get('kind') == 'validation':
+                checks.append(body)
 
-        page.on('request', command_sent)
-        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
+    with _open_route(browser, live_server, 'coordinator', w, f"schedule/week/2026-10-04?edit={w['id']}", on_request=command_sent) as (page, reads):
         wait_held(page, checks)
         assert len(checks) == 1, checks
         assert checks[0]['payload']['automatic'] is True
@@ -369,8 +389,6 @@ def test_a_stale_window_checks_itself_without_reading_the_whole_rota(browser, li
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=PAGE_LOAD_MS)
         expect(page.locator('#schedule-view:not([data-reading])')).to_be_visible()
         assert whole_count(reads, w) == 0, reads
-    finally:
-        context.close()
 
 
 def test_undo_reads_the_window_again_without_a_whole_read(browser, live_server, h, window_rota):
@@ -392,26 +410,16 @@ def test_undo_reads_the_window_again_without_a_whole_read(browser, live_server, 
 
 def test_a_submitted_rota_reads_whole_at_once(browser, live_server, h):
     w = h.lifecycle(h.shift(h.workspace('Review window'))['workspace'], 'submit')['workspace']
-    context, page = sign_in(browser, live_server, 'approver')
-    try:
-        reads = record_reads(page, w)
-        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
+    with _open_route(browser, live_server, 'approver', w, f"schedule/week/2026-10-04?edit={w['id']}") as (page, reads):
         expect(page.get_by_role('button', name='Approve rota', exact=True)).to_be_visible()
         assert whole_count(reads, w) == 1, reads
-    finally:
-        context.close()
 
 
 def test_publish_reuses_the_approved_rota_read_at_open(browser, live_server, h):
     w = h.lifecycle(h.shift(h.workspace('Publish window'))['workspace'], 'submit')['workspace']
     w = h.lifecycle(w, 'approve', 'approver')['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator')
-    try:
-        reads = record_reads(page, w)
-        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
+    with _open_route(browser, live_server, 'coordinator', w, f"schedule/week/2026-10-04?edit={w['id']}") as (page, reads):
         assert whole_count(reads, w) == 1, reads
         page.get_by_role('button', name='Publish…', exact=True).click()
         expect(page.get_by_role('dialog', name=f"Publish {w['name']}", exact=True)).to_be_visible()
         assert whole_count(reads, w) == 1, reads
-    finally:
-        context.close()

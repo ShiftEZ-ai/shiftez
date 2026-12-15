@@ -1651,3 +1651,274 @@ console.log(JSON.stringify({ case1, case2, case3, case4, case5, windowScrollCall
     assert got['case4']['scrollTop'] == 0, got
     assert got['case5']['stable'] and got['case5']['inView'], got
     assert got['windowScrollCalls'] == 0, got
+
+
+def test_academic_calendar_missing_members_renders_and_gates_add_members_action(client_modules):
+    """Issue 586: uncovered academic calendar periods offer an inline Add members action beside the warning badge
+    on both Programmes > Academic calendar and the Schedule academic band, gated by programme membership permission."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    helpers = cut(source, r'\n(let pendingMembershipPreset = null;\n.*?async function academicBand\(days\) \{.*?\n\})\n')
+    cat_block = cut(source, r"\n\s*(if \(kind === 'programme_calendar_entries'\) \{.*?\n\s*\})\n\s*if \(kind === 'rotations'\)")
+    cat_editable = cut(source, r'\n(const catalogueEditable = \(kind\) => \{.*?\n\};\n)')
+    script = DOM_GLOBALS + f"""
+const ui=await import({json.dumps((client_modules / 'dom.js').as_uri())});
+const dates=await import({json.dumps((client_modules / 'date_picker.js').as_uri())});
+const logic=await import({json.dumps((client_modules / 'planner_logic.js').as_uri())});
+const bulkMod=await import({json.dumps((client_modules / 'bulk.js').as_uri())});
+const {{CAPABILITY,el,badge,button,plural,labelOf,hasAccess}}=ui;
+const {{lastIncludedDate}}=dates;
+const {{membershipCovers}}=logic;
+const {{editRoles}}=bulkMod;
+const formatDate=d=>d,zone=()=>'UTC',addDays=(d,n)=>{{const x=new Date(d+'T00:00:00Z');x.setUTCDate(x.getUTCDate()+n);return x.toISOString().slice(0,10);}};
+const departmentToday=()=>'2026-10-01';
+const paths={{programmes:{{roles:[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.PROGRAMME_LEAD]}}}};
+let me={{identity_id:'id-coord',person_id:'p-coord',roles:['coordinator'],organisation:{{input_revision:1}}}};
+const permits=(...keys)=>Boolean(me&&keys.some(k=>hasAccess(me.roles,k)));
+const may=()=>false;
+const programmes=[
+  {{id:'prog-a',name:'Residency programme A',owner_identity_id:'id-lead-a'}},
+  {{id:'prog-b',name:'Residency programme B',owner_identity_id:'id-lead-b'}},
+];
+let memberships=[
+  {{id:'pm-lead',person_id:'p-lead-member',programme_id:'prog-a',starts_on:'2026-01-01',ends_on:'2027-01-01'}},
+];
+const rows=kind=>kind==='programmes'?programmes:kind==='programme_memberships'?memberships:[];
+const find=(kind,id)=>rows(kind).find(r=>r.id===id);
+const name=(kind,id)=>find(kind,id)?.name||id;
+const ctx=()=>({{}});
+const protectedTimeRule=()=>null;
+const academicCache=new Map();
+let academicRevision='';
+let bandEntries=[];
+const get=async()=>({{programme_calendar:bandEntries}});
+const opened=[],navigated=[];
+const openFiltered=(id,filters,q,conditions)=>opened.push({{id,filters,q,conditions}});
+const navigate=target=>navigated.push(target);
+// Minimal click dispatch on our lightweight N nodes.
+N.prototype.addEventListener=function(ev,fn){{(this._listeners||={{}})[ev]=[...(this._listeners?.[ev]||[]),fn];}};
+N.prototype.click=function(){{for(const fn of this._listeners?.click||[])fn({{target:this,preventDefault(){{}},stopPropagation(){{}}}});}};
+const buttonsIn=node=>{{
+  const out=[];
+  const walk=n=>{{for(const c of n.children){{if(c.tagName==='BUTTON')out.push(c);walk(c);}}}};
+  walk(node);return out;
+}};
+""" + cat_editable + helpers + f"""
+function renderCalendarRow(row){{
+  const kind='programme_calendar_entries',box=el('span',{{class:'ct-name'}});
+  {cat_block}
+  return box;
+}}
+const uncovered={{id:'e1',programme_id:'prog-a',programme_name:'Residency programme A',name:'Autumn teaching block',kind:'academic_block',starts_on:'2026-10-05',ends_on:'2026-10-10',confirmed_members:0}};
+const covered={{id:'e2',programme_id:'prog-a',programme_name:'Residency programme A',name:'Winter exam week',kind:'academic_block',starts_on:'2026-11-02',ends_on:'2026-11-06',confirmed_members:1}};
+const otherProg={{id:'e3',programme_id:'prog-b',programme_name:'Residency programme B',name:'Spring seminar',kind:'academic_block',starts_on:'2026-10-05',ends_on:'2026-10-10',confirmed_members:0}};
+
+async function inspectRole(account,entry,withCoveringMember=false){{
+  me={{...account,organisation:{{input_revision:1}}}};
+  memberships=withCoveringMember
+    ?[{{id:'pm-cov',person_id:'p-trainee',programme_id:'prog-a',starts_on:'2026-10-01',ends_on:'2026-12-01'}}]
+    :[{{id:'pm-lead',person_id:'p-lead-member',programme_id:'prog-a',starts_on:'2026-01-01',ends_on:'2027-01-01'}}];
+  academicCache.clear();
+  bandEntries=[entry];
+  const catNode=renderCalendarRow(entry);
+  const catBtns=buttonsIn(catNode);
+  const [bandNode]=await academicBand(['2026-10-05','2026-10-09']);
+  const bandBtns=buttonsIn(bandNode);
+  return {{
+    catText:catNode.textContent,
+    catButtons:catBtns.map(b=>b.textContent),
+    catButtonClasses:catBtns.map(b=>b.className),
+    bandText:bandNode.textContent,
+    bandButtons:bandBtns.map(b=>b.textContent),
+    clickCat:()=>catBtns[0]?.click(),
+    clickBand:()=>bandBtns[0]?.click(),
+  }};
+}}
+
+// No members cover Oct 5..10 when memberships only has a membership for another period:
+memberships=[];
+const coord=await inspectRole({{identity_id:'id-coord',person_id:'p-c',roles:['coordinator']}},{{...uncovered}},false);
+// Override memberships empty for uncovered check on catalogue too:
+const runEmpty=async(account,entry)=>{{
+  me={{...account,organisation:{{input_revision:1}}}};
+  memberships=account.extraMemberships||[];
+  academicCache.clear();
+  bandEntries=[entry];
+  const catNode=renderCalendarRow(entry);
+  const catBtns=buttonsIn(catNode);
+  const [bandNode]=await academicBand(['2026-10-05','2026-10-09']);
+  const bandBtns=buttonsIn(bandNode);
+  return {{catText:catNode.textContent,catButtons:catBtns.map(b=>b.textContent),catClass:catBtns[0]?.className||'',
+    bandText:bandNode.textContent,bandButtons:bandBtns.map(b=>b.textContent),catBtns,bandBtns}};
+}};
+
+const asAdmin=await runEmpty({{identity_id:'id-adm',person_id:'p-a',roles:['admin']}},uncovered);
+const asCoord=await runEmpty({{identity_id:'id-coord',person_id:'p-c',roles:['coordinator']}},uncovered);
+const asOwnerLead=await runEmpty({{identity_id:'id-lead-a',person_id:'p-la',roles:['programme_lead']}},uncovered);
+const asMemberLead=await runEmpty({{identity_id:'id-lead-m',person_id:'p-lm',roles:['programme_lead'],
+  extraMemberships:[{{id:'pm-lm',person_id:'p-lm',programme_id:'prog-a',starts_on:'2026-09-01',ends_on:'2026-10-03'}}]}},uncovered);
+const asLeadOtherProg=await runEmpty({{identity_id:'id-lead-a',person_id:'p-la',roles:['programme_lead','approver']}},otherProg);
+const asApprover=await runEmpty({{identity_id:'id-app',person_id:'p-ap',roles:['approver']}},uncovered);
+const asAuditor=await runEmpty({{identity_id:'id-aud',person_id:'p-au',roles:['auditor']}},uncovered);
+const asStaff=await runEmpty({{identity_id:'id-stf',person_id:'p-st',roles:['staff'],trainee:true}},{{...uncovered,confirmed_members:undefined}});
+const withMembers=await runEmpty({{identity_id:'id-coord',person_id:'p-c',roles:['coordinator'],
+  extraMemberships:[{{id:'pm-full',person_id:'p-t1',programme_id:'prog-a',starts_on:'2026-10-01',ends_on:'2026-12-01'}}]}},covered);
+
+// Activating Add members queues programme + period filters, preset, and navigates to Programmes > Programme memberships.
+me={{identity_id:'id-coord',person_id:'p-c',roles:['coordinator'],organisation:{{input_revision:1}}}};
+asCoord.catBtns[0].click();
+const afterCatClick={{opened:opened.slice(),navigated:navigated.slice(),preset:pendingMembershipPreset}};
+opened.length=0;navigated.length=0;pendingMembershipPreset=null;
+asCoord.bandBtns[0].click();
+const afterBandClick={{opened:opened.slice(),navigated:navigated.slice(),preset:pendingMembershipPreset}};
+
+const summary=x=>({{catWarn:x.catText.includes('No confirmed members cover this period'),catButtons:x.catButtons,catClass:x.catClass,
+  bandWarn:x.bandText.includes('No confirmed members cover this period'),bandButtons:x.bandButtons}});
+console.log(JSON.stringify({{
+  asAdmin:summary(asAdmin),
+  asCoord:summary(asCoord),
+  asOwnerLead:summary(asOwnerLead),
+  asMemberLead:summary(asMemberLead),
+  asLeadOtherProg:summary(asLeadOtherProg),
+  asApprover:summary(asApprover),
+  asAuditor:summary(asAuditor),
+  asStaff:summary(asStaff),
+  withMembers:summary(withMembers),
+  afterCatClick,
+  afterBandClick,
+}}));
+"""
+    got = node(script)
+    for permitted_key in ('asAdmin', 'asCoord', 'asOwnerLead'):
+        assert got[permitted_key] == {
+            'catWarn': True, 'catButtons': ['Add members'], 'catClass': 'link-button',
+            'bandWarn': True, 'bandButtons': ['Add members'],
+        }, (permitted_key, got[permitted_key])
+    # A programme lead whose own current membership is in prog-a (active on today=2026-10-01, ending before the Oct 5 block) leads prog-a.
+    assert got['asMemberLead']['catButtons'] == ['Add members'] and got['asMemberLead']['bandButtons'] == ['Add members'], got['asMemberLead']
+    # Unauthorized viewers never receive Add members, even when the warning badge is shown.
+    for denied_key in ('asLeadOtherProg', 'asApprover', 'asAuditor'):
+        assert got[denied_key] == {
+            'catWarn': True, 'catButtons': [], 'catClass': '',
+            'bandWarn': True, 'bandButtons': [],
+        }, (denied_key, got[denied_key])
+    assert got['asStaff']['catButtons'] == [] and got['asStaff']['bandButtons'] == [] and not got['asStaff']['bandWarn'], got['asStaff']
+    # A period covered by confirmed members shows neither the missing-members warning nor Add members.
+    assert got['withMembers'] == {
+        'catWarn': False, 'catButtons': [], 'catClass': '',
+        'bandWarn': False, 'bandButtons': [],
+    }, got['withMembers']
+    expected_nav = {
+        'opened': [{
+            'id': 'catalogue-programme_memberships',
+            'filters': {'programme_id': ['Residency programme A']},
+            'q': '',
+            'conditions': {
+                'match': 'all',
+                'conditions': [
+                    {'field': 'starts_on', 'op': 'on_or_before', 'values': [], 'value': '2026-10-09'},
+                    {'field': 'ends_on', 'op': 'on_or_after', 'values': [], 'value': '2026-10-05'},
+                ],
+            },
+        }],
+        'navigated': ['programmes/programme_memberships'],
+        'preset': {'programme_id': 'prog-a', 'starts_on': '2026-10-05', 'ends_on': '2026-10-10'},
+    }
+    assert got['afterCatClick'] == expected_nav, got['afterCatClick']
+    assert got['afterBandClick'] == expected_nav, got['afterBandClick']
+
+
+def test_academic_calendar_add_members_filters_programme_memberships_table_to_programme_and_period(client_modules):
+    """Activating Add members opens dataTable('catalogue-programme_memberships') with queued programme + period
+    filters that keep only memberships for that programme overlapping the entry's [starts_on, ends_on) dates."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    filter_fns = cut(source, r'\n(let pendingMembershipPreset = null;.*?function openProgrammeMemberships\(entry\) \{.*?\n\})\n')
+    script = DOM_GLOBALS + f"""
+globalThis.CSS={{escape:s=>String(s)}};
+globalThis.localStorage={{getItem:()=>null,setItem(){{}},removeItem(){{}}}};
+globalThis.ResizeObserver=class{{observe(){{}} disconnect(){{}}}};
+globalThis.fetch=async()=>({{ok:true,status:200,headers:{{get:()=>'application/json'}},json:async()=>({{views:[],defaults:{{}}}}),text:async()=>'{{}}'}});
+Object.defineProperty(N.prototype,'placeholder',{{get(){{return this.attributes.placeholder||'';}},set(v){{this.attributes.placeholder=String(v);}}}});
+Object.defineProperty(N.prototype,'value',{{get(){{return this._val??this.attributes.value??'';}},set(v){{this._val=String(v);}}}});
+N.prototype.classList={{add(){{}},remove(){{}},toggle(){{}},contains(){{return false;}}}};
+N.prototype.querySelectorAll=function(sel){{
+  const out=[],cls=sel.startsWith('.')?sel.slice(1):'';
+  const walk=n=>{{for(const c of n.children){{if(cls?(c.className||'').split(/\\s+/).includes(cls):c.tagName===sel.toUpperCase())out.push(c);walk(c);}}}};
+  walk(this);return out;
+}};
+N.prototype.querySelector=function(sel){{return this.querySelectorAll(sel)[0]||null;}};
+N.prototype.removeAttribute=function(k){{delete this.attributes[k];}};
+N.prototype.getBoundingClientRect=()=>({{left:0,top:0,right:100,bottom:20,width:100,height:20}});
+N.prototype.focus=()=>{{}};
+N.prototype.before=()=>{{}};
+N.prototype.remove=()=>{{}};
+N.prototype.contains=function(t){{if(t===this)return true;return this.childNodes.some(c=>c.contains?.(t));}};
+N.prototype.getRootNode=function(){{return this;}};
+globalThis.document.createDocumentFragment=()=>new N('fragment');
+const ui=await import({json.dumps((client_modules / 'dom.js').as_uri())});
+const dates=await import({json.dumps((client_modules / 'date_picker.js').as_uri())});
+const tableMod=await import({json.dumps((client_modules / 'table_view.js').as_uri())});
+const {{el,badge,labelOf,dateUnits,formatDate}}=ui;
+const {{lastIncludedDate}}=dates;
+const {{dataTable,openFiltered,clearTableViews}}=tableMod;
+const programmes=[
+  {{id:'prog-a',name:'Residency programme A'}},
+  {{id:'prog-b',name:'Residency programme B'}},
+];
+const people=[
+  {{id:'p1',display_name:'Trainee One'}},
+  {{id:'p2',display_name:'Trainee Two'}},
+  {{id:'p3',display_name:'Trainee Three'}},
+  {{id:'p4',display_name:'Trainee Four'}},
+  {{id:'p5',display_name:'Trainee Five'}},
+];
+const rows=kind=>kind==='programmes'?programmes:kind==='people'?people:[];
+const find=(kind,id)=>rows(kind).find(r=>r.id===id);
+const name=(kind,id)=>find(kind,id)?.name||find(kind,id)?.display_name||id;
+const navigated=[];
+const navigate=target=>navigated.push(target);
+""" + filter_fns + r"""
+const entry={id:'e1',programme_id:'prog-a',programme_name:'Residency programme A',starts_on:'2026-10-05',ends_on:'2026-10-10'};
+const allMemberships=[
+  {id:'m-overlap-start',person_id:'p1',programme_id:'prog-a',starts_on:'2026-10-01',ends_on:'2026-10-07',external:false},
+  {id:'m-overlap-end',person_id:'p2',programme_id:'prog-a',starts_on:'2026-10-09',ends_on:'2026-10-15',external:false},
+  {id:'m-ends-before',person_id:'p3',programme_id:'prog-a',starts_on:'2026-09-01',ends_on:'2026-10-05',external:false},
+  {id:'m-starts-after',person_id:'p4',programme_id:'prog-a',starts_on:'2026-10-10',ends_on:'2026-11-01',external:false},
+  {id:'m-other-prog',person_id:'p5',programme_id:'prog-b',starts_on:'2026-10-01',ends_on:'2026-11-01',external:false},
+];
+const buildTable=items=>dataTable({
+  id:'catalogue-programme_memberships',
+  noun:['programme membership','programme memberships'],
+  rows:items,
+  rowId:r=>r.id,
+  columns:[
+    {key:'name',label:'Programme membership',text:r=>name('people',r.person_id)+' · '+name('programmes',r.programme_id),cell:r=>name('people',r.person_id)},
+    {key:'c0',label:'Effective',text:r=>`${formatDate(r.starts_on)} – ${formatDate(lastIncludedDate(r.ends_on))}`,cell:r=>dateUnits([formatDate(r.starts_on),'– '+formatDate(lastIncludedDate(r.ends_on))]),
+      filter:{kind:'date',parts:[
+        {key:'starts_on',label:'From',value:r=>String(r.starts_on||'')},
+        {key:'ends_on',label:'Last day',value:r=>String(r.ends_on||'')},
+      ]}},
+    {key:'c1',label:'Trainee',text:r=>r.external?'External rotator':'Local',facet:r=>r.external?'External rotator':'Local',cell:r=>r.external?badge('External rotator','warn'):'Local'},
+    {key:'programme_id',label:'Programme',hidden:true,text:r=>name('programmes',r.programme_id),facet:r=>name('programmes',r.programme_id),options:programmes.map(p=>labelOf(p)),ids:r=>String(r.programme_id),cell:r=>name('programmes',r.programme_id)},
+  ],
+});
+
+// 1. With mixed memberships across programmes and dates, only prog-a memberships overlapping Oct 5..9 remain.
+clearTableViews();
+openProgrammeMemberships(entry);
+const table1=buildTable(allMemberships);
+const matched1=table1.ids();
+
+// 2. When no memberships overlap the entry's programme + period, the filtered table matches 0 rows and offers Clear filters.
+clearTableViews();
+openProgrammeMemberships(entry);
+const table2=buildTable(allMemberships.filter(m=>!m.id.startsWith('m-overlap')));
+const matched2=table2.ids();
+const emptyText=table2.root.textContent;
+console.log(JSON.stringify({navigated,matched1,matched2,hasNoMatching:emptyText.includes('No matching programme memberships'),hasClear:emptyText.includes('Clear filters')}));
+"""
+    got = node(script)
+    assert got['navigated'] == ['programmes/programme_memberships', 'programmes/programme_memberships'], got
+    assert got['matched1'] == ['m-overlap-start', 'm-overlap-end'], got
+    assert got['matched2'] == [], got
+    assert got['hasNoMatching'] and got['hasClear'], got
+

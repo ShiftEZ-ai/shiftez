@@ -816,7 +816,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   deferredPulse=null;burst=null;pulseOwed=false;seenActivity=null;inboxAlerts=freshInboxAlerts();seenUnread=null;tabPushEnabled=false;streamSeen=0;streamLost=false;streamFailures=0;streamResume=0;lastPoll=0;booting=false;
   setBadge(0);
   document.querySelector('#toast-tray')?.replaceChildren();
-  directoryRows=null;personPanel=null;rotaTotal=null;configPicked=false;
+  directoryRows=null;personPanel=null;rotaTotal=null;configPicked=false;pendingMembershipPreset=null;
   retiredRules=null;effectiveSources={};retiredVisit++;
   dutyRevisions=latestDuties([]);
   forgetSchedule();scheduleExport=null;scheduleSettings=null;exportRota=null;exportSessions=[];plannerTargets=null;wholeSeen.clear();lastJobs=null;proposal=null;importTab='staff';schedulingSettings=freshScheduling();schedulingByRota.clear();
@@ -4568,6 +4568,46 @@ const merged=(list:Row[],extra?:Record<string,{id:string;revision?:number}>)=>{i
 // calendar entry or membership bumps it, so a refresh reads the new entries).
 const academicCache=new Map<string,Promise<Row[]>>();
 let academicRevision='';
+let pendingMembershipPreset:{programme_id:string;starts_on:string;ends_on:string}|null=null;
+/** Whether this viewer may manage programme memberships for `programmeId` (mirrors server programme_access:
+ *  admins and coordinators for any programme; programme leads only for programmes they lead). */
+function canManageProgrammeMembers(programmeId:string):boolean{
+  if(!catalogueEditable('programme_memberships')||!permits(...paths.programmes.roles))return false;
+  if(permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))return true;
+  if(!programmeId)return false;
+  const programme=find('programmes',programmeId);
+  const today=departmentToday();
+  if(programme?.owner_identity_id===me?.identity_id)return true;
+  if(me?.person_id&&rows('programme_memberships').some(m=>m.person_id===me!.person_id&&m.programme_id===programmeId&&m.starts_on<=today&&m.ends_on>today))return true;
+  // A pure programme lead receives only their own led programmes from /api/calendar even before catalogues hydrate.
+  return !programme&&!permits(CAPABILITY.APPROVER,CAPABILITY.AUDITOR);
+}
+/** Filters for Programmes › Programme memberships narrowed to the academic calendar entry's programme and period. */
+function programmeMembershipsFilter(entry:Row):{filters:Record<string,string[]>;conditions:Conditions|null}{
+  const programmeId=String(entry.programme_id||''),startsOn=String(entry.starts_on||''),endsOn=String(entry.ends_on||'');
+  const programme=programmeId?find('programmes',programmeId):undefined;
+  const programmeLabel=programme?labelOf(programme):String(entry.programme_name||'')||(programmeId?name('programmes',programmeId):'');
+  const period:Condition[]=[];
+  if(endsOn)period.push({field:'starts_on',op:'on_or_before',values:[],value:lastIncludedDate(endsOn)});
+  if(startsOn)period.push({field:'ends_on',op:'on_or_after',values:[],value:startsOn});
+  return {
+    filters:programmeLabel?{programme_id:[programmeLabel]}:{},
+    conditions:period.length?{match:'all',conditions:period}:null,
+  };
+}
+/** Open Programmes › Programme memberships filtered to an uncovered academic calendar entry's programme and period. */
+function openProgrammeMemberships(entry:Row){
+  const programmeId=String(entry.programme_id||''),startsOn=String(entry.starts_on||''),endsOn=String(entry.ends_on||'');
+  const {filters,conditions}=programmeMembershipsFilter(entry);
+  pendingMembershipPreset=programmeId?{programme_id:programmeId,starts_on:startsOn,ends_on:endsOn}:null;
+  openFiltered('catalogue-programme_memberships',filters,'',conditions);
+  navigate('programmes/programme_memberships');
+}
+/** Inline action beside the uncovered-period warning pill, shown only when the viewer can add members to that programme. */
+function missingMembersAction(entry:Row):HTMLButtonElement|null{
+  if(!canManageProgrammeMembers(String(entry.programme_id||'')))return null;
+  return button('Add members',()=>openProgrammeMemberships(entry),'',{class:'link-button'});
+}
 async function academicBand(days:string[]):Promise<HTMLElement[]>{
   const revision=String(me?.organisation.input_revision??'');if(revision!==academicRevision){academicCache.clear();academicRevision=revision;}
   const start=days[0],end=addDays(days.at(-1)!,1),key=`${me?.identity_id}|${start}|${end}`;
@@ -4575,8 +4615,14 @@ async function academicBand(days:string[]):Promise<HTMLElement[]>{
   const list=await academicCache.get(key)!;
   if(!list.length)return [];
   return [el('section',{class:'cal-academic','aria-label':'Academic calendar'},el('h3',{},`Academic calendar · ${plural(list.length,'entry','entries')}`),
-    el('ul',{},...list.map(e=>el('li',{},`${e.programme_name}: ${e.name} · ${formatDate(e.starts_on,zone())} – ${formatDate(lastIncludedDate(e.ends_on),zone())}`,
-      e.confirmed_members===0?badge('No confirmed members cover this period','warn'):''))))];
+    el('ul',{},...list.map(e=>{
+      const addMembers=e.confirmed_members===0?missingMembersAction(e):null;
+      return el('li',{},`${e.programme_name}: ${e.name} · ${formatDate(e.starts_on,zone())} – ${formatDate(lastIncludedDate(e.ends_on),zone())}`,
+        e.confirmed_members===0?' ':'',
+        e.confirmed_members===0?badge('No confirmed members cover this period','warn'):'',
+        addMembers?' ':'',
+        addMembers);
+    })))];
 }
 // Published days in view (planners): the stored check first, then the live coverage against today's availability.
 let publishedLive:{key:string;evaluation:Evaluation}|null=null;
@@ -6872,6 +6918,8 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   if(catalogueKind==='notifications'){await notificationPolicyPage(target,me!.department.id,dirty=>setLeaveCheck(mySerial,dirty));return;}
   if(catalogueKind==='integrations'){await integrationsPage(target,zone(),dirty=>setLeaveCheck(mySerial,dirty));return;}
   if(catalogueKind==='sign_in'){await signInConfigPage(target,dirty=>setLeaveCheck(mySerial,dirty));return;}
+  if(catalogueKind!=='programme_memberships')pendingMembershipPreset=null;
+  const createPreset=catalogueKind==='programme_memberships'&&pendingMembershipPreset?pendingMembershipPreset:undefined;
   const items=rows(catalogueKind);
   // Programme leads read rotation types (department-wide) but only coordinators change them.
   const creates=catalogueKind!=='rotation_types'||catalogueEditable(catalogueKind);
@@ -6880,7 +6928,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   // keep theirs above a list (P findings, their lane), never twice above an empty state.
   // No tagline under a section's name (AGENTS §2): what a kind is for is contextual help beside it; what it changes in
   // scheduling (effectOf, e.g. calendar entries never create leave) stays visible. Empty states say both.
-  const head=sectionHead(kindLabel(catalogueKind),items.length?effectOf(catalogueKind):'',creates&&items.length?button(create,()=>catalogueForm(ctx(),catalogueKind),'primary'):null,
+  const head=sectionHead(kindLabel(catalogueKind),items.length?effectOf(catalogueKind):'',creates&&items.length?button(create,()=>catalogueForm(ctx(),catalogueKind,undefined,createPreset),'primary'):null,
     catalogueKind==='leave_types'&&items.length&&permits(CAPABILITY.ADMIN)?button('Leave allowances',()=>leaveAllowanceSettings(ctx()),'secondary'):null);
   const about=aboutOf(catalogueKind);
   if(items.length&&about){
@@ -6894,7 +6942,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   // could never be saved (C-28).
   if(!items.length){const missing=(CONFIG_KINDS[catalogueKind]?.needs||[]).map(k=>missingSetup(ctx(),k)).find(Boolean);
     target.append(empty('No '+kindLabel(catalogueKind).toLowerCase()+' yet',purposeOf(catalogueKind),
-    missing||(creates?withIcon(button(create,()=>catalogueForm(ctx(),catalogueKind),'primary'),'plus'):null),'grid'));return;}
+    missing||(creates?withIcon(button(create,()=>catalogueForm(ctx(),catalogueKind,undefined,createPreset),'primary'),'plus'):null),'grid'));return;}
   const titleFor=(row:Row)=>catalogueKind==='mentorships'?name('people',row.person_id)+' · with '+name('people',row.mentor_id)+(row.strength==='required'?' · required':''):catalogueKind==='programme_memberships'?name('people',row.person_id)+' · '+name('programmes',row.programme_id):catalogueKind==='rotations'?name('people',row.person_id)+' · '+name('cohorts',row.cohort_id):labelOf(row);
   const textOf=(n:Child)=>n instanceof Node?n.textContent||'':String(n??'');
   const kind=catalogueKind;
@@ -6917,8 +6965,10 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
       if(linked)box.append(el('p',{class:'tag-row'},badge(`Protected time · ${linked.status==='active'?'active':inForce?'active · update waiting for approval':'waiting for approval'}`,inForce?'ok':'warn'),el('span',{class:'muted'},labelOf(linked))));
       // Coverage as a badge; the section's visible line (effectOf) already says calendar entries never create leave.
       const covered=[...byPerson.values()].filter(list=>membershipCovers(list,row.starts_on,row.ends_on)).length;
+      const addMembers=covered?null:missingMembersAction(row);
       box.append(el('p',{class:'tag-row'},name('programmes',row.programme_id)+' · '+row.kind.replaceAll('_',' '),
-        badge(covered?`${plural(covered,'member')} covered`:'No confirmed members cover this period',covered?'':'warn')));
+        badge(covered?`${plural(covered,'member')} covered`:'No confirmed members cover this period',covered?'':'warn'),
+        addMembers));
     }
     if(kind==='rotations')box.append(row.rotation_type_id?el('p',{},name('rotation_types',row.rotation_type_id)):note('No rotation type selected; rotation-specific workload rules do not apply.','warning'),el('p',{class:'readonly-value'},(row.service_id?name('services',row.service_id):'Services defined by rotation rules')+(row.mentor_id?' · Mentor: '+name('people',row.mentor_id):'')),badge(row.department_available===false?'External rotation · unavailable':'Internal rotation · may assign eligible duties',row.department_available===false?'warn':''));
     return el('div',{class:'ct-main'},colour?el('span',{class:`ct-swatch duty-${colour}`,'aria-hidden':'true'},el('span',{})):null,box);
@@ -6946,7 +6996,16 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
       // A service's or place's code for dense grids and print, edited in place on one row or many (blank: the name shows).
       ...(kind==='services'||kind==='locations'?[{key:'code',label:BULK_COLLECTIONS[kind].fields.short_code.label,field:'short_code',text:(r:Row)=>String(r.short_code||''),
         cell:(r:Row)=>el('span',{class:'mono'},String(r.short_code||'')),edit:inlineField(kind,'short_code',{kind:'text',maxLength:6})}]:[]),
-      ...catalogueColumns(kind).map(([label,render],n)=>({key:'c'+n,label,cell:(r:Row)=>render(r),text:(r:Row)=>textOf(render(r)),facet:(r:Row)=>textOf(render(r))})),
+      ...catalogueColumns(kind).map(([label,render],n)=>({key:'c'+n,label,cell:(r:Row)=>render(r),text:(r:Row)=>textOf(render(r)),
+        ...(kind==='programme_memberships'&&n===0
+          ?{filter:{kind:'date' as const,parts:[
+            {key:'starts_on',label:'From',value:(r:Row)=>String(r.starts_on||'')},
+            {key:'ends_on',label:'Last day',value:(r:Row)=>String(r.ends_on||'')},
+          ]}}
+          :{facet:(r:Row)=>textOf(render(r))})})),
+      ...(kind==='programme_memberships'?[{key:'programme_id',label:'Programme',hidden:true,text:(r:Row)=>name('programmes',r.programme_id),
+        facet:(r:Row)=>name('programmes',r.programme_id),options:rows('programmes').map(p=>labelOf(p)),
+        ids:(r:Row)=>String(r.programme_id||''),cell:(r:Row)=>name('programmes',r.programme_id)}]:[]),
       // Leave types: reordered and switched in place (the order is the Type picker's order).
       ...(kind==='leave_types'?[
         {key:'blocks',label:'Blocks duties',text:(r:Row)=>r.counts_as_unavailable===false?'No':'Yes',facet:(r:Row)=>r.counts_as_unavailable===false?'No':'Yes',cell:(r:Row)=>r.counts_as_unavailable===false?el('span',{class:'muted'},'No · shown only'):'Yes',

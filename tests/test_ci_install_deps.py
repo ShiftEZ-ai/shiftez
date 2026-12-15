@@ -524,7 +524,10 @@ def test_browser_shards_use_pinned_toolchain_image_with_zero_online_fallback():
 
     names = [step.get("name") for step in steps]
     postgres_idx = next(i for i, step in enumerate(steps) if step.get("id") == "postgres")
-    assert steps[postgres_idx + 1] == pull
+    checkout_idx = next(i for i, step in enumerate(steps) if step.get("uses", "").startswith("actions/checkout@"))
+    assert names[0] == "Require GitHub-hosted execution"
+    assert steps[1] == pull
+    assert steps.index(pull) < checkout_idx < postgres_idx < steps.index(verify)
     assert pull["if"] == "inputs.suite == 'browser'"
     assert 'timeout --kill-after=2s "${CI_BROWSER_PULL_SECONDS}s" bash -eu -c "$CI_POSTGRES_SUPERVISOR"' in pull["run"]
     assert 'docker pull --quiet --platform linux/amd64 "$CI_BROWSER_IMAGE"' in pull["run"]

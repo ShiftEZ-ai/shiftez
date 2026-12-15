@@ -760,7 +760,7 @@ class ImporterV34Tests(unittest.TestCase):
         shards = {'unit_shards': 34, 'browser_shards': 42}
         self.assertEqual(settings['merge_group_shards'], shards)
         self.assertEqual({key: settings[key] for key in shards}, shards)
-        self.assertEqual((settings['unit_workers'], settings['browser_workers']), (4, 3))
+        self.assertEqual((settings['unit_workers'], settings['browser_workers']), (4, 4))
 
         # Only the external packet copy has these sibling YAMLs; public layout resolves workflows from root.
         root=HELPERS if (HELPERS/'ci.yml').is_file() else HELPERS.parent/'workflows'

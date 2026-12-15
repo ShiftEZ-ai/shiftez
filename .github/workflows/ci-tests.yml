@@ -75,6 +75,21 @@ jobs:
         HOSTED_KIND: ${{ runner.environment }}
       working-directory: .
       run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - name: Pull the prebuilt browser toolchain image
+      id: browser-image
+      if: inputs.suite == 'browser'
+      working-directory: .
+      run: |
+        state="$RUNNER_TEMP/ci-browser-image"
+        mkdir -p "$state"
+        ( status=0
+          timeout --kill-after=2s "${CI_BROWSER_PULL_SECONDS}s" bash -eu -c "$CI_POSTGRES_SUPERVISOR" \
+            browser-pull "$state" 3<<'PULL' || status=$?
+          docker image inspect "$CI_BROWSER_IMAGE" > /dev/null 2>&1 || docker pull --quiet --platform linux/amd64 "$CI_BROWSER_IMAGE" >&2
+        PULL
+          printf '%s\n' "$status" > "$state/status.tmp" && mv "$state/status.tmp" "$state/status"
+        ) < /dev/null > "$state/pull.log" 2>&1 &
+        printf '%s\n' "$!" > "$state/pid"
     - name: Validate the Checks artifact attempt
       working-directory: .
       env:
@@ -244,21 +259,6 @@ jobs:
         POSTGRES
           printf '%s\n' "$status" > "$state/status.tmp" && mv "$state/status.tmp" "$state/status"
         ) < /dev/null > "$state/start.log" 2>&1 &
-        printf '%s\n' "$!" > "$state/pid"
-    - name: Pull the prebuilt browser toolchain image
-      id: browser-image
-      if: inputs.suite == 'browser'
-      working-directory: .
-      run: |
-        state="$RUNNER_TEMP/ci-browser-image"
-        mkdir -p "$state"
-        ( status=0
-          timeout --kill-after=2s "${CI_BROWSER_PULL_SECONDS}s" bash -eu -c "$CI_POSTGRES_SUPERVISOR" \
-            browser-pull "$state" 3<<'PULL' || status=$?
-          docker image inspect "$CI_BROWSER_IMAGE" > /dev/null 2>&1 || docker pull --quiet --platform linux/amd64 "$CI_BROWSER_IMAGE" >&2
-        PULL
-          printf '%s\n' "$status" > "$state/status.tmp" && mv "$state/status.tmp" "$state/status"
-        ) < /dev/null > "$state/pull.log" 2>&1 &
         printf '%s\n' "$!" > "$state/pid"
     - name: Restore the prebuilt core CI bundle
       id: core-bundle-cache

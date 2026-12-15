@@ -138,6 +138,25 @@ export function changesChip(pubs:string[],hooks:PublishedHooks,shown?:string):HT
   return chip;
 }
 
+let pcDescSeq=0;
+type PcDescKey='leaving-draft'|'leaving-waiting'|'changed';
+/** Shared visually hidden description inside `root` for `aria-describedby` (DESIGN.md: hidden text / aria-describedby).
+ *  `aria-hidden` keeps it out of standalone reading order while `aria-describedby` still announces it on each chip. */
+function pcDescription(root:HTMLElement,key:PcDescKey,text:string):string{
+  const existing=root.querySelector<HTMLElement>(`[data-pc-desc="${key}"]`);
+  if(existing){existing.textContent=text;return existing.id;}
+  const id=`pc-desc-${key}-${++pcDescSeq}`;
+  root.prepend(el('span',{class:'sr-only','aria-hidden':'true',id,'data-pc-desc':key},text));
+  return id;
+}
+/** Attach one published-change description ID to `node`, replacing any ID in `drop` while keeping unrelated ones (e.g. tooltips). */
+function describeChip(node:HTMLElement,id:string,drop:readonly string[]=[]){
+  const remove=new Set(drop);
+  const ids=(node.getAttribute('aria-describedby')||'').split(/\s+/).filter(x=>x&&!remove.has(x)&&x!==id);
+  ids.push(id);
+  node.setAttribute('aria-describedby',ids.join(' '));
+}
+
 /** The grid shows a change at once: who leaves struck through, who joins in a dashed ring (until it is published). */
 export function markChanges(root:HTMLElement,hooks:PublishedHooks){
   const byId=new Map(hooks.sessions().map(s=>[String(s.id),s]));
@@ -145,7 +164,15 @@ export function markChanges(root:HTMLElement,hooks:PublishedHooks){
     const s=byId.get(c.shift_id);if(!s)continue;
     const leaving=c.kind==='cancel'?s.participants.map((p:Row)=>p.person_id):[s.participants.find((p:Row)=>p.id===c.assignment_id)?.person_id].filter(Boolean);
     const chips=[...root.querySelectorAll<HTMLElement>(`.pchip[data-shift="${CSS.escape(String(s.id))}"]`)];
-    chips.filter(n=>leaving.includes(n.dataset.person)).forEach(n=>{n.classList.add('pc-leaving');n.setAttribute('aria-description',c.status==='draft'?'leaving · change not sent':'leaving · waiting for approval');});
+    const leavingChips=chips.filter(n=>leaving.includes(n.dataset.person));
+    if(leavingChips.length){
+      const draft=c.status==='draft';
+      const key:PcDescKey=draft?'leaving-draft':'leaving-waiting';
+      const otherKey:PcDescKey=draft?'leaving-waiting':'leaving-draft';
+      const id=pcDescription(root,key,draft?'leaving · change not sent':'leaving · waiting for approval');
+      const staleId=root.querySelector<HTMLElement>(`[data-pc-desc="${otherKey}"]`)?.id;
+      leavingChips.forEach(n=>{n.classList.add('pc-leaving');describeChip(n,id,staleId?[staleId]:[]);});
+    }
     if(c.person_id&&['replace','add'].includes(c.kind)&&chips.length&&!root.querySelector(`.pc-joining[data-change="${CSS.escape(c.id)}"]`))
       // SX-15: the name is cut inside the dashed box like any chip's (the whole name in its tip).
       // The one person pill (its short forms in a narrow cell).
@@ -345,10 +372,11 @@ export type ChangeDiff={base_publication_id?:string|null;first_changed_date?:str
   sessions?:{before?:Row|null;after?:Row|null;changes?:{kind:string;absence_reason?:string}[]}[]};
 /** ME-26: the sessions an amendment changes, ringed on its grid: whoever joins them, or the open place they leave. */
 export function markDiff(root:HTMLElement,diff:ChangeDiff|null|undefined){
+  let descId='';
   for(const {before,after} of diff?.sessions||[]){if(!after)continue;
     const was=new Set(((before?.participants||[]) as Row[]).map(p=>String(p.person_id)));
     for(const n of root.querySelectorAll<HTMLElement>(`.pchip[data-shift="${CSS.escape(String(after.id))}"]`))
-      if(!n.dataset.person||!was.has(n.dataset.person)){n.classList.add('pc-changed');n.setAttribute('aria-description','changed in this amendment');}}
+      if(!n.dataset.person||!was.has(n.dataset.person)){n.classList.add('pc-changed');describeChip(n,descId||=pcDescription(root,'changed','changed in this amendment'));}}
 }
 /** F4: "What changes" for the approver (and the coordinator sending it): one row per changed session, its day, time,
  *  duty and place, who was on it and who is now. Null when nothing is listed. */

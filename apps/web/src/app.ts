@@ -143,7 +143,7 @@ import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,
 import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
 import {adoptPicker,awaitPickerAdoption,enhanceSelects,forgetRecent,openPicker,type PickerConfig} from './picker.js';
-import {accountLinkPage,changePasswordDialog,linkDialog,inviteDialog,onboardingPanel,sessionsPanel} from './accounts.js';
+import {accountLinkPage,changePasswordDialog,linkDialog,inviteDialog,onboardingPanel,sessionsPanel,accessPeopleEmptyState} from './accounts.js';
 import {installFeedback,openFeedback,feedbackPage,SHORTCUT as FEEDBACK_KEY} from './feedback.js';
 import {rotationBoard} from './rotation_board.js';
 import {peopleTimeline,timelineAvailable} from './person_timeline.js';
@@ -2728,7 +2728,7 @@ const checkCancelShown=()=>checkCancellable(checkJob)&&!checksEnded.has(String(c
 // line above the grid). Either leaves the previous results shown, marked "Not checked".
 // shortcut: Cancel stops waiting here; the server's check still finishes (a synchronous command). Make it a cancellable job with maintenance.
 let checkStarted=0,checkCancelled='',checkStop:{rota:string;revision:number;lead:string;cause:string;refused:boolean;explicit?:boolean}|null=null;
-const checkStopFor=(w:Row)=>checkStop?.rota===w.id&&checkStop.revision===Number(w.revision)?checkStop:null;
+const checkStopFor=(w:Row|null|undefined)=>w&&checkStop?.rota===w.id&&checkStop.revision===Number(w.revision)?checkStop:null;
 /** A rota check runs as a validation job when a worker is serving jobs (maintenance): Cancel then stops it on the server
  *  (job.cancel, audited) and the saved results stay as they were. Without a worker the check is the synchronous
  *  workspace.validate, which cannot be cancelled, so no Cancel is offered. */
@@ -4134,7 +4134,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // An empty view tells the filters hiding everything (Show all) from a period with nothing in it (S-01).
   weekHooks.unfiltered=unfiltered;weekHooks.rota=rota;weekHooks.personOnly=about.length===1;weekHooks.windowOnly=partial(draftData);weekHooks.checking=autoChecking&&draft&&!fresh&&!checkStalled();
   // The check behind the latest edit has ended without a result (failed, not started, cancelled) or nobody runs it.
-  weekHooks.checkEnded=()=>!!checkStopFor(w!)||checkUnstarted.startsWith(w!.id+':')||!!checkCancelled&&checkCancelled===autoCheckKey&&autoCheckKey.startsWith(w!.id+':')||checkStalled();
+  weekHooks.checkEnded=()=>!!w&&(!!checkStopFor(w)||checkUnstarted.startsWith(w.id+':')||!!checkCancelled&&checkCancelled===autoCheckKey&&autoCheckKey.startsWith(w.id+':')||checkStalled());
   // An edit's reply: a draft's held steps (data-step) wait at once on the one clock, before the page redraws.
   weekHooks.edited=holdSteps;
   // A returned leave record can add detail. Missing records never clear the published duty's own blocking conflicts;
@@ -10859,9 +10859,13 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
   const accounts:Record<string,Row>=access.accounts||{};
   const admin=permits(CAPABILITY.ADMIN),fullAccess=admin||may('access.system_roles');
   const activePeople=async()=>(await get<Catalogues>('/api/catalogues?include=people',{fresh:true})).people;
-  const invite=admin&&access.accounts_enabled?button('Invite person',async()=>inviteDialog(peopleChoices(ctx(),await activePeople()),refresh,roleChoices(ROLE_NAMES)),'primary'):null;
+  const openInvite=async()=>inviteDialog(peopleChoices(ctx(),await activePeople()),refresh,roleChoices(ROLE_NAMES));
+  const emptySpec=accessPeopleEmptyState({admin,accountsEnabled:!!access.accounts_enabled});
+  const invite=admin&&access.accounts_enabled?button('Invite person',openInvite,'primary'):null;
   const onboard=admin&&access.accounts_enabled?button('Onboard staff',async()=>onboardingPanel(await activePeople(),new Set(identities.map(i=>i.person_id).filter(Boolean)),refresh),'secondary'):null;
-  target.append(sectionHead('People who can sign in','',invite,onboard,!admin?null:button('Add institutional sign-in',institutionalSignIn,access.accounts_enabled?'secondary':'primary',access.accounts_enabled?{}:{'data-tip':'Invitations are off on this server; institutional sign-in still works.'})));
+  const addInstitutional=!admin?null:button('Add institutional sign-in',institutionalSignIn,access.accounts_enabled?'secondary':'primary',access.accounts_enabled?{}:{'data-tip':'Invitations are off on this server; institutional sign-in still works.'});
+  // One primary CTA when empty (C-03): while no sign-ins exist yet, the empty state carries the primary action.
+  target.append(sectionHead('People who can sign in','',identities.length?invite:null,onboard,identities.length||access.accounts_enabled?addInstitutional:null));
   async function institutionalSignIn(){
     const cfg=access.institutional_provider;
     if(!cfg?.issuer){showDialog('Institutional sign-in is not set up','',(body,close)=>body.append(note('This server has no institutional sign-in provider yet, so no one can be added this way.'+(may('access.installation_admin')?'':' An installation administrator sets this up.'),'warning'),
@@ -10960,6 +10964,11 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
     if(!i.disabled&&(!a||a.accepted_at))acts.push({label:'End all sessions',icon:'logout',danger:true,armed:true,run:async()=>{const r=await command('account.end_sessions',{reason:'Ended all sessions'},i.id);notify(r.ended?`${who} was signed out everywhere (${plural(r.ended,'session')}).`:`${who} had no open sessions.`);}});
     return acts;};
   const people=dataTable<Row>({id:'access',noun:['person','people'],rows:identities,rowId:i=>i.id,searchLabel:'Search people with access',searchPlaceholder:admin?'Name or sign-in':'Name',
+    empty:[emptySpec.title,emptySpec.description],
+    emptyIcon:'people',
+    emptyAction:emptySpec.actionLabel==='Invite person'?()=>withIcon(button('Invite person',openInvite,'primary'),'plus')
+      :emptySpec.actionLabel==='Add institutional sign-in'?()=>withIcon(button('Add institutional sign-in',institutionalSignIn,'primary'),'plus')
+      :undefined,
     bulk:fullAccess?accessActions:undefined,
     columns:[
       {key:'name',label:'Person',text:i=>String(i.display_name)+' '+(accounts[i.id]?.username||''),cell:i=>el('strong',{},i.display_name)},

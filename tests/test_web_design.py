@@ -496,3 +496,22 @@ def test_phone_topbar_page_actions_cascade_prevents_overlap_at_large_text():
         narrow_media,
     )
     assert narrow_icon_actions.get('margin-left') == 'auto', narrow_icon_actions
+
+
+def test_web_sources_never_use_aria_description():
+    """DESIGN.md forbids aria-description (ARIA 1.3 draft, weak screen-reader support, skipped by translation): use
+    visible words, visually hidden text, or aria-describedby pointing to a visually hidden element instead."""
+    offenders = []
+    for path in sorted(SRC.glob('*.ts')):
+        if path.name == 'generated.ts':
+            continue
+        text = path.read_text(encoding='utf-8')
+        stripped = re.sub(r'/\*.*?\*/', lambda m: '\n' * m.group(0).count('\n'), text, flags=re.S)
+        stripped = re.sub(r'(?m)(^|[^:\'"`\\])//.*$', r'\1', stripped)
+        for m in re.finditer(r'aria-description', stripped):
+            line = stripped.count('\n', 0, m.start()) + 1
+            offenders.append(f'{path.name}:{line}')
+    assert not offenders, (
+        'Do not use aria-description in web sources (DESIGN.md; use aria-describedby or visually hidden text):\n'
+        + '\n'.join(offenders)
+    )

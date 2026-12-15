@@ -25,6 +25,88 @@ from .test_backend_scale import scale_department
 from .test_bulk import preview
 from .test_bulk_workspace_sources import apply
 from .test_fix_list_performance import backend
+from .unit_seed import (
+    PgTemplatePool,
+    SqliteScenarioPool,
+    fast_publish,
+    fast_shift,
+    fast_workspace,
+    restore_scenario,
+)
+
+
+def _preauth_schedule_roles(harness):
+    for role in ('admin', 'coordinator', 'approver'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _ws_sched_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('workspace-schedule'),
+        template_path,
+        seed,
+        base_setup=_preauth_schedule_roles,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
+def _ws_sched_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_schedule_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def pg(_ws_sched_pg_pool):
+    with _ws_sched_pg_pool.test_harness() as harness:
+        yield harness
+
+
+@pytest.fixture
+def h(_ws_sched_sqlite_pool, request):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        return request.getfixturevalue('pg')
+    return _ws_sched_sqlite_pool.prepare_test()
+
+
+def _build_scale_department(harness):
+    w, _, _, _ = scale_department(harness)
+    harness.seed['_scale_workspace_path'] = '/api/workspaces/' + w['id']
+    harness.client('coordinator')
+
+
+@pytest.fixture(scope='module')
+def _ws_sched_scale_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('workspace-schedule-scale'),
+        template_path,
+        seed,
+        base_setup=_build_scale_department,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
+def _ws_sched_scale_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_build_scale_department)
+    try:
+        yield pool
+    finally:
+        pool.close()
 
 
 EDITABLE = ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')
@@ -75,22 +157,28 @@ def schedule(h, path):
 
 
 @pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)])
-def scale_rota(scale_harness, request):
+def scale_rota(request):
     # The checked and edited scenarios change the data that determines the draft response size.
-    h = scale_harness(request.param)
-    w, _, _, _ = scale_department(h)
-    return h, '/api/workspaces/' + w['id']
+    if request.param == 'pg':
+        pool = request.getfixturevalue('_ws_sched_scale_pg_pool')
+        with pool.test_harness() as harness:
+            yield harness, harness.seed['_scale_workspace_path']
+    else:
+        pool = request.getfixturevalue('_ws_sched_scale_sqlite_pool')
+        harness = pool.prepare_test()
+        yield harness, harness.seed['_scale_workspace_path']
 
 
 def test_schedule_retains_authoritative_check_currency(backend):
     h = backend
-    w = h.shift(h.workspace())['workspace']
+    w = fast_shift(h, fast_workspace(h))['workspace']
     path = '/api/workspaces/' + w['id']
     # Creating and editing a small draft can already store a complete check.
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Workspace, w['id']).validation = None
     assert schedule(h, path).json()['workspace']['validation_current'] is False
-    h.lifecycle(w, 'validate')
+    h.command('coordinator', 'workspace.validate', {'reason': 'Independent test review decision'}, w['id'], w['revision'],
+              hydrate_validation=False)
     assert schedule(h, path).json()['workspace']['validation_current'] is True
 
 
@@ -100,9 +188,8 @@ def test_draft_schedule_byte_budget(scale_rota):
     assert len(reply.json()['shifts']) == 768 and len(reply.content) <= BUDGET['draft']
 
 
-@pytest.fixture
-def checked_rota(scale_rota):
-    h, path = scale_rota
+def _build_checked_rota(h):
+    path = h.seed['_scale_workspace_path']
     wid = path.rsplit('/', 1)[-1]
     actor = h.seed['identities']['coordinator']
     with transaction(h.app.state.engine, write=True) as db:
@@ -130,7 +217,14 @@ def checked_rota(scale_rota):
             p.override_reason, p.revision = 'Retained admission', 2
         db.flush()
         planning.revalidate(db, workspace)
-        return h, path, edit.id
+        return path, edit.id
+
+
+@pytest.fixture
+def checked_rota(scale_rota):
+    h, _ = scale_rota
+    path, edit_id = restore_scenario(h, ('checked_rota',), _build_checked_rota)
+    return h, path, edit_id
 
 
 def strip_schedule(full):
@@ -223,7 +317,7 @@ def test_schedule_edits_sheet_bulk_lock_copy_and_undo_redo_keep_every_stored_col
                  'participants': [{key: p[key] for key in PARTICIPATION} for p in row['participants']]}
         if location is not None:
             value['location_id'] = location
-        return h.command('coordinator', 'shift.update', value, revision=w['revision'])
+        return h.command('coordinator', 'shift.update', value, revision=w['revision'], hydrate_validation=False)
 
     # Session panel (saveParticipants) and edit form/Staffing (ShiftEdit).
     shift_update()
@@ -252,17 +346,18 @@ def test_schedule_edits_sheet_bulk_lock_copy_and_undo_redo_keep_every_stored_col
     unlocked = deepcopy(expected)
     w, row = read()
     h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [row['id']], 'action': 'lock',
-              'reason': REASON}, revision=w['revision'])
+              'reason': REASON}, revision=w['revision'], hydrate_validation=False)
     expected[0][sid,].update(locked=True, revision=expected[0][sid,]['revision'] + 1)
     assert stored(h, wid) == expected
     for action, want in [('undo', unlocked), ('redo', expected)]:
         w, _ = read()
-        h.command('coordinator', 'workspace.' + action, {'reason': REASON}, w['id'], w['revision'])
+        h.command('coordinator', 'workspace.' + action, {'reason': REASON}, w['id'], w['revision'],
+                  hydrate_validation=False)
         assert stored(h, wid) == want
 
     w, row = read()
     h.command('coordinator', 'shift.copy', {'workspace_id': w['id'], 'shift_ids': [row['id']], 'offset_days': 1,
-              'reason': REASON}, revision=w['revision'])
+              'reason': REASON}, revision=w['revision'], hydrate_validation=False)
     after = stored(h, wid)
     [clone] = after[0].keys() - expected[0].keys()
     new_shift = after[0].pop(clone)
@@ -291,7 +386,7 @@ def test_schedule_edits_sheet_bulk_lock_copy_and_undo_redo_keep_every_stored_col
 
 def test_published_schedule_projects_frozen_closure_evidence(backend):
     h = backend
-    made = h.shift(h.workspace('Historical closure fixture'))
+    made = fast_shift(h, fast_workspace(h, 'Historical closure fixture'))
     w = made['workspace']
     with transaction(h.app.state.engine, write=True) as db:
         workspace = db.get(m.Workspace, w['id'])
@@ -321,7 +416,7 @@ def rendered(value):
 
 @BOTH
 def test_a_row_outside_the_contract_limits_is_still_projected_not_validated(h):
-    made = h.shift(h.workspace('Retained out-of-contract session'))
+    made = fast_shift(h, fast_workspace(h, 'Retained out-of-contract session'))
     w, sid = made['workspace'], made['shifts'][0]['id']
     with transaction(h.app.state.engine, write=True) as db:
         shift = db.get(m.Shift, sid)
@@ -347,10 +442,11 @@ def test_double_booked_series_and_published_sessions_project_only_the_named_fiel
 
     def rota(name, start, end):
         return h.command('coordinator', 'workspace.create', {'name': name, 'starts_on': start, 'ends_on': end,
-                                                             'series_ids': [series['id']]})['workspace']
+                                                             'series_ids': [series['id']]},
+                         hydrate_validation=False)['workspace']
 
     published = rota('Synthetic published series', '2026-10-04', '2026-10-11')
-    h.publish(published)
+    fast_publish(h, published)
     draft = rota('Synthetic double-booked series', '2026-10-11', '2026-10-18')
     pid = h.seed['people'][0]
     leave = h.command('coordinator', 'request.create', {'person_id': pid, 'kind': 'leave',

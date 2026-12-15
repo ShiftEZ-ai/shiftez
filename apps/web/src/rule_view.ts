@@ -15,6 +15,19 @@ import {isOrder,catalogueEntryOf} from './forms.js';
 type Name=(kind:string,id:string)=>string;
 export type Limits={min:number|null;max:number|null;target:number|null;unit:string;strength?:string|null};
 const num=(v:unknown)=>v==null||v===''||Number.isNaN(Number(v))?null:Number(v);
+const isZero=(v:unknown)=>num(v)===0;
+/** Plain-language label when a maximum is zero with no positive minimum or target (a prohibition, never "≤ 0"). */
+export const ZERO_MAX_LABEL='Not allowed';
+/** True when a rule or line sets a zero maximum with no positive minimum or target (a prohibition, not a numeric cap). */
+export const isZeroMax=(min:unknown,max:unknown,target?:unknown):boolean=>
+  isZero(max)&&(num(min)===null||isZero(min))&&(num(target)===null||isZero(target));
+const partNum=(p:NumberPart|null)=>p?num(p.text.replace(/↰$/,'')):null;
+const isZeroMaxPart=(p:NumberPart)=>p.text===ZERO_MAX_LABEL||p.text===`${ZERO_MAX_LABEL}↰`;
+/** Turn a standalone zero-max part ("Not allowed") into "No" when followed by a unit ("No people", "No duties per week"). */
+export function withUnitParts(parts:NumberPart[],unit:string):NumberPart[]{
+  if(!unit||parts.length!==1||!isZeroMaxPart(parts[0]))return parts;
+  return [{...parts[0],text:parts[0].text.replace(ZERO_MAX_LABEL,'No')}];
+}
 
 /** A rule's minimum, maximum and target (null: not set) and their unit; null for rules without a number. */
 export function ruleLimits(rule:Row):Limits|null{
@@ -68,9 +81,14 @@ export function levelWords(level:string|null|undefined):string{
     :level?`Advisory · ${(STRENGTH_LABELS[level as keyof typeof STRENGTH_LABELS]||level).toLowerCase()}`:'Inherited strength';
 }
 /** Rule numbers, one style everywhere: min – max → target as "1 – 2", "≥ 1", "≤ 5",
- *  "2 – 5 → 4" ("↰" inherited), in parts so an inherited number can be drawn muted; the strength is a labelled badge. */
+ *  "2 – 5 → 4" ("↰" inherited), or "Not allowed" for a zero maximum, in parts so an inherited number can be drawn muted;
+ *  the strength is a labelled badge. */
 export function rangeParts(min:NumberPart|null,max:NumberPart|null,target:NumberPart|null):NumberPart[]{
   const out:NumberPart[]=[],at=(x:NumberPart,before:string)=>({...x,text:before+x.text});
+  if(max&&isZeroMax(partNum(min),partNum(max),partNum(target))){
+    const inherited=!!max.from||max.text.endsWith('↰');
+    return [{...max,text:inherited?`${ZERO_MAX_LABEL}↰`:ZERO_MAX_LABEL,reason:max.reason||min?.reason||target?.reason}];
+  }
   const same=!!min&&!!max&&min.text===max.text&&(min.from??'')===(max.from??'')&&(min.level??null)===(max.level??null);
   if(same)out.push({...min!,reason:min!.reason||max!.reason});
   else if(min&&max)out.push(min,{text:' – '},max);else if(min)out.push(at(min,'≥ '));else if(max)out.push(at(max,'≤ '));
@@ -79,13 +97,13 @@ export function rangeParts(min:NumberPart|null,max:NumberPart|null,target:Number
 }
 /** The strengths of numbered parts: one when they agree (shown once, after them), else null (shown after each). */
 const oneLevel=(parts:NumberPart[])=>{const ls=[...new Set(parts.filter(x=>x.level!=null).map(x=>x.level))];return ls.length===1?{level:ls[0],reason:parts.find(x=>x.reason)?.reason}:ls.length?null:undefined;};
-/** "≥ 11 · Mandatory", "≤ 6 duties per week · Mandatory", "2 – 5 mandatory → 4 advisory · medium": numbers (then
- *  what they count, `unit`) with their strength in words (titles, search, sentences). */
+/** "≥ 11 · Mandatory", "≤ 6 duties per week · Mandatory", "No people · Mandatory", "2 – 5 mandatory → 4 advisory · medium":
+ *  numbers (then what they count, `unit`) with their strength in words (titles, search, sentences). */
 export function partsText(parts:NumberPart[],unit=''):string{
-  const one=oneLevel(parts),u=unit?' '+unit:'';
-  if(one===undefined)return parts.map(x=>x.text).join('')+u;
-  if(one)return parts.map(x=>x.text).join('')+u+' · '+levelWords(one.level);
-  return parts.map((x,i)=>x.level==null||!runEnds(parts,i)?x.text:`${x.text} ${levelWords(x.level).toLowerCase()}`).join('')+u;
+  const shown=withUnitParts(parts,unit),one=oneLevel(shown),u=unit?' '+unit:'';
+  if(one===undefined)return shown.map(x=>x.text).join('')+u;
+  if(one)return shown.map(x=>x.text).join('')+u+' · '+levelWords(one.level);
+  return shown.map((x,i)=>x.level==null||!runEnds(shown,i)?x.text:`${x.text} ${levelWords(x.level).toLowerCase()}`).join('')+u;
 }
 /** Numbers that differ in strength: a strength is said once after each run of numbers that share it ("2 – 5
  *  mandatory → 4 advisory · medium"). */
@@ -125,10 +143,12 @@ export function copyNumbers(rule:Row,severity:string):HTMLElement{
   return numbersEl(l?rangeParts(p(l.min),p(l.max),p(l.target)):[]);
 }
 /** The list's numbers across a rule and its lines, the unit last: "≥ 2", "≤ 6 days", "≥ 11 h", "≤ 1–2" (lines differ),
- *  "2 – 6 → 4 duties" (a range and a target), "≥ 2 → 3" (a minimum and a target), "→ 3". */
+ *  "No people", "No duties", "2 – 6 → 4 duties" (a range and a target), "≥ 2 → 3" (a minimum and a target), "→ 3". */
 export function limitPill(ls:Limits[]):string{
   if(!ls.length)return '';
   const {min,max,target}=spans(ls),p=(s:Span|null)=>s&&{text:spanText(s)};
+  if(max&&max[0]===0&&max[1]===0&&(!min||min[1]===0)&&(!target||target[1]===0))
+    return ls[0].unit?`No ${ls[0].unit}`:ZERO_MAX_LABEL;
   // The unit agrees with the largest number shown: "≤ 1 weekend", "≤ 1–2 weekends".
   const top=Math.max(...[min,max,target].filter((x):x is Span=>!!x).map(x=>x[1])),u=shortUnit(ls[0].unit,top);
   const text=rangeParts(p(min),p(max),p(target)).map(x=>x.text).join('');
@@ -167,9 +187,11 @@ export function numbersBlock(ls:Limits[],per:string):HTMLElement{
     const tick=el('span',{class:'rl-tick '+kind},el('span',{class:'rl-tick-label'},String(v)));tick.style.setProperty('--at',String(at(v)));range.append(tick);
   }
   const what=[ls[0].unit,per].filter(Boolean).join(' '),strength=ls.find(l=>l.strength)?.strength;
-  const card=(label:string,s:Span|null,unset:string,set=what)=>el('div',{class:'rl-num'+(s?'':' unset')},el('span',{},label),el('strong',{},s?spanText(s):'—'),
+  const zeroMax=!!max&&max[0]===0&&max[1]===0&&(!min||min[1]===0)&&(!target||target[1]===0);
+  const card=(label:string,s:Span|null,unset:string,set=what,value?:string)=>el('div',{class:'rl-num'+(s?'':' unset')},el('span',{},label),el('strong',{},value??(s?spanText(s):'—')),
     el('small',{},!s?unset:s[0]!==s[1]?`${set} · varies by line`:set));
-  return el('div',{class:'rl-numbers'},...(top>0?[range]:[]),el('div',{class:'rl-num-cards'},card('Minimum',min,'no lower limit'),card('Maximum',max,'no upper limit'),
+  return el('div',{class:'rl-numbers'},...(top>0?[range]:[]),el('div',{class:'rl-num-cards'},card('Minimum',min,'no lower limit'),
+    card('Maximum',max,'no upper limit',zeroMax&&what?`no ${what}`:what,zeroMax?ZERO_MAX_LABEL:undefined),
     card('Target',target,min&&!max?'aims for the minimum':'no target',strength?`${what} · ${strength} strength`:what)));
 }
 /** Weekdays in plain words, in the department's week order: "every day", "Sunday to Thursday", "Friday, Saturday";
@@ -244,15 +266,26 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name):string
   const ranks=(ids:string[]=[])=>ids.map(id=>name('categories',id)).join(', ');
   switch(rule.kind){
     case 'min_rest':return `At least ${plural(rule.hours,'hour')} rest between duties.`;
-    case 'max_hours':return `At most ${plural(rule.hours,'hour')} ${windowWords(rule)}.`;
+    case 'max_hours':return isZero(rule.hours)?`No hours ${windowWords(rule)}.`:`At most ${plural(rule.hours,'hour')} ${windowWords(rule)}.`;
     case 'max_duties':{const scope=rule.group_by==='supervisor'?' with each named supervisor':rule.group_by==='weekday'?' on each weekday':'';
-      return Number(rule.maximum)===0?`No duties${scope} ${windowWords(rule)}.`:`At most ${plural(rule.maximum,'duty','duties')}${scope} ${windowWords(rule)}.`;}
-    case 'max_consecutive_days':return `At most ${plural(rule.maximum,'day')} in a row.`;
-    case 'max_consecutive_weekends':return `At most ${plural(rule.maximum,'weekend')} in a row.`;
+      return isZero(rule.maximum)?`No duties${scope} ${windowWords(rule)}.`:`At most ${plural(rule.maximum,'duty','duties')}${scope} ${windowWords(rule)}.`;}
+    case 'max_consecutive_days':return isZero(rule.maximum)?'No working days.':`At most ${plural(rule.maximum,'day')} in a row.`;
+    case 'max_consecutive_duty_days':{const on=rule.assignment_type_ids?.length?types(rule.assignment_type_ids):'';
+      return isZero(rule.maximum)?`No ${on?`${on} duties`:'duties'}.`:`At most ${plural(rule.maximum,'day')} in a row${on?` on ${on}`:''}.`;}
+    case 'max_consecutive_weekends':return isZero(rule.maximum)?'No weekends worked.':`At most ${plural(rule.maximum,'weekend')} in a row.`;
     case 'minimum_cover':return `At least ${rule.minimum} ${who(rule.minimum)}${where?at+(rule.aggregation==='service_group'?' together':''):' per session'}.`;
-    case 'maximum_participants':return `${rule.overflow_maximum?'Normally at most':'At most'} ${rule.maximum} ${who(rule.maximum)}${at} ${rule.aggregation==='service'?'per clinic at a time':'per session'}.`;
+    case 'maximum_participants':{const per=rule.aggregation==='service'?'per clinic at a time':'per session';
+      return isZero(rule.maximum)?`${rule.overflow_maximum?'Normally no':'No'} ${who(0)}${at} ${per}.`:`${rule.overflow_maximum?'Normally at most':'At most'} ${rule.maximum} ${who(rule.maximum)}${at} ${per}.`;}
     case 'supervision_limit':return rule.mode==='allowed_ranks'?`Supervisors supervise only ${ranks(rule.trainee_category_ids)||'no ranks'}.`
+      :isZero(rule.maximum)?`${rule.overflow_maximum?'Normally no':'No'} trainees per supervisor${rule.trainee_category_ids?.length?` (${ranks(rule.trainee_category_ids)})`:''}.`
       :`${rule.overflow_maximum?'Normally at most':'At most'} ${plural(rule.maximum,'trainee')} per supervisor${rule.trainee_category_ids?.length?` (${ranks(rule.trainee_category_ids)})`:''}.`;
+    case 'team_lead_requirement':{const scope=rule.count_scope==='concurrent_duties'?' across these duties together':'';
+      if(isZeroMax(rule.minimum,rule.maximum))return `No team leads${at}${scope}.`;
+      if(rule.minimum!=null&&rule.maximum!=null&&rule.minimum===rule.maximum)return `${plural(rule.maximum,'team lead')}${at}${scope}.`;
+      if(rule.minimum!=null&&rule.maximum!=null)return `Between ${rule.minimum} and ${plural(rule.maximum,'team lead')}${at}${scope}.`;
+      if(rule.minimum!=null)return `At least ${plural(rule.minimum,'team lead')}${at}${scope}.`;
+      if(rule.maximum!=null)return `At most ${plural(rule.maximum,'team lead')}${at}${scope}.`;
+      return `Team lead requirement${at}${scope}.`;}
     case 'spread_evenly':{
       const weekly=RULE_CATALOGUE_V2.find(entry=>entry.id==='spread_evenly')?.setting_option_labels?.within?.calendar_week;
       const period=rule.within==='calendar_week'&&weekly?weekly.toLowerCase():'per session';
@@ -264,15 +297,17 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name):string
       const counted=rule.assignment_type_ids?.length?types(rule.assignment_type_ids):'',amount=(a:unknown)=>{const q=quotaAmount(rule,a);
         return !counted?q:rule.metric==='duties'?q.replace(/^(\S+) /,`$1 ${counted} `):q.replace(/ (each|every|in any|over) /,` of ${counted} $1 `);};
       const aim=rule.target_amount!=null&&rule.comparison!=='target'?` · aim for ${rule.target_amount}`:'';
-      const noDuties=rule.metric==='duties'?`No ${counted?counted+' ':''}duties ${quotaPeriod(rule)}${aim}.`:'';
+      const quotaUnit=QUOTA_UNITS[rule.metric]||rule.metric;
+      const noQuota=`No ${!counted?quotaUnit:rule.metric==='duties'?`${counted} ${quotaUnit}`:`${quotaUnit} of ${counted}`} ${quotaPeriod(rule)}.`;
       // A range reads as one: "Between 6 and 8 session units each week · aim for 7"; equal bounds collapse to one number.
       if(rule.comparison==='range'){
-        if(rule.amount===rule.maximum_amount)return Number(rule.amount)===0&&noDuties?noDuties:`${amount(rule.amount)}${aim}.`;
+        if(isZeroMax(rule.amount,rule.maximum_amount,rule.target_amount))return noQuota;
+        if(rule.amount===rule.maximum_amount)return `${amount(rule.amount)}${aim}.`;
         return `Between ${rule.amount} and ${amount(rule.maximum_amount)}${aim}.`;
       }
-      if(rule.comparison==='maximum'&&Number(rule.amount)===0&&noDuties)return noDuties;
+      if(rule.comparison==='maximum'&&isZeroMax(null,rule.amount,rule.target_amount))return noQuota;
       return `${({minimum:'At least',maximum:'At most',target:'Aim for'} as Record<string,string>)[rule.comparison]||''} ${amount(rule.amount)}${aim}.`;}
-    case 'run_length':return `Prefer ${[rule.minimum?`at least ${rule.minimum}`:'',rule.maximum?`at most ${rule.maximum}`:''].filter(Boolean).join(' and ')} working days in a row.`;
+    case 'run_length':return isZeroMax(rule.minimum,rule.maximum)?'Prefer no working days.':`Prefer ${[rule.minimum?`at least ${rule.minimum}`:'',rule.maximum?`at most ${rule.maximum}`:''].filter(Boolean).join(' and ')} working days in a row.`;
     case 'days_off_run':return `Prefer days off in blocks of at least ${plural(rule.minimum,'day')}.`;
     case 'weekend_shape':return rule.shape==='complete'?'Prefer whole weekends on or off.':'Prefer the same duty on each weekend day.';
     case 'shift_succession':return rule.mode==='forward'?`Forward rotation: ${(rule.type_order||[]).map((id:string)=>name('assignment_types',id)).join(' → ')}.`
@@ -339,9 +374,10 @@ export function plainLines(d:Row):boolean{
 }
 const datesOf=(l:Row,zone:string)=>l.starts_on&&l.ends_on?`${formatDate(l.starts_on,zone)} – ${formatDate(lastIncludedDate(l.ends_on),zone)}`
   :l.ends_on?`until ${formatDate(lastIncludedDate(l.ends_on),zone)}`:l.starts_on?`from ${formatDate(l.starts_on,zone)}`:'';
-/** One exception's numbers in words: "minimum 1 · target 3"; "the rule's numbers" when it has none of its own. */
+/** One exception's numbers in words: "minimum 1 · target 3", "no people"; "the rule's numbers" when it has none of its own. */
 export function lineNumbers(rule:Row,l:Row):string{
   const own=l.amount!=null||l.settings?.maximum_amount!=null||l.settings?.target_amount!=null,n=own?lineLimits(rule,l):null;
+  if(n&&isZeroMax(n.min,n.max,n.target))return n.unit?`no ${n.unit}`:'not allowed';
   return n?[n.min!=null?`minimum ${n.min}`:'',n.max!=null?`maximum ${n.max}`:'',n.target!=null?`target ${n.target}`:''].filter(Boolean).join(' · '):'the rule’s numbers';
 }
 /** Who an exception is for, as "Person" or "Programme", with their name. */

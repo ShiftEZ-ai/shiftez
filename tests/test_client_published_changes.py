@@ -57,3 +57,159 @@ console.log(JSON.stringify({{empty,live:'drawn'}}));process.exit(0);"""
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == {'empty': 0, 'live': 'drawn'}
+
+
+def test_published_change_and_diff_chips_use_aria_describedby_not_aria_description(client_modules):
+    """DESIGN.md forbids draft aria-description: leaving and amendment-changed chips reference shared visually hidden
+    text via aria-describedby, preserve unrelated descriptions (tooltips), and keep chip textContent untouched."""
+    from tests.test_client_set_password import SET_PASSWORD_DOM
+
+    script = SET_PASSWORD_DOM + r"""
+globalThis.HTMLAnchorElement = class extends N { constructor() { super('a'); } };
+let currentChanges = [
+  {id: 'chg-1', shift_id: 'sh-1', assignment_id: 'asg-1', kind: 'replace', person_id: 'p-3', status: 'draft'},
+  {id: 'chg-2', shift_id: 'sh-2', assignment_id: 'asg-2', kind: 'absence', status: 'draft'},
+];
+globalThis.fetch = async () => new Response(JSON.stringify({
+  workspace: null, changes: currentChanges, urgent_route: {active: false, approver_count: 0},
+}), {status: 200, headers: {'Content-Type': 'application/json'}});
+
+const pc = await import(__PC_URI__);
+
+const root = document.createElement('div');
+const makeChip = (shift, person, label) => {
+  const b = document.createElement('button');
+  b.setAttribute('type', 'button');
+  b.className = 'pchip';
+  b.setAttribute('data-shift', shift);
+  if (person) b.setAttribute('data-person', person);
+  b.setAttribute('aria-label', label);
+  b.append(label);
+  return b;
+};
+const chip1 = makeChip('sh-1', 'p-1', 'Staff 01');
+chip1.setAttribute('aria-describedby', 'hover-help-9');
+const chip2 = makeChip('sh-2', 'p-2', 'Staff 02');
+const chipStay = makeChip('sh-3', 'p-4', 'Staff 04');
+const chipAdded = makeChip('sh-3', 'p-5', 'Staff 05');
+const chipGap = makeChip('sh-3', '', '1 open');
+root.append(chip1, chip2, chipStay, chipAdded, chipGap);
+document.body.append(root);
+
+const hooks = {
+  zone: 'UTC',
+  name: id => ({'p-1': 'Staff 01', 'p-2': 'Staff 02', 'p-3': 'Staff 03', 'p-4': 'Staff 04', 'p-5': 'Staff 05'}[id] || id),
+  place: () => 'Clinic A',
+  sessions: () => [
+    {id: 'sh-1', participants: [{id: 'asg-1', person_id: 'p-1'}]},
+    {id: 'sh-2', participants: [{id: 'asg-2', person_id: 'p-2'}]},
+  ],
+  sources: () => [],
+  redraw: () => {},
+  open: () => {},
+};
+
+const describedText = node => (node.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)
+  .map(id => document.getElementById(id)?.textContent ?? `[ext:${id}]`);
+
+await new Promise(done => pc.loadChanges(['pub-1'], done));
+pc.markChanges(root, hooks);
+// Idempotent second call must not duplicate description nodes or IDs.
+pc.markChanges(root, hooks);
+
+const draftSnapshot = {
+  leaving1: chip1.classList.contains('pc-leaving'),
+  leaving2: chip2.classList.contains('pc-leaving'),
+  chip1Text: chip1.textContent,
+  chip1Ids: (chip1.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean),
+  chip1Desc: describedText(chip1),
+  chip2Desc: describedText(chip2),
+  sharedDraftNodes: root.querySelectorAll('[data-pc-desc="leaving-draft"]').length,
+  draftNodeAttrs: (() => {
+    const n = root.querySelector('[data-pc-desc="leaving-draft"]');
+    return n ? {sr: n.classList.contains('sr-only'), hidden: n.getAttribute('aria-hidden'), text: n.textContent} : null;
+  })(),
+  joiningPresent: Boolean(root.querySelector('.pc-joining[data-change="chg-1"]')),
+  anyAriaDescription: root.querySelectorAll('[aria-description]').length,
+};
+
+// Transition to submitted: stale leaving-draft ID is replaced cleanly while hover-help-9 stays intact.
+currentChanges = [
+  {id: 'chg-1', shift_id: 'sh-1', assignment_id: 'asg-1', kind: 'replace', person_id: 'p-3', status: 'submitted'},
+];
+pc.forgetChanges('pub-1');
+await new Promise(done => pc.loadChanges(['pub-1'], done));
+pc.markChanges(root, hooks);
+
+const submittedSnapshot = {
+  chip1Ids: (chip1.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean),
+  chip1Desc: describedText(chip1),
+  anyAriaDescription: root.querySelectorAll('[aria-description]').length,
+};
+
+// Empty diff adds no changed description node; real diff marks only added person and open-place chips.
+pc.markDiff(root, {sessions: []});
+const emptyDiffNodes = root.querySelectorAll('[data-pc-desc="changed"]').length;
+pc.markDiff(root, {
+  sessions: [{
+    before: {id: 'sh-3', participants: [{person_id: 'p-4'}]},
+    after: {id: 'sh-3', participants: [{person_id: 'p-4'}, {person_id: 'p-5'}]},
+  }],
+});
+pc.markDiff(root, {
+  sessions: [{
+    before: {id: 'sh-3', participants: [{person_id: 'p-4'}]},
+    after: {id: 'sh-3', participants: [{person_id: 'p-4'}, {person_id: 'p-5'}]},
+  }],
+});
+
+const diffSnapshot = {
+  emptyDiffNodes,
+  stayChanged: chipStay.classList.contains('pc-changed'),
+  stayDesc: describedText(chipStay),
+  addedChanged: chipAdded.classList.contains('pc-changed'),
+  addedText: chipAdded.textContent,
+  addedDesc: describedText(chipAdded),
+  gapChanged: chipGap.classList.contains('pc-changed'),
+  gapDesc: describedText(chipGap),
+  sharedChangedNodes: root.querySelectorAll('[data-pc-desc="changed"]').length,
+  changedNodeAttrs: (() => {
+    const n = root.querySelector('[data-pc-desc="changed"]');
+    return n ? {sr: n.classList.contains('sr-only'), hidden: n.getAttribute('aria-hidden'), text: n.textContent} : null;
+  })(),
+  anyAriaDescription: root.querySelectorAll('[aria-description]').length,
+};
+
+console.log(JSON.stringify({draftSnapshot, submittedSnapshot, diffSnapshot}));
+process.exit(0);
+""".replace('__PC_URI__', json.dumps((client_modules / 'published_changes.js').as_uri()))
+
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+
+    draft = got['draftSnapshot']
+    assert draft['leaving1'] is True and draft['leaving2'] is True
+    assert draft['chip1Text'] == 'Staff 01'
+    assert len(draft['chip1Ids']) == 2 and draft['chip1Ids'][0] == 'hover-help-9'
+    assert draft['chip1Desc'] == ['[ext:hover-help-9]', 'leaving · change not sent']
+    assert draft['chip2Desc'] == ['leaving · change not sent']
+    assert draft['sharedDraftNodes'] == 1
+    assert draft['draftNodeAttrs'] == {'sr': True, 'hidden': 'true', 'text': 'leaving · change not sent'}
+    assert draft['joiningPresent'] is True
+    assert draft['anyAriaDescription'] == 0
+
+    sub = got['submittedSnapshot']
+    assert len(sub['chip1Ids']) == 2 and sub['chip1Ids'][0] == 'hover-help-9'
+    assert sub['chip1Desc'] == ['[ext:hover-help-9]', 'leaving · waiting for approval']
+    assert sub['anyAriaDescription'] == 0
+
+    diff = got['diffSnapshot']
+    assert diff['emptyDiffNodes'] == 0
+    assert diff['stayChanged'] is False and diff['stayDesc'] == []
+    assert diff['addedChanged'] is True and diff['addedText'] == 'Staff 05'
+    assert diff['addedDesc'] == ['changed in this amendment']
+    assert diff['gapChanged'] is True and diff['gapDesc'] == ['changed in this amendment']
+    assert diff['sharedChangedNodes'] == 1
+    assert diff['changedNodeAttrs'] == {'sr': True, 'hidden': 'true', 'text': 'changed in this amendment'}
+    assert diff['anyAriaDescription'] == 0

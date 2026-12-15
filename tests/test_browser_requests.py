@@ -244,7 +244,7 @@ def test_withdraw_redraws_the_open_panel_from_the_list_row_on_a_phone(browser, l
 
 
 def new_request(page, kind):
-    page.get_by_role('button', name='New request', exact=True).click()
+    page.get_by_role('button', name='New request', exact=True).first.click()
     dialog = page.get_by_role('dialog', name='New request')
     dialog.get_by_role('radio', name=re.compile('^' + re.escape(kind))).check()
     return dialog
@@ -464,7 +464,8 @@ def test_requests_without_wishes_have_no_calendar_or_points_help(browser, live_s
         navigate(page, 'requests')
         expect(page.get_by_role('heading', name='No requests yet', exact=True)).to_be_visible()
         expect(page.get_by_role('button', name='Wish calendar', exact=True)).to_have_count(0)
-        expect(page.get_by_role('button', name='New request', exact=True)).to_be_visible()
+        expect(page.locator('.topbar .page-actions').get_by_role('button', name='New request', exact=True)).to_be_visible()
+        expect(page.locator('#main .empty-state').get_by_role('button', name='New request', exact=True)).to_be_visible()
     finally:
         context.close()
 
@@ -1571,7 +1572,7 @@ def test_new_request_is_names_only_and_a_phone_keeps_the_fields_at_the_top(brows
     context, page = sign_in(browser, live_server, 'staff', PHONE)
     try:
         navigate(page, 'requests')
-        page.get_by_role('button', name='New request', exact=True).click()
+        page.locator('#main .empty-state').get_by_role('button', name='New request', exact=True).click()
         dialog = page.get_by_role('dialog', name='New request')
         # Only the disabled Send says why (PR 2876); no subtitle says it again.
         expect(dialog.get_by_text('Choose what you need', exact=False)).to_have_text(['Choose what you need first.'])
@@ -1916,7 +1917,7 @@ def test_new_request_disabled_send_explains_missing_kind(browser, live_server, h
     context, page = sign_in(browser, live_server, 'staff')
     try:
         navigate(page, 'requests')
-        page.get_by_role('button', name='New request', exact=True).click()
+        page.locator('#main .empty-state').get_by_role('button', name='New request', exact=True).click()
         dialog = page.get_by_role('dialog', name='New request')
         send = dialog.get_by_role('button', name='Send request', exact=True)
         expect(send).to_be_disabled()

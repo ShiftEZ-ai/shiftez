@@ -1,8 +1,9 @@
-import {probeValidity,el,button,icon,iconButton,popover,note,notify,table,plural,formatDate,formatTime,departmentTimeZone,area,formDialog} from './dom.js';
-import {request,command} from './api.js';
+import {probeValidity,el,button,iconButton,popover,note,notify,table,plural,formatDate,formatTime,departmentTimeZone,area,formDialog} from './dom.js';
+import {ApiError,request,command} from './api.js';
 import type {Command,CatalogueConflictDetails,TimelineConflict} from './generated.js';
 import {routeHash} from './routes.js';
 import {busyAs} from './loading.js';
+import {CHECK_AGAIN} from './rule_check_api.js';
 import {dockPanel} from './side_panel.js';
 import type {Row} from './types.js';
 
@@ -81,6 +82,8 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
     if(result.staffing_approval_required)
       into.append(note('This change reduces a staffing limit. Saving sends the complete version for independent approval.','warning'));
     if(!result.impacts)return;
+    // Quiet clean checks with no active rota impacts or partial scope stay hidden so forms carry no no-op status row.
+    if(!result.partial&&!result.impacts.length)return;
     const scope=iconButton('What this preview checks','help',()=>popover(scope,panel=>{
       panel.append(el('p',{},result.scope),el('p',{},result.message));
       if(result.inventory_only)panel.append(el('p',{},'Saving this configuration does not create or update duties.'));
@@ -89,7 +92,7 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
     const errors=introduced.filter((f:any)=>f.severity==='error'),warnings=introduced.filter((f:any)=>f.severity==='warning');
     const resolved=result.impacts.reduce((n:number,r:any)=>n+r.resolved.length,0);
     const remainingErrors=result.impacts.reduce((n:number,r:any)=>n+r.after_error_count,0),remainingWarnings=result.impacts.reduce((n:number,r:any)=>n+r.after_warning_count,0);
-    const checked=result.partial?'Impact not calculated.':result.impacts.length?`${plural(result.workspace_count,'active rota')} checked.`:'Configuration checked.'+(result.inventory_only?' Existing duties stay unchanged.':'');
+    const checked=result.partial?'Impact not calculated.':`${plural(result.workspace_count,'active rota')} checked.`;
     into.append(el('div',{class:'actions'},el('p',{class:'configuration-impact-status'},checked+
       (result.impacts.length&&!introduced.length&&!resolved?' No finding changes.':'')),scope));
     if(result.partial)into.append(note(`${plural(result.session_count,'upcoming session')} in ${plural(result.workspace_count,'rota')} are more than this check covers. Save again to apply; each rota is still validated.`,'warning'));
@@ -122,27 +125,40 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
   const run=async(asked:boolean)=>{
     if(!(asked?form.reportValidity():probeValidity(form)))return;
     if(running){await running;if(captured===JSON.stringify(many()))return;}
-    // An automatic run keeps the completed impact for these values; Calculate again still refreshes it.
+    // An automatic run keeps the completed impact for these values; Check again still refreshes it.
     if(!asked&&captured===JSON.stringify(many()))return;
     running=calculateNow(asked);try{await running;}finally{running=null;}
   };
   // A form closed before the pause ends asks nothing (AD-9).
   const soon=()=>{window.clearTimeout(timer);timer=window.setTimeout(()=>{if(form.isConnected)void run(false);},500);};
-  const calculate=button('Calculate again',()=>run(true),'secondary',{class:'icon-button bare','aria-label':'Calculate again','data-tip':'Calculate again'});
-  calculate.replaceChildren(icon('reset'));
+  const calculate=button(CHECK_AGAIN,()=>run(true),'secondary small');
+  const section=el('section',{class:'span-2 form-section configuration-impact'},el('h3',{class:'sr-only'},'Review configuration consequences'),
+    el('div',{class:'configuration-impact-body'},output,calculate));
+  const submitButton=()=>[...form.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.getAttribute('type')==='submit')||null;
+  const setState=(state:'idle'|'checking'|'clean'|'findings'|'error'|'stale',showAction:boolean)=>{
+    section.setAttribute('data-impact-state',state);
+    const visible=state!=='idle'&&state!=='clean';
+    calculate.hidden=!showAction;
+    section.hidden=!visible;
+    if(!visible)output.style.removeProperty('min-height');
+  };
+  setState('idle',false);
   async function calculateNow(asked:boolean){
-    const values=many(),body=JSON.stringify(values),labels=names?.()||[];calculate.disabled=true;captured='';previews=[];harmless=false;
-    if(!values.length){output.replaceChildren(note('Choose at least one person first.','warning'));calculate.disabled=false;return;}
+    const values=many(),body=JSON.stringify(values),labels=names?.()||[];
+    const recheckFocused=asked&&document.activeElement===calculate;
+    calculate.disabled=true;captured='';previews=[];harmless=false;
+    if(!values.length){output.replaceChildren(note('Choose at least one person first.','warning'));setState('findings',false);calculate.disabled=false;return;}
     // The result never shrinks the form under the pointer (an armed button above would move away): the space it
     // took is kept until the values change. Checking is one line, like the plainest result.
-    output.style.setProperty('min-height',output.offsetHeight+'px');
+    if(!section.hidden)output.style.setProperty('min-height',output.offsetHeight+'px');
     output.replaceChildren(el('p',{class:'configuration-impact-status'},'Checking the impact. Nothing has been saved.'));
+    setState('checking',false);
     try{
       const results=[];
       for(const value of values)results.push(await request<any>('/api/catalogue/preview',{method:'POST',body:JSON.stringify(value)}));
-      if(JSON.stringify(many())!==body){output.replaceChildren(note('Calculating again for the values just changed. Nothing has been saved.'));soon();return;}
+      if(JSON.stringify(many())!==body){output.replaceChildren(note('Calculating again for the values just changed. Nothing has been saved.'));setState('checking',false);soon();return;}
       if(results.some(r=>r.cover_preview&&r.partial)){
-        output.replaceChildren(note('The full duty impact could not be checked. Nothing has been saved.','warning'));return;}
+        output.replaceChildren(note('The full duty impact could not be checked. Nothing has been saved.','warning'));setState('error',true);return;}
       captured=body;previews=results.map(({source_fingerprint,staffing_approval_required})=>({source_fingerprint,staffing_approval_required}));
       // Nothing to read: no rota checked partly, no new conflict or warning. Save may go ahead on the click that asked.
       harmless=results.every(r=>!r.partial&&!r.cover_limited&&!r.published_impact?.count&&!r.draft_impact?.count
@@ -153,18 +169,30 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
       if(results.length===1)show(results[0],output);
       else{
         output.append(el('p',{class:'configuration-impact-status'},`${results.length} records will be saved.`));
-        // One labelled section per record, every one shown (a record with nothing to review says so in one line).
-        results.forEach((r,i)=>{const part=el('section',{class:'configuration-impact-record'},el('h4',{},labels[i]||`Record ${i+1}`));show(r,part);output.append(part);});
+        // One labelled section per record with impacts, partial scope, cover loss or approval notice to review.
+        results.forEach((r,i)=>{const part=el('section',{class:'configuration-impact-record'},el('h4',{},labels[i]||`Record ${i+1}`));show(r,part);if(part.childNodes.length>1)output.append(part);});
       }
-    }catch(error){output.replaceChildren(note((error as Error).message,'error',error));}
-    finally{calculate.disabled=false;}
+      if(output.childNodes.length)setState('findings',true);else setState('clean',false);
+    }catch(error){output.replaceChildren(note((error as Error).message,'error',error));setState('error',true);}
+    finally{
+      calculate.disabled=false;
+      if(recheckFocused&&(!document.activeElement||document.activeElement===document.body||document.activeElement===calculate)){
+        if(!section.hidden&&!calculate.hidden)calculate.focus({preventScroll:true});
+        else submitButton()?.focus({preventScroll:true});
+      }
+    }
   }
-  form.append(el('section',{class:'span-2 form-section configuration-impact'},el('h3',{class:'sr-only'},'Review configuration consequences'),
-    el('div',{class:'configuration-impact-body'},output,calculate)));
+  form.append(section);
   // A change event without a new value (leaving a field) keeps the impact shown.
   const invalidate=()=>{if(captured&&captured===JSON.stringify(many()))return;
     output.style.removeProperty('min-height');
-    if(captured){captured='';previews=[];output.replaceChildren(note('Values changed: working out the impact again.'));}soon();};
+    if(captured){
+      const hadVisible=!section.hidden;
+      captured='';previews=[];
+      if(hadVisible){output.replaceChildren(note('Values changed: working out the impact again.'));setState('checking',false);}
+      else{output.replaceChildren();setState('idle',false);}
+    }
+    soon();};
   form.addEventListener('input',invalidate);form.addEventListener('change',invalidate);
   soon();  // a form that opens valid (an edit) shows its impact without a click
   return async()=>{
@@ -194,7 +222,15 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
         clashes.push(...saved?.rotation_leave_conflicts||[]);
         onSaved?.(saved);
       }
-      catch(e){if(values.length===1)throw e;captured='';previews=[];leaveClashes(clashes);throw new Error(`${n} of ${values.length} saved. Stopped: ${(e as Error).message}`);}
+      catch(e){
+        if(e instanceof ApiError&&e.code==='STALE_PREVIEW'){
+          captured='';previews=[];
+          output.replaceChildren(el('p',{class:'configuration-impact-status'},'Impact preview is out of date.'));
+          setState('stale',true);
+        }
+        if(values.length===1)throw e;
+        captured='';previews=[];leaveClashes(clashes);throw new Error(`${n} of ${values.length} saved. Stopped: ${(e as Error).message}`);
+      }
     }
     leaveClashes(clashes);
     return {count:n,staffingMessage};

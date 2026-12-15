@@ -1652,7 +1652,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
 @media(max-width:1180px){.wk-layout{flex-direction:column}.wk-layout>*{align-self:stretch}.wk-panel{width:auto;align-self:stretch;position:static;max-height:none}}
 
 @media print{
-  :root{--bg:var(--print-bg);--surface:var(--print-bg)}
+  :root{color-scheme:light;--bg:var(--print-bg);--surface:var(--print-bg)}
   body{background:var(--print-bg);font-size:var(--text-xs)}
   .sidebar,.topbar,.button,.skip-link,#toast-tray,.filters,.review-bar,.toolbar,.page-head .actions,.automatic-scheduling,.planner-secondary,.planner-toolbar,.planner-filters,.planner-heading,.selection-bar,.popover,.palette{display:none!important}
   .shell,.shell[data-nav=pinned]{display:block}
@@ -5699,8 +5699,7 @@ button.tl-ag-item{cursor:pointer}
 .export-body .sp-week .wk-day{padding:calc(var(--space-1) - var(--space-px)) calc(var(--space-1-5) - var(--space-px));font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2)}
 .export-body .sp-week .wk-group-head{padding:var(--space-0-5) var(--space-1-5);font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2)}
 .export-body .sp-group-title{display:flex;align-items:center;gap:calc(var(--space-2) - var(--space-px));width:100%;min-height:22px;padding:0 var(--space-1);color:var(--ink);font:inherit;font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);text-align:left;min-width:0}
-.export-body .sp-group-title strong{font-weight:700;min-width:0;color:var(--duty-ink);white-space:normal;overflow:visible;line-height:1.3}
-.export-body .sp-group-title strong.clamp-2{overflow:hidden}
+.export-body .sp-group-title strong{font-weight:700;min-width:0;color:var(--duty-ink);white-space:normal;overflow:visible;text-overflow:clip;line-height:1.3}
 .export-body .wk-subgroup .sp-group-title{padding-left:var(--space-5)}
 .export-body .wk-subgroup .sp-group-title strong{font-weight:600;color:var(--ink)}
 .export-body .sp-week .sp-rowhead{padding:var(--space-0-5) var(--space-1-5)}
@@ -5736,7 +5735,19 @@ button.tl-ag-item{cursor:pointer}
 .export-body .sp-pchip .pchip-tags{display:inline;margin-inline-start:calc(var(--space-1) - var(--space-px));white-space:normal;overflow-wrap:normal}
 .export-body .sp-pchip .pchip-tags .tag-chip{display:inline;vertical-align:baseline;font-size:calc(var(--text-3xs) * 0.95);line-height:1.3;padding:0 calc(var(--space-1) - var(--space-px));white-space:nowrap}
 .export-body .pchip{white-space:normal;height:auto;overflow:visible;text-overflow:clip}
-.export-body :is(.pchip,.dt-table td) :is(.truncate,.pchip-name,.pchip-text,.pchip-with,.pchip-sub){white-space:normal;overflow:visible;text-overflow:clip;max-width:none}
+.export-body :is(.truncate,.pchip-name,.pchip-text,.pchip-with,.pchip-sub,.rp,.chip-text,.tl-nm b,.tl-nm small,.tl-gtoggle strong,.tl-lbl,.sd-bar time){white-space:normal;overflow:visible;text-overflow:clip;max-width:none}
+.export-body .clamp-2{display:block;-webkit-line-clamp:unset;line-clamp:unset;white-space:normal;overflow:visible;text-overflow:clip;max-width:none}
+.export-body .sp-duty-pill.clamp-2{display:inline-block}
+.export-body .rp{height:auto;line-height:1.35}
+.export-body .dt-table td:not(.dt-wrap) :is(.ct-name>small,.note-msg){display:block;-webkit-line-clamp:unset;line-clamp:unset;overflow:visible;text-overflow:clip;max-width:none}
+.export-body table:not(.dt-table) :is(th,td).dt-sized{overflow:visible;text-overflow:clip}
+.export-body .sd-tl{overflow:visible}
+.export-body .sd-bar{height:auto;min-height:40px;white-space:normal;overflow:visible;flex-wrap:wrap}
+.export-body .sd-bar.half{min-height:21px}
+.export-body .sd-bar>.truncate{flex:1 1 auto;max-width:none}
+.export-body .sd-bar>.team-box,.export-body .sd-bar>.team-box>.tm-kids{overflow:visible;flex-wrap:wrap}
+.export-body .ag-what :is(strong,small){white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual}
+.export-body .sg-cat-head>span{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual}
 .export-body table.fixed-cols{table-layout:fixed}
 /* Paper never loses a name reviewed: it never breaks inside a word ("Wordbrea/k") and is never cut
    with … ("Dr. Exampl…"). It wraps between whole words on as many lines as it needs, and a pill is never narrower than
@@ -5750,6 +5761,10 @@ button.tl-ag-item{cursor:pointer}
 .export-body .people-grid:not(.tl-grid){grid-template-columns:var(--pg-head) repeat(var(--days),minmax(min-content,1fr)) repeat(var(--totals,1),96px)}
 .export-body .people-grid:not(.tl-grid).no-totals{grid-template-columns:var(--pg-head) repeat(var(--days),minmax(min-content,1fr))}
 .export-body .people-grid .pg-name :is(strong,small,.truncate){white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual}
+.export-body .people-grid .pg-group-head .wk-toggle{max-width:none}
+.export-body .people-grid.tl-grid .pg-cell{container-type:normal}
+.export-body .people-grid.tl-grid .pg-chip{overflow:visible;height:auto}
+.export-body .people-grid.tl-grid .pg-chip :is(.pr,.pg-chip-meta){white-space:normal;overflow:visible;text-overflow:clip;max-width:none;overflow-wrap:normal;word-break:normal;hyphens:manual}
 .export-body .people-grid:not(.tl-grid) .pg-cell{container-type:normal;min-width:var(--pg-col)}
 .export-body .people-grid:not(.tl-grid) .pg-cell .pg-chip{flex-direction:row;flex-wrap:wrap;justify-content:center;align-items:baseline;gap:var(--space-px) var(--space-1);padding:var(--space-0-5) var(--space-1);overflow:visible;min-width:min-content}
 .export-body .people-grid:not(.tl-grid) .pg-chip :is(.pr,.pg-chip-meta){display:block;max-width:none;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual;text-align:center}
@@ -5766,6 +5781,8 @@ button.tl-ag-item{cursor:pointer}
 .export-body .wk-cell>*{flex:1 1 100%}
 .export-body .wk-cell>.pchip{flex:0 1 auto;max-width:100%}
 .export-body .wk-grid.mo .wk-cell{gap:calc(var(--space-1) - var(--space-px))}  /* paper has no pointer targets: Month keeps its denser fit-page scale */
+.export-body .wk-grid.mo .mo-wk>.wk-day:not(.mo-out) .wk-day-top>strong{display:none}
+.export-body .wk-grid.mo .mo-wk>.wk-day:not(.mo-out,.sd-ctx) .wk-day-top>span:not(.wk-cov){font-weight:600;color:var(--ink)}
 .export-offscreen{position:fixed;left:-100000px;top:0}
 /* The Rules pack (rules_pack.ts): each rule, definition and the review block is one block, never split across pages. */
 .rp-body{flex:none;display:flex;flex-direction:column;gap:var(--space-2)}
@@ -6743,6 +6760,29 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .pc-links .link-button{min-height:24px}
 .team-box .person-link:not(.pchip){font-size:inherit;font-weight:inherit;padding-block:0;min-height:24px}
 @media (max-width:720px){.pc-contact{min-height:60px}}
+/* Paper print defaults across every layout: explicit light scheme, no repeated month-band weekdays, full unellipsised names. */
+@media print{
+  :root{color-scheme:light;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+  .wk-cell,.wk-cell .pchip.gap,.people-grid .pg-cell{container-type:normal}
+  .wk-grid.mo .mo-wk>.wk-day:not(.mo-out) .wk-day-top>strong{display:none}
+  .wk-grid.mo .mo-wk>.wk-day:not(.mo-out,.sd-ctx) .wk-day-top>span:not(.wk-cov){font-weight:600;color:var(--ink)}
+  .pchip{white-space:normal;height:auto;overflow:visible;text-overflow:clip;min-width:min-content}
+  :is(.truncate,.pchip-name,.pchip-text,.pchip-with,.pchip-sub,.rp,.chip-text,.dt-clip,.pg-chip .pr,.pg-chip-meta,.tl-nm b,.tl-nm small,.tl-gtoggle strong,.tl-lbl,.sd-bar time){white-space:normal;overflow:visible;text-overflow:clip;max-width:none}
+  .clamp-2{display:block;-webkit-line-clamp:unset;line-clamp:unset;white-space:normal;overflow:visible;text-overflow:clip;max-width:none}
+  .sp-duty-pill.clamp-2{display:inline-block}
+  .rp{height:auto;line-height:1.35}
+  .dt-table td:not(.dt-wrap) :is(.ct-name>small,.note-msg){display:block;-webkit-line-clamp:unset;line-clamp:unset;overflow:visible;text-overflow:clip;max-width:none}
+  table:not(.dt-table) :is(th,td).dt-sized{overflow:visible;text-overflow:clip}
+  .pchip .pchip-name,.people-grid .pg-name :is(strong,small,.truncate),.people-grid .pg-chip :is(.pr,.pg-chip-meta),.sg-cat-head>span,.ag-what :is(strong,small){white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual}
+  .people-grid .pg-head>*,.people-grid .pg-name,.people-grid .pg-group-head{position:static}
+  .people-grid .pg-group-head .wk-toggle{max-width:none}
+  .people-grid .pg-chip{overflow:visible;height:auto}
+  .sd-tl{overflow:visible}
+  .sd-bar{height:auto;min-height:40px;white-space:normal;overflow:visible;flex-wrap:wrap}
+  .sd-bar.half{min-height:21px}
+  .sd-bar>.truncate{flex:1 1 auto;max-width:none}
+  .sd-bar>.team-box,.sd-bar>.team-box>.tm-kids{overflow:visible;flex-wrap:wrap}
+}
 }
 
 @layer states {

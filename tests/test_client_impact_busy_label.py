@@ -1,4 +1,4 @@
-"""One status per action: a configuration Save pressed before its impact was worked out first checks the impact, and its
+"""One status per action: a cover change pressed before its impact was worked out first checks the impact, and its
 busy button says so ("Checking impact…", as the status line says "Checking the impact"); it reads "Saving…" only once
 the write starts. A save whose impact is already shown says only "Saving…"; a result to read stops the save and gives
 the button back. Real compiled dom.ts, loading.ts and configuration_impact.ts in Node, through the one form submit
@@ -24,7 +24,7 @@ const warning={...harmless,workspace_count:1,impacts:[{name:'Sample rota',status
 // One form as a configuration dialog builds it: the impact step, then the shared footer's Save.
 const open=()=>{const box=new N('div');body.append(box);let closed=false;
   dom.formInto(box,()=>{closed=true;box.remove();},()=>{},form=>{form.reportValidity=()=>true;form.checkValidity=()=>true;
-    const save=impact.configurationImpact(form,()=>({kind:'catalogue.create',payload:{catalogue:'sample',value:{name:'Sample'}}}));
+    const save=impact.configurationImpact(form,()=>({kind:'eligibility.end',payload:{reason:'End permission'}}),{cover:true});
     return async()=>{await save();};});
   const form=box.querySelector('form'),submit=form.querySelector('.form-footer').children.at(-1),status=()=>form.querySelector('.configuration-impact-output').textContent;
   // Every label the busy button shows, with the status line beside it at that moment.
@@ -80,11 +80,11 @@ def test_a_save_says_it_is_checking_the_impact_until_it_writes(client_modules):
     assert [label for label, _ in got['a']['seen']] == ['Checking impact…', 'Saving…']
     for label, status in got['a']['seen']:  # never "Saving…" beside "Checking the impact. Nothing has been saved."
         assert ('Checking' in label) == ('Checking the impact' in status), (label, status)
-    assert got['a']['sent'] == ['preview', 'catalogue.create']
+    assert got['a']['sent'] == ['preview', 'eligibility.end']
     # (b) Already worked out: straight to the save wording, no second check.
     assert got['b']['label'] == 'Saving…'
     assert [label for label, _ in got['b']['seen']] == ['Saving…']
-    assert got['b']['auto'] == ['preview'] and got['b']['sent'] == ['catalogue.create']
+    assert got['b']['auto'] == ['preview'] and got['b']['sent'] == ['eligibility.end']
     # (c) Something to read: stopped before saving, the button back as it was, the reason said.
     assert [label for label, _ in got['c']['seen']] == ['Checking impact…']
     assert got['c'] == {**got['c'], 'sent': ['preview'], 'label': 'Save', 'disabled': False, 'closed': False, 'error': True}
@@ -107,7 +107,7 @@ const conflict={...clean,source_fingerprint:'fp-conflict',workspace_count:1,impa
 const stoppedCover={source_fingerprint:'fp-partial',cover_preview:true,partial:true};
 const open=()=>{const box=new N('div');body.append(box);
   dom.formInto(box,()=>{box.remove();},()=>{},form=>{form.reportValidity=()=>true;form.checkValidity=()=>true;
-    const save=impact.configurationImpact(form,()=>({kind:'catalogue.update',payload:{catalogue:'locations',value:{name:'Sample clinic'}}}));
+    const save=impact.configurationImpact(form,()=>({kind:'grant.revoke',payload:{reason:'Revoke grant'}}),{cover:true});
     return async()=>{await save();};});
   const form=box.querySelector('form'),sec=form.querySelector('.configuration-impact'),
     output=sec.querySelector('.configuration-impact-output'),
@@ -222,3 +222,56 @@ def test_configuration_impact_row_hides_when_clean_and_labels_check_again(client
     assert got['stale']['actionHidden'] is False and got['stale']['actionText'] == 'Check again'
     assert got['staleRecovered']['hidden'] is True and got['staleRecovered']['state'] == 'clean'
     assert got['staleRecovered']['saveFocused'] is True
+
+
+def test_catalogue_save_is_independent_of_optional_impact_and_reports_staffing_proposals(client_modules):
+    script = FAKE_DOM + CLOCK + r"""
+globalThis.window=globalThis;
+const events=new EventTarget();
+for(const method of ['addEventListener','removeEventListener','dispatchEvent'])window[method]=events[method].bind(events);
+const impact=await import(""" + json.dumps((client_modules / 'configuration_impact.js').as_uri()) + r""");
+const requests=[];
+let release;
+const reply=r=>new Response(JSON.stringify(r),{headers:{'Content-Type':'application/json'}});
+globalThis.fetch=async(path,options)=>{
+  const value=JSON.parse(options.body);
+  requests.push([path,value.kind,'expected_fingerprint' in value]);
+  if(path==='/api/catalogue/preview')return new Promise(resolve=>{release=()=>resolve(reply({
+    source_fingerprint:'preview',staffing_approval_required:true,impacts:[]}));});
+  return reply(value.kind==='catalogue.update'?{staffing_proposal:{id:'pending'},message:'Sent for approval.'}:{record:{id:'new'}});
+};
+const results=[];
+for(const kind of ['catalogue.create','catalogue.update','catalogue.update']){
+  const form=new N('form');body.append(form);form.reportValidity=form.checkValidity=()=>true;
+  let name='Sample';
+  const save=impact.configurationImpact(form,()=>({kind,payload:{catalogue:'assignment_types',value:{name}}}),
+    {previous:kind==='catalogue.update'?{name:'Old'}:undefined});
+  name='Changed';form.dispatchEvent(new Event('input'));
+  await new Promise(resolve=>setTimeout(resolve,600));
+  const action=form.querySelector('.configuration-impact-body').children.at(-1);
+  if(action.hidden||action.textContent!=='Preview impact')throw new Error('Missing preview action');
+  if(kind==='catalogue.update'){
+    release=null;action.click();await until('optional preview',()=>release);
+    if(results.length===2){release();await until('staffing warning',()=>form.textContent.includes('reduces a staffing limit'));}
+  }
+  results.push(await save());form.remove();
+  if(results.length===2)release();
+}
+// Ending the record still requires a current cover preview, even in a catalogue form.
+const form=new N('form');body.append(form);form.reportValidity=form.checkValidity=()=>true;
+const end=impact.configurationImpact(form,()=>({kind:'catalogue.update',payload:{catalogue:'assignment_types',value:{active:false}}}),
+  {previous:{active:true}});
+release=null;form.dispatchEvent(new Event('input'));
+await until('automatic cover preview',()=>release);
+const saving=end();release();await saving;
+console.log(JSON.stringify({requests,results}));
+"""
+    done = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    got = json.loads(done.stdout)
+    assert got['requests'] == [['/api/commands', 'catalogue.create', False]] + [
+        ['/api/catalogue/preview', 'catalogue.update', False],
+        ['/api/commands', 'catalogue.update', False]] * 2 + [
+        ['/api/catalogue/preview', 'catalogue.update', False], ['/api/commands', 'catalogue.update', True]]
+    assert got['results'] == [{'count': 1, 'staffingMessage': ''}] + [
+        {'count': 1, 'staffingMessage': 'Sent for approval.'}] * 2

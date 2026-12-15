@@ -106,6 +106,8 @@ def test_successor_activation_with_rolling_lead_history_is_bounded(pg, monkeypat
     assert reply['record']['status'] == 'active' and reply['record']['revision'] == revision + 1
     with transaction(pg.app.state.engine) as db:
         assert db.get(m.Policy, predecessor).status == 'retired'
+    assert not histories
+    pg.get('approver', f'/api/policies/{target}/impact')
     assert len(histories) == 1
     assert sum(row['value'] for row in histories[0]['people'].values()) == 6600
     # One resolution per pass/publication, not per duty or candidate person (17,785 before).

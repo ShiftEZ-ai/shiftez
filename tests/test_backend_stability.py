@@ -74,13 +74,11 @@ def test_activation_heavy_work_precedes_writer_and_keeps_history(backend, monkey
             return _original(db, *args, **kwargs)
         monkeypatch.setattr(policies, name, observed)
     result = h.command('approver', 'policy.activate', payload, proposal['id'], proposal['revision'])
-    assert phases == ([('require_context_receipts', False)] if checked else []) + ([] if checked else [('policy_impact', False)])
+    assert phases == ([('require_context_receipts', False)] if checked else [])
     assert result['record']['status'] == 'active'
     if checked:
         assert result['context_check_evidence'][0]['check_job_id'] == receipt['id']
-        assert result['impact'] == []
-    else:
-        assert result['impact']
+    assert result['impact'] == []
     with transaction(h.app.state.engine) as db:
         rows = list(db.scalars(select(m.DefinitionHistory).where(m.DefinitionHistory.object_id == proposal['id'])))
         assert {r.snapshot['status'] for r in rows} == {'proposed', 'active'}
@@ -333,8 +331,9 @@ def test_department_draft_validation_job_peak_memory(pg, memory_budget_draft, re
 @pytest.mark.parametrize('change', ['inputs', 'availability', 'draft', 'proposal', 'new_draft'])
 def test_activation_refuses_changed_preparation(backend, monkeypatch, change):
     h = backend
-    workspace = h.workspace()
-    proposal = propose(h, {'kind': 'restriction'})
+    from tests.test_contextual_feasibility import shortage_review, use_checked_activation
+    use_checked_activation(h)
+    workspace, proposal, receipt = shortage_review(h)
     original = policies.prepare_activation
     def prepare(db, *args, **kwargs):
         prepared = original(db, *args, **kwargs)
@@ -354,8 +353,8 @@ def test_activation_refuses_changed_preparation(backend, monkeypatch, change):
                     last_edited_by=h.seed['identities']['coordinator']))
         return prepared
     monkeypatch.setattr(policies, 'prepare_activation', prepare)
-    result = h.command('approver', 'policy.activate', {'reason': 'Independent stability review'},
-                       proposal['id'], proposal['revision'], status=409)
+    result = h.command('approver', 'policy.activate', {'reason': 'Independent stability review',
+                       'check_job_ids': [receipt['id']]}, proposal['id'], proposal['revision'], status=409)
     assert result['error']['code'] == 'STALE_INPUTS'
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Policy, proposal['id']).status == 'proposed'
@@ -453,7 +452,7 @@ def test_fairness_api_and_solver_use_same_catalogue_overtime_audience(backend):
 
 
 def test_department_scale_activation_prepares_once_and_writes_briefly(backend, monkeypatch):
-    """Compare the retained, unprepared activation path to the public prepared path."""
+    """Measure optional preview reach independently of the activation writer."""
     from datetime import timedelta
     from packages.contracts.schemas import Command, PolicyDefinition
     from apps.api.snapshots import feasibility_fingerprint, feasibility_fingerprints
@@ -518,29 +517,32 @@ def test_department_scale_activation_prepares_once_and_writes_briefly(backend, m
         with pytest.raises(RollbackMeasurement):
             with transaction(engine, write=True) as db:
                 actor = authenticate(db, client.cookies['rota_session'])
-                old = policies.activate_policies(db, actor, [command])
+                old = policies.policy_impact(db, actor, db.get(m.Policy, proposal['id']), details=False)
+                baseline_result = policies.activate_policies(db, actor, [command])
                 raise RollbackMeasurement()
         before = time.perf_counter() - began
     began = time.perf_counter()
     with transaction(engine) as db:
         actor = authenticate(db, client.cookies['rota_session'])
-        prepared = policies.prepare_activation(db, actor, command)
+        policy = db.get(m.Policy, proposal['id'])
+        affected = rule_effects.affected_workspaces(db, actor, [policy])
+        preview = policies.policy_impact(db, actor, policy, details=False, workspaces=affected)
     preparation = time.perf_counter() - began
-    assert prepared['workspace_ids'] == [workspace['id']]
+    assert [row.id for row in affected] == [workspace['id']]
     with monkeypatch.context() as writer:
         writer.setattr(policies, 'policy_impact', lambda *a, **kw: pytest.fail('Impact ran under the write lock'))
         writer.setattr(policies, 'require_context_receipts', lambda *a, **kw: pytest.fail('Receipts ran under the write lock'))
         began = time.perf_counter()
         with transaction(engine, write=True) as db:
             actor = authenticate(db, client.cookies['rota_session'])
-            db.info['_activation_preparation'] = prepared
             result = policies.activate_policies(db, actor, [command])
         after = time.perf_counter() - began
-    assert result['records'][0]['status'] == old['records'][0]['status'] == 'active'
-    for rows in (result['impact'], old['impact']):
+    assert result['records'][0]['status'] == baseline_result['records'][0]['status'] == 'active'
+    assert result['impact'] == []
+    for rows in (preview, old):
         for row in rows:
             row['evaluation'].pop('evaluated_at', None)
-    assert result['impact'] == [row for row in old['impact'] if row['workspace_id'] == workspace['id']]
+    assert preview == [row for row in old if row['workspace_id'] == workspace['id']]
     print(f'STAB_SCALE backend={engine.dialect.name} people=150 drafts=24 sessions=528 history=1100 '
           f'fingerprint_batch={fingerprint_batch:.3f}s baseline_writer={before:.3f}s '
           f'preparation={preparation:.3f}s prepared_writer={after:.3f}s')

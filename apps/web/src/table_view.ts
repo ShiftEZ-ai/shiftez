@@ -142,6 +142,8 @@ export interface TableSpec<T>{
   serverPaged?:true;
   /** Server filters changed: return the read's promise to keep the rows busy until the read settles. */
   onFilter?:(filters:Record<string,string[]>)=>void|Promise<unknown>;
+  /** Called after every draw with the active filter state (plain filters and condition tree), so external shortcuts stay in sync. */
+  onViewChange?:(state:FilterState)=>void;
   /** Search changed: the caller searches the complete server list and replaces rows; local search is skipped.
    *  Return the read's promise to keep the rows busy until the read settles. */
   onSearch?:(query:string,options?:SearchOptions)=>void|Promise<unknown>;
@@ -882,18 +884,31 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTML
   // all clears exactly those, and the list draws again through its own search apply and filter set.
   const strip=el('div',{class:'dt-filtered',role:'status',hidden:true});let drawn:[number,number|undefined,[string,string]]|null=null,said='';
   const searching=()=>!!search?.value.trim()||!!normalSearch(spec.search?.options?.value())?.reference;
+  // Focus stays in the toolbar (or next remaining chip) when the strip changes, including when the list rebuilds its toolbar.
+  const focusToolbar=(removed?:HTMLElement)=>{
+    if(root.isConnected){sync();
+      if(removed&&strip.contains(removed))return;
+      (removed&&(strip.querySelector<HTMLElement>('.dt-chip')||strip.querySelector<HTMLElement>('button'))||search||filterBtn)?.focus();}
+    else{const bar=document.querySelector(`.dt-toolbar[aria-label="${CSS.escape(spec.label)}"]`);  // the same order: remaining chip, Search, else Filter
+      (removed&&bar?.querySelector<HTMLElement>('.dt-filtered .dt-chip')||bar?.querySelector<HTMLElement>('.dt-search')||bar?.querySelector<HTMLElement>('.dt-tool[aria-label^="Filter"]'))?.focus();}};
   const showAll=()=>{const o=spec.search,f=spec.filter,typed=!!o&&searching();
     if(typed){search!.value='';o!.options?.set(undefined);o!.onInput('');}
     if(f&&f.count()>0)(f.reset||f.clear)();
     if(typed)o!.apply?.();
-    // Focus stays in the toolbar (the strip has gone), the one drawn again included when the list rebuilds its toolbar.
-    if(root.isConnected){sync();(search||filterBtn)?.focus();}
-    else{const bar=document.querySelector(`.dt-toolbar[aria-label="${CSS.escape(spec.label)}"]`);  // the same order: Search, else Filter
-      (bar?.querySelector<HTMLElement>('.dt-search')||bar?.querySelector<HTMLElement>('.dt-tool[aria-label^="Filter"]'))?.focus();}};
+    focusToolbar();};
+  const chipOf=(a:ActiveFilter)=>{
+    const label=a.name?`${a.name}: ${a.value}`:a.value;
+    const b=el('button',{type:'button',class:'dt-chip','aria-label':`Remove filter ${label}`},
+      ...(a.name?[el('span',{class:'muted'},a.name+':')]:[]),a.value,icon('close'));
+    b.addEventListener('click',()=>{a.remove();focusToolbar(b);});
+    return b;};
   const paintStrip=()=>{
+    const act=spec.filter?.active?.()||[];
     const words=drawn&&filteredWords({searching:searching(),filters:spec.filter?.count()||0,count:drawn[0],of:drawn[1],noun:drawn[2],options:searchWords(spec.search?.options?.value())})||'';
-    strip.hidden=!words;if(words===said)return;said=words;  // a status region: said again only when it changes
-    strip.replaceChildren(...(words?[icon('filter'),el('span',{},words),button('Show all',showAll,'',{class:'link-button'})]:[]));};
+    const show=!!words||act.length>0;
+    const sig=words+'\n'+act.map(a=>`${a.name}\0${a.value}`).join('\n');
+    strip.hidden=!show;if(sig===said)return;said=sig;  // a status region: said again only when it changes
+    strip.replaceChildren(...(show?[icon('filter'),...(words?[el('span',{},words)]:[]),...act.map(chipOf),button('Show all',showAll,'',{class:'link-button'})]:[]));};
   const sync=()=>{
     syncSearch?.();
     // Active filters show inside the Filter control: its label lists the values (cut with an ellipsis), the tooltip
@@ -1917,6 +1932,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     // A filter that leaves nothing keeps its toolbar, so it can be cleared.
     toolbar.hidden=!total&&!saved.length&&!filtered&&!spec.controls?.length&&!spec.actions?.length;root.classList.toggle('dt-none',!total);
     bar.sync();
+    spec.onViewChange?.({filters:{...v.filters},conditions:v.conditions||null});
     // "Show changed · N": the rows the last bulk change changed, one toggle away.
     const changed=recentlyChanged(spec.id),inList=changed?base().filter(r=>changed.has(spec.rowId(r))).length:0;if(!inList)onlyChanged=false;
     changedSlot.replaceChildren(...(inList?[(()=>{const b=el('button',{type:'button',class:'dt-tool'+(onlyChanged?' on':''),'aria-pressed':String(onlyChanged)},icon('check'),el('span',{class:'dt-tool-label'},`Show changed · ${inList}`));
@@ -2110,5 +2126,13 @@ export function dataTable<T>(spec:TableSpec<T>){
   const position=(id:string)=>{const l=drawnOrder(),i=l.findIndex(x=>spec.rowId(x.r)===id);return i<0?undefined:positionOf(l,i);};
   /** Whether the view reads this column now (filters, grouping, sort or shown), e.g. to redraw when its values arrive. */
   const uses=(key:string)=>!!v.filters[key]||JSON.stringify(v.conditions||null).includes(`"${key}"`)||v.group===key||v.then===key||v.sort?.[0]===key||(v.then_sort||[]).some(x=>x[0]===key)||shownCols().some(c=>c.key===key);
-  return {root,refresh:draw,refreshToolbar:bar.sync,fieldsChanged:()=>resultChanged?.(true),uses,selected:()=>bulk?[...bulk.selected]:[],parts,ids,position};
+  /** Replace one column's plain filter values (empty clears it) and redraw. */
+  const setFilter=(key:string,next:string[])=>{
+    if(next.length)v.filters={...v.filters,[key]:[...next]};
+    else{const f={...v.filters};delete f[key];v.filters=f;}
+    v.page=0;
+    drawLive();
+  };
+  const filters=():FilterState=>({filters:{...v.filters},conditions:v.conditions||null});
+  return {root,refresh:draw,refreshToolbar:bar.sync,fieldsChanged:()=>resultChanged?.(true),uses,selected:()=>bulk?[...bulk.selected]:[],parts,ids,position,setFilter,filters};
 }

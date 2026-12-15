@@ -11,7 +11,7 @@ import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
-import {FOCUS_CONTROLS,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
+import {FOCUS_CONTROLS,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -7497,7 +7497,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
       let result:Impacts|undefined;
       const save=configurationImpact(form,()=>({kind:kind==='memberships'?'membership.end':kind==='eligibilities'?'eligibility.end':'grant.revoke',
         payload:{ends_on:dateValue(day.input)?addDays(dateValue(day.input),1):null,reason:reason.input.value.trim()},target_id:r.id,expected_revision:r.revision}),
-        undefined,undefined,reply=>{result=reply;});
+        {cover:true,onSaved:reply=>{result=reply;}});
       // Said before the refresh is awaited: a slow read must not let the shared fallback claim this save's Undo (dom.ts notify).
       return async()=>{await save();
         impactNotice(`${named(r[key])} ${kind==='grants'?'revoked':'ends '+formatDate(dateValue(day.input))}.`,result);await refresh();};},verb),
@@ -7525,7 +7525,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
         ...(dateValue(first.input)!==r.starts_on?{starts_on:dateValue(first.input)}:{}),
         ...((dateValue(last.input)||null)!==(r.ends_on||null)?{ends_on:dateValue(last.input)||null}:{}),reason:reason.input.value.trim()}});
       const save=configurationImpact(form,change,
-        undefined,undefined,reply=>{result=reply;});
+        {cover:true,onSaved:reply=>{result=reply;}});
       // Shortening asks again unless the current clinic preview found no published cover loss.
       let clearPreview='';
       form.addEventListener('impact-calculated',event=>{
@@ -10998,14 +10998,18 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
   const access=await data;const identities:Row[]=access.identities;
   const accounts:Record<string,Row>=access.accounts||{};
   const admin=permits(CAPABILITY.ADMIN),fullAccess=admin||may('access.system_roles');
+  const today=departmentToday();
+  const live=(b:Row)=>activeOn(b,today),unended=(b:Row)=>!b.revoked&&(!b.ends_on||b.ends_on>today);
+  const grantState=(b:Row)=>b.revoked?'Revoked':live(b)?'Current':b.starts_on>today?'Scheduled':'Ended';
+  // Who gives or revokes a role comes from the server permission contract.
+  const manages=(r:RoleName)=>!grantRefusal(r,me!.roles);
+  const canManageRoles=admin||ROLE_NAMES.some(r=>manages(r));
   const activePeople=async()=>(await get<Catalogues>('/api/catalogues?include=people',{fresh:true})).people;
   const openInvite=async()=>inviteDialog(peopleChoices(ctx(),await activePeople()),refresh,roleChoices(ROLE_NAMES));
   const emptySpec=accessPeopleEmptyState({admin,accountsEnabled:!!access.accounts_enabled});
   const invite=admin&&access.accounts_enabled?button('Invite person',openInvite,'primary'):null;
   const onboard=admin&&access.accounts_enabled?button('Onboard staff',async()=>onboardingPanel(await activePeople(),new Set(identities.map(i=>i.person_id).filter(Boolean)),refresh),'secondary'):null;
   const addInstitutional=!admin?null:button('Add institutional sign-in',institutionalSignIn,access.accounts_enabled?'secondary':'primary',access.accounts_enabled?{}:{'data-tip':'Invitations are off on this server; institutional sign-in still works.'});
-  // One primary CTA when empty (C-03): while no sign-ins exist yet, the empty state carries the primary action.
-  target.append(sectionHead('People who can sign in','',identities.length?invite:null,onboard,identities.length||access.accounts_enabled?addInstitutional:null));
   async function institutionalSignIn(){
     const cfg=access.institutional_provider;
     if(!cfg?.issuer){showDialog('Institutional sign-in is not set up','',(body,close)=>body.append(note('This server has no institutional sign-in provider yet, so no one can be added this way.'+(may('access.installation_admin')?'':' An installation administrator sets this up.'),'warning'),
@@ -11015,13 +11019,10 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
     const issuer=field('Sign-in provider','url',cfg.issuer!,{required:true,readonly:true}),subject=field('User ID (subject)','text','',{required:true}),display=field('Name shown in the app','text','',{required:true}),person=select('Their staff profile',choices,'',false,'None (not on rotas)'),reason=area('Reason');reason.input.required=true;
     form.append(issuer.wrap,...(!cfg.enabled?[note('Institutional sign-in is switched off in the sign-in settings: this person can sign in once it is on.','info')]:[]),subject.wrap,display.wrap,person.wrap,reason.wrap);return async()=>{await command('identity.bind',{issuer:cfg.issuer,subject:subject.input.value,display_name:display.input.value,person_id:person.input.value||null,reason:reason.input.value});await refresh();};
   });}
-  // Who gives or revokes a role comes from the server permission contract.
-  const manages=(r:RoleName)=>!grantRefusal(r,me!.roles);
   // Every role of the contract, in this page's order; one this person may not give is shown disabled with why (maintenance).
   const roleChoices=(roles:readonly RoleName[]):Choice[]=>[...roles].sort((a,b)=>ROLE_ORDER.indexOf(a)-ROLE_ORDER.indexOf(b))
     .map(r=>{const why=grantRefusal(r,me!.roles);return {value:r,label:roleLabel(r),...(why?{disabled:true,hint:why}:{})};});
   // One row per person: how they sign in, which roles they hold now (chips, revocable in place) and whether sign-in is enabled.
-  const today=departmentToday();
   // The one Give a role form, for one person (their row action) or several (select them, then Give a role).
   const roleForm=(form:HTMLFormElement,roles:Choice[])=>{
     const role=select('Role',roles),start=field('From','date',today,{required:true}),end=field('Until (included, optional)','date'),reason=area('Reason');
@@ -11050,8 +11051,6 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
       return async()=>{await command('identity.link_person',{person_id:person.input.value||null,reason:reason.input.value},who.id,who.revision);await refresh();};
     });
   };
-  const live=(b:Row)=>activeOn(b,today),unended=(b:Row)=>!b.revoked&&(!b.ends_on||b.ends_on>today);
-  const grantState=(b:Row)=>b.revoked?'Revoked':live(b)?'Current':b.starts_on>today?'Scheduled':'Ended';
   const rolesOf=(i:Row)=>access.bindings.filter((b:Row)=>b.identity_id===i.id&&unended(b));
   // Removing a role is a row action (never a small × on the chip) that acts at once with Undo in its message; your own
   // asks twice (same-button confirm): without it you may not be allowed to give it back.
@@ -11104,7 +11103,7 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
     if(!i.disabled&&(!a||a.accepted_at))acts.push({label:'End all sessions',icon:'logout',danger:true,armed:true,run:async()=>{const r=await command('account.end_sessions',{reason:'Ended all sessions'},i.id);notify(r.ended?`${who} was signed out everywhere (${plural(r.ended,'session')}).`:`${who} had no open sessions.`);}});
     return acts;};
   const orderedIdentities=orderSignInIdentities(identities,accounts);
-  const people=dataTable<Row>({id:'access',noun:['person','people'],rows:orderedIdentities,rowId:i=>i.id,searchLabel:'Search people with access',searchPlaceholder:admin?'Name or sign-in':'Name',
+  const people=()=>dataTable<Row>({id:'access',noun:['person','people'],rows:orderedIdentities,rowId:i=>i.id,searchLabel:'Search people with access',searchPlaceholder:admin?'Name or sign-in':'Name',
     defaults:{sort:['status','asc']},
     empty:[emptySpec.title,emptySpec.description],
     emptyIcon:'people',
@@ -11122,7 +11121,7 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
         return el('span',{class:'status-dot '+(state===enabledStatus?'on':'off'),'data-tip':a&&!a.accepted_at&&a.invite_expires_at?(a.invite_open?'Link expires ':'Link expired ')+formatDate(a.invite_expires_at,zone()):''},state);}},
       ...(admin?[{key:'last',label:'Last sign-in',text:(i:Row)=>String(i.last_sign_in_at||''),sort:(i:Row)=>String(i.last_sign_in_at||''),cell:(i:Row)=>i.last_sign_in_at?el('span',{},dateUnits([formatDate(i.last_sign_in_at,zone())]),el('small',{class:'muted'},' '+formatTime(i.last_sign_in_at,zone()))):el('span',{class:'muted'},'Never')}]:[]),
     ],
-    rowActions:i=>i.id===me!.identity_id?removeRoles(i):!admin?(i.disabled?removeRoles(i):[{label:'Give a role',icon:'plus' as const,run:()=>giveRole(i)},...removeRoles(i)]):[...(!i.disabled?[{label:'Give a role',icon:'plus' as const,run:()=>giveRole(i)}]:[]),{label:i.person_id?'Change linked person':'Link to a person',icon:'people' as const,run:()=>linkPerson(i)},...removeRoles(i),...accountActions(i),...(!i.disabled?[{label:TERMS.disableSignIn,icon:'lock' as const,danger:true,run:()=>confirmAction(TERMS.disableSignIn,'Existing sessions lose access on their next request. You can enable sign-in again later. Cross-department sign-ins need the institutional operator.',async reason=>{await command('identity.disable',{reason},i.id,i.revision);await refresh();},TERMS.disableSignIn)}]
+    rowActions:i=>i.id===me!.identity_id?removeRoles(i):!admin?(i.disabled||!canManageRoles?removeRoles(i):[{label:'Give a role',icon:'plus' as const,run:()=>giveRole(i)},...removeRoles(i)]):[...(!i.disabled?[{label:'Give a role',icon:'plus' as const,run:()=>giveRole(i)}]:[]),{label:i.person_id?'Change linked person':'Link to a person',icon:'people' as const,run:()=>linkPerson(i)},...removeRoles(i),...accountActions(i),...(!i.disabled?[{label:TERMS.disableSignIn,icon:'lock' as const,danger:true,run:()=>confirmAction(TERMS.disableSignIn,'Existing sessions lose access on their next request. You can enable sign-in again later. Cross-department sign-ins need the institutional operator.',async reason=>{await command('identity.disable',{reason},i.id,i.revision);await refresh();},TERMS.disableSignIn)}]
       :[{label:TERMS.enableSignIn,icon:'check' as const,run:()=>confirmAction(TERMS.enableSignIn,'They can sign in again with the access roles they still hold.',async reason=>{await command('identity.enable',{reason},i.id,i.revision);await refresh();},TERMS.enableSignIn)}])]});
   // Every grant, current and past, as its own tab (effective dates are checked on every request).
   const who=(b:Row)=>String(identities.find(i=>i.id===b.identity_id)?.display_name||'Institutional identity');
@@ -11134,8 +11133,9 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
       {key:'until',label:'Last day',sort:b=>String(b.ends_on||'9999'),cell:b=>b.ends_on?dateUnits([formatDate(lastIncludedDate(b.ends_on))]):'No end date'},
       {key:'status',label:'State',facet:grantState,cell:b=>statusBadge(live(b)?'current':'',grantState(b))}]}).root;
   // Access & approvals › People & roles or › Role history (page tabs, PAGE_TABS).
-  if(tab==='history'){target.replaceChildren(el('section',{class:'panel'},history()));return;}
-  target.append(el('section',{class:'panel'},people.root));
+  if(tab==='history'){target.replaceChildren(sectionHead('Role history','',viewOnlyBadge()),el('section',{class:'panel'},history()));return;}
+  // One primary CTA when empty (C-03): while no sign-ins exist yet, the empty state carries the primary action.
+  target.replaceChildren(sectionHead('People who can sign in','',identities.length?invite:null,onboard,identities.length||access.accounts_enabled?addInstitutional:null,!canManageRoles?viewOnlyBadge():null),el('section',{class:'panel'},people().root));
 }
 
 let operationsOffset=0;

@@ -166,6 +166,7 @@ def test_rule_activation_acknowledges_only_new_problems(browser, checked_rule_se
             with transaction(h.app.state.engine, write=True) as db:
                 db.get(m.Job, job['id']).result = result
         review.get_by_role('button', name='Refresh checks', exact=True).click()
+        review.get_by_label('Use completed checks for approval', exact=True).check()
         acknowledgement = review.get_by_label(
             'Activate even though some affected rotas are not checked or still have problems.', exact=True)
         review.get_by_label('Reason', exact=True).fill('Independent review of new problems')

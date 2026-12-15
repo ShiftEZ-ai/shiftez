@@ -57,7 +57,9 @@ def test_overtime_cap_contract_accepts_only_whole_nonnegative_counts_with_dates(
 
 def test_overtime_cap_uses_only_an_approved_fact_and_can_be_cleared(h):
     from packages.domain.quotas import applicable_policies
+    from .test_contextual_feasibility import use_checked_activation
 
+    use_checked_activation(h)
     person = h.seed["people"][0]
     payload = {"kind": "overtime_offer", "catalogue_id": "overtime_offers", "person_id": person,
                "line": {"id": str(uuid.uuid4()), "starts_on": "2026-10-04", "ends_on": "2026-10-11",
@@ -90,6 +92,8 @@ def test_overtime_cap_uses_only_an_approved_fact_and_can_be_cleared(h):
     assert len(caps()) == 1
     decide(h, removed)
     assert caps() == []
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.Job.id).where(m.Job.kind == 'feasibility')) is None
 
 
 def test_fact_waits_for_independent_decision_then_undo_restores_predecessor(h):
@@ -226,24 +230,24 @@ def test_other_department_fact_is_never_read_or_decided(h):
     assert own["active"] == own["proposed"] == own["history"] == []
 
 
-def activate_checked(h, row, job_id=None, *, kind='person.workload.activate'):
+def activate_checked(h, row, job_id, *, kind='person.workload.activate'):
     client = h.client("approver")
     with transaction(h.app.state.engine, write=True) as db:
         actor = authenticate(db, client.cookies["rota_session"], client.cookies["rota_csrf"], write=True)
         return scheduling_facts.command(db, actor, s.Command(kind=kind, target_id=row["id"],
             expected_revision=row["revision"], payload={"reason": "Independent contextual personal review",
-                "check_job_ids": [job_id] if job_id else []}), require_checks=True)
+                "check_job_ids": [job_id]}))
 
 
 def test_native_fact_requires_exact_context_receipt_without_changing_inputs(h):
     w = h.shift(h.workspace())["workspace"]
     row = h.command("coordinator", "person.workload.propose", workload(h, 2))["fact"]
     before = h.snapshot(w)
-    with pytest.raises(Problem) as error:
-        activate_checked(h, row)
-    assert error.value.code == "RULE_CHECK_REQUIRED"
     job = h.command("approver", "job.create", {"workspace_id": w["id"], "kind": "feasibility",
         "fact_changes": [{"fact_id": row["id"], "expected_revision": row["revision"]}]}, revision=w["revision"])["job"]
+    with pytest.raises(Problem) as error:
+        activate_checked(h, row, job["id"])
+    assert error.value.code == "RULE_CHECK_REQUIRED"
     assert process_one(h.app.state.engine)
     checked = h.get("approver", "/api/jobs/" + job["id"])["job"]
     assert checked["result"]["full_feasibility_established"], checked["result"]

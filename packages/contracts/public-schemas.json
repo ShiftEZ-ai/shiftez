@@ -94550,6 +94550,17 @@
             ],
             "default": null,
             "title": "Own Report Status"
+          },
+          "turnaround": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DutyTurnaround"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -94886,6 +94897,49 @@
           "name"
         ],
         "title": "DateSetMarker",
+        "type": "object"
+      },
+      "DutyTurnaround": {
+        "additionalProperties": false,
+        "properties": {
+          "rest_before_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rest Before Hours"
+          },
+          "rest_after_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rest After Hours"
+          },
+          "consecutive_duty_days": {
+            "title": "Consecutive Duty Days",
+            "type": "integer"
+          },
+          "tight_turnaround": {
+            "default": false,
+            "title": "Tight Turnaround",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "consecutive_duty_days"
+        ],
+        "title": "DutyTurnaround",
         "type": "object"
       },
       "OverlapCancelAction": {
@@ -97688,6 +97742,49 @@
         "title": "BalanceGoalPeriod",
         "type": "object"
       },
+      "DutyTurnaround": {
+        "additionalProperties": false,
+        "properties": {
+          "rest_before_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rest Before Hours"
+          },
+          "rest_after_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rest After Hours"
+          },
+          "consecutive_duty_days": {
+            "title": "Consecutive Duty Days",
+            "type": "integer"
+          },
+          "tight_turnaround": {
+            "default": false,
+            "title": "Tight Turnaround",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "consecutive_duty_days"
+        ],
+        "title": "DutyTurnaround",
+        "type": "object"
+      },
       "LineNumber": {
         "additionalProperties": false,
         "description": "One number of a line and how much it counts: mandatory (a constraint) or a preference's strength.\n`apply` (a rule without a number) has no value. Blank inherits: a number a line\nleaves out, or a level left null, comes from the broader line that sets it; any other number without a value is an\nexplicit None (it removes the broader line's number for this line's people).",
@@ -99272,6 +99369,17 @@
             ],
             "default": null,
             "title": "Delivery Status"
+          },
+          "viewer_turnaround": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DutyTurnaround"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -99958,6 +100066,49 @@
           "kind"
         ],
         "title": "BalanceGoalPeriod",
+        "type": "object"
+      },
+      "DutyTurnaround": {
+        "additionalProperties": false,
+        "properties": {
+          "rest_before_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rest Before Hours"
+          },
+          "rest_after_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rest After Hours"
+          },
+          "consecutive_duty_days": {
+            "title": "Consecutive Duty Days",
+            "type": "integer"
+          },
+          "tight_turnaround": {
+            "default": false,
+            "title": "Tight Turnaround",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "consecutive_duty_days"
+        ],
+        "title": "DutyTurnaround",
         "type": "object"
       },
       "LineNumber": {
@@ -101535,6 +101686,17 @@
             ],
             "default": null,
             "title": "Delivery Status"
+          },
+          "viewer_turnaround": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DutyTurnaround"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [

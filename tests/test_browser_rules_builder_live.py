@@ -238,6 +238,7 @@ def test_rule_review_answers_per_rota_with_existing_problems_on_demand(browser, 
         result = review.locator('.review-result')
         expect(result).to_have_text('No new problems from this rule · 2 existing problems unchanged')
         expect(result).to_have_class(re.compile(r'\bok\b'))
+        review.get_by_label('Use completed checks for approval', exact=True).check()
         expect(review.get_by_text('Activate with the existing problems unchanged (they are not from this rule).', exact=True)).to_be_visible()
         expect(review).not_to_contain_text('Existing conflicts remain')
         shot(page, 'live-review-existing-1440-light', full_page=False)

@@ -251,7 +251,7 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
     status = 'current version' if current else 'replaced by a newer version'
     day = lambda d: f'{d.day} {d:%b %Y}'
     period = day(start) if end - start == timedelta(days=1) else f'{day(start)} – {day(end - timedelta(days=1))}'
-    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light">'
         '<title>' + escape(title) + '</title><link rel="stylesheet" href="' + escape(stylesheet_url, quote=True) + '"></head><body>'
         '<nav><a href="/#published">Back to schedule</a><p>Use your browser’s Print command to print or save as PDF.</p></nav>'
         '<h1>' + escape(title) + '</h1><p><span class="print-period">' + escape(period) + '</span>'

@@ -329,7 +329,7 @@ def test_entry_authoring_cannot_bypass_department_conversion_or_downgrade_it(h):
                      status=409)['error']['code'] == 'USE_CATALOGUE_V2'
 
 
-def test_converted_destination_activation_reports_impact_by_original_source_id(h):
+def test_converted_destination_preview_reports_impact_by_original_source_id(h):
     source = h.policy({'kind': 'max_duties', 'maximum': 9, 'window': 'week'})
     change = proposed(h)
     h.command('approver', 'rule.catalogue.activate', {'reason': 'Independent department review'}, change['id'], change['revision'])
@@ -341,8 +341,10 @@ def test_converted_destination_activation_reports_impact_by_original_source_id(h
     changed = h.command('coordinator', 'rule.propose', {'catalogue_id': 'workload_limit', 'catalogue_version': 2,
         'expected_policy_id': current['id'], 'expected_revision': current['revision'], 'lines': lines,
         'reason': 'Reviewed tighter shared limit'})['record']
-    result = h.command('approver', 'policy.activate', {'reason': 'Independent tighter limit review'}, changed['id'], changed['revision'])
+    result = h.get('approver', f"/api/policies/{changed['id']}/impact")
     assert any(f['rule_id'] == source['id'] for impact in result['impact'] for f in impact['findings'])
+    result = h.command('approver', 'policy.activate', {'reason': 'Independent tighter limit review'}, changed['id'], changed['revision'])
+    assert result['record']['status'] == 'active' and result['impact'] == []
 
 
 def test_conversion_undo_preserves_later_native_target_goal_reference(h):

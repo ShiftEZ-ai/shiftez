@@ -753,11 +753,11 @@ class ImporterV34Tests(unittest.TestCase):
         # File weights and job limits use separate hosted samples.
         durations = Path(__file__).resolve().parents[1] / 'ci/hosted-durations.json'
         source_runs = json.loads(durations.read_text(encoding='utf-8'))['source_run_ids']
-        self.assertCountEqual(source_runs, [47941373262, 47945386873])
+        self.assertCountEqual(source_runs, [49577235608, 49591759338])
 
         config = durations.with_name('bootstrap-settings.json')
         settings = json.loads(config.read_text(encoding='utf-8'))
-        shards = {'unit_shards': 34, 'browser_shards': 52}
+        shards = {'unit_shards': 34, 'browser_shards': 42}
         self.assertEqual(settings['merge_group_shards'], shards)
         self.assertEqual({key: settings[key] for key in shards}, shards)
         self.assertEqual((settings['unit_workers'], settings['browser_workers']), (4, 3))
@@ -893,7 +893,9 @@ class ImporterV34Tests(unittest.TestCase):
                             self.assertLess(events[event_name]['max_seconds'], limit * 60)
                         browser_events = measured['ci.yml']['browser']['events']
                         for event_name, event in browser_events.items():
-                            self.assertEqual(event['shard_jobs'], event['runs'] * settings['browser_shards'], event_name)
+                            sampled = event.get('sampled_browser_shards', settings['browser_shards'])
+                            self.assertEqual(sampled, 52, event_name)
+                            self.assertEqual(event['shard_jobs'], event['runs'] * sampled, event_name)
                         browser_limit, browser_max = job_limit('ci.yml', 'browser')
                         self.assertLess(browser_max, browser_limit * 60)
                         self.assertEqual(job.get('timeout-minutes'), (

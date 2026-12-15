@@ -41,8 +41,10 @@ const closedWords=(name:string,days='these days')=>`The rota for ${days} (${name
 // One page visit keeps its month and person (not saved).
 const state={month:'',person:null as string|null};
 
-/** `changed`: called instead of redrawing after a save (the Requests page redraws itself and this calendar). */
-export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personId?:string){
+/** `changed`: called instead of redrawing after a save (the Requests page redraws itself and this calendar).
+ *  `opts.liftFooter`: default false because wishesPanel is embedded under Fairness, Requests or a person hub;
+ *  pass `{liftFooter:true}` only if mounted as a standalone screen that owns the page footer. */
+export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personId?:string,opts:{liftFooter?:boolean}={}):Promise<HTMLElement>{
   const me=ctx.me,today=departmentToday();  // the department's date, not UTC
   const forAnyone=ctx.permits(CAPABILITY.COORDINATOR),readsAll=forAnyone||ctx.permits(CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
   const ownWishes=ctx.permits(CAPABILITY.STAFF)&&!!me.person_id;
@@ -52,7 +54,7 @@ export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personI
   if(!view.month)view.month=today.slice(0,7)+'-01';
   if(view.person===null)view.person=(forAnyone||ownWishes)&&me.person_id?me.person_id:'';
   // In a person's hub the tab already names it: no panel frame or heading.
-  const section=el('section',{class:personId?'wishes':'panel wishes','aria-label':'Wishes'});
+  const section=el('section',{class:personId?'wishes':'panel wishes','aria-label':'Wishes',...(opts.liftFooter?{}:{'data-no-footer-lift':''})});
   // A person change then Next month at once: only the newest answer draws, never a late one for the old month.
   const read=newest((path:string)=>get<WishList>(path));
   const draw=async()=>{

@@ -616,6 +616,8 @@ export type BadgeOptions={icon?:IconName|null;tip?:string;as?:'button'}&Record<s
 export const badge=(value:string,tone:BadgeTone='',cls='',{icon:glyph,tip,as,...attrs}:BadgeOptions={})=>
   el(as||'span',{...(as?{type:'button'}:{}),...attrs,class:['badge',tone,cls].filter(Boolean).join(' '),'data-tip':tip||undefined},glyph?icon(glyph):null,value.replaceAll('_',' '));
 export const selfApprovedBadge=()=>badge('Self-approved','warn','audit-self');
+/** Explicit read-only marker for a screen or tab where this role holds no write actions. */
+export const viewOnlyBadge=(tip?:string)=>badge('View only','neutral','view-only-badge',{icon:'eye',...(tip?{tip}:{}),'data-view-only':''});
 /** The Needs-you row's words (UIUX-AUDIT C9; DESIGN › Fix list: one shared row shape). */
 export function needText(title:Child|Child[],line?:Child|Child[],o:{id?:string;tip?:string;cls?:string}={}):HTMLElement{
   return el('span',{class:'home-need-text',...(o.id?{id:o.id}:{})},el('strong',{},...[title].flat()),
@@ -2182,21 +2184,29 @@ function restoreLiftedCount(held:LiftedCount|null){
   if(held.status&&held.status.parentElement!==held.toolbar)held.toolbar.append(held.status);
   if(held.extra&&held.extra.parentElement!==held.toolbar)held.toolbar.append(held.extra);
 }
+const NO_FOOTER_LIFT='[hidden],.dialog,.dock-panel,[data-no-footer-lift]';
+const canLiftFrom=(n:Element|null)=>!n||typeof n.closest!=='function'||!n.closest(NO_FOOTER_LIFT);
+function restoreLiftedOwn(own:HTMLElement|null,anchor:Comment|null){
+  if(!own||!anchor||!anchor.parentElement)return;
+  if(typeof anchor.replaceWith==='function')anchor.replaceWith(own);
+  else anchor.remove();
+}
 /** Called by the shell when a page is shown (and by tabs() when an inner tab exposes a different collection). */
 export function liftFooterStatus(content:HTMLElement){
   const slot=document.querySelector<HTMLElement>('.app-footer .page-status');if(!slot)return;
   const prev=liftedSlot.get(slot);
-  const foundOwn=content.querySelector<HTMLElement>('.footer-status');
-  // Reuse an already-lifted .footer-status only when its anchor still sits inside this content (inner tab switches),
-  // never across route changes or replaced page trees.
-  const hasAnchor=!!(prev?.own&&prev.anchor&&typeof content.contains==='function'&&content.contains(prev.anchor));
+  const foundOwn=[...content.querySelectorAll<HTMLElement>('.footer-status')].find(canLiftFrom)||null;
+  // Reuse an already-lifted .footer-status only when its anchor still sits inside a visible, liftable
+  // ancestor of this content (inner tab switches), never across route changes, replaced trees, or hidden tabs.
+  const hasAnchor=!!(prev?.own&&prev.anchor&&typeof content.contains==='function'&&content.contains(prev.anchor)&&canLiftFrom(prev.anchor.parentElement));
   const own=foundOwn||(hasAnchor?prev!.own:null);
+  if(prev?.own&&prev.own!==own)restoreLiftedOwn(prev.own,prev.anchor);
   let anchor:Comment|null=foundOwn?null:(hasAnchor?prev!.anchor:null);
   if(foundOwn&&foundOwn.parentElement&&typeof document.createComment==='function'&&typeof foundOwn.before==='function'){
     anchor=document.createComment('footer-status');
     foundOwn.before(anchor);
   }
-  const lists=[...content.querySelectorAll<HTMLElement>('.dt')].filter(n=>typeof n.closest!=='function'||!n.closest('[hidden],.dialog,.dock-panel'));
+  const lists=[...content.querySelectorAll<HTMLElement>('.dt')].filter(canLiftFrom);
   // A page's one visible list says its count in the footer only (E13), first, before the page's own status.
   const targetList=lists.length===1?lists[0]:null;
   if(prev?.count&&prev.count.list!==targetList)restoreLiftedCount(prev.count);

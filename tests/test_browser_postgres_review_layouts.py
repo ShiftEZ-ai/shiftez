@@ -227,6 +227,7 @@ def test_resource_and_opening_hours_preview_the_linked_rota_before_saving(browse
     try:
         resource = edit_configuration(page, "resource_pools", pool, "Edit resource pool")
         resource.get_by_label("Opening hours", exact=True).select_option(label=calendar["name"])
+        resource.get_by_role("button", name="Preview impact", exact=True).click()
         expect(resource.get_by_text("1 active rota checked.", exact=True)).to_be_visible(timeout=20000)
         expect(resource.get_by_role("cell", name=finding, exact=True)).to_be_visible()
         expect(resource.get_by_role("cell", name="Introduced", exact=True)).to_be_visible()
@@ -241,6 +242,7 @@ def test_resource_and_opening_hours_preview_the_linked_rota_before_saving(browse
         end = opening.get_by_label("Sunday opening end", exact=True)
         expect(end).to_have_value("10:00")
         end.fill("12:00")
+        opening.get_by_role("button", name="Preview impact", exact=True).click()
         expect(opening.get_by_text("1 finding resolved.", exact=True)).to_be_visible(timeout=20000)
         expect(opening.get_by_role("cell", name=finding, exact=True)).to_be_visible()
         expect(opening.get_by_role("cell", name="Resolved", exact=True)).to_be_visible()

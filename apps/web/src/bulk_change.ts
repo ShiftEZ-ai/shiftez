@@ -4,7 +4,7 @@ import {working} from './loading.js';
 import {request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionReset} from './api.js';
 import {dockPanel} from './side_panel.js';
 import {dateInput,dateTimeInput,dateValue,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
-import {dataTable,type Column} from './table_view.js';
+import {dataTable,openFiltered,tableFilters,tableSearch,type Column,type FilterState} from './table_view.js';
 import {conditionBuilder} from './conditions.js';
 import {CONDITION_FIELD_DEFINITIONS} from './generated.js';
 import {registry,nounOf,bulkContext,knownName,markRows,ruleHasDraft,markProposing,bulkWork,lineSelection,LAST_DAY,actingList,type FieldSpec,type ActionSpec,type SelectionValue} from './bulk.js';
@@ -258,12 +258,21 @@ function said(run:BulkRun,reply:Reply){
 function markChanged(run:BulkRun,reply:Reply){if(reply.staged_count)keptHere=true;const table=run.table||actingList;if(table)markRows(table,changedIds(reply),(reply.undo?.payload?.items as unknown[]|undefined)?.length?reply.undo:undefined);}
 
 // ---- The panel ----
-type State={step:1|2|3;body:BulkBody|null;preview:Preview|null;reply?:Reply;rows?:Row[];filter?:string;stale?:boolean;error?:string;cause?:unknown;busy?:boolean;wide?:boolean;fixes?:Record<string,string>;
+const sameFilter=(a:string[]|undefined,b:string[])=>!!a&&a.length===b.length&&[...a].sort().join('\0')===[...b].sort().join('\0');
+const hasStatusCondition=(c:FilterState['conditions']):boolean=>!!c&&c.conditions.some(n=>'conditions' in n?hasStatusCondition(n):n.field==='status');
+const fixableProblem=(r:Row)=>r.result==='problem'&&!!r.issues?.some(i=>i.fixable_here);
+/** Preview status facet: non-fixable problems belong to "waiting for someone else", matching the summary tile counts. */
+const previewStatus=(r:Row)=>r.result==='problem'&&!r.issues?.some(i=>i.fixable_here)?PREVIEW.waiting[0]:PREVIEW[r.result][0];
+
+type State={step:1|2|3;body:BulkBody|null;preview:Preview|null;reply?:Reply;rows?:Row[];stale?:boolean;error?:string;cause?:unknown;busy?:boolean;wide?:boolean;fixes?:Record<string,string>;
   /** Dry runs: `gen` numbers each (only the latest reply is shown, over every row asked since), `checking` while one is out. */gen?:number;checking?:boolean;asked?:Set<number>};
 function openFlow(run:BulkRun,s:State){
   const n=run.ids?.length;
   const title=run.title||`Change ${n?plural(n,run.noun[0],run.noun[1]):run.noun[1]}`;
   s.fixes={...(s.body?.resolutions||{})};s.rows=rowsOf(s.preview);
+  // Each new bulk review starts with clean shared table filters so a prior run's tile filter never carries over.
+  if(s.step===2)openFiltered('bulk-preview',{});
+  else if(s.step===3)openFiltered('bulk-results',{});
   dockPanel({key:'bulk-change',title,width:s.step===1?620:820,className:'bulk-panel',build:d=>{
     let rail:HTMLElement=stepper([]),stage=el('div',{class:'bulk-stage'});
     d.body.append(rail,stage);
@@ -293,7 +302,9 @@ function openFlow(run:BulkRun,s:State){
       const p=await previewBulk(body),quick=applying&&await light(run,p,destructive);
       if(sessionKey()!==session||s.gen!==mine)return;
       if(quick){if(draftedRules(run,body))return;await applyNow(run,body,p);if(d.body.isConnected)d.close();return;}
-      s.preview=p;s.rows=rowsOf(p);s.stale=false;s.filter=counted(s.rows).problem?'problem':'';go(2);
+      s.preview=p;s.rows=rowsOf(p);s.stale=false;
+      openFiltered('bulk-preview',s.rows.some(fixableProblem)?{status:[PREVIEW.problem[0]]}:{});
+      go(2);
     });
     // A fix re-checks only the rows it touches (dry run `only`); the counts update in place.
     // A newer fix re-checks every row asked since the last reply, so an older reply (slower, or reversed) is dropped and
@@ -307,8 +318,18 @@ function openFlow(run:BulkRun,s:State){
       try{p=await previewBulk(body);}catch(e){if(!sessionChanged(e)&&s.gen===mine){s.checking=false;s.asked=undefined;s.error=(e as Error).message;s.cause=e;draw();}return;}
       if(s.gen!==mine)return;
       s.checking=false;s.asked=undefined;
-      const by=new Map(rowsOf(p).map(r=>[r.index,r]));
-      s.rows=s.rows!.map(r=>by.get(r.index)||r);s.preview={...p,items:s.rows};draw();
+      const before=s.rows!,by=new Map(rowsOf(p).map(r=>[r.index,r]));
+      s.rows=before.map(r=>by.get(r.index)||r);s.preview={...p,items:s.rows};
+      // A status filter that held rows before a fix and now holds none (the last problem fixed) clears so the fix is seen.
+      const current=tableFilters('bulk-preview'),activeStatus=current.status;
+      if(activeStatus?.length){
+        const had=before.some(r=>activeStatus.includes(previewStatus(r))),still=s.rows.some(r=>activeStatus.includes(previewStatus(r)));
+        if(had&&!still){const next={...current};delete next.status;openFiltered('bulk-preview',next,tableSearch('bulk-preview'));}
+        else if(activeStatus.includes(PREVIEW.fixed[0])&&activeStatus.includes(PREVIEW.ready[0])&&!s.rows.some(r=>r.result==='fixed')){
+          openFiltered('bulk-preview',{...current,status:[PREVIEW.ready[0]]},tableSearch('bulk-preview'));
+        }
+      }
+      draw();
     });
     const fix=(keys:{index?:number;group?:string}[],id:string|null)=>{
       // Undo fix on a row fixed with its group (a group's fix is kept under the group's key): the group's fix is undone.
@@ -318,25 +339,43 @@ function openFlow(run:BulkRun,s:State){
       return recheck([...idx]);
     };
     function previewStep():Child[]{
-      const rows=s.rows!,c=counted(rows),here=rows.filter(r=>r.result==='problem'&&r.issues?.some(i=>i.fixable_here)).length,other=c.problem-here;
+      const rows=s.rows!,c=counted(rows),here=rows.filter(fixableProblem).length,other=c.problem-here;
       // What Apply sends: ready and fixed rows, and proposals (they go for approval on their own).
       const ready=c.ready+c.fixed,total=rows.length,send=ready+c.waiting;
-      const tile=(key:string,label:string,count:number,glyph:Parameters<typeof icon>[0],tone:Tone)=>{
-        const b=el('button',{type:'button',class:`bulk-tile ${tone}`,'aria-pressed':String(s.filter===key)},icon(glyph),el('strong',{},String(count)),el('span',{},label));
-        b.addEventListener('click',()=>{s.filter=s.filter===key?'':key;draw();});return b;};
-      const pick=(f:string)=>rows.filter(r=>!f||(f==='ready'?r.result==='ready'||r.result==='fixed':f==='problem'?r.result==='problem'&&r.issues?.some(i=>i.fixable_here)
-        :f==='waiting'?r.result==='waiting'||r.result==='problem'&&!r.issues?.some(i=>i.fixable_here):r.result===f));
-      // A tile that no longer holds a row (the last problem fixed) gives way to every row, so the fix is seen.
-      if(s.filter&&!pick(s.filter).length)s.filter='';
-      const shown=pick(s.filter||'');
+      const valuesFor:Record<'ready'|'unchanged'|'problem'|'waiting',string[]>={
+        ready:c.ready&&c.fixed?[PREVIEW.ready[0],PREVIEW.fixed[0]]:c.fixed?[PREVIEW.fixed[0]]:[PREVIEW.ready[0]],
+        unchanged:[PREVIEW.unchanged[0]],
+        problem:[PREVIEW.problem[0]],
+        waiting:[PREVIEW.waiting[0]],
+      };
+      const tiles=new Map<string,{button:HTMLButtonElement;values:string[]}>();
+      const syncTiles=(state:FilterState)=>{
+        const active=!hasStatusCondition(state.conditions)?state.filters.status:undefined;
+        for(const {button:b,values} of tiles.values())b.setAttribute('aria-pressed',String(sameFilter(active,values)));
+      };
+      let table:ReturnType<typeof dataTable<Row>>;
+      const tile=(key:'ready'|'unchanged'|'problem'|'waiting',label:string,count:number,glyph:Parameters<typeof icon>[0],tone:Tone)=>{
+        const values=valuesFor[key];
+        const b=el('button',{type:'button',class:`bulk-tile ${tone}`,'aria-pressed':'false'},icon(glyph),el('strong',{},String(count)),el('span',{},label)) as HTMLButtonElement;
+        b.addEventListener('click',()=>{
+          const cur=table.filters();
+          const pressed=!hasStatusCondition(cur.conditions)&&sameFilter(cur.filters.status,values);
+          table.setFilter('status',pressed?[]:values);
+        });
+        tiles.set(key,{button:b,values});
+        return b;
+      };
+      const tileRow=el('div',{class:'bulk-tiles',role:'group','aria-label':'Results of the check'},tile('ready','ready',ready,'check','draft'),tile('unchanged','no change needed',c.unchanged,'close','neutral'),
+        tile('problem','to resolve here',here,'alert','err'),tile('waiting','waiting for someone else',c.waiting+other,'clock','info'));
       const problemOf=(r:Row)=>r.issues?.[0];
       const groupOf=(r:Row)=>r.result==='fixed'?'Fixed · '+(problemOf(r)?.message||''):r.result==='problem'?problemOf(r)!.message:r.result==='waiting'?'Waiting for approval':r.result==='skipped'?'Skipped':r.result==='unchanged'?'No change needed':'Ready';
       const fixMenu=(anchor:HTMLElement,keys:{index?:number;group?:string}[],issue:Issue)=>menu(anchor,'Fixes',
         (issue.resolutions||[]).map(x=>({label:x.label,icon:x.id==='skip'?'close' as const:'check' as const,run:()=>fix(keys,x.id)})),{placement:'below-end'});
-      const table=dataTable<Row>({id:'bulk-preview',noun:['row','rows'],rows:shown,rowId:r=>String(r.index),pageSize:100,groupLimit:20,
+      table=dataTable<Row>({id:'bulk-preview',noun:['row','rows'],rows,rowId:r=>String(r.index),pageSize:100,groupLimit:20,
         defaults:{group:'problem'},
+        onViewChange:syncTiles,
         columns:[...relatedColumns(run,rows),
-          {key:'status',label:'Status',text:r=>PREVIEW[r.result][0],facet:r=>PREVIEW[r.result][0],cell:r=>r.result==='waiting'?statusBadge('waiting',PREVIEW.waiting[0]):badge(PREVIEW[r.result][0],PREVIEW[r.result][1])},
+          {key:'status',label:'Status',text:r=>PREVIEW[r.result][0],facet:previewStatus,cell:r=>r.result==='waiting'?statusBadge('waiting',PREVIEW.waiting[0]):badge(PREVIEW[r.result][0],PREVIEW[r.result][1])},
           {key:'record',label:'Record',text:r=>nameOf(run,r),cell:r=>{const id=r.target_id;const open=bulkContext().open;
             return id&&open?button(nameOf(run,r),()=>open(run.collection,String(id)),'',{class:'link-button'}):nameOf(run,r);}},
           {key:'change',label:'What changes',text:r=>changeWords(run.collection,r),cell:r=>ba(run.collection,r)},
@@ -355,13 +394,13 @@ function openFlow(run:BulkRun,s:State){
           more.addEventListener('click',()=>fixMenu(more,keys,i));
           return el('span',{class:'bulk-group-fix'},...(best?[el('span',{class:'bulk-split'},button(best.label,()=>fix(keys,best.id),'primary small'),more)]:[]),
             ...(i.resolutions.some(x=>x.id==='skip')?[button('Skip all',()=>fix(keys,'skip'),'ghost small')]:[]));}});
+      syncTiles(table.filters());
       const apply=button(s.busy?'Applying…':run.governed?`Propose ${send}`:`Apply ready rows (${send}) → Results`,()=>bulkWork(applyStep),'primary',{disabled:!send||s.busy||s.stale||!!s.checking||s.preview?.cover_partial===true,why:s.busy?'Applying…':s.checking?'Checking…':s.stale?'The records changed: check again first.':'No ready rows to send.'});
       if(ending()&&send)armed(apply,`Confirm ${verb().toLowerCase()} ${send}?`);
       const back=run.back?button(`← ${run.back.label}`,()=>{d.close();run.back!.run();},'secondary'):form?button('← Back',()=>go(1),'secondary'):null;
       return [el('h3',{tabindex:-1},'Preview — nothing saved yet'),
         ...(run.reviewNote?[el('p',{class:'muted'},run.reviewNote)]:[]),
-        el('div',{class:'bulk-tiles',role:'group','aria-label':'Results of the check'},tile('ready','ready',ready,'check','draft'),tile('unchanged','no change needed',c.unchanged,'close','neutral'),
-          tile('problem','to resolve here',here,'alert','err'),tile('waiting','waiting for someone else',c.waiting+other,'clock','info')),
+        tileRow,
         el('p',{class:'bulk-sum muted',role:'status'},`${ready} ready + ${c.unchanged} no change + ${here} to resolve + ${c.waiting+other} waiting${c.skipped?` + ${c.skipped} skipped`:''} = ${total}`),
         ...(s.preview?.cover_partial?[note('The full duty impact could not be checked. Nothing has been saved.','warning')]
           :s.preview?.published_impact?coverLines(s.preview):[]),
@@ -393,7 +432,7 @@ function openFlow(run:BulkRun,s:State){
       // A reviewed change always ends on Results (with its Undo), however clean: the panel never closes by itself.
       // The dock reuses its aside for another bulk-change review (d.panel stays connected): only our own body says we are still shown.
       if(!d.body.isConnected)return;
-      s.filter='';go(3);  // Results start with every row (a Preview tile's filter means nothing there)
+      openFiltered('bulk-results',{});go(3);  // Results start with every row (a Preview tile's filter means nothing there)
     }
     function resultsStep():Child[]{
       const reply=s.reply!,by=new Map(reply.items.map(r=>[r.index,r]));
@@ -401,22 +440,37 @@ function openFlow(run:BulkRun,s:State){
         return !x||x.result==='problem'||x.result==='refused'?'refused':x.result==='changed'||x.result==='ready'||x.result==='fixed'?'changed':x.result==='waiting'?'waiting':x.result==='skipped'||x.result==='staged'?'skipped':'unchanged';};
       const all=s.rows!.map(r=>({...r,...(by.get(r.index)||{}),out:outcome(r)}));
       const counts=Object.fromEntries((Object.keys(RESULT) as Result[]).map(k=>[k,all.filter(r=>r.out===k).length]));
-      const filter=(k:Result)=>{const b=el('button',{type:'button',class:`bulk-tile ${RESULT[k][1]}`,'aria-pressed':String(s.filter===k)},el('strong',{},String(counts[k])),el('span',{},RESULT[k][0]));
-        b.addEventListener('click',()=>{s.filter=s.filter===k?'':k;draw();});return b;};
-      const rows=all.filter(r=>!s.filter||r.out===s.filter);
+      const tiles=new Map<Result,{button:HTMLButtonElement;values:string[]}>();
+      const syncTiles=(state:FilterState)=>{
+        const active=!hasStatusCondition(state.conditions)?state.filters.status:undefined;
+        for(const {button:b,values} of tiles.values())b.setAttribute('aria-pressed',String(sameFilter(active,values)));
+      };
+      let table:ReturnType<typeof dataTable<typeof all[number]>>;
+      const filter=(k:Result)=>{const values=[RESULT[k][0]];
+        const b=el('button',{type:'button',class:`bulk-tile ${RESULT[k][1]}`,'aria-pressed':'false'},el('strong',{},String(counts[k])),el('span',{},RESULT[k][0])) as HTMLButtonElement;
+        b.addEventListener('click',()=>{
+          const cur=table.filters();
+          const pressed=!hasStatusCondition(cur.conditions)&&sameFilter(cur.filters.status,values);
+          table.setFilter('status',pressed?[]:values);
+        });
+        tiles.set(k,{button:b,values});
+        return b;};
+      const tileRow=el('div',{class:'bulk-tiles',role:'group','aria-label':'What happened'},...(Object.keys(RESULT) as Result[]).map(filter));
       const resolve=reply.staged?.id?button(`Resolve ${reply.staged_count}`,()=>resolveStaged(run,reply.staged!.id),'secondary small'):null;
-      const table=dataTable<typeof all[number]>({id:'bulk-results',noun:['row','rows'],rows,rowId:r=>String(r.index),pageSize:100,
-        columns:[...relatedColumns(run,rows) as Column<typeof all[number]>[],
+      table=dataTable<typeof all[number]>({id:'bulk-results',noun:['row','rows'],rows:all,rowId:r=>String(r.index),pageSize:100,
+        onViewChange:syncTiles,
+        columns:[...relatedColumns(run,all) as Column<typeof all[number]>[],
           {key:'status',label:'Status',text:r=>RESULT[r.out][0],facet:r=>RESULT[r.out][0],cell:r=>r.out==='waiting'?statusBadge('waiting',RESULT.waiting[0]):badge(RESULT[r.out][0],RESULT[r.out][1])},
           {key:'record',label:'Record',text:r=>nameOf(run,r),cell:r=>{const id=r.target_id;const open=bulkContext().open;
             return id&&open?button(nameOf(run,r),()=>open(run.collection,String(id)),'',{class:'link-button','aria-label':'Open '+nameOf(run,r)}):nameOf(run,r);}},
           {key:'change',label:'Before → after',text:r=>changeWords(run.collection,r),cell:r=>ba(run.collection,r)},
           {key:'why',label:'Why',text:r=>r.out==='refused'||r.out==='skipped'?r.issues?.[0]?.message||'':'',cell:r=>r.out==='refused'||r.out==='skipped'?r.issues?.[0]?.message||'Kept to resolve':''},
         ]});
+      syncTiles(table.filters());
       const undo=reply.undo?.payload&&(reply.undo.payload.items as unknown[]|undefined)?.length?button('Undo the whole change',async()=>{
         const r=await command('bulk.apply',reply.undo!.payload);await applyUndone([{kind:'bulk.apply',result:r}]);notify('Undone. The previous values are back.');if(d.body.isConnected)d.close();},'secondary'):null;
       return [el('h3',{tabindex:-1},run.governed?'Proposed · waiting for approval':'Results'),
-        el('div',{class:'bulk-tiles',role:'group','aria-label':'What happened'},...(Object.keys(RESULT) as Result[]).map(filter)),
+        tileRow,
         ...(resolve?[el('div',{class:'bulk-staged-note'},icon('alert'),el('span',{},`${plural(reply.staged_count,'row')} kept to resolve.`),resolve)]:[]),
         table.root,
         el('div',{class:'bulk-foot'},undo,el('a',{href:'#system/audit',class:'link-button'},'Audit entry'),el('span',{class:'grow'}),button('Close',()=>d.close(),'primary'))];

@@ -1000,7 +1000,9 @@ button.health-pill:hover{filter:brightness(.97)}
 .setup-body p{margin:0;font-size:var(--text-sm);color:var(--ink-2)}
 .setup-step.done .setup-body p{display:none}
 .setup-body .actions{margin-top:var(--space-1-5)}
-.setup-step.done .setup-body .actions{margin-top:0;position:absolute;right:16px}
+.setup-step.done .setup-body{flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--space-1) var(--space-3)}
+.setup-step.done .setup-body .actions{margin-top:0;flex:none;margin-left:auto;max-width:100%}
+.setup-step.done .setup-admin-only{font-size:var(--text-xs);line-height:1.4}
 .setup-step{position:relative}
 .setup-aside{position:sticky;top:calc(var(--top-h) + 20px)}
 @media(max-width:1050px){.setup-layout{grid-template-columns:1fr}.setup-aside{position:static}}
@@ -1652,7 +1654,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
 @media(max-width:1180px){.wk-layout{flex-direction:column}.wk-layout>*{align-self:stretch}.wk-panel{width:auto;align-self:stretch;position:static;max-height:none}}
 
 @media print{
-  :root{--bg:var(--print-bg);--surface:var(--print-bg)}
+  :root{color-scheme:light;--bg:var(--print-bg);--surface:var(--print-bg)}
   body{background:var(--print-bg);font-size:var(--text-xs)}
   .sidebar,.topbar,.button,.skip-link,#toast-tray,.filters,.review-bar,.toolbar,.page-head .actions,.automatic-scheduling,.planner-secondary,.planner-toolbar,.planner-filters,.planner-heading,.selection-bar,.popover,.palette{display:none!important}
   .shell,.shell[data-nav=pinned]{display:block}
@@ -2433,9 +2435,9 @@ button.pg-more{min-width:var(--target-min)}
 .dt-toolbar .field.date-range .date-box.range>.date-text{min-height:30px;padding:var(--space-1) var(--space-1-5)}
 .dt-toolbar .field select,.dt-toolbar .field input{height:32px;min-height:32px;padding:0 var(--space-2);font-size:var(--text-sm);width:auto}
 .dt-count{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);white-space:nowrap}
-.dt-filtered,.dt-unresolved{display:flex;align-items:center;gap:var(--space-2);margin:0 0 var(--space-2);padding:var(--space-1-5) var(--space-2-5);border:1px solid var(--line);border-radius:var(--r-sm);background:var(--subtle);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--ink-2)}
+.dt-filtered,.dt-unresolved{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);margin:0 0 var(--space-2);padding:var(--space-1-5) var(--space-2-5);border:1px solid var(--line);border-radius:var(--r-sm);background:var(--subtle);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--ink-2)}
 .dt-filtered[hidden],.dt-unresolved[hidden]{display:none}
-.dt-filtered .icon,.dt-unresolved .icon{width:14px;height:14px;color:var(--muted)}
+.dt-filtered>.icon,.dt-unresolved>.icon{width:14px;height:14px;color:var(--muted)}
 /* The filtered strip is the toolbar's last DOM child and spans a full row (no CSS order override). */
 .dt-toolbar>.dt-filtered{flex:1 0 100%;margin:0}
 .dt-chips{display:flex;gap:var(--space-1-5);flex-wrap:wrap}
@@ -2804,7 +2806,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .health-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:var(--space-2-5)}
 .health-list li{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2-5)}
 .health-list small{display:block;margin-top:var(--space-0-5);line-height:1.4}
-.health-list li>:last-child:not(:first-child){flex:none;white-space:nowrap}  /* the fix or "An admin fixes this" stays one line */
+.health-list li>:last-child:not(:first-child){flex:none;white-space:nowrap}  /* the fix or owner note stays one line */
+@media(max-width:720px){.health-list li>:last-child:not(:first-child){white-space:normal}}
 /* Planner top bar: room for the health pills and Resolve */
 /* Phone: the checkbox sits beside the title; everything else stacks under it at full width */
 /* Phone: page actions wrap under the title (nothing hidden off either edge); pickers take a full row */
@@ -3124,7 +3127,6 @@ details>summary{padding:var(--space-1-5) 0}
 /* Setup guide: finished steps are one slim line each */
 .setup-steps{gap:var(--space-1-5)}
 .setup-step.done{padding-block:var(--space-1-5);align-items:center}
-.setup-step.done .setup-body .actions{top:50%;transform:translateY(-50%)}
 .setup-step.current{padding:var(--space-3-5) var(--space-4)}
 @media(max-width:720px){
   .dialog-head{padding:var(--space-3) var(--space-4) var(--space-2-5)}
@@ -3236,6 +3238,9 @@ details>summary{padding:var(--space-1-5) 0}
 .ag-what{display:flex;flex-direction:column;min-width:0}
 .ag-what small{color:var(--muted);font-size:var(--text-xs);overflow-wrap:anywhere}
 .ag-what small.ag-leave{color:var(--amber-ink);font-weight:600}
+.ag-what small.ag-turnaround{margin-top:var(--space-0-5)}
+.ag-item.mine .ag-what small.ag-turnaround{color:var(--duty-ink,var(--muted))}
+.ag-item.mine .ag-what small.ag-turnaround.tight,.ag-what small.ag-turnaround.tight{color:var(--warn-text);font-weight:600}
 .ag-none{margin:0;padding:var(--space-2) var(--space-3);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 .ag-gap{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-2);width:100%;padding:var(--space-2-5) var(--space-3);border:1px dashed var(--control-line);border-radius:var(--r-lg);background:transparent;color:var(--ink-2);font:inherit;font-size:calc((var(--text-xs) + var(--text-sm)) / 2);text-align:left;cursor:pointer}
 .ag-gap:hover{background:var(--hover)}
@@ -3995,10 +4000,17 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-filled{font-variant-numeric:tabular-nums}
 .home-chips .home-bar-mini{width:32px;flex:none}
 .home-duty-list{margin-top:calc(var(--space-px) - var(--space-2));font-size:var(--text-sm)}
-.home-duty-list li{display:flex;align-items:center;gap:var(--space-2-5);padding:calc(var(--space-2) - var(--space-px)) 0;border-top:1px solid var(--line-soft);min-width:0}
+.home-duty-list li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-0-5) var(--space-2-5);padding:calc(var(--space-2) - var(--space-px)) 0;border-top:1px solid var(--line-soft);min-width:0}
 .home-day{width:74px;flex:none;font-weight:500}
 .home-duty-list .mono{width:84px;flex:none;font-family:var(--mono);font-size:var(--text-xs)}
 .home-duty-list .home-clinic{min-width:0;overflow-wrap:anywhere}  /* the whole clinic name, wrapped (LIVE-53) */
+.turnaround-meta{display:inline-flex;align-items:baseline;gap:var(--space-1);font-size:var(--text-xs);line-height:1.35;color:var(--muted);font-variant-numeric:tabular-nums;min-width:0;max-width:100%;overflow-wrap:anywhere}
+.turnaround-meta svg{width:14px;height:14px;flex:none;align-self:center}
+.turnaround-meta.tight{color:var(--warn-text);font-weight:500}
+.home-duty-list .home-duty-turnaround{flex:1 0 100%;margin-top:var(--space-0-5)}
+.home-hero .home-hero-turnaround{display:flex;margin:calc(-1 * var(--space-1-5)) 0 var(--space-2-5)}
+.nested-card .swap-turnaround{margin-top:var(--space-1)}
+.swap-turnaround-slot:empty{display:none}
 .home-away-list{font-size:var(--text-sm)}
 .home-away-list li{display:flex;align-items:center;gap:var(--space-2);padding:calc(var(--space-1-5) - var(--space-px)) 0;min-width:0}
 .home-away-list .truncate{flex:1;font-weight:500}
@@ -4724,9 +4736,9 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 :is(.dt-col-pop,.menu-list) [aria-checked=true] .switch-mark::after{left:14px}
 .dt-col-note{margin:var(--space-1) 0 0;padding:var(--space-1-5) var(--space-2-5) var(--space-0-5);border-top:1px solid var(--line);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);color:var(--muted)}
 .pill-list{display:inline-flex;align-items:center;gap:var(--space-1);flex-wrap:nowrap;min-width:0;max-width:100%}
-.pill-item{min-width:0;max-width:100%}
+.pill-item{display:inline-flex;min-width:0;max-width:100%}
 .pill-list>.pill-item>*{min-width:0;max-width:100%}
-.pill-list>.pill-item>.rp{max-width:220px}
+.pill-list>.pill-item>:is(.rp,.tag-chip){max-width:min(220px,100%)}
 .pill-over{display:none}
 .pill-more,.lg-more-mark{flex:none;height:24px;padding:0 calc(var(--space-2) - var(--space-px));border:1px dashed var(--control-line);border-radius:var(--r-full);background:transparent;color:var(--ink-2);font:inherit;font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;cursor:pointer}
 .pill-more:hover,.pill-more.is-open{background:var(--hover)}
@@ -4740,7 +4752,8 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .dt-table tr:has(>td.dt-wrap .pill-list)>td{vertical-align:top}
 .dt-wrap .pill-over{display:inline-flex}
 .dt-wrap .pill-more:not(.others){display:none}
-.dt-wrap .pill-list>.pill-item>.rp{max-width:100%;height:auto;min-height:22px;white-space:normal;overflow-wrap:break-word;border-radius:var(--r-sm)}
+.dt-wrap .pill-list>.pill-item>:is(.rp,.tag-chip){max-width:100%;height:auto;min-height:22px;white-space:normal;overflow-wrap:break-word;border-radius:var(--r-sm)}
+.dt-wrap .pill-list>.pill-item>.tag-chip .chip-text{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:break-word}
 .dt-wrap .dt-clip{white-space:normal;overflow:visible}
 .dt-wrap .request-detail{max-width:none;white-space:normal;overflow:visible}
 .dt-table .dt-wrap .person-cell strong{white-space:normal}
@@ -4898,28 +4911,26 @@ td .rt-always-word{padding:0;font-weight:500}
   .rt-conflict-in>.button{margin-left:var(--space-5)}
 }
 tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
-/* The issue table fits its pane: the sentence and the actions wrap rather than run past the edge (issue 1639). */
+/* The issue table fits its pane: the rule, sentence and actions wrap rather than run past the edge (issues 1639, 1924). */
 .rt-table.rt-issues{table-layout:auto;width:100%}
-.rt-issues [data-col=issue-rule]{min-width:160px}
-.rt-issues [data-col=issue-what]{min-width:200px}
-.rt-issues [data-col=issue-recommendation]{min-width:220px}
+.rt-issues [data-col=issue-rule]{min-width:120px}
+.rt-issues [data-col=issue-what]{min-width:160px}
+.rt-issues [data-col=issue-recommendation]{min-width:180px}
 .rt-issues td{vertical-align:top;overflow-wrap:normal}
 .rt-issues td:not(.dt-wrap){white-space:nowrap}
-.rt-issues td:is([data-col=issue-what],[data-col=issue-recommendation]){white-space:normal}
+.rt-issues td:is([data-col=issue-rule],[data-col=issue-what],[data-col=issue-recommendation]){white-space:normal}
+.rt-issues .rt-rule-link{white-space:normal;text-align:left;overflow-wrap:break-word}
 .rt-issues td.dt-wrap[data-col=issue-rule]{width:180px;max-width:240px}
 .rt-issues td.dt-wrap[data-col=issue-what]{width:280px;max-width:340px}
 .rt-issues td.dt-wrap[data-col=issue-recommendation]{width:300px;max-width:360px}
 .rt-issues td[data-col=issue-lines],.rt-issues td.dt-wrap[data-col=issue-lines]{width:auto;max-width:none}
-.rt-ilines{display:grid;gap:var(--space-2);min-width:min-content}
+.rt-ilines{display:grid;gap:var(--space-2);min-width:0}
 /* Scan a line left to right: number, who, where, limits. Both issue views share the same columns. */
-.rt-iline{display:grid;grid-template-columns:4ch minmax(120px,1fr) minmax(120px,1fr) max-content;align-items:start;gap:var(--space-2);min-width:min-content}
-.dt-wrap .rt-iline{grid-template-columns:4ch 220px 220px max-content}
+.rt-iline{display:grid;grid-template-columns:4ch minmax(0,1fr) minmax(0,1fr) max-content;align-items:start;gap:var(--space-2);min-width:0}
+.dt-wrap .rt-iline{grid-template-columns:4ch minmax(0,220px) minmax(0,220px) max-content}
 .rt-iline>.rt-n{padding-top:calc(var(--space-1-5) - var(--space-px))}
 .rt-iline>:not(.rt-n){min-width:0;max-width:100%}
 .rt-iline .pill-list{align-items:flex-start}
-/* A line's who and where columns can be narrower than the shared 220px pill cap: a long name wraps inside its column,
-   as in a wrapped column, rather than running over its +N and the limits. */
-.rt-iline .pill-list>.pill-item>.rp{max-width:100%;height:auto;min-height:22px;white-space:normal;overflow-wrap:break-word;border-radius:var(--r-sm)}
 .rt-iline>.rule-num{white-space:nowrap}
 .rt-rec{display:grid;gap:var(--space-1-5)}
 .rt-best{display:grid;justify-items:start;gap:var(--space-1)}
@@ -4930,16 +4941,17 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .rt-ack-detail{display:grid;gap:var(--space-1)}
 .rt-acked small{display:block}
 .rt-acked .link-button{justify-self:start}
-/* A phone or narrow pane (the shared collection container) reads each issue as one block: checkbox, then rule, lines,
-   sentence and actions stacked, with no sideways scroll. Headings stay as one wrapping row for their column menus. */
-@media screen{@container collection (max-width:720px){
+/* A phone or mid-width pane (1024 laptop, docked panel at 1440) reads each issue as one block: checkbox, then rule,
+   lines, sentence and actions stacked, with no sideways scroll. Headings stay as one wrapping row for their column menus. */
+@media screen{@container collection (max-width:1080px){
   .rt-table.rt-issues,.rt-issues>:is(thead,tbody){display:block;width:100%}
   .rt-issues thead{position:sticky;top:0;z-index:2}
   .rt-issues tr{display:grid;grid-template-columns:var(--dt-check-w,36px) minmax(0,1fr);border-bottom:1px solid var(--line-soft)}
   .rt-issues thead tr{display:flex;flex-wrap:wrap;align-items:center;background:var(--subtle);border-bottom-color:var(--line)}
+  .rt-table.rt-issues :is(td,th):is(:first-child,.dt-check+:is(td,th)){position:static;left:auto;z-index:auto;box-shadow:none}
   .rt-issues th{position:static;border-bottom:0}
   .rt-issues .dt-resize{display:none}
-  .rt-issues :is(td,th).dt-check{grid-row:span 4}
+  .rt-issues tr.rt-issue>td.dt-check{grid-row:span 4}
   .rt-table.rt-issues :is(td,th)[data-col],.rt-table.rt-issues td[colspan]{grid-column:2;width:auto;min-width:0;max-width:none;white-space:normal;border-bottom:0}
   .rt-issues tbody td{padding-top:var(--space-1);padding-bottom:var(--space-1);border-bottom:0}
   .rt-issues tr.rt-issue{padding:var(--space-1) 0}
@@ -5038,7 +5050,8 @@ span.rc-strength{cursor:default}
 .rc-lp-body>.rc-lp-foot{position:sticky;bottom:0;z-index:2;margin:var(--space-3) calc(-1 * var(--space-5)) 0;padding:var(--space-3) var(--space-5) var(--space-4);background:var(--surface)}
 /* The title is one line (its full words in the tooltip and "This line says"); "This line says" keeps room for three lines. */
 .rc-line-panel .side-head h2{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;min-height:calc(2 * 1.3em)}
-@media(max-width:720px){.pill-list>.pill-item>.rp{max-width:150px}}
+@media(max-width:720px){.pill-list>.pill-item>:is(.rp,.tag-chip){max-width:min(150px,100%)}}
+@container work (max-width:720px){.pill-list>.pill-item>:is(.rp,.tag-chip){max-width:min(150px,100%)}}
 /* Blank inherits: a number taken from a broader line reads muted and italic with "↰" (its source in the tooltip). */
 .rc-inh{color:var(--muted);font-weight:500}
 .rc-inh-note{display:block;color:var(--muted);font-style:italic;font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);margin-top:var(--space-0-5)}
@@ -5699,8 +5712,7 @@ button.tl-ag-item{cursor:pointer}
 .export-body .sp-week .wk-day{padding:calc(var(--space-1) - var(--space-px)) calc(var(--space-1-5) - var(--space-px));font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2)}
 .export-body .sp-week .wk-group-head{padding:var(--space-0-5) var(--space-1-5);font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2)}
 .export-body .sp-group-title{display:flex;align-items:center;gap:calc(var(--space-2) - var(--space-px));width:100%;min-height:22px;padding:0 var(--space-1);color:var(--ink);font:inherit;font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);text-align:left;min-width:0}
-.export-body .sp-group-title strong{font-weight:700;min-width:0;color:var(--duty-ink);white-space:normal;overflow:visible;line-height:1.3}
-.export-body .sp-group-title strong.clamp-2{overflow:hidden}
+.export-body .sp-group-title strong{font-weight:700;min-width:0;color:var(--duty-ink);white-space:normal;overflow:visible;text-overflow:clip;line-height:1.3}
 .export-body .wk-subgroup .sp-group-title{padding-left:var(--space-5)}
 .export-body .wk-subgroup .sp-group-title strong{font-weight:600;color:var(--ink)}
 .export-body .sp-week .sp-rowhead{padding:var(--space-0-5) var(--space-1-5)}
@@ -5736,7 +5748,19 @@ button.tl-ag-item{cursor:pointer}
 .export-body .sp-pchip .pchip-tags{display:inline;margin-inline-start:calc(var(--space-1) - var(--space-px));white-space:normal;overflow-wrap:normal}
 .export-body .sp-pchip .pchip-tags .tag-chip{display:inline;vertical-align:baseline;font-size:calc(var(--text-3xs) * 0.95);line-height:1.3;padding:0 calc(var(--space-1) - var(--space-px));white-space:nowrap}
 .export-body .pchip{white-space:normal;height:auto;overflow:visible;text-overflow:clip}
-.export-body :is(.pchip,.dt-table td) :is(.truncate,.pchip-name,.pchip-text,.pchip-with,.pchip-sub){white-space:normal;overflow:visible;text-overflow:clip;max-width:none}
+.export-body :is(.truncate,.pchip-name,.pchip-text,.pchip-with,.pchip-sub,.rp,.chip-text,.tl-nm b,.tl-nm small,.tl-gtoggle strong,.tl-lbl,.sd-bar time){white-space:normal;overflow:visible;text-overflow:clip;max-width:none}
+.export-body .clamp-2{display:block;-webkit-line-clamp:unset;line-clamp:unset;white-space:normal;overflow:visible;text-overflow:clip;max-width:none}
+.export-body .sp-duty-pill.clamp-2{display:inline-block}
+.export-body .rp{height:auto;line-height:1.35}
+.export-body .dt-table td:not(.dt-wrap) :is(.ct-name>small,.note-msg){display:block;-webkit-line-clamp:unset;line-clamp:unset;overflow:visible;text-overflow:clip;max-width:none}
+.export-body table:not(.dt-table) :is(th,td).dt-sized{overflow:visible;text-overflow:clip}
+.export-body .sd-tl{overflow:visible}
+.export-body .sd-bar{height:auto;min-height:40px;white-space:normal;overflow:visible;flex-wrap:wrap}
+.export-body .sd-bar.half{min-height:21px}
+.export-body .sd-bar>.truncate{flex:1 1 auto;max-width:none}
+.export-body .sd-bar>.team-box,.export-body .sd-bar>.team-box>.tm-kids{overflow:visible;flex-wrap:wrap}
+.export-body .ag-what :is(strong,small){white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual}
+.export-body .sg-cat-head>span{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual}
 .export-body table.fixed-cols{table-layout:fixed}
 /* Paper never loses a name reviewed: it never breaks inside a word ("Wordbrea/k") and is never cut
    with … ("Dr. Exampl…"). It wraps between whole words on as many lines as it needs, and a pill is never narrower than
@@ -5750,6 +5774,10 @@ button.tl-ag-item{cursor:pointer}
 .export-body .people-grid:not(.tl-grid){grid-template-columns:var(--pg-head) repeat(var(--days),minmax(min-content,1fr)) repeat(var(--totals,1),96px)}
 .export-body .people-grid:not(.tl-grid).no-totals{grid-template-columns:var(--pg-head) repeat(var(--days),minmax(min-content,1fr))}
 .export-body .people-grid .pg-name :is(strong,small,.truncate){white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual}
+.export-body .people-grid .pg-group-head .wk-toggle{max-width:none}
+.export-body .people-grid.tl-grid .pg-cell{container-type:normal}
+.export-body .people-grid.tl-grid .pg-chip{overflow:visible;height:auto}
+.export-body .people-grid.tl-grid .pg-chip :is(.pr,.pg-chip-meta){white-space:normal;overflow:visible;text-overflow:clip;max-width:none;overflow-wrap:normal;word-break:normal;hyphens:manual}
 .export-body .people-grid:not(.tl-grid) .pg-cell{container-type:normal;min-width:var(--pg-col)}
 .export-body .people-grid:not(.tl-grid) .pg-cell .pg-chip{flex-direction:row;flex-wrap:wrap;justify-content:center;align-items:baseline;gap:var(--space-px) var(--space-1);padding:var(--space-0-5) var(--space-1);overflow:visible;min-width:min-content}
 .export-body .people-grid:not(.tl-grid) .pg-chip :is(.pr,.pg-chip-meta){display:block;max-width:none;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual;text-align:center}
@@ -5766,6 +5794,8 @@ button.tl-ag-item{cursor:pointer}
 .export-body .wk-cell>*{flex:1 1 100%}
 .export-body .wk-cell>.pchip{flex:0 1 auto;max-width:100%}
 .export-body .wk-grid.mo .wk-cell{gap:calc(var(--space-1) - var(--space-px))}  /* paper has no pointer targets: Month keeps its denser fit-page scale */
+.export-body .wk-grid.mo .mo-wk>.wk-day:not(.mo-out) .wk-day-top>strong{display:none}
+.export-body .wk-grid.mo .mo-wk>.wk-day:not(.mo-out,.sd-ctx) .wk-day-top>span:not(.wk-cov){font-weight:600;color:var(--ink)}
 .export-offscreen{position:fixed;left:-100000px;top:0}
 /* The Rules pack (rules_pack.ts): each rule, definition and the review block is one block, never split across pages. */
 .rp-body{flex:none;display:flex;flex-direction:column;gap:var(--space-2)}
@@ -6743,6 +6773,29 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .pc-links .link-button{min-height:24px}
 .team-box .person-link:not(.pchip){font-size:inherit;font-weight:inherit;padding-block:0;min-height:24px}
 @media (max-width:720px){.pc-contact{min-height:60px}}
+/* Paper print defaults across every layout: explicit light scheme, no repeated month-band weekdays, full unellipsised names. */
+@media print{
+  :root{color-scheme:light;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+  .wk-cell,.wk-cell .pchip.gap,.people-grid .pg-cell{container-type:normal}
+  .wk-grid.mo .mo-wk>.wk-day:not(.mo-out) .wk-day-top>strong{display:none}
+  .wk-grid.mo .mo-wk>.wk-day:not(.mo-out,.sd-ctx) .wk-day-top>span:not(.wk-cov){font-weight:600;color:var(--ink)}
+  .pchip{white-space:normal;height:auto;overflow:visible;text-overflow:clip;min-width:min-content}
+  :is(.truncate,.pchip-name,.pchip-text,.pchip-with,.pchip-sub,.rp,.chip-text,.dt-clip,.pg-chip .pr,.pg-chip-meta,.tl-nm b,.tl-nm small,.tl-gtoggle strong,.tl-lbl,.sd-bar time){white-space:normal;overflow:visible;text-overflow:clip;max-width:none}
+  .clamp-2{display:block;-webkit-line-clamp:unset;line-clamp:unset;white-space:normal;overflow:visible;text-overflow:clip;max-width:none}
+  .sp-duty-pill.clamp-2{display:inline-block}
+  .rp{height:auto;line-height:1.35}
+  .dt-table td:not(.dt-wrap) :is(.ct-name>small,.note-msg){display:block;-webkit-line-clamp:unset;line-clamp:unset;overflow:visible;text-overflow:clip;max-width:none}
+  table:not(.dt-table) :is(th,td).dt-sized{overflow:visible;text-overflow:clip}
+  .pchip .pchip-name,.people-grid .pg-name :is(strong,small,.truncate),.people-grid .pg-chip :is(.pr,.pg-chip-meta),.sg-cat-head>span,.ag-what :is(strong,small){white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual}
+  .people-grid .pg-head>*,.people-grid .pg-name,.people-grid .pg-group-head{position:static}
+  .people-grid .pg-group-head .wk-toggle{max-width:none}
+  .people-grid .pg-chip{overflow:visible;height:auto}
+  .sd-tl{overflow:visible}
+  .sd-bar{height:auto;min-height:40px;white-space:normal;overflow:visible;flex-wrap:wrap}
+  .sd-bar.half{min-height:21px}
+  .sd-bar>.truncate{flex:1 1 auto;max-width:none}
+  .sd-bar>.team-box,.sd-bar>.team-box>.tm-kids{overflow:visible;flex-wrap:wrap}
+}
 }
 
 @layer states {

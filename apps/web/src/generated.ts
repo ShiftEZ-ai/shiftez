@@ -1015,6 +1015,7 @@ export type CalendarDuty = {
   "team_lead": boolean;
   "overtime": boolean;
   "own_report_status"?: "submitted" | "approved" | null;
+  "turnaround"?: DutyTurnaround | null;
 };
 
 export type CalendarFeedChangeInput = {
@@ -1844,6 +1845,13 @@ export type DraftWishOutcome = {
 export type DutyTiming = {
   "start_time": string;
   "end_time": string;
+};
+
+export type DutyTurnaround = {
+  "rest_before_hours"?: number | null;
+  "rest_after_hours"?: number | null;
+  "consecutive_duty_days": number;
+  "tight_turnaround"?: boolean;
 };
 
 export type EligibilityInput = {
@@ -6753,6 +6761,7 @@ export type SwapRequestItem = {
   "no_eligible_recipients"?: boolean | null;
   "no_eligible_recipients_reason"?: string | null;
   "delivery_status"?: string | null;
+  "viewer_turnaround"?: DutyTurnaround | null;
 };
 
 export type SystemStatusFiles = {

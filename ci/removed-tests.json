@@ -23,6 +23,11 @@
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-obpblmjcjifhhjbinagmbfebmibeefjibmgbejdlpjmpfajlkhapgcfnaifbdeoh]."
     },
     {
+      "node": "tests/test_block_quotas.py::test_incomplete_policy_impact_cannot_be_activated_as_no_findings",
+      "owner": "maintainer",
+      "reason": "test_incomplete_policy_preview_reports_uncertainty_separately_from_activation checks that /api/policies/{id}/impact returns QUOTA_IMPACT_UNRESOLVED and leaves the proposal pending. A separate activation succeeds without check evidence."
+    },
+    {
       "node": "tests/test_browser_audit_rules_layout.py::test_search_keeps_horizontal_scroll_and_row_actions_capture_immediate_native_scroll",
       "owner": "maintainer",
       "reason": "The Rules table is replaced by the one-row Rules list, which has no columns, column menus or sideways scroll; the list layout and fit are asserted in the Rules page layout tests."
@@ -1018,6 +1023,16 @@
       "reason": "Renamed to test_department_assignment_check_limits_global_rules_to_edited_people_and_matches_full_evaluation: saved checks reuse the prior complete check for unedited people instead of closing over every session a global rule reaches; the equality with the full evaluation is kept."
     },
     {
+      "node": "tests/test_policy_activation_performance.py::test_quota_activation_still_refuses_incomplete_unrelated_existing_quota",
+      "owner": "maintainer",
+      "reason": "test_quota_preview_refuses_incomplete_unrelated_existing_quota checks that /api/policies/{id}/impact returns QUOTA_IMPACT_UNRESOLVED and identifies the existing quota with missing context."
+    },
+    {
+      "node": "tests/test_policy_batch.py::test_batch_activation_checks_combined_impact_and_preserves_publications",
+      "owner": "maintainer",
+      "reason": "test_batch_impact_is_on_demand_and_activation_preserves_publications calls policy_impact, the service behind /api/policies/{id}/impact, with both policies. It verifies one combined draft evaluation, no evaluation of the published rota and no repeat evaluation on activation."
+    },
+    {
       "node": "tests/test_policy_importer_v32.py::PublicV32Cases::test_ordinary_pull_request_uses_two_replicas",
       "owner": "maintainer",
       "reason": "Renamed for the single replica on ordinary pull requests. The two-replica bootstrap assertion remains."
@@ -1241,6 +1256,11 @@
       "node": "tests/test_rule_catalogue_audience.py::test_different_rights_have_separate_bodies_in_both_read_orders[case-hebibgoofehanmlbhoebkjkhpkfblijoondplpmlkaebljfgmegkdmlommhlging]",
       "owner": "maintainer",
       "reason": "The credentialer no longer reads rules (rules.read), so it cannot be one of the two readers with different rights; the second reader is now the auditor, the case is kept as [auditor], and the credentialer is asserted to be refused."
+    },
+    {
+      "node": "tests/test_rule_catalogue_v2_api.py::test_converted_destination_activation_reports_impact_by_original_source_id",
+      "owner": "maintainer",
+      "reason": "test_converted_destination_preview_reports_impact_by_original_source_id checks that /api/policies/{id}/impact attributes findings to the original source rule and that activation returns no impact."
     },
     {
       "node": "tests/test_rule_catalogue_v2_conversion_cleanup.py::test_calendar_linked_advisory_keep_off_stays_a_rule_with_identical_findings[case-bkmghfffkelbkifngjmpgmnfkbfgaffjajlnoemfjlfalenffeajkfebnpbecaon]",

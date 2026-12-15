@@ -438,8 +438,30 @@ def test_switching_rule_and_issue_views_starts_at_their_identifying_facts(browse
             view(label)
             expect(page.locator('.rt-issue').first).to_be_visible()
             expect(page.locator('.rt-issue .rt-rule-link').first).to_be_in_viewport()
+        # On a desktop table that genuinely overflows sideways (e.g. widened columns), switching between issue views
+        # keeps the horizontal scroll position while returning to All rules resets it (issue 1924).
+        page.set_viewport_size({'width': 1440, 'height': 900})
+        for col in ('Resize Rule column', 'Resize What happens column'):
+            grip = page.locator('.rt-issues thead').get_by_role('separator', name=col, exact=True)
+            expect(grip).to_be_visible()
+            grip.focus()
+            for _ in range(8):
+                page.keyboard.press('Shift+ArrowRight')
+        x = scroll.evaluate('''e => {
+            const target = Math.min(240, Math.floor((e.scrollWidth - e.clientWidth) / 2));
+            e.scrollLeft = target;
+            return e.scrollLeft;
+        }''')
+        assert x > 0, position(scroll)
+        view('Acknowledged')
+        expect(page.locator('.rt-issue').first).to_be_visible()
+        assert position(scroll)['x'] == x, position(scroll)
+        view('Needs attention')
+        expect(page.locator('.rt-issue').first).to_be_visible()
+        assert position(scroll)['x'] == x, position(scroll)
         view('All rules')
         expect(page.locator('.rt-scroll')).to_be_visible()
+        assert position(scroll)['x'] == 0, position(scroll)
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
         expect(page.locator('.rt-item .rt-rule-link').first).to_be_attached()
     finally:

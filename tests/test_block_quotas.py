@@ -776,17 +776,20 @@ def test_quota_recovery_preserves_issued_values_and_revokes_restored_sessions(h,
         recovered.app.state.engine.dispose()
 
 
-def test_incomplete_policy_impact_cannot_be_activated_as_no_findings(h, monkeypatch):
+def test_incomplete_policy_preview_reports_uncertainty_separately_from_activation(h, monkeypatch):
     import packages.domain.quotas as q
     h.shift(h.workspace())
     proposal = h.command("coordinator", "policy.create", {
         "name": "Explicit incomplete impact", "owner": "Test", "source": "Constructed bounds", "starts_on": "2020-01-01",
         "definition": {"rule": rule(), "scope": {"person_id": h.seed["people"][0]}}})["record"]
     monkeypatch.setattr(q, "MAX_POLICIES", 0)
-    response = h.command("approver", "policy.activate", {"reason": "Cannot certify unknown impact"}, proposal["id"], proposal["revision"], status=409)
+    response = h.get("approver", "/api/policies/" + proposal["id"] + "/impact", status=409)
     assert response["error"]["code"] == "QUOTA_IMPACT_UNRESOLVED"
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Policy, proposal["id"]).status == "proposed"
+    activated = h.command("approver", "policy.activate", {"reason": "Independent quota review"},
+                          proposal["id"], proposal["revision"])
+    assert activated["record"]["status"] == "active" and not activated["context_check_evidence"]
 
 
 def test_generation_uses_quota_blockers_without_claiming_quota_optimisation(h):

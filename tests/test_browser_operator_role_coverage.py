@@ -329,7 +329,7 @@ def test_approver_decides_request_without_automatic_cover_or_publication(browser
         assert h.get('staff', '/api/publications')['publications'] == []
         reload_view(page,'requests')
         expect(page.get_by_role('button', name=re.compile(r'^Approve\b'))).to_have_count(0)
-        expect(page.locator('tbody tr').filter(has_text='Meeting')).to_contain_text('Approved')
+        expect(page.locator('tbody tr').filter(has_text='Meeting').locator('xpath=preceding-sibling::tr[contains(@class,"dt-group")][1]')).to_contain_text('Approved')
     finally:
         context.close()
 

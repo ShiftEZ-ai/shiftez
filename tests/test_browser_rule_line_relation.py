@@ -353,7 +353,7 @@ def test_access_and_approvals_review_shots(browser, live_server, h, width, theme
     try:
         navigate(page, 'access/routes')
         urgent = page.locator('.urgent-route')
-        expect(urgent).to_contain_text('Urgent is not offered')
+        expect(urgent.locator('.urgent-route-state')).to_have_text('Off')
         urgent.scroll_into_view_if_needed()
         shot(page, 'access-approvals', 'urgent', width, theme)
         urgent.get_by_role('button', name='Set up…', exact=True).click()

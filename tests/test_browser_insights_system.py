@@ -203,7 +203,12 @@ def test_staff_see_their_own_line_and_subscription_first(browser, live_server, h
             first = page.locator('#main [role=tabpanel] > *').first
             expect(first).to_contain_text('Calendar subscription')
             mine = page.locator('#main .export-row').filter(has_text='Personal calendar')
-            expect(mine).to_contain_text('Your duties')
+            with page.expect_download() as pending:
+                mine.get_by_role('button', name='Download Personal calendar', exact=True).click()
+            calendar = Path(pending.value.path()).read_text(encoding='utf-8-sig').replace('\n ', '')
+            assert calendar.count('BEGIN:VEVENT') == calendar.count('END:VEVENT') == 1
+            uid = next(line for line in calendar.splitlines() if line.startswith('UID:'))
+            assert h.get('staff', '/api/me')['person_id'] in uid
             expect(mine.get_by_label('Person', exact=True)).to_have_count(0)
             expect(page.get_by_role('button', name='Download Commitments CSV', exact=True)).to_have_count(0)
             no_page_overflow(page)

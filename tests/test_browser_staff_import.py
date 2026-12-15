@@ -77,7 +77,7 @@ def test_upload_preview_and_apply_split_between_coordinator_and_credentialer(bro
         navigate(page,"system/imports")
         page.get_by_role("button", name="Upload staff CSV").click()
         dialog = page.get_by_role("dialog")
-        dialog.get_by_label("CSV file").set_input_files({"name": "October staff.csv", "mimeType": "text/csv", "buffer": csv_of(EXISTING_PERSON, NEW).encode()})
+        dialog.get_by_label("CSV file").and_(page.locator('input[type="file"]')).set_input_files({"name": "October staff.csv", "mimeType": "text/csv", "buffer": csv_of(EXISTING_PERSON, NEW).encode()})
         expect(dialog.get_by_label("Name for this import")).to_have_value("October staff")
         dialog.get_by_role("button", name="Preview").click()
         review = page.locator(".dock-panel.staff-import")

@@ -1920,7 +1920,7 @@ def test_leave_workbook_rows_and_day_grid_share_review_and_undo(browser, live_se
         def choose_workbook():
             main.get_by_role('button', name='Paste from Excel').click()
             picker_choose(page, dialog, 'Mode', 'Add rows')
-            dialog.get_by_label('Choose a file').set_input_files({
+            dialog.get_by_label('Choose a file').and_(page.locator('input[type="file"]')).set_input_files({
                 'name': 'Leave.xlsx', 'mimeType': 'application/octet-stream', 'buffer': data})
             expect(dialog.get_by_label('Worksheet')).to_have_value('Rows')
 

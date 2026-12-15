@@ -1514,12 +1514,12 @@ def test_requests_is_not_condition_finds_an_older_decision_beyond_the_first_page
     try:
         whole_list(page)  # the whole list, not the decider's Waiting for you
         main = page.locator('#main')
-        expect(main.locator('tr.dt-open', has_text='Declined')).to_have_count(0)
+        expect(main.locator('tr.dt-group', has_text='Declined')).to_have_count(0)
         pop = toolbar(main, 'Filter')
         condition(pop, 'Status', ['Waiting for approval'], op='none')
         close_popover(page)
         expect(main.locator('tr.dt-open')).to_have_count(1)
-        expect(main.locator('tr.dt-open').first).to_contain_text('Declined')
+        expect(main.locator('tr.dt-open').first.locator('xpath=preceding-sibling::tr[contains(@class,"dt-group")][1]')).to_contain_text('Declined')
     finally:
         context.close()
 
@@ -1637,7 +1637,9 @@ def test_a_condition_does_not_filter_the_next_account(browser, live_server, h):
         navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
         main = page.locator('#main')
-        expect(main.locator('tr.dt-open', has_text='Waiting for approval').first).to_be_visible()
+        waiting = main.locator('tr.dt-open').first
+        expect(waiting).to_be_visible()
+        expect(waiting.locator('xpath=preceding-sibling::tr[contains(@class,"dt-group")][1]')).to_contain_text('Waiting for approval')
         expect(main.locator('tr.dt-open')).to_have_count(4)
         signed_in = max(i for i, u in enumerate(sent) if u.endswith('/auth/login'))
         reads = [u for u in sent[signed_in:] if '/api/requests/all' in u]

@@ -417,7 +417,7 @@ def test_the_reason_and_note_of_a_cant_make_it_read_as_the_department_shows_them
     context, page = sign_in(browser, live_server, viewer, DESKTOP, route='requests')
     try:
         row = requests_row(page, viewer, open_first=False)
-        expect(row).to_contain_text('Waiting for approval')
+        expect(row.locator('xpath=preceding-sibling::tr[contains(@class,"dt-group")][1]')).to_contain_text('Waiting for approval')
         expect(row).not_to_contain_text('Finding cover')
         reads(page, row, shown)
         shot(page, f'SX-08-{viewer}-reads-reason-{mode}')

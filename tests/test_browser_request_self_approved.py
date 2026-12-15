@@ -145,7 +145,9 @@ def test_admin_request_decision_announces_only_actual_self_approval(browser, liv
             reason.fill('Reviewed with a colleague by phone')
         dialog.get_by_role('button', name='Approve', exact=True).click()
         expect(dialog).to_be_hidden()
-        expect(row.get_by_text('Approved', exact=True)).to_be_visible()
+        # Self-approval keeps both badges in the row. Ordinary decisions use the group heading.
+        status_source = row.locator('xpath=preceding-sibling::tr[contains(@class,"dt-group")][1]') if on_behalf else row
+        expect(status_source.get_by_text('Approved', exact=True)).to_be_visible()
         expect(row.get_by_text('Self-approved', exact=True)).to_have_count(mark_count)
 
         row.locator('td[data-col=type], .dt-card-title').first.click()

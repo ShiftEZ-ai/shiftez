@@ -164,9 +164,9 @@ def test_a_recoverable_refusal_offers_retry_that_keeps_what_was_entered(browser,
 
 @pytest.mark.parametrize('width,theme', VIEWS)
 def test_compare_with_names_each_goal_by_what_tells_it_apart(browser, live_server, h, width, theme):
-    """C3-F4: goals that read alike (one rule's lines for the same group and period) are told apart on their cards and
-    in Compare with by the facts the API sends: how each is shared, then a number in the rule's order. No two choices
-    read the same."""
+    """C3-F4 / D-096: goals that read alike (one rule's lines for the same group and period) are told apart on their
+    cards and in Compare with by the facts the API sends (how each is shared, then deterministic ID when every domain
+    fact is identical), never bare (1)/(2) ordinals or "line N". No two choices read the same."""
     published_month(h)
     context, page = themed(browser, live_server, 'coordinator', width, theme)
 
@@ -188,9 +188,10 @@ def test_compare_with_names_each_goal_by_what_tells_it_apart(browser, live_serve
         assert len(titles) == 4 and len(set(titles)) == 4, titles
         assert 'Consultant · Duties · Shared equally' in titles, titles
         assert 'Resident · Duties' in titles, titles
-        # Still alike after every fact: a number in the rule's order, never "line N" (maintenance, fairness.ts goalLabels).
+        # Still alike after every domain fact: deterministic short ID, never bare (1)/(2) or "line N" (fairness.ts goalLabels).
         alike = 'Consultant · Duties · Shared by days each person is available'
-        assert [t for t in titles if t.startswith(alike)] == [f'{alike} (1)', f'{alike} (2)'], titles
+        assert [t for t in titles if t.startswith(alike)] == [f'{alike} · ID g0', f'{alike} · ID g2'], titles
+        assert not any(re.search(r'\(\d+\)$', t) for t in titles), titles
         choices = section(page, 'distribution').get_by_label('Compare with', exact=True).locator('option').all_text_contents()
         assert len(choices) == len(set(choices)) == 5, choices  # the reference and the four goals
         assert [c for c in choices if c != 'Reference (not a goal)'] == titles, (choices, titles)

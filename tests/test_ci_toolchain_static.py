@@ -318,22 +318,36 @@ def workflow(path):
 
 def test_required_static_installs_and_has_no_dependency_on_proof_workflow():
     jobs = workflow(".github/workflows/ci.yml")["jobs"]
+    fast_static = jobs["fast-static"]
+    fast_steps = {step.get("name"): step for step in fast_static["steps"]}
     static = jobs["static"]
     steps = {step.get("name"): step for step in static["steps"]}
-    assert static["needs"] == "checks"
+    assert "needs" not in fast_static
+    assert fast_static["if"] == jobs["checks"]["if"]
+    assert fast_static["runs-on"] == "ubuntu-24.04"
+    assert fast_static["timeout-minutes"] == "3"
+    checkout, = [step for step in fast_static["steps"] if step.get("uses", "").startswith("actions/checkout@")]
+    assert checkout["with"]["ref"] == "${{ github.sha }}"
+    assert checkout["with"]["fetch-depth"] == "2"
+    assert static["needs"] == ["checks", "fast-static"]
     assert static["runs-on"] == "ubuntu-24.04"
     assert static["timeout-minutes"] == "${{ inputs.browser_sweep && 5 || 10 }}"
+    assert "fast-static" in jobs["ci-gate"]["needs"]
     assert "static" in jobs["ci-gate"]["needs"]
     assert re.fullmatch(r"ghcr\.io/shiftez-ai/shiftez-clinical-public@sha256:[0-9a-f]{64}",
                         static["container"]["image"])
+    assert fast_static["container"] == static["container"]
     assert jobs["ci-gate"]["container"] == static["container"]
-    assert jobs["ci-gate"]["defaults"]["run"]["shell"] == static["defaults"]["run"]["shell"] == "bash"
+    assert (fast_static["defaults"]["run"]["shell"] == jobs["ci-gate"]["defaults"]["run"]["shell"]
+            == static["defaults"]["run"]["shell"] == "bash")
     assert not any("ci-toolchain-proof" in str(step) or "pip install" in step.get("run", "")
-                   for job in (static, jobs["ci-gate"]) for step in job["steps"])
+                   for job in (fast_static, static, jobs["ci-gate"]) for step in job["steps"])
     assert "Install the committed runtime pins" not in steps
+    assert "Install the committed runtime pins" not in fast_steps
     assert "Install hash-locked dependencies" not in steps
-    assert steps["Link preinstalled Node modules"]["run"] == "ln -sfnT /opt/ci/node_modules node_modules"
-    assert steps["Typecheck"]["run"] == (
+    assert "Install hash-locked dependencies" not in fast_steps
+    assert fast_steps["Link preinstalled Node modules"]["run"] == "ln -sfnT /opt/ci/node_modules node_modules"
+    assert fast_steps["Typecheck"]["run"] == (
         'node ./node_modules/typescript/bin/tsc --noEmit -p apps/web/tsconfig.json '
         '--incremental --tsBuildInfoFile "$RUNNER_TEMP/tsbuildinfo/web.tsbuildinfo"'
     )
@@ -351,6 +365,9 @@ def test_required_static_installs_and_has_no_dependency_on_proof_workflow():
     guard_cmd = "python -I .github/scripts/working_policy.py guard"
     assert safe_dir_cmd in policy_guard_lines and guard_cmd in policy_guard_lines
     assert policy_guard_lines.index(safe_dir_cmd) < policy_guard_lines.index(guard_cmd)
+    checks_steps = {step.get("name"): step for step in jobs["checks"]["steps"]}
+    assert "::notice::core-bundle-cache" in checks_steps["Report core CI bundle cache status"]["run"]
+    assert "::notice::tsbuildinfo-cache" in fast_steps["Report TypeScript incremental cache status"]["run"]
 
 
 def run_static_context_budget(tmp_path, event, *, label="", bootstrap="false", budget_tracked=True,

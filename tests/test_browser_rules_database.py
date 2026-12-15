@@ -201,7 +201,7 @@ def test_a_line_opens_beside_the_table_moves_with_the_arrows_and_keeps_an_edit(b
 
 
 def test_exact_mandatory_line_reads_exactly_in_its_rule_row(browser, live_server, h):
-    """the one-row Rules list keeps the row to one count line and leaves both stored bounds visible when opened."""
+    """the one-row Rules list keeps the row to one count line and collapses equal stored bounds when opened."""
     flag(h)
     catalogue_rule(h, 'duties_per_month', [line({
         'min': {'value': 16, 'level': 'mandatory'},
@@ -214,7 +214,7 @@ def test_exact_mandatory_line_reads_exactly_in_its_rule_row(browser, live_server
         expect(item.locator('.rt-sentence')).to_have_count(0)
         expect(item.locator('.rt-meta')).to_contain_text('1 line')
         page.get_by_role('button', name='Duties per month lines').click()
-        expect(page.locator('li.rt-ln .rt-ln-num')).to_contain_text(re.compile(r'16\D+16'))
+        expect(page.locator('li.rt-ln .rt-ln-num')).to_have_text('16 duties')
     finally:
         context.close()
 
@@ -537,7 +537,9 @@ def test_keyboard_focus_stays_on_the_control_through_redraws(browser, live_serve
 def test_attention_badge_counts_lines_not_pairs(browser, live_server, h, width, scheme):
     """RU-02: equal-tier conflicts are one issue per pair; the rule's badge counts the lines involved."""
     flag(h)
-    # Everyone plus one line per seeded person (the seed has three).
+    # Everyone plus one line per seeded person (a fourth active member keeps Everyone reaching someone).
+    extra = h.configure('people', {'display_name': 'Staff 04(test)'})['record']['id']
+    h.command('coordinator', 'membership.create', {'person_id': extra, 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
     lines = [line({'max': {'value': 10, 'level': 'mandatory'}})] + [line({'max': {'value': n + 1, 'level': 'mandatory'}}, who={'conditions': [{'field': 'person_ids', 'values': [p]}]}) for n, p in enumerate(h.seed['people'][:3])]
     catalogue_rule(h, 'duties_per_month', lines)
     rule = next(e for e in h.get('coordinator', '/api/rules/catalogue')['entries'] if e['id'] == 'duties_per_month')['rule']

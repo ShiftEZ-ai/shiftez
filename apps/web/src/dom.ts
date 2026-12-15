@@ -2563,14 +2563,14 @@ export function area(label: string, value = '', rows = 3): Field<HTMLTextAreaEle
 /** Every single-choice field. Options with a group are grouped; long lists get a search box that narrows them. */
 /** Every single-choice dropdown. A native <select> holds the value (forms, tests and screen readers rely on it);
  *  clicking or typing on it opens the shared searchable picker (see picker.ts). */
-export function select(label: string, choices: Choice[], value = '', required = true, emptyLabel = 'Not specified'): Field<HTMLSelectElement> {
+export function select(label: string, choices: Choice[], value = '', required = true, emptyLabel = 'Not specified', autoSelectSingle = true): Field<HTMLSelectElement> {
   watchErrors();choices=distinct(choices);
   const id=`field-${++fieldSequence}`,input=el('select',{id,name:label,required});
   if(!required&&!choices.some(c=>c.value===''))input.append(el('option',{value:''},emptyLabel));
   // Required with nothing chosen: a "Choose…" placeholder, so an untouched form cannot quietly save the first option.
-  // A single possible answer is chosen for you; the placeholder stays out of the picker's list.
+  // A single possible answer is chosen for you unless the caller asks for an explicit choice; the placeholder stays out of the picker's list.
   const open=choices.filter(c=>!c.disabled);
-  if(required&&!value&&open.length===1)value=open[0].value;
+  if(required&&!value&&autoSelectSingle&&open.length===1)value=open[0].value;
   if(required&&!value&&!choices.some(c=>c.value===''))input.append(el('option',{value:'',disabled:true,hidden:true,selected:true},'Choose…'));
   const groups=new Map<string,HTMLElement>();
   for(const c of choices){

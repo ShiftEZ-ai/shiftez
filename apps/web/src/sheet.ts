@@ -1,4 +1,4 @@
-import {el,icon,button,desktopNotice,withIcon,armed,field,area,select,check,multiPick,popover,menuItem,empty,note,notify,announce,plural,formatDate,departmentDateTime,footerStatus,phoneQuery,labelOf,departmentToday,type Choice} from './dom.js';
+import {el,icon,button,desktopNotice,withIcon,armed,field,area,select,check,multiPick,popover,menuItem,empty,note,notify,announce,plural,formatDate,departmentDateTime,footerStatus,liftFooterStatus,alive,phoneQuery,labelOf,departmentToday,EMPTY_DASH,type Choice} from './dom.js';
 import type {Catalogues} from './types.js';
 import {dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {request,instant,onSessionReset,sessionChanged} from './api.js';
@@ -112,14 +112,14 @@ function addFields(key:string){
 /** What a value reads as in a cell, the cell bar and a copy: dates "1 Sep 2026", ids by their record's name. */
 export function shownValue(f:SheetField,v:unknown):string{
   if(f.key==='who'||f.key==='where')return recordText(f.key,v,nameOf);
-  if(v==null||v===''||Array.isArray(v)&&!v.length)return '—';
+  if(isBlank(v))return EMPTY_DASH;
   const name=(x:unknown)=>f.choices?.find(c=>c.value===x)?.label||(typeof x==='string'&&nameOf(x))||String(x);
-  if(f.kind==='date'){const d=String(v).slice(0,10);return formatDate(f.lastDay?lastIncludedDate(d):d,'UTC');}
-  if(f.kind==='datetime')return departmentDateTime(String(v));
+  if(f.kind==='date'){const d=String(v).slice(0,10);return formatDate(f.lastDay?lastIncludedDate(d):d,'UTC')||EMPTY_DASH;}
+  if(f.kind==='datetime')return departmentDateTime(String(v))||EMPTY_DASH;
   if(f.kind==='toggle')return v?'Yes':'No';
   if(isStructured(f.key,v))return recordText(f.key,v,nameOf);
-  if(Array.isArray(v))return joinValues(v.map(name));
-  return f.kind==='select'||f.related?name(v):String(v);
+  if(Array.isArray(v))return joinValues(v.map(name))||EMPTY_DASH;
+  return (f.kind==='select'||f.related?name(v):String(v))||EMPTY_DASH;
 }
 const same=(a:unknown,b:unknown)=>JSON.stringify(a??null)===JSON.stringify(b??null)||isBlank(a)&&isBlank(b);
 /** A text field long enough for paragraphs (a description, a note): edited in a text area, never a one-line box. */
@@ -201,7 +201,7 @@ const SHEET_KEYS='Arrows move · Shift or Select range extends · Enter or F2 ed
  * (marked cell, struck "was" value, "changed, not saved" for screen readers) until Preview; Discard is a same-button
  * confirm.
  */
-export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refresh:()=>void;columns?:string[];group?:string;sort?:[string,'asc'|'desc']|null}):HTMLElement{
+export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refresh:()=>void;columns?:string[];group?:string;sort?:[string,'asc'|'desc']|null;onStatus?:(text:string)=>void}):HTMLElement{
   openEdit?.();openEdit=null;
   const rows=o.rows as SheetRow[],fields=sheetFields(o.collection,rows),entry=REGISTRY[o.collection];
   // Without the list's own column choice: the type's fields and the related records' names (the clinic of a permission).
@@ -231,6 +231,7 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
   /** Range selection by single clicks or taps (WCAG 2.2 SC 2.5.7): where the range starts while waiting for its far corner. */
   let rangePick:{r:number;c:number}|null=null;
 
+  const footer=el('span',{class:'footer-total muted'}),ownFooter=o.onStatus?null:footerStatus(footer);
   function draw(){
     const n=Math.min(rows.length,limit()),list=rows.slice(0,n);
     const head=el('tr',{role:'row'},...cols.map((f,i)=>el('th',{scope:'col',role:'columnheader','aria-colindex':String(i+1),class:f?.related?'rel':''},f?f.label:fields.find(x=>x.key===titleKey())?.label||'Record')));
@@ -246,13 +247,13 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
     const scroll=el('div',{class:'table-scroll sheet-scroll'},grid);
     root.replaceChildren(cellbar,scroll,
       ...(rest>0?[el('div',{class:'dt-more-row'},button(`Show ${Math.min(rest,PAGE)} more`,()=>{shownRows.set(o.table,limit()+PAGE);const at={...cur};draw();move(at.r,at.c);},'',{class:'link-button'}),
-        el('span',{class:'muted'},` · ${rest.toLocaleString('en')} more ${rest===1?'row':'rows'}`))]:[]),stageBar,footerStatus(footer));
+        el('span',{class:'muted'},` · ${rest.toLocaleString('en')} more ${rest===1?'row':'rows'}`))]:[]),stageBar,
+      ...(ownFooter&&!ownFooter.closest('.app-footer')?[ownFooter]:[]));
     cur={r:Math.min(cur.r,n-1),c:Math.min(cur.c,cols.length-1)};anchor={...cur};fillPick=null;rangePick=null;
     paint(false);paintStage();
   }
-  const footer=el('span',{class:'dt-count muted'});
   function cell(row:SheetRow,f:SheetField|null,r:number,c:number){
-    const tone=f?f.kind==='date'||f.kind==='datetime'?' tabular':f.kind==='number'?' mono':'':'';
+    const tone=f&&(f.kind==='date'||f.kind==='datetime'||f.kind==='number')?' tabular':'';
     const td=el('td',{role:'gridcell',tabindex:'-1','aria-colindex':String(c+1),class:'cell'+(f?.related?' rel':'')+tone}) as HTMLTableCellElement;
     td.dataset.r=String(r);td.dataset.c=String(c);fill(td,row,f,r);return td;
   }
@@ -345,7 +346,7 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
     if(bad||locked)notify(said,'error');else announce(said);
   }
   // Copied as Excel does (quoted where a cell holds a tab, line break or quote): pasting it back gives the same cells.
-  const copyText=()=>{const {r0,r1,c0,c1}=range(),lines:string[][]=[];for(let r=r0;r<=r1;r++)lines.push(cols.slice(c0,c1+1).map(f=>textOf(rows[r],f).replace(/^—$/,'')));return toTable(lines);};
+  const copyText=()=>{const {r0,r1,c0,c1}=range(),lines:string[][]=[];for(let r=r0;r<=r1;r++)lines.push(cols.slice(c0,c1+1).map(f=>{const t=textOf(rows[r],f);return t===EMPTY_DASH?'':t;}));return toTable(lines);};
   function clearRange(){const {r0,r1,c0,c1}=range(),out:{row:SheetRow;key:string;value:unknown}[]=[];
     for(let c=c0;c<=c1;c++){const f=editable(c);if(!f||f.required)continue;for(let r=r0;r<=r1;r++)out.push({row:rows[r],key:f.key,value:f.kind==='multi'?[]:f.kind==='toggle'?false:null});}
     if(out.length){stage(out);announce(`${plural(out.length,'cell')} cleared · not saved yet`);}}
@@ -442,7 +443,8 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
   /** "N changes in N rows · not saved yet · Discard… · Preview N changes" (artboard B2). */
   function paintStage(){
     const n=[...staged.values()].reduce((a,s)=>a+s.cells.size,0);
-    footer.textContent=n?`${plural(n,'staged change')} · not saved`:'';
+    const msg=n?`${plural(n,'staged change')} · not saved`:'';
+    if(o.onStatus)o.onStatus(msg);else footer.textContent=msg;
     stageBar.hidden=!n;if(!n)return stageBar.replaceChildren();
     const discard=armed(button('Discard…',()=>{staged.clear();repaint();announce('Staged changes discarded.');},'ghost small',{'aria-label':`Discard ${plural(n,'staged change')}`}),'Discard all?');
     // A clean change saves at once (the light path); one with problems opens Preview first.
@@ -464,7 +466,7 @@ function watchWidth(root:HTMLElement,fit:()=>void){
   if(!widthWatched){widthWatched=true;phoneQuery.addEventListener('change',()=>{for(const [r,f] of sheets)if(r.isConnected)f();else sheets.delete(r);});}
 }
 
-useSheetLayout(o=>sheetGrid({collection:o.collection,table:o.table,rows:o.rows,refresh:o.refresh,columns:(o as {columns?:string[]}).columns,group:o.group,sort:o.sort}));
+useSheetLayout(o=>sheetGrid({collection:o.collection,table:o.table,rows:o.rows,refresh:o.refresh,columns:(o as {columns?:string[]}).columns,group:o.group,sort:o.sort,onStatus:o.onStatus}));
 
 // ---- System › Bulk editor ----
 async function sheetRows(collection:string,as_of:string,offset=0,limit=5000){
@@ -496,9 +498,9 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
   // The page follows the window between phone and desktop size; a page left removes its listener.
   const fit=()=>{if(!target.isConnected){phoneQuery.removeEventListener('change',fit);fitted.delete(target);return;}target.replaceChildren();bulkEditorPage(target,ctx);};
   if(!fitted.has(target)){fitted.add(target);phoneQuery.addEventListener('change',fit);}
-  if(phoneQuery.matches){target.append(desktopNotice('Bulk editor'));return;}
+  if(phoneQuery.matches){target.append(desktopNotice('Bulk editor'));if(target.isConnected)liftFooterStatus(target);return;}
   const types=sheetTypes();
-  if(!types.length){target.append(empty('No record types to edit','Record types appear here once the department has some to change.',null,'grid'));return;}
+  if(!types.length){target.append(empty('No record types to edit','Record types appear here once the department has some to change.',null,'grid'));if(target.isConnected)liftFooterStatus(target);return;}
   // Opens on the type used last (this browser), else People, else the first one this person may change (SY-02).
   if(!types.some(t=>t.key===editorType)){let last='';try{last=localStorage.getItem(LAST_TYPE)||'';}catch{/* not kept */}
     // A read-only role opens on People (a list with rows), not on the first type (often empty).
@@ -510,9 +512,10 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
   let asOf=tableAsOf('bulk-editor-'+editorType),rows:SheetRow[]=[],read=0,total=0;
   async function load(){
     const n=++read,key=editorType;host.replaceChildren(skeleton('table',`Loading ${REGISTRY[key].label.toLowerCase()}…`));
+    if(host.isConnected)liftFooterStatus(host);
     // A remembered named view's day first (a reload): the list then draws once, for it.
-    try{await ctx.ready();asOf=await tableAsOfReady('bulk-editor-'+key);if(n!==read)return;const r=await sheetRows(key,asOf||departmentToday());if(n!==read)return;rows=r.rows;counts.set(key,r.count);total=r.count;draw();}
-    catch(e){if(n!==read||sessionChanged(e))return;host.replaceChildren(note((e as Error).message,'error',e),button('Try again',load));}
+    try{await ctx.ready();asOf=await tableAsOfReady('bulk-editor-'+key);if(n!==read||!alive(host))return;const r=await sheetRows(key,asOf||departmentToday());if(n!==read||!alive(host))return;rows=r.rows;counts.set(key,r.count);total=r.count;draw();}
+    catch(e){if(n!==read||!alive(host)||sessionChanged(e))return;host.replaceChildren(note((e as Error).message,'error',e),button('Try again',load));if(host.isConnected)liftFooterStatus(host);}
   }
   function draw(){
     const key=editorType,e=REGISTRY[key],fields=sheetFields(key,rows),noun=nounOf(key);
@@ -534,12 +537,12 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
     const columns:Column<SheetRow>[]=fields.map(f=>{
       if(isPermissions&&f.key==='status'){
         return {key:'status',label:'Status',options:statusLabels,ordered:statusLabels,text:statusOf,facet:statusOf,
-          cell:r=>statusOf(r)||'—',sort:r=>{const i=statusLabels.indexOf(statusOf(r));return i<0?statusLabels.length:i;}};
+          cell:r=>statusOf(r)||EMPTY_DASH,sort:r=>{const i=statusLabels.indexOf(statusOf(r));return i<0?statusLabels.length:i;}};
       }
       const d=definitions[f.key],kind=!f.related&&d&&['date','text','number'].includes(d.value_kind)?d.value_kind as 'date'|'text'|'number':null;
       const related=e.related_columns[f.key],id=related?related.field===d?.operand_field?f.key:e.parent_of[related.collection]:f.key;
       return {key:f.key,label:f.label,cell:r=>shownValue(f,r[f.key]),text:r=>shownValue(f,r[f.key]),
-        ...(f.kind==='date'||f.kind==='datetime'?{class:'tabular'}:{}),
+        ...(f.kind==='date'||f.kind==='datetime'||f.kind==='number'?{class:'tabular'}:{}),
         ...(kind?{filter:{kind,value:(r:SheetRow)=>r[f.key]}}:{}),
         ...(f.kind==='select'||f.kind==='multi'||f.kind==='toggle'||f.related?{facet:(r:SheetRow)=>{const v=r[f.key];return isBlank(v)?[]:Array.isArray(v)?v.map(x=>shownValue({...f,kind:'text'},x)):shownValue(f,v);}}:{}),
         ...(d?.operand_field&&id?{ids:(r:SheetRow)=>isBlank(r[id])?[]:Array.isArray(r[id])?(r[id] as unknown[]).map(String):String(r[id])}:{}),
@@ -569,6 +572,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
       // Changing rows matches them, so it needs some; adding rows does not.
       actions:changes||addFields(key)?[withIcon(button('Paste from Excel',()=>paste(key,changes?fields.filter(f=>f.kind!=='other'):[]),'secondary small'),'clipboard')]:[],
       empty:[`No ${noun[1]} yet`,'']}).root);
+    if(host.isConnected)liftFooterStatus(host);
   }
   /** Record type (artboard B1): the registry's types grouped, each with its count, in the shared picker (picker.ts). */
   function typeButton(){
@@ -595,7 +599,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
       // What the server's matcher reads (a record's or its person's name, short code, staff number) goes to it.
       identity:k=>NAMED.has(k.replace(/^person\./,'')),
       resolve:async names=>(await request<{matches?:{line:string;ids:string[]}[]}>('/api/bulk/resolve',{method:'POST',body:JSON.stringify({collection:key,names,where:{as_of:asOf||departmentToday()}})})).matches||[],
-      text:(r,k)=>{const f=fields.find(x=>x.key===k);const v=r[k];return f?Array.isArray(v)?v.map(x=>shownValue({...f,kind:'text'},x)).join(', '):shownValue(f,v).replace(/^—$/,''):'';},
+      text:(r,k)=>{const f=fields.find(x=>x.key===k);const v=r[k];if(!f)return '';if(Array.isArray(v))return v.map(x=>shownValue({...f,kind:'text'},x)).join(', ');const t=shownValue(f,v);return t===EMPTY_DASH?'':t;},
       differs:(r,k,v)=>!same(v,stagedValue(key,r,k)),
       stage:list=>{stageCells(key,list);draw();},add:adding(key)});
   }

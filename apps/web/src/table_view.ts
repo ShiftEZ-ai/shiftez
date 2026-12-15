@@ -232,7 +232,8 @@ const LAYOUTS:[Layout,string,IconName][]=[['table','Table','menu'],['cards','Car
 /** The Sheet layout (View settings › Layout) of a list in the bulk registry: the Bulk editor's grid (sheet.ts) draws
  *  the same collection in place. sheet.ts registers it, so this module does not depend on it. */
 export type SheetLayout=(o:{collection:string;table:string;rows:unknown[];rowId:(row:unknown)=>string;refresh:()=>void;
-  /** The visible columns' keys, in order, and the grouping, as the list shows them. */columns:string[];group:string;sort?:[string,'asc'|'desc']|null})=>HTMLElement;
+  /** The visible columns' keys, in order, and the grouping, as the list shows them. */columns:string[];group:string;sort?:[string,'asc'|'desc']|null;
+  /** Staged-change status shown beside the list's row count in the footer. */onStatus?:(text:string)=>void})=>HTMLElement;
 let sheetLayout:SheetLayout|null=null;
 export const useSheetLayout=(draw:SheetLayout)=>{sheetLayout=draw;};
 type Node=Condition|Conditions;
@@ -1386,9 +1387,9 @@ export function dataTable<T>(spec:TableSpec<T>){
         apply:x=>apply(x?x.definition:baseDefinition(),x?.id||''),done:(next,id)=>{saved=next;v.viewId=id;if(id)v.preset=pin?.label||'';drawLive();},close,reset:()=>apply(baseDefinition(),v.viewId,true)})},
   };
   const bar=collectionToolbar({label:spec.noun[1][0].toUpperCase()+spec.noun[1].slice(1),key:`table:${stateId}`,scope:[period,...(spec.controls||[])],actions:spec.actions,...parts});
-  // The count and, after a bulk change, Undo last change + History: lifted together into the page footer (dom.ts).
-  const footExtra=el('span',{class:'dt-foot-extra'});
-  const toolbar=bar.root,changedSlot=el('span',{class:'dt-changed-slot'});toolbar.append(changedSlot,el('span',{class:'grow'}),count,footExtra);
+  // The count, any sheet staged-change status, and after a bulk change Undo last change + History: lifted together into the page footer (dom.ts).
+  const footStatus=el('span',{class:'footer-total muted dt-foot-status'}),footExtra=el('span',{class:'dt-foot-extra'});
+  const toolbar=bar.root,changedSlot=el('span',{class:'dt-changed-slot'});toolbar.append(changedSlot,el('span',{class:'grow'}),count,footStatus,footExtra);
   if(own)root.append(toolbar);
   // Rows of an earlier bulk change kept to resolve: "Resolve N" on the list they belong to.
   const kept=spec.collection&&universal()?stagedNotice({collection:spec.collection,noun:spec.noun,table:spec.id,onDone:async()=>{await spec.afterChange?.();}}):null;
@@ -1818,6 +1819,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     // Everything but the rows as drawn last time: when only rows were added (Show more), they are appended.
     const sig=JSON.stringify([scope,v.conditions,v.collapsed,v.hidden,v.wrap,v.order,v.widths,menuSlot,onlyChanged,recentlyChanged(spec.id)?.size||0,[...unlimited],own,shownCols().map(c=>c.key),v.preset||'']);  // a column that appears with a row (whenAny) redraws the head
     const appendable=layout==='table'&&!(groupKey&&(spec.groupLimit||v.then&&v.then!==groupKey))&&drawn?.sig===sig;
+    if(layout!=='sheet')footStatus.textContent='';
     if(!(appendable&&appendRows(shown,groupKey))){drawn=null;
       if(layout==='table'){
         const {scroll,head}=tableOf(shown,groupKey);
@@ -1830,6 +1832,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     if(layout==='sheet')body.replaceChildren(sheetLayout!({collection:spec.collection!,table:spec.id,rows,rowId:spec.rowId as (r:unknown)=>string,refresh:()=>void reload(),
       // The view's columns as record fields, the grouped column first after the record, rows in their groups' order.
       columns:[...new Set([...(groupKey?[groupKey]:[]),...shownCols().map(c=>c.key)].map(k=>spec.columns.find(c=>c.key===k)?.field||k))],group:groupKey,sort:v.sort,
+      onStatus:s=>{footStatus.textContent=s;},
       ...(groupKey?{rows:[...new Set(grouped(rows,groupKey).flatMap(([,x])=>x))]}:{})}));
     else if(layout==='cards'){const then=v.then&&v.then!==groupKey?v.then:'';
       const cardGroup=(k:string,items:T[],key:string,sub:boolean):HTMLElement[]=>{const closed=v.collapsed.includes(key);

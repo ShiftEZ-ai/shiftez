@@ -329,6 +329,11 @@ def test_required_static_installs_and_has_no_dependency_on_proof_workflow():
     checkout, = [step for step in fast_static["steps"] if step.get("uses", "").startswith("actions/checkout@")]
     assert checkout["with"]["ref"] == "${{ github.sha }}"
     assert checkout["with"]["fetch-depth"] == "2"
+    assert """if git rev-parse --verify -q HEAD^2 >/dev/null; then
+  git diff --check HEAD^1 HEAD
+else
+  git show --format= --check HEAD
+fi""" in fast_steps["Lint"]["run"]
     assert static["needs"] == ["checks", "fast-static"]
     assert static["runs-on"] == "ubuntu-24.04"
     assert static["timeout-minutes"] == "${{ inputs.browser_sweep && 5 || 6 }}"

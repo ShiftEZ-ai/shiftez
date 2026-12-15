@@ -8,7 +8,7 @@ import image_promotion as promotion
 
 
 def test_release_source_is_only_selected_for_the_prospective_hotfix():
-    assert promotion.release_source_ref("v0.1.2-rc.2", "main") == "refs/heads/release/v0.1.2"
+    assert promotion.release_source_ref("v0.1.2-rc.3", "main") == "refs/heads/release/v0.1.2"
     assert promotion.release_source_ref("v0.1.2", "main") == "refs/heads/release/v0.1.2"
     assert promotion.release_source_ref("v1.2.3-rc.2", "main") == "refs/heads/main"
     with pytest.raises(SystemExit, match="prospective"):

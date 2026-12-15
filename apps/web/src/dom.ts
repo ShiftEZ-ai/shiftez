@@ -1308,28 +1308,36 @@ export function menuItem(label: string, name: IconName, action: () => unknown, a
 export const PAGE_WHY={first:'This is the first page.',last:'This is the last page.'} as const;
 const quietWhy=(why:string)=>why===PAGE_WHY.first||why===PAGE_WHY.last||why===TERMS.nothingChanged||why===TERMS.nothingToPropose||why===TERMS.keepBestStopped;
 const whyOf=new WeakMap<HTMLElement,HTMLElement>();
-function sayWhy(b:HTMLElement,why:string,more:Child[]=[],at?:HTMLElement){
+type Disableable=HTMLButtonElement|HTMLInputElement;
+function sayWhy(b:HTMLElement,why:string,more:Child[]=[],at?:HTMLElement,quiet=false){
   let hint=at||whyOf.get(b);if(!hint){hint=el('small',{class:'why-unavailable'});whyOf.set(b,hint);}
   hint.id||=`why-${++fieldSequence}`;
   const ids=(b.getAttribute('aria-describedby')||'').split(' ').filter(x=>x&&x!==hint!.id);
   hint.replaceChildren(...(why?[why,...more]:[]).filter((x):x is Node|string=>x instanceof Node||typeof x==='string'&&!!x));
   // A reason anyone can see from the control itself (a pager's end, an untouched form) is its description only, never words beside it.
-  if(!at){hint.hidden=!why;hint.classList.toggle('sr-only',quietWhy(why));}
+  if(!at){hint.hidden=!why;hint.classList.toggle('sr-only',quiet||quietWhy(why));}
   if(why)ids.push(hint.id);if(ids.length)b.setAttribute('aria-describedby',ids.join(' '));else b.removeAttribute('aria-describedby');
   if(at)return;
-  const place=()=>{if(!hint!.isConnected&&b.parentElement)b.after(hint!);};place();
-  // The shared observer only sees a button in the document: once placed, re-read a state set while it was detached.
-  if(!hint.isConnected)queueMicrotask(()=>{place();if(b.isConnected&&b instanceof HTMLButtonElement&&reasons.has(b))sayReason(b);});
+  const place=()=>{if(!hint!.isConnected&&hint!.parentElement!==b.parentElement&&b.parentElement)b.after(hint!);};place();
+  // The shared observer only sees a control in the document: once placed, re-read a state set while it was detached.
+  if(!hint.isConnected)queueMicrotask(()=>{place();if(b.isConnected&&reasons.has(b as Disableable))sayReason(b as Disableable);});
 }
-const reasons=new WeakMap<HTMLButtonElement,{why:string;more:Child[];at?:HTMLElement}>();
+const reasons=new WeakMap<Disableable,{why:string;more:Child[];at?:HTMLElement;quiet?:boolean}>();
 let reasonObserver:MutationObserver|null=null;
 const ensureReasonObserver=()=>{if(reasonObserver||typeof document==='undefined'||!document.body)return;
-  reasonObserver=new MutationObserver(records=>{for(const r of records){const b=r.target instanceof HTMLButtonElement?r.target:null;if(b&&reasons.has(b))sayReason(b);}});
+  reasonObserver=new MutationObserver(records=>{for(const r of records){const b=r.target as Disableable;if(reasons.has(b))sayReason(b);}});
   reasonObserver.observe(document.body,{subtree:true,attributes:true,attributeFilter:['disabled','aria-busy']});};
-const sayReason=(b:HTMLButtonElement)=>{const r=reasons.get(b)!;sayWhy(b,b.disabled&&b.getAttribute('aria-busy')!=='true'?r.why:'',r.more,r.at);};
-function because<T extends HTMLButtonElement>(b:T,why:string,more:Child[]=[],at?:HTMLElement):T{
+const sayReason=(b:Disableable)=>{
+  const r=reasons.get(b)!,shown=b.disabled&&b.getAttribute('aria-busy')!=='true'?r.why:'';
+  sayWhy(b,shown,r.more,r.at,!!r.quiet);
+  if(r.quiet){
+    const hit=b.parentElement?.classList.contains('dt-check-hit')?b.parentElement:null;
+    for(const n of hit?[b,hit]:[b]){if(shown)n.dataset.tip=shown;else delete n.dataset.tip;}
+  }
+};
+function because<T extends Disableable>(b:T,why:string,more:Child[]=[],at?:HTMLElement,quiet=false):T{
   ensureReasonObserver();
-  reasons.set(b,{why,more,at});sayReason(b);return b;
+  reasons.set(b,{why,more,at,quiet});sayReason(b);return b;
 }
 /** Each held control's reason now: a press says the words it is described with at that moment. */
 const heldWhy=new WeakMap<HTMLElement,string>();
@@ -1352,9 +1360,10 @@ export function releaseHold(n:HTMLButtonElement,tip:string){
   heldWhy.set(n,'');n.removeAttribute('aria-disabled');sayWhy(n,'');
   if(tip)n.dataset.tip=tip;else delete n.dataset.tip;
 }
-/** A disabled button's reason is visible beside it and referenced by aria-describedby. */
-export function disabledWhy<T extends HTMLButtonElement>(b:T,why:string,more:Child[]=[],at?:HTMLElement):T{
-  b.disabled=!!why;return because(b,why,more,at);
+/** A disabled control's reason is referenced by aria-describedby (visible beside it by default, or sr-only with a hover
+ *  tip when `quiet` is set for compact controls such as row selection checkboxes). */
+export function disabledWhy<T extends Disableable>(b:T,why:string,more:Child[]=[],at?:HTMLElement,quiet=false):T{
+  b.disabled=!!why;return because(b,why,more,at,quiet);
 }
 /** An action a role can never take, decided here for every screen (DESIGN.md › Interaction contract): a reader who may
  *  take it gets it; one with a stake in the record (owner, co-editor or assignee) sees it disabled with `why` in words;

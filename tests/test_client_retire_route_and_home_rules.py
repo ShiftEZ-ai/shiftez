@@ -321,4 +321,3 @@ console.log(JSON.stringify({{
     assert got['filters'] == {'state': ['Waiting for approval']}
     assert got['showsProposed'] is True
     assert got['hidesActiveOnly'] is True
-

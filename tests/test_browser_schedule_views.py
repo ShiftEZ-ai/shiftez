@@ -8,7 +8,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .browser_seed import seeded
-from .test_browser import browser, live_server, sign_in, route_fetch, wait_held, save_dialog, planner_tool, planner_filter, filter_pick, navigate, view_settings, choose_radio, close_popover, retained_grid_scroll_listeners  # noqa: F401
+from .test_browser import browser, live_server, sign_in, route_fetch, wait_held, save_dialog, planner_tool, planner_filter, filter_pick, navigate, view_settings, pick_calendar_layout, choose_radio, close_popover, retained_grid_scroll_listeners  # noqa: F401
 from datetime import date, timedelta
 
 from .test_browser_schedule import at, checked, october, show, settled, today
@@ -847,8 +847,8 @@ def test_phone_month_header_stays_in_its_grid_under_the_toolbar(browser, live_se
                             route=f"schedule/month/2026-10-04?edit={d['id']}")
     try:
         show(page, f"schedule/month/2026-10-04?edit={d['id']}")
-        # A phone opens the month as its list; the grid is one tap away (the capture's view).
-        page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+        # A phone opens the month as its list; the grid is inside View settings › Calendar layout.
+        pick_calendar_layout(page, 'Grid')
         month = view(page, 'Month')
         corner, first_day = month.locator('.wk-head > .wk-corner'), month.locator('.wk-head > .wk-day').first
         nav = page.locator('.planner-toolbar .wk-nav').locator('button:visible, strong:visible')
@@ -879,21 +879,23 @@ def test_phone_month_header_stays_in_its_grid_under_the_toolbar(browser, live_se
 
 def test_new_rota_appears_once_on_every_schedule_view(browser, live_server, h):
     """S-19: without a draft, New rota appears exactly once on Day, Week, Coverage and Month — in the empty state when
-    a view is empty (never duplicated in the toolbar) and in the toolbar when sessions are present."""
+    a view is empty (never duplicated in the header) and in the Schedule header bar when sessions are present (never in the collection toolbar)."""
     october(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900},
                             route='schedule/day/2028-04-10?edit=none')
     try:
-        # Empty period across all four views: one New rota in the empty state, none in the toolbar.
+        # Empty period across all four views: one New rota in the empty state, none in the toolbar or visible in the header.
         for slug, label in (('day', 'Day'), ('week', 'Week'), ('coverage', 'Coverage'), ('month', 'Month')):
             show(page, f'schedule/{slug}/2028-04-10?edit=none')
             expect(view(page, label).locator('.empty-state').get_by_role('button', name='New rota', exact=True)).to_have_count(1)
             expect(page.locator('.planner-toolbar').get_by_role('button', name='New rota', exact=True)).to_have_count(0)
+            expect(page.locator('.planner-bar').get_by_role('button', name='New rota', exact=True)).to_be_hidden()
             expect(page.locator('#main').get_by_role('button', name='New rota', exact=True)).to_have_count(1)
-        # Populated published period across all four views: one New rota in the toolbar (12 Oct has published sessions).
+        # Populated published period across all four views: one New rota in the Schedule header bar (12 Oct has published sessions).
         for slug in ('day', 'week', 'coverage', 'month'):
             show(page, f'schedule/{slug}/2026-10-12?edit=none')
-            expect(page.locator('.planner-toolbar').get_by_role('button', name='New rota', exact=True)).to_have_count(1)
-            expect(page.locator('#main').get_by_role('button', name='New rota', exact=True)).to_have_count(1)
+            expect(page.locator('.planner-toolbar').get_by_role('button', name='New rota', exact=True)).to_have_count(0)
+            expect(page.locator('.planner-bar').get_by_role('button', name='New rota', exact=True)).to_be_visible()
+            expect(page.get_by_role('button', name='New rota', exact=True)).to_have_count(1)
     finally:
         context.close()

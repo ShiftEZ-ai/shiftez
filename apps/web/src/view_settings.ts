@@ -13,6 +13,8 @@ export interface ViewSettingsSpec{
   name:string|null;rename:(name:string)=>void;
   /** Read when drawn: a choice redraws the page while this popover stays open. */
   layout:()=>string;layouts:Options;layoutHint:(layout:string)=>string;setLayout:(key:string)=>void;
+  /** Phone Calendar layout choice (Agenda / Grid): lives inside View settings rather than the collection toolbar. */
+  calendarLayout?:{value:()=>'agenda'|'grid';set:(key:'agenda'|'grid')=>void};
   range:()=>string;ranges:Options;setRange:(key:string)=>void;openYear?:()=>void;
   /** The Calendar layout's axes: what each row is (duties, people or any dimension), the columns (days, weeks,
    *  weekdays, months or a dimension) and what a cell shows. Choices that do not apply are listed disabled, with why. */
@@ -218,6 +220,7 @@ export function viewSettings(spec:ViewSettingsSpec,panel:HTMLElement,close:()=>v
     const range=spec.range(),words=spec.layoutHint(spec.layout()),hint=words?el('p',{class:'hint vs-hint'},words):'';
     panel.replaceChildren(el('div',{class:'vs-name'},icon('grid'),name),
       el('div',{class:'vs-sec'},...segment('Layout',spec.layouts,spec.layout(),k=>{spec.setLayout(k);again('Layout');}),hint,
+        ...(spec.calendarLayout&&spec.layout()==='calendar'?segment('Calendar layout',[['agenda','Agenda'],['grid','Grid']],spec.calendarLayout.value(),k=>{spec.calendarLayout!.set(k as 'agenda'|'grid');again('Calendar layout');}):[]),
         ...axes(),
         ...segment('Range',spec.ranges,range,k=>{spec.setRange(k);if([k,range].includes('custom'))again('Range');else changed();}),  // Custom adds its length
         ...(range==='custom'?[(()=>{const n=field('Days in the range','number',spec.custom.value(),{min:1,max:62,required:true});n.wrap.classList.add('vs-custom');

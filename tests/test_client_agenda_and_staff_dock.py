@@ -100,9 +100,10 @@ def test_personal_chip_words_avoids_redundant_week_time_and_keeps_non_redundant_
 
 def test_toolbar_and_session_key_css_contracts():
     css = (ROOT / 'apps/web/public/assets/app.css').read_text(encoding='utf-8')
-    # Planner toolbar container rules beat .dt-search-wrap:has(.dt-search-opt) and keep compact toolbars on one row above 680px.
-    assert '@container (max-width:760px){.dt-toolbar.planner-toolbar:has(>.add-session,>.dt-tool:nth-of-type(5))>.dt-search-wrap{order:10;flex:1 1 100%;max-width:none}}' in css
-    assert '@container (max-width:680px){.dt-toolbar.planner-toolbar>.dt-search-wrap{order:10;flex:1 1 100%;max-width:none}}' in css
+    # Planner toolbar container rules beat .dt-search-wrap:has(.dt-search-opt) and keep compact toolbars on one row above 680px
+    # without CSS `order:` overrides that would break WCAG 2.2 SC 2.4.3 visual vs Tab order.
+    assert '@container (max-width:760px){.dt-toolbar.planner-toolbar:has(>.dt-tool:nth-of-type(5))>.dt-search-wrap{flex:1 1 100%;max-width:none}}' in css
+    assert '@container (max-width:680px){.dt-toolbar.planner-toolbar>.dt-search-wrap{flex:1 1 100%;max-width:none}}' in css
     assert '@container (max-width:800px){.planner-toolbar>.dt-search-wrap{' not in css
     # Session panel key is separated, labelled, static, and hidden cleanly when empty.
     assert '.wk-session-key:has(>.view-legend[hidden]){display:none}' in css

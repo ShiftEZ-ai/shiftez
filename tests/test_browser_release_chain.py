@@ -127,7 +127,7 @@ def test_release_chain_from_new_people_to_audit(browser, cp_server, h):
         expect(coordinator.get_by_role('button', name='Switch draft · ' + rota, exact=True)).to_be_visible()
 
         for day in ('2026-10-06', '2026-10-05'):
-            coordinator.get_by_role('main').get_by_role('button', name='Add session', exact=True).click()
+            coordinator.get_by_role('button', name='Add session', exact=True).click()
             form = coordinator.get_by_role('region', name='Add session', exact=True)
             form.get_by_label('Duty type', exact=True).select_option(label=duty)
             form.get_by_label('Location', exact=True).select_option(label='North consulting room')

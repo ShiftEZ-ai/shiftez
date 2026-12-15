@@ -68,7 +68,7 @@ def test_recent_picks_come_first_and_group_chips_narrow_the_list(browser, live_s
     try:
         h.workspace('Picker draft')  # a draft: Add session opens the session form (a long single choice: Location)
         navigate(page, 'planner')
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        page.get_by_role('button', name='Add session', exact=True).click()
         location = page.locator('.dock-panel').get_by_label('Location', exact=True)
         location.click()
         picker = page.locator('.picker')

@@ -26,6 +26,7 @@ import {LONG_LIST} from './picker.js';
 
 export interface FairnessLinks {publication?:(id:string)=>void;  // absent: the viewer cannot open published rotas
   /** R-3: the rota in focus (the one the Schedule last opened), for the goals' default month. */focus?:()=>Row|null;
+  /** Shared Insights Version scope control lifted into the top bar across Fairness, Workload and Exports. */scopeControl?:Child;
   /** Called when Fairness changes the active Insights month or period so Workload/Exports follow it. */onPeriodChange?:()=>void;}
 type Section='score'|'goals'|'distribution'|'people'|'trends'|'exposure';
 type Period='last_3_months'|'last_6_months'|'last_12_months'|'this_year'|'next_3_months'|'custom';
@@ -675,7 +676,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       `${measureLabel(metric)} · ${person.name}${extra.other_name?' with '+extra.other_name:''}`,zone,links);
   };
 
-  // ---- toolbar: the shared collection toolbar. Saved view → scope (period, dates, measure) → Filter → Group → Sort → View settings ----
+  // ---- toolbar: the shared collection toolbar. Saved view → period (month, period, dates) → context (Measure) → Search → Filter → Group → Sort → View settings ----
   function toolbar(first:string,last:string){
     const period=select('Period',PERIODS,view.period);
     period.input.addEventListener('change',()=>{const p=period.input.value as Period;periodChosen=true;rotaMonth='';links.onPeriodChange?.();
@@ -705,7 +706,9 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const shownMonth=monthInView();
     const rotaNav=planner?periodNav(new Date(shownMonth+'-01T12:00:00Z').toLocaleString('en-GB',{month:'long',year:'numeric',timeZone:'UTC'}),'month',
       {days:[],page:0,has_previous:true,has_next:true,unit:'month',label:''},p=>{rotaMonth=addMonthsTo(shownMonth,p);links.onPeriodChange?.();draw();},'The rota whose score and Balance goals are shown'):null;
-    bar=collectionToolbar({label:'Fairness',key:'fairness',scope:[...(rotaNav?[rotaNav]:[]),period.wrap,...(view.period==='custom'?[dates]:[]),measure.wrap],
+    bar=collectionToolbar({label:'Fairness',key:'fairness',
+      period:[...(rotaNav?[rotaNav]:[]),period.wrap,...(view.period==='custom'?[dates]:[])],
+      context:[measure.wrap],
       // Planners find a person in the Distribution list at once (staff see only their own row).
       search:planner&&!view.hidden.includes('distribution')?{value:find,label:'Find a person',placeholder:'Find a person',onInput:q=>{find=q;},
         // A person's own name only (Contains or Exact text); one repaint per frame.
@@ -1001,7 +1004,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     return [h,el('div',{class:'fx-heat-wrap',tabindex:-1},grid),key.root];
   }
 
-  target.append(sectionHead('Fairness',planner?'Counted from published rotas.':'Counted from published rotas. You see your own numbers.'),root,...(planner?[footerStatus(footScore)]:[]));
+  target.append(sectionHead('Fairness',planner?'Counted from published rotas.':'Counted from published rotas. You see your own numbers.',...(links.scopeControl?[links.scopeControl]:[])),root,...(planner?[footerStatus(footScore)]:[]));
   draw();
 }
 

@@ -2,7 +2,7 @@
 import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, pick_calendar_layout  # noqa: F401
 
 pytestmark = pytest.mark.browser
 PHONE = {"width": 390, "height": 844}
@@ -82,8 +82,8 @@ def test_phone_reads_the_published_week_as_a_day_list_with_own_duties_marked(bro
         # Retrying: a live update can re-render the list, and a replaced (detached) header reports no style at all.
         expect(page.locator(".ag-head").first).to_have_css("position", "sticky")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
-        # The grid is still one tap away.
-        page.get_by_role("radio", name="Grid", exact=True).click()
+        # The grid is available inside View settings › Calendar layout.
+        pick_calendar_layout(page, "Grid")
         expect(page.locator("#schedule-view .wk-grid")).to_be_visible()
     finally:
         context.close()

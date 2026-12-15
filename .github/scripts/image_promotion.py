@@ -9,9 +9,9 @@ from tempfile import TemporaryDirectory
 from urllib.parse import quote
 
 HOTFIX_VERSION = "v0.1.2"
-HOTFIX_CANDIDATE = f"{HOTFIX_VERSION}-rc.3"
+HOTFIX_CANDIDATE = f"{HOTFIX_VERSION}-rc.4"
 HOTFIX_REF = f"refs/heads/release/{HOTFIX_VERSION}"
-SHIPPED_COMMIT = "4715e2f108c52046c0d73ab6e168fea714aa5ca5"
+SHIPPED_COMMIT = "c78c7da218b699041a67afa3ae7078b8f14fc0e7"
 RELEASE_STEP = "Verify the protected hotfix source"
 TRUSTED_VERDICT = "Trusted source/node/canary/allowance verdict"
 REVIEW_VERDICT = "Verify independent critical review verdict"

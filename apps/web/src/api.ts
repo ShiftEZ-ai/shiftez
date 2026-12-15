@@ -713,7 +713,7 @@ let undoBatch:Undo[]=[],undoTimer=0,undoing=false,holding=0;
 const unclaimed=()=>{window.clearTimeout(undoTimer);if(holding||!undoBatch.length)return;
   undoTimer=window.setTimeout(()=>{if(undoBatch.length&&!holding)window.dispatchEvent(new CustomEvent('undo-unclaimed',{detail:undoBatch.at(-1)!.said}));},undoBatch.at(-1)!.now?0:1200);};
 function rememberUndo(kind:string,payload:Record<string,unknown>,result:unknown){
-  if(undoing||kind==='department_content.seen')return;
+  if(undoing||automatic(kind,payload))return;
   const u=UNDO[kind]?.(payload,result);
   // Anything that cannot be put back ends the batch: Undo never skips over a later change.
   if(!u?.undo.length){undoBatch=[];window.clearTimeout(undoTimer);return;}

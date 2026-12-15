@@ -3,7 +3,7 @@
 
 Probes the application's unauthenticated health endpoints (/health/live,
 /health/ready, /health/service) across configurable sample rounds, verifies
-HTTP 200 status, expected JSON health payloads, optional build commit match,
+HTTP 200 status, expected JSON health payloads, exact build commit match,
 error-rate ceiling, and p95 latency ceiling, then emits a deterministic JSON
 summary for automated rollback decisions.
 
@@ -15,11 +15,13 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import math
 from pathlib import Path
 import re
 import sys
+import tempfile
 import time
 from typing import Any
 from urllib import error as urllib_error
@@ -31,8 +33,7 @@ HEALTH_PATHS: tuple[str, ...] = (
     "/health/ready",
     "/health/service",
 )
-COMMIT_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
-MIN_OBSERVED_COMMIT_LEN = 7
+COMMIT_RE = re.compile(r"[0-9a-fA-F]{40}")
 
 
 class _NoRedirectHandler(urllib_request.HTTPRedirectHandler):
@@ -43,54 +44,28 @@ class _NoRedirectHandler(urllib_request.HTTPRedirectHandler):
 
 
 def _build_opener() -> urllib_request.OpenerDirector:
-    return urllib_request.build_opener(_NoRedirectHandler())
+    return urllib_request.build_opener(urllib_request.ProxyHandler({}), _NoRedirectHandler())
 
 
-def validate_base_url(base_url: str) -> str:
-    raw = (base_url or "").strip()
-    if not raw or any(ch.isspace() for ch in raw):
+def validate_base_url(raw: str) -> str:
+    if not raw or not raw.isprintable() or any(ch.isspace() for ch in raw):
         raise ValueError("base-url must be a non-empty http or https URL without whitespace")
     parsed = urllib_parse.urlsplit(raw)
     if parsed.scheme.lower() not in ("http", "https"):
         raise ValueError(f"unsupported URL scheme {parsed.scheme!r}; only http and https are allowed")
     if not parsed.netloc or not parsed.hostname:
         raise ValueError("base-url must include a host")
-    if parsed.query or parsed.fragment:
+    if parsed.username is not None or parsed.port == 0 or parsed.netloc.endswith(":"):
+        raise ValueError("base-url must not include credentials or an invalid port")
+    if "?" in raw or "#" in raw:
         raise ValueError("base-url must not include query parameters or fragments")
     return raw.rstrip("/")
 
 
-def normalize_expected_commit(commit: str | None) -> str | None:
-    if commit is None:
-        return None
-    cleaned = commit.strip()
-    if not COMMIT_RE.match(cleaned):
-        raise ValueError("expected-commit must be 7 to 40 hexadecimal characters")
-    return cleaned.lower()
-
-
-def extract_commit_from_live(payload: dict[str, Any]) -> str | None:
-    direct = payload.get("commit")
-    if isinstance(direct, str) and direct.strip():
-        return direct.strip().lower()
-    release = payload.get("release")
-    if isinstance(release, str) and "+" in release:
-        metadata = release.split("+", 1)[1].strip().lower()
-        if metadata:
-            return metadata
-    return None
-
-
-def commit_matches(observed: str | None, expected: str) -> bool:
-    if not observed:
-        return False
-    obs = observed.strip().lower()
-    exp = expected.strip().lower()
-    if not re.fullmatch(r"[0-9a-f]+", obs):
-        return False
-    if len(exp) >= len(obs):
-        return len(obs) >= MIN_OBSERVED_COMMIT_LEN and exp.startswith(obs)
-    return obs.startswith(exp)
+def normalize_expected_commit(commit: str) -> str:
+    if not COMMIT_RE.fullmatch(commit):
+        raise ValueError("expected-commit must be exactly 40 hexadecimal characters")
+    return commit.lower()
 
 
 def validate_health_payload(path: str, payload: Any) -> tuple[bool, str | None, str | None]:
@@ -110,7 +85,13 @@ def validate_health_payload(path: str, payload: Any) -> tuple[bool, str | None, 
         release = payload.get("release")
         if not isinstance(release, str) or not release.strip():
             return False, "missing non-empty 'release' field", None
-        return True, None, extract_commit_from_live(payload)
+        prefix, _, commit = release.partition("+")
+        if prefix != version or not COMMIT_RE.fullmatch(commit):
+            return False, "no commit observed in a full version+SHA release", None
+        direct = payload.get("commit", commit)
+        if not isinstance(direct, str) or direct.lower() != commit.lower():
+            return False, "commit disagrees with release", None
+        return True, None, commit.lower()
     if path in ("/health/ready", "/health/service"):
         if status != "ready":
             return False, f"expected status 'ready', got {status!r}", None
@@ -154,7 +135,7 @@ def probe_once(
     except urllib_error.HTTPError as exc:
         elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
         return False, int(exc.code), elapsed_ms, f"HTTP {exc.code}", None
-    except (urllib_error.URLError, TimeoutError, OSError) as exc:
+    except (OSError, http.client.HTTPException, ValueError, OverflowError) as exc:
         elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
         reason = getattr(exc, "reason", exc)
         return False, None, elapsed_ms, f"request error: {reason}", None
@@ -165,7 +146,7 @@ def probe_once(
 
     try:
         payload = json.loads(raw_body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         return False, status_code, elapsed_ms, f"invalid JSON: {exc}", None
 
     valid, validation_error, observed_commit = validate_health_payload(path, payload)
@@ -177,7 +158,7 @@ def probe_once(
 def run_smoke(
     *,
     base_url: str,
-    expected_commit: str | None = None,
+    expected_commit: str,
     samples: int = 5,
     timeout_seconds: float = 5.0,
     max_error_rate: float = 0.0,
@@ -185,21 +166,16 @@ def run_smoke(
     retry_attempts: int = 1,
 ) -> dict[str, Any]:
     opener = _build_opener()
+    failures: list[str] = []
     probes: list[dict[str, Any]] = []
     latencies: list[float] = []
     observed_commits: list[str] = []
 
     for round_index in range(1, samples + 1):
         for path in HEALTH_PATHS:
-            ok = False
-            status_code: int | None = None
-            latency_ms = 0.0
-            err: str | None = None
-            observed_commit: str | None = None
-            attempts_used = 0
-
-            for attempt in range(1, retry_attempts + 1):
-                attempts_used = attempt
+            # A later response cannot undo a failed readiness or identity check during drain.
+            attempts = retry_attempts if path == "/health/service" else 1
+            for attempt in range(1, attempts + 1):
                 ok, status_code, latency_ms, err, observed_commit = probe_once(
                     opener, base_url, path, timeout_seconds
                 )
@@ -207,8 +183,14 @@ def run_smoke(
                     break
 
             latencies.append(latency_ms)
-            if path == "/health/live" and ok and observed_commit:
-                observed_commits.append(observed_commit)
+            if path == "/health/live" and ok:
+                if observed_commit is not None:
+                    observed_commits.append(observed_commit)
+                if observed_commit != expected_commit:
+                    ok = False
+                    err = f"observed_commit {observed_commit} did not match expected_commit {expected_commit}"
+            if not ok and path in ("/health/live", "/health/ready"):
+                failures.append(f"round {round_index} {path}: {err}")
 
             probes.append(
                 {
@@ -217,20 +199,19 @@ def run_smoke(
                     "ok": ok,
                     "status_code": status_code,
                     "latency_ms": latency_ms,
-                    "attempts": attempts_used,
+                    "attempts": attempt,
                     "error": err,
                 }
             )
 
     total_probes = len(probes)
     failed_probes = sum(1 for probe in probes if not probe["ok"])
-    error_rate = round(failed_probes / total_probes, 6) if total_probes else 1.0
+    error_rate = failed_probes / total_probes if total_probes else 1.0
     p95_ms = percentile_ms(latencies, 95.0)
 
     unique_commits = list(dict.fromkeys(observed_commits))
-    primary_commit = unique_commits[0] if len(unique_commits) == 1 else (unique_commits[0] if unique_commits else None)
+    complete_identity = len(unique_commits) == 1 and len(observed_commits) == samples
 
-    failures: list[str] = []
     if error_rate > max_error_rate:
         failures.append(
             f"error_rate {error_rate:.6f} exceeded max_error_rate {max_error_rate:.6f} "
@@ -242,25 +223,15 @@ def run_smoke(
     if len(unique_commits) > 1:
         failures.append(f"inconsistent commits observed across /health/live samples: {unique_commits}")
 
-    if expected_commit is not None:
-        if not unique_commits:
-            failures.append(f"expected_commit {expected_commit} could not be verified: no commit observed on /health/live")
-        else:
-            mismatched = [c for c in unique_commits if not commit_matches(c, expected_commit)]
-            if mismatched:
-                failures.append(
-                    f"observed_commit {mismatched[0]} did not match expected_commit {expected_commit}"
-                )
-
-    ok_overall = len(failures) == 0
+    ok_overall = complete_identity and not failures
     return {
         "ok": ok_overall,
         "rollback_required": not ok_overall,
         "base_url": base_url,
         "samples": samples,
         "expected_commit": expected_commit,
-        "observed_commit": primary_commit,
-        "error_rate": error_rate,
+        "observed_commit": unique_commits[0] if complete_identity else None,
+        "error_rate": round(error_rate, 6),
         "p95_ms": p95_ms,
         "max_error_rate": max_error_rate,
         "max_p95_ms": max_p95_ms,
@@ -269,25 +240,34 @@ def run_smoke(
     }
 
 
-def _emit_summary(summary: dict[str, Any], json_out: str | None) -> None:
-    encoded = json.dumps(summary, indent=2, sort_keys=False) + "\n"
-    sys.stdout.write(encoded)
-    sys.stdout.flush()
-    if json_out:
-        out_path = Path(json_out)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(encoded, encoding="utf-8")
+def _write_summary_file(out_path: Path, encoded: str) -> None:
+    # Never expose a partially written decision or announce success before publication.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=out_path.parent,
+                                     delete_on_close=False) as output:
+        output.write(encoded)
+        output.close()
+        Path(output.name).replace(out_path)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+class _ArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError(message)
+
+
+def build_parser(*, output_only: bool = False) -> argparse.ArgumentParser:
+    parser = _ArgumentParser(
+        add_help=False,
+        allow_abbrev=False,
         description="Post-deploy synthetic smoke probe for /health/live, /health/ready, and /health/service."
     )
+    parser.add_argument("--json-out", help="Optional path to write the structured JSON summary.")
+    if output_only:
+        return parser
     parser.add_argument("--base-url", required=True, help="Target http(s) base URL to probe.")
     parser.add_argument(
         "--expected-commit",
-        default=None,
-        help="Optional expected ROTA_BUILD_COMMIT (7-40 hex chars).",
+        required=True,
+        help="Expected ROTA_BUILD_COMMIT (40 hex chars).",
     )
     parser.add_argument("--samples", type=int, default=5, help="Number of probe rounds (default: 5).")
     parser.add_argument(
@@ -312,19 +292,31 @@ def build_parser() -> argparse.ArgumentParser:
         "--retry-attempts",
         type=int,
         default=1,
-        help="Attempts per endpoint probe before recording failure (default: 1).",
-    )
-    parser.add_argument(
-        "--json-out",
-        default=None,
-        help="Optional path to write the structured JSON summary.",
+        help="Attempts per /health/service probe before recording failure (default: 1).",
     )
     return parser
 
 
-def _validate_args(args: argparse.Namespace) -> tuple[str, str | None]:
-    base_url = validate_base_url(args.base_url)
-    expected_commit = normalize_expected_commit(args.expected_commit)
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Validate controller inputs without starting network probes."""
+    if argv is None:
+        argv = sys.argv[1:]
+    # Invalidate the previous decision even if parsing another option fails.
+    output, _ = build_parser(output_only=True).parse_known_args(argv)
+    if output.json_out is not None:
+        target = Path(output.json_out)
+        if not output.json_out.strip() or target.is_symlink() or (target.exists() and not target.is_file()):
+            raise ValueError("--json-out must name a regular file")
+        target.unlink(missing_ok=True)
+
+    parser = build_parser()
+    if "-h" in argv or "--help" in argv:
+        # argparse's default help action exits 0 without making a decision.
+        parser.print_help(sys.stderr)
+        raise ValueError("help requested without a smoke decision")
+    args = parser.parse_args(argv)
+    args.base_url = validate_base_url(args.base_url)
+    args.expected_commit = normalize_expected_commit(args.expected_commit)
     if args.samples < 1:
         raise ValueError("--samples must be >= 1")
     if not math.isfinite(args.timeout_seconds) or args.timeout_seconds <= 0:
@@ -335,42 +327,46 @@ def _validate_args(args: argparse.Namespace) -> tuple[str, str | None]:
         raise ValueError("--max-p95-ms must be a finite number > 0")
     if args.retry_attempts < 1:
         raise ValueError("--retry-attempts must be >= 1")
-    return base_url, expected_commit
+    if args.json_out is not None:
+        Path(args.json_out).parent.mkdir(parents=True, exist_ok=True)
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
     try:
-        base_url, expected_commit = _validate_args(args)
-    except ValueError as exc:
-        summary = {
+        args = parse_args(argv)
+    except (ValueError, OSError) as exc:
+        print(json.dumps({
             "ok": False,
             "rollback_required": False,
-            "base_url": args.base_url,
-            "samples": args.samples,
-            "expected_commit": args.expected_commit,
-            "observed_commit": None,
-            "error_rate": 0.0,
-            "p95_ms": 0.0,
-            "max_error_rate": args.max_error_rate,
-            "max_p95_ms": args.max_p95_ms,
             "probes": [],
             "failures": [f"invalid argument: {exc}"],
-        }
-        _emit_summary(summary, args.json_out)
+        }))
         return 2
 
-    summary = run_smoke(
-        base_url=base_url,
-        expected_commit=expected_commit,
-        samples=args.samples,
-        timeout_seconds=args.timeout_seconds,
-        max_error_rate=args.max_error_rate,
-        max_p95_ms=args.max_p95_ms,
-        retry_attempts=args.retry_attempts,
-    )
-    _emit_summary(summary, args.json_out)
+    options = vars(args)
+    json_out = options.pop("json_out")
+    summary = run_smoke(**options)
+    encoded = json.dumps(summary, indent=2, allow_nan=False) + "\n"
+    if json_out:
+        try:
+            _write_summary_file(Path(json_out), encoded)
+        except OSError as exc:
+            summary.update(ok=False, rollback_required=True)
+            summary["failures"].append(f"summary output failed: {exc}")
+            encoded = json.dumps(summary) + "\n"
+    delivered = False
+    try:
+        if sys.stdout.write(encoded) != len(encoded):
+            raise OSError("incomplete summary output")
+        sys.stdout.flush()
+        delivered = True
+    except OSError as exc:
+        print(json.dumps({"ok": False, "rollback_required": True, "failures": [str(exc)]}), file=sys.stderr)
+        return 1
+    finally:
+        if json_out and summary["ok"] and not delivered:
+            Path(json_out).unlink(missing_ok=True)
     return 0 if summary["ok"] else 1
 
 

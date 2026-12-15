@@ -56,7 +56,7 @@ services:
       start_period: 120s
       test: [CMD-SHELL, 'pg_isready -q -h localhost -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
 
-  api:
+  api: &api
     <<: *app
     restart: unless-stopped
     stop_grace_period: 30s
@@ -98,6 +98,11 @@ services:
           conn = http.client.HTTPConnection("localhost", 8000, timeout=3)
           conn.request("GET", "/health/ready", headers={"Host": origin.netloc})
           sys.exit(conn.getresponse().status != 200)
+
+  api-next:
+    <<: *api
+    profiles: [swap]
+    image: ${APP_IMAGE_REPOSITORY:?required}@sha256:${SWAP_IMAGE_SHA256:-${APP_IMAGE_SHA256:?required}}
 
   worker:
     <<: *app

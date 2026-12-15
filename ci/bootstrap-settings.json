@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "unit_shards": 34,
-  "browser_shards": 52,
+  "browser_shards": 42,
   "unit_workers": 4,
   "browser_workers": 3,
-  "merge_group_shards": {"unit_shards": 34, "browser_shards": 52},
+  "merge_group_shards": {"unit_shards": 34, "browser_shards": 42},
   "unstable_limit": 80,
   "unstable_issue": null,
   "unstable_expires_on": null,

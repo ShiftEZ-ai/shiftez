@@ -403,14 +403,15 @@ def test_staff_send_feedback_from_the_account_menu_on_a_phone(browser, live_serv
 
 
 def test_phone_my_feedback_empty_state_names_phone_control_not_footer_or_shortcut(browser, live_server, h):
-    """S-12: on a phone, My feedback empty state points to the account menu, never the desktop footer or Ctrl Shift F."""
+    """On a phone, My feedback empty state shows "No feedback yet" only while the page Send feedback button stays visible."""
     context, page = sign_in(browser, live_server, 'staff', viewport=PHONE)
     try:
         page.goto(live_server + '/#feedback')
         expect(page.locator('#main[data-loaded-view=feedback]')).to_be_visible()
         expect(page.get_by_role('heading', name='No feedback yet', exact=True)).to_be_visible()
         empty = page.locator('#main .empty-state')
-        expect(empty).to_contain_text('account menu')
+        expect(empty).to_have_text('No feedback yet')
+        expect(empty.locator('p')).to_have_count(0)
         expect(empty).not_to_contain_text('footer')
         expect(empty).not_to_contain_text('Ctrl Shift F')
         send = page.locator('.topbar').get_by_role('button', name='Send feedback', exact=True)

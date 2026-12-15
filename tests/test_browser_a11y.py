@@ -2,6 +2,7 @@
 import re
 import pytest
 from playwright.sync_api import expect
+from .browser_seed import seeded
 from .test_browser import PAGE_LOAD_MS, browser, fonts_ready, live_server, sign_in, navigate, open_rota, save_dialog  # noqa: F401
 
 pytestmark = pytest.mark.browser
@@ -25,16 +26,37 @@ def unnamed_controls(page):
         cdp.detach()
 
 
-def test_every_control_on_key_pages_has_an_accessible_name(browser, live_server, h):
+@seeded
+def _role_ready(h, role):
+    h.client(role)
+
+
+@seeded
+def _named_controls_rota(h):
     w = h.shift(h.workspace('Named controls'), people=h.seed['people'][:2])['workspace']
     h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])
+    for role in ('admin', 'coordinator', 'staff'):
+        h.client(role)
+
+
+@seeded
+def _two_leaves(h):
+    from .test_browser_requests import day, leave
+    for offset in (3, 4):
+        leave(h, on=day(offset))
+    h.client('approver')
+
+
+def test_every_control_on_key_pages_has_an_accessible_name(browser, live_server, h):
+    _named_controls_rota(h)
     pages = {'admin': ['overview', 'people', 'configuration', 'access'], 'coordinator': ['planner', 'calendar', 'availability', 'rules'], 'staff': ['published', 'swaps']}
     for role, views in pages.items():
         for viewport in ({'width': 1440, 'height': 900}, {'width': 390, 'height': 844}):
-            context, page = sign_in(browser, live_server, role, viewport)
+            context, page = sign_in(browser, live_server, role, viewport, route=views[0])
             try:
                 for view in views:
-                    navigate(page, view)
+                    if view != views[0]:
+                        navigate(page, view)
                     assert unnamed_controls(page) == [], f'{role} {view} {viewport["width"]}px'
             finally:
                 context.close()
@@ -160,9 +182,9 @@ def test_people_redrawn_twice_before_a_frame_releases_the_intermediate_table(bro
 
 
 def test_phone_menu_is_keyboard_operable_and_hidden_when_closed(browser, live_server, h):
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 844})
+    _role_ready(h, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 844}, route='requests')
     try:
-        navigate(page,'requests')
         # Closed, the off-screen menu is not in the tab order.
         expect(page.locator('#department-nav button').first).to_be_hidden()
         menu = page.get_by_role('button', name='Menu', exact=True)
@@ -190,9 +212,8 @@ def test_phone_menu_is_keyboard_operable_and_hidden_when_closed(browser, live_se
 
 def test_planner_session_panel_takes_focus_and_gives_it_back(browser, live_server, h):
     h.shift(h.workspace('Panel focus'), people=h.seed['people'][:1])
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     try:
-        navigate(page, 'planner')
         chip = page.locator('.wk-grid button.pchip:not(.gap)').first
         name = chip.get_attribute('aria-label')
         chip.focus()
@@ -206,9 +227,9 @@ def test_planner_session_panel_takes_focus_and_gives_it_back(browser, live_serve
 
 
 def test_group_toggle_keeps_keyboard_focus_and_phone_checkboxes_are_big_enough(browser, live_server, h):
-    context, page = sign_in(browser, live_server, 'admin', {'width': 390, 'height': 844})
+    _role_ready(h, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', {'width': 390, 'height': 844}, route='access/history')
     try:
-        navigate(page, 'access/history')
         toggle = page.locator('.dt-group-toggle').first
         group = toggle.get_attribute('data-group')
         toggle.focus()
@@ -260,10 +281,9 @@ NON_TEXT = r"""() => {
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
 def test_control_boundaries_focus_and_duty_dots_have_3_to_1_contrast(browser, live_server, h, scheme):
     """WCAG 2.2 SC 1.4.11: what identifies a control or its state is at least 3:1 against what is next to it."""
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _role_ready(h, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', color_scheme=scheme, reduced_motion='reduce', route='home')
     try:
-        page.emulate_media(color_scheme=scheme, reduced_motion='reduce')  # read end states, not mid-transition
-        navigate(page, 'home')
         ratios = page.evaluate(NON_TEXT)
         low = {k: round(v, 2) for k, v in ratios.items() if v < 3}
         print(scheme, {k: round(v, 2) for k, v in ratios.items()})
@@ -306,10 +326,9 @@ TEXT = r"""() => {
 def test_information_text_and_status_icons_are_not_drawn_in_the_faint_token(browser, live_server, h, scheme):
     """WCAG 1.4.3 / 1.4.11 (audit X-25, N-27): week counts, "No one yet", Auto-schedule steps, rule counts, every badge
     tone read at 4.5:1; the footer's save-state icon, the only sign of the save state, at 3:1. --faint is decoration."""
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _role_ready(h, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', color_scheme=scheme, reduced_motion='reduce', route='home')
     try:
-        page.emulate_media(color_scheme=scheme, reduced_motion='reduce')
-        navigate(page, 'home')
         # D-4: the save state shows only after the person's own save (tests/test_browser_cycle5_fixes.py): make one.
         page.evaluate("window.importBundle('api.js').then(m => m.command('table_view.create', {table_key: 'people', name: 'Contrast', definition: {}}))")
         expect(page.locator('#save-state .icon')).to_be_attached()
@@ -331,9 +350,9 @@ FIRST_FIELD = ("() => {const d = [...document.querySelectorAll('dialog[open]')].
 def test_every_form_dialog_opens_on_its_first_field_and_gives_focus_back(browser, live_server, h, role, page_key, opener, title):
     """X-06 / R-22 / G-16: a form dialog opens on its first field, not on the header's Close; closing gives the focus back
     to its opener, and to the opener's replacement when the page redrew it meanwhile."""
-    context, page = sign_in(browser, live_server, role)
+    _role_ready(h, role)
+    context, page = sign_in(browser, live_server, role, route=page_key)
     try:
-        navigate(page, page_key)
         button = page.get_by_role('button', name=opener, exact=True)
         button.click()
         dialog = page.get_by_role('dialog', name=title)
@@ -356,9 +375,8 @@ def test_saving_a_record_gives_the_focus_back_to_that_records_edit_not_the_first
     """Every record has an "Edit" button and saving redraws the list, so the opener is replaced: the focus goes to the
     replacement in the same record row (data-row), never to the first equally named button on the page."""
     made = [h.configure('programmes', {'name': f'Focus programme {n}', 'starts_on': '2026-01-01'})['record'] for n in (1, 2)]
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='programmes/programmes')
     try:
-        navigate(page, 'programmes/programmes')
         second = page.locator(f'#main [data-row="{made[1]["id"]}"]')
         edit = second.get_by_role('button', name='Edit', exact=True)
         edit.focus()
@@ -385,9 +403,10 @@ def test_the_schedule_grid_is_one_tab_stop_with_arrow_keys(browser, live_server,
     and names; Home/End go along the row; Shift+F10 opens the focused item's menu; Tab leaves the grid at once."""
     from .test_browser_schedule import october, show
     _, d = october(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    route = f"schedule/{layout}/2026-10-14?edit={d['id']}"
+    context, page = sign_in(browser, live_server, 'coordinator', route=route)
     try:
-        show(page, f"schedule/{layout}/2026-10-14?edit={d['id']}")
+        show(page, route)
         grid = page.locator('#schedule-view .wk-grid')
         expect(grid.locator('button.pchip').first).to_be_visible()
         # roving() settles the stop on the frame after the grid last changed (a whole-rota redraw, rule marks): wait for
@@ -425,9 +444,8 @@ def test_the_schedule_grid_is_one_tab_stop_with_arrow_keys(browser, live_server,
 def test_person_chip_menu_is_discoverable_without_right_click(browser, live_server, h):
     """SR-38: a name shows its ⋯ on hover and keyboard focus; clicking it opens the name's menu (Shift+F10 for keys)."""
     w = h.shift(h.workspace('Chip menu affordance'))['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
         chip = page.locator('.wk-grid button.pchip:not(.gap)').first
         more = chip.locator('.pchip-more')
         expect(more).to_be_hidden()
@@ -465,9 +483,9 @@ SMALL_TARGETS = r"""() => {
 
 def test_targets_min_24px_or_spaced(browser, live_server, h):
     """WCAG 2.5.8 Target Size (Minimum): toast Undo/close, "+N" pills, chip toggles, chip remove and session checkboxes."""
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _role_ready(h, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='home')
     try:
-        navigate(page, 'home')
         sizes = page.evaluate(SMALL_TARGETS)
         assert all(v >= 24 for v in sizes.values()), sizes
     finally:
@@ -518,13 +536,10 @@ def test_phone_labelled_checkbox_is_a_native_44px_target(browser, live_server):
 
 def test_phone_collection_row_target_and_separate_select_all_menu(browser, live_server, h):
     from .test_browser import set_layout, whole_list
-    from .test_browser_requests import day, leave
 
-    for offset in (3, 4):
-        leave(h, on=day(offset))
-    context, page = sign_in(browser, live_server, 'approver', PHONE, has_touch=True)
+    _two_leaves(h)
+    context, page = sign_in(browser, live_server, 'approver', PHONE, has_touch=True, route='requests')
     try:
-        navigate(page, 'requests')
         whole_list(page)
         set_layout(page, 'Table')
         table = page.locator('#main .dt-table')
@@ -692,13 +707,11 @@ def test_selection_boxes_switches_links_and_search_reach_the_target_size(browser
     a person's name in a list, the Search field, the Rules list's box, open and on/off, a line's box, the legend's "+N"
     and a line panel's reach links (a link inside a sentence: 24 px at both widths) each take the whole target."""
     from .test_browser import set_layout, whole_list
-    from .test_browser_requests import day, leave
 
     phone = viewport == PHONE
     size = 44 if phone else 24
-    for offset in (3, 4):
-        leave(h, on=day(offset))
-    context, page = sign_in(browser, live_server, 'approver', viewport, has_touch=phone)
+    _two_leaves(h)
+    context, page = sign_in(browser, live_server, 'approver', viewport, has_touch=phone, route='requests')
 
     def measure(locator, at_least=size):
         expect(locator.first).to_be_attached()
@@ -708,7 +721,6 @@ def test_selection_boxes_switches_links_and_search_reach_the_target_size(browser
         assert found and not small, f"{viewport['width']}: " + '; '.join(f"{t['name']} {t['width']:.0f}x{t['height']:.0f} misses {t['misses']}" for t in small)
 
     try:
-        navigate(page, 'requests')
         whole_list(page)
         main = page.locator('#main')
         # The Search box, its edge and padding too, takes the tap and focuses the field.
@@ -752,10 +764,9 @@ def test_selection_boxes_switches_links_and_search_reach_the_target_size(browser
 
 def test_disabled_primary_is_distinguishable_dark(browser, live_server, h):
     """LIVE-12: a disabled primary button (Rules › Propose with nothing to propose) keeps its disabled look under the pointer."""
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _role_ready(h, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', color_scheme='dark', reduced_motion='reduce', route='rules')
     try:
-        page.emulate_media(color_scheme='dark', reduced_motion='reduce')
-        navigate(page, 'rules')
         # Propose exists only with the rule catalogue on (off here): the shared style is checked on a disabled primary.
         page.evaluate("() => { const b = document.createElement('button'); b.className = 'button primary'; b.id = 'probe-disabled';"
                       " b.textContent = 'Propose'; b.disabled = true; document.querySelector('#main').prepend(b); }")
@@ -771,9 +782,9 @@ def test_disabled_primary_is_distinguishable_dark(browser, live_server, h):
 
 def test_focus_not_obscured_by_sticky_bars(browser, live_server, h):
     """WCAG 2.4.11 (maintenance): a control tabbed to at the bottom of a long page stops above the status footer (and below the top bar)."""
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _role_ready(h, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='home')
     try:
-        navigate(page, 'home')
         page.evaluate("""() => { const m = document.querySelector('#main');
           const a = document.createElement('button'); a.id = 'probe-a'; a.textContent = 'A';
           const gap = document.createElement('div'); gap.className = 'probe-gap';
@@ -802,10 +813,9 @@ def test_focusing_sticky_footer_control_does_not_scroll_long_page(browser, live_
         w = h.shift(w, f'2026-10-{day:02}T13:00:00+02:00', f'2026-10-{day:02}T17:00:00+02:00',
                     people=[], service=1, location=1)['workspace']
 
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844}, route=f"planner/{w['id']}")
     try:
         # 1. Phone 390x844 on long Schedule with sticky .view-legend (--sticky-key-height > 0).
-        open_rota(page, w['id'])
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
         page.wait_for_function("""() => {
           const s = getComputedStyle(document.documentElement);
@@ -1002,10 +1012,9 @@ def test_focus_not_obscured_in_scrolled_table_popover_and_dock_body(browser, liv
     w = h.shift(h.workspace('Dock focus scroll'), people=h.seed['people'][:1])['workspace']
     leave(h, on=day(3))
 
-    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 460})
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 460}, route='people')
     try:
         # 1a. Scrolled .table-scroll (.dt-table): sticky thead th must not obscure focus on ArrowUp/ArrowDown or Shift+Tab.
-        navigate(page, 'people')
         table_scroll = page.locator('#main .dt-body > .table-scroll')
         expect(table_scroll.locator('tbody tr[data-row]').nth(15)).to_be_visible()
         table_scroll.evaluate('s => { s.scrollTop = 0; }')
@@ -1206,10 +1215,9 @@ def test_focus_not_obscured_in_scrolled_table_popover_and_dock_body(browser, liv
 
 def test_focus_visible_in_forced_colors(browser, live_server, h):
     """maintenance: Windows High Contrast drops box-shadow rings; a focused field and picker button still draw an outline."""
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _role_ready(h, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', forced_colors='active', route='home')
     try:
-        page.emulate_media(forced_colors='active')
-        navigate(page, 'home')
         styles = page.evaluate("""() => { const host = document.createElement('div'); host.className = 'field';
           document.querySelector('#main').append(host); const out = {};
           for (const [tag, cls] of [['input', ''], ['button', 'pick-button'], ['button', 'button']]) {
@@ -1224,9 +1232,9 @@ def test_focus_visible_in_forced_colors(browser, live_server, h):
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
 def test_role_chips_are_neutral(browser, live_server, h, scheme):
     """LIVE-09: access roles are one neutral slate chip whatever the role (DESIGN: colour is for duty types)."""
-    context, page = sign_in(browser, live_server, 'admin', color_scheme=scheme)
+    _role_ready(h, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', color_scheme=scheme, route='access/people')
     try:
-        navigate(page, 'access/people')
         chips = page.locator('#main .role-chip')
         expect(chips.first).to_be_visible()
         assert chips.evaluate_all("cs => cs.every(c => c.classList.contains('duty-slate'))")
@@ -1237,9 +1245,9 @@ def test_role_chips_are_neutral(browser, live_server, h, scheme):
 
 def test_escape_from_account_menu_folds_the_rail(browser, live_server, h):
     """LIVE-49: the account menu opened from the folded rail closes with Escape and takes the rail's overlay with it."""
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _role_ready(h, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='requests')
     try:
-        navigate(page, 'requests')
         account = page.locator('.sidebar .account-button')
         account.focus()
         page.keyboard.press('Enter')
@@ -1260,9 +1268,9 @@ def test_closing_a_popover_or_menu_with_escape_gives_the_focus_back_to_its_butto
     """maintenance (WCAG 2.4.3): Escape closes a value list first, then its popover, and the focus is on the button that opened
     it, never on a field of the closed panel. ArrowDown opens a focused select's list; on anything else it does nothing,
     so the second Escape then lands on the button, which keeps the focus."""
-    context, page = sign_in(browser, live_server, role)
+    _role_ready(h, role)
+    context, page = sign_in(browser, live_server, role, route=page_key)
     try:
-        navigate(page, page_key)
         button = page.locator(f'#main {opener}').first
         button.focus()
         page.keyboard.press('Enter')
@@ -1294,9 +1302,8 @@ def test_home_tab_order_reads_column_by_column_and_footer_status_is_not_a_tab_st
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.DepartmentContent(department_id=h.seed['department_id'], name='Home order notice', starts_on=date(2020, 1, 1),
                                    url='https://example.org/home-order'))
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='home')
     try:
-        navigate(page, 'home')
         expect(page.locator('#main .home-grid .home-side')).to_be_visible()
         expect(page.locator('#main .home-side').get_by_role('link', name='Open link: Home order notice')).to_be_visible()
         expect(page.locator('#main .home-months')).to_be_visible()
@@ -1324,12 +1331,12 @@ def test_home_tab_order_reads_column_by_column_and_footer_status_is_not_a_tab_st
 
 
 @pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 900}, {'width': 390, 'height': 844}])
-def test_async_menu_and_sheet_closings_return_focus_to_their_opener(browser, live_server, viewport):
+def test_async_menu_and_sheet_closings_return_focus_to_their_opener(browser, live_server, h, viewport):
     """WCAG 2.4.3: dialogs opened from async buttons or menus, and docked panels/sheets opened from popovers, return
     focus to their triggering control on close instead of dropping to body or #main."""
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=viewport)
+    _role_ready(h, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=viewport, route='people')
     try:
-        navigate(page, 'people')
         page.evaluate("""async () => {
           const {el, button, menu, showDialog} = await window.importBundle('dom.js');
           const {dockPanel} = await window.importBundle('side_panel.js');
@@ -1409,10 +1416,9 @@ MORE_ICON_CONTRAST = r"""() => {
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
 def test_more_icon_buttons_meet_3_to_1_contrast_in_light_and_dark(browser, live_server, h, scheme):
     """S-13 (WCAG 2.2 SC 1.4.11): visible More (⋯) icon buttons meet >= 3:1 contrast and render solid dots in both themes."""
-    context, page = sign_in(browser, live_server, 'admin')
+    _role_ready(h, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', color_scheme=scheme, reduced_motion='reduce', route='people')
     try:
-        page.emulate_media(color_scheme=scheme, reduced_motion='reduce')
-        navigate(page, 'people')
         expect(page.locator('button.dt-more').first).to_be_visible()
         measured = page.evaluate(MORE_ICON_CONTRAST)
         assert measured, 'expected at least one visible More icon button'

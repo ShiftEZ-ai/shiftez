@@ -159,11 +159,8 @@ def test_filter_rows_read_as_a_sentence_with_chips_menus_and_groups(browser, liv
         expect(pop.locator('.cond-group')).to_have_count(0)
         add_filter(pop, group=True)
         expect(pop.locator('.cond-group')).to_have_count(1)
-        # Delete filter: the same-button confirm, then one blank rule.
-        delete = pop.get_by_role('button', name='Delete filter')
-        delete.click()
-        expect(pop.get_by_role('button', name=re.compile('^Delete every rule'))).to_be_visible()
-        pop.get_by_role('button', name=re.compile('^Delete every rule')).click()
+        # Delete filter: acts on one press, leaving one blank rule.
+        pop.get_by_role('button', name='Delete filter', exact=True).click()
         expect(pop.locator('.cond-root .cond-line')).to_have_count(1)
         assert not errors, errors
     finally:
@@ -647,8 +644,7 @@ def test_select_by_condition_and_the_list_filter_agree_on_a_last_day(browser, li
         expect(page.locator('.picker')).to_have_count(0)
         expect(ours).to_have_count(1)
         expect(ours).to_contain_text('Staff 01(test)')
-        pop.get_by_role('button', name='Delete filter').click()
-        pop.get_by_role('button', name=re.compile('^Delete every rule')).click()
+        pop.get_by_role('button', name='Delete filter', exact=True).click()
         close_popover(page)
         expect(ours).to_have_count(2)
         # Select by condition, on the same list.

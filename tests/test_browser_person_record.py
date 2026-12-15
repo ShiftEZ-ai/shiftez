@@ -14,6 +14,7 @@ from sqlalchemy import insert
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain.time import now as clock_now
+from .browser_seed import seeded
 from .conftest import TEST_PASSWORD
 from .governance_support import developer, identity
 from .test_browser import browser, live_server, sign_in, navigate, wait_held, route_fetch, expect_loaded  # noqa: F401
@@ -54,17 +55,49 @@ def another_session(browser, origin, username='staff'):
     return context
 
 
+@seeded
+def _workload_seed(h, with_programme_lead=False):
+    goal = catalogue_rule(h, 'fair_share', [line({'apply': {'value': None, 'level': 'medium'}})], settings=GOAL)
+    related(h)
+    if with_programme_lead:
+        identity(h, 'programme_lead', ['programme_lead'])
+    return goal, person(h)
+
+
+@seeded
+def _open_place_seed(h):
+    w = h.shift(h.workspace('Open place draft', day(), day(7)), f'{day()}T08:00:00+02:00', f'{day()}T12:00:00+02:00', people=[])['workspace']
+    return w, person(h)
+
+
+@seeded
+def _leave_seed(h, value):
+    related(h)
+    setting(h, value)
+    return person(h)
+
+
+@seeded
+def _session_policy_seed(h, unlimited=False):
+    if unlimited:
+        department = h.get('admin', '/api/me')['department']
+        h.command('admin', 'department.sessions', {'idle_minutes': 480, 'max_hours': 24,
+                  'idle_unlimited': True, 'max_unlimited': True}, department['id'], department['revision'])
+    return person(h)
+
+
+@seeded
+def _developer_seed(h):
+    return developer(h), person(h)
+
+
 @pytest.mark.parametrize('role,width,theme', [('coordinator', 1440, 'light'), ('staff', 390, 'dark'),
                                               ('auditor', 1440, 'dark'), ('programme_lead', 390, 'light')])
 def test_workload_cards_goals_and_score_follow_the_role(browser, live_server, h, role, width, theme):
-    goal = catalogue_rule(h, 'fair_share', [line({'apply': {'value': None, 'level': 'medium'}})], settings=GOAL)
-    related(h)
-    if role == 'programme_lead':
-        identity(h, role, [role])
-    context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900})
+    goal, p = _workload_seed(h, with_programme_lead=(role == 'programme_lead'))
+    context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900}, color_scheme=theme, route='people')
     try:
-        stored_theme(page, theme)
-        panel = open_person(page, person(h))
+        panel = open_person(page, p)
         shown = tab(panel, W)
         # No published rota covers today (the Requests rota starts in 5 days): it opens on this month.
         period = shown.get_by_label('Period', exact=True)
@@ -95,15 +128,13 @@ def test_workload_cards_goals_and_score_follow_the_role(browser, live_server, h,
 def test_standing_is_said_once_from_the_server_fairness(browser, live_server, h):
     """The goal's row says the standing in full, the Duties note only the aim and the Fairness card only the status, each
     from the server's one fairness row (fairness.py): same actual, aim, band and status."""
-    goal = catalogue_rule(h, 'fair_share', [line({'apply': {'value': None, 'level': 'medium'}})], settings=GOAL)
-    related(h)
-    p = person(h)
+    goal, p = _workload_seed(h)
     served = next(g for g in h.get('coordinator', f"/api/people/{p['id']}/fairness")['goals'] if g['name'] == goal['name'])
     r = served['people'][0]
     n = lambda x: f'{round(x, 1):g}'  # noqa: E731 - the page's one-decimal number
     assert r['status'] == 'within' and r['high'] is not None, r
     aim, band = f"fair share {n(r['expected'])}", f"±{n(r['high'] - r['expected'])}"
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, route='people')
     try:
         shown = tab(open_person(page, p), W)
         shown.get_by_label('Period', exact=True).select_option(label='Requests rota')
@@ -122,11 +153,10 @@ def test_standing_is_said_once_from_the_server_fairness(browser, live_server, h)
 
 def test_a_calendar_period_reads_only_its_own_numbers(browser, live_server, h):
     """Switching to a calendar period drops the rota's fairness and score; switching back restores them."""
-    catalogue_rule(h, 'fair_share', [line({'apply': {'value': None, 'level': 'medium'}})], settings=GOAL)
-    related(h)
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 900})
+    _, p = _workload_seed(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 900}, route='people')
     try:
-        shown = tab(open_person(page, person(h)), W)
+        shown = tab(open_person(page, p), W)
         period = shown.get_by_label('Period', exact=True)
         period.select_option(label='This week')
         expect(shown.locator('.loading')).to_have_count(0)
@@ -144,12 +174,12 @@ def test_a_calendar_period_reads_only_its_own_numbers(browser, live_server, h):
 @pytest.mark.parametrize('loading', [False, True], ids=['fast', 'loading'])
 def test_an_open_place_opens_its_session_in_its_draft(browser, live_server, h, loading):
     """The opportunity link keeps the draft and does not filter the empty session away."""
-    w = h.shift(h.workspace('Open place draft', day(), day(7)), f'{day()}T08:00:00+02:00', f'{day()}T12:00:00+02:00', people=[])['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    w, p = _open_place_seed(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, route='people')
     held = []
     holding = True
     try:
-        shown = tab(open_person(page, person(h)), W)
+        shown = tab(open_person(page, p), W)
         # Planners can still choose their draft (its name already says draft: no "(draft)" twice).
         shown.get_by_label('Period', exact=True).select_option(label='Open place draft')
         expect(shown.locator('.loading')).to_have_count(0)
@@ -187,7 +217,7 @@ def test_an_open_place_opens_its_session_in_its_draft(browser, live_server, h, l
 
 
 def test_personal_schedule_offers_only_ranges_it_accepts(browser, live_server, h):
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, route='people')
     try:
         shown = tab(open_person(page, person(h)), 'Schedule')
         shown.get_by_role('button', name='Choose dates').click()
@@ -202,12 +232,11 @@ def test_personal_schedule_offers_only_ranges_it_accepts(browser, live_server, h
 
 @pytest.mark.parametrize('value,label,note', [('none', 'On leave or away', False), ('details', 'Annual', True)])
 def test_leave_follows_the_reason_setting_and_staff_read_their_own(browser, live_server, h, value, label, note):
-    related(h)
-    setting(h, value)
+    p = _leave_seed(h, value)
     for role, own in [('coordinator', False), ('staff', True)]:
-        context, page = sign_in(browser, live_server, role, {'width': 390 if own else 1440, 'height': 900})
+        context, page = sign_in(browser, live_server, role, {'width': 390 if own else 1440, 'height': 900}, route='people')
         try:
-            panel = open_person(page, person(h))
+            panel = open_person(page, p)
             leave = section(tab(panel, L), 'Leave and time away')
             expect(leave.locator('.ph-row')).to_have_count(1)
             expect(leave).to_contain_text('Annual' if own else label)
@@ -221,16 +250,12 @@ def test_leave_follows_the_reason_setting_and_staff_read_their_own(browser, live
 @pytest.mark.parametrize('width,theme', [(1440, 'light'), (390, 'dark')])
 @pytest.mark.parametrize('unlimited', [False, True])
 def test_admin_signs_out_one_device_then_everywhere_and_it_is_recorded(browser, live_server, h, width, theme, unlimited):
-    if unlimited:
-        department = h.get('admin', '/api/me')['department']
-        h.command('admin', 'department.sessions', {'idle_minutes': 480, 'max_hours': 24,
-                  'idle_unlimited': True, 'max_unlimited': True}, department['id'], department['revision'])
+    p = _session_policy_seed(h, unlimited=unlimited)
     staff = another_session(browser, live_server)
     phone = another_session(browser, live_server)
-    context, page = sign_in(browser, live_server, 'admin', {'width': width, 'height': 900})
+    context, page = sign_in(browser, live_server, 'admin', {'width': width, 'height': 900}, color_scheme=theme, route='people')
     try:
-        stored_theme(page, theme)
-        panel = open_person(page, person(h))
+        panel = open_person(page, p)
         shown = tab(panel, 'Access')
         expect(shown.locator('.ov-stat-label')).to_have_text(['Sign-in account', 'Last sign-in'])
         expect(shown.locator('.ov-stat').first).to_contain_text('staff')
@@ -272,14 +297,11 @@ def test_admin_signs_out_one_device_then_everywhere_and_it_is_recorded(browser, 
 
 @pytest.mark.parametrize('unlimited', [False, True])
 def test_staff_see_their_own_devices_and_sign_out_the_others(browser, live_server, h, unlimited):
-    if unlimited:
-        department = h.get('admin', '/api/me')['department']
-        h.command('admin', 'department.sessions', {'idle_minutes': 480, 'max_hours': 24,
-                  'idle_unlimited': True, 'max_unlimited': True}, department['id'], department['revision'])
+    p = _session_policy_seed(h, unlimited=unlimited)
     other = another_session(browser, live_server)
-    context, page = sign_in(browser, live_server, 'staff', {'width': 390, 'height': 900})
+    context, page = sign_in(browser, live_server, 'staff', {'width': 390, 'height': 900}, route='people')
     try:
-        panel = open_person(page, person(h))
+        panel = open_person(page, p)
         shown = tab(panel, 'Access')
         sessions = shown.locator('[data-table="person-sessions"] [data-row]')
         expect(sessions).to_have_count(2)
@@ -303,7 +325,7 @@ def test_staff_see_their_own_devices_and_sign_out_the_others(browser, live_serve
 
 def test_coordinator_never_reads_a_colleagues_devices(browser, live_server, h):
     other = another_session(browser, live_server)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='people')
     reads = []
     page.on('request', lambda r: reads.append(r.url) if '/api/people/' in r.url else None)
     try:
@@ -319,10 +341,11 @@ def test_coordinator_never_reads_a_colleagues_devices(browser, live_server, h):
 
 
 def test_history_joins_sign_ins_with_changes(browser, live_server, h):
+    dev, p = _developer_seed(h)
     other = another_session(browser, live_server)
-    context, page = sign_in(browser, live_server, developer(h), {'width': 390, 'height': 900})
+    context, page = sign_in(browser, live_server, dev, {'width': 390, 'height': 900}, route='people')
     try:
-        panel = open_person(page, person(h))
+        panel = open_person(page, p)
         shown = tab(panel, 'History')
         expect(shown.locator('.audit-row').filter(has_text='signed in on a device').first).to_contain_text('Chrome')
         no_page_overflow(page)
@@ -333,7 +356,7 @@ def test_history_joins_sign_ins_with_changes(browser, live_server, h):
 
 def test_new_tabs_load_fail_retry_and_say_when_empty(browser, live_server, h):
     stranger = h.configure('people', {'display_name': 'Record empty colleague'})['record']
-    context, page = sign_in(browser, live_server, 'admin', {'width': 390, 'height': 900})
+    context, page = sign_in(browser, live_server, 'admin', {'width': 390, 'height': 900}, route='people')
     try:
         panel = open_person(page, stranger)
         held = []
@@ -359,9 +382,8 @@ def test_new_tabs_load_fail_retry_and_say_when_empty(browser, live_server, h):
 def test_journey_through_every_tab_and_back_returns_focus(browser, live_server, h, width):
     related(h)
     p = person(h)
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900}, route='people')
     try:
-        navigate(page, 'people')
         page.get_by_label('Search people', exact=True).fill(p['display_name'])
         r = row(page, p['display_name'])
         r.get_by_role('button', name='Open ' + p['display_name'], exact=True).click()  # one action: Open (P-02)
@@ -381,9 +403,10 @@ def test_journey_through_every_tab_and_back_returns_focus(browser, live_server, 
 
 @pytest.mark.parametrize('width', [1440, 1024, 390])
 def test_all_tabs_fit_one_row_and_the_open_tab_is_never_clipped(browser, live_server, h, width):
-    context, page = sign_in(browser, live_server, developer(h), {'width': width, 'height': 900})
+    dev, p = _developer_seed(h)
+    context, page = sign_in(browser, live_server, dev, {'width': width, 'height': 900}, route='people')
     try:
-        panel = open_person(page, person(h))
+        panel = open_person(page, p)
         row = panel.get_by_role('tablist')
         tab(panel, 'Access')
         fits = 'r => r.scrollWidth <= r.clientWidth + 1'
@@ -412,7 +435,7 @@ def test_department_scale_record_pages_its_sessions(browser, live_server, h):
                                         'token_hash': uuid.uuid4().hex, 'csrf_hash': uuid.uuid4().hex, 'revoked': k % 2 == 0,
                                         'created_at': now - timedelta(hours=k), 'expires_at': now + timedelta(hours=1),
                                         'device_label': 'Safari / iOS / Phone', 'network_label': 'Public network'} for k in range(250)])
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route='people')
     try:
         panel = open_person(page, person(h))
         shown = tab(panel, 'Access')
@@ -428,17 +451,13 @@ SHOTS = os.getenv('PERSON_SHOTS')
 @pytest.mark.parametrize('role', [r for r in TABS if r != 'unlinked'])
 def test_screenshots_of_every_tab(browser, live_server, h, role):
     """Every tab opens for each role at 1440 and 390, light and dark; PERSON_SHOTS=<folder> keeps a screenshot of each."""
-    catalogue_rule(h, 'fair_share', [line({'apply': {'value': None, 'level': 'medium'}})], settings=GOAL)
-    related(h)
-    if role == 'programme_lead':
-        identity(h, role, [role])
+    _, p = _workload_seed(h, with_programme_lead=(role == 'programme_lead'))
     extra = another_session(browser, live_server)
     try:
         for width, theme in [(1440, 'light'), (1440, 'dark'), (390, 'light'), (390, 'dark')]:
-            context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900})
+            context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900}, color_scheme=theme, route='people')
             try:
-                stored_theme(page, theme)
-                panel = open_person(page, person(h))
+                panel = open_person(page, p)
                 for name in TABS[role]:
                     tab(panel, name)
                     if SHOTS:
@@ -456,7 +475,7 @@ def test_workload_opens_on_the_published_rota_covering_today_never_an_empty_futu
     w = h.shift(w, f'{today}T08:00:00+02:00', f'{today}T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
     h.publish(w)
     h.workspace('Next month', (today + timedelta(days=30)).isoformat(), (today + timedelta(days=60)).isoformat())
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, route='people')
     try:
         shown = tab(open_person(page, person(h)), W)
         period = shown.get_by_label('Period', exact=True)
@@ -469,9 +488,9 @@ def test_workload_opens_on_the_published_rota_covering_today_never_an_empty_futu
 
 def test_a_daily_limit_is_one_line_with_its_fullest_day(browser, live_server, h):
     """A maximum checked every day of the period reads as one line ("Maximum 1 · 31 periods · fullest …"), not a line a day."""
-    rule = catalogue_rule(h, 'duties_per_period', [line({'max': {'value': 1, 'level': 'mandatory'}})])
     related(h)
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    rule = catalogue_rule(h, 'duties_per_period', [line({'max': {'value': 1, 'level': 'mandatory'}})])
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, route='people')
     try:
         shown = tab(open_person(page, person(h)), W)
         limits = section(shown, 'Limits').locator('.pr-line').filter(has_text=rule['name'])

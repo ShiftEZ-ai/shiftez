@@ -598,17 +598,14 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const noDuties='apply' in (l.numbers||{})&&appliesWord(e)==='no duties';
     const ranksOnly=allowedRanksApply(e)&&'apply' in (l.numbers||{})&&l.numbers.max?.value==null&&e.inherited?.[l.id]?.max?.value==null;
     const reached=e.reach[l.id],applied=lineApplied(e,l);
-    const num=numbersNode(l,e.inherited?.[l.id],from,mode||(noDuties?'No duties':ranksOnly?numberLabel(e,'apply'):appliesWord(e)),undefined,applied);
-    // Put strength after the measure in a mixed-strength rule. Blank-strength candidates for an active line that
-    // reaches no one today stay available on its rule page and in the pack, and are skipped from the rule's summary too.
-    const levels=[...num.querySelectorAll<HTMLElement>('.rc-level')];for(const b of levels){if(b.previousSibling?.textContent===' ')b.previousSibling.remove();b.remove();}
     // Measure and period read in the unit words ("duties per calendar week"), not columns of their own.
     // shortcut: the unit shown is the in-force rule's, so a draft that changes the unit shows the old unit here (its page shows the new); upgrade when the catalogue sends each line's effective unit (a server field).
     const unit=e.measures&&l.numbers.apply||mode||allowedRanksApply(e)&&l.numbers.apply?'':unitText(e,l,settingsOf(e))||unitWords(e,l,e.inherited?.[l.id]);
-    const isDuties=e.measures?l.measure==='duties':e.unit==='duties';
-    const nVal=(k:string)=>l.numbers?.[k]?l.numbers[k]!.value??null:e.inherited?.[l.id]?.[k]?.value??null;
-    const zeroDuties=!noDuties&&isDuties&&nVal('max')===0&&(nVal('min')==null||nVal('min')===0)&&(nVal('target')==null||nVal('target')===0);
-    if(unit)num.append(el('small',{class:'muted'},' '+unit+(zeroDuties?' (no duties)':'')));
+    const num=numbersNode(l,e.inherited?.[l.id],from,mode||(noDuties?'No duties':ranksOnly?numberLabel(e,'apply'):appliesWord(e)),undefined,applied,unit);
+    // Put strength after the measure in a mixed-strength rule. Blank-strength candidates for an active line that
+    // reaches no one today stay available on its rule page and in the pack, and are skipped from the rule's summary too.
+    const levels=[...num.querySelectorAll<HTMLElement>('.rc-level')];for(const b of levels){if(b.previousSibling?.textContent===' ')b.previousSibling.remove();b.remove();}
+    if(unit)num.append(el('small',{class:'muted'},' '+unit));
     // 12 + C1: a safety line (no duties, …) carries its lock.
     const lock=noDuties||e.mixed_safety&&setsSafety(e,l)?[safetyLock(),' ']:[];
     marks.numbers(num);

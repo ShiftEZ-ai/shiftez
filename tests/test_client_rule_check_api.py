@@ -75,6 +75,14 @@ def test_a_finished_check_that_refuses_activation_says_why_and_only_a_proven_con
                    [False, True, True, False, False]]
 
 
+def test_stopped_cancelled_and_timed_out_effect_checks_never_read_as_no_change(client_modules):
+    """D-064: any non-ready stopped, cancelled, or timed-out effect check uses the shared Check stopped wording
+    (checkingWords('failed')), stays non-ready, and offers recheck rather than falling through to No change."""
+    rows = [{'workspace_id': s, 'name': s, 'status': s} for s in ('cancelled', 'stopped', 'timed_out')]
+    out = run(client_modules, '[i.map(m.effectWords),m.effectReady(i),i.map(m.effectRecheckable),m.checkingWords("failed")]', rows)
+    assert out == [[{'text': 'Check stopped', 'tone': 'warn'}] * 3, False, [True, True, True], 'Check stopped']
+
+
 def test_only_a_check_that_has_not_started_says_it_waits(client_modules):
     """One wording for both review panels: queued (a job in the queue, or a check just asked for) waits whatever its
     times say; running and every ended status give no waiting word."""

@@ -265,8 +265,8 @@ def plain():
 
 
 @pytest.mark.parametrize(("name", "source"), [
-    ("test_web_example.py", PURE_TEST),
-    ("test_client_example.py", PURE_TEST),
+    ("test_web_example.py", "def test_x(client_modules):\n    assert client_modules\n"),
+    ("test_client_example.py", "from scripts import compiled_client\n" + PURE_TEST),
     ("test_example.py", "from scripts import compiled_client\n" + PURE_TEST),
     ("test_example.py", "DIST = 'apps/web/dist'\n" + PURE_TEST),
     ("test_example.py", "from packages import web_assets\n" + PURE_TEST),
@@ -290,6 +290,56 @@ def test_web_build_inputs(candidate, name, source):
 
 def test_pure_python_file_needs_neither_feature(candidate):
     assert detect(candidate) == (False, False)
+
+
+@pytest.mark.parametrize(("name", "source"), [
+    ("test_web_static.py", "SRC = 'apps/web/src/app.ts'\n" + PURE_TEST),
+    ("test_client_static.py", "SRC = 'apps/web/src/app.ts'\n" + PURE_TEST),
+    ("test_web_css.py", "CSS = 'apps/web/public/assets/app.css'\n" + PURE_TEST),
+    ("test_client_css.py", "CSS = 'public/assets/app.css'\n" + PURE_TEST),
+    ("test_example.py", "CSS = 'apps/web/public/assets/app.css'\nAPI = 'releases/assets/81'\n" + PURE_TEST),
+    ("test_example.py", "LAYERS = [('component', ['client_modules'])]\n" + PURE_TEST),
+    ("test_example.py", "CMD = 'python scripts/build_web.py --skip-contracts && python scripts/compiled_client.py stamp'\n" + PURE_TEST),
+])
+def test_static_web_sources_and_non_code_literals_do_not_require_web_build(candidate, name, source):
+    path = Path("tests", name)
+    (candidate / path).write_text(source, encoding="utf-8")
+    assert detect(candidate, plan_encoded=encoded_plan(plan([path.as_posix()]))) == (False, False)
+
+
+@pytest.mark.parametrize("source", [
+    "url = '/assets/print.css'\n" + PURE_TEST,
+    "url = '/assets/app.js'\n" + PURE_TEST,
+    "url = 'https://rota.test/assets/fonts/font.woff2'\n" + PURE_TEST,
+    "CSS = 'apps/web/public/assets/app.css'\nURL = '/assets/app.js'\n" + PURE_TEST,
+    "import pytest\n@pytest.mark.usefixtures('client_modules')\n" + PURE_TEST,
+    "def test_example(request):\n    assert request.getfixturevalue('client_modules')\n",
+    "from scripts import build_web\n" + PURE_TEST,
+])
+def test_built_asset_urls_and_code_web_references_require_web_build(candidate, source):
+    (candidate / TEST_FILE).write_text(source, encoding="utf-8")
+    assert detect(candidate) == (False, True)
+
+
+def test_module_helper_import_narrows_to_accessed_attributes(candidate):
+    (candidate / "tests/conftest.py").write_text('''
+def plain():
+    return "sqlite"
+
+def client_modules():
+    from scripts import compiled_client
+    return compiled_client
+''', encoding="utf-8")
+    (candidate / TEST_FILE).write_text(
+        "from . import conftest\n\ndef test_example():\n    assert conftest.plain() == 'sqlite'\n",
+        encoding="utf-8",
+    )
+    assert detect(candidate) == (False, False)
+    (candidate / TEST_FILE).write_text(
+        "from . import conftest\n\ndef test_example():\n    assert conftest.client_modules()\n",
+        encoding="utf-8",
+    )
+    assert detect(candidate) == (False, True)
 
 
 def test_live_unit_inventory_has_no_database_false_negatives(tmp_path):
@@ -333,15 +383,18 @@ raise SystemExit(pytest.main(['--collect-only', '--assert=plain', '-qq', 'tests'
 
 
 def test_live_unit_inventory_has_no_web_build_false_negatives():
-    # Branding representations and printable reports call asset_url even if the test never opens the bundle.
-    asset_routes = re.compile(r"/(?:api/(?:admin/)?branding(?:/|$)|assets/|sw\.js$)|[?&]format=print(?:&|$)")
+    # Branding representations, printable reports and compiled-client fixtures require the built web inputs.
+    asset_routes = re.compile(
+        r"(?:https?://[^/\s'\"`]+|(?<![A-Za-z0-9_.-]))/(?:api/(?:admin/)?branding(?:/|$)|assets/|sw\.js$)|[?&]format=print(?:&|$)"
+    )
     branding_commands = {"branding.update", "branding.undo", "branding.public"}
     paths = [Path(file) for file in affected_tests.test_files(ROOT) if affected_tests.suite(file) == "unit"]
     required = set()
     for path in paths:
         tree = ast.parse((ROOT / path).read_bytes())
         for node in ast.walk(tree):
-            if (isinstance(node, ast.ImportFrom) and node.module == "packages.web_assets"
+            if (isinstance(node, ast.arg) and node.arg == "client_modules"
+                    or isinstance(node, ast.ImportFrom) and node.module == "packages.web_assets"
                     or isinstance(node, ast.alias) and node.name in {"packages.web_assets", "web_assets", "asset_url"}
                     or isinstance(node, ast.Attribute) and node.attr == "asset_url"
                     or isinstance(node, ast.Constant) and isinstance(node.value, str)

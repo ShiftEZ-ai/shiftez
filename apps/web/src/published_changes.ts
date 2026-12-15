@@ -133,7 +133,7 @@ export function changesChip(pubs:string[],hooks:PublishedHooks,shown?:string):HT
   const unsent=live(pub).filter(c=>c.status==='draft').length,back=live(pub).filter(c=>c.returned).length,waiting=live(pub).length-unsent-back;
   // SW-06: a set the approver returned is never "waiting".
   const words=unsent?`${plural(unsent,'change')} · not sent`:back?`${plural(back,'change')} returned`:`${plural(waiting,'change')} waiting`;
-  const chip=opens(el('button',{type:'button',class:`rota-status ${unsent||back?'draft':'warn'} pc-chip`,'data-pubs':JSON.stringify(pubs)},el('span',{class:'dot','aria-hidden':'true'}),words),'dialog');
+  const chip=opens(el('button',{type:'button',class:`rota-status ${unsent||back?'draft':'info'} pc-chip`,'data-pubs':JSON.stringify(pubs)},unsent||back?el('span',{class:'dot','aria-hidden':'true'}):icon('clock'),words),'dialog');
   chip.addEventListener('click',()=>openChanges(pub,hooks));
   return chip;
 }

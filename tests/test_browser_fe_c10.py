@@ -137,12 +137,14 @@ def test_self_activation_keeps_its_reason_requirement_during_optional_checks(bro
         review.get_by_role('button', name='Check', exact=True).click()
         expect(effect).to_contain_text('Waiting to check · ')
         expect(approve).to_be_disabled()
-        # maintenance: a review read that fails is said and polling goes on (it used to stop while the timer kept counting).
+        # Stop appears after the first review confirms the job. Fail a later poll, not that initial read.
+        stop = review.get_by_role('button', name='Stop', exact=True)
+        expect(stop).to_be_visible()
         page.route('**/api/policies/*/review', lambda route: route.fulfill(status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'The service is busy.'}}))
         expect(review.get_by_text('Couldn’t load the effect of this change. The service is busy.')).to_be_visible()
         page.unroute('**/api/policies/*/review')
         expect(review.get_by_text('Couldn’t load the effect of this change')).to_have_count(0)
-        review.get_by_role('button', name='Stop', exact=True).click()
+        stop.click()
         expect(effect).to_contain_text('Check stopped')
         expect(review.get_by_role('button', name='Check again', exact=True)).to_be_visible()
         expect(review.get_by_label('Use completed checks for approval', exact=True)).not_to_be_visible()

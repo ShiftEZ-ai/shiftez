@@ -114,7 +114,10 @@ def check_and_approve_in_panel(page, h, workspace, proposal, title):
     expect(approve).to_be_enabled()
     assert not any(any(c['policy_id'] == proposal['id'] for c in j.get('checked_rules', []))
                    for j in h.get('approver', '/api/jobs?workspace_id=' + workspace['id'])['jobs'])
-    review.get_by_role('button', name='Check', exact=True).click()
+    with page.expect_response(lambda r: r.request.method == 'POST' and r.url.endswith('/api/commands')
+                              and r.request.post_data_json['kind'] == 'job.create') as queued:
+        review.get_by_role('button', name='Check', exact=True).click()
+    assert queued.value.ok, queued.value.text()
     expect(effect).to_contain_text('Waiting to check · ')
     shot(page, 'catalogue-review-controls-' + proposal['id'], full_page=False)
     expect(approve).to_be_enabled()
@@ -127,6 +130,7 @@ def check_and_approve_in_panel(page, h, workspace, proposal, title):
     job = h.get('approver', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]
     assert job['kind'] == 'feasibility'
     assert job['checked_rules'][0]['policy_id'] == proposal['id']
+    assert job['id'] == queued.value.json()['job']['id']
     assert process_one(h.app.state.engine)
     result = h.get('approver', '/api/jobs/' + job['id'])['job']['result']
     assert result['comparison_complete']

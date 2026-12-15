@@ -281,7 +281,7 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
         }
         await load();
       }catch(error){
-        if(!sessionChanged(error)&&generation===sessionKey())status.replaceChildren((error as Error).message,button('Retry',loadWorkspaces,'secondary small'));
+        if(!sessionChanged(error)&&generation===sessionKey())status.replaceChildren((error as Error).message,button('Retry rota list',loadWorkspaces,'secondary small'));
       }
     };
     // The approval response distinguishes copies replaced now from safety retirements still waiting.

@@ -61,7 +61,7 @@ import {staffImportSection} from './staff_import.js';
 import {keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,type UndoEdit,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingPanel} from './branding_settings.js';
-import {bulkSelection,setBulkContext,registry,editRoles,type BulkAction,type SelectionValue} from './bulk.js';
+import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
 import {relatedPage,refreshRelated} from './bulk_children.js';
 import {setRuleNumber} from './bulk_rule.js';
 import {bulkEditorPage,setSheetContext,sheetStagedCount} from './sheet.js';
@@ -7528,12 +7528,14 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
       'ghost small',{'aria-label':`${verb} ${named(r[key])}`}):'';
     // DL-071: Extend is folded into Change dates (a later or empty last day), one path for a clinic's dates.
     // SW3-D-06: a rank, clinic or programme that has not started yet (added by mistake) is withdrawn, keeping its history (maintenance).
-    const withdrawn:Record<string,string>={memberships:'membership.withdraw',eligibilities:'eligibility.withdraw',programme_memberships:'programme_membership.withdraw'};
-    const withdrawable=(r:Row)=>can&&kind in withdrawn&&stateOf(r)==='Upcoming'&&(kind!=='programme_memberships'||programmeMembershipWritable(r));
-    const withdraw=(r:Row)=>coverConfirmation(`Withdraw ${named(r[key])}?`,
-      kind==='memberships'?'The rank will no longer apply. Published duties stay in place.':"It won't apply. Published rotas keep it.",'Withdraw',
-      reason=>({kind:withdrawn[kind],payload:{reason},target_id:r.id,expected_revision:r.revision}),
-      async()=>{notify(`${named(r[key])} withdrawn.`,'success');await refresh();});
+    const withdrawAction=collectionAction(kind,'withdraw');
+    const withdrawable=(r:Row)=>can&&!!withdrawAction&&stateOf(r)==='Upcoming'&&(kind!=='programme_memberships'||programmeMembershipWritable(r));
+    const withdraw=(r:Row)=>{const action=withdrawAction!,confirm=commandConfirmation(action);
+      return coverConfirmation(`Withdraw ${named(r[key])}?`,
+        kind==='memberships'?'The rank will no longer apply. Published duties stay in place.':"It won't apply. Published rotas keep it.",
+        action.label||'Withdraw',
+        reason=>({kind:action.kind,payload:{reason},target_id:r.id,expected_revision:r.revision}),
+        async result=>{impactNotice(`${named(r[key])} withdrawn.`,result);await refresh();},confirm);};
     // A skill can be limited to one clinic; the clinic is part of what it says.
     const scope=(r:Row)=>kind==='grants'?(r.service_id?labelOf(source.services?.find(s=>s.id===r.service_id)):'All clinics'):'';
     // Change dates (M1): the start and last day, by the same command and roles the Bulk editor uses (its update_dates).

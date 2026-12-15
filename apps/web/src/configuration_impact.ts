@@ -1,6 +1,6 @@
-import {probeValidity,el,button,iconButton,popover,note,notify,table,plural,formatDate,formatTime,departmentTimeZone,area,formDialog} from './dom.js';
+import {probeValidity,el,button,iconButton,popover,note,notify,table,plural,formatDate,formatTime,departmentTimeZone,area,formDialog,armed} from './dom.js';
 import {ApiError,request,command} from './api.js';
-import type {Command,CatalogueConflictDetails,TimelineConflict} from './generated.js';
+import {REASON_LIMITS,type Command,type CatalogueConflictDetails,type TimelineConflict} from './generated.js';
 import {routeHash} from './routes.js';
 import {busyAs} from './loading.js';
 import {CHECK_AGAIN} from './rule_check_api.js';
@@ -43,14 +43,20 @@ export function notifyPublishedImpact(message:string,result?:Impacts,kind:'grant
   notify(text,tone,undefined,undefined,next,{undoOnWarning:true});
 }
 
-export function coverConfirmation(title:string,description:string,label:string,read:(reason:string)=>Command,onSaved:(result:Row)=>void|Promise<void>){
-  return formDialog(title,description,form=>{
-    const reason=area('Reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
+export function coverConfirmation(title:string,description:string,label:string,read:(reason:string)=>Command,onSaved:(result:Row&Impacts)=>void|Promise<void>,
+  options:{requireReason?:boolean;armed?:boolean;verb?:string}={}){
+  const requireReason=options.requireReason!==false;
+  const d=formDialog(title,description,form=>{
+    const reason=area('Reason','');reason.input.maxLength=REASON_LIMITS.max;
+    if(requireReason){reason.input.required=true;reason.input.minLength=REASON_LIMITS.min;}
+    else reason.input.placeholder='Optional note, recorded in the history';
     form.append(reason.wrap);
-    let result:Row|undefined;
+    let result:(Row&Impacts)|undefined;
     const save=configurationImpact(form,()=>read(reason.input.value.trim()),{cover:true,onSaved:reply=>{result=reply;}});
     return async()=>{await save();if(result)await onSaved(result);};
   },label);
+  if(options.armed){const submit=d.dialog.querySelector<HTMLButtonElement>('button[type=submit]');if(submit)armed(submit,`Confirm ${(options.verb||label).toLowerCase()}?`);}
+  return d;
 }
 
 /** Findings counted once per cause: the same code AND explanation (one code can carry different explanations, e.g.

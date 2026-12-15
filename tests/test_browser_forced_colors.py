@@ -12,6 +12,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser_rule_catalogue import flag
 
 pytestmark = pytest.mark.browser
 
@@ -55,7 +56,8 @@ def _contrast_ratio(fg: str, bg: str) -> float:
 
 
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
-def test_forced_colors_switches_and_primary_buttons(browser, live_server, scheme):
+def test_forced_colors_switches_and_primary_buttons(browser, live_server, h, scheme):
+    flag(h, legacy=False)
     context, page = sign_in(browser, live_server, 'admin', color_scheme=scheme)
     try:
         page.emulate_media(forced_colors='active', color_scheme=scheme)
@@ -210,6 +212,9 @@ def test_forced_colors_switches_and_primary_buttons(browser, live_server, scheme
         primary_btn = page.locator('#fc-controls-probe .button.primary').first
         primary_btn.scroll_into_view_if_needed()
         primary_btn.hover()
+        expect(primary_btn).to_have_css('background-color', palette['buttonFace'])
+        expect(primary_btn).to_have_css('color', palette['buttonText'])
+        expect(primary_btn).to_have_css('border-top-color', palette['highlight'])
         hovered = primary_btn.evaluate("""el => {
           const st = getComputedStyle(el);
           return {bg: st.backgroundColor, color: st.color, borderColor: st.borderTopColor};

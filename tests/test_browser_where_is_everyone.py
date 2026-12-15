@@ -601,7 +601,7 @@ def test_phone_people_timeline_keeps_shared_prefix_names_distinguishable(browser
         expect(board).to_be_visible()
         for pid, name in prefixed:
             expect(row(board, pid).locator(".tl-nm b")).to_have_text(name)
-        metrics = board.evaluate("""(ids) => {
+        metrics = board.evaluate("""(_, ids) => {
           const rows = ids.map(id => document.querySelector(`.tl-row[data-row="${id}"]`));
           const allHeights = [...new Set([...document.querySelectorAll('.tl-row')].map(n => Math.round(n.getBoundingClientRect().height)))];
           return {

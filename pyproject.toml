@@ -32,6 +32,8 @@ include = ["apps*", "packages*"]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
 markers = [
+  "unit: pure in-memory unit tests (no database, HTTP server, browser, or sleep)",
+  "integration: tests exercising database, API, worker, or local-service boundaries",
   "cpu_budget: isolated CPU-time or wall-clock budgets; quiet cpu-budget lane only, never retry; core checks stay unmarked",
   "wall_benchmark: elapsed-time and external-process benchmarks, reported nightly without gating qualification",
   "postgres: requires a disposable PostgreSQL database via TEST_POSTGRES_URL",

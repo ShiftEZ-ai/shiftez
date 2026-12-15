@@ -353,5 +353,8 @@
   "tests/test_overtime_offered_contracts.py::test_catalogue_suggests_new_overtime_lines_without_changing_ordinary_defaults[case-eghcjfmgadijoencnddlejghkckaoelngeeaphbjkamnfihfcdhjpigobgoopnpf]",
   "tests/test_overtime_offered_contracts.py::test_catalogue_suggests_new_overtime_lines_without_changing_ordinary_defaults[case-okcpcjfhhcepflfapgkniplcgpbmlnkgnimipdmondfdlkjahcnckakjjjkkfink]",
   "tests/test_rota_summary.py::test_list_fingerprints_hold_shared_rows_across_workspaces",
-  "tests/test_route_json.py::test_socket_route_fetches_stay_in_the_shared_forwarding_helper"
+  "tests/test_route_json.py::test_socket_route_fetches_stay_in_the_shared_forwarding_helper",
+  "tests/test_command_write_scale.py::test_department_command_write_headroom[case-ecphipfephjeginnifcejpdipbhonckgidpjcjimgcgbjllnfjacaghcapmaejgf]",
+  "tests/test_command_write_scale.py::test_department_command_write_headroom[case-ijcejbcbbdcggaalhhpaegecbipodipaebifhoglimlfcfdffipadpogpibmoeal]",
+  "tests/test_command_write_scale.py::test_department_command_write_headroom[case-lmhpjcbciombmelmaahgbdodenhhcpdjnoeidkfmdigfijahaicnadpgicnbcaaf]"
 ]

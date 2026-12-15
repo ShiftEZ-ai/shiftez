@@ -2182,11 +2182,12 @@ function restoreLiftedCount(held:LiftedCount|null){
   if(held.status&&held.status.parentElement!==held.toolbar)held.toolbar.append(held.status);
   if(held.extra&&held.extra.parentElement!==held.toolbar)held.toolbar.append(held.extra);
 }
+const NO_FOOTER_LIFT='[hidden],.dialog,.dock-panel,[data-no-footer-lift]';
 /** Called by the shell when a page is shown (and by tabs() when an inner tab exposes a different collection). */
 export function liftFooterStatus(content:HTMLElement){
   const slot=document.querySelector<HTMLElement>('.app-footer .page-status');if(!slot)return;
   const prev=liftedSlot.get(slot);
-  const foundOwn=content.querySelector<HTMLElement>('.footer-status');
+  const foundOwn=[...content.querySelectorAll<HTMLElement>('.footer-status')].find(n=>typeof n.closest!=='function'||!n.closest(NO_FOOTER_LIFT))||null;
   // Reuse an already-lifted .footer-status only when its anchor still sits inside this content (inner tab switches),
   // never across route changes or replaced page trees.
   const hasAnchor=!!(prev?.own&&prev.anchor&&typeof content.contains==='function'&&content.contains(prev.anchor));
@@ -2196,7 +2197,7 @@ export function liftFooterStatus(content:HTMLElement){
     anchor=document.createComment('footer-status');
     foundOwn.before(anchor);
   }
-  const lists=[...content.querySelectorAll<HTMLElement>('.dt')].filter(n=>typeof n.closest!=='function'||!n.closest('[hidden],.dialog,.dock-panel'));
+  const lists=[...content.querySelectorAll<HTMLElement>('.dt')].filter(n=>typeof n.closest!=='function'||!n.closest(NO_FOOTER_LIFT));
   // A page's one visible list says its count in the footer only (E13), first, before the page's own status.
   const targetList=lists.length===1?lists[0]:null;
   if(prev?.count&&prev.count.list!==targetList)restoreLiftedCount(prev.count);

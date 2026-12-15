@@ -6429,9 +6429,9 @@ async function departmentSettingsPage(target:HTMLElement,mySerial:number){
   // SW3-D-12: a field's plain explanation stays its accessible description (F12) and shows behind ⓘ beside its label,
   // not as a sentence under every field. What warns (the routes could not be read) stays on screen.
   let abouts=0;
-  const about=(wrap:HTMLElement,control:HTMLElement|null,text:string,shown=false)=>{const id=`dept-help-${++abouts}`;
+  const about=(wrap:HTMLElement,control:HTMLElement|null,text:string,shown=false,helpLabel='')=>{const id=`dept-help-${++abouts}`;
     wrap.append(el('small',{class:shown?'hint':'sr-only',id},text));
-    if(!shown){const label=wrap.querySelector(':scope>label,:scope>legend,:scope>.field-label,:scope>.pick-label');attachHelp(label,helpButton('About '+(label?.textContent||'this setting'),text,'field-help'));}
+    if(!shown){const label=wrap.querySelector(':scope>label,:scope>legend,:scope>.field-label,:scope>.pick-label');attachHelp(label,helpButton(helpLabel||'About '+(label?.textContent||'this setting'),text,'field-help'));}
     control?.setAttribute('aria-describedby',[control.getAttribute('aria-describedby'),id].filter(Boolean).join(' '));};
   await ensureCatalogues();  // opening hours, for the working-days choice
   // /api/access only feeds the Sign-in sessions panel: unread, that panel says so with Retry and the form still opens (C-22).
@@ -6463,8 +6463,7 @@ async function departmentSettingsPage(target:HTMLElement,mySerial:number){
   const ianaZones=((Intl as unknown as {supportedValuesOf?:(k:string)=>string[]}).supportedValuesOf?.('timeZone'))||[];
   const timezone=select('Scheduling timezone',[...new Set([org.timezone,...ianaZones,'UTC'])].map(z=>({value:z,label:z.replaceAll('_',' '),group:z.includes('/')?z.split('/')[0]:'Other',keywords:z})),org.timezone);
   const weekStart=select('First day of week',weekdayOptions(),String(org.week_start));  // the same day order as every other day list
-  const sharePeople=check('Allow searches across departments',org.share_people_between_departments===true);
-  about(sharePeople.wrap,sharePeople.input,'Enter at least two characters of a name to find people from other departments in session and invitation pickers. Linking a shared profile to a sign-in gives the inviting department access to that person’s record.');
+  const sharePeople=check('Allow searches across departments',org.share_people_between_departments===true,'Enter at least two characters of a name to find people from other departments in session and invitation pickers. Linking a shared profile to a sign-in gives the inviting department access to that person’s record.');
   // The weekend calendars shade (picker, Schedule, planner); rules keep their own weekend for counting.
   const weekend=multi('Weekend days',weekdayOptions(),((dept as Row).weekend_days||[4,5]).map(String),'No weekend');
   // What planners see about someone's leave on issues, the Why tab and auto-schedule (the server sends only this much).
@@ -6476,7 +6475,7 @@ async function departmentSettingsPage(target:HTMLElement,mySerial:number){
   const calendarChoices=choices(rows('operating_calendars').filter(r=>r.active!==false||r.id===calendarNow));
   const workCalendar=select('Working days for prorated targets',calendarChoices,calendarNow,false,'Department weekend days');
   // F-C4: a plain explanation, so contextual help beside the label (as Recurring sessions' dates), not a paragraph.
-  attachHelp(workCalendar.wrap.querySelector('label'),helpButton('How prorating works','When only part of a rule period is in a rota (a start date, a rotation), its minimum or target is prorated by the working days of these opening hours, holidays included. Days a person is away (leave or absence) are not working days for them.','field-help'));
+  about(workCalendar.wrap,workCalendar.input,'When only part of a rule period is in a rota (a start date, a rotation), its minimum or target is prorated by the working days of these opening hours, holidays included. Days a person is away (leave or absence) are not working days for them.',false,'How prorating works');
   // Swaps: who approves them and which steps run by themselves (a dedicated route is set up under Review routes).
   // The saved choice is always an option (also when it is no longer active or the routes could not be read) and is sent
   // only when changed, so saving an unrelated setting neither resets swaps to the rota review route nor fails on a retired one.

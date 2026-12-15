@@ -1,6 +1,6 @@
 import {brand} from './brand.js';
 import {skeleton,swap} from './loading.js';
-import {needRow,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,needText,needCount,CAPABILITY,departmentToday} from './dom.js';
+import {needRow,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,needText,needCount,CAPABILITY,departmentToday,phoneQuery} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
@@ -90,7 +90,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
 
   // One primary action: a coordinator starts a rota; anyone who asks for time off starts a request.
   const primary=!phone&&can(CAPABILITY.COORDINATOR)?withIcon(button('New rota',()=>workspaceForm(ctx),'primary'),'plus')
-    :canCreateRequest(ctx)&&hooks.allowed('requests')?(phone
+    :canCreateRequest(ctx)&&hooks.allowed('requests')?(phone||phoneQuery.matches
       // A phone: one icon in the title row, in reading order before the bell, instead of a row of its own.
       ?iconButton('New request','plus',()=>ctx.navigate('requests?new=1'),{class:'primary phone-primary'})
       :withIcon(button('New request',()=>ctx.navigate('requests?new=1'),'primary'),'plus')):null;
@@ -853,7 +853,7 @@ function awayToday(ctx:Context,today:string){
     const last=(e:Row)=>toLocal(new Date(Date.parse(e.end)-1).toISOString(),zone).slice(0,10);
     const LIMIT=8,key=legend('Key');
     return [el('ul',{class:'home-away-list'},...away.slice(0,LIMIT).map(e=>{const k=kind(e),until=last(e),dot=()=>el('span',{class:`home-dot duty-${hue(e,k)}`,'aria-hidden':'true'});
-      return el('li',{},key.mark(dot(),'k:'+k,dot(),k),el('span',{class:'truncate'},personRef(e.person_id,names.get(e.person_id),ctx.navigate,{missing:'Someone'})),
+      return el('li',{},key.mark(dot(),'k:'+k,dot(),k),personRef(e.person_id,names.get(e.person_id),ctx.navigate,{class:'truncate',missing:'Someone'}),
         el('small',{class:'muted'},`${k} · ${until<=today?'today':'to '+leaveDates({type:'',starts_on:until,ends_on:until})}`));}),
       away.length>LIMIT?el('li',{},link(`and ${plural(away.length-LIMIT,'more person','more people')}`,()=>ctx.navigate(`schedule/people/${today}?leave=1`))):null),key.root];
   });

@@ -1061,7 +1061,7 @@ def check_plan_and_notes_batch_reads_at_department_scale(r):
         db.flush()
         db.add_all([m.TraineeNote(department_id=h.seed["department_id"], person_id=people[0], author_id=author.id, body="Synthetic note") for author in authors])
         before = db.get(m.Organisation, h.seed["organisation_id"]).input_revision
-    h.client("programme_lead")
+    h.get("programme_lead", "/api/me")  # Refresh the template-restored session activity mark before counting plan() reads.
     selects = []
     def count_select(connection, cursor, statement, parameters, context, executemany):
         if statement.lstrip().upper().startswith("SELECT"):

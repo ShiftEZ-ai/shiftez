@@ -118,6 +118,8 @@ export interface TableSpec<T>{
   panelNumber?:(row:T)=>number;
   /** false: another toolbar owns search, filters and views (the planner), so none are drawn or applied here. */
   toolbar?:false;
+  /** Wrap the table's body and pager in a `.panel` card below the outside collection toolbar (optional header node inside `.panel`). */
+  panel?:Child|true;
   /** Called with each drawn row (table row or card), e.g. to tag it for the planner's rule highlight. */
   decorate?:(row:T,node:HTMLElement)=>void;
   /** Extra controls in the toolbar (page-specific inputs such as a date): page scope first. */
@@ -1144,7 +1146,7 @@ export const restoreTableScroll=(scope:HTMLElement)=>tableScroll(scope,true);
 /** A main collection's table fills the page down to the status footer (app.css reads --dt-top: where its viewport
  *  starts in the page's own scroll). Few rows keep their natural height. Set after mounting, on draw and on resize. */
 function fitHeight(root:HTMLElement){
-  const s=root.querySelector<HTMLElement>(':scope>.dt-body>.table-scroll');if(!s?.isConnected)return;
+  const s=root.querySelector<HTMLElement>(':scope>.dt-body>.table-scroll, :scope>.panel>.dt-body>.table-scroll');if(!s?.isConnected)return;
   const host=s.closest<HTMLElement>('.page-contained');
   root.style.setProperty('--dt-top',`${Math.round(s.getBoundingClientRect().top+(host?host.scrollTop-host.getBoundingClientRect().top:scrollY))}px`);
 }
@@ -1395,7 +1397,10 @@ export function dataTable<T>(spec:TableSpec<T>){
   if(own)root.append(toolbar);
   // Rows of an earlier bulk change kept to resolve: "Resolve N" on the list they belong to.
   const kept=spec.collection&&universal()?stagedNotice({collection:spec.collection,noun:spec.noun,table:spec.id,onDone:async()=>{await spec.afterChange?.();}}):null;
-  root.append(unresolvedNote,...(kept?[kept]:[]),...(bulk?.banner?[bulk.banner]:[]),body,pager);if(bulk)root.append(bulk.bar);bulk?.keys?.(body);
+  const content=[unresolvedNote,...(kept?[kept]:[]),...(bulk?.banner?[bulk.banner]:[]),body,pager];
+  if(spec.panel)root.append(el('section',{class:'panel'},...(spec.panel===true?[]:[spec.panel]),...content));
+  else root.append(...content);
+  if(bulk)root.append(bulk.bar);bulk?.keys?.(body);
   const values=(c:Column<T>)=>{const m=new Map<string,number>();for(const x of c.options||[])m.set(x,0);for(const r of base())for(const x of list(c.facet!(r)))m.set(x,(m.get(x)||0)+1);return [...m.entries()].sort((a,b)=>collator.compare(a[0],b[0]));};
   // The rows the current draw matches, kept until the next draw: ticking a row (bulk "matching") or reading the order
   // again never filters and sorts the whole list anew (AD-2). A draw or new rows start afresh.

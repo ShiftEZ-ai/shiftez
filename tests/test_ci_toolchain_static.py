@@ -331,7 +331,7 @@ def test_required_static_installs_and_has_no_dependency_on_proof_workflow():
     assert checkout["with"]["fetch-depth"] == "2"
     assert static["needs"] == ["checks", "fast-static"]
     assert static["runs-on"] == "ubuntu-24.04"
-    assert static["timeout-minutes"] == "${{ inputs.browser_sweep && 5 || 10 }}"
+    assert static["timeout-minutes"] == "${{ inputs.browser_sweep && 5 || 6 }}"
     assert "fast-static" in jobs["ci-gate"]["needs"]
     assert "static" in jobs["ci-gate"]["needs"]
     assert re.fullmatch(r"ghcr\.io/shiftez-ai/shiftez-clinical-public@sha256:[0-9a-f]{64}",

@@ -34,7 +34,7 @@ import {menu,opens,refocusItem} from './dom.js';  // the shared menu (UX › con
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {moreWords,overflowMore,selfApprovedBadge} from './dom.js';  // the one "+N" and its words (UX › controls S9); the one Self-approved mark
-import {routeHash,writeAddress} from './routes.js';
+import {routeHash,ruleNotice,writeAddress} from './routes.js';
 import {STAFFING_COMBINATION_KIND} from './generated.js';
 import {staffingCombinationChanges,staffingCombinationEditor} from './staffing_combinations.js';
 
@@ -598,7 +598,7 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
     if(workspace){
       const kept=capturedCatalogue(ctx,version,workspace);
       if(!kept.done){
-        target.replaceChildren(sectionHead('Rules',''),skeleton('lines','Loading rules…'));
+        target.replaceChildren(sectionHead('Rules',''),skeleton('rules','Loading rules…'));
         o.frame?.();
       }
       try{
@@ -966,7 +966,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
         // Duty types still set their own lead: the first version must be their conversion (offered, never guessed).
         if(err instanceof ApiError&&err.code==='LEAD_CONVERSION_REQUIRED')notify(err.message,'warning',{label:'Convert duty type leads',run:()=>convertLeads(e,names,refresh)});
         throw err;});rememberProposed(String(record.id),e,draft);discardDraft(e.id);o.setLeave?.(null);
-      notify('Proposed; it applies once another authorised person approves it.');await refresh();},'Propose',intro);
+      notify(`Proposed; ${e.name} applies once another authorised person approves it.`);await refresh();},'Propose',intro);
   }
 }
 /** The server's equivalent conversion of duty types' own lead settings (POST …/team_leads/check with a date). */
@@ -999,7 +999,7 @@ function convertLeads(e:Entry,names:Namer,refresh:()=>Promise<void>){
       on:true,settings:{},lines:plan.lines,legacy_lead_conversion:plan.legacy_lead_conversion,reason});}
     catch(err){if(err instanceof ApiError&&['STALE_LEAD_CONVERSION','LEAD_CONVERSION_CHANGED'].includes(err.code)){await load();
       throw new Error('Duty type leadership changed. Review the updated lines, then propose again.');}throw err;}
-    notify('Proposed; it applies once another authorised person approves it.');await refresh();},'Propose',el('div',{class:'span-2'},on.wrap,shown));
+    notify(`Proposed; ${e.name} applies once another authorised person approves it.`);await refresh();},'Propose',el('div',{class:'span-2'},on.wrap,shown));
   void load();
 }
 /** Group-by values of a line (the rule page's hidden properties). */
@@ -1297,11 +1297,15 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           if(!valid_())return;
           const body=lineProposal(draft,withW().map(clone));
           const done=busy(b);
+          let proposedId='';
           try{const [now]=await checkBeforeProposing([{e,body:{...body,day:s.day}}],()=>proposeLine(b,reason))||[];if(!now)return;
             if(now.duplicates.length||now.issues.length){notify([...now.duplicates.map(x=>checkWords(e,()=>body.lines,names).same(x)+'.'),...now.issues.map(x=>String(x.message))].join(' '),'error');return;}
-            await propose(e,body,reason);}
+            proposedId=String((await propose(e,body,reason)).id||'');}
           finally{await done();}
-          pendingLines.delete(e.id);d.close();notify('Proposed. It applies once another person approves it.');s.relax!.done();
+          pendingLines.delete(e.id);d.close();
+          notify(`Proposed change to ${e.name}. It applies once another person approves it.`,'success',undefined,undefined,
+            proposedId?{label:'Open proposal',run:()=>o.navigate(ruleNotice(proposedId,()=>e,e.name).hash)}:undefined);
+          s.relax!.done();
         }
         d.body.append(el('div',{class:'rc-lp-kind'},el('span',{class:'rp all'},s.family),info),
           saysBox,...(why?[section(rota?'Justification':'Reason',why.wrap)]:[]),

@@ -263,7 +263,7 @@ def test_ending_a_permission_shows_ended_at_once(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'admin', DESKTOP, route='access/routes')
     try:
         row = page.get_by_role('row').filter(has_text='Cover in January')
-        expect(row).to_contain_text('Starts later')
+        expect(row.locator('xpath=preceding-sibling::tr[contains(@class,"dt-group")][1]').locator('.dt-group-toggle')).to_have_attribute('data-group', 'Starts later')
         page.route('**/api/self-approval', lambda route: None)  # the list read after the change stays unanswered
         page.get_by_role('button', name='More actions for Fictional both', exact=True).first.click()
         page.get_by_role('menuitem', name='End permission', exact=True).click()

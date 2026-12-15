@@ -6593,7 +6593,8 @@ async function departmentSettingsPage(target:HTMLElement,mySerial:number){
   let sessions=accessUnread?unreadSessions():sessionsPanel(dept,access.sessions,independentSaved),rules=ruleCataloguePanel(independentSaved),branding=brandingInit;whereabouts=whereaboutsPanel(independentSaved);
   undoInPlace(async done=>{if(!form.isConnected||done.some(d=>!['department.sessions','department.display','department.display.restore','branding.undo'].includes(d.kind)))return false;
     for(const d of done){if(d.kind==='branding.undo'){const next=await brandingPanel();if(alive(branding)){branding.replaceWith(next);branding=next;}}else await independentSaved(d.result);}return true;});
-  target.append(sectionHead(kindLabel('department'),''),conflict,el('section',{class:'panel'},form),branding,sessions,rules,whereabouts,saveBar(save,discardSettings));
+  // Keep the department form's save bar inside its own panel so no neighbouring card's Save sits closer to General fields.
+  target.append(sectionHead(kindLabel('department'),''),conflict,el('section',{class:'panel'},form,saveBar(save,discardSettings)),branding,sessions,rules,whereabouts);
 
 }
 /** The Rules page as the rule catalogue (off until it is proven on this department's rules): saved on its own. */
@@ -6619,10 +6620,12 @@ function whereaboutsPanel(saved:(result:Row)=>Promise<void>){
     confirmAction('Save Where is everyone',`Each month or week names the areas with at least ${want.area_share}% of its duties, at most ${want.max_areas}.`,async reason=>{
       // Unsaved department settings on the same page are asked about before the page is read again.
       try{const result=await command('department.display',{whereabouts:want,reason},base.id,base.revision);notify('Where is everyone settings saved.');await saved(result);}
-      catch(e){if(!stale.refused(e))throw e;}},'Save');},'secondary small');
-  const panel=el('section',{class:'panel'},el('h3',{},'Where is everyone'),conflict,el('div',{class:'vs-fields'},share.wrap,most.wrap),el('div',{class:'actions'},save));
-  const markDirty=()=>{panel.dataset.dirty=String(Number(share.input.value)!==now.area_share||Number(most.input.value)!==now.max_areas);};
-  share.input.addEventListener('input',markDirty);most.input.addEventListener('input',markDirty);
+      catch(e){if(!stale.refused(e))throw e;}},'Save');},'secondary small',{disabled:true,why:TERMS.nothingChanged});
+  const actions=el('div',{class:'actions',hidden:true},save);
+  const panel=el('section',{class:'panel'},el('h3',{},'Where is everyone'),conflict,el('div',{class:'vs-fields'},share.wrap,most.wrap),actions);
+  const markDirty=()=>{const dirty=share.input.value.trim()===''||most.input.value.trim()===''||Number(share.input.value)!==now.area_share||Number(most.input.value)!==now.max_areas;
+    panel.dataset.dirty=String(dirty);save.disabled=!dirty;actions.hidden=!dirty;};
+  for(const type of ['input','change']){share.input.addEventListener(type,markDirty);most.input.addEventListener(type,markDirty);}
   const stale=watchChangedWhileEditing({slot:conflict,what:'Where is everyone settings',scopes:['settings'],
     reload:()=>{if(!leaving(()=>void refresh(),'the latest settings'))return false;return refresh();},
     check:async()=>{const latest=await background<Me>('/api/me');if(latest.department.revision===base.revision)return false;

@@ -256,7 +256,7 @@ class ImporterV34Tests(unittest.TestCase):
         workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
         jobs = yaml.load((workflows / 'ci.yml').read_text(), Loader=yaml.BaseLoader)['jobs']
         self.assertNotIn('browser-bundle', jobs)
-        full = {'checks', 'static', 'unit', 'browser', 'ci-gate'}
+        full = {'checks', 'fast-static', 'static', 'unit', 'browser', 'ci-gate'}
         without_browser = full - {'browser'}
         cases = (
             ('pull request', 'pull_request', 'refs/pull/1/merge', {}, full),
@@ -267,7 +267,7 @@ class ImporterV34Tests(unittest.TestCase):
             ('no affected units', 'pull_request', 'refs/pull/1/merge', {}, full - {'unit'}),
             ('release branch push', 'push', 'refs/heads/release/v1.2.3', {}, full),
             ('release branch push reuse', 'push', 'refs/heads/release/v1.2.3', {},
-             {'checks', 'static', 'ci-gate'}),
+             {'checks', 'fast-static', 'static', 'ci-gate'}),
             ('failed browser', 'workflow_dispatch', 'refs/heads/dev', {'browser': 'failure'}, full),
             ('skipped browser', 'workflow_dispatch', 'refs/heads/dev',
              {'browser': 'skipped'}, full - {'browser'}),
@@ -278,8 +278,10 @@ class ImporterV34Tests(unittest.TestCase):
             ('scheduled sweep', 'schedule', 'refs/heads/dev', {}, full - {'unit'}),
             ('sweep rerun', 'schedule', 'refs/heads/dev', {}, {'ci-gate'}),
             ('failed checks', 'pull_request', 'refs/pull/1/merge',
-             {'checks': 'failure'}, {'checks', 'ci-gate'}),
-            ('qualified affected unit', 'pull_request', 'refs/pull/1/merge', {}, {'checks', 'ci-gate'}),
+             {'checks': 'failure'}, {'checks', 'fast-static', 'ci-gate'}),
+            ('failed fast-static', 'pull_request', 'refs/pull/1/merge',
+             {'fast-static': 'failure'}, {'checks', 'fast-static', 'ci-gate'}),
+            ('qualified affected unit', 'pull_request', 'refs/pull/1/merge', {}, {'checks', 'fast-static', 'ci-gate'}),
         )
         for default, (label, event, ref, overrides, expected) in (
                 (default, case) for default in ('dev', 'main') for case in cases):
@@ -319,6 +321,7 @@ class ImporterV34Tests(unittest.TestCase):
                         "always()": True,
                         "cancelled()": False,
                         "needs.checks.result == 'success'": results.get('checks') == 'success',
+                        "needs.fast-static.result == 'success'": results.get('fast-static') == 'success',
                         "needs.browser.result == 'success'": results.get('browser') == 'success',
                         "needs.checks.outputs.quota_scope == ''": label != 'qualified affected unit',
                         "needs.checks.outputs.release_reuse_run == ''": label != 'release branch push reuse',
@@ -400,7 +403,7 @@ class ImporterV34Tests(unittest.TestCase):
         gate = jobs['ci-gate']
         self.assertEqual(gate['name'], 'ci-gate')
         self.assertEqual(gate['if'], 'always()')
-        producers = ('checks', 'static', 'unit', 'browser')
+        producers = ('checks', 'fast-static', 'static', 'unit', 'browser')
         self.assertCountEqual(gate['needs'], ('pr-unit', *producers))
         step = next(step for step in gate['steps'] if step.get('id') == 'producers')
         self.assertNotIn('if', step)
@@ -457,7 +460,7 @@ class ImporterV34Tests(unittest.TestCase):
         })
         success = dict.fromkeys(producers, 'success')
         skipped = dict.fromkeys(producers, 'skipped')
-        affected_results = dict(skipped, checks='success')
+        affected_results = dict(skipped, checks='success', **{'fast-static': 'success'})
         scope = 'quota-unit-expectation'
         pr_base = 'a' * 40
         cases = (
@@ -467,6 +470,7 @@ class ImporterV34Tests(unittest.TestCase):
             ('schedule', success, True),
             ('schedule', skipped, False),
             ('push', skipped, False),
+            ('pull_request', dict(success, **{'fast-static': 'failure'}), False),
             ('pull_request', dict(success, unit='failure'), False),
             ('workflow_dispatch', dict(success, browser='cancelled'), False),
             ('push', dict(success, static='skipped'), False),
@@ -480,6 +484,7 @@ class ImporterV34Tests(unittest.TestCase):
             ('push', affected_results, False, scope, False),
             ('schedule', affected_results, False, scope, False),
             ('pull_request', dict(affected_results, checks='failure'), False, scope, False),
+            ('pull_request', dict(affected_results, **{'fast-static': 'failure'}), False, scope, False),
             ('pull_request', dict(affected_results, unit='cancelled'), False, scope, False),
         )
         all_cases = list(cases)
@@ -532,6 +537,7 @@ class ImporterV34Tests(unittest.TestCase):
         step = next(s for s in gate['steps'] if s.get('id') == 'producers')
         valid = {
             'checks': {'result': 'success', 'outputs': {'pr_unit_only': 'true', 'unit_count': '1', 'browser_count': '0'}},
+            'fast-static': {'result': 'success'},
             'static': {'result': 'success'},
             'unit': {'result': 'skipped'},
             'pr-unit': {'result': 'success'},
@@ -555,6 +561,7 @@ class ImporterV34Tests(unittest.TestCase):
             ('pull_request', 'main', {'pr-unit': {'result': 'cancelled'}}, False),
             ('pull_request', 'main', {'browser': {'result': 'failure'}}, False),
             ('pull_request', 'main', {'unit': {'result': 'success'}}, False),
+            ('pull_request', 'main', {'fast-static': {'result': 'failure'}}, False),
             ('pull_request', 'main', {'static': {'result': 'skipped'}}, False),
         )
         for event, target, override, passes in cases:
@@ -589,6 +596,7 @@ class ImporterV34Tests(unittest.TestCase):
         plan = {'browser_sweep': 'true', 'pr_unit_only': 'false', 'unit_count': '0', 'browser_count': '36'}
         valid = {
             'checks': {'result': 'success', 'outputs': plan},
+            'fast-static': {'result': 'success'},
             'static': {'result': 'success'},
             'unit': {'result': 'skipped'},
             'pr-unit': {'result': 'skipped'},
@@ -620,6 +628,7 @@ class ImporterV34Tests(unittest.TestCase):
             ('true', 'schedule', 'refs/heads/main', {'unit': {'result': 'success'}}, 'Every selected CI producer must succeed'),
             ('true', 'schedule', 'refs/heads/main', {'browser': {'result': 'skipped'}}, 'Every selected CI producer must succeed'),
             ('true', 'schedule', 'refs/heads/main', {'browser': {'result': 'failure'}}, 'Every selected CI producer must succeed'),
+            ('true', 'schedule', 'refs/heads/main', {'fast-static': {'result': 'skipped'}}, 'Every selected CI producer must succeed'),
             ('true', 'schedule', 'refs/heads/main', {'static': {'result': 'skipped'}}, 'Every selected CI producer must succeed'),
             ('true', 'schedule', 'refs/heads/main', {'pr-unit': {'result': 'success'}}, 'Single-unit producer ran outside'),
         )
@@ -676,7 +685,7 @@ class ImporterV34Tests(unittest.TestCase):
         )
         workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
         expected_jobs = {
-            'ci.yml': {'checks', 'static', 'ci-gate'},
+            'ci.yml': {'checks', 'fast-static', 'static', 'ci-gate'},
             'ci-tests.yml': {'tests'},
             'working-policy.yml': {'policy'},
         }
@@ -771,10 +780,10 @@ class ImporterV34Tests(unittest.TestCase):
                 self.assertLessEqual(event.get('cancelled_runs', 0), event['runs'])
             p95_seconds = max(event['p95_seconds'] for event in events.values())
             self.assertAlmostEqual(record['p95_minutes'], p95_seconds / 60, places=6)
-            return math.ceil(p95_seconds * 1.25 / 60), max(event['max_seconds'] for event in events.values())
+            return max(3, math.ceil(p95_seconds * 1.5 / 60)), max(event['max_seconds'] for event in events.values())
 
         for name in ('ci.yml', 'ci-tests.yml', 'working-policy.yml', 'dependency-graph.yml', 'conflict-cancel.yml',
-                     'main-browser-sweep.yml'):
+                     'main-guard.yml', 'push-privacy.yml', 'main-browser-sweep.yml'):
             doc=yaml.load((root/name).read_text(),Loader=yaml.BaseLoader)
             jobs = doc['jobs']
             if name == 'working-policy.yml':
@@ -796,6 +805,7 @@ class ImporterV34Tests(unittest.TestCase):
                 self.assertEqual(doc['on']['pull_request']['types'],
                                  ['opened', 'synchronize', 'reopened', 'edited'])
                 self.assertNotIn('needs', jobs['checks'])
+                self.assertNotIn('needs', jobs['fast-static'])
                 plan = next(step for step in jobs['checks']['steps'] if step.get('id') == 'plan')
                 self.assertIn('.trusted-controls/.github/scripts/trusted_ci.py" plan', plan['run'])
                 unit = jobs['pr-unit']
@@ -841,7 +851,9 @@ class ImporterV34Tests(unittest.TestCase):
                         self.assertEqual(job['timeout-minutes'], "${{ inputs.browser_sweep && 5 || " + str(limit) + " }}")
                     elif name == 'ci.yml' and job_id == 'browser-coverage':
                         self.assertIn("!inputs.browser_sweep", job['if'])
-                        self.assertIn(int(job['timeout-minutes']), range(1, 6))
+                        limit, measured_max = job_limit(name, job_id)
+                        self.assertLess(measured_max, limit * 60)
+                        self.assertEqual(job.get('timeout-minutes'), str(limit))
                     elif name == 'ci-tests.yml':
                         job_limit('ci.yml', 'unit')
                         events = measured['ci.yml']['unit']['events']
@@ -870,19 +882,24 @@ class ImporterV34Tests(unittest.TestCase):
                             p95 = maxima[math.ceil(len(maxima) * 0.95) - 1]
                             self.assertEqual(event['p95_seconds'], p95)
                             unit_p95[event_name] = p95
-                        # The shared full-run route uses the slower event. A fix cannot raise main's Unit cap.
+                        # The shared full-run route uses the slower event. A fix cannot raise existing Unit caps.
                         main_cap = 20
+                        pr_cap = 15
                         full_p95 = max(unit_p95['schedule'], unit_p95['workflow_dispatch'])
-                        full_limit = min(main_cap, math.ceil(full_p95 * 1.25 / 60))
-                        pr_limit = min(main_cap, math.ceil(unit_p95['pull_request'] * 1.25 / 60))
+                        full_limit = min(main_cap, max(3, math.ceil(full_p95 * 1.5 / 60)))
+                        pr_limit = min(pr_cap, max(3, math.ceil(unit_p95['pull_request'] * 1.5 / 60)))
                         for event_name in minimum_runs:
                             limit = pr_limit if event_name == 'pull_request' else full_limit
                             self.assertLess(events[event_name]['max_seconds'], limit * 60)
-                        # The observed browser tail still needs the original cap. See DELIVERY.md.
+                        browser_events = measured['ci.yml']['browser']['events']
+                        for event_name, event in browser_events.items():
+                            self.assertEqual(event['shard_jobs'], event['runs'] * settings['browser_shards'], event_name)
+                        browser_limit, browser_max = job_limit('ci.yml', 'browser')
+                        self.assertLess(browser_max, browser_limit * 60)
                         self.assertEqual(job.get('timeout-minutes'), (
                             "${{ inputs.suite == 'unit' && ((github.event_name == 'schedule' || "
                             "github.event_name == 'workflow_dispatch') && "
-                            f"{full_limit} || {pr_limit}) || 60 "
+                            f"{full_limit} || {pr_limit}) || {browser_limit} "
                             "}}"
                         ))
                     elif job_id not in measured.get(name, {}):

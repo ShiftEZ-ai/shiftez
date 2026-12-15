@@ -134,7 +134,7 @@ def test_workflow_runs_after_main_pushes_with_least_privilege():
                                        "cancel-in-progress": "false"}
     job, = workflow["jobs"].values()
     assert job["permissions"] == {"actions": "write", "contents": "read", "pull-requests": "read"}
-    assert job["timeout-minutes"] == "10" and conflict_cancel.DEADLINE_SECONDS < 600
+    assert job["timeout-minutes"] == "3" and conflict_cancel.DEADLINE_SECONDS < 180
     assert "environment" not in job
     checkout = job["steps"][1]
     assert checkout["with"]["ref"] == "${{ github.sha }}"

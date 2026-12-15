@@ -3,6 +3,7 @@
 Source scans of the app's linked stylesheets: every hex colour lives in a token block, so a rule written after them cannot keep a light-only
 literal that stays the same in dark mode; the dark tokens written twice (the explicit [data-theme=dark] block and the
 prefers-color-scheme copy for "system") stay identical; and badges have exactly one tone vocabulary (dom.ts Tone)."""
+import math
 import re
 from pathlib import Path
 
@@ -223,3 +224,185 @@ def test_focus_visible_indicators_meet_3_to_1_in_both_themes():
                 failures.append(f'{selector} -> uses --accent-ring without a >=3:1 focus indicator ({body})')
     assert expected <= seen, f'missing expected :focus-visible selectors: {sorted(expected - seen)}'
     assert not failures, 'low-contrast :focus-visible indicators:\n' + '\n'.join(failures)
+
+
+def _parse_rgb_or_composite(value: str, host_rgb: tuple[float, float, float]) -> tuple[float, float, float]:
+    val = value.strip()
+    if re.fullmatch(r'#[0-9A-Fa-f]{6}', val):
+        return (int(val[1:3], 16), int(val[3:5], 16), int(val[5:7], 16))
+    m = re.fullmatch(
+        r'rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)',
+        val,
+    )
+    if not m:
+        raise ValueError(f'unsupported colour value: {val!r}')
+    fg = (float(m.group(1)), float(m.group(2)), float(m.group(3)))
+    alpha_raw = m.group(4)
+    if alpha_raw is None:
+        return fg
+    alpha = float(alpha_raw[:-1]) / 100.0 if alpha_raw.endswith('%') else float(alpha_raw)
+    return tuple(fg[i] * alpha + host_rgb[i] * (1.0 - alpha) for i in range(3))
+
+
+def _rgb_luminance(rgb: tuple[float, float, float]) -> float:
+    channels = [c / 255.0 for c in rgb]
+    r, g, b = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _rgb_contrast(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
+    lo, hi = sorted((_rgb_luminance(a), _rgb_luminance(b)))
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _rgb_to_lab(rgb: tuple[float, float, float]) -> tuple[float, float, float]:
+    r, g, b = (c / 255.0 for c in rgb)
+    r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in (r, g, b))
+    xyz = (
+        (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047,
+        0.2126 * r + 0.7152 * g + 0.0722 * b,
+        (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883,
+    )
+    fx, fy, fz = (v ** (1 / 3) if v > 216 / 24389 else (24389 / 27 * v + 16) / 116 for v in xyz)
+    return 116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)
+
+
+def _de00(rgb1: tuple[float, float, float], rgb2: tuple[float, float, float]) -> float:
+    (l1, a1, b1), (l2, a2, b2) = _rgb_to_lab(rgb1), _rgb_to_lab(rgb2)
+    cb = (math.hypot(a1, b1) + math.hypot(a2, b2)) / 2
+    g = 0.5 * (1 - math.sqrt(cb ** 7 / (cb ** 7 + 25 ** 7)))
+    a1, a2 = (1 + g) * a1, (1 + g) * a2
+    c1, c2 = math.hypot(a1, b1), math.hypot(a2, b2)
+    h1, h2 = math.degrees(math.atan2(b1, a1)) % 360, math.degrees(math.atan2(b2, a2)) % 360
+    dh = 0 if c1 * c2 == 0 else (h2 - h1 if abs(h2 - h1) <= 180 else h2 - h1 - 360 if h2 > h1 else h2 - h1 + 360)
+    dl, dc, dhh = l2 - l1, c2 - c1, 2 * math.sqrt(c1 * c2) * math.sin(math.radians(dh / 2))
+    lb, cbp = (l1 + l2) / 2, (c1 + c2) / 2
+    hb = (
+        h1 + h2
+        if c1 * c2 == 0
+        else (h1 + h2) / 2
+        if abs(h1 - h2) <= 180
+        else (h1 + h2 + 360) / 2
+        if h1 + h2 < 360
+        else (h1 + h2 - 360) / 2
+    )
+    t = (
+        1
+        - 0.17 * math.cos(math.radians(hb - 30))
+        + 0.24 * math.cos(math.radians(2 * hb))
+        + 0.32 * math.cos(math.radians(3 * hb + 6))
+        - 0.20 * math.cos(math.radians(4 * hb - 63))
+    )
+    sl = 1 + 0.015 * (lb - 50) ** 2 / math.sqrt(20 + (lb - 50) ** 2)
+    sc, sh = 1 + 0.045 * cbp, 1 + 0.015 * cbp * t
+    rt = -2 * math.sqrt(cbp ** 7 / (cbp ** 7 + 25 ** 7)) * math.sin(math.radians(60 * math.exp(-((hb - 275) / 25) ** 2)))
+    return math.sqrt((dl / sl) ** 2 + (dc / sc) ** 2 + (dhh / sh) ** 2 + rt * (dc / sc) * (dhh / sh))
+
+
+def _weekend_token_issues(theme: str, wkend_raw: str, palette: dict[str, str]) -> list[str]:
+    issues: list[str] = []
+    is_dark = theme != 'light'
+    limits = (
+        {'--surface': (15.0, 5.5), '--bg': (20.0, 8.0)}
+        if is_dark
+        else {'--surface': (14.0, 3.5), '--bg': (10.0, 2.0)}
+    )
+    for host_tok, (min_delta, min_de) in limits.items():
+        host = _parse_rgb_or_composite(palette[host_tok], (0.0, 0.0, 0.0))
+        comp = _parse_rgb_or_composite(wkend_raw, host)
+        max_delta = max(abs(comp[i] - host[i]) for i in range(3))
+        de = _de00(comp, host)
+        if max_delta < min_delta or de < min_de:
+            issues.append(
+                f'{theme} --wkend ({wkend_raw}) on {host_tok}: max channel delta {max_delta:.1f} (< {min_delta:.1f}) '
+                f'or ΔE00 {de:.2f} (< {min_de:.2f})'
+            )
+        for fg_tok in ('--ink', '--ink-2', '--muted'):
+            fg = _parse_rgb_or_composite(palette[fg_tok], comp)
+            ratio = _rgb_contrast(fg, comp)
+            if ratio < 4.5:
+                issues.append(f'{theme} {fg_tok} on --wkend ({wkend_raw} over {host_tok}) = {ratio:.2f} < 4.50')
+        ctrl = _parse_rgb_or_composite(palette['--control-line'], comp)
+        ctrl_ratio = _rgb_contrast(ctrl, comp)
+        if ctrl_ratio < 3.0:
+            issues.append(f'{theme} --control-line on --wkend ({wkend_raw} over {host_tok}) = {ctrl_ratio:.2f} < 3.00')
+    return issues
+
+
+def test_weekend_tint_and_legend_swatch_are_visibly_distinct_and_readable_in_both_themes():
+    """Issue 589 (D-195): --wkend is the single source of truth for weekend shading and its legend swatch, visibly
+    distinct from --surface and --bg in light and both dark blocks, while keeping >= 4.5:1 AA text contrast and
+    >= 3:1 control/swatch border contrast."""
+    for required_rule in (
+        '.lg-swatch.lg-weekend{background:var(--wkend)}',
+        '.lg-swatch:is(.lg-weekend,.lg-today,.lg-outside){',
+        ':is(.wk-day,:not(.wk-open)>.wk-cell,.rc-cell,.pg-day).weekend{background-color:var(--wkend)}',
+        '.sg-grid .pg-cell.weekend{background:var(--wkend)}',
+        '.tl-weekend{position:absolute;top:0;bottom:0;left:calc(var(--l)*1%);width:calc(var(--w)*1%);background:var(--wkend)}',
+        '.coverage-table :is(th,td).weekend{background:var(--wkend)}',
+        '.pg-day.weekend{background:var(--wkend)}',
+        '.dp-day.weekend{background:var(--wkend);color:var(--muted);border-radius:0}',
+        '.wish-day.weekend{background:var(--wkend)}',
+        '.sw-week .weekend{background:var(--wkend)}',
+        '.sw-week thead th.weekend{background:var(--wkend)}',
+    ):
+        assert required_rule in CSS, f'missing unified --wkend rule: {required_rule}'
+
+    blocks = {
+        'light': block(':root,.export-sheet'),
+        'dark': block(':root[data-theme=dark]'),
+        'system dark': block('@media (prefers-color-scheme:dark){:root:not([data-theme=light])'),
+    }
+    failures: list[str] = []
+    palettes: dict[str, dict[str, str]] = {}
+    for theme, text in blocks.items():
+        if theme == 'system dark':
+            text = text[text.index('{') + 1:text.rindex('}')]
+        raw_tokens = {k.strip(): v.strip() for k, v in re.findall(r'(--[\w-]+)\s*:\s*([^;{}]+)', text)}
+        palettes[theme] = raw_tokens
+        assert '--wkend' in raw_tokens, f'missing --wkend in {theme} block'
+        failures.extend(_weekend_token_issues(theme, raw_tokens['--wkend'], raw_tokens))
+    assert not failures, 'Weekend token visibility/contrast failures:\n' + '\n'.join(failures)
+
+    # Synthetic regression checks: faint overlays and unreadable fills must be rejected.
+    assert _weekend_token_issues('dark', 'rgba(255,255,255,.03)', palettes['dark'])
+    assert _weekend_token_issues('dark', palettes['dark']['--sub'], palettes['dark'])
+    assert _weekend_token_issues('dark', '#4B5563', palettes['dark'])
+    assert _weekend_token_issues('light', 'rgba(15,23,42,.035)', palettes['light'])
+    assert _weekend_token_issues('light', '#FFFFFF', palettes['light'])
+
+
+def test_audit_log_kind_chips_use_shared_badge_tones_only():
+    """D-100: audit log categories in AUDIT_ACTION_CATALOGUE and AUDIT_NOUN use only the shared badge Tone palette
+    (ok, warn, err, info, draft, neutral), render through dom.ts badge() without duty-* hues, and no off-palette
+    audit badge tone classes exist in the stylesheet."""
+    from packages.contracts.audit import AUDIT_ACTION_CATALOGUE, AUDIT_TONES
+
+    tones = re.search(r"export type Tone=([^;]+);", DOM).group(1)
+    allowed = set(re.findall(r"'(\w+)'", tones))
+    assert AUDIT_TONES == allowed == {'ok', 'warn', 'err', 'info', 'draft', 'neutral'}
+
+    bad_catalogue = {action: meta['colour'] for action, meta in AUDIT_ACTION_CATALOGUE.items()
+                     if meta['colour'] not in allowed}
+    assert not bad_catalogue, f'off-palette audit catalogue tones: {bad_catalogue}'
+
+    app_ts = (ROOT / 'apps/web/src/app.ts').read_text(encoding='utf-8')
+    home_ts = (ROOT / 'apps/web/src/home.ts').read_text(encoding='utf-8')
+    audit_noun_block = app_ts[app_ts.index('const AUDIT_NOUN'):app_ts.index('const AUDIT_VERB')]
+    noun_entries = re.findall(r"(\w+):\[(?:'[^']*'),\s*(?:'[^']*'),\s*'([^']*)'\]", audit_noun_block)
+    assert noun_entries, 'AUDIT_NOUN entries not found'
+    bad_nouns = {k: tone for k, tone in noun_entries if tone not in allowed}
+    assert not bad_nouns, f'off-palette AUDIT_NOUN tones: {bad_nouns}'
+    assert 'Record<string,[string,string,Tone]>' in audit_noun_block
+
+    audit_feed_block = app_ts[app_ts.index('function auditFeed('):app_ts.index('async function auditPage(')]
+    assert "badge(chip,colour,'audit-kind" in audit_feed_block
+    assert 'duty-${colour}' not in audit_feed_block
+
+    recent_block = home_ts[home_ts.index('function recentChanges('):]
+    assert "badge(w.chip,w.colour,'audit-kind" in recent_block
+    assert "class:'role-chip'" not in recent_block
+
+    extra_badge_classes = set(re.findall(r'\.badge\.([a-z0-9-]+)', ALL_CSS)) - allowed - {'qualifier', 'rc-level', 'rt-att'}
+    assert not extra_badge_classes, f'unexpected off-palette badge classes in CSS: {sorted(extra_badge_classes)}'
+    assert '.audit-row .role-chip' not in ALL_CSS and '.ov-changes .role-chip' not in ALL_CSS

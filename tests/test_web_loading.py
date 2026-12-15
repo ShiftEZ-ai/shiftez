@@ -4,6 +4,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from .test_client_app_fragments import cut
+
 SRC = Path(__file__).resolve().parents[1] / 'apps/web/src'
 
 
@@ -159,7 +161,7 @@ const visible=n=>n.classList.contains('sr-only')?'':n.text+n.children.map(c=>typ
 
 def test_a_skeleton_shows_only_itself_then_its_elapsed_time_after_15_s(client_modules):
     script = (f"{FAKE_DOM}const m=await import({json.dumps((client_modules / 'loading.js').as_uri())});const out={{}};"
-              "for(const shape of ['boot','table','lines']){const box=m.skeleton(shape,'Connecting to Rota…');"
+              "for(const shape of ['boot','table','rules','form','cards','lines']){const box=m.skeleton(shape,'Connecting to Rota…');"
               "advance(m.RETRY_AFTER-1);const before=visible(box),spinners=box.all().filter(n=>n.classList.contains('spinner')).length;"
               "advance(1);const lines=()=>box.all().filter(n=>n.classList.contains('sk-slow'));const said=[document.body.children[0].textContent];"
               "advance(3000);said.push(document.body.children[0].textContent);"
@@ -179,6 +181,192 @@ def test_a_skeleton_shows_only_itself_then_its_elapsed_time_after_15_s(client_mo
         assert o['at'] == (o['count'] - 1 if shape == 'boot' else 0), (shape, o)  # under the bar; else at the top
         assert o['said'] == ['Still loading', 'Still loading'], (shape, o)  # said once, never the ticking clock
         assert o['stopped'] == ['Still loading · 0:18'], (shape, o)  # the clock stops once the wait is over
+
+
+def test_layout_matched_skeleton_variants_and_no_visible_loading_text(client_modules):
+    script = (
+        f"{FAKE_DOM}"
+        f"const loadingMod=await import({json.dumps((client_modules / 'loading.js').as_uri())});"
+        "const inspect=(shape,label,opts={})=>{"
+        "  const box=loadingMod.skeleton(shape,label,opts);"
+        "  advance(loadingMod.SHOW_AFTER);"
+        "  const all=box.all();"
+        "  const count=cls=>all.filter(n=>n.classList.contains(cls)).length;"
+        "  const grid=box.children.find(n=>n.classList.contains('sk-grid'));"
+        "  return {"
+        "    classes:box.className.split(' ').filter(Boolean),"
+        "    busy:box.getAttribute('aria-busy'),"
+        "    gridHidden:grid?.getAttribute('aria-hidden')??null,"
+        "    visible:visible(box),"
+        "    sr:box.children.filter(n=>n.classList.contains('sr-only')).map(n=>n.textContent),"
+        "    toolbar:count('sk-toolbar'),tools:count('sk-tools'),chips:count('sk-tool-chip'),"
+        "    groupHeads:count('sk-group-head'),items:count('sk-item'),"
+        "    formCards:count('sk-form-card'),formHeads:count('sk-form-head'),"
+        "    fields:count('sk-field'),labels:count('sk-label'),inputs:count('sk-input'),"
+        "    actions:count('sk-form-actions'),actionBtns:count('sk-action')"
+        "  };"
+        "};"
+        "console.log(JSON.stringify({"
+        "  rules:inspect('rules','Loading Rules…'),"
+        "  rulesFill:inspect('rules','Loading Rules…',{fill:true}),"
+        "  form:inspect('form','Loading Department settings…'),"
+        "  formFill:inspect('form','Loading Configuration…',{fill:true}),"
+        "  cards:inspect('cards','Loading Access & approvals…'),"
+        "  table:inspect('table','Loading Access & approvals…')"
+        "}));"
+    )
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
+    assert run.returncode == 0, run.stderr
+    out = json.loads(run.stdout)
+
+    for key, info in out.items():
+        assert info['busy'] == 'true', (key, info)
+        assert info['gridHidden'] == 'true', (key, info)
+        assert info['visible'] == '', (key, info)  # never a visible "Loading" prose line above the skeleton
+        assert len(info['sr']) == 1 and info['sr'][0].startswith('Loading '), (key, info)
+
+    assert 'sk-rules' in out['rules']['classes']
+    assert out['rules']['toolbar'] == 1 and out['rules']['tools'] == 1 and out['rules']['chips'] == 2
+    assert out['rules']['groupHeads'] == 3 and out['rules']['items'] == 9
+    assert 'sk-fill' in out['rulesFill']['classes']
+    assert out['rulesFill']['groupHeads'] == 8 and out['rulesFill']['items'] == 24
+
+    assert 'sk-form' in out['form']['classes']
+    assert out['form']['formCards'] == 1 and out['form']['formHeads'] == 1
+    assert out['form']['fields'] == 6 and out['form']['labels'] == 6 and out['form']['inputs'] == 6
+    assert out['form']['actions'] == 1 and out['form']['actionBtns'] == 2
+    assert 'sk-fill' in out['formFill']['classes'] and out['formFill']['formCards'] == 2 and out['formFill']['fields'] == 12
+
+    assert 'sk-cards' in out['cards']['classes'] and out['cards']['items'] == 6
+    assert 'sk-table' in out['table']['classes'] and out['table']['tools'] == 1 and out['table']['items'] == 8
+
+
+def test_fill_skeleton_bounds_height_to_footer_and_host_padding(client_modules):
+    script = (
+        f"{FAKE_DOM}"
+        "const frames=[];"
+        "globalThis.requestAnimationFrame=cb=>{frames.push(cb);return frames.length;};"
+        "globalThis.removeEventListener=()=>{};"
+        "globalThis.innerHeight=900;"
+        "let footerRect={top:864,height:36};"
+        "let hostPad='16px';"
+        "let boxTop=80;"
+        "const mainHost={};"
+        "globalThis.document.querySelector=sel=>sel==='.app-footer'?{getBoundingClientRect:()=>footerRect}:null;"
+        "globalThis.getComputedStyle=el=>el===mainHost?{paddingBottom:hostPad}:{paddingBottom:'0px'};"
+        "N.prototype.getBoundingClientRect=function(){return {top:boxTop,height:400};};"
+        "N.prototype.closest=function(sel){return sel==='#main'?mainHost:null;};"
+        f"const loadingMod=await import({json.dumps((client_modules / 'loading.js').as_uri())});"
+        "const measureCase=(shape,top,footTop,pad)=>{"
+        "  boxTop=top;footerRect={top:footTop,height:36};hostPad=pad;"
+        "  const box=loadingMod.skeleton(shape,'Loading test…',{fill:true});"
+        "  while(frames.length)frames.shift()();"
+        "  const room=box.style.props['--sk-room']||null;"
+        "  box.removeAttribute('aria-busy');"
+        "  return room;"
+        "};"
+        "console.log(JSON.stringify({"
+        "  rulesAt900:measureCase('rules',80,864,'16px'),"
+        "  rulesPushedFooter:measureCase('rules',80,1500,'16px'),"
+        "  formWith40Pad:measureCase('form',80,864,'40px'),"
+        "  scheduleZeroPad:measureCase('calendar',66,864,'0px')"
+        "}));"
+    )
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
+    assert run.returncode == 0, run.stderr
+    got = json.loads(run.stdout)
+    # 80 + 768 + 16 = 864 == footer.top (0 overflow, 0 scrollbar at 1440x900).
+    assert got['rulesAt900'] == '768px', got
+    # Even if unclipped content initially pushed the footer below 900px, measure clamps to viewport - footer height.
+    assert got['rulesPushedFooter'] == '768px', got
+    # Respects larger host padding-bottom so padding never pushes past the footer.
+    assert got['formWith40Pad'] == '744px', got
+    # Schedule keeps 12px clearance above footer (matching test_browser_loading_states.py).
+    assert got['scheduleZeroPad'] == '786px', got
+
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    assert '.page.page-contained:has(.page-sk){overflow:hidden;scrollbar-gutter:auto;padding-bottom:var(--space-4)}' in css
+    assert '.page:not(.page-planner):has(.page-sk){padding-bottom:var(--space-4)}' in css
+    assert '.loading.sk-fill{height:var(--sk-room,calc(100dvh - var(--top-h) - var(--status-footer-height,var(--space-9)) - var(--space-16)));overflow:hidden}' in css
+
+
+def test_configuration_rules_and_access_wire_matching_skeleton_shapes(client_modules):
+    app_js = (client_modules / 'app.js').read_text(encoding='utf-8')
+    page_shape_fn = cut(app_js, r'\n(function pageSkeletonShape\(page, parts\) \{.*?\n\})\n')
+    config_uri = (client_modules / 'config_kinds.js').as_uri()
+    script = (
+        f"const cfg=await import({json.dumps(config_uri)});"
+        "const SKELETONS={home:'cards',insights:'cards',schedule:'calendar',rules:'rules'};"
+        "const scheduleSkeleton=v=>['list','coverage','counts','issues'].includes(v)?'table':['day','timeline','people'].includes(v)?'timeline':'calendar';"
+        "const kindAt=cfg.kindAt,configSectionShape=cfg.configSectionShape;"
+        "let configPicked=false,catalogueKind='assignment_types',me={};"
+        "let accessTabs=['people','routes','history'],insightTabs=['fairness','workload','exports'],systemTabs=['imports','operations'];"
+        "const setupComplete=()=>false;"
+        "const shownTabs=id=>(id==='access'?accessTabs:id==='insights'?insightTabs:systemTabs).map(key=>({key}));"
+        f"{page_shape_fn}\n"
+        "const configKinds={};"
+        "for(const k of ['setup','board','department','auto_schedule','notifications','integrations','sign_in','sign-in','times_of_day','times-of-day','names','branding','name-and-logo','scheduling_groups','ai_provider','assignment_types','locations','services','tags','date_sets']){"
+        "  configKinds[k]=cfg.configSectionShape(k);"
+        "}"
+        "const routes={"
+        "  rulesList:pageSkeletonShape('rules',[]),"
+        "  rulesDetail:pageSkeletonShape('rules',['r1']),"
+        "  configDefaultSetup:pageSkeletonShape('configuration',[]),"
+        "  configDepartment:pageSkeletonShape('configuration',['department']),"
+        "  configSignIn:pageSkeletonShape('configuration',['sign-in']),"
+        "  configDutyTypes:pageSkeletonShape('configuration',['assignment_types']),"
+        "  accessRoutes:pageSkeletonShape('access',['routes']),"
+        "  accessPeople:pageSkeletonShape('access',['people']),"
+        "  accessHistory:pageSkeletonShape('access',['history']),"
+        "  accessDefaultAdmin:pageSkeletonShape('access',[]),"
+        "  insightsFairness:pageSkeletonShape('insights',['fairness']),"
+        "  insightsWorkload:pageSkeletonShape('insights',['workload']),"
+        "  insightsExports:pageSkeletonShape('insights',['exports']),"
+        "  systemOperations:pageSkeletonShape('system',['operations']),"
+        "  scheduleWeek:pageSkeletonShape('schedule',['week']),"
+        "  scheduleList:pageSkeletonShape('schedule',['list']),"
+        "  scheduleDay:pageSkeletonShape('schedule',['day'])"
+        "};"
+        "accessTabs=['routes'];"
+        "routes.accessDefaultApprover=pageSkeletonShape('access',[]);"
+        "console.log(JSON.stringify({configKinds,routes}));"
+    )
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
+    assert run.returncode == 0, run.stderr
+    got = json.loads(run.stdout)
+
+    for form_kind in ('department', 'auto_schedule', 'notifications', 'integrations', 'sign_in', 'sign-in', 'times_of_day', 'times-of-day', 'names', 'branding', 'name-and-logo'):
+        assert got['configKinds'][form_kind] == 'form', (form_kind, got['configKinds'])
+    assert got['configKinds']['setup'] == 'cards'
+    assert got['configKinds']['board'] == 'timeline'
+    for table_kind in ('scheduling_groups', 'ai_provider', 'assignment_types', 'locations', 'services', 'tags', 'date_sets'):
+        assert got['configKinds'][table_kind] == 'table', (table_kind, got['configKinds'])
+
+    assert got['routes'] == {
+        'rulesList': 'rules',
+        'rulesDetail': 'panel',
+        'configDefaultSetup': 'cards',
+        'configDepartment': 'form',
+        'configSignIn': 'form',
+        'configDutyTypes': 'table',
+        'accessRoutes': 'cards',
+        'accessPeople': 'table',
+        'accessHistory': 'table',
+        'accessDefaultAdmin': 'table',
+        'accessDefaultApprover': 'cards',
+        'insightsFairness': 'cards',
+        'insightsWorkload': 'table',
+        'insightsExports': 'form',
+        'systemOperations': 'cards',
+        'scheduleWeek': 'calendar',
+        'scheduleList': 'table',
+        'scheduleDay': 'timeline',
+    }
+
+    app_ts = (SRC / 'app.ts').read_text(encoding='utf-8')
+    assert "skeleton(configSectionShape(shown),`Loading ${kindLabel(shown)}…`)" in app_ts
+    catalogue_ts = (SRC / 'rule_catalogue.ts').read_text(encoding='utf-8')
+    assert "skeleton('rules','Loading rules…')" in catalogue_ts
 
 
 # UX-RETRY-ROOT: a Retry or Try again that reloads the app state goes through app.ts retryRefresh (loading.ts flight

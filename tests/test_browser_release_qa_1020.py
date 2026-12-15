@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, sign_in, navigate, fonts_ready, no_opening_hours  # noqa: F401
-from .test_browser import wait_held, whole_list
+from .test_browser import wait_held, whole_list, choose
 from .test_browser_overflow import adversarial, ARABIC, LONG
 from .rules_support import rule_status
 
@@ -37,9 +37,11 @@ def test_coordinator_desktop_rules_requests_coverage_setup_and_people(browser, l
         expect(main.get_by_role('heading', name='Nothing waiting for approval', exact=True)).to_be_visible()
         expect(main.get_by_text('No matching rules')).to_have_count(0)
 
-        # Requests: a status pill stays on one line beside a very long name.
+        # Requests: grouped by Status omits the repeated Status column; ungrouped, each status pill stays on one line beside a very long name.
         navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
+        expect(main.locator('td[data-col=status]')).to_have_count(0)
+        choose(main, 'Group', 'Group by', 'No grouping')
         badges = main.locator('td[data-col=status] .badge')
         expect(badges).to_have_count(3)
         for k in range(3):
@@ -159,7 +161,7 @@ def test_auditor_requests_empty_state_and_audit_log_words(browser, live_server, 
         navigate(page, 'system/audit')
         main = page.locator('#main')
         expect(main.locator('.audit-text').filter(has_text='changed the members of a tag').first).to_be_visible()
-        expect(main.locator('.audit-row .role-chip').filter(has_text=re.compile(r'^Tags$')).first).to_be_visible()
+        expect(main.locator('.audit-row .audit-kind').filter(has_text=re.compile(r'^Tags$')).first).to_be_visible()
         expect(main.locator('.audit-text').filter(has_text=re.compile(r' members tag'))).to_have_count(0)
     finally:
         context.close()

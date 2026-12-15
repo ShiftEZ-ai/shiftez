@@ -11,6 +11,7 @@ import pytest
 from playwright.sync_api import expect
 
 from packages.contracts.schemas import ROLE_NAMES
+from .browser_seed import seeded
 from .test_browser import auto_setup, browser, live_server, sign_in, navigate, condition, pick, expect_loaded, open_scheduling  # noqa: F401
 from .test_browser import fix_pill
 from .test_browser_operator_role_coverage import all_roles  # noqa: F401
@@ -51,9 +52,8 @@ def group(h, name='Consultants', people=None, owner='coordinator', **changes):
 
 def test_admin_creates_edits_restores_and_switches_off_a_scheduling_group(browser, live_server, h):
     coordinator, first = display(h, 'coordinator'), person(h)
-    context, page = sign_in(browser, live_server, 'admin', DESKTOP)
+    context, page = sign_in(browser, live_server, 'admin', DESKTOP, route='configuration/scheduling-groups')
     try:
-        navigate(page, 'configuration/scheduling-groups')
         main = page.locator('#main')
         expect(main.get_by_role('heading', name='No scheduling groups yet')).to_be_visible()
         expect(main.get_by_text('None · needed before a group can be active')).to_be_visible()
@@ -124,9 +124,8 @@ def test_admin_creates_edits_restores_and_switches_off_a_scheduling_group(browse
 @pytest.mark.parametrize('owner', ['coordinator', 'admin'], ids=['owner', 'unrelated'])
 def test_a_planner_reads_scheduling_groups_and_a_failed_read_offers_retry(browser, live_server, h, owner):
     group(h, owner=owner, co_editor_identity_ids=[])
-    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP, route='configuration/scheduling-groups')
     try:
-        navigate(page, 'configuration/scheduling-groups')
         main = page.locator('#main')
         row = main.locator('tr, .dt-card').filter(has_text='Consultants').first
         expect(row).to_contain_text(display(h, owner))  # owner names come with the group list (P2-BE)
@@ -181,12 +180,10 @@ def rota_tools(page, item):
 
 
 def test_a_private_draft_is_created_from_the_rota_shared_one_way_and_view_only_for_others(browser, live_server, h):
-    from .test_browser import open_rota
     w = h.shift(h.workspace('December rota'))['workspace']
     identity(h, 'coordinator_two', ['coordinator'])
-    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         picker = switcher(page)
         expect(picker.get_by_role('button', name=re.compile('^New private draft'))).to_contain_text('Copy of December rota')
         shot(page, 'g1-drafts-picker-desktop-light')
@@ -219,9 +216,8 @@ def test_a_private_draft_is_created_from_the_rota_shared_one_way_and_view_only_f
     finally:
         context.close()
     # Another scheduler sees it as a shared draft: view only (no editing tools), copy to change.
-    context, page = sign_in(browser, live_server, 'coordinator_two', DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator_two', DESKTOP, route=f"planner/{mine['id']}")
     try:
-        open_rota(page, mine['id'])
         bar = page.locator('.planner-bar')
         expect(bar.locator('.rota-status')).to_have_text('Shared draft')
         expect(bar.get_by_role('button', name='Auto-schedule')).to_have_count(0)
@@ -234,16 +230,14 @@ def test_a_private_draft_is_created_from_the_rota_shared_one_way_and_view_only_f
 
 
 def test_private_drafts_are_hidden_from_everyone_else(browser, live_server, h):
-    from .test_browser import open_rota
     w = h.shift(h.workspace('December rota'))['workspace']
     private = h.command('coordinator', 'workspace.create', {'name': 'Secret plan', 'starts_on': w['starts_on'], 'ends_on': w['ends_on'],
         'visibility': 'private', 'purpose': 'sandbox', 'source_workspace_id': w['id'], 'source_revision': w['revision'], 'copy_people': True})['workspace']
     identity(h, 'coordinator_two', ['coordinator'])
     for role in ('coordinator_two', 'admin', 'approver', 'auditor'):
         assert 'Secret plan' not in json.dumps(h.get(role, '/api/workspaces'))
-    context, page = sign_in(browser, live_server, 'coordinator_two', DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator_two', DESKTOP, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         picker = switcher(page)
         expect(picker.get_by_role('option', name=re.compile('December rota'))).to_be_visible()
         expect(picker.get_by_role('option', name=re.compile('Secret plan'))).to_have_count(0)
@@ -255,12 +249,10 @@ def test_private_drafts_are_hidden_from_everyone_else(browser, live_server, h):
 
 
 def test_a_rota_coordinator_makes_a_shared_draft_the_rota(browser, live_server, h):
-    from .test_browser import open_rota
     h.command('admin', 'planning.settings', {'definition': {'coordinator_identity_ids': [h.seed['identities']['coordinator']]}, 'reason': REASON})
     w = h.shift(h.workspace('December rota'))['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         rota_tools(page, 'Make this the rota…')
         dialog = page.get_by_role('dialog', name='Make December rota the rota')
         dialog.get_by_label('Reason', exact=True).fill('December is planned together')
@@ -275,11 +267,20 @@ def test_a_rota_coordinator_makes_a_shared_draft_the_rota(browser, live_server, 
 
 # ---- maintenance · merge a private draft (P2-BE, real API) ----
 
+@seeded
+def _real_rota_seed(h, people=None):
+    from .test_planning_groups_drafts import integrated
+    return integrated(h, people=list(people) if people is not None else [])
+
+
 def real_rota(h, people=None):
     """P2-BE's integrated fixture: a scheduling group owned by the coordinator (the first seed person), the admin as
     configured Rota Coordinator, and one designated session (people as given)."""
+    key = tuple(people) if people is not None and all(isinstance(p, str) for p in people) else None
+    if people is None or key is not None:
+        return _real_rota_seed(h, people=key)
     from .test_planning_groups_drafts import integrated
-    return integrated(h, people=people if people is not None else [])
+    return integrated(h, people=people)
 
 
 def fork(h, rota, role='coordinator'):
@@ -293,9 +294,21 @@ def put(h, workspace, shift, people, role='coordinator'):
                                       for p in people], role=role)['workspace']
 
 
+@seeded
 def rota_and_private_draft(h):
     rota, _, _ = real_rota(h)
     return rota, fork(h, rota)
+
+
+@seeded
+def _both_changed_draft(h):
+    mine = h.seed['people'][0]
+    rota, shift, _ = real_rota(h)
+    draft = fork(h, rota)
+    draft = put(h, draft, h.detail(draft)['shifts'][0], [mine])
+    rota = put(h, rota, shift, [{'person_id': mine, 'start': shift['start'], 'end': shift['end'], 'team_lead': True}], role='admin')
+    run_jobs(h)
+    return mine, rota, shift, draft
 
 
 def run_jobs(h):
@@ -311,10 +324,11 @@ def worked(where, h):
     run_jobs(h)
 
 
-def open_merge(page, draft, h):
+def open_merge(page, draft, h, *, navigate_to_draft=True):
     from .test_browser import open_rota
     run_jobs(h)  # the checks the fixture's edits queued, so the merge is the job the panel waits for
-    open_rota(page, draft['id'])
+    if navigate_to_draft:
+        open_rota(page, draft['id'])
     bar = page.locator('.planner-bar')
     expect(bar.locator('.rota-status')).to_have_text('Private draft')
     expect(bar.get_by_role('button', name='Submit for review…')).to_have_count(0)
@@ -334,9 +348,10 @@ def test_merging_a_private_draft_brings_back_my_groups_change_and_leaves_another
     rota, _, _ = real_rota(h)
     draft = fork(h, rota)
     draft = put(h, draft, h.detail(draft)['shifts'][0], [mine, other])
-    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    run_jobs(h)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP, route=f"planner/{draft['id']}")
     try:
-        panel = open_merge(page, draft, h)
+        panel = open_merge(page, draft, h, navigate_to_draft=False)
         expect(panel).to_contain_text(f'{draft["name"]} → {rota["name"]}')
         expect(panel.get_by_role('status').first).to_contain_text('1 of 2 changes fit · the rest need a look')
         look = panel.get_by_role('region', name='Need a look')
@@ -357,14 +372,10 @@ def test_merging_a_private_draft_brings_back_my_groups_change_and_leaves_another
 
 
 def test_a_both_changed_conflict_takes_yours_only_when_chosen(browser, live_server, h):
-    mine = h.seed['people'][0]
-    rota, shift, _ = real_rota(h)
-    draft = fork(h, rota)
-    draft = put(h, draft, h.detail(draft)['shifts'][0], [mine])
-    rota = put(h, rota, shift, [{'person_id': mine, 'start': shift['start'], 'end': shift['end'], 'team_lead': True}], role='admin')
-    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    mine, rota, _, draft = _both_changed_draft(h)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP, route=f"planner/{draft['id']}")
     try:
-        panel = open_merge(page, draft, h)
+        panel = open_merge(page, draft, h, navigate_to_draft=False)
         choice = panel.get_by_role('region', name='Need a look').get_by_role('radiogroup')
         expect(choice.get_by_role('radio', name='Rota’s')).to_have_attribute('aria-checked', 'true')
         expect(panel.get_by_role('button', name='Merge 0 changes')).to_be_disabled()
@@ -379,14 +390,10 @@ def test_a_both_changed_conflict_takes_yours_only_when_chosen(browser, live_serv
 def test_a_merge_whose_rota_changed_while_it_waited_fails_closed_and_keeps_the_draft_and_choices(browser, live_server, h):
     """The rota changes after the merge is queued: the worker refuses it, nothing is merged, and a new preview keeps
     the conflict's choice."""
-    mine = h.seed['people'][0]
-    rota, shift, _ = real_rota(h)
-    draft = fork(h, rota)
-    draft = put(h, draft, h.detail(draft)['shifts'][0], [mine])
-    rota = put(h, rota, shift, [{'person_id': mine, 'start': shift['start'], 'end': shift['end'], 'team_lead': True}], role='admin')
-    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    mine, rota, shift, draft = _both_changed_draft(h)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP, route=f"planner/{draft['id']}")
     try:
-        panel = open_merge(page, draft, h)
+        panel = open_merge(page, draft, h, navigate_to_draft=False)
         yours = panel.get_by_role('region', name='Need a look').get_by_role('radio', name='Yours')
         yours.click()
         panel.get_by_role('button', name='Merge 1 change').click()
@@ -414,10 +421,8 @@ def test_a_waiting_merge_preview_can_be_cancelled(browser, live_server, h):
     rota, draft = rota_and_private_draft(h)
     draft = put(h, draft, h.detail(draft)['shifts'][0], [h.seed['people'][0]])
     run_jobs(h)
-    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP, route=f"planner/{draft['id']}")
     try:
-        from .test_browser import open_rota
-        open_rota(page, draft['id'])
         page.locator('.planner-bar').get_by_role('button', name='Merge into rota…').click()
         panel = page.locator('.dock-panel.merge-panel')
         expect(panel.get_by_role('status')).to_contain_text('Waiting to start')
@@ -433,12 +438,12 @@ def test_a_waiting_merge_preview_can_be_cancelled(browser, live_server, h):
 
 def test_a_merge_whose_scope_changed_says_so_and_keeps_the_review(browser, live_server, h):
     from .test_planning_groups_drafts import group as add_group
-    rota, _, _ = real_rota(h)
-    draft = fork(h, rota)
+    rota, draft = rota_and_private_draft(h)
     draft = put(h, draft, h.detail(draft)['shifts'][0], [h.seed['people'][0]])
-    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    run_jobs(h)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP, route=f"planner/{draft['id']}")
     try:
-        panel = open_merge(page, draft, h)
+        panel = open_merge(page, draft, h, navigate_to_draft=False)
         merge = panel.get_by_role('button', name='Merge 1 change')
         expect(merge).to_be_enabled()
         add_group(h, people=[h.seed['people'][1]], primary_priority=20)  # group versions changed: the preview is stale
@@ -459,7 +464,8 @@ def test_a_merge_that_would_add_a_must_fix_cannot_be_applied(browser, live_serve
     from .test_browser import route_fetch
     rota, draft = rota_and_private_draft(h)
     draft = put(h, draft, h.detail(draft)['shifts'][0], [h.seed['people'][0]])
-    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    run_jobs(h)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP, route=f"planner/{draft['id']}")
     try:
         def worse(route):  # the preview job's result (PERF-5), read once it succeeded
             body = route_fetch(route).json()
@@ -469,7 +475,7 @@ def test_a_merge_that_would_add_a_must_fix_cannot_be_applied(browser, live_serve
             body['job']['result']['merge'] = {**merge, 'can_apply': False, 'new_or_worse_findings': [{'message': 'Staff 01(test) goes over the weekend cap'}]}
             route.fulfill(json=body)
         page.route(re.compile(r'/api/jobs/[^/?]+$'), worse)
-        panel = open_merge(page, draft, h)
+        panel = open_merge(page, draft, h, navigate_to_draft=False)
         expect(panel.get_by_role('status').first).to_contain_text('Merging would add or worsen a must-fix cause')
         expect(panel).to_contain_text('Staff 01(test) goes over the weekend cap')
         expect(panel.get_by_role('button', name='Merge 1 change')).to_be_disabled()
@@ -479,6 +485,7 @@ def test_a_merge_that_would_add_a_must_fix_cannot_be_applied(browser, live_serve
 
 # ---- maintenance · my group on the rota; maintenance submit; maintenance approve (P2-BE, real API) ----
 
+@seeded
 def two_groups(h):
     """The coordinator's group (first seed person) and the admin's (second), with the admin's change attributed."""
     from .test_planning_groups_drafts import group as add_group
@@ -496,9 +503,8 @@ def test_my_group_scopes_the_bar_footer_and_fix_list_by_the_servers_attribution(
     context_ = h.get('coordinator', f'/api/workspaces/{rota["id"]}/fix-list')
     planning, causes = context_['planning_context'], context_['causes']
     own = next(g for g in planning['groups'] if g['group_id'] == mine['group_id'])
-    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP, route=f"planner/{rota['id']}")
     try:
-        open_rota(page, rota['id'])
         bar = page.locator('.planner-bar')
         expect(bar.get_by_role('button', name=f'Scheduling group: {mine["definition"]["name"]}')).to_be_visible()
         expect(page.locator('.footer-group')).to_have_text(mine['definition']['name'])
@@ -550,14 +556,12 @@ def cancel_runs(h, rota):
 
 @pytest.mark.parametrize('default', ['coupled', 'none'])
 def test_leave_room_follows_the_department_default_and_is_sent_with_the_group_run(browser, cp_server, h, default):
-    from .test_browser import open_rota
     rota, mine, _ = two_groups(h)
     setting = h.get('admin', '/api/planning-settings')['settings']
     h.command('admin', 'planning.settings', {'definition': {**setting['definition'], 'group_lookahead': default}, 'reason': REASON}, revision=setting['revision'])
     own = next(g for g in h.get('coordinator', f'/api/workspaces/{rota["id"]}/fix-list')['planning_context']['groups'] if g['group_id'] == mine['group_id'])
-    context, page = sign_in(browser, cp_server, 'coordinator', DESKTOP)
+    context, page = sign_in(browser, cp_server, 'coordinator', DESKTOP, route=f"planner/{rota['id']}")
     try:
-        open_rota(page, rota['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         auto_setup(panel)  # D76: the setup's fields open under Change
@@ -575,6 +579,7 @@ def test_leave_room_follows_the_department_default_and_is_sent_with_the_group_ru
         context.close()
 
 
+@seeded
 def adjusted_rota(h):
     """A designated rota whose coordinator group has a rota-only adjustment with its justification (maintenance + P2-BE)."""
     from .test_be5_governance import binding_fixture
@@ -587,14 +592,17 @@ def adjusted_rota(h):
     return h.command('coordinator', 'workspace.rule_adjust', scoped_payload(policy, binding, h.seed['people'][0]), rota['id'], rota['revision'])['workspace']
 
 
+@seeded
+def _submitted_adjusted_rota(h):
+    return h.lifecycle(adjusted_rota(h), 'submit')['workspace']
+
+
 def test_submit_lists_each_groups_work_with_its_justification(browser, live_server, h):
-    from .test_browser import open_rota
     rota = adjusted_rota(h)
     planning = h.get('coordinator', f'/api/workspaces/{rota["id"]}/fix-list')['planning_context']
     group = planning['groups'][0]
-    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP, route=f"planner/{rota['id']}")
     try:
-        open_rota(page, rota['id'])
         page.locator('.planner-bar').get_by_role('button', name='Submit for review…').click()
         dialog = page.get_by_role('dialog', name=re.compile('^Submit .* for review$'))
         section = dialog.get_by_role('region', name=group['name'])
@@ -611,7 +619,7 @@ def test_submit_lists_each_groups_work_with_its_justification(browser, live_serv
 
 @pytest.mark.parametrize('viewport', [PHONE, DESKTOP], ids=['phone', 'desktop'])
 def test_the_approver_reviews_by_group_on_a_phone_and_a_rejection_returns_the_rota(browser, live_server, h, viewport):
-    rota = h.lifecycle(adjusted_rota(h), 'submit')['workspace']
+    rota = _submitted_adjusted_rota(h)
     context, page = sign_in(browser, live_server, 'approver', viewport)
     try:
         navigate(page, 'home')

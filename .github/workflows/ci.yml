@@ -18,7 +18,7 @@ jobs:
       vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
       && (!inputs.browser_sweep || github.run_attempt == 1)
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    timeout-minutes: 3
     env:
       # Run as: bash -c "$CI_RETRY_INSTALL" retry_install LABEL COMMAND [ARGUMENT...]
       # Up to 3 attempts, 5 s then 10 s apart, only after a transient network failure (reset, refused, timeout, DNS,
@@ -103,6 +103,11 @@ jobs:
         path: ${{ runner.temp }}/ci-core-bundle.tar.zst
         # Hash the policy lock separately so paths sort the same way in both checkouts.
         key: ci-core-bundle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.trusted-controls/requirements/build.lock', '.trusted-controls/requirements/test.lock', '.trusted-controls/requirements/postgres.lock', '.trusted-controls/requirements/hosted-lint.lock', '.trusted-controls/requirements/ci-runtimes.json', '.trusted-controls/package-lock.json') }}-${{ hashFiles('.trusted-controls/requirements/policy.lock') }}
+    - name: Report core CI bundle cache status
+      working-directory: .
+      env:
+        CACHE_HIT: ${{ steps.core-bundle-cache.outputs.cache-hit }}
+      run: printf '::notice::core-bundle-cache hit=%s\n' "${CACHE_HIT:-false}"
     - name: Detect bootstrap controls
       id: bootstrap
       working-directory: .
@@ -391,14 +396,96 @@ jobs:
         path: candidate/apps/web/dist/
         if-no-files-found: error
         retention-days: 1
+  fast-static:
+    environment: *pr_capacity
+    name: Fast static checks
+    permissions:
+      contents: read
+    if: >-
+      vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
+      && (!inputs.browser_sweep || github.run_attempt == 1)
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/shiftez-ai/shiftez-clinical-public@sha256:8e82a30dbe8f5a95f6f35731ddc1cccbf7facc15321e977718601f979cbbe497
+    timeout-minutes: 3
+    defaults:
+      run:
+        shell: bash
+        working-directory: candidate
+    steps:
+    - *require_hosted
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.sha }}
+        path: candidate
+        fetch-depth: 2
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - name: Link preinstalled Node modules
+      run: ln -sfnT /opt/ci/node_modules node_modules
+    - name: Restore TypeScript incremental state
+      id: tsbuildinfo-cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: ${{ runner.temp }}/tsbuildinfo/web.tsbuildinfo
+        key: &tsbuildinfo_key tsbuildinfo-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/package-lock.json', 'candidate/apps/web/tsconfig.json') }}-${{ github.sha }}
+        restore-keys: tsbuildinfo-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/package-lock.json', 'candidate/apps/web/tsconfig.json') }}-
+    - name: Report TypeScript incremental cache status
+      env:
+        CACHE_HIT: ${{ steps.tsbuildinfo-cache.outputs.cache-hit }}
+      run: printf '::notice::tsbuildinfo-cache hit=%s\n' "${CACHE_HIT:-false}"
+    - name: Lint
+      run: |
+        python -m ruff check --select F821,F822,F823 --output-format=concise .
+        python scripts/check_web_permission_literals.py
+        git show --format= --check HEAD
+    - name: Typecheck
+      run: node ./node_modules/typescript/bin/tsc --noEmit -p apps/web/tsconfig.json --incremental --tsBuildInfoFile "$RUNNER_TEMP/tsbuildinfo/web.tsbuildinfo"
+    - name: Save TypeScript incremental state
+      if: >-
+        (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        && steps.tsbuildinfo-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: ${{ runner.temp }}/tsbuildinfo/web.tsbuildinfo
+        key: *tsbuildinfo_key
+    - name: Generated contracts
+      id: contracts
+      run: python scripts/generate_contracts.py --check
+    # Only pull request authors need the recovery artifact.
+    - name: Regenerate contracts for the author
+      id: regenerate-contracts
+      if: failure() && github.event_name == 'pull_request' && steps.contracts.outcome == 'failure'
+      run: python scripts/generate_contracts.py
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: failure() && steps.regenerate-contracts.outcome == 'success'
+      with:
+        name: generated-contracts-${{ github.run_attempt }}
+        path: |
+          candidate/apps/web/src/generated.ts
+          candidate/packages/contracts/public-schemas.json
+        if-no-files-found: error
+    - name: Require exactly one migration head
+      run: |
+        python - <<'PY'
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+        heads = ScriptDirectory.from_config(Config('alembic.ini')).get_heads()
+        if len(heads) != 1:
+            raise SystemExit('Exactly one migration head is required')
+        print(heads[0])
+        PY
   unit:
     name: Unit (${{ matrix.shard }}/${{ needs.checks.outputs.unit_count }}, run ${{ matrix.replica }})
-    needs: checks
+    needs: [checks, fast-static]
     permissions:
       actions: read
       contents: read
     if: >-
       always() && !cancelled() && needs.checks.result == 'success'
+      && needs.fast-static.result == 'success'
       && needs.checks.outputs.quota_scope == ''
       && needs.checks.outputs.release_reuse_run == ''
       && (needs.checks.outputs.pr_unit_only != 'true' || needs.checks.outputs.unit_count != '1')
@@ -432,12 +519,13 @@ jobs:
       bootstrap: ${{ needs.checks.outputs.bootstrap }}
   pr-unit:
     name: Pull request unit tests
-    needs: checks
+    needs: [checks, fast-static]
     permissions:
       actions: read
       contents: read
     if: >-
       always() && !cancelled() && needs.checks.result == 'success'
+      && needs.fast-static.result == 'success'
       && needs.checks.outputs.quota_scope == ''
       && needs.checks.outputs.pr_unit_only == 'true'
       && needs.checks.outputs.unit_count == '1'
@@ -462,12 +550,13 @@ jobs:
       bootstrap: ${{ needs.checks.outputs.bootstrap }}
   browser:
     name: Browser (${{ matrix.shard }}/${{ needs.checks.outputs.browser_count }}, run ${{ matrix.replica }})
-    needs: checks
+    needs: [checks, fast-static]
     permissions:
       actions: read
       contents: read
     if: >-
       always() && !cancelled() && needs.checks.result == 'success'
+      && needs.fast-static.result == 'success'
       && needs.checks.outputs.quota_scope == ''
       && needs.checks.outputs.release_reuse_run == ''
       && needs.checks.outputs.pr_unit_only != 'true'
@@ -512,6 +601,7 @@ jobs:
       TRUSTED_BOOTSTRAP: ${{ needs.checks.outputs.bootstrap }}
     needs:
     - checks
+    - fast-static
     - static
     - unit
     - pr-unit
@@ -520,7 +610,7 @@ jobs:
     runs-on: ubuntu-24.04
     container:
       image: ghcr.io/shiftez-ai/shiftez-clinical-public@sha256:8e82a30dbe8f5a95f6f35731ddc1cccbf7facc15321e977718601f979cbbe497
-    timeout-minutes: 2
+    timeout-minutes: 3
     defaults:
       run:
         shell: bash
@@ -546,7 +636,7 @@ jobs:
         from pathlib import Path
 
         needs = json.loads(os.environ["NEEDS_JSON"])
-        if set(needs) != {"checks", "static", "unit", "pr-unit", "browser"}:
+        if set(needs) != {"checks", "fast-static", "static", "unit", "pr-unit", "browser"}:
             raise SystemExit("CI producer inventory changed")
         pr_unit = needs.pop("pr-unit")
         checks = needs["checks"].get("outputs", {})
@@ -578,6 +668,7 @@ jobs:
         if scope:
             expected = dict.fromkeys(results, "skipped")
             expected["checks"] = "success"
+            expected["fast-static"] = "success"
             if (os.environ["GITHUB_EVENT_NAME"] != "pull_request" or scope != "quota-unit-expectation"
                     or results != expected
                     or not os.environ["PR_BASE"] or checks.get("trusted_sha") != os.environ["PR_BASE"]):
@@ -590,6 +681,7 @@ jobs:
         if release_reuse:
             expected = dict.fromkeys(results, "skipped")
             expected["checks"] = "success"
+            expected["fast-static"] = "success"
             expected["static"] = "success"
             if (os.environ["GITHUB_EVENT_NAME"] != "push"
                     or not os.environ.get("GITHUB_REF", "").startswith("refs/heads/release/")
@@ -797,14 +889,15 @@ jobs:
   static:
     environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
     name: Static checks
-    needs: checks
+    needs: [checks, fast-static]
     if: >-
       always() && !cancelled() && needs.checks.result == 'success'
+      && needs.fast-static.result == 'success'
       && needs.checks.outputs.quota_scope == ''
     runs-on: ubuntu-24.04
     container:
       image: ghcr.io/shiftez-ai/shiftez-clinical-public@sha256:8e82a30dbe8f5a95f6f35731ddc1cccbf7facc15321e977718601f979cbbe497
-    timeout-minutes: ${{ inputs.browser_sweep && 5 || 10 }}
+    timeout-minutes: ${{ inputs.browser_sweep && 5 || 6 }}
     defaults:
       run:
         shell: bash
@@ -888,58 +981,6 @@ jobs:
           python -I "$GITHUB_WORKSPACE/.trusted-controls/scripts/check_agent_context_budget.py" \
             --base "$PR_BASE" --head HEAD --event "$GITHUB_EVENT_PATH"
         fi
-    - name: Link preinstalled Node modules
-      run: ln -sfnT /opt/ci/node_modules node_modules
-    - name: Restore TypeScript incremental state
-      id: tsbuildinfo-cache
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-      with:
-        path: ${{ runner.temp }}/tsbuildinfo/web.tsbuildinfo
-        key: &tsbuildinfo_key tsbuildinfo-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/package-lock.json', 'candidate/apps/web/tsconfig.json') }}-${{ github.sha }}
-        restore-keys: tsbuildinfo-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/package-lock.json', 'candidate/apps/web/tsconfig.json') }}-
-    - name: Lint
-      run: |
-        python -m ruff check --select F821,F822,F823 --output-format=concise .
-        python scripts/check_web_permission_literals.py
-        git show --format= --check HEAD
-    - name: Typecheck
-      run: node ./node_modules/typescript/bin/tsc --noEmit -p apps/web/tsconfig.json --incremental --tsBuildInfoFile "$RUNNER_TEMP/tsbuildinfo/web.tsbuildinfo"
-    - name: Save TypeScript incremental state
-      if: >-
-        (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-        && steps.select.outputs.measurement != 'true'
-        && steps.tsbuildinfo-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-      with:
-        path: ${{ runner.temp }}/tsbuildinfo/web.tsbuildinfo
-        key: *tsbuildinfo_key
-    - name: Generated contracts
-      id: contracts
-      run: python scripts/generate_contracts.py --check
-    # Only pull request authors need the recovery artifact.
-    - name: Regenerate contracts for the author
-      id: regenerate-contracts
-      if: failure() && github.event_name == 'pull_request' && steps.contracts.outcome == 'failure'
-      run: python scripts/generate_contracts.py
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      if: failure() && steps.regenerate-contracts.outcome == 'success'
-      with:
-        name: generated-contracts-${{ github.run_attempt }}
-        path: |
-          candidate/apps/web/src/generated.ts
-          candidate/packages/contracts/public-schemas.json
-        if-no-files-found: error
-    - name: Require exactly one migration head
-      run: |
-        python - <<'PY'
-        from alembic.config import Config
-        from alembic.script import ScriptDirectory
-        heads = ScriptDirectory.from_config(Config('alembic.ini')).get_heads()
-        if len(heads) != 1:
-            raise SystemExit('Exactly one migration head is required')
-        print(heads[0])
-        PY
     - name: Pipeline tests under the merge-group event
       if: github.event_name == 'pull_request'
       env:
@@ -976,7 +1017,7 @@ jobs:
       contents: read
       actions: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     continue-on-error: true
     defaults:
       run:

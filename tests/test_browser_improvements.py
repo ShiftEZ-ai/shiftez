@@ -880,8 +880,8 @@ def test_setup_guide_lists_what_is_missing_with_a_fix(browser, live_server, h):
     try:
         navigate(page,'configuration/setup')
         health = page.locator('.setup-health')
-        expect(health).to_contain_text('People without a current rank')
-        expect(health).to_contain_text('Unranked Newcomer')
+        expect(health).to_contain_text('1 · People without a current rank')
+        expect(health).not_to_contain_text('Unranked Newcomer')
         health.locator('li').filter(has_text='without a current rank').get_by_role('button', name='Show them').click()
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'people')
         # Opens People filtered to exactly those people.

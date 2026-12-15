@@ -194,7 +194,7 @@ a{color:var(--accent-text);text-underline-offset:3px}
 a:hover{color:var(--accent-hover)}
 ::selection{background:var(--accent-ring);color:var(--ink)}
 .muted{color:var(--muted)}
-.mono,time{font-variant-numeric:tabular-nums}
+.mono,.tabular,time{font-variant-numeric:tabular-nums}
 /* A time or time range ("08:00–12:00") is one token: never broken after its dash, whatever the font (dates: .date-units). */
 time,.ag-time{white-space:nowrap}
 .eyebrow{font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:650;text-transform:uppercase;letter-spacing:.6px;color:var(--muted);margin-bottom:var(--space-2-5)}
@@ -5875,6 +5875,8 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .sheet-grid th.rel,.sheet-grid td.rel{color:var(--muted);background:var(--subtle)}
 .sheet-grid td.cell{position:relative;cursor:cell;user-select:none;white-space:nowrap;outline:none}
 .sheet-grid td.cell.mono{font-family:var(--mono);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
+.sheet-grid tbody tr:has(+.sheet-group-cont)>td:first-child{border-bottom-color:transparent}
+.sheet-grid tbody tr:has(+.sheet-group-start)>td{border-bottom-color:var(--line-2)}
 .sheet-grid td.cell.sel-range{background:var(--accent-soft)}
 .sheet-grid td.cell.sel{box-shadow:inset 0 0 0 2px var(--accent)}
 .sheet-grid td.cell:focus-visible{box-shadow:inset 0 0 0 2px var(--accent),0 0 0 2px var(--accent-ring)}

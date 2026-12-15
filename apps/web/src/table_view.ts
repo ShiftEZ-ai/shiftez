@@ -232,7 +232,7 @@ const LAYOUTS:[Layout,string,IconName][]=[['table','Table','menu'],['cards','Car
 /** The Sheet layout (View settings › Layout) of a list in the bulk registry: the Bulk editor's grid (sheet.ts) draws
  *  the same collection in place. sheet.ts registers it, so this module does not depend on it. */
 export type SheetLayout=(o:{collection:string;table:string;rows:unknown[];rowId:(row:unknown)=>string;refresh:()=>void;
-  /** The visible columns' keys, in order, and the grouping, as the list shows them. */columns:string[];group:string})=>HTMLElement;
+  /** The visible columns' keys, in order, and the grouping, as the list shows them. */columns:string[];group:string;sort?:[string,'asc'|'desc']|null})=>HTMLElement;
 let sheetLayout:SheetLayout|null=null;
 export const useSheetLayout=(draw:SheetLayout)=>{sheetLayout=draw;};
 type Node=Condition|Conditions;
@@ -1824,7 +1824,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     function drawLayout(){
     if(layout==='sheet')body.replaceChildren(sheetLayout!({collection:spec.collection!,table:spec.id,rows,rowId:spec.rowId as (r:unknown)=>string,refresh:()=>void reload(),
       // The view's columns as record fields, the grouped column first after the record, rows in their groups' order.
-      columns:[...new Set([...(groupKey?[groupKey]:[]),...shownCols().map(c=>c.key)].map(k=>spec.columns.find(c=>c.key===k)?.field||k))],group:groupKey,
+      columns:[...new Set([...(groupKey?[groupKey]:[]),...shownCols().map(c=>c.key)].map(k=>spec.columns.find(c=>c.key===k)?.field||k))],group:groupKey,sort:v.sort,
       ...(groupKey?{rows:[...new Set(grouped(rows,groupKey).flatMap(([,x])=>x))]}:{})}));
     else if(layout==='cards'){const then=v.then&&v.then!==groupKey?v.then:'';
       const cardGroup=(k:string,items:T[],key:string,sub:boolean):HTMLElement[]=>{const closed=v.collapsed.includes(key);

@@ -20,6 +20,57 @@ from sqlalchemy.exc import DBAPIError
 from .conftest import TEST_PASSWORD
 from packages.domain.reports import METRIC_VERSION, calendar_feed, publication_duty_ids, session_place
 from packages.domain.time import aware
+from .unit_seed import (
+    PgTemplatePool,
+    SqliteScenarioPool,
+    fast_publish,
+    fast_shift,
+    fast_workspace,
+    restore_scenario,
+)
+
+
+def _preauth(harness):
+    for role in ('coordinator', 'approver', 'staff', 'admin', 'operator'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _calendar_feed_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('calendar-feed'),
+        template_path,
+        seed,
+        base_setup=_preauth,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(request, _calendar_feed_sqlite_pool):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        return request.getfixturevalue('pg')
+    return _calendar_feed_sqlite_pool.prepare_test()
+
+
+@pytest.fixture(scope='module')
+def _calendar_feed_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def pg(_calendar_feed_pg_pool):
+    with _calendar_feed_pg_pool.test_harness() as harness:
+        yield harness
 
 
 def events(response):
@@ -140,8 +191,7 @@ def test_historical_calendar_receipts_never_replay_the_secret_or_rewrite_evidenc
         assert list(db.scalars(select(m.CalendarFeed))) == []
 
 
-@pytest.mark.parametrize('action', ['status', 'create', 'revoke'])
-def test_calendar_links_are_isolated_between_departments(h, action):
+def _build_isolated_departments(h):
     path = h.command('staff', 'calendar_feed.create', {})['path']
     with transaction(h.app.state.engine, write=True) as db:
         source = db.get(m.Department, h.seed['department_id'])
@@ -151,6 +201,12 @@ def test_calendar_links_are_isolated_between_departments(h, action):
         other_id = other.id
         db.add(m.RoleBinding(identity_id=h.seed['identities']['staff'], department_id=other_id,
                              role='staff', starts_on=date(2020, 1, 1)))
+    return path, other_id
+
+
+@pytest.mark.parametrize('action', ['status', 'create', 'revoke'])
+def test_calendar_links_are_isolated_between_departments(h, action):
+    path, other_id = restore_scenario(h, 'isolated_departments', _build_isolated_departments)
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         client.headers['origin'] = h.settings.public_origin
         signed_in = client.post('/auth/login', json={'username': 'staff', 'password': TEST_PASSWORD,
@@ -167,24 +223,29 @@ def test_calendar_links_are_isolated_between_departments(h, action):
         assert client.get(path).status_code == 200
 
 
-@pytest.fixture
-def subscription(h):
+def _build_subscription(h):
     me = h.get('staff', '/api/me')['person_id']
-    w = h.shift(h.workspace(), people=[me])['workspace']
-    publication = h.publish(w)
+    w = fast_shift(h, fast_workspace(h), people=[me])['workspace']
+    publication = fast_publish(h, w)
     created = h.command('staff', 'calendar_feed.create', {})
     # These tests follow the duty's type and place, which the private default leaves out.
     h.command('staff', 'calendar_feed.settings', {'detail': 'event_date'}, revision=created['revision'])
+    return created['path'], publication, w
+
+
+@pytest.fixture
+def subscription(h):
+    path, publication, w = restore_scenario(h, 'subscription', _build_subscription)
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
-        yield client, created['path'], publication, w
+        yield client, path, publication, w
 
 
 def test_private_calendar_link_lists_only_my_published_duties_and_can_be_revoked(h):
     me = h.get('staff', '/api/me')['person_id']
     other = next(p for p in h.seed['people'] if p != me)
-    w = h.shift(h.workspace(), people=[me])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[other])['workspace']
-    h.publish(w)
+    w = fast_shift(h, fast_workspace(h), people=[me])['workspace']
+    w = fast_shift(h, w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[other])['workspace']
+    fast_publish(h, w)
     assert h.get('staff', '/api/calendar-feed')['active'] is False
     path = h.command('staff', 'calendar_feed.create', {})['path']
     client = TestClient(h.app, base_url=h.settings.public_origin)  # no sign-in: a calendar app
@@ -212,7 +273,7 @@ def test_private_calendar_link_lists_only_my_published_duties_and_can_be_revoked
 def test_feed_detail_starts_private_and_changes_through_the_audited_settings_command(h):
     me = h.get('staff', '/api/me')['person_id']
     other = next(p for p in h.seed['people'] if p != me)
-    publication = h.publish(h.shift(h.workspace(), people=[me, other])['workspace'])
+    publication = fast_publish(h, fast_shift(h, fast_workspace(h), people=[me, other])['workspace'])
     snapshot = h.get('coordinator', '/api/publications/' + publication['publication_id'])['snapshot']
     shift, = snapshot['shifts']
     kind = shift['type_snapshot']['name']
@@ -324,10 +385,10 @@ def test_amendment_keeps_unchanged_duty_uid_and_changes_etag(h, subscription):
     first = client.get(path)
     old, = events(first)
     previous = h.get('coordinator', '/api/publications/' + original['publication_id'])['snapshot']['shifts'][0]
-    amendment = h.workspace('Amendment', base=original['publication_id'])
+    amendment = fast_workspace(h, 'Amendment', base=original['publication_id'])
     copied, = h.detail(amendment)['shifts']
     assert copied['id'] != previous['id']  # row IDs are intentionally fresh across copies
-    published = h.publish(amendment)
+    published = fast_publish(h, amendment)
     changed = client.get(path, headers={'If-None-Match': first.headers['etag']})
     current, = events(changed)
     assert changed.status_code == 200 and changed.headers['etag'] != first.headers['etag']
@@ -350,7 +411,7 @@ def move_duty(h, amendment, *, offset=None, location=None):
     payload.update(workspace_id=amendment['id'], shift_id=copied['id'], participants=[{
         'person_id': copied['participants'][0]['person_id'], 'start': payload['start'], 'end': payload['end'],
     }])
-    return h.command('coordinator', 'shift.update', payload, revision=amendment['revision'])['workspace']
+    return h.command('coordinator', 'shift.update', payload, revision=amendment['revision'], hydrate_validation=False)['workspace']
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -359,7 +420,7 @@ def test_amendment_keeps_duty_uid_when_a_published_duty_moves(h, subscription, m
     client, path, original, _ = subscription
     first = client.get(path)
     before, = events(first)
-    amendment = h.workspace('Moved duty', base=original['publication_id'])
+    amendment = fast_workspace(h, 'Moved duty', base=original['publication_id'])
     if move == 'time':
         edited = move_duty(h, amendment, offset=timedelta(hours=1))
         changed_field = 'DTSTART'
@@ -367,7 +428,7 @@ def test_amendment_keeps_duty_uid_when_a_published_duty_moves(h, subscription, m
         edited = move_duty(h, amendment, location=h.seed['locations'][1])
         changed_field = 'LOCATION'
 
-    published = h.publish(edited)
+    published = fast_publish(h, edited)
     refreshed = client.get(path, headers={'If-None-Match': first.headers['etag']})
     assert refreshed.status_code == 200 and refreshed.headers['etag'] != first.headers['etag']
     moved, = events(refreshed)
@@ -375,7 +436,7 @@ def test_amendment_keeps_duty_uid_when_a_published_duty_moves(h, subscription, m
     assert moved[changed_field] != before[changed_field]
     assert moved['SEQUENCE'] == str(published['sequence'])
 
-    h.publish(h.workspace('Unchanged duty after the move', base=published['publication_id']))
+    fast_publish(h, fast_workspace(h, 'Unchanged duty after the move', base=published['publication_id']))
     latest, = events(client.get(path))
     assert latest['UID'] == before['UID']
     assert latest[changed_field] == moved[changed_field]
@@ -391,9 +452,9 @@ def test_legacy_feed_keeps_already_issued_uid_through_rollout_and_a_new_move(h):
 
     event.listen(m.Publication, 'before_insert', legacy_insert)
     try:
-        original = h.publish(h.shift(h.workspace(), people=[person])['workspace'])
-        old = h.workspace('Legacy move', base=original['publication_id'])
-        old = h.publish(move_duty(h, old, offset=timedelta(hours=1)))
+        original = fast_publish(h, fast_shift(h, fast_workspace(h), people=[person])['workspace'])
+        old = fast_workspace(h, 'Legacy move', base=original['publication_id'])
+        old = fast_publish(h, move_duty(h, old, offset=timedelta(hours=1)))
     finally:
         event.remove(m.Publication, 'before_insert', legacy_insert)
 
@@ -408,8 +469,8 @@ def test_legacy_feed_keeps_already_issued_uid_through_rollout_and_a_new_move(h):
     assert original_event['UID'] != issued['UID']
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         assert events(client.get(path)) == [issued]
-        amendment = h.workspace('Move after rollout', base=old['publication_id'])
-        h.publish(move_duty(h, amendment, offset=timedelta(hours=1)))
+        amendment = fast_workspace(h, 'Move after rollout', base=old['publication_id'])
+        fast_publish(h, move_duty(h, amendment, offset=timedelta(hours=1)))
         current, = events(client.get(path))
     assert current['UID'] == issued['UID']
     assert current['DTSTART'] != issued['DTSTART']
@@ -483,7 +544,7 @@ def test_amendment_uses_distinct_uids_for_a_moved_duty_and_a_new_duty_in_its_old
 def test_presence_time_edit_updates_the_existing_event(h, subscription):
     client, path, original, _ = subscription
     old, = events(client.get(path))
-    amendment = h.workspace('Changed presence times', base=original['publication_id'])
+    amendment = fast_workspace(h, 'Changed presence times', base=original['publication_id'])
     copied, = h.detail(amendment)['shifts']
     payload = {key: copied[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')}
     payload['workspace_id'] = amendment['id']
@@ -495,8 +556,8 @@ def test_presence_time_edit_updates_the_existing_event(h, subscription):
          'segments': [{'start': participant['start'], 'end': '2026-10-04T09:00:00+02:00'},
                       {'start': '2026-10-04T10:00:00+02:00', 'end': participant['end']}]},
         {'person_id': other, 'start': participant['start'], 'end': participant['end']}]
-    edited = h.command('coordinator', 'shift.update', payload, revision=amendment['revision'])['workspace']
-    h.publish(edited)
+    edited = h.command('coordinator', 'shift.update', payload, revision=amendment['revision'], hydrate_validation=False)['workspace']
+    fast_publish(h, edited)
     current, later = events(client.get(path))
     assert current['UID'] == old['UID'] and current['DTEND'] != old['DTEND']
     assert later['UID'] != current['UID']
@@ -506,21 +567,21 @@ def test_replace_from_date_preserves_earlier_duty_uid_and_invalidates_etag(h, su
     client, path, original, _ = subscription
     me = h.get('staff', '/api/me')['person_id']
     later_times = {'start': '2026-10-09T08:00:00+02:00', 'end': '2026-10-09T12:00:00+02:00'}
-    extended = h.workspace('Include a duty after the replacement date', base=original['publication_id'])
-    original = h.publish(h.shift(extended, people=[me], **later_times)['workspace'])
+    extended = fast_workspace(h, 'Include a duty after the replacement date', base=original['publication_id'])
+    original = fast_publish(h, fast_shift(h, extended, people=[me], **later_times)['workspace'])
     first = client.get(path)
     old, future = events(first)
     replacement = h.command('coordinator', 'workspace.create', {
         'name': 'Replace from a date', 'starts_on': '2026-10-08', 'ends_on': '2026-10-15',
-        'replaces_publication_id': original['publication_id']})['workspace']
-    replacement = h.shift(replacement, people=[me], **later_times)['workspace']
-    h.publish(replacement)
+        'replaces_publication_id': original['publication_id']}, hydrate_validation=False)['workspace']
+    replacement = fast_shift(h, replacement, people=[me], **later_times)['workspace']
+    fast_publish(h, replacement)
     response = client.get(path, headers={'If-None-Match': first.headers['etag']})
     assert response.status_code == 200 and response.headers['etag'] != first.headers['etag']
     earlier, later = events(response)
     assert earlier == old and later['UID'] != old['UID']
     assert later['UID'] == future['UID']  # same duty on a replaced day, recreated with fresh row IDs
-    amended = h.publish(h.workspace('Amend partly replaced rota', base=original['publication_id']))
+    amended = fast_publish(h, fast_workspace(h, 'Amend partly replaced rota', base=original['publication_id']))
     earlier, later_again = events(client.get(path))
     assert earlier['UID'] == old['UID'] and earlier['SEQUENCE'] == str(amended['sequence'])
     assert later_again == later
@@ -532,39 +593,39 @@ def test_replacement_reusing_a_moved_dutys_slot_keeps_both_identities(h):
     path = h.command('staff', 'calendar_feed.create', {})['path']
     replacement_start, replacement_end = '2026-10-06', '2026-10-11'
     slot = {'start': '2026-10-06T08:00:00+02:00', 'end': '2026-10-06T12:00:00+02:00'}
-    original = h.publish(h.shift(h.workspace(), people=[person], **slot)['workspace'])
+    original = fast_publish(h, fast_shift(h, fast_workspace(h), people=[person], **slot)['workspace'])
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         first, = events(client.get(path))
-        amendment = h.workspace('Move into the retained range', base=original['publication_id'])
-        amended = h.publish(move_duty(h, amendment, offset=timedelta(days=-2)))
+        amendment = fast_workspace(h, 'Move into the retained range', base=original['publication_id'])
+        amended = fast_publish(h, move_duty(h, amendment, offset=timedelta(days=-2)))
         moved, = events(client.get(path))
         assert moved['UID'] == first['UID'] and moved['DTSTART'] < first['DTSTART']
 
         replacement = h.command('coordinator', 'workspace.create', {
             'name': 'Reuse the old slot', 'starts_on': replacement_start, 'ends_on': replacement_end,
             'replaces_publication_id': amended['publication_id'],
-        })['workspace']
-        replacement = h.publish(h.shift(replacement, people=[person], **slot)['workspace'])
+        }, hydrate_validation=False)['workspace']
+        replacement = fast_publish(h, fast_shift(h, replacement, people=[person], **slot)['workspace'])
         earlier, later = events(client.get(path))
         assert earlier == moved
         assert later['DTSTART'] == first['DTSTART'] and later['UID'] != earlier['UID']
 
-        retained = h.workspace('Amend the retained duty', base=amended['publication_id'])
-        retained = h.publish(move_duty(h, retained, offset=timedelta(hours=1)))
-        new = h.workspace('Amend the replacement duty', start=replacement_start, end=replacement_end,
-                          base=replacement['publication_id'])
-        h.publish(move_duty(h, new, offset=timedelta(hours=1)))
+        retained = fast_workspace(h, 'Amend the retained duty', base=amended['publication_id'])
+        retained = fast_publish(h, move_duty(h, retained, offset=timedelta(hours=1)))
+        new = fast_workspace(h, 'Amend the replacement duty', start=replacement_start, end=replacement_end,
+                             base=replacement['publication_id'])
+        fast_publish(h, move_duty(h, new, offset=timedelta(hours=1)))
         after = events(client.get(path))
         assert [duty['UID'] for duty in after] == [earlier['UID'], later['UID']]
         assert all(new_duty['DTSTART'] != old['DTSTART'] for new_duty, old in zip(after, (earlier, later)))
 
-        removal = h.workspace('Remove the retained duty', base=retained['publication_id'])
+        removal = fast_workspace(h, 'Remove the retained duty', base=retained['publication_id'])
         copied, = h.detail(removal)['shifts']
         removed = h.command('coordinator', 'shift.action', {'workspace_id': removal['id'],
             'shift_ids': [copied['id']], 'action': 'remove', 'reason': 'Remove the retained duty'},
-            revision=removal['revision'])['workspace']
+            revision=removal['revision'], hydrate_validation=False)['workspace']
         other = next(ident for ident in h.seed['people'] if ident != person)
-        h.publish(h.shift(removed, people=[other])['workspace'])
+        fast_publish(h, fast_shift(h, removed, people=[other])['workspace'])
         assert events(client.get(path)) == [after[1]]
 
 
@@ -585,12 +646,12 @@ def test_replacement_keeps_the_surviving_reservation_uid_in_a_shared_slot(h):
     def publish_historical(draft):
         event.listen(m.Publication, 'before_insert', historical_bounds)
         try:
-            return h.publish(draft)
+            return fast_publish(h, draft)
         finally:
             event.remove(m.Publication, 'before_insert', historical_bounds)
 
-    original = h.shift(h.workspace(), start, middle, people=[person])['workspace']
-    original = publish_historical(h.shift(original, middle, end, people=[person])['workspace'])
+    original = fast_shift(h, fast_workspace(h), start, middle, people=[person])['workspace']
+    original = publish_historical(fast_shift(h, original, middle, end, people=[person])['workspace'])
 
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         removed, kept = events(client.get(path))
@@ -598,20 +659,20 @@ def test_replacement_keeps_the_surviving_reservation_uid_in_a_shared_slot(h):
         replacement = h.command('coordinator', 'workspace.create', {
             'name': 'Keep the later reservation', 'starts_on': first_day, 'ends_on': last_day,
             'replaces_publication_id': original['publication_id'],
-        })['workspace']
-        published = publish_historical(h.shift(replacement, middle, end, people=[person])['workspace'])
+        }, hydrate_validation=False)['workspace']
+        published = publish_historical(fast_shift(h, replacement, middle, end, people=[person])['workspace'])
         current, = events(client.get(path))
         assert current['UID'] == kept['UID']
         assert (current['DTSTART'], current['DTEND']) == (kept['DTSTART'], kept['DTEND'])
 
-        amendment = h.workspace('Amend retained reservation', start=first_day, end=last_day,
-                                base=published['publication_id'])
+        amendment = fast_workspace(h, 'Amend retained reservation', start=first_day, end=last_day,
+                                   base=published['publication_id'])
         copied, = h.detail(amendment)['shifts']
         payload = {key: copied[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'attributes')}
         payload.update(workspace_id=amendment['id'], shift_id=copied['id'], start=middle, end=end,
                        participants=[{'person_id': person, 'start': middle, 'end': end}])
-        edited = h.command('coordinator', 'shift.update', payload, revision=amendment['revision'])['workspace']
-        h.publish(edited)
+        edited = h.command('coordinator', 'shift.update', payload, revision=amendment['revision'], hydrate_validation=False)['workspace']
+        fast_publish(h, edited)
         amended, = events(client.get(path))
         assert amended['UID'] == kept['UID']
 
@@ -620,9 +681,9 @@ def test_new_publication_changes_etag(h, subscription):
     client, path, _, _ = subscription
     first = client.get(path)
     me = h.get('staff', '/api/me')['person_id']
-    w = h.workspace('Next rota', start='2026-10-11', end='2026-10-18')
-    w = h.shift(w, start='2026-10-12T08:00:00+02:00', end='2026-10-12T12:00:00+02:00', people=[me])['workspace']
-    h.publish(w)
+    w = fast_workspace(h, 'Next rota', start='2026-10-11', end='2026-10-18')
+    w = fast_shift(h, w, start='2026-10-12T08:00:00+02:00', end='2026-10-12T12:00:00+02:00', people=[me])['workspace']
+    fast_publish(h, w)
     response = client.get(path, headers={'If-None-Match': first.headers['etag']})
     assert response.status_code == 200 and response.headers['etag'] != first.headers['etag']
     assert len(events(response)) == 2
@@ -657,7 +718,7 @@ def test_date_adjustment_updates_live_schedule_but_preserves_both_published_ics_
         'name': 'Synthetic Eid', 'first_day': '2026-10-04', 'last_day': '2026-10-05',
         'repeat': 'yearly_gregorian'}]})['record']
     me = h.get('staff', '/api/me')['person_id']
-    publication = h.publish(h.shift(h.workspace(), people=[me])['workspace'])
+    publication = fast_publish(h, fast_shift(h, fast_workspace(h), people=[me])['workspace'])
     publication_path = '/api/publications/' + publication['publication_id']
     frozen = h.get('coordinator', publication_path)['snapshot']['date_sets']
     created = h.command('staff', 'calendar_feed.create', {})
@@ -692,11 +753,15 @@ def test_date_adjustment_updates_live_schedule_but_preserves_both_published_ics_
 def test_conditional_requests_still_obey_both_rate_limits(h, subscription, monkeypatch, ceiling):
     client, path, _, _ = subscription
     freeze_clock(monkeypatch)
+    original = getattr(h.settings, ceiling)
     object.__setattr__(h.settings, ceiling, 1)
-    first = client.get(path)
-    assert first.status_code == 200
-    response = client.get(path, headers={'If-None-Match': first.headers['etag']})
-    assert response.status_code == 429 and response.headers['cache-control'] == 'no-store'
+    try:
+        first = client.get(path)
+        assert first.status_code == 200
+        response = client.get(path, headers={'If-None-Match': first.headers['etag']})
+        assert response.status_code == 429 and response.headers['cache-control'] == 'no-store'
+    finally:
+        object.__setattr__(h.settings, ceiling, original)
 
 
 @pytest.mark.parametrize('lost_access', ['disabled', 'unbound'])
@@ -715,11 +780,11 @@ def test_conditional_request_checks_access_before_the_etag(h, subscription, lost
 
 def test_large_feed_etag_identifies_the_same_bytes_for_gzip_and_identity(h):
     me = h.get('staff', '/api/me')['person_id']
-    w = h.workspace()
+    w = fast_workspace(h)
     for day in (4, 5, 6):
-        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+02:00',
-                    end=f'2026-10-{day:02}T12:00:00+02:00', people=[me])['workspace']
-    h.publish(w)
+        w = fast_shift(h, w, start=f'2026-10-{day:02}T08:00:00+02:00',
+                       end=f'2026-10-{day:02}T12:00:00+02:00', people=[me])['workspace']
+    fast_publish(h, w)
     path = h.command('staff', 'calendar_feed.create', {})['path']
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         compressed = client.get(path, headers={'Accept-Encoding': 'gzip'})

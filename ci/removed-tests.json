@@ -1748,6 +1748,16 @@
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-npnmdogjappkfdeleookchnidlpgcddhojnklfjjipolfjljainnpincgaccelfd]."
     },
     {
+      "node": "tests/test_shard_features.py::test_web_build_inputs[case-aknkkloceclhdceaimdlcfaamlochnijocfieejfinedgggpmphkpjjlgjfllhkl]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-daldbddmifgmlgjheiipimpmmboamldgmknpachhlgpjfikpjhmdcccilpkobeah]."
+    },
+    {
+      "node": "tests/test_shard_features.py::test_web_build_inputs[case-mnckjoeakfcemkpbhkcjfbgljmhfphpfakphihlbhlicalikjolmpjpodagaccnb]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-cbmkigffjejbnhkcifmnfhplfbdljcnbipkhemlkhbpcaboilfddmldckaiknbla]."
+    },
+    {
       "node": "tests/test_solver_search_budget.py::test_stopped_resume_checks_incumbent_without_relabelling_unknown_solver_status",
       "owner": "maintainer",
       "reason": "Renamed to test_stopped_resume_reports_valid_incumbent_without_completed_score: a stopped search that keeps a validated complete rota now reports FEASIBLE with score_completed false (one status meaning), so the UNKNOWN status assertion became FEASIBLE and two score-completion assertions were added; the other assertions remain."

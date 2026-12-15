@@ -90,34 +90,39 @@ def test_operations_newer_query_owns_rows_and_failed_query_can_retry(browser, li
     held = []
     try:
         navigate(page, 'system/operations')
+        caption(page, 'Showing 1–100 of 107')
+        # The retry event keeps the worker pulse active. Only the searches and explicit Retry should read here.
+        page.clock.pause_at(page.evaluate('new Date(Date.now() + 1000).toISOString()'))
+
+        def events_query(text):
+            def matches(url):
+                parsed = urlparse(url)
+                return parsed.path == '/api/operations' and parse_qs(parsed.query).get('q') == [text]
+            return matches
 
         def delay_alpha(route):
-            query = parse_qs(urlparse(route.request.url).query)
-            if query.get('q') == ['Older Alpha']:
-                held.append((route, route_fetch(route)))
-            else:
-                route.continue_()
+            held.append((route, route_fetch(route)))
 
-        page.route('**/api/operations?*', delay_alpha)
+        page.route(events_query('Older Alpha'), delay_alpha, times=1)
         search_for(page, 'Older Alpha')
         wait_held(page, held)
         search_for(page, 'Older Beta')
         caption(page, 'Showing 1–1 of 1')
         expect(page.get_by_text('Older Beta delivery error', exact=True)).to_be_visible()
         route, response = held.pop()
-        with page.expect_request_finished(lambda request: parse_qs(urlparse(request.url).query).get('q') == ['Older Alpha']):
+        with page.expect_request_finished(lambda request: request == route.request):
             route.fulfill(response=response)
-        page.evaluate('() => new Promise(requestAnimationFrame)')
+        page.clock.run_for(16)  # the frame after the held request finishes
         expect(page.get_by_text('Older Beta delivery error', exact=True)).to_be_visible()
         expect(page.get_by_text(r'Older Alpha 100%_match\path', exact=True)).to_have_count(0)
-        page.unroute('**/api/operations?*', delay_alpha)
 
-        page.route('**/api/operations?*', lambda route: route.abort())
+        failed_query = events_query('no matching error')
+        page.route(failed_query, lambda route: route.abort(), times=1)
         search_for(page, 'no matching error')
         expect(page.get_by_role('alert')).to_contain_text('Couldn’t load events.')
         expect(page.get_by_text('Older Beta delivery error', exact=True)).to_be_visible()
-        page.unroute('**/api/operations?*')
-        page.get_by_role('button', name='Retry loading events', exact=True).click()
+        with page.expect_response(lambda response: failed_query(response.url) and response.ok):
+            page.get_by_role('button', name='Retry loading events', exact=True).click()
         caption(page, 'Showing 0–0 of 0')
         expect(page.get_by_role('alert')).to_have_count(0)
         expect(page.get_by_role('heading', name='No matching events', exact=True)).to_be_visible()

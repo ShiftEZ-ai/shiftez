@@ -400,6 +400,30 @@ function validParts(l:Pick<RuleLine,'starts_on'|'ends_on'>):string[]{
   return a&&b?[a,`→ ${b}`]:a?[`From ${a}`]:b?[`Until ${b}`]:['Always'];
 }
 export const validText=(l:Pick<RuleLine,'starts_on'|'ends_on'>):string=>validParts(l).join(' ');
+const stripOuterQuotes=(s:string):string=>{
+  const trimmed=s.trim();
+  if(trimmed.length>=2){
+    const first=trimmed[0],last=trimmed[trimmed.length-1];
+    if(first==='"'&&last==='"'||first==="'"&&last==="'"||first==='“'&&last==='”'||first==='‘'&&last==='’')
+      return trimmed.slice(1,-1).trim();
+  }
+  return trimmed;
+};
+const normalizeRuleNotePart=(s:string):string=>stripOuterQuotes(s.trim().replace(/[.!?:;,\s]+$/u,''))
+  .replace(/[.!?:;,\s]+$/u,'').replace(/\s+/g,' ').toLocaleLowerCase();
+/** Suppress a line note that only repeats its rule name (e.g. "From “Allocation order”", "From Allocation order",
+ *  or "Allocation order"), while retaining meaningful line-specific notes without mutating stored data. */
+export function displayLineNote(note:string|null|undefined,ruleName?:string|null):string{
+  const raw=(note??'').trim();
+  if(!raw)return '';
+  const target=normalizeRuleNotePart(ruleName??'');
+  if(!target)return raw;
+  const clean=stripOuterQuotes(raw.replace(/[.!?:;,\s]+$/u,''));
+  if(normalizeRuleNotePart(clean)===target)return '';
+  const fromMatch=clean.match(/^from(?:\s+|:\s*)([\s\S]+)$/i);
+  if(fromMatch&&normalizeRuleNotePart(fromMatch[1])===target)return '';
+  return raw;
+}
 /** Wrap between complete dates when a column is wrapped, never between a day, month and year. */
 export const validNode=(l:RuleLine):HTMLElement=>dateUnits(validParts(l),'rule-valid');
 /** The rule page's Valid cell: as validNode, and "From" / "Until" may also wrap before their date (a narrow column). */
@@ -823,7 +847,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
       edit:edit(r=>validEditor(r.line),(l,v)=>{l.starts_on=v.starts_on||null;l.ends_on=v.ends_on||null;})},
     {key:'reach',label:'Reach',num:true,sort:r=>reachOf(r.line)??0,text:r=>String(reachOf(r.line)??''),cell:r=>marks.stamp(reachNode(reachOf(r.line),r.line))},
     // H-14: a click on the note opens the line's panel (its whole note, edited there), never a free-text edit in place.
-    {key:'note',label:'Note',text:r=>r.line.note||'',cell:r=>r.line.note||''},
+    {key:'note',label:'Note',whenAny:r=>!!displayLineNote(r.line.note,r.entry.name),text:r=>displayLineNote(r.line.note,r.entry.name),cell:r=>displayLineNote(r.line.note,r.entry.name)},
     // all clinics first, then each where as exceptionTree lays it out (its anchor, then its exceptions).
     {key:'specific',label:'Most specific first',hidden:true,cell:()=>'',sort:r=>(r.line.where?.conditions?.length?1e6:0)+(shapeOf(r.line)?.at??1e5+specificFirst(r.line))},
     // Group by (and filter): each a hidden property. Person lines sit under their rank; a #tag stays one line under it.
@@ -1221,13 +1245,14 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           else{const slot=e.numbers.apply[e.modes!.indexOf(mode.input.value)-1];w.numbers={apply:{value:null,level:slot.advisory?'medium':'mandatory'}};
             const settings={...(w.settings||{})};for(const s of e.numbers.apply)delete settings[s.kind];settings[slot.kind]={...slot.fixed};w.settings=settings;}
           drawNumbers();settingsSection.replaceWith(settingsSection=lineSettings());follow();});
-        const days=daysEditor(w),valid=validEditor(w),noteField=area('Note',w.note||'',2);noteField.input.maxLength=500;
+        const initialNote=displayLineNote(w.note,e.name);
+        const days=daysEditor(w),valid=validEditor(w),noteField=area('Note',initialNote,2);noteField.input.maxLength=500;
         for(const b of [...days.node.querySelectorAll<HTMLButtonElement>('button')])b.disabled=!s.editable;noteField.input.readOnly=!s.editable;
         const dates=[...valid.node.querySelectorAll<HTMLInputElement>('input')];for(const input of dates)input.readOnly=!s.editable;
         // Read-only: an open end reads as words, not as an example to type.
         if(!s.editable&&dates.length===2){dates[0].placeholder=dates[1].value?'From the start':'Always';dates[1].placeholder=dates[0].value?'Ongoing':'';
           const arrow=valid.node.querySelector<HTMLElement>('.date-arrow');if(arrow)arrow.hidden=!dates[0].value&&!dates[1].value;}
-        read.push(()=>{w.weekdays=days.read();const v=valid.read();w.starts_on=v.starts_on;w.ends_on=v.ends_on;w.note=noteField.input.value;});
+        read.push(()=>{w.weekdays=days.read();const v=valid.read();w.starts_on=v.starts_on;w.ends_on=v.ends_on;if(noteField.input.value!==initialNote)w.note=noteField.input.value;});
         function lineSettings():HTMLElement{
           const own=w.settings||{},rows=Object.entries(own).flatMap(([kind,v])=>Object.entries(v||{}).filter(([f])=>settingFields(kind,e,true).includes(f)).map(([f,x])=>({kind,f,x})));
           if(!Object.keys(e.line_settings).some(k=>settingFields(k,e,true).length)||!rows.length&&!s.editable)return el('span',{hidden:true});
@@ -1295,7 +1320,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           ...(bound?[section('Source obligations',el('ul',{class:'rc-lp-settings'},...Object.entries(w.source_bindings||{}).map(([k,b])=>el('li',{},
             el('span',{},numberLabel(e,k)),el('b',{},words(b.primitive_kind)),el('span',{class:'muted'},`Revision ${b.revision}`))))),
             note('This line retains its converted source and numeric slots. Add a new line for a different obligation.')]:[]),
-          section('When',el('div',{class:'field'},el('label',{},'Days'),days.node),valid.node),section('Note',noteField.wrap),
+          section('When',el('div',{class:'field'},el('label',{},'Days'),days.node),valid.node),...(s.editable||initialNote?[section('Note',noteField.wrap)]:[]),
           // Keep change puts it in the draft and starts the panel afresh (nothing left unsaved); Cancel closes it.
           proposeBtn?el('footer',{class:'rc-lp-foot'},button('Cancel',()=>d.close(),'ghost'),el('span',{class:'grow'}),proposeBtn,applyBtn||'')
             :s.editable?el('footer',{class:'rc-lp-foot'},remove,el('span',{class:'grow'}),button('Cancel',()=>d.close(),'secondary'),keepBtn):'');

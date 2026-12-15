@@ -664,7 +664,7 @@ def test_main_build_binds_attestation_to_successful_scan_and_attempt(fault, hotf
     run = {"id": run_id, "run_attempt": attempt, "path": image_promotion.IMAGE_WORKFLOW, "head_sha": commit,
            "head_branch": ref.removeprefix("refs/heads/"), "head_repository": {"full_name": repository}, "event": "push",
            "status": "completed", "conclusion": "success"}
-    required = image_promotion.BUILD_STEPS
+    required = set(image_promotion.BUILD_STEPS)
     if hotfix:
         required |= {image_promotion.RELEASE_STEP, "Verify the hotfix push privacy check"}
     steps = [{"name": name, "conclusion": "success"} for name in sorted(required)]

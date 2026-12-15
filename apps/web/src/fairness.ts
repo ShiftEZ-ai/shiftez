@@ -499,7 +499,7 @@ export function exportDownloadRow(
     why.textContent=wait&&available?'Choose a person to download.':'';
     if(wait&&available)go.setAttribute('aria-describedby',why.id);else go.removeAttribute('aria-describedby');};
   control?.input.addEventListener('change',ready);ready();
-  return el('li',{class:'export-row'},el('div',{class:'export-what'},el('strong',{},title),typeof what==='string'?el('small',{class:'muted'},what):what,why),control?.wrap||'',go);
+  return el('li',{class:'export-row'},el('div',{class:'export-what'},el('strong',{},title),typeof what==='string'?(what?el('small',{class:'muted'},what):''):what,why),control?.wrap||'',go);
 }
 
 /** Personal calendar row on Insights › Exports: staff download their own calendar directly; planners start on
@@ -512,11 +512,11 @@ export function personalCalendarExportRow(opts:{
   failed?:boolean;
   onDownload:(href:string,filename:string)=>void;
 }):HTMLElement{
-  if(!opts.full)return exportDownloadRow('Personal calendar','Your duties as a calendar file.','personal-rota.ics',()=>`${opts.base}?format=ics&person_id=${opts.selfPersonId}`,opts.onDownload);
+  if(!opts.full)return exportDownloadRow('Personal calendar','','personal-rota.ics',()=>`${opts.base}?format=ics&person_id=${opts.selfPersonId}`,opts.onDownload);
   const person=opts.people?.length?select('Person',opts.people,'',true,'Choose a person',false):null;
   return exportDownloadRow(
     'Personal calendar',
-    opts.failed?couldntLoad('the people in this version'):!opts.people?skeleton('line','Loading the people in this version…'):!opts.people.length?EXPORTS_NO_PEOPLE_LINE:'One person’s duties as a calendar file.',
+    opts.failed?couldntLoad('the people in this version'):!opts.people?skeleton('line','Loading the people in this version…'):!opts.people.length?EXPORTS_NO_PEOPLE_LINE:'',
     'personal-rota.ics',
     ()=>`${opts.base}?format=ics&person_id=${person!.input.value}`,
     opts.onDownload,

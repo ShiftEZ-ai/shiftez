@@ -2618,11 +2618,12 @@ export function fileInput(input: HTMLInputElement, label: string): HTMLElement {
 export function field(label: string, type = 'text', value: string | number = '', options: Record<string, unknown> = {}): Field {
   watchErrors();
   const id = `field-${++fieldSequence}`;
-  const input = el('input',{id,name: options.name || label, type,value,...options});
+  const {zone, ...inputOptions} = options;
+  const input = el('input',{id,name: inputOptions.name || label, type,value,...inputOptions});
   // Every date field is the shared date picker (date_picker.ts): native input.value stays the displayed day while
   // dateValue/setDateValue read and write ISO yyyy-mm-dd (or local ISO yyyy-mm-ddTHH:MM for 'datetime-local').
   // Every file field uses the house file picker (fileInput) instead of raw browser chrome.
-  const wrap = el('div',{class:'field'},el('label',{for:id},label),type==='date'?dateInput(input):type==='datetime-local'?dateTimeInput(input,label):type==='time'?timeInput(input):type==='file'?fileInput(input,label):input);
+  const wrap = el('div',{class:'field'},el('label',{for:id},label),type==='date'?dateInput(input):type==='datetime-local'?dateTimeInput(input,label,{zone:typeof zone==='string'?zone:undefined}):type==='time'?timeInput(input):type==='file'?fileInput(input,label):input);
   return {wrap,input};
 }
 /** A value the app suggests for a field (a rota name from its dates, a title from a rule's settings) until the person

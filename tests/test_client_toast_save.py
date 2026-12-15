@@ -27,6 +27,7 @@ class N extends EventTarget{constructor(tag='#text',text=''){super();this.tagNam
   after(...ns){const p=this.parentElement;if(!p)return;let previous=this;
     for(const n of ns){const a=p._adopt(n);p.kids.splice(p.kids.indexOf(previous)+1,0,a);previous=a;}}
   remove(){const p=this.parentElement;if(p){p.kids.splice(p.kids.indexOf(this),1);this.parentElement=null;}}
+  replaceWith(...ns){if(!this.parentElement)return;this.before(...ns);this.remove();}
   replaceChildren(...ns){this.textContent='';this.append(...ns);}
   get children(){return this.kids.filter(k=>k.tagName!=='#TEXT');}get childNodes(){return [...this.kids];}
   get firstChild(){return this.kids[0]||null;}get lastElementChild(){return this.children.at(-1)||null;}get childElementCount(){return this.children.length;}

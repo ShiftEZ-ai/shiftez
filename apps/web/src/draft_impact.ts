@@ -100,8 +100,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:()=>Command|Pr
   // Live mode: recalculate a moment after each change while the form is valid. Still nothing is saved.
   if(live){let timer=0;const again=()=>{window.clearTimeout(timer);timer=window.setTimeout(()=>{if(!saving&&form.isConnected&&!calculate.disabled&&(!ready||ready())&&probeValidity(form))calculate.click();},900);};
     form.addEventListener('input',again);form.addEventListener('change',again);form.addEventListener('participants-changed',again);window.setTimeout(again,50);}
-  form.append(el('section',{class:'span-2 form-section'},el('h3',{},'What this changes'),
-    note('Problems can be fixed later in the draft, but they block submitting it for review.'),calculate,output));
+  form.append(el('section',{class:'span-2 form-section'},el('h3',{},'What this changes'),calculate,output));
   return async()=>{
     // D-077: a draft edit saves on one press. The preview is optional: the server refuses what it will not admit, keeps
     // the rest as findings that block submission, and the edit is undoable. A preview on screen for exactly these values

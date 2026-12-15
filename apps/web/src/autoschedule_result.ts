@@ -394,9 +394,9 @@ export function changesByCause(f:RunFacts,total:number):HTMLElement|string{
   const rows=[...f.changesByCause].sort((a,b)=>Number(!known(a))-Number(!known(b)));
   const sum=rows.reduce((n,x)=>n+Number(x.changes??0),0);
   if(!sum||sum!==total)return '';
-  return el('section',{class:'auto-still','aria-label':'Changes'},el('h3',{},plural(total,'change')),el('ul',{class:'fix-list'},...rows.map(x=>{
+  return el('section',{class:'auto-still','aria-label':'Changes'},el('h3',{},'Changes'),el('ul',{class:'fix-list'},...rows.map(x=>{
     const c=causes.get(String(x.cause_id)),n=Number(x.changes??0),meta=x.meta||c?.meta;
-    return el('li',{},needRow(needCount(n),needText(String(known(x)||'Other changes'),[plural(n,'change'),meta].filter(Boolean).join(' · '))));})));
+    return el('li',{},needRow(needCount(n),needText(String(known(x)||'Other changes'),meta||'')));})));
 }
 
 export interface RuleSourceTarget{personId?:string;lineId?:string|null;line?:number|null;sourceKind?:'policy'|'fact';revision?:number|null}

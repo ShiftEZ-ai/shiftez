@@ -69,6 +69,15 @@ export const addressOf=(kind:string)=>kindOf(kind)?.address||kind;
 export const kindAt=(part:string)=>Object.keys(CONFIG_KINDS).find(k=>CONFIG_KINDS[k].address===part)||part;
 /** Settings pages: no record list, so no count. */
 export const isSettings=(kind:string)=>!!kindOf(kind)?.settings;
+const TABLE_SETTINGS_KINDS=new Set(['scheduling_groups','ai_provider']);
+/** The loading skeleton shape matching each Configuration or Programmes section's real layout. */
+export function configSectionShape(kind:string):'table'|'form'|'cards'|'timeline'{
+  const resolved=kindAt(kind);
+  if(resolved==='setup')return 'cards';
+  if(resolved==='board')return 'timeline';
+  if(isSettings(resolved)&&!TABLE_SETTINGS_KINDS.has(resolved))return 'form';
+  return 'table';
+}
 /** Whether a Configuration section opens on a phone: form and list sections open; desktop-only builders stay gated. */
 export const isPhoneConfigKind=(kind:string)=>{const spec=kindOf(kind);return !!spec?.group&&!spec.desktopOnly;};
 /** Whether a Configuration address opens on a phone for `sections`: a permitted phone section, bare `#configuration`

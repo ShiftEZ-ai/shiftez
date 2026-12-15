@@ -232,7 +232,8 @@ const LAYOUTS:[Layout,string,IconName][]=[['table','Table','menu'],['cards','Car
 /** The Sheet layout (View settings › Layout) of a list in the bulk registry: the Bulk editor's grid (sheet.ts) draws
  *  the same collection in place. sheet.ts registers it, so this module does not depend on it. */
 export type SheetLayout=(o:{collection:string;table:string;rows:unknown[];rowId:(row:unknown)=>string;refresh:()=>void;
-  /** The visible columns' keys, in order, and the grouping, as the list shows them. */columns:string[];group:string;sort?:[string,'asc'|'desc']|null})=>HTMLElement;
+  /** The visible columns' keys, in order, and the grouping, as the list shows them. */columns:string[];group:string;sort?:[string,'asc'|'desc']|null;
+  /** Staged-change status shown beside the list's row count in the footer. */onStatus?:(text:string)=>void})=>HTMLElement;
 let sheetLayout:SheetLayout|null=null;
 export const useSheetLayout=(draw:SheetLayout)=>{sheetLayout=draw;};
 type Node=Condition|Conditions;
@@ -1386,9 +1387,9 @@ export function dataTable<T>(spec:TableSpec<T>){
         apply:x=>apply(x?x.definition:baseDefinition(),x?.id||''),done:(next,id)=>{saved=next;v.viewId=id;if(id)v.preset=pin?.label||'';drawLive();},close,reset:()=>apply(baseDefinition(),v.viewId,true)})},
   };
   const bar=collectionToolbar({label:spec.noun[1][0].toUpperCase()+spec.noun[1].slice(1),key:`table:${stateId}`,scope:[period,...(spec.controls||[])],actions:spec.actions,...parts});
-  // The count and, after a bulk change, Undo last change + History: lifted together into the page footer (dom.ts).
-  const footExtra=el('span',{class:'dt-foot-extra'});
-  const toolbar=bar.root,changedSlot=el('span',{class:'dt-changed-slot'});toolbar.append(changedSlot,el('span',{class:'grow'}),count,footExtra);
+  // The count, any sheet staged-change status, and after a bulk change Undo last change + History: lifted together into the page footer (dom.ts).
+  const footStatus=el('span',{class:'footer-total muted dt-foot-status'}),footExtra=el('span',{class:'dt-foot-extra'});
+  const toolbar=bar.root,changedSlot=el('span',{class:'dt-changed-slot'});toolbar.append(changedSlot,el('span',{class:'grow'}),count,footStatus,footExtra);
   if(own)root.append(toolbar);
   // Rows of an earlier bulk change kept to resolve: "Resolve N" on the list they belong to.
   const kept=spec.collection&&universal()?stagedNotice({collection:spec.collection,noun:spec.noun,table:spec.id,onDone:async()=>{await spec.afterChange?.();}}):null;
@@ -1474,12 +1475,30 @@ export function dataTable<T>(spec:TableSpec<T>){
       if(label)node.setAttribute('aria-label',label);
       node.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target===node){e.preventDefault();openRow(r);}});}}return node;};
   const actionsOf=(r:T)=>[...(spec.rowButtons?.(r)||[]),moreMenu(r)];
-  // Grouped by a column whose cells are only the group's name as plain text: the group header already says it, so the
-  // column is not repeated (AC-02). Badges (a tone, a tooltip), richer cells and the first column stay.
-  const colsOf=(items:T[],groupKey:string)=>{const same=(c:Column<T>)=>items.every(r=>{const f=c.facet?.(r),v=c.cell(r);return typeof v==='string'&&(Array.isArray(f)?f.join(', '):String(f??''))===v.trim();});
-    return shownCols().filter((c,i)=>i===0||c.key!==groupKey||!same(c));};
-  const rowOf=(r:T,cols:Column<T>[])=>opener(el('tr',{'data-row':spec.rowId(r)},...(bulk?[el('td',{class:'dt-check'},boxOf(r))]:[]),...cols.map(c=>cellOf(r,c)),
-    ...(spec.rowActions||spec.rowButtons?[el('td',{class:'dt-actions-col'},...actionsOf(r))]:[])),r);
+  // Under its group's heading, a cell that only repeats the group name adds nothing (AC-02): plain text, status badges
+  // and single values whose text equals the row's group value are omitted (first column, inline-editable columns and
+  // richer cells such as swap steps or self-approved badges stay).
+  const repeatsGroup=(c:Column<T>,r:T,value:Child,editable=true)=>{
+    if(editable&&c.edit)return false;
+    const said=typeof value==='string'?value:value instanceof Node?value.textContent:null;
+    if(said===null)return false;
+    const text=said.trim(),f=list(c.facet?.(r));
+    if(!f.length){
+      if(typeof Element!=='undefined'&&value instanceof Element&&value.querySelector('svg,img,input,button,a,[class*=swatch],[class*=dot]'))return false;
+      return text===''||text==='—';
+    }
+    return f.length===1&&f[0]===text;
+  };
+  const colsOf=(items:T[],groupKey:string,then='')=>{
+    const groupedKeys=new Set([groupKey,then].filter(Boolean));
+    const same=(c:Column<T>)=>items.every(r=>repeatsGroup(c,r,c.cell(r)));
+    return shownCols().filter((c,i)=>i===0||!groupedKeys.has(c.key)||!same(c));
+  };
+  const rowOf=(r:T,cols:Column<T>[],groupKey='',then='')=>{
+    const groupedKeys=new Set([groupKey,then].filter(Boolean));
+    return opener(el('tr',{'data-row':spec.rowId(r)},...(bulk?[el('td',{class:'dt-check'},boxOf(r))]:[]),...cols.map((c,i)=>cellOf(r,c,i>0&&groupedKeys.has(c.key))),
+      ...(spec.rowActions||spec.rowButtons?[el('td',{class:'dt-actions-col'},...actionsOf(r))]:[])),r);
+  };
   // Group headings carry a box that ticks the group (mixed when part of it is ticked; rolls up to select-all).
   const headingRow=(k:string,rows:T[],closed:boolean,key:string,width:number,sub=false)=>el('tr',{class:'dt-group'+(sub?' dt-subgroup':'')},el('td',{colspan:String(width)},...groupHead(k,rows,closed,key)));
   const roving=new WeakMap<HTMLElement,()=>void>();
@@ -1502,7 +1521,7 @@ export function dataTable<T>(spec:TableSpec<T>){
         // A group's heading (its count and box) is drawn again; its rows stay.
         const prior=headings.get(k),head=headingRow(k,rows,closed,k,width);
         if(prior)tbody.replaceChild(head,prior);else tbody.insertBefore(head,next);
-        if(!closed)for(const r of rows)if(!old.has(r))tbody.insertBefore(rowOf(r,cols),next);});}
+        if(!closed)for(const r of rows)if(!old.has(r))tbody.insertBefore(rowOf(r,cols,groupKey),next);});}
     roving.get(tbody)?.();
     drawn={...was,items};return true;
   }
@@ -1518,7 +1537,8 @@ export function dataTable<T>(spec:TableSpec<T>){
     if(from<0||at<0)return;keys.splice(from,1);keys.splice(at,0,c.key);v.order=keys;draw();
     body.querySelector<HTMLElement>(`thead th[data-col="${CSS.escape(c.key)}"] .dt-sort`)?.focus({preventScroll:true});});}
   function tableOf(items:T[],groupKey:string){
-    const cols=colsOf(items,groupKey);
+    const then=v.then&&v.then!==groupKey?v.then:'';
+    const cols=colsOf(items,groupKey,then);
     const head=el('tr',{},...(bulk?[el('th',{class:'dt-check'},bulk.head||checkTarget(bulk.all))]:[]),...cols.map((c,i)=>{
       const cls=[c.num?'num':'',c.class||'',v.wrap.includes(c.key)?'dt-wrap':''].join(' ').trim();
       const on=v.sort?.[0]===c.key,dir=on?v.sort![1]:null;
@@ -1547,8 +1567,7 @@ export function dataTable<T>(spec:TableSpec<T>){
       sized(th,v.widths?.[c.key]);if(i>0&&others.length>1)dragToOrder(th,c);return th;}),
       ...(spec.rowActions||spec.rowButtons?[el('th',{class:'dt-actions-col'},el('span',{class:'sr-only'},'Actions'))]:[]));
     const width=head.childElementCount,tbody=el('tbody',{});
-    const row=(r:T)=>rowOf(r,cols),heading=(k:string,rows:T[],closed:boolean,key:string,sub=false)=>headingRow(k,rows,closed,key,width,sub);
-    const then=v.then&&v.then!==groupKey?v.then:'';
+    const row=(r:T)=>rowOf(r,cols,groupKey,then),heading=(k:string,rows:T[],closed:boolean,key:string,sub=false)=>headingRow(k,rows,closed,key,width,sub);
     if(groupKey){for(const [k,rows] of grouped(items,groupKey)){const closed=v.collapsed.includes(k);tbody.append(heading(k,rows,closed,k));if(closed)continue;
       if(!then){const [few,more]=limited(k,rows);tbody.append(...few.map(row),...(more?[el('tr',{class:'dt-more-row'},el('td',{colspan:String(width)},more))]:[]));continue;}
       for(const [k2,sub] of grouped(rows,then)){const key=k+' › '+k2,shut=v.collapsed.includes(key);tbody.append(heading(k2,sub,shut,key,true));if(!shut)tbody.append(...sub.map(row));}}}
@@ -1563,9 +1582,9 @@ export function dataTable<T>(spec:TableSpec<T>){
     return {scroll,head};
   }
   // ---- Inline editing ----
-  function cellOf(r:T,c:Column<T>){
+  function cellOf(r:T,c:Column<T>,inGroup=false){
     // Plain text stays on one line (a long job title must not make the row five lines tall); the whole text is the tooltip.
-    const value=c.cell(r);
+    const raw=c.cell(r),value=inGroup&&repeatsGroup(c,r,raw)?'':raw;
     const td=el('td',{class:[c.num?'num':'',c.class||'',v.wrap.includes(c.key)?'dt-wrap':''].join(' ').trim(),'data-col':c.key},typeof value==='string'&&value?el('span',{class:'dt-clip',title:value},value):value);
     sized(td,v.widths?.[c.key]);
     if(!c.edit)return td;
@@ -1664,11 +1683,12 @@ export function dataTable<T>(spec:TableSpec<T>){
     if(spec.card){const {layout,groupKey}=layoutNow(),c=spec.card(r,{group:groupKey,then:layout==='cards'&&groupKey&&v.then!==groupKey?v.then:''});return opener(el('article',{class:'dt-card dt-card-compact'},el('div',{class:'dt-card-head'},boxOf(r),
       el('div',{class:'dt-card-title'},c.title),moreMenu(r)),el('div',{class:'dt-card-line muted'},c.line)),r);}
     // The ⋯ menu sits top-right in the head; the actions row is drawn only for visible buttons.
+    const {layout,groupKey}=layoutNow(),then=layout==='cards'&&groupKey&&v.then!==groupKey?v.then:'';
     return opener(el('article',{class:'dt-card'},el('div',{class:'dt-card-head'},boxOf(r),el('div',{class:'dt-card-title'},first.cell(r)),moreMenu(r)),
       el('dl',{class:'dt-card-props'},...rest.flatMap(c=>{const val=c.cell(r);
         // Under its group's heading a card does not repeat that value ("Status: Waiting" under "Waiting"); more than it says stays.
-        const said=typeof val==='string'?val:val instanceof Node?val.textContent:null,group=layoutNow().groupKey;
-        if(c.key===group&&said!==null&&list(c.facet?.(r)).includes(said.trim()))return [];
+        const said=typeof val==='string'?val:val instanceof Node?val.textContent:null;
+        if((c.key===groupKey||c.key===then)&&repeatsGroup(c,r,val,false))return [];
         // A card lists only what the record has: its facts are labelled, so an empty one ("—") needs no line (X-04).
         // A drawn value with no text (an icon, a swatch) still says something and stays.
         const emptyNode=val instanceof Element&&!said?.trim()&&!val.querySelector('svg,img,input,button,a,[class*=swatch],[class*=dot]');
@@ -1818,6 +1838,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     // Everything but the rows as drawn last time: when only rows were added (Show more), they are appended.
     const sig=JSON.stringify([scope,v.conditions,v.collapsed,v.hidden,v.wrap,v.order,v.widths,menuSlot,onlyChanged,recentlyChanged(spec.id)?.size||0,[...unlimited],own,shownCols().map(c=>c.key),v.preset||'']);  // a column that appears with a row (whenAny) redraws the head
     const appendable=layout==='table'&&!(groupKey&&(spec.groupLimit||v.then&&v.then!==groupKey))&&drawn?.sig===sig;
+    if(layout!=='sheet')footStatus.textContent='';
     if(!(appendable&&appendRows(shown,groupKey))){drawn=null;
       if(layout==='table'){
         const {scroll,head}=tableOf(shown,groupKey);
@@ -1830,6 +1851,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     if(layout==='sheet')body.replaceChildren(sheetLayout!({collection:spec.collection!,table:spec.id,rows,rowId:spec.rowId as (r:unknown)=>string,refresh:()=>void reload(),
       // The view's columns as record fields, the grouped column first after the record, rows in their groups' order.
       columns:[...new Set([...(groupKey?[groupKey]:[]),...shownCols().map(c=>c.key)].map(k=>spec.columns.find(c=>c.key===k)?.field||k))],group:groupKey,sort:v.sort,
+      onStatus:s=>{footStatus.textContent=s;},
       ...(groupKey?{rows:[...new Set(grouped(rows,groupKey).flatMap(([,x])=>x))]}:{})}));
     else if(layout==='cards'){const then=v.then&&v.then!==groupKey?v.then:'';
       const cardGroup=(k:string,items:T[],key:string,sub:boolean):HTMLElement[]=>{const closed=v.collapsed.includes(key);

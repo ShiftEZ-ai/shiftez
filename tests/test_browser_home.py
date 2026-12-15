@@ -643,7 +643,7 @@ def test_recent_changes_leave_out_sign_ins(browser, live_server, h):
         navigate(page, 'home')
         expect(page.locator('#main h2').first).to_be_visible()  # Home is drawn; with only sign-ins there are no recent changes
         expect(page.locator('#main')).not_to_contain_text('signed in')
-        expect(page.locator('#main .role-chip').filter(has_text='auth')).to_have_count(0)
+        expect(page.locator('#main .audit-kind').filter(has_text='auth')).to_have_count(0)
     finally:
         context.close()
 

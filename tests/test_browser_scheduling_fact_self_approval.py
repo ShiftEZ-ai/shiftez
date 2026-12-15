@@ -47,9 +47,8 @@ def test_own_fact_review_and_approval_follow_server_eligibility(browser, live_se
         reason(page, decision_reason, 'Approve')
         expect(review).to_have_count(0)
         expect(page.locator('#toast-tray .toast', has_text='Change approved.')).to_be_visible()
-        # The decided fact stays listed on the whole list, now Approved and no longer decidable. The row is first seen
-        # Approved: the refresh redraws the list, and a missing row would satisfy the button check alone.
-        expect(row).to_contain_text('Approved')
+        # The decided fact stays listed on the whole list, now under the Approved group heading and no longer decidable.
+        expect(row.locator('xpath=preceding-sibling::tr[contains(@class,"dt-group")][1]').locator('.dt-group-toggle')).to_have_attribute('data-group', 'Approved')
         expect(row.get_by_role('button', name=re.compile(r'^Approve\b'))).to_have_count(0)
         facts = h.get('auditor', f"/api/people/{fact['person_id']}/scheduling-facts")
         assert not facts['proposed']

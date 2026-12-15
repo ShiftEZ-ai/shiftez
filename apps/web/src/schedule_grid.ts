@@ -2,7 +2,7 @@
  *  groups (Group by → Then by), collapsible and saved with the view; cells as items or counts. One renderer for the
  *  Timeline and every Counts layout; its items are the one item renderer's (schedule_item.ts), as every layout's are.
  *  Dimensions: schedule_dimensions.ts. */
-import {el,legend,popover,formatDate,formatTime,toLocal,plural,hoverCard,labelOf,icon,WEEKDAYS,departmentToday} from './dom.js';
+import {el,legend,LEGEND_ORDER,popover,formatDate,formatTime,toLocal,plural,hoverCard,labelOf,icon,WEEKDAYS,departmentToday} from './dom.js';
 import {coverOf,dutyColour,weekView,collapsed,placeRow,groupWay,scheduleWidths,shownGroups,colourRule,type WeekHooks,markWeekend,markToday,roving} from './planner_week.js';
 import {propertiesOf,sessionCode,shiftPlace,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
 import {leaveLayer} from './planner_people.js';
@@ -121,8 +121,8 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const chipName=(s:Row,extra:string,clash:boolean,node:Element)=>{
     const enter=(k:string,swatch:HTMLElement,words:string,order:number)=>key.mark(node,k,swatch,words,order);
     // Duty types in the key, each with its code; their hue is the duty type's only when the view colours by it.
-    enter('t:'+s.assignment_type_id,el('span',{class:`pg-chip duty-${weekView.colourBy==='type'?dutyColour(s):'slate'}`,'aria-hidden':'true'},sessionCode(ctx,s)),s.type_snapshot.name,0);
-    if(s.context)enter('ctx',el('span',{class:'pg-chip sd-greychip lg-mark','aria-hidden':'true'},sessionCode(ctx,s)),'Published, read-only',4);
+    enter('t:'+s.assignment_type_id,el('span',{class:`pg-chip duty-${weekView.colourBy==='type'?dutyColour(s):'slate'}`,'aria-hidden':'true'},sessionCode(ctx,s)),s.type_snapshot.name,weekView.colourBy==='type'?LEGEND_ORDER.colour:LEGEND_ORDER.colour+0.5);
+    if(s.context)enter('ctx',el('span',{class:'pg-chip sd-greychip lg-mark','aria-hidden':'true'},sessionCode(ctx,s)),'Published, read-only',LEGEND_ORDER.layer);
     return `${extra}${s.type_snapshot.name}, ${formatDate(s.start,zone)} ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}${clash?', double-booked':''}`;};
   const moreKey=(node:Element)=>{key.mark(node,'more',el('b',{class:'tl-more lg-mark','aria-hidden':'true'},'+2'),'More here: select to see all',3);};
   const cellLabel=new WeakMap<HTMLElement,string>();

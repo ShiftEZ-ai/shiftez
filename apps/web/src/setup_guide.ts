@@ -1,4 +1,4 @@
-import {CAPABILITY,el,badge,icon,button,closeDialog,type IconName,emptyLine,unavailableNote,departmentToday} from './dom.js';import {openFiltered} from './table_view.js';
+import {CAPABILITY,el,badge,icon,button,closeDialog,type IconName,emptyLine,unavailableNote,departmentToday,footerStatus,plural} from './dom.js';import {openFiltered} from './table_view.js';
 import {closeDock} from './side_panel.js';
 import {closePicker,selectEmptyState} from './picker.js';
 import {TERMS} from './terms.js';
@@ -149,6 +149,12 @@ export function dataHealth(ctx:Context,open:SetupOpeners,clashes:RankCodeClash[]
   ].filter(i=>i.count>0);
 }
 
+/** Left-side footer status for Setup guide: required steps completed out of total (matching the ring and nav). */
+export function setupFooterText(steps:SetupStep[]):string{
+  const required=steps.filter(s=>!s.optional),counted=required.length?required:steps;
+  return `${counted.filter(stepDone).length} of ${plural(counted.length,'step')} done`;
+}
+
 /** The steps as a checklist beside Data health; `importStaff` adds Import spreadsheet to the People step until it is done. */
 export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:HealthItem[]=[],importStaff?:()=>void,unavailable?:HealthUnavailable|null){
   const required=steps.filter(s=>!s.optional),done=required.filter(stepDone).length;
@@ -177,5 +183,6 @@ export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:Healt
     el('aside',{class:'setup-aside'},el('section',{class:'panel setup-health'},el('h3',{},'Data health'),
       ...(healthNote?[healthNote]:[]),
       fixes?el('ul',{class:'health-list'},...health.map(i=>el('li',{},el('div',{},el('strong',{},`${i.count} · ${i.title}`),i.detail?el('small',{class:'muted'},i.detail):null),i.fix?button(i.fixLabel,i.fix,'secondary small'):el('small',{class:'muted'},'An admin fixes this'))))
-        :healthNote?'':emptyLine('Nothing missing today: everyone has a rank and a clinic and no rule is waiting.')))));
+        :healthNote?'':emptyLine('Nothing missing today: everyone has a rank and a clinic and no rule is waiting.'))))
+    ,footerStatus(el('span',{class:'muted'},setupFooterText(steps))));
 }

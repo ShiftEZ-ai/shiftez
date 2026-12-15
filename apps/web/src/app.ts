@@ -11,7 +11,7 @@ import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
-import {FOCUS_CONTROLS,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandRow,brandShort,envBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton} from './dom.js';
+import {FOCUS_CONTROLS,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -127,7 +127,7 @@ import {schedulingGroupsPage,NO_ROTA_COORDINATORS} from './scheduling_groups.js'
 import {planningOf,groupRow,type PlanningContext,type GroupState} from './groups_view.js';
 import {DRAFT_GROUPS,draftGroup,draftGlyph,draftHint,editableDraft,sandboxPill,rotaFor,newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel} from './drafts.js';
 import {lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,restoreRota} from './rota_lifecycle.js';
-import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,aboutOf,effectOf,createLabel,addressOf,kindAt,isSettings,isPhoneConfigKind,configurationFitsPhone} from './config_kinds.js';
+import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,aboutOf,effectOf,createLabel,addressOf,kindAt,isSettings,configSectionShape,isPhoneConfigKind,configurationFitsPhone} from './config_kinds.js';
 import {TERMS,PARTICIPATION,onlyRotaCoordinator,unlinkedStaff} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {tagsPage,tagEditor,tagLabel,tagRefs,tagsFor} from './tags.js';
@@ -759,9 +759,9 @@ let signinChoice=(()=>{const url=new URL(location.href),value=url.searchParams.g
 /** The department step of institutional sign-in: the server's allowed departments only; Continue redeems the choice (the
  *  server checks the account's current access then sets the session), Cancel ends it. A refusal (expired, changed
  *  settings, re-authentication, no access) is said with "Sign in again", which starts a fresh institutional sign-in. */
-async function chooseDepartment(continuation:string,restart:string,recovered?:(result:ProviderRecoveryResult)=>void){
+async function chooseDepartment(continuation:string,restart:string,recovered?:(result:ProviderRecoveryResult)=>void,deployment?:string|null){
   const error=el('div',{id:'login-error','aria-live':'assertive'}),actions=el('div',{class:'actions'});
-  const wrap=el('div',{class:'login-form'},brandRow(),el('h1',{},'Choose a department'),error,actions);
+  const wrap=signedOutCard(deployment,el('h1',{},'Choose a department'),error,actions);
   root.replaceChildren(el('main',{id:'main',class:'login-layout'},el('section',{class:'login-form-wrap'},wrap)));
   const end=()=>oidcCancel(continuation).then(()=>undefined,()=>undefined);
   const cancel=button('Cancel',async()=>{await end();if(recovered)recovered(SIGNIN_ERRORS.provider_denied);else await showLogin();},'secondary');
@@ -856,7 +856,7 @@ function showResumeDialog(card:HTMLElement,who:string){
 }
 function showProviderRecoveryResult(message:string){
   const status=el('p',{role:'status',tabindex:-1},message);
-  const card=el('div',{class:'login-form'},brandRow(),el('h1',{},'Sign in'),status);
+  const card=signedOutCard(undefined,el('h1',{},'Sign in'),status);
   root.replaceChildren(el('main',{id:'main',class:'login-layout'},el('section',{class:'login-form-wrap'},card)));
   status.focus();
 }
@@ -889,7 +889,7 @@ async function showLogin(reason='',resume=''){
     if(!resume)bootFailure(e,()=>void showLogin(reason));
     else if(stillRecovering()){
       const error=readFailed('sign-in',e,()=>{stopSigninRecovery();shade.close();shade.remove();void showLogin(reason,resume);});
-      const card=el('div',{class:'login-form'},brandRow(),el('h1',{},'Sign in'),error);
+      const card=signedOutCard(me?.deployment??null,el('h1',{},'Sign in'),error);
       const shade=showResumeDialog(card,resume);
       error.querySelector('button')?.focus();
     }
@@ -903,12 +903,11 @@ async function showLogin(reason='',resume=''){
   const known=rememberedAccount(),continuing=known&&(passwords?!!known.username:config.institutional_login)?known:null;
   // The brand (the app's own mark) and "Sign in": an internal tool needs no story (N-06); the account card says who.
   // Test or production as the footer shows it: an icon in the card's corner, named in its tooltip.
-  const production=config.deployment==='production';
-  const formWrap=el('div',{class:'login-form'},envBadge(production,production?'Production: real rotas and people':'Test environment: test accounts only'),brandRow(),el('h1',{},'Sign in'),reason?el('div',{class:'notice warning',role:'status'},reason):null);
+  const formWrap=signedOutCard(config.deployment,el('h1',{},'Sign in'),reason?el('div',{class:'notice warning',role:'status'},reason):null);
   // Institutional sign-in returns to this page, as the built-in one does; Remember me goes with it.
   const back:Record<string,string>=location.hash.length>1?{next:location.hash}:{};
   const startUrl=(remembered:boolean,returnHere=true)=>'/auth/start?'+new URLSearchParams({...(returnHere?back:{next:'#home'}),...(remembered?{remember_me:'true'}:{})});
-  if(signinChoice&&!resume&&config.institutional_login){const continuation=signinChoice;signinChoice='';await chooseDepartment(continuation,startUrl(false));return;}
+  if(signinChoice&&!resume&&config.institutional_login){const continuation=signinChoice;signinChoice='';await chooseDepartment(continuation,startUrl(false),undefined,config.deployment);return;}
   const remember=check('Remember me');
   // Institutional sign-in stays reachable whenever it is on: the whole form without passwords, else one compact link
   // under the identifier form (an identity linked to the provider may have no password account).
@@ -1597,14 +1596,12 @@ function shell(){
   const actions=fitted(el('div',{class:'page-actions'}));
   const top=el('header',{class:'topbar'},menu,pageTitle(),actions,el('div',{class:'actions'},bell,mobileAccount));
   const content=el('main',{id:'main',class:'page',tabindex:-1});top.append(topProgress());
-  // Production vs test must be unmistakable: test is gold and says so; production is named plainly (envBadge).
-  const production=me.deployment==='production';
-  const envText=(production?'Production: real rotas and people':'Test environment: test accounts only')+` · Release ${me.version}`;
+  // Production vs test must be unmistakable: shared deploymentBadge uses warning emphasis for test and neutral for production.
   // An explicit landmark (live check): the status footer is "Status" (contentinfo) on every page, the Fix list page too,
   // whatever it ends up nested in.
   const footer=el('footer',{class:'app-footer',role:'contentinfo','aria-label':'Status'},updatingState(),el('div',{class:'page-status'}),
     el('div',{class:'service-status'},feedbackButton(),saveState(),el('span',{id:'connection',role:'status'}),
-      envBadge(production,envText)));
+      deploymentBadge(me.deployment,`Release ${me.version}`)));
   const shellRoot=el('div',{class:'shell','data-nav':pinned?'pinned':'rail'},sidebar,scrim,el('div',{class:'workspace-shell'},top,content,footer));
   const refocus=keepDock(shellRoot);root.replaceChildren(shellRoot);refocus();
   frame={key,root:shellRoot,nav,drawer,sidebar,top,actions,footer};
@@ -2124,16 +2121,37 @@ function bootFailure(error:unknown,retry:()=>void,signedIn=false){
   window.addEventListener('online',()=>{if(again.isConnected)retry();},{once:true});
 }
 let renderedView='',renderedTab='';
-/** The page being opened, as a skeleton in its own layout: tables, cards (Home, Insights), the calendar (Schedule),
- *  sections (Configuration). One per page load: the shell redrawn around it keeps it (and its timing). */
-const SKELETONS:Record<string,Shape>={home:'cards',insights:'cards',schedule:'calendar',configuration:'panel'};
+/** The page being opened, as a skeleton in its own layout: tables, grouped rules, settings forms, cards (Home,
+ *  Insights, Access › Review routes, Configuration › Setup guide), the calendar (Schedule). One per page load: the
+ *  shell redrawn around it keeps it (and its timing). */
+const SKELETONS:Record<string,Shape>={home:'cards',insights:'cards',schedule:'calendar',rules:'rules'};
 /** The Schedule loads in its view's own shape (S-29): a table for List, Coverage and Counts, lanes for Day, Timeline and
  *  People, a calendar for Week, Month and Year. */
 const scheduleSkeleton=(v:string):Shape=>['list','coverage','counts','issues'].includes(v)?'table':['day','timeline','people'].includes(v)?'timeline':'calendar';
+function pageSkeletonShape(page:string,parts:readonly string[]):Shape{
+  if(page==='schedule')return scheduleSkeleton(parts[0]||'week');
+  if(page==='rules')return parts[0]?'panel':'rules';
+  if(page==='configuration'){
+    const section=parts[0]?kindAt(parts[0]):(!configPicked&&!setupComplete()?'setup':catalogueKind);
+    return configSectionShape(section);
+  }
+  if(page==='access'){
+    const tab=parts[0]||(me?shownTabs('access')[0]?.key:'')||'people';
+    return tab==='routes'?'cards':'table';
+  }
+  if(page==='insights'){
+    const tab=parts[0]||(me?shownTabs('insights')[0]?.key:'')||'fairness';
+    return tab==='workload'?'table':tab==='exports'?'form':'cards';
+  }
+  if(page==='programmes')return [undefined,'','board'].includes(parts[0])?'timeline':'table';
+  if(page==='system'){
+    const tab=parts[0]||(me?shownTabs('system')[0]?.key:'')||'imports';
+    return tab==='operations'?'cards':'table';
+  }
+  return SKELETONS[page]||'table';
+}
 function pageSkeleton(){
-  // A page that is a table loads as one (Schedule › Issues, Insights › Workload: I-03); Programmes' board as a timeline.
-  const shape=view==='schedule'?scheduleSkeleton(routeParts[0]||'week'):view==='insights'&&routeParts[0]==='workload'?'table'
-    :view==='programmes'&&[undefined,'','board'].includes(routeParts[0])?'timeline':SKELETONS[view]||'table';
+  const shape=pageSkeletonShape(view,routeParts);
   const kept=document.querySelector<HTMLElement>('#main .loading.page-sk');
   if(kept?.dataset.view===view+shape)return kept;
   const sk=skeleton(shape,`Loading ${(paths[view]||paths.home).title}…`,{fill:true});sk.classList.add('page-sk');sk.dataset.view=view+shape;return sk;
@@ -6441,7 +6459,7 @@ async function departmentSettingsPage(target:HTMLElement,mySerial:number){
   // /api/access only feeds the Sign-in sessions panel: unread, that panel says so with Retry and the form still opens (C-22).
   // Read Name and logo alongside the other panels so its async content never shifts controls below it after mount.
   let accessUnread='',bulkUnread='';
-  const org=me!.organisation,orgBase=drawnBase(org),initialAccess=keptAccess;keptAccess=null;
+  let org=me!.organisation,orgBase=drawnBase(org);const initialAccess=keptAccess;keptAccess=null;
   let dept=me!.department,deptBase=drawnBase(dept);
   // Every route page: the configured swap route must stay choosable even when it is not on the first page.
   const allRoutes:Row[]=[];
@@ -6559,9 +6577,12 @@ async function departmentSettingsPage(target:HTMLElement,mySerial:number){
     sections.querySelector<HTMLElement>(`[role=tab][id$="-${at[0]}-tab"]`)?.click();return invalid(at[2])!.reportValidity();};
   const conflict=el('div',{});
   let whereabouts:HTMLElement|null=null;
+  const savedKey=(d:Row,o:Row)=>`department:${d.id}:${d.revision}:${o.revision}`;
+  const footText=el('span',{class:'muted'});
+  const paintFooter=()=>paintSettingsFooter(footText,!save.disabled||whereabouts?.dataset.dirty==='true',[dept.updated_at,org.updated_at,settingsSavedAt(savedKey(dept,org))]);
   const whereaboutsEditing=()=>!!whereabouts&&(whereabouts.dataset.dirty==='true'||whereabouts.contains(document.activeElement));
   const save=button('Save settings',()=>{if(!valid())return;confirmAction('Save department settings','Drafts are checked again. Published rotas keep their dates and timezone; opening hours keep their own timezone.',async reason=>{
-    try{await settingsSaved(await command('department.settings',{department_name:departmentName.input.value,department_revision:deptBase.revision,organisation_name:organisationName.input.value,timezone:timezone.input.value,week_start:Number(weekStart.input.value),weekend_days:weekend.values().map(Number),leave_reason_display:leave.input.value,...(workCalendar.input.value!==calendarNow?{operating_calendar_id:workCalendar.input.value||null}:{}),...(swapRoute.input.value!==current?{swap_review_route_id:swapRoute.input.value||null}:{}),swap_auto_prepare:autoPrepare.input.checked,swap_auto_publish:autoPublish.input.checked,swap_kinds_allowed:swapKinds.values(),swap_open_offers:openOffers.input.checked,
+    try{const saved=await command('department.settings',{department_name:departmentName.input.value,department_revision:deptBase.revision,organisation_name:organisationName.input.value,timezone:timezone.input.value,week_start:Number(weekStart.input.value),weekend_days:weekend.values().map(Number),leave_reason_display:leave.input.value,...(workCalendar.input.value!==calendarNow?{operating_calendar_id:workCalendar.input.value||null}:{}),...(swapRoute.input.value!==current?{swap_review_route_id:swapRoute.input.value||null}:{}),swap_auto_prepare:autoPrepare.input.checked,swap_auto_publish:autoPublish.input.checked,swap_kinds_allowed:swapKinds.values(),swap_open_offers:openOffers.input.checked,
       swap_offer_window_days:Number(swapWindow.input.value),swap_open_offer_cap:Number(swapCap.input.value),
       announcement_send_time:sendTime.input.value,announcement_auto_reminder_days:reminderDays.input.value?Number(reminderDays.input.value):null,announcement_reminder_interval_hours:Number(reminderGap.input.value),
       ...(sharePeople.input.checked!==(org.share_people_between_departments===true)?{share_people_between_departments:sharePeople.input.checked}:{}),
@@ -6570,31 +6591,38 @@ async function departmentSettingsPage(target:HTMLElement,mySerial:number){
       policy_retire_approvals_required:Number(retireApprovals.input.value),
       ...(Number(printMinScale.input.value)!==minScalePctNow?{print_min_scale:Math.round(Number(printMinScale.input.value))/100}:{}),
       // Sent only when changed: saving another setting keeps the deployment's limits rather than copying them here.
-      ...(!bulkUnread&&Object.keys(bulkNow).length&&bulkInputs.some(([k,x])=>Number(x.input.value)!==bulkNow[k])?{bulk_settings:bulkValue()}:{}),reason},deptBase.id,orgBase.revision),accessUnread?null:access);}
+      ...(!bulkUnread&&Object.keys(bulkNow).length&&bulkInputs.some(([k,x])=>Number(x.input.value)!==bulkNow[k])?{bulk_settings:bulkValue()}:{}),reason},deptBase.id,orgBase.revision);
+      if(saved.department){dept=saved.department;deptBase=drawnBase(dept);}
+      if(saved.organisation){org=saved.organisation;orgBase=drawnBase(org);}
+      markSettingsSaved(savedKey(dept,org),dept.updated_at||org.updated_at);
+      save.disabled=true;paintFooter();
+      await settingsSaved(saved,accessUnread?null:access);}
     catch(e){if(!stale.refused(e))throw e;}},'Save settings');},'primary',{disabled:true,why:TERMS.nothingChanged});
   const stale=watchChangedWhileEditing({slot:conflict,what:'department settings',scopes:['settings'],
     reload:()=>{leaveCheck=null;return refresh();},
     check:async()=>{if(save.disabled&&whereaboutsEditing())return false;
       const latest=await background<Me>('/api/me');
       return latest.department.revision!==deptBase.revision||latest.organisation.revision!==orgBase.revision;}});
-  form.addEventListener('input',()=>{save.disabled=false;});form.addEventListener('change',()=>{save.disabled=false;});
+  form.addEventListener('input',()=>{save.disabled=false;paintFooter();});form.addEventListener('change',()=>{save.disabled=false;paintFooter();});
   form.addEventListener('submit',e=>{e.preventDefault();save.click();});setLeaveCheck(mySerial,()=>!save.disabled);
 
   // Independent saves (and their Undo) update their own panels, keeping the unsaved department form and its guard.
   const independentSaved=async(result:Row)=>{if(result.department){me!.department=dept=result.department;deptBase=drawnBase(dept);}
     if(result.sessions)access.sessions=result.sessions;applyDisplay();
+    markSettingsSaved(savedKey(dept,org),dept.updated_at||org.updated_at);
     const nextSessions=access.sessions?sessionsPanel(dept,access.sessions,independentSaved):unreadSessions(),nextRules=ruleCataloguePanel(independentSaved);
     sessions.replaceWith(nextSessions);sessions=nextSessions;rules.replaceWith(nextRules);rules=nextRules;
-    const nextWhere=whereaboutsPanel(independentSaved);whereabouts!.replaceWith(nextWhere);whereabouts=nextWhere;};
+    const nextWhere=whereaboutsPanel(independentSaved,paintFooter);whereabouts!.replaceWith(nextWhere);whereabouts=nextWhere;paintFooter();};
   const unreadSessions=():HTMLElement=>{const retry=()=>void get<Row>('/api/access').then(next=>{access.sessions=next.sessions;accessUnread='';
       const panel=sessionsPanel(dept,access.sessions,independentSaved);sessions.replaceWith(panel);sessions=panel;},
       e=>{if(sessionChanged(e))return;accessUnread=(e as Error).message;const panel=unreadSessions();sessions.replaceWith(panel);sessions=panel;});
     return el('section',{class:'panel'},sectionHead('Sign-in sessions',''),readFailed('the sign-in session settings',new Error(accessUnread),retry));};
-  let sessions=accessUnread?unreadSessions():sessionsPanel(dept,access.sessions,independentSaved),rules=ruleCataloguePanel(independentSaved),branding=brandingInit;whereabouts=whereaboutsPanel(independentSaved);
+  let sessions=accessUnread?unreadSessions():sessionsPanel(dept,access.sessions,independentSaved),rules=ruleCataloguePanel(independentSaved),branding=brandingInit;whereabouts=whereaboutsPanel(independentSaved,paintFooter);
   undoInPlace(async done=>{if(!form.isConnected||done.some(d=>!['department.sessions','department.display','department.display.restore','branding.undo'].includes(d.kind)))return false;
     for(const d of done){if(d.kind==='branding.undo'){const next=await brandingPanel();if(alive(branding)){branding.replaceWith(next);branding=next;}}else await independentSaved(d.result);}return true;});
+  paintFooter();
   // Keep the department form's save bar inside its own panel so no neighbouring card's Save sits closer to General fields.
-  target.append(sectionHead(kindLabel('department'),''),conflict,el('section',{class:'panel'},form,saveBar(save,discardSettings)),branding,sessions,rules,whereabouts);
+  target.append(sectionHead(kindLabel('department'),''),conflict,el('section',{class:'panel'},form,saveBar(save,discardSettings)),branding,sessions,rules,whereabouts,footerStatus(footText));
 
 }
 /** The Rules page as the rule catalogue (off until it is proven on this department's rules): saved on its own. */
@@ -6607,7 +6635,7 @@ function ruleCataloguePanel(saved:(result:Row)=>Promise<void>){
 }
 /** People › Where is everyone: which areas a month's "worked in" names (a versioned display setting, with Undo).
  *  Defaults and limits are the contract's (WhereaboutsSettings). */
-function whereaboutsPanel(saved:(result:Row)=>Promise<void>){
+function whereaboutsPanel(saved:(result:Row)=>Promise<void>,onDirty?:()=>void){
   // The department these two values were read from: the save sends its revision (settings_base.ts).
   const base=drawnBase(me!.department),conflict=el('div',{});
   const now={...WHEREABOUTS_DEFAULTS,...((me!.department as Row).display_settings?.whereabouts||{})} as {area_share:number;max_areas:number};
@@ -6624,7 +6652,7 @@ function whereaboutsPanel(saved:(result:Row)=>Promise<void>){
   const actions=el('div',{class:'actions',hidden:true},save);
   const panel=el('section',{class:'panel'},el('h3',{},'Where is everyone'),conflict,el('div',{class:'vs-fields'},share.wrap,most.wrap),actions);
   const markDirty=()=>{const dirty=share.input.value.trim()===''||most.input.value.trim()===''||Number(share.input.value)!==now.area_share||Number(most.input.value)!==now.max_areas;
-    panel.dataset.dirty=String(dirty);save.disabled=!dirty;actions.hidden=!dirty;};
+    panel.dataset.dirty=String(dirty);save.disabled=!dirty;actions.hidden=!dirty;onDirty?.();};
   for(const type of ['input','change']){share.input.addEventListener(type,markDirty);most.input.addEventListener(type,markDirty);}
   const stale=watchChangedWhileEditing({slot:conflict,what:'Where is everyone settings',scopes:['settings'],
     reload:()=>{if(!leaving(()=>void refresh(),'the latest settings'))return false;return refresh();},
@@ -6831,7 +6859,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
     before.querySelectorAll<HTMLElement>('.config-nav [data-section]').forEach(b=>{const on=b.dataset.section===shown;b.classList.toggle('active',on);if(on)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
     revealConfigNav(before);
     const old=before.querySelector<HTMLElement>('.config-pane');
-    if(old&&old.dataset.kind!==shown){old.setAttribute('aria-busy','true');delayed(()=>{if(!old.isConnected)return;const sk=skeleton('panel',`Loading ${kindLabel(shown)}…`);sk.classList.remove('sk-wait');old.replaceChildren(sk);});}  // the wait has passed: shown at once
+    if(old&&old.dataset.kind!==shown){old.setAttribute('aria-busy','true');delayed(()=>{if(!old.isConnected)return;const sk=skeleton(configSectionShape(shown),`Loading ${kindLabel(shown)}…`);sk.classList.remove('sk-wait');old.replaceChildren(sk);});}  // the wait has passed: shown at once
   }
   if(kinds.includes('setup'))await ensureRotaTotal();
   const pane=el('div',{class:'config-pane','data-kind':shown});
@@ -11091,15 +11119,16 @@ async function operationsPage(target:HTMLElement){
 }
 let auditOffset=0;
 // The audit log reads as sentences: who did what, grouped by day, with runs of the same change folded together.
-// Coral reads as a problem: sign-ins, devices and roles are ordinary records here (P-04), so neutral.
-const AUDIT_NOUN:Record<string,[string,string,string]>={review_route:['review route','review routes','amber'],workspace:['rota','rotas','violet'],shift:['session','sessions','teal'],catalogue:['setting','settings','amber'],policy:['rule','rules','indigo'],
-  exception:['rule exception','rule exceptions','indigo'],role:['role','roles','slate'],identity:['sign-in identity','sign-in identities','slate'],department:['department setting','department settings','amber'],
-  availability:['absence or leave record','absence or leave records','blue'],availability_pattern:['weekly availability','weekly availability','blue'],wish:['wish','wishes','blue'],table_view:['saved view','saved views','slate'],request:['request','requests','blue'],swap:['swap','swaps','pink'],membership:['rank','ranks','amber'],eligibility:['eligibility','eligibilities','amber'],
-  grant:['capability','capabilities','amber'],closure:['closure','closures','amber'],publication:['publication','publications','violet'],scheduling:['auto-schedule run','auto-schedule runs','violet'],
-  job:['check','checks','violet'],generation:['auto-schedule result','auto-schedule results','violet'],series:['recurring session','recurring sessions','teal'],
-  reference:['import','imports','amber'],notification:['notification','notifications','slate'],calendar_feed:['calendar link','calendar links','slate'],session:['device','devices','slate'],auth:['device','devices','slate'],self_approval:['self-approval permission','self-approval permissions','slate'],tag:['tag','tags','amber'],
+// Category chips use only the shared badge palette (Tone: ok, warn, err, info, draft, neutral); ordinary access and
+// system records (sign-ins, devices, roles) stay neutral, and text labels always identify the category.
+const AUDIT_NOUN:Record<string,[string,string,Tone]>={review_route:['review route','review routes','neutral'],workspace:['rota','rotas','draft'],shift:['session','sessions','draft'],catalogue:['setting','settings','warn'],policy:['rule','rules','info'],
+  exception:['rule exception','rule exceptions','info'],role:['role','roles','neutral'],identity:['sign-in identity','sign-in identities','neutral'],department:['department setting','department settings','warn'],
+  availability:['absence or leave record','absence or leave records','info'],availability_pattern:['weekly availability','weekly availability','info'],wish:['wish','wishes','info'],table_view:['saved view','saved views','neutral'],request:['request','requests','info'],swap:['swap','swaps','info'],membership:['rank','ranks','warn'],eligibility:['eligibility','eligibilities','warn'],
+  grant:['capability','capabilities','warn'],closure:['closure','closures','warn'],publication:['publication','publications','draft'],scheduling:['auto-schedule run','auto-schedule runs','draft'],
+  job:['check','checks','draft'],generation:['auto-schedule result','auto-schedule results','draft'],series:['recurring session','recurring sessions','draft'],
+  reference:['import','imports','warn'],notification:['notification','notifications','neutral'],calendar_feed:['calendar link','calendar links','neutral'],session:['device','devices','neutral'],auth:['device','devices','neutral'],self_approval:['self-approval permission','self-approval permissions','neutral'],tag:['tag','tags','warn'],
   // Not in the contract's catalogue (command_refusals.py writes it): the words a refused change reads with.
-  command:['change','refused changes','slate']};
+  command:['change','refused changes','err']};
 const AUDIT_VERB:Record<string,string>={change:'changed',withdraw_approval:'withdrew an approval to retire or restore',retire_pending:'approved a pending retirement of',restore_pending:'approved a pending restoration of',restore:'restored',members:'changed the members of',member_add:'added a member to',member_remove:'removed a member from',create:'added',update:'changed',publish:'published',approve:'approved',submit:'submitted',validate:'checked',reject:'returned',retire:'retired',activate:'activated',
   propose:'proposed',revoke:'revoked',grant:'granted',disable:'disabled',bind:'bound',end:'ended',record:'recorded',cancel:'closed',decide:'decided',action:'updated',settings:'updated',display:'updated',offer:'offered',counteroffer:'offered a duty in return for',confirm:'confirmed',withdraw:'withdrew',prepare:'prepared a rota change for',rule_adjust:'changed a rule for',decline:'declined',bulk_update:'changed',delete:'deleted',undo:'undid a change in',apply:'applied',link_rota:'linked a rota to',ack:'read',ack_all:'read all',activate_many:'activated',expand:'added sessions from',reconcile:'updated',sign_in:'signed in on',sign_out:'signed out on',session_revoke:'ended',refused:'was refused'};
 /** One wording for a history entry (overview and audit log): chip, verb and what, counting folded repeats. The contract's
@@ -11111,15 +11140,15 @@ function auditWords(action:string,n=1,e?:Row){
   // A configuration change names its list ("location type", not "setting") and, when it still exists, the record;
   // its chip stays the Settings group.
   const list=head==='catalogue'&&e?.detail?.catalogue as string|undefined,known=list&&singularOf(list)!=='record';
-  const cat=(AUDIT_ACTION_CATALOGUE as Record<string,{noun:string;plural:string;colour:string;verb:string}>)[action];
-  const noun:[string,string,string]|undefined=cat?[cat.noun,cat.plural,cat.colour]:AUDIT_NOUN[head],said:[string,string]|undefined=known?[singularOf(list),(kindLabel(list)||list).toLowerCase()]:noun&&[noun[0],noun[1]];
+  const cat=(AUDIT_ACTION_CATALOGUE as Record<string,{noun:string;plural:string;colour:Tone;verb:string}>)[action];
+  const noun:[string,string,Tone]|undefined=cat?[cat.noun,cat.plural,cat.colour]:AUDIT_NOUN[head],said:[string,string]|undefined=known?[singularOf(list),(kindLabel(list)||list).toLowerCase()]:noun&&[noun[0],noun[1]];
   let verb=cat?.verb||AUDIT_VERB[rest.at(-1)||'']||'changed';if(head==='job'&&verb==='added')verb='started';
   // Folded sign-ins count events, not devices (one browser signs in many times): "signed in 4 times".
   if(n>1&&head==='auth'&&/^signed (in|out) on$/.test(verb))return {noun,head,verb:verb.slice(0,-3),what:`${n} times`,chip:noun![1][0].toUpperCase()+noun![1].slice(1),colour:noun![2]};
   // Records without a name of their own (a rotation, an attachment) read by their kind alone.
   // SW3-D-22: the server's subject (event-time: whose role, which permission) first, else the record by its id.
   const named=known&&n===1&&e?.target_id?find(list,e.target_id):undefined,title=(n===1?e?.target_label:'')||named?.name||named?.display_name;
-  const chip=noun?noun[1][0].toUpperCase()+noun[1].slice(1):'Other',colour=noun?.[2]||'slate';
+  const chip=noun?noun[1][0].toUpperCase()+noun[1].slice(1):'Other',colour:Tone=noun?.[2]||'neutral';
   // Account & invitation actions name a person rather than "an account": keep each sentence natural and grammatical.
   if(action==='account.invite_accepted'){
     const what=n>1?`${n} times`:title&&title!==e?.actor_display_name?`for “${title}”`:'';
@@ -11200,7 +11229,7 @@ function auditFeed(events:Row[]):DocumentFragment{
     const allowances=(e.detail?.leave_allowance_changes||[]) as {leave_type_name:string|null;effective_year_start:string|null;before_days:number|null;after_days:number|null}[];
     const days=(value:number|null)=>value===null?'No allowance':plural(value,'calendar day');
     const whoNode=e.actor_person_id?personRef(e.actor_person_id,e.actor_display_name,navigate,{strong:true,missing:'Account not available'}):el('strong',{},who);
-    out.append(el('div',{class:'audit-row'},el('span',{class:'audit-time mono'},time),el('span',{class:`role-chip duty-${colour}`,title:chip},el('span',{class:'chip-text'},chip)),
+    out.append(el('div',{class:'audit-row'},el('span',{class:'audit-time mono'},time),badge(chip,colour,'audit-kind truncate',{'data-ctip':chip}),
       el('div',{class:'audit-text'},el('span',{},whoNode,` ${verb}${what?` ${what===e.target_label?isolate(what):what}`:''}${verb==='submitted'?' for review':''}`,selfApproved(e)?badge('Self-approved','warn','audit-self',{tip:'Their own work, allowed by a self-approval permission'}):''),said?el('small',{title:said},'“'+said+'”'):null,
         allowances.map(line=>el('span',{},`${line.leave_type_name||'Leave'}${line.effective_year_start?' from '+formatDate(line.effective_year_start):''} · ${days(line.before_days)} → ${days(line.after_days)}`))),copyRef));
   }

@@ -325,14 +325,14 @@ def test_rule_exceptions_safety_lines_stay_flat_and_keep_the_lock(browser, live_
     """Point 4: a pure safety catalogue entry never presents a weaker line as an exception."""
     flag(h, legacy=False)
     first = h.seed['people'][0]
-    lines = [line({'min': {'value': 2, 'level': 'mandatory'}}),
-             line({'min': {'value': 3, 'level': 'mandatory'}}, who=_who('person_ids', first))]
-    rule = v2_rule(h, 'people_per_session', lines)
+    lines = [line({'min': {'value': 1, 'level': 'mandatory'}}),
+             line({'min': {'value': 2, 'level': 'mandatory'}}, who=_who('person_ids', first))]
+    rule = v2_rule(h, 'team_leads', lines)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
         navigate(page, 'rules')
-        item = page.locator('.rt-item').filter(has=page.get_by_role('button', name='People per session lines', exact=True))
-        item.get_by_role('button', name='People per session lines', exact=True).click()
+        item = page.locator('.rt-item').filter(has=page.get_by_role('button', name='Team leads lines', exact=True))
+        item.get_by_role('button', name='Team leads lines', exact=True).click()
         expect(item.locator('.rt-sub, ol.rt-exc, .rt-instead')).to_have_count(0)
         expect(item.locator('[aria-label^="Safety rule"]')).to_have_count(1)
         expect(item.locator('.rt-ln-num').first).to_contain_text('people')

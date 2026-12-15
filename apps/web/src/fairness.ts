@@ -1,5 +1,5 @@
 import {skeleton,observeSize} from './loading.js';
-import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,couldntLoad,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,WEEKDAYS,departmentTimeZone,type Child,type Choice,type Field,CAPABILITY,departmentToday} from './dom.js';
+import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,helpButton,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,couldntLoad,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,WEEKDAYS,departmentTimeZone,type Child,type Choice,type Field,CAPABILITY,departmentToday} from './dom.js';
 import {nameText,personName,spokenName,fullNameOf} from './person_label.js';
 import {dateRange,dateValue,dayOf,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import {request,keptRead,keptAnswers,sessionChanged,type KeptReadOptions,type ApiError,type Undone} from './api.js';
@@ -958,8 +958,6 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       return b;};
     const pairing=select('Together means',[{value:'present',label:'On the same session'},{value:'supervised',label:'Named supervisor'}],view.pairing);
     pairing.input.addEventListener('change',()=>change({pairing:pairing.input.value as View['pairing']}));
-    const h=el('div',{class:'fx-head'},el('h2',{},'Exposure'),el('small',{class:'muted'},'Sessions together, rows with columns. Choose a number to see the sessions.'),
-      el('div',{class:'fx-head-tools'},planner?conf('rows','Rows'):'',conf('cols','Columns'),pairing.wrap));
     let rows=x.rows as Row[],cols=x.cols as Row[],cells=x.cells as number[][];
     // A whole department is a 300 × 300 grid (90,000 cells): show the people with the most sessions together and say so.
     // shortcut: capped in the page; the API still returns the full matrix — add a server limit if its size shows in timings.
@@ -969,9 +967,14 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       const ri=rows.map((_,i)=>i).sort((a,b)=>totals[b]-totals[a]).slice(0,CAP),cj=cols.map((_,j)=>j).sort((a,b)=>colTotals[b]-colTotals[a]).slice(0,CAP);
       rows=ri.map(i=>rows[i]);cols=cj.map(j=>cols[j]);cells=ri.map(i=>cj.map(j=>cells[i][j]));totals.splice(0,totals.length,...ri.map(i=>totals[i]));
     }
-    const capped=rows.length<allRows||cols.length<allCols;
+    const capped=rows.length<allRows||cols.length<allCols,hasData=!!rows.length&&!!cols.length&&cells.flat().some(Boolean);
+    const title=el('div',{class:'fx-title'},el('h2',{},'Exposure'),
+      helpButton('About Exposure','Sessions together, rows with columns. Choose a number to see the sessions.','page-info'));
+    const capNote=capped&&hasData?el('small',{class:'muted fx-cap'},`The ${rows.length} × ${cols.length} people with the most sessions together (of ${allRows} × ${allCols}); choose ${planner?'Rows or Columns':'Columns'} to see others.`):'';
+    const h=el('div',{class:'fx-head'},title,capNote,
+      el('div',{class:'fx-head-tools'},planner?conf('rows','Rows'):'',conf('cols','Columns'),pairing.wrap));
     if(!rows.length||!cols.length)return [h,empty('Nobody to compare','No one matches the rows or the columns in this period.',null,'people')];
-    if(!cells.flat().some(Boolean))return [h,empty('No sessions together','No published session in this period puts these people together.',null,'people')];
+    if(!hasData)return [h,empty('No sessions together','No published session in this period puts these people together.',null,'people')];
     const max=Math.max(...cells.flat()),key=legend();
     // A level's sessions: level k holds the values in ((k-1)/5·max, k/5·max].
     const level=(v:number)=>Math.max(1,Math.ceil(v/max*5));
@@ -993,7 +996,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       if(e.key==='Enter'||e.key===' '){e.preventDefault();open(td);return;}
       const d:Record<string,[number,number]>={ArrowUp:[-1,0],ArrowDown:[1,0],ArrowLeft:[0,-1],ArrowRight:[0,1]};if(!d[e.key])return;e.preventDefault();
       const next=cell(+td.dataset.i!+d[e.key][0],+td.dataset.j!+d[e.key][1]);if(next){td.tabIndex=-1;next.tabIndex=0;next.focus();}});
-    return [h,el('div',{class:'fx-heat-wrap',tabindex:-1},grid),key.root,capped?el('p',{class:'fx-legend muted'},`The ${rows.length} × ${cols.length} people with the most sessions together (of ${allRows} × ${allCols}); choose Rows or Columns to see others.`):''];
+    return [h,el('div',{class:'fx-heat-wrap',tabindex:-1},grid),key.root];
   }
 
   target.append(sectionHead('Fairness',planner?'Counted from published rotas.':'Counted from published rotas. You see your own numbers.'),root,...(planner?[footerStatus(footScore)]:[]));

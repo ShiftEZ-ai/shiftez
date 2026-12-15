@@ -19,13 +19,13 @@ def search_for(page, text):
 
 
 def caption(page, text):
-    """'Showing a–b of n': the footer counts a single page; only several server pages say which part is shown."""
+    """'Showing a–b of n': the footer counts a single page; several server pages show their range in the shared pager."""
     first, last, total = map(int, re.match(r'Showing (\d+)–(\d+) of (\d+)', text).groups())
     if total > 100:
-        expect(page.locator('#main .section-head').filter(has_text='Notification outbox')).to_contain_text(f'{first}–{last} of {total}')
+        expect(page.locator('#main .dt-pager').last).to_contain_text(f'{first}–{last} of {total}')
     else:
         expect(page.locator('.app-footer .page-status .dt-count').last).to_have_text(f'{total} event' + ('' if total == 1 else 's'))
-        expect(page.locator('#main .section-head').filter(has_text='Notification outbox')).not_to_contain_text(' of ')
+        expect(page.locator('#main .dt-pager').last).to_be_empty()
 
 
 def clear_filters(page):

@@ -1,5 +1,6 @@
 import {get} from './api.js';
-import {button,el,note,readFailed,showDialog,table,dateUnits,formatDate,formatTime,spanLabel,PAGE_WHY} from './dom.js';
+import {el,note,readFailed,showDialog,table,dateUnits,formatDate,formatTime,spanLabel} from './dom.js';
+import {renderPager} from './table_view.js';
 import type {Row} from './types.js';
 import {lastIncludedDate} from './date_picker.js';
 import {EXCLUSION_WORDS} from './planning_context.js';
@@ -22,7 +23,7 @@ export function candidateReview(jobId:string,name:(kind:string,id:string)=>strin
   showDialog('Candidates considered','Evidence from this scheduling run. Eligibility and availability alone do not establish that every scheduling rule can be met.',body=>{
     if(diagnostic)body.append(diagnosticContext(diagnostic,name,zone));
     let offset=0;
-    const status=el('p',{role:'status','aria-live':'polite'}),summary=el('div'),rows=el('div'),nav=el('div',{class:'actions'});
+    const status=el('p',{role:'status','aria-live':'polite'}),summary=el('div'),rows=el('div'),nav=el('div',{class:'dt-pager'});
     body.append(summary,status,rows,nav);
     const labels:Record<string,string>=EXCLUSION_WORDS;
     const load=async()=>{
@@ -52,7 +53,11 @@ export function candidateReview(jobId:string,name:(kind:string,id:string)=>strin
             return el('div',{},label,when?el('span',{class:'muted'},' · ',dateUnits([when])):'');
           })):'Eligible and available; other rules still apply'
         ])));
-        nav.replaceChildren(button('Previous candidates',async()=>{offset-=50;await load();},'secondary',{disabled:offset===0,why:PAGE_WHY.first}),button('Next candidates',async()=>{offset+=50;await load();},'secondary',{disabled:!page.has_more,why:PAGE_WHY.last}));
+        renderPager(nav,{show:true,style:'button',buttonClass:'secondary',status:'',
+          prevLabel:'Previous candidates',nextLabel:'Next candidates',
+          hasPrevious:offset>0,hasNext:!!page.has_more,
+          onPrevious:async()=>{offset-=50;await load();},
+          onNext:async()=>{offset+=50;await load();}});
       }catch(error){status.textContent='';rows.replaceChildren(readFailed('the evidence',error,()=>void load()));nav.replaceChildren();}
     };
     void load();

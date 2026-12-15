@@ -1,4 +1,4 @@
-import {ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,closeOrphanPopover,multiPick,menuItem,menu,menuSource,opens,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,unavailableNote,departmentToday,plural,alive,whenPageMounts,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
+import {ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,closeOrphanPopover,multiPick,menuItem,menu,menuSource,opens,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,unavailableNote,departmentToday,plural,alive,whenPageMounts,PAGE_WHY,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
 import {dateInput,dateValue,setDateValue,showDay} from './date_picker.js';
 import {treeMatches,conditionBuilder,conditionsText,negativeOp,type BuilderOptions,exclusiveLastDay,shownLastDay,lineMatches,relativeLines,relativeSummary,resolveOperands,resolvedNow,resolvable,resolveFailure,retryResolve,operandText,type ConditionField,type ResolveScope,type ValueKind} from './conditions.js';
 import type {Condition,Conditions,TableViewDefaults} from './generated.js';
@@ -208,10 +208,66 @@ export interface TableSpec<T>{
   afterChange?:()=>unknown;
   /** The parent selection of a child list ("Show their…"): the server resolves this list within it. */
   parent?:()=>{collection:string;selection:import('./bulk.js').SelectionValue}|undefined;
+  /** Bounded viewport height down to the footer ('frame', default for standalone collections) or grow with the page
+   *  ('page', for tables embedded inside a multi-section document-scrolling page so no nested vertical scrollbar forms). */
+  scroll?:'frame'|'page';
   /** The list reads dated facts (ranks, tags, permissions) on a day: the Filter's "As of" row sets it (today by default)
    *  and the list reads its rows again for that day. `true`: the page reads them and draws the list anew; otherwise the
    *  list draws now. */
   asOf?:(day:string)=>boolean|void;
+}
+export interface PagerSpec{
+  /** Show the pager (omit to show whenever hasPrevious || hasNext). */
+  show?:boolean;
+  /** Range or page label shown between controls (e.g. "Page 2 of 5", "1–100 of 107", "1–50"). */
+  status:string;
+  hasPrevious:boolean;
+  hasNext:boolean;
+  onPrevious:()=>unknown;
+  onNext:()=>unknown;
+  /** Chevron icon buttons (default) or worded secondary buttons. */
+  style?:'icon'|'button';
+  /** Button variant class when style is 'button' (default 'secondary small'). */
+  buttonClass?:string;
+  prevLabel?:string;
+  nextLabel?:string;
+  /** Announce the status label as role="status" when true. */
+  statusRole?:boolean;
+  /** Disable both controls while a page read is in flight. */
+  loading?:boolean;
+}
+/** Shared collection pager: renders one `.dt-pager` control bar for both client-paged and server-paged lists. */
+export function renderPager(host:HTMLElement,spec:PagerSpec):HTMLElement{
+  host.classList.add('dt-pager');
+  const visible=spec.show??(spec.hasPrevious||spec.hasNext);
+  if(!visible){host.replaceChildren();return host;}
+  const prevLabel=spec.prevLabel||'Previous page',nextLabel=spec.nextLabel||'Next page';
+  const prevDisabled=!!spec.loading||!spec.hasPrevious,nextDisabled=!!spec.loading||!spec.hasNext;
+  const prev=spec.style==='button'
+    ?button(prevLabel,spec.onPrevious,spec.buttonClass??'secondary small',{disabled:prevDisabled,why:PAGE_WHY.first})
+    :iconButton(prevLabel,'chevronLeft',spec.onPrevious,{disabled:prevDisabled});
+  const next=spec.style==='button'
+    ?button(nextLabel,spec.onNext,spec.buttonClass??'secondary small',{disabled:nextDisabled,why:PAGE_WHY.last})
+    :iconButton(nextLabel,'chevronRight',spec.onNext,{disabled:nextDisabled});
+  const label=spec.status?el('span',{class:'muted',...(spec.statusRole?{role:'status'}:{})},spec.status):null;
+  host.replaceChildren(prev,...(label?[label]:[]),next);
+  return host;
+}
+export interface MorePagerSpec{
+  show:boolean;
+  /** Optional summary text before the button (e.g. "Showing 50 of 120"). */
+  status?:string;
+  label:string;
+  onMore:()=>unknown;
+  buttonClass?:string;
+}
+/** Shared progressive ("Show more") collection pager on the same `.dt-pager` container. */
+export function renderMorePager(host:HTMLElement,spec:MorePagerSpec):HTMLElement{
+  host.classList.add('dt-pager');
+  if(!spec.show){host.hidden=true;host.replaceChildren();return host;}
+  host.hidden=false;
+  host.replaceChildren(...(spec.status?[el('span',{class:'muted'},spec.status)]:[]),button(spec.label,spec.onMore,spec.buttonClass??'secondary small'));
+  return host;
 }
 type Layout='table'|'cards'|'board'|'calendar'|'sheet'|'timeline';
 /** What a list gives its Timeline layout on each draw. */
@@ -1146,6 +1202,7 @@ export const restoreTableScroll=(scope:HTMLElement)=>tableScroll(scope,true);
 /** A main collection's table fills the page down to the status footer (app.css reads --dt-top: where its viewport
  *  starts in the page's own scroll). Few rows keep their natural height. Set after mounting, on draw and on resize. */
 function fitHeight(root:HTMLElement){
+  if(root.dataset.scroll==='page'){root.style.removeProperty('--dt-top');return;}
   const s=root.querySelector<HTMLElement>(':scope>.dt-body>.table-scroll, :scope>.panel>.dt-body>.table-scroll');if(!s?.isConnected)return;
   const host=s.closest<HTMLElement>('.page-contained');
   root.style.setProperty('--dt-top',`${Math.round(s.getBoundingClientRect().top+(host?host.scrollTop-host.getBoundingClientRect().top:scrollY))}px`);
@@ -1228,7 +1285,7 @@ export function dataTable<T>(spec:TableSpec<T>){
       setTriState(b,triStateOf(ids.filter(id=>ext.set.has(id)).length,ids.length));b.addEventListener('click',e=>e.stopPropagation());
       b.addEventListener('change',()=>{for(const id of ids)b.checked?ext.set.add(id):ext.set.delete(id);extBoxes.forEach((x,id)=>x.checked=ext.set.has(id));extSync();ext.changed();});return b;}}:null;
   const pickable=(r:T)=>!spec.selectable||spec.selectable(r),boxOf=(r:T)=>bulk&&pickable(r)?checkTarget(bulk.box(spec.rowId(r),label(r))):null;
-  const root=el('div',{class:'dt','data-table':spec.id});
+  const root=el('div',{class:'dt','data-table':spec.id,...(spec.scroll==='page'?{'data-scroll':'page'}:{})});
   // "Show changed · N" is on: only the rows the last bulk change changed (read by matches(), so declared first).
   let onlyChanged=false;
   const count=el('span',{class:'dt-count muted',role:'status'});
@@ -1874,10 +1931,14 @@ export function dataTable<T>(spec:TableSpec<T>){
           sub:r=>shownCols().slice(1,4).map(c=>c.text?.(r)||'').filter(Boolean).join(' · ')}));}
     else body.replaceChildren(el('div',{class:'dt-board'},...grouped(shown,groupKey).map(([k,items])=>el('section',{class:'dt-lane'},el('header',{class:'dt-lane-head'},el('strong',{},k==='—'?'None':k),el('span',{class:'dt-group-count'},String((whole.get(k)||items).length))),...items.map(cardOf)))));
     }
-    pager.replaceChildren(...(pages>1&&layout!=='calendar'&&layout!=='timeline'?[
-      Object.assign(el('button',{type:'button',class:'icon-button','aria-label':'Previous page'},icon('chevronLeft')),{disabled:v.page===0,onclick:()=>{v.page--;draw();}}),
-      el('span',{class:'muted'},`Page ${v.page+1} of ${pages}`),
-      Object.assign(el('button',{type:'button',class:'icon-button','aria-label':'Next page'},icon('chevronRight')),{disabled:v.page>=pages-1,onclick:()=>{v.page++;draw();}})]:[]));
+    renderPager(pager,{
+      show:pages>1&&layout!=='calendar'&&layout!=='timeline',
+      status:`Page ${v.page+1} of ${pages}`,
+      hasPrevious:v.page>0,
+      hasNext:v.page<pages-1,
+      onPrevious:()=>{v.page--;draw();},
+      onNext:()=>{v.page++;draw();},
+    });
     fitLater(root);
     if(root.isConnected)closeOrphanPopover();
     markOpen(body,false,spec.onOpen?m=>{const order=drawnOrder(),i=order.findIndex(x=>rowMark(spec.rowId(x.r))===m);return i<0?undefined:positionOf(order,i);}:undefined);

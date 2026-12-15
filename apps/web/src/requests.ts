@@ -77,7 +77,7 @@ export function requestStageWord(r:Row,ctx?:Context,history?:readonly SwapHistor
   // on a personal summary row where the signed-in viewer is not the proposer, the named recipient is the viewer.
   const waitingOnViewer=!!ctx&&(ids.some(id=>id&&(id===ctx.me.person_id||id===ctx.me.identity_id))
     ||(offered&&!('recipient_person_id' in r)&&!!r.recipient_name&&!!r.person_id&&!!ctx.me.person_id&&r.person_id!==ctx.me.person_id));
-  return waitingOnViewer?'Waiting for your reply':`Waiting for ${offered?r.recipient_name:r.proposer_name}`;
+  return waitingOnViewer?'Waiting for your reply':`Waiting for ${offered?fullName(r.recipient_person_id,r.recipient_name)||r.recipient_name:fullName(r.proposer_person_id,r.proposer_name)||r.proposer_name}`;
 }
 const typeWord=requestTypeWord;
 const kindWord=requestKindWord;
@@ -180,13 +180,12 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   const me=ctx.me,team=ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),zone=me.organisation.timezone;
   const scope=person?.id||hooks.query.get('person')||'';
   // The staff API deliberately substitutes self for a foreign filter. Never label that reply as a colleague's history.
-  // A programme lead reads a person's requests through the server's programme scope (their trainees; others come back empty).
-  if(scope&&!team&&!ctx.permits(CAPABILITY.PROGRAMME_LEAD)&&!(ctx.permits(CAPABILITY.STAFF)&&scope===me.person_id)){
+  // Readers with team/fact capability read their server-permitted scope (trainees for programme leads, scheduling facts for auditors).
+  if(scope&&!canReadOthersRequests(ctx)&&!(ctx.permits(CAPABILITY.STAFF)&&scope===me.person_id)){
     target.append(note('You can view only your own requests.'));return;
   }
-  // Whose request it is, for every reader of other people's requests: a row is the reader's own only when it names them
-  // (a calendar fact names no person and still needs its subject shown).
-  const readsOthers=!person&&(team||ctx.permits(CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR));
+  // Whose request it is, driven directly by the server capability to read others' requests or scheduling facts.
+  const readsOthers=!person&&canReadOthersRequests(ctx);
   // D-010/D-049: an unlinked staff sign-in with no team/review access cannot use the Requests collection, so show the
   // shared not-linked empty state without collection controls.
   if(!person&&unlinkedCollectionBlocked(me)&&!readsOthers&&!canCreateRequest(ctx)&&!me.staff_swap_access){
@@ -243,8 +242,6 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   // The server orders by stage before paging, so a later page never belongs above rows already shown.
   const fill=()=>{rows.splice(0,rows.length,...page.items);byId.clear();for(const r of rows)byId.set(r.id,r);};
   fill();
-  // A decider's first page is Waiting for you, often empty: the whole list they open next still names each person.
-  const many=readsOthers&&(decides||page.items.some(r=>!r.person_id||r.person_id!==me.person_id));
   const more=el('div',{class:'dt-pager request-more'}),readStatus=el('div');
   // More than the rows shown: the server total is the screen's status (footer), not the table's count of loaded rows.
   // A profile's count is on its views button; the page's total is the footer status.
@@ -353,8 +350,11 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
     columns:[
       {key:'type',label:'Type',server:{field:'type',value:l=>keyOf(REQUEST_TYPES,l)||l},sort:r=>kindWord(r),text:requestTypeText,facet:r=>typeWord(r.type),options:Object.values(REQUEST_TYPES),
         cell:requestTypeCell},
-      {key:'person',label:'Person',server:{field:'person'},hidden:!many,text:r=>String(r.person_name||''),facet:person?undefined:r=>r.source==='swap'?[r.proposer_name,r.recipient_name].filter(Boolean):String(r.person_name||''),
-        ids:r=>r.source==='swap'?[r.proposer_person_id,r.recipient_person_id].filter(Boolean):r.person_id,options:!person&&team?(ctx.catalogues.people||[]).map(p=>String(p.display_name)):undefined,cell:r=>requestPeople(ctx,r,true)},
+      {key:'person',label:'Person',cardLabel:requestSubjectLabel,server:{field:'person'},hidden:!readsOthers,
+        text:r=>r.source==='swap'?[fullName(r.proposer_person_id,r.proposer_name),fullName(r.recipient_person_id,r.recipient_name)].filter(Boolean).join(' '):String(fullName(r.person_id,r.person_name)||calendarOnly(r)||''),
+        facet:person?undefined:r=>r.source==='swap'?[r.proposer_name,r.recipient_name].filter(Boolean):String(r.person_name||''),
+        ids:r=>r.source==='swap'?[r.proposer_person_id,r.recipient_person_id].filter(Boolean):r.person_id,
+        options:!person&&readsOthers?(ctx.catalogues.people||[]).map(p=>String(p.display_name)):undefined,cell:r=>requestPeople(ctx,r,true)},
       {key:'when',label:'Dates',text:r=>when(r,zone),sort:r=>sortKey(r),cell:r=>el('span',{class:'request-when'},requestWhenNode(r,zone)),
         // Filtered by its first and last day (relative: This month, Next 2 weeks; Is empty), as the Filter's Dates · Start / End.
         filter:{kind:'date',parts:[{key:'start',label:'Start',server:{field:'start'},value:r=>firstDay(r,zone)},{key:'end',label:'End',server:{field:'end'},value:r=>lastDay(r,zone)}]}},
@@ -407,7 +407,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
 export async function personRequests(ctx:Context,person:Row,hooks:RequestHooks):Promise<HTMLElement>{
   const zone=ctx.me.organisation.timezone,page=await get<Page>(`/api/requests/all?person_id=${encodeURIComponent(person.id)}&limit=50`);
   const items=[...page.items].sort((a,b)=>ORDER.indexOf(a.stage)-ORDER.indexOf(b.stage));
-  const all=el('a',{href:'#requests'+(ctx.me.person_id===person.id&&!ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?'':'?person='+encodeURIComponent(person.id)),class:'link-button'},'Open in Requests →');
+  const all=el('a',{href:'#requests'+(ctx.me.person_id===person.id&&!canReadOthersRequests(ctx)?'':'?person='+encodeURIComponent(person.id)),class:'link-button'},'Open in Requests →');
   const row=(r:Row)=>{
     const open=el('button',{type:'button',class:'pr-request-open'},el('span',{class:'request-icon','aria-hidden':'true'},icon(rowIcon(r))),
       el('span',{class:'ph-what'},el('strong',{},title(r)),el('small',{class:'muted'},when(r,zone)),
@@ -420,6 +420,8 @@ export async function personRequests(ctx:Context,person:Row,hooks:RequestHooks):
     page.has_more?el("p",{class:"muted"},`Showing 50 of ${page.total}.`):'');
 }
 
+/** Whether this reader's server-contract capability lets them read requests or scheduling facts about other people. */
+export const canReadOthersRequests=(ctx:Context)=>ctx.permits(CAPABILITY.FAIRNESS_READ_TEAM);
 /** The kinds this person may ask for (or, as a coordinator, record). */
 export const canCreateRequest=(ctx:Context)=>ctx.permits(CAPABILITY.COORDINATOR)||!!(ctx.me.person_id&&ctx.permits(CAPABILITY.STAFF));
 /** Role-accurate empty state for All requests: reviewers see review copy, unlinked staff see the link guide,
@@ -637,7 +639,7 @@ export function requestTypeCell(r:Row):HTMLElement{
 /** The panel's subtitle: type and person, without repeating the title ("Leave" over "Leave · Alex") or generic "Other request". */
 /** The kind without its leave type ("Approve leave", not "Approve annual"). */
 const kindTitle=(r:Row)=>title({...r,leave_type_id:null});
-const panelSub=(r:Row,own=false)=>[kindWord(r)===REQUEST_TYPES.other?'':kindWord(r),own?'':r.person_name||r.calendar_entry_name].filter(x=>x&&x!==title(r)).join(' · ');
+const panelSub=(r:Row,own=false)=>[kindWord(r)===REQUEST_TYPES.other?'':kindWord(r),own?'':(r.person_id?fullName(r.person_id,r.person_name):r.person_name)||r.calendar_entry_name].filter(x=>x&&x!==title(r)).join(' · ');
 export const requestTypeText=(r:Row)=>[title(r),kindWord(r)!==title(r)?kindWord(r):'',calendarOnly(r)].filter(Boolean).join(' ');
 /** The reader's own request (not a swap, which always has two people). */
 const ownRequest=(ctx:Context,r:Row)=>r.source!=='swap'&&!!ctx.me.person_id&&r.person_id===ctx.me.person_id;
@@ -650,7 +652,7 @@ function title(r:Row){
   if(r.source==='pattern')return 'Every week';
   if(r.source==='wish')return r.duty_type?`${wishKindLabel(r.kind,true)==='Not'?'Not':'On'} ${r.duty_type}`:wishKindLabel(r.kind)+(r.limit!=null?` (${r.limit})`:'');
   if(untakenOffer(r))return r.kind==='give'?'Open give-away':'Open swap';
-  return `${r.proposer_name} and ${r.recipient_name}`;
+  return `${fullName(r.proposer_person_id,r.proposer_name)||r.proposer_name} and ${fullName(r.recipient_person_id,r.recipient_name)||r.recipient_name}`;
 }
 /** Whole days read as dates ("20 – 21 Oct 2026 · all day"); anything else keeps its times. */
 function spanParts(start:string,end:string,zone:string):string[]{
@@ -700,7 +702,10 @@ const proposedAt=(r:Row)=>String(r.proposed_at||r.created_at||'');
 const sortKey=(r:Row)=>String(r.start||r.first_day||r.starts_on||r.offered_assignment?.start||'');
 function detail(r:Row,zone:string,ctx?:Context){
   if(isOvertime(r))return ctx?overtimeWords(ctx,r):'';
-  if(r.source==='scheduling_fact')return [...factWords(r),'proposed by '+r.proposer_name].join(' · ');
+  if(r.source==='scheduling_fact'){
+    const proposer=r.proposer_person_id?fullName(r.proposer_person_id,r.proposer_name):String(r.proposer_name||'');
+    return [...factWords(r),...(proposer?['proposed by '+proposer]:[])].join(' · ');
+  }
   if(r.source==='pattern')return `${weekdayNames(r.weekdays,true)} · ${r.start_time}–${r.end_time}${r.note?' · '+r.note:''}`;
   if(r.source==='wish')return `${plural(r.points,'point')}${r.note?' · '+r.note:''}`;
   if(r.source==='swap'){const duty=(a:Row|null)=>a?`${a.type} ${formatDate(a.start,zone)}`:'a duty in return';return `${duty(r.offered_assignment)}${r.kind==='give'?' given away':' for '+duty(r.counteroffered_assignment)}${r.reason?' · '+r.reason:''}`;}
@@ -836,12 +841,12 @@ function declineMany(ctx:Context,open:Row[],done:()=>void){
 /** A row's next step for this person (buttons) and the rest (the ⋯ menu); the side panel shows both. */
 function actions(ctx:Context,r:Row,hooks:RequestHooks,contextual=false):{buttons:HTMLElement[];menu:RowAction[]}{
   const coordinator=ctx.permits(CAPABILITY.COORDINATOR),zone=ctx.me.organisation.timezone,buttons:HTMLElement[]=[],menu:RowAction[]=[];
-  const who=r.person_name||'They';
+  const who=fullName(r.person_id,r.person_name)||'They';
   if(r.source==='scheduling_fact'&&decidable(r)){
     const family=FACT_FAMILY[r.kind],said=[when(r,zone),detail(r,zone)].filter(Boolean).join(' · ');
     buttons.push(button('Approve',async()=>{const {fact}=await get<{fact:Row}>(`/api/requests/all?id=${encodeURIComponent(r.id)}`);
       await ruleReview({...fact,name:title(r)},true,true,ctx.refresh,(kind,id)=>labelOf(ctx.catalogues[kind]?.find(x=>x.id===id)),zone,false,[],title(r),said,ctx,family);},'primary small'),
-      button('Decline',()=>confirmAction(`Decline ${title(r).toLowerCase()}`,`${r.person_name||r.calendar_entry_name||''} · ${said}. Nothing changes; the proposal stays in the history.`,
+      button('Decline',()=>confirmAction(`Decline ${title(r).toLowerCase()}`,`${fullName(r.person_id,r.person_name)||r.calendar_entry_name||''} · ${said}. Nothing changes; the proposal stays in the history.`,
         async reason=>{await command(`${family}.decline`,{reason},r.id,r.revision);notify('Declined.');void ctx.refresh();},'Decline'),'ghost small'));
   }else if(decidable(r)){
     // A decision's dialog closes once it is saved; the list reloads behind it (LIVE-57), never under a "Saving…" dialog.
@@ -869,7 +874,7 @@ function actions(ctx:Context,r:Row,hooks:RequestHooks,contextual=false):{buttons
   else if(r.source==='request'&&(r.stage==='waiting'||r.stage==='approved'&&(isOvertime(r)||r.can_withdraw_approved_leave===true))
       &&(r.created_by===ctx.me.identity_id||ownRequest(ctx,r))){
     const overtime=isOvertime(r),label=overtime?'Withdraw offer':'Withdraw request';
-    const explanation=`${title(r)} · ${when(r,zone)}. ${overtime?`${r.person_id===ctx.me.person_id?'You':r.person_name||'They'} will no longer be offered overtime on these days.`:r.stage==='approved'?'The approved leave is withdrawn.':'It will no longer wait for a decision.'}`;
+    const explanation=`${title(r)} · ${when(r,zone)}. ${overtime?`${r.person_id===ctx.me.person_id?'You':fullName(r.person_id,r.person_name)||'They'} will no longer be offered overtime on these days.`:r.stage==='approved'?'The approved leave is withdrawn.':'It will no longer wait for a decision.'}`;
     menu.push({label,icon:'close',danger:true,run:()=>formDialog(label,explanation,()=>async()=>{
       await withdrawRequest(r);notify(overtime?'Offer withdrawn.':'Request withdrawn.');await ctx.refresh();
     },label)});
@@ -939,11 +944,13 @@ function wishSummary(w:WishPoints){
 // ---- Side panel ----
 /** Both swap parties remain individually reachable, including a received request's proposer. A list cell names them
  *  with the department's label (`labelled`); the panel's facts keep the full name. */
-/** A calendar fact belongs to a calendar entry, not a person: its name is said with the type. */
+/** A calendar fact belongs to a calendar entry, not a person: its name is shown as the subject. */
 const calendarOnly=(r:Row)=>r.source==='scheduling_fact'&&!r.person_id?String(r.calendar_entry_name||''):'';
-function requestPeople(ctx:Context,r:Row,labelled=false):Node|string{
-  if(r.source==='scheduling_fact'&&!r.person_id)return '—';
-  const people=r.source==='swap'?[[r.proposer_person_id,r.proposer_name],[r.recipient_person_id,r.recipient_name]].filter(([id])=>id):[[r.person_id,r.person_name]];
+/** Subject label for cards and the side panel: Calendar for calendar-scoped facts, People for swaps, else Person. */
+export const requestSubjectLabel=(r:Row)=>r.source==='scheduling_fact'&&!r.person_id?'Calendar':r.source==='swap'?'People':'Person';
+export function requestPeople(ctx:Context,r:Row,labelled=false):Node|string{
+  if(r.source==='scheduling_fact'&&!r.person_id)return calendarOnly(r)||'—';
+  const people=r.source==='swap'?[[r.proposer_person_id,r.proposer_name],[r.recipient_person_id,r.recipient_name]].filter(([id,name])=>id||name):[[r.person_id,r.person_name]];
   return el('span',{},...people.flatMap(([id,name],i)=>[...(i?[' · ']:[]),personRef(id,name,ctx.navigate,{full:!labelled,missing:'—'})]));
 }
 export function requestHistoryActorNode(e:{actor?:string|null;actor_person_id?:string|null},ctx:Context):HTMLElement|null{
@@ -1016,7 +1023,7 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
     const detailContent=detailNode(r,zone,ctx,true);
     const hasDetail=Array.isArray(detailContent)?detailContent.length>0:Boolean(detailContent);
     const swapTurnaround=r.source==='swap'?turnaroundNode(r.viewer_turnaround,'request-turnaround',{includeIsolated:true}):null;
-    const facts:[string,Node|string|(Node|string)[]][]=[...(own?[]:[[r.source==='swap'?'People':'Person',requestPeople(ctx,r)] as [string,Node]]),['Dates',requestWhenNode(r,zone)],...(nonBlocking(r)?[['Duties',NOT_BLOCKING] as [string,string]]:[]),...(hasDetail?[['Details',detailContent] as [string,string|(Node|string)[]]]:[]),
+    const facts:[string,Node|string|(Node|string)[]][]=[...(own?[]:[[requestSubjectLabel(r),requestPeople(ctx,r)] as [string,Node|string]]),['Dates',requestWhenNode(r,zone)],...(nonBlocking(r)?[['Duties',NOT_BLOCKING] as [string,string]]:[]),...(hasDetail?[['Details',detailContent] as [string,string|(Node|string)[]]]:[]),
       ...(swapTurnaround?[['Your turnaround',swapTurnaround] as [string,Node]]:[]),
       ...(r.private_reason&&r.source!=='availability'?[['Reason (visible to approvers)',r.private_reason] as [string,string]]:[]),...(r.decision_reason?[['Decision reason',r.decision_reason] as [string,string]]:[])
     ];  // a swap's message is in its Details

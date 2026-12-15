@@ -342,6 +342,15 @@ def test_required_static_installs_and_has_no_dependency_on_proof_workflow():
     assert policy["timeout-minutes"] == "3"
     assert not any("pip install" in step.get("run", "") or "hosted_ci.py runtime" in step.get("run", "")
                    for step in policy["steps"])
+    policy_guard = next(
+        step for step in policy["steps"]
+        if step.get("name") == "Enforce target policy without executing PR code"
+    )
+    policy_guard_lines = [line.strip() for line in policy_guard["run"].splitlines() if line.strip()]
+    safe_dir_cmd = 'git config --global --add safe.directory "$GITHUB_WORKSPACE"'
+    guard_cmd = "python -I .github/scripts/working_policy.py guard"
+    assert safe_dir_cmd in policy_guard_lines and guard_cmd in policy_guard_lines
+    assert policy_guard_lines.index(safe_dir_cmd) < policy_guard_lines.index(guard_cmd)
 
 
 def run_static_context_budget(tmp_path, event, *, label="", bootstrap="false", budget_tracked=True,

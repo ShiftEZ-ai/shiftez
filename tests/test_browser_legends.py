@@ -79,6 +79,20 @@ def test_planner_legend_follows_filters_colour_by_names_and_layouts(browser, liv
             expect(entries.filter(has_text='Weekend')).to_have_count(1)
             for text in ('Clinical review session', 'Night cover', 'Unused duty', 'Team lead'):
                 expect(entries.filter(has_text=text)).to_have_count(0)
+            swatch = entries.locator('.lg-swatch.lg-weekend')
+            expect(swatch).to_have_count(1)
+            swatch_rgb = swatch.evaluate(
+                "n => (getComputedStyle(n).backgroundColor.match(/\\d+/g) || []).slice(0, 3).map(Number)"
+            )
+            weekend_rgb, weekday_rgb = page.evaluate("""() => {
+                const parse = n => (getComputedStyle(n).backgroundColor.match(/\\d+/g) || []).slice(0, 3).map(Number);
+                return [
+                    parse(document.querySelector('.wk-grid .wk-day.weekend:not(.today):not(.sd-ctx)')),
+                    parse(document.querySelector('.wk-grid .wk-day:not(.weekend):not(.today):not(.sd-ctx)')),
+                ];
+            }""")
+            assert len(swatch_rgb) == 3 and swatch_rgb == weekend_rgb, (scheme, swatch_rgb, weekend_rgb)
+            assert max(abs(a - b) for a, b in zip(weekend_rgb, weekday_rgb)) >= 15, (scheme, weekend_rgb, weekday_rgb)
         expect(view_settings(page.locator('.planner-toolbar'))).to_be_visible()
         close_popover(page)
         duty_filter(page, 'Any')

@@ -130,6 +130,16 @@ export function linkDialog(title:string,who:string,result:{one_time_link?:string
   });
 }
 
+/** Role-accurate empty state for Access & approvals › People & roles: admins get the real primary action
+ *  ("Invite person" when invitations are on, else "Add institutional sign-in"); read-only viewers see no action. */
+export function accessPeopleEmptyState(opts:{admin:boolean;accountsEnabled:boolean}):{title:string;description:string;actionLabel:'Invite person'|'Add institutional sign-in'|null}{
+  if(opts.admin&&opts.accountsEnabled)
+    return {title:'No people can sign in yet',description:'Invite someone to give them a sign-in and access roles.',actionLabel:'Invite person'};
+  if(opts.admin)
+    return {title:'No people can sign in yet',description:'Add an institutional sign-in to give someone access and roles.',actionLabel:'Add institutional sign-in'};
+  return {title:'No people can sign in yet',description:'People appear here once an administrator invites them or adds an institutional sign-in.',actionLabel:null};
+}
+
 /** `roles`: every role, those this person may not give disabled with why (role_grants.ts, maintenance). The invitation
  *  grants roles, so it takes a reason like every other grant (maintenance): the access history records it. */
 export function inviteDialog(choices:Choice[],refresh:()=>Promise<void>,roles:Choice[]){

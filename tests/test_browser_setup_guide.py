@@ -101,11 +101,16 @@ def test_setup_and_data_health_counts_follow_the_department_directory(browser, l
         navigate(page, 'configuration/setup')
         people_step = page.locator('.setup-step').filter(has=page.get_by_text('People & eligibility', exact=True))
         expect(people_step.get_by_text(f'{directory_count} people', exact=True)).to_be_visible()
-        health = page.locator('.setup-health')
-        for title in ('People without a current rank', 'People not eligible for any clinic'):
-            item = health.get_by_role('listitem').filter(has_text=title)
+        for index, title in enumerate(('People without a current rank', 'People not eligible for any clinic')):
+            if index:
+                navigate(page, 'configuration/setup')
+            item = page.locator('.setup-health').get_by_role('listitem').filter(has_text=title)
             expect(item.locator('strong')).to_have_text(re.compile(f'^1 .* {title}$'))
-            expect(item).to_contain_text(local_name)
+            expect(item).not_to_contain_text(local_name)
+            item.get_by_role('button', name='Show them').click()
+            expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'people')
+            expect(page.locator('.dt-table tbody tr')).to_have_count(1)
+            expect(page.locator('.dt-table tbody')).to_contain_text(local_name)
     finally:
         context.close()
 

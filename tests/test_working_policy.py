@@ -756,7 +756,10 @@ def pytest_runtest_makereport(item, call):
             {
                 "name": "Enforce target policy without executing PR code",
                 "env": {**guard_env, "POLICY_CHECK_PR_BODY": "true"},
-                "run": "python -I .github/scripts/working_policy.py guard\n",
+                "run": (
+                    'git config --global --add safe.directory "$GITHUB_WORKSPACE"\n'
+                    "python -I .github/scripts/working_policy.py guard\n"
+                ),
             },
         )
         self.assertIn("edited", standalone["on"]["pull_request"]["types"])

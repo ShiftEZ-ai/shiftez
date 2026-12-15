@@ -31,6 +31,7 @@ import {WAITING,linesOf,isOn,numberText,draftOf,draftView,keepDraft,discardDraft
   newLine,newLinePicker,propose,moreActions,checkBeforeProposing,checkWords,changeList,missingNeeds,settingsOf,numbersPopover,datesDialog,barButton,keptRules,otherRulesContext,capturedRulesContext,ruleViewKey,validNode,olderPending,olderEffect,mayReviewOlder,reviewOlder,
   type Catalogue,type Entry,type Issue,type Fix,type Options,type Chosen,type Namer,type Draft} from './rule_catalogue.js';
 import {lastIncludedDate} from './date_picker.js';
+import {ruleNotice} from './routes.js';
 
 type Mode=NonNullable<RulesViewSettings['mode']>;
 /** `order`: the columns after Rule / who, as moved (Move left / right). `filters` + `conditions`: the shared Filter's
@@ -884,12 +885,15 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const intro=el('div',{class:'span-2 rt-propose'},...rules.flatMap(e=>{const d=draftOf(e);return [el('h4',{},`${e.name} · ${plural(changesIn(e,d),'change')}`),
       (e.rule?d.on!==isOn(e):d.on)?el('p',{},d.on?'Turns the rule on.':'Turns the rule off; its lines are kept.'):'',changeList(e,linesOf(e),d.lines,names,d.settings)];}));
     confirmAction(`Propose ${plural(total,'change')}`,`One new version of ${rules.length===1?rules[0].name:plural(rules.length,'rule')}, each applied once another authorised person approves it. Retiring a version later brings back the one before.`,async reason=>{
-      let n=0;
+      let n=0,proposedId='';
       for(const [i,e] of rules.entries()){
-        try{const d=draftOf(e),record=await propose(e,d,reason);rememberProposed(String(record.id),e,d);discardDraft(e.id);n++;}
+        try{const d=draftOf(e),record=await propose(e,d,reason);proposedId=String(record.id||'');rememberProposed(proposedId,e,d);discardDraft(e.id);n++;}
         catch(err){await refresh();throw new Error(`${n} of ${rules.length} proposed. Stopped at ${e.name}: ${(err as Error).message}`);}
       }
-      applied.clear();o.setLeave?.(null);notify(`Proposed ${plural(n,'rule')}; each applies once another authorised person approves it.`);await refresh();},'Propose',intro);
+      applied.clear();o.setLeave?.(null);
+      notify(n===1?`Proposed 1 rule (${rules[0].name}); it applies once another authorised person approves it.`:`Proposed ${plural(n,'rule')}; each applies once another authorised person approves it.`,
+        'success',undefined,undefined,n===1&&proposedId?{label:'Open proposal',run:()=>go(ruleNotice(proposedId,()=>rules[0],rules[0].name).hash)}:undefined);
+      await refresh();},'Propose',intro);
   }
 
   // ---- Drawing ----

@@ -50,6 +50,11 @@ def _rows(db, actor, *filters, limit=100, offset=0):
         duties = published_cover_alerts.current_duties(db, actor.department_id, cover_refs,
             publication_visible=source_visibility(db, actor, m.Publication))
         cover_links = {ref: duty.link() for ref, duty in duties.items()}
+    rule_policy_ids = {(payload or {}).get("policy_id") for _, kind, payload, *_ in rows
+                       if kind == "rule" and (payload or {}).get("policy_id")}
+    rule_policies = (dict(db.execute(select(m.Policy.id, m.Policy.name).where(
+        m.Policy.department_id == actor.department_id, m.Policy.id.in_(rule_policy_ids))).all())
+        if rule_policy_ids and actor.permits("admin", "coordinator", "approver") else {})
     links = ("workspace_id", "publication_id", "request_id", "swap_id", "feedback_report_id", "event_id", "staged_id")
     from .swaps import stored_audience_reason
     result = [{**record(row), "kind": kind,
@@ -64,10 +69,15 @@ def _rows(db, actor, *filters, limit=100, offset=0):
         'published_impact': {'count': payload['count'], 'sessions': payload.get('sessions', [])}
             if kind == 'credential_impact' and actor.permits('coordinator', 'approver', 'credentialer') else None,
         "link": cover_links.get(published_cover_alerts.duty_reference(payload), {})
-            if kind == published_cover_alerts.KIND else {key: (payload or {}).get(key) for key in links if (payload or {}).get(key)
-            and not (key == "swap_id" and (payload or {}).get("open_offer_step")
-                and not ((payload or {}).get("open_offer_step") == "taken" and actor.person_id is not None
-                         and actor.person_id in {proposer, recipient}))}}
+            if kind == published_cover_alerts.KIND else {
+                **{key: (payload or {}).get(key) for key in links if (payload or {}).get(key)
+                   and not (key == "swap_id" and (payload or {}).get("open_offer_step")
+                       and not ((payload or {}).get("open_offer_step") == "taken" and actor.person_id is not None
+                                and actor.person_id in {proposer, recipient}))},
+                **({"policy_id": (payload or {}).get("policy_id"),
+                    **({"policy_name": rule_policies[(payload or {}).get("policy_id")]}
+                       if rule_policies[(payload or {}).get("policy_id")] else {})}
+                   if kind == "rule" and (payload or {}).get("policy_id") in rule_policies else {})}}
         for row, kind, payload, importance, data, cancelled, acknowledged_at, proposer, recipient in rows]
     # The historical link stays as issued. Only the Replace button follows a still-approved duty.
     actionable = [item for item in result if item['replace_action']]

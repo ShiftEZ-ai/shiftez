@@ -1405,8 +1405,13 @@ export function disabledWhy<T extends Disableable>(b:T,why:string,more:Child[]=[
 /** An action a role can never take, decided here for every screen (DESIGN.md › Interaction contract): a reader who may
  *  take it gets it; one with a stake in the record (owner, co-editor or assignee) sees it disabled with `why` in words;
  *  anyone else does not see it. */
-export function roleAction<T extends HTMLButtonElement>(b:T,may:boolean,stake:boolean,why:string):T|null{
-  return may?b:stake?disabledWhy(b,why):null;
+export function roleAction<T extends Disableable>(b:T,may:boolean,stake:boolean,why:string,more?:Child[],at?:HTMLElement,quiet?:boolean):T|null{
+  return may?b:stake?disabledWhy(b,why,more,at,quiet):null;
+}
+/** Menu-item sibling of `roleAction`: keeps the item when `may`, returns it disabled with `why` as its hint when the
+ *  reader has a stake, or `null` when they have none. */
+export function roleMenuAction(item:MenuItem,may:boolean,stake:boolean,why:string):MenuItem|null{
+  return may?item:stake?{...item,disabled:true,hint:why,run:()=>undefined}:null;
 }
 /** One menu item as data (menu() builds it with menuItem); `armed`: the same-button confirm. An element built by
  *  menuItem() may stand in for one when the caller updates it after opening (a count arriving later). */
@@ -1854,7 +1859,9 @@ export function notifyWaiting(replies:any[],me='',after?:()=>unknown){
  *  shortcut: matched by time (the next success message within 5 s); a command-scoped message id would be exact. */
 let clause:{text:string;at:number}|null=null;
 export const toastClause=(text:string)=>{clause=text?{text,at:Date.now()}:null;};
-export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:()=>unknown}, options?: {undoOnWarning?:boolean}) {
+const isUndoRedoAction=(label?:string)=>label==='Undo'||label==='Redo';
+const toastDismiss=new WeakMap<HTMLElement,(restack?:boolean)=>void>();
+export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:()=>unknown}, options?: {undoOnWarning?:boolean; supersedesUndo?:boolean}) {
   // An action the person declined (a draft guard's Keep) or left (PAGE_LEFT), or another account's: nothing to say, as
   // reportError. Without this, every save path that notifies its own error showed an empty red message.
   if (tone === 'error' && sessionChanged(error)) return;
@@ -1873,8 +1880,10 @@ export function notify(message: string, tone = 'success', action?: {label:string
   if (!tray.hasAttribute('role')) { tray.setAttribute('role','region'); tray.setAttribute('aria-label','Messages'); }
   placeTray(tray as HTMLElement);
   const item = el('div',{class:`toast ${tone}${action||next?' with-action':''}`,role: tone === 'error' ? 'alert' : 'status'},tone === 'error' || tone === 'warning' ? icon('alert') : null,el('span',{},message));
+  let timer = 0;
   // WCAG 2.4.3: a message closing (Undo, Dismiss, its timeout) with focus in it gives focus back to where it came from.
-  const done=()=>{const had=item.contains(document.activeElement);item.remove();stackToasts(tray);if(had)backFromTray();};
+  const done=(restack=true)=>{window.clearTimeout(timer);const had=item.contains(document.activeElement);item.remove();if(restack)stackToasts(tray);if(had)backFromTray();};
+  toastDismiss.set(item,done);
   // Report this problem captures the page with this message still on it, then the message goes.
   // maintenance: an action that saves (`saves`; every Undo and Redo) keeps its message open, saying what the footer says
   // (savingWords), until the save settles; its outcome is then said by the message that follows. Never closed first.
@@ -1893,11 +1902,30 @@ export function notify(message: string, tone = 'success', action?: {label:string
   // A next step beside the Undo (e.g. "Assign A in the fill panel" after saving without A): it closes the message.
   if(next){const b=button(next.label,()=>{done();return next.run();},'toast-action');b.classList.remove('button');item.append(b);}
   item.append(iconButton('Dismiss message','close',()=>done(),{class:'bare toast-close'}));
+  // When an Undo/Redo sequence advances (Undo completed, Redo completed, or a new undoable save lands), older toasts
+  // offering Undo/Redo are superseded so only the current message offers an action.
+  if (isUndoRedoAction(action?.label) || options?.supersedesUndo) {
+    for (const t of [...tray.querySelectorAll<HTMLElement>(':scope>.toast:not(.working)')]) {
+      const buttons = [...t.querySelectorAll<HTMLElement>('.toast-action')];
+      const labels = buttons.map(b => (b.textContent || '').trim());
+      if (!labels.some(isUndoRedoAction)) continue;
+      if (options?.supersedesUndo || labels.includes('Redo')) {
+        const close = toastDismiss.get(t);
+        if (close) close(false); else t.remove();
+      } else {
+        const had = t.contains(document.activeElement);
+        for (const oldBtn of buttons) oldBtn.remove();
+        t.classList.remove('with-action');
+        if (had) backFromTray();
+      }
+    }
+  }
   // The same message again (a redraw, a repeated refusal) replaces the one showing instead of stacking a copy.
   if (!action) for (const t of tray.querySelectorAll<HTMLElement>(':scope>.toast:not(.with-action)')) if (t.className === item.className && t.textContent === item.textContent) t.remove();
   tray.prepend(item); stackToasts(tray); followLayout(tray as HTMLElement);
   // WCAG 2.2.1 (timing adjustable): the time left pauses while the pointer is over the message or focus is in it.
-  let left = tone === 'error' ? 14000 : action ? 10000 : 7000, since = Date.now(), timer = window.setTimeout(done, left), paused = false;
+  let left = tone === 'error' ? 14000 : action ? 10000 : 7000, since = Date.now(), paused = false;
+  timer = window.setTimeout(done, left);
   const pause = () => { if (paused) return; paused = true; window.clearTimeout(timer); left -= Date.now() - since; };
   const resume = () => { if (working || !paused || item.matches(':hover') || item.contains(document.activeElement)) return;
     paused = false; since = Date.now(); left = Math.max(left, 3000); timer = window.setTimeout(done, left); };
@@ -1908,10 +1936,10 @@ export function notify(message: string, tone = 'success', action?: {label:string
 /** What an Undo did; a draft's Undo offers Redo (SW3-A-06), whose own message then offers Undo again. */
 export function notifyUndone(done:Undone,message:string|[before:string,name:string,after:string]){
   if(done.some(step=>staffingApprovalWaiting(step.result))){
-    notify('Staffing changes from Undo are waiting for independent approval.','info');return;}
+    notify('Staffing changes from Undo are waiting for independent approval.','info',undefined,undefined,undefined,{supersedesUndo:true});return;}
   const w=redoable(done);
   notify(typeof message==='string'?message:message[0]+isolate(message[1])+message[2],
-    'success',w?{label:'Redo',run:()=>redoDraft(w).catch(e=>reportError(e))}:undefined);}
+    'success',w?{label:'Redo',run:()=>redoDraft(w).catch(e=>reportError(e))}:undefined,undefined,undefined,{supersedesUndo:true});}
 /** Toasts live in the top-most open modal dialog (a modal makes the rest of the page inert, so an Undo behind it could
  *  not be pressed, e.g. a change made from the People side panel), else in the page. Dialogs open in document order. */
 function trayHost():HTMLElement{const open=[...document.querySelectorAll('dialog')].filter(d=>d.open&&d.matches(':modal'));return open[open.length-1]||document.body;}
@@ -3411,7 +3439,9 @@ export const roleForCapability=(key:Capability)=>CAPABILITIES[key][0] as RoleNam
 /** Capability key for a role value received in a data contract (review step, request decider). */
 export const capabilityForRole=(role:string)=>`ui.${role}` as Capability;
 /** Who holds a capability, for help text ("Developers and Auditors"). */
-export const holders=(p:Permission)=>CAPABILITIES[p].map(rolePlural).join(' and ');
+export const holders=(p:Capability)=>CAPABILITIES[p].map(rolePlural).join(' and ');
+/** Capability-derived reason for `roleAction` / `roleMenuAction` ("Only Approvers activate review routes."). */
+export const onlyHolders=(p:Capability,action:string)=>`Only ${holders(p)} ${action}.`;
 
 const fadeTracked=new WeakSet<HTMLElement>();
 /** Marks overflowing edges (`fade-start` / `fade-end`) on a horizontal tab strip and tracks manual scrolling. */

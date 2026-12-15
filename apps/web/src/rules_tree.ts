@@ -254,9 +254,19 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     notify(on?`${plural(list.length,'issue')} acknowledged for everyone.`:`${plural(list.length,'acknowledgement')} taken back.`,'success',{label:'Undo',run:()=>void send(!on,'',!on)});
     return true;
   }
-  /** Ask for an optional note, then acknowledge. */
-  const acknowledge=(list:Issue[])=>confirmAction(`Acknowledge ${plural(list.length,'issue')}`,'Everyone who opens Rules sees them as acknowledged, with your name and note, until their lines change. The rules and rota checks do not change.',
-    async reason=>{await ack(list,true,reason===routineReason('')?'':reason);},'Acknowledge',undefined,true);
+  /** Ask for a note (required when keeping overlapping lines), then acknowledge. */
+  const acknowledge=(list:Issue[])=>{
+    const hasOverlap=list.some(x=>x.kind==='both'||x.kind==='duplicate');
+    if(hasOverlap&&list.length===1&&list[0].kind==='both'){
+      confirmAction('Keep both lines','Give a reason to keep both overlapping lines. Everyone who opens Rules sees it, with your name and reason, until their lines change. The rules and rota checks do not change.',
+        async reason=>{await ack(list,true,reason);},'Keep both',undefined,false);
+      return;
+    }
+    confirmAction(`Acknowledge ${plural(list.length,'issue')}`,hasOverlap
+      ?'Give a reason to keep overlapping lines. Everyone who opens Rules sees them as acknowledged, with your name and reason, until their lines change. The rules and rota checks do not change.'
+      :'Everyone who opens Rules sees them as acknowledged, with your name and note, until their lines change. The rules and rota checks do not change.',
+      async reason=>{await ack(list,true,!hasOverlap&&reason===routineReason('')?'':reason);},'Acknowledge',undefined,!hasOverlap);
+  };
   const selected=new Set<string>(),picked=new Set<string>();  // rules mode: 'l:'+line / 'r:'+rule; attention mode: issue ids
   // A rule with a bulk proposal on its way reads only until it is in (rule_catalogue.ts rulePage does the same).
   const editable=(e:Entry)=>canEdit&&!e.proposed&&!ruleProposing(ruleKey(e));
@@ -797,10 +807,11 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       const unchanged=edits.length-staged;
       if(staged||unchanged||left)notify([staged?`${plural(staged,'fix')} staged locally; propose for approval.`:'',unchanged?`${plural(unchanged,'fix')} could not be staged; review the unsent edits.`:'',left].filter(Boolean).join(' '),unchanged?'warning':'info');
     };
+    const overlapKeep=keep.some(x=>x.kind==='both'||x.kind==='duplicate');
     if(keep.length)confirmAction('Apply recommended fixes',[
-      `${plural(keep.length,'issue')} will be acknowledged for everyone now, with your name and optional note.`,
+      `${plural(keep.length,'issue')} will be acknowledged for everyone now, with your name and ${overlapKeep?'required reason':'optional note'}.`,
       edits.length?`${plural(edits.length,'fix')} will be staged locally and must be proposed for independent approval.`:'No rule change will be proposed.',left].filter(Boolean).join(' '),
-      reason=>run(reason===routineReason('')?'':reason),'Apply',undefined,true);
+      reason=>run(!overlapKeep&&reason===routineReason('')?'':reason),'Apply',undefined,!overlapKeep);
     else void run();
   }
   /** "Line 1 gives way to line 3 for 12 people: they lose its min 2 → target 4" — an issue in words (one place). */
@@ -835,10 +846,27 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   }
   function issueRow(x:Issue,pick:(label:string,ids:string[])=>HTMLElement){
     const e=byId.get(x.catalogue_id),live=e?linesOf(e):[],[best,...rest]=x.fixes;
-    const lineCell=el('div',{class:'rt-ilines'},...x.lines.map(n=>live[n]?el('div',{class:'rt-iline'},el('span',{class:'rt-n'},String(n+1)),pills(ctx,live[n].who,names,'Everyone',openTag,'Who',1,marks),pills(ctx,live[n].where,names,'All clinics',openTag,'Where',1,marks),
+    const isOverlap=(x.kind==='both'||x.kind==='duplicate')&&x.lines.length>=2;
+    const lineCell=el('div',{class:isOverlap?'rt-ilines rt-ilines-side':'rt-ilines',...(isOverlap?{'data-overlap-layout':'side-by-side'}:{})},...x.lines.map(n=>live[n]?el('div',{class:isOverlap?'rt-iline rt-iline-card':'rt-iline'},el('span',{class:'rt-n'},String(n+1)),pills(ctx,live[n].who,names,'Everyone',openTag,'Who',1,marks),pills(ctx,live[n].where,names,'All clinics',openTag,'Where',1,marks),
       numbersNode(live[n],e?.inherited?.[live[n].id],sourceWords(()=>live,names),e?appliesWord(e):undefined,marks)):''));
     const can=canEdit&&!!e&&(best.kind==='resolve'||editable(e)),a=x.acknowledged,description=what(x);
     const cell=(key:string,cls:string,...children:Child[])=>{const td=el('td',{'data-col':key,role:'cell',class:cls},...children);sized(td,s.widths[key]);return td;};
+    const hardSafety=!!e&&(!!(e.safety&&!e.mixed_safety)||!!(e.mixed_safety&&x.line_ids.some(id=>{const l=live.find(y=>y.id===id);return !!l&&setsSafety(e,l);})));
+    const overlapChoices=():Child[]=>{
+      if(!can||a||!isOverlap||!e||captured)return [];
+      const firstId=x.line_ids[0]||live[x.lines[0]]?.id,secondId=x.line_ids[1]||live[x.lines[1]]?.id||firstId;
+      const out:Child[]=[];
+      if(!hardSafety&&secondId)out.push(button('Make it an exception',()=>go(`rules/${e.id}/${secondId}`),'',{class:'link-button'}));
+      if(firstId)out.push(button('Change the existing rule',()=>go(`rules/${e.id}/${firstId}`),'',{class:'link-button'}));
+      if(x.kind==='both'&&best.ops.length)out.push(button('Keep both',()=>acknowledge([x]),'',{class:'link-button'}));
+      for(const f of rest){
+        if(!f.ops.length&&x.kind==='both')continue;
+        out.push(button(fixWords(x,f,true),()=>fix(x,f),'',{class:'link-button'}));
+      }
+      return out;
+    };
+    const bestLabel=isOverlap&&!best.ops.length&&x.kind==='both'?'Keep both':fixWords(x,best,true);
+    const extraFixes=isOverlap?overlapChoices():can&&rest.length?rest.map(f=>button(fixWords(x,f,true),()=>fix(x,f),'',{class:'link-button'})):[];
     return el('tr',{class:'rt-issue',role:'row','data-issue':x.id},el('td',{class:'dt-check',role:'cell'},canEdit?pick(`Select ${KINDS[x.kind]?.label} in ${e?.name}`,[x.id]):''),
       cell('issue-rule',wrapped('issue-rule').trim(),e?
         captured?el('strong',{},e.name):button(e.name,()=>go('rules/'+e.id),'',{class:'link-button rt-rule-link'}):''),
@@ -846,10 +874,10 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       cell('issue-what',wrapped('issue-what').trim(),el('span',{class:'rt-what-text'},description)),
       cell('issue-recommendation',(a?'rt-acked':'rt-recommendation')+wrapped('issue-recommendation'),el('div',{class:'rt-rec'},
         el('div',{class:'rt-best'},el('small',{class:'rt-star'},'★ Recommended'),
-          !a&&can?button(fixWords(x,best,true),()=>fix(x,best),'secondary small rt-recommended-action'):el('span',{class:'rt-choice'},fixWords(x,best))),
+          !a&&can?button(bestLabel,()=>fix(x,best),'secondary small rt-recommended-action'):el('span',{class:'rt-choice'},fixWords(x,best))),
         a?el('div',{class:'rt-ack-detail'},el('div',{},`Acknowledged · ${a.by||'Someone'} · ${formatDate(a.at)}`),a.note?el('small',{class:'muted'},a.note):'',
           canEdit?button('Take back',()=>void ack([x],false),'',{class:'link-button','aria-label':`Take back the acknowledgement of ${KINDS[x.kind]?.label} in ${e?.name}`}):'')
-        :can&&rest.length?el('div',{class:'rt-fixes'},...rest.map(f=>button(fixWords(x,f,true),()=>fix(x,f),'',{class:'link-button'}))):'')));
+        :extraFixes.length?el('div',{class:'rt-fixes'},...extraFixes):'')));
   }
   /** A fix goes into the rule's draft (the same proposal as every other change); keeping is an acknowledgement. */
   function fix(x:Issue,f:Fix,say=true){

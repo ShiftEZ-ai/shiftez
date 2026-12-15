@@ -1063,6 +1063,200 @@ export const levelOf=(l:RuleLine&LineNumbers,applied?:AppliedLine)=>{
     values.includes(UNRESOLVED)?levelWords(UNRESOLVED):values.includes('mandatory')?'Mandatory and advisory':'Advisory';
 };
 
+export type EarlyMatchKind='duplicate'|'overlap';
+export interface EarlyLineMatch{
+  kind:EarlyMatchKind;
+  existing:RuleLine;
+  existingIndex:number;
+  safety:boolean;
+  sameWhere:boolean;
+  sameWho:boolean;
+}
+/** Canonical string form of a condition tree so equivalent condition orders compare equal without mutating inputs. */
+function canonicalConditionTree(tree:Conditions|null|undefined):string{
+  if(!tree?.conditions?.length)return '';
+  const norm=(node:Condition|Conditions):unknown=>'conditions' in node
+    ?{match:node.match,conditions:node.conditions.map(norm).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)))}
+    :{field:node.field,op:node.op,values:[...(node.values||[])].map(String).sort(),...(node.count?{count:node.count}:{})};
+  return JSON.stringify(norm(tree));
+}
+const DISJOINT_ID_FIELDS=new Set(['person_ids','service_ids','location_ids','assignment_type_ids','category_ids','programme_ids']);
+const positiveLeaves=(tree:Conditions|null|undefined):Map<string,Set<string>>|null=>{
+  if(!tree?.conditions?.length||tree.match!=='all')return null;
+  const out=new Map<string,Set<string>>();
+  for(const c of tree.conditions){
+    if('conditions' in c)return null;
+    if(!DISJOINT_ID_FIELDS.has(c.field)||negativeOp(c.op)||!(c.values||[]).length)continue;
+    const vals=(c.values||[]).map(String);
+    if(vals.some(v=>v.startsWith('tag:')||v.startsWith('#')))continue;
+    const prev=out.get(c.field);
+    out.set(c.field,prev?new Set([...prev].filter(v=>vals.includes(v))):new Set(vals));
+  }
+  return out;
+};
+function treesOverlap(a:Conditions|null|undefined,b:Conditions|null|undefined):{overlaps:boolean;same:boolean}{
+  const ca=canonicalConditionTree(a),cb=canonicalConditionTree(b);
+  if(ca===cb)return {overlaps:true,same:true};
+  if(!ca||!cb)return {overlaps:true,same:false};
+  const la=positiveLeaves(a),lb=positiveLeaves(b);
+  if(la&&lb){
+    for(const [field,va] of la){
+      const vb=lb.get(field);
+      if(vb&&va.size&&vb.size&&![...va].some(v=>vb.has(v)))return {overlaps:false,same:false};
+    }
+  }
+  return {overlaps:true,same:false};
+}
+const datesOverlap=(a:Pick<RuleLine,'starts_on'|'ends_on'>,b:Pick<RuleLine,'starts_on'|'ends_on'>)=>
+  !(a.ends_on&&b.starts_on&&a.ends_on<=b.starts_on)&&!(b.ends_on&&a.starts_on&&b.ends_on<=a.starts_on);
+const weekdaysOverlap=(a:Pick<RuleLine,'weekdays'>,b:Pick<RuleLine,'weekdays'>)=>
+  !a.weekdays?.length||!b.weekdays?.length||a.weekdays.some(d=>b.weekdays!.includes(d));
+const earlyTier=(l:RuleLine)=>{
+  if(!l.who?.conditions?.length)return 1;
+  const known=specificity.get(whoKey(l));
+  if(known!=null)return known;
+  if(l.who.conditions.every(c=>!('conditions' in c)&&c.field==='person_ids'&&!negativeOp(c.op)))return 3;
+  return 2;
+};
+/** Early client-side duplicate and overlap check that runs as soon as rule kind and where are chosen, before any
+ *  numbers are entered. Never mutates caller snapshots. */
+export function earlyLineCheck(
+  e:Pick<RuleCatalogueEntry,'safety'|'mixed_safety'|'numbers'|'measures'>,
+  candidate:RuleLine,
+  existing:readonly RuleLine[],
+  day='',
+):EarlyLineMatch[]{
+  const hasNumbers=Object.keys(candidate.numbers||{}).length>0;
+  const candTier=earlyTier(candidate);
+  const matches:EarlyLineMatch[]=[];
+  existing.forEach((other,existingIndex)=>{
+    if(other.id===candidate.id)return;
+    if(day&&effectiveOf(other,day)==='ended'&&!(candidate.starts_on&&other.ends_on&&candidate.starts_on<other.ends_on))return;
+    if(!datesOverlap(candidate,other)||!weekdaysOverlap(candidate,other))return;
+    if(e.measures){
+      if(candidate.measure&&other.measure&&candidate.measure!==other.measure)return;
+      if(candidate.period&&other.period&&JSON.stringify(candidate.period)!==JSON.stringify(other.period))return;
+    }
+    const whereRel=treesOverlap(candidate.where,other.where);
+    if(!whereRel.overlaps)return;
+    const whoRel=treesOverlap(candidate.who,other.who);
+    if(!whoRel.overlaps)return;
+    const otherTier=earlyTier(other);
+    const safety=!!(e.safety&&!e.mixed_safety)||!!(e.mixed_safety&&(setsSafety(e,candidate)||setsSafety(e,other)));
+    if(whereRel.same&&whoRel.same){
+      matches.push({kind:'duplicate',existing:other,existingIndex,safety,sameWhere:true,sameWho:true});
+      return;
+    }
+    if(!hasNumbers&&whereRel.same&&candTier<=otherTier){
+      matches.push({kind:'overlap',existing:other,existingIndex,safety,sameWhere:true,sameWho:false});
+      return;
+    }
+    if(hasNumbers&&candTier===otherTier&&!whoRel.same){
+      matches.push({kind:'overlap',existing:other,existingIndex,safety,sameWhere:whereRel.same,sameWho:false});
+    }
+  });
+  return matches.sort((a,b)=>(a.kind==='duplicate'?0:1)-(b.kind==='duplicate'?0:1)||Number(b.sameWhere)-Number(a.sameWhere)||a.existingIndex-b.existingIndex);
+}
+/** Records a required keep-both reason on a line note without duplicating an earlier entry. */
+export function keepBothNote(existingNote:string|null|undefined,reason:string):string{
+  const clean=reason.trim();
+  if(!clean)return String(existingNote||'').trim();
+  const base=String(existingNote||'').trim(),entry=`Keep both: ${clean}`;
+  if(!base)return entry;
+  const lines=base.split('\n').filter(l=>!l.startsWith('Keep both: '));
+  return [...lines,entry].join('\n').slice(0,500);
+}
+export interface OverlapCardOptions{
+  e:RuleCatalogueEntry;
+  match:EarlyLineMatch;
+  current:RuleLine;
+  names:Namer;
+  settings:Settings;
+  inherited?:Inherited;
+  applied?:AppliedLine;
+  existingApplied?:AppliedLine;
+  beforeNumbers:boolean;
+  editable:boolean;
+  keptReason?:string;
+  openReason?:boolean;
+  onOpenExisting:()=>void;
+  onAddException?:()=>void;
+  onKeepBoth?:(reason:string)=>void;
+  onToggleReason?:(open:boolean)=>void;
+}
+/** Side-by-side duplicate/overlap card for the line panel (DESIGN.md › Interaction contract).
+ *  Early duplicate (before numbers): Open the existing rule or Add an exception.
+ *  Overlap: Make it an exception, Change the existing rule, or Keep both with a required reason.
+ *  Hard safety rules (ALWAYS_MANDATORY_KINDS) never offer exceptions. */
+export function renderOverlapCard(o:OverlapCardOptions):HTMLElement{
+  const {e,match,current,names,settings,beforeNumbers,editable}=o;
+  const hardSafety=match.safety&&(e.safety&&!e.mixed_safety||setsSafety(e,match.existing)||setsSafety(e,current));
+  const isEarlyDup=beforeNumbers&&match.kind==='duplicate';
+  const headingText=isEarlyDup?'An existing rule already covers this'
+    :match.kind==='duplicate'?'Duplicate of an existing rule'
+    :'Overlaps an existing rule';
+  const unit=(l:RuleLine)=>e.measures&&l.numbers?.apply?'':unitText(e,l,settings);
+  const col=(label:string,l:RuleLine,app?:AppliedLine,inh?:Inherited)=>{
+    const hasNums=Object.keys(l.numbers||{}).length>0;
+    const when=whenWords(e,l,settings),dates=validText(l);
+    return el('div',{class:'rc-overlap-col'},
+      el('div',{class:'rc-overlap-col-head'},el('strong',{},label)),
+      el('dl',{class:'rc-overlap-facts'},
+        el('dt',{},'Who'),el('dd',{},countWords(l.who,names,'Everyone')),
+        el('dt',{},'Where'),el('dd',{},countWords(l.where,names,'All clinics')),
+        el('dt',{},'When'),el('dd',{},[when,dates!=='Always'?dates:''].filter(Boolean).join(' · ')||'Every day'),
+        el('dt',{},'Limit'),el('dd',{},hasNums?numbersNode(l,inh,()=>'broader line',appliesWord(e),undefined,app,unit(l)):el('span',{class:'muted'},'No number yet'))));
+  };
+  const head=el('div',{class:'rc-overlap-head'},
+    icon('alert'),el('strong',{},headingText),
+    hardSafety?badge('Safety','warn','rc-overlap-safety-badge'):'');
+  const grid=el('div',{class:'rc-overlap-grid','data-overlap-layout':'side-by-side'},
+    col(`Existing rule · Line ${match.existingIndex+1}`,match.existing,o.existingApplied),
+    col(beforeNumbers?'New line':'This line',current,o.applied,o.inherited));
+  const safetyNote=hardSafety?el('p',{class:'muted rc-overlap-safety'},TERMS.safetyRuleProtection):null;
+  const actions=el('div',{class:'rc-overlap-actions'});
+  const reasonHost=el('div',{class:'rc-overlap-reason-host'});
+  let kept=o.keptReason||'',reasonOpen=!!o.openReason&&!kept;
+  const renderReason=()=>{
+    reasonHost.replaceChildren();
+    if(!editable||isEarlyDup||match.kind!=='overlap'||!o.onKeepBoth)return;
+    if(kept&&!reasonOpen){
+      reasonHost.append(el('p',{class:'rc-overlap-kept',role:'status'},`Keeping both · ${kept} `,
+        button('Change reason',()=>{reasonOpen=true;o.onToggleReason?.(true);renderReason();reasonHost.querySelector<HTMLTextAreaElement>('textarea')?.focus();},'link-button')));
+      return;
+    }
+    if(!reasonOpen)return;
+    const why=area('Reason for keeping both',kept,2);
+    why.input.required=true;why.input.minLength=3;why.input.maxLength=500;
+    const confirmBtn=button('Confirm keep both',()=>{
+      const val=why.input.value.trim();
+      if(val.length<3){why.input.focus();return;}
+      kept=val;reasonOpen=false;o.onToggleReason?.(false);o.onKeepBoth!(val);renderReason();
+    },'primary small');
+    const syncConfirm=()=>disabledWhy(confirmBtn,why.input.value.trim().length<3?'Give a reason (3 characters or more).':'');
+    why.input.addEventListener('input',syncConfirm);
+    syncConfirm();
+    reasonHost.append(el('div',{class:'rc-overlap-reason'},why.wrap,
+      el('div',{class:'rc-overlap-reason-actions'},confirmBtn,button('Cancel',()=>{reasonOpen=false;o.onToggleReason?.(false);renderReason();},'ghost small'))));
+  };
+  if(editable){
+    if(isEarlyDup){
+      actions.append(button('Open the existing rule',o.onOpenExisting,'secondary small'));
+      if(!hardSafety&&o.onAddException)actions.append(button('Add an exception',o.onAddException,'primary small'));
+    }else{
+      if(!hardSafety&&o.onAddException)actions.append(button('Make it an exception',o.onAddException,'secondary small'));
+      actions.append(button('Change the existing rule',o.onOpenExisting,'secondary small'));
+      if(match.kind==='overlap'&&o.onKeepBoth){
+        const keepBtn=button('Keep both',()=>{reasonOpen=!reasonOpen;o.onToggleReason?.(reasonOpen);renderReason();if(reasonOpen)reasonHost.querySelector<HTMLTextAreaElement>('textarea')?.focus();},'ghost small',{'aria-expanded':String(reasonOpen)});
+        actions.append(keepBtn);
+      }
+    }
+  }
+  renderReason();
+  return el('section',{class:'rc-overlap-box',role:'region','aria-label':headingText,'data-overlap-kind':match.kind,'data-early':String(beforeNumbers)},
+    head,grid,safetyNote||'',actions.childNodes.length?actions:'',reasonHost);
+}
+
 /** R8 / K1f: one line in the shared docked item panel (`dockPanel`, beside the page, resizable from its edge; a sheet on
  *  phones) — "<rule> › Line 1 of 20", its title in words with a lone ✓ once the check finds no duplicate or overlap;
  *  the rule's family (its description on the (i)) and "This line says"; Who and Where as Notion-style filters
@@ -1084,6 +1278,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
   const applied=(l:RuleLine)=>checkedLine?.key===JSON.stringify(l)?checkedLine.applied:s.applied?.(l.id);
   const lineMessages=(l:RuleLine)=>JSON.stringify(l)===JSON.stringify(draft.lines.find(x=>x.id===l.id))&&s.checkState()==='checked'?s.issues(l.id):
     checkedLine?.key===JSON.stringify(l)?checkedLine.messages:[];
+  const earlyMatches=(l:RuleLine)=>earlyLineCheck(e,l,draft.lines,s.day);
   const title=(l:RuleLine)=>{const said=lineMessages(l),current=checkedLine?.key===JSON.stringify(l)||
     JSON.stringify(l)===JSON.stringify(draft.lines.find(x=>x.id===l.id))&&s.checkState()==='checked',ok=current&&!said.length;
     const side=(k:'who'|'where',none:string)=>(l[k]?.conditions.some(c=>'conditions' in c)&&reached?.now()?reached.noun(k):countWords(l[k],names,none))+(hasEach(l[k])?' (each)':'');
@@ -1130,9 +1325,10 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           if(!s.editable&&!w[key]?.conditions.length)return section(el('span',{},key==='who'?'Who':'Where',heads[key]),el('p',{class:'muted rc-lp-none'},none));
           const b=conditionBuilder(ruleConditionFields(ctx).filter(f=>SESSION_FIELDS.includes(f.key)===sessions).map(withInactive),w[key],
             {allOf:true,startEmpty:true,readOnly:!s.editable||!!s.relax?.rota,count:()=>e.count_sides.includes(key),context:'rule',...(key==='who'?{lead:''}:{})});
-          b.root.addEventListener('change',()=>{const v=b.read();if(v)w[key]=v;else if(line[key]===null)w[key]=null;else delete w[key];paint();reach.changed();relate();});
+          b.root.addEventListener('change',()=>{const v=b.read();if(v)w[key]=v;else if(line[key]===null)w[key]=null;else delete w[key];serverOverlap=null;paint();paintOverlap();reach.changed();relate();});
           return section(el('span',{},key==='who'?'Who':'Where',heads[key]),b.root);
         };
+        const whoSection=side('who'),whereSection=side('where');
         const bound=Object.keys(w.source_bindings||{}).length>0;
         const mode=e.modes?select('Mode',e.modes.map(v=>({value:v,label:words(v)})),modeText(e,w,draft.settings).toLowerCase().replaceAll(' ','_'),true):null;
         // The section says Mode; its field label stays for assistive technology only.
@@ -1156,6 +1352,42 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         const saysBox=el('div',{class:'rc-says',role:'status','aria-live':'polite'},el('span',{class:'rc-says-label'},'This line says'),says);
         const relation=el('p',{class:'rc-relation'});relation.hidden=true;saysBox.append(relation);
         let givesWay:HTMLElement=el('div',{class:'rc-gives-way',hidden:true}),givesWayKey='';saysBox.append(givesWay);
+        const overlapHost=el('div',{class:'rc-overlap-host'});
+        let serverOverlap:EarlyLineMatch|null=null,serverCheckedKey='',keepBothFor='',keepBothReason='',keepBothOpen=false;
+        const focusWhoForException=()=>{
+          whoSection.scrollIntoView?.({block:'nearest'});
+          const target=whoSection.querySelector<HTMLElement>('.cond-add, button, input, select');
+          target?.focus();
+        };
+        function paintOverlap(){
+          const currentKey=JSON.stringify(w);
+          const match=serverCheckedKey===currentKey?serverOverlap:(earlyMatches(w)[0]||null);
+          if(!match||!s.editable){overlapHost.replaceChildren();return;}
+          const pairKey=`${match.kind}:${match.existing.id}:${JSON.stringify(w.who||null)}:${JSON.stringify(w.where||null)}`;
+          if(pairKey!==keepBothFor){keepBothFor=pairKey;keepBothReason='';keepBothOpen=false;}
+          const hardSafety=match.safety&&(e.safety&&!e.mixed_safety||setsSafety(e,match.existing)||setsSafety(e,w));
+          overlapHost.replaceChildren(renderOverlapCard({
+            e,match,current:w,names,settings:draft.settings,inherited:s.inherited(next),applied:applied(w),
+            existingApplied:s.applied?.(match.existing.id),beforeNumbers:!Object.keys(w.numbers||{}).length,
+            editable:s.editable&&!s.relax?.rota,keptReason:keepBothReason,openReason:keepBothOpen,
+            onOpenExisting:()=>{if(s.openLine)s.openLine(match.existing.id);else o.navigate(`rules/${e.id}/${match.existing.id}`);},
+            onAddException:hardSafety?undefined:()=>{
+              for(const x of numberRead)x();
+              for(const [k,num] of Object.entries(w.numbers||{})){
+                if(num&&!num.level){const lvl=broaderStrength(w,draft.lines,k,tier);if(lvl)w.numbers[k]={...num,level:lvl as LineNumber['level']};}
+              }
+              focusWhoForException();
+              notify(`Narrow Who to make this an exception to line ${match.existingIndex+1}.`,'info');
+            },
+            onKeepBoth:reason=>{
+              keepBothReason=reason;keepBothOpen=false;
+              w.note=keepBothNote(w.note,reason);
+              noteField.input.value=w.note;
+              paintOverlap();
+            },
+            onToggleReason:openNow=>{keepBothOpen=openNow;},
+          }));
+        }
         const effectList=el('ul',{class:'rc-lp-list rc-effect'});
         const effectBox=el('div',{class:'rc-effect-box'}),effectSec=section(el('span',{},'Effect',effectHelp(w)),effectBox);  // in the panel once the check has an effect or fails
         const withW=()=>fresh?[...draft.lines,w]:draft.lines.map(l=>l.id===w.id?w:l);
@@ -1212,7 +1444,17 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
                 ...c.duplicates.filter(x=>x.line_ids.includes(w.id)).map(x=>checkWords(e,withW,names).same(x)),
                 ...c.warnings.filter(x=>x.line_id===w.id||x.kind==='both'&&x.other_id===w.id).map(x=>checkWords(e,withW,names).warn(x))]};
               const rel=relationOf(c,w.id);
+              const dup=c.duplicates.find(x=>(x.line_ids as string[]|undefined)?.includes(w.id));
+              const bothWarn=c.warnings.find(x=>x.kind==='both'&&(x.line_id===w.id||x.other_id===w.id));
+              const otherId=dup?(dup.line_ids as string[]).find(x=>x!==w.id):bothWarn?String(bothWarn.line_id===w.id?bothWarn.other_id:bothWarn.line_id):'';
+              const otherLine=otherId?draft.lines.find(l=>l.id===otherId):undefined;
+              serverOverlap=otherLine?{kind:dup?'duplicate':'overlap',existing:otherLine,existingIndex:draft.lines.indexOf(otherLine),
+                safety:!!(e.safety&&!e.mixed_safety)||!!(e.mixed_safety&&(setsSafety(e,w)||setsSafety(e,otherLine))),
+                sameWhere:canonicalConditionTree(w.where)===canonicalConditionTree(otherLine.where),
+                sameWho:canonicalConditionTree(w.who)===canonicalConditionTree(otherLine.who)}:null;
+              serverCheckedKey=JSON.stringify(w);
               refreshStrengths();paint();
+              paintOverlap();
               paintRelation(rel);
               paintGivesWay(c.overlaps||[],rel);
               await fetchEffect();
@@ -1333,8 +1575,8 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           s.relax!.done();
         }
         d.body.append(el('div',{class:'rc-lp-kind'},el('span',{class:'rp all'},s.family),info),
-          saysBox,...(why?[section(rota?'Justification':'Reason',why.wrap)]:[]),
-          ...(mode?[section('Mode',mode.wrap)]:[]),side('who'),side('where'),section('Numbers',numbers,combinations?.root||''),countSection||'',settingsSection,
+          saysBox,overlapHost,...(why?[section(rota?'Justification':'Reason',why.wrap)]:[]),
+          ...(mode?[section('Mode',mode.wrap)]:[]),whoSection,whereSection,section('Numbers',numbers,combinations?.root||''),countSection||'',settingsSection,
           ...(bound?[section('Source obligations',el('ul',{class:'rc-lp-settings'},...Object.entries(w.source_bindings||{}).map(([k,b])=>el('li',{},
             el('span',{},numberLabel(e,k)),el('b',{},words(b.primitive_kind)),el('span',{class:'muted'},`Revision ${b.revision}`))))),
             note('This line retains its converted source and numeric slots. Add a new line for a different obligation.')]:[]),
@@ -1343,12 +1585,12 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           proposeBtn?el('footer',{class:'rc-lp-foot'},button('Cancel',()=>d.close(),'ghost'),el('span',{class:'grow'}),proposeBtn,applyBtn||'')
             :s.editable?el('footer',{class:'rc-lp-foot'},remove,el('span',{class:'grow'}),button('Cancel',()=>d.close(),'secondary'),keepBtn):'');
         const syncCounts=()=>{if(countSection){countSection.hidden=!staffing&&'apply' in (w.numbers||{});counts!.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select').forEach(x=>x.disabled=!s.editable||countSection.hidden);}};
-        const follow=()=>{if(!s.editable)return;for(const r of read)r();syncCounts();syncCombinations();paint();paintKeep();reach.changed();relate();};
+        const follow=()=>{if(!s.editable)return;for(const r of read)r();serverOverlap=null;syncCounts();syncCombinations();paint();paintOverlap();paintKeep();reach.changed();relate();};
         syncCounts();
         syncCombinations();
         paintKeep();
         for(const [node,type] of [[numbers,'input'],[numbers,'change'],[days.node,'click'],[valid.node,'change'],[valid.node,'input'],...(counts?[[counts,'change'],[counts,'input']] as const:[])] as const)node.addEventListener(type,follow);
-        paint();relate();
+        paint();paintOverlap();relate();
       }});
   }
   function keep(w:RuleLine,read:(()=>void)[]){

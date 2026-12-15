@@ -1,4 +1,4 @@
-import {statusLabel,el,field,area,select,check,button,note,badge,viewOnlyBadge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,departmentToday} from './dom.js';
+import {statusLabel,el,field,area,select,check,button,note,badge,viewOnlyBadge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,departmentToday,roleAction,onlyHolders} from './dom.js';
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {byLabel,distinct} from './dom.js';  // the one name order and duplicate disambiguation of every list of people
 import {failedNote} from './dom.js';  // a failed check: refused (403) or an error with Retry (maintenance)
@@ -150,15 +150,19 @@ export async function routingPage(ctx:Context,target:HTMLElement,o:{phone?:boole
       actions.append(button('Propose replacement',()=>routeForm(ctx,route,true),'secondary'));
     }
     // Its author decides it only under a self-approval permission (the server also counts later editors).
-    if(permitted(ctx,CAPABILITY.APPROVER)&&['proposed','active'].includes(route.status)&&mayDecide(ctx.me,'route.decide',route.created_by===ctx.me.identity_id)){
+    if(['proposed','active'].includes(route.status)){
       const action=route.status==='proposed'?'activate':'retire',own=route.created_by===ctx.me.identity_id;
+      const approver=permitted(ctx,CAPABILITY.APPROVER),canDecide=approver&&mayDecide(ctx.me,'route.decide',own);
+      const why=!approver?onlyHolders(CAPABILITY.APPROVER,action==='activate'?'activate review routes':'retire review routes')
+        :'Another approver decides your own route proposal.';
       // F20: deciding your own proposal is said before it is done (it is recorded and announced as self-approved).
-      actions.append(button(action==='activate'?'Activate route':'Retire route',()=>confirmAction(action==='activate'?'Activate review route':'Retire review route',
+      const btn=roleAction(button(action==='activate'?'Activate route':'Retire route',()=>confirmAction(action==='activate'?'Activate review route':'Retire review route',
         (own?'You proposed this route: deciding it is self-approved, recorded and announced. ':'')+(action==='activate'?'Affected rotas will need fresh review; anything that must be fixed still stops them being submitted.':route.purpose==='swap'?'Affected rotas will need fresh approval.':'Then activate its replacement: until one is active, rotas in its dates cannot be submitted for review. Affected rotas will need fresh approval.'),async reason=>{
           await command('review_route.'+action,{reason},route.id,route.revision);
           notify(action==='activate'?`${route.name||'The review route'} is active. Rotas submitted from now use it.`:`${route.name||'The review route'} is retired. Affected rotas need fresh approval.`);
           await ctx.refresh();
-        }),action==='activate'?'primary':'secondary'));
+        }),action==='activate'?'primary':'secondary'),canDecide,own,why);
+      if(btn)actions.append(btn);
     }
     const stepRows=(mode:string,steps:ReviewStep[])=>steps.map((step,index)=>[mode+' '+(index+1),step.label,roleLabel(step.role||APPROVER_ROLE),
       String(step.approvals_required||1),`${step.deadline_hours||48} hours`,step.escalation_role?roleLabel(step.escalation_role):'None']);

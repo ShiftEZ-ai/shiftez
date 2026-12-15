@@ -4,7 +4,7 @@
  *  with its reason; History restores any earlier version (a new version too) and every save has Undo. The Rota
  *  Coordinators (who change session definitions and schedule people in no group) and the private-draft limits are the
  *  department's planning settings, versioned the same way. Admins change them (`planning.configure`); planners read. */
-import {el,field,area,button,note,empty,sectionHead,ruleFacts,formDialog,historyDialog,notify,withIcon,formatDate,plural,multiPick,grants,footerStatus,liftFooterStatus,type Choice,CAPABILITY,roleForCapability,roleLabel,roleAction,holders} from './dom.js';
+import {el,field,area,button,note,empty,sectionHead,ruleFacts,formDialog,historyDialog,notify,withIcon,formatDate,plural,multiPick,grants,footerStatus,liftFooterStatus,type Choice,CAPABILITY,roleForCapability,roleLabel,roleAction,roleMenuAction,holders,onlyHolders} from './dom.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {get,command} from './api.js';
 import {conditionBuilder,type ConditionField} from './conditions.js';
@@ -90,6 +90,7 @@ export async function schedulingGroupsPage(target:HTMLElement,deps:GroupDeps){
   const owners=(d:GroupDefinition,g?:GroupVersion)=>g?.owner_names?.length&&!names.size?g.owner_names.join(', '):people(d.owner_identity_ids);
   // Session editors: their own property, column and filter beside Responsible (names, never ids).
   const editors=(d:GroupDefinition)=>people(d.co_editor_identity_ids??[])||'—';
+  const hasStake=(g:GroupVersion)=>[...(g.definition.owner_identity_ids??[]),...(g.definition.co_editor_identity_ids??[])].includes(deps.me.identity_id);
   const list=dataTable<GroupVersion>({id:'scheduling-groups',noun:['scheduling group','scheduling groups'],rows:groups,rowId:g=>g.group_id,scroll:'page',
     searchLabel:'Search scheduling groups',searchPlaceholder:'Search groups',
     columns:[
@@ -102,13 +103,12 @@ export async function schedulingGroupsPage(target:HTMLElement,deps:GroupDeps){
         cell:g=>el('span',{class:'ct-mono'},String(g.definition.primary_priority))},
       {key:'status',label:'Status',text:status,facet:status,cell:g=>el('span',{class:'ct-status '+(status(g)==='Active'?'on':'off')},status(g))}],
     defaults:{sort:['priority','asc']},
-    // D-191 (DL-007): an owner or session editor sees Edit, unavailable with the reason (the server refuses: planning.configure).
-    rowButtons:g=>{const edit=roleAction(button('Edit',()=>groupForm(g),'secondary small',{'aria-label':'Edit '+g.definition.name}),admin,
-      [...(g.definition.owner_identity_ids??[]),...(g.definition.co_editor_identity_ids??[])].includes(deps.me.identity_id),`Only ${holders('planning.configure')} change scheduling groups.`);
+    // D-191 (DL-007): an owner or session editor sees Edit and Switch on/off, unavailable with the reason (planning.configure).
+    rowButtons:g=>{const edit=roleAction(button('Edit',()=>groupForm(g),'secondary small',{'aria-label':'Edit '+g.definition.name}),admin,hasStake(g),onlyHolders('planning.configure','change scheduling groups'));
       return edit?[edit]:[];},
-    rowActions:g=>[{label:'History',icon:'history',run:()=>groupHistory(g)},
-      ...(admin?[{label:g.definition.active===false?'Switch on':'Switch off',icon:(g.definition.active===false?'check':'close') as 'check'|'close',
-        run:()=>switchGroup(g)}]:[])]});
+    rowActions:g=>{const toggle=roleMenuAction({label:g.definition.active===false?'Switch on':'Switch off',icon:(g.definition.active===false?'check':'close') as 'check'|'close',run:()=>switchGroup(g)},
+        admin,hasStake(g),onlyHolders('planning.configure','change scheduling groups'));
+      return [{label:'History',icon:'history',run:()=>groupHistory(g)},...(toggle?[toggle]:[])];}});
   target.append(list.root,settingsBox);
 
   /** New or Edit: name, who (the one condition builder), owners and co-editors, priority, dates and the reason. */

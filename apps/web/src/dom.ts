@@ -1405,8 +1405,13 @@ export function disabledWhy<T extends Disableable>(b:T,why:string,more:Child[]=[
 /** An action a role can never take, decided here for every screen (DESIGN.md › Interaction contract): a reader who may
  *  take it gets it; one with a stake in the record (owner, co-editor or assignee) sees it disabled with `why` in words;
  *  anyone else does not see it. */
-export function roleAction<T extends HTMLButtonElement>(b:T,may:boolean,stake:boolean,why:string):T|null{
-  return may?b:stake?disabledWhy(b,why):null;
+export function roleAction<T extends Disableable>(b:T,may:boolean,stake:boolean,why:string,more?:Child[],at?:HTMLElement,quiet?:boolean):T|null{
+  return may?b:stake?disabledWhy(b,why,more,at,quiet):null;
+}
+/** Menu-item sibling of `roleAction`: keeps the item when `may`, returns it disabled with `why` as its hint when the
+ *  reader has a stake, or `null` when they have none. */
+export function roleMenuAction(item:MenuItem,may:boolean,stake:boolean,why:string):MenuItem|null{
+  return may?item:stake?{...item,disabled:true,hint:why,run:()=>undefined}:null;
 }
 /** One menu item as data (menu() builds it with menuItem); `armed`: the same-button confirm. An element built by
  *  menuItem() may stand in for one when the caller updates it after opening (a count arriving later). */
@@ -3411,7 +3416,9 @@ export const roleForCapability=(key:Capability)=>CAPABILITIES[key][0] as RoleNam
 /** Capability key for a role value received in a data contract (review step, request decider). */
 export const capabilityForRole=(role:string)=>`ui.${role}` as Capability;
 /** Who holds a capability, for help text ("Developers and Auditors"). */
-export const holders=(p:Permission)=>CAPABILITIES[p].map(rolePlural).join(' and ');
+export const holders=(p:Capability)=>CAPABILITIES[p].map(rolePlural).join(' and ');
+/** Capability-derived reason for `roleAction` / `roleMenuAction` ("Only Approvers activate review routes."). */
+export const onlyHolders=(p:Capability,action:string)=>`Only ${holders(p)} ${action}.`;
 
 const fadeTracked=new WeakSet<HTMLElement>();
 /** Marks overflowing edges (`fade-start` / `fade-end`) on a horizontal tab strip and tracks manual scrolling. */

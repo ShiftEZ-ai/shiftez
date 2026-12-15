@@ -1,4 +1,4 @@
-import {CAPABILITY,el,badge,icon,button,closeDialog,type IconName,emptyLine,unavailableNote,departmentToday,footerStatus,plural} from './dom.js';import {openFiltered} from './table_view.js';
+import {CAPABILITY,el,badge,icon,button,closeDialog,grants,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural} from './dom.js';import {openFiltered} from './table_view.js';
 import {closeDock} from './side_panel.js';
 import {closePicker,selectEmptyState} from './picker.js';
 import {TERMS} from './terms.js';
@@ -7,38 +7,60 @@ import type {Context} from './forms.js';
 import {seriesGroups} from './recurring_sessions.js';
 import {background,outcomeData,type ReadOutcome} from './api.js';
 
-/** `go` is missing when this person cannot do the step (only an admin changes configuration). `kind`: the catalogue it fills. */
+/** `go` is missing when this person lacks permission to perform the step (packages/contracts PERMISSIONS). `kind`: the catalogue it fills. */
 export interface SetupStep {id:string;title:string;why:string;icon:IconName;count:number;unit:string;optional?:boolean;go?:()=>void;goLabel:string;kind?:string;
   /** What the step still lacks although some records exist ("2 services without opening hours"): not done while set. */
-  missing?:string}
+  missing?:string;
+  /** Shown in the Setup guide when this person cannot perform the step (default: "An admin sets this up."). */
+  ownerNote?:string}
 /** Done: its records exist and nothing they should cover is left without them. */
 export const stepDone=(s:SetupStep)=>s.count>0&&!s.missing;
 /** Where each setup step is done, and whether this person may do it (app.ts setupOpeners). */
 export interface SetupOpeners {catalogue:(kind:string)=>void;page:(view:string)=>void;can?:(kind:string)=>boolean}
 
+const SETUP_REQUIRED_PERMISSIONS:readonly Permission[]=['catalogue.create','catalogue.department','rule.propose','planning.draft'];
+
+/** Whether this person holds permission to perform at least one required setup step. */
+export function canActOnSetup(ctx:Context):boolean{
+  if(Array.isArray(ctx.me?.roles))return SETUP_REQUIRED_PERMISSIONS.some(p=>grants(ctx.me.roles,p));
+  return typeof ctx.permits==='function'&&SETUP_REQUIRED_PERMISSIONS.some(p=>ctx.permits(p));
+}
+
+/** Fail-closed step permission check: honours an explicit opener deny and enforces the server-contract permission. */
+function canStep(ctx:Context,open:SetupOpeners,permission:Permission,kind?:string):boolean{
+  if(kind&&open.can&&!open.can(kind))return false;
+  if(Array.isArray(ctx.me?.roles))return grants(ctx.me.roles,permission);
+  if(open.can)return kind?open.can(kind):true;
+  return typeof ctx.permits==='function'?ctx.permits(permission):false;
+}
+
 /** Ordered department setup, in the order each step needs the one before (C-04): location types, places and services,
  *  their hours, duty types, ranks, people, rules, the first rota; optional steps last. Status comes only from records that already exist. */
 export function setupSteps(ctx:Context,open:SetupOpeners,workspaces:number|null,counts:Record<string,number>={}):SetupStep[]{
   const n=(kind:string)=>counts[kind]??(ctx.catalogues[kind]||[]).filter(r=>r.active!==false).length;
-  const cat=(kind:string)=>({kind,why:purposeOf(kind),go:open.can&&!open.can(kind)?undefined:()=>open.catalogue(kind)});
+  const cat=(kind:string,permission:Permission='catalogue.create')=>({kind,why:purposeOf(kind),go:canStep(ctx,open,permission,kind)?()=>open.catalogue(kind):undefined});
+  const page=(view:string,permission:Permission,kind?:string)=>canStep(ctx,open,permission,kind)?()=>open.page(view):undefined;
   // Opening hours are done when every service in use has them, not when one calendar exists (the Data health count).
   const noHours=(ctx.catalogues.services||[]).filter(r=>r.active!==false&&!r.calendar_id).length;
   // With calendars in place, what is left is giving those services one: Services, filtered to them.
-  const hoursGo=noHours&&n('operating_calendars')&&!(open.can&&!open.can('services'))?()=>{openFiltered('catalogue-services',{c1:['Not set']});open.catalogue('services');}:null;
+  const hoursNeedService=!!(noHours&&n('operating_calendars'));
+  const hoursGo=hoursNeedService
+    ?(canStep(ctx,open,'catalogue.update','services')?()=>{openFiltered('catalogue-services',{c1:['Not set']});open.catalogue('services');}:undefined)
+    :cat('operating_calendars').go;
   return [
     {id:'location_types',title:'Location types',icon:'grid',count:n('location_types'),unit:'location types',...cat('location_types'),goLabel:'Add location types'},
     {id:'locations',title:'Locations',icon:'grid',count:n('locations'),unit:'locations',...cat('locations'),goLabel:'Add locations'},
     {id:'services',title:'Services',icon:'layers',count:n('services'),unit:'services',...cat('services'),goLabel:'Add services'},
-    {id:'hours',title:'Opening hours',icon:'clock',count:n('operating_calendars'),unit:'calendars',...cat('operating_calendars'),...(hoursGo?{go:hoursGo}:{}),goLabel:'Set opening hours',
+    {id:'hours',title:'Opening hours',icon:'clock',count:n('operating_calendars'),unit:'calendars',kind:'operating_calendars',why:purposeOf('operating_calendars'),go:hoursGo,goLabel:'Set opening hours',
       ...(noHours?{missing:`${noHours} ${noHours===1?'service':'services'} without opening hours`}:{})},
     {id:'types',title:'Duty types',icon:'calendar',count:n('assignment_types'),unit:'duty types',...cat('assignment_types'),goLabel:'Add a duty type'},
     {id:'roles',title:'Ranks & skills',icon:'shield',count:n('categories'),unit:'ranks',...cat('categories'),goLabel:'Add ranks'},
-    {id:'people',kind:'people',title:'People & eligibility',why:'Add each person, give them a current rank (department membership), and authorise their clinics before scheduling them.',icon:'people',count:n('people'),unit:'people',go:()=>open.page('people'),goLabel:'Manage people'},
-    {id:'rules',kind:'policies',title:'Rules',why:'Rest periods, maximum hours and fair share that every rota must respect.',icon:'rules',count:n('policies'),unit:'rules',go:()=>open.page('rules'),goLabel:'Add rules'},
-    {id:'rota',title:'Create your first rota',why:'Plan a period, then let auto-schedule fill it using your rules.',icon:'sparkle',count:workspaces??0,unit:'rotas',optional:workspaces===null,go:()=>open.page('planner'),goLabel:'Open the schedule'},
+    {id:'people',kind:'people',title:'People & eligibility',why:'Add each person, give them a current rank (department membership), and authorise their clinics before scheduling them.',icon:'people',count:n('people'),unit:'people',go:page('people','catalogue.department','people'),goLabel:'Manage people',ownerNote:'An admin or coordinator sets this up.'},
+    {id:'rules',kind:'policies',title:'Rules',why:'Rest periods, maximum hours and fair share that every rota must respect.',icon:'rules',count:n('policies'),unit:'rules',go:page('rules','rule.propose','policies'),goLabel:'Add rules',ownerNote:'An admin or coordinator sets this up.'},
+    {id:'rota',title:'Create your first rota',why:'Plan a period, then let auto-schedule fill it using your rules.',icon:'sparkle',count:workspaces??0,unit:'rotas',optional:workspaces===null,go:page('planner','planning.draft'),goLabel:'Open the schedule',ownerNote:'A coordinator sets this up.'},
     // SW3-D-10: counted as Configuration's nav and list count them (series grouped), never a second number.
     {id:'series',title:'Recurring sessions',icon:'history',count:seriesGroups(ctx,departmentToday()).length,unit:'recurring sessions',optional:true,...cat('recurring_series'),goLabel:'Add recurring sessions'},
-    {id:'content',title:TERMS.announcements,icon:'inbox',count:n('department_content'),unit:'published',optional:true,...cat('department_content'),goLabel:TERMS.addAnnouncement},
+    {id:'content',title:TERMS.announcements,icon:'inbox',count:n('department_content'),unit:'published',optional:true,...cat('department_content','catalogue.department'),goLabel:TERMS.addAnnouncement,ownerNote:'An admin or coordinator sets this up.'},
   ];
 }
 
@@ -73,7 +95,7 @@ const PROGRAMME_KINDS=new Set(['programmes','cohorts','rotation_types']);
 function setupDestination(ctx:Context,kind:string,always=false):SetupDestination|null{
   const open=ctx.setup;if(!open||(!always&&!none(ctx,kind)))return null;
   const step=setupSteps(ctx,open,null).find(s=>s.kind===kind);
-  if(step)return {unit:step.unit,go:step.go,goLabel:step.goLabel,adminText:'An admin sets these up in Configuration.'};
+  if(step)return {unit:step.unit,go:step.go,goLabel:step.goLabel,adminText:step.ownerNote||'An admin sets these up in Configuration.'};
   const spec=CONFIG_KINDS[kind];if(!spec)return null;
   const unit=kind==='capabilities'?'skills':spec.label.toLowerCase();
   if(spec.group){
@@ -171,7 +193,7 @@ export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:Healt
       el('div',{class:'setup-body'},
         el('div',{class:'setup-title'},el('strong',{},s.title),s.optional?badge('Optional'):null,s.count?el('span',{class:'muted'},`${s.count} ${s.count===1?(s.unit==='people'?'person':s.unit.replace(/ies$/,'y').replace(/s$/,'')):s.unit}`+(s.missing?` · ${s.missing}`:'')):null),
         el('p',{},s.why),
-        !s.go?el('p',{class:'muted setup-admin-only'},'An admin sets this up.'):isCurrent||!isDone?el('div',{class:'actions'},button(s.goLabel,s.go,isCurrent?'primary':'secondary'),
+        !s.go?el('p',{class:'muted setup-admin-only'},s.ownerNote||'An admin sets this up.'):isCurrent||!isDone?el('div',{class:'actions'},button(s.goLabel,s.go,isCurrent?'primary':'secondary'),
           // Bulk onboarding sits on the step it speeds up; once people exist, People has the same import button.
           s.id==='people'&&importStaff?button('Import spreadsheet',importStaff,'ghost'):null):el('div',{class:'actions'},button('Review',s.go,'ghost',{'aria-label':'Review '+s.title})))));
   });

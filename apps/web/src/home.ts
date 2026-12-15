@@ -5,7 +5,7 @@ import {refused,ROLE_REFUSED,alive,readFailed} from './dom.js';  // a refused re
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
 import {openAsOf,openFiltered} from './table_view.js';
-import {setupSteps,missingSetupWords,stepDone,setupCounts} from './setup_guide.js';
+import {setupSteps,missingSetupWords,stepDone,setupCounts,canActOnSetup} from './setup_guide.js';
 import {workspaceForm,type Context} from './forms.js';
 import {upcoming,type DutyCalendar} from './agenda.js';
 import {get,command,sessionChanged,ApiError,pageReadSignal} from './api.js';
@@ -122,7 +122,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   void reading.then(data=>{
     if(data instanceof Error)return;
     // Setup counts read deferred lists (rules, opening hours): the card waits for them, never showing false gaps.
-    if(!phone&&can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER))void setupCounts(ctx).then(counts=>{if(!counts)return;hooks.setupProgress?.(data.rotas,counts);const card=setupCard(ctx,counts,data.rotas,can(CAPABILITY.ADMIN),can(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),can(CAPABILITY.COORDINATOR),new Set(data.attention.map(i=>i.key)));if(!card)return;if(head.parentNode===target)head.after(card);else target.prepend(card);},()=>{});
+    if(!phone&&canActOnSetup(ctx))void setupCounts(ctx).then(counts=>{if(!counts)return;hooks.setupProgress?.(data.rotas,counts);const card=setupCard(ctx,counts,data.rotas,new Set(data.attention.map(i=>i.key)),hooks.openCatalogue);if(!card)return;if(head.parentNode===target)head.after(card);else target.prepend(card);},()=>{});
   });
   const rota=planner?rotaStrip(ctx,today,say):null;
   if(rota)main.append(rota.node);
@@ -162,24 +162,26 @@ function greet(ctx:Context){
   title.append(el('span',{class:'page-sub'},new Intl.DateTimeFormat('en-GB',{weekday:'long',day:'numeric',month:'long',timeZone:zone}).format(now)+' · '+me.department.name));
 }
 
-/** Setup progress for those who can act on its next step (UX review H-02): an admin continues it; a coordinator or
- *  approver opens the next step when it is on their own pages (people, rules; announcements and the first rota for a
- *  coordinator). Anyone else sees no card: an admin's step is not their work. A step Needs you already asks for (clinics
- *  without opening hours) is not named again here (H-03); Continue setup still leads to it. When it is the only step
- *  left and a calendar exists, there is no card: Needs you's Set hours is the one place that offers it. */
-function setupCard(ctx:Context,counts:Record<string,number>,rotas:number|null,admin:boolean,planner:boolean,coordinator:boolean,needs:Set<string>){
-  const steps=setupSteps(ctx,ctx.setup||{catalogue:()=>{},page:()=>{}},rotas,counts).filter(s=>!s.optional),done=steps.filter(stepDone).length;
+/** Setup progress for those permitted to perform its next step (UX review H-02): each step in setupSteps carries `go`
+ *  only when the signed-in user holds the contract permission to perform it (admin catalogues, people/rules for admin
+ *  or coordinator, first rota for coordinator). Anyone who cannot perform the next step sees no card. A step Needs you
+ *  already asks for (clinics without opening hours) is not named again here (H-03); Continue setup still leads to it.
+ *  When it is the only step left and a calendar exists, there is no card: Needs you's Set hours is the one place that
+ *  offers it. */
+export function setupCard(ctx:Context,counts:Record<string,number>,rotas:number|null,needs:Set<string>,openCatalogue?:(kind:string)=>void){
+  const open=ctx.setup||{catalogue:openCatalogue||(()=>{/* no-op */}),page:ctx.navigate||(()=>{/* no-op */})};
+  const steps=setupSteps(ctx,open,rotas,counts).filter(s=>!s.optional),done=steps.filter(stepDone).length;
   if(done===steps.length)return null;
-  const next=steps.find(s=>!stepDone(s))!,bar=el('span',{class:'setup-bar','aria-hidden':'true'},el('span',{}));
-  // Catalogue steps carry `go` only for someone who may add them; People and Rules are a coordinator's and an approver's
-  // pages; the first rota is the coordinator's New rota at the top of Home.
+  const next=steps.find(s=>!stepDone(s))!;
+  if(!next.go)return null;
+  const bar=el('span',{class:'setup-bar','aria-hidden':'true'},el('span',{}));
   // One line and the step's own button (H-07); the reasons stay in the Setup guide.
   const asked=next.id==='hours'&&needs.has('no_hours');
   if(asked&&next.count>0&&done===steps.length-1)return null;
   // The first rota opens its form here too (on a phone the top bar has no New rota).
-  const action=next.id==='rota'?(coordinator?button('New rota',()=>void workspaceForm(ctx),'secondary'):admin?button('Continue setup',()=>ctx.navigate('configuration/setup'),'secondary'):null)
-    :!asked&&next.go&&(admin||next.kind||planner)?button(next.goLabel,next.go,'secondary'):admin?button('Continue setup',()=>ctx.navigate('configuration/setup'),'secondary'):null;
-  if(action===null)return null;
+  const action=next.id==='rota'?button('New rota',()=>void workspaceForm(ctx),'secondary')
+    :asked?button('Continue setup',()=>ctx.navigate('configuration/setup'),'secondary')
+    :button(next.goLabel,next.go,'secondary');
   (bar.firstChild as HTMLElement).style.setProperty('width',Math.round(done/steps.length*100)+'%');
   return el('section',{class:'panel setup-card'},el('div',{},el('h2',{},`Setup ${done} of ${steps.length}`+(asked?'':` · Next: ${next.title.replace(/^Create your /,'').toLowerCase()}`)),bar),action);
 }

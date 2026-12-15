@@ -1,4 +1,4 @@
-import {statusLabel,el,field,area,select,check,button,note,badge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,departmentToday} from './dom.js';
+import {statusLabel,el,field,area,select,check,button,note,badge,viewOnlyBadge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,departmentToday} from './dom.js';
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {byLabel,distinct} from './dom.js';  // the one name order and duplicate disambiguation of every list of people
 import {failedNote} from './dom.js';  // a failed check: refused (403) or an error with Retry (maintenance)
@@ -112,16 +112,36 @@ function delegationForm(ctx:Context,routes:Row[],reviewers:Row[]){
   },'Record delegation');
 }
 
+/** Whether this viewer holds no write actions on Access & approvals › Review routes.
+ *  Mirrors server command permissions:
+ *  - Desktop: admin (propose/edit routes, urgent route, self-approval, revoke delegation),
+ *    approver (activate/retire routes, delegate/revoke steps), programme_lead (delegate/revoke steps).
+ *  - Phone: approver only (activate/retire routes; authoring, self-approval and delegation are desktop-only). */
+export function reviewRoutesReadOnly(ctx:Pick<Context,'permits'>,phone=false):boolean{
+  if(phone)return !ctx.permits(CAPABILITY.APPROVER);
+  return !ctx.permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD);
+}
+
+/** Left-side footer status describing the active Review routes collection on screen. */
+export function reviewRoutesFooterText(routes:readonly Row[],total=routes.length):string{
+  const count=Math.max(total,routes.length);
+  if(!count)return plural(0,'review route');
+  if(count>routes.length)return plural(count,'review route');
+  const active=routes.filter(r=>r.status==='active').length;
+  if(active===count)return plural(active,'active review route');
+  return `${plural(count,'review route')} · ${active?`${active} active`:'Built-in independent approval in use'}`;
+}
+
 /** Review routes. On a phone (`phone`, maintenance) it is the approvals part only: each route a card, its steps stacked, and
  *  Activate / Retire as 44px targets; proposing routes, self-approval and delegation stay on the desktop. */
 export async function routingPage(ctx:Context,target:HTMLElement,o:{phone?:boolean}={}){
   const data=await get<{routes:Row[];total:number;has_more:boolean}>(`/api/review-routes?limit=50&offset=${routeOffset}`);
-  const activeRoutes=data.routes.filter(r=>r.status==='active').length;
-  // Header first (it moves into the top bar), then the note (its ⓘ tip); the footer status can sit anywhere.
+  const readOnly=reviewRoutesReadOnly(ctx,!!o.phone);
+  // Header first (it moves into the top bar), then the footer status describing the active Review routes collection.
   target.append(sectionHead('Effective review routes','',
-    permitted(ctx,CAPABILITY.ADMIN)&&!o.phone?button('Propose review route',()=>routeForm(ctx),'primary'):null));
-  // With no route, the Built-in independent approval card already says what is in use: the footer does not repeat it.
-  if(data.routes.length)target.append(footerStatus(el('span',{class:'muted'},activeRoutes?plural(activeRoutes,'active review route'):'Built-in independent approval in use')));
+    permitted(ctx,CAPABILITY.ADMIN)&&!o.phone?button('Propose review route',()=>routeForm(ctx),'primary'):null,
+    readOnly?viewOnlyBadge():null));
+  target.append(footerStatus(el('span',{class:'muted'},reviewRoutesFooterText(data.routes,data.total))));
   for(const route of data.routes){
     const actions=el('div',{class:'actions'});
     if(permitted(ctx,CAPABILITY.ADMIN)&&!o.phone){
@@ -538,7 +558,7 @@ async function selfApprovalSection(ctx:Context):Promise<HTMLElement>{
   const label=(key:string)=>data.actions.find(a=>a.key===key)?.label||key;
   const who=(p:Row)=>p.subject||`Everyone with the ${roleLabel(String(p.role)).toLowerCase()} role`;
   const stage=(p:Row):[string,Tone|'']=>(({active:['Active','ok'],upcoming:['Starts later','info'],ended:['Ended','neutral']} as Record<string,[string,Tone]>)[p.state]||[p.state,'']);
-  const section=el('section',{},sectionHead('Self-approval permissions','',
+  const section=el('section',{'data-no-footer-lift':''},sectionHead('Self-approval permissions','',
     admin?button('Add permission',()=>selfApprovalForm(ctx,data.actions,data.limits?.default_days,data.grantable),'secondary'):null));
   const list=dataTable<Row>({id:'self-approval',noun:['permission','permissions'],rows:data.permissions,rowId:r=>r.id,
     // F-A2: the reason wraps, so Status stays beside the row's actions at 1280 instead of under them.

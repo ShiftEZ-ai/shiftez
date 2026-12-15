@@ -313,6 +313,8 @@ let serverState = {{
   can_undo: false,
 }};
 
+let resolvePut;
+const putDone = new Promise(r => {{ resolvePut = r; }});
 globalThis.fetch = async (url, init = {{}}) => {{
   const path = String(url);
   if (path.endsWith('/api/admin/auth-config') && (!init.method || init.method === 'GET')) {{
@@ -324,6 +326,7 @@ globalThis.fetch = async (url, init = {{}}) => {{
   if (path.endsWith('/api/admin/auth-config') && init.method === 'PUT') {{
     const body = JSON.parse(String(init.body || '{{}}'));
     serverState = {{...serverState, ...body, revision: serverState.revision + 1, can_undo: true, updated_at: '2026-10-10T14:20:00Z'}};
+    resolvePut();
     return new Response(JSON.stringify(serverState), {{status: 200, headers: {{'content-type': 'application/json'}}}});
   }}
   return new Response(JSON.stringify({{}}), {{status: 200, headers: {{'content-type': 'application/json'}}}});
@@ -365,7 +368,10 @@ submitBtn.click();
 submitBtn.click();
 // Dispatch form submit as a browser does when an armed submit button is confirmed.
 dialog.querySelector('form').dispatchEvent(new Event('submit', {{bubbles: true, cancelable: true}}));
-for (let i = 0; i < 8; i++) await Promise.resolve();
+await putDone;
+for (let i = 0; i < 40 && pageStatus.textContent.trim() === 'Unsaved changes'; i++) {{
+  await new Promise(r => setTimeout(r, 10));
+}}
 const afterSaveText = pageStatus.textContent.trim();
 const footersInPaneAfterSave = pane.querySelectorAll('.footer-status').length;
 

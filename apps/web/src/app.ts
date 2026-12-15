@@ -70,7 +70,7 @@ import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,WAIT_WORDS,flight,s
 import {stoppedWords,causeOf,causeWords} from './job_state_api.js';
 import {selectionBar} from './selection_bar.js';
 import {sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
-import {dataTable,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
+import {dataTable,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
 import {peopleView,refreshPeople,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
 import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,SETTING_LABELS,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
 import {recurringSessions,seriesGroups} from './recurring_sessions.js';
@@ -6850,7 +6850,7 @@ function namesPage(target:HTMLElement,mySerial:number){
   const codeInput=(p:Row)=>canEdit?button(shortCode(p),()=>personDetails(p),'',{class:'code-chip code-open','aria-label':'Short code for '+fullNameOf(p),'data-tip':'Open '+fullNameOf(p)+' to change it'})
     :el('span',{class:'code-chip'},shortCode(p));
   const codeState=(p:Row)=>(used.get(shortCode(p))||0)>1?'Needs a look':p.short_code?'Edited':'Automatic';
-  const table=dataTable<Row>({id:'names',noun:['person','people'],rows:people,rowId:p=>p.id,searchLabel:'Find people',searchPlaceholder:'Name, code or ID',
+  const table=dataTable<Row>({id:'names',noun:['person','people'],rows:people,rowId:p=>p.id,scroll:'page',searchLabel:'Find people',searchPlaceholder:'Name, code or ID',
     columns:[
       {key:'name',label:'Name',text:p=>fullNameOf(p),cell:p=>el('strong',{},fullNameOf(p))},
       {key:'code',label:'Code used',text:p=>shortCode(p),cell:codeInput},
@@ -7005,7 +7005,8 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   // could never be saved (C-28).
   if(!items.length){const missing=(CONFIG_KINDS[catalogueKind]?.needs||[]).map(k=>missingSetup(ctx(),k)).find(Boolean);
     target.append(empty('No '+kindLabel(catalogueKind).toLowerCase()+' yet',purposeOf(catalogueKind),
-    missing||(creates?withIcon(button(create,()=>catalogueForm(ctx(),catalogueKind,undefined,createPreset),'primary'),'plus'):null),'grid'));return;}
+    missing||(creates?withIcon(button(create,()=>catalogueForm(ctx(),catalogueKind,undefined,createPreset),'primary'),'plus'):null),'grid'),
+    footerStatus(el('span',{class:'muted'},plural(0,singularOf(catalogueKind),kindLabel(catalogueKind).toLowerCase()))));return;}
   const titleFor=(row:Row)=>catalogueKind==='mentorships'?name('people',row.person_id)+' · with '+name('people',row.mentor_id)+(row.strength==='required'?' · required':''):catalogueKind==='programme_memberships'?name('people',row.person_id)+' · '+name('programmes',row.programme_id):catalogueKind==='rotations'?name('people',row.person_id)+' · '+name('cohorts',row.cohort_id):labelOf(row);
   const textOf=(n:Child)=>n instanceof Node?n.textContent||'':String(n??'');
   const kind=catalogueKind;
@@ -9193,7 +9194,7 @@ async function dataPage(target:HTMLElement){
   for(const source of referenceData.imports){
     const labels:Record<string,string>={imported:'Imported',historical_evidence:'Retained evidence',unresolved:'Needs reconciliation'};
     // Grouped by outcome: what needs reconciliation comes first.
-    const records=dataTable<Row>({id:'source-records-'+source.id,noun:['record','records'],rows:source.records.map((r:Row,i:number)=>({...r,_key:String(i)})),rowId:r=>r._key,pageSize:100,
+    const records=dataTable<Row>({id:'source-records-'+source.id,noun:['record','records'],rows:source.records.map((r:Row,i:number)=>({...r,_key:String(i)})),rowId:r=>r._key,pageSize:100,scroll:'page',
       searchLabel:'Find source record',searchPlaceholder:'Record or source',defaults:{group:'status'},empty:['No source records',''],
       columns:[
         {key:'record',label:'Record',text:r=>String(r.label),cell:r=>r.label},
@@ -10923,8 +10924,10 @@ async function inboxPage(target:HTMLElement){
   const today=departmentToday(),yesterday=toLocal(new Date(Date.now()-864e5).toISOString(),zone()).slice(0,10);
   const day=(n:Row)=>{const d=toLocal(n.created_at,zone()).slice(0,10);return d===today?'Today':d===yesterday?'Yesterday':formatDate(d,zone());};
   // maintenance/maintenance: the list says how many of the server's total it shows, and reads the next page on request.
-  const shown=el('span',{}),more=el('p',{class:'muted inbox-more'},shown,' ',button('Show more',()=>void loadMore(),'ghost small'));
-  const sayMore=()=>{more.hidden=!totals.has_more;shown.textContent=`Showing ${messages.length.toLocaleString('en-GB')} of ${(totals.total??messages.length).toLocaleString('en-GB')} notifications.`;};
+  const more=el('div',{class:'dt-pager inbox-more'});
+  const sayMore=()=>renderMorePager(more,{show:!!totals.has_more,
+    status:`Showing ${messages.length.toLocaleString('en-GB')} of ${(totals.total??messages.length).toLocaleString('en-GB')} notifications.`,
+    label:'Show more',onMore:()=>void loadMore(),buttonClass:'ghost small'});
   sayMore();
   let loadedPath=readPath,requestedPath=readPath,reading=0,latestRead=0,loadingMore=false;
   let inflight:Promise<unknown>|null=null;
@@ -11195,12 +11198,16 @@ async function operationsPage(target:HTMLElement){
       readFailed('events',e,()=>void load(),'events','The list has not been updated.'));return false;}};
   // Returns the read (false once a failure is reported), so a failed search clears the list's busy rows.
   const refilter=()=>{operationsOffset=0;return load();};
-  const prev=iconButton('Previous events','chevronLeft',()=>{operationsOffset=Math.max(0,operationsOffset-data.limit);return load();}),next=iconButton('Next events','chevronRight',()=>{operationsOffset+=data.limit;return load();});
-  const where=el('span',{class:'muted'},say(data)),head=sectionHead('Notification outbox','',prev,where,next);
+  const head=sectionHead('Notification outbox',''),pager=el('div',{class:'dt-pager'});
   let total=Number(data.total)||0;
-  const paint=(r:Row)=>{total=Number(r.total)||0;where.textContent=say(r);prev.disabled=r.offset===0;next.disabled=!r.has_more;prev.hidden=next.hidden=!r.has_more&&r.offset===0;};
+  const paint=(r:Row)=>{total=Number(r.total)||0;renderPager(pager,{
+    show:!!r.has_more||r.offset>0,status:say(r),hasPrevious:r.offset>0,hasNext:!!r.has_more,
+    prevLabel:'Previous events',nextLabel:'Next events',
+    onPrevious:()=>{operationsOffset=Math.max(0,operationsOffset-data.limit);return load();},
+    onNext:()=>{operationsOffset+=data.limit;return load();},
+  });};
   // SW3-D-24: the count is the server's total ("148 events" beside "1–100 of 148"), not the page's 100.
-  const outbox=dataTable<Row>({id:'outbox',noun:['event','events'],rows,rowId:e=>e.id,serverPaged:true,serverTotal:()=>total,searchLabel:'Search events',searchPlaceholder:'Event or state',
+  const outbox=dataTable<Row>({id:'outbox',noun:['event','events'],rows,rowId:e=>e.id,serverPaged:true,serverTotal:()=>total,scroll:'page',searchLabel:'Search events',searchPlaceholder:'Event or state',
       empty:['No notifications waiting',''],onFilter:refilter,onSearch:refilter,searchIn:'operations',
       columns:[
         // SW3-D-24: the event in words ("Absence approved", not "Absence_approved"); filter values stay the server's.
@@ -11210,7 +11217,7 @@ async function operationsPage(target:HTMLElement){
         {key:'error',label:'Last error',text:e=>String(e.last_error||''),cell:e=>e.last_error||el('span',{class:'muted'},'—')},
       ],
       rowButtons:e=>e.state==='failed'&&permits(CAPABILITY.OPERATOR)?[button('Retry',()=>confirmAction('Retry notification event','Try sending this notification again. People will not receive duplicate inbox items.',async reason=>{await command('outbox.retry',{reason},e.id,e.revision);await refresh();},'Confirm',undefined,true),'secondary small')]:[]});
-  paint(data);target.append(el('section',{class:'panel'},head,outbox.root,readStatus),
+  paint(data);target.append(el('section',{class:'panel'},head,outbox.root,pager,readStatus),
     // Service health in the footer: the worker and what is due, the two things an operator acts on.
     footerStatus(statusBadge(m.worker_liveness==='running'?'current':'attention',m.worker_liveness==='running'?'Worker running':'Worker not running'),el('span',{class:'muted'},m.outbox_due_count?plural(m.outbox_due_count,'notification')+' due':'Nothing due')));
 }
@@ -11390,8 +11397,12 @@ async function auditPage(target:HTMLElement){
     list.replaceChildren(auditFeed(events));
     if(!runs)list.append(auditQuery()||auditOffset?empty('Nothing matches','Try another kind of change, other dates or clear the search.',null,'search'):empty('No decisions yet','Every change, approval and publication is recorded here.',null,'history'));
     shown.textContent=events.length?`${auditOffset+1}–${auditOffset+events.length} changes`:'No changes';bar.shown(runs,undefined,['change','changes']);
-    pager.replaceChildren(...(auditOffset||events.length>=100?[iconButton('Previous page','chevronLeft',()=>{auditOffset=Math.max(0,auditOffset-100);return reload(false);},{disabled:auditOffset===0}),
-      el('span',{class:'muted'},`Page ${auditOffset/100+1}`),iconButton('Next page','chevronRight',()=>{auditOffset+=100;return reload(false);},{disabled:events.length<100})]:[]));
+    renderPager(pager,{
+      show:auditOffset>0||events.length>=100,status:`Page ${auditOffset/100+1}`,
+      hasPrevious:auditOffset>0,hasNext:events.length>=100,
+      onPrevious:()=>{auditOffset=Math.max(0,auditOffset-100);return reload(false);},
+      onNext:()=>{auditOffset+=100;return reload(false);},
+    });
     bar.sync();
   };
   target.append(el('section',{class:'panel'},bar.root,list,pager),footerStatus(shown));draw();

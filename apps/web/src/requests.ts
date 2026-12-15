@@ -9,7 +9,7 @@ import {statusLabel,footerStatus,el,icon,button,armed,badge,note,notify,plural,f
   dateUnits,formatDate,formatTime,formatDay,toLocal,statusBadge,weekdayOptions,labelOf,phoneQuery,showDialog,grants,type IconName,emptyLine,unlinkedEmpty,disabledWhy} from './dom.js';
 import {get,background,command,newest,sessionKey,sessionChanged,holdUndo,onSessionReset,rotaMeta,pageReadSignal} from './api.js';
 import {dateRange,dateList,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
-import {dataTable,openFiltered,tableFilters,tableFiltered,tableAsOf,tableSearch,tableSearchOptions,tableSort,tableServerConditions,type RowAction} from './table_view.js';
+import {dataTable,renderMorePager,openFiltered,tableFilters,tableFiltered,tableAsOf,tableSearch,tableSearchOptions,tableSort,tableServerConditions,type RowAction} from './table_view.js';
 import {dockPanel,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {editRoles,type BulkAction} from './bulk.js';
 import {runBulk,openChange} from './bulk_change.js';
@@ -244,13 +244,12 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   fill();
   // A decider's first page is Waiting for you, often empty: the whole list they open next still names each person.
   const many=readsOthers&&(decides||page.items.some(r=>!r.person_id||r.person_id!==me.person_id));
-  const more=el('div',{class:'request-more'}),readStatus=el('div');
+  const more=el('div',{class:'dt-pager request-more'}),readStatus=el('div');
   // More than the rows shown: the server total is the screen's status (footer), not the table's count of loaded rows.
   // A profile's count is on its views button; the page's total is the footer status.
   const total=person?el('div',{},el('span',{class:'dt-count'})):footerStatus(el('span',{class:'dt-count'}));
   if(!person)target.append(total);
-  const showMore=()=>{more.hidden=!page.has_more;more.replaceChildren(...(page.has_more?[el('span',{class:'muted'},`Showing ${page.items.length} of ${page.total}`),
-    button('Show more',()=>reload(true),'secondary small')]:[]));
+  const showMore=()=>{renderMorePager(more,{show:!!page.has_more,status:`Showing ${page.items.length} of ${page.total}`,label:'Show more',onMore:()=>reload(true)});
     total.querySelector('.dt-count')?.replaceChildren(plural(page.total,'request'));
     if(!person)hooks.onCount?.(page.counts.to_decide);};  // "Showing n of N" ends the list (C14)
   const read=newest(load);

@@ -549,7 +549,7 @@ def test_staff_empty_inbox_shows_heading_only(client_modules):
     tv_url = json.dumps((client_modules / 'table_view.js').as_uri())
     got = _run_node(BASE_DOM + f"""
 const dom = await import({dom_url});
-const {{dataTable, tableFilters, tableSearch, openFiltered}} = await import({tv_url});
+const {{dataTable, tableFilters, tableSearch, openFiltered, renderMorePager}} = await import({tv_url});
 const {{el, button, sectionHead, withIcon, iconButton, formatDate, departmentToday, toLocal, phoneQuery}} = dom;
 const CAPABILITY = {{ADMIN: 'admin', COORDINATOR: 'coordinator'}};
 const me = {{identity_id: 'staff-1', roles: ['staff'], organisation: {{timezone: 'UTC', week_start: 6}}}};

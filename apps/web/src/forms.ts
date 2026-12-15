@@ -12,6 +12,7 @@ import {operatingCalendarFields,resourceRequirementsBuilder} from './resource_fo
 import {configurationImpact,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {pendingDutyStaffing} from './duty_staffing.js';
 import {runBulk} from './bulk_change.js';
+import {renderPager} from './table_view.js';
 import {leaveTypes,leaveTypeName} from './findings.js';
 import {TERMS,onlyRotaCoordinator} from './terms.js';
 import {singularOf} from './config_kinds.js';
@@ -1636,7 +1637,7 @@ export function perPersonEditor(ctx:Context,kind:string,given:PersonAmount[]=[],
   const num=()=>!!numberField&&!order&&lineHasNumber(ruleNow());
   const showProg=()=>on()&&shown.has('programme'),showDates=()=>!goal&&(!on()||shown.has('dates'));
   const changed=()=>wrap.dispatchEvent(new Event('change',{bubbles:true}));
-  const body=el('div',{class:'pp-rows'}),head=el('div',{class:'pp-head','aria-hidden':'true'}),pager=el('div',{class:'pp-pager'});
+  const body=el('div',{class:'pp-rows'}),head=el('div',{class:'pp-head','aria-hidden':'true'}),pager=el('div',{class:'dt-pager pp-pager'});
   const search=panelSearch('Find a line','Person or programme',undefined,'pp-search');
   const summary=el('span',{class:'muted'});
   const whoText=(r:PersonAmount)=>[nameOf(people,r.person_id),nameOf(programmes,r.programme_id)].filter(Boolean).join(' ');
@@ -1708,9 +1709,9 @@ export function perPersonEditor(ctx:Context,kind:string,given:PersonAmount[]=[],
     wrap.style.setProperty('--pp-cols',template);
     head.hidden=!rows.length;
     body.replaceChildren(...match.slice(page*LINE_PAGE,(page+1)*LINE_PAGE).map(rowNode));
-    const prev=el('button',{type:'button',class:'icon-button','aria-label':'Previous lines'},icon('chevronLeft')) as HTMLButtonElement,next=el('button',{type:'button',class:'icon-button','aria-label':'Next lines'},icon('chevronRight')) as HTMLButtonElement;
-    prev.disabled=page===0;next.disabled=page>=pages-1;prev.addEventListener('click',()=>{page--;draw();});next.addEventListener('click',()=>{page++;draw();});
-    pager.replaceChildren(...(pages>1?[prev,el('span',{class:'muted'},`${page*LINE_PAGE+1}–${Math.min((page+1)*LINE_PAGE,match.length)} of ${match.length}`),next]:[]));
+    renderPager(pager,{show:pages>1,status:`${page*LINE_PAGE+1}–${Math.min((page+1)*LINE_PAGE,match.length)} of ${match.length}`,
+      prevLabel:'Previous lines',nextLabel:'Next lines',hasPrevious:page>0,hasNext:page<pages-1,
+      onPrevious:()=>{page--;draw();},onNext:()=>{page++;draw();}});
     search.hidden=rows.length<=LINE_PAGE;
     summary.textContent=rows.length?` · ${rows.length} ${rows.length===1?'line':'lines'}`:'';
     addCol.hidden=!addable().length;

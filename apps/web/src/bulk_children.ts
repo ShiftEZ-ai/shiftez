@@ -1,7 +1,7 @@
 import {el,icon,menu,opens,menuItem,button,empty,note,plural,departmentToday,departmentDateTime} from './dom.js';
 import {sessionChanged,onSessionReset} from './api.js';
 import {skeleton} from './loading.js';
-import {dataTable,selectionKey,tableFilters,tableFiltered,tableSearch,tableSearchOptions,tableAsOfReady,openAsOf,tableServerConditions,type Column} from './table_view.js';
+import {dataTable,renderMorePager,selectionKey,tableFilters,tableFiltered,tableSearch,tableSearchOptions,tableAsOfReady,openAsOf,tableServerConditions,type Column} from './table_view.js';
 import type {SearchOptions} from './search.js';
 import {registry,canRead,knownName,nounOf,resolveSelection,bulkRows,bulkContext,keepSelection,LAST_DAY,type SelectionValue} from './bulk.js';
 import {showDay,lastIncludedDate} from './date_picker.js';
@@ -110,13 +110,13 @@ export async function relatedPage(target:HTMLElement,child:string){
   // server's, so the count, "Select all N matching" and Change… all mean the same records.
   // `want`: how many rows the reader has asked for (Show more); a reload after a save reads them all again, not just the first page.
   const PAGE=200,rows:Record<string,any>[]=[];let want=PAGE,total=0,q='',so:SearchOptions|undefined,states:string[]=[],tree='',read=0,table:ReturnType<typeof dataTable<Record<string,any>>>|null=null;
-  const more=el('div',{class:'dt-more-row bulk-more'});
+  const more=el('div',{class:'dt-pager dt-more-row bulk-more'});
   // The list's Or / is-not conditions are the server's too (tableServerConditions), as on every paged list.
   const selection=()=>({collection:child,parent:parentSelection(p!),where:{...(day?{as_of:day}:{}),...(q?{q}:{}),...(so?{search_options:so}:{}),...(states.length?{filters:{status:states.map(value)}}:{}),...(tree?{conditions:JSON.parse(tree)}:{})}});
   // Each read is numbered: a slower earlier search or page never overwrites a newer one's rows, total or Show more.
   const page=async(offset:number,limit=PAGE)=>{const mine=read,r=await bulkRows(selection(),{offset,limit});if(mine!==read)return null;total=r.count;return r.rows;};
-  const paintMore=()=>{const left=total-rows.length;more.replaceChildren(...(left>0?[el('span',{class:'muted'},`Showing ${rows.length} of ${total}`),
-    button(`Show ${Math.min(left,PAGE)} more`,async()=>{want=rows.length+PAGE;const next=await page(rows.length);if(!next)return;rows.push(...next);table?.refresh();paintMore();},'secondary small')]:[]));};
+  const paintMore=()=>{const left=total-rows.length;renderMorePager(more,{show:left>0,status:`Showing ${rows.length} of ${total}`,
+    label:`Show ${Math.min(left,PAGE)} more`,onMore:async()=>{want=rows.length+PAGE;const next=await page(rows.length);if(!next)return;rows.push(...next);table?.refresh();paintMore();}});};
   // Resolves false when the read failed and was reported (a search's busy rows clear).
   async function load():Promise<boolean|void>{
     if(!table)section.replaceChildren(skeleton('table'));

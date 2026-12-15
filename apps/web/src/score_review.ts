@@ -86,7 +86,7 @@ export async function scoreReview(hooks:ScoreReviewHooks,reload:()=>void):Promis
         await proposeLine(r.entry!,r.rule!.id,x=>{x.settings={...(x.settings||{}),balance_goal:{...(x.settings?.balance_goal||{}),weight:n}};},reason);
         notify(`Proposed; ${r.name} applies once another authorised person approves it.`);reload();},'Propose');});
     return f.input;};
-  const table=dataTable<Row>({id:'score-review',noun:['rule line','rule lines'],rows,rowId:r=>r.key,pageSize:50,
+  const table=dataTable<Row>({id:'score-review',noun:['rule line','rule lines'],rows,rowId:r=>r.key,pageSize:50,scroll:'page',
     searchLabel:'Search rules',searchPlaceholder:'Rule, who or where',controls:[picker.wrap],
     defaults:{sort:['lost','desc']},empty:['No rule lines','No advisory or Must rule line is in force for this draft.'],
     columns:[

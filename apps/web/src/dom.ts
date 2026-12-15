@@ -455,9 +455,12 @@ export function reasoned<T extends HTMLElement>(chip:T,reason:string):T{
   if(reason&&reason!==word)chip.setAttribute('aria-label',reason.toLowerCase().startsWith(word.toLowerCase())?reason:`${word}: ${reason}`);
   return chip;
 }
+/** Single-source band order for legend() entries so meanings stay grouped regardless of draw order:
+ *  duty/colour swatches first ([0, 1)), then marks/tags ([1, 2)), codes (2), states (3), layers (4), day cues (5). */
+export const LEGEND_ORDER=Object.freeze({colour:0,mark:1,code:2,state:3,layer:4,day:5});
 /** A view's key (SSOT for every legend). Renderers add an entry for each colour, mark or code as they draw it, so the key
  *  lists only what is on screen now; it is hidden while empty. `mark`: classes for a swatch, or a drawn element.
- *  `order`: colours 0, marks 1, codes 2 (codes sort by key, so a code is easy to look up). */
+ *  `order`: LEGEND_ORDER bands (colour 0, mark 1, code 2, state 3, layer 4, day 5; order > 1 sorts by key). */
 type Paired={person_id:string;supervisor_person_id?:string|null};
 /** Who a participant is paired with on a session (SSOT): the supervisor they name, and the trainees who name them. */
 export const pairsOf=(participants:readonly Paired[],pid:string)=>({supervisor:participants.find(p=>p.person_id===pid)?.supervisor_person_id||null,
@@ -522,7 +525,7 @@ export function legend(label='Legend'){
       root.append(el('li',{class:'lg-more'},more));}});
   legendFits.set(root,()=>queued?paint():fit());
   observeSize(root,()=>{if(root.clientWidth!==width)fit();});
-  const add=(key:string,mark:string|HTMLElement,text:string,order=1,use?:LegendUse)=>{
+  const add=(key:string,mark:string|HTMLElement,text:string,order:number=LEGEND_ORDER.mark,use?:LegendUse)=>{
     if(items.has(key))return;
     items.set(key,{mark:typeof mark==='string'?el('span',{class:'lg-swatch '+mark,'aria-hidden':'true'}):mark,label:text,order,use});
     if(!queued){queued=true;queueMicrotask(()=>{if(queued)paint();});}  // painted already when a successor asked first
@@ -531,7 +534,7 @@ export function legend(label='Legend'){
   // One element may stand for several entries (a bar: its area's colour, worked in, not published yet): space-separated.
   // What each node was stamped as: `follow` rebuilds the key from the nodes still drawn.
   const stamps=new WeakMap<Element,[string,string|HTMLElement,string,number,LegendUse|undefined][]>();
-  const mark=<T extends Element>(node:T,key:string,swatch:string|HTMLElement,text:string,order=1,use?:LegendUse):T=>{
+  const mark=<T extends Element>(node:T,key:string,swatch:string|HTMLElement,text:string,order:number=LEGEND_ORDER.mark,use?:LegendUse):T=>{
     const was=(node.getAttribute('data-lg')||'').split(' ').filter(Boolean),me=`${id}:${key}`;
     if(!was.includes(me)){node.setAttribute('data-lg',[...was,me].join(' '));stamps.set(node,[...(stamps.get(node)||[]),[key,swatch,text,order,use]]);}
     add(key,swatch,text,order,use);return node;};

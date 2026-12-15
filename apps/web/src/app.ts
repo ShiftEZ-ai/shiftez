@@ -10980,7 +10980,7 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
       {key:'role',label:'Role',text:b=>roleLabel(b.role),facet:b=>roleLabel(b.role),cell:b=>el('span',{class:'role-chip duty-slate'},roleLabel(b.role))},
       {key:'person',label:'Person',text:who,facet:who,cell:who},
       {key:'from',label:'From',sort:b=>String(b.starts_on),cell:b=>dateUnits([formatDate(b.starts_on)])},
-      {key:'until',label:'Until (included)',sort:b=>String(b.ends_on||'9999'),cell:b=>b.ends_on?dateUnits([formatDate(lastIncludedDate(b.ends_on))]):'No end date'},
+      {key:'until',label:'Last day',sort:b=>String(b.ends_on||'9999'),cell:b=>b.ends_on?dateUnits([formatDate(lastIncludedDate(b.ends_on))]):'No end date'},
       {key:'status',label:'State',facet:grantState,cell:b=>statusBadge(live(b)?'current':'',grantState(b))}]}).root;
   // Access & approvals › People & roles or › Role history (page tabs, PAGE_TABS).
   if(tab==='history'){target.replaceChildren(el('section',{class:'panel'},history()));return;}

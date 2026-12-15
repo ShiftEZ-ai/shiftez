@@ -612,6 +612,30 @@ def run_node(client_modules, script):
     return json.loads(res.stdout)
 
 
+def test_select_change_without_selected_options_only_adds_a_tip_when_measurable(client_modules):
+    out = run_node(client_modules, r"""
+const {input, wrap} = dom.select('Group', [
+  {value: 'a', label: 'First group'}, {value: 'b', label: 'Second group'},
+], 'b');
+document.body.append(wrap);
+Object.defineProperty(input, 'selectedOptions', {value: undefined});
+input.selectedIndex = 1;
+const change = () => {
+  input.dispatchEvent(new FakeEvent('change', {bubbles: true}));
+  return input.title || null;
+};
+const style = globalThis.getComputedStyle;
+delete globalThis.getComputedStyle;
+const withoutStyle = change();
+globalThis.getComputedStyle = style;
+delete FakeElement.prototype.getContext;
+const withoutCanvas = change();
+FakeElement.prototype.getContext = () => ({measureText: () => ({width: input.clientWidth + 1})});
+console.log(JSON.stringify({withoutStyle, withoutCanvas, clipped: change(), value: input.value}));
+""")
+    assert out == {'withoutStyle': None, 'withoutCanvas': None, 'clipped': 'Second group', 'value': 'b'}
+
+
 def test_signin_department_choice_uses_shared_searchable_picker_without_phone_exception(client_modules):
     """Screen 1: Department choice uses dom.select() -> shared searchable picker on desktop AND coarse-pointer phone,
     filters by typed text, selects on Enter, toggles via label click, and handles delayed human mouse clicks."""

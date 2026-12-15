@@ -983,9 +983,7 @@ def choose(scope, tool, menu, item):
     rows = panel.locator(".dt-sort-row")
     if tool == "Sort" and rows.count():
         if item == "No sorting":
-            wipe = panel.get_by_role("button", name="Delete sort", exact=True)
-            wipe.click()
-            panel.locator(".cond-delete.armed").click()  # the same button confirms
+            panel.get_by_role("button", name="Delete sort", exact=True).click()
         else:
             rows.first.get_by_label("Sort by", exact=True).select_option(label=item)
     elif tool == "Group" and panel.locator(".dt-group-list .dt-sort-row").count():

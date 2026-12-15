@@ -597,7 +597,7 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
     if(workspace){
       const kept=capturedCatalogue(ctx,version,workspace);
       if(!kept.done){
-        target.replaceChildren(sectionHead('Rules',''),skeleton('lines','Loading rules…'));
+        target.replaceChildren(sectionHead('Rules',''),skeleton('rules','Loading rules…'));
         o.frame?.();
       }
       try{

@@ -127,7 +127,7 @@ import {schedulingGroupsPage,NO_ROTA_COORDINATORS} from './scheduling_groups.js'
 import {planningOf,groupRow,type PlanningContext,type GroupState} from './groups_view.js';
 import {DRAFT_GROUPS,draftGroup,draftGlyph,draftHint,editableDraft,sandboxPill,rotaFor,newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel} from './drafts.js';
 import {lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,restoreRota} from './rota_lifecycle.js';
-import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,aboutOf,effectOf,createLabel,addressOf,kindAt,isSettings,isPhoneConfigKind,configurationFitsPhone} from './config_kinds.js';
+import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,aboutOf,effectOf,createLabel,addressOf,kindAt,isSettings,configSectionShape,isPhoneConfigKind,configurationFitsPhone} from './config_kinds.js';
 import {TERMS,PARTICIPATION,onlyRotaCoordinator,unlinkedStaff} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {tagsPage,tagEditor,tagLabel,tagRefs,tagsFor} from './tags.js';
@@ -2124,16 +2124,37 @@ function bootFailure(error:unknown,retry:()=>void,signedIn=false){
   window.addEventListener('online',()=>{if(again.isConnected)retry();},{once:true});
 }
 let renderedView='',renderedTab='';
-/** The page being opened, as a skeleton in its own layout: tables, cards (Home, Insights), the calendar (Schedule),
- *  sections (Configuration). One per page load: the shell redrawn around it keeps it (and its timing). */
-const SKELETONS:Record<string,Shape>={home:'cards',insights:'cards',schedule:'calendar',configuration:'panel'};
+/** The page being opened, as a skeleton in its own layout: tables, grouped rules, settings forms, cards (Home,
+ *  Insights, Access › Review routes, Configuration › Setup guide), the calendar (Schedule). One per page load: the
+ *  shell redrawn around it keeps it (and its timing). */
+const SKELETONS:Record<string,Shape>={home:'cards',insights:'cards',schedule:'calendar',rules:'rules'};
 /** The Schedule loads in its view's own shape (S-29): a table for List, Coverage and Counts, lanes for Day, Timeline and
  *  People, a calendar for Week, Month and Year. */
 const scheduleSkeleton=(v:string):Shape=>['list','coverage','counts','issues'].includes(v)?'table':['day','timeline','people'].includes(v)?'timeline':'calendar';
+function pageSkeletonShape(page:string,parts:readonly string[]):Shape{
+  if(page==='schedule')return scheduleSkeleton(parts[0]||'week');
+  if(page==='rules')return parts[0]?'panel':'rules';
+  if(page==='configuration'){
+    const section=parts[0]?kindAt(parts[0]):(!configPicked&&!setupComplete()?'setup':catalogueKind);
+    return configSectionShape(section);
+  }
+  if(page==='access'){
+    const tab=parts[0]||(me?shownTabs('access')[0]?.key:'')||'people';
+    return tab==='routes'?'cards':'table';
+  }
+  if(page==='insights'){
+    const tab=parts[0]||(me?shownTabs('insights')[0]?.key:'')||'fairness';
+    return tab==='workload'?'table':tab==='exports'?'form':'cards';
+  }
+  if(page==='programmes')return [undefined,'','board'].includes(parts[0])?'timeline':'table';
+  if(page==='system'){
+    const tab=parts[0]||(me?shownTabs('system')[0]?.key:'')||'imports';
+    return tab==='operations'?'cards':'table';
+  }
+  return SKELETONS[page]||'table';
+}
 function pageSkeleton(){
-  // A page that is a table loads as one (Schedule › Issues, Insights › Workload: I-03); Programmes' board as a timeline.
-  const shape=view==='schedule'?scheduleSkeleton(routeParts[0]||'week'):view==='insights'&&routeParts[0]==='workload'?'table'
-    :view==='programmes'&&[undefined,'','board'].includes(routeParts[0])?'timeline':SKELETONS[view]||'table';
+  const shape=pageSkeletonShape(view,routeParts);
   const kept=document.querySelector<HTMLElement>('#main .loading.page-sk');
   if(kept?.dataset.view===view+shape)return kept;
   const sk=skeleton(shape,`Loading ${(paths[view]||paths.home).title}…`,{fill:true});sk.classList.add('page-sk');sk.dataset.view=view+shape;return sk;
@@ -6831,7 +6852,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
     before.querySelectorAll<HTMLElement>('.config-nav [data-section]').forEach(b=>{const on=b.dataset.section===shown;b.classList.toggle('active',on);if(on)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
     revealConfigNav(before);
     const old=before.querySelector<HTMLElement>('.config-pane');
-    if(old&&old.dataset.kind!==shown){old.setAttribute('aria-busy','true');delayed(()=>{if(!old.isConnected)return;const sk=skeleton('panel',`Loading ${kindLabel(shown)}…`);sk.classList.remove('sk-wait');old.replaceChildren(sk);});}  // the wait has passed: shown at once
+    if(old&&old.dataset.kind!==shown){old.setAttribute('aria-busy','true');delayed(()=>{if(!old.isConnected)return;const sk=skeleton(configSectionShape(shown),`Loading ${kindLabel(shown)}…`);sk.classList.remove('sk-wait');old.replaceChildren(sk);});}  // the wait has passed: shown at once
   }
   if(kinds.includes('setup'))await ensureRotaTotal();
   const pane=el('div',{class:'config-pane','data-kind':shown});

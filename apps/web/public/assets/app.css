@@ -482,8 +482,9 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 @keyframes fade-in{from{opacity:0}}
 @keyframes top-progress{0%{left:-35%}60%,100%{left:100%}}
 .loading{display:block;position:relative;padding:var(--space-2) 0;transition:opacity .15s var(--ease)}
-/* A page's skeleton fills its content area (loading.ts skeleton fill: measured down to the footer), never half a page. */
-.loading.sk-fill{height:var(--sk-room,auto);min-height:240px;overflow:hidden}
+/* A page's skeleton fills its content area (loading.ts skeleton fill: measured down to the footer), never overflowing past it. */
+.loading.sk-fill{height:var(--sk-room,calc(100dvh - var(--top-h) - var(--status-footer-height,var(--space-9)) - var(--space-16)));overflow:hidden}
+.page:not(.page-planner):has(.page-sk){padding-bottom:var(--space-4)}
 .loading.sk-wait{opacity:0}
 .sk-grid{display:flex;flex-direction:column;gap:var(--space-2-5)}
 .sk-item{display:flex;align-items:center;gap:var(--space-4);min-width:0}
@@ -493,6 +494,26 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 .sk-table .sk-item{padding:var(--space-3) 0;border-top:1px solid var(--line-soft)}
 .sk-table .sk:nth-child(1){width:28%}.sk-table .sk:nth-child(2){width:18%}.sk-table .sk:nth-child(3){width:22%}.sk-table .sk:nth-child(4){width:9%;margin-left:auto}
 .sk-table .sk-item:nth-child(3n) .sk:nth-child(1),.sk-lines .sk-item:nth-child(3) .sk{width:20%}.sk-table .sk-item:nth-child(3n+1) .sk:nth-child(3){width:15%}
+.sk-rules .sk-grid{gap:0}
+.sk-rules .sk-toolbar{display:flex;align-items:center;gap:var(--space-2);margin-bottom:var(--space-3)}
+.sk-rules .sk-tools{height:30px;width:min(320px,45%);border-radius:var(--r)}
+.sk-rules .sk-tool-chip{height:30px;width:76px;border-radius:var(--r)}
+.sk-rules .sk-group-head{display:flex;align-items:center;padding:var(--space-2-5) 0 var(--space-1-5)}
+.sk-rules .sk-group-head:not(:first-of-type){margin-top:var(--space-2)}
+.sk-rules .sk-group-head .sk{height:11px;width:24%;border-radius:var(--r-sm)}
+.sk-rules .sk-item{padding:var(--space-2) var(--space-3);border-top:1px solid var(--line-soft)}
+.sk-rules .sk-item .sk:nth-child(1){width:34%}.sk-rules .sk-item .sk:nth-child(2){width:24%}.sk-rules .sk-item .sk:nth-child(3){width:10%;margin-left:auto}
+.sk-rules .sk-item:nth-child(2n) .sk:nth-child(1){width:26%}.sk-rules .sk-item:nth-child(3n) .sk:nth-child(2){width:18%}
+.sk-form .sk-grid{gap:var(--space-4)}
+.sk-form .sk-form-card{display:flex;flex-direction:column;gap:var(--space-4);padding:var(--space-5);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}
+.sk-form .sk-form-head{width:28%;height:16px}
+.sk-form .sk-form-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-4)}
+.sk-form .sk-item{flex-direction:column;align-items:stretch;gap:var(--space-1-5)}
+.sk-form .sk-label{width:38%;height:11px}
+.sk-form .sk-input{width:100%;height:36px;border-radius:var(--r)}
+.sk-form .sk-form-actions{display:flex;align-items:center;gap:var(--space-2-5);padding-top:var(--space-2);border-top:1px solid var(--line-soft)}
+.sk-form .sk-action{width:108px;height:34px;border-radius:var(--r)}
+.sk-form .sk-action.secondary{width:76px}
 .sk-cards .sk-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:var(--space-3-5)}
 .sk-cards .sk-item,.sk-panel .sk-item{flex-direction:column;align-items:stretch;gap:var(--space-2-5)}
 .sk-cards .sk-item{padding:var(--space-4);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}
@@ -505,7 +526,8 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 .loading.sk-line{padding:calc(var(--space-1) - var(--space-px)) 0}.sk-line .sk{width:60%}
 /* A phone shows collections as cards: the table skeleton takes their shape too, so nothing jumps when they arrive. */
 @media(max-width:720px){.sk-table .sk-grid{gap:var(--space-2-5)}.sk-table .sk-item{flex-direction:column;align-items:stretch;gap:var(--space-2-5);padding:var(--space-3-5);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}
-  .loading.sk-table .sk-grid .sk-item .sk:nth-child(n){width:60%;margin:0}.loading.sk-table .sk-grid .sk-item .sk:nth-child(1){width:40%;height:14px}.loading.sk-table .sk-grid .sk-item .sk:nth-child(4){display:none}}
+  .loading.sk-table .sk-grid .sk-item .sk:nth-child(n){width:60%;margin:0}.loading.sk-table .sk-grid .sk-item .sk:nth-child(1){width:40%;height:14px}.loading.sk-table .sk-grid .sk-item .sk:nth-child(4){display:none}
+  .sk-form .sk-form-fields{grid-template-columns:1fr}.sk-rules .sk-tool-chip{display:none}}
 /* The long wait reviewed: nothing is drawn over a skeleton; past 15 s one quiet line in flow at its top,
    "Still loading · 0:18", its clock ticking. It takes its room from the skeleton's rows (clipped), never from below. */
 .loading>.sk-slow{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--space-1-5);margin:0 0 var(--space-1-5);line-height:18px;color:var(--muted);font-size:var(--text-sm)}
@@ -1832,6 +1854,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
 /* Rules collections and a rule's line table use the available workspace height; one native viewport owns both axes.
    Keep the page selector weak enough for shared selection-bar spacing to override its bottom padding. */
 @media screen{
+  .page.page-contained:has(.page-sk){overflow:hidden;scrollbar-gutter:auto;padding-bottom:var(--space-4)}
   .page.page-contained:where(:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice))):has(.rt,>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll)){display:flex;flex-direction:column;overflow:hidden;scrollbar-gutter:auto;max-width:none;padding-bottom:var(--space-4)}
   /* A background redraw keeps the list on screen one wrapper deeper (app.ts renderPage): it keeps the same height, so
      its restored native position is not clamped to the top. */

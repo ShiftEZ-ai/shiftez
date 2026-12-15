@@ -125,7 +125,7 @@ class V33Tests(unittest.TestCase):
             ('ci.yml', 'checks', 'restore', 'public-ci-'), ('ci.yml', 'checks', 'save', 'public-ci-'),
             ('ci.yml', 'checks', 'restore', 'ci-core-bundle-v1-'), ('ci.yml', 'checks', 'save', 'ci-core-bundle-v1-'),
             ('ci-tests.yml', 'tests', 'restore', 'ci-core-bundle-v1-'),
-            ('ci.yml', 'static', 'restore', 'tsbuildinfo-v1-'), ('ci.yml', 'static', 'save', 'tsbuildinfo-v1-'),
+            ('ci.yml', 'fast-static', 'restore', 'tsbuildinfo-v1-'), ('ci.yml', 'fast-static', 'save', 'tsbuildinfo-v1-'),
         })
         self.assertFalse(any(family == 'ci-chromium-v1-' for _, _, _, family in caches))
         protected_save = ("(github.event_name == 'push' || github.event_name == 'schedule' "
@@ -165,20 +165,21 @@ class V33Tests(unittest.TestCase):
             })
         self.assertEqual(core_save['if'], protected_save + " && steps.select.outputs.measurement != 'true'"
                          " && steps.core-bundle-cache.outputs.cache-hit != 'true'")
-        ts_restore = caches['ci.yml', 'static', 'restore', 'tsbuildinfo-v1-']
-        ts_save = caches['ci.yml', 'static', 'save', 'tsbuildinfo-v1-']
+        ts_restore = caches['ci.yml', 'fast-static', 'restore', 'tsbuildinfo-v1-']
+        ts_save = caches['ci.yml', 'fast-static', 'save', 'tsbuildinfo-v1-']
         ts_prefix = ("tsbuildinfo-v1-${{ runner.os }}-${{ runner.arch }}-"
                      "${{ hashFiles('candidate/package-lock.json', 'candidate/apps/web/tsconfig.json') }}-")
         self.assertEqual(ts_save['with'], {
             'path': '${{ runner.temp }}/tsbuildinfo/web.tsbuildinfo', 'key': ts_prefix + '${{ github.sha }}',
         })
         self.assertEqual(ts_restore['with'], {**ts_save['with'], 'restore-keys': ts_prefix})
-        self.assertEqual(ts_save['if'], protected_save + " && steps.select.outputs.measurement != 'true'"
-                         " && steps.tsbuildinfo-cache.outputs.cache-hit != 'true'")
+        self.assertEqual(ts_save['if'], protected_save + " && steps.tsbuildinfo-cache.outputs.cache-hit != 'true'")
         doc = yaml.load((workflows / 'ci.yml').read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(doc['on']['push']['branches'], ['release/*'])
         self.assertNotIn('browser-bundle', doc['jobs'])
-        ordinary = "always() && !cancelled() && needs.checks.result == 'success'"
+        self.assertNotIn('needs', doc['jobs']['fast-static'])
+        self.assertEqual(doc['jobs']['fast-static']['if'], doc['jobs']['checks']['if'])
+        ordinary = "always() && !cancelled() && needs.checks.result == 'success' && needs.fast-static.result == 'success'"
         no_scope = " && needs.checks.outputs.quota_scope == ''"
         no_reuse = " && needs.checks.outputs.release_reuse_run == ''"
         self.assertEqual(doc['jobs']['static']['if'], ordinary + no_scope)

@@ -471,6 +471,7 @@ def test_ci_gate_producers_step_allows_release_reuse_only_on_release_push(tmp_pa
     step = next(s for s in workflow["jobs"]["ci-gate"]["steps"] if s.get("id") == "producers")
     base_needs = {
         "checks": {"result": "success", "outputs": {"release_reuse_run": "51:1"}},
+        "fast-static": {"result": "success"},
         "static": {"result": "success"},
         "unit": {"result": "skipped"},
         "pr-unit": {"result": "skipped"},
@@ -482,6 +483,7 @@ def test_ci_gate_producers_step_allows_release_reuse_only_on_release_push(tmp_pa
         ("pull_request", "refs/heads/release/v1.2.3", base_needs, False),
         ("schedule", "refs/heads/release/v1.2.3", base_needs, False),
         ("workflow_dispatch", "refs/heads/release/v1.2.3", base_needs, False),
+        ("push", "refs/heads/release/v1.2.3", base_needs | {"fast-static": {"result": "failure"}}, False),
         ("push", "refs/heads/release/v1.2.3", base_needs | {"static": {"result": "failure"}}, False),
         ("push", "refs/heads/release/v1.2.3", base_needs | {"unit": {"result": "success"}}, False),
     ]

@@ -1930,9 +1930,26 @@ function stackToasts(tray:Element){
     if(!inDialog&&left<innerWidth&&r.left>=left-1)continue;
     if(r.height&&r.top>innerHeight/2&&r.top<innerHeight)lift=Math.max(lift,innerHeight-r.top);
   }
+  const trayHeight=shown?((tray as HTMLElement).getBoundingClientRect().height||56):0;
+  if(!inDialog&&shown){
+    const baseBottom=innerHeight-(lift?lift+8:phoneQuery.matches?12:20),trayTop=baseBottom-trayHeight;
+    // Lift above any visible view key (.view-legend) that would sit under or below the toast tray (e.g. Rules, Schedule).
+    for(const key of host.querySelectorAll<HTMLElement>('.view-legend:not([hidden])')){
+      if(key.closest('dialog,.popover,.export-key,.wk-session-key')||!key.getClientRects().length)continue;
+      const r=key.getBoundingClientRect();
+      if(left<innerWidth&&r.left>=left-1)continue;
+      if(r.height&&r.top>innerHeight/2&&r.top<innerHeight&&r.bottom>trayTop-8)lift=Math.max(lift,innerHeight-r.top);
+    }
+  }
   (tray as HTMLElement).style.setProperty('bottom',lift?`${lift+8}px`:'');
   (tray as HTMLElement).style.setProperty('right',left<innerWidth?`${innerWidth-left+20}px`:'');
   (tray as HTMLElement).style.setProperty('max-width',left<innerWidth?`${Math.max(200,left-40)}px`:'');
+  const root=document.documentElement?.style;
+  if(root){
+    const clearance=!inDialog&&shown?`${Math.ceil(trayHeight)+16}px`:'';
+    if(clearance)root.setProperty('--toast-clearance',clearance);
+    else root.removeProperty('--toast-clearance');
+  }
 }
 /** Recalculates toast tray placement after a layout change (panel resize, uncover, window resize). */
 export function restackToasts(){const tray=document.querySelector('#toast-tray');if(tray?.childElementCount)stackToasts(tray);}

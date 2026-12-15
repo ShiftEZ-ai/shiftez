@@ -2348,7 +2348,8 @@ async function drawPage(live=false,readsBefore?:number){
       // SW3-B-14: a catalogue rule's ?source= (Home › Rule change › Review) opens its rule page, where the proposal is,
       // without drawing the whole Rules list first (minutes under load) only to move away from it.
       const sourceId=!routeParts.length&&!routeQuery.has('exception')?routeQuery.get('source')||'':'';
-      const source=sourceId&&ruleCatalogueOn()?find('policies',sourceId):undefined;
+      let source=sourceId&&ruleCatalogueOn()?find('policies',sourceId):undefined;
+      if(sourceId&&!source&&ruleCatalogueOn()){catalogueDirty++;await ensureCatalogues();source=find('policies',sourceId);}
       const entry=source&&source.status!=='retired'?catalogueEntryOf(source.definition?.rule):undefined;
       if(entry){
         const opts=sourceQueryOpts();
@@ -7577,7 +7578,9 @@ async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?
     return false;
   };
   if(opts.sourceKind==='fact'&&await openFact())return true;
-  let policy=find('policies',id);if(!policy?.definition)policy=(await loadRetired()).find(p=>p.id===id);
+  let policy=find('policies',id);
+  if(!policy?.definition){catalogueDirty++;await ensureCatalogues();policy=find('policies',id);}
+  if(!policy?.definition)policy=(await loadRetired()).find(p=>p.id===id);
   if(!policy&&await openFact())return true;
   if(!policy?.definition){if(!opts.quiet)notify('This rule is no longer available. Refresh to see its source.','warning');return false;}
   // A catalogue rule in force opens as its catalogue rule page (rules/<entry>[/<lineId>]), where its lines, checks and history are;
@@ -11534,11 +11537,19 @@ async function inboxPulse(unread:number,pushEnabled:boolean){
     for(const item of arrivals){
       // The account, the tab's visibility or the server's push switch may change while the browser call runs.
       if(inboxAlerts!==alerts||session!==sessionKey()||!document.hidden||!tabAlertsOn(tabPushEnabled))return;
+      const title=item.kind==='rule'?noteTitle(item):String(item.title);
       const options={body:String(item.message||''),tag:'rota-'+item.id,icon:'/api/pwa/apple-touch-icon.png'};
-      if(worker)await worker.showNotification(String(item.title),options);else new Notification(String(item.title),options);
+      if(worker)await worker.showNotification(title,options);else new Notification(title,options);
     }
   }else if(view!=='inbox'){
-    for(const item of arrivals)if(!runShown(item))notify(String(item.title),'info',{label:'Open inbox',run:()=>navigate('inbox')});
+    for(const item of arrivals)if(!runShown(item)){
+      const rule=item.kind==='rule';
+      const title=rule?noteTitle(item):String(item.title);
+      const action=rule&&permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)
+        ?{label:item.link?.policy_id?'Open proposal':'Open Rules',run:()=>{void openNote(item);}}
+        :{label:'Open inbox',run:()=>navigate('inbox')};
+      notify(title,'info',action);
+    }
   }
 }
 /** A finished run's message while that rota's Auto-schedule panel is open: the panel already shows the result. */

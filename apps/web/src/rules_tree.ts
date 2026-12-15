@@ -31,6 +31,7 @@ import {WAITING,linesOf,isOn,numberText,draftOf,draftView,keepDraft,discardDraft
   newLine,newLinePicker,propose,moreActions,checkBeforeProposing,checkWords,changeList,missingNeeds,settingsOf,numbersPopover,datesDialog,barButton,keptRules,otherRulesContext,capturedRulesContext,ruleViewKey,validNode,olderPending,olderEffect,mayReviewOlder,reviewOlder,
   type Catalogue,type Entry,type Issue,type Fix,type Options,type Chosen,type Namer,type Draft} from './rule_catalogue.js';
 import {lastIncludedDate} from './date_picker.js';
+import {ruleNotice} from './routes.js';
 
 type Mode=NonNullable<RulesViewSettings['mode']>;
 /** `order`: the columns after Rule / who, as moved (Move left / right). `filters` + `conditions`: the shared Filter's
@@ -256,6 +257,14 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const selected=new Set<string>(),picked=new Set<string>();  // rules mode: 'l:'+line / 'r:'+rule; attention mode: issue ids
   // A rule with a bulk proposal on its way reads only until it is in (rule_catalogue.ts rulePage does the same).
   const editable=(e:Entry)=>canEdit&&!e.proposed&&!ruleProposing(ruleKey(e));
+  const ruleSelectWhy=(e:Entry)=>!canEdit||editable(e)?'':ruleProposing(ruleKey(e))?`A change to ${e.name} is being proposed.`:`${e.name} already has a change waiting for approval.`;
+  const linesSelectWhy=(rows:Shown[],keys=lineLeaves(rows))=>{
+    if(keys.length)return '';
+    if(rows.length&&rows.every(x=>!!x.e.proposed))return 'Every rule here already has a change waiting for approval.';
+    if(rows.length&&rows.every(x=>ruleProposing(ruleKey(x.e))))return 'Every rule here has a change being proposed.';
+    if(rows.length&&rows.every(x=>!editable(x.e)))return 'Every rule here already has a pending change.';
+    return 'No editable lines to select.';
+  };
   if(!captured&&all.some(e=>ruleProposing(ruleKey(e))))redrawWhenSettled(target,refresh);
   const lines=(e:Entry)=>ruleView(e).lines;
   const leaves=(e:Entry)=>{const l=lines(e);return l.length?l.map(x=>'l:'+x.id):['r:'+e.id];};
@@ -469,7 +478,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const keys=lineLeaves(rows),allOpen=rows.length>0&&rows.every(isOpen);
     const toggleAll=el('button',{type:'button',class:'icon-button bare rt-toggle','data-key':'toggle-all','aria-label':'All rules','aria-expanded':String(allOpen),'data-tip':allOpen?'Collapse all':'Expand all'},icon(allOpen?'chevronDown':'chevronRight'));
     toggleAll.addEventListener('click',()=>setOpen(rows.map(x=>x.e.id),!allOpen));
-    return el('div',{class:'rt-lhead'},canEdit?box('Select all lines shown',keys,!keys.length):el('span',{}),toggleAll,el('span',{},'Rule'));
+    return el('div',{class:'rt-lhead'},canEdit?box('Select all lines shown',keys,linesSelectWhy(rows,keys)):el('span',{}),toggleAll,el('span',{},'Rule'));
   }
   /** A column's width (Needs attention), kept with the view; undefined: back to its content's. */
   function setWidth(key:string,w:number|undefined){if(w)s.widths={...s.widths,[key]:w};else{const {[key]:_,...rest}=s.widths;s.widths=rest;}save();toolbar.sync();}
@@ -478,12 +487,14 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   // Every box drawn, with the leaves it stands for: a tick updates them in place (a redraw of the whole table per tick
   // cost a second at department scale).
   let boxes:[HTMLInputElement,string[]][]=[],picks:[HTMLElement,Entry][]=[];
-  function box(label:string,keys:string[],disabled=false){
-    const b=el('input',{type:'checkbox',class:'bulk-check','aria-label':label,disabled}) as HTMLInputElement;
+  function box(label:string,keys:string[],why=''){
+    const b=el('input',{type:'checkbox',class:'bulk-check','aria-label':label}) as HTMLInputElement;
     setTriState(b,triStateOf(keys.filter(k=>selected.has(k)).length,keys.length));
     b.addEventListener('change',()=>{for(const k of keys)b.checked?selected.add(k):selected.delete(k);syncSelection();});
     boxes.push([b,keys]);
-    return checkTarget(b);
+    const wrap=checkTarget(b);
+    if(why)disabledWhy(b,why,[],undefined,true);
+    return wrap;
   }
   /** The selection changed: each box's tri-state, each rule's "N of M selected" and the bar, without a redraw. */
   function syncSelection(){
@@ -551,7 +562,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       att?badge(`⚠ ${att}`,statusTone('attention'),'rt-att',{as:'button',onclick:()=>{open('attention',{rule:[e.name]});},'data-rule-mark':'attention'}):'',picked);
     const meta=el('div',{class:'rt-meta'},ruleCounts(shownLines,names,data.day,on,effective));
     const item=el('li',{class:'rt-item'+(d.on?'':' is-off'),'data-rule':e.id},
-      el('div',{class:'rt-row'},canEdit?box(`Select ${e.name}`,shownLeaves(x),!editable(e)):el('span',{}),toggle,sw,el('div',{class:'rt-main'},title,meta)));
+      el('div',{class:'rt-row'},canEdit?box(`Select ${e.name}`,shownLeaves(x),ruleSelectWhy(e)):el('span',{}),toggle,sw,el('div',{class:'rt-main'},title,meta)));
     if(openNow)item.append(linesRegion(x,region));
     return marks.stamp(item);
   }
@@ -618,7 +629,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // Reach only when it is not a plain count: No one, Starts later, Ended.
     const slotKinds=Object.keys(l.numbers||{}).filter(k=>k!=='apply').map(k=>k==='min'?'Minimum':k==='max'?'Maximum':k==='target'?'Target':k).join(' / ');
     return el('li',{class:'rt-ln'+(state?' rc-changed':''),'data-line':l.id},
-      canEdit?box(`Select line ${n+1} of ${e.name}`,['l:'+l.id],!editable(e)):el('span',{}),
+      canEdit?box(`Select line ${n+1} of ${e.name}`,['l:'+l.id],ruleSelectWhy(e)):el('span',{}),
       el('span',{class:'rt-n','aria-label':`${e.name} · Line ${n+1}${slotKinds?` (${slotKinds})`:''}`},String(n+1)),
       el('span',{class:'rt-ln-who'},pills(ctx,l.who,names,'Everyone',openTag,'Who',2,marks)),
       el('span',{class:'rt-ln-what'},el('span',{class:'rt-ln-when'},...when.flatMap((w,i)=>i?[' · ',w]:[w])),el('span',{class:'rt-ln-num'},...lock,num,tail),
@@ -661,7 +672,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       if(!g.id)return el('section',{class:'rt-q'},list);
       // The group's tri-state box says how much of it is selected.
       const keys=lineLeaves(g.rows),head=`rt-q-${g.id}`;
-      return el('section',{class:'rt-q','aria-labelledby':head},el('div',{class:'rt-qhead'},canEdit?box(`Select ${g.name}`,keys,!keys.length):el('span',{}),
+      return el('section',{class:'rt-q','aria-labelledby':head},el('div',{class:'rt-qhead'},canEdit?box(`Select ${g.name}`,keys,linesSelectWhy(g.rows,keys)):el('span',{}),
         el('h3',{id:head},...(g.letter?[el('span',{class:'rt-letter'},g.letter),' ']:[]),g.name),el('span',{class:'dt-group-count'},String(g.rows.length))),list);
     });
     // Older-kind proposals after the catalogue's groups, in a section of their own with no heading: each row names its kind.
@@ -874,12 +885,15 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const intro=el('div',{class:'span-2 rt-propose'},...rules.flatMap(e=>{const d=draftOf(e);return [el('h4',{},`${e.name} · ${plural(changesIn(e,d),'change')}`),
       (e.rule?d.on!==isOn(e):d.on)?el('p',{},d.on?'Turns the rule on.':'Turns the rule off; its lines are kept.'):'',changeList(e,linesOf(e),d.lines,names,d.settings)];}));
     confirmAction(`Propose ${plural(total,'change')}`,'',async reason=>{
-      let n=0;
+      let n=0,proposedId='';
       for(const [i,e] of rules.entries()){
-        try{const d=draftOf(e),record=await propose(e,d,reason);rememberProposed(String(record.id),e,d);discardDraft(e.id);n++;}
+        try{const d=draftOf(e),record=await propose(e,d,reason);proposedId=String(record.id||'');rememberProposed(proposedId,e,d);discardDraft(e.id);n++;}
         catch(err){await refresh();throw new Error(`${n} of ${rules.length} proposed. Stopped at ${e.name}: ${(err as Error).message}`);}
       }
-      applied.clear();o.setLeave?.(null);notify(`Proposed ${plural(n,'rule')}; each applies once another authorised person approves it.`);await refresh();},'Propose',intro);
+      applied.clear();o.setLeave?.(null);
+      notify(n===1?`Proposed 1 rule (${rules[0].name}); it applies once another authorised person approves it.`:`Proposed ${plural(n,'rule')}; each applies once another authorised person approves it.`,
+        'success',undefined,undefined,n===1&&proposedId?{label:'Open proposal',run:()=>go(ruleNotice(proposedId,()=>rules[0],rules[0].name).hash)}:undefined);
+      await refresh();},'Propose',intro);
   }
 
   // ---- Drawing ----

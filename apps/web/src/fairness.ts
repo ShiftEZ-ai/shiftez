@@ -1,5 +1,5 @@
 import {skeleton,observeSize} from './loading.js';
-import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,WEEKDAYS,departmentTimeZone,type Child,type Choice,CAPABILITY,departmentToday} from './dom.js';
+import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,couldntLoad,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,WEEKDAYS,departmentTimeZone,type Child,type Choice,type Field,CAPABILITY,departmentToday} from './dom.js';
 import {nameText,personName,spokenName,fullNameOf} from './person_label.js';
 import {dateRange,dateValue,dayOf,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import {request,keptRead,keptAnswers,sessionChanged,type KeptReadOptions,type ApiError,type Undone} from './api.js';
@@ -25,7 +25,8 @@ import {LONG_LIST} from './picker.js';
  * returns for them: their own rows. Charts are plain HTML/SVG with numbers in text, never colour alone. */
 
 export interface FairnessLinks {publication?:(id:string)=>void;  // absent: the viewer cannot open published rotas
-  /** R-3: the rota in focus (the one the Schedule last opened), for the goals' default month. */focus?:()=>Row|null}
+  /** R-3: the rota in focus (the one the Schedule last opened), for the goals' default month. */focus?:()=>Row|null;
+  /** Called when Fairness changes the active Insights month or period so Workload/Exports follow it. */onPeriodChange?:()=>void;}
 type Section='score'|'goals'|'distribution'|'people'|'trends'|'exposure';
 type Period='last_3_months'|'last_6_months'|'last_12_months'|'this_year'|'next_3_months'|'custom';
 // Count only one kind of session (the ledger keeps one filter per key): duty types, clinics or locations. `within`: a
@@ -283,6 +284,16 @@ let rotaMonth='';
 let periodChosen=false;
 /** Sign-out: forget the chosen view and the saved views (they belong to the account). */
 export function resetFairness(){view={...DEFAULT};viewId='';preset='';saved=null;find='';findOptions=undefined;goalPick='';rotaMonth='';periodChosen=false;}
+/** Shared Insights period snapshot read by Workload and Exports so all three Insights tabs open on the same period. */
+export interface InsightsPeriodState{month:string;explicitMonth:boolean;period:[string,string];explicitPeriod:boolean;}
+export function insightsPeriod(today=departmentToday(),focusStartsOn?:string|null):InsightsPeriodState{
+  const month=rotaMonth||String(focusStartsOn||'').slice(0,7)||today.slice(0,7);
+  return {month,explicitMonth:Boolean(rotaMonth),period:periodDates(view,today),explicitPeriod:periodChosen||Boolean(viewId)};
+}
+/** Keep Fairness's month aligned when the user switches published version on Workload or Exports. */
+export function setInsightsMonth(month:string):void{
+  if(/^\d{4}-\d{2}$/.test(month))rotaMonth=month;
+}
 /** A checked Undo must replace this dashboard's own view and list cache before redraw. */
 export function restoreFairnessViews(done:Undone){
   for(const item of done){
@@ -459,6 +470,60 @@ export async function drill(params:Record<string,string|string[]|null|undefined>
 
 /** The one "nothing published" of Insights (Fairness, Workload, Exports; I-02): the next step for those who plan. */
 export const nothingPublished=(action:Node|null=null)=>empty('Nothing published yet','Appears once a rota is published.',action,'chart');
+/** Concise one-sentence empty states with a next step for Workload and Exports. */
+export const workloadEmptyLine=(canOpenSchedule:boolean)=>canOpenSchedule
+  ?'No one has a published duty in this version; choose another version or open Schedule.'
+  :'No one has a published duty in this version; choose another version.';
+export const EXPORTS_NO_PEOPLE_LINE='No people in this version; choose another version to download a calendar.';
+export const EXPORTS_UNLINKED_LINE='Link your account to a person record to subscribe to your own duties in a calendar app.';
+
+/** One download row on Insights › Exports: disables Download until a required picker has an explicit choice. */
+export function exportDownloadRow(
+  title:string,
+  what:Child,
+  file:string,
+  url:()=>string,
+  onDownload:(href:string,filename:string)=>void,
+  control?:Field<HTMLSelectElement>|null,
+  available=true,
+):HTMLElement{
+  const missing=()=>!available||!!control&&control.input.required&&!control.input.value;
+  const go=withIcon(button('Download',()=>{if(!missing())onDownload(url(),file);},'secondary',{'aria-label':'Download '+title}),'download');
+  // A picker with nothing chosen yet: Download waits for it, never the browser's own message (I-30). Nothing is red
+  // before anything is chosen (B7 exports): the picker's placeholder says what is needed, and the disabled Download
+  // gives the reason to screen readers.
+  const why=el('span',{class:'sr-only',id:`export-why-${title.replace(/\W+/g,'-').toLowerCase()}`},'');
+  const placeholder=control?.input.required?control.input.querySelector<HTMLOptionElement>('option[value=""]'):null;
+  if(placeholder)placeholder.textContent='Choose a person';
+  const ready=()=>{const wait=missing();go.disabled=wait;
+    why.textContent=wait&&available?'Choose a person to download.':'';
+    if(wait&&available)go.setAttribute('aria-describedby',why.id);else go.removeAttribute('aria-describedby');};
+  control?.input.addEventListener('change',ready);ready();
+  return el('li',{class:'export-row'},el('div',{class:'export-what'},el('strong',{},title),typeof what==='string'?(what?el('small',{class:'muted'},what):''):what,why),control?.wrap||'',go);
+}
+
+/** Personal calendar row on Insights › Exports: staff download their own calendar directly; planners start on
+ *  "Choose a person" with no preselected person and must pick one before Download enables. */
+export function personalCalendarExportRow(opts:{
+  full:boolean;
+  base:string;
+  selfPersonId?:string|null;
+  people:Choice[]|null;
+  failed?:boolean;
+  onDownload:(href:string,filename:string)=>void;
+}):HTMLElement{
+  if(!opts.full)return exportDownloadRow('Personal calendar','','personal-rota.ics',()=>`${opts.base}?format=ics&person_id=${opts.selfPersonId}`,opts.onDownload);
+  const person=opts.people?.length?select('Person',opts.people,'',true,'Choose a person',false):null;
+  return exportDownloadRow(
+    'Personal calendar',
+    opts.failed?couldntLoad('the people in this version'):!opts.people?skeleton('line','Loading the people in this version…'):!opts.people.length?EXPORTS_NO_PEOPLE_LINE:'',
+    'personal-rota.ics',
+    ()=>`${opts.base}?format=ics&person_id=${person!.input.value}`,
+    opts.onDownload,
+    person,
+    !!person,
+  );
+}
 
 // ---- the page ----------------------------------------------------------------------------------------------------
 
@@ -564,7 +629,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
           root.dataset.renderMs=String(Math.round(renderMs));root.dataset.ready='true';return;
         }
         if(planner&&workspace.starts_on>today){
-          const showUpcoming=()=>{rotaMonth=workspace.starts_on.slice(0,7);
+          const showUpcoming=()=>{rotaMonth=workspace.starts_on.slice(0,7);links.onPeriodChange?.();
             change({period:'custom',starts_on:workspace.starts_on,ends_on:workspace.ends_on});};
           // Change the visible period before showing the upcoming rota's figures.
           if(implicitPeriod&&!chosenMonth&&view.period===DEFAULT.period){showUpcoming();return;}
@@ -611,7 +676,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
   // ---- toolbar: the shared collection toolbar. Saved view → scope (period, dates, measure) → Filter → Group → Sort → View settings ----
   function toolbar(first:string,last:string){
     const period=select('Period',PERIODS,view.period);
-    period.input.addEventListener('change',()=>{const p=period.input.value as Period;periodChosen=true;rotaMonth='';
+    period.input.addEventListener('change',()=>{const p=period.input.value as Period;periodChosen=true;rotaMonth='';links.onPeriodChange?.();
       change(p==='custom'?{period:p,starts_on:first,ends_on:last}:{period:p,starts_on:null,ends_on:null});});
     const from=field('From','date',first,{required:true}),until=field('Until (included)','date',last,{required:true});lastDayIncluded(until.input);
     const dates=dateRange('Dates',from,until);dates.classList.add('labelled');  // dates need their words in view
@@ -632,12 +697,12 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     };
     const apply=()=>{clearTimeout(timer);if(view.period!=='custom')return;checkDates();const a=dateValue(from.input),b=dateValue(until.input);
       if(a&&b&&a>=b){showInvalidRange(a);return;}
-      if(a&&b&&a<b&&(invalidDates||a!==view.starts_on||b!==view.ends_on)){invalidDates=false;periodChosen=true;rotaMonth='';view={...view,starts_on:a,ends_on:b};draw(true);}};
+      if(a&&b&&a<b&&(invalidDates||a!==view.starts_on||b!==view.ends_on)){invalidDates=false;periodChosen=true;rotaMonth='';links.onPeriodChange?.();view={...view,starts_on:a,ends_on:b};draw(true);}};
     for(const f of [from,until]){for(const e of ['input','change'])f.input.addEventListener(e,()=>{if(f===from)checkDates();clearTimeout(timer);timer=window.setTimeout(apply,400);});f.input.addEventListener('blur',apply);}
     const measure=select('Measure',MEASURES,view.metric);measure.input.addEventListener('change',()=>change({metric:measure.input.value}));
     const shownMonth=monthInView();
     const rotaNav=planner?periodNav(new Date(shownMonth+'-01T12:00:00Z').toLocaleString('en-GB',{month:'long',year:'numeric',timeZone:'UTC'}),'month',
-      {days:[],page:0,has_previous:true,has_next:true,unit:'month',label:''},p=>{rotaMonth=addMonthsTo(shownMonth,p);draw();},'The rota whose score and Balance goals are shown'):null;
+      {days:[],page:0,has_previous:true,has_next:true,unit:'month',label:''},p=>{rotaMonth=addMonthsTo(shownMonth,p);links.onPeriodChange?.();draw();},'The rota whose score and Balance goals are shown'):null;
     bar=collectionToolbar({label:'Fairness',key:'fairness',scope:[...(rotaNav?[rotaNav]:[]),period.wrap,...(view.period==='custom'?[dates]:[]),measure.wrap],
       // Planners find a person in the Distribution list at once (staff see only their own row).
       search:planner&&!view.hidden.includes('distribution')?{value:find,label:'Find a person',placeholder:'Find a person',onInput:q=>{find=q;},
@@ -671,9 +736,9 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
         el('div',{class:'dt-pop-label',id:'fx-density'},'Density'),el('div',{class:'segmented',role:'radiogroup',activation:'manual','aria-labelledby':'fx-density'},...(['comfortable','compact'] as const).map(d=>{
           const b=el('button',{type:'button',role:'radio','aria-checked':String(view.density===d)},d[0].toUpperCase()+d.slice(1));b.addEventListener('click',()=>{panel.querySelectorAll('[role=radio]').forEach(n=>n.setAttribute('aria-checked',String(n===b)));change({density:d});});return b;})))},
       saved:!planner?undefined:(()=>{
-        const applyPreset=(label:string,patch:Partial<View>)=>{viewId='';preset=label;view={...DEFAULT,...patch};rotaMonth='';periodChosen=false;draw();};
+        const applyPreset=(label:string,patch:Partial<View>)=>{viewId='';preset=label;view={...DEFAULT,...patch};rotaMonth='';periodChosen=false;links.onPeriodChange?.();draw();};
         const builtins:BuiltinView[]=[
-          {label:'Default view',on:!viewId&&!preset,apply:()=>{viewId='';preset='';view={...DEFAULT};rotaMonth='';periodChosen=false;draw();}},
+          {label:'Default view',on:!viewId&&!preset,apply:()=>{viewId='';preset='';view={...DEFAULT};rotaMonth='';periodChosen=false;links.onPeriodChange?.();draw();}},
           ...(GROUPS.some(g=>g.value==='category_ids')?[{label:'Grouped by rank',on:!viewId&&preset==='Grouped by rank',apply:()=>applyPreset('Grouped by rank',{group_by:'category_ids'})}]:[]),
           {label:'Variance from fair share',on:!viewId&&preset==='Variance from fair share',apply:()=>applyPreset('Variance from fair share',{sort:'gap',group_by:'',hidden:[]})},
         ];
@@ -681,9 +746,9 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
           unavailable:()=>viewsError?{error:viewsError,retry:retrySavedViews}:null,
           items:close=>savedViewItems<Saved>({key:'fairness',noun:'fairness charts',saved:saved||[],activeId:viewId,builtins,
             current:()=>({fairness:clone(view)}),dirty:d=>JSON.stringify(normal(d.fairness))!==JSON.stringify(normal(view)),close,
-            apply:v=>{viewId=v?.id||'';preset='';view=v?normal(v.definition.fairness):{...DEFAULT};rotaMonth='';periodChosen=false;draw();},
+            apply:v=>{viewId=v?.id||'';preset='';view=v?normal(v.definition.fairness):{...DEFAULT};rotaMonth='';periodChosen=false;links.onPeriodChange?.();draw();},
             done:(list,id)=>{saved=list;viewsError=null;viewId=id;if(id)preset='';draw();},
-            reset:()=>{preset='';view={...DEFAULT};rotaMonth='';periodChosen=false;draw();}})};
+            reset:()=>{preset='';view={...DEFAULT};rotaMonth='';periodChosen=false;links.onPeriodChange?.();draw();}})};
       })()});
     bar.root.classList.add('fx-toolbar');
     // What the filter counts, in words under the toolbar; repainted in place as the live filter changes.

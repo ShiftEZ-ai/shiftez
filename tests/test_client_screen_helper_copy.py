@@ -252,9 +252,11 @@ def test_insights_exports_removes_row_sentences_and_repeated_person_prompt(clien
     exports_fn = cut(app_src, r'\n(async function exportsPage\(target\) \{.*?\n\})\n')
     dom_url = json.dumps((client_modules / 'dom.js').as_uri())
     loading_url = json.dumps((client_modules / 'loading.js').as_uri())
+    fairness_url = json.dumps((client_modules / 'fairness.js').as_uri())
     got = _run_node(BASE_DOM + f"""
 const dom = await import({dom_url});
 const {{skeleton}} = await import({loading_url});
+const {{exportDownloadRow, personalCalendarExportRow, EXPORTS_UNLINKED_LINE}} = await import({fairness_url});
 const {{el, select, button, withIcon}} = dom;
 let me = {{person_id: null}};
 let catalogues = {{people: [{{id: 'p1', display_name: 'Dr Alex'}}]}};

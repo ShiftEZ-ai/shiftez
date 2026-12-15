@@ -141,6 +141,7 @@ def _run_role_history(client_modules, script_body):
     terms_uri = json.dumps((client_modules / 'terms.js').as_uri())
     bulk_uri = json.dumps((client_modules / 'bulk.js').as_uri())
     table_uri = json.dumps((client_modules / 'table_view.js').as_uri())
+    accounts_uri = json.dumps((client_modules / 'accounts.js').as_uri())
 
     harness = TABLE_DOM + f"""
 (async () => {{
@@ -150,6 +151,7 @@ const generated = await import({gen_uri});
 const termsMod = await import({terms_uri});
 const bulkMod = await import({bulk_uri});
 const tableMod = await import({table_uri});
+const accountsMod = await import({accounts_uri});
 
 bulkMod.setBulkContext({{conditionFields: () => [], choices: () => undefined, permits: () => true, labelOf: (_, id) => id}});
 domHelpers.setWeekStart(1, 'UTC');
@@ -163,6 +165,10 @@ const {{lastDayIncluded, dateRange, dateValue, lastIncludedDate}} = datePicker;
 const {{INSTALLATION_ADMIN_ROLE, ROLE_NAMES}} = generated;
 const {{TERMS}} = termsMod;
 const {{dataTable}} = tableMod;
+const {{
+  accessPeopleEmptyState, orderSignInIdentities, signInStatusRank,
+  signInCell, signInDetailsText, signInPersonText,
+}} = accountsMod;
 
 const me = {{identity_id: 'id-admin', roles: [roleForCapability(CAPABILITY.ADMIN)]}};
 const permits = () => true;
@@ -174,7 +180,6 @@ const rows = () => [];
 const fullNameOf = () => '';
 const peopleChoices = () => [];
 const inviteDialog = () => {{}};
-const accessPeopleEmptyState = () => ({{title: '', description: ''}});
 const onboardingPanel = () => {{}};
 const refresh = async () => {{}};
 const navigate = () => {{}};

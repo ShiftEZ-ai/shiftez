@@ -920,6 +920,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 by_person[pid].append((shift, participant, aware(participant['start']), aware(participant['end']), x))
             by_shift[sid].append(pid)
 
+    control.context.update(prepared_sessions=len(shifts), total_sessions=len(shifts))
     shortages = (direct_coverage_shortages({**data, 'focus_ids': selected}, evidence, editable)
                  if minimum_repair_people is None else [])
     publish_issues(shortages, 'unresolved', 'preparing')
@@ -2572,6 +2573,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     prepared = time.monotonic()
     control.phase('search')
     # A stopped continuation may still finish checking the decisions already saved.
+    control.context.update(prepared_sessions=len(shifts), total_sessions=len(shifts))
     control.stage('preparing', **({'best_score': None} if control.has_progress
         and not isinstance((score_program or {}).get('goal_cost_checks'), list) else {}))
     result['model_size'] = {'variables': len(model.proto.variables), 'constraints': len(model.proto.constraints)}

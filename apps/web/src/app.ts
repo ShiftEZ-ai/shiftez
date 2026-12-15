@@ -27,7 +27,7 @@ import {buildPrintData} from './schedule_print.js';
 import {samePrint} from './print_presets.js';
 import {scheduleGrid} from './schedule_grid.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
-import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,scheduleDefaultLanding,footerIsPublished,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,scheduleLeave,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
+import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,scheduleDefaultLanding,phoneScheduleScope,footerIsPublished,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,scheduleLeave,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
 import {orderPublishedVersions,orderInsightsPublications,defaultInsightsPublication,publishedVersionPeriod,type PublishedVersionRow} from './published_versions.js';
 import {calendarPeriod,addDays,filterShifts,isClosed,closureText,absentFrom,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
@@ -251,7 +251,7 @@ phoneQuery.addEventListener('change',()=>{if(!me)return;
   // The phone menu makes the page behind it inert: widening past the phone width closes it, or the page stays unusable.
   if(!phoneQuery.matches)frame?.drawer(false);
   // Same address (only the width changed): parse it again without re-applying a link's resets (search, filters, view).
-  if(phoneScope()){if(location.hash===routeSeen)setRoute(location.hash.length>1?location.hash:view);else readRoute(view);renderedView='';void redraw();return;}
+  if(phoneScope()){if(location.hash===routeSeen)setRoute(location.hash.length>1?location.hash:view);else readRoute(view);renderedView='';applyNavBadges();void redraw();return;}
   if(view==='schedule'&&!schedSubPage()&&['week','month','day'].includes(schedView))void redraw();});
 
 /** Phone scope reviewed: on a phone Rota is for employees. A page opens there
@@ -665,6 +665,21 @@ const paths:Record<string,{title:string;/** Help that changes what someone does 
 });
 const permits=(...keys:string[])=>Boolean(me&&keys.some(key=>hasAccess(me!.roles,key)));
 const canBrowsePublishedDuties=()=>!!me?.person_id&&permits(CAPABILITY.STAFF)&&!may('schedule.read_team')&&!sourcePublication;
+const scheduleHasExplicitTarget=()=>!!sourcePublication||!!routeShift||routeShifts.length>0||!!routeQuery.get('replace')
+  ||(!!onePerson()&&onePerson()!==me?.person_id)
+  ||Object.entries(schedFilters).some(([k,v])=>k!=='person_ids'&&v.length>0)||!!schedConditions;
+const scheduleScope=(id=workspaceId)=>phoneScheduleScope({
+  phoneLite:phoneLite('schedule'),
+  phoneDraftOpen:phoneDraftOpen(id),
+  team:may('schedule.read_team'),
+  staff:permits(CAPABILITY.STAFF),
+  plannerRole:permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR),
+  personId:me?.person_id,
+  allDuties:staffAllDuties,
+  mineOnly,
+  explicitTarget:scheduleHasExplicitTarget(),
+  hasSource:!!sourcePublication,
+});
 const may=(p:Permission)=>Boolean(me&&grants(me.roles,p));
 // Existing phone layout access. The workspace response governs what anyone can decide there.
 const canReadPhoneReview=()=>permits(CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD);
@@ -1620,8 +1635,10 @@ function applyNavBadges(){
   document.querySelectorAll<HTMLElement>('#department-nav [data-route]').forEach(b=>{
     const words=`nav-badge-${b.dataset.route}`;
     b.querySelector('.nav-count')?.remove();document.getElementById(words)?.remove();
-    const badge=b.dataset.route==='schedule'&&scheduleReviews
-      ?{text:String(scheduleReviews),label:`${plural(scheduleReviews,'rota')} waiting for review`}:navBadges[b.dataset.route!];
+    const badge=b.dataset.route==='schedule'
+      ?(!desktopNow()?undefined:scheduleReviews
+        ?{text:String(scheduleReviews),label:`${plural(scheduleReviews,'rota')} waiting for review`}:navBadges.schedule)
+      :navBadges[b.dataset.route!];
     b.classList.toggle('has-badge',!!badge);
     // The frame is kept between pages, so a count that has gone takes its tip and its words with it.
     // The words describe the button in every layout (aria-describedby: aria-description is still a draft): the collapsed
@@ -1763,7 +1780,7 @@ function setRoute(target:string){
 /** Where Back steps: a page or one of its tabs (Schedule views, days and drafts stay one entry: O-6). */
 // The Schedule's own pages and links explicitly opened for a colleague are steps, so Back returns to the previous view.
 const pageStep=()=>view+'/'+(PAGE_TABS[view]||view==='schedule'&&schedSubPage()?routeParts[0]||'':
-  view==='schedule'&&canBrowsePublishedDuties()&&staffAllDuties?onePerson():'');
+  view==='schedule'&&scheduleScope().canTogglePublishedScope&&staffAllDuties?onePerson():'');
 // Each history entry knows its place in this tab ({step}), so a Back the leave check refuses is stepped back over
 // (history.go) and the entry the person asked for stays where it was: Back again goes there. Address rewrites (tabs,
 // filters, the Schedule's day) keep their entry's place.
@@ -1821,9 +1838,9 @@ function navigate(target:string,step=false){
   // D-075: a bare Schedule (New rota, Open rota: setWorkspace then navigate('schedule')) names the draft it shows at once,
   // not only when its draw ends (a reload meanwhile would open another rota). A phone nav tap without an explicit draft
   // open drops any earlier desktop draft so it lands on the phone published schedule instead of the desktop notice.
-  if(view==='schedule'&&!routeParts.length&&!routeQuery.size&&workspaceId){
-    if(phoneLite('schedule')&&!jumpToDraft&&!phoneReview)workspaceId='';
-    else routeQuery.set('edit',workspaceId);
+  if(view==='schedule'&&!routeParts.length&&!routeQuery.size){
+    if(phoneLite('schedule')&&!jumpToDraft){workspaceId='';phoneReview='';phoneRota='';staffAllDuties=false;}
+    else if(workspaceId)routeQuery.set('edit',workspaceId);
   }
   const to=routeHash(view,routeParts,routeQuery);
   // The page already open, chosen again: the person asks for it afresh, so its kept replies do not answer (never a dead click).
@@ -1880,14 +1897,18 @@ function applyScheduleRoute(){
   if(SCHED_VIEWS.some(v=>v.key===a)){schedView=a as SchedView;const r=q.get('range');viewRange=RANGE_NAMES.some(x=>x[0]===r)&&r!==VIEW_RANGE[schedView]?r as SchedRange:'';}
   planDayFromRoute=dated;if(dated)planDay=b;
   // SX-12: ?approve=<rota> opens that rota as ?edit= does, on its own days (not today's week).
-  const approve=q.get('approve');if(approve)phoneReview=approve;
-  const openRota=q.get('rota');if(openRota)phoneRota=openRota;
+  const approve=q.get('approve');
+  if(approve)phoneReview=approve;
+  else if(q.get('edit')!==phoneReview)phoneReview='';
+  const openRota=q.get('rota');
+  if(openRota)phoneRota=openRota;
+  else if(q.get('edit')!==phoneRota)phoneRota='';
   const edit=q.get('edit')||approve||openRota;sourcePublication=q.get('source')||'';routeShift=q.get('shift')||'';  // ?shift= marks that session once it is drawn
   routeShifts=(q.get('shifts')||'').split(',').filter(Boolean);routeTime=q.get('time')||'';shortFocusScrolled=false;
   if(sourcePublication&&!dated)planDay='';  // An undated source link anchors once, when its publication is read.
   // A person/publication/short-group link without a draft names published duties; an explicit draft always wins.
   if(edit==='none'||!edit&&(!!onePerson()||!!sourcePublication||!!routeShifts.length)){workspaceId='';draftNone=true;}
-  else{draftNone=false;if(edit)workspaceId=edit;}
+  else{draftNone=false;if(edit)workspaceId=edit;else if(phoneLite('schedule'))workspaceId='';}
   // A dated link without a draft chooses afresh, by the day it names (never the draft open before it).
   if(dated&&!edit)workspaceId='';
   jumpToDraft=!!edit&&edit!=='none'&&!dated;
@@ -1915,7 +1936,7 @@ function writeRoute(){
     if(routeTime)q.set('time',routeTime);
   }
   if(viewRange&&!plannerViewId)q.set('range',viewRange);if(layerMode!=='edit'&&workspaceId)q.set('mode',layerMode);if(layerMode==='side'&&compareId)q.set('compare',compareId);if(sourcePublication)q.set('source',sourcePublication);if(onePerson())q.set('person',onePerson());
-  if(canBrowsePublishedDuties()&&staffAllDuties)q.set('duties','all');
+  if(scheduleScope().canTogglePublishedScope&&staffAllDuties)q.set('duties','all');
   const query=q.toString(),route='#schedule/'+(plannerViewId?'v.'+encodeURIComponent(plannerViewId):schedView)+'/'+planDay+(query?'?'+query:'');
   // Never over a navigation already asked for (the hash changed, its event not yet handled): a late redraw finishing in
   // between would otherwise put the old view back, whichever page or view was asked for. Nor over a Schedule sub-page
@@ -3674,7 +3695,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     sessions:()=>source?layer!.shifts.map(s=>({...s,publication_id:source!.publication.id})):layer!.shifts,sources:()=>layer!.sources,redraw:()=>void redraw(),open:s=>readOnly(s)}:null;
   const changePubs=changing?layer!.sources.filter(x=>x.kind!=='draft'&&String(x.ends_on)>today).map(x=>String(x.id)):[];
   if(pubHooks)loadChanges(changePubs,()=>void redraw());
-  const changeChip=pubHooks?changesChip(changePubs,pubHooks,w?.id):null;  // L11: not for the amendment on screen (its badge says its state)
+  const scope=scheduleScope(w?.id||'');
+  const changeChip=pubHooks&&!scope.hidePlanningBadges?changesChip(changePubs,pubHooks,w?.id):null;  // L11: not for the amendment on screen (its badge says its state)
 
   // ---- Top bar: the editable draft (or the page title), its status and its actions ----
   const switcher=el('button',{type:'button',class:'rota-switcher',...popup('dialog'),'aria-label':w?'Switch draft · '+w.name:'Choose a draft'},el('h1',{},w?w.name:'Schedule'),icon('chevronDown'));
@@ -3976,7 +3998,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   if(source)target.append(note(`${source.snapshot.workspace.name} · version ${source.publication.sequence} is ${source.publication.current?'published and read-only.':'superseded and read-only. Staff work from the current version.'}`,source.publication.current?'info':'warning'));
 
   // Search in the People layout finds people; in every other layout it finds sessions.
-  const filters:PlannerViewDefinition={schema_version:1,mode:'week',search:schedView==='people'||schedSearch?'':searchText,location_id:null,assignment_type_id:null,person_id:mineOnly&&me!.person_id?me!.person_id:null};  // the other filters: filterSessions
+  const filters:PlannerViewDefinition={schema_version:1,mode:'week',search:schedView==='people'||schedSearch?'':searchText,location_id:null,assignment_type_id:null,person_id:scope.ownOnly&&me!.person_id?me!.person_id:null};  // the other filters: filterSessions
   let plannerViewsError:unknown=initialViews.status==='unavailable'?initialViews.error:null;
   let plannerSaved:SavedView<PlannerSaved>[]=outcomeData(initialViews)||[];
   if(mySerial!==renderSerial)return;
@@ -4115,14 +4137,14 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     el('div',{class:'actions'},button('Review and apply',()=>inspectSchedulingJob(p.job),'primary'),button('Dismiss',()=>{proposal=null;renderPage();},'ghost'))));}
   // An empty view's "Show all" (schedule.ts scheduleEmpty): the filters and the search go; the layers stay.
   const showAllSessions=()=>{schedFilters={};schedConditions=null;searchText='';schedSearch=undefined;weekView.onlyOpen=false;weekView.onlyIssues=false;void redraw();};
-  const showStaffDuties=(everyone:boolean)=>{
+  const showPublishedScope=(everyone:boolean)=>{
     staffAllDuties=everyone;
     if(!everyone){showAllSessions();return;}
     void redraw();
   };
-  const mine={mine:!!me!.person_id&&(mineOnly||!team&&!staffBrowsing),
-    onShowEveryone:canBrowsePublishedDuties()&&!staffBrowsing?()=>showStaffDuties(true):mineOnly&&team?()=>{mineOnly=false;void redraw();}:undefined,
-    nextDuty:team?undefined:async()=>{const next=(await upcoming(ctx(),1,readDutyCalendar)).duties[0];if(!next)return null;const on=toLocal(next.start,zone()).slice(0,10);
+  const mine={mine:scope.ownOnly,
+    onShowEveryone:scope.canTogglePublishedScope&&!scope.showingEveryone?()=>showPublishedScope(true):mineOnly&&team?()=>{mineOnly=false;void redraw();}:undefined,
+    nextDuty:!me!.person_id||!scope.ownOnly?undefined:async()=>{const next=(await upcoming(ctx(),1,readDutyCalendar)).duties[0];if(!next)return null;const on=toLocal(next.start,zone()).slice(0,10);
       return {label:`Next duty: ${formatDay(on,'UTC')}`,go:()=>navigate(`schedule/week/${on}`)};}};
   const editing=draft&&!reading;
   const weekHooks:WeekHooks=draftData?{fixedHeld:sessionsHeld(draftData),sessionsHeld:editing&&sessionsHeld(draftData),open:reading||w?.archived_at?readOnly:undefined,kept:reading,name:displayName,code:shortCode,details:s=>{if(s.context)readOnly(s);else if(!openSession(s))sessionDock(s,weekHooks.sessionActions?.(s));},view:readOnly,dnd,proposal,editable:editing,fresh,selected,onSelect:updateSelectionBar,refresh,
@@ -4143,7 +4165,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
         ...(s.cancelled?[]:[{label:'Prepare automatic cover',icon:'people' as IconName,run:()=>bulkImpactDialog(ctx(),draftData,[s.id],'release_unavailable',()=>{})},
           {label:'Find staffing or replacement options',icon:'search' as IconName,run:()=>staffingDialog(ctx(),draftData,s)}])]}:undefined,
     why:{policy:id=>referencePolicy(id),open:(id,person)=>{void openRuleSource(id,person).catch(e=>reportError(e));},allowOnce:(rule,person,iso)=>exceptionButton(rule,person,iso,'Allow once…')}}
-    :{name:displayName,code:shortCode,details:readOnly,open:readOnly,view:readOnly,dnd:node=>node,proposal:null,editable:false,fresh:true,checks:publishedChecks,selected:new Set(),onSelect:()=>{},refresh,onTable:p=>{listParts=p;},tallies:planner,
+    :{name:displayName,code:shortCode,details:readOnly,open:readOnly,view:readOnly,dnd:node=>node,proposal:null,editable:false,fresh:true,checks:publishedChecks,selected:new Set(),onSelect:()=>{},refresh,onTable:p=>{listParts=p;},tallies:planner,hidePlanningBadges:scope.hidePlanningBadges,
       create:planner&&permits(CAPABILITY.COORDINATOR)?'New rota':undefined,onCreate:planner&&permits(CAPABILITY.COORDINATOR)?()=>workspaceForm(ctx(),undefined,inView()):undefined,onShowAll:()=>showAllSessions(),unlinked:unlinkedCollectionBlocked(me!),...mine};
   let listParts:Parameters<NonNullable<WeekHooks['onTable']>>[0]={};
   // Motion: a new view fades in; paging slides the way you moved. Plain re-renders (live updates) do not animate.
@@ -4180,7 +4202,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const phone=phoneQuery.matches;
   // Mine only (staff, or anyone with My duties on): the sessions they work; person facts still read the whole rota.
   // shortcut: the List view with a draft lists the draft's sessions only (rows are selectable for bulk draft actions).
-  const {rota,unfiltered}=plannerSessions(shown.shifts,mineOnly&&me!.person_id||null,schedView==='list'&&!!draftData);
+  const {rota,unfiltered}=plannerSessions(shown.shifts,scope.ownOnly&&me!.person_id||null,schedView==='list'&&!!draftData);
   const scheduleCatalogues=sctx().catalogues;
   const visibleData:WorkspaceData={...shown,shifts:searchSessions(filterSessions(unfiltered),scheduleCatalogues)};exportSessions=unfiltered;exportVisibleSessions=visibleData.shifts;
   // Search › Show narrows only which people the renderers draw (weekView.personView); every shift keeps its whole
@@ -4223,7 +4245,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   }else if(schedView==='year'){
     viewPanel.append(nav);const host=el('div',{class:'sd-host'},skeleton('calendar','Loading the year…'));viewPanel.append(host);
     try{attention=(await calendarDays(sctx(),host,{view:schedView,anchor:planDay,today,selected:pickedDay&&periodFor(rangeNow(),planDay,ws).days.includes(pickedDay)?pickedDay:planDay,
-      drafts:[w?.id,layerMode==='side'?compareId:''].filter(Boolean) as string[],editId:w?.id||'',checks:team,
+      drafts:[w?.id,layerMode==='side'?compareId:''].filter(Boolean) as string[],editId:w?.id||'',checks:!scope.hidePlanningBadges&&team,
       read:base=>{const path=base+colleagueQuery;if(!(memo&&scheduleCache.windows.has(path))){const r=get(path).catch(e=>{scheduleCache.windows.delete(path);throw e;});scheduleCache.windows.set(path,r);}return scheduleCache.windows.get(path)!;},
       onSources:pubs=>{exportServerState=resolveServerExport(pubs);if(!exportRota&&exportServerState.rota)exportRota={starts_on:exportServerState.rota.starts_on,ends_on:exportServerState.rota.ends_on};},
       pick:day=>{pickedDay=day;},open:(day,v,draftId)=>{planDay=day;switchView(v);plannerViewId='';plannerPreset='';if(draftId&&draftId!==workspaceId&&drafts.some(d=>d.id===draftId)){workspaceId=draftId;draftNone=false;}void redraw();}})).attention;}
@@ -4409,15 +4431,15 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       forms:k=>k!=='supervisor'||surface!=='chip',
       supports:k=>(planner||!['open','rule','places'].includes(k))&&(k!=='tags'||!!personTagChoices().length)},
     // Your own published duties (staff, or My duties without a draft): chips keep their time · place label (planner_week S-12).
-    personal:!draftData&&(mineOnly||!planner&&!staffBrowsing),
+    personal:!draftData&&scope.ownOnly,
     // List hides its table toolbar: a hidden column comes back here, through the table's own Shown properties.
     columns:schedView==='list'&&listParts.view?.build?{build:(b,changed)=>listParts.view!.build!(b,changed,close)}:undefined,
     label:{value:labelNow,set:l=>{viewNames=l;void redraw();},preview:l=>sample?displayName(sample,l):'',part:(p,l)=>sample?labelPart(sample,p,l.honorific,labelFacts(sample)):''},
-    layers:{hint:()=>['Published',w?w.name:'',peopleView.leave&&planner&&schedView==='people'?'leave':'',peopleView.rotations&&planner&&schedView==='people'?'rotations':'',mine.mine?'my duties':staffBrowsing?'everyone':''].filter(Boolean).join(', '),build:panel=>{
+    layers:{hint:()=>['Published',w?w.name:'',peopleView.leave&&planner&&schedView==='people'?'leave':'',peopleView.rotations&&planner&&schedView==='people'?'rotations':'',mine.mine?'my duties':scope.showingEveryone?'everyone':''].filter(Boolean).join(', '),build:panel=>{
       // Published always; one draft to edit, optionally a second side by side or the published days under it.
-      panel.append(el('div',{class:'sd-layer'},el('span',{class:'sd-dot key','aria-hidden':'true'}),el('span',{class:'issue-text'},el('strong',{},'Published'),el('small',{},planner?'Always shown, read-only':staffBrowsing?'Everyone’s published duties':'Your published duties')),icon('lock')));
-      if(canBrowsePublishedDuties())panel.append(...segment('Published duties',[['mine','My duties'],['all','Everyone']],staffBrowsing?'all':'mine',
-        choice=>showStaffDuties(choice==='all')));
+      panel.append(el('div',{class:'sd-layer'},el('span',{class:'sd-dot key','aria-hidden':'true'}),el('span',{class:'issue-text'},el('strong',{},'Published'),el('small',{},planner?'Always shown, read-only':scope.ownOnly?'Your published duties':'Everyone’s published duties')),icon('lock')));
+      if(scope.canTogglePublishedScope)panel.append(...segment('Published duties',[['mine','My duties'],['all','Everyone']],scope.showingEveryone?'all':'mine',
+        choice=>showPublishedScope(choice==='all')));
       if(planner){
         const name='layer-draft-'+renderSerial;
         for(const r of [...drafts,null]){const input=el('input',{type:'radio',name,checked:r?r.id===w?.id:!w}) as HTMLInputElement;input.addEventListener('change',()=>chooseDraft(r?.id||''));
@@ -4498,9 +4520,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const noDraft=footerIsPublished(w);
   const shownPublished=noDraft&&planner&&layer?.shifts.length&&schedView!=='year'?layered(null,layer,layerMode,period,zoneNow):null;
   const absent=layer?absentOnDuty(layer,{shifts:live}):[];
-  const publishedHealth=shownPublished&&layer?.summary?healthPills(shownPublished,true,layer.summary,absent):noDraft&&absent.length?absencePill(absent,live,layer?.people):null;
-  target.append(footerStatus(rotaHealth||publishedHealth,attention>0?el('span',{class:'health-pill warn'},icon('alert'),el('span',{class:'num'},String(attention)),el('span',{class:'label'},` day${attention>1?'s':''} need${attention>1?'':'s'} attention`)):'',
-    el('span',{class:'muted footer-total'},schedView==='year'||failed&&!draftData?'':(permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)?plural(live.length,'session'):plural(live.length,'duty','duties'))+' in view'),
+  const publishedHealth=shownPublished&&layer?.summary?healthPills(shownPublished,true,layer.summary,absent)
+    :noDraft&&absent.length&&(!scope.hidePlanningBadges||scope.ownOnly)?absencePill(absent,live,layer?.people,scope.ownOnly):null;
+  target.append(footerStatus(rotaHealth||publishedHealth,!scope.hidePlanningBadges&&attention>0?el('span',{class:'health-pill warn'},icon('alert'),el('span',{class:'num'},String(attention)),el('span',{class:'label'},` day${attention>1?'s':''} need${attention>1?'':'s'} attention`)):'',
+    el('span',{class:'muted footer-total'},schedView==='year'||failed&&!draftData?'':(scope.footerUnit==='duty'?plural(live.length,'duty','duties'):plural(live.length,'session'))+' in view'),
     dayChanges?el('span',{class:'muted footer-total'},plural(dayChanges,'change')+' from published'):''));
   // Refresh an already-open session details dock in place when a live update or live coverage read redraws the Schedule.
   // Never replace an unsaved form, a coordinator's published-change sub-step, or a panel under an open dialog or popover.
@@ -4721,14 +4744,14 @@ function loadLiveCoverage(layer:ScheduleLayer){
  *  month when pages break so) and copied; closing the dialog puts the Schedule back as it was. */
 function exportView(){
   if(!scheduleExport)return;
-  const before={definition:plannerDefinition(),id:plannerViewId,day:planDay,days:viewDays.days,draft:{workspaceId,draftNone,compareId,sourcePublication},
+  const before={definition:plannerDefinition(),id:plannerViewId,day:planDay,days:viewDays.days,draft:{workspaceId,draftNone,compareId,sourcePublication,staffAllDuties},
     people:{group:peopleView.group,collapsed:[...peopleView.collapsed],find:peopleView.find}},ws=me!.organisation.week_start;
   // `open` ends when the dialog closes: a draw still running then stops changing the Schedule it put back.
   let moved=false,open=true;
   // One draw at a time: draws share the Schedule's state and its redraw, so a newer draw waits for the one drawing, which
   // stops before its next page (else its next redraw replaces the newer draw's, which then copies no view).
   let drawing:Promise<unknown>=Promise.resolve(),turn=0;
-  const back=()=>{applyPlannerView(before.definition.planner,before.definition.conditions);plannerViewId=before.id;planDay=before.day;viewDays.days=before.days;exportSpan=null;({workspaceId,draftNone,compareId,sourcePublication}=before.draft);
+  const back=()=>{applyPlannerView(before.definition.planner,before.definition.conditions);plannerViewId=before.id;planDay=before.day;viewDays.days=before.days;exportSpan=null;({workspaceId,draftNone,compareId,sourcePublication,staffAllDuties}=before.draft);
     peopleView.group=before.people.group;peopleView.find=before.people.find;peopleView.collapsed.clear();for(const g of before.people.collapsed)peopleView.collapsed.add(g);};
   // The List's own columns (shown, order, wrap, widths) as they are: Adjust › Columns changes them for this export alone.
   const list=holdTableState('planner-list');
@@ -4772,7 +4795,7 @@ function exportView(){
     const inSource=rota?exportVisibleSessions.filter(s=>{const pubId=(s as {publication_id?:string}).publication_id;return rota.draft?!s.context:!s.context&&(!pubId||pubId===rota.source.id);}):[];
     const myInSource=myPersonId?inSource.filter(s=>(s.participants||[]).some(p=>p.person_id===myPersonId)):[];
     const picked=teamRead?pickedPeople(schedSearch,schedFilters,schedConditions):[];
-    const filteredPersonId=teamRead?(picked.length===1?picked[0]:mineOnly&&myPersonId?myPersonId:null):null;
+    const filteredPersonId=teamRead?(picked.length===1?picked[0]:(scheduleScope().ownOnly||mineOnly)&&myPersonId?myPersonId:null):null;
     const filteredPerson=filteredPersonId?(find('people',filteredPersonId)||lastScheduleLayer?.people?.[filteredPersonId]):null;
     return {
       rota,unavailableReason:exportServerState.unavailableReason,teamRead,myPersonId,
@@ -4831,7 +4854,7 @@ function exportView(){
       if(groups){
         // Group images always rebuild their allowed member and duty fields from People by days.
         setLayoutRange('people',rangeNow());gridRows='person';gridColumns='day';gridCells='cards';viewNames=groupExportLabel(labelNow());
-        schedFilters={};schedConditions=null;searchText='';schedSearch=undefined;mineOnly=false;workspaceId='';draftNone=true;compareId='';sourcePublication='';
+        schedFilters={};schedConditions=null;searchText='';schedSearch=undefined;mineOnly=false;staffAllDuties=true;workspaceId='';draftNone=true;compareId='';sourcePublication='';
         if(peopleView.group==='team')peopleView.group='rank';peopleView.collapsed.clear();peopleView.find='';peopleView.leave=false;peopleView.rotations=false;weekView.onlyOpen=false;weekView.onlyIssues=false;}
       // CSV is data: a view without a table (Calendar, Day, Timeline, Year) is drawn as the List of the same days and filters;
       // People is its own grid (a line per person, the days, its totals: schedule_export.ts csvOf).
@@ -5762,6 +5785,7 @@ function drawCauseFocus(main:HTMLElement){
 function clearShortFocus(){
   routeShifts=[];routeTime='';shortFocusScrolled=false;
   schedFilters={};schedConditions=null;
+  if(phoneLite('schedule')&&may('schedule.read_team')&&me?.person_id)staffAllDuties=true;
   for(const k of ['shifts','service','location','type','time'])routeQuery.delete(k);
   writeRoute();void redraw();
 }
@@ -6121,10 +6145,10 @@ function absenceIssue(a:PublishedOperationalWarning,s:Row|undefined,close:()=>vo
     actions:[s?button('Details',()=>{close();readOnlySession(s);},'ghost small'):null,amend]};
 }
 /** The same warning for team readers and staff; names come only from the authorized window. */
-function absencePill(absent:PublishedOperationalWarning[],shifts:Row[],people?:ScheduleLayer['people']){
+function absencePill(absent:PublishedOperationalWarning[],shifts:Row[],people?:ScheduleLayer['people'],ownOnly=false){
   const byId=new Map(shifts.map(s=>[s.id,s]));
   // SW3-C-01: a staff reader's own duty is information (cover is the coordinator's to arrange, D13), not an error to fix.
-  const own=!permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
+  const own=ownOnly||!permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
   return healthPill(null,own?'info':'err',own?'leave':'alert',`${absent.length} unavailable on duty`,publishedAbsenceLabel(absent.length,own),
     close=>absent.map(a=>absenceIssue(a,byId.get(a.shift_id),close,people?.[a.person_id]?.display_name)));
 }

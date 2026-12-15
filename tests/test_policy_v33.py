@@ -125,6 +125,7 @@ class V33Tests(unittest.TestCase):
             ('ci.yml', 'checks', 'restore', 'public-ci-'), ('ci.yml', 'checks', 'save', 'public-ci-'),
             ('ci.yml', 'checks', 'restore', 'ci-core-bundle-v1-'), ('ci.yml', 'checks', 'save', 'ci-core-bundle-v1-'),
             ('ci-tests.yml', 'tests', 'restore', 'ci-core-bundle-v1-'),
+            *(('ci.yml', job, 'restore', 'ci-core-bundle-v1-') for job in ('fast-static', 'static')),
             ('ci.yml', 'fast-static', 'restore', 'tsbuildinfo-v1-'), ('ci.yml', 'fast-static', 'save', 'tsbuildinfo-v1-'),
         })
         self.assertFalse(any(family == 'ci-chromium-v1-' for _, _, _, family in caches))
@@ -163,6 +164,11 @@ class V33Tests(unittest.TestCase):
                 'key': 'ci-core-bundle-v1-${{ runner.os }}-${{ runner.arch }}-' + lock_hash
                        + "-${{ hashFiles('.trusted-controls/requirements/policy.lock') }}",
             })
+        for job, root in (('fast-static', 'candidate'), ('static', '.trusted-controls')):
+            restore = caches['ci.yml', job, 'restore', 'ci-core-bundle-v1-']
+            self.assertEqual(restore['uses'], core_restore['uses'])
+            self.assertEqual(restore['with'], {k: v.replace('.trusted-controls', root)
+                                               for k, v in core_restore['with'].items()})
         self.assertEqual(core_save['if'], protected_save + " && steps.select.outputs.measurement != 'true'"
                          " && steps.core-bundle-cache.outputs.cache-hit != 'true'")
         ts_restore = caches['ci.yml', 'fast-static', 'restore', 'tsbuildinfo-v1-']

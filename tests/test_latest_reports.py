@@ -425,7 +425,7 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     assert verdict["if"] == run_verdict
     assert steps.index(plan_artifact) < steps.index(seal) < steps.index(download) < steps.index(verify) < steps.index(verdict)
     verdict_run = verdict["run"]
-    assert verdict_run.index("python3 -I .trusted-verdict/.github/scripts/latest_reports.py") < verdict_run.index("trusted_verdict.py")
+    assert verdict_run.index("/opt/ci/venv/bin/python -I .trusted-verdict/.github/scripts/latest_reports.py") < verdict_run.index("trusted_verdict.py")
     assert verdict_run.index("--plan .candidate-evidence/plan/shard-plan.json") < verdict_run.index("trusted_verdict.py")
 
 
@@ -533,6 +533,9 @@ def github_api_env(monkeypatch):
 def download_steps(tmp_path, monkeypatch, github_api_env):
     steps = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]["ci-gate"]["steps"]
     verify = next(step["run"] for step in steps if "EXPECTED_NAMES" in step.get("env", {}))
+    command, *body, end = verify.splitlines()
+    assert command == "/usr/bin/python3 -I - <<'PY'" and end == "PY"
+    verify = "\n".join(body)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(ci_artifacts, "monotonic", lambda: 0)
     archives = Mock()

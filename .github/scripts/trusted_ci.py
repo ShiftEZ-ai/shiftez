@@ -708,6 +708,9 @@ def plan(base, measurement, *, pr_unit_only=False):
             shards = duration_shards(selected, seconds, count, pr_defaults[suite + "_shards"])
         else:
             shards = hosted.balance(selected, seconds, count)
+            if suite == "browser":
+                # Give the longest shards the first slots in the bounded matrix.
+                shards.sort(key=lambda shard: shard["expected_seconds"], reverse=True)
         result["suites"][suite] = {"shards": shards,
                                   "median_files": sorted(set(selected) - seconds.keys())}
     return result

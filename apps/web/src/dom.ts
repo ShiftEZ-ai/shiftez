@@ -634,10 +634,12 @@ export function needCount(content:number|Child,tone:BadgeTone='neutral',o:{cls?:
     typeof content==='number'?(content>999?'999+':String(content)):content);
 }
 /** One status palette (SSOT) for every badge, pill and dot that shows a record's state:
- *  waiting for someone gold · done or in force green · a problem red · running blue · a draft teal · ended grey. */
+ *  waiting for approval or running blue (info; waiting badges carry a clock icon) · needs attention or resubmitting gold (warn) ·
+ *  done or in force green · a problem red · a draft teal · ended grey. */
 export type Tone='ok'|'warn'|'err'|'info'|'draft'|'neutral';
 const STATUS_TONES:Record<string,Tone>={
-  submitted:'warn',proposed:'warn',pending:'warn',waiting:'warn',reply:'warn',queued:'warn',reviewing:'warn',offered:'warn',counteroffered:'warn',accepted:'warn',invited:'warn',attention:'warn',partly_applied:'warn',
+  submitted:'info',proposed:'info',pending:'info',waiting:'info',reviewing:'info',
+  reply:'warn',queued:'warn',offered:'warn',counteroffered:'warn',accepted:'warn',invited:'warn',attention:'warn',partly_applied:'warn',
   // A rota whose review is out of date (the server's stale_inputs): waiting for its coordinator to resubmit.
   outdated:'warn',preview:'info',
   approved:'ok',published:'ok',active:'ok',succeeded:'ok',applied:'ok',covered:'ok',current:'ok',met:'ok',
@@ -646,6 +648,7 @@ const STATUS_TONES:Record<string,Tone>={
   // Feedback reports (feedback.ts): new waits for triage; being worked on is running; fixed is done.
   new:'warn',triaged:'info',in_progress:'info',fixed:'ok',wont_fix:'neutral',duplicate:'neutral',
   superseded:'neutral',cancelled:'neutral',retired:'neutral',withdrawn:'neutral',expired:'neutral',inactive:'neutral',archived:'neutral',undone:'neutral'};
+const STATUS_ICONS:Record<string,IconName>={submitted:'clock',proposed:'clock',pending:'clock',waiting:'clock',reviewing:'clock'};
 export const statusTone=(state:string):Tone=>STATUS_TONES[state]||'neutral';
 /** One wording (SSOT) for a record waiting on someone else's decision: a submitted request or rota, a proposed rule or
  *  exception and a swap in review all read "Waiting for approval". Other states keep their own word. */
@@ -657,8 +660,8 @@ export const rotaOutdated=(w:Record<string,unknown>,detail?:{review_progress?:{s
   ['submitted','approved'].includes(String(w.status))&&(detail?.review_progress?!!detail.review_progress.stale_inputs:!!w.outdated);
 /** Labelled facts (a definition list): "Rules · 27 → 9". */
 export const ruleFacts=(facts:[string,Child][])=>el('dl',{class:'rule-facts'},...facts.map(([label,value])=>el('div',{},el('dt',{},label),el('dd',{},value))));
-/** A badge for a record's state, coloured from the one status palette; `label` overrides the wording. */
-export const statusBadge=(state:string,label=statusLabel(state))=>badge(label,statusTone(state));
+/** A badge for a record's state, coloured from the one status palette; waiting-for-approval states carry a clock icon. `label` overrides the wording. */
+export const statusBadge=(state:string,label=statusLabel(state))=>badge(label,statusTone(state),'',STATUS_ICONS[state]?{icon:STATUS_ICONS[state]}:{});
 /** Facts in words on one line ("Independent approval · 0 of 1 approvals · due Thu 5 Nov"): each fact is its own item and
  *  the separator is drawn by CSS before it, clipped at the start of a line, so a wrap never leaves a dangling "·". */
 export const factLine=(facts:Child[],cls='')=>el('span',{class:['fact-line',cls].filter(Boolean).join(' ')},

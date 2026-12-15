@@ -502,6 +502,115 @@ def test_phone_topbar_page_actions_cascade_prevents_overlap_at_large_text():
     assert narrow_icon_actions.get('margin-left') == 'auto', narrow_icon_actions
 
 
+def _extract_at_blocks(css: str, header_re: str) -> str:
+    no_comments = re.sub(r'/\*.*?\*/', '', css, flags=re.S)
+    blocks = []
+    for match in re.finditer(header_re + r'\s*\{', no_comments):
+        depth, pos = 1, match.end()
+        while pos < len(no_comments) and depth > 0:
+            depth += {'{': 1, '}': -1}.get(no_comments[pos], 0)
+            pos += 1
+        blocks.append(no_comments[match.end():pos - 1])
+    return '\n'.join(blocks)
+
+
+def test_narrow_planner_main_keeps_focus_ring_padding_and_non_grid_resets_it():
+    """Inner-scroller Schedule views at <=1100px stay in overflow:auto .planner-main, so focus-ring padding
+    (--pad-top:4px; padding:var(--space-1)) and sticky legend bottom:-4px must apply unconditionally (not gated to
+    min-width:1101px), while window-scrolling views at <=1100px reset overflow:visible and zero padding."""
+    raw = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    no_comments = re.sub(r'/\*.*?\*/', '', raw, flags=re.S)
+    rules = _parse_css_rules(raw)
+
+    base_main = {}
+    base_legend = {}
+    for media, sel, decls in rules:
+        if media is None and sel == '.page-planner .planner-main':
+            base_main.update(decls)
+        if media is None and sel == '.page-planner .planner-main .view-legend':
+            base_legend.update(decls)
+    assert base_main.get('--pad-top') == '4px', base_main
+    assert base_main.get('padding') == 'var(--space-1)', base_main
+    assert base_main.get('overflow') == 'auto', base_main
+    assert base_legend.get('bottom') == '-4px', base_legend
+
+    # Focus-ring padding must not be hidden behind @media(min-width:1101px).
+    gated_1101 = [
+        (sel, decls) for media, sel, decls in rules
+        if media and 'min-width:1101px' in media.replace(' ', '')
+        and sel in ('.page-planner .planner-main', '.page-planner .planner-main .view-legend')
+    ]
+    assert not gated_1101, gated_1101
+
+    # Non-inner-scroller Schedule views at <=1100px reset padding and overflow:visible for window scrolling.
+    narrow_1100 = _extract_at_blocks(no_comments, r'@media\s*\(\s*max-width\s*:\s*1100px\s*\)')
+    assert re.search(
+        r'\.page-planner:not\(:has\([^{}]*\.wk-scroller[^{}]*\)\)\s+\.planner-main\{'
+        r'[^{}]*overflow:visible;[^{}]*--pad-top:0px;[^{}]*padding:0;',
+        narrow_1100,
+    ), narrow_1100
+
+
+def test_home_person_link_focus_rings_never_clip_in_truncate_or_recent_changes():
+    """Inline person-link buttons inside clipping .truncate / .ov-change-text draw inside focus rings on desktop,
+    standalone truncated person links keep single-line ellipsis without a clipping wrapper, and wrapped phone
+    Home rows (<=600px / <=720px) restore overflow:visible and outer 2px focus rings."""
+    raw = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    no_comments = re.sub(r'/\*.*?\*/', '', raw, flags=re.S)
+    rules = _parse_css_rules(raw)
+
+    inside_ring_match = re.search(
+        r':is\(([^{}]*\.truncate \.link-button[^{}]*\.ov-change-text \.link-button[^{}]*)\):focus-visible\{outline-offset:-2px\}',
+        no_comments,
+    )
+    assert inside_ring_match, 'missing inside focus-ring rule for .truncate .link-button and .ov-change-text .link-button'
+
+    standalone = [
+        decls for media, sel, decls in rules
+        if media is None and sel == '.link-button.person-link.truncate'
+    ]
+    assert standalone and standalone[-1].get('white-space') == 'nowrap', standalone
+
+    desktop_need_link = [
+        decls for media, sel, decls in rules
+        if media is None and sel == '.home-need-text small.truncate .link-button.person-link:not(.pchip)'
+    ]
+    assert desktop_need_link and desktop_need_link[-1].get('overflow') == 'hidden', desktop_need_link
+    assert desktop_need_link[-1].get('text-overflow') == 'ellipsis', desktop_need_link
+
+    narrow_home = _extract_at_blocks(no_comments, r'@container\s+work\s*\(\s*max-width\s*:\s*600px\s*\)')
+    assert re.search(
+        r'\.home-need-text small\.truncate,\.home-need-items small\.truncate\{'
+        r'[^{}]*white-space:normal;[^{}]*overflow:visible;[^{}]*text-overflow:clip',
+        narrow_home,
+    ), narrow_home
+    assert re.search(
+        r'\.home-need-text small\.truncate \.link-button\.person-link:not\(\.pchip\),'
+        r'\.home-need-items small\.truncate \.link-button\.person-link:not\(\.pchip\)\{'
+        r'[^{}]*overflow:visible;[^{}]*text-overflow:clip',
+        narrow_home,
+    ), narrow_home
+    assert re.search(
+        r'\.home-need-text small\.truncate \.link-button:focus-visible,'
+        r'\.home-need-items small\.truncate \.link-button:focus-visible\{outline-offset:2px\}',
+        narrow_home,
+    ), narrow_home
+
+    phone_recent = {}
+    phone_recent_focus = {}
+    for media, sel, decls in rules:
+        norm = media.replace(' ', '') if media else ''
+        if norm == '@media(max-width:720px)':
+            if sel == '.ov-change-text':
+                phone_recent.update(decls)
+            if sel == '.ov-change-text .link-button:focus-visible':
+                phone_recent_focus.update(decls)
+    assert phone_recent.get('white-space') == 'normal', phone_recent
+    assert phone_recent.get('overflow') == 'visible', phone_recent
+    assert phone_recent.get('text-overflow') == 'clip', phone_recent
+    assert phone_recent_focus.get('outline-offset') == '2px', phone_recent_focus
+
+
 def test_web_sources_never_use_aria_description():
     """DESIGN.md forbids aria-description (ARIA 1.3 draft, weak screen-reader support, skipped by translation): use
     visible words, visually hidden text, or aria-describedby pointing to a visually hidden element instead."""

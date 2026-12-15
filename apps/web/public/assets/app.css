@@ -174,7 +174,7 @@ button:disabled,button.is-disabled,button[aria-disabled=true],:is(select,input)[
 .popover[tabindex="-1"]:focus{outline:none}  /* a panel holding the focus only so Escape returns it (dom.ts popover) */
 /* Controls that fill a strip which clips or scrolls (tabs/panels, section lists, the sidebar, table headers, calendar days and row heads, the
    footer): the ring is drawn inside, so the strip never cuts it (tests/test_browser_overflow.py measures every ring). */
-:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome):focus-visible{outline-offset:-2px}
+:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome,.truncate .link-button,.ov-change-text .link-button):focus-visible{outline-offset:-2px}
 /* The one control look (.field's) for every field, also those built outside field() (search boxes, inline editors,
    steppers): zero specificity, so a component's own class still sets its size; nothing is left in the browser's look. */
 :where(input:not([type=checkbox],[type=radio],[type=range],[type=file],[type=color],[type=hidden],[type=submit],[type=button],[type=reset]),select,textarea){padding:calc(var(--space-1-5) - var(--space-px)) var(--space-2-5);border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface);color:var(--ink)}
@@ -1519,6 +1519,8 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 /* A person name that links to their profile wraps like the text it stands in (long unbroken names included). A person
    pill dressed on the link (.pchip.person-link, D78) keeps the pill's own size and one line. */
 .link-button.person-link:not(.pchip){max-width:100%;overflow-wrap:break-word;white-space:inherit;font-size:inherit}  /* SW-13: wraps at spaces; a column is never narrower than its longest word */
+.link-button.person-link.truncate{white-space:nowrap}
+.home-need-text small.truncate .link-button.person-link:not(.pchip),.home-need-items small.truncate .link-button.person-link:not(.pchip){overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}
 .link-button:hover{color:var(--accent-hover);text-decoration:underline}
 .link-button.small{font-size:var(--text-xs)}
 .link-button:has(>svg){display:inline-flex;align-items:center;gap:var(--space-1)}.link-button>svg{width:14px;height:14px}
@@ -1990,8 +1992,8 @@ button.code-chip.code-open:hover{border-color:var(--accent)}
    anchoring follows that growth; the fit's clipped labels (position/width changes) suppress the way back, so the window
    kept the extra 36px. The redraw keeps the page where it was: no anchoring on the Schedule. */
 html:has(#main.page-planner){overflow-anchor:none}
-.page-planner .planner-main{display:flex;flex-direction:column;min-height:0;overflow:auto}
-@media(min-width:1101px){.page-planner .planner-main{--pad-top:4px;padding:var(--space-1)}.page-planner .planner-main .view-legend{bottom:-4px}}  /* room for the toolbar's focus rings */
+.page-planner .planner-main{display:flex;flex-direction:column;min-height:0;overflow:auto;--pad-top:4px;padding:var(--space-1)}  /* room for the toolbar's focus rings */
+.page-planner .planner-main .view-legend{bottom:-4px}
 /* The Schedule's sticky blocks share one offset chain: --sticky-top is where its toolbar sticks (the scrollport's edge, or
    under the top bar once the page scrolls); the day heads stack under the toolbar (dom.ts trackStatusFooter measures both). */
 .page-planner .planner-main{--sticky-top:calc(-1 * var(--pad-top,0px))}
@@ -2033,7 +2035,7 @@ html:has(#main.page-planner){overflow-anchor:none}
   .page.page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))){height:auto;overflow:visible;display:block}
   .page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)))>div,
   .page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)))>div>div{display:block}
-  .page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))) .planner-main{overflow:visible;--sticky-top:var(--topbar-height,var(--top-h))}
+  .page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))) .planner-main{overflow:visible;--pad-top:0px;padding:0;--sticky-top:var(--topbar-height,var(--top-h))}
 }
 @media(min-width:721px) and (max-width:1100px){
   .page-planner:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)) :is(.wk-panel,.rk-panel,.auto-panel){flex:0 1 auto;min-height:0;max-height:50%}
@@ -2255,7 +2257,7 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
 .ov-changes li:last-child{border-bottom:0}
 .ov-changes .role-chip{justify-self:start}
 .ov-change-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-@media(max-width:720px){.ov-changes{grid-template-columns:minmax(0,1fr) auto}.ov-changes li{row-gap:var(--space-1)}.ov-change-text{grid-column:1/-1;grid-row:2;white-space:normal}}  /* phone: the sentence gets its own full-width line */
+@media(max-width:720px){.ov-changes{grid-template-columns:minmax(0,1fr) auto}.ov-changes li{row-gap:var(--space-1)}.ov-change-text{grid-column:1/-1;grid-row:2;white-space:normal;overflow:visible;text-overflow:clip}.ov-change-text .link-button:focus-visible{outline-offset:2px}}  /* phone: the sentence gets its own full-width line */
 .toolbar .field:has(>select),.toolbar .field:has(>.date-box){flex:0 0 auto;min-width:0}.toolbar .field>select{width:auto;min-width:130px}
 .toolbar .field:has(>select),.toolbar .field:has(>.date-box){max-width:100%}
 .hbar-cell{display:flex;align-items:center;gap:var(--space-2-5);justify-content:flex-end}
@@ -3968,7 +3970,9 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 @container work (max-width:1000px){.home-grid{grid-template-columns:minmax(0,1fr)}}
 @container work (max-width:600px){
   .home-months{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .home-need-text small.truncate,.home-need-items small.truncate{white-space:normal} /* phones have no hover title: a need's context wraps instead of being cut */
+  .home-need-text small.truncate,.home-need-items small.truncate{white-space:normal;overflow:visible;text-overflow:clip} /* phones have no hover title: a need's context wraps instead of being cut */
+  .home-need-text small.truncate .link-button.person-link:not(.pchip),.home-need-items small.truncate .link-button.person-link:not(.pchip){overflow:visible;text-overflow:clip;vertical-align:baseline}
+  .home-need-text small.truncate .link-button:focus-visible,.home-need-items small.truncate .link-button:focus-visible{outline-offset:2px}
   .home-needs-list li{flex-wrap:wrap}
   .home-needs-list li>.button{margin-left:calc(var(--space-9) + var(--space-0-5))}
   .home-hero h2{font-size:calc((var(--text-xl) + var(--text-2xl)) / 2)}

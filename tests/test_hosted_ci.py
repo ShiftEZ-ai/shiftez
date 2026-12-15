@@ -297,7 +297,7 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
         assert json.loads(affected) == sorted(expected)
 
     inventory = b"".join(f"100644 blob {tree}\t{path}\0".encode() for path in files)
-    counts = {"unit": 34, "browser": 42}
+    counts = {"unit": 31, "browser": 42}
 
     def verify(candidate_plan):
         return trusted_verdict.assert_inventory(candidate_plan, inventory, counts, changed,
@@ -519,7 +519,7 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
     assert (selected["browser_sweep"], selected["candidate_sha"]) == ("false", base)
 
     inventory = b"".join(f"100644 blob {tree}\t{path}\0".encode() for path in files)
-    counts = {"unit": 34, "browser": 42}
+    counts = {"unit": 31, "browser": 42}
 
     def verify(candidate_plan, **options):
         return trusted_verdict.assert_inventory(candidate_plan, inventory, counts, **({"sweep": True} | options))
@@ -737,9 +737,9 @@ def test_pr_unit_wave_matches_the_unit_matrix_limit(monkeypatch):
     assert PR_UNIT_WAVE == load_ci_settings()["unit_wave"]
     unit = job_pool.load(job_pool.WORKFLOWS / "ci.yml")["jobs"]["unit"]["strategy"]["max-parallel"]
     assert job_pool.parallel_limit(unit, "pull_request", default_branch=True) == PR_UNIT_WAVE
-    assert job_pool.parallel_limit(unit, "pull_request", default_branch=False) == 34
+    assert job_pool.parallel_limit(unit, "pull_request", default_branch=False) == 31
     for event in ("push", "schedule", "workflow_dispatch"):
-        assert job_pool.parallel_limit(unit, event) == 34
+        assert job_pool.parallel_limit(unit, event) == 31
 
 
 def test_golden_scenario_buckets_cover_real_collection_without_splitting_scenarios(monkeypatch, tmp_path):
@@ -2026,7 +2026,7 @@ def test_bucket_runner_and_verdict_require_exact_execution_of_each_partition(tmp
     (False, (2, 2)),
     (None, (2, 2)),
     ("true", (2, 2)),
-    (True, (34, 42)),
+    (True, (31, 42)),
 ])
 def test_smoke_requires_private_visibility_and_two_shards(private, counts):
     hosted_ci.require_smoke(True, 2, 2)

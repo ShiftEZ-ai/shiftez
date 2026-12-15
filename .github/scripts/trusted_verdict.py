@@ -519,6 +519,8 @@ def main():
                 recovered.update(node for node in evidence.reruns
                                  if any(run.get(node) in {"failed", "error"} for run in runs))
             if recovered and (release or allowed_skips & recovered):
+                count = f" ({len(recovered)} total)" if len(recovered) > 10 else ""
+                print("Recovered nodes: " + ", ".join(sorted(recovered)[:10]) + count)
                 raise ValueError("Release/known-skip execution contains a failure or error")
             compared, skipped = known_skips.comparison_runs(
                 runs, allowed_skips, release=release, allowed_errors=error_nodes, quarantined=quarantine)

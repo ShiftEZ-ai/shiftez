@@ -953,8 +953,13 @@ def test_unit_shards_use_the_measured_timeout():
     jobs = json.loads((ROOT / ".github/ci-timings.json").read_bytes())["jobs"]
     events = jobs["unit"]["events"]
     full, pr, browser = shard_timeout_minutes()
+    settings = json.loads((ROOT / "ci/bootstrap-settings.json").read_bytes())
     ceilings = {}
     for event, limit in (("schedule", full), ("workflow_dispatch", full), ("pull_request", pr)):
+        if event != "pull_request":
+            sampled = events[event].get("sampled_unit_shards", settings["unit_shards"])
+            assert sampled >= settings["unit_shards"], event
+            assert events[event]["shard_jobs"] == events[event]["runs"] * sampled, event
         maxima = sorted(events[event]["run_max_seconds"].values())
         assert maxima, event
         assert maxima[-1] < limit * 60, event
@@ -963,7 +968,7 @@ def test_unit_shards_use_the_measured_timeout():
     # Keep existing tighter Unit caps (20m full, 15m PR); measurements can only lower bounds here.
     assert pr == min(15, ceilings["pull_request"])
     assert full == min(20, max(ceilings["schedule"], ceilings["workflow_dispatch"]))
-    browser_shards = json.loads((ROOT / "ci/bootstrap-settings.json").read_bytes())["browser_shards"]
+    browser_shards = settings["browser_shards"]
     browser_events = jobs["browser"]["events"]
     for event_name, event in browser_events.items():
         sampled = event.get("sampled_browser_shards", browser_shards)

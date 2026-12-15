@@ -7,7 +7,12 @@ import {request,instant} from './api.js';
 import {shiftForm,type Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {StaffingSuggestionsInput} from './generated.js';
+import {mandatoryFindingsRemain} from './findings.js';
 import {normalSearch,sameSearch,type SearchOptions} from './search.js';
+
+/** Heading for a staffing option's findings section, using `plural()` for both counts. */
+export const candidateFindingsHeading=(personBlockers:number,mandatoryRemaining:number)=>
+  `${plural(personBlockers,'person-specific blocker')} · ${mandatoryFindingsRemain(mandatoryRemaining)} with this person`;
 
 /** Named options checked per request: few at a time (each is a full validation). */
 const PAGE=10;
@@ -43,9 +48,9 @@ export function staffingDialog(ctx:Context,data:WorkspaceData,shift:Row){
     const row=(result:Row,candidate:Row,ok:boolean)=>{
       const mine=candidate.findings.filter((f:Row)=>f.person_id===candidate.person_id),reasons=mine.length?mine:candidate.findings.slice(0,3);
       // The findings in full, under a heading that says what they are (not folded away).
-      const details=el('section',{class:'candidate-details'},el('h4',{},`${candidate.person_blockers} person-specific blockers · ${candidate.mandatory_findings_remaining} mandatory findings remain with this person`),
+      const details=el('section',{class:'candidate-details'},el('h4',{},candidateFindingsHeading(candidate.person_blockers,candidate.mandatory_findings_remaining)),
         candidate.findings.length?table(['Severity','Finding'],candidate.findings.map((f:Row)=>[f.severity,f.message])):'');
-      if(candidate.findings_partial)details.append(note(`${candidate.findings_total} relevant findings; showing the first 100. Inspect the full draft validation before any decision.`,'warning'));
+      if(candidate.findings_partial)details.append(note(`${plural(candidate.findings_total,'relevant finding')}; showing the first 100. Inspect the full draft validation before any decision.`,'warning'));
       return el('section',{class:'nested-card candidate '+(ok?'ok':'blocked')},
         el('div',{class:'candidate-head'},avatar(String(candidate.display_name)),el('h3',{},candidate.display_name),review(result,candidate)),
         el('ul',{class:'reason-chips'},...(ok?[el('li',{class:'ok'},'No person-specific issues')]:reasons.slice(0,4).map((f:Row)=>el('li',{class:f.severity==='error'?'err':'warn'},f.message)))),details);

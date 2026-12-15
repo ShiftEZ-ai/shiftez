@@ -9,7 +9,18 @@ import uuid
 from fastapi.testclient import TestClient
 from sqlalchemy.engine import make_url
 
-from tests.conftest import Harness, postgres_database
+from tests.conftest import Harness, postgres_database, sqlite_harness
+
+
+def seed_sqlite_scenario(folder, database_template, setup):
+    """Build a template for cases that each need a fresh app and an isolated SQLite copy."""
+    fixture = sqlite_harness(folder, database_template)
+    harness = next(fixture)
+    try:
+        result = setup(harness)
+        return (folder / "test.db", harness.seed), result
+    finally:
+        next(fixture, None)
 
 
 def _backup_sqlite(source_path, destination_path):
@@ -362,11 +373,17 @@ def fast_shift(h, w, start="2026-10-04T08:00:00+02:00", end="2026-10-04T12:00:00
     return h.command("coordinator", "shift.create", payload, revision=w["revision"], hydrate_validation=False)
 
 
+def fast_lifecycle(h, w, action, role="coordinator", *, status=200):
+    return h.command(
+        role, f"workspace.{action}", {"reason": "Independent test review decision"},
+        w["id"], w["revision"], status=status, hydrate_validation=False,
+    )
+
+
 def fast_publish(h, w):
-    reason = {"reason": "Independent test review decision"}
-    w = h.command("coordinator", "workspace.submit", reason, w["id"], w["revision"], hydrate_validation=False)["workspace"]
-    w = h.command("approver", "workspace.approve", reason, w["id"], w["revision"], hydrate_validation=False)["workspace"]
-    return h.command("coordinator", "workspace.publish", reason, w["id"], w["revision"], hydrate_validation=False)
+    w = fast_lifecycle(h, w, "submit")["workspace"]
+    w = fast_lifecycle(h, w, "approve", "approver")["workspace"]
+    return fast_lifecycle(h, w, "publish")
 
 
 def restore_scenario(h, key, builder, *, clock_context=None):

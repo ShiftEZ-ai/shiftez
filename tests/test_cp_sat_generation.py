@@ -13,7 +13,7 @@ from packages.domain.score import schedule_score
 from packages.domain.solver_control import SolverControl
 from packages.domain.validation import evaluate, finding_observations
 from packages.contracts.schemas import MAX_WISH_POINTS
-from .test_autoschedule_budget_api import budget_h  # noqa: F401
+from tests.golden_cache import compiled_golden_harness
 
 
 @pytest.mark.parametrize('case', ['coefficient', 'aggregate', 'duplicate', 'domain', 'compound'])
@@ -547,12 +547,10 @@ def test_named_supervision_respects_scoped_supervisor_limits(h):
 
 
 @pytest.fixture
-def selected_supervision_case(budget_h, request):
-    from apps.worker.main import process_one
-    from scripts.golden_scenarios import compile_scenario, load_pack
+def selected_supervision_case(tmp_path_factory, database_template, request):
+    from scripts.golden_scenarios import load_pack
     from tests.test_staff_wishes import department_settings
 
-    h = budget_h
     spec = next(spec for spec in load_pack() if spec['id'] == 'A-SUPERVISION-SPREAD-01')
     variant = getattr(request, 'param', None)
     if variant in {'zero_gap', 'pairs_only'}:
@@ -572,14 +570,13 @@ def selected_supervision_case(budget_h, request):
             {'person_id': f'$t{i}', 'participation': 'trainee', 'supervisor_person_id': supervisor, **span}
             for i, supervisor in enumerate(supervisors)
         ]
-    compiled = compile_scenario(h.command, spec, read=h.get, committed=h.committed,
-                                work=lambda: process_one(h.app.state.engine, solver_workers=1))
-    me = h.get('admin', '/api/me')
-    h.command('admin', 'department.settings', {
-        **department_settings(h), 'generation_defaults': compiled['generation_options'],
-    }, me['department']['id'], me['organisation']['revision'])
-    workspace = h.refresh_draft_baseline(h.detail(compiled['workspace'])['workspace'])
-    return h, workspace, compiled['ids']
+    with compiled_golden_harness(tmp_path_factory, database_template, spec) as (h, compiled):
+        me = h.get('admin', '/api/me')
+        h.command('admin', 'department.settings', {
+            **department_settings(h), 'generation_defaults': compiled['generation_options'],
+        }, me['department']['id'], me['organisation']['revision'])
+        workspace = h.refresh_draft_baseline(h.detail(compiled['workspace'])['workspace'])
+        yield h, workspace, compiled['ids']
 
 
 def test_compiled_supervision_spread_checks_selected_pairs_and_capacity_variants(selected_supervision_case):

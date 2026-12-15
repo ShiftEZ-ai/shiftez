@@ -1,6 +1,8 @@
 """PERF-7: expensive checks run before the global writer; the writer re-verifies, then writes."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from copy import deepcopy
+from datetime import date, timedelta
 import re
 from threading import Event, local
 from types import SimpleNamespace
@@ -14,12 +16,44 @@ from apps.api.db import transaction
 from apps.api.serialization import job_result_metadata
 from apps.api.services import jobs, planning
 from packages.domain.validation import INTERNAL_CHECK_KEYS
+from tests.conftest import sqlite_harness
 from tests.test_published_changes import change, issued
+from tests.unit_seed import PgTemplatePool, fast_workspace, seed_sqlite_scenario
 
 
 @pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def harness(request):
     return request.getfixturevalue(request.param)
+
+
+@pytest.fixture(scope="module")
+def issued_sqlite_seed(tmp_path_factory, database_template):
+    return seed_sqlite_scenario(tmp_path_factory.mktemp("writer-publication"), database_template, issued)
+
+
+@pytest.fixture(scope="module")
+def issued_postgres_pool(postgres_worker_url, postgres_template):
+    url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, url, seed)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def issued_harness(request, tmp_path):
+    if request.param == 'h':
+        template, publication = request.getfixturevalue('issued_sqlite_seed')
+        fixture = sqlite_harness(tmp_path, template)
+        h = next(fixture)
+        try:
+            yield h, *deepcopy(publication)
+        finally:
+            next(fixture, None)
+    else:
+        with request.getfixturevalue('issued_postgres_pool').test_harness() as h:
+            yield h, *issued(h)
 
 
 @pytest.fixture
@@ -192,9 +226,8 @@ def test_writer_reacquires_inputs_after_preparation(harness, monkeypatch):
     assert not h.detail(workspace)['shifts'][0]['locked']
 
 
-def test_published_change_checks_run_before_the_writer_with_identical_results(harness, writer_evaluations):
-    h = harness
-    pub, shifts = issued(h)
+def test_published_change_checks_run_before_the_writer_with_identical_results(issued_harness, writer_evaluations):
+    h, pub, shifts = issued_harness
     writer_evaluations.clear()
     first = change(h, pub, shifts[0])
     second = change(h, pub, shifts[1])
@@ -286,9 +319,8 @@ def test_publish_preparation_does_not_block_an_unrelated_write(harness, monkeypa
 
 
 @pytest.mark.parametrize('unrelated', ['saved_view', 'other_department_inputs'])
-def test_change_submit_preparation_does_not_block_an_unrelated_write(harness, monkeypatch, unrelated):
-    h = harness
-    pub, shifts = issued(h)
+def test_change_submit_preparation_does_not_block_an_unrelated_write(issued_harness, monkeypatch, unrelated):
+    h, pub, shifts = issued_harness
     pending = change(h, pub, shifts[0])
     h.client('staff')
     entered = Event()
@@ -448,13 +480,19 @@ def test_legacy_job_result_update_recovers_manifest_with_bounded_input_reads(har
 
 def redo_after_undone_batch(h, sessions, person):
     """A proposal that placed `person` on `sessions` new sessions, applied, then undone."""
+    from tests.test_bulk_draft_session_creation import creation
     from tests.test_generation_apply_scale import completed_proposal
-    workspace = h.workspace()
-    for day in range(sessions):
-        workspace = h.shift(workspace, f'2026-10-0{4 + day}T08:00:00+02:00', f'2026-10-0{4 + day}T12:00:00+02:00',
-                            people=[])['workspace']
+
+    workspace = fast_workspace(h)
+    start = date.fromisoformat(workspace['starts_on'])
+    items = [creation(h, workspace, day=(start + timedelta(days=offset)).isoformat()) for offset in range(sessions)]
+    seeded = h.command('coordinator', 'bulk.apply', {'items': items, 'reason': 'Seed unfilled sessions for generation'},
+                       hydrate_validation=False)
+    assert seeded['counts']['changed'] == sessions
+    replies = [reply for item in seeded['items'] for reply in item['results']]
+    workspace = replies[-1]['workspace']
     additions = [{'shift_id': shift['id'], 'participant': {'person_id': person, 'start': shift['start'], 'end': shift['end']}}
-                 for shift in h.detail(workspace)['shifts']]
+                 for reply in replies for shift in reply['shifts']]
     job = completed_proposal(h, workspace, additions)
     applied = h.command('coordinator', 'generation.apply', {'workspace_id': workspace['id'], 'job_id': job['id'],
                         'reason': 'Apply reviewed synthetic proposal'}, revision=workspace['revision'])['workspace']
@@ -485,8 +523,9 @@ def test_redo_placement_check_is_bounded_however_many_sessions_it_puts_back(harn
         finally:
             event.remove(h.app.state.engine, 'before_cursor_execute', listen)
             monkeypatch.setattr(planning_preparation, 'bind', bind)
-        assert len(h.detail(redone['workspace'])['shifts']) == sessions
-        assert all(s['participants'] for s in h.detail(redone['workspace'])['shifts'])
+        restored = h.detail(redone['workspace'])['shifts']
+        assert len(restored) == sessions
+        assert all(s['participants'] for s in restored)
         work[sessions] = (len(passes), single)
     assert work[2][0] == work[6][0], 'Preparation passes do not grow with the sessions Redo puts back'
     assert work[6][1] == [], 'No per-session clinic or session query'

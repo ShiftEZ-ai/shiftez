@@ -123,5 +123,5 @@ def test_requests_empty_state_matches_role(client_modules):
     assert got['programme_lead'] == ['Nothing to review', 'Requests from your trainees and scheduling facts appear here.']
     assert got['coordinator'][0] == 'Nothing to review'
     assert got['approver'][0] == 'Nothing to review'
-    assert got['staff'] == ['No requests yet', 'Ask for leave, a wish or a swap with New request.']
+    assert got['staff'] == ['No requests yet', 'Ask for leave, a wish or a swap.']
     assert got['unlinked_staff'][0] == 'Your sign-in isn’t linked to a staff profile'

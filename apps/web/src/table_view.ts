@@ -127,6 +127,12 @@ export interface TableSpec<T>{
   /** Rows kept out before search/filters (page-specific controls call `refresh(true)` to start at the top). */
   where?:(row:T)=>boolean;
   empty?:[string,string];
+  /** Next-step action inside the truly empty list (omitted when search, filters or narrowing hide existing rows). */
+  emptyAction?:()=>HTMLElement|null;
+  /** Icon for the truly empty list (defaults to 'search'). */
+  emptyIcon?:IconName;
+  /** Notifies the page on each draw whether the truly empty list is showing its own action. */
+  onEmptyAction?:(shown:boolean)=>void;
   pageSize?:number;
   /** Drawn for paper or export (print, PNG, CSV read the table): a table even on a phone, where it is cards by default. */
   print?:boolean;
@@ -1775,10 +1781,10 @@ export function dataTable<T>(spec:TableSpec<T>){
         notify('Undone. The previous values are back.');},'',{class:'link-button'}),
       el('a',{href:'#system/audit',class:'link-button'},'History')]:[]));
     // Nothing matches: one message, with the way back (Show all) inside it.
-    if(!rows.length&&spec.loading?.()){body.replaceChildren(skeleton('lines'));pager.replaceChildren();drawn=null;if(root.isConnected)closeOrphanPopover();return;}
+    if(!rows.length&&spec.loading?.()){spec.onEmptyAction?.(false);body.replaceChildren(skeleton('lines'));pager.replaceChildren();drawn=null;if(root.isConnected)closeOrphanPopover();return;}
     // A built-in view with its own words, shown as it is (no search or conditions): those words, and the unfiltered view.
     const shownView=!rows.length&&!searching&&!v.conditions?builtinOn():undefined;
-    if(shownView?.empty){const every=builtins().find(b=>b!==shownView&&!b.open&&dims().every(k=>!b.filters[k]?.length));
+    if(shownView?.empty){spec.onEmptyAction?.(false);const every=builtins().find(b=>b!==shownView&&!b.open&&dims().every(k=>!b.filters[k]?.length));
       body.replaceChildren(empty(shownView.empty[0],shownView.empty[1],every?button(`Show ${every.label.toLowerCase()}`,()=>applyBuiltin(every),'secondary small'):null,'check'));
       pager.replaceChildren();drawn=null;if(root.isConnected)closeOrphanPopover();return;}
     if(!rows.length){
@@ -1794,9 +1800,12 @@ export function dataTable<T>(spec:TableSpec<T>){
         if(bar.search)bar.search.value='';
         draw();
       },'secondary small'):null;
-      body.replaceChildren(empty(title,line,clear,'search'));pager.replaceChildren();drawn=null;if(root.isConnected)closeOrphanPopover();
-      if(focused&&!focused.isConnected&&document.activeElement===document.body)(clear||bar.search||root.querySelector<HTMLElement>('.dt-tool'))?.focus({preventScroll:true});
+      const action=none?clear:(spec.emptyAction?.()??null);
+      spec.onEmptyAction?.(!none&&!!action);
+      body.replaceChildren(empty(title,line,action,none?'search':spec.emptyIcon||'search'));pager.replaceChildren();drawn=null;if(root.isConnected)closeOrphanPopover();
+      if(focused&&!focused.isConnected&&document.activeElement===document.body)(clear||bar.search||action||root.querySelector<HTMLElement>('.dt-tool'))?.focus({preventScroll:true});
       return;}
+    spec.onEmptyAction?.(false);
     // Everything but the rows as drawn last time: when only rows were added (Show more), they are appended.
     const sig=JSON.stringify([scope,v.conditions,v.collapsed,v.hidden,v.wrap,v.order,v.widths,menuSlot,onlyChanged,recentlyChanged(spec.id)?.size||0,[...unlimited],own,shownCols().map(c=>c.key),v.preset||'']);  // a column that appears with a row (whenAny) redraws the head
     const appendable=layout==='table'&&!(groupKey&&(spec.groupLimit||v.then&&v.then!==groupKey))&&drawn?.sig===sig;

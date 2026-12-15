@@ -2433,9 +2433,9 @@ button.pg-more{min-width:var(--target-min)}
 .dt-toolbar .field.date-range .date-box.range>.date-text{min-height:30px;padding:var(--space-1) var(--space-1-5)}
 .dt-toolbar .field select,.dt-toolbar .field input{height:32px;min-height:32px;padding:0 var(--space-2);font-size:var(--text-sm);width:auto}
 .dt-count{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);white-space:nowrap}
-.dt-filtered,.dt-unresolved{display:flex;align-items:center;gap:var(--space-2);margin:0 0 var(--space-2);padding:var(--space-1-5) var(--space-2-5);border:1px solid var(--line);border-radius:var(--r-sm);background:var(--subtle);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--ink-2)}
+.dt-filtered,.dt-unresolved{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);margin:0 0 var(--space-2);padding:var(--space-1-5) var(--space-2-5);border:1px solid var(--line);border-radius:var(--r-sm);background:var(--subtle);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--ink-2)}
 .dt-filtered[hidden],.dt-unresolved[hidden]{display:none}
-.dt-filtered .icon,.dt-unresolved .icon{width:14px;height:14px;color:var(--muted)}
+.dt-filtered>.icon,.dt-unresolved>.icon{width:14px;height:14px;color:var(--muted)}
 /* The filtered strip is the toolbar's last DOM child and spans a full row (no CSS order override). */
 .dt-toolbar>.dt-filtered{flex:1 0 100%;margin:0}
 .dt-chips{display:flex;gap:var(--space-1-5);flex-wrap:wrap}

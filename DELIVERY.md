@@ -389,16 +389,18 @@ rules and sessions before increasing slot limits or running larger rotas.
 ## Releases
 - Start release-candidate preparation as soon as the milestone's work and candidate criteria are met.
   Track any blocker and its resolution on the affected milestone item.
-- Use annotated `vX.Y.Z-rc.N` candidate tags to promote the scanned and attested image from the successful
-  `main` build at the exact commit. A release-branch commit without that source build cannot publish a candidate.
+- Version tags never rebuild an image. An annotated `vX.Y.Z-rc.N` promotes the scanned and attested digest
+  for the exact `main` commit. Only the first candidate for a release-only hotfix can build its initial
+  image (§ Hotfixes). Later candidates on that commit reuse the originating candidate's verified handoff.
   For the annotated `vX.Y.Z` final tag, include exactly one annotation line of the form
   `Candidate: vX.Y.Z-rc.N sha256:<digest>` using the candidate tag and manifest digest qualified on the
   candidate install. Point the final tag directly at that candidate's commit. The promotion job requires the
   named published handoff to match that version, commit and digest. It verifies build provenance before
   applying the final tag in both packages.
-- Before tagging a candidate, verify full-suite CI and code scanning at the exact commit and a successful
-  attested source build from protected `main`. A full-suite run on a protected release branch can satisfy the
-  CI check for that exact commit. Branch CI alone cannot qualify an image for publication.
+- Before tagging a candidate, verify full-suite CI and code scanning at the exact commit. For commits on
+  `main`, also verify the successful attested source build. The workflow checks both source package digests,
+  the hosted attestation and the successful scan, push and attestation steps before promotion.
+  Missing or inconsistent evidence blocks publication.
 - Before every candidate or final tag, qualify the exact tree with the full checks and require zero failed or
   skipped tests. The release tag tool runs `python scripts/check_release_version.py TAG COMMIT` from the target
   commit before creating the tag. Any authorized manual tag creation must pass the same check first.
@@ -442,8 +444,8 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
 
 ## Deploys
 
-- `image.yml` builds and scans images from `main`, publishes them to both packages and attests the public digest.
-  Candidate and final tags use the promotions in § Releases. Each commit has its own image
+- `image.yml` builds and scans each `main` image once, publishes the same digest to both packages and attests
+  the public digest. Candidate and final tags use the promotions in § Releases. Each ref and commit has its own image
   concurrency group. Use exact digests for deploys because out-of-order builds can move the floating `dev`
   tag backwards. Workflows have no deploy access. The receiving system verifies the image ID and revision.
   Deployment commands live in the private runbook.
@@ -458,7 +460,8 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
 - **Release-candidate handoff.** After the exact commit passes CI and CodeQL and both candidate tags resolve
   to the promoted digest, `image.yml` publishes the prerelease and `handoff.json`. Version 2 records the annotated
   tag object and the candidate promotion run and attempt separately from the `source_build` workflow ref, run and
-  attempt. Before deploying, verify both successful attempts, the CI gate and both registry digests. Verify
+  attempt. For the first hotfix candidate these are the same run and attempt. Before deploying, verify
+  both successful jobs, their successful workflow attempts, the CI gate and both registry digests. Verify
   hosted build provenance for the exact digest and commit, pinning the signer workflow, source ref and source
   build invocation. Verify the originating successful publication job's authenticated receipt against the
   release ID, asset ID and exact handoff bytes. A later successful attempt can reuse the original receipt.
@@ -589,7 +592,11 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
   promote that exact commit through the same candidate and final tags, release gates and owner production approval.
 - **Release-branch backport fallback.** Use a temporary protected `release/*` branch (§ Release branches) only when
   `main` cannot safely ship. Track the hotfix on its own item, prepare the smallest safe backport from the shipped tag,
-  and hold publication from any branch-only SHA without an eligible source build (recording the hold on the item).
+  and qualify the exact protected `release/vX.Y.Z` tip. If the commit is outside `main` and has no main
+  image push, the first candidate push may build once after CI and CodeQL pass. The workflow checks the
+  push history against the candidate tags. It scans and attests the image under `hotfix-<commit>` without
+  moving `dev`. Verify the originating candidate ref and completed build job in that attempt before applying
+  the candidate tag. Record any publication hold on the item.
   When the Master authorizes a roll-forward scope on `main`, include all changes between the deployed revision and the
   selected `main` commit in the scope decision and qualification; if scope cannot be authorized or any gate fails,
   publication stays held. Get the owner's yes before deploying to production.

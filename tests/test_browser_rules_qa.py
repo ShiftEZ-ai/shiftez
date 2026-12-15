@@ -52,7 +52,9 @@ def test_needs_attention_words_and_the_selection_count(browser, live_server, h, 
         main.get_by_role('searchbox', name='Search issues').fill('zzz')
         expect(selection(page)).to_contain_text('Both apply')
         bar_action(page, 'Acknowledge')  # in ⋯ More on a phone
-        page.get_by_role('dialog', name='Acknowledge 1 issue').get_by_role('button', name='Acknowledge', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Keep both lines')
+        dialog.get_by_label('Reason', exact=True).fill('Both lines apply intentionally')
+        dialog.get_by_role('button', name='Keep both', exact=True).click()
         expect(page.locator('.toast').filter(has_text='1 issue acknowledged for everyone.')).to_be_visible()
     finally:
         context.close()

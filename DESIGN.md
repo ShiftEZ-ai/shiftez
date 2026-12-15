@@ -578,9 +578,10 @@ and a desktop window narrowed below it gets the same rule at once.
   refused before it ran says "The check didn’t run." with no elapsed time, and a
   cancelled check keeps the last results marked "Not checked" (grey). Offline says "Offline · retrying" and "Not
   saved" in words; a send that cannot go is disabled with one line saying why.
-  An action a role can never take is decided in one shared helper, never per screen: a reader with no stake in the
+  An action a role can never take is decided in one shared helper (`roleAction` / `roleMenuAction` in `dom.ts`, with
+  capability-derived wording via `onlyHolders`), never per screen: a reader with no stake in the
   object does not see it; a reader with a stake (owner, co-editor or assignee) sees it disabled with the reason in words
-  ("Only approvers change this"). Issue 2272 builds the helper. An idle form shows no red text before
+  ("Only approvers change this"). An idle form shows no red text before
   anything is chosen (Exports: the picker placeholder says what is needed, Download disabled with the reason for
   screen readers). A sign-in from the wrong address redirects to the configured canonical address, else says in plain
   words to sign in at the usual address, with one button to it. Docked panels load their

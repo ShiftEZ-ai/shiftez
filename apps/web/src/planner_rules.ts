@@ -3,7 +3,7 @@ import {sidePanel,panelResizeButton} from './side_panel.js';
 /* Rules in context on the schedule: what applies to whatever you point at, which rule wins, where something deviates
  * from the general rule, and a highlight of everything one rule applies to. The server decides every match
  * (GET /api/workspaces/{id}/rule-map, the same evaluator the checks use); this file only maps ids to the screen. */
-import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,note,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt} from './dom.js';
+import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,note,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt,roleMenuAction,onlyHolders} from './dom.js';
 import {availabilityPanel} from './rota_availability.js';
 import {personLink,fullNameOf} from './person_label.js';
 import {rotaSentences,unexplainedLine,type ExplainedRule,type Conflict} from './rules_explained.js';
@@ -1003,21 +1003,38 @@ function ruleMenu(i:Item,t:Target,policy:Row|undefined,redraw:()=>void):MenuEntr
   const on=lock?.rule===r.id;
   out.push({label:on?'Stop showing on the schedule':'Show on the schedule',icon:'pin',run:()=>setLock(on?null:r.id)});
   const st=String(dataNow!.workspace.status);
-  const rotaWhy=!h.editable?(st!=='draft'?'Only a draft rota can be changed. Reopen it as a draft first.':'Only coordinators and admins change a draft rota.')
-    :r.workspace_only?'This rule was added for this rota only; change the rule itself.'
-    :r.safety&&!r.adjusted&&(!r.adjustable||!r.number)?(r.lines.length?'Change these line numbers through a department rule proposal.':'It has no number to make stricter here; the department rule changes with approval.'):'';
-  out.push({label:r.safety?'Make stricter for this rota':'Adjust for this rota',icon:'calendar',run:show(r.id+':rota'),disabled:!!rotaWhy,hint:rotaWhy||undefined});
+  const rotaBase={label:r.safety?'Make stricter for this rota':'Adjust for this rota',icon:'calendar' as const,run:show(r.id+':rota')};
+  if(st==='draft'&&!h.editable){
+    if(h.canRequestException){
+      out.push({...rotaBase,disabled:true,hint:'Open the full rota to adjust rules for this rota.'});
+    }else{
+      const rotaItem=roleMenuAction(rotaBase,false,h.canPropose,onlyHolders('planning.draft','change a draft rota'));
+      if(rotaItem)out.push(rotaItem);
+    }
+  }else{
+    const rotaWhy=st!=='draft'?'Only a draft rota can be changed. Reopen it as a draft first.'
+      :r.workspace_only?'This rule was added for this rota only; change the rule itself.'
+      :r.safety&&!r.adjusted&&(!r.adjustable||!r.number)?(r.lines.length?'Change these line numbers through a department rule proposal.':'It has no number to make stricter here; the department rule changes with approval.'):'';
+    out.push({...rotaBase,disabled:!!rotaWhy,hint:rotaWhy||undefined});
+  }
   // An exception (AGENTS §3: never for a safety kind): offered when the rule and the selection allow one, else said why.
   if(!r.safety){const f=exceptionAct(r,t,policy);
     out.push(f.tagName==='FORM'?{label:f.getAttribute('aria-label')+'…',icon:'fork',run:show(r.id+':exc')}
       :{label:f.querySelector('.rk-off-label')?.textContent||'Make an exception',icon:'fork',run:()=>undefined,disabled:true,hint:f.querySelector('small')?.textContent||undefined});}
   const adj=adjustmentsOf(r).filter(a=>a.applied!==false),amount=r.adjusted?.mode==='set'&&r.adjusted.applied!==false&&r.adjusted.amount!=null?Number(r.adjusted.amount):undefined;
-  const defWhy=!policy?'This rule is not in your rule list.':!h.canPropose?'Coordinators and admins propose rule changes; an approver activates them.'
-    :r.proposal?`A change is waiting for approval: ${proposalWords(r.proposal).replace(/^Proposed/,'proposed')}.`:'';
   // A catalogue rule with one rota adjustment promotes that one (the server's seed); with several, each has its own item.
   const one=r.kind==='catalogue'&&adj.length===1?String(adj[0].id||''):'';
-  out.push({label:'Make department default…',icon:'edit',run:()=>h.changeForEveryone(policy!,amount,one||undefined),disabled:!!defWhy,
-    hint:defWhy||undefined});  // AGENTS §2: an enabled item says what it does in its label; only a disabled one says why
+  const defBase={label:'Make department default…',icon:'edit' as const,run:()=>h.changeForEveryone(policy!,amount,one||undefined)};
+  let defWhy='';
+  if(policy&&!h.canPropose){
+    const defItem=roleMenuAction(defBase,false,h.editable,onlyHolders('rule.propose','propose department rule changes'));
+    if(defItem)out.push(defItem);
+    defWhy='role';
+  }else{
+    defWhy=!policy?'This rule is not in your rule list.'
+      :r.proposal?`A change is waiting for approval: ${proposalWords(r.proposal).replace(/^Proposed/,'proposed')}.`:'';
+    out.push({...defBase,disabled:!!defWhy,hint:defWhy||undefined});  // AGENTS §2: an enabled item says what it does in its label; only a disabled one says why
+  }
   if(!defWhy&&r.kind==='catalogue'&&adj.length>1)for(const a of adj)if(a.id&&a.mode!=='off')
     out.push({label:`Make ${numOne(Number(a.amount))} the department default…`,icon:'edit',run:()=>h.changeForEveryone(policy!,undefined,String(a.id))});
   return out;

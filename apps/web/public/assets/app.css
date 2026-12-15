@@ -1000,7 +1000,9 @@ button.health-pill:hover{filter:brightness(.97)}
 .setup-body p{margin:0;font-size:var(--text-sm);color:var(--ink-2)}
 .setup-step.done .setup-body p{display:none}
 .setup-body .actions{margin-top:var(--space-1-5)}
-.setup-step.done .setup-body .actions{margin-top:0;position:absolute;right:16px}
+.setup-step.done .setup-body{flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--space-1) var(--space-3)}
+.setup-step.done .setup-body .actions{margin-top:0;flex:none;margin-left:auto;max-width:100%}
+.setup-step.done .setup-admin-only{font-size:var(--text-xs);line-height:1.4}
 .setup-step{position:relative}
 .setup-aside{position:sticky;top:calc(var(--top-h) + 20px)}
 @media(max-width:1050px){.setup-layout{grid-template-columns:1fr}.setup-aside{position:static}}
@@ -2804,7 +2806,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .health-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:var(--space-2-5)}
 .health-list li{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2-5)}
 .health-list small{display:block;margin-top:var(--space-0-5);line-height:1.4}
-.health-list li>:last-child:not(:first-child){flex:none;white-space:nowrap}  /* the fix or "An admin fixes this" stays one line */
+.health-list li>:last-child:not(:first-child){flex:none;white-space:nowrap}  /* the fix or owner note stays one line */
+@media(max-width:720px){.health-list li>:last-child:not(:first-child){white-space:normal}}
 /* Planner top bar: room for the health pills and Resolve */
 /* Phone: the checkbox sits beside the title; everything else stacks under it at full width */
 /* Phone: page actions wrap under the title (nothing hidden off either edge); pickers take a full row */
@@ -3124,7 +3127,6 @@ details>summary{padding:var(--space-1-5) 0}
 /* Setup guide: finished steps are one slim line each */
 .setup-steps{gap:var(--space-1-5)}
 .setup-step.done{padding-block:var(--space-1-5);align-items:center}
-.setup-step.done .setup-body .actions{top:50%;transform:translateY(-50%)}
 .setup-step.current{padding:var(--space-3-5) var(--space-4)}
 @media(max-width:720px){
   .dialog-head{padding:var(--space-3) var(--space-4) var(--space-2-5)}

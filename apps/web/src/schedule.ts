@@ -1,7 +1,7 @@
 /** The Schedule page's own parts: views over one continuous timeline (period by anchor day), the published layer merged
  *  with the editable draft, Year/Month day dots, the Day timeline and the overlap choice. Week, People, Coverage and List
  *  reuse the planner renderers unchanged. */
-import {grants,type Capability,announce,el,icon,legend,LEGEND_ORDER,legendMark,markOrder,markTag,button,note,badge,empty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
+import {grants,type Capability,announce,el,icon,legend,LEGEND_ORDER,legendMark,markOrder,markTag,button,note,badge,empty,unlinkedEmpty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
 import {displayName,distinctNames,fullNameOf,paperLabels} from './person_label.js';
 import {get,keptRead,pageReadSignal,request} from './api.js';
 import {addDays,touchesDay,isWeekend,rangeWords} from './planner_logic.js';
@@ -213,7 +213,7 @@ export function scheduleEmpty(unit:string,o:EmptyOptions):HTMLElement{
     case 'create':{const node=empty(w.title,w.line,h?.onCreate?withIcon(button(h.create!,h.onCreate,'primary'),'plus'):null,'plus');
       if(h?.onAddRecurring)node.append(withIcon(button('Add recurring sessions',h.onAddRecurring,'secondary'),'calendar'));
       return node;}
-    case 'unlinked':return empty(w.title,w.line,null,'lock');
+    case 'unlinked':return unlinkedEmpty();
     default:return empty(w.title,w.line,null,'calendar');
   }
 }

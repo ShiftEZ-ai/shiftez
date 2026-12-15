@@ -1030,7 +1030,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const label=(checked&&checks?staffingWords(t):plural(t.sessions,'session')+(w.status==='published'?'':' · not checked yet'))+(filtered?' · filtered':'');
     const named=data.date_set_markers?.[day];
     const cell=el('div',{class:'wk-day'+(short?' short':over?' over':'')+dayCls(day),role:'columnheader',tabindex:0,'aria-label':`${formatDate(day,zone)}${named?.length?' · '+dateMarkWords(named):''} · ${outside(day)?(pub?'published, read-only':'outside this rota'):label}${data.context&&day===w.starts_on?' · the draft starts':''}`},
-      el('div',{class:'wk-day-top'},el('strong',{},dayName(day)),el('span',{},String(Number(day.slice(8)))),rollUp(onDay(day),dayLabel(day),s=>`${s.type_snapshot.name} ${time(s)}`),...(tallies&&!outside(day)?[dayNumbers(el('span',{class:'wk-cov'},!t.sessions?'—':checked?`${t.have}/${t.need}`:String(t.sessions)),t.sessions)]:[])),bar,dateMarks(named));
+      el('div',{class:'wk-day-top'},...(bands&&weekView.forPrint?[]:[el('strong',{},dayName(day))]),el('span',{},String(Number(day.slice(8)))),rollUp(onDay(day),dayLabel(day),s=>`${s.type_snapshot.name} ${time(s)}`),...(tallies&&!outside(day)?[dayNumbers(el('span',{class:'wk-cov'},!t.sessions?'—':checked?`${t.have}/${t.need}`:String(t.sessions)),t.sessions)]:[])),bar,dateMarks(named));
     const dayIds=onDay(day).map(s=>s.id);
     if(outside(day)){outsideMark(cell);if(pub)ctxMark(cell);}
     tag(cell,{kind:'day',label:dayTitle(day),sub:checked&&checks?label:`${t.sessions} sessions`,day,days:[day],shifts:dayIds},{own:true,pin:true});

@@ -78,7 +78,7 @@ def test_audit_log_filters_on_the_server_and_clears(browser, live_server, h):
         rows = page.locator('.audit-row')
         expect(rows.first).to_be_visible()
         before = rows.count()
-        chips = page.locator('.audit-row .role-chip')
+        chips = page.locator('.audit-row .audit-kind')
         expect(chips.filter(has_text=re.compile('^Rotas$'))).not_to_have_count(0)
         count = page.locator('.app-footer .footer-status')
         expect(count).to_have_text(f'1–{h.get("developer", "/api/audit")["events"].__len__()} changes')

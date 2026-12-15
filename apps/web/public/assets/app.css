@@ -2188,7 +2188,7 @@ td small.mono{font-size:var(--text-xs)}
 .audit-row{display:grid;grid-template-columns:96px 180px 1fr auto;gap:var(--space-3);align-items:center;padding:var(--space-2) var(--space-1);border-bottom:1px solid var(--line-soft)}
 .audit-row:hover{background:var(--sub)}
 .audit-time{font-size:var(--text-xs);color:var(--muted);justify-self:start}
-.audit-row .role-chip{justify-self:start}
+.audit-row .audit-kind{justify-self:start;display:inline-block}
 .audit-text{display:flex;flex-direction:column;min-width:0}
 .audit-text small{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rule-tabs{max-width:100%;overflow-x:auto;scrollbar-width:none}.rule-tabs [role=tab]{white-space:nowrap}
@@ -2255,7 +2255,7 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
 .ov-changes{list-style:none;margin:var(--space-2) 0 0;padding:0;display:grid;grid-template-columns:fit-content(40%) minmax(0,1fr) auto;column-gap:var(--space-2-5)}
 .ov-changes li{grid-column:1/-1;display:grid;grid-template-columns:subgrid;align-items:center;padding:calc(var(--space-2) - var(--space-px)) 0;border-bottom:1px solid var(--line-soft);font-size:var(--text-sm)}
 .ov-changes li:last-child{border-bottom:0}
-.ov-changes .role-chip{justify-self:start}
+.ov-changes .audit-kind{justify-self:start;display:inline-block}
 .ov-change-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:720px){.ov-changes{grid-template-columns:minmax(0,1fr) auto}.ov-changes li{row-gap:var(--space-1)}.ov-change-text{grid-column:1/-1;grid-row:2;white-space:normal;overflow:visible;text-overflow:clip}.ov-change-text .link-button:focus-visible{outline-offset:2px}}  /* phone: the sentence gets its own full-width line */
 .toolbar .field:has(>select),.toolbar .field:has(>.date-box){flex:0 0 auto;min-width:0}.toolbar .field>select{width:auto;min-width:130px}

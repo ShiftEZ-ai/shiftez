@@ -1,5 +1,6 @@
 """Keep timing budgets isolated and operation counts in the core gate."""
 import ast
+from functools import cache
 from pathlib import Path
 import re
 
@@ -19,18 +20,20 @@ def parsed_test_modules():
         tree = ast.parse(path.read_text(encoding='utf-8'))
         functions = [node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
         modules.append((path, tree, functions))
+    # Calls are fixed while imported clock aliases propagate between modules.
+    calls = cache(called_functions)
     providers = {}
     exports = {path.stem: {node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
                | {name.asname or name.name for node in tree.body if isinstance(node, ast.ImportFrom) for name in node.names}
                | {target.id for node in tree.body if isinstance(node, ast.Assign) for target in node.targets if isinstance(target, ast.Name)}
                for path, tree, _ in modules}
     while True:
-        updated = {path.stem: timing_aliases(tree, providers=providers) & exports[path.stem] for path, tree, _ in modules}
+        aliases = {path.stem: timing_aliases(tree, providers=providers, calls=calls) for path, tree, _ in modules}
+        updated = {name: names & exports[name] for name, names in aliases.items()}
         if updated == providers:
             break
         providers = updated
-    modules = [(path, (timing_aliases(tree, providers=providers), providers), functions) for path, tree, functions in modules]
-    return modules
+    return [(path, (aliases[path.stem], providers), functions) for path, _, functions in modules]
 
 
 def reported_search_budget(node):
@@ -49,7 +52,19 @@ def reported_search_budget(node):
             and start.slice.value == 'search_started_seconds' and ast.dump(start.value) == ast.dump(limit.value))
 
 
-def timing_aliases(tree, aliases=(), providers=None):
+def call_name(func):
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        return func.value.id + '.' + func.attr
+    return ast.unparse(func)
+
+
+def called_functions(node):
+    return {call_name(value.func) for value in ast.walk(node) if isinstance(value, ast.Call)}
+
+
+def timing_aliases(tree, aliases=(), providers=None, *, calls=called_functions):
     """Follow clocks through real helper definitions/imports, not common helper names."""
     providers = providers or {}
     aliases = set(aliases) | CLOCKS | {'time.' + clock for clock in CLOCKS}
@@ -68,7 +83,7 @@ def timing_aliases(tree, aliases=(), providers=None):
     while True:
         previous = aliases.copy()
         for node in definitions:
-            if any(isinstance(value, ast.Call) and ast.unparse(value.func) in aliases for value in ast.walk(node)):
+            if not calls(node).isdisjoint(aliases):
                 aliases.add(node.name)
         for node in body:
             if (isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None
@@ -83,12 +98,18 @@ def timing_assertions(tree, aliases=(), providers=None):
     """Catch direct clocks/helpers, elapsed variables and measured metric ceilings."""
     aliases = timing_aliases(tree, aliases, providers)
     clock_values = set()
-    assignments = [node for node in ast.walk(tree) if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None]
+    assignments = []
+    assertions = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            assignments.append(node)
+        elif isinstance(node, ast.Assert):
+            assertions.append(node)
     while True:
         previous = clock_values.copy()
         for node in assignments:
             if any((isinstance(value, ast.Call) and
-                    ast.unparse(value.func) in aliases)
+                    call_name(value.func) in aliases)
                    or (isinstance(value, ast.Name) and value.id in clock_values) for value in ast.walk(node.value)):
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 clock_values.update(value.id for target in targets for value in ast.walk(target) if isinstance(value, ast.Name))
@@ -97,7 +118,7 @@ def timing_assertions(tree, aliases=(), providers=None):
 
     def measured(value):
         if isinstance(value, ast.Call):
-            name = ast.unparse(value.func)
+            name = call_name(value.func)
             if name in aliases:
                 return True
             if name in {'len', 'isinstance', 'type'}:
@@ -111,18 +132,17 @@ def timing_assertions(tree, aliases=(), providers=None):
             return True
         return any(measured(child) for child in ast.iter_child_nodes(value))
 
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assert):
-            direct = any(isinstance(value, ast.Call) and
-                         ast.unparse(value.func) in aliases for value in ast.walk(node.test))
-            ceiling = any(isinstance(value, ast.Compare) and
-                          any(isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for op in value.ops) and
-                          not reported_search_budget(value) and
-                          not (all(isinstance(op, ast.GtE) for op in value.ops) and
-                               all(isinstance(v, ast.Constant) and v.value == 0 for v in value.comparators)) and
-                          measured(value) for value in ast.walk(node.test))
-            if direct or ceiling:
-                yield node.lineno
+    for node in assertions:
+        direct = any(isinstance(value, ast.Call) and
+                     call_name(value.func) in aliases for value in ast.walk(node.test))
+        ceiling = any(isinstance(value, ast.Compare) and
+                      any(isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for op in value.ops) and
+                      not reported_search_budget(value) and
+                      not (all(isinstance(op, ast.GtE) for op in value.ops) and
+                           all(isinstance(v, ast.Constant) and v.value == 0 for v in value.comparators)) and
+                      measured(value) for value in ast.walk(node.test))
+        if direct or ceiling:
+            yield node.lineno
 
 
 def test_unmarked_tests_do_not_assert_timing_budgets(parsed_test_modules):

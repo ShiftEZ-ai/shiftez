@@ -67,7 +67,7 @@ import {setRuleNumber} from './bulk_rule.js';
 import {bulkEditorPage,setSheetContext,sheetStagedCount} from './sheet.js';
 import {runBulk,openChange,openStaged,type BulkChange} from './bulk_change.js';
 import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,WAIT_WORDS,flight,skeleton,working,settle,reveal,track,busy,fadeOut,topProgress,swap,delayed,elapsed,clock,observeSize,say,type Shape} from './loading.js';
-import {stoppedWords,causeOf,causeWords} from './job_state_api.js';
+import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js';
 import {selectionBar} from './selection_bar.js';
 import {sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {dataTable,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
@@ -96,7 +96,7 @@ import {ruleReview} from './rule_review.js';
 import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,LEAVE_DISPLAY_CHOICES,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runError,jobErrorWords} from './findings.js';
 import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
-import {ASSIGN_KINDS,actionLabel,deltaWords,fixListPage,fixPanelNodes,lastFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
+import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
 import {scoreReview} from './score_review.js';
 import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityWords,adjustForRotaDialog,solverReceipt,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
 import {openReconciliationPanel} from './reconciliation_panel.js';
@@ -2927,7 +2927,13 @@ const checkSeen=(j:Row)=>{if(checkJob?.id!==j.id||checkJob.status===j.status)ret
 /** One rota check: a validation job (waited for, read each second) when workers serve jobs, else synchronous.
  *  shortcut: a worker lost after its probe leaves the job queued (Cancel still stops it). */
 /** A check JOB that failed: the line above the grid says the job's own words (rule_check_api.ts checkStoppedWords). */
-class CheckJobStopped extends ApiError{constructor(job:Row,details?:unknown){super(String(job.error_code||'CHECK_FAILED'),checkStoppedWords(job.error_code),409,details);}}
+class CheckJobStopped extends ApiError{
+  readonly runtime:number|null;
+  constructor(job:Row,details?:unknown){
+    super(String(job.error_code||'CHECK_FAILED'),checkStoppedWords(job.error_code),409,details);
+    this.runtime=checkRuntimeMs(job.started_at,job.completed_at);
+  }
+}
 async function runCheck(w:Row,key:string,existing?:Row):Promise<Row|null>{
   await probeWorkers();
   if(existing){checkStoppable(existing,key,w);
@@ -3124,8 +3130,8 @@ function autoCheck(data:WorkspaceData,existing?:Row){
     else if(!sessionChanged(e)){
       const err=e as ApiError,job=e instanceof CheckJobStopped;
       const ran=job||err.code==='STALE_INPUTS'||!(err.status>=400&&err.status<500);
-      const s=stoppedWords(Date.now()-checkStarted,err.details,ran),refused=checkRefused(err.code,err.status);
-      checkStop={rota:w.id,revision:Number(w.revision),lead:job&&!s.cause?err.message:s.lead,cause:s.cause||(job?'':err.message),refused,explicit:wasExplicit};
+      const s=stoppedWords(job?e.runtime:Date.now()-checkStarted,err.details,ran),refused=checkRefused(err.code,err.status);
+      checkStop={rota:w.id,revision:Number(w.revision),lead:job&&!s.cause&&(refused||e.runtime===null)?err.message:s.lead,cause:s.cause||(job?'':err.message),refused,explicit:wasExplicit};
       say((ran?'The rota check stopped.':s.lead)+(refused?'':' '+CHECK_AGAIN+'.'));
     }settle();});
 }
@@ -9477,6 +9483,7 @@ async function dataPage(target:HTMLElement){
 const runSeconds=duration;
 const jobSeconds=(a:string,b:string)=>runSeconds(Math.max(0,(Date.parse(b)-Date.parse(a))/1000));
 function jobTiming(job:Row):string{
+  if(job.kind==='validation')return checkTiming(job.status,job.started_at,job.completed_at)||'Timing not available';
   const seconds=jobSeconds;  // one format with the panel and progress lines: "< 1 s", "14.6 s"
   const parts:string[]=[];
   if(job.started_at)parts.push(`${job.attempts>1?'Before latest attempt':'Waiting'}: ${seconds(job.created_at,job.started_at)}`);
@@ -9857,7 +9864,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
   if(!r){if(!result.error_code)body.append(outcome('neutral',result.status==='cancelled'?'This run was cancelled':'No completed result is available',result.status==='cancelled'?'No completed result is available.':''));body.append(details);return;}
   const receipt=solverReceipt(result);
   if(receipt)body.append(receipt);
-  if(result.kind==='validation'){body.append(findingsBlock(r as unknown as Evaluation));return;}
+  if(result.kind==='validation'){body.append(findingsBlock(r as unknown as Evaluation),details);return;}
   const reviewable=!sequenceStepResult(result)&&!!r.validation&&['candidate_feasible','candidate_with_gaps','unknown_time_limit'].includes(r.status);
   if(r.status==='requirements_conflict'){const facts=runFacts(result);body.append(shortfallBlock(r,'',Infinity),isClash(facts)&&rota?clashCard(facts.conflict!,clashHooks(rota,close)):'');}
   else if(r.status==='needs_more_time')body.append(outcome('neutral','More search time needed',result.sequence_bound?'The linked scheduling step stopped.':GENERATION_RESUME_NOTE));
@@ -10983,7 +10990,9 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
         :[({succeeded:'Ready for review',applied:'Applied',cancelled:'Cancelled',failed:'Could not finish',queued:'Queued',running:'Running'} as Record<string,string>)[j.status]||j.status,
         ({succeeded:'warn',applied:'ok',failed:'err',queued:'info',running:'info'} as Record<string,Tone>)[j.status]||''];
     };
-    const took=(j:Row)=>j.completed_at?` · ${jobSeconds(j.created_at,j.completed_at)}`:'';
+    const runTime=(j:Row)=>j.kind==='validation'
+      ?checkTiming(j.status,j.started_at,j.completed_at)||`Queued ${stamp(j.created_at)}`
+      :stamp(j.created_at)+(j.completed_at?` · ${jobSeconds(j.created_at,j.completed_at)}`:'');
     // The latest run is listed too, so the run just applied reads "Applied" beside the older runs it made out of date.
     // Undo is offered while its edit is still the draft's latest (the server undoes the latest draft edit).
     const undoable=(j:Row)=>j.status==='applied'&&editable&&j.result?.applied_content_revision!=null&&j.result.applied_content_revision===w.content_revision;
@@ -11004,7 +11013,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       const liveText=jl?.nonresponding?(j.status==='running'&&jl.heartbeatAgeMs!=null?`Last update ${duration(Math.round(jl.heartbeatAgeMs/1000))} ago`:'Not responding')
         :j.status==='queued'?(jl?.restarted?`Waiting for attempt ${jl.attempt}`:'Waiting to start')
         :[stageLabel(String(liveItem.progress?.stage||'checking')),duration(Number(liveItem.progress?.elapsed_seconds)||Math.max(0,(serverNow()-Date.parse(j.started_at||j.created_at))/1000))].join(' · ');
-      return el('li',{},el('span',{class:'run-what'},el('strong',{},what),el('small',{class:'muted'},stamp(j.created_at)+took(j),...(j.kind==='generation'?[' · ',scopeLine(j.generation_scope)]:[]),...(jl?.restarted&&!['queued','running'].includes(j.status)?[` · restarted (attempt ${jl.attempt})`]:[])),
+      return el('li',{},el('span',{class:'run-what'},el('strong',{},what),el('small',{class:'muted'},runTime(j),...(j.kind==='generation'?[' · ',scopeLine(j.generation_scope)]:[]),...(jl?.restarted&&!['queued','running'].includes(j.status)?[` · restarted (attempt ${jl.attempt})`]:[])),
           j.kind==='generation'&&full.status==='succeeded'&&nothingToApply(full)?el('small',{class:'run-why'},nothingWhy(full.result,keptExisting(full))):''),
         badge(state,tone),
         // The latest applied run whose Undo has gone says why (SR-27): a later edit is the draft's latest now.

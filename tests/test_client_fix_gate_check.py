@@ -173,6 +173,28 @@ out.after = {calls, disabled: !!btn.disabled, busy: btn.attrs['aria-busy'] ?? nu
     assert out['after'] == {'calls': 1, 'disabled': False, 'busy': None}
 
 
+def test_terminal_check_duration_requires_both_worker_timestamps(client_modules):
+    out = run_node(client_modules, r"""
+const base = {must: 1, checking: false, check_status: 'failed', check_queued_at: '2026-10-04T08:00:00Z',
+  check_started_at: '2026-10-04T11:00:00+02:00', check_completed_at: '2026-10-04T09:02:03Z'};
+const gate = patch => inspect(f.fixGate({...base, ...patch})).text;
+out.failed = gate({});
+out.finished = gate({check_status: 'succeeded'});
+out.refusal = gate({check_started_at: null});
+out.unknown = [gate({check_completed_at: null}), gate({check_completed_at: 'invalid'}),
+  gate({check_started_at: 'invalid'}), gate({check_started_at: '2026-10-04T10:00:00Z'}),
+  gate({check_status: 'running', checking: true}), gate({check_status: 'cancelled'})];
+out.superseded = gate({check_status: 'succeeded', checked_at: '2026-10-04T09:03:00Z'});
+out.instant = gate({check_started_at: base.check_completed_at});
+""")
+    assert 'Check stopped · 4 Oct 2026 09:02 · ran for 2 min 3 s' in out['failed']
+    assert 'Finished 4 Oct 2026 09:02 · ran for 2 min 3 s' in out['finished']
+    assert 'Check stopped · 4 Oct 2026 09:02' in out['refusal']
+    assert 'ran for 0 s' in out['instant']
+    for line in [out['refusal'], out['superseded'], *out['unknown']]:
+        assert 'ran for' not in line and 'NaN' not in line
+
+
 def test_fix_panel_nodes_and_fix_gate_share_the_exact_same_gate_state(client_modules):
     out = run_node(client_modules, r"""
 const summary = {must: 1, could: 0, checking: false, check_status: 'failed', places_filled: 2, places_total: 3,

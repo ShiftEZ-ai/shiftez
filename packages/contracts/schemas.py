@@ -5105,6 +5105,8 @@ class FixListLeanSummary(Schema):
     checking: bool = False
     check_status: JobStatus | None = None
     check_queued_at: datetime | None = None
+    check_started_at: datetime | None = None
+    check_completed_at: datetime | None = None
     population_note: str | None = None
     since: dict[str, Any] | None = None
     checked_at: datetime | None = None
@@ -5160,6 +5162,8 @@ class FixListSummary(Schema):
     checking: bool = False
     check_status: JobStatus | None = None
     check_queued_at: datetime | None = None
+    check_started_at: datetime | None = None
+    check_completed_at: datetime | None = None
     since: dict[str, Any] | None = None
     checked_at: datetime | None = None
     places_filled: int = Field(ge=0)

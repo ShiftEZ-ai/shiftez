@@ -1,7 +1,8 @@
 import {groupSections,attributed,groupRow,groupFill,planningOf,type PlanningContext,type GroupState} from './groups_view.js';
 import {issueGlyph,issueList,dayLabels,type Issue} from './issue_marker.js';
-import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,formatDate,departmentTimeZone,type Child,needText,legend,type Legend,emptyLine,readFailed,alive} from './dom.js';
+import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,formatDate,departmentDateTime,departmentTimeZone,duration,type Child,needText,legend,type Legend,emptyLine,readFailed,alive} from './dom.js';
 import {get,keptRead,ApiError,sessionChanged,type KeptReadOptions} from './api.js';
+import {checkRuntimeMs} from './job_state_api.js';
 import {CHECK_AGAIN,activeSummaryCheck,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
 import {isClosed} from './planner_logic.js';
 import {skeleton,swap,clock} from './loading.js';
@@ -118,6 +119,13 @@ import {LEVEL_WORDS} from './issue_marker.js';
 const LEVEL_HELP:Record<FixLevel,string>={must:'Breaks a mandatory rule, so the rota cannot be submitted. Safety rules cannot be waived: assign someone or change the rule.',
   could:'Advisory goals and fairness: they never block submitting and only move the score.'};
 export const actionLabel=(c:FixCause)=>c.action?(c.action.kind==='choose_cover'&&c.action.scope?.classification==='duties_during_approved_leave'?'Find cover / replace':FIX_ACTION_LABELS[c.action.kind]||'Open'):'';
+/** The recorded end of a background check, independent of when the page learned about it. */
+export function checkTiming(status?:string|null,started?:string|null,completed?:string|null,lead=status==='failed'?'Failed':'Finished'):string{
+  if((status!=='failed'&&status!=='succeeded')||!completed||!Number.isFinite(Date.parse(completed)))return '';
+  const ms=checkRuntimeMs(started,completed);
+  return `${lead} ${departmentDateTime(completed)}`+(ms===null?'':` · ran for ${duration(ms/1000)}`);
+}
+
 /** "Checked 2 min ago", from the server's checked_at (never the client's clock for anything but the distance). */
 export function checkedAgo(iso:string|null|undefined,word='Checked'){
   if(!iso)return '';const m=Math.round((Date.now()-Date.parse(iso))/6e4);
@@ -321,6 +329,10 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
       tryAgain?button(CHECK_AGAIN,tryAgain,'secondary small warn'):'');}
   const state=check??summaryGateCheck(s);
   const active=state.kind==='waiting'||state.kind==='running';
+  const laterCheck=s.checked_at&&s.check_completed_at&&Date.parse(s.checked_at)>Date.parse(s.check_completed_at);
+  const timing=state.kind==='stopped'&&s.check_status==='failed'
+    ?checkTiming(s.check_status,s.check_started_at,s.check_completed_at,'·')
+    :state.kind==='idle'&&s.check_status==='succeeded'&&!laterCheck?checkTiming(s.check_status,s.check_started_at,s.check_completed_at):'';
   const warning=state.kind==='unstarted'||state.kind==='stopped'||state.kind==='stale';
   const blocked=s.must>0||!!s.submission_issue,places=s.places_total&&!scoped?`${s.places_filled} of ${s.places_total} places filled`:'';
   // SW3-A-22: said in words ("Today: 2 cleared · 1 new"), not a bare "−2 +1".
@@ -346,9 +358,9 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
       if(state.running){btn.disabled=true;btn.setAttribute('aria-busy','true');}
       retryBtn=btn;
     }
-    statusNode=el('span',{class:'fix-check-status'},warnEl,retryBtn);
-  }else if(s.checked_at){
-    statusNode=el('span',{class:'muted'},checkedAgo(s.checked_at));
+    statusNode=el('span',{class:'fix-check-status'},warnEl,timing?el('span',{class:'muted'},' '+timing):'',retryBtn);
+  }else if(timing||s.checked_at){
+    statusNode=el('span',{class:'muted'},timing||checkedAgo(s.checked_at));
   }
   const tone=blocked?'err':warning?'warn':'ok';
   return el('div',{class:'fix-gate '+tone,...(active&&s.checking_since?{}:{role:'status'})},icon(blocked||warning?'alert':'check'),

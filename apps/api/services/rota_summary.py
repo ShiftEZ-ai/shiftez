@@ -4,6 +4,7 @@ from apps.api import models as m
 from apps.api.snapshots import cheap_fingerprints, domain_snapshot, fingerprints, workspace_shifts
 from apps.api.workspace_baselines import workspace_generation_context, workspace_generation_defaults
 from packages.domain.rota_summary import cause_summary, rota_summary, rota_coverage_gaps, fix_list_context, remember_fix_list
+from packages.domain.serialization import json_value
 from packages.domain.score import schedule_score, score_dependencies, settings_of, VERSION as SCORE_VERSION
 from packages.domain.validation import evaluate
 
@@ -27,18 +28,24 @@ def validation_job_stamp(db, *, department_id=None, workspace_id=None):
     return in_flight, newest
 
 
+NO_CHECK_JOB = dict(checking=False, check_status=None, check_queued_at=None, check_started_at=None, check_completed_at=None)
+
+
 def checking_workspaces(db, workspace_ids):
     if not workspace_ids:
         return {}
     ranked = select(
         m.Job.workspace_id, m.Job.status, m.Job.created_at,
         func.row_number().over(partition_by=m.Job.workspace_id,
-                               order_by=(m.Job.created_at.desc(), m.Job.seq.desc())).label('position')
+                               order_by=(m.Job.created_at.desc(), m.Job.seq.desc())).label('position'),
+        m.Job.started_at, m.Job.completed_at,
     ).where(m.Job.workspace_id.in_(workspace_ids), m.Job.kind == 'validation').subquery()
-    rows = db.execute(select(ranked.c.workspace_id, ranked.c.status, ranked.c.created_at).where(ranked.c.position == 1))
-    return {workspace_id: {'status': status, 'queued_at': queued_at,
-                           'checking': status in {'queued', 'running'}}
-            for workspace_id, status, queued_at in rows}
+    rows = db.execute(select(ranked).where(ranked.c.position == 1))
+    # Keep all instants on the same attempt. A refusal can have a finish without a start.
+    return {row.workspace_id: dict(checking=row.status in {'queued', 'running'}, check_status=row.status,
+                                   check_queued_at=json_value(row.created_at), check_started_at=json_value(row.started_at),
+                                   check_completed_at=json_value(row.completed_at))
+            for row in rows}
 
 
 def reusable_check(check, current_fingerprint, options):
@@ -278,8 +285,8 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
     if current_fingerprint is None:
         current_fingerprint = fingerprints(db, [workspace])[workspace.id]
     validation = workspace.validation
-    check_job = checking_workspaces(db, [workspace.id]).get(workspace.id)
-    checking = bool(check_job and check_job['checking'])
+    check_job = checking_workspaces(db, [workspace.id]).get(workspace.id, NO_CHECK_JOB)
+    checking = check_job['checking']
     amendment = live_amendment(workspace)
     reuse = (saved_check_fresh(db, workspace, current_fingerprint) if amendment else
              not workspace.base_publication_id and reusable_check(validation, current_fingerprint, defaults))
@@ -341,9 +348,7 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
         value = cached(db, {workspace.id: workspace}, 'summary_check', {workspace.id: digest(stamp)}, build)[workspace.id]
         validation, shifts = value['validation'], value['shifts']
         checked_at = validation['evaluated_at']
-    return current_fingerprint, {**validation, 'checking': checking,
-        'check_status': check_job['status'] if check_job else None,
-        'check_queued_at': check_job['queued_at'] if check_job else None}, shifts or [], checked_at
+    return current_fingerprint, {**validation, **check_job}, shifts or [], checked_at
 
 
 def _score_fingerprint(data):
@@ -396,8 +401,7 @@ def workspace_summary(db, actor, workspace, *, group_version_id=None):
     people = current_people_counts(db, actor)
     summary = rota_summary(validation, shifts, workspace.accepted_issues or [])
     summary['fix_list'].update(workspace_id=workspace.id, revision=workspace.revision, fingerprint=current_fingerprint)
-    summary['fix_list']['summary'].update(check_status=validation.get('check_status'),
-                                          check_queued_at=validation.get('check_queued_at'))
+    summary['fix_list']['summary'].update({key: validation[key] for key in NO_CHECK_JOB})
     from .acknowledged_gaps import review_items
     summary['fix_list']['review_items'] = review_items(workspace, current=summary['fix_list'])
     from .planning_groups import fix_list_context
@@ -417,7 +421,7 @@ def lean_fix_list(value):
     """Bounded reader projection over the canonical Fix-list causes."""
     from packages.contracts.schemas import FIX_ACTION_LABELS
     summary = value['summary']
-    summary_keys = ('must', 'could', 'checking', 'check_status', 'check_queued_at', 'population_note', 'since', 'checked_at',
+    summary_keys = ('must', 'could', *NO_CHECK_JOB, 'population_note', 'since', 'checked_at',
                     'places_filled', 'places_total', 'places_open', 'checks_must', 'checks_could',
                     'fairness_checks', 'acknowledged', 'submit_blocked', 'submission_issue', 'score', 'uncapped_score')
 

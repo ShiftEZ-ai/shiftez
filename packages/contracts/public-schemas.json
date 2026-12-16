@@ -9419,6 +9419,32 @@
             "default": null,
             "title": "Check Queued At"
           },
+          "check_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Started At"
+          },
+          "check_completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Completed At"
+          },
           "since": {
             "anyOf": [
               {
@@ -26290,6 +26316,32 @@
             ],
             "default": null,
             "title": "Check Queued At"
+          },
+          "check_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Started At"
+          },
+          "check_completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Completed At"
           },
           "since": {
             "anyOf": [
@@ -68851,6 +68903,32 @@
             "default": null,
             "title": "Check Queued At"
           },
+          "check_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Started At"
+          },
+          "check_completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Completed At"
+          },
           "since": {
             "anyOf": [
               {
@@ -80123,6 +80201,32 @@
             "default": null,
             "title": "Check Queued At"
           },
+          "check_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Started At"
+          },
+          "check_completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Completed At"
+          },
           "since": {
             "anyOf": [
               {
@@ -81019,6 +81123,32 @@
             ],
             "default": null,
             "title": "Check Queued At"
+          },
+          "check_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Started At"
+          },
+          "check_completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Completed At"
           },
           "population_note": {
             "anyOf": [

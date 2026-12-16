@@ -223,6 +223,7 @@ def test_approved_replacement_preserves_predecessor_hours_until_its_effective_da
 
 
 def test_manual_retirement_cuts_off_an_approved_offer_at_the_recorded_instant():
+    from packages.domain.fairness import offered_duties
     data = snapshot(2, first='2026-10-01', last='2026-10-15')
     a, b = data['people']
     previous = offer(data, a, 'manually-retired', first='2026-10-01', last='2026-11-01')
@@ -232,6 +233,9 @@ def test_manual_retirement_cuts_off_an_approved_offer_at_the_recorded_instant():
     assert offered_amounts(data, date(2026, 10, 1), date(2026, 10, 15)) == {a: 30.5, b: 0}
     assert offered_amounts(data, date(2026, 10, 8), date(2026, 10, 15)) == {a: 2.5, b: 0}
     assert offered_amounts(data, date(2026, 10, 9), date(2026, 10, 15)) == {a: 0, b: 0}
+    duty, = offered_duties(data, date(2026, 10, 8), date(2026, 10, 15), [a, b], {})
+    assert aware(duty['end']) == aware(previous['retired_at'])
+    assert previous['status'] == 'retired'
 
 
 @pytest.mark.parametrize('metric', ['overtime_duties', 'overtime_hours'])

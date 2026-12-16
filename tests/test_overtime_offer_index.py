@@ -145,10 +145,20 @@ def _workload_limit_version(data, ident_value, *, status='active', active=True, 
                                     'on': on, 'settings': {}, 'lines': [line]}}}
 
 
-@pytest.mark.parametrize('reader', [active_rules, overtime_cap_ids, resolved_rule_context],
-                         ids=['active-rules', 'overtime-caps', 'resolved-context'])
+def _read_offers(data):
+    from packages.domain.rule_lines import resolved_overtime_offers
+    duty = probe('2026-10-05')
+    resolved_overtime_offers(data, next(iter(data['people'])), duty['start'], duty['end'])
+
+
+@pytest.mark.parametrize('reader', [active_rules, overtime_cap_ids, resolved_rule_context, _read_offers],
+                         ids=['active-rules', 'overtime-caps', 'resolved-context', 'offers'])
 def test_overtime_readers_leave_the_input_unchanged(reader):
     data, _ = department_offers()
+    pid = next(iter(data['people']))
+    data['tags'] = {ident('tag'): {'name': 'Synthetic', 'members': {'people': [pid]}}}
+    data['_current_safety_scope_inputs'] = {'tags': data['tags'], '_safety_person_tags': {pid: {}}}
+    data.update(_person_dates_cache={}, _scope_interval_cache={}, _line_index_cache={}, _resolver_clock_cache={})
     data['policies'].extend([
         _workload_limit_version(data, ident('read-old'), status='retired', active=False, approved_by=ident('approver')),
         _workload_limit_version(data, ident('read-new')),

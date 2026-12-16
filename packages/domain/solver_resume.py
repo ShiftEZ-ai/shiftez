@@ -29,6 +29,7 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
     '_legacy_shadow_rows', '_legacy_own_lines',
     '_quota_line_indices', '_quota_template_people', '_zero_max_projection',
     '_overtime_authority', '_overtime_current_offers', '_overtime_fact', '_overtime_request', '_overtime_source', '_overtime_dates',
+    '_overtime_holders', '_overtime_series',
     '_source_default_only', '_source_identity', '_source_index', '_source_policy_id',
     '_solver_provenance',
     '_v2_source', '_v2_source_lines', '_v2_source_default', '_v2_row_indices',

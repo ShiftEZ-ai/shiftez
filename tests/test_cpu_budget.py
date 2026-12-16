@@ -49,6 +49,118 @@ def reported_search_budget(node):
             and start.slice.value == 'search_started_seconds' and ast.dump(start.value) == ast.dump(limit.value))
 
 
+READ_ONLY_METHODS = {'get', 'keys', 'values', 'items', 'index', 'count', 'find', 'copy'}
+
+
+def root_name(node):
+    while True:
+        if isinstance(node, (ast.Subscript, ast.Attribute)):
+            node = node.value
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            node = node.func.value
+        elif isinstance(node, ast.NamedExpr):
+            node = node.value
+        else:
+            return node.id if isinstance(node, ast.Name) else None
+
+
+def from_clock(value, aliases, names, capture_locals=False):
+    return any(
+        (isinstance(part, ast.Call) and (
+            ast.unparse(part.func) in aliases
+            or (capture_locals and names and ast.unparse(part.func) in {'locals', 'vars'})))
+        or (isinstance(part, ast.Name) and part.id in names)
+        for part in ast.walk(value))
+
+
+def clock_flows(node, fills):
+    """(source, receivers, mutates) tuples: assignments, loop targets and, with fills, container mutations."""
+    if isinstance(node, ast.Assign):
+        flows = [(node.value, [target], isinstance(target, (ast.Subscript, ast.Attribute))) for target in node.targets]
+        if fills:
+            flows.extend((part.slice, [target], True) for target in node.targets
+                         for part in ast.walk(target) if isinstance(part, ast.Subscript))
+        return flows
+    if isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+        flows = [(node.value, [node.target], isinstance(node.target, (ast.Subscript, ast.Attribute)))]
+        if fills and isinstance(node.target, ast.Subscript):
+            flows.append((node.target.slice, [node.target], True))
+        return flows
+    if isinstance(node, ast.AugAssign):
+        flows = [(node.value, [node.target], True)]
+        if fills and isinstance(node.target, ast.Subscript):
+            flows.append((node.target.slice, [node.target], True))
+        return flows
+    if isinstance(node, (ast.For, ast.AsyncFor)):
+        return [(node.iter, [node.target], False)]
+    if fills and isinstance(node, ast.Call):
+        if isinstance(node.func, ast.Attribute) and node.func.attr in READ_ONLY_METHODS:
+            return []
+        if root_name(node.func):
+            # Container/method calls (including chained, walrus, or bound-method aliases) fill the root container.
+            return [(argument, [node.func], True)
+                    for argument in node.args + [keyword.value for keyword in node.keywords]]
+    return []
+
+
+def container_aliases(tree):
+    """Map an alias name to the container roots it points into (assignments, annotations, loops)."""
+    aliases = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            pairs = [(target, node.value) for target in node.targets]
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+            pairs = [(node.target, node.value)]
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            pairs = [(node.target, node.iter)]
+        else:
+            continue
+        for target, value in pairs:
+            if isinstance(value, ast.Attribute) and value.attr in READ_ONLY_METHODS:
+                continue
+            source = root_name(value)
+            if source:
+                for part in ast.walk(target):
+                    if isinstance(part, ast.Name):
+                        aliases.setdefault(part.id, set()).add(source)
+    return aliases
+
+
+def clock_names(tree, aliases, fills=False):
+    """Names that hold a value from a clock, a timing helper or another such name."""
+    names, mutated = set(), set()
+    flows = [flow for node in ast.walk(tree) for flow in clock_flows(node, fills)]
+    links = container_aliases(tree) if fills else {}
+    while True:
+        previous = (names.copy(), mutated.copy())
+        for source, receivers, mutates in flows:
+            if from_clock(source, aliases, names, capture_locals=fills):
+                if mutates:
+                    targets = {name for receiver in receivers if (name := root_name(receiver))}
+                    mutated.update(targets)
+                else:
+                    targets = {value.id for receiver in receivers for value in ast.walk(receiver)
+                               if isinstance(value, ast.Name)}
+                names.update(targets)
+        for alias in list(mutated & names):
+            for owner in links.get(alias, ()):
+                names.add(owner)
+                mutated.add(owner)
+        if (names, mutated) == previous:
+            return names
+
+
+def returns_clock(node, aliases):
+    """A helper whose result carries a measurement, not one that only waits on a clock deadline."""
+    # ponytail: timings a callee writes into a passed dict are not followed into the caller's return; readers still
+    # fail through TIMING_VALUE names (timings, elapsed). Upgrade: mark parameters a timer writes as clock receivers.
+    # A helper may collect its samples with append before returning them.
+    names = clock_names(node, aliases, fills=True)
+    return any(isinstance(value, (ast.Return, ast.Yield, ast.YieldFrom)) and value.value is not None
+               and from_clock(value.value, aliases, names, capture_locals=True)
+               for value in ast.walk(node))
+
+
 def timing_aliases(tree, aliases=(), providers=None):
     """Follow clocks through real helper definitions/imports, not common helper names."""
     providers = providers or {}
@@ -68,7 +180,8 @@ def timing_aliases(tree, aliases=(), providers=None):
     while True:
         previous = aliases.copy()
         for node in definitions:
-            if any(isinstance(value, ast.Call) and ast.unparse(value.func) in aliases for value in ast.walk(node)):
+            # Only a measured result makes a timer: a clock kept for a wait deadline does not taint what is returned.
+            if returns_clock(node, aliases):
                 aliases.add(node.name)
         for node in body:
             if (isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None
@@ -82,18 +195,7 @@ def timing_aliases(tree, aliases=(), providers=None):
 def timing_assertions(tree, aliases=(), providers=None):
     """Catch direct clocks/helpers, elapsed variables and measured metric ceilings."""
     aliases = timing_aliases(tree, aliases, providers)
-    clock_values = set()
-    assignments = [node for node in ast.walk(tree) if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None]
-    while True:
-        previous = clock_values.copy()
-        for node in assignments:
-            if any((isinstance(value, ast.Call) and
-                    ast.unparse(value.func) in aliases)
-                   or (isinstance(value, ast.Name) and value.id in clock_values) for value in ast.walk(node.value)):
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                clock_values.update(value.id for target in targets for value in ast.walk(target) if isinstance(value, ast.Name))
-        if clock_values == previous:
-            break
+    clock_values = clock_names(tree, aliases)
 
     def measured(value):
         if isinstance(value, ast.Call):
@@ -223,6 +325,87 @@ def test_timing_guard_local_semantic_definition_shadows_a_timer_import():
               'def checked(data): return staffing.check_people(data)[0]\n'
               'assert checked(data)["supervisor_id"] == person_id')
     assert not list(timing_assertions(ast.parse(source), providers={'provider': timed}))
+
+
+DEADLINE_WAIT = ('import time\n'
+                 'def wait_until(done, seconds=30):\n'
+                 '    deadline = time.monotonic() + seconds\n'
+                 '    while not done() and time.monotonic() < deadline:\n'
+                 '        pass\n'
+                 '    assert done()\n'
+                 'def wait_held(held, seconds=30):\n'
+                 '    wait_until(lambda: held, seconds)\n'
+                 'def wait_for_record(read, seconds=5):\n'
+                 '    deadline = time.monotonic() + seconds\n'
+                 '    while time.monotonic() < deadline:\n'
+                 '        record = read()\n'
+                 '        if record:\n'
+                 '            break\n'
+                 '    return record\n')
+
+
+@pytest.mark.parametrize('assertion', [
+    'assert {(job, "job.continue")} <= wait_for_record(read)',
+    'assert len(wait_for_record(read)) < 4',
+    'continued = redraw(held)\nevents = {continued["id"]}\nassert {job} <= events',
+], ids=['record-subset', 'record-count', 'redraw-result-subset'])
+def test_timing_guard_ignores_results_of_helpers_that_only_wait_on_a_deadline(assertion):
+    source = DEADLINE_WAIT + 'def redraw(held):\n    wait_held(held)\n    return {"id": job}\n' + assertion
+    assert not list(timing_assertions(ast.parse(source)))
+    providers = {'waits': timing_aliases(ast.parse(DEADLINE_WAIT))}
+    imported = 'from waits import wait_held, wait_for_record\ndef redraw(held):\n    wait_held(held)\n    return {"id": job}\n'
+    assert not list(timing_assertions(ast.parse(imported + assertion), providers=providers))
+    read_get = (
+        'import time\n'
+        'def lookup(record):\n'
+        '    deadline = time.monotonic() + 5\n'
+        '    _ = record.get("deadline", deadline)\n'
+        '    return record\n'
+        'assert len(lookup(item)) < 4\n'
+    )
+    assert not list(timing_assertions(ast.parse(read_get)))
+
+
+@pytest.mark.parametrize('helper', [
+    'def run(work):\n    start = time.monotonic()\n    work()\n    return time.monotonic() - start',
+    'def run(work):\n    start = time.monotonic()\n    result = work()\n    elapsed = time.monotonic() - start\n    return result, elapsed',
+    'def run(work):\n    start = time.process_time()\n    work()\n    return {"rows": 3, "spent": time.process_time() - start}',
+    'def run(work):\n    samples = []\n    for _ in range(3):\n        began = time.process_time()\n        work()\n'
+    '        samples.append(time.process_time() - began)\n    return samples',
+    'def run(work):\n    deadline = time.monotonic() + 5\n    spent = time.monotonic() - deadline\n    return locals()',
+    'def run(work):\n    spent = time.monotonic()\n    report = locals()\n    return report',
+    'def run(work):\n    yield from [time.perf_counter()]',
+    'def run(work):\n    for stamp in [time.monotonic()]:\n        yield stamp',
+    'def run(work):\n    data = {"inner": []}\n    data["inner"].append(time.process_time())\n    return data',
+    'def run(work):\n    data = {"inner": []}\n    box = data["inner"]\n    box.append(time.process_time())\n    return data',
+    'def run(work):\n    data = {"inner": []}\n    box: list = data["inner"]\n    box.append(time.process_time())\n    return data',
+    'def run(work):\n    data = {"inner": []}\n    a = b = data["inner"]\n    b.append(time.process_time())\n    return data',
+    'def run(work):\n    data = {"inner": []}\n    for box in data.values():\n        box.append(time.process_time())\n    return data',
+    'def run(work):\n    data = {}\n    start = time.process_time()\n    data.setdefault("inner", []).append(time.process_time() - start)\n    return data',
+    'def run(work):\n    data = {}\n    start = time.process_time()\n    (box := data.setdefault("inner", [])).append(time.process_time() - start)\n    return data',
+    'def run(work):\n    data = {}\n    start = time.process_time()\n    record = data.setdefault("inner", []).append\n    record(time.process_time() - start)\n    return data',
+    'def run(work):\n    data = {}\n    start = time.process_time()\n    (record := data.setdefault("inner", []).append)(time.process_time() - start)\n    return data',
+    'def run(work):\n    data = {}\n    start = time.process_time()\n    data[time.process_time() - start] = "step"\n    return data',
+], ids=['elapsed', 'result-and-elapsed', 'report-dict', 'appended-samples', 'locals',
+        'locals-variable', 'yield-from', 'for-loop-yield', 'nested-container-append', 'container-alias-mutate',
+        'annotated-alias', 'chained-alias', 'for-values-alias', 'setdefault-append',
+        'walrus-setdefault-append', 'bound-method-alias', 'walrus-bound-method', 'clock-subscript-key'])
+def test_timing_guard_tracks_helpers_returning_measurements(helper):
+    source = 'import time\n' + helper + '\nassert max(run(work)) < 2.0'
+    assert list(timing_assertions(ast.parse(source))) == [len(source.splitlines())]
+
+
+def test_timing_guard_follows_reexported_timers_but_not_reexported_waits():
+    timer = 'import time\ndef measure(work):\n    start = time.perf_counter()\n    work()\n    return time.perf_counter() - start\n'
+    providers = {'timers': timing_aliases(ast.parse(timer)), 'waits': timing_aliases(ast.parse(DEADLINE_WAIT))}
+    reexport = 'from timers import measure\nfrom waits import wait_for_record\ntimed = measure\n'
+    providers['shared'] = timing_aliases(ast.parse(reexport), providers=providers)
+    assert list(timing_assertions(ast.parse('from shared import timed as clocked\nassert clocked(work) < 2.0'),
+                                  providers=providers)) == [2]
+    assert list(timing_assertions(ast.parse('import shared\nduration = shared.measure(work)\nassert duration < 2.0'),
+                                  providers=providers)) == [3]
+    assert not list(timing_assertions(ast.parse('from shared import wait_for_record\nassert len(wait_for_record(read)) < 4'),
+                                      providers=providers))
 
 
 def test_timing_guard_detects_imported_clock_alias():

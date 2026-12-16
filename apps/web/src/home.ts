@@ -1,6 +1,6 @@
 import {brand} from './brand.js';
 import {skeleton,swap} from './loading.js';
-import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,type Tone,needText,needCount,CAPABILITY,departmentToday,phoneQuery} from './dom.js';
+import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed,failedNote,errorWords} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
@@ -8,7 +8,7 @@ import {openAsOf,openFiltered} from './table_view.js';
 import {setupSteps,missingSetupWords,stepDone,setupCounts,canActOnSetup} from './setup_guide.js';
 import {workspaceForm,type Context} from './forms.js';
 import {turnaroundNode,upcoming,type DutyCalendar} from './agenda.js';
-import {get,command,sessionChanged,ApiError,pageReadSignal} from './api.js';
+import {get,command,download,sessionChanged,ApiError,pageReadSignal} from './api.js';
 import {summaryCheckWords} from './rule_check_api.js';
 import {publishedAbsenceLabel,leaveDates,leaveShown,leaveTypes} from './findings.js';
 import {fixSummaryOf,checkedAgo,couldWords} from './fix_list.js';
@@ -742,6 +742,8 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
       el('span',{class:'home-clinic',title:[e.label,where].filter(Boolean).join(' · ')},where),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null,
       offerable?dutyMenu(ctx,e,where,offerable):null,turnaroundNode(e.turnaround,'home-duty-turnaround'));})),key.root];
   },el('span',{class:'home-links'},subscribe,
+    // A copy of one published rota as a file, for a calendar app that cannot subscribe (Insights › Exports is desktop).
+    ctx.me.person_id&&ctx.permits(...PUBLICATION_READERS)?link('Calendar file',()=>calendarFileDialog(ctx),{'aria-label':'Download my calendar file'}):null,
     // Staff-only accounts reach Insights (their hours and fairness) from here, not the sidebar.
     staff&&hooks.allowed('insights')?link('My hours',()=>ctx.navigate('insights'),{'aria-label':'My hours & fairness'}):null,
     link('All',()=>ctx.navigate(ctx.me.person_id&&(hooks.phone||grants(ctx.me.roles,'ui.staff')&&!grants(ctx.me.roles,'schedule.read_team'))?
@@ -770,6 +772,27 @@ function calendarButton(visit:HomeSubscription,inline=false){
     visit.open();restoreHomeSubscription(visit);
   },'secondary small',{'data-home-calendar':'','aria-expanded':'false',...(inline?{class:'link-button'}:{})});
   return trigger;
+}
+
+/** Your duties in one published rota as a calendar file (.ics), a copy: the Personal calendar row of Insights › Exports,
+ *  reachable from Home on a phone. Staff are offered the rotas they are on (the server's list); each Download asks for
+ *  this person's own file only. */
+function calendarFileDialog(ctx:Context){
+  const zone=ctx.me.organisation.timezone,person=ctx.me.person_id!;
+  showDialog('Calendar file','Your duties in one published rota. The file is a copy: it does not change when the rota is amended.',body=>{
+    const list=el('ul',{class:'export-list'},el('li',{},skeleton('lines','Loading published rotas…')));
+    const load=()=>get<{publications:Row[]}>('/api/publications').then(({publications})=>{
+      if(!list.isConnected)return;
+      const current=publications.filter(p=>p.current);
+      list.replaceChildren(...current.length?current.map(p=>{
+        const dates=`${formatDate(p.starts_on,zone)} – ${formatDate(lastIncludedDate(p.ends_on),zone)}`;
+        return el('li',{class:'export-row'},el('div',{class:'export-what'},el('strong',{},p.name),el('small',{class:'muted'},dates)),
+          withIcon(button('Download',()=>download(`/api/reports/${encodeURIComponent(p.id)}?format=ics&person_id=${encodeURIComponent(person)}`,'personal-rota.ics'),
+            'secondary',{'aria-label':`Download ${p.name}, ${dates}`}),'download'));
+      }):[el('li',{},emptyLine('Nothing published yet.'))]);
+    },e=>{if(list.isConnected&&!sessionChanged(e))list.replaceChildren(el('li',{},readFailed('the published rotas',e,()=>{list.replaceChildren(el('li',{},skeleton('lines','Loading published rotas…')));void load();})));});
+    body.append(list);void load();
+  });
 }
 
 /** A linked person who cannot open the Schedule still subscribes to their duties from Home. */

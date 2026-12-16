@@ -42,24 +42,46 @@ def identity_for_change(db, actor, target_id):
     return row
 
 
-def live_role_holder(db, binding, today):
-    """A current, enabled holder can sign in only after accepting a managed account."""
-    if not _live(binding, today) or db.get(m.Identity, binding.identity_id).disabled:
+def live_role_holder(db, binding, today, *, lock_account=False):
+    """A current, enabled sign-in holder can sign in only after accepting a managed account."""
+    if not _live(binding, today):
         return False
-    account = db.scalar(select(m.Account).where(m.Account.identity_id == binding.identity_id))
+    identity = db.get(m.Identity, binding.identity_id)
+    from scripts.system_command import MAINTENANCE_ISSUER
+    if identity is None or identity.disabled or identity.issuer in (SWAP_AUTOMATION_ISSUER, MAINTENANCE_ISSUER):
+        return False
+    if lock_account:
+        from . import accounts
+        account = accounts.lock_link_account(db, binding.identity_id)
+    else:
+        account = db.scalar(select(m.Account).where(m.Account.identity_id == binding.identity_id))
     return account is None or account.accepted_at is not None
 
 
-def other_role_holders(db, department_id, identity_ids, role):
-    """Keep a live, open-ended holder outside the sign-ins losing access."""
+def other_role_holders(db, department_id, identity_ids, role, *, permanent=True, lock_accounts=False):
+    """Return whether another live holder exists outside the excluded sign-ins (open-ended by default)."""
     from .independence import today as local_today
     today = local_today(db, department_id)
-    return any(b.identity_id not in identity_ids and b.ends_on is None and live_role_holder(db, b, today)
-               for b in db.scalars(select(m.RoleBinding).where(m.RoleBinding.department_id == department_id, m.RoleBinding.role == role)))
+    checked = set()
+    bindings = list(db.scalars(
+        select(m.RoleBinding)
+        .where(m.RoleBinding.department_id == department_id, m.RoleBinding.role == role)
+        .order_by(m.RoleBinding.identity_id, m.RoleBinding.id)
+    ))
+    for binding in bindings:
+        if binding.identity_id in identity_ids or binding.identity_id in checked:
+            continue
+        if (permanent and binding.ends_on is not None) or not _live(binding, today):
+            continue
+        checked.add(binding.identity_id)
+        if live_role_holder(db, binding, today, lock_account=lock_accounts):
+            return True
+    return False
 
 
-def other_admins(db, department_id, identity_id):
-    return other_role_holders(db, department_id, {identity_id}, "admin")
+def other_admins(db, department_id, identity_id, *, permanent=True, lock_accounts=False):
+    return other_role_holders(db, department_id, {identity_id}, "admin",
+                              permanent=permanent, lock_accounts=lock_accounts)
 
 
 def keep_developer(db, identity_ids, department_id=None):

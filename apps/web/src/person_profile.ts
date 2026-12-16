@@ -2,9 +2,10 @@
  *  decisions and rule sources stay with their canonical owners. Sections with nothing to say are left out. */
 import {isolate,el,button,field,select,note,empty,badge,statusBadge,armed,notify,roleLabel,grants,weekdayNames,dateUnits,formatDate,formatTime,toLocal,labelOf,tabs,type Child,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
 import {readFailed,holdsLists,alive} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
-import {get,command,newest,sessionChanged,sessionKey,ApiError} from './api.js';
+import {get,command,newest,readOutcome,sessionChanged,sessionKey,ApiError} from './api.js';
 import {MEASURES} from './fairness.js';
-import type {CalendarResponse,PersonRotations,PersonAccounts,PersonAuthActivity,PersonAvailability,PersonFairness,PersonFairnessBucket,PersonScore,PersonScoreRota,PersonSession,PersonSessions,PersonWorkload} from './generated.js';
+import type {AgentGrantList,CalendarResponse,PersonRotations,PersonAccounts,PersonAuthActivity,PersonAvailability,PersonFairness,PersonFairnessBucket,PersonScore,PersonScoreRota,PersonSession,PersonSessions,PersonWorkload} from './generated.js';
+import {personConnectedAgentsSection} from './agent_access.js';
 import {skeleton} from './loading.js';
 import {dateRange,dateValue,lastIncludedDate} from './date_picker.js';
 import {addDays} from './planner_logic.js';
@@ -311,7 +312,11 @@ const device=(s:{device_label:string|null})=>!s.device_label||s.device_label.sta
  *  (each a recorded command; the button asks again in red before it acts). */
 function personAccess(ctx:Context,p:Row,mine:boolean):HTMLElement{
   return redrawnSection(el('div',{class:'ph'}),'access',p,'Access',async(t,draw)=>{
-    const [a,s]=await Promise.all([absent(get<PersonAccounts>(personPath(p,'accounts')),{person_id:p.id,accounts:[]}),absent(get<PersonSessions>(personPath(p,'sessions')),NO_SESSIONS)]);
+    const [a,s,agentOutcome]=await Promise.all([
+      absent(get<PersonAccounts>(personPath(p,'accounts')),{person_id:p.id,accounts:[]}),
+      absent(get<PersonSessions>(personPath(p,'sessions')),NO_SESSIONS),
+      readOutcome(()=>get<AgentGrantList>(personPath(p,'agent-grants')),r=>r.grants.length===0),
+    ]);
     const accounts=a.accounts,last=accounts.map(x=>x.last_sign_in_at).filter(Boolean).sort().at(-1) as string|undefined,latest=s.sessions[0];
     const card=(label:string,value:string,note_:string,tone='')=>el('div',{class:'ov-stat'},el('span',{class:'ov-stat-label'},label),el('strong',{class:'truncate','data-tip':value},value),el('small',{class:'pr-note '+tone},note_));
     t.append(el('div',{class:'ov-stats pr-stats two'},
@@ -334,6 +339,8 @@ function personAccess(ctx:Context,p:Row,mine:boolean):HTMLElement{
           {key:'status',label:'Status',text:r=>status(r),cell:r=>el('span',{class:'muted'},status(r))}],
         rowButtons:r=>r.can_revoke&&!r.current?[signOut(r)]:[]}).root:emptyLine('No sessions yet.'),
       s.total>s.sessions.length?el('p',{class:'muted'},`Newest ${s.sessions.length} of ${s.total}.`):''));
+    const connectedAgents=personConnectedAgentsSection({personId:p.id,outcome:agentOutcome,zone:zoneOf(ctx),retry:()=>draw(),onRevoked:()=>draw()});
+    if(connectedAgents)t.append(connectedAgents);
   });
 }
 

@@ -175,6 +175,8 @@ export interface TableSpec<T>{
     open?:()=>void}[];
   /** A card's title and its one compact line, instead of the first column and a labelled list (phones). */
   card?:(row:T,view:{group:string;then:string})=>{title:Child;line:Child};
+  /** false: omit the Group control while keeping faceted filters (e.g. a person's own Connected agents list). */
+  groupable?:false;
   /** Custom display text for a group heading while keeping `key` as the group identity. */
   groupLabel?:(key:string,rows:T[])=>string;
   /** Beside each group's name (e.g. "Open rule →"). */
@@ -1478,7 +1480,7 @@ export function dataTable<T>(spec:TableSpec<T>){
       extra:()=>({count:v.as_of?1:0,clear:()=>setAsOf(''),active:v.as_of?[{name:'As of',value:'as of '+showDay(v.as_of),remove:()=>{setAsOf('');v.page=0;drawLive();}}]:[]}),
       result:()=>count.textContent||'',watch:fn=>{resultChanged=fn;},baseline:ownFilter}):undefined,
     // Highlighted only when changed from this collection's defaults (a default sort or group is not "on").
-    group:facetCols.length?{options:facetCols.map(c=>({key:c.key,label:c.label})),value:()=>v.group,set:k=>{v.group=k;if(!k||v.then===k)v.then='';v.page=0;drawLive();},active:()=>v.group!==(spec.defaults?.group||'')||v.then!==(spec.defaults?.then||'')||groupOrder(v).length>0,
+    group:spec.groupable!==false&&facetCols.length?{options:facetCols.map(c=>({key:c.key,label:c.label})),value:()=>v.group,set:k=>{v.group=k;if(!k||v.then===k)v.then='';v.page=0;drawLive();},active:()=>v.group!==(spec.defaults?.group||'')||v.then!==(spec.defaults?.then||'')||groupOrder(v).length>0,
       defaultKey:spec.defaults?.group||'',then:{value:()=>v.then,set:k=>{v.then=k;v.page=0;drawLive();}},
       order:{value:()=>v.group_sort||[],set:k=>{v.group_sort=k;drawLive();}},
       levels:(keys,order)=>{v.group=keys[0]||'';v.then=keys[1]||'';v.group_sort=order;v.page=0;drawLive();},

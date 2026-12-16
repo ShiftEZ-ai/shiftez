@@ -6851,6 +6851,36 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .sd-bar>.truncate{flex:1 1 auto;max-width:none}
   .sd-bar>.team-box,.sd-bar>.team-box>.tm-kids{overflow:visible;flex-wrap:wrap}
 }
+
+/* ---------- Read-only agent access & OAuth consent (agent_access.ts) ---------- */
+.agent-cell{display:flex;flex-direction:column;gap:var(--space-0-5);min-width:0}
+.agent-name{font-weight:600;overflow-wrap:anywhere}
+.agent-host{font-size:var(--text-xs);overflow-wrap:anywhere}
+.agent-grants .dt-cards{grid-template-columns:1fr}
+.agent-grants-section>.notice{margin-bottom:var(--space-3)}
+.agent-consent-card{max-width:480px}
+.agent-consent-card>h1{margin-bottom:var(--space-4);overflow-wrap:anywhere}
+.agent-consent-card>h1:focus{outline:none}
+.agent-consent-card>h1:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-sm)}
+.agent-consent-facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-2-5) var(--space-4);margin:0 0 var(--space-4);padding:var(--space-3-5) 0;border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft);font-size:var(--text-sm)}
+.agent-consent-facts dt{color:var(--muted);font-weight:500;white-space:nowrap}
+.agent-consent-facts dd{margin:0;min-width:0;overflow-wrap:anywhere;display:flex;flex-direction:column;gap:var(--space-0-5)}
+.agent-consent-card>.notice{margin:0 0 var(--space-4)}
+.agent-consent-error:empty{display:none}
+.agent-consent-error>.notice{margin:0 0 var(--space-4)}
+.agent-consent-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-3);margin-top:var(--space-4)}
+.agent-consent-actions>.button{width:100%}
+.agent-consent-back{margin-top:var(--space-4)}
+.agent-consent-back>.button{width:100%}
+@media(max-width:720px){
+  .agent-grants .dt-card-actions{width:100%}
+  .agent-grants .dt-card-actions>.button{width:100%;min-height:var(--target)}
+  .agent-consent-facts{grid-template-columns:minmax(0,1fr);gap:var(--space-1)}
+  .agent-consent-facts dt{margin-top:var(--space-2)}
+  .agent-consent-facts dt:first-child{margin-top:0}
+  .agent-consent-actions{grid-template-columns:minmax(0,1fr)}
+  .agent-consent-actions>.button,.agent-consent-back>.button{min-height:var(--target)}
+}
 }
 
 @layer states {

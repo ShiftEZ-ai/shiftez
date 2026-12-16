@@ -516,10 +516,11 @@ def test_app_ts_wires_live_coverage_freshness_resets_and_phone_scope():
     src = APP_TS.read_text(encoding='utf-8')
     assert '/* the stored check stays on screen */' not in src
     assert 'resetLiveCoverage();' in src
-    # Reset wired in forgetSchedule, forgetSession, and onSessionReset.
-    assert re.search(r'const forgetSchedule=\(\)=>\{[^\n]*\n\s*resetLiveCoverage\(\);', src)
+    # Reset wired in forgetSession and onSessionReset (with explicit liveChecks.clear() for the session-reset guard),
+    # while forgetSchedule keeps revision-keyed liveChecks intact across unrelated pulses.
+    assert not re.search(r'const forgetSchedule=\(\)=>\{[^\n]*resetLiveCoverage\(\)', src)
     assert 'lastScheduleLayer=null;resetLiveCoverage();' in src
-    assert re.search(r'onSessionReset\(\(\)=>\{[^\n]*resetLiveCoverage\(\);', src)
+    assert re.search(r'onSessionReset\(\(\)=>\{[^\n]*liveChecks\.clear\(\);resetLiveCoverage\(\);', src)
     # Schedule view binds live state, preserves stored check in healthPills, and respects phone scope.
     assert "viewPanel.toggleAttribute('data-live-unavailable',!!liveUnavailable);" in src
     assert 'healthPills(shownPublished,!liveUnavailable,layer.summary,absent)' in src

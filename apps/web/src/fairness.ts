@@ -491,7 +491,7 @@ export function exportDownloadRow(
   available=true,
 ):HTMLElement{
   const missing=()=>!available||!!control&&control.input.required&&!control.input.value;
-  const go=withIcon(button('Download',()=>{if(!missing())onDownload(url(),file);},'secondary',{'aria-label':'Download '+title}),'download');
+  const go=withIcon(button('Download',()=>{if(!missing())return onDownload(url(),file);},'secondary',{'aria-label':'Download '+title}),'download');
   // A picker with nothing chosen yet: Download waits for it, never the browser's own message (I-30). Nothing is red
   // before anything is chosen (B7 exports): the picker's placeholder says what is needed, and the disabled Download
   // gives the reason to screen readers.

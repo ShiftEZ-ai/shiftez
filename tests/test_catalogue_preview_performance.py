@@ -300,11 +300,26 @@ def test_hours_reuse_keeps_counted_and_focal_intervals_distinct():
     assert [hours for _, _, hours in observations(data, rule, [early, late], [early], 'UTC', cache)] == [4]
 
 
-@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
-def test_create_impact_reuses_workload_calculations_at_department_scale(scale_harness, monkeypatch, backend):
+def _build_preview_department(h):
+    # Include the audience before the draft baseline is frozen for the link trial.
+    tag = h.configure('tags', {'name': 'Scale audience', 'labels': ['people']})['record']
+    source = read_department(h, quota=True)
+    return source['id'], tag
+
+
+scale_backends = pytest.mark.parametrize('h', [
+    pytest.param('sqlite', id='h'), pytest.param('postgresql', id='pg', marks=pytest.mark.postgres),
+], indirect=True)
+
+
+@pytest.fixture
+def preview_department(h, monkeypatch):
     freeze_clock(monkeypatch, datetime(2026, 10, 15, 12, tzinfo=timezone.utc))
-    h = scale_harness(backend)
-    read_department(h, quota=True)
+    return restore_scenario(h, 'preview_department', _build_preview_department)
+
+
+@scale_backends
+def test_create_impact_reuses_workload_calculations_at_department_scale(h, preview_department, monkeypatch):
     h.client('admin')
     evaluate_preview = preview_service.evaluate_preview
     workload_actual = validation.workload_actual
@@ -347,12 +362,11 @@ def test_create_impact_reuses_workload_calculations_at_department_scale(scale_ha
         assert committed['record']['id']
 
 
-def spread_department(h):
+def spread_department(h, source_id):
     """The standard department with its duty rows spread across forty forward rotas."""
     engine = h.app.state.engine
-    source = read_department(h, quota=True)
     with transaction(engine, write=True) as db:
-        first = db.get(m.Workspace, source['id'])
+        first = db.get(m.Workspace, source_id)
         workspaces = [m.Workspace(department_id=first.department_id, name=f'Impact rota {i:02}',
             starts_on=first.starts_on, ends_on=first.ends_on, created_by=first.created_by,
             last_edited_by=first.last_edited_by) for i in range(39)]
@@ -391,14 +405,12 @@ def _first_json_difference(expected, actual, path=()):
     return None
 
 
-@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
-def test_trial_source_snapshot_bytes_at_department_scale(scale_harness, monkeypatch, tmp_path, backend):
+@scale_backends
+def test_trial_source_snapshot_bytes_at_department_scale(h, preview_department, tmp_path):
     from apps.api.catalogue_snapshot_sources import capture_catalogue_sources, capture_issued_sources, catalogue_source_reader
 
-    freeze_clock(monkeypatch, datetime(2026, 10, 15, 12, tzinfo=timezone.utc))
-    h = scale_harness(backend)
-    tag = h.configure('tags', {'name': 'Scale audience', 'labels': ['people']})['record']
-    first = spread_department(h)
+    source_id, tag = preview_department
+    first = spread_department(h, source_id)
     engine = h.app.state.engine
     identity = h.seed['identities']['admin']
     actor = Actor(identity, h.seed['department_id'], h.seed['organisation_id'], 'Synthetic operator',

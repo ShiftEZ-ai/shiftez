@@ -74,6 +74,10 @@ export function runFacts(job:Row):RunFacts{
     conflict,currency:String(job.currency||''),reconciliation:job.reconciliation??r.reconciliation??null,outcome:r.generation_outcome??null,fixListMissing:missing};
 }
 
+function stopReason(r:Row,job?:Row):string{
+  return String(r.search_stop?.reason||job?.search_stop?.reason||r.stop_reason||job?.stop_reason||'');
+}
+
 /** The receipt always labels the status "Solver status" and badges the exact CP-SAT status verbatim
  *  (OPTIMAL, FEASIBLE, INFEASIBLE, UNKNOWN). When the solver's model status differs from the final proposal outcome
  *  after checks, the help button explains both; only an OPTIMAL outcome may say "proven best". */
@@ -85,7 +89,7 @@ export function solverReceipt(job:Row):HTMLElement|null{
     return el('p',{class:'solver-receipt',role:'status'},`Not run: the draft has ${n?plural(n,'conflict'):'conflicts'} the run must keep`);}
   if(!model&&(String(r.status).startsWith('unsupported_')||r.status==='configuration_needs_attention')){const n=Array.isArray(r.issues)?r.issues.length:0;
     return el('p',{class:'solver-receipt',role:'status'},`Not run (precheck failed): ${n?plural(n,'rule or setup issue'):'setup needs attention'} before the solver can run`);}
-  const code=String(r.search_stop?.reason||job.search_stop?.reason||r.stop_reason||job.stop_reason||'');
+  const code=stopReason(r,job);
   // An unproven 'optimal' has no contract word, so its clause is left out; an untyped code is said as stored.
   const stop=stopWords(r,code)||(code==='optimal'?'':code);
   // A stopped run's saved summary holds a capped score, never its final one.
@@ -112,7 +116,10 @@ export function nothingWhy(r:Row|null|undefined,kept=false):string{
   const status=String(r?.status||''),valid=r?.validation;
   if(['translation_error','implementation_error','model_invalid'].includes(status))return `The run's result failed the final rule check${valid?.error_count?` (${mustWords(valid.error_count)})`:''}, so it was not offered. Run auto-schedule again; if it happens again, open the run details and send feedback.`;
   if(status==='requirements_conflict')return 'Some places can’t be filled by anyone, so nothing else was changed. Review the run to see who and why.';
-  if(status==='unknown_time_limit'||status==='needs_more_time')return 'The search time ran out before a better rota was found. Run again with more search time.';
+  if(status==='unknown_time_limit'||status==='needs_more_time'){
+    if(r&&stopReason(r)==='operator_stop')return `The search ${GENERATION_STOP_REASONS.operator_stop} before it found a usable rota. Continue the search.`;
+    return 'The search time ran out before a better rota was found. Run again with more search time.';
+  }
   if(status==='invalid_inputs')return 'The draft has conflicts the run must keep. Fix them from the Fix list, then run again.';
   if(status.startsWith('unsupported_')||status==='configuration_needs_attention')return 'The run’s setup needs attention. Open the run details to see what to change.';
   if(status==='candidate_feasible'||status==='candidate_with_gaps')return kept

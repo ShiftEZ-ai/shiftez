@@ -10,7 +10,7 @@ import {LINE_ENDING_DAYS,TERMS} from './terms.js';
 import {openPicker,withoutPickerMarks} from './picker.js';
 import {skeleton,busy,elapsed,working} from './loading.js';
 import {relationOf,lineEffect,effectRunning,waitingWord,CHECK_AGAIN,USE_CHECKS,proposalProtection,effectWords,effectRecheckable,relationText,broaderStrength,relaxSeed,promoteSeed,adjustmentEffect,proposalReview,checkEffect,approveAndActivate,type Relation,type Effect,type RelaxTarget,type Checked,type Adjustment,type ActiveChoices,activeChoices,forgetActiveChoices,applyAdjustment,workspaceRevision,type Review} from './rule_check_api.js';
-import {setRuleDraftCheck,ruleProposing,ruleKey,redrawWhenSettled,lineSelection,type BulkAction} from './bulk.js';
+import {setRuleDraftCheck,ruleProposing,anyRuleProposing,ruleKey,redrawWhenSettled,lineSelection,type BulkAction} from './bulk.js';
 import {openChange,runBulk} from './bulk_change.js';
 import {get,background,command,request,readAfresh,keptRead,keptAnswers,forgetRead,forgetInflight,newest,sessionChanged,sessionKey,onSessionReset,ApiError,readOutcome,type KeptReadOptions,type ReadOutcome,type Undone} from './api.js';
 import {dataTable,optionMenu,type Column,type EditSpec} from './table_view.js';
@@ -63,7 +63,7 @@ export type Catalogue={families:{id:string;name:string}[];entries:Entry[];day:st
   /** Unique rules and lines with an unacknowledged issue (rule_catalogue.attention_counts), hidden lines included. */attention_counts?:RuleAttentionCounts};
 /** A line with the rule it belongs to (the rule page). */
 export type LineRow={entry:Entry;line:RuleLine;n:number};
-export type Options={parts:string[];openTag:(tag:Row)=>void;navigate:(view:string)=>void;
+export type Options={parts:string[];opening?:boolean;openTag:(tag:Row)=>void;navigate:(view:string)=>void;
   /** The dirty-close guard: leaving asks first while this says there are changes not yet proposed. */setLeave?:(dirty:(()=>boolean|string)|null)=>void;
   /** Rules › Which rule applies? (app.ts), for one person when given. */whichRule?:(personId?:string)=>void;
   /** Existing dated exception requests and their independent approval. */exceptions?:()=>void;
@@ -581,7 +581,9 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
       rulePage(ctx,target,{families:RULE_FAMILIES.map(([id,name])=>({id,name})),entries:[d.entry],day:d.day,attention:[],catalogue_version:2},d.entry,o,canEdit,redraw,{check:d.check,reach:d.reach,period:forWeek&&week?week.name:'today'});return;}
   }
   const learnLive=(data:Catalogue)=>{for(const e of data.entries){settle(e);learn(linesOf(e),e.line_specificity);learnValidity(e,data.day);if(e.proposed)learn(e.proposed.definition.rule.lines||[],e.proposed.line_specificity);}};
-  let data=await (o.ahead||readRuleCatalogue(ctx,{version}));
+  // Unsent changes or in-flight proposals hold back or mutate the live catalogue. Revalidate on navigation even if the
+  // activation pulse has not arrived yet. In-place draws still share the catalogue.
+  let data=await (o.ahead||readRuleCatalogue(ctx,{version,fresh:o.opening&&(drafts.size>0||anyRuleProposing())}));
   learnLive(data);
   const entry=o.parts[0]&&data.entries.find(e=>e.id===o.parts[0]);
   if(entry){rulePage(ctx,target,data,entry,o,canEdit,redraw);return;}

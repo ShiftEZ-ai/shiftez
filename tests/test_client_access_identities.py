@@ -95,6 +95,7 @@ def test_sign_in_display_and_cell_omit_repeated_adjacent_identities(client_modul
     script = NODE_DOM + f"""
 const accountsMod = await import({json.dumps((client_modules / 'accounts.js').as_uri())});
 const cases = [
+  ['long', {{ display_name: 'Staff' }}, {{ username: 's'.repeat(60), email: 's'.repeat(60) + '@example.test' }}],
   ['distinct', {{ display_name: 'Dr Alex Morgan', issuer: 'local-development' }}, {{ username: 'alex.morgan', email: 'alex.morgan@example.test' }}],
   ['same_user_email', {{ display_name: 'Dr Alex Morgan', issuer: 'local-development' }}, {{ username: 'alex@example.test', email: 'alex@example.test' }}],
   ['same_user_email_case', {{ display_name: 'Dr Alex Morgan', issuer: 'local-development' }}, {{ username: 'Alex@Example.test', email: 'alex@example.test' }}],
@@ -116,7 +117,8 @@ for (const [name, identity, account] of cases) {{
   out[name] = {{
     display: accountsMod.signInDisplay(identity, account),
     cellText: cell.textContent,
-    cellClass: cell.className,
+    cellClass: (cell.children[0] || cell).className,
+    clipped: cell.matches('.dt-clip.truncate') && !cell.hasAttribute('title'),
     hasInlineStyle: 'style' in cell.attrs || cell.children.some(c => c && c.attrs && 'style' in c.attrs),
     searchText: accountsMod.signInDetailsText(identity, account),
     personText: accountsMod.signInPersonText(identity, account),
@@ -126,6 +128,7 @@ console.log(JSON.stringify(out));
 """
     got = _run_node(script)
 
+    assert got['long']['cellText'] == 's' * 60 + ' · ' + 's' * 60 + '@example.test'
     assert got['distinct']['cellText'] == 'alex.morgan · alex.morgan@example.test'
     assert got['distinct']['searchText'] == 'alex.morgan alex.morgan@example.test'
     assert got['distinct']['personText'] == 'Dr Alex Morgan alex.morgan'
@@ -164,6 +167,7 @@ console.log(JSON.stringify(out));
     assert got['institutional_same_as_name']['cellText'] == '—'
 
     for name, item in got.items():
+        assert item['clipped'], f'{name} must bound the entire value and use the shared overflow tooltip'
         assert not item['hasInlineStyle'], f'{name} must not set inline styles (CSP)'
 
 

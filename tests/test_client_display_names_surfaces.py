@@ -71,6 +71,30 @@ console.log(JSON.stringify({{
     assert got['navigated'] == []
 
 
+def test_home_duty_chip_keeps_the_full_name_in_reading_order_and_opens_the_person(client_modules):
+    source = (client_modules / 'home.js').read_text(encoding='utf-8')
+    chip = _cut(source, r'\n(function personChip\(.*?\n\})\n')
+    got = _node(EXTRA_DOM + f"""
+const {{el}} = await import({json.dumps((client_modules / 'dom.js').as_uri())});
+const {{personRef, nameText, useNames, onPersonOpen}} = await import({json.dumps((client_modules / 'person_label.js').as_uri())});
+{chip}
+const opened=[];
+onPersonOpen((id,name)=>opened.push([id,name]));
+const draw=parts=>{{
+  useNames({{label:()=>({{parts}})}});
+  const link=personChip('p1','Staff 02(test)',{{}},{{}},'Duty',()=>{{}}).querySelector('.person-link');
+  link.click();
+  return [link.querySelector('bdi').textContent,link.querySelector('.sr-only')?.textContent,link.dataset.tip];
+}};
+console.log(JSON.stringify([draw(['short']),draw(['full']),opened]));
+""")
+    assert got == [
+        ['S. 02(test)', ', Staff 02(test)', 'Staff 02(test) · Duty'],
+        ['Staff 02(test)', None, 'Staff 02(test) · Duty'],
+        [['p1', 'Staff 02(test)'], ['p1', 'Staff 02(test)']],
+    ]
+
+
 def test_home_needs_and_recent_changes_use_shared_person_links(client_modules):
     home_js = (client_modules / 'home.js').read_text(encoding='utf-8')
     recent_fn = _cut(home_js, r'\n(function recentChanges\(.*?\n\})\n')
@@ -162,6 +186,8 @@ const frag = auditFeed([
      actor_display_name: 'Staff 01(test)', actor_person_id: 'p1', created_at: '2028-01-03T10:10:00Z', detail: {{}} }},
   {{ kind: 'role', action: 'role.grant', target_label: null, actor_id: 'i2',
      actor_display_name: 'The upgrade', actor_person_id: null, created_at: '2028-01-03T10:05:00Z', detail: {{ source: 'migration' }} }},
+  {{ kind: 'account', action: 'account.invite_accepted', actor_id: 'i1', target_id: 'i1', target_label: 'Staff · Demo',
+     actor_display_name: 'Staff 01(test)', actor_person_id: 'p1', created_at: '2028-01-03T10:00:00Z', detail: {{}} }},
 ]);
 const rows = frag.children.filter(c => c.className === 'audit-row');
 const firstLinks = rows[0].querySelectorAll('.person-link');
@@ -171,6 +197,8 @@ console.log(JSON.stringify({{
   firstLinks: firstLinks.map(b => b.textContent),
   secondLinks: secondLinks.map(b => b.textContent),
   secondText: rows[1].children[2].textContent,
+  accepted: rows[2].querySelector('.audit-text').textContent,
+  acceptedLink: rows[2].querySelector('.person-link').textContent,
   opened,
 }}));
 """
@@ -178,6 +206,8 @@ console.log(JSON.stringify({{
     assert got['firstLinks'] == ['Staff 01(test)']
     assert got['secondLinks'] == []
     assert 'The upgrade' in got['secondText']
+    assert got['accepted'] == 'Staff 01(test) accepted their invitation'
+    assert got['acceptedLink'] == 'Staff 01(test)'
     assert got['opened'] == [['p1', 'Staff 01(test)']]
 
 

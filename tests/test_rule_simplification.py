@@ -9,7 +9,7 @@ from collections import Counter
 import pytest
 from pydantic import ValidationError
 
-from packages.contracts.schemas import PolicyDefinition
+from packages.contracts.schemas import PolicyDefinition, PolicyInput
 from packages.domain.conditions import active_rules
 from packages.domain.rule_groups import canonical_model, expanded, plan, same_model
 from packages.domain.validation import evaluate
@@ -173,6 +173,23 @@ def test_rules_that_differ_in_meaning_stay_apart():
     waiting = {**first['payload'], 'id': next(ids), 'status': 'proposed', 'kind': 'block_quota'}
     assert not joined(plan(gap[:2] + [waiting], LABELS, WEEK_START))
     assert not joined(plan([{**r, 'status': 'retired', 'active': False} for r in gap[:2]], LABELS, WEEK_START))
+
+
+def test_rule_group_problem_reports_a_fixed_reason_for_invalid_settings(monkeypatch, caplog):
+    a, b = list(SERVICE.values())[:2]
+    rules = [rule('Clinic restriction', {'kind': 'restriction'}, {'service_ids': [service]}) for service in (a, b)]
+
+    def refuse_group(_payload):
+        raise ValueError('Synthetic invalid group settings')
+
+    monkeypatch.setattr(PolicyInput, 'model_validate', refuse_group)
+    problems = plan(rules, LABELS, WEEK_START)
+    assert problems
+    for problem in problems:
+        assert 'payload' not in problem
+        assert problem['problem_code'] == 'invalid_group_settings'
+        assert problem['problem'] == 'Review the rule settings before grouping these rules'
+    assert 'Synthetic invalid group settings' in caplog.text
 
 
 def test_overtime_rules_switched_on_and_off_never_share_one_rule():

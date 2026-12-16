@@ -155,6 +155,7 @@ export async function bulkWork<T>(task:()=>Promise<T>):Promise<T>{
 // A rule is named by its policy id once saved, and by `catalogue:<entry id>` (ruleKey) for a first version not saved yet.
 export const ruleKey=(e:{id:string;rule?:{id:string}|null})=>e.rule?e.rule.id:'catalogue:'+e.id;
 export const ruleProposing=(key:string)=>proposing.has(key);
+export const anyRuleProposing=()=>proposing.size>0;
 /** Pages drawn read only while a proposal was out: each asks to be drawn again once it settles, sent or failed. */
 const settledWaiters=new Set<()=>void>();
 export const whenProposalsSettle=(redraw:()=>void)=>{settledWaiters.add(redraw);};

@@ -213,6 +213,27 @@ console.log(JSON.stringify({sent,delays}));""")
     assert got['delays'] == [3000, 10000, 30000, 3000, 10000, 30000, 30000, 3000], got
 
 
+def test_planner_rechecks_for_a_dialog_at_the_background_swap(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    guard = cut(source, r'\n\s*(const savedMeanwhile = .*?\n\s*if \(serial === renderSerial && .*?\n\s*\})\n\s*if \(serial === renderSerial\) \{')
+    got = node(r"""
+const serial=4, renderSerial=4, keep=true, frameShown=null, ownSaveCount=0, savesAtStart=0, view='schedule', routeParts=[];
+const main={setAttribute(){}}, restoreFrame=()=>{}, buildingPage=()=>{}, waitToolbar=()=>{}, waitDrafts=()=>{};
+function swap(quiet,open){
+  const document={querySelector:s=>open&&s==='dialog[open]'};
+  let quietRenderSerial=serial,deferredPlannerBar={},redrawOwed=false,refreshSkipped=false,shown=true;
+  const drawnGuard=(_,commit)=>{shown=commit;};
+  function commit(){
+""" + guard + r"""
+  }
+  commit();
+  return [shown,redrawOwed,refreshSkipped,!!deferredPlannerBar];
+}
+console.log(JSON.stringify([swap(true,true),swap(true,false),swap(false,true)]));
+""")
+    assert got == [[False, True, True, False], [True, False, False, True], [True, False, False, True]]
+
+
 def test_a_live_update_waits_while_your_command_is_on_its_way_then_the_owed_redraw_runs(client_modules):
     """Restore df743f4d7 (readerBusy, onPulse): a live update that would redraw the page arrives while one of your own
     commands is still on its way; the page is not redrawn under it (an approval panel would close before the activation
@@ -701,6 +722,8 @@ const line=(actor,action,n,e)=>{const w=auditWords(action,n,e);return `${actor} 
 console.log(JSON.stringify({
   accepted_self: line('Staff 01', 'account.invite_accepted', 1, {actor_display_name:'Staff 01', target_label:'Staff 01'}),
   accepted_other: line('Staff 01', 'account.invite_accepted', 1, {actor_display_name:'Staff 01', target_label:'Staff 01 · Staff'}),
+  linked_self: line('Staff 01', 'account.invite_accepted', 1, {actor_id:'a', target_id:'a', actor_display_name:'Staff 01', target_label:'Staff'}),
+  same_name: line('Staff 01', 'account.invite_accepted', 1, {actor_id:'a', target_id:'b', actor_display_name:'Staff 01', target_label:'Staff 01'}),
   accepted_no_row: line('Staff 01', 'account.invite_accepted', 1),
   accepted_many: line('Staff 01', 'account.invite_accepted', 2),
   invite_named: line('Admin', 'account.invite', 1, {actor_display_name:'Admin', target_label:'Invited Person (test) · Staff'}),
@@ -713,6 +736,8 @@ console.log(JSON.stringify({
     assert got == {
         'accepted_self': 'Staff 01 accepted their invitation',
         'accepted_other': 'Staff 01 accepted their invitation for “Staff 01 · Staff”',
+        'linked_self': 'Staff 01 accepted their invitation',
+        'same_name': 'Staff 01 accepted their invitation for “Staff 01”',
         'accepted_no_row': 'Staff 01 accepted their invitation',
         'accepted_many': 'Staff 01 accepted their invitation 2 times',
         'invite_named': 'Admin invited “Invited Person (test) · Staff”',

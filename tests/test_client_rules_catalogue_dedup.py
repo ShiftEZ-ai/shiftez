@@ -24,10 +24,11 @@ const settle=async(n=4)=>{for(let i=0;i<n;i++)await tick();};
 
 
 def _run_node(client_modules, body: str):
-    modules = {name: (client_modules / f'{name}.js').as_uri() for name in ('api', 'dom', 'rule_catalogue', 'generated')}
+    modules = {name: (client_modules / f'{name}.js').as_uri() for name in ('api', 'bulk', 'dom', 'rule_catalogue', 'generated')}
     script = (
         PREAMBLE
         + f"const api=await import({json.dumps(modules['api'])});\n"
+        + f"const bulk=await import({json.dumps(modules['bulk'])});\n"
         + f"const dom=await import({json.dumps(modules['dom'])});\n"
         + f"const rc=await import({json.dumps(modules['rule_catalogue'])});\n"
         + f"const gen=await import({json.dumps(modules['generated'])});\n"
@@ -42,7 +43,7 @@ def _run_node(client_modules, body: str):
 
 def test_rules_list_and_detail_navigation_shares_one_catalogue_read(client_modules):
     """Initial Rules load plus list -> detail -> list navigation performs one catalogue read per URL, even after
-    WEB_KEPT_READS.fresh_ms elapses, outside keptReads, or while unsaved rule drafts are held."""
+    WEB_KEPT_READS.fresh_ms elapses or outside keptReads. Only reopening with a draft checks its base."""
     got = _run_node(
         client_modules,
         r"""
@@ -56,15 +57,19 @@ def test_rules_list_and_detail_navigation_shares_one_catalogue_read(client_modul
           ]}}},
           proposed:null,reach:{'line-1':2},people:2,overlaps:0,
         });
+        const active=makeEntry(),tags=[];
         const v1Entry={...gen.RULE_CATALOGUE[0],catalogue_version:1,rule:null,proposed:null,reach:{},people:0,overlaps:0};
         globalThis.fetch=async(path,opts)=>{
           const p=String(path);
           sent.push(p);
           if(p==='/api/rules/catalogue?version=2&include_hidden=true'){
+            const tag=JSON.stringify(active.rule.id);
+            tags.push(new Headers(opts.headers).get('If-None-Match'));
+            if(tags.at(-1)===tag)return new Response(null,{status:304,headers:{ETag:tag}});
             return new Response(JSON.stringify({
               families:[{id:wlTemplate.family,name:'Workload'}],
-              entries:[makeEntry(1)],day:'2026-11-20',catalogue_version:2,attention:[],
-            }),{status:200,headers:{'Content-Type':'application/json',ETag:'"cat-v2"'}});
+              entries:[active],day:'2026-11-20',catalogue_version:2,attention:[],
+            }),{status:200,headers:{'Content-Type':'application/json',ETag:tag}});
           }
           if(p==='/api/rules/catalogue'){
             return new Response(JSON.stringify({
@@ -91,10 +96,11 @@ def test_rules_list_and_detail_navigation_shares_one_catalogue_read(client_modul
           permits:(...k)=>k.some(x=>dom.hasAccess(roles,x)),
           refresh:async()=>{},navigate(){},ready:async()=>{},
         });
-        const openPage=async(ctx,parts,ahead=null)=>{
+        const openPage=async(ctx,parts,ahead=null,opening=true)=>{
           const target=document.createElement('div');body.replaceChildren(target);
-          await api.keptReads(()=>rc.ruleCataloguePage(ctx,target,{parts,openTag(){},navigate(){},ahead}),()=>{});
+          await api.keptReads(()=>rc.ruleCataloguePage(ctx,target,{parts,openTag(){},navigate(){},ahead,opening}),()=>{});
           await settle();
+          return target;
         };
         const catCount=url=>sent.filter(p=>p===url).length;
         const v2Url='/api/rules/catalogue?version=2&include_hidden=true';
@@ -117,12 +123,12 @@ def test_rules_list_and_detail_navigation_shares_one_catalogue_read(client_modul
         await rc.ruleCataloguePage(adminCtx,directTarget,{parts:[],openTag(){},navigate(){}});
         await settle();
         const afterDirectRender=catCount(v2Url);
-        // Keep an unsaved rule draft (drafts.size > 0) and navigate list -> detail -> list.
+        // In-place draws of the detail and list still share the unsent draft and the same catalogue.
         const e=makeEntry(1);
         const draft=rc.draftOf(e);draft.lines[0].numbers.max.value=3;rc.keepDraft(e,draft);
-        await openPage(adminCtx,['workload_limit']);
-        await openPage(adminCtx,[]);
-        const afterDraftNav=catCount(v2Url);
+        await openPage(adminCtx,['workload_limit'],null,false);
+        await openPage(adminCtx,[],null,false);
+        const afterDraftRedraw=catCount(v2Url);
         rc.discardDraft(e.id);
 
         // 2. Distinct URL (v1) has its own cache key and never collides with v2.
@@ -144,18 +150,38 @@ def test_rules_list_and_detail_navigation_shares_one_catalogue_read(client_modul
         const coordCatalogueReads=catCount(v2Url)-beforeCoord;
         const coordDetailReads=sent.filter(p=>p.startsWith('/api/rules/catalogue/workload_limit/detail')).length;
 
+        // Navigate back with an unsent edit before the activation pulse arrives. The replacement
+        // has the same revision but a different policy id. Keep the old edit for comparison only.
+        const original=makeEntry(),unsent=rc.draftOf(original);
+        unsent.lines[0].numbers.max.value=3;
+        rc.keepDraft(original,unsent);
+        await openPage(coordCtx,[]);
+        const unchanged=rc.draftView(original).lines[0].numbers.max.value;
+        active.rule.id='replacement';
+        active.rule.definition.rule.lines[0].numbers.max.value=7;
+        const list=await openPage(coordCtx,[]);
+        const latest=(await rc.readRuleCatalogue(coordCtx)).entries[0];
+        const replacement={reads:catCount(v2Url)-beforeCoord,tags:tags.slice(-2),unchanged,
+          id:latest.rule.id,value:rc.draftView(latest).lines[0].numbers.max.value,
+          changes:rc.changesOf(original),warning:list.querySelector('.notice.warning')?.textContent};
+
         console.log(JSON.stringify({
-          afterBoot,afterDetail,afterReturnPastFreshMs,afterDirectRender,afterDraftNav,
+          replacement,afterBoot,afterDetail,afterReturnPastFreshMs,afterDirectRender,afterDraftRedraw,
           v1Reads,v2StillOne,coordCatalogueReads,coordDetailReads,
         }));
         """,
     )
+    replacement = got.pop('replacement')
+    warning = replacement.pop('warning')
+    assert 'changed while you were editing' in warning and 'your change' in warning
+    assert replacement == {'reads': 3, 'tags': ['"policy-1"', '"policy-1"'], 'unchanged': 3,
+                           'id': 'replacement', 'value': 7, 'changes': 0}
     assert got == {
         'afterBoot': 1,
         'afterDetail': 1,
         'afterReturnPastFreshMs': 1,
         'afterDirectRender': 1,
-        'afterDraftNav': 1,
+        'afterDraftRedraw': 1,
         'v1Reads': 1,
         'v2StillOne': 1,
         'coordCatalogueReads': 1,
@@ -544,4 +570,61 @@ def test_department_switch_and_sign_out_isolate_cached_rules_catalogue(client_mo
         ],
         'totalCatalogueReads': 6,
         'tags': [None, None, None],
+    }
+
+
+def test_opening_rule_page_while_bulk_proposal_is_in_flight_reads_fresh_catalogue(client_modules):
+    """Navigating to a rule while a bulk rule proposal is in flight bypasses the cached catalogue so the page waits for
+    a fresh read instead of rendering stale pre-proposal state."""
+    got = _run_node(
+        client_modules,
+        r"""
+        const sent=[];
+        const template=gen.RULE_CATALOGUE.find(e=>e.id==='duties_per_month');
+        globalThis.fetch=async(path)=>{
+          const p=String(path);
+          sent.push(p);
+          if(p==='/api/rules/catalogue'){
+            return new Response(JSON.stringify({
+              families:[{id:template.family,name:'Workload'}],
+              entries:[{...template,catalogue_version:1,rule:{id:'policy-1',revision:1,status:'active',definition:{rule:{kind:'catalogue',on:true,settings:{},lines:[]}}},proposed:null,reach:{},people:0,overlaps:0}],
+              day:'2026-10-03',catalogue_version:1,attention:[],
+            }),{status:200,headers:{'Content-Type':'application/json'}});
+          }
+          if(p.startsWith('/api/table-views'))return new Response(JSON.stringify({views:[]}),{status:200});
+          if(p.startsWith('/api/workspaces'))return new Response(JSON.stringify({workspaces:[]}),{status:200});
+          if(p.startsWith('/api/catalogues'))return new Response(JSON.stringify({services:[],locations:[],assignment_types:[]}),{status:200});
+          return new Response(JSON.stringify({}),{status:200});
+        };
+        const ctx={
+          me:{identity_id:'id-1',roles:['coordinator'],catalogue_version:1,
+            organisation:{id:'org-1',week_start:0,timezone:'UTC'},
+            department:{id:'dept-1',display_settings:{rule_catalogue:true}}},
+          catalogues:{people:[],policies:[],exceptions:[],services:[],locations:[],assignment_types:[],categories:[],tags:[],memberships:[]},
+          permits:(...k)=>k.some(x=>dom.hasAccess(['coordinator'],x)),
+          refresh:async()=>{},navigate(){},ready:async()=>{},
+        };
+        const count=()=>sent.filter(p=>p==='/api/rules/catalogue').length;
+        const open=async()=>{const t=document.createElement('div');body.replaceChildren(t);await rc.ruleCataloguePage(ctx,t,{parts:['duties_per_month'],opening:true,openTag(){},navigate(){}});};
+
+        await open();
+        const afterFirst=count();
+        await open();
+        const afterCachedReopen=count();
+        bulk.markProposing(['policy-1'],true);
+        const proposingNow=bulk.anyRuleProposing();
+        await open();
+        const afterProposingReopen=count();
+        bulk.markProposing(['policy-1'],false);
+        const proposingAfter=bulk.anyRuleProposing();
+
+        console.log(JSON.stringify({afterFirst,afterCachedReopen,proposingNow,afterProposingReopen,proposingAfter}));
+        """,
+    )
+    assert got == {
+        'afterFirst': 1,
+        'afterCachedReopen': 1,
+        'proposingNow': True,
+        'afterProposingReopen': 2,
+        'proposingAfter': False,
     }

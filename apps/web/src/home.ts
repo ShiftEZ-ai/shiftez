@@ -1,6 +1,6 @@
 import {brand} from './brand.js';
 import {skeleton,swap} from './loading.js';
-import {needRow,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,type Tone,needText,needCount,CAPABILITY,departmentToday,phoneQuery} from './dom.js';
+import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,type Tone,needText,needCount,CAPABILITY,departmentToday,phoneQuery} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
@@ -272,11 +272,11 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
         const other=items.find(o=>o!==i&&(o.key==='blocking'||o.key==='open_places')&&o.rota_id===i.rota_id&&o.rotas===1&&i.rotas===1);
         if(other)done.add(other);
         const unchecked=i.key==='unchecked',fix=fixSummaryOf(i)||fixSummaryOf(other),must=fix?fix.must:unchecked?0:n;
+        // A stale or running check keeps the last counts. Say what is happening before those counts.
+        const parts=[summaryCheckWords(fix)||(i.checked===false||unchecked?'Needs a check':''),
+          must?'Must fix before submitting':fix?.could?couldWords(fix.could):'',checkedAgo(fix?.checked_at||i.checked_at,'checked')].filter(Boolean);
         row={tone:must?'err':'neutral',title:named(i)||'Draft',action:'Fix list',go:resolve(i),
-          // GEN-FIX: a draft's row stays while its check is out of date or running (checked: false), with the last
-          // check's summary, so a phone always reaches its Fix list; it says so before those counts: a check in hand in
-          // its own job's words (check_status, rule_check_api.ts summaryCheckWords), else "Needs a check".
-          context:[summaryCheckWords(fix)||(i.checked===false||unchecked?'Needs a check':''),must?'Must fix before submitting':fix?.could?couldWords(fix.could):'',checkedAgo(fix?.checked_at||i.checked_at,'checked')].filter(Boolean).join(' · ')};
+          context:parts.join(' · '),renderContext:parts.length>1&&(hooks.phone||phoneQuery.matches)?()=>[factLine(parts)]:undefined};
         // A phone shows it too, and its Fix list opens there (D10).
         out.push({...row,count:unchecked?n:must||fix?.could||0,key:i.key,phone:true});continue;
       }
@@ -694,8 +694,12 @@ function todayTable(ctx:Context,today:string,phone=false){
 }
 
 /** A person on duty: the department's label as a shared person link, with the full name and duty in its tip. */
-const personChip=(id:string,known:string,p:Row,key:Legend,tip:string,navigate:(path:string)=>unknown)=>el('span',{class:'home-person'},(n=>{n.dataset.tip=`${known||'Someone'} · ${tip}`;return n;})(personRef(id,known,navigate,{class:'rp person',missing:'Someone'})),
-  p.team_lead?key.tag('lead'):null,p.overtime?key.tag('ot'):null);
+function personChip(id:string,known:string,p:Row,key:Legend,tip:string,navigate:(path:string)=>unknown){
+  const link=personRef(id,known,navigate,{class:'rp person',missing:'Someone'});
+  link.replaceChildren(...nameText(id,known,{missing:'Someone'}).childNodes);
+  link.dataset.tip=`${known||'Someone'} · ${tip}`;
+  return el('span',{class:'home-person'},link,p.team_lead?key.tag('lead'):null,p.overtime?key.tag('ot'):null);
+}
 
 // ---- My next duties (Coming up) and the staff hero ----
 const DUTY_LIST_LIMIT=8;

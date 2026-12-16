@@ -139,7 +139,8 @@ const {{
 }} = dom;
 const {{
   BULK_SETTING_FIELDS, COVER_ALERT_LEAD_TIMES, EVENT_HORIZON_MAX_DAYS,
-  MAX_APPROVALS_REQUIRED, PRINT_MIN_SCALE_DEFAULT, PRINT_MIN_SCALE_LIMITS,
+  MAX_APPROVALS_REQUIRED, OFFLINE_DUTIES_TTL_HOURS_DEFAULT, OFFLINE_DUTIES_TTL_HOURS_LIMITS,
+  PRINT_MIN_SCALE_DEFAULT, PRINT_MIN_SCALE_LIMITS,
   SWAP_KINDS, SWAP_LIMITS, WHEREABOUTS_DEFAULTS, WHEREABOUTS_LIMITS,
 }} = gen;
 
@@ -227,7 +228,7 @@ const isShown = node => {{
 const inputFor = labelText => {{
   const label = target.querySelectorAll('label').find(l => l.textContent.trim().startsWith(labelText));
   if (!label) throw new Error('missing label: ' + labelText);
-  return label.parentElement.querySelector('input');
+  return target.querySelector('#' + label.getAttribute('for'));
 }};
 const visibleSaveButtonsAfter = anchor => {{
   const all = target.all();
@@ -417,3 +418,16 @@ out.afterWhereSave = {
         'refreshedWhereSaveShown': False,
         'refreshedWhereSaveDisabled': True,
     }
+
+
+def test_offline_copy_can_be_disabled_from_general_settings(client_modules):
+    out = _run_department_page(client_modules, r"""
+const hours = inputFor('Offline duties copy');
+out.initial = Number(hours.value);
+hours.value = '0';
+hours.dispatchEvent(new Event('input', {bubbles: true}));
+visibleSaveButtonsAfter(hours)[0].click();
+await confirmations.at(-1).onConfirm('Disable offline copies');
+out.saved = commands.at(-1).payload.offline_duties_ttl_hours;
+""")
+    assert out == {'initial': 24, 'saved': 0}

@@ -61,10 +61,13 @@ export function observeSize(el:Element,run:SizeRun,read?:()=>void):()=>void{
   if(typeof ResizeObserver==='undefined')return ()=>{};
   sizes??=new ResizeObserver(list=>{for(const e of list){const s=sized.get(e.target);if(!s)continue;
     const b=e.borderBoxSize?.[0],width=Math.round(b?.inlineSize??e.contentRect.width),height=Math.round(b?.blockSize??e.contentRect.height);
-    s.size={width,height};s.key=`${width}x${height}`;sizesDue.add(e.target);
-    if(e.target.isConnected)for(const watch of s.runs)if(watch.read){
+    // A size that changes and comes back before the frame (A, B, A) runs again: the size between can have changed
+    // the box (a scroller clamped while it was taller). The same size reported twice runs once.
+    const next=`${width}x${height}`,changed=s.key!==''&&s.key!==next;
+    s.size={width,height};s.key=next;sizesDue.add(e.target);
+    if(e.target.isConnected)for(const watch of s.runs)if(changed||watch.read){
       watch.last='';  // A reported size may return to its previous value before the frame.
-      try{watch.read();}catch(e){queueMicrotask(()=>{throw e;});}}}
+      if(watch.read)try{watch.read();}catch(e){queueMicrotask(()=>{throw e;});}}}
     if(sizesDue.size)sizesLater();});
   const mine:SizeWatch={run,read,last:''};
   let s=sized.get(el);

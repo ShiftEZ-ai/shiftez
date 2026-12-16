@@ -917,19 +917,22 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
       const key=!base&&s&&e&&e>=s?s+'|'+e:'';
       if(key===asked)return;
       asked=key;const version=++dateVersion;
-      if(choice)kept=choice.kept();
-      choice=null;fit.replaceChildren();label();
-      if(!key)return;
+      if(!key){if(choice)kept=choice.kept();choice=null;fit.replaceChildren();label();return;}
+      // While the check for the new dates runs, the choice on screen stays and can still be changed; the answer then
+      // redraws it from what it holds at that moment.
       const result=await readOutcome(()=>get<Overlaps>(`/api/schedule/overlaps?starts_on=${s}&ends_on=${shift(e,1)}`),
         o=>!o.publications.length&&!o.drafts.length);
       if(version!==dateVersion||!alive(form)||s!==dateValue(start.input)||e!==dateValue(end.input))return;
+      const prev=choice?choice.kept():kept;
+      fit.replaceChildren();
       if(result.status==='unavailable'){
+        kept=prev;choice=null;
         fit.append(unavailableNote('the rota overlap check',result.error,{what:'the rota overlap check',
           retry:()=>{asked='';checkDates();},compact:true}));
       }else{
         const o=result.data;
         // Carry forward a takeover date only when the published rota still allows it.
-        choice=o.publications.length?overlapChoice(o,ctx.me.organisation.timezone,label,undefined,kept):null;
+        choice=o.publications.length?overlapChoice(o,ctx.me.organisation.timezone,label,undefined,prev):null;
         kept=null;
         suggest((o as {suggested_name?:string}).suggested_name);
         if(choice)fit.append(choice.root);

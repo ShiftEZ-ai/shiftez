@@ -402,6 +402,15 @@ def test_repair_stored_future_choices_in_series_zone_and_preserve_dormant_dates(
         context.close()
 
 
+def open_clinic_session(page, h, series):
+    service_id, = series['definition']['service_ids']
+    clinic = next(s['name'] for s in h.get('admin', '/api/catalogues')['services'] if s['id'] == service_id)
+    open_config(page, 'Recurring sessions')
+    layout(page, 'Table')
+    cells = page.locator('[data-table="catalogue-recurring_series"] tbody td[data-col=name]')
+    cells.filter(has=page.get_by_role('heading', name=clinic, exact=True)).click()
+
+
 def test_clash_close_action_names_the_year_and_targets_only_that_occurrence(browser, live_server, h):
     typ = clock_type(h)
     dates = ('2027-11-07', '2032-11-07')
@@ -420,9 +429,7 @@ def test_clash_close_action_names_the_year_and_targets_only_that_occurrence(brow
     assert set(dates) <= {c['occurrence_on'] for c in checked if c['other_series_id'] == peer['id']}
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        open_config(page, 'Recurring sessions')
-        layout(page, 'Table')
-        page.locator('tr[data-row]').filter(has_text=focal['name']).locator('td[data-col=name]').click()
+        open_clinic_session(page, h, focal)
         check = page.get_by_role('dialog', name='Edit recurring session').locator('.clash-check')
         actions = r'^Close the other session: Synthetic peer on both dates, Sun 7 Nov '
         for year in ('2027', '2032'):

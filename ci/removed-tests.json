@@ -1253,6 +1253,26 @@
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-dkcijnmdjpojobfpbkogaacebmhncbgpecflocglfdjbghmlhnmpbeiemfclpifi]."
     },
     {
+      "node": "tests/test_review_verdict.py::test_critical_paths_require_review[case-fndljdagakdkmledddiolcfmkonfjchkbkgaeokfgimkimfchfggbcnpbhicggfj]",
+      "owner": "maintainer",
+      "reason": "test_noncritical_paths_pass_without_review now checks that requirements/new.txt passes without a verdict because the narrowed review policy treats it as an ordinary path."
+    },
+    {
+      "node": "tests/test_review_verdict.py::test_critical_paths_require_review[case-gjhpbbpnhehobhjgbbpcfobelbjhfjacdfohjkilfmgeljjmlcbmpdbpihjdnfnp]",
+      "owner": "maintainer",
+      "reason": "test_noncritical_paths_pass_without_review now checks that package-lock.json passes without a verdict because the narrowed review policy treats it as an ordinary path."
+    },
+    {
+      "node": "tests/test_review_verdict.py::test_critical_paths_require_review[case-klgfmahlodchcgjffjkhbbcnfpimgeaifphlmckddiecainffdljepppiohjocaj]",
+      "owner": "maintainer",
+      "reason": "test_noncritical_paths_pass_without_review now checks that requirements/build.lock passes without a verdict because the narrowed review policy treats it as an ordinary path."
+    },
+    {
+      "node": "tests/test_review_verdict.py::test_critical_paths_require_review[case-pdhdalkhofahhahmiionhemmjfgmncheiblkhcpahbhfmolbkfhipncagnajbpbb]",
+      "owner": "maintainer",
+      "reason": "test_noncritical_paths_pass_without_review now checks that DESIGN.md passes without a verdict because the narrowed review policy treats it as an ordinary path."
+    },
+    {
       "node": "tests/test_rule_catalogue_audience.py::test_different_rights_have_separate_bodies_in_both_read_orders[case-hebibgoofehanmlbhoebkjkhpkfblijoondplpmlkaebljfgmegkdmlommhlging]",
       "owner": "maintainer",
       "reason": "The credentialer no longer reads rules (rules.read), so it cannot be one of the two readers with different rights; the second reader is now the auditor, the case is kept as [auditor], and the credentialer is asserted to be refused."

@@ -1,7 +1,7 @@
 {
   "id": "I-KEPT-ASSIGNMENTS-01",
   "check": "check_kept_assignments",
-  "revision": 1,
+  "revision": 2,
   "title": "Keep, Rebalance and locked duties",
   "intent": "A conflict is visible until an operator cancels a duty or elects to rebalance its editable assignment.",
   "pressure": "One person holds the locked duty and a conflicting editable placement. Another person can cover the editable duty.",
@@ -22,7 +22,7 @@
     {"key": "m1", "role": "admin", "kind": "membership.create", "payload": {"person_id": "$p1", "category_id": "$rank", "starts_on": "2020-01-01"}},
     {"key": "e1", "role": "admin", "kind": "eligibility.create", "payload": {"person_id": "$p1", "service_id": "$service", "starts_on": "2020-01-01"}},
     {"key": "type", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "assignment_types", "value": {"name": "Clinical duty", "starts_on": "2027-01-01", "definition": {"requirements": [{"minimum": 1, "maximum": 1}]}}, "reason": "Reviewed synthetic golden scenario"}},
-    {"key": "series", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "recurring_series", "value": {"name": "Recurring clinical duty", "starts_on": "2027-01-03", "assignment_type_id": "$type", "location_id": "$location", "definition": {"anchor": "2027-01-03", "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}], "service_ids": ["$service"], "default_person_ids": ["$p0"], "usual_assignees_fixed": false}}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "series", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "recurring_series", "value": {"name": "Recurring clinical duty", "starts_on": "2027-01-03", "assignment_type_id": "$type", "location_id": "$location", "definition": {"anchor": "2027-01-03", "timezone": "Etc/GMT-2", "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}], "service_ids": ["$service"], "default_person_ids": ["$p0"], "usual_assignees_fixed": false}}, "reason": "Reviewed synthetic golden scenario"}},
     {"key": "workspace", "role": "coordinator", "kind": "workspace.create", "payload": {"name": "Synthetic assignment protection", "starts_on": "2027-01-03", "ends_on": "2027-01-04"}},
     {"key": "locked", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-01-03T08:00:00+02:00", "end": "2027-01-03T12:00:00+02:00", "participants": [{"person_id": "$p0", "start": "2027-01-03T08:00:00+02:00", "end": "2027-01-03T12:00:00+02:00"}]}, "revision": "$workspace.revision"},
     {"key": "lock", "role": "coordinator", "kind": "shift.action", "payload": {"workspace_id": "$workspace", "shift_ids": ["$locked"], "action": "lock", "reason": "Retain the reviewed duty"}, "revision": "$workspace.revision"},

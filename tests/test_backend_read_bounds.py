@@ -20,9 +20,8 @@ from tests.test_performance_budget import python_budget
 FIRST, LAST = date(2026, 10, 1), date(2026, 11, 1)
 
 
-@pytest.fixture(scope='module')
-def read_department(scale_harness):
-    h = scale_harness()
+def seed_read_department(h):
+    """Five years of dated facts for 150 people around one month of 500 sessions."""
     actor = Actor(h.seed['identities']['coordinator'], h.seed['department_id'], h.seed['organisation_id'],
                   'Synthetic read viewer', frozenset({'coordinator'}), h.seed['people'][0], '')
     with transaction(h.app.state.engine, write=True) as db:
@@ -85,6 +84,16 @@ def read_department(scale_harness):
 
 
 @pytest.fixture(scope='module')
+def read_department(scale_harness):
+    return seed_read_department(scale_harness())
+
+
+@pytest.fixture(scope='module')
+def pg_read_department(scale_harness):
+    return seed_read_department(scale_harness('pg'))
+
+
+@pytest.fixture(scope='module')
 def dated_read_measurement(read_department):
     h, actor, ids, _ = read_department
     began = time.process_time()
@@ -116,20 +125,21 @@ def test_dated_readers_exclude_five_year_history_and_touching_boundaries(dated_r
 
 
 @pytest.fixture
-def coordinator_read_client(read_department, monkeypatch):
-    h, _, _, _ = read_department
+def fixed_clock(monkeypatch):
     monkeypatch.setattr(m, 'clock_now', lambda: datetime(2026, 10, 2, 12, tzinfo=timezone.utc))
-    return h.client('coordinator')
 
 
-@pytest.mark.parametrize('path,person_rows', [
-    ('/api/catalogues?include=people', True),
-    ('/api/catalogues?include=people&people_scope=department', True),
-    ('/api/directory', False),
-    ('/api/people/summary', False),
+@pytest.mark.parametrize('role,path,person_rows', [
+    *((role, path, rows) for role in ('coordinator', 'approver') for path, rows in (
+        ('/api/catalogues?include=people', True),
+        ('/api/directory', False),
+        ('/api/people/summary', False))),
+    # The department scope is coordinator and admin only.
+    ('coordinator', '/api/catalogues?include=people&people_scope=department', True),
 ])
-def test_people_reads_use_one_person_query(read_department, coordinator_read_client, path, person_rows):
+def test_people_reads_use_one_person_query(read_department, fixed_clock, role, path, person_rows):
     h, _, ids, _ = read_department
+    client = h.client(role)
     statements, loaded = [], []
 
     def sql(_conn, _cursor, statement, _parameters, _context, _many):
@@ -144,7 +154,7 @@ def test_people_reads_use_one_person_query(read_department, coordinator_read_cli
     event.listen(Session, 'loaded_as_persistent', row)
     try:
         label = path.rsplit('/', 1)[-1].split('?')[0]
-        response, _ = measure(h, label, lambda: coordinator_read_client.get(path))
+        response, _ = measure(h, f'{label} {role}', lambda: client.get(path))
     finally:
         event.remove(h.app.state.engine, 'before_cursor_execute', sql)
         event.remove(Session, 'loaded_as_persistent', row)
@@ -160,8 +170,18 @@ def test_people_reads_use_one_person_query(read_department, coordinator_read_cli
     assert len(loaded) == (len(ids) if person_rows else 0)
 
 
-def test_rule_reach_reads_only_period_facts_and_live_rules(read_department, coordinator_read_client):
-    h, actor, ids, _ = read_department
+@pytest.mark.parametrize('role', ['coordinator', 'approver'])
+def test_rule_reach_reads_only_period_facts_and_live_rules(read_department, fixed_clock, role):
+    assert_rule_reach_bound(*read_department[:3], role)
+
+
+@pytest.mark.postgres
+def test_postgres_rule_reach_reads_only_period_facts_and_live_rules(pg_read_department, fixed_clock):
+    assert_rule_reach_bound(*pg_read_department[:3], 'coordinator')
+
+
+def assert_rule_reach_bound(h, actor, ids, role):
+    client = h.client(role)
     rule = {'rule': {'kind': 'max_hours', 'hours': 48}, 'scope': {}, 'severity': 'mandatory'}
     with transaction(h.app.state.engine, write=True) as db:
         active = m.Policy(department_id=actor.department_id, kind='max_hours', name='Synthetic current rule',
@@ -189,7 +209,7 @@ def test_rule_reach_reads_only_period_facts_and_live_rules(read_department, coor
     event.listen(h.app.state.engine, 'before_cursor_execute', sql)
     event.listen(Session, 'loaded_as_persistent', row)
     try:
-        response, _ = measure(h, 'rule reach', lambda: coordinator_read_client.get(f'/api/policies/reach?day={FIRST.isoformat()}'))
+        response, _ = measure(h, f'rule reach {role}', lambda: client.get(f'/api/policies/reach?day={FIRST.isoformat()}'))
     finally:
         event.remove(h.app.state.engine, 'before_cursor_execute', sql)
         event.remove(Session, 'loaded_as_persistent', row)

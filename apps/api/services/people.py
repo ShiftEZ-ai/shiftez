@@ -135,6 +135,7 @@ def imported_aliases(db, actor, person_ids=None):
 
 
 def current_people(db, actor, day, *, person_ids=(), people=None):
+    # Callers passing `people` must already have filtered those rows to the actor's organisation.
     org = db.get(m.Organisation, actor.organisation_id)
     if people is None:
         people = {p.id: record(p) for p in db.scalars(select(m.Person).where(

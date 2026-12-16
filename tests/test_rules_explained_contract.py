@@ -265,6 +265,50 @@ def test_department_people_table_uses_server_line_identity_and_omits_inherited_c
     assert all(row['kind'] != 'person' or row['cells'] for row in table['rows'])
 
 
+def test_department_people_table_lists_people_only_under_ranks_held_that_day(h):
+    day = h.get('coordinator', '/api/rules/catalogue')['day']
+    person = h.seed['people'][0]
+    with transaction(h.app.state.engine, write=True) as db:
+        former = m.Category(department_id=h.seed['department_id'], name='Synthetic former rank', starts_on=date(2020, 1, 1))
+        db.add(former)
+        db.flush()
+        db.add(m.Membership(department_id=h.seed['department_id'], person_id=person, category_id=former.id,
+                            starts_on=date(2020, 1, 1), ends_on=date(2021, 1, 1)))
+        former_id = former.id
+    approve(h, propose(h, 'duties_per_week', [
+        line(numbers={'max': {'value': 5, 'level': 'mandatory'}}, who={'conditions': [{'field': 'person_ids', 'values': [person]}]}),
+    ])['record'])
+    rows = h.get('coordinator', f'/api/rules-explained?at={day}')['people_table']['rows']
+    assert {former_id, h.seed['category']} <= {row['id'] for row in rows if row['kind'] == 'rank'}
+    assert [row['rank_id'] for row in rows if row['kind'] == 'person' and row['id'] == person] == [h.seed['category']]
+
+
+def test_department_explained_reads_no_retired_rule_versions(h):
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+
+    day = h.get('coordinator', '/api/rules/catalogue')['day']
+    current = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add_all(m.Policy(department_id=h.seed['department_id'], kind='max_duties', name=f'Synthetic retired version {i}',
+            definition={'rule': {'kind': 'max_duties', 'maximum': 4, 'window': 'week'}, 'scope': {}, 'severity': 'mandatory'},
+            starts_on=date(2021, 1, 1), ends_on=date(2026, 1, 1), status='retired', active=False, owner='Synthetic owner',
+            source='Synthetic history', created_by=h.seed['identities']['coordinator']) for i in range(50))
+    loaded = []
+
+    def row(_session, instance):
+        if isinstance(instance, m.Policy):
+            loaded.append(instance.status)
+
+    event.listen(Session, 'loaded_as_persistent', row)
+    try:
+        result = h.get('coordinator', f'/api/rules-explained?at={day}')
+    finally:
+        event.remove(Session, 'loaded_as_persistent', row)
+    assert current['id'] in {rule['rule_id'] for rule in result['rules']}
+    assert loaded and 'retired' not in loaded
+
+
 def test_department_people_table_cell_keeps_overtime_place_and_window_qualifiers(h):
     day = h.get('coordinator', '/api/rules/catalogue')['day']
     person = h.seed['people'][0]

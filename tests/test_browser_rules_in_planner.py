@@ -43,17 +43,18 @@ def open_planner(page, w, *, open_first=True):
 
 
 def test_rota_rules_panel_names_live_and_removed_tags(browser, live_server, h):
+    from .test_rule_explainer import remove_tag_from_synthetic_history
+
     person_id = h.seed['people'][0]
     night = h.configure('tags', {'name': 'Night', 'labels': ['people']})['record']
     late = h.configure('tags', {'name': 'Late', 'labels': ['people']})['record']
     h.command('coordinator', 'tag.members', {
         'add': [{'kind': 'people', 'id': person_id}], 'remove': [], 'reason': 'Add a synthetic tag member',
     }, night['id'], night['revision'])
-    h.command('admin', 'catalogue.undo_create', {'catalogue': 'tags', 'reason': 'Remove a synthetic tag'},
-              late['id'], late['revision'])
     rule = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'}, {'conditions': {
         'match': 'any', 'conditions': [{'field': 'tags', 'values': [late['id'], night['id']]}],
     }})
+    remove_tag_from_synthetic_history(h, late)
     workspace = h.shift(h.workspace('Tag names in the duty cap'), *MON, people=[person_id])['workspace']
 
     context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{workspace['id']}")

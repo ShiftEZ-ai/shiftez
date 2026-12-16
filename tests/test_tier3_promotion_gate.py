@@ -51,7 +51,7 @@ def promote(tmp_path):
     }
 
     def run(*, event="push", branch="main", ci_commit=COMMIT, verdict="success", reused="skipped",
-            analyses=None, alerts=None, default_branch_analyses=None, steps=None):
+            analyses=None, alerts=None, default_branch_analyses=None, steps=None, hotfix=False, prior=False):
         encoded_ref = {"main": "refs%2Fheads%2Fmain", "release/v1.2.3": "refs%2Fheads%2Frelease%2Fv1.2.3"}[branch]
         ci = {"id": 51, "event": event, "run_attempt": 3, "head_sha": ci_commit, "head_branch": branch,
               "head_repository": {"full_name": repository}, "created_at": "2026-01-01T00:00:00Z",
@@ -64,12 +64,26 @@ def promote(tmp_path):
         gate = {"id": 61, "name": "ci-gate", "run_id": 51, "run_attempt": 3, "head_sha": COMMIT,
                 "status": "completed", "conclusion": "success", "steps": steps}
         responses = {
+            f"compare/main...{COMMIT}?per_page=1": {"status": "diverged" if hotfix else "identical"},
             f"git/ref/tags/{tag}": {"object": {"type": "tag", "sha": OLDER_COMMIT}},
             f"git/tags/{OLDER_COMMIT}": {"tag": tag, "message": "", "object": {"type": "commit", "sha": COMMIT}},
             f"actions/workflows/ci.yml/runs?head_sha={COMMIT}&per_page=100": [{"workflow_runs": [ci]}],
             "actions/runs/51/attempts/3/jobs?per_page=100": [{"jobs": [gate]}],
             f"code-scanning/alerts?state=open&ref={encoded_ref}&per_page=100": [[]] if alerts is None else alerts,
         }
+        digest = "sha256:" + "c" * 64
+        original = "v1.2.3-rc.1" if prior else tag
+        source = f"refs/tags/{original}" if hotfix else "refs/heads/main"
+        build = {"workflow_ref": f"{repository}/.github/workflows/image.yml@{source}",
+                 "run_id": (19 if prior else 21) if hotfix else 31, "run_attempt": 1}
+        if hotfix:
+            responses["branches/release%2Fv1.2.3"] = {"name": branch, "protected": True, "commit": {"sha": COMMIT}}
+            runs = [{"id": 21, "event": "push", "head_sha": COMMIT, "head_repository": {"full_name": repository},
+                     "head_branch": tag, "path": image_promotion.IMAGE_WORKFLOW}]
+            if prior:
+                runs.append({**runs[0], "id": 19, "head_branch": original})
+            responses[f"actions/workflows/image.yml/runs?event=push&head_sha={COMMIT}&per_page=100"] = [
+                {"workflow_runs": runs, "total_count": len(runs)}]
         analysis_pages = [[analysis()]] if analyses is None else analyses
         for page, rows in enumerate(analysis_pages, 1):
             responses[f"code-scanning/analyses?tool_name=CodeQL&ref={encoded_ref}&per_page=100&page={page}"] = rows
@@ -84,6 +98,9 @@ def promote(tmp_path):
 
         def command(args, **kwargs):
             nonlocal uploaded
+            if args[0] == "git":
+                assert args == ("git", "ls-remote", "--tags", "origin", "refs/tags/v*-rc.*")
+                return "\n".join(f"{COMMIT}\trefs/tags/{run['head_branch']}^{{}}" for run in runs)
             _, tool, endpoint, *options = args
             if tool == "release":
                 release_calls.append(args)
@@ -96,9 +113,10 @@ def promote(tmp_path):
             prefix = f"repos/{repository}/"
             assert tool == "api" and endpoint.startswith(prefix)
             path = endpoint.removeprefix(prefix)
-            if path == "actions/runs/21/attempts/2/jobs?per_page=100":
+            attempt = 1 if hotfix else 2
+            if path == f"actions/runs/21/attempts/{attempt}/jobs?per_page=100":
                 return json.dumps([{"jobs": [{"id": 82, "name": "Publish staging handoff", "head_sha": COMMIT,
-                                              "run_id": 21, "run_attempt": 2, "status": "in_progress"}]}])
+                                              "run_id": 21, "run_attempt": attempt, "status": "in_progress"}]}])
             if path == "releases/71":
                 return json.dumps({"id": 71, "tag_name": tag, "draft": not options, "prerelease": True,
                                    "upload_url": upload + "{?name,label}"})
@@ -119,22 +137,56 @@ def promote(tmp_path):
             release_calls.append(args)
             return SimpleNamespace(returncode=1, stderr="release not found\n")
 
-        with (patch.object(image_promotion, "manifest_digest", return_value="sha256:" + "c" * 64),
-              patch.object(image_promotion, "main_build", return_value={
-                  "workflow_ref": f"{repository}/.github/workflows/image.yml@refs/heads/main",
-                  "run_id": 31, "run_attempt": 1,
-              }),
-              patch.object(image_promotion, "promote"), patch.dict(os.environ, env, clear=True),
+        current = {**env, "GITHUB_RUN_ATTEMPT": "1" if hotfix else "2"}
+        with (patch.object(image_promotion, "manifest_digest", return_value=digest) as lookup,
+              patch.object(image_promotion, "verified_build", return_value=build) as verify,
+              patch.object(image_promotion, "verified_candidate", return_value=(digest, build)) as reuse,
+              patch.object(image_promotion, "promote") as retag, patch.dict(os.environ, current, clear=True),
               patch.object(subprocess, "check_output", command), patch.object(subprocess, "run", view)):
             try:
+                outputs = tmp_path / "qualification"
+                outputs.write_text("")
+                os.environ["GITHUB_OUTPUT"] = str(outputs)
+                exec(workflow["jobs"]["candidate-source"]["steps"][-1]["run"], {})
+                values = dict(line.split("=", 1) for line in outputs.read_text().splitlines())
+                assert values["build"] == str(hotfix and not prior).lower()
+                os.environ["QUALIFICATION"] = values["qualification"]
                 exec(script, {})
             except (SystemExit, subprocess.CalledProcessError):
+                retag.assert_not_called()
                 assert not release_calls
                 assert not asset.exists()
                 raise
+            primary = f"ghcr.io/{repository}"
+            public = primary + "-public"
+            retag.assert_called_once_with(primary, public, tag, digest)
+            if prior:
+                verify.assert_not_called()
+                lookup.assert_not_called()
+                assert reuse.call_args.args[-2:] == (original, COMMIT)
+            else:
+                reuse.assert_not_called()
+                locator = f"hotfix-{COMMIT}" if hotfix else f"dev-{COMMIT[:12]}"
+                assert [call.args[0] for call in lookup.call_args_list] == [f"{public}:{locator}", f"{primary}:{locator}"]
+                assert verify.call_args.args[3:8] == (public, digest, env["GITHUB_WORKFLOW_REF"].split("@")[0],
+                                                       source, COMMIT)
+                if hotfix:
+                    assert verify.call_args.args[8:] == (build,)
+                    assert verify.call_args.kwargs == {"publishing": True}
         return json.loads(asset.read_text(encoding="utf-8"))
 
     return run
+
+
+@pytest.mark.parametrize("prior", [False, True])
+def test_qualified_hotfix_uses_one_build_across_candidates(promote, prior):
+    record = promote(branch="release/v1.2.3", hotfix=True, prior=prior,
+                     analyses=[[analysis("actions"), analysis("actions", commit=OLDER_COMMIT)]])
+    origin = "v1.2.3-rc.1" if prior else record["tag"]
+    assert record["attestation"]["signer_ref"] == f"refs/tags/{origin}"
+    assert record["source_build"] == {"workflow_ref": f"owner/repo/.github/workflows/image.yml@refs/tags/{origin}",
+                                      "run_id": 19 if prior else 21, "run_attempt": 1}
+    assert record["digest"] == "sha256:" + "c" * 64
 
 
 def test_scheduled_full_suite_at_exact_commit_qualifies(promote):

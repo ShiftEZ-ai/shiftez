@@ -104,7 +104,7 @@ def export_page(browser, live_server, h):  # noqa: F811
     context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week/2026-10-05?edit=none')
     errors, downloads = [], []
     page.on('pageerror', lambda err: errors.append(str(err)))
-    page.on('download', downloads.append)
+    page.on('download', lambda d: downloads.append(d))
     try:
         settled(page)
         yield page, errors, downloads

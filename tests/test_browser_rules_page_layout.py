@@ -425,7 +425,7 @@ def test_rule_page_lines_table_fits_long_values_and_check_column_without_manual_
     """Rule detail lines table stays within 1440px and 1280px desktop widths without horizontal scroll or Check clipping."""
     flag(h, legacy=False)
     person = h.seed['people'][0]
-    long_tag = tag_people(h, 'LongDepartmentScheduleExceptionTagIdentifier2026', [person])
+    long_tag = tag_people(h, 'LongScheduleExceptionTag', [person])
     long_clinic = h.configure('services', {
         'name': 'SupercalifragilisticContinuityProcedureAndFollowupClinic2026',
         'starts_on': '2020-01-01',

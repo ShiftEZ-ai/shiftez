@@ -811,7 +811,8 @@ def test_no_internal_vocabulary(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'coordinator', route='requests')
     try:
         whole_list(page)  # the whole list, not the decider's Waiting for you
-        page.get_by_role('button', name=re.compile('^More actions for Meeting')).first.click()
+        meeting = page.locator(f'[data-row="{request["id"]}"]')
+        meeting.get_by_role('button', name=re.compile('^More actions for .*Meeting')).click()
         page.get_by_role('menuitem', name='Link rota', exact=True).click()
         related = page.get_by_label('Related rota', exact=True)
         expect(related).to_be_visible()  # the dialog opens after its rota list is read; all_text_contents() does not wait

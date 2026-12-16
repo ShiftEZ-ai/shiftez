@@ -222,7 +222,13 @@ def test_contact_rows_on_a_phone_copy_and_call_where_configured(browser, live_se
             # The number sits left of its Call button on the same row.
             assert mobile.get_by_role('button', name=f'Copy Mobile {MOBILE}').bounding_box()['x'] < mobile.get_by_role('link').bounding_box()['x']
             # Safe-area aware: the card pads its end by the device's bottom inset.
-            assert 'safe-area-inset-bottom' in page.evaluate("[...document.styleSheets].flatMap(s => {try {return [...s.cssRules]} catch {return []}}).map(r => r.cssText).filter(t => t.startsWith('.pc {')).join(' ')")
+            assert 'safe-area-inset-bottom' in page.evaluate("""() => {
+                const styles = group => [...group.cssRules].flatMap(rule =>
+                    rule instanceof CSSLayerBlockRule ? styles(rule) : [rule]);
+                const rules = [...document.styleSheets].flatMap(styles);
+                return rules.filter(rule => rule.selectorText === '.pc')
+                    .map(rule => rule.style.paddingBottom).join(' ');
+            }""")
             copies(page, panel, 'Mobile', MOBILE)
             no_page_overflow(page)
             shoot(page, f'contacts-390-{theme}')

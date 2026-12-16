@@ -377,7 +377,7 @@ def edit_draft(run):
     run.open_shift = h.detail(run.workspace)["shifts"][0]["id"]
     run.manual_person = h.seed["people"][0]
     open_rota(page, run.workspace["id"])
-    page.get_by_role("main").get_by_role("button", name="Add session", exact=True).click()
+    page.locator(".planner-bar").get_by_role("button", name="Add session", exact=True).click()
     form = page.get_by_role("region", name="Add session", exact=True)
     form.get_by_label("Duty type", exact=True).select_option(h.seed["type"])
     form.get_by_label("Location", exact=True).select_option(h.seed["locations"][0])

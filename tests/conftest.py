@@ -1,7 +1,6 @@
 """Real migrated database fixtures. Expected results are asserted independently."""
 from contextlib import closing, contextmanager, ExitStack
 import copy
-import hashlib
 import inspect
 import json
 import os
@@ -46,9 +45,10 @@ ROLES = ("admin", "coordinator", "approver", "credentialer", "staff", "operator"
 
 @pytest.fixture
 def common_passwords_file(tmp_path):
+    """A copy of tests/fixtures/common-passwords.txt, the mounted list format: one SHA-256 per line of a casefolded
+    UTF-8 password. Its only line is the known answer for LISTED_PASSWORD.casefold(), "synthetic strasse password 45!"."""
     path = tmp_path / "password-policy"
-    digest = hashlib.sha256(LISTED_PASSWORD.casefold().encode("utf-8")).hexdigest()
-    path.write_text(digest + "\n", encoding="ascii")
+    shutil.copyfile(Path(__file__).parent / "fixtures" / "common-passwords.txt", path)
     return path
 
 

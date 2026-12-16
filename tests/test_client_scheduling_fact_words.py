@@ -10,22 +10,28 @@ from .test_client_staff_states import SHIM
 
 
 def words(client_modules, week_start, row):
+    return row_words(client_modules, week_start, [row])[0]
+
+
+def row_words(client_modules, week_start, rows):
     base = {'source': 'scheduling_fact', 'kind': 'protected_time', 'proposer_name': 'Coordinator · Demo',
             'proposed_at': '2026-11-05T08:00:00Z', 'weekdays': [], 'starts_on': None, 'ends_on': None,
             'calendar_entry_name': None, 'start_time': None, 'end_time': None, 'numbers': {},
             'summary': 'LEGACY SUMMARY · Maximum 9 · 2026-01-01'}  # never read (D-094)
     script = (SHIM + f"const d=await import({json.dumps((client_modules / 'dom.js').as_uri())});"
               f"const m=await import({json.dumps((client_modules / 'requests.js').as_uri())});"
-              f"d.setWeekStart({week_start},'UTC');const r={json.dumps({**base, **row})};"
-              "console.log(JSON.stringify([m.requestWhen(r,'Etc/GMT-2'),m.factWords(r).join(' · '),m.requestTitle(r)]));")
+              f"d.setWeekStart({week_start},'UTC');const rows={json.dumps([{**base, **row} for row in rows])};"
+              "console.log(JSON.stringify(rows.map(r=>[m.requestWhen(r,'Etc/GMT-2'),m.factWords(r).join(' · '),m.requestTitle(r)])));")
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=15)
     got = json.loads(out.stdout)
-    assert not any('LEGACY' in text or 'Maximum 9' in text for text in got), got
+    assert not any('LEGACY' in text or 'Maximum 9' in text for row in got for text in row), got
     return got
 
 
 PROTECTION = {'title': 'Calendar protection', 'catalogue_id': 'protected_time', 'weekdays': [0, 6], 'start_time': '09:00',
               'end_time': '11:00', 'numbers': {'apply': {'value': None, 'level': 'mandatory'}}, 'calendar_entry_name': 'Block'}
+TARGET = {'kind': 'target', 'title': 'Personal target', 'catalogue_id': 'fair_share',
+          'numbers': {'target': {'value': 4, 'level': 'medium'}}}
 
 
 def test_dates_show_the_requested_days_with_an_exclusive_end(client_modules):
@@ -77,15 +83,57 @@ def test_workload_and_target_numbers_use_the_rules_line_sentence(client_modules)
     assert said({**quota, 'numbers': {'min': {'value': 2, 'level': 'mandatory'}}}) == 'At least 2 duties per calendar week · Mandatory'
     hours = {**quota, 'measure': 'hours', 'period': {'kind': 'rolling', 'days': 14}}
     assert said({**hours, 'numbers': {'target': {'value': 4, 'level': 'medium'}}}) == 'About 4 hours in any 14 days · Advisory · medium'
+    assert said({**hours, 'numbers': TARGET['numbers'], 'goal_measure': 'duties', 'goal_period': {'kind': 'month'}}) == (
+        'About 4 hours in any 14 days · Advisory · medium')
     assert said({**quota, 'numbers': {'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 3, 'level': 'mandatory'}}}) ==         'Between 1 and 3 duties per calendar week · Mandatory'
     # Cleared (was "Remove personal maximum"): the Rules' None chip says "No maximum for this line".
     assert said({**quota, 'numbers': {'max': {'value': None, 'level': None}}}) == 'No maximum'
-    # No measure: a personal target says its number (its goal's metric is not on the row), a no-duties line its words.
-    target = {'kind': 'target', 'title': 'Personal target', 'catalogue_id': 'fair_share', 'numbers': {'target': {'value': 4, 'level': 'medium'}}}
-    assert said(target) == 'Target 4 · Advisory · medium'
+    target = {**TARGET, 'goal_measure': 'hours', 'goal_period': {'kind': 'rolling', 'months': 12, 'days': None},
+              'measure': 'hours', 'period': None}
+    assert words(client_modules, 0, target) == [
+        '', 'About 4 hours over the last 12 months · Advisory · medium', 'Personal target']
+    assert said(TARGET) == 'Target 4 · Advisory · medium'
     assert said({**quota, 'measure': None, 'period': None, 'numbers': {'apply': {'value': None, 'level': 'mandatory'}}}) ==         'No duties · Mandatory'
-    for row in (target, {**hours, 'numbers': {'target': {'value': 4, 'level': 'medium'}}}):
+    for row in (TARGET, target, {**hours, 'numbers': {'target': {'value': 4, 'level': 'medium'}}}):
         assert not any(sign in said(row) for sign in '≤≥→')
+
+
+def test_target_uses_the_resolved_goal_window_independently_of_fact_dates(client_modules):
+    cases = [
+        ('duties', {'kind': 'rolling', 'days': 14}, 'duties over the last 14 days'),
+        ('supervision', {'kind': 'month'}, 'trainee sessions supervised over the calendar month'),
+        ('weekends', {'kind': 'quarter'}, 'weekends worked over the quarter'),
+        ('session_units', {'kind': 'year'}, 'session units over the year'),
+        ('overtime_hours', {'kind': 'rota'}, 'overtime hours over this rota'),
+        ('lead_turns', {'kind': 'block'}, 'team lead turns over each person’s rotation block'),
+        ('pair_exposure', {'kind': 'all_history'}, 'duties shared with a partner over all history'),
+        ('overtime_duties', {'kind': 'since', 'starts_on': '2026-09-01'}, 'overtime duties since 1 Sep 2026'),
+        ('hours', {'kind': 'custom', 'starts_on': '2026-12-01', 'ends_on': '2027-01-01'}, 'hours over 1–31 Dec 2026'),
+    ]
+    rows = [{**TARGET, 'goal_measure': metric, 'goal_period': period, 'starts_on': '2026-12-20',
+             'ends_on': '2026-12-22', 'measure': 'duties', 'period': {'kind': 'calendar_week'}}
+            for metric, period, _ in cases]
+    assert row_words(client_modules, 0, rows) == [
+        ['20–21 Dec 2026', f'About 4 {expected} · Advisory · medium', 'Personal target'] for _, _, expected in cases]
+
+
+def test_target_keeps_known_fields_without_guessing_missing_goal_data(client_modules):
+    def detail(**fields):
+        return words(client_modules, 0, {**TARGET, **fields})[1]
+
+    assert detail(goal_measure=None, goal_period=None) == 'Target 4 · Advisory · medium'
+    assert detail(goal_period={'kind': 'month'}) == 'Target 4 · Advisory · medium'
+    incomplete = [None, {'kind': 'rolling'}, {'kind': 'rolling', 'days': 14, 'months': 1},
+                  {'kind': 'custom', 'starts_on': '2026-12-01'}, {'kind': 'since'}]
+    rows = [{**TARGET, 'goal_measure': 'hours', 'goal_period': p} for p in incomplete]
+    assert row_words(client_modules, 0, rows) == [['', 'About 4 hours · Advisory · medium', 'Personal target']] * len(rows)
+    assert detail(goal_measure='duties', goal_period={'kind': 'rolling', 'months': 1},
+                  numbers={'target': {'value': 1, 'level': 'high'}}) == 'About 1 duty over the last month · Advisory · high'
+    assert detail(goal_measure='hours', goal_period={'kind': 'rota'},
+                  numbers={'target': {'value': 0, 'level': 'low'}}) == 'About 0 hours over this rota · Advisory · low'
+    assert detail(goal_measure='hours', numbers={'target': {'value': None, 'level': None}}) == 'No target'
+    assert detail(catalogue_id='workload_limit', measure='duties', period={'kind': 'calendar_week'}) == (
+        'About 4 duties per calendar week · Advisory · medium')
 
 
 def test_dates_filter_and_sort_never_act_on_the_proposed_day(client_modules):

@@ -1695,6 +1695,10 @@ export function amountWords(e:RuleCatalogueEntry,l:RuleLine,inh?:Inherited,rule:
     return {main:null,level:undefined,text:`${e.name.toLowerCase()} — no number yet`};
   }
   if(main==null)return {main:null,level:l.numbers?.apply?strengthOf(e,'apply',l,inh,applied):undefined,text:l.numbers?.apply?(e.modes?.includes('no_duties')?'no duties':`${e.name.toLowerCase()} applies ${goalUnit(e,l,rule)}`.trim()):`${e.name.toLowerCase()} ${numbersText(l)||'— no number yet'}`.trim()};
+  if(key==='target'&&e.default_settings?.balance_goal){
+    const goal=goalOf(e,l,rule);
+    return {main,level,text:goal.metric?`about ${main} ${goalMeasure(goal,main)}`:`${numberLabel(e,key,true)} ${main}`};
+  }
   // A maximum counted over a run says the run ("60 hours in any 14 days"), not the rule's name ("per period").
   const lower=e.name.toLowerCase(),unit=e.unit||'',window=key==='max'?windowText(e,l,rule):'',rest=window||(unit&&lower.startsWith(unit)?lower.slice(unit.length).trim():lower);
   // A Workload line counts its measure over its period; elapsed rest is hours between duties.
@@ -2793,7 +2797,7 @@ const goalOf=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings)=>({...e.default_set
 /** A Fair share line with its own measure: "to trainee sessions supervised over the calendar month" after Applies. */
 const goalUnit=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings)=>{if(!l.settings?.balance_goal?.metric)return '';
   const to=l.numbers?.apply&&!['min','max','target'].some(k=>l.numbers?.[k]?.value!=null)?'to ':'';
-  return to+goalMeasure(goalOf(e,l,rule));};
+  return to+goalMeasure(goalOf(e,l,rule),l.numbers?.target?.value);};
 /** The number names a line shows: Workload's Applies keeps people off duty; Supervision's restricts allowed trainee ranks; People per session's sets staffing combinations. */
 export const numberLabel=(e:RuleCatalogueEntry,k:string,long=false)=>combinationSlot(e,k)?'Staffing combinations':k==='apply'&&e.modes?.includes('no_duties')?'No duties':k==='apply'&&allowedRanksApply(e)?MODE_LABELS.allowed_ranks:(long&&LONG_LABELS[k])||NUMBER_LABELS[k]||k;
 const PERIOD_DAYS=['rolling','fixed'],REPEATS=['calendar_week','calendar_month','rolling','fixed'];

@@ -21,7 +21,7 @@ import {swapActions,swapDeclinedBy,swapNext,swapOptions,offerFields,type SwapHis
 import {addDays} from './planner_logic.js';
 import {personRef,personName,fullName,fullNameOf} from './person_label.js';
 import {REQUEST_STAGES,REQUEST_TYPES,REQUEST_KIND_WORDS,TERMS,UNLINKED_STAFF,unlinkedCollectionBlocked,isAbsenceReport,requestTypeWord,requestKindWord,type RequestStage,type RequestType} from './terms.js';
-import {REQUEST_SORT_FIELDS,MAX_REQUEST_DECISIONS,type RuleLine,type RequestListPage as Page,type RequestListDetail,type RequestWishPoints as WishPoints} from './generated.js';
+import {REQUEST_SORT_FIELDS,MAX_REQUEST_DECISIONS,type RuleLine,type BalanceGoalPeriod,type RequestListPage as Page,type RequestListDetail,type RequestWishPoints as WishPoints} from './generated.js';
 import {ruleReview} from './rule_review.js';
 import {levelWords} from './rule_view.js';
 import {leaveTypeName} from './findings.js';
@@ -99,12 +99,15 @@ const FACT_FAMILY:Record<string,string>={workload:'person.workload',target:'pers
 function factNumbers(r:Row):string{
   const e=catalogueEntryOf({kind:'catalogue',id:r.catalogue_id,catalogue_version:2})||catalogueEntryOf({kind:'catalogue',id:r.catalogue_id});
   const l={numbers:r.numbers||{},measure:r.measure??null,period:r.period??null} as RuleLine;
+  if(r.kind==='target'&&e?.default_settings?.balance_goal){
+    // A retired goal may be unresolved. Never substitute the catalogue's default metric or the fact's validity dates.
+    const p:BalanceGoalPeriod|null=r.goal_period;
+    l.settings={balance_goal:{metric:r.goal_measure??null,period:p?.kind,period_days:p?.days,period_months:p?.months,
+      starts_on:p?.starts_on,ends_on:p?.ends_on}};
+  }
   const cleared=Object.entries(l.numbers).filter(([k,n])=>n.value==null&&k!=='apply').map(([k])=>noNumberText(e?numberLabel(e,k,true):k));
   const a=e&&(Object.values(l.numbers).some(n=>n.value!=null)||l.numbers.apply)?amountWords(e,l):null;
-  // shortcut: a personal target's goal metric is not on the row, so the sentence would name the rule ("About 4 fair
-  // share"); it says "Target 4" until the server sends the metric, then amountWords with the goal's settings.
-  const goal=r.kind==='target'&&!l.measure&&l.numbers.target?.value!=null&&e?{text:`${numberLabel(e,'target',true)} ${l.numbers.target.value}`,level:a?.level}:a;
-  const said=goal?goal.text.replace(/^./,c=>c.toUpperCase())+(goal.level===undefined?'':' · '+levelWords(goal.level)):e?'':numbersText(l);
+  const said=a?a.text.replace(/^./,c=>c.toUpperCase())+(a.level===undefined?'':' · '+levelWords(a.level)):e?'':numbersText(l);
   return [said,...cleared].filter(Boolean).join(' · ');
 }
 /** A person fact's details from its structured fields: an offer's or protection's days and times (the department's week

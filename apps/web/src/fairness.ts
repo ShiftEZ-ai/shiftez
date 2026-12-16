@@ -12,7 +12,7 @@ import {recordMatcher,type SearchOptions} from './search.js';
 import {scoreWhy,scoreTone,COMPONENT_LABELS} from './score.js';
 import {levelWords} from './rule_view.js';
 import {dockPanel} from './side_panel.js';
-import {GOAL_PERIODS,METRIC_WORDS} from './balance_goal.js';
+import {GOAL_PERIODS,METRIC_WORDS,UNIT_ONE} from './balance_goal.js';
 import {periodNav} from './planner_week.js';
 import {RULE_CATALOGUE_V2,type Conditions,type FairnessViewSettings} from './generated.js';
 import type {Row} from './types.js';
@@ -71,9 +71,6 @@ export const TREND_LINES=8;
 const PERSON_FIELDS=new Set(['person_ids','category_ids','capability_ids','programme_ids','rotation_type_ids','cohort_ids','tags','eligible_service_ids']);
 const DEFAULT:View={period:'last_12_months',metric:'duties',assignment_type_ids:[],service_ids:[],location_ids:[],within:true,group_by:'',pairing:'present',sort:'gap',hidden:[],density:'comfortable',who:null,rows:null,cols:null,trend_who:null};
 const measureLabel=(m:string)=>METRIC_WORDS[m as keyof typeof METRIC_WORDS]||m;
-/** Singular forms for API unit strings (packages/domain/fairness.py UNIT_FORMS); countUnit uses dom.ts plural(). */
-const UNIT_ONE:Record<string,string>={duties:'duty',units:'unit',weekends:'weekend','overtime duties':'overtime duty','lead turns':'lead turn',
-  'trainee sessions supervised':'trainee session supervised','sessions together':'session together','preference points':'preference point'};
 /** A number with its unit in singular/plural agreement ("1 duty", "2 duties", "12 h"). */
 export const countUnit=(n:number|null|undefined,unit:string|null|undefined,d=1)=>{
   if(n==null)return '—';

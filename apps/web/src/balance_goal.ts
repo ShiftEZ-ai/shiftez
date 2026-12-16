@@ -1,5 +1,5 @@
-import {el,badge,field,select,multiPick,button,note,table,type Choice} from './dom.js';
-import {working} from './loading.js';import {dateRange,dateValue,lastDayIncluded} from './date_picker.js';
+import {el,badge,field,select,multiPick,button,note,table,plural,dayRange,formatDate,type Choice} from './dom.js';
+import {working} from './loading.js';import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {request} from './api.js';
 import {conditionBuilder,type ConditionField} from './conditions.js';
 import {RULE_CATALOGUE_V2} from './generated.js';
@@ -26,12 +26,31 @@ export const STRENGTHS:Choice[]=['low','medium','high','critical'].map(v=>({valu
 /** Offered hours share only overtime (the contract refuses it elsewhere); a new overtime goal suggests it. */
 const SHARES:Choice[]=[{value:'available_days',label:'days available in the department'},{value:'equal',label:'equally per person'},{value:'offered',label:'overtime each person offered'}];
 const OVERTIME=['overtime_duties','overtime_hours'];
-const label=(list:Choice[],value:string)=>list.find(c=>c.value===value)?.label||value;
 
+/** Singular forms for Fairness API units and the goal labels used in rule sentences. */
+export const UNIT_ONE:Record<string,string>={duties:'duty',units:'unit',weekends:'weekend','overtime duties':'overtime duty','lead turns':'lead turn',
+  'trainee sessions supervised':'trainee session supervised','sessions together':'session together','preference points':'preference point',
+  hours:'hour','session units':'session unit','weekends worked':'weekend worked','overtime hours':'overtime hour',
+  'team lead turns':'team lead turn','duties shared with a partner':'duty shared with a partner'};
 /** What a goal counts and over when, in words: "trainee sessions supervised over the calendar month". */
-export const goalMeasure=(rule:Record<string,any>)=>`${goalMetric(rule.metric)} over ${goalOver(rule)}`;
+export function goalMeasure(rule:Record<string,any>,amount?:number|null){
+  const metric=goalMetric(rule.metric);
+  return (amount===1?UNIT_ONE[metric]||metric:metric)+goalOver(rule);
+}
 export const goalMetric=(metric:string)=>(METRIC_WORDS[metric as keyof typeof METRIC_WORDS]||metric).toLowerCase();
-const goalOver=(rule:Record<string,any>)=>rule.period==='rolling'?`the last ${rule.period_days} days`:rule.period==='custom'?`${rule.starts_on} – ${rule.ends_on}`:label(GOAL_PERIODS,rule.period||'rota');
+function goalOver(rule:Record<string,any>):string{
+  const {period,period_days:days,period_months:months,starts_on:first,ends_on:end}=rule;
+  if(period==='rolling'){
+    if((days==null)===(months==null))return '';
+    const n=days??months,unit=days!=null?'day':'month';
+    return ' over the last '+(n===1?unit:plural(n,unit));
+  }
+  if(period==='custom')return first&&end?' over '+dayRange(first,lastIncludedDate(end)):'';
+  if(period==='since')return first?' since '+formatDate(first):'';
+  if(period==='all_history')return ' over all history';
+  const label=GOAL_PERIODS.find(c=>c.value===period)?.label;
+  return label?' over '+label:'';
+}
 /** One plain sentence for a saved goal (rule lists and summaries). */
 export function goalSentence(rule:Record<string,any>,name:(kind:string,id:string)=>string):string{
   const what=goalMetric(rule.metric)+(rule.assignment_type_ids?.length?' of '+rule.assignment_type_ids.map((id:string)=>name('assignment_types',id)).join(', '):'')
@@ -41,7 +60,7 @@ export function goalSentence(rule:Record<string,any>,name:(kind:string,id:string
   const aim=rule.aim==='min_per_pair'?`at least ${rule.amount} with each partner${others}`:rule.aim==='target'?`a target of ${rule.amount??'a set amount'} each${others}`
     :rule.aim==='max_min'?'lifting whoever is furthest below their share':`an equal share${rule.share_by==='equal'?'':rule.share_by==='offered'?' (pro rata to overtime offered)':' (pro rata to days available)'}`;
   const leadAim=LEAD_AIMS.find(choice=>choice.value===rule.aim);
-  return `Count ${what} over ${over}, aiming for ${aim}.${leadAim?` ${leadAim.label}.`:''} History from published rotas counts.`;
+  return `Count ${what}${over}, aiming for ${aim}.${leadAim?` ${leadAim.label}.`:''} History from published rotas counts.`;
 }
 
 /** The sentence builder. `strength` is the form's own strength select, kept in step both ways. `perPerson` makes the

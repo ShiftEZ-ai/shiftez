@@ -40,6 +40,10 @@ def test_a_fair_share_supervision_line_names_its_measure_and_period(client_modul
                                        'settings': {'balance_goal': {'metric': 'supervision', 'period': 'month'}}}
     was, now = words(client_modules, None, added, entry)
     assert was is None and 'applies to trainee sessions supervised over the calendar month' in now
+    target = added | {'numbers': {'target': {'value': 1, 'level': 'high'}},
+                      'settings': {'balance_goal': {'metric': 'duties', 'period': 'rolling', 'period_months': 1}}}
+    _, now = words(client_modules, None, target, entry)
+    assert '→ 1 duty over the last month · Advisory · high' in now
 
 
 def test_one_team_lead_across_concurrent_duties_says_so(client_modules):

@@ -282,7 +282,7 @@ def test_catalogue_exception_count_independent_approval_reload_and_person_source
                 if record.evaluate("n => n.matches('.dt-card')"):  # phone cards: the status is the group heading above it
                     expect(record.locator('xpath=../preceding-sibling::div[contains(@class,"dt-card-group")][1]')).to_contain_text('Approved')
                 else:
-                    expect(record).to_contain_text('Approved')
+                    expect(record.locator('xpath=preceding-sibling::tr[contains(@class,"dt-group")][1]')).to_contain_text('Approved')
                 expect(record.get_by_role('button', name='Approve exception', exact=True)).to_have_count(0)
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
     finally:

@@ -1122,10 +1122,11 @@ def _auto_schedule_empty_review_and_a_refused_range(browser, cp_server, h, width
             page.wait_for_function("""() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--topbar-height')) ===
                 document.querySelector('.topbar').getBoundingClientRect().height""")
             expect(panel.get_by_role('button', name='Close auto-schedule', exact=True)).to_be_in_viewport(ratio=1)
-            assert panel.locator('.auto-foot .hint').evaluate("""hint => {
-                const text=document.createRange();text.selectNodeContents(hint);
+            apply = panel.locator('.auto-foot').get_by_role('button', name='Apply 1 change', exact=True)
+            assert apply.evaluate("""button => {
+                const text=document.createRange();text.selectNodeContents(button);
                 return [...text.getClientRects()].length === 1;
-            }""")  # Undo availability remains readable on one line.
+            }""")  # The apply action remains readable on one line.
             panel.locator('.auto-foot').evaluate("""foot => window.scrollBy(0,Math.max(0,
                 foot.getBoundingClientRect().bottom-document.querySelector('.app-footer').getBoundingClientRect().top+12))""")
             assert panel.locator('.auto-foot').evaluate("""foot => foot.getBoundingClientRect().bottom <=

@@ -1732,6 +1732,42 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False):
     return result
 
 
+COMPANION_NO_SUPERVISED_DUTY = ('Adds no cover yet: none of the duty types this line covers has supervision set up. '
+                                'Set up supervision on a duty type it covers')
+COMPANION_NO_QUALIFIED_SUPERVISOR = ('Adds no cover yet: nobody who triggers this line can supervise on the duty types '
+                                     'it covers. Give a trigger person the supervising skill, or change who triggers cover')
+
+
+def _companion_supervision_warnings(db, actor, data, row, lines, would, a, b):
+    """Per-supervisor Companion cover lines that would add no cover: they never block a proposal, so supervision
+    or skills can follow the rule (issue 2197). The validator and schedulers stay as they are."""
+    from types import SimpleNamespace
+    from apps.api.snapshots import generation_role_bindings
+    from packages.domain.conditions import companion_supervision_preview, has_session_lines
+    from zoneinfo import ZoneInfo
+    from packages.domain.rule_lines import expand
+    position = {line['id']: n for n, line in enumerate(lines)}
+    found, seen = [], set()
+    for copy in expand(row, outrank=False):
+        rule, line_id = copy['definition']['rule'], copy['template_line'].get('id')
+        if rule.get('kind') != 'minimum_cover' or rule.get('companion_count') != 'supervisor' or line_id in seen:
+            continue
+        seen.add(line_id)
+        inputs = data
+        if has_session_lines(rule.get('when_conditions'), {'roles'}):
+            zone = ZoneInfo(data['organisation']['timezone'])
+            period = SimpleNamespace(department_id=actor.department_id, starts_on=a.astimezone(zone).date(),
+                                     ends_on=b.astimezone(zone).date())
+            inputs = {**data, 'staffing_role_bindings': generation_role_bindings(db, period)}
+        supervised, qualified = companion_supervision_preview(inputs, rule, copy['definition']['scope'], actor.department_id,
+                                                              would.get(line_id, set()), a, b)
+        for kind, message, applies in (('companion_no_supervised_duty', COMPANION_NO_SUPERVISED_DUTY, not supervised),
+                                       ('companion_no_qualified_supervisor', COMPANION_NO_QUALIFIED_SUPERVISOR, not qualified)):
+            if applies:
+                found.append({'kind': kind, 'line': position[line_id], 'line_id': line_id, 'message': message})
+    return found
+
+
 def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_ends_on=None, stored=False,
            strength_context=None):
     from pydantic import ValidationError
@@ -1871,6 +1907,8 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                 warnings.append({'kind': 'pool_shortfall', 'line': n, 'line_id': line['id'],
                     'required': minimum['value'], 'eligible_people': pool,
                     'message': staffing_pool_message(entry['name'], minimum['value'], pool)})
+        if catalogue_id == 'companion_cover':
+            warnings.extend(_companion_supervision_warnings(db, actor, data, row, lines, would, a, b))
         by_number = outranking_by_number(row)
         outranked, both = outranking(row, by_number=by_number), _both(row, would, same=duplicate_pairs if rule == definition['rule'] else None)
         line_overlaps = _line_overlaps(row, would, outranked=outranked, both=both)

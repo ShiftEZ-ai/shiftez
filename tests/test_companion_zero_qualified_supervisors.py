@@ -1,7 +1,8 @@
 """Per-supervisor Companion cover when none of the triggered people is a qualified supervisor (issue 2197).
 
-These tests record today's behaviour against a qualified control and the missing supervision setup finding of PR 3089,
-in the validator, both schedulers and the saved rule, with synthetic data only. They change no semantics.
+The validator and both schedulers keep their behaviour next to a qualified control and the missing supervision setup
+finding of PR 3089: a rule that reaches nobody who can supervise stays silent on the rota. Authoring warns instead,
+without blocking the proposal, so supervision or skills can be set up afterwards. Synthetic data only.
 """
 import copy
 import uuid
@@ -142,15 +143,63 @@ def test_basic_scheduler_follows_the_validator(h, case, gap):
     assert bool(gaps(apply(draft, result), rid)) is gap, result['status']
 
 
-def test_a_saved_rule_whose_trigger_matches_no_qualified_supervisor_is_accepted_without_a_warning(h):
-    # Today nothing at authoring time looks at who the trigger reaches: the check and the proposal take it as given.
-    trigger = {'conditions': [{'field': 'tags', 'values': ['nobody-has-this-tag']}]}
-    body = {'settings':{'minimum_cover': {'companion_count': 'supervisor'}},
-            'lines': [{'id': str(uuid.uuid4()), 'numbers': {'min': {'value': 1}},
-                       'settings': {'minimum_cover': {'when_conditions': trigger}}}]}
-    found = h.client('coordinator').post('/api/rules/catalogue/companion_cover/check', json=body).json()
-    assert not found['issues'] and not found['warnings'], found
-    record = h.command('coordinator', 'rule.propose', {'catalogue_id': 'companion_cover', 'expected_policy_id': None,
-                                                       'expected_revision': None, 'acknowledged_overlaps': [],
-                                                       'reason': 'Synthetic companion check', **body})['record']
-    assert record['status'] == 'proposed'
+def supervised_type(h, capability):
+    return h.configure('assignment_types', {'name': 'Supervised duty ' + str(uuid.uuid4())[:8], 'starts_on': '2020-01-01',
+        'definition': {'supervision': {'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': capability,
+                                       'trainees_per_supervisor': 2, 'require_pairing': False}}})['record']
+
+
+def companion_body(h, where=None):
+    """One per-supervisor Companion cover line that every seeded person triggers (they all hold the seeded rank)."""
+    trigger = {'conditions': [{'field': 'category_ids', 'values': [h.seed['category']]}]}
+    line = {'id': str(uuid.uuid4()), 'numbers': {'min': {'value': 1}},
+            'settings': {'minimum_cover': {'when_conditions': trigger}}, **({'where': where} if where else {})}
+    return {'settings': {'minimum_cover': {'companion_count': 'supervisor'}}, 'lines': [line]}
+
+
+def companion_warnings(found):
+    assert not found['issues'] and not found['duplicates'], found
+    return {w['kind']: w['message'] for w in found['warnings'] if w['kind'].startswith('companion_')}
+
+
+def check_companion(h, body):
+    return companion_warnings(h.client('coordinator').post('/api/rules/catalogue/companion_cover/check', json=body).json())
+
+
+def test_a_qualified_supervisor_on_a_supervised_duty_type_gives_no_authoring_warning(h):
+    supervised_type(h, h.seed['supervisor_capability'])
+    assert check_companion(h, companion_body(h)) == {}
+
+
+def test_triggered_people_without_the_supervising_skill_are_warned_about_when_authoring(h):
+    from apps.api.services.rule_catalogue import COMPANION_NO_QUALIFIED_SUPERVISOR
+
+    unheld = h.configure('capabilities', {'name': 'Unheld supervising skill', 'starts_on': '2020-01-01'})['record']
+    supervised_type(h, unheld['id'])
+    assert check_companion(h, companion_body(h)) == {'companion_no_qualified_supervisor': COMPANION_NO_QUALIFIED_SUPERVISOR}
+
+
+def test_a_line_reaching_no_supervised_duty_type_is_warned_about_when_authoring(h):
+    from apps.api.services.rule_catalogue import COMPANION_NO_SUPERVISED_DUTY
+
+    # The people could supervise on another duty type, so only the missing setup is reported.
+    supervised_type(h, h.seed['supervisor_capability'])
+    where = {'conditions': [{'field': 'assignment_type_ids', 'values': [h.seed['type']]}]}
+    assert check_companion(h, companion_body(h, where)) == {'companion_no_supervised_duty': COMPANION_NO_SUPERVISED_DUTY}
+
+
+def test_both_warnings_stay_non_blocking_when_the_rule_is_proposed(h):
+    from apps.api.services.rule_catalogue import COMPANION_NO_QUALIFIED_SUPERVISOR, COMPANION_NO_SUPERVISED_DUTY
+
+    # No duty type in the department has supervision set up, so nobody can supervise either.
+    both = {'companion_no_supervised_duty': COMPANION_NO_SUPERVISED_DUTY,
+            'companion_no_qualified_supervisor': COMPANION_NO_QUALIFIED_SUPERVISOR}
+    body = companion_body(h)
+    assert check_companion(h, body) == both
+    proposed = h.command('coordinator', 'rule.propose', {'catalogue_id': 'companion_cover', 'expected_policy_id': None,
+                                                         'expected_revision': None, 'acknowledged_overlaps': [],
+                                                         'reason': 'Synthetic companion check', **body})
+    assert proposed['record']['status'] == 'proposed'
+    assert companion_warnings(proposed['check']) == both
+    [warned] = {w['line_id'] for w in proposed['check']['warnings'] if w['kind'] in both}
+    assert warned == body['lines'][0]['id']

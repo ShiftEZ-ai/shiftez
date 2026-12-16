@@ -16,14 +16,17 @@ export const clampWidth=(w:number,min:number,max:number,room=Infinity)=>Math.rou
 
 // The shell sizes its grid track. Keep the requested width on the panel too, across shell redraws.
 const dockShell=(aside:HTMLElement)=>aside.parentElement?.classList.contains('shell')?aside.parentElement:null;
+const dockWidths=new WeakMap<HTMLElement,string>();
 export function setPanelWidth(aside:HTMLElement,width:string){
+  dockWidths.set(aside,width);
   aside.style.setProperty('--panel-w',width);
   dockShell(aside)?.style.setProperty('--panel-w',width);
 }
 function mountDock(shell:HTMLElement,aside:HTMLElement){
   dockShell(aside)?.style.removeProperty('--panel-w');
   shell.append(aside);
-  dockShell(aside)?.style.setProperty('--panel-w',aside.style.getPropertyValue('--panel-w'));
+  const width=dockWidths.get(aside);
+  if(width)dockShell(aside)?.style.setProperty('--panel-w',width);
 }
 
 /**

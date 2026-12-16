@@ -1,6 +1,7 @@
 """Keep timing budgets isolated and operation counts in the core gate."""
 import ast
 from functools import cache
+import gc
 from pathlib import Path
 import re
 
@@ -15,25 +16,59 @@ TIMING_VALUE = re.compile(r'(^|_)(elapsed|cpu|wall|timings?|times|seconds|took|b
 
 @pytest.fixture(scope='session')
 def parsed_test_modules():
+    # These trees have no parent links. Avoid cyclic GC scanning the entire
+    # corpus repeatedly and release the trees before restoring collection.
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        return scan_test_modules()
+    finally:
+        if enabled:
+            gc.enable()
+
+
+def statements(tree):
+    # Statements can nest in other statements, exception handlers and match
+    # cases, but never in expressions. Keep ast.walk's breadth-first order.
+    pending = [tree]
+    for node in pending:
+        yield node
+        pending.extend(child for child in ast.iter_child_nodes(node)
+                       if isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case)))
+
+
+def scan_test_modules():
     modules = []
     for path in Path(__file__).parent.glob('test_*.py'):
         tree = ast.parse(path.read_text(encoding='utf-8'))
-        functions = [node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        functions = [node for node in statements(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
         modules.append((path, tree, functions))
     # Calls are fixed while imported clock aliases propagate between modules.
     calls = cache(called_functions)
+    returns = cache(returns_clock)
     providers = {}
     exports = {path.stem: {node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
                | {name.asname or name.name for node in tree.body if isinstance(node, ast.ImportFrom) for name in node.names}
                | {target.id for node in tree.body if isinstance(node, ast.Assign) for target in node.targets if isinstance(target, ast.Name)}
                for path, tree, _ in modules}
     while True:
-        aliases = {path.stem: timing_aliases(tree, providers=providers, calls=calls) for path, tree, _ in modules}
+        aliases = {path.stem: timing_aliases(tree, providers=providers, calls=calls, returns=returns)
+                   for path, tree, _ in modules}
         updated = {name: names & exports[name] for name, names in aliases.items()}
         if updated == providers:
             break
         providers = updated
-    return [(path, (aliases[path.stem], providers), functions) for path, _, functions in modules]
+    timing = []
+    counters = []
+    for path, _, functions in modules:
+        for node in functions:
+            if any(ast.unparse(decorator) in {'pytest.mark.cpu_budget', 'pytest.mark.wall_benchmark'}
+                   for decorator in node.decorator_list):
+                counters.extend(f'{path.name}:{line} ({node.name})' for line in counter_assertions(node))
+            elif node.name.startswith('test_'):
+                lines = timing_assertions(node, aliases[path.stem], providers, calls=calls)
+                timing.extend(f'{path.name}:{line} ({node.name})' for line in lines)
+    return tuple(timing), tuple(counters)
 
 
 def reported_search_budget(node):
@@ -60,8 +95,24 @@ def call_name(func):
     return ast.unparse(func)
 
 
+def descendants(tree):
+    # Calls, names and comparisons cannot nest under names or constants.
+    # Keep breadth-first order and reuse the list for both assertion checks.
+    pending = [tree]
+    for node in pending:
+        if isinstance(node, (ast.Name, ast.Constant)):
+            continue
+        for field in node._fields:
+            value = getattr(node, field, None)
+            if isinstance(value, ast.AST):
+                pending.append(value)
+            elif isinstance(value, list):
+                pending.extend(child for child in value if isinstance(child, ast.AST))
+    return pending
+
+
 def called_functions(node):
-    return {call_name(value.func) for value in ast.walk(node) if isinstance(value, ast.Call)}
+    return {call_name(value.func) for value in descendants(node) if isinstance(value, ast.Call)}
 
 
 READ_ONLY_METHODS = {'get', 'keys', 'values', 'items', 'index', 'count', 'find', 'copy'}
@@ -176,7 +227,7 @@ def returns_clock(node, aliases):
                for value in ast.walk(node))
 
 
-def timing_aliases(tree, aliases=(), providers=None, *, calls=called_functions):
+def timing_aliases(tree, aliases=(), providers=None, *, calls=called_functions, returns=returns_clock):
     """Follow clocks through real helper definitions/imports, not common helper names."""
     providers = providers or {}
     aliases = set(aliases) | CLOCKS | {'time.' + clock for clock in CLOCKS}
@@ -196,7 +247,9 @@ def timing_aliases(tree, aliases=(), providers=None, *, calls=called_functions):
         previous = aliases.copy()
         for node in definitions:
             # Only a measured result makes a timer: a clock kept for a wait deadline does not taint what is returned.
-            if not calls(node).isdisjoint(aliases) and returns_clock(node, aliases):
+            # Only aliases actually called here can affect the result across provider passes.
+            relevant = calls(node) & aliases
+            if relevant and returns(node, frozenset(relevant)):
                 aliases.add(node.name)
         for node in body:
             if (isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None
@@ -207,11 +260,14 @@ def timing_aliases(tree, aliases=(), providers=None, *, calls=called_functions):
             return aliases
 
 
-def timing_assertions(tree, aliases=(), providers=None):
+def timing_assertions(tree, aliases=(), providers=None, *, calls=called_functions):
     """Catch direct clocks/helpers, elapsed variables and measured metric ceilings."""
-    aliases = timing_aliases(tree, aliases, providers)
-    clock_values = clock_names(tree, aliases)
-    assertions = [node for node in ast.walk(tree) if isinstance(node, ast.Assert)]
+    aliases = timing_aliases(tree, aliases, providers, calls=calls)
+    # Clock propagation starts with no names. Only a call to an in-scope
+    # alias can seed it, including aliases defined inside the test.
+    has_clock = not calls(tree).isdisjoint(aliases)
+    clock_values = clock_names(tree, aliases) if has_clock else set()
+    assertions = [node for node in statements(tree) if isinstance(node, ast.Assert)]
 
     def measured(value):
         if isinstance(value, ast.Call):
@@ -230,26 +286,21 @@ def timing_assertions(tree, aliases=(), providers=None):
         return any(measured(child) for child in ast.iter_child_nodes(value))
 
     for node in assertions:
-        direct = any(isinstance(value, ast.Call) and
-                     call_name(value.func) in aliases for value in ast.walk(node.test))
+        values = descendants(node.test)
+        direct = has_clock and any(isinstance(value, ast.Call) and call_name(value.func) in aliases
+                                   for value in values)
         ceiling = any(isinstance(value, ast.Compare) and
                       any(isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for op in value.ops) and
                       not reported_search_budget(value) and
                       not (all(isinstance(op, ast.GtE) for op in value.ops) and
                            all(isinstance(v, ast.Constant) and v.value == 0 for v in value.comparators)) and
-                      measured(value) for value in ast.walk(node.test))
+                      measured(value) for value in values)
         if direct or ceiling:
             yield node.lineno
 
 
 def test_unmarked_tests_do_not_assert_timing_budgets(parsed_test_modules):
-    failures = []
-    for path, (aliases, providers), functions in parsed_test_modules:
-        for node in functions:
-            if node.name.startswith('test_') and not any(
-                    ast.unparse(decorator) in {'pytest.mark.cpu_budget', 'pytest.mark.wall_benchmark'}
-                    for decorator in node.decorator_list):
-                failures.extend(f'{path.name}:{line} ({node.name})' for line in timing_assertions(node, aliases, providers))
+    failures, _ = parsed_test_modules
     assert not failures, 'Move timing assertions into cpu_budget or wall_benchmark tests: ' + ', '.join(failures)
 
 
@@ -267,13 +318,7 @@ def counter_assertions(tree):
 
 
 def test_cpu_budget_tests_do_not_assert_operation_counts(parsed_test_modules):
-    failures = []
-    for path, _imports, functions in parsed_test_modules:
-        for node in functions:
-            if any(
-                    ast.unparse(decorator) in {'pytest.mark.cpu_budget', 'pytest.mark.wall_benchmark'}
-                    for decorator in node.decorator_list):
-                failures.extend(f'{path.name}:{line} ({node.name})' for line in counter_assertions(node))
+    _, failures = parsed_test_modules
     assert not failures, 'Keep operation-count assertions unmarked in core tests: ' + ', '.join(failures)
 
 

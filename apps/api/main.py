@@ -486,7 +486,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/health/live")
     async def live():
-        return {"status": "alive", "version": __version__, "release": build()["release"]}
+        return {"status": "alive", "version": __version__, "release": build(full_commit=True)["release"]}
 
     def readiness(service=False):
         if app.state.process_warmed is None:

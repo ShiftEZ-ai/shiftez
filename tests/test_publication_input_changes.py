@@ -13,7 +13,7 @@ from apps.api.services.published_inputs import publication_input_changes
 from packages.contracts import schemas as s
 from packages.domain.publication_inputs import INPUT_CHANGED_AFTER_PUBLICATION, UNAVAILABLE, input_changes
 from .conftest import TEST_PASSWORD
-from .governance_support import second_department
+from .governance_support import identity, second_department
 from .test_organisation_isolation import second_organisation
 from .test_published_operational import frozen
 from .test_resources_calendars import attach, calendar, update
@@ -144,11 +144,18 @@ def test_advisories_reach_only_team_readers_in_the_same_department(h):
         {'on': '2026-10-04', 'label': 'Synthetic closed day'}]})
     for role in s.PERMISSIONS['publications.read_team']:
         assert {row['kind'] for row in coverage(h, pub, role)['input_changes']} >= {'people', 'operating_calendars'}
-    own = coverage(h, pub, 'staff')
     assert h.get('staff', '/api/me')['person_id'] == h.seed['people'][0]
-    assert own['input_changes'] == []
-    assert own['issued'] == {'label': s.ISSUED_ASSESSMENT_LABEL, 'basis': s.ISSUED_ASSESSMENT_BASIS, 'valid': True}
-    assert own['evaluation']['findings'] == []
+    # A staff reader is summary-only on the issued side, also with a role that does not read the team's rotas.
+    identity(h, 'staff_programme_lead', ['staff', 'programme_lead'], h.seed['people'][0])
+    for role in ('staff', 'staff_programme_lead'):
+        own = coverage(h, pub, role)
+        assert own['input_changes'] == []
+        assert own['issued'] == {'label': s.ISSUED_ASSESSMENT_LABEL, 'basis': s.ISSUED_ASSESSMENT_BASIS,
+                                 'valid': True}
+        assert own['evaluation']['findings'] == []
+    identity(h, 'programme_lead_only', ['programme_lead'])
+    for role in ('credentialer', 'programme_lead_only'):
+        assert h.client(role).get(f'/api/publications/{pub}/coverage').status_code == 403
     second_department(h)
     for role in ('separate-admin', 'separate-staff'):
         assert h.client(role).get(f'/api/publications/{pub}/coverage').status_code == 404
@@ -171,13 +178,52 @@ def test_other_organisation_records_are_never_read_as_current_values(h):
         other['location']: ('Issued room', False, []), other['people'][0]: ('Issued person', False, [])}
 
 
+@BOTH
+def test_sibling_department_records_are_never_read_as_current_values(h):
+    _, pub = published(h)
+    sibling = second_department(h)
+    cal = h.configure('operating_calendars', {'name': 'Sibling opening', 'starts_on': '2020-01-01', 'definition': {
+        'timezone': 'Etc/GMT-2', 'week': [], 'overrides': []}}, role='separate-admin')['record']
+    person = h.configure('people', {'display_name': 'Synthetic sibling person'}, role='separate-admin')['record']
+    with transaction(h.app.state.engine) as db:
+        publication = db.get(m.Publication, pub)
+        snapshot = copy.deepcopy(publication.snapshot)
+        snapshot['operating_calendars'] = {cal['id']: {**cal, 'name': 'Issued opening', 'description': 'Issued'}}
+        snapshot['department'] = {'id': sibling, 'operating_calendar_id': 'issued-calendar', 'weekend_days': [0]}
+        snapshot['people'] = {person['id']: {'id': person['id'], 'display_name': 'Issued sibling person'}}
+        rows = publication_input_changes(db, SimpleNamespace(snapshot=snapshot, department_id=publication.department_id),
+                                         h.seed['organisation_id'])
+    assert {row['id']: (row['kind'], row['name'], row['current_available'], row['changes']) for row in rows
+            if row['id'] in {cal['id'], sibling, person['id']}} == {
+        cal['id']: ('operating_calendars', 'Issued opening', False, []),
+        sibling: ('department', None, False, []),
+        person['id']: ('people', 'Issued sibling person', False, [])}
+
+
+@BOTH
+def test_coverage_etag_changes_when_a_compared_input_changes(h):
+    cal, pub = published(h)
+    reader, path = h.client('coordinator'), f'/api/publications/{pub}/coverage'
+    first = reader.get(path)
+    assert first.status_code == 200 and first.json()['input_changes'] == []
+    assert reader.get(path, headers={'If-None-Match': first.headers['ETag']}).status_code == 304
+    update(h, 'operating_calendars', cal, definition={**cal['definition'], 'overrides': [
+        {'on': '2026-10-04', 'label': 'Synthetic closed day'}]})
+    after = reader.get(path, headers={'If-None-Match': first.headers['ETag']})
+    assert after.status_code == 200 and after.headers['ETag'] != first.headers['ETag']
+    assert [row['id'] for row in after.json()['input_changes']] == [cal['id']]
+
+
 def test_comparison_reads_only_recorded_values_and_leaves_inputs_unchanged():
     snapshot = {
         'department': {'id': 'd', 'operating_calendar_id': 'c1', 'weekend_days': [5, 6]},
         'operating_calendars': {'c1': {'id': 'c1', 'revision': 1, 'name': 'Opening', 'definition': {'week': [1]}}},
         'people': {'p': {'id': 'p', 'display_name': 'Synthetic person'}},
-        'shifts': [{'assignment_type_id': 't', 'type_snapshot': {'id': 't', 'name': 'Type', 'definition': {'a': 1}}},
-                   {'assignment_type_id': 't', 'type_snapshot': {'id': 't', 'name': 'Type', 'definition': {'a': 1}}}],
+        # Two issued versions differing only in bookkeeping are one version and one advisory.
+        'shifts': [{'assignment_type_id': 't', 'type_snapshot': {'id': 't', 'revision': 1, 'name': 'Type',
+                                                                  'definition': {'a': 1}}},
+                   {'assignment_type_id': 't', 'type_snapshot': {'id': 't', 'revision': 2, 'name': 'Type',
+                                                                  'definition': {'a': 1}}}],
     }
     current = {
         'department': {'d': {'id': 'd', 'name': 'Dept', 'operating_calendar_id': 'c1', 'weekend_days': [5, 6]}},
@@ -195,3 +241,7 @@ def test_comparison_reads_only_recorded_values_and_leaves_inputs_unchanged():
     assert rows[0]['changes'] == [{'field': 'definition.week', 'published': {'available': True, 'value': [1]},
                                    'current': {'available': True, 'value': [1, 2]}}]
     assert rows[1]['changes'] == [] and rows[1]['name'] == 'Type'
+    # Unrecorded facts never share the module's UNAVAILABLE marker with callers.
+    inactive = input_changes(snapshot, {**current, 'people': {'p': {**current['people']['p'], 'active': False}}})
+    marker, = [change['published'] for row in inactive if row['kind'] == 'people' for change in row['changes']]
+    assert marker == UNAVAILABLE and marker is not UNAVAILABLE

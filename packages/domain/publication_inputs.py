@@ -30,8 +30,9 @@ def issued_inputs(snapshot):
         issued = shift.get('type_snapshot') or {}
         ident = issued.get('id') or shift.get('assignment_type_id')
         if ident:
+            # Versions differing only in bookkeeping (revision) are one issued version.
             versions = types.setdefault(ident, [])
-            if issued not in versions:
+            if all(_content(issued) != _content(kept) for kept in versions):
                 versions.append(issued)
     result['types'] = {ident: [json_value(version) for version in versions] for ident, versions in types.items()}
     return result
@@ -61,7 +62,7 @@ def _item_change(kind, ident, recorded, live):
         _leaf_changes(field, recorded[field], json_value(live[field]), changes)
     for field, neutral in UNRECORDED_FACTS.get(kind, {}).items():
         if field not in recorded and field in live and json_value(live[field]) != neutral:
-            changes.append({'field': field, 'published': UNAVAILABLE,
+            changes.append({'field': field, 'published': dict(UNAVAILABLE),
                             'current': {'available': True, 'value': json_value(live[field])}})
     return _advisory(kind, ident, name, changes) if changes else None
 
@@ -79,6 +80,10 @@ def _leaf_changes(path, before, after, out):
     else:
         out.append({'field': path, 'published': {'available': True, 'value': before},
                     'current': {'available': True, 'value': after}})
+
+
+def _content(row):
+    return {key: value for key, value in row.items() if key not in BOOKKEEPING}
 
 
 def _name(row):

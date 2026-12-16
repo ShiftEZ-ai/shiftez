@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager
 import getpass
+import hmac
 import os
 from pathlib import Path
 import signal
@@ -12,8 +13,9 @@ import sys
 import time
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
-from apps.api.settings import Settings, secret_from_env
+from apps.api.settings import Settings, env_alias_names, secret_from_env_alias
 from apps.api.data_crypto import data_key_from_secret
+from scripts.system_command import LEGACY_PREFIX
 
 BIND_HOST = '127.0.0.1'
 
@@ -49,34 +51,54 @@ def development_processes(port, env, **options):
                 child.wait()
 
 
+def _read_development_key(path: Path) -> str:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 128:
+        raise RuntimeError("Invalid development ROTA_DATA_KEY file; restore it before starting")
+    value = path.read_text(encoding="ascii").removesuffix("\n").removesuffix("\r")
+    if not data_key_from_secret(value):
+        raise RuntimeError("Empty development ROTA_DATA_KEY file; restore it before starting")
+    return value
+
+
 def configure_development_key():
     if os.environ.get("ROTA_ENV") != "development":
         return
-    if not any(name in os.environ for name in ("FMUC_DATA_KEY", "FMUC_DATA_KEY_FILE")):
-        path = ROOT / ".run" / "development" / "fmuc_data_key"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            pass
+    neutral, legacy = env_alias_names("DATA_KEY")
+    if not any(name in os.environ for name in (neutral, neutral + "_FILE", legacy, legacy + "_FILE")):
+        directory = ROOT / ".run" / "development"
+        neutral_path = directory / "rota_data_key"
+        legacy_path = directory / f"{LEGACY_PREFIX}_data_key"
+        has_neutral = neutral_path.exists() or neutral_path.is_symlink()
+        has_legacy = legacy_path.exists() or legacy_path.is_symlink()
+        if has_neutral and has_legacy:
+            neutral_value = _read_development_key(neutral_path)
+            legacy_value = _read_development_key(legacy_path)
+            if not hmac.compare_digest(neutral_value.encode("utf-8"), legacy_value.encode("utf-8")):
+                raise RuntimeError("Conflicting development ROTA_DATA_KEY files; keep one before starting")
+            value = neutral_value
+        elif has_legacy:
+            value = _read_development_key(legacy_path)
         else:
-            try:
-                with os.fdopen(descriptor, "w", encoding="ascii") as stream:
-                    if os.name == "nt":
-                        subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r",
-                                        f"{getpass.getuser()}:F"], check=True, capture_output=True)
-                    stream.write(secrets.token_hex(32))
-            except BaseException:
-                path.unlink()
-                raise
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 128:
-            raise RuntimeError("Invalid development FMUC_DATA_KEY file; restore it before starting")
-        value = path.read_text(encoding="ascii").removesuffix("\n").removesuffix("\r")
-        if not data_key_from_secret(value):
-            raise RuntimeError("Empty development FMUC_DATA_KEY file; restore it before starting")
+            if not has_neutral:
+                neutral_path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    descriptor = os.open(neutral_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                except FileExistsError:
+                    pass
+                else:
+                    try:
+                        with os.fdopen(descriptor, "w", encoding="ascii") as stream:
+                            if os.name == "nt":
+                                subprocess.run(["icacls", str(neutral_path), "/inheritance:r", "/grant:r",
+                                                f"{getpass.getuser()}:F"], check=True, capture_output=True)
+                            stream.write(secrets.token_hex(32))
+                    except BaseException:
+                        neutral_path.unlink()
+                        raise
+            value = _read_development_key(neutral_path)
         # Children inherit the value; the local file also works on Windows without Linux secret-file flags.
-        os.environ["FMUC_DATA_KEY"] = value
-    data_key_from_secret(secret_from_env("FMUC_DATA_KEY", optional=True))  # Validates; raises on malformed keys.
+        os.environ[neutral] = value
+    data_key_from_secret(secret_from_env_alias("DATA_KEY", optional=True))  # Validates; raises on malformed keys.
 
 
 def main():

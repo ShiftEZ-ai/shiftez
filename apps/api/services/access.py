@@ -84,6 +84,50 @@ def other_admins(db, department_id, identity_id, *, permanent=True, lock_account
                               permanent=permanent, lock_accounts=lock_accounts)
 
 
+def has_protected_explicit_role(db, identity_id, day):
+    """Active or future unrevoked EXPLICIT_ROLES bindings require access.system_roles for credential links."""
+    return db.scalar(select(m.RoleBinding.id).where(
+        m.RoleBinding.identity_id == identity_id, m.RoleBinding.role.in_(s.EXPLICIT_ROLES),
+        m.RoleBinding.revoked.is_(False),
+        or_(m.RoleBinding.ends_on.is_(None), m.RoleBinding.ends_on > day)).limit(1)) is not None
+
+
+def other_invite_resenders(db, department_id, target_id, *, lock_accounts=False):
+    """Return whether another live, accepted, enabled sign-in can resend target_id's invite in this department."""
+    from apps.api.auth import effective_roles, held_roles
+    from apps.api.commands import command_roles
+    from .independence import today as local_today
+
+    if any(dept_id != department_id for dept_id in db.scalars(
+            select(m.RoleBinding.department_id).where(m.RoleBinding.identity_id == target_id))):
+        return False
+    today = local_today(db, department_id)
+    resend_roles = tuple(command_roles(s.Command(kind="account.resend", payload={"reason": "Recovery eligibility check"})))
+    candidate_roles = tuple(dict.fromkeys((*resend_roles, "admin")))
+    protected = has_protected_explicit_role(db, target_id, today)
+    system_roles = s.PERMISSIONS["access.system_roles"]
+    checked = set()
+    bindings = list(db.scalars(
+        select(m.RoleBinding)
+        .where(m.RoleBinding.department_id == department_id, m.RoleBinding.role.in_(candidate_roles))
+        .order_by(m.RoleBinding.identity_id, m.RoleBinding.id)
+    ))
+    for binding in bindings:
+        if binding.identity_id == target_id or binding.identity_id in checked:
+            continue
+        if not _live(binding, today):
+            continue
+        checked.add(binding.identity_id)
+        if not live_role_holder(db, binding, today, lock_account=lock_accounts):
+            continue
+        roles = effective_roles(held_roles(db, binding.identity_id, department_id, day=today))
+        if s.INSTALLATION_ADMIN_ROLE in system_roles and has_installation_admin(db, binding.identity_id):
+            roles = roles | {s.INSTALLATION_ADMIN_ROLE}
+        if roles.intersection(resend_roles) and (not protected or roles.intersection(system_roles)):
+            return True
+    return False
+
+
 def keep_developer(db, identity_ids, department_id=None):
     """Disabling sign-ins must leave Developer cover in every affected department."""
     from .independence import today as local_today

@@ -1,4 +1,5 @@
 """Regression checks for the standalone layer inventory and verifier."""
+import ast
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -119,6 +120,8 @@ def test_reviewed_files_cover_hard_limits_and_critical_test_paths():
 
 @pytest.mark.parametrize("suite", [
     "auditor_write_guards", "duty_rank_visibility", "contact_configuration", "leavers",
+    "directory_endpoint", "self_profile", "identity_person_link", "account_onboarding", "person_history",
+    "browser_person_card", "browser_session", "identity_store", "data_crypto", "person_record",
     "backup_job", "publish_test_people_guard", "publish_test_people_guard_r3",
     "publish_test_people_guard_r4", "deployment_preflight",
 ])
@@ -151,6 +154,47 @@ def test_boundary_and_session_cases_require_pr_proof(node):
             verify_layer_parity([node], {node: layer}, enabled_layers=[layer])
 
 
+def test_repo_boundary_cases_require_pr_proof():
+    examples = {
+        "tests/test_rota_summary.py::test_summary_cannot_read_a_foreign_department_workspace",
+        "tests/test_schedule_export.py::test_other_department_and_organisation_cannot_download_either_source",
+        "tests/test_self_profile.py::test_foreign_organisation_person_binding_is_not_read",
+        "tests/test_directory_endpoint.py::test_anonymous_cannot_read_the_directory",
+        "tests/test_department_settings.py::test_department_admin_cannot_change_another_departments_organisation_settings",
+        "tests/test_identity_person_link.py::test_only_admins_change_a_link_and_never_their_own",
+        "tests/test_person_history.py::test_foreign_or_unknown_subject_is_not_read",
+        "tests/test_feedback_api.py::test_foreign_reports_are_readable_only_by_developer_and_auditor",
+        "tests/test_account_onboarding.py::test_batch_refuses_other_department_and_non_admin",
+        "tests/test_fairness_goals_single_flight.py::test_other_departments_and_organisations_never_reach_the_shared_body",
+        "tests/test_browser_bulk.py::test_admin_removes_a_leavers_personal_details",
+    }
+    # Check every matching name. Parse the example files and any apparent
+    # misses to confirm real declarations without importing the test suite.
+    boundary = re.compile(
+        rb"_(?:foreign|(?:an)?other_departments?|cannot_(?:read|download)|non_admins?|"
+        rb"admins?_only|only_admins?|staff_cannot|anonymous|leavers?)(?:_|$)"
+    )
+    example_files = {node.partition("::")[0] for node in examples}
+    nodes = set()
+    for path in (ROOT / "tests").rglob("test_*.py"):
+        source = path.read_bytes()
+        names = {name.decode() for name in re.findall(rb"def\s+(test_\w+)", source) if boundary.search(name)}
+        if not names:
+            continue
+        file = path.relative_to(ROOT).as_posix()
+        candidates = {f"{file}::{name}" for name in names}
+        if file in example_files or not all(map(is_protected, candidates)):
+            tree = ast.parse(source, filename=file)
+            candidates = {f"{file}::{fn.name}" for fn in ast.walk(tree)
+                          if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name in names}
+        nodes.update(candidates)
+    assert examples <= nodes
+    assert not {node for node in nodes if not is_protected(node)}
+    report = build_shadow_plan(sorted(nodes), markers={node: ["integration"] for node in nodes},
+                               enabled_layers=[REQUIRED_PROOF])
+    assert report["assignments"] == dict.fromkeys(nodes, REQUIRED_PROOF)
+
+
 @pytest.mark.parametrize("word", [
     "aggregate", "delegated", "accessible_name", "accessibility", "a11y", "authoring", "authored", "maintenance",
 ])
@@ -166,6 +210,10 @@ def test_unrelated_words_do_not_force_required_proof(word):
 @pytest.mark.parametrize("name", [
     "test_access", "test_gate", "test_gates_open", "TestGate::test_x",
     "test_forbid_inaccessible_people", "test_author_is_excluded", "test_signing_in",
+    "test_cross_department", "test_wrong_department", "test_department_scoped", "test_isolated_organisations",
+    "test_cannot_download", "test_non_admin", "test_admin_only", "test_only_admins", "test_staff_cannot",
+    "test_anonymous", "test_signed_out", "test_anonymising", "test_leavers", "test_contact", "test_personal_details",
+    "test_min_rest", "test_restriction", "test_supervision_limit", "test_maximum_participants", "test_team_lead",
     "test_delegation", "test_revoke", "test_revoked", "test_revokes", "test_revoking", "test_revocation",
     "test_signout", "test_sign_out", "test_logout", "test_trusts", "test_another_organization",
 ])
@@ -295,10 +343,12 @@ def test_ast_refuses_unresolved_declarations_and_invalid_source(tmp_path):
 def test_repo_shadow_plan_covers_unit_integration_mixed_browser_heavy_and_protected():
     cases = {
         "autoschedule_stop_conditions": {"test_clock_stop_uses_department_timezone_and_supports_midnight": UNIT},
+        "api_startup": {"test_readiness_waits_for_warmup": INTEGRATION},
         "about": {"test_about_without_a_build_and_signed_out": INTEGRATION},
         "affected_failures": {"test_selection_without_failure_reports_is_unchanged": UNIT,
                               "test_failed_node_from_a_report_joins_the_selection": INTEGRATION},
         "browser_about": {"test_about_shows_one_release_with_its_facts_and_copies_them": BROWSER},
+        "audit_resource_scale": {"test_sparse_resource_cpu_budget": HEAVY},
         "solver_supervision_scale": {"test_department_supervised_candidate_trials_cpu_budget": HEAVY},
         "mandatory_duty_runs": {"test_rest_rule_loads_published_context_beyond_the_default_snapshot_window": INTEGRATION},
     }
@@ -307,16 +357,17 @@ def test_repo_shadow_plan_covers_unit_integration_mixed_browser_heavy_and_protec
         path = f"tests/test_{suite}.py"
         assert tests.items() <= classify_test_file_ast(ROOT / path).items()
         for name, layer in tests.items():
-            expected[f"{path}::{name}"] = REQUIRED_PROOF if suite == "mandatory_duty_runs" else layer
+            protected = suite in {"about", "mandatory_duty_runs", "solver_supervision_scale"}
+            expected[f"{path}::{name}"] = REQUIRED_PROOF if protected else layer
     nodes = list(expected)
     report = build_shadow_plan(nodes, root=ROOT)
     assert report["assignments"] == expected
     assert report["summary"] == {
-        "parity": "PASS", "collected": 7, "files": 6, "unit_only": 1, "integration_only": 2,
-        "mixed": 1, "browser": 1, "budget_only": 1, "protected_total": 1,
-        "protected_already_unit": 0, "protected_promoted_to_required_pr": 1,
-        "pinned_from": {INTEGRATION: 1},
-        "layers": {UNIT: 2, REQUIRED_PROOF: 1, INTEGRATION: 2, BROWSER: 1, HEAVY: 1},
+        "parity": "PASS", "collected": 9, "files": 8, "unit_only": 1, "integration_only": 3,
+        "mixed": 1, "browser": 1, "budget_only": 2, "protected_total": 3,
+        "protected_already_unit": 0, "protected_promoted_to_required_pr": 3,
+        "pinned_from": {INTEGRATION: 2, HEAVY: 1},
+        "layers": {UNIT: 2, REQUIRED_PROOF: 3, INTEGRATION: 2, BROWSER: 1, HEAVY: 1},
     }
     buckets = verify_layer_parity(nodes, expected)
     assert sorted(node for ids in buckets.values() for node in ids) == sorted(nodes)

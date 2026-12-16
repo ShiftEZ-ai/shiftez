@@ -36,6 +36,24 @@ PROTECTED_TEST_FILES = frozenset({
     "tests/test_organisation_isolation.py", "tests/test_data_safety.py",
     "tests/test_readme_empty.py", "tests/test_auditor_write_guards.py",
     "tests/test_duty_rank_visibility.py", "tests/test_contact_configuration.py",
+    "tests/test_account_onboarding.py", "tests/test_accounts.py", "tests/test_identity_store.py",
+    "tests/test_identity_person_link.py", "tests/test_person_accounts.py", "tests/test_self_profile.py",
+    "tests/test_person_history.py", "tests/test_person_activity.py", "tests/test_person_availability.py",
+    "tests/test_person_record.py", "tests/test_person_label_properties.py", "tests/test_employee_read_contracts.py",
+    "tests/test_directory.py", "tests/test_directory_endpoint.py", "tests/test_directory_fields_ssot.py",
+    "tests/test_people_catalogue_scope.py", "tests/test_browser_people_merged.py",
+    "tests/test_browser_person_card.py", "tests/test_browser_person_profile.py", "tests/test_browser_person_record.py",
+    "tests/test_client_person_route.py", "tests/test_browser_person_dated_deactivation.py",
+    "tests/test_person_fairness.py", "tests/test_person_score.py", "tests/test_person_workload.py",
+    "tests/test_browser_session.py", "tests/test_browser_session_shell.py", "tests/test_web_session_reset.py",
+    "tests/test_audit_filters.py", "tests/test_conditional_reads.py", "tests/test_department_create.py",
+    "tests/test_bulk_linked_people.py", "tests/test_bulk_planner_read_scope.py", "tests/test_bulk_swap_scope.py",
+    "tests/test_calendar_feed.py", "tests/test_data_crypto.py", "tests/test_rate_limits.py",
+    "tests/test_monitor_events.py", "tests/test_production_identity_guard.py", "tests/test_github_integrations.py",
+    "tests/test_feedback_api.py", "tests/test_feedback_service.py", "tests/test_feedback_contracts.py",
+    "tests/test_pwa_push.py", "tests/test_pwa_push_postgres.py", "tests/test_schedule_export.py",
+    "tests/test_request_decide_many.py", "tests/test_residency.py", "tests/test_residency_receipts.py",
+    "tests/test_review_routes.py", "tests/test_subject_independence.py", "tests/test_governance_guards.py",
     "tests/test_leavers.py", "tests/test_backup_job.py", "tests/test_deployment_preflight.py",
 })
 PROTECTED_TEST_PREFIXES = ("tests/test_publish_test_people_guard",)
@@ -47,15 +65,33 @@ _PROTECTED = re.compile(
     r"(?:^|[_.:/])(?:"
     r"oauth|(?:un|re)?auth(?:enticat[a-z]*|ori[szt][a-z]*)?|authors?|authorship|"
     r"permissions?|access|inaccessible|security|rbac|forbidden|(?:un)?privilege[ds]?|"
-    r"logins?|sign_?ins?|signing|sign_?out|logout|csrf|"
+    r"logins?|sign_?ins?|signing|sign_?out|signed_(?:in|out)|logout|csrf|cookies?|bearer|"
+    r"anonymous|accounts?|credentials?|credentialers?|secrets?|data_key|encrypted|encryption|hardening|rate_limits?|"
+    r"identity_disable|session_rotation|(?:gh|app|agent|api)_tokens?|tamper(?:ed|ing)?|"
+    r"expired_sessions?|session_expiry|mailbox(?:es)?|onboarding|grants?|auditors?|authorit(?:y|ies)|"
+    r"ownership|independen(?:ce|t)|actor_scoped|scoped_to_the_actor|linked_person|someone_elses?|"
+    r"reader_scope|unreadable_fields?|only_(?:own|visible)|own_(?:duties|requests?|devices)|"
+    r"programme_leads?|(?:non_?)?coordinators?|non_editor|requires?_(?:management|creator|a_session)|"
+    r"(?:non_?)?admins?|administrators?|staff|unlinked|unaffiliated|(?:un)?permitted|"
+    r"(?:manager|developer|operator)s?_only|only_(?:managers?|developers?|operators?|creator)|"
+    r"cannot_(?:read|download|see|view|edit|write|change|open|list|restore|reveal|decide|withdraw)|den(?:y|ies|ied)|"
     r"delegat(?:ed|ion)|revok(?:e[ds]?|ing)|revocation|"
-    r"privacy|private|tenan(?:cy|ts?)|isolation|(?:cross|other|another|across)_org(?:ani[sz](?:ation|er))?s?|"
-    r"redact(?:s|ed|ion|ing)?|disclosures?|readme_empty|"
+    r"privacy|private|tenan(?:cy|ts?)|isolat(?:ion|e[ds]?)|foreign|organi[sz]ations?|org_sharing|"
+    r"(?:cross|crosses|other|another|across|wrong|different|outside|sibling|between|acting|original)_"
+    r"(?:org(?:ani[sz]er)?|department|dept|person|user|owner|actor|identity|programme)s?|"
+    r"departments?_(?:scope[ds]?|scoping|bound|boundar(?:y|ies)|separate|shared|sharing)|"
+    r"personal|sensitive|contacts?|leavers?|anonymi[sz](?:e[ds]?|ing|ation)|audiences?|visibility|"
+    r"disclos(?:e[ds]?|ing|ures?)|leak(?:s|ed|ing|age)?|(?:not|never)_expose[ds]?|without_exposing|"
+    r"never_names|colleagues?|consent|leave_(?:flags?|reasons?)|"
+    r"redact(?:s|ed|ion|ing)?|scrub(?:s|bed|bing)?|readme_empty|"
     r"migrat(?:e[ds]?|ing|ions?)|alembic|concurren(?:cy|t(?:ly)?)|parallel|deadlocks?|"
     r"atomic(?:ity|ally)?|serializ(?:able|ation)|lost_updates?|races?|locks?|locking|roles?|"
     r"verdicts?|gates?|gated|(?:un|re|auto)?approv(?:als?|e[ds]?|ers?|ing)|working_?policy|"
     r"(?:un)?trust(?:s|ed)?|(?:un)?quarantined?|known_failures|census|safety|mandatory|duty_runs?|"
-    r"consecutive_dut(?:y|ies)|cp_sat_generation|golden_scenarios?|deny_?lists?|pii|"
+    r"unsafe|restrict(?:ed|ions?)|rests?|consecutive|streaks?|supervis(?:ion|ors?|ed)|team_leads?|"
+    r"(?:min(?:imum)?|maximum|required)_cover(?:age)?|max(?:imum)?_participants|(?:duty|hours|overtime)_caps?|"
+    r"double_book(?:ed|ings?)|hard_(?:rules?|constraints?)|infeasible|"
+    r"cp_sat_generation|golden_scenarios?|deny_?lists?|pii|"
     r"clinical_rules?|selfapproval|hosted_ci|layer_parity|layer_segregation|merge_queue|"
     r"queue_reuse|session_hardening|passwords?|oidc|"
     r"test_(?:policy_(?:importer_)?v\d+|postgres_markers|stop_loss|timing_guard)\.py"

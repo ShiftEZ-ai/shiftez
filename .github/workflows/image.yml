@@ -244,7 +244,7 @@ jobs:
         from urllib.parse import quote
 
         sys.path.insert(0, ".github/scripts")
-        from image_promotion import SHA, annotated_tag, candidate_source, output, verify_ci_gate
+        from image_promotion import SHA, annotated_tag, branch_gate_name, candidate_source, output, verify_ci_gate
 
         def api(path, *args):
             return json.loads(output("gh", "api", f"repos/{repository}/{path}", *args))
@@ -273,9 +273,10 @@ jobs:
         tag_object_sha, _ = annotated_tag(api, tag, commit)
 
         branches = {env["DEFAULT_BRANCH"], f"release/v{candidate[1]}"}
-        pages = api(f"actions/workflows/ci.yml/runs?head_sha={commit}&per_page=100", "--paginate", "--slurp")
+        pages = api(f"actions/runs?head_sha={commit}&per_page=100", "--paginate", "--slurp")
         runs = [run for page in pages for run in page["workflow_runs"]
-                if run["event"] in {"push", "workflow_dispatch", "schedule"}
+                if branch_gate_name(run)
+                and (run["event"] != "schedule" or run["head_branch"] == env["DEFAULT_BRANCH"])
                 and run["head_sha"] == commit and run["head_branch"] in branches
                 and run["head_repository"]["full_name"] == repository]
         if not runs:
@@ -285,11 +286,12 @@ jobs:
             raise SystemExit(f"CI run {ci['id']} did not complete successfully")
         ci_id, ci_attempt = ci["id"], ci["run_attempt"]
         pages = api(f"actions/runs/{ci_id}/attempts/{ci_attempt}/jobs?per_page=100", "--paginate", "--slurp")
-        gates = [job for page in pages for job in page["jobs"] if job["name"] == "ci-gate"]
+        gate_name = branch_gate_name(ci)
+        gates = [job for page in pages for job in page["jobs"] if job["name"] == gate_name]
         expected = (commit, ci_id, ci_attempt, "completed", "success")
         if len(gates) != 1 or tuple(gates[0][key] for key in
                 ("head_sha", "run_id", "run_attempt", "status", "conclusion")) != expected:
-            raise SystemExit(f"ci-gate did not complete successfully in CI run {ci_id} attempt {ci_attempt}")
+            raise SystemExit(f"{gate_name} did not complete successfully in CI run {ci_id} attempt {ci_attempt}")
         verify_ci_gate(api, repository, commit, ci, gates[0])
 
         ci_ref = f"refs/heads/{ci['head_branch']}"

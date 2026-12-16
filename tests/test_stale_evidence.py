@@ -67,11 +67,12 @@ def evidence(tmp_path, monkeypatch):
         if api_error is not None:
             return api_error
         runs = [packet["run"], *packet["other_runs"]]
-        if resource.startswith("workflows/ci.yml/runs?event="):
+        listing = resource.startswith(("workflows/ci.yml/runs?event=", "workflows/main-browser-sweep.yml/runs?event="))
+        if listing:
             packet["run_queries"].append(resource)
         if resource in packet["pages"]:
             return json.dumps(packet["pages"][resource]).encode()
-        if resource.startswith("workflows/ci.yml/runs?event="):
+        if listing:
             rows = [run for run in runs if f"event={run['event']}&" in resource]
             return json.dumps({"workflow_runs": rows}).encode()
         for run in runs:
@@ -198,7 +199,8 @@ def test_unreported_stale_node_still_refuses_when_another_node_is_reported(tmp_p
 def test_reports_bound_nightly_evidence(tmp_path, monkeypatch, evidence):
     group = evidence["run"] | {"id": 124, "conclusion": "failure"}
     evidence["other_runs"].append(group)
-    evidence["run"].update(event="schedule", head_branch="dev", conclusion="failure")
+    evidence["run"].update(event="schedule", path=SWEEP, display_title="Nightly full CI",
+                           head_branch="dev", conclusion="failure")
     assert evaluate(tmp_path, monkeypatch, scope=set())
     assert evidence["downloads"] == ["artifacts/456/zip"]
 
@@ -206,11 +208,14 @@ def test_reports_bound_nightly_evidence(tmp_path, monkeypatch, evidence):
 def test_default_main_reads_main_nightly_evidence(tmp_path, monkeypatch, evidence):
     group = evidence["run"] | {"id": 124, "conclusion": "failure"}
     evidence["other_runs"].append(group)
-    evidence["run"].update(event="schedule", head_branch="main", conclusion="failure")
+    evidence["run"].update(event="schedule", path=SWEEP, display_title="Nightly full CI",
+                           head_branch="main", conclusion="failure")
+    evidence["other_runs"].append(evidence["run"] | {"id": 125, "display_title": "Hourly browser sweep",
+                                                     "created_at": "2026-01-01T02:00:00Z"})
     assert evaluate(tmp_path, monkeypatch, scope=set(), branch="main", default="main")
     assert evidence["downloads"] == ["artifacts/456/zip"]
     assert [query for query in evidence["run_queries"] if "event=schedule" in query] == [
-        "workflows/ci.yml/runs?event=schedule&status=completed&branch=main&per_page=100&page=1"]
+        "workflows/main-browser-sweep.yml/runs?event=schedule&status=completed&branch=main&per_page=100&page=1"]
 
 
 @pytest.mark.parametrize("nightly_time", ["2026-01-01T00:00:00Z", "2026-01-01T02:00:00Z"],
@@ -298,6 +303,8 @@ def test_artifact_for_another_attempt_is_refused(tmp_path, monkeypatch, evidence
 ])
 def test_non_dev_run_is_refused(tmp_path, monkeypatch, evidence, event, branch):
     evidence["run"].update(event=event, head_branch=branch)
+    if event == "schedule":
+        evidence["run"].update(path=SWEEP, display_title="Nightly full CI")
     refused(tmp_path, monkeypatch)
     assert not evidence["downloads"]
 
@@ -312,6 +319,8 @@ def test_default_main_reads_main_queue_evidence(tmp_path, monkeypatch, evidence)
 ])
 def test_default_main_refuses_runs_of_the_old_default(tmp_path, monkeypatch, evidence, event, branch):
     evidence["run"].update(event=event, head_branch=branch)
+    if event == "schedule":
+        evidence["run"].update(path=SWEEP, display_title="Nightly full CI")
     refused(tmp_path, monkeypatch, branch="main", default="main")
     assert not evidence["downloads"]
 
@@ -444,10 +453,10 @@ def control_ranges(monkeypatch):
 @pytest.mark.parametrize(("changed", "landed"), [
     ({IMAGE}, {DEPENDENCIES}),
     ({REVIEW}, {"ci/quarantine_report.py"}),
-    ({SWEEP}, {PROMOTION}),
+    ({SWEEP}, {REVIEW}),
     ({".github/review-verdict-reviewers.json"}, {DEPENDENCIES}),
     ({"scripts/deploy_smoke.py"}, {REVIEW}),
-    ({IMAGE, "ci/quarantine_report.py", "ordinary.txt"}, {DEPENDENCIES, REVIEW, SWEEP}),
+    ({IMAGE, "ci/quarantine_report.py", "ordinary.txt"}, {DEPENDENCIES, REVIEW, "scripts/deploy_smoke.py"}),
 ])
 def test_disjoint_pipeline_controls_remain_current(control_ranges, changed, landed):
     control_ranges.update({PR: changed, DEV: landed})
@@ -457,6 +466,8 @@ def test_disjoint_pipeline_controls_remain_current(control_ranges, changed, land
 @pytest.mark.parametrize(("changed", "landed"), [
     ({IMAGE}, {IMAGE}),
     ({IMAGE}, {PROMOTION}),
+    ({SWEEP}, {PROMOTION}),
+    ({IMAGE, "ci/quarantine_report.py", "ordinary.txt"}, {DEPENDENCIES, REVIEW, SWEEP}),
     ({REVIEW}, {".github/scripts/review_verdict.py"}),
     ({REVIEW}, {".github/review-verdict-reviewers.json"}),
     ({REVIEW}, {REGISTRY}),

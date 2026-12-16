@@ -1,6 +1,7 @@
 """Regression checks for the standalone layer inventory and verifier."""
 import ast
 from copy import deepcopy
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -9,6 +10,7 @@ import sys
 
 import pytest
 
+from ci import layer_parity
 from ci.layer_parity import (
     BROWSER, HEAVY, INTEGRATION, PROTECTED_TEST_FILES, REQUIRED_PROOF, UNIT,
     build_shadow_plan, classify_test_file_ast, is_protected, protected_body_nodes, verify_layer_parity,
@@ -116,6 +118,7 @@ def test_reviewed_files_cover_hard_limits_and_critical_test_paths():
     review = (ROOT / "ci/review_required_paths.txt").read_text(encoding="utf-8")
     required = set(re.findall(r"tests/test_\w+\.py", limits + review))
     assert required and required <= PROTECTED_TEST_FILES
+    assert "tests/test_public_denylist.py" in PROTECTED_TEST_FILES
 
 
 @pytest.mark.parametrize("suite", [
@@ -154,6 +157,32 @@ def test_boundary_and_session_cases_require_pr_proof(node):
     for layer in (INTEGRATION, BROWSER, HEAVY):
         with pytest.raises(ValueError, match="protected"):
             verify_layer_parity([node], {node: layer}, enabled_layers=[layer])
+
+
+@pytest.mark.parametrize("node,by_name,by_body", [
+    ("tests/test_be5_rota_adjustments.py::"
+     "test_companion_cover_refuses_a_person_adjustment_but_applies_it_to_everyone", False, True),
+    ("tests/test_be5_rota_adjustments.py::test_spread_adjustment_refuses_a_person_but_allows_the_whole_line",
+     False, True),
+    ("tests/test_score_check_parser.py::test_archive_relationship_traversal_and_shared_string_index_are_rejected",
+     True, True),
+    ("tests/test_worker_write_timeouts.py::test_cgroup_path_never_escapes_the_cgroup_root", True, True),
+    ("tests/test_agent_context_budget.py::test_check_rejects_working_tree_symlink_replacement", True, False),
+    ("tests/test_department_quota_calendar.py::"
+     "test_changed_calendar_selection_requires_an_active_same_department_calendar", True, True),
+    ("tests/test_operations_history_query.py::"
+     "test_operations_search_states_and_kinds_cover_all_history_without_changing_metrics", False, True),
+])
+def test_repo_safety_path_and_tenant_cases_require_pr_proof(node, by_name, by_body):
+    file, name = node.split("::")
+    assert name in classify_test_file_ast(ROOT / file)
+    if by_name:
+        assert is_protected(node)
+    if by_body:
+        assert node in protected_body_nodes(ROOT, [file])
+    assert is_protected(node, repo_root=ROOT)
+    with pytest.raises(ValueError, match="protected"):
+        verify_layer_parity([node], {node: INTEGRATION}, enabled_layers=[INTEGRATION], repo_root=ROOT)
 
 
 def test_repo_boundary_cases_require_pr_proof():
@@ -260,9 +289,48 @@ def test_unrelated_words_do_not_force_required_proof(word):
     "test_read_only_reader", "test_read_only_viewers", "test_escape", "test_redirect", "test_not_relax",
     "test_never_relaxes", "test_without_weakening", "test_strictest", "test_cannot_override",
     "test_keeps_limits_hard", "test_viewer_token", "test_refuse_outside", "test_only_to_its_writer",
+    "test_escapes", "test_escaped", "test_escaping", "test_redirects", "test_redirected", "test_redirecting",
+    "test_withhold", "test_withholds", "test_withholding", "test_viewer_tokens", "test_cannot_be_relaxed",
+    "test_never_relaxing", "test_refuses_outside", "test_refused_outside", "test_refusing_outside",
+    "test_traversal", "test_traverse", "test_traverses", "test_traversed", "test_traversing",
+    "test_symlink", "test_symlinks", "test_same_department", "test_same_dept", "test_same_org",
+    "test_same_organisation",
 ])
 def test_whole_protected_words_still_match(name):
     assert is_protected(FILE + "::" + name)
+
+
+@pytest.mark.parametrize("expression", [
+    "'SAFETY_RULE'", "errors.SAFETY_LIMIT", "SAFETY_CAP", "'SAFETY_REST'", "'../../outside.xml'",
+    "'foreign secret'", "foreign", "outsider", "'an outsider'", "lookup(foreign=True)", "record.foreign_id",
+    "second_dept", "second_org", "other_dept", "other_org", "m.Department(), Department()",
+    "Organisation(), m.Organisation()",
+])
+def test_opaque_safety_path_and_tenant_signals_require_body_proof(tmp_path, expression):
+    path = tmp_path / FILE
+    path.parent.mkdir()
+    path.write_text(f"def test_value(): return {expression}\n", encoding="utf-8")
+    assert protected_body_nodes(tmp_path) == {FILE + "::test_value"}
+
+
+def test_single_tenant_and_unrelated_substrings_do_not_require_body_proof(tmp_path):
+    path = tmp_path / FILE
+    path.parent.mkdir()
+    path.write_text("""
+def test_value():
+    return Department(), m.Organisation(), foreigner, outsiders, 'nonforeign'
+""", encoding="utf-8")
+    assert not is_protected(A, repo_root=tmp_path)
+
+
+def test_body_cache_uses_digests_and_detects_same_length_edits(tmp_path):
+    path = tmp_path / FILE
+    path.parent.mkdir()
+    for code, protected in [(403, True), (404, False)]:
+        source = f"def test_value(): assert status == {code}\n".encode()
+        path.write_bytes(source)
+        assert is_protected(A, repo_root=tmp_path) is protected
+        assert (FILE, hashlib.sha256(source).digest()) in layer_parity._BODY_CACHE
 
 
 def test_opaque_body_proof_survives_parameters_layer_overrides_and_skips(tmp_path):

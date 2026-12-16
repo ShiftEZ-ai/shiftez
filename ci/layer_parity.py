@@ -16,9 +16,9 @@ completed IDs per layer, excluding skips, cancellations and filtered tests.
 """
 import argparse
 import ast
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Collection, Mapping
-from functools import lru_cache
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -37,6 +37,7 @@ PROTECTED_TEST_FILES = frozenset({
     "tests/test_mandatory_safety_rules.py", "tests/test_mandatory_duty_runs.py",
     "tests/test_cp_sat_generation.py", "tests/test_golden_scenarios.py",
     "tests/test_organisation_isolation.py", "tests/test_data_safety.py",
+    "tests/test_public_denylist.py",
     "tests/test_readme_empty.py", "tests/test_auditor_write_guards.py",
     "tests/test_duty_rank_visibility.py", "tests/test_contact_configuration.py",
     "tests/test_account_onboarding.py", "tests/test_accounts.py", "tests/test_identity_store.py",
@@ -77,7 +78,8 @@ _PROTECTED = re.compile(
     r"expired_sessions?|session_expiry|mailbox(?:es)?|onboarding|grants?|auditors?|authorit(?:y|ies)|"
     r"ownership|independen(?:ce|t)|actor_scoped|scoped_to_the_actor|linked_person|someone_elses?|"
     r"owner_only|(?:requires|checks)_owner|only_to_its_writer|read_only_(?:reader|viewer)s?|"
-    r"privati[sz]\w*|withheld|escape|redirect|viewer_token|refuse_outside|"
+    r"privati[sz]\w*|withh(?:old|eld)\w*|escap(?:e[ds]?|ing)|redirect(?:s|ed|ing)?|"
+    r"viewer_tokens?|refus(?:e[ds]?|ing)_outside\w*|travers(?:al|e[ds]?|ing)|symlinks?|"
     r"reader_scope|unreadable_fields?|only_(?:own|visible)|own_(?:duties|requests?|devices)|"
     r"programme_leads?|(?:non_?)?coordinators?|non_editor|requires?_(?:management|creator|a_session)|"
     r"(?:non_?)?admins?|administrators?|staff|unlinked|unaffiliated|(?:un)?permitted|"
@@ -85,6 +87,7 @@ _PROTECTED = re.compile(
     r"cannot_(?:read|download|see|view|edit|write|change|open|list|restore|reveal|decide|withdraw)|den(?:y|ies|ied)|"
     r"delegat(?:ed|ion)|revok(?:e[ds]?|ing)|revocation|"
     r"privacy|private|tenan(?:cy|ts?)|isolat(?:ion|e[ds]?)|foreign|organi[sz]ations?|org_sharing|"
+    r"same_(?:department|dept|org(?:anisation)?)|"
     r"(?:cross|crosses|other|another|across|wrong|different|outside|sibling|between|acting|original)_"
     r"(?:org(?:ani[sz]er)?|department|dept|person|user|owner|actor|identity|programme)s?|"
     r"departments?_(?:scope[ds]?|scoping|bound|boundar(?:y|ies)|separate|shared|sharing)|"
@@ -99,7 +102,7 @@ _PROTECTED = re.compile(
     r"unsafe|restrict(?:ed|ions?)|rests?|consecutive|streaks?|supervis(?:ion|ors?|ed)|team_leads?|"
     r"(?:min(?:imum)?|maximum|required)_cover(?:age)?|max(?:imum)?_participants|(?:duty|hours|overtime)_caps?|"
     r"double_book(?:ed|ings?)|hard_(?:rules?|constraints?)|infeasible|"
-    r"(?:not|never|cannot)_relax(?:es)?|without_weakening|strictest|cannot_override|keeps_\w+_hard|"
+    r"(?:not|never|cannot)_(?:be_)?relax\w*|without_weakening|strictest|cannot_override|keeps_\w+_hard|"
     r"cp_sat_generation|golden_scenarios?|deny_?lists?|pii|"
     r"clinical_rules?|selfapproval|hosted_ci|layer_parity|layer_segregation|merge_queue|"
     r"queue_reuse|session_hardening|passwords?|oidc|"
@@ -109,9 +112,13 @@ _PROTECTED = re.compile(
 )
 
 
-_DENIAL = {"401", "403", "Forbidden", "FORBIDDEN", "PermissionError", "ALWAYS_MANDATORY_KINDS"}
-_TENANT = ("foreign_", "other_org", "other_dept", "other_department")
-_HINTS = tuple(word.encode() for word in (*_DENIAL, *_TENANT))
+_DENIAL = {"401", "403", "Forbidden", "FORBIDDEN", "PermissionError", "ALWAYS_MANDATORY_KINDS", "SAFETY_RULE"}
+_PREFIXES = ("SAFETY_", "other_org", "other_dept", "other_department", "second_org", "second_dept", "second_department")
+_TENANT_WORDS = ("foreign", "outsider")
+_TENANT = re.compile(r"(?:^|[\W_])(?:" + "|".join(_TENANT_WORDS) + r")(?:[\W_]|$)")
+_TENANT_TYPES = {"Department", "Organisation"}
+_TRAVERSAL = "../../"
+_HINTS = tuple(word.encode() for word in (*_DENIAL, *_PREFIXES, *_TENANT_WORDS, *_TENANT_TYPES, _TRAVERSAL))
 
 
 def _source_path(root, file):
@@ -128,7 +135,15 @@ def _protected_body(fn, lines):
     source = b"\n".join(lines[start - 1:fn.end_lineno])
     if not any(hint in source for hint in _HINTS):
         return False
+    constructed = set()
     for part in ast.walk(fn):
+        if isinstance(part, ast.Call):
+            name = getattr(part.func, "id", None) or getattr(part.func, "attr", None)
+            if name in _TENANT_TYPES:
+                if name in constructed:
+                    return True
+                constructed.add(name)
+            continue
         if isinstance(part, ast.Constant):
             value = part.value
             if value in (401, 403):
@@ -137,18 +152,33 @@ def _protected_body(fn, lines):
             value = part.id
         elif isinstance(part, ast.Attribute):
             value = part.attr
-        elif isinstance(part, ast.keyword):
+        elif isinstance(part, (ast.keyword, ast.arg)):
             value = part.arg
         else:
             continue
-        if isinstance(value, str) and (value in _DENIAL or value.startswith(_TENANT)):
+        if isinstance(value, str) and (value in _DENIAL or value.startswith(_PREFIXES)
+                                      or _TENANT.search(value) or _TRAVERSAL in value):
             return True
     return False
 
 
-@lru_cache(maxsize=2048)
+_BODY_CACHE = OrderedDict()
+
+
 def _body_names(file, source):
-    # Cache by contents, so edits between shadow and verification are visible.
+    # Keep edits visible between shadow and verification without retaining source bytes.
+    key = (file, hashlib.sha256(source).digest())
+    if key in _BODY_CACHE:
+        _BODY_CACHE.move_to_end(key)
+        return _BODY_CACHE[key]
+    names = _parse_body_names(file, source)
+    _BODY_CACHE[key] = names
+    if len(_BODY_CACHE) > 2048:
+        _BODY_CACHE.popitem(last=False)
+    return names
+
+
+def _parse_body_names(file, source):
     # Ignore the common unused-import annotation when selecting files to parse.
     candidates = source.replace(b"F401", b"")
     if not any(hint in candidates for hint in _HINTS):

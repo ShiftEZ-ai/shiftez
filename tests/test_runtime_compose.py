@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+API_SLOTS = ("api", "api-next")
 
 
 def compose():
@@ -20,10 +21,12 @@ def compose():
 def test_runtime_uses_pinned_images_without_host_exposure():
     config = compose()
     services = config["services"]
-    assert set(services) == {"api", "worker", "db", "edge", "migration"}
+    assert set(services) == {*API_SLOTS, "worker", "db", "edge", "migration"}
+    assert {name for name, svc in services.items() if "profiles" not in svc} == {"api", "worker", "db", "edge"}
     assert "name" not in config
     for name, service in services.items():
-        assert re.fullmatch(r"\$\{[A-Z_]+:\?required\}@sha256:\$\{[A-Z0-9_]+:\?required\}", service["image"])
+        if name != "api-next":
+            assert re.fullmatch(r"\$\{[A-Z_]+:\?required\}@sha256:\$\{[A-Z0-9_]+:\?required\}", service["image"])
         assert service["pull_policy"] == "missing"
         assert service["cgroup_parent"] == "${CGROUP_PARENT:?required}"
         assert re.fullmatch(r"\$\{[A-Z_]+:\?required\}", service["cpus"])
@@ -38,7 +41,6 @@ def test_runtime_uses_pinned_images_without_host_exposure():
             assert service["profiles"] == ["ops"]
             assert "restart" not in service
         else:
-            assert "profiles" not in service
             assert service["restart"] == "unless-stopped"
             healthcheck = service["healthcheck"]
             assert not healthcheck.get("disable", False)
@@ -51,6 +53,15 @@ def test_runtime_uses_pinned_images_without_host_exposure():
     for volume in config["volumes"].values():
         assert volume["external"] is True
         assert re.fullmatch(r"\$\{[A-Z_]+:\?required\}", volume["name"])
+
+
+def test_swap_profile_changes_only_the_api_image_digest():
+    services = compose()["services"]
+    assert services["api-next"] == {
+        **services["api"],
+        "profiles": ["swap"],
+        "image": "${APP_IMAGE_REPOSITORY:?required}@sha256:${SWAP_IMAGE_SHA256:-${APP_IMAGE_SHA256:?required}}",
+    }
 
 
 def test_migration_is_explicit_and_runtime_roles_have_separate_inputs():
@@ -79,7 +90,7 @@ def test_migration_is_explicit_and_runtime_roles_have_separate_inputs():
 def test_only_api_mounts_the_password_policy_file():
     services = compose()["services"]
     key = "ROTA_COMMON_PASSWORDS_FILE"
-    assert {name for name, service in services.items() if key in service.get("environment", {})} == {"api"}
+    assert {name for name, service in services.items() if key in service.get("environment", {})} == set(API_SLOTS)
     path = services["api"]["environment"][key]
     assert path.startswith("/")
     source = "${API_COMMON_PASSWORDS_FILE:?required}"
@@ -89,13 +100,13 @@ def test_only_api_mounts_the_password_policy_file():
         for mount in service["volumes"]
         if isinstance(mount, dict) and (mount["target"] == path or mount["source"] == source)
     ]
-    assert mounts == [("api", {
+    assert mounts == [(name, {
         "type": "bind",
         "source": source,
         "target": path,
         "read_only": True,
         "bind": {"create_host_path": False},
-    })]
+    }) for name in API_SLOTS]
 
 
 def test_only_api_mounts_the_writable_managed_identity_volume():
@@ -107,7 +118,7 @@ def test_only_api_mounts_the_writable_managed_identity_volume():
         for mount in service["volumes"]
         if isinstance(mount, str) and mount.split(":")[0] == "identity"
     ]
-    assert mounts == [("api", "identity:/var/lib/rota-identity:rw")]
+    assert mounts == [(name, "identity:/var/lib/rota-identity:rw") for name in API_SLOTS]
     api = config["services"]["api"]
     assert api["environment"]["ROTA_IDENTITY_USERS_FILE"] == "/var/lib/rota-identity/users"
 

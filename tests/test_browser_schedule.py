@@ -990,16 +990,21 @@ def test_the_toolbar_fits_its_space_with_the_auto_schedule_panel_open(browser, l
             assert label.evaluate('e => e.getBoundingClientRect().width') > 1
         if width > 720:
             open_scheduling(page)
-        bar = page.locator('.planner-toolbar')
-        expect(page.locator('.planner-bar').get_by_role('button', name='Add session', exact=True)).to_be_visible()
+        toolbar = page.locator('.planner-toolbar')
+        planner_bar = page.locator('.planner-bar')
+        expect(planner_bar.get_by_role('button', name='Add session', exact=True)).to_be_visible()
         for name in ('Filter', 'Sort') if width > 720 else ('Filter',):  # the phone's day agenda has no sort
-            expect(bar.get_by_role('button', name=name, exact=True)).to_be_visible()
-        clipped = bar.evaluate("""t => {const b = t.getBoundingClientRect();
-            return [...t.querySelectorAll('button, input')].filter(n => n.getClientRects().length).filter(n => {
-                const r = n.getBoundingClientRect();
-                return r.left < b.left - 1 || r.right > b.right + 1 || n.scrollWidth > n.clientWidth + 1;
-            }).map(n => n.getAttribute('aria-label') || n.textContent)}""")
-        assert clipped == [], clipped
-        assert bar.locator('.dt-search-wrap').evaluate('n => n.getBoundingClientRect().width') >= 140
+            expect(toolbar.get_by_role('button', name=name, exact=True)).to_be_visible()
+        for bar in (toolbar, planner_bar):
+            # The planner bar uses display: contents on phones and its draft switcher overlaps the topbar padding.
+            clipped = bar.evaluate("""t => {
+                const bounds = t.matches('.planner-bar') ? t.closest('.topbar') : t;
+                const b = bounds.getBoundingClientRect();
+                return [...t.querySelectorAll('button, input')].filter(n => n.getClientRects().length).filter(n => {
+                    const r = n.getBoundingClientRect();
+                    return r.left < b.left - 1 || r.right > b.right + 1 || n.scrollWidth > n.clientWidth + 1;
+                }).map(n => n.getAttribute('aria-label') || n.textContent)}""")
+            assert clipped == [], clipped
+        assert toolbar.locator('.dt-search-wrap').evaluate('n => n.getBoundingClientRect().width') >= 140
     finally:
         context.close()

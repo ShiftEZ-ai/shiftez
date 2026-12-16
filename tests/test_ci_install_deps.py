@@ -1020,6 +1020,31 @@ def test_shard_postgres_startup_refuses_a_timeout(tmp_path, monkeypatch):
     assert "::error::Disposable shard PostgreSQL failed to become ready" in result.stdout
 
 
+@pytest.mark.parametrize("step_id, marker", [("browser-image", "PULL"), ("postgres", "POSTGRES")])
+@pytest.mark.parametrize("failures", [0, 1, 2, 3])
+def test_pinned_image_pull_stops_on_success_or_third_failure(step_id, marker, failures):
+    job = shard_job()
+    script = next(step["run"] for step in job["steps"] if step.get("id") == step_id)
+    body = script.split(f"3<<'{marker}'", 1)[1].split("\n", 1)[1].split(f"\n{marker}\n", 1)[0]
+    # Stop before container creation and record backoff without waiting.
+    stubs = """
+    pulls=0
+    docker() {
+      case "$1" in
+        image) return 1 ;;
+        pull) echo pull >&2; pulls=$((pulls + 1)); [ "$pulls" -gt "$FAILURES" ] ;;
+        *) exit 2 ;;
+      esac
+    }
+    function sleep { echo "sleep $1" >&2; }
+    touch() { exit 0; }
+    """
+    result = subprocess.run(["bash", "-eu", "-c", stubs + body, "test", "state"],
+                            env={**os.environ, **job["env"], "FAILURES": str(failures)}, capture_output=True, text=True)
+    assert result.returncode == int(failures == 3)
+    assert result.stderr.splitlines() == ["pull", "sleep 2", "pull", "sleep 4", "pull"][:2 * failures + 1]
+
+
 def test_shard_pulls_the_database_image_early_without_blocking():
     job = shard_job()
     steps, start, _, _ = shard_postgres_steps()

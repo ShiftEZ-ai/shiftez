@@ -857,18 +857,15 @@ def test_phone_month_header_stays_in_its_grid_under_the_toolbar(browser, live_se
         for head in (corner, first_day):
             assert head.evaluate(IN_SIGHT), 'The month header is cut off or covered'
         assert nav.count() >= 3
-        # The page (not the grid) scrolls on a phone: take the grid's top 60px under the toolbar. Room below is made so
-        # a short month can scroll that far.
+        # The grid has its own scroller. Give its flex parent room to scroll the header under the
+        # toolbar without collapsing the grid, even in a short month.
         overlap = page.evaluate("""() => {
           const main = document.querySelector('.page-planner .planner-main'), bar = main.querySelector('.planner-toolbar');
           const grid = main.querySelector('.wk-scroller');
-          main.style.setProperty('padding-bottom', '100vh');
-          let box = grid.parentElement;
-          while (box && !(/(auto|scroll)/.test(getComputedStyle(box).overflowY) && box.scrollHeight > box.clientHeight)) box = box.parentElement;
-          box = box || document.scrollingElement;
-          box.scrollTop += grid.getBoundingClientRect().top - bar.getBoundingClientRect().bottom + 60;
+          main.querySelector('.schedule-view').style.minHeight = '100vh';
+          main.scrollTop += grid.getBoundingClientRect().top - bar.getBoundingClientRect().bottom + 60;
           const corner = grid.querySelector('.wk-head > .wk-corner').getBoundingClientRect(), b = bar.getBoundingClientRect();
-          return corner.top < b.bottom && corner.bottom > b.top;}""")
+          return grid.clientHeight > 0 && corner.top < b.bottom && corner.bottom > b.top;}""")
         assert overlap, 'The grid header did not reach the toolbar, so this check proves nothing'
         page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
         for i in range(nav.count()):

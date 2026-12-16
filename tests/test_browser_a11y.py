@@ -1561,7 +1561,7 @@ def test_idle_schedule_status_chips_never_keep_aria_busy(browser, live_server, h
 
         # Idle draft with must-fix and capped score pill (.score-pill).
         open_rota(page, blocked_draft['id'])
-        must_pill = footer.locator('.health-pill.err')
+        must_pill = footer.locator('.health-pill.err:not(.score-pill)')
         score_pill = footer.locator('.score-pill')
         expect(must_pill).to_be_visible()
         expect(score_pill).to_be_visible()

@@ -631,9 +631,13 @@ def test_phone_schedule_toolbar_order_and_schedule_tools_escape_tooltip(browser,
         context.close()
 
 
-# Every Configuration address, the bare page included, is desktop-only on a phone (owner phone scope, 7 Dec 2026).
-CONFIGURATION_ON_PHONE = ['configuration', 'configuration/setup', 'configuration/department', 'configuration/locations',
-                          'configuration/auto_schedule']
+# Every permitted Configuration address, the bare page included, is desktop-only on a phone (owner phone scope, 7 Dec 2026).
+CONFIGURATION_ON_PHONE = {
+    'admin': ['configuration', 'configuration/setup', 'configuration/department', 'configuration/locations',
+              'configuration/auto_schedule'],
+    'coordinator': ['configuration', 'configuration/setup', 'configuration/tags', 'configuration/announcements',
+                    'configuration/auto_schedule'],
+}
 CONFIGURATION_LABELS = re.compile(r'^(Configuration|Setup guide|Department settings|Locations|Duty types|Auto-schedule)')
 
 
@@ -643,8 +647,9 @@ def configuration_options(page):
 
 @pytest.mark.parametrize('role', ['admin', 'coordinator'])
 def test_configuration_is_desktop_only_on_a_phone(browser, live_server, h, role):
-    """Configuration is desktop-only on a phone: no navigation or search entry, and every deep link (any section) shows
-    "Best on a desktop" with no Configuration form or list behind it; the daily phone views stay open."""
+    """Configuration is desktop-only on a phone: no navigation or search entry, and every permitted deep link shows
+    "Best on a desktop" with no Configuration form or list behind it; admin-only sections stay Restricted for
+    coordinators, and the daily phone views stay open."""
     _role_ready(h, role)
     context, page = phone(browser, live_server, role)
     try:
@@ -660,11 +665,19 @@ def test_configuration_is_desktop_only_on_a_phone(browser, live_server, h, role)
             expect(configuration_options(page)).to_have_count(0)
             expect(page.get_by_role('option', name=CONFIGURATION_LABELS)).to_have_count(0)
         page.keyboard.press('Escape')
-        for address in CONFIGURATION_ON_PHONE:
+        for address in CONFIGURATION_ON_PHONE[role]:
+            navigate(page, 'home')
+            expect_loaded(page, 'home')
             page.evaluate(f"location.hash = {json.dumps(address)}")
             notice(page, 'Configuration')
             expect(page.locator('#main .config-pane, #main .config-nav, #main form, #main table')).to_have_count(0)
             expect(page.locator('#main .phone-banner')).to_have_count(0)
+        if role == 'coordinator':
+            navigate(page, 'home')
+            expect_loaded(page, 'home')
+            page.evaluate("location.hash = 'configuration/department'")
+            expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'restricted')
+            expect(page.locator('#main .desktop-only')).to_have_count(0)
         for view in ('schedule', 'requests', 'inbox', 'people'):
             navigate(page, view)
             expect_loaded(page, view)

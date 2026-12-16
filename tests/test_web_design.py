@@ -359,7 +359,6 @@ def test_phone_setup_guide_keeps_done_actions_in_flow_and_wraps_health_rows():
     """On phone viewports (<= 720px), Setup guide keeps completed-step Review actions in normal flex flow
     (never absolutely positioned over the step title) and lets Data health rows wrap cleanly."""
     css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
-    app = (SRC / 'app.ts').read_text(encoding='utf-8')
 
     assert '.setup-step.done .setup-body{flex-direction:row;align-items:center;justify-content:space-between;gap:var(--space-2)}' in css
     assert '--space-2:8px' in css

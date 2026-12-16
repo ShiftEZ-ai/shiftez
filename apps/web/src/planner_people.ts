@@ -42,8 +42,10 @@ const WISH_TONE=(kind:string)=>['prefer_on','prefer_shift_type'].includes(kind)?
  *  Leave and wishes property). Leave comes from recorded availability, never a private reason, read once per availability
  *  revision; a cell drawn before it arrives is marked when it does (even while the page is still built off-screen; a page
  *  that was left had this read aborted, so nothing stale is marked). Wishes are the rota's own. `wish` before a cell's
- *  chips, `leave` after them (it adds the leave to their names). Auditors and programme leads may not read availability. */
-export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string,days:string[],on:boolean,hooks:Pick<WeekHooks,'leaveReady'>){
+ *  chips, `leave` after them (it adds the leave to their names). Auditors and programme leads may not read availability.
+ *  `ptDrawn`: the recorded protected time the Rotations layer draws as its PT chip (rotationLayer `ptDrawn`) is left to
+ *  it, so a protected morning never reads as a whole day away; protected time it does not draw is still shaded. */
+export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string,days:string[],on:boolean,hooks:Pick<WeekHooks,'leaveReady'>,ptDrawn?:Promise<Set<string>>){
   const mayRead=on&&!!days.length&&ctx.permits(CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);
   type DatedLeave={row:AvailabilityListItem;first:string;last:string};
   const leaveOf=new Map<string,DatedLeave[]>();
@@ -66,8 +68,8 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
   // A failed read says so beside the grid with Retry (unmarked cells would read as available); it is never cached. A
   // session change or a page left stays silent.
   const status=el('div',{class:'pg-leave-status','data-export-skip':''});
-  const apply=(r:AvailabilityList)=>{
-    for(const row of r.availability){if(row.retracted)continue;
+  const apply=(r:AvailabilityList,drawn?:Set<string>)=>{
+    for(const row of r.availability){if(row.retracted||drawn?.has(row.id))continue;
       let away=leaveOf.get(row.person_id);if(!away)leaveOf.set(row.person_id,away=[]);
       away.push({row,first:toLocal(row.start,zone).slice(0,10),last:toLocal(new Date(Date.parse(row.end)-1).toISOString(),zone).slice(0,10)});}
     if(r.availability_partial)status.replaceChildren(note(TERMS.leaveIncomplete,'warning'));
@@ -76,8 +78,8 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
     status.replaceChildren();
     try{
       const loaded=scheduleLeave(ctx.me,days[0],addDays(days.at(-1)!,1),data);
-      const r=loaded.data??await loaded.p;
-      apply(r);
+      const [r,drawn]=await Promise.all([loaded.data??loaded.p,ptDrawn]);
+      apply(r,drawn);
       return r.availability_partial;
     }catch(e){
       if(!sessionChanged(e))status.replaceChildren(readFailed('leave',e,read,'leave','People may show as available.'));
@@ -108,7 +110,8 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
  *  protected-time items (GET /api/timeline, scoped by the server to whom the reader may see). A day with no duty and no
  *  leave names the rotation (its type's short name, the full name read out); protected time is an outlined PT chip on any
  *  day, under the day's duties. A cell drawn before the read lands is marked when it does. `draw` after the cell's chips
- *  and leave. */
+ *  and leave. `ptDrawn`: the ids of the recorded protected time (availability) it draws, empty when off or failed; the
+ *  leave layer leaves those to it (leaveLayer `ptDrawn`). */
 export function rotationLayer(ctx:Context,key:Legend,days:string[],on:boolean){
   // The person timeline answers staff (themselves) and team readers; another role draws no rotations.
   const mayRead=on&&!!days.length&&ctx.permits(CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD);
@@ -132,13 +135,16 @@ export function rotationLayer(ctx:Context,key:Legend,days:string[],on:boolean){
     .then(r=>{for(const p of r.people)into.set(p.id,p.items);return r.has_more&&r.people.length?page(offset+r.people.length,into):into;});
   // A failed read says so beside the grid with Retry; it is never cached. A session change or a page left stays silent.
   const status=el('div',{class:'pg-rot-status'});
+  let landed:(ids:Set<string>)=>void=()=>{};
+  const ptDrawn=new Promise<Set<string>>(r=>{landed=r;});
   const read=()=>{status.replaceChildren();
     if(rotationCache?.key!==cacheKey)rotationCache={key:cacheKey,read:page(0,new Map())};
     const held=rotationCache;
-    void held.read.then(m=>{items=m;for(const [cell,pid,d] of cells)mark(cell,pid,d);},
-      e=>{if(rotationCache===held)rotationCache=null;if(!sessionChanged(e))status.replaceChildren(readFailed('rotations',e,read,'rotations','Rotations and protected time may be missing.'));});};
-  if(mayRead)read();
-  return {status,clear:()=>{cells.length=0;},
+    void held.read.then(m=>{items=m;
+      landed(new Set([...m.values()].flat().filter(x=>x.kind==='protected_time'&&x.source==='availability').map(x=>x.id)));for(const [cell,pid,d] of cells)mark(cell,pid,d);},
+      e=>{landed(new Set());if(rotationCache===held)rotationCache=null;if(!sessionChanged(e))status.replaceChildren(readFailed('rotations',e,read,'rotations','Rotations and protected time may be missing.'));});};
+  if(mayRead)read();else landed(new Set());
+  return {status,ptDrawn,clear:()=>{cells.length=0;},
     /** This person's rotation and protected time on this day, now and when the read lands. */
     draw(cell:HTMLElement,pid:string,d:string){if(!mayRead)return;cells.push([cell,pid,d]);if(items)mark(cell,pid,d);}};
 }
@@ -179,9 +185,10 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
   const gridWrap=el('div',{class:'week-scroller',tabindex:0,'aria-label':'People timeline · scrollable'});
   root.append(gridWrap,key.root);
 
-  // Leave and wishes (the Layers switch here): one helper with the codes/counts grid (leaveLayer).
-  const layer=leaveLayer(ctx,data,key,zone,days,state.leave,hooks);gridWrap.before(layer.status);
-  const placed=rotationLayer(ctx,key,days,state.rotations);gridWrap.before(placed.status);
+  // Leave and wishes (the Layers switch here): one helper with the codes/counts grid (leaveLayer). Protected time the
+  // Rotations layer draws is its PT chip only, never leave shading.
+  const placed=rotationLayer(ctx,key,days,state.rotations);
+  const layer=leaveLayer(ctx,data,key,zone,days,state.leave,hooks,placed.ptDrawn);gridWrap.before(layer.status,placed.status);
 
   // Schedule: the days around the draft are the published layer (grey); an accent edge marks where the draft starts.
   const ctxCls=(d:string)=>data.context?((d<w.starts_on||d>=w.ends_on)?' sd-ctx':'')+(d===w.starts_on?' sd-edge':''):'';

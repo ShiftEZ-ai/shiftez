@@ -41,6 +41,20 @@ def production(**changes):
         oidc_client_secret='fictional-secret',oidc_redirect_uri='https://rota.invalid/auth/callback',oidc_allowed_hosts='rota.invalid'),**changes)
 
 
+def production_env(monkeypatch, users, *, database_url='postgresql+psycopg://synthetic@localhost/fixture',
+                   origin='https://rota.test', data_key='01' * 32, **extra):
+    clean_env(monkeypatch)
+    for name, value in {
+        'ROTA_ENV': 'production',
+        'PUBLIC_ORIGIN': origin,
+        'DATABASE_URL': database_url,
+        'ROTA_IDENTITY_USERS_FILE': str(users),
+        'FMUC_DATA_KEY': data_key,
+        **extra,
+    }.items():
+        monkeypatch.setenv(name, value)
+
+
 def test_worker_preflight_uses_worker_startup_contract_without_api_secrets(monkeypatch):
     clean_env(monkeypatch)
     settings = production(identity_users_file='', fmuc_data_key='', password_login_enabled=False)
@@ -55,15 +69,9 @@ def test_worker_preflight_uses_worker_startup_contract_without_api_secrets(monke
 
 @pytest.mark.parametrize('kind', ['unset', 'missing', 'empty', 'directory', 'invalid', 'non-ascii', 'valid'])
 def test_production_preflight_checks_the_common_password_file(tmp_path, monkeypatch, common_passwords_file, kind):
-    clean_env(monkeypatch)
     users = tmp_path / 'users.yml'
     users.write_text('{}', encoding='utf-8')
-    for name, value in {
-        'ROTA_ENV': 'production', 'PUBLIC_ORIGIN': 'https://rota.test',
-        'DATABASE_URL': 'postgresql+psycopg://synthetic@localhost/fixture',
-        'ROTA_IDENTITY_USERS_FILE': str(users), 'FMUC_DATA_KEY': '01' * 32,
-    }.items():
-        monkeypatch.setenv(name, value)
+    production_env(monkeypatch, users)
     path = common_passwords_file
     if kind == 'missing':
         path = tmp_path / 'absent'
@@ -619,16 +627,11 @@ def test_first_admin_can_set_a_password_and_sign_in_on_a_new_installation(
     from .test_accounts import race_account_writes, race_link_acceptance
 
     with postgres_database(postgres_worker_url, "rota_test_" + uuid4().hex) as url:
-        clean_env(monkeypatch)
         users = tmp_path / "users.yml"
         users.write_text('{"users": {}}', encoding="utf-8")
         origin = "https://rota.test"
-        env = {"DATABASE_URL": url, "ROTA_ENV": "production", "PUBLIC_ORIGIN": origin,
-               "ROTA_IDENTITY_USERS_FILE": str(users), "ROTA_COMMON_PASSWORDS_FILE": str(common_passwords_file),
-               "FMUC_DATA_KEY": secrets.token_hex(32),
-               "FORWARDED_ALLOW_IPS": "192.0.2.18"}
-        for name, val in env.items():
-            monkeypatch.setenv(name, val)
+        production_env(monkeypatch, users, database_url=url, origin=origin, data_key=secrets.token_hex(32),
+                       ROTA_COMMON_PASSWORDS_FILE=str(common_passwords_file), FORWARDED_ALLOW_IPS="192.0.2.18")
 
         def bootstrap(output=None):
             argv = ["manage.py", "init-institution",

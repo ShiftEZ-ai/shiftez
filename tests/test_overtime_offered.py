@@ -378,7 +378,76 @@ def test_offer_observations_are_scoped_dated_and_retained_in_prepared_inputs():
     data['_overtime_observations'] = [('2025-10-05', (a, b)), ('2026-10-05', ()), ('2026-10-05', (a, outside))]
     restored = unpack(pack(data), None)
     first = date(2026, 10, 5)
-    assert set(overtime_service_sets(restored, department, first, first + timedelta(days=1))) == {
-        (a,), (b,), (a, b), ()}
-    assert set(overtime_service_sets(restored, department, first + timedelta(days=1), first + timedelta(days=2))) == {
-        (a,), (b,), ()}
+    days = overtime_service_sets(restored, department, first, first + timedelta(days=2))
+    assert set(days[first]) == {(a,), (b,), tuple(sorted((a, b))), ()}
+    assert set(days[first + timedelta(days=1)]) == {(a,), (b,), ()}
+
+
+@pytest.mark.parametrize('free', [False, True], ids=['shared', 'service-free'])
+@pytest.mark.parametrize('legacy', [False, True], ids=['observations', 'legacy-shifts'])
+def test_offers_follow_local_observation_dates_and_renewals(free, legacy):
+    from packages.domain.fairness import offered_duties
+
+    data = snapshot(1)
+    pid, = data['people']
+    a, b, outside = map(ident, ('a', 'b', 'outside'))
+    data['services'] = {a: {}, b: {}, outside: {'department_id': ident('other')}}
+    data['types'][ident('type')]['definition'] = {'allow_shared_services': True, 'purpose': 'group'}
+    conditions = ([{'field': 'service_ids', 'op': 'none', 'values': [a, b]}] if free else
+                  [{'field': 'service_ids', 'op': 'any', 'values': [sid]} for sid in (a, b)])
+    offer(data, pid, 'local-offer', start='00:00', end='24:00', where={'match': 'all', 'conditions': conditions})
+    goal = balance(data, 'overtime_hours')
+    ids = [outside] if free else [a, outside, b]
+    # Two overlapping witnesses expire on successive dates. The next one arrives after a gap.
+    dates = ['2025-10-04', '2025-10-05', '2026-10-08']
+    if legacy:
+        data['shifts'] = [{'id': day, 'assignment_type_id': ident('type'), 'service_ids': ids,
+                           'start': day + 'T00:01:00+02:00'} for day in dates]
+    else:
+        data['_overtime_observations'] = [[day, ids] for day in dates]
+    before = copy.deepcopy(data)
+    first, gap, renewed, end = [date(2026, 10, d) for d in (4, 6, 8, 11)]
+    assert offered_amounts(data, first, gap) == {pid: 48}
+    assert offered_amounts(data, gap, renewed) == {pid: 0}
+    assert offered_amounts(data, renewed, end) == {pid: 72}
+    assert offered_amounts(data, first, end) == {pid: 120}
+    duties = offered_duties(data, first, end, [pid], {})
+    assert len(duties) == 5 and all(set(d['service_ids']) == (set() if free else {a, b}) for d in duties)
+    row, = goal_report(data, goal, planned_values=({pid: 1}, {}))['people']
+    assert row['overtime_offered_hours'] == 120
+    assert data == before
+
+
+def test_overnight_offers_change_service_eligibility_at_local_midnight():
+    data = snapshot(1)
+    pid, = data['people']
+    sid = ident('service')
+    data['services'] = {sid: {}}
+    data['_overtime_observations'] = [['2026-10-05', []]]
+    offer(data, pid, 'night', start='22:00', end='06:00', weekdays=[6],
+          where={'match': 'all', 'conditions': [{'field': 'service_ids', 'op': 'none', 'values': [sid]}]})
+    first, middle, last = [date(2026, 10, d) for d in (4, 5, 6)]
+    assert offered_amounts(data, first, middle) == {pid: 0}
+    assert offered_amounts(data, middle, last) == {pid: 6}
+    assert offered_amounts(data, first, last) == {pid: 6}
+
+
+def test_solver_and_goal_share_use_only_days_with_a_service_free_duty_context():
+    data = snapshot(2)
+    a, b = data['people']
+    sid = ident('service')
+    data['services'] = {sid: {}}
+    data['_overtime_observations'] = [['2025-10-04', []]]
+    offer(data, a, 'expires', where={'match': 'all', 'conditions': [
+        {'field': 'service_ids', 'op': 'none', 'values': [sid]}]})
+    offer(data, b, 'all-week')
+    goal = balance(data)
+    rows = goal_report(data, goal, planned_values=({a: 1, b: 7}, {}))['people']
+    assert {r['person_id']: (r['overtime_offered_hours'], r['expected']) for r in rows} == {a: (4, 1), b: (28, 7)}
+    model, choices, terms, _ = goal_model(data, 8)
+    model.minimize(sum(terms))
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = 5
+    solver.parameters.num_workers = 1
+    assert solver.solve(model) == cp_model.OPTIMAL
+    assert sum(solver.value(x) for (_, pid), x in choices.items() if pid == a) == 1

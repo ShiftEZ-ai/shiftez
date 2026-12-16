@@ -7,7 +7,7 @@ with their aim: an equal share of the total pro rata to days available, a target
 """
 
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, timedelta
 import hashlib
 import json
@@ -25,7 +25,8 @@ from .recurrence import inactive
 from .weekends import participant_days, participant_weekends, weekend_of  # noqa: F401 weekend_of is read as f.weekend_of
 
 # v9: bind Fair share adjustments, scoped targets and offered-overtime distributions.
-VERSION = 'fairness-v13'
+# v14: date shared and service-free duties separately for each day of an offer.
+VERSION = 'fairness-v14'
 # Stored with new publications; absent on issued evidence means the pre-D53 interpretation.
 SEMANTICS = 2
 # Ledger metric keys; a key may carry one filter: 'duties|type:<id>', 'duties|service:<id>' or 'duties|location:<id>'
@@ -250,12 +251,12 @@ def offered_duties(data, first, last, people, rule):
     return _available_offers(data, first, last, people, rule)[1]
 
 
+OVERTIME_LOOKBACK = timedelta(days=365)
+
+
 def overtime_service_sets(data, department, first, last):
-    """The same department catalogue and one-year observation window for each measured interval."""
+    """Share one catalogue across days until a local combination appears or expires."""
     services = {sid for sid, row in data.get('services', {}).items() if row.get('department_id', department) == department}
-    service_sets = {(sid,) for sid in services}
-    since = (first - timedelta(days=365)).isoformat()
-    end = last.isoformat()
     observations = data.get('_overtime_observations')
     if observations is None:
         # Older snapshots only retained the shifts in their own schedule window.
@@ -263,10 +264,29 @@ def overtime_service_sets(data, department, first, last):
         observations = ((local_day(s['start'], zone).isoformat(), s['service_ids']) for s in data.get('shifts', ())
                         if not s.get('cancelled') and 'service_ids' in s
                         and data.get('types', {}).get(s.get('assignment_type_id'), {}).get('department_id') == department)
-    service_sets.update(tuple(ids) for day, ids in observations if since <= day < end and set(ids) <= services)
+    # Count overlapping observations so an older expiry cannot remove a later witness.
+    changes = defaultdict(Counter)
+    for day, ids in observations:
+        observed = date.fromisoformat(day)
+        combination = tuple(sorted(sid for sid in ids if sid in services))
+        if len(combination) == 1 or observed < first - OVERTIME_LOOKBACK or observed >= last:
+            continue
+        changes[max(first, observed)][combination] += 1
+        changes[observed + OVERTIME_LOOKBACK + timedelta(days=1)][combination] -= 1
+    active = Counter((sid,) for sid in services)
     if 'services' not in data:
-        service_sets.add(())  # Reduced historical reports omit the service catalogue.
-    return sorted(service_sets)
+        active[()] = 1  # Reduced historical reports omit the service catalogue.
+    by_day = {}
+    catalogue = tuple(sorted(active))
+    day = first
+    while day < last:
+        if day in changes:
+            active += changes[day]  # Counter addition removes expired (zero-count) combinations.
+            if active.keys() != set(catalogue):
+                catalogue = tuple(sorted(active))
+        by_day[day] = catalogue
+        day += timedelta(days=1)
+    return by_day
 
 
 def _available_offers(data, first, last, people, duty_filter=None):
@@ -297,13 +317,15 @@ def _available_offers(data, first, last, people, duty_filter=None):
 
     def windows(policy, pid):
         intervals = overtime_requirement_windows(context, context['_overtime_offer_limits'], policy, pid, start, end)
-        if policy.get('_overtime_dates') is None:
-            return intervals
-        days = [(local_midnight(date.fromisoformat(day), zone),
-                 local_midnight(date.fromisoformat(day) + timedelta(days=1), zone))
-                for day in policy['_overtime_dates']]
-        return [(max(a, start), min(b, end)) for a, b in intervals for start, end in days
-                if a < end and start < b]
+        dates = policy.get('_overtime_dates')
+        for lo, hi in intervals:
+            # A rule clock can cross midnight. Discovery evaluates each local date separately.
+            while lo < hi:
+                day = local_day(lo, zone)
+                boundary = min(hi, local_midnight(day + timedelta(days=1), zone))
+                if dates is None or day.isoformat() in dates:
+                    yield lo, boundary
+                lo = boundary
 
     rules = context['policies']
     for policy in rules:
@@ -350,11 +372,13 @@ def _available_offers(data, first, last, people, duty_filter=None):
 
         witnesses = []
         for lo, hi, policy in offered:
-            if duty_filter is not None or 'locations' in data or policy['definition']['rule'].get('required_policy_ids'):
+            if (duty_filter is not None or 'locations' in data or 'services' in data
+                    or policy['definition']['rule'].get('required_policy_ids')):
                 scope = policy['definition']['scope']
-                key = id(scope)
+                services = service_sets[local_day(lo, zone)]
+                key = id(scope), id(services)
                 if key not in choices:
-                    choices[key] = overtime_scope_choices(context, scope, service_sets, filters=duty_filter)
+                    choices[key] = overtime_scope_choices(context, scope, services, filters=duty_filter)
                 matching = overtime_duties(context, policy, pid, lo, hi, choices[key])
                 if duty_filter is None:
                     if next(matching, None) is None:

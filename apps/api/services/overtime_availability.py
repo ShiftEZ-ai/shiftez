@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, func, select, true
 
 from packages.contracts import schemas as s
-from packages.domain.fairness import local_day, overtime_service_sets
+from packages.domain.fairness import OVERTIME_LOOKBACK, local_day, overtime_service_sets
 from packages.domain.generation import overtime_duties, overtime_scope_choices
 from packages.domain.rule_lines import overtime_offer_context, resolved_overtime_offers
 from packages.domain.time import aware, local_midnight, local_stamp
@@ -57,14 +57,14 @@ def overtime_observations(db, department_id, data, starts_on, ends_on):
             .join(m.Workspace, m.Workspace.id == m.Shift.workspace_id)
             .outerjoin(m.ShiftService, m.ShiftService.shift_id == m.Shift.id)
             .where(m.Workspace.department_id == department_id, m.Shift.cancelled.is_(False),
-                   m.Shift.start >= local_midnight(starts_on - timedelta(days=365), zone),
+                   m.Shift.start >= local_midnight(starts_on - OVERTIME_LOOKBACK, zone),
                    m.Shift.start < local_midnight(ends_on, zone))
             .order_by(m.Shift.id, m.ShiftService.service_id))
     observations = set()
     services = {sid for sid, row in data["services"].items() if row["department_id"] == department_id}
     for (_, start), rows in groupby(db.execute(duties.execution_options(yield_per=1000)), lambda row: row[:2]):
-        ids = tuple(sid for _, _, sid in rows if sid is not None)
-        if len(ids) != 1 and services.issuperset(ids):
+        ids = tuple(sid for _, _, sid in rows if sid in services)
+        if len(ids) != 1:
             observations.add((local_day(start, zone).isoformat(), ids))
     return [[day, list(ids)] for day, ids in sorted(observations)]
 
@@ -78,10 +78,6 @@ def _narrow_where(where, value):
     leaves += ([{"field": "assignment_type_ids", "op": "any", "values": [value.assignment_type_id]}]
                if value.assignment_type_id else [])
     return {"match": "all", "conditions": ([where] if where else []) + leaves} if leaves else where
-
-
-def _scope_choices(data, value, scope):
-    return overtime_scope_choices(data, scope, data["_overtime_service_sets"], value.service_id, value.assignment_type_id)
 
 
 def _selected_scope(data, value, policy, start, end, choices, allowed=None):
@@ -126,21 +122,21 @@ def offers(db, actor, value, *, validate=True, cache=None, allowed=None):
     prepared = data["_overtime_resolved"]
     initial = resolved_overtime_offers(data, value.person_id,
         _clock(first, value.start_time, zone), _clock(first, value.end_time, zone), prepared=prepared)
-    selections = data.setdefault("_overtime_scope_choices", {})
-    selection = value.service_id, value.assignment_type_id
-    if selection not in selections:
-        selections[selection] = {id(p["definition"]["scope"]): _scope_choices(data, value, p["definition"]["scope"])
-            for p in data["_overtime_resolved"]["policies"] if p["definition"]["rule"]["kind"] == "allocation_overtime"}
-    choices = selections[selection]
+    choices = data.setdefault("_overtime_scope_choices", {})
     for day in requested_days:
         a, b = _clock(day, value.start_time, zone), _clock(day, value.end_time, zone)
         candidates = []
         if person_active_for_interval(data, value.person_id, a, b):
             candidates = initial if day == first else resolved_overtime_offers(data, value.person_id, a, b, prepared=prepared)
         found = []
+        services = data["_overtime_service_sets"][day]
         for policy in candidates:
+            scope = policy["definition"]["scope"]
+            key = value.service_id, value.assignment_type_id, id(scope), id(services)
+            if key not in choices:
+                choices[key] = overtime_scope_choices(data, scope, services, value.service_id, value.assignment_type_id)
             for start, end in policy["_overtime_windows"]:
-                if not _selected_scope(data, value, policy, start, end, choices[id(policy["definition"]["scope"])], allowed):
+                if not _selected_scope(data, value, policy, start, end, choices[key], allowed):
                     continue
                 tz = ZoneInfo(zone)
                 found.append((policy, start.astimezone(tz), end.astimezone(tz)))

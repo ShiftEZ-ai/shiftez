@@ -38,8 +38,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 43: reject proposals that introduce or worsen missing supervision.
 # 46: try more candidates when an advisory staffing combination is not yet met, once per way of meeting it.
 # 47: filter ineligible pairing peers and route strict weekly rounds to the full solver.
-# 49: keep overtime offers tied to each approved limit after grouping.
-ALGORITHM_VERSION = "bounded-greedy-49"
+# 50: keep overtime candidates bound to each person's approved limits.
+ALGORITHM_VERSION = "bounded-greedy-50"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}

@@ -633,13 +633,11 @@ def test_approved_grouped_overtime_pins_survive_catalogue_edits_and_undo(h, dest
     assert allowed(h.workspace())
 
 
-@pytest.mark.parametrize("free", [False, True], ids=["shared", "service-free"])
-def test_offered_hours_use_the_same_observed_service_sets_as_discovery(h, free):
-    from apps.api.services.fairness import distribution_etag
-    from packages.domain.conditions import resolved_rule_context
-    from packages.domain.generation import allocation_overtime_allowed
-    from tests.test_overtime_volunteer import eligibility, offer_rule
+@pytest.fixture(params=[False, True], ids=["shared", "service-free"])
+def observed_offer(h, request):
+    from tests.test_overtime_volunteer import offer_rule
 
+    free = request.param
     person = h.seed["people"][0]
     services = [] if free else h.seed["services"]
     conditions = ([{"field": "service_ids", "op": "none", "values": h.seed["services"]}] if free else
@@ -652,6 +650,22 @@ def test_offered_hours_use_the_same_observed_service_sets_as_discovery(h, free):
     assert all("overtime_pins" not in line for line in saved["definition"]["rule"]["lines"])
     goal = h.policy({"kind": "balance_goal", "metric": "overtime_hours", "aim": "equal_share",
                      "period": "rota", "share_by": "offered"}, severity="advisory")
+
+    def observe(draft, day):
+        h.command("coordinator", "shift.create", {"workspace_id": draft["id"], "assignment_type_id": h.seed["type"],
+                  "location_id": h.seed["locations"][0], "service_ids": services, "start": f"{day}T08:00:00+02:00",
+                  "end": f"{day}T12:00:00+02:00", "participants": []}, revision=draft["revision"])
+
+    return person, services, goal, observe
+
+
+def test_offered_hours_use_the_same_observed_service_sets_as_discovery(h, observed_offer):
+    from apps.api.services.fairness import distribution_etag
+    from packages.domain.conditions import resolved_rule_context
+    from packages.domain.generation import allocation_overtime_allowed
+    from tests.test_overtime_volunteer import eligibility
+
+    person, services, goal, observe = observed_offer
     draft = h.workspace()
     other = h.shift(h.workspace("Other rota"), people=[person])["workspace"]
     initial = h.snapshot(other)
@@ -666,9 +680,7 @@ def test_offered_hours_use_the_same_observed_service_sets_as_discovery(h, free):
     before = stamp()
     assert not eligibility(h)["eligible"]
     assert all(offered_amounts(data, day, end, [person])[person] == 0 for data in _offer_inputs(h, draft))
-    h.command("coordinator", "shift.create", {"workspace_id": draft["id"], "assignment_type_id": h.seed["type"],
-              "location_id": h.seed["locations"][0], "service_ids": services, "start": "2026-10-05T08:00:00+02:00",
-              "end": "2026-10-05T12:00:00+02:00", "participants": []}, revision=draft["revision"])
+    observe(draft, day)
     inputs = _offer_inputs(h, draft)
     from apps.api.services.fairness import _eligible_distribution_people, _measured_shifts, metric_rule
     with transaction(h.app.state.engine) as db:
@@ -680,12 +692,36 @@ def test_offered_hours_use_the_same_observed_service_sets_as_discovery(h, free):
         assert _eligible_distribution_people(db, actor, department, rule, day, end, [person]) == {person}
     assert stamp() != before
     duty = next(s for s in inputs[0]["shifts"] if s["id"] in inputs[0]["focus_ids"])
-    assert eligibility(h)["eligible"]
+    observation_queries = []
+
+    def queried(_connection, _cursor, statement, _parameters, _context, _many):
+        if "shift_services" in statement.lower():
+            observation_queries.append(statement)
+
+    event.listen(h.app.state.engine, "before_cursor_execute", queried)
+    try:
+        discovery = eligibility(h)
+    finally:
+        event.remove(h.app.state.engine, "before_cursor_execute", queried)
+    assert len(observation_queries) == 1
+    assert discovery["eligible"]
+    assert {row["starts_on"] for row in discovery["offers"]} == {
+        (day + timedelta(days=n)).isoformat() for n in range(6)}
+    first, last = date(2026, 10, 1), date(2026, 10, 8)
+    with transaction(h.app.state.engine) as db:
+        actor = authenticate(db, client.cookies["rota_session"])
+        whole = department_data(db, actor, first, last, include_offers=True)
+        early = department_data(db, actor, first, day, include_offers=True)
+        late = department_data(db, actor, day, last, include_offers=True)
+    assert offered_amounts(early, first, day, [person])[person] == 0
+    assert offered_amounts(late, day, last, [person])[person] == 72
+    assert offered_amounts(whole, first, last, [person])[person] == 72
     captured, review, department, raw = _offer_inputs(h, other)
     for data in (*inputs, captured, review, department, raw):
         assert allocation_overtime_allowed(resolved_rule_context(data), duty, person)
         assert offered_amounts(data, day, end, [person])[person] == 24
         assert offered_amounts(data, day - timedelta(days=1), day, [person])[person] == 0
+        assert offered_amounts(data, day - timedelta(days=1), last, [person])[person] == 72
     assert offered_amounts(initial, day, end, [person])[person] == 0
     assert initial["fingerprint"] != captured["fingerprint"]
     from apps.api.snapshots import fingerprints
@@ -695,9 +731,9 @@ def test_offered_hours_use_the_same_observed_service_sets_as_discovery(h, free):
     for data in (captured, review):
         policy = next(p for p in balance_goals(data) if p["id"] == goal["id"])
         row = next(r for r in goal_report(data, policy)["people"] if r["person_id"] == person)
-        assert row["overtime_offered_hours"] == 168
+        assert row["overtime_offered_hours"] == 144
     workload = h.get("coordinator", f"/api/people/{person}/workload?on=2026-10-06&workspace_id={other['id']}")
-    assert next(p for p in workload["periods"] if p["key"] == "this_rota")["totals"]["overtime_offered_hours"] == 168
+    assert next(p for p in workload["periods"] if p["key"] == "this_rota")["totals"]["overtime_offered_hours"] == 144
     publication = h.publish(other)["publication_id"]
     h.command("coordinator", "shift.action", {"workspace_id": draft["id"], "shift_ids": [duty["id"]],
               "action": "cancel", "reason": "Remove the only observed combination"},
@@ -705,7 +741,30 @@ def test_offered_hours_use_the_same_observed_service_sets_as_discovery(h, free):
     assert not eligibility(h)["eligible"]
     assert offered_amounts(h.snapshot(draft), day, end, [person])[person] == 0
     report = h.get("coordinator", "/api/reports/" + publication)
-    assert next(r for r in report["rows"] if r["person_id"] == person)["overtime_offered_hours"] == 168
+    assert next(r for r in report["rows"] if r["person_id"] == person)["overtime_offered_hours"] == 144
+
+
+def test_prior_rota_observation_expires_during_the_reported_week(h, observed_offer):
+    from tests.test_overtime_volunteer import eligibility
+
+    person, _, goal, observe = observed_offer
+    observe(h.workspace(start="2025-10-04", end="2025-10-11"), date(2025, 10, 5))
+    current = h.shift(h.workspace(), people=[person])["workspace"]
+    assert {row["starts_on"] for row in eligibility(h)["offers"]} == {"2026-10-04", "2026-10-05"}
+    first, expiry, last = date(2026, 10, 4), date(2026, 10, 6), date(2026, 10, 11)
+    captured, review, department, raw = _offer_inputs(h, current)
+    for data in (captured, review, department, raw):
+        assert offered_amounts(data, first, last, [person])[person] == 48
+        assert offered_amounts(data, expiry, last, [person])[person] == 0
+    for data in (captured, review):
+        policy = next(p for p in balance_goals(data) if p["id"] == goal["id"])
+        row = next(r for r in goal_report(data, policy)["people"] if r["person_id"] == person)
+        assert row["overtime_offered_hours"] == 48
+    workload = h.get("coordinator", f"/api/people/{person}/workload?on=2026-10-06&workspace_id={current['id']}")
+    assert next(p for p in workload["periods"] if p["key"] == "this_rota")["totals"]["overtime_offered_hours"] == 48
+    publication = h.publish(current)["publication_id"]
+    report = h.get("coordinator", "/api/reports/" + publication)
+    assert next(r for r in report["rows"] if r["person_id"] == person)["overtime_offered_hours"] == 48
 
 
 @pytest.mark.parametrize("inactive", ["parent", "type"])

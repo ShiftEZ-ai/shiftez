@@ -95,7 +95,7 @@ def test_reviewed_rota_edit_requires_a_fresh_receipt_before_activation(approval_
     assert activated['context_check_evidence'][0]['check_job_id'] == fresh['id']
 
 
-@pytest.mark.parametrize("previous", ["cp-sat-44", "cp-sat-56"])
+@pytest.mark.parametrize("previous", ["cp-sat-44", "cp-sat-56", "cp-sat-57", "cp-sat-58", "cp-sat-59"])
 def test_previous_compiler_receipt_is_rejected_on_unchanged_inputs(approval_receipt, previous):
     h, workspace, policy, job = approval_receipt
     path = f"/api/policies/{policy['id']}/review"

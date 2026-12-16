@@ -38,7 +38,12 @@ def test_result_stale_classifies_obsolete_version_without_current_fingerprint():
      {'algorithm_version': COMPILER_VERSION}, True),
     ({'generation_engine': 'cp_sat', 'compiler_version': 'obsolete'}, {}, False),
     ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-56'}, {}, False),
+    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-57'}, {}, False),
+    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-58'}, {}, False),
+    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-59'}, {}, False),
     ({}, {'algorithm_version': 'bounded-greedy-46'}, False),
+    ({}, {'algorithm_version': 'bounded-greedy-47'}, False),
+    ({}, {'algorithm_version': 'bounded-greedy-48'}, False),
     ({'generation_engine': 'cp_sat', 'compiler_version': COMPILER_VERSION},
      {'algorithm_version': 'obsolete'}, False),
     ({'planning_group_id': 'group-without-retained-population'}, {}, False),
@@ -192,10 +197,15 @@ def test_job_history_postgres_wall_benchmark(job_history_postgres_scale):
     assert elapsed < budget * 4
 
 
-def test_old_overtime_validator_invalidates_retained_job():
+@pytest.mark.parametrize("component,version", [
+    ("validator", "manual-core-65"), ("validator", "manual-core-66"),
+    ("validator", "manual-core-67"), ("validator", "manual-core-68"),
+    ("fairness", "fairness-v12"), ("fairness", "fairness-v13"), ("score", "score-v13"),
+])
+def test_old_overtime_toolchain_invalidates_retained_job(component, version):
     from apps.api.services.jobs import application_recheckable
     from packages.domain.input_manifest import digest, toolchain
 
-    previous = {**toolchain(None), "validator": "manual-core-65"}
+    previous = {**toolchain(None), component: version}
     snapshot = {"input_manifest": {"components": {"toolchain": digest(previous)}}}
     assert not application_recheckable(snapshot, {})

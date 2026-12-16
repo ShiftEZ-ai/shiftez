@@ -40,7 +40,7 @@ def test_g4a_boot_slow_line_lives_in_components_after_generic_loading_rule():
 
 
 def test_g5_g7_g12b_g13_css_guards():
-    """Guards for G5 (sticky notifications th, resize padding, dock 360px, stacked auto-panel), G7 (pg-chip focus ring,
+    """Guards for G5 (sticky notifications th, resize clearance, dock 360px, stacked auto-panel), G7 (pg-chip focus ring,
     tag-chip ellipsis), G12b (Requests collection container), G3-1b (phone planner bar), and G13-1 (disabled cursor/icon)."""
     css = APP_CSS.read_text(encoding='utf-8')
     rules = _css_rules()
@@ -51,14 +51,22 @@ def test_g5_g7_g12b_g13_css_guards():
 
     # G5-5: Narrow rule-line table headings reserve space for the 24px .dt-resize handle in @layer utilities.
     util_rules = [(sel, decls) for layer, _, sel, decls in rules if layer == 'utilities']
-    resize_pad = [d for sel, d in util_rules if sel == '[data-table=rule-line-db] .dt-table th:has(>.dt-resize):has(>.dt-sort)']
-    assert resize_pad and resize_pad[-1].get('padding-right') == 'var(--target-min)', resize_pad
+    heading = '[data-table=rule-line-db] .dt-table th:has(>.dt-resize)'
+    assert not any('padding-right' in d for sel, d in util_rules if sel == heading + ':has(>.dt-sort)')
+    sort = [d for sel, d in util_rules if sel == heading + '>.dt-sort']
+    assert sort and sort[-1].get('width') == 'calc(100% - var(--target-min))', sort
+    assert sort[-1].get('display') == 'flex'  # Right-aligned numeric headers must leave the same space.
+    assert any(sel == '.dt-resize' and d.get('width') == 'var(--target-min)' for sel, d in util_rules)
 
     # G5-6: .shell>.dock-panel clamps via % grid track instead of 100vw so the page beside keeps 360px even with a gutter.
     assert '100vw - var(--rail-w) - 360px' not in css
     assert '100vw - var(--nav-w) - 360px' not in css
-    assert 'fit-content(calc(100% - var(--rail-w) - 360px))' in css
-    assert 'fit-content(calc(100% - var(--nav-w) - 360px))' in css
+    for nav, token in (('', '--rail-w'), ('[data-nav=pinned]', '--nav-w')):
+        tracks = [d['grid-template-columns'] for _, ats, sel, d in rules
+                  if sel == f'.shell{nav}:has(>.dock-panel)' and '@media(min-width:901px)' in ats]
+        assert tracks == [f'var({token}) minmax(360px,1fr) min(var(--panel-w,560px),calc(100% - var({token}) - 360px))']
+    dock = [d for _, ats, sel, d in rules if sel == '.shell>.dock-panel' and 'width' in d and '@media(max-width:900px)' not in ats]
+    assert dock and all(d['width'] == '100%' and d.get('max-width') == '100%' for d in dock), dock
 
     # G5-8: Stacked mid-width auto-panel keeps max-height:70vh instead of the 50% cap for wk-panel/rk-panel.
     mid_rules = [

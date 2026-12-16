@@ -461,8 +461,11 @@ async function readWindow(meta:Awaited<ReturnType<typeof rotaMeta>>,days:string[
       if(p.revision!==meta.workspace.revision)return null;items.push(...p.items as Row[]);coverage.push(...(p.coverage||[]) as Row[]);
       if(part==='shifts'&&!offset)wishes=(p.wishes||[]) as WorkspaceData['wishes'];
       if(!p.has_more&&!p.coverage_has_more||!p.limit)return {items,coverage,wishes};offset+=p.limit;}};
-  const [shifts,checks]=await Promise.all([pages('shifts'),pages('validation')])
-    .catch(e=>{if(e instanceof ApiError&&e.code==='WORKSPACE_READ_WINDOW')return [null,null];throw e;});
+  // A window-length refusal (422 WORKSPACE_READ_WINDOW) is caught per part: one or both parts so refused read whole.
+  // Any other error from either part (another refusal, a left page, a changed account, a fault) fails the read, in
+  // whichever order the parts answer.
+  const part=(name:'shifts'|'validation')=>pages(name).catch(e=>{if(e instanceof ApiError&&e.status===422&&e.code==='WORKSPACE_READ_WINDOW')return null;throw e;});
+  const [shifts,checks]=await Promise.all([part('shifts'),part('validation')]);
   if(!shifts||!checks)return null;
   // The window's open places and filled counts (coverOf) come from its coverage rows, as the whole rota's do.
   const validation=meta.workspace.validation?{...meta.workspace.validation,findings:checks.items,coverage:checks.coverage}:meta.workspace.validation;
@@ -3593,10 +3596,12 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   if(w&&jumpToDraft&&!planDayFromRoute&&(amends||!(anchor>=w.starts_on&&anchor<w.ends_on)))planDay=amends?changedWeek:String(w.starts_on);
   jumpToDraft=false;planDayFromRoute=false;if(!planDay)planDay=today;
   if(meta){const key=windowKey(meta.workspace.id),reuse=keptWindow&&keptAt===key?await keptWindow.then(k=>k.data):null,epoch=scheduleEpoch,cuts=windowCuts;
-    draftData=reuse||await readWindow(meta,periodNow(planDay,ws).days).catch(e=>{throw rotaFailed(e);})||await readDraft(meta.workspace.id);
+    draftData=reuse||await readWindow(meta,periodNow(planDay,ws).days).catch(e=>{throw rotaFailed(e);});
+    if(mySerial!==renderSerial)return;  // left or signed out meanwhile: no whole read for a page no longer shown
+    draftData||=await readDraft(meta.workspace.id);
     if(!reuse&&partial(draftData)&&epoch===scheduleEpoch&&cuts===windowCuts){if(scheduleCache.windows.size>=24)scheduleCache.windows.delete(scheduleCache.windows.keys().next().value!);
       scheduleCache.windows.set(key,Promise.resolve({meta,data:draftData}));}
-    if(!partial(draftData))w=draftData.workspace;}  // read whole instead (it changed meanwhile): its own facts, not meta's
+    if(!partial(draftData))w=draftData.workspace;}  // read whole instead (it changed meanwhile, or its window was refused): its own facts, not meta's
   const whole=draftData&&!partial(draftData)?draftData:null;
   // Year has no session detail, but a submitted rota still needs its own decision permission.
   const reviewData=draftData||(w?.status==='submitted'?await (pre?.meta||rotaMeta(w.id)).catch(e=>{throw rotaFailed(e);}):null);

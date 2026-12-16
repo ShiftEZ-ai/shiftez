@@ -153,6 +153,7 @@ const result=await readWindow(meta,['2026-10-04','2026-10-10']);console.log(JSON
     ('WORKSPACE_READ_LIMIT', 422, 'WORKSPACE_READ_LIMIT'),
     ('FORBIDDEN', 403, 'FORBIDDEN'),
     ('INTERNAL_ERROR', 500, 'INTERNAL_ERROR'),
+    ('WORKSPACE_READ_WINDOW', 400, 'WORKSPACE_READ_WINDOW'),  # only the server's 422 refusal is a window too long
 ])
 def test_only_a_refused_window_length_falls_back_to_the_whole_read(client_modules, code, status, expected):
     got = node(f"const {{ApiError}}=await import({json.dumps((client_modules / 'api.js').as_uri())});" + r"""
@@ -162,6 +163,61 @@ const result=await readWindow(meta,['2026-10-04','2026-10-10']).then(r=>({read:r
 console.log(JSON.stringify(result));""")
     assert got == ({'read': None} if expected is None else {'thrown': expected})
 
+
+@pytest.mark.parametrize('refused', ['shifts', 'validation'])
+@pytest.mark.parametrize('window_first', [True, False])
+@pytest.mark.parametrize(('code', 'status'), [
+    (None, None),  # the other part reads: still read whole, after it answers
+    ('FORBIDDEN', 403), ('INTERNAL_ERROR', 500), ('WORKSPACE_READ_LIMIT', 422),
+    ('SESSION_CHANGED', 0), ('PAGE_LEFT', 0),
+])
+def test_a_refused_window_part_never_hides_the_other_parts_error_in_either_order(client_modules, refused, window_first, code, status):
+    """Issue 2399 review: one part refused for its length waits for the other; that part's own error (a changed account, a
+    left page, a refusal, a fault) fails the read whichever answers first, so no whole read starts for it."""
+    other = 'validation' if refused == 'shifts' else 'shifts'
+    got = node(f"const {{ApiError}}=await import({json.dumps((client_modules / 'api.js').as_uri())});" + r"""
+const meta={workspace:{id:'w',revision:3}},addDays=()=> '2026-10-11',answers={};
+function get(path){const part=new URL('https://example.test'+path).searchParams.get('part');
+  return new Promise((resolve,reject)=>{answers[part]={resolve,reject};});}
+""" + app_function(client_modules, 'readWindow') + f"""
+const [REFUSED,OTHER,CODE,STATUS,WINDOW_FIRST]=[{json.dumps(refused)},{json.dumps(other)},{json.dumps(code)},{json.dumps(status)},{json.dumps(window_first)}];
+""" + r"""
+let settled=null;const tick=()=>new Promise(r=>setTimeout(r,0));
+readWindow(meta,['2026-10-04','2026-10-10']).then(r=>{settled={read:r};},e=>{settled={thrown:e.code};});
+await tick();const asked=Object.keys(answers).sort();
+const refuse=()=>answers[REFUSED].reject(new ApiError('WORKSPACE_READ_WINDOW','refused',422));
+const answer=()=>CODE?answers[OTHER].reject(new ApiError(CODE,'',STATUS))
+  :answers[OTHER].resolve({revision:3,limit:50,has_more:false,coverage_has_more:false,items:[],coverage:[]});
+(WINDOW_FIRST?refuse:answer)();await tick();const early=settled;
+(WINDOW_FIRST?answer:refuse)();await tick();
+console.log(JSON.stringify({asked,early,settled}));""")
+    outcome = {'thrown': code} if code else {'read': None}
+    assert got['asked'] == ['shifts', 'validation']
+    assert got['settled'] == outcome
+    # A refused part waits for the other; another error fails the read at once.
+    assert got['early'] == (None if window_first or not code else outcome)
+
+
+@pytest.mark.parametrize(('window', 'superseded', 'whole_reads'), [
+    (None, False, 1),  # refused (or changed meanwhile): read whole
+    (None, True, 0),   # left or signed out while the window was read: nothing more is read
+    ({'partial': True}, False, 0),
+])
+def test_the_schedule_reads_whole_only_for_the_page_still_shown(client_modules, window, superseded, whole_reads):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    step = cut(source, r'\n\s*(draftData = reuse \|\| await readWindow\(.*?draftData \|\|= await readDraft\(meta\.workspace\.id\);)\n')
+    got = node(r"""
+let renderSerial=1,draftData=null;const mySerial=1,reuse=null,meta={workspace:{id:'w'}},planDay='2026-10-04',ws=6,wholeReads=[];
+const periodNow=()=>({days:['2026-10-04','2026-10-10']}),rotaFailed=e=>e;
+""" + f"const WINDOW={json.dumps(window)},SUPERSEDED={json.dumps(superseded)};" + r"""
+const readWindow=async()=>{if(SUPERSEDED)renderSerial++;return WINDOW;};
+const readDraft=async id=>{wholeReads.push(id);return {whole:id};};
+async function load(){""" + step + r"""
+return 'drawn';}
+const out=await load();console.log(JSON.stringify({out:out||null,wholeReads,draftData}));""")
+    assert got['wholeReads'] == ['w'] * whole_reads
+    assert got['out'] == (None if superseded else 'drawn')
+    assert got['draftData'] == (window or (None if superseded else {'whole': 'w'}))
 
 @pytest.mark.parametrize(('held', 'change', 'expected'), [
     (None, {'scope': 'workspace', 'id': 'w', 'workspace': {'revision': 3}}, False),

@@ -369,6 +369,6 @@ CACHES = {
     "domain/participation:_cached_presence_intervals": scoped("assignments"),
     **_names("domain/rule_lines", "_valid _sources _expanded", scoped("policies")),
     "domain/rule_lines:_defaults": platform("Rule schema defaults"),
-    **_names("domain/time", "_parsed local_midnight local_stamp", platform("Calendar arithmetic")),
+    **_names("domain/time", "_parsed local_midnight _local_stamp", platform("Calendar arithmetic")),
     **_names("domain/validation", "_midnight _workload_windows", platform("Calendar arithmetic")),
 }

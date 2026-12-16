@@ -199,6 +199,38 @@ def test_a_cut_row_fills_the_page_left_and_carries_its_group(run):
     assert pages[0]['rows'] == [1] and pages[1]['parts']['2']['from'] == [0]
 
 
+def test_a_row_just_under_a_page_is_cut_when_the_headers_it_repeats_under_leave_it_no_room(run):
+    # 96 fits a 100 page, not under its 10 column header: cut, never drawn past its page (issue 2173).
+    pages = plan(run, ['head', 'row'], [10, 96], (100, 100), cuts={1: tall(4, 24)})
+    assert [p['parts']['1'] for p in pages] == [{'from': [0], 'to': [3]}, {'from': [3], 'to': [4]}]
+    # 85 fits under the column header, not under its group's header carried above it too.
+    pages = plan(run, ['head', 'group', 'row', 'row'], [10, 10, 40, 85], (100, 100), cuts={3: tall(4, 21)})
+    assert pages[0]['parts']['3'] == {'from': [0], 'to': [1]}
+    assert pages[1]['carry'] == 1 and pages[1]['parts']['3'] == {'from': [1], 'to': [4]}
+
+
+def test_a_part_ending_inside_a_box_leaves_room_for_the_box_to_close(run):
+    # Two trainees in an outlined team (3 px of border and padding below the last): a page ending at either draws the
+    # team's bottom edge too, so 20 px of room holds neither and 23 px holds the first.
+    team = [{**piece(0, 20), 'end': 3}, {**piece(20, 40), 'end': 3}]
+    row = {'pad': 0, 'min': 0, 'cells': [team]}
+    assert run(SLICE, {'r': row, 'from': [0], 'room': 20, 'force': False}) is None
+    assert run(SLICE, {'r': row, 'from': [0], 'room': 23, 'force': False}) == {'to': [1], 'height': 23}
+
+
+def test_a_group_header_keeps_its_last_row_and_what_follows_it(run):
+    # The group with its row is 65 with the 15 after the rows: 60 is left on page 1, so both open page 2 (issue 2173).
+    pages = plan(run, ['head', 'row', 'group', 'row'], [10, 30, 10, 40], (100, 100), post=15)
+    assert [p['rows'] for p in pages] == [[1], [2, 3]] and pages[1]['carry'] == -1
+
+
+def test_what_follows_the_rows_moves_no_row_when_no_page_holds_both(run):
+    # 150 after the rows fits under no row: the last row stays, and what follows takes a page of its own (issue 2173).
+    pages = plan(run, ['head', 'row', 'row'], [10, 40, 40], (100, 100), post=150)
+    assert [p['rows'] for p in pages] == [[1, 2], []] and pages[1]['postOnly']
+    assert [p['rows'] for p in plan(run, ['head', 'row', 'row'], [10, 40, 40], (100, 100), post=150, after=False)] == [[1, 2]]
+
+
 def test_page_box_sizes(run):
     assert run('return x.pageBox({paper:"a4",orientation:"landscape",margins:"normal"});') == \
         {'pw': 297, 'ph': 210, 'm': 12, 'width': 1031, 'height': 702}

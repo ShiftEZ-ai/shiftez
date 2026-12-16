@@ -1,7 +1,8 @@
 """Recorded supervisors on paper (schedule_export.ts, planner_people.ts, team_view.ts): the People image names each paired
-duty's supervisor on a line of its own, whole and never cut, with Supervision teams as its switch; the Service image
-continues a row taller than a page on the next pages at whole sessions, teams or trainees, never shrunk, and a staff
-reader's image holds only the pairs their own schedule shows; a group image keeps the People image's line."""
+duty's supervisor on a line of its own, whole and never cut, at desktop and phone width, with Supervision teams as its
+switch; the Service image continues a row taller than a page on the next pages at whole sessions, teams or trainees,
+never shrunk and never past its paper (Week and Month, Tree and Box); a staff reader's image holds only the pairs their
+own schedule shows; a group image keeps the People image's line."""
 import re
 import zipfile
 from dataclasses import replace
@@ -16,11 +17,14 @@ from .test_browser import browser, live_server, sign_in, navigate, view_settings
 from .test_browser_qa_planner import settled
 from .test_browser_schedule_cards import paired
 from .test_browser_schedule_export import open_export
+from .test_browser_team_box import supervision_layout
 
 pytestmark = pytest.mark.browser
 START, END = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
 # One word wider than a day column: it widens its day rather than break or end in "…".
 LONG_WORD = 'Fictionalsupervisingconsultantnorthumberland'
+# A duty name over two lines in the row's head at 200 %.
+LONG_DUTY = 'Fictional large teaching clinic for every trainee on the programme this week'
 PAGER = '4471'  # a contact part: rows show it, a supervisor's line never does
 # What is really cut in a duty: an ellipsis on an element that holds more than it shows.
 REALLY_CUT = '''p=>[...p.querySelectorAll('.export-body .pg-chip, .export-body .pg-chip *')].filter(n=>{const s=getComputedStyle(n);
@@ -32,12 +36,22 @@ def names(h):
 
 
 def test_people_image_names_each_supervisor_whole_and_supervision_teams_switches_it(browser, live_server, h):
+    people_image_lines(browser, live_server, h, {'width': 1440, 'height': 900})
+
+
+def test_people_image_names_each_supervisor_whole_at_phone_width(browser, live_server, h):
+    """A phone saves the same A4 image: the paper copy is drawn in the phone's page, and the name column's narrow-screen
+    rules never reach it."""
+    people_image_lines(browser, live_server, h, {'width': 390, 'height': 844})
+
+
+def people_image_lines(browser, live_server, h, viewport):
     w = paired(h)
     trainee, supervisor = h.seed['people'][:2]
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Person, supervisor).display_name = LONG_WORD
         db.get(m.Person, supervisor).pager = PAGER
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}); errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', viewport); errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     try:
         navigate(page, f"schedule/people/2026-10-04?edit={w['id']}"); settled(page)
@@ -109,7 +123,7 @@ def big_team(h, trainees=20):
             'starts_on': '2020-01-01'})
     h.command('credentialer', 'grant.create', {'person_id': people[0], 'capability_id': h.seed['supervisor_capability'],
         'starts_on': '2020-01-01', 'evidence': 'Synthetic supervision qualification'})
-    typ = h.configure('assignment_types', {'name': 'Fictional large teaching clinic', 'starts_on': '2020-01-01',
+    typ = h.configure('assignment_types', {'name': LONG_DUTY, 'starts_on': '2020-01-01',
         'definition': {'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
             'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': trainees}}})['record']['id']
     parts = [{'person_id': p, 'start': START, 'end': END,
@@ -118,45 +132,94 @@ def big_team(h, trainees=20):
     return h.shift(h.workspace('Fictional large team print week', '2026-10-04', '2026-10-11'), typ=typ, people=parts)['workspace']
 
 
+# A page's drawn height and its paper's (the document's --ph): a page is at least as tall as its paper and grows with
+# what it holds, so only the two together tell a page that runs off its paper.
+PAPER = '''p=>{const q=document.createElement('div');q.style.height=getComputedStyle(p).getPropertyValue('--ph');p.after(q);
+  const r=[p.getBoundingClientRect().height,q.getBoundingClientRect().height];q.remove();return r;}'''
+
+
+def big_team_pages(page):
+    """The export at 200 % with Wide margins (20 mm): its pages, counted once the summary says the same count."""
+    dialog, preview = open_export(page)
+    dialog.get_by_label('Scale', exact=True).select_option('custom')
+    zoom = dialog.get_by_label('Zoom (%)', exact=True)
+    zoom.fill('200'); zoom.dispatch_event('change')
+    dialog.get_by_role('radiogroup', name='Margins').get_by_role('radio', name='Wide', exact=True).click()
+    pages = preview.locator('.export-page')
+    expect(preview.locator('.export-doc')).to_have_attribute('style', re.compile(r'--pm:\s*20mm'))
+    expect(pages.nth(1)).to_be_visible()
+    count = pages.count()
+    expect(dialog.locator('.export-summary')).to_contain_text(f'{count} pages')
+    return dialog, preview, [pages.nth(k) for k in range(count)]
+
+
+def the_team_continues(preview, pages):
+    """Never shrunk; every trainee once, on whole lines; the supervisor's line on each page the team is on (two or more),
+    never alone at a page's end, and saying it continues after the first; every page within its paper; the day in one
+    column throughout. Returns the pages with the team."""
+    assert {float(b.evaluate("b=>getComputedStyle(b).zoom")) for b in preview.locator('.export-body').all()} == {2.0}
+    for k, p in enumerate(pages):
+        drawn, paper = p.evaluate(PAPER)
+        assert drawn <= paper + 1, f'page {k + 1} runs off its paper: {drawn} > {paper}'
+    # The rows only: the key repeated below them on every page draws a sample team box of its own.
+    trainees = [t.strip() for t in preview.locator('.export-body .team-box .tm-tr .pchip-name').all_inner_texts()]
+    assert sorted(trainees) == [f'Fictional Team Trainee {i:02}' for i in range(20)], trainees
+    held = [p for p in pages if p.locator('.export-body .team-box').count()]
+    assert len(held) >= 2, 'the team fits one page: nothing is continued'
+    for k, p in enumerate(held):
+        box = p.locator('.export-body .team-box')
+        expect(box).to_have_count(1)
+        expect(box.locator('.tm-sup')).to_contain_text('Fictional Team Supervisor')
+        assert box.locator('.tm-tr').count() >= 1, f'part {k + 1} ends with the supervisor alone'
+        expect(box.locator('.tm-sup .export-cont')).to_have_count(1 if k else 0)
+        if k:
+            expect(box.locator('.tm-sup .export-cont')).to_have_text(' (continued)')
+    lefts = {round(p.evaluate('''p=>p.querySelector('.export-body .team-box').closest('.wk-cell').getBoundingClientRect().left
+        -p.getBoundingClientRect().left''')) for p in held}
+    assert len(lefts) == 1, lefts
+    return held
+
+
 def test_a_team_taller_than_a_page_continues_on_the_next_page_never_shrunk(browser, live_server, h):
     w = big_team(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}"); settled(page)
         show_names(page, 'full')
-        dialog, preview = open_export(page)
-        dialog.get_by_label('Scale', exact=True).select_option('custom')
-        zoom = dialog.get_by_label('Zoom (%)', exact=True)
-        zoom.fill('200'); zoom.dispatch_event('change')
-        dialog.get_by_role('radiogroup', name='Margins').get_by_role('radio', name='Wide', exact=True).click()
-        pages = preview.locator('.export-page')
-        # The pages drawn at the last choice (Wide margins, 20 mm), counted once the summary says the same count.
-        expect(preview.locator('.export-doc')).to_have_attribute('style', re.compile(r'--pm:\s*20mm'))
-        expect(pages.nth(1)).to_be_visible()
-        count = pages.count()
-        expect(dialog.locator('.export-summary')).to_contain_text(f'{count} pages')
-        # Never shrunk to fit: every page keeps the chosen zoom.
-        assert {float(b.evaluate("b=>getComputedStyle(b).zoom")) for b in preview.locator('.export-body').all()} == {2.0}
-        # Every trainee once, on whole lines; the supervisor's line on each page, never alone at a page's end.
-        # The rows only: the key repeated below them on every page draws a sample team box of its own.
-        trainees = [t.strip() for t in preview.locator('.export-body .team-box .tm-tr .pchip-name').all_inner_texts()]
-        assert sorted(trainees) == [f'Fictional Team Trainee {i:02}' for i in range(20)], trainees
-        for k in range(count):
-            box = pages.nth(k).locator('.export-body .team-box')
-            expect(box).to_have_count(1)
-            expect(box.locator('.tm-sup')).to_contain_text('Fictional Team Supervisor')
-            assert box.locator('.tm-tr').count() >= 1, f'page {k + 1} ends with the supervisor alone'
-            # The page holds what it draws: nothing runs off the paper.
-            assert pages.nth(k).evaluate('p=>p.scrollHeight<=p.clientHeight+1'), f'page {k + 1} overflows'
-        # Later pages say they continue: the row's head and the supervisor's line.
-        for k in range(1, count):
-            expect(pages.nth(k).locator('.wk-rowhead').first).to_contain_text('(continued)')
-            expect(pages.nth(k).locator('.team-box .tm-sup .export-cont')).to_have_text(' (continued)')
-        expect(pages.first.locator('.export-cont')).to_have_count(0)
-        # The day keeps its column on every page.
-        lefts = {round(pages.nth(k).evaluate('''p=>p.querySelector('.export-body .team-box').closest('.wk-cell').getBoundingClientRect().left
-            -p.getBoundingClientRect().left''')) for k in range(count)}
-        assert len(lefts) == 1, lefts
+        dialog, preview, pages = big_team_pages(page)
+        assert len(the_team_continues(preview, pages)) == len(pages)
+        # Later pages say they continue on the row's head too, after the whole of a name longer than two lines: the
+        # screen's two-line clamp never hides the mark on paper (issue 2173).
+        for p in pages[1:]:
+            name = p.locator('.wk-rowhead .clamp-2').first
+            expect(name).to_have_text(re.compile(f'^{re.escape(LONG_DUTY)} \\(continued\\)$'))
+            lines = name.evaluate('n=>[n.scrollHeight<=n.clientHeight+1,Math.round(n.getBoundingClientRect().height/parseFloat(getComputedStyle(n).lineHeight))]')
+            assert lines[0] and lines[1] > 2, lines
+        expect(pages[0].locator('.export-cont')).to_have_count(0)
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('view, form', [('week', 'box'), ('month', 'tree')])
+def test_a_team_taller_than_a_page_continues_in_month_and_as_a_box(browser, live_server, h, view, form):
+    """The other team form (Box), and Month, where a day's teams sit in its service's block under the day's number: the
+    team continues as in Week's Tree, and each part of the day draws its number and its service's name again."""
+    w = big_team(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, f"schedule/{view}/2026-10-04?edit={w['id']}"); settled(page)
+        show_names(page, 'full')
+        if form != 'tree':
+            supervision_layout(page, form)
+        dialog, preview, pages = big_team_pages(page)
+        held = the_team_continues(preview, pages)
+        for p in held:
+            expect(p.locator('.export-body .team-box')).to_have_class(re.compile(rf'(^| ){form}( |$)'))
+            if view == 'month':
+                day = p.locator('.export-body .sp-mo-cell').filter(has=p.page.locator('.team-box'))
+                expect(day.locator('.sp-mo-dayhead .sp-day-num')).to_have_text('4')
+                expect(day.locator('.sp-block-head')).to_have_count(1)
         dialog.get_by_role('button', name='Cancel', exact=True).click()
     finally:
         context.close()
@@ -164,7 +227,8 @@ def test_a_team_taller_than_a_page_continues_on_the_next_page_never_shrunk(brows
 
 def test_a_staff_readers_image_holds_only_their_own_pairs(browser, live_server, h):
     """No API change: the image draws what the reader's schedule read returns, so a staff trainee's image names their
-    supervisor and never a fellow trainee on the same team."""
+    supervisor and never a fellow trainee on the same team. This guards the server's read boundary, not the drawing: it
+    passed before the image drew supervisors too."""
     mine, supervisor, fellow = h.seed['people'][:3]
     typ = h.configure('assignment_types', {'name': 'Paired image scope', 'starts_on': '2020-01-01', 'definition': {'supervision': {
         'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': h.seed['supervisor_capability'],

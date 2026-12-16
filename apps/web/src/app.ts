@@ -160,7 +160,7 @@ import {tabs as sharedTabs} from './dom.js';  // the one tab set (UX › control
 import {moreWords} from './dom.js';  // the one "+N" and its words (UX › controls S9)
 import {MESSAGES_KEY} from './dom.js';  // the messages' key (issue 1408)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
-import {couldntLoad,showHoverOn,openCardTarget} from './dom.js';  // a failed read's words (DL-045)
+import {couldntLoad,ROLE_REFUSED,showHoverOn,openCardTarget} from './dom.js';  // a failed read's words (DL-045)
 import {notYet,releaseHold} from './dom.js';  // a control held in place until it can be used (D59)
 import {rotaOutdated} from './dom.js';  // one rota verdict
 import {type PlannerScrollAxes,PLANNER_BOX_CHANGE,plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
@@ -7732,36 +7732,97 @@ const loadRetired=async():Promise<Row[]>=>{
     policies.push(...page.policies);Object.assign(effective,page.effective);more=!!page.has_more&&page.policies.length>0;}
   if(visit===retiredVisit){retiredRules=policies;effectiveSources=effective;}return policies;
 };
+const isNotFound=(e:unknown)=>e instanceof ApiError&&e.status===404;
+const canViewPersonFacts=(personId:string)=>permits(CAPABILITY.FAIRNESS_READ_TEAM)||(permits(CAPABILITY.STAFF)&&!!me?.person_id&&me.person_id===personId);
+function openFactSheet(fact:Row,opts:{requestedRevision?:number|null;revisionMismatch:boolean;openPerson?:()=>void}){
+  const rawTitle=String(fact.kind||'Scheduling fact').replaceAll('_',' ');
+  const title=rawTitle.charAt(0).toUpperCase()+rawTitle.slice(1);
+  const status=String(fact.status||'active');
+  dockPanel({key:'rule',className:'rule-sheet',title,
+    sub:`Revision ${fact.revision??1} · ${status}`,width:600,
+    build:({body,close})=>{
+      if(opts.revisionMismatch){
+        const warn=note(`This finding came from revision ${opts.requestedRevision}, while revision ${fact.revision} is now ${status}.`,'warning');
+        warn.setAttribute('role','status');
+        body.append(warn);
+      }
+      body.append(el('p',{},fact.reason||'Read-only scheduling fact record.'));
+      if(fact.starts_on||fact.ends_on)body.append(el('p',{class:'muted'},`${fact.starts_on||''} – ${fact.ends_on||'Ongoing'}`));
+      body.append(el('p',{class:'muted'},`Status: ${status}`));
+      if(opts.revisionMismatch&&opts.openPerson){
+        body.append(el('div',{class:'actions'},button(`Open revision ${fact.revision}`,()=>{close();opts.openPerson!();},'secondary small')));
+      }
+    }});
+}
 /** Findings keep their approved source identity; its reviewed destination is navigation metadata only. */
 async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?:boolean})):Promise<boolean>{
   const opts:RuleSourceTarget&{quiet?:boolean}=typeof target==='string'?{personId:target}:(target||{});
-  const openFact=async():Promise<boolean>=>{
-    if(opts.personId){
-      const facts=await get<{active:Row[];proposed:Row[];history:Row[]}>(`/api/people/${encodeURIComponent(opts.personId)}/scheduling-facts`).catch(()=>null);
-      if(facts&&[...facts.active,...facts.proposed,...facts.history].some(f=>f.id===id)){
-        navigate(routeHash('people',[],{open:opts.personId,tab:'facts',fact:id}).slice(1));return true;
+  type FactOpenOutcome='opened'|'not_found'|'handled';
+  const openFact=async():Promise<FactOpenOutcome>=>{
+    const handleFact=(fact:Row,personId?:string):FactOpenOutcome=>{
+      const linkedPerson=personId||(fact.person_id?String(fact.person_id):'');
+      const canOpenPerson=!!linkedPerson&&canViewPersonFacts(linkedPerson);
+      const revisionMismatch=opts.revision!=null&&fact.revision!=null&&Number.isFinite(Number(opts.revision))&&Number.isFinite(Number(fact.revision))&&Number(fact.revision)!==Number(opts.revision);
+      const goPerson=canOpenPerson?()=>navigate(routeHash('people',[],{open:linkedPerson,tab:'facts',fact:id}).slice(1)):undefined;
+      if(revisionMismatch){
+        openFactSheet(fact,{requestedRevision:opts.revision,revisionMismatch:true,openPerson:goPerson});
+        return 'opened';
       }
+      if(linkedPerson){
+        if(!goPerson){if(!opts.quiet)notify(ROLE_REFUSED,'error');return 'handled';}
+        goPerson();return 'opened';
+      }
+      openFactSheet(fact,{revisionMismatch:false});
+      return 'opened';
+    };
+    const handleReadFailure=(error:unknown):FactOpenOutcome|null=>{
+      if(refused(error)){if(!opts.quiet)notify(ROLE_REFUSED,'error');return 'handled';}
+      if(isNotFound(error))return null;
+      if(!opts.quiet)notify(couldntLoad('this scheduling fact',error),'error',undefined,error);
+      return 'handled';
+    };
+    try{
+      if(opts.personId){
+        const factsOutcome=await readOutcome(
+          ()=>get<{active:Row[];proposed:Row[];history:Row[]}>(`/api/people/${encodeURIComponent(opts.personId!)}/scheduling-facts`),
+          data=>![...(data.active||[]),...(data.proposed||[]),...(data.history||[])].some(f=>f.id===id));
+        if(factsOutcome.status==='loaded'){
+          const fact=[...(factsOutcome.data.active||[]),...(factsOutcome.data.proposed||[]),...(factsOutcome.data.history||[])].find(f=>f.id===id)!;
+          return handleFact(fact,opts.personId);
+        }
+        if(factsOutcome.status==='unavailable'){
+          const failed=handleReadFailure(factsOutcome.error);
+          if(failed)return failed;
+        }
+      }
+      const factOutcome=await readOutcome(
+        ()=>get<{fact:Row}>(`/api/scheduling-facts/${encodeURIComponent(id)}`),
+        data=>!data?.fact);
+      if(factOutcome.status==='loaded')return handleFact(factOutcome.data.fact);
+      if(factOutcome.status==='unavailable'){
+        const failed=handleReadFailure(factOutcome.error);
+        if(failed)return failed;
+      }
+      return 'not_found';
+    }catch(error){
+      if(sessionChanged(error))return 'handled';
+      throw error;
     }
-    const found=await get<{fact:Row}>(`/api/scheduling-facts/${encodeURIComponent(id)}`).catch(()=>null);
-    if(found?.fact){
-      const fact=found.fact;
-      if(fact.person_id){navigate(routeHash('people',[],{open:String(fact.person_id),tab:'facts',fact:id}).slice(1));return true;}
-      dockPanel({key:'rule',className:'rule-sheet',
-        title:String(fact.kind||'Scheduling fact').replaceAll('_',' '),
-        sub:`Revision ${fact.revision??1} · ${fact.status||'active'}`,width:600,
-        build:({body})=>{
-          body.append(el('p',{},fact.reason||'Read-only scheduling fact record.'));
-          if(fact.starts_on||fact.ends_on)body.append(el('p',{class:'muted'},`${fact.starts_on||''} – ${fact.ends_on||'Ongoing'}`));
-        }});
-      return true;
-    }
-    return false;
   };
-  if(opts.sourceKind==='fact'&&await openFact())return true;
+  if(opts.sourceKind==='fact'){
+    const outcome=await openFact();
+    if(outcome==='opened')return true;
+    if(outcome==='not_found'&&!opts.quiet)notify('This scheduling fact is no longer available. Refresh to see its source.','warning');
+    return false;
+  }
   let policy=find('policies',id);
   if(!policy?.definition){catalogueDirty++;await ensureCatalogues();policy=find('policies',id);}
   if(!policy?.definition)policy=(await loadRetired()).find(p=>p.id===id);
-  if(!policy&&await openFact())return true;
+  if(!policy){
+    const outcome=await openFact();
+    if(outcome==='opened')return true;
+    if(outcome==='handled')return false;
+  }
   if(!policy?.definition){if(!opts.quiet)notify('This rule is no longer available. Refresh to see its source.','warning');return false;}
   // A catalogue rule in force opens as its catalogue rule page (rules/<entry>[/<lineId>]), where its lines, checks and history are;
   // the finding, fix panel and Resolve issues name it by policy id, which is not a catalogue address.

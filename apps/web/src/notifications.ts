@@ -98,6 +98,30 @@ export function takeInboxArrivals<T extends InboxAlertItem>(
   return fresh.reverse();
 }
 
+/** Read receipts sent and not yet settled, by item id (a notification or a Home notice): the latest send's number. */
+export type ReceiptSends={latest:Map<string,number>;seq:number};
+export const freshReceiptSends=():ReceiptSends=>({latest:new Map(),seq:0});
+export type ReceiptOutcome<T>={confirmed:string[];failed:string[];reply?:T;error?:unknown};
+/** The one acknowledgement step for opening a notification and for Home marking its notices read: the items stay unread
+ *  and pending until the server's reply names each one as recorded (`recorded`, by id). A refusal, no answer, or a reply
+ *  that leaves an item out returns it in `failed`, still unread, for the caller to say so and offer Retry; it never
+ *  throws. Only an item's latest send decides it: an earlier send's late reply neither confirms nor fails an item sent
+ *  again since, so it is in neither list. */
+export async function sendReceipts<T>(state:ReceiptSends,ids:readonly string[],send:()=>Promise<T>,
+  recorded:(reply:T)=>Iterable<string>):Promise<ReceiptOutcome<T>>{
+  const seq=++state.seq;
+  for(const id of ids)state.latest.set(id,seq);
+  const out:ReceiptOutcome<T>={confirmed:[],failed:[]};
+  try{out.reply=await send();}catch(e){out.error=e;}
+  const done=new Set(out.reply===undefined?[]:recorded(out.reply));
+  for(const id of ids){
+    if(state.latest.get(id)!==seq)continue;
+    state.latest.delete(id);
+    (done.has(id)?out.confirmed:out.failed).push(id);
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- P4 · My notifications
 /** The server lists only the events this person's roles receive (build/contracts/PWA-BE.md). */
 export function notificationsPanel(departmentId:string){

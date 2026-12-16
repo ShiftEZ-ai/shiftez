@@ -34,7 +34,6 @@ def test_weekend_start_and_length_edit_through_the_line_settings_popover(browser
         settings.get_by_role('button', name='Keep', exact=True).click()
         expect(settings).to_have_count(0)
         summary = panel.locator('.rc-lp-settings').get_by_role('listitem')
-        expect(summary.filter(has_text='Weekend starts on').locator('b')).to_have_text('Saturday')
         expect(summary.filter(has_text='Days in a weekend').locator('b')).to_have_text('3')
         panel.get_by_role('button', name='Keep change', exact=True).click()
         panel.get_by_role('button', name='Close panel', exact=True).click()
@@ -44,7 +43,12 @@ def test_weekend_start_and_length_edit_through_the_line_settings_popover(browser
         assert (quota['metric'], quota['weekend_start'], quota['weekend_days']) == ('weekends', 5, 3)
         activate(h, 'workload_limit')
         navigate(page, f'rules/workload_limit/{line_id}')
-        expect(summary.filter(has_text='Weekend starts on').locator('b')).to_have_text('Saturday')
         expect(summary.filter(has_text='Days in a weekend').locator('b')).to_have_text('3')
+        # The approved line reopens with the saved shape in its own controls.
+        panel.get_by_role('button', name='Edit…', exact=True).click()
+        start = settings.get_by_role('combobox', name='Weekend starts on', exact=True)
+        expect(start).to_have_value('5')
+        expect(start.locator('option:checked')).to_have_text('Saturday')
+        expect(settings.get_by_role('spinbutton', name='Days in a weekend', exact=True)).to_have_value('3')
     finally:
         context.close()

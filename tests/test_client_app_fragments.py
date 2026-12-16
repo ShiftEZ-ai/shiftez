@@ -89,7 +89,7 @@ console.log(JSON.stringify({
     }
 
 
-def test_tab_alert_and_app_badge_follow_push_switches(client_modules):
+def tab_alert_script(client_modules):
     app = (client_modules / 'app.js').read_text(encoding='utf-8')
     pwa = (client_modules / 'pwa.js').read_text(encoding='utf-8')
     show_unread = cut(app, r'\n(function showUnread\(unread\) \{.*?\n\})\n')
@@ -98,7 +98,7 @@ def test_tab_alert_and_app_badge_follow_push_switches(client_modules):
     set_badge = cut(pwa, r'\nexport (function setBadge\(unread\) \{.*?\n\})\n')
     apply_pulse = cut(app, r'\n\s*(if \(typeof pulse.unread === .number.\)\s+void inboxPulse\(pulse.unread, pulse.push_enabled === true\)'
                            r'\.catch\(.*?\}\);)')
-    got = node(
+    return (
         "globalThis.document={cookie:'',hidden:false};"
         "globalThis.matchMedia=()=>({matches:false,addEventListener(){}});"
         f"const n=await import({json.dumps((client_modules / 'notifications.js').as_uri())});"
@@ -106,11 +106,9 @@ def test_tab_alert_and_app_badge_follow_push_switches(client_modules):
 const {freshInboxAlerts,beginInboxRise,takeInboxArrivals,failInboxRise}=n;
 let inboxAlerts=freshInboxAlerts(),seenUnread=null,tabPushEnabled=false,wanted=true,pushOnDevice=false,release,reads=0,unreadShown=0;
 let session=0;const sessionKey=()=>session;
-const navBadges={},unreadCount=n=>n,applyNavBadges=()=>{},badges=[],alerts=[],view='inbox';
+const navBadges={},unreadCount=n=>n,applyNavBadges=()=>{},badges=[],alerts=[];
 const document={hidden:true},Notification={permission:'granted'},window={Notification};
 const tabAlertsWanted=()=>wanted,pushOnHere=()=>pushOnDevice;
-// Each read names a new message, so only the switches (not repeat suppression) can hold an alert back.
-const freshBackground=async()=>({notifications:[{title:'Update',id:String(++reads)}]});
 const sessionChanged=()=>false,reportError=e=>{throw e;};  // An unexpected failure fails the check.
 const worker={showNotification:async title=>alerts.push(title)};
 let getRegistration=async()=>worker;
@@ -118,6 +116,32 @@ const navigator={setAppBadge:async n=>badges.push(n),clearAppBadge:async()=>badg
   serviceWorker:{getRegistration:()=>getRegistration()}};
 """ + '\n'.join([show_unread, inbox_pulse, tab_alerts, set_badge]) + r"""
 function applyPulse(pulse){""" + apply_pulse + r"""}
+""")
+
+
+def test_hidden_tab_keeps_muted_inbox_rise_in_app_when_push_resumes(client_modules):
+    got = node(tab_alert_script(client_modules) + r"""
+const view='home',toasts=[],runShown=()=>false,notify=title=>toasts.push(title);
+const freshBackground=()=>new Promise(resolve=>{release=resolve;});
+await inboxPulse(0,false);
+const muted=inboxPulse(1,false);
+release({notifications:[{id:'1',title:'While off'}]});
+await muted;
+
+const pending=inboxPulse(2,false);
+await inboxPulse(2,true);  // Push resumes while the second read is still pending.
+release({notifications:[{id:'2',title:'Before restart'}]});
+await pending;
+console.log(JSON.stringify({alerts,toasts}));""")
+    assert got['alerts'] == []
+    assert got['toasts'] == ['While off', 'Before restart']
+
+
+def test_tab_alert_and_app_badge_follow_push_switches(client_modules):
+    got = node(tab_alert_script(client_modules) + r"""
+const view='inbox';
+// Each read names a new message, so only the switches (not repeat suppression) can hold an alert back.
+const freshBackground=async()=>({notifications:[{title:'Update',id:String(++reads)}]});
 applyPulse({unread:0});                       // A mixed-version server omits the switch.
 await inboxPulse(1,false);                     // The inbox count still rises.
 const off={bell:navBadges.inbox,alerts:alerts.length};

@@ -828,7 +828,9 @@ def test_unreadable_store_revocation_needs_a_separate_recovery_admin(h, tmp_path
     with client_for(h, settings) as admin:
         assert admin.post("/auth/login", json={"username": "admin", "password": h.seed["credentials"]["admin"]}).status_code == 200
         admin.headers["x-csrf-token"] = admin.cookies["rota_csrf"]
-        assert admin.put(PATH, json=provider(h, mode="both")).status_code == 200
+        # Bind an unaffected single-department sign-in; recovery_id is cross-department in the second case.
+        assert admin.put(PATH, json=provider(h, mode="both", institutional_bindings=[
+            {"identity_id": h.seed["identities"]["approver"], "subject": "hospital-approver-subject"}])).status_code == 200
         with transaction(h.app.state.engine, write=True) as db:
             db.get(m.Identity, h.seed["identities"]["admin"]).password_hash = None
         original = users.path.read_bytes()

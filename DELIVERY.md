@@ -1,6 +1,6 @@
 # Delivery
 
-Follows engineering standard r63. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
+Follows engineering standard r64. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
 The QA Lead owns the Test policy section, nightly-test triage, `tests/quarantine.json`, known failures, known skips, the
 frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.md and the design contract is in DESIGN.md.
 
@@ -521,6 +521,26 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
   reviewed-destructive list. The list check covers only destructive migrations above the install's current schema
   revision. Revisions it has already applied never hold a deploy. A dedicated install holding the pseudonymised
   department copy follows the Synthetic non-production data row in § Deviations before a destructive migration.
+- **Rollback-safe stored formats.** Ship new or changed persisted payloads and schemas, including draft
+  baselines, settings and rules, in two releases.
+  1. **Reader first.** Read both formats, including all existing records. Use a code constant to write
+     only the previous format. Operators cannot change it.
+  2. **Writer activation.** In a separate follow-up issue and PR, switch the constant to the new format
+     only after both checks pass.
+     - Verify from the deploy audit or running image metadata that every active environment's rollback
+       target contains the reader-first commit. Check the previous deployed digest for `dev` and `production`
+       and the exact predecessor digest used in the temporary release-candidate install's rollback rehearsal.
+       Never infer coverage from `main` alone.
+     - On that install, or in a deterministic check against the actual predecessor image or code before
+       tagging, persist synthetic records in the new format, including applicable approvals, baselines and
+       settings. Then roll back to the verified digest with those records retained. Verify the predecessor
+       reads them without schema rejection, invalid baselines, silent weakening or data loss. Check that
+       version stamps fence stale worker jobs, then redeploy the candidate digest and verify its health.
+  - If any target lacks the reader, hold writer activation until a reader-capable release is deployed and
+    established as that rollback target. Only an urgent fix that cannot split reader and writer may
+    use a documented rollback boundary. Allow image rollback only before the first new-format write.
+    Afterward, require a compatible forward fix or separately approved recovery. For this exception,
+    prove predecessor behaviour on synthetic inputs before promotion.
 - Before redeploying during a diagnosis, save the API and worker logs. Redeployment replaces the containers.
 
 ## Backup and restore

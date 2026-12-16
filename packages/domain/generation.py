@@ -38,7 +38,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 43: reject proposals that introduce or worsen missing supervision.
 # 46: try more candidates when an advisory staffing combination is not yet met, once per way of meeting it.
 # 47: filter ineligible pairing peers and route strict weekly rounds to the full solver.
-ALGORITHM_VERSION = "bounded-greedy-48"
+# 49: keep overtime offers tied to each approved limit after grouping.
+ALGORITHM_VERSION = "bounded-greedy-49"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
@@ -327,7 +328,7 @@ def lead_history_costs(groups):
     return costs
 
 
-def overtime_scope_choices(data, scope, service_sets, service_id=None, assignment_type_id=None):
+def overtime_scope_choices(data, scope, service_sets, service_id=None, assignment_type_id=None, *, filters=None):
     """Narrow each dimension once; unknown fields preserve cross-dimension OR branches."""
     from .conditions import evaluate, scope_tree
     from .validation import ancestor_ids
@@ -336,25 +337,35 @@ def overtime_scope_choices(data, scope, service_sets, service_id=None, assignmen
     def matches(field, held):
         return not tree or evaluate(tree, lambda key, *_: held if key == field else None)
 
+    filters = filters or {}
+    measured_services = set(filters.get('service_ids') or ())
+    measured_types = set(filters.get('assignment_type_ids') or ())
+    measured_locations = set(filters.get('location_ids') or ())
     selected_services = scope.get("service_ids") or ([scope["service_id"]] if scope.get("service_id") else [])
     services = [ids for ids in service_sets
-                if (not service_id or service_id in ids)
+                if (not measured_services or not measured_services.isdisjoint(ids))
+                and (not service_id or service_id in ids)
                 and (not selected_services or set(ids).intersection(selected_services)) and matches("service_ids", set(ids))]
     types = [typ for typ in ([assignment_type_id] if assignment_type_id else data.get("types", {}))
-             if (not scope.get("assignment_type_id") or typ == scope["assignment_type_id"])
+             if (not measured_types or typ in measured_types)
+             and (not scope.get("assignment_type_id") or typ == scope["assignment_type_id"])
              and matches("assignment_type_ids", {typ})]
     locations = [loc for loc in data.get("locations", {})
-                 if (not scope.get("location_id") or scope["location_id"] in ancestor_ids(data, loc))
+                 if (not measured_locations or loc in measured_locations)
+                 and (not scope.get("location_id") or scope["location_id"] in ancestor_ids(data, loc))
                  and matches("location_ids", set(ancestor_ids(data, loc)))]
+    if 'locations' not in data and not measured_locations:
+        locations.append(None)  # Reduced historical inputs omit the place catalogue.
     return services, types, locations
 
 
-def overtime_duties(data, policy, pid, start, end, choices, *, allowed=None, filters=None):
+def overtime_duties(data, policy, pid, start, end, choices, *, allowed=None):
     """Yield a real duty context satisfying the offer and all its limits at the same time."""
     from .validation import location_type_allowed, location_validity_findings
-    from .fairness import counts
 
     services, types, places = choices
+    if not services or not types or not places:
+        return
     department = policy['department_id']
     zone = data['organisation']['timezone']
 
@@ -363,13 +374,14 @@ def overtime_duties(data, policy, pid, start, end, choices, *, allowed=None, fil
 
     locations = []
     for place in places:
+        if place is None:
+            locations.append(place)
+            continue
         row = data['locations'][place]
         kind = data.get('location_types', {}).get(row.get('location_type_id'))
         if (kind and available(kind) and available(row)
                 and not any(location_validity_findings(data, place, start, end))):
             locations.append(place)
-    if 'locations' not in data:
-        locations.append(None)  # Reduced historical inputs omit the place catalogue.
     if not locations:
         return
     found = False
@@ -394,8 +406,6 @@ def overtime_duties(data, policy, pid, start, end, choices, *, allowed=None, fil
                 if place is not None and not location_type_allowed(definition, data['locations'][place]):
                     continue
                 duty = {**shift, 'location_id': place, 'id': (*shift['id'], place)}
-                if filters and not counts(filters, duty):
-                    continue
                 if (allocation_policy_matches(data, policy, duty, pid)
                         and overtime_requirements_cover(data, data['_overtime_offer_limits'], policy, duty, pid)):
                     found = True

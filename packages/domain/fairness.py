@@ -6,6 +6,7 @@ pairs) and the days they were available in the department. A goal compares each 
 with their aim: an equal share of the total pro rata to days available, a target, or a minimum per pair.
 """
 
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import date, timedelta
 import hashlib
@@ -24,7 +25,7 @@ from .recurrence import inactive
 from .weekends import participant_days, participant_weekends, weekend_of  # noqa: F401 weekend_of is read as f.weekend_of
 
 # v9: bind Fair share adjustments, scoped targets and offered-overtime distributions.
-VERSION = 'fairness-v12'
+VERSION = 'fairness-v13'
 # Stored with new publications; absent on issued evidence means the pre-D53 interpretation.
 SEMANTICS = 2
 # Ledger metric keys; a key may carry one filter: 'duties|type:<id>', 'duties|service:<id>' or 'duties|location:<id>'
@@ -249,6 +250,25 @@ def offered_duties(data, first, last, people, rule):
     return _available_offers(data, first, last, people, rule)[1]
 
 
+def overtime_service_sets(data, department, first, last):
+    """The same department catalogue and one-year observation window for each measured interval."""
+    services = {sid for sid, row in data.get('services', {}).items() if row.get('department_id', department) == department}
+    service_sets = {(sid,) for sid in services}
+    since = (first - timedelta(days=365)).isoformat()
+    end = last.isoformat()
+    observations = data.get('_overtime_observations')
+    if observations is None:
+        # Older snapshots only retained the shifts in their own schedule window.
+        zone = data['organisation']['timezone']
+        observations = ((local_day(s['start'], zone).isoformat(), s['service_ids']) for s in data.get('shifts', ())
+                        if not s.get('cancelled') and 'service_ids' in s
+                        and data.get('types', {}).get(s.get('assignment_type_id'), {}).get('department_id') == department)
+    service_sets.update(tuple(ids) for day, ids in observations if since <= day < end and set(ids) <= services)
+    if 'services' not in data:
+        service_sets.add(())  # Reduced historical reports omit the service catalogue.
+    return sorted(service_sets)
+
+
 def _available_offers(data, first, last, people, duty_filter=None):
     from .generation import overtime_duties, overtime_requirement_windows, overtime_scope_choices
     from .rule_lines import expand, fact_policy, overtime_offer_context
@@ -262,17 +282,8 @@ def _available_offers(data, first, last, people, duty_filter=None):
         return available, []
     context = overtime_offer_context({**data, '_person_rows': data.get('_person_rows') or index_person_rows(data)})
     start, end = local_midnight(first, zone), local_midnight(last, zone)
-    offers, choices, duties = defaultdict(list), {}, []
-    services = {sid for sid, row in data.get('services', {}).items() if row.get('department_id', department) == department}
-    service_sets = {(sid,) for sid in services}
-    service_sets.update(map(tuple, data.get('_overtime_service_sets', ())))
-    since = local_midnight(first - timedelta(days=365), zone)
-    service_sets.update(tuple(s['service_ids']) for s in data.get('shifts', ()) if not s.get('cancelled')
-                        and 'service_ids' in s and set(s['service_ids']) <= services
-                        and data.get('types', {}).get(s.get('assignment_type_id'), {}).get('department_id') == department
-                        and since <= aware(s['start']) < end)
-    if 'services' not in data:
-        service_sets.add(())  # Reduced historical reports omit the service catalogue.
+    offers, choices, duties = defaultdict(list), {}, {}
+    service_sets = overtime_service_sets(data, department, first, last)
     facts = [f for f in data.get('scheduling_facts', []) if f['kind'] == 'overtime_offer']
     successors = defaultdict(list)
     for fact in facts:
@@ -343,13 +354,13 @@ def _available_offers(data, first, last, people, duty_filter=None):
                 scope = policy['definition']['scope']
                 key = id(scope)
                 if key not in choices:
-                    choices[key] = overtime_scope_choices(context, scope, sorted(service_sets))
-                matching = overtime_duties(context, policy, pid, lo, hi, choices[key], filters=duty_filter)
+                    choices[key] = overtime_scope_choices(context, scope, service_sets, filters=duty_filter)
+                matching = overtime_duties(context, policy, pid, lo, hi, choices[key])
                 if duty_filter is None:
                     if next(matching, None) is None:
                         continue
                 else:
-                    witnesses.extend(matching)
+                    witnesses.append((lo, hi, matching))
             add(lo, hi, 0)
         for row in person_rows(context, 'memberships', pid):
             if row['department_id'] == department:
@@ -366,13 +377,22 @@ def _available_offers(data, first, last, people, duty_filter=None):
                 available[pid].append((previous, instant))
             counts = [value + change for value, change in zip(counts, changes)]
             previous = instant
-        for duty in witnesses:
-            for a, b in available[pid]:
-                lo, hi = max(a, duty['start']), min(b, duty['end'])
-                if lo < hi:
-                    duties.append({**duty, 'id': f'offer:{pid}:{len(duties)}',
-                                   'start': lo.isoformat(), 'end': hi.isoformat()})
-    return available, duties
+        # Join each window only to available spans it overlaps. Different people can
+        # establish the same audience duty, which the eligibility check needs just once.
+        spans = available[pid]
+        for start_at, end_at, matching in witnesses:
+            i = bisect_right(spans, start_at, key=lambda span: span[1])
+            j = bisect_left(spans, end_at, lo=i, key=lambda span: span[0])
+            if i == j:
+                continue
+            for duty in matching:
+                for n in range(i, j):
+                    lo, hi = max(spans[n][0], start_at), min(spans[n][1], end_at)
+                    key = (lo, hi, duty['assignment_type_id'], tuple(duty['service_ids']), duty['location_id'])
+                    if key not in duties:
+                        duties[key] = {**duty, 'id': f'offer:{len(duties)}',
+                                       'start': lo.isoformat(), 'end': hi.isoformat()}
+    return available, list(duties.values())
 
 
 def ledger_facts(data):

@@ -37,6 +37,8 @@ def test_result_stale_classifies_obsolete_version_without_current_fingerprint():
     ({'generation_engine': 'cp_sat', 'compiler_version': COMPILER_VERSION},
      {'algorithm_version': COMPILER_VERSION}, True),
     ({'generation_engine': 'cp_sat', 'compiler_version': 'obsolete'}, {}, False),
+    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-56'}, {}, False),
+    ({}, {'algorithm_version': 'bounded-greedy-46'}, False),
     ({'generation_engine': 'cp_sat', 'compiler_version': COMPILER_VERSION},
      {'algorithm_version': 'obsolete'}, False),
     ({'planning_group_id': 'group-without-retained-population'}, {}, False),
@@ -188,3 +190,12 @@ def test_job_history_postgres_wall_benchmark(job_history_postgres_scale):
     _, expected, _, elapsed, _ = job_history_postgres_scale
     budget = python_budget(len(expected) / 12)
     assert elapsed < budget * 4
+
+
+def test_old_overtime_validator_invalidates_retained_job():
+    from apps.api.services.jobs import application_recheckable
+    from packages.domain.input_manifest import digest, toolchain
+
+    previous = {**toolchain(None), "validator": "manual-core-65"}
+    snapshot = {"input_manifest": {"components": {"toolchain": digest(previous)}}}
+    assert not application_recheckable(snapshot, {})

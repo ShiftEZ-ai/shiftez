@@ -95,7 +95,8 @@ def test_reviewed_rota_edit_requires_a_fresh_receipt_before_activation(approval_
     assert activated['context_check_evidence'][0]['check_job_id'] == fresh['id']
 
 
-def test_previous_compiler_receipt_is_rejected_on_unchanged_inputs(approval_receipt):
+@pytest.mark.parametrize("previous", ["cp-sat-44", "cp-sat-56"])
+def test_previous_compiler_receipt_is_rejected_on_unchanged_inputs(approval_receipt, previous):
     h, workspace, policy, job = approval_receipt
     path = f"/api/policies/{policy['id']}/review"
     before = h.get('approver', path)
@@ -106,7 +107,7 @@ def test_previous_compiler_receipt_is_rejected_on_unchanged_inputs(approval_rece
         receipt = db.get(m.Job, job['id'])
         assert receipt.input_fingerprint == feasibility_fingerprints(db, [current])[current.id]
         # Keep workspace currency and policy bindings current to isolate the compiler guard.
-        receipt.result = {**full_job_result(db, receipt), 'compiler_version': 'cp-sat-44'}
+        receipt.result = {**full_job_result(db, receipt), 'compiler_version': previous}
 
     review = h.get('approver', path)
     effect, = review['effect']

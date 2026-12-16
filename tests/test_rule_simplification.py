@@ -435,3 +435,24 @@ def test_group_advice_loads_both_approved_predecessors(h):
     for invalid in ({'approved_by': None}, {'department_id': 'other'}):
         history = [{**old, 'status': 'retired'}, {**middle, 'status': 'retired', **invalid}, current, slot]
         assert overtime_switch_on(history)[0]['rule_ids'] == [slot['id']]
+
+
+def test_common_overtime_limits_need_no_new_storage_and_legacy_groups_keep_all_requirements():
+    from packages.contracts.schemas import RuleLine
+
+    people = list(PERSON.values())[:2]
+    caps = [rule(f'Duty limit · {n}', quota('2026-10-01', '2026-11-01', 3, 'maximum', 'duties'),
+                 {'person_id': p}, '2026-10-01', '2026-11-01') for n, p in enumerate(people)]
+    required = [cap['id'] for cap in caps]
+    offers = [rule(f'Duty offer · {n}', {'kind': 'allocation_overtime', 'required_policy_ids': required},
+                   {'person_id': p}, severity='advisory') for n, p in enumerate(people)]
+    grouped = _join_overtime(offers)[-1]
+    saved = PolicyDefinition.model_validate(grouped['definition']).model_dump(mode='json')
+    for line in saved['per_person']:
+        assert 'required_policy_ids' not in (line.get('settings') or {})
+    assert saved['rule']['required_policy_ids'] == required
+    assert _overtime_permissions(caps + [{**grouped, 'definition': saved}], people) == [False, False]
+    # Unrelated edits to an existing line must not emit a new key, even with defaults included.
+    unchanged = RuleLine.model_validate({'id': next(ids), 'numbers': {'apply': {'level': 'medium'}}})
+    assert 'overtime_pins' not in unchanged.model_dump(mode='json')
+    assert 'overtime_pins' not in RuleLine.model_validate_json(unchanged.model_dump_json()).model_dump()

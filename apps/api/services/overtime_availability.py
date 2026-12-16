@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, func, select, true
 
 from packages.contracts import schemas as s
+from packages.domain.fairness import local_day, overtime_service_sets
 from packages.domain.generation import overtime_duties, overtime_scope_choices
 from packages.domain.rule_lines import overtime_offer_context, resolved_overtime_offers
 from packages.domain.time import aware, local_midnight, local_stamp
@@ -42,26 +43,30 @@ def _context(db, actor, person_id, starts_on, ends_on):
                      ("locations", m.Location), ("assignment_types", m.AssignmentType)):
         data[key] = {r.id: record(r) for r in db.scalars(select(cls).where(cls.department_id == actor.department_id))}
     data["types"] = data["assignment_types"]
-    data["_overtime_service_sets"] = overtime_service_sets(db, actor.department_id, data, starts_on, ends_on)
+    data["_overtime_observations"] = overtime_observations(db, actor.department_id, data, starts_on, ends_on)
+    data["_overtime_service_sets"] = overtime_service_sets(data, actor.department_id, starts_on, ends_on)
     data["_overtime_resolved"] = overtime_offer_context(data)
     return data
 
 
-def overtime_service_sets(db, department_id, data, starts_on, ends_on):
-    """Observed shared and service-free contexts plus the department's individual services."""
+def overtime_observations(db, department_id, data, starts_on, ends_on):
+    """Freeze only distinct shared or service-free combinations by local day, never another rota's shifts."""
     zone = data["organisation"]["timezone"]
-    # shortcut: scan at most one year before the request; use a stored distinct-service-set table or SQL aggregation if needed.
-    duties = (select(m.Shift.id, m.ShiftService.service_id)
+    # ponytail: scan one year before the request. Aggregate sets in SQL if this outgrows the read budget.
+    duties = (select(m.Shift.id, m.Shift.start, m.ShiftService.service_id)
             .join(m.Workspace, m.Workspace.id == m.Shift.workspace_id)
             .outerjoin(m.ShiftService, m.ShiftService.shift_id == m.Shift.id)
             .where(m.Workspace.department_id == department_id, m.Shift.cancelled.is_(False),
                    m.Shift.start >= local_midnight(starts_on - timedelta(days=365), zone),
                    m.Shift.start < local_midnight(ends_on, zone))
             .order_by(m.Shift.id, m.ShiftService.service_id))
-    service_sets = {(sid,) for sid in data["services"]}
-    for _, rows in groupby(db.execute(duties.execution_options(yield_per=1000)), lambda row: row[0]):
-        service_sets.add(tuple(sid for _, sid in rows if sid in data["services"]))
-    return sorted(service_sets)
+    observations = set()
+    services = {sid for sid, row in data["services"].items() if row["department_id"] == department_id}
+    for (_, start), rows in groupby(db.execute(duties.execution_options(yield_per=1000)), lambda row: row[:2]):
+        ids = tuple(sid for _, _, sid in rows if sid is not None)
+        if len(ids) != 1 and services.issuperset(ids):
+            observations.add((local_day(start, zone).isoformat(), ids))
+    return [[day, list(ids)] for day, ids in sorted(observations)]
 
 
 def _clock(day, clock, zone):

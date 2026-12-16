@@ -334,3 +334,51 @@ def test_offered_fairness_department_quarter_budget(department_offered_fairness,
 def test_offered_fairness_department_quarter_budget_cpu_budget(department_offered_fairness):
     _, _, elapsed = department_offered_fairness
     assert elapsed < python_budget(3), elapsed
+
+
+def test_distribution_filters_before_qualification_and_shares_identical_duties(monkeypatch):
+    from packages.domain import generation
+    from packages.domain.fairness import offered_duties
+
+    data = snapshot(2)
+    department = data['workspace']['department_id']
+    for pid in data['people']:
+        offer(data, pid, pid)
+    services = [ident(f'service-{n}') for n in range(5)]
+    types = [ident(f'type-{n}') for n in range(4)]
+    data.update(services={sid: {} for sid in services}, categories={},
+                types={tid: {'department_id': department} for tid in types})
+    visits = []
+
+    def qualified(_, pid, shift, *args):
+        visits.append((pid, shift['assignment_type_id'], shift['service_ids']))
+        return True
+
+    monkeypatch.setattr(generation, 'qualified', qualified)
+    rule = {'service_ids': services[-1:], 'assignment_type_ids': types[-1:]}
+    duties = offered_duties(data, date(2026, 10, 5), date(2026, 10, 6), data['people'], rule)
+    assert sorted(visits) == sorted((pid, types[-1], services[-1:]) for pid in data['people'])
+    assert len(duties) == 1
+    assert duties[0]['service_ids'] == services[-1:] and duties[0]['assignment_type_id'] == types[-1]
+    visits.clear()
+    for pid in data['people']:
+        away(data, pid, '2026-10-05T08:00:00', '2026-10-05T12:00:00')
+    assert not offered_duties(data, date(2026, 10, 5), date(2026, 10, 6), data['people'], {})
+    assert not visits
+
+
+def test_offer_observations_are_scoped_dated_and_retained_in_prepared_inputs():
+    from packages.domain.fairness import overtime_service_sets
+    from packages.domain.solver_resume import pack, unpack
+
+    department, other = ident('department'), ident('other')
+    a, b, outside = map(ident, ('a', 'b', 'outside'))
+    data = snapshot(1)
+    data['services'] = {sid: {'department_id': owner} for sid, owner in ((a, department), (b, department), (outside, other))}
+    data['_overtime_observations'] = [('2025-10-05', (a, b)), ('2026-10-05', ()), ('2026-10-05', (a, outside))]
+    restored = unpack(pack(data), None)
+    first = date(2026, 10, 5)
+    assert set(overtime_service_sets(restored, department, first, first + timedelta(days=1))) == {
+        (a,), (b,), (a, b), ()}
+    assert set(overtime_service_sets(restored, department, first + timedelta(days=1), first + timedelta(days=2))) == {
+        (a,), (b,), ()}

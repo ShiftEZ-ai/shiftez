@@ -836,9 +836,9 @@ def _department_data(db, department_id, first, last, include_offers, workspace_i
     data['tags'] = tag_data(db, [department.id], acquired=acquired)
     data['date_sets'] = date_set_data(db, [department.id], acquired=acquired['date_sets'])
     if include_offers:
-        from .overtime_availability import overtime_service_sets
+        from .overtime_availability import overtime_observations
         data['location_types'] = {r['id']: r for r in acquired['location_types']}
-        data['_overtime_service_sets'] = overtime_service_sets(db, department.id, data, first, last)
+        data['_overtime_observations'] = overtime_observations(db, department.id, data, first, last)
         data.update(scheduling_inputs(db, [department.id], include_offer_history=True, acquired=acquired))
         from packages.domain.rule_lines import read_quality_for
         data['policies'] = bound_policies(acquired['policies'], data, read_quality=read_quality_for(data))

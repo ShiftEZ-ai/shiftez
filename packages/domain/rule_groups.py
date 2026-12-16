@@ -582,9 +582,11 @@ def _joined(members, vary, ctx):
     if quota:
         rule['window_alignment'], rule['window_days'] = _alignment(rule, ctx['week_start'], first_definition['exception_allowed'])
     rows = []
+    distinct_limits = kind == 'allocation_overtime' and any(
+        set(p['definition']['rule']['required_policy_ids']) != set(rule['required_policy_ids']) for p in members)
     for member in members:
         for line, span, number in _rows(member, vary, field):
-            if kind == 'allocation_overtime':
+            if distinct_limits:
                 # The parent lists all referenced limits for admission. A line keeps
                 # just its own requirements, even when that list is empty.
                 line.setdefault('settings', {}).setdefault(

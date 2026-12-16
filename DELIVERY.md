@@ -191,13 +191,14 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   If the workflow was disabled inadvertently, Delivery re-enables it through the approved GitHub App. Otherwise, Delivery investigates scheduling.
 - Every check, build, image publish and release job runs on GitHub-hosted runners, never on a machine of ours. A
   guard fails any workflow whose `runs-on` is not a GitHub-hosted label.
-- Checks prepares the trusted plan and web build inputs.
+- Checks prepares the trusted plan and supplies web inputs outside default-branch PRs.
   Suite shards follow measured times. Caches hold dependencies keyed by lock hash.
   Run archive downloads allow one second per 2 MB of the listed size, rounded up and bounded to 60–120 seconds.
   The first-attempt merge-group sample in issue 2684 transferred a 211 MB archive in at most 48 seconds on
   completed shards, with three downloads cut off at the old limit. Archive requests log elapsed time and received bytes.
-  Default-branch PR shards receive the sealed Checks plan through a bounded job output and build web assets from
-  the exact candidate and installed locks. Browser shards pull the digest-pinned prebuilt browser toolchain image
+  Default-branch PR shards receive the sealed Checks plan through a bounded job output.
+  Unit shards that need web assets verify the candidate and archive digest from Fast static checks before
+  extracting its stamped build. Browser shards pull the digest-pinned prebuilt browser toolchain image
   in the background, fail closed if the image is unavailable or its `ci.toolchain.lock` label differs from the
   candidate and protected policy lock, and run browser builds and tests inside that container with no online
   system-package fallback.

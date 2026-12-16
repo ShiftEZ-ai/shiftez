@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import sys
@@ -21,11 +22,89 @@ from sqlalchemy.engine import make_url
 
 SCHEMA=1
 
+class ArchiveError(RuntimeError):
+    """Archive failure with a message safe for operator logs."""
+
+
 def sha256(path:Path)->str:
-    h=hashlib.sha256()
     with path.open('rb') as stream:
-        for chunk in iter(lambda:stream.read(1024*1024),b''):h.update(chunk)
-    return h.hexdigest()
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+def checksum_path(archive: Path) -> Path:
+    return archive.with_name(archive.name + '.sha256')
+
+
+def checksum_line(archive: Path, digest: str) -> bytes:
+    return f'{digest}  {archive.name}\n'.encode()
+
+
+def recorded_checksum(archive: Path) -> str | None:
+    marker = checksum_path(archive)
+    if marker.is_symlink() or not marker.is_file():
+        return None
+    with marker.open('rb') as stream:
+        record = stream.read(len(checksum_line(archive, '0' * 64)) + 1)
+    if re.fullmatch(rb'[0-9a-f]{64}', record[:64]):
+        digest = record[:64].decode('ascii')
+        if record == checksum_line(archive, digest):
+            return digest
+    return None
+
+
+def encryption_key(listing: bytes, fingerprint: str) -> bytes:
+    """Only lowercase e describes the key itself, uppercase E includes its subkeys."""
+    matches = []
+    key = None
+    for line in listing.splitlines():
+        fields = line.split(b':')
+        if fields[0] in (b'pub', b'sub'):
+            key = fields
+        elif fields[0] == b'fpr' and key is not None:
+            if len(fields) > 9 and fields[9] == fingerprint.encode('ascii'):
+                matches.append(key)
+            key = None
+    if (len(matches) != 1 or len(matches[0]) <= 11 or b'e' not in matches[0][11]
+            or matches[0][1] in (b'r', b'e', b'd', b'i') or b'D' in matches[0][11]):
+        raise ArchiveError('Expected one usable encryption key for the configured backup recipient')
+    # Version 4 uses the low 64 bits, version 6 uses the high 64 bits.
+    return (fingerprint[-16:] if len(fingerprint) == 40 else fingerprint[:16]).encode('ascii')
+
+
+def gpg_archive(source, output, home: Path, *, recipient: str | None = None):
+    """Use only the configured keyring. Never log key material or GPG diagnostics."""
+    command = ['gpg', '--no-options', '--homedir', str(home.resolve()), '--batch', '--no-tty',
+               '--no-auto-key-locate', '--no-auto-key-retrieve']
+    env = {key: value for key, value in os.environ.items() if key in ('PATH', 'HOME', 'LANG', 'SYSTEMROOT')}
+
+    def run(*args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE):
+        return subprocess.run([*command, *args], env=env, stdin=stdin, stdout=stdout,
+                              stderr=subprocess.PIPE, check=True, timeout=3600).stdout
+
+    try:
+        if recipient is None:
+            run('--output', '-', '--decrypt', stdin=source, stdout=output)
+            return
+        if not re.fullmatch(r'(?:[0-9A-F]{40}|[0-9A-F]{64})', recipient):
+            raise ArchiveError('Set ROTA_BACKUP_GPG_RECIPIENT to a full uppercase encryption fingerprint')
+        listing = run('--with-colons', '--with-subkey-fingerprint', '--list-keys', recipient)
+        expected = encryption_key(listing, recipient)
+        run('--no-groups', '--no-encrypt-to', '--trust-model', 'always', '--recipient', recipient + '!',
+            '--output', '-', '--encrypt', stdin=source, stdout=output)
+        # A key can request additional decryption recipients. Check the ciphertext before publication.
+        output.seek(0)
+        status = run('--status-fd', '1', '--list-only', '--decrypt', stdin=output)
+        recipients = [line.split()[2:3] for line in status.splitlines() if line.startswith(b'[GNUPG:] ENC_TO ')]
+        if recipients != [[expected]] or expected == b'0' * 16:
+            raise ArchiveError('Encrypted archive must contain only the configured recipient')
+    except FileNotFoundError:
+        raise ArchiveError('GPG is required for encrypted backups and restores') from None
+    except subprocess.TimeoutExpired:
+        raise ArchiveError('GPG timed out processing the archive') from None
+    except subprocess.CalledProcessError:
+        if recipient is None:
+            raise ArchiveError('Cannot decrypt the archive with the configured GPG keyring') from None
+        raise ArchiveError('Cannot encrypt for the configured backup recipient, check the public keyring') from None
+
 
 def reserve(path:Path):
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -124,9 +203,18 @@ def backup(url:str,target:Path):
 def restore(archive:Path,url:str,trusted_source:bool=False):
     if not trusted_source:raise ValueError('Explicit trusted-source approval is required; a checksum alone does not authenticate a backup')
     manifest=json.loads(archive.with_name(archive.name+'.manifest.json').read_text())
-    if manifest.get('manifest_version')!=SCHEMA or sha256(archive)!=manifest.get('sha256'):raise ValueError('Backup manifest version or checksum mismatch')
+    digest=sha256(archive)
+    if manifest.get('manifest_version')!=SCHEMA or digest!=manifest.get('sha256'):raise ValueError('Backup manifest version or checksum mismatch')
+    backend=make_url(url).get_backend_name()
+    if manifest['kind'] != {'sqlite':'sqlite','postgresql':'postgresql-custom'}.get(backend, ''):
+        raise ValueError('Backup kind and target database do not match')
+    return {**restore_verified(archive,url), 'archive_sha256':digest}
+
+
+def restore_verified(archive: Path, url: str):
+    """Restore a checked archive. Encrypted dumps have no separate manifest."""
     parsed=make_url(url)
-    if manifest['kind']=='sqlite' and parsed.get_backend_name()=='sqlite':
+    if parsed.get_backend_name()=='sqlite':
         if not parsed.database or parsed.database==':memory:':raise ValueError('A new durable target file is required')
         target=Path(parsed.database);original=sqlite_copy(archive,target)
         try:
@@ -139,7 +227,7 @@ def restore(archive:Path,url:str,trusted_source:bool=False):
         except BaseException:target.unlink(missing_ok=True);raise
         if result['counts']!=original['counts']:raise RuntimeError('Restored evidence counts differ')
         return {**result,'sessions_revoked':True,'oidc_flows_consumed':True}
-    if manifest['kind']=='postgresql-custom' and parsed.get_backend_name()=='postgresql':
+    if parsed.get_backend_name()=='postgresql':
         with pg_credentials(url) as env:
             # Require a separately created empty database, never drop or overwrite a running installation.
             query="SELECT count(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog','information_schema');"

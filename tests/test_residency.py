@@ -1035,16 +1035,16 @@ def test_external_rotators_use_canonical_rank_eligibility_protection_and_fairnes
     assert member_days(data, pid, date(2026, 10, 4), date(2026, 10, 5)) == []
 
 
-def test_plan_and_notes_batch_reads_at_department_scale(r):
-    check_plan_and_notes_batch_reads_at_department_scale(r)
+def test_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch):
+    check_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch)
 
 
 @pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
-def test_plan_and_notes_batch_reads_at_department_scale_on_postgresql(r):
-    check_plan_and_notes_batch_reads_at_department_scale(r)
+def test_plan_and_notes_batch_reads_at_department_scale_on_postgresql(r, monkeypatch):
+    check_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch)
 
 
-def check_plan_and_notes_batch_reads_at_department_scale(r):
+def check_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch):
     from datetime import date
     from sqlalchemy import event, select, func
     from apps.api import models as m
@@ -1061,7 +1061,9 @@ def check_plan_and_notes_batch_reads_at_department_scale(r):
         db.flush()
         db.add_all([m.TraineeNote(department_id=h.seed["department_id"], person_id=people[0], author_id=author.id, body="Synthetic note") for author in authors])
         before = db.get(m.Organisation, h.seed["organisation_id"]).input_revision
-    h.get("programme_lead", "/api/me")  # Refresh the template-restored session activity mark before counting plan() reads.
+    # Keep the restored session from crossing the activity refresh threshold between measured requests.
+    freeze_clock(monkeypatch)
+    h.get("programme_lead", "/api/me")
     selects = []
     def count_select(connection, cursor, statement, parameters, context, executemany):
         if statement.lstrip().upper().startswith("SELECT"):

@@ -3712,6 +3712,11 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .fx-hit:hover+.fx-point,.fx-hit:focus-visible+.fx-point{r:7;stroke:var(--accent);stroke-width:3}
 /* Trends per person: each line has a colour and a dash pattern; hovering a name brings its line forward. */
 .fx-people-chart{max-height:240px}
+.fx-month,.fx-month-label{font-size:var(--text-sm)}
+.fx-month-label{display:flex;justify-content:space-between;gap:var(--space-2);line-height:20px}
+.fx-comparison{overflow:visible}
+.fx-comparison.fx-focus .fx-series{opacity:1}
+.fx-comparison.fx-focus .fx-series:not(.on) :is(.fx-pline,.fx-pdot){opacity:.38}
 .fx-pline{fill:none;stroke:var(--c);stroke-width:2;stroke-linejoin:round;stroke-linecap:round;stroke-dasharray:var(--dash,none)}
 .fx-pdot{fill:var(--c);stroke:var(--surface);stroke-width:1.5}
 .fx-series{transition:opacity .15s}
@@ -3721,6 +3726,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .fx-key{width:24px;height:8px;flex:none;overflow:visible}
 .view-legend .lg-line{display:inline-flex;flex:none}
 .fx-one{margin:var(--space-1) 0 0}
+[data-section=people] .fx-one .link-button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .fx-row-fields .fx-loc{grid-column:1/-1}
 .fx-loc-row{display:flex;align-items:center;gap:var(--space-2-5);flex-wrap:wrap}.fx-loc-row>.pick{flex:1 1 160px}.fx-loc-row .checkbox{margin:0;display:inline-flex;align-items:center;gap:var(--space-1-5);white-space:nowrap}
 @media (max-width:600px){.view-legend .lg-act{min-height:32px}}

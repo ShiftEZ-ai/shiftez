@@ -5,6 +5,7 @@ import json
 import subprocess
 
 from .test_client_autoschedule_live import GLOBALS
+from .test_client_empty_picker_next_steps import run
 
 DIST = '/api/fairness/distribution?starts_on=2026-10-01&ends_on=2026-11-01&metric=duties'
 GOALS = '/api/fairness/goals?starts_on=2026-10-01&ends_on=2026-11-01'
@@ -67,6 +68,49 @@ def test_fairness_month_year_and_unit_pluralization(client_modules):
         'pair1': '1 session together',
         'wish1': '1 preference point',
     }
+
+
+def test_one_counted_month_compares_people_inline_and_keeps_session_actions(client_modules):
+    got = run(client_modules, r"""
+const {personLines}=await mod('fairness.js');
+const rows=[{person_id:'a',name:'Person A',value:2.5,months:{'2026-10':2.5}},
+            {person_id:'b',name:'Person B',value:5,months:{'2026-10':5}},
+            {person_id:'c',name:'Person C',value:0,months:{}}];
+const opened=[],draw=(people,months)=>personLines(people,months,'h','Hours',p=>opened.push(p.person_id));
+const chart=draw(rows,['2026-09','2026-10','2026-11']),one=draw(rows.slice(0,1),['2026-10']);
+await Promise.resolve();
+const entries=chart.querySelectorAll('button');
+entries[1].dispatchEvent(new Event('focus'));
+entries[1].click();
+one.querySelector('button').click();
+console.log(JSON.stringify({
+  month:chart.querySelector('.fx-month')?.textContent,
+  rows:chart.querySelectorAll('.fx-series').map(g=>[g.querySelector('.truncate')?.textContent,
+    g.querySelector('.fx-val')?.textContent,g.querySelector('line')?.getAttribute('x2')]),
+  highlighted:chart.querySelector('.fx-series.on')?.getAttribute('data-person'),
+  action:entries[1].getAttribute('aria-label'),opened,one:one.textContent,charts:one.querySelectorAll('svg').length,
+}));""")
+    assert got == {
+        'month': 'Oct 2026',
+        'rows': [['Person A', '2.5', '50%'], ['Person B', '5', '100%'], ['Person C', '0', '0%']],
+        'highlighted': 'b', 'action': 'Person B: 5 h in Oct 2026. Show sessions', 'opened': ['b', 'a'],
+        'one': 'Person A · Oct 2026 · 2.5 h', 'charts': 0,
+    }
+
+
+def test_two_counted_months_keep_person_lines_points_and_ticks(client_modules):
+    got = run(client_modules, r"""
+const {personLines}=await mod('fairness.js');
+const chart=personLines([{person_id:'a',name:'Person A',value:3,months:{'2026-12':1,'2027-01':2}}],
+  ['2026-12','2027-01'],'duties','Duties',()=>{});
+const series=chart.querySelector('.fx-series');
+console.log(JSON.stringify({
+  points:series.querySelector('polyline').getAttribute('points').split(' ').length,
+  titles:series.querySelectorAll('title').map(n=>n.textContent),
+  ticks:chart.querySelectorAll('.fx-tick').slice(-2).map(n=>n.textContent),
+}));""")
+    assert got == {'points': 2, 'titles': ['Person A, Dec 2026: 1 duty', 'Person A, Jan 2027: 2 duties'],
+                   'ticks': ['Dec', 'Jan 27']}
 
 
 def test_balance_goal_labels_distinguish_scope_measure_period_without_ordinals(client_modules):

@@ -131,17 +131,43 @@ def test_reviewed_suites_cannot_move_to_later_tiers(suite):
                 verify_layer_parity([node], plan, enabled_layers=[layer, REQUIRED_PROOF])
 
 
-@pytest.mark.parametrize("word", ["aggregate", "delegated", "accessible_name", "accessibility", "a11y"])
+@pytest.mark.parametrize("node", [
+    "tests/test_identity_person_link.py::test_a_person_of_another_organisation_is_refused",
+    "tests/test_bulk_reference_batch.py::test_people_creation_undo_refuses_another_organisation",
+    "tests/test_publication_check_currency.py::test_another_organisations_stored_quotas_do_not_reach_a_publication",
+    "tests/test_email_delivery.py::test_legacy_smtp_event_cannot_borrow_another_organisers_connected_microsoft_mailbox",
+    "tests/test_generation_population.py::test_apply_rejects_untrusted_scoped_proposal_before_any_assignment_writes",
+    "tests/test_score_check.py::test_untrusted_extraction_never_applies_foreign_ids_or_invented_references",
+    "tests/test_score_check_ai.py::test_untrusted_extraction_references_are_rejected_before_persistence",
+    "tests/test_scoring_c2_seed_version.py::test_seeders_do_not_trust_an_enabled_maintenance_identity",
+    "tests/test_browser_operator_governance_actions.py::"
+    "test_exact_step_delegated_review_then_ui_revoke_blocks_publication_without_changing_snapshot",
+    "tests/test_browser_session_shell.py::test_sign_out_navigates_to_provider_logout_after_revoking_app_session",
+])
+def test_boundary_and_session_cases_require_pr_proof(node):
+    assert is_protected(node)
+    for layer in (INTEGRATION, BROWSER, HEAVY):
+        with pytest.raises(ValueError, match="protected"):
+            verify_layer_parity([node], {node: layer}, enabled_layers=[layer])
+
+
+@pytest.mark.parametrize("word", [
+    "aggregate", "delegated", "accessible_name", "accessibility", "a11y", "authoring", "authored", "maintenance",
+])
 def test_unrelated_words_do_not_force_required_proof(word):
     node = f"tests/test_{word}.py::test_{word}[access_gate]"
-    assert not is_protected(node)
-    report = build_shadow_plan([node], markers={node: ["integration"]}, enabled_layers=[INTEGRATION])
-    assert report["assignments"] == {node: INTEGRATION}
+    # Delegated review is protected in its own right, independently of "gate".
+    expected = REQUIRED_PROOF if word == "delegated" else INTEGRATION
+    assert is_protected(node) == (expected == REQUIRED_PROOF)
+    report = build_shadow_plan([node], markers={node: ["integration"]}, enabled_layers=[expected])
+    assert report["assignments"] == {node: expected}
 
 
 @pytest.mark.parametrize("name", [
     "test_access", "test_gate", "test_gates_open", "TestGate::test_x",
     "test_forbid_inaccessible_people", "test_author_is_excluded", "test_signing_in",
+    "test_delegation", "test_revoke", "test_revoked", "test_revokes", "test_revoking", "test_revocation",
+    "test_signout", "test_sign_out", "test_logout", "test_trusts", "test_another_organization",
 ])
 def test_whole_protected_words_still_match(name):
     assert is_protected(FILE + "::" + name)

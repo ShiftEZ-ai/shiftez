@@ -76,12 +76,16 @@ def keep_developer(db, identity_ids, department_id=None):
 
 
 def keep_installation_admin(db, actor, *, binding_id=None, identity_ids=()):
-    """Keep both organisation and installation cover under the command writer lock."""
+    """Keep cover in every affected organisation and the installation under the command writer lock."""
     if db.info.get("bulk"):
         db.flush()
     if any(has_installation_admin(db, identity_id) for identity_id in identity_ids):
         require_role_change(db, actor, s.INSTALLATION_ADMIN_ROLE)
-    for organisation_id in (actor.organisation_id, None):
+    # A sign-in may hold grants in several organisations; removing it must not strip another one's last holder.
+    others = set(db.scalars(select(m.Department.organisation_id).join(
+        m.RoleBinding, m.RoleBinding.department_id == m.Department.id).where(
+        m.RoleBinding.identity_id.in_(identity_ids), m.RoleBinding.role == s.INSTALLATION_ADMIN_ROLE))) if identity_ids else set()
+    for organisation_id in (actor.organisation_id, *sorted(others - {actor.organisation_id}), None):
         scope = {'organisation_id': organisation_id, 'permanent': True}
         require(has_installation_admin(db, excluding_binding_id=binding_id, excluding_identities=identity_ids, **scope)
                 or not has_installation_admin(db, **scope), "LAST_INSTALLATION_ADMIN",
@@ -124,7 +128,9 @@ def sign_in_identities(actor, settings):
 
 
 def can_edit_organisation_settings(db, actor):
-    return actor.permits('admin') and has_installation_admin(db, actor.identity_id, organisation_id=actor.organisation_id)
+    # Connected agents never hold the installation role (auth.agent_roles), whatever their sign-in holds.
+    return (actor.agent_grant_id is None and actor.permits('admin')
+            and has_installation_admin(db, actor.identity_id, organisation_id=actor.organisation_id))
 
 
 def display_settings(db, actor, command):

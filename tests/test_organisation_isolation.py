@@ -163,6 +163,28 @@ def test_another_organisations_grant_cannot_replace_the_last_scoped_holder(tenan
     assert h.get('admin', '/api/me')['can_edit_organisation_settings'] is True
 
 
+def test_anonymising_a_leaver_keeps_another_organisations_last_holder(tenants):
+    h, owner, other, _ = tenants
+    person_id = h.seed['people'][0]  # linked to the synthetic staff sign-in
+    staff = h.seed['identities']['staff']
+    grant = {'role': INSTALLATION_ADMIN_ROLE, 'starts_on': EFFECTIVE['starts_on'].isoformat(),
+             'reason': 'Synthetic installation grant'}
+    for identity_id in (staff, h.seed['identities']['admin']):
+        h.command('operator', 'role.grant', {**grant, 'identity_id': identity_id})
+    with transaction(owner, write=True) as db:
+        # The same synthetic sign-in is the second organisation's only holder.
+        db.add(m.RoleBinding(identity_id=staff, department_id=other['department_id'],
+                             role=INSTALLATION_ADMIN_ROLE, starts_on=EFFECTIVE['starts_on']))
+    person = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == person_id)
+    person = h.configure('people', {'display_name': person['display_name'], 'active': False},
+                         person_id, person['revision'])['record']
+    refused = h.command('admin', 'person.anonymise', {'reason': 'Remove synthetic leaver details'},
+                        person_id, person['revision'], status=409)
+    assert refused['error']['code'] == 'LAST_INSTALLATION_ADMIN'
+    with transaction(owner) as db:
+        assert not db.get(m.Identity, staff).disabled
+
+
 def test_home_expiring_credentials_is_bounded_and_department_scoped(tenants, monkeypatch):
     h, owner, other, sibling = tenants
     now = freeze_clock(monkeypatch)

@@ -6,7 +6,7 @@ import {cssToken} from './theme.js';
 import {working} from './loading.js';
 import {el,icon,button,iconButton,showDialog,formInto,area,check,note,notify,empty,sectionHead,statusBadge,badge,plural,
   formatDate,formatTime,select,field,holders,setProblemReporter,phoneQuery,reportError,type Child,type IconName,emptyLine} from './dom.js';
-import {request,get,command,newest} from './api.js';
+import {ApiError,readOutcome,request,get,command,newest} from './api.js';
 import {dataTable,renderMorePager,openTableState,tableState,openFiltered,tableSearch,tableSearchOptions,type Column} from './table_view.js';
 import {searchParam,type SearchOptions} from './search.js';
 import {dockPanel,rowMark,closeDock,type PanelPosition} from './side_panel.js';
@@ -20,7 +20,7 @@ import {parseRoute} from './routes.js';
 import {personName,personRef} from './person_label.js';
 import type {Me} from './types.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
-import {readFailed} from './dom.js';  // a failed read (DL-045)
+import {alive,readFailed,unavailableNote} from './dom.js';  // a failed read (DL-045)
 
 type Kind=typeof FEEDBACK_KINDS[number];type Status=typeof FEEDBACK_STATUSES[number];
 /** The shell's side of feedback: who is signed in and how to move around (set once by app.ts). */
@@ -362,7 +362,29 @@ export async function feedbackPage(target:HTMLElement,o:{mine:boolean;query:URLS
   target.append(o.mine?sectionHead('My feedback','',button('Send feedback',()=>openFeedback(),'primary',phoneQuery.matches?{}:{'data-tip':SHORTCUT})):'',
     el('section',{class:'panel fb-panel'},table.root,more));
   const open=o.query.get('open');
-  if(open){const r=rows.find(x=>x.id===open)||await get<FeedbackRow>('/api/feedback/'+encodeURIComponent(open)).catch(()=>null);if(r)openRow(r);}
+  if(open){
+    const row=rows.find(x=>x.id===open);
+    if(row){openRow(row);return;}
+    const notice=el('div',{role:'status',hidden:true});
+    table.root.before(notice);
+    await reportRead(notice,'this report',()=>get<FeedbackRow>('/api/feedback/'+encodeURIComponent(open)),openRow,true);
+  }
+}
+
+/** Each link retries in place, keeping the address, list and any edits in the report panel. */
+async function reportRead<T extends FeedbackRow|FeedbackList>(host:HTMLElement,name:string,read:()=>Promise<T>,show:(value:T)=>void,direct=false){
+  const result=await readOutcome(read,r=>'rows' in r&&!r.rows.length);
+  if(!alive(host))return;
+  host.replaceChildren();
+  if(result.status!=='unavailable'){
+    if(direct||result.status==='empty')host.remove();
+    if(result.status==='loaded')show(result.data);
+    return;
+  }
+  host.hidden=false;
+  const error=result.error;
+  if(direct&&error instanceof ApiError&&error.status===404){host.append(note('Report not found. Check the link.'));return;}
+  host.append(unavailableNote(name,error,{what:name,retry:()=>void reportRead(host,name,read,show,direct).catch(reportError)}));
 }
 
 /** A report's side panel: what was sent, the screenshot with its marked spot, where it happened, and (Developers) triage. */
@@ -380,8 +402,17 @@ function reportPanel(r:FeedbackRow,o:{triage:boolean;github:boolean;mine:boolean
       const reply=r.triage_note||r.resolved_in?factList([...(r.resolved_in?[['Fixed in',r.resolved_in] as [string,Child]]:[]),...(r.triage_note?[['Note',el('span',{class:'fb-message'},r.triage_note)] as [string,Child]]:[])]):null;
       // The original and the reports linked to this one are read from the server (they may be on no loaded page).
       const links=el('div',{class:'fb-links'}),triage=o.triage?triageForm(r,o,d):el('div',{});
-      if(r.duplicate_of)void get<FeedbackRow>('/api/feedback/'+encodeURIComponent(r.duplicate_of)).then(x=>links.prepend(el('p',{},'Same as ',link(x,o))),()=>links.prepend(el('p',{class:'muted'},'Same as an earlier report')));
-      if(!o.mine)void get<FeedbackList>(`/api/feedback?duplicate_of=${encodeURIComponent(r.id)}&page_size=100`).then(l=>{if(l.rows.length)links.append(el('h3',{class:'fb-sub'},`Linked reports (${l.total})`),el('ul',{class:'fb-list'},...l.rows.map(x=>el('li',{},link(x,o)))));},()=>{});
+      if(r.duplicate_of){
+        const original=el('div',{}),id=r.duplicate_of;links.append(original);
+        void reportRead(original,'the original report',()=>get<FeedbackRow>('/api/feedback/'+encodeURIComponent(id)),
+          x=>original.append(el('p',{},'Same as ',link(x,o)))).catch(reportError);
+      }
+      if(!o.mine){
+        const linked=el('div',{});links.append(linked);
+        void reportRead(linked,'linked reports',()=>get<FeedbackList>(`/api/feedback?duplicate_of=${encodeURIComponent(r.id)}&page_size=100`),
+          l=>linked.append(el('h3',{class:'fb-sub'},`Linked reports (${l.total})`),
+            el('ul',{class:'fb-list'},...l.rows.map(x=>el('li',{},link(x,o)))))).catch(reportError);
+      }
       d.body.replaceChildren(said,actions,shot,...(reply?[el('h3',{class:'fb-sub'},o.triage?'Reply to the reporter':'From the team'),reply]:[]),links,triage,
         el('h3',{class:'fb-sub'},'Details'),factList([...(o.mine?[]:[['Reporter',feedbackReporterNode(r,true)] as [string,Child]]),['Sent',`${formatDate(r.created_at,zone)} ${formatTime(r.created_at,zone)}`],...contextFacts(r,zone)]));
     }});

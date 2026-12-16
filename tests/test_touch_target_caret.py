@@ -47,7 +47,7 @@ def test_selection_head_uses_check_target_label_beside_caret_button():
 
 
 def test_phone_select_all_caret_has_44px_non_overlapping_target_and_compact_desktop():
-    """Desktop stays 24 px inside a 56 px column; phone raises .dt-check-menu to 44x44 px inside an 88 px column."""
+    """Desktop keeps its 56 px column. Phone gives both 44 px targets a gap within the sticky column."""
     raw_css = CSS.read_text(encoding='utf-8')
     css = _strip_comments(raw_css)
 
@@ -67,7 +67,7 @@ def test_phone_select_all_caret_has_44px_non_overlapping_target_and_compact_desk
     # Focus ring draws inside the header box so .table-scroll never clips it.
     assert re.search(r':is\([^)]*\bth \.dt-check-menu\b[^)]*\):focus-visible\{outline-offset:-2px\}', css)
 
-    # Phone touch-targets block raises .dt-check-menu to 44x44 px and widens only select-all tables to 2 * 44 px.
+    # The sticky offset includes the gap between select-all and its menu.
     phone = _strip_comments(_phone_touch_block(raw_css))
     shared_rule = re.search(r':root :is\((.+?)\):not\(\.app-footer \*\)\{([^}]+)\}', phone, flags=re.S)
     assert shared_rule, 'missing shared phone target-size rule'
@@ -77,6 +77,7 @@ def test_phone_select_all_caret_has_44px_non_overlapping_target_and_compact_desk
     assert 'min-height:var(--target)' in shared_rule.group(2)
 
     assert ':root .dt-check-hit{display:inline-grid;width:var(--target);height:var(--target);place-items:center;vertical-align:middle;cursor:pointer}' in phone
-    assert ':root .dt-table:has(.dt-check-head){--dt-check-w:calc(var(--target) * 2)}' in phone
+    assert ':root .dt-check-head{gap:var(--space-3)}' in phone
+    assert ':root .dt-table:has(.dt-check-head){--dt-check-w:calc(var(--target) * 2 + var(--space-3))}' in phone
     assert ':root .dt-table:has(.dt-check-hit):not(:has(.dt-check-head)){--dt-check-w:var(--target)}' in phone
     assert ':root .dt-table .dt-check:has(.dt-check-hit){padding:0;text-align:left}' in phone

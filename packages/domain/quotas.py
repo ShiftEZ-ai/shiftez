@@ -634,8 +634,9 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
                 return 'incomplete_quota_context'
         except (KeyError, ValueError, TypeError, AttributeError):
             return 'incomplete_quota_context'
-        # (a) Zero in-slice present days or zero planned selected weekdays (leave and clipping combined once in present).
-        if not present or (horizon is not None and horizon[0] == 0):
+        # Only a partial plan needs a witness from the schedule. A complete plan can
+        # have no matches while still owing the configured minimum or target.
+        if horizon is None or not present or horizon[0] == 0:
             return None
         start, stop = evidence_window
         bounds = (local_midnight(start, zone.key), local_midnight(stop, zone.key))
@@ -789,7 +790,7 @@ def planned_quota_days(data, first, last, cache, working=None):
     key = ('quota_planned_days', first, last, days)
     if key not in cache:
         w = data['workspace']
-        intervals = [(w['starts_on'], w['ends_on']), *data['quota_context'].get('planned_publication_intervals', ())]
+        intervals = [(w['starts_on'], w['ends_on']), *data.get('quota_context', {}).get('planned_publication_intervals', ())]
         planned, cursor = 0, first
         for start, end in sorted((date.fromisoformat(start), date.fromisoformat(end)) for start, end in intervals):
             start = max(cursor, start)
@@ -835,12 +836,12 @@ def window_proration(data, policy, pid, amount, cache, budget):
         planned = planned_quota_days(data, lo, hi, cache, working)
         nominal = (hi - lo).days if working is None else len(working)
         horizon = (planned, nominal) if planned < nominal else None
-        evidence_window = (date.fromisoformat(start), date.fromisoformat(stop)) if horizon else None
+        evidence_window = date.fromisoformat(start), date.fromisoformat(stop)
         unresolved_info = {}
         days, full_days = countable_session_days(data, policy, pid, present, lo, hi, cache, budget,
                                                  working=working, eligible=eligible, evidence_window=evidence_window,
                                                  horizon=horizon, unresolved_info=unresolved_info)
-        if days is None or (horizon and not full_days and evidence_window is None):
+        if days is None:
             reason = unresolved_info.get('reason') or ('no_eligible_days_in_slice' if eligible else 'no_matching_sessions_in_slice')
             base = ('No eligible duty days are loaded in the planned part of this workload window' if eligible
                     else 'No matching sessions are planned in the loaded part of this workload window')
@@ -852,10 +853,15 @@ def window_proration(data, policy, pid, amount, cache, budget):
                          'planned_days': planned, 'window_days': nominal, 'present_days': len(present),
                          'eligible_days': unresolved_info.get('eligible_days', full_days)},
             )
-        return prorated_window(amount, days, full_days, first, last, calendar_id, basis, horizon=horizon, weekdays=weekdays)
+        # Presence already includes calendar selection, scope and absence. For a
+        # partial plan, resolve_zero has also required evidence for zero credit.
+        zero_confirmed = not present or (horizon is not None and days == 0)
+        return prorated_window(amount, days, full_days, first, last, calendar_id, basis, horizon=horizon,
+                               weekdays=weekdays, zero_confirmed=zero_confirmed)
     days = (rotation_working_days(data, pid, present, lo, hi, working, cache) if basis == 'rotation_weekdays'
             else len(working.intersection(present)))
-    return prorated_window(amount, days, len(working), first, last, calendar_id, basis, weekdays=weekdays)
+    return prorated_window(amount, days, len(working), first, last, calendar_id, basis, weekdays=weekdays,
+                           zero_confirmed=not working)
 
 
 def department_working_dates(data, lo, hi, cache, *, allow_empty=False):
@@ -876,16 +882,12 @@ def department_working_dates(data, lo, hi, cache, *, allow_empty=False):
     return working, calendar_id
 
 
-def prorated_window(amount, days, full_days, first, last, calendar_id, basis, *, horizon=None, weekdays=None):
-    if weekdays is None and basis != 'eligible_duty_days' and not horizon and days >= full_days:
-        return amount, None
+def prorated_window(amount, days, full_days, first, last, calendar_id, basis, *, zero_confirmed, horizon=None, weekdays=None):
     prorated = amount
-    # A zero denominator resolves to 0 when selected proration weekdays are absent in a confirmed calendar
-    # or when a partial session-based window confirmed zero credit through evidence.
-    if weekdays is not None and not full_days:
+    if zero_confirmed:
         prorated = 0
-    elif horizon and basis in {'eligible_duty_days', 'countable_session_days'} and not full_days:
-        prorated = 0
+    elif weekdays is None and basis != 'eligible_duty_days' and not horizon and days >= full_days:
+        return amount, None
     elif full_days and (horizon or days < full_days):
         share = Fraction(min(days, full_days), full_days)
         if horizon:

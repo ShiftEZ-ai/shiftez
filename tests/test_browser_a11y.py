@@ -579,6 +579,9 @@ def test_phone_collection_row_target_and_separate_select_all_menu(browser, live_
         assert check_box and min(check_box['width'], check_box['height']) >= 24, check_box
         assert menu_box and min(menu_box['width'], menu_box['height']) >= 44, menu_box
         assert check_hit['x'] + check_hit['width'] <= menu_box['x'], (check_hit, menu_box)
+        cell = head.locator('..').bounding_box()
+        assert menu_box['x'] + menu_box['width'] <= cell['x'] + cell['width'] <= PHONE['width'], (menu_box, cell)
+        assert page.evaluate('document.documentElement.scrollWidth') <= PHONE['width']
         page.touchscreen.tap(check_hit['x'] + check_hit['width'] - 1, check_hit['y'] + check_hit['height'] / 2)
         expect(checkbox).to_be_checked()
         expect(row).to_be_checked()

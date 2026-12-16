@@ -1902,7 +1902,7 @@ export function notify(message: string, tone = 'success', action?: {label:string
   // A next step beside the Undo (e.g. "Assign A in the fill panel" after saving without A): it closes the message.
   if(next){const b=button(next.label,()=>{done();return next.run();},'toast-action');b.classList.remove('button');item.append(b);}
   item.append(iconButton('Dismiss message','close',()=>done(),{class:'bare toast-close'}));
-  // When an Undo/Redo completes (supersedesUndo), dismiss older Undo/Redo toasts so only the current message offers an
+  // When draft history advances (supersedesUndo), dismiss older Undo/Redo toasts so only the current message offers an
   // action. When a new undoable save lands, dismiss any stale Redo toast without stripping Undo from earlier
   // independent committed changes (D42).
   if (isUndoRedoAction(action?.label) || options?.supersedesUndo) {
@@ -1935,7 +1935,7 @@ export function notifyUndone(done:Undone,message:string|[before:string,name:stri
     notify('Staffing changes from Undo are waiting for independent approval.','info',undefined,undefined,undefined,{supersedesUndo:true});return;}
   const w=redoable(done);
   notify(typeof message==='string'?message:message[0]+isolate(message[1])+message[2],
-    'success',w?{label:'Redo',run:()=>redoDraft(w).catch(e=>reportError(e))}:undefined,undefined,undefined,{supersedesUndo:true});}
+    'success',w?{label:'Redo',run:()=>redoDraft(w).catch(e=>reportError(e))}:undefined,undefined,undefined,{supersedesUndo:Boolean(w)});}
 /** Toasts live in the top-most open modal dialog (a modal makes the rest of the page inert, so an Undo behind it could
  *  not be pressed, e.g. a change made from the People side panel), else in the page. Dialogs open in document order. */
 function trayHost():HTMLElement{const open=[...document.querySelectorAll('dialog')].filter(d=>d.open&&d.matches(':modal'));return open[open.length-1]||document.body;}
@@ -3251,6 +3251,7 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
           if(action)said.append(' ',action);
           error.replaceChildren(said); error.scrollIntoView({block:'nearest'});
           if(action&&hadFocus)action.focus({preventScroll:true});}} /* an empty message: the form already shows why */ finally {await done();
+        if(form.dataset.submitReason)disabledWhy(submit,form.dataset.submitReason);
         if(hadFocus&&submit.isConnected&&(!document.activeElement||document.activeElement===document.body))submit.focus({preventScroll:true});}
     });body.append(form);
 }

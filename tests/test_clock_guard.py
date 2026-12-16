@@ -5,6 +5,9 @@ third-party library that checks against the machine clock) says so with "real cl
 """
 import ast
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+import gc
+from multiprocessing import get_context
 import re
 from pathlib import Path
 from unicodedata import normalize
@@ -23,10 +26,10 @@ MODEL_CLOCK_EXCEPTIONS = {
 }
 
 
-def model_now_patches(source):
+def model_now_patches(source, tree=None):
     found = []
-    tree = ast.parse(source)
-    # Parse every file for syntax errors. Python normalizes identifiers before matching them.
+    if tree is None:
+        tree = ast.parse(source)
     if 'setattr' not in normalize('NFKC', source):
         return found
     functions = []
@@ -66,13 +69,36 @@ def test_partial_clock_guard_recognises_direct_and_string_patches(source, forbid
     assert bool(model_now_patches(source)) is forbidden
 
 
-def test_api_tests_freeze_the_shared_clock_instead_of_replacing_models_now():
-    found = Counter()
-    for path in (ROOT / 'tests').rglob('*.py'):
-        if path == ROOT / 'tests' / 'clock_support.py':
-            continue
-        found.update((path.relative_to(ROOT / 'tests').as_posix(), function)
-                     for function, _ in model_now_patches(path.read_text(encoding='utf-8')))
+def scan_clock_file(path):
+    source = path.read_text(encoding='utf-8')
+    # Parse even non-candidates for syntax errors. Python normalizes identifiers.
+    tree = ast.parse(source)
+    patches = [] if path == ROOT / 'tests' / 'clock_support.py' else model_now_patches(source, tree)
+    return path, patches, millisecond_clock_instants(source, tree)
+
+
+def clock_results(scans):
+    patches = Counter()
+    instants = {}
+    for path, matches, lines in scans:
+        patches.update((path.relative_to(ROOT / 'tests').as_posix(), function) for function, _ in matches)
+        if lines:
+            instants[path] = lines
+    return patches, [f"{path.relative_to(ROOT).as_posix()}:{number}"
+                     for path in sorted(instants) for number in instants[path]]
+
+
+@pytest.fixture(scope='module')
+def clock_findings():
+    # Only the short-lived workers disable cyclic collection. Each file's
+    # parent-free tree is released by reference counting before the next file.
+    paths = (ROOT / 'tests').rglob('*.py')
+    with ProcessPoolExecutor(max_workers=2, mp_context=get_context('spawn'), initializer=gc.disable) as pool:
+        return clock_results(pool.map(scan_clock_file, paths, chunksize=16))
+
+
+def test_api_tests_freeze_the_shared_clock_instead_of_replacing_models_now(clock_findings):
+    found, _ = clock_findings
     assert dict(found) == MODEL_CLOCK_EXCEPTIONS, (
         'Use tests.clock_support.freeze_clock for new patches; remove allowances when a legacy patch is removed. '
         f'Unexpected patches: {dict(found - Counter(MODEL_CLOCK_EXCEPTIONS))}; '
@@ -84,11 +110,16 @@ def test_model_clock_allowlist_is_a_shrinking_ratchet(tmp_path, monkeypatch, cha
     folder = tmp_path / 'tests'
     folder.mkdir()
     path = folder / 'clock_cases.py'
+
+    def check_patches():
+        scans = map(scan_clock_file, folder.rglob('*.py'))
+        test_api_tests_freeze_the_shared_clock_instead_of_replacing_models_now(clock_results(scans))
+
     original = 'def test_legacy():\n    monkeypatch.setattr(m, "now", clock)\n'
     path.write_text(original, encoding='utf-8')
     monkeypatch.setitem(globals(), 'ROOT', tmp_path)
     monkeypatch.setitem(globals(), 'MODEL_CLOCK_EXCEPTIONS', {('clock_cases.py', 'test_legacy'): 1})
-    test_api_tests_freeze_the_shared_clock_instead_of_replacing_models_now()
+    check_patches()
     if change == 'new_test':
         path.write_text(original + original.replace('test_legacy', 'test_new'), encoding='utf-8')
     elif change == 'new_helper':
@@ -100,7 +131,7 @@ def test_model_clock_allowlist_is_a_shrinking_ratchet(tmp_path, monkeypatch, cha
     else:
         monkeypatch.setitem(globals(), 'MODEL_CLOCK_EXCEPTIONS', {})
     with pytest.raises(AssertionError, match='Use tests.clock_support.freeze_clock'):
-        test_api_tests_freeze_the_shared_clock_instead_of_replacing_models_now()
+        check_patches()
 
 
 def test_everything_reads_the_one_clock():
@@ -124,10 +155,11 @@ def test_everything_reads_the_one_clock():
 PAGE_CLOCK_INSTANTS = {'pause_at', 'set_system_time', 'set_fixed_time', 'install'}
 
 
-def millisecond_clock_instants(source):
+def millisecond_clock_instants(source, tree=None):
     """Lines that pass a number built from the page's Date.now() to a Playwright clock call that takes an instant."""
     found = []
-    tree = ast.parse(source)
+    if tree is None:
+        tree = ast.parse(source)
     identifiers = normalize('NFKC', source)
     if not any(method in identifiers for method in PAGE_CLOCK_INSTANTS):
         return found
@@ -172,9 +204,8 @@ def test_page_clock_guard_recognises_millisecond_instants(source, forbidden):
     assert bool(millisecond_clock_instants(source)) is forbidden
 
 
-def test_page_clock_instants_are_dates_not_page_milliseconds():
-    found = [f"{path.relative_to(ROOT).as_posix()}:{number}" for path in sorted((ROOT / 'tests').rglob('*.py'))
-             for number in millisecond_clock_instants(path.read_text(encoding='utf-8'))]
+def test_page_clock_instants_are_dates_not_page_milliseconds(clock_findings):
+    _, found = clock_findings
     assert not found, ('Playwright reads a number as seconds, so Date.now() milliseconds move the page clock tens of thousands of '
                        "years ahead. Pass a date instead, e.g. page.evaluate('new Date(Date.now() + 1000).toISOString()'):\n"
                        + '\n'.join(found))

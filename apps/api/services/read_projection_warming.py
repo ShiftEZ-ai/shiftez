@@ -10,6 +10,7 @@ from apps.api.settings import Settings
 from apps.api.snapshots import _baseline_hint, current_toolchain_digest
 from apps.api.workspace_baselines import latest_baseline_id
 from packages.domain.input_manifest import digest
+from packages.domain.time import LocalTimeChoiceMismatch, LocalTimeUnresolved
 from .events import projection_expiry
 from .read_projections import cached, fingerprint_stamp, source_identity, CANONICAL_AUDIENCE
 
@@ -143,11 +144,13 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
                 origin = origin.tb_next
             location = {'module': origin.tb_frame.f_globals.get('__name__'),
                         'function': origin.tb_frame.f_code.co_name, 'line': origin.tb_lineno}
-            identity = digest([stage, type(exc).__name__, location])
+            # Keep the warm receipt and retry identity stable across richer clock editor diagnostics.
+            error_code = 'ValueError' if isinstance(exc, (LocalTimeUnresolved, LocalTimeChoiceMismatch)) else type(exc).__name__
+            identity = digest([stage, error_code, location])
             retry_seconds = min(settings.worker_projection_retry_max_seconds,
                 max(settings.worker_projection_retry_seconds, previous_failure.get('retry_seconds', 0) * 2))
             report_failure = identity != previous_failure.get('identity')
-            revisions['failure'] = {'identity': identity, 'error_code': type(exc).__name__,
+            revisions['failure'] = {'identity': identity, 'error_code': error_code,
                 'projection_kind': stage, 'error_location': location, 'retry_seconds': retry_seconds,
                 'retry_at': m.now().timestamp() + retry_seconds}
         if db.info.get('read_projection_store_skipped'):

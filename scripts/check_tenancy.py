@@ -2,9 +2,14 @@
 import ast
 from pathlib import Path
 import re
+import sys
 from typing import get_args
 
 from sqlalchemy import JSON, LargeBinary
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from apps.api.models import Base
 from packages.contracts import tenancy as t

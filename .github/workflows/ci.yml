@@ -596,7 +596,7 @@ jobs:
           candidate/packages/contracts/public-schemas.json
         if-no-files-found: error
     - name: Check tenancy ownership
-      run: python -m scripts.check_tenancy
+      run: python scripts/check_tenancy.py
     - name: Require exactly one migration head
       run: |
         python - <<'PY'

@@ -37,13 +37,6 @@ def test_result_stale_classifies_obsolete_version_without_current_fingerprint():
     ({'generation_engine': 'cp_sat', 'compiler_version': COMPILER_VERSION},
      {'algorithm_version': COMPILER_VERSION}, True),
     ({'generation_engine': 'cp_sat', 'compiler_version': 'obsolete'}, {}, False),
-    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-56'}, {}, False),
-    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-57'}, {}, False),
-    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-58'}, {}, False),
-    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-59'}, {}, False),
-    ({}, {'algorithm_version': 'bounded-greedy-46'}, False),
-    ({}, {'algorithm_version': 'bounded-greedy-47'}, False),
-    ({}, {'algorithm_version': 'bounded-greedy-48'}, False),
     ({'generation_engine': 'cp_sat', 'compiler_version': COMPILER_VERSION},
      {'algorithm_version': 'obsolete'}, False),
     ({'planning_group_id': 'group-without-retained-population'}, {}, False),
@@ -51,6 +44,13 @@ def test_result_stale_classifies_obsolete_version_without_current_fingerprint():
      {'generation_scope': 'selected', 'generation_scope_source': 'current'}, True),
     ({'generation_scope': 'selected', 'generation_scope_source': 'obsolete'},
      {'generation_scope': 'selected', 'generation_scope_source': 'obsolete'}, False),
+    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-56'}, {}, False),
+    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-57'}, {}, False),
+    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-58'}, {}, False),
+    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-59'}, {}, False),
+    ({}, {'algorithm_version': 'bounded-greedy-46'}, False),
+    ({}, {'algorithm_version': 'bounded-greedy-47'}, False),
+    ({}, {'algorithm_version': 'bounded-greedy-48'}, False),
 ])
 def test_history_recheckability_uses_retained_scheduler_evidence(snapshot, result, recheckable):
     from apps.api.services.jobs import application_recheckable

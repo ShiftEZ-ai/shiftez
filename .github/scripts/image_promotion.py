@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import subprocess
+from urllib.parse import quote
 
 IMAGE_WORKFLOW = ".github/workflows/image.yml"
 CI_WORKFLOW = ".github/workflows/ci.yml"
@@ -83,13 +84,14 @@ def positive_id(value):
     return type(value) is int and value > 0
 
 
-def require_successful_attempt(api, repository, commit, ref, run_id, attempt):
+def require_build_run(api, repository, commit, ref, run_id, attempt, *, publishing=False):
     if not positive_id(run_id) or not positive_id(attempt):
         raise SystemExit("Invalid image workflow run or attempt")
     result = api(f"actions/runs/{run_id}/attempts/{attempt}")
     identity = (result["id"], result["run_attempt"], result["head_sha"], result["head_branch"],
                 result["head_repository"]["full_name"], result["event"], result["status"], result["conclusion"])
-    expected = (run_id, attempt, commit, ref.split("/", 2)[2], repository, "push", "completed", "success")
+    status = ("in_progress", None) if publishing else ("completed", "success")
+    expected = (run_id, attempt, commit, ref.split("/", 2)[2], repository, "push", *status)
     if (identity != expected or result["path"] not in (IMAGE_WORKFLOW, f"{IMAGE_WORKFLOW}@{ref}")):
         raise SystemExit(f"Image workflow run {run_id} attempt {attempt} is not a successful push for {ref} at {commit}")
 
@@ -113,7 +115,7 @@ def successful_steps(job, required):
 
 
 def require_successful_handoff(api, repository, commit, ref, run_id, attempt):
-    require_successful_attempt(api, repository, commit, ref, run_id, attempt)
+    require_build_run(api, repository, commit, ref, run_id, attempt)
     job = image_job(api, commit, run_id, attempt, "Publish staging handoff")
     if not successful_steps(job, {HANDOFF_STEP}) or not positive_id(job["id"]):
         raise SystemExit(f"Image workflow run {run_id} attempt {attempt} did not successfully publish the handoff")
@@ -180,8 +182,10 @@ def require_publication(api, repository, tag, tag_object_sha, commit, workflow_r
         raise SystemExit("The authenticated publication receipt does not match the handoff")
 
 
-def main_build(api, repository, server, image, digest, signer, ref, commit, expected=None):
+def verified_build(api, repository, server, image, digest, signer, ref, commit, expected=None, *, publishing=False):
     """Use the issuer and predicate to bind the manifest to a successful scanned build."""
+    if publishing and (expected is None or not ref.startswith("refs/tags/")):
+        raise SystemExit("Only the current candidate build can be in progress")
     pattern = re.escape(f"{server}/{repository}/actions/runs/") + r"([1-9][0-9]*)/attempts/([1-9][0-9]*)"
     builds = set()
     for certificate, predicate in verified_provenance(repository, image, digest, signer, ref, commit):
@@ -202,16 +206,101 @@ def main_build(api, repository, server, image, digest, signer, ref, commit, expe
             raise SystemExit("The handoff does not identify the protected source build")
         builds.intersection_update({pair})
     if not builds:
-        raise SystemExit(f"No verified GitHub-hosted main build invocation at {digest}")
+        raise SystemExit(f"No verified GitHub-hosted build invocation at {digest}")
 
     for run_id, attempt in sorted(builds, reverse=True):
         try:
-            require_successful_attempt(api, repository, commit, ref, run_id, attempt)
+            require_build_run(api, repository, commit, ref, run_id, attempt, publishing=publishing)
         except SystemExit:
             continue
-        if successful_steps(image_job(api, commit, run_id, attempt, "Build and publish image"), BUILD_STEPS):
+        job = "Build hotfix image" if ref.startswith("refs/tags/") else "Build and publish image"
+        if successful_steps(image_job(api, commit, run_id, attempt, job), BUILD_STEPS):
             return {"workflow_ref": workflow_ref, "run_id": run_id, "run_attempt": attempt}
-    raise SystemExit(f"No successful scanned main build attempt for {digest} at {commit}")
+    raise SystemExit(f"No successful scanned build attempt for {digest} at {commit}")
+
+
+def candidate_source(api, repository, default, tag, commit, ci_branch, run_id):
+    """Only the first candidate push on a protected release-only commit may build."""
+    comparison = api(f"compare/{quote(default, safe='')}...{commit}?per_page=1")
+    if comparison["status"] in ("identical", "behind"):
+        return f"refs/heads/{default}"
+    version = tag.split("-rc.")[0]
+    release = "release/" + version
+    if comparison["status"] not in ("ahead", "diverged") or ci_branch != release:
+        raise SystemExit("No eligible release-only commit")
+    branch = api(f"branches/{quote(release, safe='')}")
+    if branch["protected"] is not True or branch["name"] != release or branch["commit"]["sha"] != commit:
+        raise SystemExit("Expected the protected release branch tip")
+
+    # Never infer absence from a registry or provenance failure. Require complete push history
+    # including this event, so concurrent candidates agree on the single originating run.
+    pages = api(f"actions/workflows/image.yml/runs?event=push&head_sha={commit}&per_page=100",
+                "--paginate", "--slurp")
+    runs = [run for page in pages for run in page["workflow_runs"]]
+    if (not runs or any(page["total_count"] != len(runs) for page in pages)
+            or len({run["id"] for run in runs}) != len(runs)
+            or len({run["head_branch"] for run in runs}) != len(runs)
+            or not any((run["id"], run["head_branch"]) == (run_id, tag) for run in runs)
+            or any(not positive_id(run["id"]) or run["event"] != "push" or run["head_sha"] != commit
+                   or run["head_repository"]["full_name"] != repository or run["path"] != IMAGE_WORKFLOW
+                   for run in runs)):
+        raise SystemExit("Incomplete image push history")
+    if any(run["head_branch"] == default for run in runs):
+        return f"refs/heads/{default}"
+    origin = min(runs, key=lambda run: run["id"])["head_branch"]
+    if not re.fullmatch(re.escape(version) + r"-rc\.(?:0|[1-9][0-9]*)", origin):
+        raise SystemExit("Unexpected originating image push")
+    # Immutable annotated tags outlive Actions history. A missing run is not permission to rebuild.
+    refs = output("git", "ls-remote", "--tags", "origin", "refs/tags/v*-rc.*")
+    peeled = {ref.removeprefix("refs/tags/").removesuffix("^{}")
+              for sha, ref in (row.split("\t") for row in refs.splitlines()) if sha == commit}
+    if tag not in peeled or origin not in peeled or not peeled <= {run["head_branch"] for run in runs}:
+        raise SystemExit("Candidate tags differ from image push history")
+    return f"refs/tags/{origin}"
+
+
+def verified_candidate(api, repository, server, default, signer, primary_image, public_image, candidate, commit,
+                       digest=None):
+    """Authenticate a previously published handoff before reusing its exact manifest."""
+    try:
+        asset, raw = published_handoff(api, repository, candidate)
+        record = json.loads(raw, object_pairs_hook=unique_fields)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError):
+        raise SystemExit(f"Could not read the published candidate handoff for {candidate}") from None
+    if type(record["schema_version"]) is not int or record["schema_version"] != 2:
+        raise SystemExit("The candidate handoff lacks authenticated publication evidence")
+    if (record["tag"], record["image_repository"], record["commit"]) != (candidate, public_image, commit):
+        raise SystemExit(f"The {candidate} handoff does not identify the candidate image for commit {commit}")
+    if digest is None:
+        digest = record["digest"]
+    if not DIGEST.fullmatch(digest) or record["digest"] != digest:
+        raise SystemExit(f"The {candidate} handoff digest differs from the qualified digest")
+
+    candidate_ref = f"refs/tags/{candidate}"
+    source_ref = record["attestation"]["signer_ref"]
+    version = candidate.split("-rc.")[0]
+    if source_ref != f"refs/heads/{default}":
+        if not re.fullmatch(rf"refs/tags/{re.escape(version)}-rc\.(?:0|[1-9][0-9]*)", source_ref):
+            raise SystemExit("Unexpected candidate build ref")
+        if source_ref != candidate_ref:
+            annotated_tag(api, source_ref.removeprefix("refs/tags/"), commit)
+    tag_object_sha, _ = annotated_tag(api, candidate, commit)
+    workflow_ref = f"{signer}@{candidate_ref}"
+    if (record["tag_object_sha"], record["source_repository"], record["workflow_path"],
+            record["workflow_ref"], record["attestation"]) != (
+            tag_object_sha, repository, signer.removeprefix(repository + "/"), workflow_ref,
+            {"signer_workflow": signer, "signer_ref": source_ref}):
+        raise SystemExit("The handoff does not bind the candidate and build identities")
+    source_build = record["source_build"]
+    if (not isinstance(source_build, dict) or source_build.get("workflow_ref") != f"{signer}@{source_ref}"
+            or (source_ref == candidate_ref and (source_build.get("run_id"), source_build.get("run_attempt"))
+                != (record["run_id"], record["run_attempt"]))):
+        raise SystemExit("The handoff does not identify the protected source build")
+    require_publication(api, repository, candidate, tag_object_sha, commit, workflow_ref,
+                        record["run_id"], record["run_attempt"], asset)
+    verified_build(api, repository, server, public_image, digest, signer, source_ref, commit, expected=source_build)
+    readback(primary_image, public_image, candidate, digest)
+    return digest, source_build
 
 
 def verify_ci_gate(api, repository, commit, ci, gate):

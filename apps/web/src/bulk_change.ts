@@ -7,10 +7,10 @@ import {dateInput,dateTimeInput,dateValue,lastDayIncluded,showDay,lastIncludedDa
 import {dataTable,openFiltered,tableFilters,tableSearch,type Column,type FilterState} from './table_view.js';
 import {conditionBuilder} from './conditions.js';
 import {CONDITION_FIELD_DEFINITIONS} from './generated.js';
-import {registry,nounOf,bulkContext,knownName,markRows,ruleHasDraft,markProposing,bulkWork,lineSelection,LAST_DAY,actingList,type FieldSpec,type ActionSpec,type SelectionValue} from './bulk.js';
+import {registry,nounOf,bulkContext,knownName,markRows,ruleHasDraft,markProposing,bulkWork,lineSelection,LAST_DAY,actingList,switchesOff,commandConfirmation,combineConfirmations,bulkChangeConfirmation,bulkBodyConfirmation,SWITCH_OFF_CONFIRMATION,type FieldSpec,type ActionSpec,type SelectionValue,type CommandConfirmation} from './bulk.js';
 import {recordText,isStructured} from './record_text.js';
 import {countingWindowEditor,settingWords} from './rule_catalogue.js';
-import {BULK_DEFAULTS,BULK_COLLECTIONS} from './generated.js';
+import {BULK_DEFAULTS,BULK_COLLECTIONS,REASON_LIMITS} from './generated.js';
 import {DEFAULT_LEGACY_CONTACT_LABELS,legacyContactLabel} from './contacts.js';
 import {stepper} from './dom.js';  // the one step rail (UX › controls S7)
 
@@ -167,7 +167,8 @@ async function runBulkNow(run:BulkRun){
   if(draftedRules(run))return;
   // Every step after an await belongs to the session it started in: a change begun by another account is dropped.
   const session=sessionKey(),body=run.body!;const p=await previewBulk(body);
-  const quick=await light(run,p);if(sessionKey()!==session)return;
+  const confirm=bulkBodyConfirmation(run.collection,body);
+  const quick=await light(run,p,!!run.destructive||confirm.preview);if(sessionKey()!==session)return;
   if(quick)return draftedRules(run)?undefined:applyNow(run,body,p);
   openFlow(run,{step:2,body,preview:p});
 }
@@ -278,8 +279,11 @@ function openFlow(run:BulkRun,s:State){
     d.body.append(rail,stage);
     const form=s.step===1||run.preset||!run.body?changeForm(run):null;
     const go=(step:1|2|3)=>{s.step=step;draw();(stage.querySelector('h3') as HTMLElement|null)?.focus();};
-    // Destructive: the run's own (a shortcut such as Switch off) or the change the form last read (End, Retract…).
-    const ending=()=>!!run.destructive||!!form?.destructive,verb=()=>run.verb||form?.verb||'change';
+    // Confirmation contract from BULK_COLLECTIONS (shared with single-record actions): withdraw is reasoned and previewed
+    // with one-press Apply + Undo; other destructive changes arm Apply.
+    const explicitDestructive=():CommandConfirmation[]=>run.destructive?[{preview:true,requireReason:true,armed:true,undoable:true,withdrawal:false,verb:run.verb||'',hint:''}]:[];
+    const confirmOf=():CommandConfirmation=>form?form.confirmation:combineConfirmations([...explicitDestructive(),bulkBodyConfirmation(run.collection,s.body||run.body)]);
+    const verb=()=>run.verb||confirmOf().verb||'change';
     // A committed change leaves nothing unsaved: the panel's guard starts afresh (no "Not saved" on Esc or ×).
     const committed=()=>d.body.parentElement?.dispatchEvent(new Event('rota-form-saved',{bubbles:true}));
     const width=()=>{d.panel.style.setProperty('--panel-w',s.step===1?'620px':'820px');d.panel.classList.toggle('bulk-wide',!!s.wide);};
@@ -295,11 +299,11 @@ function openFlow(run:BulkRun,s:State){
     if(form)form.next=()=>bulkWork(async()=>{
       // The mode the clicked button showed: settings arriving while the dry run is out never turn Preview into Apply.
       const applying=form.applies();
-      // Whether it ends records comes from the body just read (read() sets it), never from fields changed during the dry run.
-      const body=await form.read(),destructive=ending();if(draftedRules(run,body))return;s.body=body;s.fixes={};s.error='';
+      // Whether it requires preview comes from the body just read (read() updates confirmation), never from fields changed during the dry run.
+      const body=await form.read(),needsPreview=confirmOf().preview;if(draftedRules(run,body))return;s.body=body;s.fixes={};s.error='';
       const session=sessionKey(),mine=s.gen=(s.gen||0)+1;
       // The light path only behind a button that says Apply: a button labelled Preview never applies.
-      const p=await previewBulk(body),quick=applying&&await light(run,p,destructive);
+      const p=await previewBulk(body),quick=applying&&await light(run,p,needsPreview);
       if(sessionKey()!==session||s.gen!==mine)return;
       if(quick){if(draftedRules(run,body))return;await applyNow(run,body,p);if(d.body.isConnected)d.close();return;}
       s.preview=p;s.rows=rowsOf(p);s.stale=false;
@@ -396,7 +400,7 @@ function openFlow(run:BulkRun,s:State){
             ...(i.resolutions.some(x=>x.id==='skip')?[button('Skip all',()=>fix(keys,'skip'),'ghost small')]:[]));}});
       syncTiles(table.filters());
       const apply=button(s.busy?'Applying…':run.governed?`Propose ${send}`:`Apply ready rows (${send}) → Results`,()=>bulkWork(applyStep),'primary',{disabled:!send||s.busy||s.stale||!!s.checking||s.preview?.cover_partial===true,why:s.busy?'Applying…':s.checking?'Checking…':s.stale?'The records changed: check again first.':'No ready rows to send.'});
-      if(ending()&&send)armed(apply,`Confirm ${verb().toLowerCase()} ${send}?`);
+      if(confirmOf().armed&&send)armed(apply,`Confirm ${verb().toLowerCase()} ${send}?`);
       const back=run.back?button(`← ${run.back.label}`,()=>{d.close();run.back!.run();},'secondary'):form?button('← Back',()=>go(1),'secondary'):null;
       return [el('h3',{tabindex:-1},'Preview — nothing saved yet'),
         ...(run.reviewNote?[el('p',{class:'muted'},run.reviewNote)]:[]),
@@ -504,8 +508,7 @@ const formEditable=(f:FieldSpec,key:string)=>{const refs=JSON.stringify(f.schema
   const plain=f.schema?.anyOf?.find((x:any)=>x.type!=='null')||f.schema||{},items=plain.items||{};
   return !plain.$ref&&plain.type!=='object'&&!(plain.type==='array'&&(items.$ref||items.type==='object'));};
 const actionLabel=(key:string,a:ActionSpec)=>a.label||({authorise:'Authorise also at…',rank:'Give a rank',grant:'Grant a skill',record_leave:'Record leave',rule_number:'Set a rule number…',programme:'Add to a programme'} as Record<string,string>)[key]||humane(key);
-/** Whether field changes switch records off (active → No): destructive, so Apply is the armed confirm (Change form and Sheet). */
-export const switchesOff=(changes:{field?:string|null;value?:unknown}[])=>changes.some(c=>c.field==='active'&&c.value===false);
+export {switchesOff};
 const IDENTITY=new Set(['name','display_name','short_code','staff_number']);
 function changeForm(run:BulkRun){
   const spec=registry(run.collection)!,ctx=bulkContext(),edit=vehicle(spec);
@@ -520,31 +523,36 @@ function changeForm(run:BulkRun){
   const acts=Object.entries(spec.actions).filter(([,a])=>a!==edit&&can(a)&&!a.governed&&!(a.kind==='tag.members'&&fields.some(([k])=>k==='tags')));
   const choices:Choice[]=[...fields.map(([k,f])=>({value:'f:'+k,label:f.label||humane(k),group:`Fields of a ${run.noun[0]}`})),
     ...acts.map(([k,a])=>({value:'a:'+k,label:actionLabel(k,a),group:'Actions'}))];
-  type Line={what:string;read:()=>Promise<BulkChange|null>};
+  type Line={what:string;read:()=>Promise<BulkChange|null>;confirmation:()=>CommandConfirmation};
   const lines:Line[]=[];
   const list=el('div',{class:'cond-list bulk-changes'}),root=el('form',{class:'bulk-form',novalidate:true});
-  const reason=area('Reason','',2);reason.input.placeholder=run.destructive?'Required — why this change is made':'Optional note';if(run.destructive)reason.input.required=true;
+  const reason=area('Reason','',2);reason.input.maxLength=REASON_LIMITS.max;
   const error=el('div',{'aria-live':'assertive'});
-  // Whether the change last read ends or removes records (End, Revoke, Retract, Switch off) and its verb: read anew
-  // each time, so going Back and choosing another change disarms Apply.
-  const out={root,destructive:false,verb:'',next:async()=>{},applies:()=>applies(),read:async():Promise<BulkBody>=>{
+  const explicitConfirm=():CommandConfirmation[]=>run.destructive?[{preview:true,requireReason:true,armed:true,undoable:true,withdrawal:false,verb:run.verb||'',hint:''}]:[];
+  const currentConfirm=()=>combineConfirmations([...explicitConfirm(),...lines.map(l=>l.confirmation())]);
+  const syncReason=(c:CommandConfirmation)=>{
+    reason.input.required=c.requireReason;
+    if(c.requireReason)reason.input.minLength=REASON_LIMITS.min;else reason.input.removeAttribute('minlength');
+    reason.input.placeholder=c.requireReason?'Required — why this change is made':'Optional note';
+  };
+  // Confirmation facts of the change last read: read anew each time, so going Back and choosing another change updates Apply.
+  const out={root,confirmation:combineConfirmations(explicitConfirm()),next:async()=>{},applies:()=>applies(),read:async():Promise<BulkBody>=>{
     const changes=(await Promise.all(lines.map(l=>l.read()))).filter(Boolean) as BulkChange[];
     if(!changes.length)throw new Error('Choose what to change.');
-    // A destructive action (End, Revoke, Retract, Switch off) makes Apply the armed confirm and needs a reason.
-    const ending=changes.map(c=>acts.find(([,a])=>a.kind===c.item_kind)).find(x=>x?.[1].destructive)||(switchesOff(changes)?['off',{label:'Switch off'} as ActionSpec] as const:undefined);
-    out.destructive=!!ending;out.verb=ending?ending[0]==='off'?'Switch off':actionLabel(ending[0],ending[1] as ActionSpec):'';
-    if(ending){
-      if(reason.input.value.trim().length<3)throw new Error('Give a reason: this change ends or removes records.');}
+    const confirm=combineConfirmations([...explicitConfirm(),bulkChangeConfirmation(run.collection,changes)]);
+    out.confirmation=confirm;
+    if(confirm.requireReason&&reason.input.value.trim().length<REASON_LIMITS.min)
+      throw new Error(confirm.withdrawal?'Give a reason for withdrawing these records.':'Give a reason: this change ends or removes records.');
     // Saved rule lines propose one version per rule: chosen lines go as these lines of their rule versions.
     const chosenLines=run.collection==='policy_lines'&&edit?.kind==='rule.propose'&&run.ids?lineSelection(run.ids.map(id=>String(run.rowOf?.(id)?.policy_id||'')).filter(Boolean),run.ids):null;
     const fieldChanges=changes.filter(c=>c.field),items=chosenLines?undefined:run.ids?.map(id=>({target_id:id,...(run.revision?.(id)!==undefined?{expected_revision:run.revision(id)}:{})}));
     return {...(fieldChanges.length&&edit?{item_kind:edit.kind}:{}),...(spec.catalogue?{common:{catalogue:spec.catalogue}}:{}),
-      ...(items?{items}:{selection:chosenLines||run.selection}),changes,reason:routineReason(reason.input.value,!run.destructive&&!out.destructive)};}};
+      ...(items?{items}:{selection:chosenLines||run.selection}),changes,reason:routineReason(reason.input.value,!confirm.requireReason)};}};
   function line(start?:BulkChange){
     const what=select('What to change',choices,start?.field?'f:'+start.field:start?.item_kind?'a:'+(acts.find(([,a])=>a.kind===start.item_kind)?.[0]||''):'');
     const how=el('span',{class:'bulk-how'}),value=el('span',{class:'bulk-value cond-rest'});
-    let read:()=>Promise<BulkChange|null>=async()=>null;
-    const me:Line={what:what.input.value,read:()=>read()};
+    let read:()=>Promise<BulkChange|null>=async()=>null,confirm:()=>CommandConfirmation=()=>commandConfirmation(null);
+    const me:Line={what:what.input.value,read:()=>read(),confirmation:()=>confirm()};
     const remove=el('button',{type:'button',class:'icon-button bare cond-x','aria-label':'Remove this change'},icon('close'));
     const now=el('div',{class:'now-values',hidden:true});
     const row=el('div',{class:'cond-row'},el('div',{class:'cond-join'},el('span',{class:'cond-where'},lines.length?'and':'Change')),el('div',{class:'cond-line'},what.wrap,how,value,remove,now));
@@ -552,16 +560,18 @@ function changeForm(run:BulkRun){
     const paint=()=>{
       const [type,key]=what.input.value.split(/:(.*)/s);me.what=what.input.value;
       // Nothing chosen yet (a new line starts empty): the select's own "Choose…" asks for it.
-      if(!key){how.replaceChildren();value.replaceChildren();now.hidden=true;read=async()=>null;return;}
+      if(!key){how.replaceChildren();value.replaceChildren();now.hidden=true;read=async()=>null;confirm=()=>commandConfirmation(null);return;}
       const spread=type==='f'?nowValues(run,key):[];now.hidden=!spread.length;
       now.replaceChildren(el('span',{class:'muted'},'Now'),...spread.map(([v,n])=>el('span',{class:'now-chip'},v,el('span',{class:'sr-only'},': '),el('b',{},String(n)))));
-      if(type==='a'){const a=spec.actions[key];how.replaceChildren();
+      if(type==='a'){const a=spec.actions[key],c=commandConfirmation(a,actionLabel(key,a));how.replaceChildren();
+        confirm=()=>c;
         const inputs=Object.entries(a.fields||{}).map(([k,f])=>[k,widget(run.collection,k,f,'set',!f.required,a.kind)] as const);
-        value.replaceChildren(...inputs.map(([,w])=>w.node),...(inputs.length?[]:[el('span',{class:'muted'},a.kind.endsWith('.withdraw')?"Each record is withdrawn: it won't apply. Published rotas keep it.":a.destructive?'Each record ends; Apply asks to confirm.':'No settings needed.')]));
+        value.replaceChildren(...inputs.map(([,w])=>w.node),...(inputs.length?[]:[el('span',{class:'muted'},c.hint)]));
         read=async()=>{const payload:Record<string,unknown>={};for(const [k,w] of inputs){const v=await w.read();if(v!==undefined)payload[k]=v;}return {item_kind:a.kind,payload};};return;}
       const f=spec.fields[key],ways=(f.how||['set']).filter(h=>h!=='clear'||!f.required);
       const h=select('How',ways.map(x=>({value:x,label:HOW[x]||humane(x)})),start?.field===key&&start.how?start.how:ways[0]);
       const draw=()=>{const w=widget(run.collection,key,f,h.input.value);value.replaceChildren(w.node);
+        confirm=()=>key==='active'&&h.input.value==='set'&&(value.querySelector('select') as HTMLSelectElement|null)?.value==='false'?SWITCH_OFF_CONFIRMATION:commandConfirmation(null);
         read=async()=>{const v=await w.read();return {field:key,how:h.input.value,...(h.input.value==='clear'?{}:{value:v})};};};
       h.input.addEventListener('change',draw);how.replaceChildren(h.wrap);draw();
     };
@@ -574,16 +584,17 @@ function changeForm(run:BulkRun){
   else{for(const p of run.preset?.length?run.preset:[undefined])line(p);}
   // Checking says so; a failed check keeps the form as it is, with Try again.
   // The button says what it does: "Apply N changes" when a clean result applies at once (the light path: N records, at
-  // most the department's Most applied directly, not governed or destructive), else "Preview →", which only previews.
+  // most the department's Most applied directly, not governed or preview-required), else "Preview →", which only previews.
   let max=-1;
-  const applies=()=>!!run.ids&&run.ids.length<=max&&!run.governed&&!run.destructive&&!lines.some(l=>{const [t,k]=l.what.split(/:(.*)/s);return t==='a'&&!!spec.actions[k]?.destructive;});
+  const applies=(c=currentConfirm())=>!!run.ids&&run.ids.length<=max&&!run.governed&&!c.preview;
   const direct=el('span',{class:'muted bulk-direct',hidden:true},'Anything to resolve opens Preview first.');
-  const label=()=>{const on=applies();next.textContent=on?`Apply ${plural(run.ids!.length,'change')}`:'Preview →';direct.hidden=!on;};
+  const label=()=>{const c=currentConfirm();syncReason(c);const on=applies(c);next.textContent=on?`Apply ${plural(run.ids!.length,'change')}`:'Preview →';direct.hidden=!on;};
   // Checking says so; a failed check keeps the form as it is, with Try again.
   const next=button('Preview →',async()=>{error.replaceChildren();if(!root.reportValidity())return;
     error.replaceChildren(working('Checking the latest records…'));
     try{await out.next();error.replaceChildren();}
     catch(e){if(sessionChanged(e))return;error.replaceChildren(note((e as Error).message,'error',e),button('Try again',()=>next.click(),'secondary small'));}},'primary',{disabled:!choices.length,why:!choices.length?'Nothing here can be changed.':''});
+  label();
   settings().then(s=>{max=s.bulk_direct_max;label();}).catch(()=>undefined);
   root.addEventListener('change',label);
   const count=run.ids?plural(run.ids.length,run.noun[0],run.noun[1])+' selected':'';

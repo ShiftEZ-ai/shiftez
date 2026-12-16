@@ -906,11 +906,13 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTML
     return b;};
   const paintStrip=()=>{
     const act=spec.filter?.active?.()||[];
+    // As of is already shown on the Filter button ("Filter: as of …") and does not hide rows on its own.
+    const chips=act.filter(a=>a.name!=='As of');
     const words=drawn&&filteredWords({searching:searching(),filters:spec.filter?.count()||0,count:drawn[0],of:drawn[1],noun:drawn[2],options:searchWords(spec.search?.options?.value())})||'';
-    const show=!!words||act.length>0;
-    const sig=words+'\n'+act.map(a=>`${a.name}\0${a.value}`).join('\n');
+    const show=!!words||chips.length>0;
+    const sig=words+'\n'+chips.map(a=>`${a.name}\0${a.value}`).join('\n');
     strip.hidden=!show;if(sig===said)return;said=sig;  // a status region: said again only when it changes
-    strip.replaceChildren(...(show?[icon('filter'),...(words?[el('span',{},words)]:[]),...act.map(chipOf),button('Show all',showAll,'',{class:'link-button'})]:[]));};
+    strip.replaceChildren(...(show?[icon('filter'),...(words?[el('span',{},words)]:[]),...chips.map(chipOf),button('Show all',showAll,'',{class:'link-button'})]:[]));};
   const sync=()=>{
     syncSearch?.();
     // Active filters show inside the Filter control: its label lists the values (cut with an ellipsis), the tooltip

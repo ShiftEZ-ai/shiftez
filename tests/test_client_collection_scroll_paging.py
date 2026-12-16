@@ -125,7 +125,9 @@ def test_css_bounded_frame_scroll_stable_gutter_and_no_nested_events_cap():
             max_h = re.search(r'max-height\s*:\s*([^;]+)', body)
             assert not max_h or max_h.group(1).strip() == 'none', (selector, body)
 
-    # Bounded-frame collection rule covers both direct and panel-carded tables, excludes [data-scroll=page], and keeps a stable gutter on desktop.
+    # Bounded-frame collection rule covers both direct and panel-carded tables, excludes [data-scroll=page], and avoids
+    # scrollbar-gutter:stable on horizontally-scrollable .table-scroll (which breaks scrollLeft/more-right and steals
+    # 15px from tightly-fitting desktop tables like Recurring sessions).
     framed_selector = (
         '#main:not(.page-planner) .dt:not([data-scroll=page])>.dt-body:'
         'not(.dialog *,.dock-panel *,.planner-body *,.wk-panel *,.auto-panel *)>.table-scroll,'
@@ -136,11 +138,12 @@ def test_css_bounded_frame_scroll_stable_gutter_and_no_nested_events_cap():
         framed_selector
         + '{max-height:max(320px,calc(100dvh - var(--dt-top,240px) - var(--status-footer-height,0px) - 44px))}'
     ) in css
-    assert f'@media screen and (min-width:721px){{{framed_selector}{{scrollbar-gutter:stable}}}}' in css
+    assert f'{framed_selector}{{scrollbar-gutter:stable}}' not in css
 
-    # Configuration, tabbed System/Access/Insights pages, and contained Rules pages all keep a stable scrollbar gutter.
+    # Configuration, tabbed System/Access/Insights pages (scoped to #main so dock panels do not shrink .shell), and
+    # contained Rules pages all keep a stable scrollbar gutter.
     assert 'html:has(.config-layout){scrollbar-gutter:stable}' in css
-    assert 'html:has(.page-tabs-wrap){scrollbar-gutter:stable}' in css
+    assert 'html:has(#main .page-tabs-wrap){scrollbar-gutter:stable}' in css
     assert '.page.page-contained{' in css and 'scrollbar-gutter:stable' in css
 
     # One shared pager container class (.dt-pager); bespoke .bm-pager is retired.

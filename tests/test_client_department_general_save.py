@@ -146,6 +146,7 @@ const {{
 
 let renderSerial = 1, departmentTab = 'general', keptAccess = null, leaveCheck = null;
 let me = {{
+  can_edit_organisation_settings: true,
   organisation: {{id: 'org-1', name: 'Synthetic Health', revision: 4, timezone: 'UTC', week_start: 6, share_people_between_departments: false}},
   department: {{
     id: 'dept-1', name: 'Clinical Unit', revision: 7,

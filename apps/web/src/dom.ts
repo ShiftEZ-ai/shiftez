@@ -319,7 +319,7 @@ export const rankColour=(id:string):string=>!id?'slate':liveRankColours.get(id)
   ||RANK_PALETTE[[...id].reduce((h,ch)=>(h*31+ch.charCodeAt(0))>>>0,0)%RANK_PALETTE.length];
 /** A small coloured tag chip, Notion style: the same tag always gets the same colour. */
 // A tag chip names itself (its words are its meaning): exempt from the legend guard.
-export const tagChip=(text:string)=>el('span',{class:`tag-chip duty-${colourOf(undefined,text.toLowerCase())}`,'data-lg-self':''},bidi(text));
+export const tagChip=(text:string)=>el('span',{class:`tag-chip duty-${colourOf(undefined,text.toLowerCase())}`,'data-lg-self':'','data-ctip':text},el('span',{class:'chip-text'},bidi(text)));
 /** One legend registry entry (shared contract for marks, services, duties, days and status).
  *  `short`: a service's pill label, a duty code, or a mark's short code. `colour`: a palette token name. */
 export type LegendKind='service'|'duty'|'mark'|'day'|'status';

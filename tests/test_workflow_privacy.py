@@ -603,9 +603,10 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
 
     def run_handoff(*, current_gate=gate, previous=None, prior_status="success", draft=False,
                     ci_runs=(ci,), tag_name=tag, view_error="release not found", source_error=None,
-                    wrong_readback=False, publication_fault=None, wrong_source=False):
-        tag_ref = f"refs/tags/{tag_name}"
-        workflow_ref = f"{signer}@{tag_ref}"
+                    wrong_readback=False, publication_fault=None, wrong_source=False,
+                    github_ref=None, workflow_suffix=None):
+        tag_ref = f"refs/tags/{tag_name}" if github_ref is None else github_ref
+        workflow_ref = f"{signer}@{tag_ref if workflow_suffix is None else workflow_suffix}"
         run_env = {**env, "GITHUB_REF_NAME": tag_name, "GITHUB_REF": tag_ref, "GITHUB_WORKFLOW_REF": workflow_ref}
         writes, actions = [], []
         upload = f"https://uploads.github.com/repos/{repository}/releases/71/assets"
@@ -646,6 +647,9 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
             if endpoint == "releases/71" and options:
                 assert options == ["--method", "PATCH", "-F", "draft=false", "-F", "prerelease=true"]
                 writes.append("publish")
+                if publication_fault == "patch":
+                    assert writes == ["promote", "create", "upload", "publish"]
+                    raise subprocess.CalledProcessError(1, args)
                 return "{}"
             if endpoint == f"releases/tags/{tag}":
                 assert previous or writes[-1] == "publish"
@@ -776,8 +780,20 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
     assert run_handoff(tag_name="v1.2.3-rc.04") == (
         "Expected a release-candidate tag and its workflow ref", [], 0,
     )
+    other_ref = "refs/tags/v1.2.3-rc.5"
+    for overrides in ({"github_ref": other_ref, "workflow_suffix": other_ref}, {"workflow_suffix": other_ref}):
+        assert run_handoff(**overrides) == ("Expected a release-candidate tag and its workflow ref", [], 0)
     assert run_handoff(view_error="HTTP 403: forbidden") == ("Could not read the release: HTTP 403: forbidden", [], 1)
     assert not asset.exists()
+
+    with pytest.raises(subprocess.CalledProcessError) as failure:
+        run_handoff(publication_fault="patch")
+    assert "PATCH" in failure.value.cmd and capsys.readouterr().out == ""
+    uploaded = asset.read_bytes()
+    assert run_handoff(previous=json.loads(uploaded), draft=True) == (
+        "The draft release cannot accept a new handoff asset", [], 1,
+    )
+    assert asset.read_bytes() == uploaded
 
     result, writes, views = run_handoff()
     assert result == 0 and views == 1

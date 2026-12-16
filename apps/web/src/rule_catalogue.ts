@@ -822,7 +822,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
       for(const x of draft.lines){const k=x.where?.conditions?.length?JSON.stringify(x.where):'';by.set(k,[...(by.get(k)||[]),x]);}
       for(const ls of by.values())exceptionTree(e,ls,x=>x).forEach((s,at)=>shapes.set(s.item.id,{under:s.under,always:s.always,instead:replacedWords(e,s.item,draft.lines,found?.line_replaces??(!changes()?e.line_replaces:undefined),draft.settings),at}));}
     return shapes.get(l.id);};
-  const goalCell=(r:LineRow)=>{const m=goalOf(e,r.line,draft.settings).metric;return METRIC_WORDS[m as keyof typeof METRIC_WORDS]||String(m);};
+  const goalCell=(r:LineRow)=>{const m=goalOf(r.line,draft.settings).metric;return m?METRIC_WORDS[m as keyof typeof METRIC_WORDS]||String(m):'—';};
   const columns:Column<LineRow>[]=[
     // Who and where open the line in the editor beside the table (a click on the row); "+N" lists them all.
     {key:'who',label:'Who',search:'related',text:r=>treeText(r.line.who,names,'Everyone'),cell:r=>{const s=proposedIds.has(r.line.id)?undefined:shapeOf(r.line);
@@ -1696,7 +1696,7 @@ export function amountWords(e:RuleCatalogueEntry,l:RuleLine,inh?:Inherited,rule:
   }
   if(main==null)return {main:null,level:l.numbers?.apply?strengthOf(e,'apply',l,inh,applied):undefined,text:l.numbers?.apply?(e.modes?.includes('no_duties')?'no duties':`${e.name.toLowerCase()} applies ${goalUnit(e,l,rule)}`.trim()):`${e.name.toLowerCase()} ${numbersText(l)||'— no number yet'}`.trim()};
   if(key==='target'&&e.default_settings?.balance_goal){
-    const goal=goalOf(e,l,rule);
+    const goal=goalOf(l,rule);
     return {main,level,text:goal.metric?`about ${main} ${goalMeasure(goal,main)}`:`${numberLabel(e,key,true)} ${main}`};
   }
   // A maximum counted over a run says the run ("60 hours in any 14 days"), not the rule's name ("per period").
@@ -1996,7 +1996,7 @@ export async function checkBeforeProposing(items:{e:Entry;body:Body}[],retry:()=
     notify(`Nothing was proposed: the changes could not be checked. ${(err as Error).message}`,'error',{label:'Retry',run:retry},err);return null;}
 }
 /** The rule's settings by old kind: the version in force, else the entry's defaults. */
-export const settingsOf=(e:Entry):Settings=>e.rule?.definition.rule.settings??e.default_settings??{};
+export const settingsOf=(e:Entry):Settings=>e.rule?.definition.rule.settings??(e.rule&&e.default_settings?.balance_goal?{}:e.default_settings??{});
 /** Balance between people (on by default): everyone under the rule is compared together for fairness; off, each line
  *  on its own. It changes quota targets only, so only those rules show it (Fair share has its Groups setting). */
 export const balanceOf=(e:Entry):boolean=>e.rule?.definition.balance_between_people??true;
@@ -2792,12 +2792,13 @@ export const unitText=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings={})=>e.meas
  *  these duties together". '' when counted per duty. */
 const togetherWords=(l:RuleLine,rule:Settings)=>({...rule.team_lead_requirement,...l.settings?.team_lead_requirement}).count_scope==='concurrent_duties'?'across these duties together':'';
 const leadUnit=(l:RuleLine,rule:Settings)=>{const t=togetherWords(l,rule),n=l.numbers?.max?.value??l.numbers?.min?.value;return t?`team lead${n===1?'':'s'} ${t}`:'';};
-/** A Fair share line's goal: the entry's defaults under the rule's settings under the line's own. */
-const goalOf=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings)=>({...e.default_settings?.balance_goal,...rule.balance_goal,...l.settings?.balance_goal});
-/** A Fair share line with its own measure: "to trainee sessions supervised over the calendar month" after Applies. */
-const goalUnit=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings)=>{if(!l.settings?.balance_goal?.metric)return '';
+/** As in fair_share_goal_settings, only the parent and line can supply a saved measure. */
+const goalOf=(l:RuleLine,rule:Settings)=>({...rule.balance_goal,...l.settings?.balance_goal});
+const goalUnit=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings)=>{
+  if(!e.default_settings?.balance_goal)return '';
+  const goal=goalOf(l,rule);if(!goal.metric)return '';
   const to=l.numbers?.apply&&!['min','max','target'].some(k=>l.numbers?.[k]?.value!=null)?'to ':'';
-  return to+goalMeasure(goalOf(e,l,rule),l.numbers?.target?.value);};
+  return to+goalMeasure(goal,l.numbers?.target?.value);};
 /** The number names a line shows: Workload's Applies keeps people off duty; Supervision's restricts allowed trainee ranks; People per session's sets staffing combinations. */
 export const numberLabel=(e:RuleCatalogueEntry,k:string,long=false)=>combinationSlot(e,k)?'Staffing combinations':k==='apply'&&e.modes?.includes('no_duties')?'No duties':k==='apply'&&allowedRanksApply(e)?MODE_LABELS.allowed_ranks:(long&&LONG_LABELS[k])||NUMBER_LABELS[k]||k;
 const PERIOD_DAYS=['rolling','fixed'],REPEATS=['calendar_week','calendar_month','rolling','fixed'];

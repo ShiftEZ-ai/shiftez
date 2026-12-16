@@ -6,6 +6,9 @@ import json
 import re
 import subprocess
 
+import pytest
+
+from packages.domain.rule_lines import fair_share_goal_settings
 from .test_client_staff_states import SHIM
 
 
@@ -115,6 +118,52 @@ def test_target_uses_the_resolved_goal_window_independently_of_fact_dates(client
             for metric, period, _ in cases]
     assert row_words(client_modules, 0, rows) == [
         ['20–21 Dec 2026', f'About 4 {expected} · Advisory · medium', 'Personal target'] for _, _, expected in cases]
+
+
+@pytest.mark.parametrize('parent, own, measure, over, cadence', [
+    # The Rules filter builder's Fair share seed has only a number on the line.
+    ({'metric': 'duties', 'period': 'rota'}, {}, 'Duties', 'over this rota', 'This rota'),
+    ({'metric': 'duties', 'period': 'rota'}, {'metric': 'hours'}, 'Hours', 'over this rota', 'This rota'),
+    ({'metric': 'hours'}, {}, 'Hours', 'over the last 12 months', 'Last 12 months'),
+    ({}, {'metric': 'hours', 'period_days': 14}, 'Hours', 'over the last 14 days', 'Last 14 days'),
+    ({'metric': 'session_units', 'period': 'rolling', 'period_months': 3},
+     {'period_months': 1}, 'Session units', 'over the last month', 'Last month'),
+    ({'metric': 'duties', 'period': 'rota'}, {'period': 'all_history'}, 'Duties', 'over all history', 'All history'),
+    ({'metric': 'duties'}, {'period': 'since', 'starts_on': '2026-09-01'}, 'Duties', 'since 1 Sep 2026', 'Since 1 Sep 2026'),
+    ({'metric': 'duties', 'period': 'rota'},
+     {'metric': 'hours', 'period': 'custom', 'starts_on': '2026-12-01', 'ends_on': '2027-01-01'},
+     'Hours', 'over 1–31 Dec 2026', '1 Dec 2026 – 31 Dec 2026'),
+])
+def test_personal_target_agrees_with_rules_and_fairness(client_modules, parent, own, measure, over, cadence):
+    words = f'{measure.lower()} {over}'
+    rule = {'id': 'fair_share', 'settings': {'balance_goal': {'aim': 'target', **parent}}}
+    line = {'id': 'l1', 'numbers': {'target': {'value': 2, 'level': 'medium'}}}
+    if own:
+        line['settings'] = {'balance_goal': own}
+    goal = fair_share_goal_settings(rule, line)
+    period = dict(kind=goal['period'], days=goal['period_days'], months=goal['period_months'],
+                  starts_on=goal['starts_on'], ends_on=goal['ends_on'])
+    fact = {**TARGET, 'numbers': line['numbers'], 'goal_measure': goal['metric'], 'goal_period': period,
+            'starts_on': '2026-12-20', 'ends_on': '2026-12-22'}
+    assert row_words(client_modules, 0, [fact])[0][:2] == ['20–21 Dec 2026', f'About 2 {words} · Advisory · medium']
+    script = (SHIM + f"const m=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});"
+              f"const g=await import({json.dumps((client_modules / 'generated.js').as_uri())});"
+              f"const f=await import({json.dumps((client_modules / 'fairness.js').as_uri())});"
+              "const {rule,line,goal}=JSON.parse(process.argv[1]),names={label:(_,v)=>v,tag:()=>undefined};"
+              "const e={...g.RULE_CATALOGUE_V2.find(x=>x.id===rule.id),rule:{definition:{rule}}},s=m.settingsOf(e);"
+              "const report={...goal,name:'Fair share',period_start:goal.starts_on,period_end:goal.ends_on};"
+              "delete report.starts_on;delete report.ends_on;"
+              "const all=[report,{...report,period:'month',period_days:null,period_months:null}];"
+              "const label=f.goalLabels(all,undefined,'UTC').get(report);"
+              "console.log(JSON.stringify([m.unitText(e,line,s),m.amountWords(e,line,undefined,s).text,"
+              "m.changeWords(e,{kind:'added',line},names,s)[1],f.goalOptionLabel(report,label,all)]));")
+    data = json.dumps(dict(rule=rule, line=line, goal=goal))
+    out = subprocess.run(['node', '--input-type=module', '-e', script, data], capture_output=True, text=True, check=True, timeout=15)
+    unit, amount, change, option = json.loads(out.stdout)
+    assert unit == words
+    assert amount == f'about 2 {words}'
+    assert f'→ 2 {words} · Advisory · medium' in change
+    assert option == f'Fair share · {cadence} · {measure}'
 
 
 def test_target_keeps_known_fields_without_guessing_missing_goal_data(client_modules):

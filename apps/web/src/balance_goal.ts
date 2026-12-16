@@ -2,7 +2,7 @@ import {el,badge,field,select,multiPick,button,note,table,plural,dayRange,format
 import {working} from './loading.js';import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {request} from './api.js';
 import {conditionBuilder,type ConditionField} from './conditions.js';
-import {RULE_CATALOGUE_V2} from './generated.js';
+import {GOAL_WINDOWS,RULE_CATALOGUE_V2} from './generated.js';
 import type {PersonAmount,BalanceGoal,FairnessViewSettings} from './generated.js';
 
 /** The Balance goal sentence: "Count WHAT for WHO over PERIOD aiming for AIM, strength S" (who is the rule scope). */
@@ -39,17 +39,31 @@ export function goalMeasure(rule:Record<string,any>,amount?:number|null){
 }
 export const goalMetric=(metric:string)=>(METRIC_WORDS[metric as keyof typeof METRIC_WORDS]||metric).toLowerCase();
 function goalOver(rule:Record<string,any>):string{
+  // Only an omitted rule period takes the measure default. A null period on a request is unresolved.
+  const defaults=rule.period===undefined&&GOAL_WINDOWS[rule.metric as BalanceGoal['metric']];
+  if(defaults)rule=rule.period_days==null&&rule.period_months==null?{...rule,...defaults}:{...rule,period:defaults.period};
+  return goalPeriodWords(rule,'sentence');
+}
+const PERIOD_LABEL:Record<string,string>={rota:'This rota',week:'Week',month:'Calendar month',quarter:'Quarter',year:'Year',block:'Rotation block'};
+export const goalDates=(first:string,end:string,zone?:string)=>`${formatDate(first,zone)} – ${formatDate(lastIncludedDate(end),zone)}`;
+/** A period in a goal sentence or as a standalone Fairness label. Ends are exclusive in both. */
+export function goalPeriodWords(rule:Record<string,any>,style:'sentence'|'label',zone?:string):string{
+  const label=style==='label';
   const {period,period_days:days,period_months:months,starts_on:first,ends_on:end}=rule;
   if(period==='rolling'){
-    if((days==null)===(months==null))return '';
+    if((days==null)===(months==null))return label?'Rolling window':'';
     const n=days??months,unit=days!=null?'day':'month';
-    return ' over the last '+(n===1?unit:plural(n,unit));
+    return (label?'Last ':' over the last ')+(n===1?unit:plural(n,unit));
   }
-  if(period==='custom')return first&&end?' over '+dayRange(first,lastIncludedDate(end)):'';
-  if(period==='since')return first?' since '+formatDate(first):'';
-  if(period==='all_history')return ' over all history';
-  const label=GOAL_PERIODS.find(c=>c.value===period)?.label;
-  return label?' over '+label:'';
+  if(period==='custom'){
+    if(!first||!end)return label?'Custom dates':'';
+    return label?goalDates(first,end,zone):' over '+dayRange(first,lastIncludedDate(end));
+  }
+  if(period==='since')return first?(label?'Since ':' since ')+formatDate(first,zone):label?'Since a date':'';
+  if(period==='all_history')return label?'All history':' over all history';
+  if(label)return PERIOD_LABEL[period]||'';
+  const words=GOAL_PERIODS.find(c=>c.value===period)?.label;
+  return words?' over '+words:'';
 }
 /** One plain sentence for a saved goal (rule lists and summaries). */
 export function goalSentence(rule:Record<string,any>,name:(kind:string,id:string)=>string):string{

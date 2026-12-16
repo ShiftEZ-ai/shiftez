@@ -159,6 +159,11 @@ def test_balance_goal_labels_distinguish_scope_measure_period_without_ordinals(c
         # Period: cadence, rolling days, date windows (including repeated trailing word dedup).
         "periodCadence:labelsOf([{...base,period:'month'},{...base,period:'quarter'},{...base,period:'year'}]),"
         "rollingDays:labelsOf([{...base,period:'rolling',period_days:28},{...base,period:'rolling',period_days:90}]),"
+        "history:labelsOf([{...base,period:'all_history'},{...base,period:'since'},"
+        "{...base,period:'since',starts_on:'2026-09-01'},{...base,period:'since',period_label:'From onboarding'}]),"
+        "nested:labelsOf([{name:base.name,rule:{period:'since',starts_on:'2026-09-01'}},"
+        "{name:base.name,definition:{rule:{period:'custom',starts_on:'2026-12-01',ends_on:'2027-01-01'}}},"
+        "{name:base.name,period:'since'},{name:base.name,period:'rolling',period_months:1}]),"
         "periodDates:labelsOf([{...base,name:'Weekly clinical target target',starts_on:'2026-10-04',ends_on:'2026-10-11'},"
         "{...base,name:'Weekly clinical target target',starts_on:'2026-10-11',ends_on:'2026-10-18'}]),"
         # Identical / versioned / provenance edge cases: never bare (1)/(2).
@@ -197,6 +202,10 @@ def test_balance_goal_labels_distinguish_scope_measure_period_without_ordinals(c
     assert got['strength'] == ['Fair share · Advisory · high', 'Fair share · Advisory · low']
     assert got['periodCadence'] == ['Fair share · Calendar month', 'Fair share · Quarter', 'Fair share · Year']
     assert got['rollingDays'] == ['Fair share · Last 28 days', 'Fair share · Last 90 days']
+    assert got['history'] == ['Fair share · All history', 'Fair share · Since 1 Oct 2026',
+                              'Fair share · Since 1 Sep 2026', 'Fair share · From onboarding']
+    assert got['nested'] == ['Fair share · Since 1 Sep 2026', 'Fair share · 1 Dec 2026 – 31 Dec 2026',
+                             'Fair share · Since a date', 'Fair share · Last month']
     assert got['periodDates'] == [
         'Weekly clinical target · 4 Oct 2026 – 10 Oct 2026',
         'Weekly clinical target · 11 Oct 2026 – 17 Oct 2026',

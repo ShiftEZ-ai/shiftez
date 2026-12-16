@@ -102,7 +102,7 @@ function factNumbers(r:Row):string{
   if(r.kind==='target'&&e?.default_settings?.balance_goal){
     // A retired goal may be unresolved. Never substitute the catalogue's default metric or the fact's validity dates.
     const p:BalanceGoalPeriod|null=r.goal_period;
-    l.settings={balance_goal:{metric:r.goal_measure??null,period:p?.kind,period_days:p?.days,period_months:p?.months,
+    l.settings={balance_goal:{metric:r.goal_measure??null,period:p?.kind??null,period_days:p?.days,period_months:p?.months,
       starts_on:p?.starts_on,ends_on:p?.ends_on}};
   }
   const cleared=Object.entries(l.numbers).filter(([k,n])=>n.value==null&&k!=='apply').map(([k])=>noNumberText(e?numberLabel(e,k,true):k));

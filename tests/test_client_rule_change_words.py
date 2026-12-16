@@ -46,6 +46,26 @@ def test_a_fair_share_supervision_line_names_its_measure_and_period(client_modul
     assert '→ 1 duty over the last month · Advisory · high' in now
 
 
+def test_saved_fair_share_never_borrows_the_new_rule_metric(client_modules):
+    script = (
+        f"const m=await import({json.dumps((client_modules/'rule_catalogue.js').as_uri())});"
+        f"const g=await import({json.dumps((client_modules/'generated.js').as_uri())});"
+        "const e=g.RULE_CATALOGUE_V2.find(x=>x.id==='fair_share');"
+        "const target={id:'l1',numbers:{target:{value:2,level:'medium'}}};"
+        "const apply={id:'l2',numbers:{apply:{value:null,level:'medium'}}};"
+        "const saved=m.settingsOf({...e,rule:{definition:{rule:{lines:[target]}}}});"
+        "const workload={balance_goal:{metric:'workload',aim:'workload_spread'}};"
+        "const read=(line,s)=>[m.unitText(e,line,s),m.amountWords(e,line,undefined,s).text];"
+        "console.log(JSON.stringify([read(target,saved),read(target,{balance_goal:{period:'month'}}),"
+        "read(apply,workload),read(apply,{balance_goal:{metric:'hours',period:'rolling'}})]));")
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=15)
+    assert json.loads(out.stdout) == [
+        ['', 'Target 2'], ['', 'Target 2'],
+        ['to workload over this rota', 'fair share applies to workload over this rota'],
+        ['to hours', 'fair share applies to hours'],
+    ]
+
+
 def test_one_team_lead_across_concurrent_duties_says_so(client_modules):
     entry = {'id': 'team_leads', 'name': 'Team leads', 'unit': 'people', 'default_settings': {},
              'numbers': {'min': [{'kind': 'team_lead_requirement'}], 'max': [{'kind': 'team_lead_requirement'}]}}

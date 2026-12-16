@@ -36,7 +36,7 @@ WORKFLOW = ".github/workflows/checks.yml"
     # Exposure
     "apps/api/auth.py", "apps/api/services/calendar_feeds.py", "apps/api/services/notifications.py",
     "apps/api/services/feedback.py", "apps/api/services/github_integrations.py", "apps/api/services/person_record.py",
-    "apps/web/src/schedule_export.ts", "requirements/build.lock", "requirements/new.txt", "package-lock.json",
+    "apps/web/src/schedule_export.ts", "packages/contracts/tenancy.py", "apps/api/data_crypto.py",
     # Approval separation
     "apps/api/services/independence.py", "apps/api/services/reviews.py",
     # Clinical safety
@@ -45,16 +45,35 @@ WORKFLOW = ".github/workflows/checks.yml"
     # Merge gates
     SCRIPT, WORKFLOW, ".github/review-verdict-reviewers.json", ".githooks/pre-push",
     "scripts/privacy_check.py", "scripts/scan_public_image.py",
-    "tests/conftest.py", "DESIGN.md",
+    "tests/conftest.py", "AGENTS.md", "DELIVERY.md", ".github/CODEOWNERS", ".github/actions/check/action.yml",
+    ".github/ci-settings.json", ".github/privacy-identities.json", "ci/removed-tests.json",
+    "scripts/check_agent_context_budget.py", "tests/public_denylist.json", "tests/test_public_denylist.py",
+    "requirements/ci-runtimes.json", "requirements/ci-toolchain.lock.json", "infra/ci-toolchain.Dockerfile",
+    "requirements/policy.lock", "requirements/hosted-lint.lock",
     # Production
-    "infra/Dockerfile", ".dockerignore", "apps/api/settings.py",
+    "infra/Dockerfile", "infra/compose.yml", "infra/database-roles.sql", ".dockerignore", "apps/api/settings.py",
 ])
 def test_critical_paths_require_review(path):
     assert verifier.review_required([path]), path
+    passed, reason = verifier.evaluate_review_verdict([ORDINARY, path], HEAD, [], {REVIEWER_ID})
+    assert not passed and path in reason
 
 
 def test_ordinary_paths_do_not_require_review():
     assert not verifier.review_required([ORDINARY, "apps/web/src/brand.ts", "tests/test_example.py"])
+
+
+@pytest.mark.parametrize("path", [
+    "DESIGN.md", "CLAUDE.md", "SECURITY.md", "NOTES.md", "docs/guide.md", ".github/pull_request_template.md",
+    ".github/release.yml", ".github/ISSUE_TEMPLATE/task.yml", ".github/dependabot.yml",
+    "requirements/build.lock", "requirements/test.lock", "requirements/postgres.lock",
+    "requirements/runtime.lock", "requirements/audit-tool.lock", "requirements/uv-tool.lock",
+    "requirements/new.txt", "package-lock.json", "scripts/install_browser.py",
+])
+def test_noncritical_paths_pass_without_review(path):
+    paths = [ORDINARY, "apps/web/src/brand.ts", "tests/test_example.py", path]
+    assert not verifier.review_required(paths)
+    assert verifier.evaluate_review_verdict(paths, HEAD, [], {REVIEWER_ID})[0]
 
 
 @pytest.mark.parametrize(("body", "decision"), [
@@ -659,6 +678,34 @@ def test_fetch_event_passes_noncritical_pr_without_requesting_comments(event_rev
     assert invoke(save_commit(repo, "Add ordinary file")) == 0
     assert "No critical paths changed" in capsys.readouterr().out
     request.assert_not_called()
+
+
+@pytest.mark.parametrize(("path", "original", "dependency", "control"), [
+    ("package.json", '{"scripts":{"test":"pytest"},"devDependencies":{"x":"1"}}',
+     '{"scripts":{"test":"pytest"},"devDependencies":{"x":"2"}}',
+     '{"scripts":{"test":"true"},"devDependencies":{"x":"2"}}'),
+    ("pyproject.toml", '[project]\ndependencies=["x==1"]', '[project]\ndependencies=["x==2"]',
+     '[project]\ndependencies=["x==2"]\n[tool.pytest.ini_options]\naddopts="-k subset"'),
+], ids=["package-scripts", "pytest-settings"])
+def test_manifest_dependency_edits_preserve_review_for_controls(event_review, capsys, path, original,
+                                                               dependency, control):
+    repo, invoke, url, request = event_review
+    manifest = repo / path
+    manifest.write_text(original, encoding="utf-8")
+    base = save_commit(repo, "Original controls")
+    manifest.write_text(dependency, encoding="utf-8")
+    head = save_commit(repo, "Update dependency")
+    manifest.write_text(control, encoding="utf-8")
+    changed = save_commit(repo, "Change controls")
+
+    def check(sha):
+        return invoke(sha, pull_request={"base": {"sha": base}, "head": {"sha": sha}})
+
+    assert check(head) == 0
+    request.assert_not_called()
+    comment_pages(request, url, [])
+    assert check(changed) == 1
+    assert path in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("number", [None, 0, "42", True])

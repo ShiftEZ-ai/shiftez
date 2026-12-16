@@ -46,6 +46,52 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertIn("First user-facing outage or write lock → user access restored and readiness verified | "
                       "Record both timestamps in the production deploy audit", releases)
 
+    def test_delivery_documents_rollback_safe_stored_formats(self):
+        delivery = (Path(__file__).resolve().parents[1] / "DELIVERY.md").read_text(encoding="utf-8")
+        deploys = delivery.split("\n## Deploys\n", 1)[1].split("\n## ", 1)[0]
+        title = "- **Rollback-safe stored formats.**"
+        self.assertIn(title, deploys)
+        rule = " ".join(deploys.split(title, 1)[1].split("\n- ", 1)[0].split())
+        for requirement in (
+            "two releases", "Read both formats", "code constant to write only the previous format",
+            "separate follow-up issue and PR", "deploy audit or running image metadata",
+            "every active environment's rollback target contains the reader-first commit",
+            "previous deployed digest for `dev` and `production`", "exact predecessor digest",
+            "synthetic records in the new format", "roll back to the verified digest with those records retained",
+            "without schema rejection, invalid baselines, silent weakening or data loss",
+            "version stamps fence stale worker jobs", "redeploy the candidate digest and verify its health",
+            "hold writer activation", "image rollback only before the first new-format write",
+            "compatible forward fix or separately approved recovery", "prove predecessor behaviour on synthetic inputs",
+        ):
+            with self.subTest(requirement=requirement):
+                self.assertIn(requirement, rule)
+
+    def test_delivery_limits_intermediate_version_bumps(self):
+        delivery = (Path(__file__).resolve().parents[1] / "DELIVERY.md").read_text(encoding="utf-8")
+        releases = delivery.split("\n## Releases\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn(
+            "Engine/compiler, validator, greedy, score and fairness version constants are bumped "
+            "once per release, in release preparation, never per pull request.",
+            " ".join(releases.split()),
+        )
+        deviations = delivery.split("\n## Deviations\n", 1)[1].split("\n## ", 1)[0]
+        rule = "| Intermediate engine, validator and greedy version bumps |"
+        rows = [line for line in deviations.splitlines() if line.startswith(rule)]
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0].endswith("| 2026-12-17 |"))
+        for requirement in (
+            "Only incompatible intermediate scheduling or validation builds for issues 42 and 2220",
+            "distinct release-branch versions", "no bump for test-only edits",
+            "Never reuse a version across incompatible builds or downgrade a landed version",
+            "check the versions on the live target branch",
+            "discard any reservation already used or tied to shared persisted results",
+            "reject stale jobs, checkpoints, validation results, approval proofs and Apply requests",
+            "current positive controls", "independent unconditional GO", "green checks",
+        ):
+            self.assertIn(requirement, rows[0])
+        self.assertNotIn("| Critical-path scope |", deviations)
+        self.assertNotIn("| Zero failed or skipped tests before a v0.1.1 tag |", deviations)
+
     def test_merge_group_probe_only_stops_on_confirmed_supersession(self):
         ref = "refs/heads/gh-readonly-queue/main/pr-3-" + "a" * 40
         sha = "b" * 40

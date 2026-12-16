@@ -308,6 +308,24 @@ def test_stop_when_is_one_line_until_changed_and_a_run_sends_only_a_change(brows
         _clean(h, w)
 
 
+def test_recent_runs_keeps_a_manual_stop_distinct_from_a_timeout(browser, cp_server, h):
+    w = _seed_empty_rota(h)
+    for reason in ('time_limit', 'operator_stop'):
+        _stored(h, w, lambda _: {'status': 'needs_more_time', 'solver_status': 'UNKNOWN',
+                                'search_stop': {'reason': reason}, 'stop_reason': reason})
+    context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
+    try:
+        stopped = GENERATION_STOP_REASONS['operator_stop']
+        expect(panel.locator('.solver-receipt')).to_contain_text('Solver status: UNKNOWN · Stop reason: ' + stopped)
+        expect(panel.get_by_role('button', name=re.compile('^Continue for '))).to_be_visible()
+        reasons = panel.locator('.run-list .run-why')
+        expect(reasons).to_contain_text([stopped, 'search time ran out'])
+        expect(reasons.first).to_contain_text('Continue')
+        expect(reasons.first).not_to_contain_text('ran out')
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('view,scheme', TWO)
 def test_a_stopped_run_with_a_checkpoint_continues_for_the_minutes_chosen(browser, cp_server, h, view, scheme):
     w, job = _seed_stopped_checkpoint(h, 'operator_stop')

@@ -2,14 +2,15 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
 import pytest
 
 from ci.layer_parity import (
-    BROWSER, HEAVY, INTEGRATION, LAYERS, UNIT, build_shadow_plan,
-    classify_test_file_ast, verify_layer_parity,
+    BROWSER, HEAVY, INTEGRATION, PROTECTED_TEST_FILES, REQUIRED_PROOF, UNIT,
+    build_shadow_plan, classify_test_file_ast, is_protected, verify_layer_parity,
 )
 
 
@@ -20,9 +21,10 @@ B = FILE + "::test_value[two]"
 C = FILE + "::TestCases::test_golden_scenarios"
 D = "tests/test_browser_example.py::test_page"
 E = "tests/test_cost.py::test_budget"
-IDS = [A, B, C, D, E]
-PLAN = {FILE: INTEGRATION, A: UNIT, C: UNIT, D: BROWSER, E: HEAVY}
-OBSERVED = {UNIT: [C, A], INTEGRATION: [B], BROWSER: [D], HEAVY: [E]}
+F = "tests/test_leavers.py::test_example"
+IDS = [A, B, C, D, E, F]
+PLAN = {FILE: INTEGRATION, A: UNIT, C: UNIT, D: BROWSER, E: HEAVY, F: REQUIRED_PROOF}
+OBSERVED = {UNIT: [C, A], INTEGRATION: [B], BROWSER: [D], HEAVY: [E], REQUIRED_PROOF: [F]}
 
 
 def test_mixed_file_uses_exact_overrides_and_keeps_each_occurrence_without_mutation():
@@ -95,7 +97,7 @@ def test_enabled_layers_are_explicit_and_cannot_hide_empty_or_unknown_buckets():
 def test_protection_beats_every_file_default_and_exact_downgrade(suite):
     file = f"tests/test_{suite}.py"
     node = file + "::test_example[one]"
-    for layer in LAYERS[1:]:
+    for layer in (INTEGRATION, BROWSER, HEAVY):
         for plan in ({file: layer}, {file: UNIT, node: layer}):
             with pytest.raises(ValueError, match="protected"):
                 verify_layer_parity([node], plan, enabled_layers=[UNIT, layer])
@@ -108,14 +110,100 @@ def test_protection_checks_directory_class_and_function_before_parameters():
             verify_layer_parity([node], {node: INTEGRATION}, enabled_layers=[INTEGRATION])
 
 
+def test_reviewed_files_cover_hard_limits_and_critical_test_paths():
+    limits = (ROOT / "AGENTS.md").read_text(encoding="utf-8").split("## Hard limits")[1].split("## ")[0]
+    review = (ROOT / "ci/review_required_paths.txt").read_text(encoding="utf-8")
+    required = set(re.findall(r"tests/test_\w+\.py", limits + review))
+    assert required and required <= PROTECTED_TEST_FILES
+
+
+@pytest.mark.parametrize("suite", [
+    "auditor_write_guards", "duty_rank_visibility", "contact_configuration", "leavers",
+    "backup_job", "publish_test_people_guard", "publish_test_people_guard_r3",
+    "publish_test_people_guard_r4", "deployment_preflight",
+])
+def test_reviewed_suites_cannot_move_to_later_tiers(suite):
+    file = f"tests/test_{suite}.py"
+    node = file + "::test_example"
+    for layer in (INTEGRATION, BROWSER, HEAVY):
+        for plan in ({file: layer}, {file: REQUIRED_PROOF, node: layer}):
+            with pytest.raises(ValueError, match="protected"):
+                verify_layer_parity([node], plan, enabled_layers=[layer, REQUIRED_PROOF])
+
+
+@pytest.mark.parametrize("word", ["aggregate", "delegated", "accessible_name", "accessibility", "a11y"])
+def test_unrelated_words_do_not_force_required_proof(word):
+    node = f"tests/test_{word}.py::test_{word}[access_gate]"
+    assert not is_protected(node)
+    report = build_shadow_plan([node], markers={node: ["integration"]}, enabled_layers=[INTEGRATION])
+    assert report["assignments"] == {node: INTEGRATION}
+
+
+@pytest.mark.parametrize("name", [
+    "test_access", "test_gate", "test_gates_open", "TestGate::test_x",
+    "test_forbid_inaccessible_people", "test_author_is_excluded", "test_signing_in",
+])
+def test_whole_protected_words_still_match(name):
+    assert is_protected(FILE + "::" + name)
+
+
+def test_extra_protection_applies_to_every_case_without_replacing_reviewed_files():
+    markers = {A: ["unit"], B: ["integration"], F: ["browser"]}
+    report = build_shadow_plan([A, B, F], markers=markers, enabled_layers=[UNIT, REQUIRED_PROOF],
+                               extra_protected_files={FILE})
+    assert report["assignments"] == {A: UNIT, B: REQUIRED_PROOF, F: REQUIRED_PROOF}
+    with pytest.raises(ValueError, match="protected"):
+        verify_layer_parity(IDS, PLAN, extra_protected_files=[FILE])
+
+
+@pytest.mark.parametrize("extra", [FILE, [A], ["tests/test_unknown.py"], [FILE, FILE], [None], {}])
+def test_invalid_extra_protection_fails_closed(extra):
+    with pytest.raises(ValueError, match="protected file"):
+        verify_layer_parity(IDS, PLAN, extra_protected_files=extra)
+
+
+def test_reviewed_skip_only_accounts_for_one_matching_occurrence():
+    observed = OBSERVED | {UNIT: [C]}
+    assert verify_layer_parity(IDS, PLAN, observed=observed, allowed_skips={A})[UNIT] == sorted([A, C])
+    for nodes, skips in ((IDS, ()), (IDS, [B]), (IDS + [A], [A])):
+        with pytest.raises(ValueError, match="mismatch"):
+            verify_layer_parity(nodes, PLAN, observed=observed, allowed_skips=skips)
+    with pytest.raises(ValueError, match="mismatch"):
+        verify_layer_parity(IDS, PLAN, observed=observed | {HEAVY: [A, E]}, allowed_skips=[A])
+
+
+@pytest.mark.parametrize("skips", [A, [FILE], [A, A], [None], {A: True}])
+def test_invalid_skip_entries_are_refused(skips):
+    with pytest.raises(ValueError, match="skip"):
+        verify_layer_parity(IDS, PLAN, observed=OBSERVED, allowed_skips=skips)
+
+
+@pytest.mark.parametrize("node,layer", [(C, UNIT), (F, REQUIRED_PROOF)])
+def test_reviewed_skip_cannot_excuse_missing_protected_proof(node, layer):
+    observed = OBSERVED | {layer: [item for item in OBSERVED[layer] if item != node]}
+    with pytest.raises(ValueError, match="protected ID cannot be skipped"):
+        verify_layer_parity(IDS, PLAN, observed=observed, allowed_skips=[node])
+
+
+def test_shadow_requires_collected_markers_or_explicit_offline_diagnostics():
+    with pytest.raises(ValueError, match="collected markers"):
+        build_shadow_plan([A], enabled_layers=[UNIT])
+
+
 def test_collected_markers_split_parameters_and_pin_even_browser_and_heavy_cases():
     markers = {A: ["unit"], B: ["integration", "postgresql"], C: ["browser"],
-               D: ["browser", "postgres"], E: ["integration"]}
+               D: ["browser", "postgres"], E: ["integration"], F: ["unit"]}
     report = build_shadow_plan(IDS, markers=markers)
-    assert report["assignments"] == {A: UNIT, B: HEAVY, C: UNIT, D: BROWSER, E: INTEGRATION}
-    assert report["summary"]["pinned_from"] == {BROWSER: 1}
+    assert report["assignments"] == {A: UNIT, B: HEAVY, C: REQUIRED_PROOF, D: BROWSER,
+                                     E: INTEGRATION, F: UNIT}
+    assert report["summary"]["pinned_from"] == {BROWSER: 1, UNIT: 1}
+    assert report["summary"]["protected_total"] == 2
+    assert report["summary"]["protected_already_unit"] == 1
+    assert report["summary"]["protected_promoted_to_required_pr"] == 1
     marks = markers | {C: ["integration", "cpu_budget"]}
-    assert build_shadow_plan(IDS, markers=marks)["summary"]["pinned_from"] == {HEAVY: 1}
+    heavy = build_shadow_plan(IDS, markers=marks)
+    assert heavy["summary"]["pinned_from"] == {HEAVY: 1, UNIT: 1}
+    assert heavy["assignments"][C] == REQUIRED_PROOF
     assert json.loads(json.dumps(report)) == build_shadow_plan(IDS[::-1], markers=markers)
 
 
@@ -193,14 +281,16 @@ def test_repo_shadow_plan_covers_unit_integration_mixed_browser_heavy_and_protec
         path = f"tests/test_{suite}.py"
         assert tests.items() <= classify_test_file_ast(ROOT / path).items()
         for name, layer in tests.items():
-            expected[f"{path}::{name}"] = UNIT if suite == "mandatory_duty_runs" else layer
+            expected[f"{path}::{name}"] = REQUIRED_PROOF if suite == "mandatory_duty_runs" else layer
     nodes = list(expected)
     report = build_shadow_plan(nodes, root=ROOT)
     assert report["assignments"] == expected
     assert report["summary"] == {
         "parity": "PASS", "collected": 7, "files": 6, "unit_only": 1, "integration_only": 2,
-        "mixed": 1, "browser": 1, "budget_only": 1, "protected_pinned": 1,
-        "pinned_from": {INTEGRATION: 1}, "layers": {UNIT: 3, INTEGRATION: 2, BROWSER: 1, HEAVY: 1},
+        "mixed": 1, "browser": 1, "budget_only": 1, "protected_total": 1,
+        "protected_already_unit": 0, "protected_promoted_to_required_pr": 1,
+        "pinned_from": {INTEGRATION: 1},
+        "layers": {UNIT: 2, REQUIRED_PROOF: 1, INTEGRATION: 2, BROWSER: 1, HEAVY: 1},
     }
     buckets = verify_layer_parity(nodes, expected)
     assert sorted(node for ids in buckets.values() for node in ids) == sorted(nodes)
@@ -226,6 +316,7 @@ def test_isolated_cli_rejects_duplicate_keys_missing_and_filtered_observations(t
     plan.write_text('{"a":"x","a":"y"}', encoding="utf-8")
     result = run("verify", plan, write("observed", OBSERVED))
     assert result.returncode == 1 and "duplicate JSON key" in result.stdout
-    markers = {A: ["unit"], B: ["integration"], C: ["unit"], D: ["browser"], E: ["unit", "cpu_budget"]}
+    markers = {A: ["unit"], B: ["integration"], C: ["unit"], D: ["browser"],
+               E: ["unit", "cpu_budget"], F: ["integration"]}
     result = run("shadow", "--markers", write("markers", markers))
     assert result.returncode == 0 and json.loads(result.stdout)["summary"]["parity"] == "PASS"

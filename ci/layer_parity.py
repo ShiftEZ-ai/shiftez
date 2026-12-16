@@ -3,8 +3,11 @@
 Run with python3 -I from the trusted checkout (including quarantine_registry.py).
 Inputs are JSON. Collection and each observed layer are arrays of node IDs, with
 repetitions intact. Use the registry's anonymous IDs for shareable inventories.
-Shadow predicts placement only. Verify requires independently observed, completed
-IDs per layer, excluding skips, cancellations and filtered tests.
+Use unfiltered pytest collection and item.iter_markers() after layer assignment.
+Supply --markers as a mapping from each ID to its marker names. Only use
+--root for offline AST diagnostics without pytest's resolved markers.
+Shadow predicts placement only. Verify requires independently observed,
+completed IDs per layer, excluding skips, cancellations and filtered tests.
 
     python3 -I ci/layer_parity.py ids.json shadow --markers markers.json
     python3 -I ci/layer_parity.py ids.json verify assignments.json observed.json
@@ -12,7 +15,7 @@ IDs per layer, excluding skips, cancellations and filtered tests.
 import argparse
 import ast
 from collections import Counter, defaultdict
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 import json
 from pathlib import Path
 import re
@@ -22,31 +25,59 @@ from runpy import run_path
 # Isolated mode excludes even the script directory. Never import the candidate.
 _REGISTRY = run_path(str(Path(__file__).with_name("quarantine_registry.py")))
 _NODE = re.compile(_REGISTRY["BASE_NODE"] + r"(?:\[.*\])?")
-UNIT, INTEGRATION, BROWSER, HEAVY = LAYERS = (
-    "tier1_unit", "tier2_integration", "tier3_browser", "tier3_heavy",
-)
+UNIT, REQUIRED_PROOF = REQUIRED_PR_LAYERS = ("tier1_unit", "tier1_required_proof")
+INTEGRATION, BROWSER, HEAVY = ("tier2_integration", "tier3_browser", "tier3_heavy")
+LAYERS = (*REQUIRED_PR_LAYERS, INTEGRATION, BROWSER, HEAVY)
 
-# Older protected bases have the registry's identity grammar but no category matcher.
-_PROTECTED = _REGISTRY.get("PROTECTED_TEST") or re.compile(
-    r"auth|permission|access|security|rbac|forbidden|privilege|login|sign_?in|csrf|"
-    r"privac|private|tenan|isolation|(?:cross|other|across)_org|redact|disclosure|readme_empty|"
-    r"migrat|alembic|concurren|parallel|deadlock|atomic|serializ(?:able|ation)|lost_update|"
-    r"(?:^|[^a-z])(?:races?|locks?|locking|roles?)(?![a-z])|"
-    r"verdict|gate|approv|working_policy|trusted_|quarantine|known_failures|census|"
-    r"safety|mandatory|duty_runs?|consecutive_dut|cp_sat_generation|golden_scenarios",
+# Reviewed suites stay mandatory even when the individual test names are opaque.
+PROTECTED_TEST_FILES = frozenset({
+    "tests/test_mandatory_safety_rules.py", "tests/test_mandatory_duty_runs.py",
+    "tests/test_cp_sat_generation.py", "tests/test_golden_scenarios.py",
+    "tests/test_organisation_isolation.py", "tests/test_data_safety.py",
+    "tests/test_readme_empty.py", "tests/test_auditor_write_guards.py",
+    "tests/test_duty_rank_visibility.py", "tests/test_contact_configuration.py",
+    "tests/test_leavers.py", "tests/test_backup_job.py", "tests/test_deployment_preflight.py",
+})
+PROTECTED_TEST_PREFIXES = ("tests/test_publish_test_people_guard",)
+
+# Also cover protected cases in mixed suites. Match whole words, including
+# CamelCase class names, without treating parameter labels as evidence.
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_PROTECTED = re.compile(
+    r"(?:^|[_.:/])(?:"
+    r"oauth|(?:un|re)?auth(?:enticat[a-z]*|ori[szt][a-z]*)?|authors?|authorship|"
+    r"permissions?|access|inaccessible|security|rbac|forbidden|(?:un)?privilege[ds]?|"
+    r"logins?|sign_?ins?|signing|csrf|"
+    r"privacy|private|tenan(?:cy|ts?)|isolation|(?:cross|other|across)_org(?:ani[sz]ation)?s?|"
+    r"redact(?:s|ed|ion|ing)?|disclosures?|readme_empty|"
+    r"migrat(?:e[ds]?|ing|ions?)|alembic|concurren(?:cy|t(?:ly)?)|parallel|deadlocks?|"
+    r"atomic(?:ity|ally)?|serializ(?:able|ation)|lost_updates?|races?|locks?|locking|roles?|"
+    r"verdicts?|gates?|gated|(?:un|re|auto)?approv(?:als?|e[ds]?|ers?|ing)|working_?policy|"
+    r"trusted|(?:un)?quarantined?|known_failures|census|safety|mandatory|duty_runs?|"
+    r"consecutive_dut(?:y|ies)|cp_sat_generation|golden_scenarios?|deny_?lists?|pii|"
+    r"clinical_rules?|selfapproval|hosted_ci|layer_parity|layer_segregation|merge_queue|"
+    r"queue_reuse|session_hardening|passwords?|oidc|"
+    r"test_(?:policy_(?:importer_)?v\d+|postgres_markers|stop_loss|timing_guard)\.py"
+    r")(?:[_.:/]|$)",
     re.IGNORECASE,
 )
-_EXTRA = re.compile(
-    r"deny_?list|pii|clinical_rule|golden_scenario|self_?approval|workingpolicy|"
-    r"hosted_ci|layer_parity|layer_segregation|merge_queue|queue_reuse|session_hardening|password|oidc|"
-    r"test_(?:policy_(?:importer_)?v\d+|postgres_markers|stop_loss|timing_guard)\.py",
-    re.IGNORECASE,
-)
 
 
-def is_protected(node):
-    identity = node.partition("[")[0]
-    return bool(_PROTECTED.search(identity) or _EXTRA.search(identity))
+def is_protected(node, *, extra_protected_files=()):
+    file = node.partition("::")[0]
+    return (file in PROTECTED_TEST_FILES or file.startswith(PROTECTED_TEST_PREFIXES)
+            or file in extra_protected_files
+            or bool(_PROTECTED.search(_CAMEL.sub("_", node.partition("[")[0]))))
+
+
+def _reviewed(values, label):
+    if (not isinstance(values, Collection) or isinstance(values, (str, bytes, Mapping))
+            or not all(isinstance(value, str) for value in values)):
+        raise ValueError(f"invalid {label}")
+    result = frozenset(values)
+    if len(result) != len(values):
+        raise ValueError(f"duplicate {label}")
+    return result
 
 
 def _strings(values, label):
@@ -62,11 +93,14 @@ def _collection(values):
     return sorted(nodes)
 
 
-def verify_layer_parity(collected_ids, assignments, *, observed=None, enabled_layers=LAYERS):
+def verify_layer_parity(collected_ids, assignments, *, observed=None, enabled_layers=LAYERS,
+                        extra_protected_files: Collection[str] = (), allowed_skips: Collection[str] = ()):
     """Expand file defaults and exact-ID overrides. Return sorted buckets or raise.
 
     Each occurrence has one destination. Compare observations per bucket, so a
     swap cannot pass even when the combined multiset and all counts match.
+    Pass the reviewed node strings from known-skips.json for confirmed skips.
+    Each excuses at most one missing occurrence, never a protected ID.
     """
     nodes = _collection(collected_ids)
     enabled = _strings(enabled_layers, "enabled layers")
@@ -74,6 +108,12 @@ def verify_layer_parity(collected_ids, assignments, *, observed=None, enabled_la
         raise ValueError("invalid enabled layers")
     buckets = {layer: [] for layer in enabled}
     files = {node.partition("::")[0] for node in nodes}
+    extra = _reviewed(extra_protected_files, "extra protected file")
+    if extra - files:
+        raise ValueError("orphan extra protected file")
+    skips = _reviewed(allowed_skips, "allowed skip")
+    if any(not _NODE.fullmatch(node) for node in skips):
+        raise ValueError("invalid allowed skip ID")
     if not isinstance(assignments, Mapping):
         raise ValueError("expected assignment mapping")
     if set(assignments).difference(files, nodes):
@@ -84,8 +124,8 @@ def verify_layer_parity(collected_ids, assignments, *, observed=None, enabled_la
         layer = assignments.get(node, assignments.get(node.partition("::")[0]))
         if layer is None:
             raise ValueError(f"unassigned ID in {node.partition('[')[0]}")
-        if layer != UNIT and is_protected(node):
-            raise ValueError(f"protected ID requires {UNIT}: {node.partition('[')[0]}")
+        if layer not in REQUIRED_PR_LAYERS and is_protected(node, extra_protected_files=extra):
+            raise ValueError(f"protected ID requires a PR layer: {node.partition('[')[0]}")
         buckets[layer].append(node)
 
     if observed is not None and (not isinstance(observed, Mapping) or set(observed) != set(enabled)):
@@ -96,9 +136,14 @@ def verify_layer_parity(collected_ids, assignments, *, observed=None, enabled_la
         if observed is not None:
             actual = Counter(_strings(observed[layer], layer))
             planned = Counter(expected)
-            if planned != actual:
-                raise ValueError(f"{layer} observation mismatch: {(planned - actual).total()} missing, "
-                                 f"{(actual - planned).total()} extra")
+            missing, unexpected = planned - actual, actual - planned
+            for node in skips.intersection(missing):
+                if is_protected(node, extra_protected_files=extra):
+                    raise ValueError(f"protected ID cannot be skipped: {node.partition('[')[0]}")
+                missing[node] -= 1
+            if missing.total() or unexpected:
+                raise ValueError(f"{layer} observation mismatch: {missing.total()} missing, "
+                                 f"{unexpected.total()} extra")
     return buckets
 
 
@@ -205,16 +250,20 @@ def classify_test_file_ast(path):
     return {name: _layer(marks) for name, marks in _ast_markers(path).items()}
 
 
-def build_shadow_plan(collected_ids, *, markers=None, root=Path("."), enabled_layers=LAYERS):
-    """Return a JSON-ready per-ID plan. Count source files before protection.
+def build_shadow_plan(collected_ids, *, markers=None, root=None, enabled_layers=LAYERS,
+                      extra_protected_files: Collection[str] = ()):
+    """Plan from pytest markers, or explicitly supply root for offline diagnostics.
 
     Match the functional census by excluding non-browser budget cases from
     file types, retaining PostgreSQL as integration and counting budget-only
     files separately. Every case still gets a destination.
     """
     nodes = _collection(collected_ids)
+    if (markers is None) == (root is None):
+        raise ValueError("provide collected markers or an offline source root")
     if markers is not None and (not isinstance(markers, Mapping) or set(markers) != set(nodes)):
         raise ValueError("marker inventory differs from collection")
+    extra = _reviewed(extra_protected_files, "extra protected file")
     source = defaultdict(set)
     predictions = {}
     assignments = {}
@@ -238,12 +287,14 @@ def build_shadow_plan(collected_ids, *, markers=None, root=Path("."), enabled_la
         kinds = source[file]
         if layer == BROWSER or not marks & _BUDGETS:
             kinds.add(INTEGRATION if layer == HEAVY else layer)
-        if is_protected(node):
+        if is_protected(node, extra_protected_files=extra):
             pins[layer] += 1
-            layer = UNIT
+            if layer != UNIT:
+                layer = REQUIRED_PROOF
         assignments[node] = layer
 
-    buckets = verify_layer_parity(nodes, assignments, enabled_layers=enabled_layers)
+    buckets = verify_layer_parity(nodes, assignments, enabled_layers=enabled_layers,
+                                  extra_protected_files=extra)
     categories = Counter()
     for kinds in source.values():
         if len(kinds) > 1:
@@ -257,7 +308,9 @@ def build_shadow_plan(collected_ids, *, markers=None, root=Path("."), enabled_la
             "unit_only": categories[UNIT], "integration_only": categories[INTEGRATION],
             "mixed": categories["mixed"], "browser": categories[BROWSER],
             "budget_only": categories["budget_only"],
-            "protected_pinned": pins.total(), "pinned_from": dict(pins),
+            "protected_total": pins.total(), "protected_already_unit": pins[UNIT],
+            "protected_promoted_to_required_pr": pins.total() - pins[UNIT],
+            "pinned_from": dict(pins),
             "layers": {key: len(ids) for key, ids in buckets.items()},
         },
     }
@@ -277,8 +330,9 @@ def main():
     parser.add_argument("collection", type=Path)
     commands = parser.add_subparsers(dest="command", required=True)
     shadow = commands.add_parser("shadow")
-    shadow.add_argument("--root", type=Path, default=Path("."))
-    shadow.add_argument("--markers", type=Path)
+    source = shadow.add_mutually_exclusive_group(required=True)
+    source.add_argument("--markers", type=Path, help="resolved pytest collection markers")
+    source.add_argument("--root", type=Path, help="offline AST diagnostic only")
     verify = commands.add_parser("verify")
     verify.add_argument("assignments", type=Path)
     verify.add_argument("observed", type=Path)

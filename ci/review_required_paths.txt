@@ -117,6 +117,7 @@ scripts/benchmark_scheduler_build.py
 scripts/build_web.py
 scripts/check_agent_context_budget.py
 scripts/check_release_version.py
+scripts/check_tenancy.py
 scripts/check_web_permission_literals.py
 scripts/ci_*.py
 scripts/compiled_client.py

@@ -9995,7 +9995,7 @@ guardDraftEdits(async(kind,payload,target)=>{
   if(!job||letStale.has(job.id))return true;
   return askProposalEdit(data,job);
 });
-let lastSchedulingBody:{id:string;feedback:Node[];history:Node[]}|null=null;
+let lastSchedulingBody:{id:string;serial:number;revisions:Map<string,number>;feedback:Node[];history:Node[]}|null=null;
 // Auto-schedule live view: the module loads only when a run is shown.
 let liveModule:Promise<typeof import('./autoschedule_live.js')>|null=null;
 const liveView=()=>liveModule??=import('./autoschedule_live.js');
@@ -10270,10 +10270,18 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   // The running run, its Stop in view: what a second press shows instead of starting another.
   const showRun=()=>{st().step=3;st().open=true;target.hidden=false;document.querySelector('.auto-button')?.setAttribute('aria-expanded','true');drawStep();
     (feedback.querySelector<HTMLElement>('[data-run-stop]:not(:disabled)')??feedback.querySelector<HTMLElement>('.auto-stage'))?.focus();};
-  const loadQueuedJob=async()=>{
+  const loadQueuedJob=async(job:Row|undefined)=>{
     await load();
-    // A check or view change can replace this panel with a list read before the job was queued.
-    if(serial!==renderSerial&&session===sessionKey()&&view==='schedule'&&!schedSubPage()&&workspaceId===w.id)await renderPage();
+    if(serial===renderSerial||session!==sessionKey()||view!=='schedule'||schedSubPage()||workspaceId!==w.id)return;
+    // A replacement panel may already show this write. A conflict can requeue the same job at a newer revision.
+    const shown=lastSchedulingBody;
+    if(job&&shown?.id===w.id&&shown.serial===renderSerial&&(shown.revisions.get(job.id)??-1)>=job.revision)return;
+    await renderPage();
+  };
+  const continueJob=async(id:string,options:{reason:string;minutes?:number})=>{
+    const continued=await command<Row>('job.continue',options,id).catch(e=>supersededRun(e,w.id));
+    if(continued.preparation_expired)notify('Cached preparation expired. This attempt rebuilds from your saved inputs.','info');
+    await loadQueuedJob(continued.job);
   };
   // `extra`: options for this one run beyond the setup (Fill everything else without a checkpoint: on_conflict).
   const queue=async(kind:string,diagnostic=false,extra?:Partial<GenerationOptions>)=>{
@@ -10319,7 +10327,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     const job=created?.job as Row|undefined;
     if(job?.id&&kind==='generation'){st().live=job.id;pollGenerationWorker(job);const hooks=liveHooks(data);void ours(liveView()).then(m=>m.liveRun(job.id,hooks).update(job,jobWorkers.get(String(job.id))));}
     st().step=3;drawStep();
-    await loadQueuedJob();
+    await loadQueuedJob(job);
   };
   // The sessions a run fills ([] = the whole rota), or why it cannot run with these choices (SR-28: said before Run is pressed).
   function runScope():string[]|string{
@@ -10492,17 +10500,14 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   // card, and nothing is applied before Review; the run's history records the choice as its reason.
   const fillRest=async(conflicted:Row)=>{
     if(!conflicted.result?.resume_available)return queue('generation',true,{on_conflict:'continue_flagged'});
-    const continued=await command<Row>('job.continue',{reason:'Chosen: Fill everything else (broken rules flagged Must fix)'},conflicted.id).catch(e=>supersededRun(e,w.id));
-    if(continued.preparation_expired)notify('Cached preparation expired. This attempt rebuilds from your saved inputs.','info');await load();};
+    await continueJob(conflicted.id,{reason:'Chosen: Fill everything else (broken rules flagged Must fix)'});};
   // Continue a run from its saved checkpoint (job.continue) for the minutes chosen; nothing is applied until reviewed.
   const resumeControls=(latest:Row,tone:string)=>{const saved=st().resume;
     const more=timeField('search_minutes',saved&&saved.job===latest.id?Number(saved.minutes):Number(latest.effective_options?.search_minutes)||defaults.search_minutes,{label:'More search time',max:maxMinutes});
     const said=()=>{const n=more.value();return Number.isFinite(n)?duration(n*60):'…';};  // the time as people read it
     const go=button(`Continue for ${said()}`,()=>{if(!more.input.reportValidity())return;
-      confirmAction('Continue auto-schedule','Continue from the saved inputs, reusing cached preparation when available. Nothing is applied to the draft until you review the proposal.',async reason=>{
-        const continued=await command<Row>('job.continue',{minutes:more.value(),reason},latest.id).catch(e=>supersededRun(e,w.id));
-        if(continued.preparation_expired)notify('Cached preparation expired. This attempt rebuilds from your saved inputs.','info');
-        await loadQueuedJob();},'Continue');},tone,{'data-run-continue':''});
+      confirmAction('Continue auto-schedule','Continue from the saved inputs, reusing cached preparation when available. Nothing is applied to the draft until you review the proposal.',
+        reason=>continueJob(latest.id,{minutes:more.value(),reason}),'Continue');},tone,{'data-run-continue':''});
     more.input.addEventListener('input',()=>{st().resume={job:latest.id,minutes:String(more.value())};go.textContent=`Continue for ${said()}`;});
     return {more,go};};
   const load=async(firstRead?:Row,since=panelWakes):Promise<void>=>{
@@ -10766,8 +10771,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
           more.wrap,reviewable?el('div',{class:'actions'},go):''));
         if(!reviewable)continuation=go;}
       if(latest.recovery)feedback.append(recoveryNote(latest.recovery as JobRecovery));
-      if(canContinue){const twice=button(`Continue with ${doubled} minutes`,()=>confirmAction('Continue auto-schedule','Continues from the saved inputs with twice the search time. Nothing is applied until you review the proposal.',async reason=>{
-          await command<Row>('job.continue',{minutes:doubled,reason},latest.id);await load();},'Continue'),reviewable?'secondary small':'primary');
+      if(canContinue){const twice=button(`Continue with ${doubled} minutes`,()=>confirmAction('Continue auto-schedule','Continues from the saved inputs with twice the search time. Nothing is applied until you review the proposal.',
+          reason=>continueJob(latest.id,{minutes:doubled,reason}),'Continue'),reviewable?'secondary small':'primary');
         if(reviewable)feedback.append(el('div',{class:'actions'},twice));else continuation=twice;}
       feedback.append(
         ...(blocking.length?[...(result.message?[el('p',{class:'muted'},result.message)]:[]),runIssues(data,blocking,'Resolve these first')]:[]),
@@ -10828,7 +10833,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
         // A run still going shows where it is, not Review: Review is for a result reviewed.
         ['queued','running'].includes(j.status)?el('small',{class:'muted run-progress'},liveText)
           :button(linked?'View run details':'Review',()=>inspectSchedulingJob(j),'ghost small',{'aria-label':`${linked?'View details for':'Review'} ${what} of ${stamp(j.created_at)}`}));})));
-    jobsKey=nextKey;lastSchedulingBody={id:w.id,feedback:[...feedback.childNodes],history:[...history.childNodes]};
+    jobsKey=nextKey;lastSchedulingBody={id:w.id,serial,revisions:new Map(jobs.map(j=>[j.id,j.revision])),feedback:[...feedback.childNodes],history:[...history.childNodes]};
     known=true;drawn=true;drawStep();
     if(keep&&document.activeElement!==had)refocusSpot(feedback,keep);
     }finally{if(forOpen)openLoads--;}

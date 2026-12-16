@@ -157,7 +157,7 @@ SLICE = 'return x.sliceRow(input.r,input.from,input.room,input.force);'
 
 
 def test_a_row_taller_than_a_page_is_cut_on_whole_units_and_repeats_the_supervisor(run):
-    row = {'pad': 0, 'min': 10, 'cells': [TEAM, [piece(0, 30)]]}
+    row = {'min': 10, 'cells': [TEAM, [piece(0, 30)]]}
     cut = lambda start, room, force=False: run(SLICE, {'r': row, 'from': start, 'room': room, 'force': force})
     # Each day to its last whole unit in the room; the row is as tall as its tallest day.
     assert cut([0, 0], 50) == {'to': [2, 1], 'height': 40}
@@ -170,7 +170,7 @@ def test_a_row_taller_than_a_page_is_cut_on_whole_units_and_repeats_the_supervis
 
 
 def tall(n, size=30):
-    return {'pad': 0, 'min': 0, 'cells': [[piece(k * size, (k + 1) * size) for k in range(n)]]}
+    return {'min': 0, 'cells': [[piece(k * size, (k + 1) * size) for k in range(n)]]}
 
 
 def test_a_row_taller_than_a_page_continues_on_the_next_pages(run):
@@ -213,7 +213,7 @@ def test_a_part_ending_inside_a_box_leaves_room_for_the_box_to_close(run):
     # Two trainees in an outlined team (3 px of border and padding below the last): a page ending at either draws the
     # team's bottom edge too, so 20 px of room holds neither and 23 px holds the first.
     team = [{**piece(0, 20), 'end': 3}, {**piece(20, 40), 'end': 3}]
-    row = {'pad': 0, 'min': 0, 'cells': [team]}
+    row = {'min': 0, 'cells': [team]}
     assert run(SLICE, {'r': row, 'from': [0], 'room': 20, 'force': False}) is None
     assert run(SLICE, {'r': row, 'from': [0], 'room': 23, 'force': False}) == {'to': [1], 'height': 23}
 
@@ -229,6 +229,37 @@ def test_what_follows_the_rows_moves_no_row_when_no_page_holds_both(run):
     pages = plan(run, ['head', 'row', 'row'], [10, 40, 40], (100, 100), post=150)
     assert [p['rows'] for p in pages] == [[1, 2], []] and pages[1]['postOnly']
     assert [p['rows'] for p in plan(run, ['head', 'row', 'row'], [10, 40, 40], (100, 100), post=150, after=False)] == [[1, 2]]
+
+
+def test_a_group_header_left_alone_by_a_cut_row_goes_with_it_however_many(run):
+    # Nested groups (a service, then a duty type) above a row cut from its first unit: no room is left on page 1 for a
+    # whole unit, so both headers open page 2 with it rather than end page 1 alone (issue 2173 review).
+    pages = plan(run, ['head', 'row', 'group', 'group', 'row'], [10, 60, 10, 10, 300], (100, 100), cuts={4: tall(10)})
+    assert pages[0]['rows'] == [1] and pages[1]['rows'][:3] == [2, 3, 4]
+    # The same above a row drawn whole that opens page 2.
+    pages = plan(run, ['head', 'row', 'group', 'group', 'row'], [10, 60, 10, 10, 30], (100, 100))
+    assert [p['rows'] for p in pages] == [[1], [2, 3, 4]]
+
+
+def test_a_cut_rows_last_part_keeps_what_follows_when_its_page_holds_both(run):
+    # The last part (one 20 px unit) and the 75 after the rows fit a page under its header: they stay together, and the
+    # first row is not moved off page 1 for it (issue 2173 review).
+    pages = plan(run, ['head', 'row', 'row'], [10, 20, 40], (100, 100), post=60, cuts={2: tall(2, 20)})
+    assert [p['rows'] for p in pages] == [[1, 2], [2]] and not any(p.get('postOnly') for p in pages)
+    # 75 after the rows fits under no part of it (20 + 75 is over the 90 under the header): nothing moves for it, and it
+    # takes a page of its own.
+    pages = plan(run, ['head', 'row', 'row'], [10, 20, 40], (100, 100), post=75, cuts={2: tall(2, 20)})
+    assert [p['rows'] for p in pages] == [[1, 2], []] and pages[1]['postOnly']
+
+
+def test_continued_rows_count_each_row_once_and_only_rows_that_are_cut(run):
+    # Three pages: row 1 whole, row 2 cut over pages 1 to 3, row 4 cut over pages 2 and 3; a group header (3) and the
+    # column header are never counted, nor a row drawn whole on one page (issue 2173 review).
+    plans = [{'rows': [1, 2], 'parts': {'2': {'from': [0], 'to': [1]}}},
+             {'rows': [2, 3, 4], 'parts': {'2': {'from': [1], 'to': [2]}, '4': {'from': [0], 'to': [1]}}},
+             {'rows': [2, 4], 'parts': {'2': {'from': [2], 'to': [3]}, '4': {'from': [1], 'to': [2]}}}]
+    assert run('return x.continuedRows(input);', plans) == 2
+    assert run('return x.continuedRows(input);', [{'rows': [1, 2]}, {'rows': [3]}]) == 0
 
 
 def test_page_box_sizes(run):
@@ -299,12 +330,15 @@ def test_export_notes_never_advises_fit_width_when_fit_mode_is_active(run):
         [{'scale': 'actual', 'orientation': 'portrait'}, True, 0],
         [{'scale': 'custom', 'orientation': 'landscape'}, True, 0],
     ])
+    # Rows not cut (nothing to move) but taller than a page are told apart from rows that continue (issue 2173 review).
+    assert run('return x.exportNotes(input,false,1,0,2);', {'scale': 'custom', 'orientation': 'landscape'}) == \
+        ' · 1 row continues on the next page · 2 rows are taller than a page'
     assert out == [
         '',
         ' · wider than the page: choose wider paper',
         ' · wider than the page: choose Landscape or wider paper',
-        ' · wider than the page: choose wider paper · 1 row is taller than a page and continue on the next',
-        ' · wider than the page: choose Landscape or wider paper · 2 rows are taller than a page and continue on the next',
+        ' · wider than the page: choose wider paper · 1 row continues on the next page',
+        ' · wider than the page: choose Landscape or wider paper · 2 rows continue on the next page',
         ' · wider than the page: choose Fit width',
         ' · wider than the page: choose Fit width',
     ]

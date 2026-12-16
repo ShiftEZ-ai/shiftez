@@ -5797,8 +5797,11 @@ button.tl-ag-item{cursor:pointer}
    person names wrap whole words unclipped, and code + time chips flow inline and wrap cleanly. A day is as wide as
    its longest word (never narrower than the view's day width): the grid then outgrows the page and Fit width scales it. */
 .export-body .people-grid:not(.tl-grid){min-width:min-content}
-.export-body .people-grid:not(.tl-grid){grid-template-columns:var(--pg-head) repeat(var(--days),minmax(min-content,1fr)) repeat(var(--totals,1),96px)}
-.export-body .people-grid:not(.tl-grid).no-totals{grid-template-columns:var(--pg-head) repeat(var(--days),minmax(min-content,1fr))}
+/* The names column is the view's width (as wide on a phone as on a desktop: paper is not the screen), and never narrower
+   than a name's longest word, so no name runs into the first day. */
+.export-body .people-grid:not(.tl-grid){--pg-head:var(--sched-head,200px);grid-template-columns:min-content repeat(var(--days),minmax(min-content,1fr)) repeat(var(--totals,1),96px)}
+.export-body .people-grid:not(.tl-grid).no-totals{grid-template-columns:min-content repeat(var(--days),minmax(min-content,1fr))}
+.export-body .people-grid:not(.tl-grid) .pg-name{min-width:var(--pg-head)}
 .export-body .people-grid .pg-name :is(strong,small,.truncate){white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual}
 .export-body .people-grid .pg-group-head .wk-toggle{max-width:none}
 .export-body .people-grid.tl-grid .pg-cell{container-type:normal}

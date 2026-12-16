@@ -9,6 +9,100 @@ from apps.api.db import transaction
 from apps.api.services.job_reads import proposals
 from apps.worker.main import process_one
 from packages.contracts import schemas as s
+from .unit_seed import PgTemplatePool, SqliteScenarioPool, fast_shift, fast_workspace, restore_scenario
+
+
+def _preauth_roles(harness):
+    for role in ('coordinator', 'approver', 'admin'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _superseded_apply_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('generation-superseded-apply'),
+        template_path,
+        seed,
+        base_setup=_preauth_roles,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_superseded_apply_sqlite_pool):
+    harness = _superseded_apply_sqlite_pool.prepare_test()
+    orig_settings = harness._settings
+    orig_app = harness._app
+    try:
+        yield harness
+    finally:
+        if harness._app is not orig_app or harness._settings is not orig_settings:
+            for client in list(harness._clients.values()):
+                client.close()
+            harness._clients.clear()
+            harness._settings = orig_settings
+            harness._app = orig_app
+
+
+@pytest.fixture(scope='module')
+def _superseded_apply_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def pg(_superseded_apply_pg_pool):
+    with _superseded_apply_pg_pool.test_harness() as harness:
+        yield harness
+
+
+@pytest.fixture
+def cp_sat_engine(request):
+    from dataclasses import replace
+    from apps.api.main import create_app
+    from .unit_seed import _attach_cookies, _snapshot_cookies
+
+    callspec = getattr(request.node, 'callspec', None)
+    harness_name = getattr(callspec, 'params', {}).get('backend', 'h')
+    if harness_name not in {'h', 'pg'}:
+        harness_name = 'h'
+    h = request.getfixturevalue(harness_name)
+    cookies = {role: _snapshot_cookies(client) for role, client in h.clients.items()}
+    for client in list(h.clients.values()):
+        client.close()
+    h.clients.clear()
+    h.settings = replace(h.settings, generation_engine='cp_sat')
+    h.app = create_app(h.settings, engine=h.app.state.engine)
+    _attach_cookies(h, cookies)
+    return h
+
+
+def _build_single_run(h):
+    w = fast_shift(h, fast_workspace(h, 'Synthetic superseded run'), people=[])['workspace']
+    job = run(h, w)
+    return w, job
+
+
+def _single_run(h):
+    return restore_scenario(h, 'single_run', _build_single_run)
+
+
+def _build_pair_runs(h):
+    w, older = _build_single_run(h)
+    newer = run(h, w)
+    return w, older, newer
+
+
+def _pair_runs(h):
+    return restore_scenario(h, 'pair_runs', _build_pair_runs)
 
 
 def run(h, w, sessions=None, population=None):
@@ -44,9 +138,7 @@ def group(person):
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_a_superseded_run_is_refused_without_a_write_and_the_latest_run_applies(request, backend):
     h = request.getfixturevalue(backend)
-    w = h.shift(h.workspace('Synthetic superseded run'), people=[])['workspace']
-    older = run(h, w)
-    newer = run(h, w)
+    w, older, newer = _pair_runs(h)
     assert (currency(h, w, older), currency(h, w, newer)) == ('superseded', 'current')
     before = h.snapshot(w)
     refused = apply(h, w, older, status=409)
@@ -70,9 +162,7 @@ def test_a_superseded_run_is_refused_without_a_write_and_the_latest_run_applies(
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_unfilled_newer_run_is_fail_safe_for_reads_and_apply(request, backend):
     h = request.getfixturevalue(backend)
-    w = h.shift(h.workspace('Synthetic unfilled supersession'), people=[])['workspace']
-    older = run(h, w)
-    newer = run(h, w)
+    w, older, newer = _pair_runs(h)
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Job, newer['id']).supersedes = None
     assert currency(h, w, older) == 'superseded'
@@ -83,16 +173,14 @@ def test_unfilled_newer_run_is_fail_safe_for_reads_and_apply(request, backend):
 @pytest.mark.parametrize('later_status', ['cancelled', 'failed'])
 def test_superseded_currency_is_scoped_and_ignores_failed_or_cancelled_later_runs(request, backend, later_status):
     h = request.getfixturevalue(backend)
-    w = h.shift(h.workspace('Synthetic supersession currency'), people=[])['workspace']
-    older = run(h, w)
-    newer = run(h, w)
+    w, older, newer = _pair_runs(h)
     assert (currency(h, w, older), currency(h, w, newer)) == ('superseded', 'current')
 
-    other = h.shift(h.workspace('Synthetic other rota'), people=[])['workspace']
+    other = fast_shift(h, fast_workspace(h, 'Synthetic other rota'), people=[])['workspace']
     other_run = run(h, other)
     assert currency(h, other, other_run) == 'current'
 
-    independent = h.shift(h.workspace('Synthetic cancelled later run'), people=[])['workspace']
+    independent = fast_shift(h, fast_workspace(h, 'Synthetic cancelled later run'), people=[])['workspace']
     succeeded = run(h, independent)
     cancelled = h.command('coordinator', 'job.create',
         {'workspace_id': independent['id'], 'kind': 'generation'},
@@ -110,8 +198,7 @@ def test_superseded_currency_is_scoped_and_ignores_failed_or_cancelled_later_run
 @pytest.mark.parametrize('newer_status', ['queued', 'running'])
 def test_queued_or_running_newer_run_supersedes_immediately(request, backend, newer_status):
     h = request.getfixturevalue(backend)
-    w = h.shift(h.workspace('Synthetic live supersession'), people=[])['workspace']
-    older = run(h, w)
+    w, older = _single_run(h)
     newer = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
                       revision=h.detail(w)['workspace']['revision'])['job']
     with transaction(h.app.state.engine) as db:
@@ -126,17 +213,22 @@ def test_queued_or_running_newer_run_supersedes_immediately(request, backend, ne
 @pytest.mark.parametrize('newer_status', ['queued', 'succeeded'])
 def test_continue_refuses_superseded_needs_more_time_run(request, backend, newer_status):
     h = request.getfixturevalue(backend)
-    w = h.shift(h.workspace('Synthetic superseded continuation'), people=[])['workspace']
-    previous = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
-                         revision=w['revision'])['job']
-    with transaction(h.app.state.engine) as db:
-        assert db.get(m.Job, previous['id']).supersedes is not None
-    with transaction(h.app.state.engine, write=True) as db:
-        row = db.get(m.Job, previous['id'])
-        row.status, row.completed_at = 'succeeded', m.now()
-        row.result = {'status': 'needs_more_time'}
-        row.resume_state = {'key': 'old-run'}
-        row.resume_checkpoint = {'hint': [1]}
+
+    def _build(target):
+        w = fast_shift(target, fast_workspace(target, 'Synthetic superseded continuation'), people=[])['workspace']
+        previous = target.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
+                                  revision=w['revision'])['job']
+        with transaction(target.app.state.engine) as db:
+            assert db.get(m.Job, previous['id']).supersedes is not None
+        with transaction(target.app.state.engine, write=True) as db:
+            row = db.get(m.Job, previous['id'])
+            row.status, row.completed_at = 'succeeded', m.now()
+            row.result = {'status': 'needs_more_time'}
+            row.resume_state = {'key': 'old-run'}
+            row.resume_checkpoint = {'hint': [1]}
+        return w, previous
+
+    w, previous = restore_scenario(h, 'continue_needs_more_time', _build)
     if newer_status == 'queued':
         newer = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
                           revision=h.detail(w)['workspace']['revision'])['job']
@@ -157,7 +249,7 @@ def test_supersession_housekeeping_rearms_after_an_empty_pass(request, backend, 
     engine = h.app.state.engine
     worker.fill_supersessions(engine)
     first_pass = worker.time.monotonic()
-    w = h.shift(h.workspace('Synthetic supersession housekeeping'), people=[])['workspace']
+    w = fast_shift(h, fast_workspace(h, 'Synthetic supersession housekeeping'), people=[])['workspace']
     older = run(h, w)
     cancelled = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
                           revision=h.detail(w)['workspace']['revision'])['job']
@@ -177,9 +269,14 @@ def test_supersession_housekeeping_rearms_after_an_empty_pass(request, backend, 
 @pytest.mark.parametrize('newer_run', ['discarded', 'other_sessions'])
 def test_only_a_live_newer_run_over_the_same_sessions_supersedes(request, backend, newer_run):
     h = request.getfixturevalue(backend)
-    w = h.shift(h.workspace('Synthetic independent runs'), people=[])['workspace']
-    w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
-    first, second = h.snapshot(w)['focus_ids'][:2]
+
+    def _build(target):
+        w = fast_shift(target, fast_workspace(target, 'Synthetic independent runs'), people=[])['workspace']
+        w = fast_shift(target, w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
+        first, second = target.snapshot(w)['focus_ids'][:2]
+        return w, first, second
+
+    w, first, second = restore_scenario(h, 'two_empty_shifts', _build)
     if newer_run == 'discarded':
         older = run(h, w)
         newer = run(h, w)
@@ -196,11 +293,16 @@ def test_only_a_live_newer_run_over_the_same_sessions_supersedes(request, backen
 @pytest.mark.parametrize('newer_group', ['other_population', 'same_population'])
 def test_planning_groups_over_the_same_sessions_supersede_only_their_own_runs(request, backend, newer_group):
     h = request.getfixturevalue(backend)
-    typ = h.configure('assignment_types', {'name': 'Two-person session (test)', 'starts_on': '2020-01-01',
-        'definition': {'requirements': [{'minimum': 2, 'maximum': 3}]}})['record']
-    w = h.shift(h.workspace('Synthetic planning groups'), typ=typ['id'], people=[])['workspace']
-    first, second = h.seed['people'][:2]
-    older = run(h, w, population=group(first))
+
+    def _build(target):
+        typ = target.configure('assignment_types', {'name': 'Two-person session (test)', 'starts_on': '2020-01-01',
+            'definition': {'requirements': [{'minimum': 2, 'maximum': 3}]}})['record']
+        w = fast_shift(target, fast_workspace(target, 'Synthetic planning groups'), typ=typ['id'], people=[])['workspace']
+        first, second = target.seed['people'][:2]
+        older = run(target, w, population=group(first))
+        return w, first, second, older
+
+    w, first, second, older = restore_scenario(h, 'planning_groups_older', _build)
     newer = run(h, w, population=group(first if newer_group == 'same_population' else second))
     assert {a['shift_id'] for a in older['result']['additions']} & {a['shift_id'] for a in newer['result']['additions']}
     before = h.snapshot(w)
@@ -225,8 +327,7 @@ def test_planning_groups_over_the_same_sessions_supersede_only_their_own_runs(re
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_a_mandatory_rule_activated_after_the_run_blocks_the_write_it_would_break(request, backend):
     h = request.getfixturevalue(backend)
-    w = h.shift(h.workspace('Synthetic rule after run'), people=[])['workspace']
-    job = run(h, w)
+    w, job = _single_run(h)
     h.policy({'kind': 'max_duties', 'maximum': 0})  # mandatory: the proposed duty now breaks a hard limit
     before = h.snapshot(w)
     reply = apply(h, w, job)
@@ -244,9 +345,9 @@ def test_a_mandatory_rule_activated_after_the_run_blocks_the_write_it_would_brea
 def test_zero_limit_active_before_generation_prevents_a_conflicting_proposal(request, backend):
     h = request.getfixturevalue(backend)
     person = h.seed['people'][0]
-    w = h.shift(h.workspace('Synthetic live zero guard'), people=[person])['workspace']
-    w = h.shift(w, people=[], start='2026-10-05T08:00:00+02:00',
-                end='2026-10-05T12:00:00+02:00')['workspace']
+    w = fast_shift(h, fast_workspace(h, 'Synthetic live zero guard'), people=[person])['workspace']
+    w = fast_shift(h, w, people=[], start='2026-10-05T08:00:00+02:00',
+                   end='2026-10-05T12:00:00+02:00')['workspace']
     h.policy({'kind': 'max_duties', 'maximum': 0})
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation',
         'generation_scope': group(person)}, revision=w['revision'])['job']
@@ -261,8 +362,7 @@ def test_zero_limit_active_before_generation_prevents_a_conflicting_proposal(req
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_a_mandatory_minimum_activated_after_the_run_keeps_its_gap_an_error(request, backend):
     h = request.getfixturevalue(backend)
-    w = h.shift(h.workspace('Synthetic minimum after run'), people=[])['workspace']
-    job = run(h, w)
+    w, job = _single_run(h)
     h.policy({'kind': 'minimum_cover', 'minimum': 2})
     before = h.snapshot(w)
     reply = apply(h, w, job)
@@ -280,10 +380,15 @@ def test_rules_changed_after_run_retain_even_a_safe_proposal(request, backend, c
     from .test_rule_catalogue_api import approve, line, propose
 
     h = request.getfixturevalue(backend)
-    rule_line = line(numbers={'max': {'value': 5}})
-    policy = approve(h, propose(h, 'duties_per_week', [rule_line])['record'])
-    w = h.shift(h.workspace('Synthetic changed rule'), people=[])['workspace']
-    job = run(h, w)
+
+    def _build(target):
+        rule_line = line(numbers={'max': {'value': 5}})
+        policy = approve(target, propose(target, 'duties_per_week', [rule_line])['record'])
+        w = fast_shift(target, fast_workspace(target, 'Synthetic changed rule'), people=[])['workspace']
+        job = run(target, w)
+        return rule_line, policy, w, job
+
+    rule_line, policy, w, job = restore_scenario(h, 'rules_changed_after_run', _build)
     if change == 'retired':
         h.command('approver', 'policy.retire', {'reason': 'Retire synthetic duty limit'}, policy['id'], policy['revision'])
     else:
@@ -305,25 +410,30 @@ def test_apply_checks_live_mandatory_rules_independently_of_rule_drift(request, 
     from apps.api.snapshots import currency_hint, domain_snapshot
 
     h = request.getfixturevalue(backend)
-    person = h.seed['people'][0]
-    w = h.shift(h.workspace('Synthetic live mandatory guard'), people=[person])['workspace']
-    w = h.shift(w, people=[], start='2026-10-05T08:00:00+02:00',
-                end='2026-10-05T12:00:00+02:00')['workspace']
-    # #797 ruling 19 Nov: every late mandatory rule, positive included, binds drafts
-    # #797: generation reads live mandatory rules, so the rule must become active after the proposal exists
-    job = run(h, w, population=group(person))
-    assert len(job['result']['additions']) == 1
-    cap = h.policy({'kind': 'max_duties', 'maximum': 1})
-    # A legacy worker could record the live currency while compiling only captured rules.
-    with transaction(h.app.state.engine, write=True) as db:
-        stored = db.get(m.Job, job['id'])
-        workspace = db.get(m.Workspace, w['id'])
-        legacy = domain_snapshot(db, workspace, mandatory_rules=False)
-        stored.input_fingerprint = legacy['fingerprint']
-        stored.input_snapshot = {**stored.input_snapshot, 'fingerprint': stored.input_fingerprint,
-            'input_manifest': legacy['input_manifest'], 'audit_watermark': watermark(db, workspace.department_id),
-            'currency_hint': currency_hint(db, workspace, mandatory_rules=False)}
-        stored.result = {**stored.result, 'input_fingerprint': stored.input_fingerprint}
+
+    def _build(target):
+        person = target.seed['people'][0]
+        w = fast_shift(target, fast_workspace(target, 'Synthetic live mandatory guard'), people=[person])['workspace']
+        w = fast_shift(target, w, people=[], start='2026-10-05T08:00:00+02:00',
+                       end='2026-10-05T12:00:00+02:00')['workspace']
+        # #797 ruling 19 Nov: every late mandatory rule, positive included, binds drafts
+        # #797: generation reads live mandatory rules, so the rule must become active after the proposal exists
+        job = run(target, w, population=group(person))
+        assert len(job['result']['additions']) == 1
+        cap = target.policy({'kind': 'max_duties', 'maximum': 1})
+        # A legacy worker could record the live currency while compiling only captured rules.
+        with transaction(target.app.state.engine, write=True) as db:
+            stored = db.get(m.Job, job['id'])
+            workspace = db.get(m.Workspace, w['id'])
+            legacy = domain_snapshot(db, workspace, mandatory_rules=False)
+            stored.input_fingerprint = legacy['fingerprint']
+            stored.input_snapshot = {**stored.input_snapshot, 'fingerprint': stored.input_fingerprint,
+                'input_manifest': legacy['input_manifest'], 'audit_watermark': watermark(db, workspace.department_id),
+                'currency_hint': currency_hint(db, workspace, mandatory_rules=False)}
+            stored.result = {**stored.result, 'input_fingerprint': stored.input_fingerprint}
+        return person, w, job, cap
+
+    person, w, job, cap = restore_scenario(h, 'live_mandatory_guard', _build)
     if non_rule_change:
         h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][-1],
             'kind': 'recorded_leave', 'start': '2026-10-04T00:00:00+02:00',
@@ -348,8 +458,8 @@ def test_stricter_safety_rule_reaches_check_solver_apply_and_approval(request, b
     h = request.getfixturevalue('cp_sat_engine' if engine == 'cp_sat' else backend)
     policy = h.policy({'kind': 'min_rest', 'hours': 8})
     person = h.seed['people'][0]
-    draft = h.shift(h.workspace('Synthetic strict safety source'), people=[person])['workspace']
-    draft = h.shift(draft, start='2026-10-04T22:00:00+02:00', end='2026-10-05T02:00:00+02:00', people=[])['workspace']
+    draft = fast_shift(h, fast_workspace(h, 'Synthetic strict safety source'), people=[person])['workspace']
+    draft = fast_shift(h, draft, start='2026-10-04T22:00:00+02:00', end='2026-10-05T02:00:00+02:00', people=[])['workspace']
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Policy, policy['id'])
         row.definition = {**row.definition, 'rule': {**row.definition['rule'], 'hours': 12}}
@@ -385,8 +495,7 @@ def test_apply_rechecks_currency_even_when_semantic_fingerprint_is_unchanged(req
     from packages.contracts.schemas import Command
 
     h = request.getfixturevalue(backend)
-    w = h.shift(h.workspace('Synthetic apply currency race'), people=[])['workspace']
-    job = run(h, w)
+    w, job = _single_run(h)
     client = h.client('coordinator')
     payload = {'workspace_id': w['id'], 'job_id': job['id'], 'reason': 'Recheck synthetic source currency'}
     with transaction(h.app.state.engine) as db:

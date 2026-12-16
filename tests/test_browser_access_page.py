@@ -7,7 +7,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from .governance_support import identity
-from .test_browser import TEST_PASSWORD, browser, fonts_ready, live_server, navigate, sign_in  # noqa: F401
+from .test_browser import TEST_PASSWORD, browser, fonts_ready, live_server, navigate, route_fetch, sign_in  # noqa: F401
 from .test_browser_accounts import users_file  # noqa: F401  (accounts on: Invite person is offered)
 
 pytestmark = pytest.mark.browser
@@ -318,6 +318,108 @@ def test_access_people_phone_toolbar_tabs_and_saved_view_fit_without_clipping(us
         assert toolbar_metrics['labelScroll'] <= toolbar_metrics['labelClient'] + 1, toolbar_metrics
         assert toolbar_metrics['barScroll'] <= toolbar_metrics['barClient'] + 1, toolbar_metrics
         assert toolbar_metrics['docScroll'] <= toolbar_metrics['innerWidth'], toolbar_metrics
+    finally:
+        context.close()
+
+
+def test_access_phone_tabs_show_scroll_cue_and_reveal_role_history_with_wide_counts(browser, live_server, h):
+    """Issue 1395: at 390x844 (and 320x844) with 3-digit tab counts, Access & approvals never clips Role history and its
+    count badge without a scroll cue: overflowing strips show fade-end, and opening Role history brings the tab and its
+    badge fully inside the strip with fade-start active."""
+    def wide_counts(route):
+        reply = route_fetch(route)
+        body = reply.json()
+        base_identity = body['identities'][0]
+        base_binding = body['bindings'][0]
+        identities = list(body['identities']) + [
+            {**base_identity, 'id': f'synth-id-{i}', 'display_name': f'Synthetic Account {i:03d}'}
+            for i in range(max(0, 150 - len(body['identities'])))
+        ]
+        bindings = list(body['bindings']) + [
+            {**base_binding, 'id': f'synth-bind-{i}'}
+            for i in range(max(0, 250 - len(body['bindings'])))
+        ]
+        route.fulfill(response=reply, json={**body, 'identities': identities, 'bindings': bindings})
+
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 390, 'height': 844})
+    try:
+        page.route(re.compile(r'.*/api/access$'), wide_counts)
+        navigate(page, 'access/people')
+        main = page.locator('#main')
+        expect(main).to_have_attribute('data-loaded-tab', 'people')
+        tablist = page.get_by_role('tablist', name='Access & approvals')
+        expect(tablist.get_by_role('tab')).to_have_count(3)
+        history_tab = tablist.get_by_role('tab', name='Role history', exact=True)
+        expect(history_tab.locator('.tab-count')).to_have_text('250')
+        fonts_ready(page)
+
+        # Synchronous predicate: wait until the strip has settled either without overflow or with its fade-end cue.
+        page.wait_for_function("""() => {
+            const list = document.querySelector('#main .page-tabs');
+            if (!list) return false;
+            const overflows = list.scrollWidth > list.clientWidth + 1;
+            return overflows ? list.classList.contains('fade-end') : !list.classList.contains('fade-end');
+        }""")
+        start_state = tablist.evaluate("""list => {
+            const lr = list.getBoundingClientRect();
+            const tab = list.querySelectorAll('[role=tab]')[2];
+            const badge = tab.querySelector('.tab-count').getBoundingClientRect();
+            const cs = getComputedStyle(list);
+            return {
+                scrollWidth: list.scrollWidth, clientWidth: list.clientWidth, scrollLeft: list.scrollLeft,
+                listLeft: lr.left, listRight: lr.right, badgeRight: badge.right, innerWidth: window.innerWidth,
+                fadeStart: list.classList.contains('fade-start'), fadeEnd: list.classList.contains('fade-end'),
+                maskImage: cs.maskImage || cs.webkitMaskImage || 'none',
+                docScroll: document.documentElement.scrollWidth,
+            };
+        }""")
+        assert start_state['docScroll'] <= start_state['innerWidth'] + 1, start_state
+        if start_state['scrollWidth'] > start_state['clientWidth'] + 1:
+            assert start_state['fadeEnd'] and not start_state['fadeStart'], start_state
+            assert start_state['maskImage'] != 'none', start_state
+        else:
+            assert start_state['badgeRight'] <= start_state['listRight'] + 1, start_state
+            assert start_state['badgeRight'] <= start_state['innerWidth'] + 1, start_state
+
+        # Selecting Role history brings the whole tab and its count badge cleanly inside the strip and viewport.
+        navigate(page, 'access/history')
+        expect(main).to_have_attribute('data-loaded-tab', 'history')
+        expect(tablist.get_by_role('tab', name='Role history', exact=True)).to_have_attribute('aria-selected', 'true')
+        page.wait_for_function("""() => {
+            const list = document.querySelector('#main .page-tabs');
+            const tab = document.querySelector('#page-tab-history');
+            const badge = tab?.querySelector('.tab-count');
+            if (!list || !tab || !badge) return false;
+            const lr = list.getBoundingClientRect(), tr = tab.getBoundingClientRect(), br = badge.getBoundingClientRect();
+            return tr.left >= lr.left - 1 && br.right <= lr.right + 1 && br.right <= window.innerWidth + 1;
+        }""")
+        history_state = tablist.evaluate("""list => {
+            const lr = list.getBoundingClientRect();
+            const tab = document.querySelector('#page-tab-history');
+            const tr = tab.getBoundingClientRect();
+            const br = tab.querySelector('.tab-count').getBoundingClientRect();
+            return {
+                scrollWidth: list.scrollWidth, clientWidth: list.clientWidth, scrollLeft: list.scrollLeft,
+                listLeft: lr.left, listRight: lr.right, tabLeft: tr.left, badgeRight: br.right,
+                innerWidth: window.innerWidth,
+                fadeStart: list.classList.contains('fade-start'), fadeEnd: list.classList.contains('fade-end'),
+            };
+        }""")
+        assert history_state['tabLeft'] >= history_state['listLeft'] - 1, history_state
+        assert history_state['badgeRight'] <= history_state['listRight'] + 1, history_state
+        assert history_state['badgeRight'] <= history_state['innerWidth'] + 1, history_state
+        if history_state['scrollWidth'] > history_state['clientWidth'] + 1:
+            assert history_state['fadeStart'] and not history_state['fadeEnd'], history_state
+
+        # Narrow to 320px to guarantee horizontal overflow and verify both edge fade cues and active-tab reveal.
+        page.set_viewport_size({'width': 320, 'height': 844})
+        navigate(page, 'access/people')
+        expect(main).to_have_attribute('data-loaded-tab', 'people')
+        expect(tablist).to_have_class(re.compile(r'\bfade-end\b'))
+        navigate(page, 'access/history')
+        expect(main).to_have_attribute('data-loaded-tab', 'history')
+        expect(tablist).to_have_class(re.compile(r'\bfade-start\b'))
+        expect(tablist).not_to_have_class(re.compile(r'\bfade-end\b'))
     finally:
         context.close()
 

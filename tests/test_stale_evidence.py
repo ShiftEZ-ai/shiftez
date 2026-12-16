@@ -420,3 +420,82 @@ def test_producer_keeps_previous_verdict_and_summary(tmp_path, monkeypatch, evid
         "run_id": "789", "sha": PR, "nodes": [NODE],
     }
     assert not evidence["downloads"]
+
+
+IMAGE = ".github/workflows/image.yml"
+PROMOTION = ".github/scripts/image_promotion.py"
+DEPENDENCIES = ".github/workflows/dependency-review.yml"
+REVIEW = "ci/review_required_paths.txt"
+REGISTRY = "ci/quarantine_registry.py"
+SWEEP = ".github/workflows/main-browser-sweep.yml"
+
+
+@pytest.fixture
+def control_ranges(monkeypatch):
+    changes = {PR: set(), DEV: set()}
+    monkeypatch.setattr(verdict, "pr_changed_files", lambda base, revision, git: changes[revision])
+    monkeypatch.setattr(policy, "fetch", lambda ref: DEV)
+    monkeypatch.setattr(policy, "require_ancestor", lambda *args: None)
+    monkeypatch.setattr(policy, "control_inventory", lambda base: {"helpers": set(), "product_imports": set()})
+    monkeypatch.setattr(policy, "read_file", lambda revision, path: b"VALUE = 1\n")
+    return changes
+
+
+@pytest.mark.parametrize(("changed", "landed"), [
+    ({IMAGE}, {DEPENDENCIES}),
+    ({REVIEW}, {"ci/quarantine_report.py"}),
+    ({SWEEP}, {PROMOTION}),
+    ({".github/review-verdict-reviewers.json"}, {DEPENDENCIES}),
+    ({"scripts/deploy_smoke.py"}, {REVIEW}),
+    ({IMAGE, "ci/quarantine_report.py", "ordinary.txt"}, {DEPENDENCIES, REVIEW, SWEEP}),
+])
+def test_disjoint_pipeline_controls_remain_current(control_ranges, changed, landed):
+    control_ranges.update({PR: changed, DEV: landed})
+    verdict.require_current_base(BASE, PR, "main")
+
+
+@pytest.mark.parametrize(("changed", "landed"), [
+    ({IMAGE}, {IMAGE}),
+    ({IMAGE}, {PROMOTION}),
+    ({REVIEW}, {".github/scripts/review_verdict.py"}),
+    ({REVIEW}, {".github/review-verdict-reviewers.json"}),
+    ({REVIEW}, {REGISTRY}),
+    ({"tests/quarantine.py"}, {IMAGE}),
+    ({IMAGE, REGISTRY, "ordinary.txt"}, {DEPENDENCIES, REVIEW, SWEEP}),
+    ({REGISTRY}, {"tests/quarantine.py"}),
+    ({"ci/quarantine_report.py"}, {REGISTRY}),
+    ({"scripts/deploy_smoke.py"}, {"scripts/check_release_version.py"}),
+    ({IMAGE}, {".github/workflows/ci.yml"}),
+    ({IMAGE}, {".github/scripts/release_reuse.py"}),
+    ({".github/scripts/working_policy.py"}, {SWEEP}),
+    ({"ci/new_control.py"}, {DEPENDENCIES}),
+    ({REVIEW}, {".github/workflows/unclassified.yml"}),
+    ({IMAGE, REVIEW}, {DEPENDENCIES, ".github/scripts/review_verdict.py"}),
+    ({DEPENDENCIES, REGISTRY}, {IMAGE, "tests/quarantine.py"}),
+    ({IMAGE, "tests/conftest.py"}, {REGISTRY}),
+    ({SWEEP}, {DEPENDENCIES, "ci/unknown.py"}),
+])
+def test_coupled_pipeline_controls_require_retest(control_ranges, changed, landed):
+    control_ranges.update({PR: changed, DEV: landed})
+    with pytest.raises(ValueError, match="merge main and push"):
+        verdict.require_current_base(BASE, PR, "main")
+
+
+@pytest.mark.parametrize("revision", [PR, DEV])
+@pytest.mark.parametrize("failure", ["diff", "policy"])
+def test_unreadable_control_ranges_fail_closed(control_ranges, monkeypatch, revision, failure):
+    control_ranges.update({PR: {IMAGE}, DEV: {DEPENDENCIES}})
+    if failure == "diff":
+        def changed_files(base, target, git):
+            if target == revision:
+                raise subprocess.CalledProcessError(1, "git")
+            return control_ranges[target]
+        monkeypatch.setattr(verdict, "pr_changed_files", changed_files)
+    else:
+        def read_file(target, path):
+            if target == revision:
+                raise ValueError("unreadable control")
+            return b""
+        monkeypatch.setattr(policy, "read_file", read_file)
+    with pytest.raises(ValueError, match="could not be read"):
+        verdict.require_current_base(BASE, PR, "main")

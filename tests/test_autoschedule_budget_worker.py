@@ -14,6 +14,7 @@ from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.db import DatabaseWriteTimeout, make_engine, retry_write, transaction
+from apps.api.main import create_app
 from apps.worker import main as worker
 from packages.domain import cp_sat, solver_control
 from packages.domain.input_manifest import digest
@@ -22,14 +23,128 @@ from packages.domain.solver_rules import COMPILER_VERSION
 from packages.domain.time import aware
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.domain.solver_resume import compress_state, decompress_state
-from tests.test_autoschedule_budget_api import budget_h, start
+from tests.test_autoschedule_budget_api import start
 from tests.test_generation_stop_grace import stop_clock  # noqa: F401
+from tests.unit_seed import (
+    PgTemplatePool,
+    PooledSqliteHarness,
+    SqliteScenarioPool,
+    fast_shift,
+    fast_workspace,
+    restore_scenario,
+)
 
 
-def generation_job(h):
-    workspace = h.workspace()
+def _preauth_roles(harness):
+    for role in ('admin', 'approver', 'coordinator'):
+        harness.client(role)
+
+
+def _ensure_cp_sat(harness):
+    if harness.settings.generation_engine != 'cp_sat':
+        from fastapi.testclient import TestClient
+
+        saved = {
+            role: [(c.name, c.value, c.domain, c.path) for c in client.cookies.jar]
+            for role, client in harness.clients.items()
+        }
+        for client in list(harness.clients.values()):
+            client.close()
+        harness.clients.clear()
+        harness.app.state.engine.dispose()
+        harness.settings = replace(harness.settings, generation_engine='cp_sat')
+        harness.app = create_app(harness.settings)
+        for role, cookies in saved.items():
+            client = TestClient(harness.app, base_url=harness.settings.public_origin)
+            client.headers['origin'] = harness.settings.public_origin
+            csrf = None
+            for name, value, domain, path in cookies:
+                client.cookies.set(name, value, domain=domain, path=path)
+                if name == 'rota_csrf':
+                    csrf = value
+            if csrf is not None:
+                client.headers['x-csrf-token'] = csrf
+            harness.clients[role] = client
+    return harness
+
+
+@pytest.fixture(scope='module')
+def _worker_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('autoschedule-budget-worker'),
+        template_path,
+        seed,
+        base_setup=_preauth_roles,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
+def _budget_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('autoschedule-budget-worker-cp-sat'),
+        template_path,
+        seed,
+        base_setup=_preauth_roles,
+    )
+    pool.harness._app.state.engine.dispose()
+    pool.harness._settings = replace(pool.harness._settings, generation_engine='cp_sat')
+    pool.harness._app = create_app(pool.harness._settings)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
+def _worker_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+def _reset_housekeeping_throttles(engine):
+    for cache in (worker._pruned, worker._feedback_pruned, worker._bulk_staged_pruned, worker._generation_pruned):
+        cache.pop(engine, None)
+
+
+@pytest.fixture
+def h(request):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        yield request.getfixturevalue('pg')
+        return
+    harness = request.getfixturevalue('_worker_sqlite_pool').prepare_test()
+    _reset_housekeeping_throttles(harness._app.state.engine)
+    yield harness
+
+
+@pytest.fixture
+def pg(_worker_pg_pool):
+    with _worker_pg_pool.test_harness() as harness:
+        yield harness
+
+
+@pytest.fixture
+def budget_h(h, request):
+    if isinstance(h, PooledSqliteHarness):
+        harness = request.getfixturevalue('_budget_sqlite_pool').prepare_test()
+        _reset_housekeeping_throttles(harness._app.state.engine)
+        return harness
+    return _ensure_cp_sat(h)
+
+
+def _build_generation_job(h):
+    workspace = fast_workspace(h)
     job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
-                    revision=workspace['revision'])['job']
+                    revision=workspace['revision'], hydrate_validation=False)['job']
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Job, job['id'])
         row.input_snapshot = {**row.input_snapshot, 'generation_engine': 'cp_sat', 'compiler_version': COMPILER_VERSION}
@@ -37,13 +152,101 @@ def generation_job(h):
     return job['id']
 
 
-def unscoped_generation_job(h):
-    job_id = generation_job(h)
+def generation_job(h):
+    return restore_scenario(h, 'generation_job', _build_generation_job)
+
+
+def _build_unscoped_generation_job(h):
+    job_id = _build_generation_job(h)
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Job, job_id)
         row.input_snapshot = {key: value for key, value in row.input_snapshot.items()
                               if key not in {'generation_scope', 'generation_scope_source'}}
     return job_id
+
+
+def unscoped_generation_job(h):
+    return restore_scenario(h, 'unscoped_generation_job', _build_unscoped_generation_job)
+
+
+def _build_budget_unassigned_job(h):
+    _ensure_cp_sat(h)
+    workspace = fast_shift(h, fast_workspace(h), people=[])['workspace']
+    job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                       revision=workspace['revision'], hydrate_validation=False)['job']['id']
+    return workspace, job_id
+
+
+def _budget_unassigned_job(h):
+    return restore_scenario(h, 'budget_unassigned_job', _build_budget_unassigned_job)
+
+
+def _build_finish_translation_setup(h, booked):
+    _ensure_cp_sat(h)
+    duty_type = h.configure('assignment_types', {'name': 'Checkpoint duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
+    people = [h.seed['people'][0]] if booked else []
+    workspace = fast_shift(h, fast_workspace(h), typ=duty_type, people=people)['workspace']
+    job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                       revision=workspace['revision'], hydrate_validation=False)['job']['id']
+    engine = h.app.state.engine
+    claim = retry_write(engine, worker.claim_job)
+    assert claim and claim['id'] == job_id
+    worker.prepare_deferred_generation(engine, claim, h.settings)
+    state = native_checkpoint(claim['input'])
+    return job_id, claim, state
+
+
+def _build_terminal_checkpoint_setup(h):
+    _ensure_cp_sat(h)
+    _, created = start(h)
+    job_id = created['id']
+    claim = retry_write(h.app.state.engine, worker.claim_job)
+    assert claim['id'] == job_id
+    state = native_checkpoint(claim['input'])
+    return job_id, claim, state
+
+
+def _build_native_completion_setup(h, booked):
+    from tests.test_generation_population import create
+
+    _ensure_cp_sat(h)
+    duty_type = h.configure('assignment_types', {'name': 'Checkpoint duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
+    workspace = fast_shift(h, fast_workspace(h), typ=duty_type, people=h.seed['people'][:1] if booked else [])['workspace']
+    job = create(h, workspace, generation_options={'mode': 'rebalance', 'shortlist_width': 0})
+    return workspace, job
+
+
+def _build_finish_confirmed_timeout_setup(h):
+    _ensure_cp_sat(h)
+    duty_type = h.configure('assignment_types', {'name': 'Checkpoint duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
+    workspace = fast_shift(h, fast_workspace(h), typ=duty_type, people=[])['workspace']
+    job_id = h.command('coordinator', 'job.create', {
+        'workspace_id': workspace['id'], 'kind': 'generation', 'generation_options': {'shortlist_width': 0},
+    }, revision=workspace['revision'], hydrate_validation=False)['job']['id']
+    engine = h.app.state.engine
+    claim = retry_write(engine, worker.claim_job)
+    worker.prepare_deferred_generation(engine, claim, h.settings)
+    state = native_checkpoint(claim['input'])
+    return job_id, claim, state
+
+
+def _build_diagnostic_shortfall_setup(h):
+    from tests.test_solver_diagnostic_continuation import shortfall
+
+    _ensure_cp_sat(h)
+    data = shortfall(h, quota=True)
+    workspace = h.detail(data['workspace']['id'])['workspace']
+    job_id = h.command('coordinator', 'job.create', {
+        'workspace_id': workspace['id'], 'kind': 'generation',
+        'generation_options': {'on_conflict': 'continue_flagged'},
+    }, revision=workspace['revision'], hydrate_validation=False)['job']['id']
+    engine = h.app.state.engine
+    claim = retry_write(engine, worker.claim_job)
+    worker.prepare_deferred_generation(engine, claim, h.settings)
+    return job_id, claim
 
 
 def expire(db, job_id, *, exhausted=False):
@@ -61,9 +264,7 @@ def saved_state(row):
 @pytest.mark.parametrize('solver_workers,expected', [(8, 2), (1, 1)])
 def test_native_generation_caps_cp_sat_workers(budget_h, monkeypatch, solver_workers, expected):
     h = budget_h
-    workspace = h.shift(h.workspace(), people=[])['workspace']
-    job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
-                       revision=workspace['revision'])['job']['id']
+    _, job_id = _budget_unassigned_job(h)
     settings = replace(h.settings, worker_interactive_slots=2, worker_long_solve_slots=2, worker_cpu_cap=7)
     engine = h.app.state.engine.execution_options(rota_write_settings=settings)
     solve = cp_model.CpSolver.solve
@@ -83,9 +284,7 @@ def test_native_generation_caps_cp_sat_workers(budget_h, monkeypatch, solver_wor
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_late_worker_checkpoint_preserves_cancelled_run_for_continue(budget_h, monkeypatch):
     h = budget_h
-    workspace = h.shift(h.workspace(), people=[])['workspace']
-    job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
-                       revision=workspace['revision'])['job']['id']
+    _, job_id = _budget_unassigned_job(h)
     engine = h.app.state.engine
     state = {'key': 'saved-checkpoint', 'model': 'synthetic model', 'hint': [1]}
     stopped = []
@@ -650,9 +849,7 @@ def test_recovery_returns_the_already_validated_proposal_without_another_search_
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_delayed_raw_heartbeat_cannot_downgrade_validated_lease_recovery(budget_h, monkeypatch, stop_clock):
     h = budget_h
-    workspace = h.shift(h.workspace(), people=[])['workspace']
-    job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
-                       revision=workspace['revision'])['job']['id']
+    _, job_id = _budget_unassigned_job(h)
     engine = h.app.state.engine
     owner = threading.get_ident()
     raw_ready, captured, canonical_written, heartbeat_done, reclaimed = (threading.Event() for _ in range(5))
@@ -935,20 +1132,16 @@ def native_checkpoint(snapshot):
 def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint(
         budget_h, checkpoint, solver_status, condition):
     h = budget_h
-    duty_type = h.configure('assignment_types', {'name': 'Checkpoint duty', 'starts_on': '2020-01-01',
-        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
     person = h.seed['people'][0]
     booked = [person] if checkpoint in {'empty', 'missing-removal', 'missing-shift', 'unchanged'} else []
-    workspace = h.shift(h.workspace(), typ=duty_type, people=booked)['workspace']
-    job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
-                       revision=workspace['revision'])['job']['id']
+    job_id, claim, state = restore_scenario(
+        h,
+        ('finish_translation_setup', bool(booked)),
+        lambda target: _build_finish_translation_setup(target, bool(booked)),
+    )
     engine = h.app.state.engine
-    claim = retry_write(engine, worker.claim_job)
-    assert claim and claim['id'] == job_id
-    worker.prepare_deferred_generation(engine, claim, h.settings)
     [duty] = claim['input']['shifts']
     if checkpoint != 'none':
-        state = native_checkpoint(claim['input'])
         saved = {**state['result']}
         additions = saved['additions']
         removals = saved['removals']
@@ -1035,9 +1228,7 @@ def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint
 @pytest.mark.parametrize('failure_stage', ['stage', 'finish'])
 def test_failed_terminal_write_preserves_the_returned_solver_status(budget_h, monkeypatch, solver_status, failure_stage):
     h = budget_h
-    workspace = h.shift(h.workspace(), people=[])['workspace']
-    job_id = h.command('coordinator', 'job.create', {'kind': 'generation', 'workspace_id': workspace['id']},
-                       revision=workspace['revision'])['job']['id']
+    _, job_id = _budget_unassigned_job(h)
     if failure_stage == 'finish' and solver_status in {'OPTIMAL', 'FEASIBLE'}:
         result_status = 'candidate_feasible'
     else:
@@ -1110,11 +1301,7 @@ def test_terminal_checkpoint_is_restored_outside_the_write_and_fenced(budget_h, 
 
     h = budget_h
     engine = h.app.state.engine
-    _, created = start(h)
-    job_id = created['id']
-    claim = retry_write(engine, worker.claim_job)
-    assert claim['id'] == job_id
-    state = native_checkpoint(claim['input'])
+    job_id, claim, state = restore_scenario(h, 'terminal_checkpoint_setup', _build_terminal_checkpoint_setup)
     assert state['result']['additions']
     original = deepcopy(state)
     restore = solver_resume.restore
@@ -1230,15 +1417,17 @@ def test_translation_fallback_tries_populated_provisional_after_empty_confirmed(
 ])
 def test_native_completion_error_survives_heartbeat_and_lease_loss(budget_h, monkeypatch, ending, raw, native_error, stop_clock):
     from packages.domain.solver_control import SolverControl
-    from tests.test_generation_population import apply, create
+    from tests.test_generation_population import apply
     from tests.test_solver_diagnostic_continuation import generation_views
 
     h = budget_h
     engine = h.app.state.engine
-    duty_type = h.configure('assignment_types', {'name': 'Checkpoint duty', 'starts_on': '2020-01-01',
-        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
-    workspace = h.shift(h.workspace(), typ=duty_type, people=h.seed['people'][:1] if raw == 'empty' else [])['workspace']
-    job = create(h, workspace, generation_options={'mode': 'rebalance', 'shortlist_width': 0})
+    booked = raw == 'empty'
+    workspace, job = restore_scenario(
+        h,
+        ('native_completion_setup', booked),
+        lambda target: _build_native_completion_setup(target, booked),
+    )
     job_id = job['id']
     heartbeat_saved = threading.Event()
     checkpoint_job, generate, solve = worker.checkpoint_job, cp_sat.generate, SolverControl.solve
@@ -1676,7 +1865,10 @@ def test_housekeeping_throttle_follows_live_engines_not_recycled_ids(h, monkeypa
 ])
 def test_resume_sweep_uses_configured_ttl_without_deleting_results(h, monkeypatch, instant):
     monkeypatch.setattr(m, 'clock_now', lambda: datetime.fromisoformat(instant))
-    job_id = generation_job(h)
+    for client in list(h.clients.values()):
+        client.close()
+    h.clients.clear()
+    job_id = _build_generation_job(h)
     engine = h.app.state.engine
     claim = retry_write(engine, worker.claim_job)
     state = {'key': 'kept', 'model': 'prepared', 'hint': []}
@@ -1695,18 +1887,10 @@ def test_resume_sweep_uses_configured_ttl_without_deleting_results(h, monkeypatc
 @pytest.mark.parametrize('checkpoint_kind', ['confirmed', 'provisional', 'unexpired'])
 def test_finish_recovers_only_confirmed_timeout_checkpoint_when_resume_expires(budget_h, checkpoint_kind):
     h = budget_h
-    duty_type = h.configure('assignment_types', {'name': 'Checkpoint duty', 'starts_on': '2020-01-01',
-        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
-    workspace = h.shift(h.workspace(), typ=duty_type, people=[])['workspace']
-    job_id = h.command('coordinator', 'job.create', {
-        'workspace_id': workspace['id'], 'kind': 'generation', 'generation_options': {'shortlist_width': 0},
-    }, revision=workspace['revision'])['job']['id']
+    job_id, claim, state = restore_scenario(h, 'finish_confirmed_timeout_setup', _build_finish_confirmed_timeout_setup)
     engine = h.app.state.engine
-    claim = retry_write(engine, worker.claim_job)
-    worker.prepare_deferred_generation(engine, claim, h.settings)
     # A full solve writes a confirmed witness. Simulate a later attempt to finish
     # search that runs out of time before it can return a validated candidate.
-    state = native_checkpoint(claim['input'])
     assert state['provisional'] is False and state['result']['additions']
     if checkpoint_kind == 'provisional':
         state = {**state, 'provisional': True}
@@ -2040,18 +2224,9 @@ def test_finalized_continuation_checkpoint_records_search_time(recovered_continu
 
 @pytest.mark.parametrize('mismatch', [None, 'proof', 'assignments', 'model', 'expired'])
 def test_worker_recovers_automatic_diagnostic_incumbent_with_its_strict_proof(budget_h, monkeypatch, mismatch):
-    from tests.test_solver_diagnostic_continuation import shortfall
-
     h = budget_h
-    data = shortfall(h, quota=True)
-    workspace = h.detail(data['workspace']['id'])['workspace']
-    job_id = h.command('coordinator', 'job.create', {
-        'workspace_id': workspace['id'], 'kind': 'generation',
-        'generation_options': {'on_conflict': 'continue_flagged'},
-    }, revision=workspace['revision'])['job']['id']
+    job_id, claim = restore_scenario(h, 'diagnostic_shortfall_setup', _build_diagnostic_shortfall_setup)
     engine = h.app.state.engine
-    claim = retry_write(engine, worker.claim_job)
-    worker.prepare_deferred_generation(engine, claim, h.settings)
     monkeypatch.setattr(cp_sat, 'CHECKPOINT_INTERVAL_SECONDS', 0)
 
     def save(state):

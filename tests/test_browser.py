@@ -750,15 +750,29 @@ def retained_grid_scroll_listeners(page):
     return count
 
 
+def open_add_session(page):
+    """An empty schedule shows its primary action in the empty state and hides the header copy."""
+    page.locator(".planner-bar, #schedule-view .empty-state").get_by_role("button", name="Add session", exact=True).click()
+
+
 def new_draft(page):
-    """New draft: the toolbar primary while no draft is open, otherwise from the draft switcher."""
-    button=page.locator(".planner-toolbar").get_by_role("button",name="New rota",exact=True)
-    if button.count():
+    """New draft: the Schedule header primary while no draft is open, otherwise from the draft switcher."""
+    button=page.locator(".planner-bar").get_by_role("button",name="New rota",exact=True)
+    if button.count() and button.is_visible():
         button.click()
     else:
         page.get_by_role("button",name=re.compile(r"^(Switch draft · |Choose a draft)")).click()
         page.get_by_role("dialog",name="Drafts",exact=True).get_by_role("button",name="New rota",exact=True).click()
     expect(page.get_by_role("dialog",name="New rota",exact=True)).to_be_visible()
+
+
+def pick_calendar_layout(page, layout):
+    """Switch phone Schedule Calendar layout (Agenda / Grid) inside View settings and close the popover."""
+    panel = view_settings(page.locator(".planner-toolbar"))
+    group = panel.get_by_role("radiogroup", name="Calendar layout", exact=True)
+    if group.count():
+        group.get_by_role("radio", name=layout, exact=True).click()
+    close_popover(page)
 
 
 def open_config(page, section):
@@ -983,9 +997,7 @@ def choose(scope, tool, menu, item):
     rows = panel.locator(".dt-sort-row")
     if tool == "Sort" and rows.count():
         if item == "No sorting":
-            wipe = panel.get_by_role("button", name="Delete sort", exact=True)
-            wipe.click()
-            panel.locator(".cond-delete.armed").click()  # the same button confirms
+            panel.get_by_role("button", name="Delete sort", exact=True).click()
         else:
             rows.first.get_by_label("Sort by", exact=True).select_option(label=item)
     elif tool == "Group" and panel.locator(".dt-group-list .dt-sort-row").count():
@@ -1232,9 +1244,9 @@ def form_submit(dialog):
 
 def save_dialog(dialog,label=None):
     """Save a form dialog: its own submit (a catalogue form's is "Add <thing>", "Save version"…) unless `label` names one."""
-    # A configuration form works out its impact by itself as it is filled in: wait until it is shown.
-    if dialog.get_by_role("heading",name="Review configuration consequences",exact=True).count():
-        expect(dialog.get_by_text(re.compile(r"active rotas? checked\.|Configuration checked\.|records will be saved\.")).first).to_be_visible(timeout=20000)
+    # Only cover changes have an automatic, required check.
+    if dialog.locator(".configuration-impact").count() and not dialog.get_by_role("button", name="Preview impact", exact=True).count():
+        expect(dialog.locator(".configuration-impact")).to_have_attribute("data-impact-state",re.compile(r"^(?:clean|findings)$"),timeout=20000)
     draft=dialog.get_by_role("button",name="Calculate draft impact",exact=True)
     def submit():
         if draft.count():
@@ -1261,7 +1273,8 @@ def decide(page,label):
         dialog.get_by_label("Note for the approver (optional)" if submit else "Note (optional)",exact=True).fill("Independent UI acceptance review")
         save_dialog(dialog,"Submit for review" if label=="Submit for review" else "Publish")
         return
-    page.get_by_role("button",name=label,exact=True).click()
+    trigger = re.compile(rf"^{re.escape(label)}:") if label == "Confirm swap" else label
+    page.get_by_role("button",name=trigger,exact=trigger == label).click()
     dialog=page.get_by_role("dialog")
     # An independent rota approval takes an optional Note (BE-9); a self-approval and other decisions need a reason.
     dialog.get_by_label(re.compile("^(Note|Reason)$")).fill("Independent UI acceptance review")
@@ -1340,7 +1353,7 @@ def test_no_code_category_location_type_publish_second_account_and_absence(brows
     dialog.get_by_label("First day",exact=True).fill("2026-10-04")
     dialog.get_by_label("Last day",exact=True).fill("2026-10-10")
     save_dialog(dialog,"Create draft")
-    coordinator.locator("#main").get_by_role("button", name="Add session", exact=True).click()  # the toolbar's, or an empty week's card's (SX-14: one shows)
+    open_add_session(coordinator)
     dialog=coordinator.locator(".dock-panel")
     dialog.get_by_label("Duty type",exact=True).select_option(label=type_name)
     dialog.get_by_label("Location",exact=True).select_option(label=location)
@@ -1378,7 +1391,7 @@ def test_no_code_category_location_type_publish_second_account_and_absence(brows
     navigate(coordinator,"requests")
     coordinator.get_by_role("button",name="New request",exact=True).click()
     dialog=coordinator.get_by_role("dialog")
-    dialog.get_by_role("radio",name=re.compile("^Leave or absence")).check()
+    dialog.get_by_role("radio",name=re.compile("^Record leave or absence")).check()
     pick(dialog,"People",["Staff 01(test)"])
     dialog.get_by_label("All day").uncheck()
     dialog.get_by_label("Unavailable from",exact=True).fill("2026-10-05T00:00")

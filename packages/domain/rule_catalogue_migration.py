@@ -4,6 +4,7 @@ kept as they are, each with its reason. A rule joins only when its lines read ex
 id read as the catalogue rule's): anything else is reported, never silently changed."""
 import json
 import hashlib
+import logging
 from copy import deepcopy
 from datetime import date, timedelta
 from typing import get_args
@@ -11,19 +12,36 @@ import re
 import uuid
 
 from packages.contracts.rule_catalogue import CATALOGUE_BY_ID, CATALOGUE_MAPPING, V2_CATALOGUE_BY_ID, NEVER_OVERRIDDEN, PERSON_CALENDAR_FACT_MAPPING, _MODELS, catalogue_entry, slot_for_number
-from packages.contracts.schemas import LEAD_FIELDS, SESSION_SCOPE_FIELDS, PolicyDefinition, line_field, line_rule
+from packages.contracts.schemas import (LEAD_FIELDS, RULE_MIGRATION_REASONS, RULE_MIGRATION_REPORT_PREFIX, SESSION_SCOPE_FIELDS,
+                                        PolicyDefinition, RuleMigrationReasonCode, line_field, line_rule)
 from .conditions import absolute_values, active_rules, effective_severity
 from .rule_groups import PROTECTED_TIME, expanded, expanded_copies, normal
 from .rule_lines import (SCORING_DEFAULT_SOURCE, _defaults, _settings, both_apply, department_catalogue_version,
                          duplicates, fair_share_goal_settings, line_validity, named_people, outranking, scope_of, tier)
 
 NAMESPACE = uuid.UUID('6f1c0b8e-6c55-4a39-9a43-6a2f7c1d9e10')  # line ids are derived from the old rule: a plan is repeatable
-REPORT = 'Not in the catalogue yet: '
-SAFETY_REVIEW_REASON = 'Review this safety rule and approve a mandatory version before conversion'
+REPORT = RULE_MIGRATION_REPORT_PREFIX
+SAFETY_REVIEW_REASON = RULE_MIGRATION_REASONS['safety_review']
+logger = logging.getLogger(__name__)
 
 
 class Kept(Exception):
-    """This rule stays as it is (the message says why)."""
+    """This rule stays as it is for a known conversion reason."""
+
+    def __init__(self, code: RuleMigrationReasonCode):
+        self.code = code
+        super().__init__(RULE_MIGRATION_REASONS[code])
+
+
+def _failure_code(error: Exception, rule_id: str | None, code: RuleMigrationReasonCode = 'invalid_rule_settings') -> RuleMigrationReasonCode:
+    if isinstance(error, Kept):
+        return error.code
+    logger.warning('Rule migration %s for rule %s: %s', code, rule_id, error, extra={'rule_id': rule_id, 'reason_code': code})
+    return code
+
+
+def _reason(code: RuleMigrationReasonCode, prefix=''):
+    return {'reason_code': code, 'reason': prefix + RULE_MIGRATION_REASONS[code]}
 
 
 def _weekly(rule):
@@ -59,11 +77,14 @@ def entry_of(p):
         return 'allocation_order' if d.get('line_number') == 'session_priority' or rule.get('session_priority') and not rule.get('priority') else 'preferences'
     if kind == 'shift_succession':
         return {'forward': 'shift_order', 'avoid': 'not_after', 'rest_after_series': 'rest_after_series'}[rule['mode']]
-    return {'min_rest': 'rest_between_duties', 'forbidden_transition': 'not_after', 'max_consecutive_days': 'days_in_a_row',
-            'max_consecutive_duty_days': 'consecutive_duty_days', 'rest_after_duty_run': 'rest_after_duty_run',
-            'max_consecutive_weekends': 'weekends_in_a_row', 'travel_buffer': 'travel_between_places', 'supervision_limit': 'supervision',
-            'allocation_overtime': 'overtime_offers', 'balance_goal': 'fair_share', 'run_length': 'days_in_a_row',
-            'days_off_run': 'days_off_together', 'weekend_shape': 'weekend_shape', 'together_apart': 'together_apart'}[kind]
+    entry_id = {'min_rest': 'rest_between_duties', 'forbidden_transition': 'not_after', 'max_consecutive_days': 'days_in_a_row',
+                'max_consecutive_duty_days': 'consecutive_duty_days', 'rest_after_duty_run': 'rest_after_duty_run',
+                'max_consecutive_weekends': 'weekends_in_a_row', 'travel_buffer': 'travel_between_places', 'supervision_limit': 'supervision',
+                'allocation_overtime': 'overtime_offers', 'balance_goal': 'fair_share', 'run_length': 'days_in_a_row',
+                'days_off_run': 'days_off_together', 'weekend_shape': 'weekend_shape', 'together_apart': 'together_apart'}.get(kind)
+    if entry_id is None:
+        raise Kept('no_catalogue_slot')
+    return entry_id
 
 
 def _fields(tree):
@@ -99,7 +120,7 @@ def numbers_of(entry, rule, d, field):
         if not numbers:
             slot = next((s for s in entry['numbers'].get('apply', []) if s['kind'] == kind and all(rule.get(k) == v for k, v in s['fixed'].items())), None)
             if slot is None:
-                raise Kept(f"its {kind.replace('_', ' ')} settings have no line in “{entry['name']}”")
+                raise Kept('no_catalogue_slot')
             numbers['apply'] = {'value': None, 'level': level}
             used |= set(slot['fixed'])
     return numbers, {k: v for k, v in rule.items() if k not in used}
@@ -119,7 +140,7 @@ def _route(c):
         return 'who'
     if fields <= SESSION_SCOPE_FIELDS:
         return 'where'
-    raise Kept('its conditions mix people and sessions under "any"')
+    raise Kept('mixed_conditions')
 
 
 def who_where(scope, extra_who=(), extra_where=()):
@@ -145,7 +166,7 @@ def who_where(scope, extra_who=(), extra_where=()):
     who += list(extra_who)
     where += list(extra_where)
     if len(who) > 20 or len(where) > 20:
-        raise Kept('more conditions than a line holds')
+        raise Kept('too_many_conditions')
     return ({'match': 'all', 'conditions': who} if who else None), ({'match': 'all', 'conditions': where} if where else None)
 
 
@@ -217,27 +238,27 @@ def catalogue_row(entry_id, members, previous=None, department_id=None, row_id='
 
 
 def held_reasons(policies, exceptions=(), adjusted=(), targets=()):
-    """Rules that stay as they are whatever their shape: {rule id: reason}."""
+    """Rules that stay as they are whatever their shape: {rule id: reason code}."""
     out = {}
     overridden = {t for p in policies if p['status'] == 'active' for t in p['definition'].get('overrides') or []}
     waiting = {i for p in policies if p['status'] == 'proposed' for i in p['definition'].get('merged_ids') or []}
     for p in policies:
         d = p['definition']
-        reason = ('a rota-only rule' if d.get('workspace_id') else 'it replaces another rule for some people' if d.get('overrides')
-                  else 'another rule replaces it for some people' if p['id'] in overridden
-                  else 'it has person exceptions' if p['id'] in set(exceptions)
-                  else 'a rota not archived changes it' if p['id'] in set(adjusted)
-                  else 'a rota not archived changes its target' if p['id'] in set(targets)
-                  else 'a proposal waiting for approval takes it over' if p['id'] in waiting else None)
-        if reason:
-            out[p['id']] = reason
+        code = ('rota_only' if d.get('workspace_id') else 'replaces_rule' if d.get('overrides')
+                else 'replaced_rule' if p['id'] in overridden
+                else 'person_exceptions' if p['id'] in set(exceptions)
+                else 'rota_adjustment' if p['id'] in set(adjusted)
+                else 'target_override' if p['id'] in set(targets)
+                else 'pending_replacement' if p['id'] in waiting else None)
+        if code:
+            out[p['id']] = code
     return out
 
 
 def plan(policies, held=None, week_start=0, department_id=None):
     """(proposals, report). `policies`: the department's active and proposed rules (catalogue rules too); `held`:
-    {rule id: reason} for rules that must stay (see `held_reasons`). Each proposal: {catalogue_id, rule_ids, payload,
-    row, replaces_id}; each report item: {rule_id, name, kind, reason}.
+    {rule id: reason code} for rules that must stay (see `held_reasons`). Each proposal: {catalogue_id, rule_ids, payload,
+    row, replaces_id}; each report item: {rule_id, name, kind, reason}, with a reason code for conversion failures.
 
     Overtime offers name the limits they need by id; a limit grouped before is known by the rule in force that holds
     it. An offer that joins names that rule (its lines carry the old ids); an offer kept as it is keeps the limits it
@@ -260,7 +281,7 @@ def plan(policies, held=None, week_start=0, department_id=None):
             if p['kind'] == 'allocation_overtime' and p['id'] not in moved:
                 for x in p['definition']['rule'].get('required_policy_ids') or []:
                     if in_force(x) != x and in_force(x) in moved:
-                        needs.setdefault(in_force(x), f"an overtime offer kept as it is (“{p['name']}”) needs it under an earlier name")
+                        needs.setdefault(in_force(x), 'overtime_limit_needed')
         if not needs:
             return proposals, report
         held.update(needs)
@@ -279,17 +300,17 @@ def _plan(policies, held, week_start, department_id, in_force):
             definition = p['definition']
             stored = definition.get('severity', 'mandatory')
             if effective_severity(definition['rule']['kind'], stored) != stored:
-                raise Kept(SAFETY_REVIEW_REASON)
+                raise Kept('safety_review')
             entry_id, lines = lines_of(p)
             for line in lines:  # an overtime offer names the limits in force that hold the ones it needs
                 offer = line['settings'].get('allocation_overtime')
                 if offer and offer.get('required_policy_ids'):
                     offer['required_policy_ids'] = list(dict.fromkeys(in_force(x) for x in offer['required_policy_ids']))
             if entry_id in waiting:
-                raise Kept(f"a proposal for “{CATALOGUE_BY_ID[entry_id]['name']}” is waiting for approval")
+                raise Kept('pending_catalogue_proposal')
             by_entry.setdefault(entry_id, []).append((p, lines))
         except (Kept, ValueError, KeyError) as error:
-            report.append(_reported(p, error))
+            report.append(_reported(p, _failure_code(error, p['id'])))
     proposals = []
     for n, (entry_id, members) in enumerate(sorted(by_entry.items())):
         row_id = f'00000000-0000-4000-9000-{n:012d}'
@@ -303,9 +324,8 @@ def _plan(policies, held, week_start, department_id, in_force):
     return proposals, sorted(report, key=lambda r: (r['name'], r['rule_id']))
 
 
-def _reported(p, error):
-    message = str(error) if isinstance(error, Kept) else f"its settings do not fit a catalogue line ({str(error).splitlines()[0][:160]})"
-    return {'rule_id': p['id'], 'name': p['name'], 'kind': p['kind'], 'reason': REPORT + message}
+def _reported(p, code: RuleMigrationReasonCode):
+    return {'rule_id': p['id'], 'name': p['name'], 'kind': p['kind'], **_reason(code, REPORT)}
 
 
 def _resolved(entry_id, members, previous, department_id, row_id, week_start):
@@ -323,7 +343,7 @@ def _resolved(entry_id, members, previous, department_id, row_id, week_start):
                 if p['id'] not in alone:
                     alone[p['id']] = _valid_alone(entry_id, p, ls, department_id, row_id)
             bad = next((p for p, _ in members if not alone[p['id']]), members[-1][0])
-            report.append(_reported(bad, error))
+            report.append(_reported(bad, _failure_code(error, bad['id'])))
             members = [(p, ls) for p, ls in members if p is not bad]
             continue
         removed = set()
@@ -364,7 +384,7 @@ def _resolved(entry_id, members, previous, department_id, row_id, week_start):
             continue
         different = [p for p, ls in members if not _same(p, ls, copies, row_id, week_start)]
         if different:
-            report += [_reported(p, Kept('its lines would not check exactly what it checks today')) for p in different]
+            report += [_reported(p, 'different_checks') for p in different]
             members = [(p, ls) for p, ls in members if p not in different]
             continue
         return members, report
@@ -511,10 +531,11 @@ def census(policies, *, audit_refs=None):
             continue
         try:
             entry_id, version, rule, source_lines = _census_rule(policy)
-        except (KeyError, TypeError, ValueError) as error:
+        except (Kept, KeyError, TypeError, ValueError) as error:
             sources.append({'source_policy_id': policy.get('id'), 'source_revision': policy.get('revision', 1),
                             'status': policy.get('status'), 'kind': policy.get('kind'), 'catalogue_id': None,
-                            'classification': 'owner_decision', 'reason': str(error), 'line_ids': [],
+                            'classification': 'owner_decision', 'line_ids': [],
+                            **_reason(_failure_code(error, policy.get('id'))),
                             'source_hash': _digest(policy), 'audit_refs': deepcopy(source_ref)})
             continue
         classifications = _line_classifications(policy, entry_id, version, rule, source_lines)
@@ -575,7 +596,7 @@ def _source_line(rule, line):
     if rule.get('id') == 'fair_share':
         goal = fair_share_goal_settings(rule, line)
         if goal is None:
-            raise Kept('Fair-share target has no measure; open the rule')
+            raise Kept('fair_share_measure_missing')
         settings['balance_goal'] = goal
     for key in line.get('numbers') or {}:
         slot = slot_for_number(entry, key, rule, line, list(line['numbers']))
@@ -841,12 +862,23 @@ def source_policy(binding, destinations):
     return source
 
 
+def source_manifest_entry(policy):
+    return {'id': policy['id'], 'revision': policy.get('revision', 1), 'status': policy['status'],
+            'active': policy.get('active', True), 'hash': _digest(policy)}
+
+
+def hashed_plan(plan):
+    """Hash the migration inputs and then the full migration, before the API adds its evidence."""
+    result = {**plan, 'input_hash': _digest(plan['source_manifest'])}
+    return {**result, 'plan_hash': _digest(result)}
+
+
 def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=(), default_actor_id=None,
             today=None, publication_start=None):
     """One deterministic department proposal. A blocker prevents every part of its activation."""
     held = dict(held or {})
     result = {'version': 2, 'department_id': department_id, 'targets': [], 'scheduling_facts': [],
-              'bindings': [], 'source_manifest': [], 'blocked': [], 'report': []}
+              'bindings': [], 'source_manifest': [source_manifest_entry(p) for p in policies], 'blocked': [], 'report': []}
     cutoff = min(str(today), str(publication_start)) if today and publication_start else str(today) if today else None
     if cutoff:
         result['retirement_cutoff'] = cutoff
@@ -854,12 +886,9 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
     active = [p for p in policies if p['status'] == 'active' and p.get('active', True)]
     if any(p['status'] == 'proposed' for p in policies):
         result['blocked'].append({'rule_id': '', 'name': '', 'kind': 'proposal',
-                                  'reason': 'Resolve pending policy proposals before the department conversion',
+                                  **_reason('pending_proposals'),
                                   'proposal_ids': [p['id'] for p in policies if p['status'] == 'proposed']})
     targets = {}
-    for p in policies:
-        result['source_manifest'].append({'id': p['id'], 'revision': p.get('revision', 1), 'status': p['status'],
-                                          'active': p.get('active', True), 'hash': _digest(p)})
     # Undo retains destination history. A later reviewed generation must create fresh
     # records, while repeated previews of unchanged sources remain deterministic.
     generation = _digest([result['source_manifest'], cutoff]) if cutoff else _digest(result['source_manifest'])
@@ -878,9 +907,9 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
             d, original = p['definition'], p['definition']['rule']
             version = original.get('catalogue_version', 1)
             if d.get('workspace_id') or d.get('overrides'):
-                raise Kept('Rota-only rules and override chains require an exact reviewed selector mapping')
+                raise Kept('selector_review')
             if any(p['id'] in (q['definition'].get('overrides') or []) for q in active):
-                raise Kept('Another rule overrides this source; resolve the override before conversion')
+                raise Kept('override_review')
             source = deepcopy(p)
             source['definition'] = {k: deepcopy(v) for k, v in d.items() if k not in ('rule', 'per_person')}
             binding = {'source_policy_id': p['id'], 'source_revision': p.get('revision', 1), 'source_order': order,
@@ -891,7 +920,7 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
                     and default_actor_id and p.get('created_by') == default_actor_id == p.get('approved_by')
                     and original['id'] in {'fair_share', 'workload_limit'})
                 if version != 1 and not native_default:
-                    raise Kept('This department already contains catalogue v2; convert only once')
+                    raise Kept('already_converted')
                 entry_id = original['id']
                 binding['rule_shape'] = {k: deepcopy(v) for k, v in original.items() if k not in ('lines', 'settings')}
                 material = [(n, _source_line(original, line)) for n, line in enumerate(original.get('lines') or [])]
@@ -949,7 +978,7 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
             if material and (effective_severity(original['kind'], stored) != stored
                     or any(_line_safety(entry_id, version, old_rule, candidate, mandatory=False)
                            for _, line in material for candidate in (line, line.get('source_default')) if candidate)):
-                raise Kept(SAFETY_REVIEW_REASON)
+                raise Kept('safety_review')
             target_id = CATALOGUE_MAPPING.get(entry_id, entry_id)
             for n, line in material:
                 source_line_id = line['id']
@@ -974,7 +1003,7 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
                     for key in set(settings) - set(destination_entry['line_settings'].get(kind, ())):
                         defaults = {**_defaults(kind), **destination_entry['default_settings'].get(kind, {})}
                         if key in fields and settings[key] != defaults.get(key):
-                            raise Kept(f'The unselected {kind}.{key} fallback needs an explicit source-default representation')
+                            raise Kept('source_default_needed')
                 line['settings'] = {kind: {k: value for k, value in settings.items()
                                            if k in destination_entry['line_settings'].get(kind, ()) and k not in selected_fields.get(kind, ())}
                                     for kind, settings in line['settings'].items()}
@@ -1024,7 +1053,7 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
                             'line_id': line['id'], 'source_line_id': source_line_id, 'source_line_index': n})
                         continue
                 if offer and not people:
-                    raise Kept('An overtime offer must name explicit people; dynamic groups cannot become frozen person offers')
+                    raise Kept('overtime_people_needed')
                 if kind:
                     if line.get('source_default'):
                         inherited = inherited or [(index, item) for index, item in material if index >= 0 and
@@ -1032,7 +1061,7 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
                         blocker_targets = {'person_ids': sorted({d['per_person'][index]['person_id'] for index, _ in inherited
                                                                 if d['per_person'][index].get('person_id')}),
                                            'line_ids': [item['id'] if item is not line else source_line_id for _, item in inherited]}
-                        raise Kept(REPORT + 'its inherited default would be frozen inside a person/calendar fact; expose an editable catalogue default before conversion')
+                        raise Kept('inherited_default')
                     subjects = people or [None]
                     for person_id in subjects:
                         fact_id = _derived('v2-fact', generation, p['id'], source_line_id, person_id, kind)
@@ -1076,7 +1105,8 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
             result['report'].append({'rule_id': p['id'], 'name': p['name'], 'catalogue_id': entry_id,
                                       'destinations': deepcopy(binding['destinations'])})
         except (Kept, ValueError, KeyError) as error:
-            result['blocked'].append({'rule_id': p['id'], 'name': p['name'], 'kind': p['kind'], 'reason': str(error), **blocker_targets})
+            result['blocked'].append({'rule_id': p['id'], 'name': p['name'], 'kind': p['kind'],
+                                      **_reason(_failure_code(error, p['id'])), **blocker_targets})
     for target_id, target in targets.items():
         sources = target['sources']
         payload = {'name': V2_CATALOGUE_BY_ID[target_id]['name'], 'owner': sources[0].get('owner') or 'Department',
@@ -1095,20 +1125,18 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
             PolicyDefinition.model_validate(target['payload']['definition'], context={'historical': True})
         except ValueError as error:
             result['blocked'].append({'rule_id': target['row']['id'], 'name': target['payload']['name'], 'kind': 'contract',
-                                      'reason': f'Converted catalogue contract: {error}'})
+                                      **_reason(_failure_code(error, target['row']['id'], 'invalid_converted_catalogue'))})
     from .rule_lines import fact_policy
     for fact in result['scheduling_facts']:
         try:
             PolicyDefinition.model_validate(fact_policy(fact)['definition'], context={'historical': True})
         except ValueError as error:
             result['blocked'].append({'rule_id': fact['id'], 'name': fact.get('note', ''), 'kind': 'contract',
-                                      'reason': f'Converted person/calendar contract: {error}'})
+                                      **_reason(_failure_code(error, fact['id'], 'invalid_converted_fact'))})
     for blocked in result['blocked']:
         for field in ('proposal_ids', 'person_ids', 'line_ids'):
             blocked.setdefault(field, [])
-    result['input_hash'] = _digest(result['source_manifest'])
-    result['plan_hash'] = _digest(result)
-    return result
+    return hashed_plan(result)
 
 
 def after_snapshot(data, proposal):

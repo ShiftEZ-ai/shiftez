@@ -17,11 +17,13 @@ the rules it replaces compare equal; `same_checks` compares validator findings a
 from .time import now as clock_now
 import itertools
 import json
+import logging
 import re
 from collections import Counter, defaultdict
 from datetime import date
 
-from packages.contracts.schemas import LINE_KINDS, LINE_SETTINGS, PER_PERSON_FIELD, PER_PERSON_KINDS, PolicyDefinition, PolicyInput, line_field
+from packages.contracts.schemas import (LINE_KINDS, LINE_SETTINGS, PER_PERSON_FIELD, PER_PERSON_KINDS, RULE_GROUP_PROBLEMS,
+                                        PolicyDefinition, PolicyInput, line_field)
 from .conditions import INHERITED_LEVEL, OUTRANKED, OVERRIDDEN, OWN_LINE, _requirements, absolute_values, active_rules, effective_severity, has_each, has_session_lines, level_selector, source_index
 from .conditions import supervisor_condition
 from .quotas import window_blocks
@@ -29,6 +31,7 @@ from .quotas import window_blocks
 MAX_LINES = 2000        # per_person max_length
 MAX_MERGED = 500        # merged_ids max_length
 MAX_REQUIRED = 100      # required overtime limits of one rule
+logger = logging.getLogger(__name__)
 CAP_KINDS = {'forbidden_transition', 'max_consecutive_weekends'}
 COVERAGE = {'minimum_cover', 'maximum_participants'}
 # Checked session by session on the session's day: copies for back-to-back dates read as one over all the dates.
@@ -112,7 +115,7 @@ def plan(policies, labels=None, week_start=0, held=()):
     """Proposed groups for the active rules in `policies` (pass every status: proposed groups hold their rules back,
     and retired rules tell whether an overtime rule's required limits are in force). `labels` maps 'people',
     'programmes' and 'services' ids to names (left out of group names). `week_start` is the department's first weekday.
-    Each group: {shape, rule_ids, name, kind, payload | problem, ...}."""
+    Each group: {shape, rule_ids, name, kind, payload | (problem_code, problem), ...}."""
     labels = labels or {}
     waiting = {i for p in policies if p['status'] == 'proposed' for i in p['definition'].get('merged_ids') or []}
     pool, joinable = [], []
@@ -136,16 +139,22 @@ def plan(policies, labels=None, week_start=0, held=()):
         taken, found = set(), []
         for members, payload in finder(pool, ctx):
             ids = [i for m in members for i in m['_ids']]
+            code = None
             try:
                 PolicyInput.model_validate({**payload, 'definition': {**payload['definition'], 'merged_ids': ids[:MAX_MERGED]}})
                 if len(ids) > MAX_MERGED:
-                    raise ValueError(f'A rule can replace at most {MAX_MERGED} rules')
-                # Never propose a rule that checks anything differently from the rules it replaces.
-                probe = {**payload, 'id': '~probe', 'status': 'active', 'active': True, 'department_id': members[0].get('department_id')}
-                if expanded(members, {m['id']: '~probe' for m in members}, week_start) != expanded([probe], None, week_start):
-                    raise ValueError('Joined, these rules would check something differently; they stay separate')
+                    code = 'too_many_group_members'
+                else:
+                    # Never propose a rule that checks anything differently from the rules it replaces.
+                    probe = {**payload, 'id': '~probe', 'status': 'active', 'active': True, 'department_id': members[0].get('department_id')}
+                    if expanded(members, {m['id']: '~probe' for m in members}, week_start) != expanded([probe], None, week_start):
+                        code = 'different_group_checks'
             except ValueError as error:
-                problems.append({'shape': shape, 'rule_ids': ids, 'kind': members[0]['kind'], 'name': payload['name'], 'problem': str(error)[:300]})
+                code = 'invalid_group_settings'
+                logger.warning('Rule grouping failed for rules %s: %s', ids, error, extra={'rule_ids': ids, 'problem_code': code})
+            if code:
+                problems.append({'shape': shape, 'rule_ids': ids, 'kind': members[0]['kind'], 'name': payload['name'],
+                                 'problem_code': code, 'problem': RULE_GROUP_PROBLEMS[code]})
                 continue
             taken.update(m['id'] for m in members)
             made += 1

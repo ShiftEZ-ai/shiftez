@@ -1,4 +1,4 @@
-import {type Legend,tagChip,rankColour,colourOf,legend,el,icon,popover,hoverCard,formatDate,formatTime,toLocal,labelOf,empty,button,plural,CAPABILITY,hostLegend,readFailed,overflowMore,note} from './dom.js';
+import {type Legend,tagChip,rankColour,colourOf,legend,LEGEND_ORDER,el,icon,popover,hoverCard,formatDate,formatTime,toLocal,labelOf,empty,button,plural,CAPABILITY,hostLegend,readFailed,overflowMore,note,departmentToday} from './dom.js';
 import {SEVERITY_WORDS,LEVEL_WORDS} from './issue_marker.js';
 import type {LiveHost} from './autoschedule_live.js';
 import {fullNameOf,distinctNames,paperLabels,withoutContact} from './person_label.js';
@@ -152,7 +152,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
   const days:string[]=range?[...range]:[];if(!range)for(let d=String(w.starts_on).slice(0,10);d<String(w.ends_on).slice(0,10)&&days.length<62;d=addDays(d,1))days.push(d);
   // Each duty says what the view's properties say (the one item renderer); a grid cell starts from the code alone.
   const props=propertiesOf(weekView.props,'chip'),pairs=showPairs('chip');
-  const today=toLocal(new Date().toISOString(),zone).slice(0,10);
+  const today=departmentToday();
   const byPerson=new Map<string,{shift:Row;p:Row}[]>();
   for(const s of visible)for(const p of s.participants){if(!byPerson.has(p.person_id))byPerson.set(p.person_id,[]);byPerson.get(p.person_id)!.push({shift:s,p});}
   // A person's must-fix findings on a session, as the one issue item (issue_marker.ts; UIUX-AUDIT L5: no "!" chip of its own).
@@ -236,7 +236,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     // A chip is its duty type's code and hue, and Colour by's entry (dom.ts legend): one stamp for this grid's own chips and
     // the live auto-schedule view's (LiveHost.stamp; null: an open place), so a live chip is keyed like a drawn one.
     const stampChip=(n:Element,shift:Row,pid:string)=>{const code=weekView.colourBy==='type'?dutyColour(shift):'slate';
-      key.mark(n,'t:'+shift.assignment_type_id,el('span',{class:`pg-chip duty-${code}`,'aria-hidden':'true'},sessionCode(ctx,shift)),shift.type_snapshot.name,0);
+      key.mark(n,'t:'+shift.assignment_type_id,el('span',{class:`pg-chip duty-${code}`,'aria-hidden':'true'},sessionCode(ctx,shift)),shift.type_snapshot.name,weekView.colourBy==='type'?LEGEND_ORDER.colour:LEGEND_ORDER.colour+0.5);
       colours.codeMark(shift,n);return weekView.colourBy==='type'?code:colours.seenChip(shift,pid,n);};
     const openKey=(n:Element)=>markOpen(key,n,el('span',{class:'pg-chip pg-open lg-mark','aria-hidden':'true'},el('b',{},'+1')));
     const shiftOf=new Map(data.shifts.map(x=>[x.id,x]));
@@ -262,7 +262,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
         const rank=groupRank.get(name)||'',hue=rank?rankColour(rank):'';
         const t=el('button',{type:'button',class:'wk-toggle','aria-expanded':String(!shut)},icon(shut?'chevronRight':'chevronDown'),hue?el('span',{class:`wk-swatch duty-${hue}`,'aria-hidden':'true'}):null,el('strong',{class:'truncate'},nameOfGroup(name)),el('span',{class:'wk-count'},`${plural(list.length,'person','people')}${withHours?` · ${Math.round(total)} h`:''}`));
         t.addEventListener('click',()=>{shut?state.collapsed.delete(name):state.collapsed.add(name);refocus=name;draw();});
-        const head=el('div',{class:'pg-row pg-group',role:'row'},hue?key.mark(el('div',{class:`pg-group-head wk-group-head duty-${hue}`,role:'rowheader'},t),'c:r:'+rank,'duty-'+hue,nameOfGroup(name),0):el('div',{class:'pg-group-head wk-group-head',role:'rowheader'},t));
+        const head=el('div',{class:'pg-row pg-group',role:'row'},hue?key.mark(el('div',{class:`pg-group-head wk-group-head duty-${hue}`,role:'rowheader'},t),'c:r:'+rank,'duty-'+hue,nameOfGroup(name),weekView.colourBy==='role'?LEGEND_ORDER.colour:LEGEND_ORDER.colour+0.75):el('div',{class:'pg-group-head wk-group-head',role:'rowheader'},t));
         jobs.push(()=>{grid.append(head);if(refocus===name){refocus='';want=t;}});
         if(shut)continue;
       }
@@ -297,8 +297,8 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
             // The shared issue marker (D78) at the chip's end, drawn inside it (the chip says the words); its key entry is
             // Must fix, and a click on the mark opens its popover.
             const mark=problem.length?issueMarker(problem,{title:fullNameOf(person),inside:true,key}):null;if(mark){chip.append(mark);openMarkerFrom(chip);}
-            if(shift.cancelled)key.mark(chip,'closed',el('span',{class:'pg-chip cancelled','aria-hidden':'true'},sessionCode(ctx,shift)),'Session closed');
-            if(shift.context)key.mark(chip,'ctx',el('span',{class:'pg-chip sd-greychip lg-mark','aria-hidden':'true'},sessionCode(ctx,shift)),'Published, read-only',4);
+            if(shift.cancelled)key.mark(chip,'closed',el('span',{class:'pg-chip cancelled','aria-hidden':'true'},sessionCode(ctx,shift)),'Session closed',LEGEND_ORDER.state);
+            if(shift.context)key.mark(chip,'ctx',el('span',{class:'pg-chip sd-greychip lg-mark','aria-hidden':'true'},sessionCode(ctx,shift)),'Published, read-only',LEGEND_ORDER.layer);
             if(trainee&&!lead)key.mark(chip,'alone',el('span',{class:'pg-chip alone','aria-hidden':'true'},'TR'),'Trainee without their supervisor',1);
             tag(chip,{kind:'assignment',person:person.id,shift:shift.id,day:d,label:fullNameOf(person),sub:shift.type_snapshot.name},{own:true});
             hoverCard(chip,()=>[el('div',{class:'hc-head'},el('span',{class:`hc-badge duty-${dutyColour(shift)}`},sessionCode(ctx,shift)),el('div',{},el('strong',{},shift.type_snapshot.name),el('small',{},`${formatDate(shift.start,zone)} · ${formatTime(p.start,zone)}–${formatTime(p.end,zone)} · ${labelOf(ctx.catalogues.locations.find(l=>l.id===shift.location_id))}${lead?' · with '+fullNameOf(lead):''}`))),

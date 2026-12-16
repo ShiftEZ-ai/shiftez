@@ -110,6 +110,24 @@ def test_people_counts_use_singular_plural_handling():
     assert not bad, f'unpluralized people count(s): {bad}'
 
 
+def test_finding_counts_use_singular_plural_handling():
+    # Never format a dynamic finding or blocker count as "1 mandatory findings" or "1 person-specific blockers".
+    bad = []
+    pattern = re.compile(
+        r"\$\{[^}]+\}\s+(?:(?:mandatory|advisory|relevant)\s+findings|person-specific\s+blockers)\b"
+    )
+    for p in sorted(SRC.glob('*.ts')):
+        if p.name == 'generated.ts':
+            continue
+        for lineno, raw in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
+            code = re.sub(r'//.*$', '', raw).strip()
+            if not code or code.startswith('*') or code.startswith('/*'):
+                continue
+            if pattern.search(code):
+                bad.append((p.name, lineno, code[:120]))
+    assert not bad, f'unpluralized finding/blocker count(s): {bad}'
+
+
 def test_general_clinical_wording_names_no_specialty_unit_or_rank():
     # S-23 / W-15 (AGENTS.md Product: General): user-facing client copy names no specific specialty, unit abbreviation
     # or senior rank as an example.
@@ -159,3 +177,17 @@ def test_review_help_uses_plain_words_not_review_inputs_or_resubmission():
         if forbidden.search(value)
     ]
     assert not hits, f'jargon in client copy: {hits}'
+
+
+def test_no_zero_cap_prohibition_literals_in_user_text():
+    # D-242: a zero-maximum prohibition reads in plain words (no people, no duties, not allowed),
+    # never as a numerical zero cap ("at most 0", "≤ 0", "<= 0").
+    from .web_strings import web_literals
+    forbidden = re.compile(r'(?i)\bat\s+most\s+0\b|[≤<]=?\s*0(?:\b|$)')
+    hits = [
+        (name, line, value[:100])
+        for name, values in web_literals().items()
+        for line, value in values
+        if forbidden.search(value)
+    ]
+    assert not hits, f'zero-cap wording in client copy: {hits}'

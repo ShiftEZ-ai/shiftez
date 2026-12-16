@@ -51,6 +51,8 @@ def activation_matching_measurement(scale_harness):
     observations = []
     with pytest.MonkeyPatch.context() as monkeypatch:
         compare_evaluation(monkeypatch, observations)
+        h.get('approver', f"/api/policies/{proposal['id']}/impact")
+        assert len(observations) == 1
         activated = h.command('approver', 'policy.activate', {'reason': 'Independent synthetic matching review'},
                               proposal['id'], proposal['revision'])
     return activated, observations

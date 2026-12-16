@@ -3,7 +3,7 @@ import re
 
 import pytest
 from playwright.sync_api import expect
-from .test_browser import browser, live_server, sign_in, navigate, pick_view, save_dialog, toolbar, close_popover, set_layout, choose, planner_filter, filter_pick, view_settings, press_escape  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, pick_calendar_layout, pick_view, save_dialog, toolbar, close_popover, set_layout, choose, planner_filter, filter_pick, view_settings, press_escape  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -64,7 +64,7 @@ def test_planner_view_settings_belong_to_the_renderer_and_keep_hidden_choices(br
             # Agenda has fixed chronological order and day grouping, and colours its items through colourRule
             # (planner_week.ts, surfaceNow 'agenda'), so it offers Colour by.
             grid_choices(False, colour=True)
-            bar.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+            pick_calendar_layout(page, 'Grid')
         grid_choices(True)
         assert options('Group') == ['No grouping', 'Service', 'Duty type', 'Location', 'Duty time']  # Duty time: 8d703991a
         assert options('Sort') == ['Default order', 'Duty type', 'Place']
@@ -88,8 +88,8 @@ def test_planner_view_settings_belong_to_the_renderer_and_keep_hidden_choices(br
         pick_view(page, 'Month'); menus(True)
         pick_view(page, 'Week'); grid_choices(True); kept()
         if phone:
-            bar.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Agenda', exact=True).click()
-            grid_choices(False)
+            pick_calendar_layout(page, 'Agenda')
+            grid_choices(False, colour=True)  # the Agenda again: still coloured through colourRule
             # A remembered phone Agenda does not hide controls on a desktop that renders the Grid.
             page.set_viewport_size({'width': 1440, 'height': 1000})
             pick_view(page, 'List'); pick_view(page, 'Week'); grid_choices(True)  # the next draw is at desktop width

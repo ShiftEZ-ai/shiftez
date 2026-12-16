@@ -1,4 +1,4 @@
-import {el,legend,icon,button,iconButton,empty,badge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,awaitAdoption,closeOrphanPopover,keepFocus,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
+import {el,legend,icon,button,iconButton,empty,badge,statusBadge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,awaitAdoption,closeOrphanPopover,keepFocus,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
 import {coverConfirmation} from './configuration_impact.js';
 import {readFailed} from './dom.js';  // a failed read (DL-045)
 import {personName,fullNameOf} from './person_label.js';
@@ -8,8 +8,7 @@ import {collectionToolbar,conditionFilter,holds,joinFilter,savedViewItems,readVi
 import {dockPanel} from './side_panel.js';
 import {recordMatcher,type SearchOptions} from './search.js';
 import {catalogueForm,peopleChoices,programmePeople,rotationBlocks,type Context,type RotationBlock} from './forms.js';
-import {dateRange,dateValue,lastDayIncluded} from './date_picker.js';
-import {addDays} from './planner_logic.js';
+import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {skeleton,settle} from './loading.js';
 import {HUES,timelineView,timelineAgenda,timelineSettings,timelineWindow,timelineMini,lengthWords,dayNumber,dayOf,plusMonths,type Bar,type BarLabel,type Layer,type TimelineGroup,type TimelineRow,type Zone,type Zoom} from './timeline.js';
 import type {Row} from './types.js';
@@ -50,7 +49,7 @@ export type BoardDeps={ctx:Context;zone:string;mine:boolean};
 
 const KEY='rota.board.view';
 /** "1 Oct – 31 Oct 2026" (the year once when both ends share it); `b` is the day after the last. */
-const span=(a:string,b:string)=>{const last=addDays(b,-1),first=formatDate(a);return `${a.slice(0,4)===last.slice(0,4)?first.replace(/ \d{4}$/,''):first} – ${formatDate(last)}`;};
+const span=(a:string,b:string)=>{const last=lastIncludedDate(b),first=formatDate(a);return `${a.slice(0,4)===last.slice(0,4)?first.replace(/ \d{4}$/,''):first} – ${formatDate(last)}`;};
 /** The retired Legend layer (D-147): a saved view may still list it in `hidden`; it is read past, never removed. */
 const RETIRED_LEGEND='legend';
 const DEFAULTS:Omit<View,'from'>={zoom:'year',group:'programme',sort:null,hidden:[],props:SHOWN_PROPS.map(p=>p.key),density:'comfortable',weekends:true,collapsed:[],viewId:'',palette:true,filters:{},conditions:null,label:'name_length',colourBy:'rotation_type'};
@@ -149,7 +148,8 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   // ---- Saved views (the server's, as every collection) ----
   // They arrive after the board is drawn: only the toolbar's Saved views button changes (nothing the reader looks at).
   let saved:Saved[]=[],viewsError:unknown=null,sync=()=>{};
-  const loadSaved=()=>{if(deps.mine)return;void readViews<TableViewDefinition>(TABLE,saved).then(outcome=>{
+  const noProgrammes=()=>!deps.mine&&!board.people.length&&!programmes().length;
+  const loadSaved=()=>{if(deps.mine||noProgrammes())return;void readViews<TableViewDefinition>(TABLE,saved).then(outcome=>{
     if(outcome.status==='unavailable'){viewsError=outcome.error;sync();return;}
     viewsError=null;saved=outcome.data;const open=openingView(TABLE,saved);
     if(open!==undefined&&(open?.id||'')!==view.viewId){applyView(open);return;}
@@ -209,12 +209,20 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   function draw(){
     const shown=ordered(board.people.filter(matches)),rows=new Map(shown.map(p=>[p.id,rowOf(p)]));
     const conflicts=[...rows.values()].filter(r=>r.zones?.length).length,waiting=board.changes.filter(c=>rows.has(c.person_id)).length;
+    // No dead ends (P-17): with no programmes yet, render only the empty state and its single next step without the timeline toolbar.
+    if(noProgrammes()){
+      sync=()=>{};
+      foot.replaceChildren();
+      box.append(empty('No programmes yet','Create a programme, add its trainees, then plan their rotations.',
+        board.can_plan?button('New programme',()=>catalogueForm(ctx,'programmes'),'primary'):null,'calendar'));
+      return;
+    }
     const toolbar=collectionToolbar({key:'rotation-board',label:'Rotation board',
       saved:deps.mine?undefined:{name:()=>saved.find(x=>x.id===view.viewId)?.name||'',dirty:()=>{const a=saved.find(x=>x.id===view.viewId);return !!a&&!sameAs(a.definition);},
         unavailable:()=>viewsError?{error:viewsError,retry:loadSaved}:null,
         items:close=>savedViewItems<TableViewDefinition>({key:TABLE,noun:'trainees',saved,activeId:view.viewId,current:definition,dirty:d=>!sameAs(d),close,apply:applyView,
           done:(next,id)=>{saved=next;viewsError=null;view.viewId=id;keep();toolbar.sync();},reset:()=>applyView(null)})},
-      scope:[periodNav()],
+      period:[periodNav()],
       search:deps.mine?undefined:{value:search,label:'Search trainees',placeholder:'Search trainees',wait:150,onInput:v=>{search=v;},apply:()=>{redraw();box.querySelector<HTMLInputElement>('.dt-search')?.focus();},
         // A trainee's own name only (Contains or Exact text).
         options:{value:()=>searchOptions,set:o=>{searchOptions=o;},can:{scopes:['all'],kinds:[]}}},
@@ -234,10 +242,10 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
           colourBy:{label:'Colour rotations by',options:COLOUR_BY,value:view.colourBy,set:v=>{view.colourBy=v as ColourBy;keep();reload();}}})},
       actions:actions()});
     box.append(toolbar.root);sync=toolbar.sync;toolbar.shown(shown.length,board.people.length,['trainee','trainees']);
-    // No dead ends (P-17): one primary that follows the setup order, a programme first, then its members.
-    if(!board.people.length){const first=!programmes().length;box.append(empty(deps.mine?'No rotations in these months':first?'No programmes yet':`No trainees in ${win.label}`,
-      deps.mine?'Your programme lead plans your rotations; they show here once saved.':first?'Create a programme, add its trainees, then plan their rotations.':'Add people to a programme, then plan their rotations.',
-      board.can_plan?first?button('New programme',()=>catalogueForm(ctx,'programmes'),'primary'):button('Add programme members',()=>catalogueForm(ctx,'programme_memberships'),'primary'):null,'calendar'));return;}
+    // No dead ends (P-17): once a programme exists, prompt for programme members before planning rotations.
+    if(!board.people.length){box.append(empty(deps.mine?'No rotations in these months':`No trainees in ${win.label}`,
+      deps.mine?'Your programme lead plans your rotations; they show here once saved.':'Add people to a programme, then plan their rotations.',
+      !deps.mine&&board.can_plan?button('Add programme members',()=>catalogueForm(ctx,'programme_memberships'),'primary'):null,'calendar'));return;}
     // Show all is the toolbar's filtered strip, just above.
     if(!shown.length){box.append(empty('No one matches',`None of ${plural(board.people.length,'trainee')} match${search?` “${search}” and`:''} these filters.`,null,'filter'));return;}
     // The key, always below the view (DL-063, D-147: no Legend toggle): only what this view draws, on a phone too.
@@ -355,7 +363,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   // ---- One rotation: hover card and docked panel ----
   const typeWords=(r:Row)=>r.department_available===false?'External: away from department duties':'Internal: duties allowed when eligible';
   function rotationCard(r:Row):Node[]{const change=changeOf(r.id);
-    return [el('div',{class:'tl-card-head'},el('span',{class:`tl-swatch tl-block duty-${colour(r)}`,'aria-hidden':'true'}),el('strong',{},rotationName(r)),change?badge('Change waiting','warn'):null),
+    return [el('div',{class:'tl-card-head'},el('span',{class:`tl-swatch tl-block duty-${colour(r)}`,'aria-hidden':'true'}),el('strong',{},rotationName(r)),change?statusBadge('waiting','Change waiting'):null),
       el('div',{class:'muted'},fullNameOf(person(r.person_id))),
       ruleFacts([['Dates',`${span(r.starts_on,r.ends_on)} · ${lengthWords(r.starts_on,r.ends_on)}`],['Type',typeWords(r)],['Service',named('services',r.service_id)||'Not set'],['Cohort',named('cohorts',r.cohort_id)||'—']]),
       el('div',{class:'tl-card-foot'},'Click to open')];}
@@ -371,7 +379,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
         el('p',{},`${span(o.start,o.end)} are in both. A trainee is on one rotation at a time: change the dates of one of them.`),
         board.can_plan?el('div',{class:'actions'},withStar(button('Change dates',()=>{close();catalogueForm(ctx,'rotations',r);},'secondary small'))):null))];
       // Dates: the months around the rotation (one before, one after), it and the days it shares with another.
-      const from=plusMonths(r.starts_on,-1),until=plusMonths(addDays(r.ends_on,-1),2);
+      const from=plusMonths(r.starts_on,-1),until=plusMonths(lastIncludedDate(r.ends_on),2);
       const overview=()=>el('div',{class:'rb-overview'},el('h3',{},'Dates'),
         timelineMini({label:`${rotationName(r)}, ${span(r.starts_on,r.ends_on)}${clashes.length?`, ${plural(clashes.length,'overlap')}`:''}`,start:from,end:until,today,
           bars:[{id:r.id,start:r.starts_on,end:r.ends_on,label:rotationName(r),style:'block',hue:colour(r),external:r.department_available===false,meta:lengthWords(r.starts_on,r.ends_on),aria:''}],
@@ -445,9 +453,9 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
         m.external?badge('External rotator'+(m.home_programme?' · from '+m.home_programme:''),'warn'):null))));
       const list=rotationsOf(p.id);
       if(list.length)body.append(el('h3',{},'Rotations in these months'),el('ul',{class:'rb-list'},...list.map(r=>{const b=el('button',{type:'button',class:'link-button'},rotationName(r));b.addEventListener('click',()=>rotationPanel(r));
-        return el('li',{},el('span',{class:`rb-swatch duty-${colour(r)}`,'aria-hidden':'true'}),b,' · ',span(r.starts_on,r.ends_on),changeOf(r.id)?badge('Change requested','warn'):null);})));
+        return el('li',{},el('span',{class:`rb-swatch duty-${colour(r)}`,'aria-hidden':'true'}),b,' · ',span(r.starts_on,r.ends_on),changeOf(r.id)?statusBadge('waiting','Change requested'):null);})));
       const leave=leaveOf(p.id);
-      if(leave.length)body.append(el('h3',{},'Leave and protected time'),el('ul',{class:'rb-list'},...leave.map(x=>el('li',{},x.label,' · ',span(x.starts_on,x.ends_on),x.stage==='waiting'?badge('Waiting','warn'):null))));
+      if(leave.length)body.append(el('h3',{},'Leave and protected time'),el('ul',{class:'rb-list'},...leave.map(x=>el('li',{},x.label,' · ',span(x.starts_on,x.ends_on),x.stage==='waiting'?statusBadge('waiting','Waiting'):null))));
       if(!memberships.length&&!list.length&&!leave.length)body.append(emptyLine('Nothing in these months.'));
       if(board.can_plan)body.append(el('div',{class:'actions'},button('Plan rotations',()=>planDialog([p.id]),'secondary'),button('Record protected time',()=>protectedDialog(p),'secondary')));
       if(board.can_note){const notes=el('section',{class:'rb-notes-list','data-private':''});  // never in a feedback screenshot

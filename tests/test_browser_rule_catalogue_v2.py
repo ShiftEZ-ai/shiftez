@@ -17,6 +17,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.rule_catalogue import RULE_CATALOGUE_V2
 from packages.contracts.schemas import ROLE_NAMES, SupervisionLimit
+from packages.contracts.schemas import STAFFING_COMBINATION_KIND, STAFFING_COMBINATION_LIMITS
 from packages.domain.rule_lines import expand
 from .conftest import TEST_PASSWORD
 from .governance_support import identity, retirement_vote
@@ -438,6 +439,143 @@ def test_rules_list_strength_summary_matches_visible_line_badges_for_future_ende
         expect(ended_row).to_be_visible()
         expect(ended_row.locator('.rt-ln-flags')).to_contain_text('Ended')
         expect(ended_row.locator('.rt-ln-after .rc-level')).to_have_text(['Advisory · high'])
+    finally:
+        context.close()
+
+
+def test_staffing_combination_editor_keyboard_and_phone(browser, live_server, h):
+    flag(h, legacy=False)
+    groups = [{'conditions': [{'field': 'person_ids', 'values': [pid]}]} for pid in h.seed['people'][:2]]
+    rule = v2_rule(h, 'people_per_session', [line(
+        {'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 2, 'level': 'mandatory'},
+         'apply': {'value': None, 'level': 'medium'}},
+        settings={STAFFING_COMBINATION_KIND: {'groups': groups, 'combinations': [[2, 0], [1, 0]]}})])
+    first = rule['definition']['rule']['lines'][0]['id']
+    context, page = themed(browser, live_server, 'coordinator', 390, 'dark')
+    try:
+        navigate(page, f'rules/people_per_session/{first}')
+        panel = page.locator('.rc-line-panel')
+        table = panel.get_by_role('region', name='Most preferred first')
+        panel.get_by_role('button', name='Move combination 2 up', exact=True).press('Enter')
+        expect(panel.get_by_role('button', name='Move combination 1 up · Already first', exact=True)).to_be_focused()
+        expect(panel.get_by_role('status').filter(has_text='Combination 2 is now 1st')).to_have_count(1)
+        panel.get_by_role('button', name='Move combination 1 down', exact=True).press('Enter')
+        expect(panel.get_by_role('button', name='Move combination 2 down · Already last', exact=True)).to_be_focused()
+        expect(panel.get_by_role('status').filter(has_text='Combination 1 is now 2nd')).to_have_count(1)
+
+        add = panel.get_by_role('button', name='Add combination', exact=True)
+        add.press('Enter')
+        count = table.get_by_role('spinbutton', name='Combination 3, Group A count')
+        expect(count).to_be_focused()
+        expect(table.get_by_text('This combination needs no one; add a count.')).to_be_visible()
+        for value, message in [('1', 'Same as combination 2.'), ('3', 'Needs 3 people; the line’s maximum is 2.')]:
+            count.press('Control+a')
+            count.press(value)
+            expect(table.get_by_text(message)).to_be_visible()
+        panel.get_by_role('button', name='Remove combination 3', exact=True).press('Enter')
+        expect(count).to_have_count(0)
+        for _ in range(STAFFING_COMBINATION_LIMITS['alternatives'] - 2):
+            add.press('Enter')
+        expect(add).to_be_disabled()
+        expect(panel.get_by_text(f"At most {STAFFING_COMBINATION_LIMITS['alternatives']} combinations", exact=True)).to_be_visible()
+
+        panel.get_by_role('button', name=re.compile('^Edit Group B:')).press('Enter')
+        group = page.get_by_role('dialog', name='Group B')
+        # A bottom sheet on a phone: measured once its open animation has finished.
+        edges = group.evaluate('''async node => {
+            await Promise.all(node.getAnimations().map(a => a.finished));
+            const r = node.getBoundingClientRect();
+            return [r.left, document.documentElement.clientWidth - r.right];
+        }''')
+        assert edges == [0, 0], edges
+        group.get_by_role('button', name='Remove group').press('Enter')
+        expect(table.get_by_role('columnheader', name='Group B')).to_have_count(0)
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+        assert table.get_by_role('columnheader', name='Order').evaluate("node => getComputedStyle(node).position === 'sticky'")
+    finally:
+        context.close()
+
+
+def test_staffing_combination_editor_round_trips_through_a_desktop_proposal(browser, live_server, h):
+    """Rules are authored on a desktop: the whole editor at 1440, kept, proposed, reloaded and read back."""
+    flag(h, legacy=False)
+    groups = [{'conditions': [{'field': 'person_ids', 'values': [pid]}]} for pid in h.seed['people'][:3]]
+    rule = v2_rule(h, 'people_per_session', [line(
+        {'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 3, 'level': 'mandatory'},
+         'apply': {'value': None, 'level': 'medium'}},
+        settings={STAFFING_COMBINATION_KIND: {'groups': groups, 'combinations': [[1, 1, 0], [1, 0, 1]]}})])
+    first = rule['definition']['rule']['lines'][0]['id']
+    context, page = themed(browser, live_server, 'coordinator', 1440, 'light')
+    try:
+        navigate(page, f'rules/people_per_session/{first}')
+        panel = page.locator('.rc-line-panel')
+        table = panel.get_by_role('region', name='Most preferred first')
+        status = panel.get_by_role('status')
+        panel.get_by_role('button', name='Move combination 2 up', exact=True).press('Enter')
+        expect(panel.get_by_role('button', name='Move combination 1 up · Already first', exact=True)).to_be_focused()
+        expect(status.filter(has_text='Combination 2 is now 1st')).to_have_count(1)
+
+        add = panel.get_by_role('button', name='Add combination', exact=True)
+        add.click()
+        count = table.get_by_role('spinbutton', name='Combination 3, Group A count')
+        expect(count).to_be_focused()
+        expect(table.get_by_text('This combination needs no one; add a count.', exact=True)).to_be_visible()
+        third = table.get_by_role('spinbutton', name='Combination 3, Group C count')
+        for field, value, message in [(count, '1', None), (third, '1', 'Same as combination 1.'),
+                                      (count, '3', 'Needs 4 people; the line’s maximum is 3.'), (count, '2', None)]:
+            field.fill(value)
+            errors = panel.locator('[data-combination-row="2"] .field-error')
+            if message:
+                expect(errors).to_have_text(message)
+            else:
+                expect(errors).to_be_hidden()
+        for _ in range(STAFFING_COMBINATION_LIMITS['alternatives'] - 3):
+            add.click()
+        # The limit is said in words beside an Add that stays in place.
+        expect(add).to_be_visible()
+        expect(add).to_be_disabled()
+        expect(panel.get_by_text(f"At most {STAFFING_COMBINATION_LIMITS['alternatives']} combinations", exact=True)).to_be_visible()
+        for order in range(STAFFING_COMBINATION_LIMITS['alternatives'], 3, -1):
+            panel.get_by_role('button', name=f'Remove combination {order}', exact=True).click()
+        expect(add).to_be_enabled()
+        expect(table.locator('tbody tr')).to_have_count(3)
+
+        panel.get_by_role('button', name=re.compile('^Edit Group C:')).click()
+        group = page.get_by_role('dialog', name='Group C')
+        # A popover beside its button on a desktop, not a phone's edge-to-edge bottom sheet.
+        left, right, width = group.evaluate('''async node => {
+            await Promise.all(node.getAnimations().map(a => a.finished));
+            const r = node.getBoundingClientRect();
+            return [r.left, document.documentElement.clientWidth - r.right, r.width];
+        }''')
+        assert left > 0 and right > 0 and width < 720, (left, right, width)
+        group.get_by_role('button', name='Remove group', exact=True).click()
+        expect(group).to_have_count(0)
+        expect(table.get_by_role('columnheader', name='Group C')).to_have_count(0)
+        expect(table.get_by_role('spinbutton', name=re.compile('Group C count$'))).to_have_count(0)
+        assert [[table.get_by_role('spinbutton', name=f'Combination {row}, Group {name} count').input_value()
+                 for name in 'AB'] for row in (1, 2, 3)] == [['1', '0'], ['1', '1'], ['2', '0']]
+
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        page.locator('.topbar').get_by_role('button', name='Propose 1 change', exact=True).click()
+        reason(page, 'Order the staffing combinations', 'Propose')
+        changes = [re.compile(r'^Removed Group C \(.+\)$'), 'Added combination 1 (1 A)',
+                   'Combination 1 (1 A + 1 B) moved to 2nd', 'Added combination 3 (2 A)', 'Removed combination 2 (1 A + 1 C)']
+        for reloaded in (False, True):  # the waiting change says the same before and after a reload
+            if reloaded:
+                page.reload()
+            waiting = page.locator('.rc-waiting')
+            expect(waiting).to_contain_text('waiting for approval')
+            expect(waiting.locator('.rc-combination-diff li')).to_have_text(changes)
+            expect(waiting.locator('.rc-prop-note')).to_have_count(0)
+        shot(page, 'staffing-combinations-proposal', 1440, 'light')
+        proposals = h.get('coordinator', '/api/policies?status=proposed')['policies']
+        [saved] = [row for proposal in proposals for row in proposal['definition']['rule'].get('lines', [])
+                   if row['id'] == first]
+        assert saved['settings'][STAFFING_COMBINATION_KIND]['combinations'] == [[1, 0], [1, 1], [2, 0]]
+        assert [g['conditions'][0]['values'] for g in saved['settings'][STAFFING_COMBINATION_KIND]['groups']] == [
+            [pid] for pid in h.seed['people'][:2]]
     finally:
         context.close()
 
@@ -1350,7 +1488,8 @@ def test_no_duties_and_zero_quota_remain_distinct_workload_modes(browser, live_s
         panel = page.locator('.rc-line-panel')
         panel.get_by_label('Maximum', exact=True).fill('0')
         expect(panel.get_by_label('Mode', exact=True)).to_have_value('count')
-        expect(panel.locator('.rc-says')).to_contain_text('at most 0 duties per calendar week')
+        expect(panel.locator('.rc-says')).to_contain_text('no duties per calendar week')
+        expect(panel.locator('.rc-says')).not_to_contain_text('at most 0')
         choose(page, panel, 'Mode', 'No duties')
         expect(panel.get_by_label('Maximum', exact=True)).to_have_count(0)
         expect(panel.get_by_label('Measure', exact=True)).to_be_hidden()
@@ -1372,8 +1511,8 @@ def test_person_fact_review_checks_the_exact_fact_against_affected_rotas(browser
         panel.get_by_role('button', name=re.compile('^Approve')).click()
         dialog = page.get_by_role('dialog', name=re.compile('^Review'))
         expect(dialog.get_by_text('Not checked', exact=True)).to_be_visible()
-        expect(dialog.locator('.rule-gate')).to_contain_text('needs a fresh check')
-        expect(dialog.get_by_role('button', name='Approve', exact=True)).to_be_disabled()
+        expect(dialog.get_by_role('button', name='Approve', exact=True)).to_be_enabled()
+        assert not h.get('approver', f"/api/jobs?workspace_id={w['id']}")['jobs']
         assert h.get('auditor', f"/api/people/{fact['person_id']}/scheduling-facts")['active'] == []
         dialog.get_by_role('button', name='Check all affected rotas', exact=True).click()
         expect(dialog.get_by_text('Waiting to check', exact=True)).to_be_visible()
@@ -1383,6 +1522,7 @@ def test_person_fact_review_checks_the_exact_fact_against_affected_rotas(browser
         [job] = h.get('approver', f"/api/jobs?workspace_id={w['id']}")['jobs']
         checked = h.get('approver', '/api/jobs/' + job['id'])['job']
         assert checked['result']['bindings'][0]['fact_id'] == fact['id']
+        dialog.get_by_label('Use completed checks for approval', exact=True).check()
         reason(page, 'Independent checked approval', 'Approve')
         expect(dialog).to_have_count(0)
         assert [f['id'] for f in h.get('auditor', f"/api/people/{fact['person_id']}/scheduling-facts")['active']] == [fact['id']]
@@ -1490,11 +1630,16 @@ def test_rule_page_states_exception_eligibility(browser, live_server, h):
     """RU-06: a rule in force says on its page how person lines may differ (never weaker for a safety rule) and what it
     is checked against. FE-B (f1d80dcc4): "Person lines" replaced "Exception requests" on catalogue rules."""
     flag(h, legacy=False)
+    v2_rule(h, 'team_leads', [line({'min': {'value': 1, 'level': 'mandatory'}})])
     v2_rule(h, 'people_per_session', [line({'min': {'value': 1, 'level': 'mandatory'}})])
     v2_rule(h, 'days_in_a_row', [line({'max': {'value': 6, 'level': 'mandatory'}})])
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        for rule, allowed in (('people_per_session', 'Allowed, never weaker, with approval'), ('days_in_a_row', 'Allowed, with approval')):
+        for rule, allowed in (
+            ('team_leads', 'Allowed, never weaker, with approval'),
+            ('people_per_session', 'Allowed, with approval'),
+            ('days_in_a_row', 'Allowed, with approval'),
+        ):
             navigate(page, 'rules/' + rule)
             facts = page.locator('#main .rule-facts')
             expect(facts.locator('div').filter(has=page.get_by_text('Person lines', exact=True)).locator('dd')).to_have_text(allowed)

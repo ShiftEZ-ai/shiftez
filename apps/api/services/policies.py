@@ -268,6 +268,9 @@ def policy_references(db, actor, definition, *, reference_rows=None):
     if isinstance(definition.rule, (s.MinimumCover, s.TeamLeadRequirement)):
         for tree in definition.rule.selection_order:
             condition_references(db, actor, tree, reference_rows=reference_rows)
+    if isinstance(definition.rule, s.StaffingCombinations):
+        for tree in definition.rule.groups:
+            condition_references(db, actor, tree, reference_rows=reference_rows)
     if isinstance(definition.rule, s.BalanceGoal):
         condition_references(db, actor, definition.rule.partners, reference_rows=reference_rows)
         condition_references(db, actor, definition.rule.within, reference_rows=reference_rows)
@@ -1043,7 +1046,7 @@ def _activation_stamp(db, actor):
     }))
 
 
-def prepare_activation(db, actor, command, require_checks=False):
+def prepare_activation(db, actor, command):
     """Compute activation evidence before the serialized writer takes the global lock."""
     db.info['_activation_read'] = True
     db.info['_activation_timing'] = True
@@ -1061,33 +1064,20 @@ def prepare_activation(db, actor, command, require_checks=False):
     if entries:
         retired_ids.update(p.id for p in policies_with_status(db, actor, 'active')
                            if p.definition.get('calendar_entry_id') in entries)
-    # Reject protected personal targets before impact preparation can evaluate a stale converted source.
+    # Reject protected personal targets before receipt verification can evaluate a stale converted source.
     from .scheduling_facts import guard_goal_change
     for old_id in retired_ids:
         guard_goal_change(db, actor, [old_id])
-    from .rule_effects import affected_workspaces
-    workspaces = affected_workspaces(db, actor, [policy for policy, _ in pending])
-    evidence = (_activation_phase(db, 'receipts', require_context_receipts, db, actor, pending, decisions,
-                                  compare_problems=True) if require_checks else [])
-    # CP-SAT activation already proved each affected rota against the exact
-    # proposed rule in ``evidence``. Rebuilding every rota a second time here
-    # was the 563-second successor path. Quotas retain their extra completeness
-    # guard because their impact report has a separate boundedness contract.
-    impact = ([] if require_checks and all(policy.definition['rule']['kind'] != 'block_quota' for policy, _ in pending) else
-              _activation_phase(db, 'policy_impact', policy_impact, db, actor, [policy for policy, _ in pending],
-                                details=False, workspaces=workspaces, retired_ids=retired_ids,
-                                acknowledge_unresolved=all(policy.kind == 'catalogue' and decision.acknowledge_unresolved
-                                                           and decision.reason and decision.reason.strip()
-                                                           for (policy, _), decision in zip(pending, decisions))))
+    evidence = _activation_phase(db, 'receipts', require_context_receipts, db, actor, pending, decisions,
+                                 compare_problems=True)
     return {'stamp': stamp,
             'policy_ids': [policy.id for policy, _ in pending],
-            'workspace_ids': [workspace.id for workspace in workspaces],
-            'evidence': evidence, 'impact': impact, 'deferred_retirements': deferred,
+            'evidence': evidence, 'deferred_retirements': deferred,
             'phase_timings': dict(activation_phase_timings(db))}
 
 
 def activate_policies(db, actor, commands, require_checks=False):
-    """Import reconciliation shares the single-policy gates and combined impact."""
+    """Apply the same lifecycle and independence checks to single and combined approvals."""
     from .scheduling_facts import guard_goal_change
     db.info['_activation_timing'] = True
     activation_phase_timings(db)
@@ -1107,19 +1097,20 @@ def activate_policies(db, actor, commands, require_checks=False):
             require(policy.status == 'proposed', 'WORKFLOW_STATE', 'Only a proposed policy can be activated', 409)
             pending.append((policy, value.reason))
             decisions.append(value)
+    check_ids = sorted({ident for decision in decisions for ident in decision.check_job_ids})
     if prepared is not None:
         require([p.id for p, _ in pending] == prepared['policy_ids'], 'STALE_INPUTS',
                 'The policy proposal changed; prepare the activation again', 409)
-        evidence, impact_workspaces = prepared['evidence'], None
+        evidence = prepared['evidence']
+    elif require_checks or check_ids or (db.info.get('bulk') or {}).get('approval_context'):
+        evidence = _activation_phase(db, 'receipts', require_context_receipts, db, actor, pending, decisions,
+                                     compare_problems=True)
     else:
-        evidence = (_activation_phase(db, 'receipts', require_context_receipts, db, actor, pending, decisions,
-                                      compare_problems=True) if require_checks else [])
-        from .rule_effects import affected_workspaces
-        impact_workspaces = affected_workspaces(db, actor, [p for p, _ in pending])
+        evidence = []
     repair = any(row.get('repair_evidence') for row in evidence)
     for (policy, _), value in zip(pending, decisions):
         _activation_independence(db, actor, policy, value, repair=repair)
-    # Retire the copies being replaced first, so the impact check never counts a rule twice. `replaced`: the rules
+    # Retire the copies being replaced before activating their successors. `replaced`: the rules
     # retired here that retiring the new rule does not bring back by itself (Undo restores them; grouped rules come
     # back with the retire).
     replaced, retired_history, pending_retirements = [], [], []
@@ -1170,12 +1161,6 @@ def activate_policies(db, actor, commands, require_checks=False):
     from .leadership import activate_conversion
     for policy, _ in pending:
         activate_conversion(db, actor, policy)
-    impact = (prepared['impact'] if prepared is not None else
-              ([] if require_checks and all(p.definition['rule']['kind'] != 'block_quota' for p, _ in pending) else
-               _activation_phase(db, 'policy_impact', policy_impact, db, actor, [p for p, _ in pending],
-                                 details=False, workspaces=impact_workspaces,
-                                 acknowledge_unresolved=all(p.kind == 'catalogue' and d.acknowledge_unresolved and d.reason and d.reason.strip()
-                                                            for (p, _), d in zip(pending, decisions)))))
     for policy, reason in pending:
         policy.status, policy.approved_by = "active", actor.identity_id
         advance_revision(db, policy)
@@ -1185,11 +1170,11 @@ def activate_policies(db, actor, commands, require_checks=False):
     for policy, _ in pending:
         outbox(db, actor, f"rule:{policy.id}:{policy.revision}", "rule", {"policy_id": policy.id})
     bump_inputs(db, actor)
-    return {"records": [record(p) for p, _ in pending], "impact": impact, "replaced": [record(p) for p in replaced],
+    return {"records": [record(p) for p, _ in pending], "impact": [], "replaced": [record(p) for p in replaced],
             **({"pending_retirements": pending_retirements} if pending_retirements else {}),
-            "context_checks": sorted({ident for d in decisions for ident in d.check_job_ids}) if require_checks else [],
+            "context_checks": check_ids,
             "context_check_evidence": evidence,
-            "unresolved_acknowledged": require_checks and all(d.acknowledge_unresolved for d in decisions)}
+            "unresolved_acknowledged": bool(evidence) and all(d.acknowledge_unresolved for d in decisions)}
 
 
 def decline_policy(db, actor, command):
@@ -1237,8 +1222,8 @@ def restore_proposal(db, actor, command):
     return {"record": record(policy)}
 
 
-def activate_many(db, actor, command, require_checks=False):
-    return activate_policies(db, actor, _activation_commands(command), require_checks)
+def activate_many(db, actor, command):
+    return activate_policies(db, actor, _activation_commands(command))
 
 
 def transition_approval_state(db, actor, policy, *, excluded=(), signer=None):
@@ -1373,10 +1358,10 @@ def _withdraw_activation_retirement_votes(db, actor, votes, reason):
                     "activation_receipt_id": source.id, "vote_revision": revision}))
 
 
-def policy_transition(db, actor, command, require_checks=False, *, start_retirement=False):
+def policy_transition(db, actor, command, *, start_retirement=False):
     require_role(actor, "approver")
     if command.kind == "policy.activate":
-        result = activate_policies(db, actor, [command], require_checks)
+        result = activate_policies(db, actor, [command])
         return {**result, "record": result["records"][0]}
     retirement_reason, retirement_votes = None, {}
     if command.kind == "policy.retire" and (db.info.get("bulk") or {}).get("undo_source"):
@@ -1482,7 +1467,15 @@ def restore_policy(db, actor, policy, reason):
 def create_exception(db, actor, value):
     """A proposed exception for one person to one rule (approved separately); its record."""
     require_role(actor, "coordinator")
-    policy = effective_source(db, actor, scoped(db, m.Policy, value.policy_id, actor))
+    row = db.scalar(select(m.Policy).where(m.Policy.id == value.policy_id, m.Policy.department_id == actor.department_id))
+    if row is None:
+        from . import scheduling_facts
+        fact = db.scalar(scheduling_facts.scoped_query(db, actor).where(m.SchedulingFact.id == value.policy_id))
+        if fact is not None:
+            require(False, "RULE_NOT_ADJUSTABLE",
+                    "Personal scheduling facts cannot have exceptions; propose a versioned change on the person's record instead.", 409)
+        row = scoped(db, m.Policy, value.policy_id, actor)
+    policy = effective_source(db, actor, row)
     person_access(db, actor, value.person_id)
     require(not s.safety_rule(policy['definition']), 'SAFETY_RULE', 'Safety rules cannot have person exceptions', 409)
     require(policy['status'] == "active" and policy['definition']["exception_allowed"],

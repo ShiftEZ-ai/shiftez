@@ -16,6 +16,7 @@ from apps.api.services import contacts
 from apps.api.services.people import visible_people
 from packages.contracts import schemas as s
 from tests.governance_support import identity, second_department
+from tests.migration_support import current_seed_columns
 from tests.test_data_safety import session_limits_database
 
 pytestmark = pytest.mark.postgres
@@ -73,6 +74,24 @@ def test_type_versions_undo_stale_and_effective_dates(pg):
     pg.configure('contact_types', {**{k: restored[k] for k in s.ContactTypeInput.model_fields},
         'starts_on': '2027-01-01'}, typ['id'], restored['revision'])
     assert not pg.get('staff', f"/api/people/{pg.seed['people'][1]}/card")['contacts']
+
+
+def test_departments_keep_independent_history_for_the_same_seeded_contact_type(pg):
+    other = second_department(pg)
+    contact_id = next(row['id'] for row in s.DEFAULT_CONTACT_TYPES if row['legacy_field'] == 'work_phone')
+    departments = {'admin': pg.seed['department_id'], 'separate-admin': other}
+    names = {'admin': 'Synthetic local phone', 'separate-admin': 'Synthetic separate phone'}
+    for role, name in names.items():
+        row = next(t for t in pg.get(role, '/api/contact-types')['contact_types'] if t['id'] == contact_id)
+        assert row['revision'] == 1
+        value = {key: row[key] for key in s.ContactTypeInput.model_fields}
+        saved = pg.configure('contact_types', {**value, 'name': name}, contact_id, row['revision'], role=role)['record']
+        assert (saved['name'], saved['revision']) == (name, 2)
+
+    for role, department in departments.items():
+        version, = pg.get(role, f'/api/catalogues/contact_types/{contact_id}/history')['versions']
+        assert (version['department_id'], version['object_revision'], version['snapshot']['name']) == (
+            department, 2, names[role])
 
 
 def audit_contains_sample_pager(rows):
@@ -267,9 +286,9 @@ def test_migration_retains_all_existing_data(session_limits_database):
     cfg = alembic_config(session_limits_database)
     command.upgrade(cfg, '0135_applied_population_index')
     engine = make_engine(session_limits_database)
-    with transaction(engine, write=True) as db:
+    with engine.begin() as db:  # the 0135 schema: no current-ORM session hooks
         seed = historical_seed(db)
-        table = Table('people', MetaData(), autoload_with=db.connection())
+        table = Table('people', MetaData(), autoload_with=db)
         db.execute(table.update().where(table.c.id == seed['people'][0]).values(
             active=False, pager='4417', work_phone='+15550101', work_email='retained@example.test'))
     old = MetaData()
@@ -333,7 +352,8 @@ def test_seeded_pager_name_upgrade_preserves_edits_and_is_idempotent(session_lim
                         select(typ.department_id, typ.name, typ.revision).where(typ.id == pager_id))}
 
     try:
-        with transaction(engine, write=True) as db:
+        # The current ORM seeds the 0159 schema through the bridge, which restores that schema before upgrading.
+        with current_seed_columns(engine), transaction(engine, write=True) as db:
             organisation = m.Organisation(name='Synthetic organisation', timezone='UTC')
             db.add(organisation)
             db.flush()

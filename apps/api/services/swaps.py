@@ -2,6 +2,7 @@
 
 import copy
 from collections import Counter
+from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -11,8 +12,8 @@ from packages.domain.duty_runs import CAP, CODES as DUTY_RUN_CODES, ONE_DAY, RES
 from packages.domain.participation import presence_intervals, replaced_participants
 from packages.domain.recurrence import inactive
 from packages.domain.time import aware, overlaps
-from packages.domain.validation import (authority_intervals, effective_type_definition, evaluate,
-                                        participation_start_day, person_active_on, qualified_supervisor,
+from packages.domain.validation import (authority_intervals, coverage_boundary_inputs, effective_type_definition,
+                                        evaluate, participation_start_day, person_active_on, qualified_supervisor,
                                         resource_sessions, workload_predecessors, workload_selected)
 from apps.api import models as m
 from apps.api.auth import Actor, _local_today, current_roles, department_roles, require_role
@@ -354,6 +355,60 @@ def summary(publication, assignment_id, index=None):
             "publication_id": publication.id, "publication_sequence": publication.sequence}
 
 
+def _viewer_swap_target(actor, item):
+    """Return (received_duty, excluded_assignment_id) for the viewing staff member, never for colleagues."""
+    if actor is None or not actor.person_id or not actor.permits("staff"):
+        return None
+    if item.get("effective_status") not in OPEN_STATES:
+        return None
+    viewer_id = actor.person_id
+    proposer_id = item.get("proposer_person_id")
+    recipient_id = item.get("recipient_person_id")
+    if viewer_id != proposer_id and (
+        recipient_id == viewer_id
+        or (item.get("open_offer") and recipient_id is None and item.get("effective_status") == "offered")
+    ):
+        received = item.get("offered_assignment")
+        if received and received.get("start") and received.get("end"):
+            return received, item.get("second_assignment_id")
+        return None
+    if viewer_id == proposer_id:
+        received = item.get("counteroffered_assignment")
+        if received and received.get("start") and received.get("end"):
+            return received, item.get("first_assignment_id")
+    return None
+
+
+def attach_viewer_turnarounds(db, actor, items, *, zone=None):
+    """Compute exact rest gaps and resulting streak strictly from the viewing staff member's own duties."""
+    targets = []
+    for item in items:
+        target = _viewer_swap_target(actor, item)
+        if target is not None:
+            targets.append((item, target[0], target[1]))
+    if not targets:
+        return
+    from .person_workload import (
+        TURNAROUND_CONTEXT_DAYS, department_min_rest_hours, own_published_duties,
+        tight_turnaround_threshold, turnaround_for_candidate,
+    )
+    zone = zone or db.get(m.Organisation, actor.organisation_id).timezone
+    tz = ZoneInfo(zone)
+    starts = [aware(duty["start"]).astimezone(tz).date() for _, duty, _ in targets]
+    ends = [aware(duty["end"]).astimezone(tz).date() for _, duty, _ in targets]
+    pad = timedelta(days=TURNAROUND_CONTEXT_DAYS)
+    lo = min(starts) - pad if min(starts) > date.min + pad else date.min
+    hi = max(ends) + pad + timedelta(days=1) if max(ends) < date.max - pad - timedelta(days=1) else date.max
+    own_duties = own_published_duties(db, actor.department_id, actor.person_id, lo, hi, zone)
+    threshold = tight_turnaround_threshold(department_min_rest_hours(db, actor.department_id))
+    for item, received, excluded_id in targets:
+        exclude = (excluded_id,) if excluded_id else ()
+        item["viewer_turnaround"] = turnaround_for_candidate(
+            own_duties, zone, received["start"], received["end"],
+            exclude_ids=exclude, tight_threshold_hours=threshold,
+        )
+
+
 def projection(db, row, cache=None, actor=None):
     publication = cache[m.Publication][row.publication_id] if cache is not None else db.get(m.Publication, row.publication_id)
     person = lambda pid: cache[m.Person][pid] if cache is not None else db.get(m.Person, pid)
@@ -385,13 +440,18 @@ def projection(db, row, cache=None, actor=None):
     if actor is not None:
         result = read_swap_result(actor, result)
     if actor is not None and public_offer(actor, row):
-        return {**{key: result[key] for key in ("id", "revision", "kind", "open_offer", "status", "effective_status",
+        projected = {**{key: result[key] for key in ("id", "revision", "kind", "open_offer", "status", "effective_status",
             "expires_at", "created_at", "publication_id", "proposer_person_id", "proposer_name", "offered_assignment")},
             "audience_pending": result.get("audience_pending", False), "audience_count": result.get("audience_count"),
             "no_eligible_recipients": result.get("no_eligible_recipients", False),
             "no_eligible_recipients_reason": result.get("no_eligible_recipients_reason"),
             "delivery_status": result.get("delivery_status"),
             "recipient_person_id": None, "recipient_name": None, "second_assignment_id": None, "counteroffered_assignment": None}
+        if cache is None:
+            attach_viewer_turnarounds(db, actor, [projected])
+        return projected
+    if actor is not None and cache is None:
+        attach_viewer_turnarounds(db, actor, [result])
     return result
 
 
@@ -515,6 +575,8 @@ class Eligibility:
         self.by_person = {pid: {s["id"] for s, _, _, _ in duties} for pid, duties in self.index["duties"].items()}
         self.near = {}
         self.row_contexts = {}
+        # Unchanged peers' session checks, shared by trials with the same people and focus (see `pair`).
+        self.peer_checks = {}
 
     def pair(self, first_id, second_id, expires_at=None, recipient_id=None, *, public_only=False):
         self.offered_blocked = False  # early refusals (e.g. expiry) never evaluate the offered duty
@@ -569,8 +631,10 @@ class Eligibility:
         focus = touched | neighbours
         present = frozenset(people | {p["person_id"] for shift in shifts for p in shift["participants"]})
         if present not in self.row_contexts:
-            self.row_contexts[present] = {name: [r for pid in sorted(present) for r in by_person.get(pid, ())]
-                for name, by_person in self.index["rows_of"].items() if name in self.data}
+            rows = {name: [r for pid in sorted(present) for r in by_person.get(pid, ())]
+                    for name, by_person in self.index["rows_of"].items() if name in self.data}
+            # Coverage windows split at these people's dated memberships and authority: prepare them once.
+            self.row_contexts[present] = {**rows, '_trial_boundary_inputs': coverage_boundary_inputs({**self.data, **rows})}
         trial = {**self.data, "shifts": shifts, "focus_ids": sorted(focus),
             '_staffing_selection_source': self.index['fast'], '_participation_cache': {}, '_series_candidate_cache': {},
             '_categories_cache': {}, '_capabilities_cache': {},
@@ -582,8 +646,12 @@ class Eligibility:
         result = evaluate(trial, explain_findings=False)
         # Keep existing adjacent-session blockers, but only inspect those peers when the swap itself can pass.
         if adjacent - touched and not any(f['severity'] == 'error' for f in result['session_findings'] + result['person_findings']):
-            result = evaluate({**trial, 'focus_ids': sorted(adjacent | neighbours),
-                '_partial': {'shifts': adjacent, 'people': people, 'include_resources': True}}, explain_findings=False)
+            # Colleagues' return duties often share one time, so every trial re-checks the same peers. A peer's
+            # session checks are reused only while its object, participants and supervisor commitments match.
+            peers = frozenset(adjacent | neighbours)
+            result = evaluate({**trial, 'focus_ids': sorted(peers),
+                '_partial': {'shifts': adjacent, 'people': people, 'include_resources': True, 'reuse_sessions': True}},
+                explain_findings=False, session_cache=self.peer_checks.setdefault((present, peers), {}))
         # Staff receive the validator's messages, never private input rows or unrelated duty/person identifiers.
         errors = [f for f in result["session_findings"] + result["person_findings"] if f["severity"] == "error"]
         # The recipient cannot take the offered duty whatever they give back (see `recipient`).
@@ -837,8 +905,35 @@ def options(db, actor, assignment_id=None, swap_id=None, recipient_id=None, kind
         assignments = ([{**summary(pub, a.id, indexes[pub.id]), **eligibility_for_reader(
                             actor, preview.pair(row.first_assignment_id, a.id, row.expires_at))}
                        for a, pub in entries[:200]] if kind == "exchange" else [])
+        offered_duty = summary(publication, row.first_assignment_id)
+        if offered_duty and offered_duty.get("start") and offered_duty.get("end"):
+            from .person_workload import (
+                TURNAROUND_CONTEXT_DAYS, department_min_rest_hours, own_published_duties,
+                tight_turnaround_threshold, turnaround_for_candidate,
+            )
+            zone = db.get(m.Organisation, actor.organisation_id).timezone
+            tz = ZoneInfo(zone)
+            pad = timedelta(days=TURNAROUND_CONTEXT_DAYS)
+            offered_start = aware(offered_duty["start"]).astimezone(tz).date()
+            offered_end = aware(offered_duty["end"]).astimezone(tz).date()
+            lo = offered_start - pad if offered_start > date.min + pad else date.min
+            hi = offered_end + pad + timedelta(days=1) if offered_end < date.max - pad - timedelta(days=1) else date.max
+            own_duties = own_published_duties(db, actor.department_id, person_id, lo, hi, zone)
+            threshold = tight_turnaround_threshold(department_min_rest_hours(db, actor.department_id))
+            for item in assignments:
+                item["viewer_turnaround"] = turnaround_for_candidate(
+                    own_duties, zone, offered_duty["start"], offered_duty["end"],
+                    exclude_ids=(item["assignment_id"],), tight_threshold_hours=threshold,
+                )
+            give_turnaround = turnaround_for_candidate(
+                own_duties, zone, offered_duty["start"], offered_duty["end"],
+                tight_threshold_hours=threshold,
+            ) if kind == "give" else None
+        else:
+            give_turnaround = None
         recipients = []
     else:
+        give_turnaround = None
         if assignment_id:
             participant = db.get(m.Assignment, assignment_id)
             shift = db.get(m.Shift, participant.shift_id) if participant else None
@@ -861,6 +956,7 @@ def options(db, actor, assignment_id=None, swap_id=None, recipient_id=None, kind
             "recipient_id": recipient_id, "kind": kind, "allowed_kinds": department.swap_kinds_allowed,
             **(eligibility_for_reader(actor, preview.recipient(row.first_assignment_id, person_id, row.expires_at, kind))
                if row and kind == "give" else {}),
+            **({"viewer_turnaround": give_turnaround} if row and kind == "give" and give_turnaround is not None else {}),
             # Why nobody can take the chosen duty, from the checks above (never a second rule in the client).
             "no_eligible_recipients_reason": nobody_reason([f for r in recipients for f in staff_refusal(r["findings"])])
                 if assignment_id and not row and not any(r["eligible"] for r in recipients) else None,
@@ -884,9 +980,11 @@ def list_requests(db, actor, limit=50, offset=0, person_id=None):
     total = db.scalar(select(func.count()).select_from(query.subquery()))
     rows = list(db.scalars(query.order_by(m.SwapRequest.created_at.desc(), m.SwapRequest.seq.desc()).offset(offset).limit(limit)))
     cache = list_cache(db, actor, rows) if rows else None
-    return {"swaps": [{**projection(db, row, cache, actor),
-                       **({"direction": "offered" if row.proposer_person_id == person_id else "received"} if person_id else {})}
-                      for row in rows], "total": total, "limit": limit,
+    swaps_list = [{**projection(db, row, cache, actor),
+                   **({"direction": "offered" if row.proposer_person_id == person_id else "received"} if person_id else {})}
+                  for row in rows]
+    attach_viewer_turnarounds(db, actor, swaps_list, zone=cache["zone"] if cache else None)
+    return {"swaps": swaps_list, "total": total, "limit": limit,
             "offset": offset, "has_more": offset + len(rows) < total}
 
 
@@ -1073,6 +1171,35 @@ def automatically_publish(db, row):
         return {}
 
 
+def archive_amendment(db, row):
+    """A closed swap takes its unpublished rota change with it (issue 2740): archived with its review withdrawn and
+    evidence kept, so it never lingers as a live draft that overlaps the next swap. Restore brings it back.
+
+    Closing the swap never depends on it: a refused archive (a check queued or running on the change, say) rolls back
+    alone and is audited; the change stays, and publication refuses it because its consent is closed."""
+    from . import planning
+    from .workspace_access import access_record
+    workspace = db.get(m.Workspace, row.workspace_id) if row.workspace_id else None
+    if workspace is None or workspace.archived_at is not None or workspace.status not in {"draft", "submitted", "approved"}:
+        return
+    actor = system_actor(db, row.department_id)
+    # A fixed reason: the participants' own notes stay on the swap, never on the rota.
+    reason = f"Automatic archive: the swap this rota change carried was {row.status}"
+    audit = dict(department_id=row.department_id, actor_id=actor.identity_id, target_id=workspace.id,
+                 correlation_id=db.info.get("correlation_id", "swap-automation"))
+    try:
+        with db.begin_nested():
+            planning.archive_workspace(db, actor, workspace, access_record(db, workspace), reason)
+            db.add(m.AuditEvent(action="workspace.archive", reason=reason, detail={"swap_id": row.id, "automatic": True},
+                                **audit))
+    except Problem as exc:
+        # The same evidence shape as a refused command (services/command_refusals.py).
+        db.add(m.AuditEvent(action="command.refused", reason="Automatic archive skipped: " + exc.message,
+                            detail={"error_code": exc.code, "command_kind": "workspace.archive", "status": exc.status,
+                                    "target_id": workspace.id, "target_kind": "workspace", "roles": [],
+                                    "swap_id": row.id, "automatic": True}, **audit))
+
+
 def swap_command(db, actor, command):
     kind = command.kind
     if kind == "swap.offer":
@@ -1179,6 +1306,8 @@ def swap_command(db, actor, command):
             require(False, "UNKNOWN_COMMAND", "Unsupported swap command")
     if kind != "swap.prepare":
         row.revision += 1
+    if kind in {"swap.withdraw", "swap.reject"}:
+        archive_amendment(db, row)  # after the revision: the swap row's guard takes status and revision in one write
     reason = optional_swap_note(kind, value.reason) if kind in OPTIONAL_NOTE_COMMANDS else value.reason
     event(db, actor, row, kind.removeprefix("swap."), reason)
     if kind == "swap.confirm" and db.get(m.Department, actor.department_id).swap_auto_prepare:

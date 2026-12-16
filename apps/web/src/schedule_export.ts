@@ -5,9 +5,9 @@
  *  so it prints as it shows. PDF goes through the browser's print window (vector, searchable text), PNG through the
  *  feedback capture's renderer one page per image at the chosen image quality (never the screen's pixel density), CSV from
  *  the view's table (a view without one is drawn as the List). Always in the light theme. */
-import {el,button,withIcon,select,check,field,notify,showDialog,popover,download,fileName,icon,iconButton,multiPick,phoneQuery,plural,dayRange,formatDay,readFailed,WEEKDAYS,legend,emptyLine} from './dom.js';
+import {el,button,withIcon,select,check,field,notify,showDialog,popover,menu as openMenu,menuSource,opens,refreshMenu,download,fileName,icon,iconButton,multiPick,phoneQuery,plural,dayRange,formatDay,readFailed,WEEKDAYS,legend,emptyLine} from './dom.js';
 import {ApiError,downloadBlob,sessionChanged,type BinaryDownloadOptions,type BinaryDownloadResult} from './api.js';
-import {dateRange,dateValue} from './date_picker.js';
+import {dateRange,dateValue,lastIncludedDate} from './date_picker.js';
 import {segment} from './view_settings.js';
 import {render} from './feedback_capture.js';
 import {zipStore} from './zip.js';
@@ -243,7 +243,7 @@ export const stamp=()=>new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'sho
 export const EXPORT_SKIP='input,select,textarea,.button,.icon-button,.empty-icon,.wk-lock,.wk-check-hit,[draggable=true],[data-export=skip],[data-export-skip]';
 /** A copy of the view without controls, side panels, menus and live accents; every person in a busy cell shown.
  *  `prune` (default off, dev's export unchanged): the slice-0 paper rules below (E1/E2/E5/E7). */
-function cleanCopy(view:HTMLElement,s:Print,prune=false):HTMLElement{
+export function cleanCopy(view:HTMLElement,s:Print,prune=false):HTMLElement{
   const copy=view.cloneNode(true) as HTMLElement;
   copy.removeAttribute('id');
   copy.querySelectorAll('.wk-more,.rc-panel,.side-panel,.selection-bar,.wk-check,.bulk-check,.dt-check-hit,.popover,.dt-actions-col,[data-export-skip],.wk-toggle svg,.wk-bar,.spinner,.dt-resize').forEach(n=>n.remove());
@@ -255,6 +255,12 @@ function cleanCopy(view:HTMLElement,s:Print,prune=false):HTMLElement{
   copy.querySelectorAll<HTMLElement>(':is(.pchip,.team-box)[hidden]').forEach(n=>{n.parentElement?.querySelector(':scope>.pchip.more')?.remove();n.hidden=false;});
   copy.querySelectorAll('td:last-child:empty,th.dt-actions-col').forEach(n=>n.remove());
   copy.querySelectorAll('.lg-settings').forEach(n=>n.remove());
+  // Printed month bands keep the single top weekday header row and drop repeated weekday names inside each week band.
+  copy.querySelectorAll('.wk-grid.mo').forEach(g=>{
+    if(g.querySelector(':scope>.wk-head')&&g.querySelector(':scope>.mo-wk')){
+      g.querySelectorAll(':scope>.mo-wk>.wk-day:not(.mo-out) .wk-day-top>strong').forEach(n=>n.remove());
+    }
+  });
   if(!s.include.includes('key'))copy.querySelectorAll('.view-legend').forEach(n=>n.remove());
   if(prune){
     // Paper has no controls (D-127 E2), in every view: fields, icon and text buttons, an empty state's icon go; what is
@@ -265,8 +271,6 @@ function cleanCopy(view:HTMLElement,s:Print,prune=false):HTMLElement{
     copy.querySelectorAll('[role=button]').forEach(n=>n.removeAttribute('role'));
     copy.querySelectorAll('[tabindex]').forEach(n=>n.removeAttribute('tabindex'));
     copy.querySelectorAll('.wk-grid').forEach(g=>{
-      // One header row (E5): a month's dated week bands stand for the weekday row above them (the planner repeats a band).
-      if(g.querySelector(':scope>.mo-wk'))g.querySelector(':scope>.wk-head')?.remove();
       // No empty space (E7): a week with no sessions goes with its band, a lane with nothing on any day goes, and a group
       // left with no lanes and nothing counted goes.
       g.querySelectorAll(':scope>.mo-none:not(:has(.empty-state))').forEach(n=>{if(n.previousElementSibling?.matches('.mo-wk'))n.previousElementSibling.remove();n.remove();});
@@ -540,6 +544,7 @@ function zoomOf(copy:HTMLElement,s:Print,box:ReturnType<typeof pageBox>,host:HTM
   const start=s.scale==='fit_page'?Math.max(t,floor):t;
   const z=fitW(start);
   if(s.scale!=='fit_page')return {zoom:z,hitFloor:false};
+  if(room<=0)return {zoom:floor,hitFloor:true};
   const h=fitZoom(z,room,k=>at(box.width/k,k).getBoundingClientRect().height);
   const raw=h<z?fitW(h):h;
   if(raw<floor-1e-6)return {zoom:floor,hitFloor:true};
@@ -723,13 +728,20 @@ function layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTyp
   return {clipped,tall,floorLimited};
 }
 
+/** Apply paper dimensions and margins so off-screen layout and printed sheets share identical box metrics. */
+function setPageVars(node:HTMLElement,box:ReturnType<typeof pageBox>){
+  node.style.setProperty('--pw',box.pw+'mm');
+  node.style.setProperty('--ph',box.ph+'mm');
+  node.style.setProperty('--pm',box.m+'mm');
+}
+
 /** The document: pages of every chunk, each a sheet with its title block (first page of a chunk), the rows,
  *  the signature line (last page) and the compact footer baseline sharing the per-page key with `Page N of M`. */
 export function pagesOf(sources:ExportSource[],s:Print,opts?:PagesOptions):PagesResult{
-  const box=pageBox(s),host=el('div',{class:'export-offscreen export-png','aria-hidden':'true'});document.body.append(host);
+  const box=pageBox(s),host=el('div',{class:'export-offscreen export-png','aria-hidden':'true'});setPageVars(host,box);document.body.append(host);
   const printed=stamp(),inc=(k:Print['include'][number])=>s.include.includes(k),floor=floorOf(opts?.minScale),ws=opts?.weekStart??0;
   const doc=el('div',{class:'export-doc'+(s.colour==='greyscale'?' grey':'')});
-  doc.style.setProperty('--pw',box.pw+'mm');doc.style.setProperty('--ph',box.ph+'mm');doc.style.setProperty('--pm',box.m+'mm');
+  setPageVars(doc,box);
   const sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[]=[],owners:number[]=[];
   let clipped=false,tall=0,floorLimited=false;
   try{
@@ -753,10 +765,10 @@ export async function pagesOfAsync(sources:ExportSource[],s:Print,opts?:PagesOpt
   const stop=opts?.stop||(()=>false);
   if(stop())return null;
   const step=timeSlicer(FRAME_BUDGET_MS,stop);
-  const box=pageBox(s),host=el('div',{class:'export-offscreen export-png','aria-hidden':'true'});document.body.append(host);
+  const box=pageBox(s),host=el('div',{class:'export-offscreen export-png','aria-hidden':'true'});setPageVars(host,box);document.body.append(host);
   const printed=stamp(),inc=(k:Print['include'][number])=>s.include.includes(k),floor=floorOf(opts?.minScale),ws=opts?.weekStart??0;
   const doc=el('div',{class:'export-doc'+(s.colour==='greyscale'?' grey':'')});
-  doc.style.setProperty('--pw',box.pw+'mm');doc.style.setProperty('--ph',box.ph+'mm');doc.style.setProperty('--pm',box.m+'mm');
+  setPageVars(doc,box);
   const sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[]=[],owners:number[]=[];
   let clipped=false,tall=0,floorLimited=false;
   try{
@@ -1031,7 +1043,7 @@ export function exportDialog(host:ExportHost){
   let exportFormat:ExportFormat=s.format,csvRows:CsvRows='list';
   const serverMode=()=>!!serverCtx&&isServerScheduleExport(exportFormat,csvRows);
   let serverWhat:ServerExportWhat=serverCtx?.teamRead?'rota':'mine',serverRange:ServerExportRangeMode='rota';
-  const rotaLastDay=(r:ServerExportRota)=>shiftIsoDay(r.ends_on,-1);
+  const rotaLastDay=(r:ServerExportRota)=>lastIncludedDate(r.ends_on);
   let serverDates:[string,string]=serverCtx?.rota?[serverCtx.rota.starts_on,rotaLastDay(serverCtx.rota)]:[...host.days];
   let serverError='',serverAbort:AbortController|null=null;
   const presetPrint=()=>builtIns.find(b=>b.id===presetId)?.print||normalise(presets.find(v=>v.id===presetId)?.definition.print);
@@ -1094,15 +1106,14 @@ export function exportDialog(host:ExportHost){
     setList.addEventListener('click',e=>{const r=(e.target as HTMLElement).closest<HTMLElement>('[data-set]');if(r)pickSet(Number(r.dataset.set),true);});
     setList.addEventListener('keydown',e=>{const step:Record<string,number>={ArrowDown:at+1,ArrowUp:at-1,Home:0,End:sets.length-1,Enter:at};
       if(!(e.key in step))return;e.preventDefault();pickSet(Math.max(0,Math.min(sets.length-1,step[e.key])),true);});
-    const presetButton=el('button',{type:'button',class:'button secondary export-preset','aria-haspopup':'menu'});
-    // The open menu is kept so a reload (a preset saved, deleted or brought back by Undo meanwhile) redraws it in place.
-    let menu:{list:HTMLElement;close:()=>void}|null=null;
-    presetButton.addEventListener('click',()=>popover(presetButton,(panel,closeMenu)=>{
-      menu={list:el('div',{class:'menu-list',role:'menu','aria-label':'Presets'},...presetItems(closeMenu)),close:closeMenu};panel.append(menu.list);},{label:'Presets',placement:'below'}));
-    const redrawMenu=()=>{if(!menu?.list.isConnected)return;
-      const key=(document.activeElement as HTMLElement|null)?.closest<HTMLElement>('[data-view-key]')?.dataset.viewKey,had=menu.list.contains(document.activeElement);
-      menu.list.replaceChildren(...presetItems(menu.close));
-      if(had)(menu.list.querySelector<HTMLElement>(`[data-view-key="${CSS.escape(key||'')}"]`)||menu.list.querySelector<HTMLElement>('[role^=menuitem]'))?.focus();};
+    const presetButton=opens(el('button',{type:'button',class:'button secondary export-preset'}),'menu');
+    const PRESET_KEEP='.export-dialog .export-preset';
+    // D-057/D-172: the open menu uses the shared menu() with keep + menuSource so a background redraw keeps it open on
+    // its replacement opener and a reload (a preset saved, deleted or brought back by Undo meanwhile) refreshes it in place.
+    let closePresets=()=>{};
+    menuSource(body,(_a,closeMenu)=>presetItems(closeMenu));
+    presetButton.addEventListener('click',()=>{closePresets=openMenu(presetButton,'Presets',closeMenu=>presetItems(closeMenu),{placement:'below',keep:PRESET_KEEP});});
+    const redrawMenu=()=>{refreshMenu(body);};
 
     // One menu for presets, defaults included (savedViewItems: set as my / department default, follow the department's).
     const presetItems=(closeMenu:()=>void):HTMLElement[]=>paged?builtinViewItems(builtIns.map(b=>({label:b.name,on:presetId===b.id,apply:()=>use(b.id,b.print)})),closeMenu):savedViewItems<TableViewDefinition>({key:PRINT_KEY,noun:'print settings',thing:'preset',saved:presets,
@@ -1290,7 +1301,7 @@ export function exportDialog(host:ExportHost){
     };
     const serverRangeWords=(rota:ServerExportRota,payload:ScheduleExportInput|null)=>{
       const start=payload?.range?.start||rota.starts_on,end=payload?.range?.end||rota.ends_on;
-      return start<end?datesLabel(start,shiftIsoDay(end,-1)):`${start} – ${end}`;
+      return start<end?datesLabel(start,lastIncludedDate(end)):`${start} – ${end}`;
     };
     const paintServerAlert=()=>{
       const show=serverMode()&&!!serverError;
@@ -1481,7 +1492,7 @@ export function exportDialog(host:ExportHost){
       const tick=()=>{const sec=Math.floor((Date.now()-t0)/1000);clock.textContent=` · ${Math.floor(sec/60)}:${String(sec%60).padStart(2,'0')}`;};
       const timer=each?setInterval(tick,1000):0;
       // Settings are disabled while saving (the disabled tokens); the same controls come back after.
-      menu?.close();
+      closePresets();
       const locked=[...form.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select'),
         ...groupSlot.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select')].filter(c=>!c.disabled);
       serial++;bundling=true;failed='';host.keep?.(print);for(const c of locked)c.disabled=true;info=runSets.map((_,k)=>({...info[k],state:'waiting' as const}));

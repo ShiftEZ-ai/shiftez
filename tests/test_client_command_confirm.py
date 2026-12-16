@@ -239,6 +239,22 @@ def test_a_background_check_job_is_not_the_persons_save(client_modules):
     assert got['auto'] == [True, True, False, True, True, True, False, True] and got['saved'] == 6
 
 
+def test_automatic_background_commands_do_not_drop_pending_undo(client_modules):
+    """An automatic validation/read-only command finishing after a reversible draft edit must not wipe its unclaimed Undo."""
+    got = run(client_modules, "(n)=>'ok'",
+              "const unclaimed=[];window.addEventListener('undo-unclaimed',e=>unclaimed.push(e.detail));"
+              "await assign(m);"
+              "await m.command('job.create',{workspace_id:'ws-1',kind:'validation',automatic:true},undefined,2);"
+              "await m.command('workspace.baseline.refresh.preview',{workspace_id:'ws-1'},undefined,2);"
+              "await new Promise(r=>setTimeout(r,10));"
+              "const firstUnclaimed=[...unclaimed],kept=m.takeUndo();"
+              "await assign(m);"
+              "await m.command('workspace.submit',{},'ws-1',3);"
+              "await new Promise(r=>setTimeout(r,10));"
+              "console.log(JSON.stringify({firstUnclaimed,unclaimed,kept:kept?.said||null,afterSubmit:!!m.takeUndo()}));")
+    assert got == {'firstUnclaimed': ['Session saved'], 'unclaimed': ['Session saved'], 'kept': 'Session saved', 'afterSubmit': False}
+
+
 def test_a_replay_refused_stale_after_the_first_try_committed_is_saved_from_its_receipt(client_modules):
     """D-139: the first try committed late (no answer by the timeout); its replay was refused STALE_REVISION (the rota had
     moved on, by that very commit or an Undo after it). The receipt is read and says committed: saved (Undone, Session

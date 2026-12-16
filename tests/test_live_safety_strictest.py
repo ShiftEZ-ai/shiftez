@@ -10,6 +10,8 @@ from apps.api.db import transaction
 from apps.api.workspace_baselines import live_safety_inputs, latest, verify
 from packages.domain.validation import evaluate
 from apps.api.workspace_baselines import _strictest_policy
+from tests.test_bulk_draft_session_creation import creation
+from tests.unit_seed import fast_lifecycle, fast_publish, fast_shift, fast_workspace
 
 
 @pytest.fixture(params=["h", pytest.param("pg", marks=pytest.mark.postgres)])
@@ -18,7 +20,7 @@ def database(request):
 
 
 def _findings(h, workspace):
-    h.lifecycle(workspace, "validate")
+    fast_lifecycle(h, workspace, "validate")
     return evaluate(h.snapshot(workspace))["findings"]
 
 
@@ -71,16 +73,21 @@ def _catalogue(h, entry, number, key):
 
 
 def _rest_rota(h, person, gap_hours):
-    workspace = h.workspace("Strictest rest draft")
+    workspace = fast_workspace(h, "Strictest rest draft")
     first_start = datetime.fromisoformat("2026-10-04T08:00:00+02:00")
     first_end = datetime.fromisoformat("2026-10-04T12:00:00+02:00")
-    workspace = h.shift(workspace, people=[person],
-                        start=first_start.isoformat(), end=first_end.isoformat())["workspace"]
     second_start = first_end + timedelta(hours=gap_hours)
     second_end = second_start + timedelta(hours=4)
-    workspace = h.shift(workspace, people=[person],
-                        start=second_start.isoformat(), end=second_end.isoformat())["workspace"]
-    return workspace
+    items = []
+    for start, end in ((first_start, first_end), (second_start, second_end)):
+        item = creation(h, workspace)
+        span = {"start": start.isoformat(), "end": end.isoformat()}
+        item["payload"].update(span, participants=[{"person_id": person, **span}])
+        items.append(item)
+    seeded = h.command("coordinator", "bulk.apply", {"items": items, "reason": "Seed the two rest test duties"},
+                       hydrate_validation=False)
+    assert seeded["counts"]["changed"] == len(items)
+    return seeded["items"][-1]["results"][0]["workspace"]
 
 
 @pytest.mark.parametrize("frozen,live,gap,expected", [(11, 12, 11.5, True), (12, 10, 11, True)],
@@ -89,7 +96,7 @@ def test_live_strictest_legacy_min_rest(database, frozen, live, gap, expected):
     h = database
     current = h.policy({"kind": "min_rest", "hours": frozen})
     draft = _rest_rota(h, h.seed["people"][0], gap)
-    issued = h.publish(_rest_rota(h, h.seed["people"][1], 13))
+    issued = fast_publish(h, _rest_rota(h, h.seed["people"][1], 13))
     before = h.get("coordinator", "/api/publications/" + issued["publication_id"])["snapshot"]
     _legacy_revision(h, current, live)
     findings = _findings(h, draft)
@@ -106,13 +113,13 @@ def test_live_strictest_legacy_min_rest(database, frozen, live, gap, expected):
 def test_live_strictest_catalogue_minimum_cover(database, frozen, live, people, code, expected):
     h = database
     current, line = _catalogue(h, "people_per_session", frozen, "min")
-    draft = h.shift(h.workspace("Strictest cover draft"), people=h.seed["people"][:people])["workspace"]
-    issued = h.publish(h.shift(h.workspace("Issued cover"), people=h.seed["people"][:2])["workspace"])
+    draft = fast_shift(h, fast_workspace(h, "Strictest cover draft"), people=h.seed["people"][:people])["workspace"]
+    issued = fast_publish(h, fast_shift(h, fast_workspace(h, "Issued cover"), people=h.seed["people"][:2])["workspace"])
     before = h.get("coordinator", "/api/publications/" + issued["publication_id"])["snapshot"]
     _catalogue_revision(h, "people_per_session", current,
                         {**line, "numbers": {"min": {"value": live, "level": "mandatory"}}})
     assert _has(_findings(h, draft), code) is expected
-    fresh = h.shift(h.workspace("Fresh cover draft"), people=h.seed["people"][:people])["workspace"]
+    fresh = fast_shift(h, fast_workspace(h, "Fresh cover draft"), people=h.seed["people"][:people])["workspace"]
     assert _has(_findings(h, fresh), code) is (live > people)
     assert h.get("coordinator", "/api/publications/" + issued["publication_id"])["snapshot"] == before
 
@@ -123,7 +130,7 @@ def test_live_strictest_catalogue_duty_spacing(database, frozen, live, gap, expe
     h = database
     current, line = _catalogue(h, "duty_spacing", frozen, "min")
     draft = _rest_rota(h, h.seed["people"][0], gap)
-    issued = h.publish(_rest_rota(h, h.seed["people"][1], 13))
+    issued = fast_publish(h, _rest_rota(h, h.seed["people"][1], 13))
     before = h.get("coordinator", "/api/publications/" + issued["publication_id"])["snapshot"]
     _catalogue_revision(h, "duty_spacing", current,
                         {**line, "numbers": {"min": {"value": live, "level": "mandatory"}}})
@@ -133,53 +140,45 @@ def test_live_strictest_catalogue_duty_spacing(database, frozen, live, gap, expe
     assert h.get("coordinator", "/api/publications/" + issued["publication_id"])["snapshot"] == before
 
 
-def _supervised_rota(h, trainees, day="2026-10-04"):
-    # The harness seeds people[0] as a trainee; use the qualified second
-    # person as supervisor and keep the two roles disjoint.
+def _supervision_setup(h, trainees):
+    # The harness seeds people[0] as a trainee. Keep trainee and supervisor roles disjoint.
     supervisor = h.seed["people"][1]
-    trainee_pool = [h.seed["people"][0], *h.seed["people"][2:]]
-    trainee_ids = trainee_pool[:trainees]
-    ready = getattr(h, "_strictest_trainees", set())
+    trainee_ids = [h.seed["people"][0], *h.seed["people"][2:]][:trainees]
     for trainee in trainee_ids:
-        if trainee not in ready:
-            h.command("coordinator", "membership.create", {
-                "person_id": trainee, "category_id": h.seed["trainee_category"], "starts_on": "2020-01-01"})
-            ready.add(trainee)
-    h._strictest_trainees = ready
+        h.command("coordinator", "membership.create", {
+            "person_id": trainee, "category_id": h.seed["trainee_category"], "starts_on": "2020-01-01"})
     catalogue = h.get("credentialer", "/api/catalogues")
-    eligible = getattr(h, "_strictest_eligible", set())
-    eligible.update((row["person_id"], row["service_id"])
-                    for row in catalogue["eligibilities"])
-    for person in {supervisor, *trainee_ids}:
-        key = (person, h.seed["services"][0])
-        if key not in eligible:
+    eligible = {(row["person_id"], row["service_id"]) for row in catalogue["eligibilities"]}
+    service = h.seed["services"][0]
+    for person in (supervisor, *trainee_ids):
+        if (person, service) not in eligible:
             h.command("credentialer", "eligibility.create", {
-                "person_id": person, "service_id": h.seed["services"][0], "starts_on": "2020-01-01"})
-            eligible.add(key)
-    h._strictest_eligible = eligible
+                "person_id": person, "service_id": service, "starts_on": "2020-01-01"})
     grants = {(row["person_id"], row["capability_id"]) for row in catalogue["grants"]}
     if (supervisor, h.seed["supervisor_capability"]) not in grants:
         h.command("credentialer", "grant.create", {
             "person_id": supervisor, "capability_id": h.seed["supervisor_capability"],
             "starts_on": "2020-01-01", "evidence": "Strictest supervision fixture"})
-    typ = getattr(h, "_strictest_supervision_type", None)
-    if typ is None:
-        typ = h.configure("assignment_types", {"name": "Strictest supervision", "starts_on": "2020-01-01",
-            "definition": {"requirements": [], "supervision": {
-                "trainee_category_ids": [h.seed["trainee_category"]],
-                "capability_id": h.seed["supervisor_capability"], "trainees_per_supervisor": 2,
-                "require_pairing": True}}})["record"]["id"]
-        h._strictest_supervision_type = typ
+    typ = h.configure("assignment_types", {"name": "Strictest supervision", "starts_on": "2020-01-01",
+        "definition": {"requirements": [], "supervision": {
+            "trainee_category_ids": [h.seed["trainee_category"]],
+            "capability_id": h.seed["supervisor_capability"], "trainees_per_supervisor": 2,
+            "require_pairing": True}}})["record"]["id"]
+    return typ, supervisor, trainee_ids
+
+
+def _supervised_rota(h, setup, trainees, day):
+    typ, supervisor, trainee_ids = setup
     start = f"{day}T08:00:00+02:00"
     end = f"{day}T12:00:00+02:00"
     people = [{"person_id": supervisor, "start": start,
                "end": end, "participation": "supervisor"}]
-    for person in trainee_ids:
+    for person in trainee_ids[:trainees]:
         people.append({"person_id": person, "start": start,
                        "end": end, "participation": "trainee",
                        "supervisor_person_id": supervisor})
-    return h.shift(h.workspace("Strictest supervision draft"), typ=typ, people=people,
-                   start=start, end=end)["workspace"]
+    workspace = fast_workspace(h, "Strictest supervision draft")
+    return fast_shift(h, workspace, typ=typ, people=people, start=start, end=end)["workspace"]
 
 
 # For supervision capacity, a lower maximum is stricter; a higher maximum is a relaxation.
@@ -188,13 +187,14 @@ def _supervised_rota(h, trainees, day="2026-10-04"):
 def test_live_strictest_catalogue_supervision(database, frozen, live, trainees, expected):
     h = database
     current, line = _catalogue(h, "supervision", frozen, "max")
-    draft = _supervised_rota(h, trainees, "2026-10-04")
-    issued = h.publish(_supervised_rota(h, 1, "2026-10-06"))
+    setup = _supervision_setup(h, trainees)
+    draft = _supervised_rota(h, setup, trainees, "2026-10-04")
+    issued = fast_publish(h, _supervised_rota(h, setup, 1, "2026-10-06"))
     before = h.get("coordinator", "/api/publications/" + issued["publication_id"])["snapshot"]
     _catalogue_revision(h, "supervision", current,
                         {**line, "numbers": {"max": {"value": live, "level": "mandatory"}}})
     assert _has(_findings(h, draft), {"SUPERVISOR_CAPACITY", "SUPERVISOR_SCOPED_CAPACITY", "SUPERVISION_GAP"}) is expected
-    fresh = _supervised_rota(h, trainees, "2026-10-08")
+    fresh = _supervised_rota(h, setup, trainees, "2026-10-08")
     fresh_findings = _findings(h, fresh)
     assert _has(fresh_findings, {"SUPERVISOR_CAPACITY", "SUPERVISOR_SCOPED_CAPACITY", "SUPERVISION_GAP"}) is (live < trainees)
     assert h.get("coordinator", "/api/publications/" + issued["publication_id"])["snapshot"] == before

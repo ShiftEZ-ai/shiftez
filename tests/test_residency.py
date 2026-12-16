@@ -6,8 +6,71 @@ from datetime import date
 from packages.contracts import schemas as s
 
 from .governance_support import add_department_people, identity
+from .unit_seed import PgTemplatePool, SqliteScenarioPool, restore_scenario
 
 REASON = "Synthetic residency fixture"
+
+
+def _clear_catalogue_cache(app):
+    from collections import OrderedDict
+    for route in app.routes:
+        if getattr(route, "path", None) == "/api/catalogues":
+            for cell in getattr(route.endpoint, "__closure__", None) or ():
+                if isinstance(cell.cell_contents, OrderedDict):
+                    cell.cell_contents.clear()
+
+
+def _base_setup(h):
+    for role in ("admin", "coordinator", "approver", "staff", "credentialer", "auditor", "operator"):
+        if role in h.seed["identities"]:
+            h.client(role)
+
+
+@pytest.fixture(scope="module")
+def _residency_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(tmp_path_factory.mktemp("residency"), template_path, seed,
+                              base_setup=_base_setup)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope="module")
+def _residency_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_base_setup)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def pg(_residency_pg_pool):
+    with _residency_pg_pool.test_harness() as harness:
+        yield harness
+
+
+@pytest.fixture
+def h(request):
+    if getattr(request, "param", "sqlite") == "postgresql":
+        yield request.getfixturevalue("pg")
+        return
+    harness = request.getfixturevalue("_residency_sqlite_pool").prepare_test()
+    _clear_catalogue_cache(harness._app)
+    orig_app, orig_settings = harness._app, harness._settings
+    try:
+        yield harness
+    finally:
+        if harness._app is not orig_app or harness._settings is not orig_settings:
+            for client in list(harness._clients.values()):
+                client.close()
+            harness._clients.clear()
+            harness._app = orig_app
+            harness._settings = orig_settings
+        _clear_catalogue_cache(harness._app)
 
 
 def lead_of(h, p, username="programme_lead"):
@@ -30,7 +93,7 @@ def r(h):
     return setup_residency(h)
 
 
-def setup_residency(h):
+def _build_residency(h):
     p = h.configure("programmes", {"name": "Fictional residency", "starts_on": "2026-01-01"})["record"]
     lead_of(h, p)
     cohort = h.configure("cohorts", {"name": "Fictional year 1", "programme_id": p["id"],
@@ -41,6 +104,11 @@ def setup_residency(h):
         h.configure("programme_memberships", {"person_id": pid, "programme_id": p["id"], "starts_on": "2026-07-01",
                                               "ends_on": "2028-07-01"}, role="programme_lead")
     blocks = [{"rotation_type_id": t["id"], "length": 1, "unit": "months"} for t in types]
+    return p, cohort, types, people, blocks
+
+
+def setup_residency(h):
+    p, cohort, types, people, blocks = restore_scenario(h, "residency", _build_residency)
     return h, p, cohort, types, people, blocks
 
 
@@ -102,6 +170,9 @@ def test_rotation_catalogues_keep_recent_window_and_board_keeps_history(h, monke
     from apps.api.db import transaction
     clock = datetime.fromisoformat(moment)
     freeze_clock(monkeypatch, lambda: clock)
+    for client in list(h.clients.values()):
+        client.close()
+    h.clients.clear()
     monkeypatch.setattr(s, "MAX_CATALOGUE_ROTATIONS", 3)
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Organisation, h.seed["organisation_id"]).timezone = "Etc/GMT-2"
@@ -147,6 +218,9 @@ def test_person_rotations_keep_scoped_trainee_and_mentor_history(request, databa
     from apps.api import models as m
     h = request.getfixturevalue(database)
     freeze_clock(monkeypatch, lambda: datetime.fromisoformat("2026-10-16T12:00:00+00:00"))
+    for client in list(h.clients.values()):
+        client.close()
+    h.clients.clear()
     p = h.configure("programmes", {"name": "Synthetic historical residency", "starts_on": "2020-01-01"})["record"]
     lead_of(h, p)
     cohort = h.configure("cohorts", {"name": "Synthetic historical cohort", "programme_id": p["id"],
@@ -961,16 +1035,16 @@ def test_external_rotators_use_canonical_rank_eligibility_protection_and_fairnes
     assert member_days(data, pid, date(2026, 10, 4), date(2026, 10, 5)) == []
 
 
-def test_plan_and_notes_batch_reads_at_department_scale(r):
-    check_plan_and_notes_batch_reads_at_department_scale(r)
+def test_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch):
+    check_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch)
 
 
 @pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
-def test_plan_and_notes_batch_reads_at_department_scale_on_postgresql(r):
-    check_plan_and_notes_batch_reads_at_department_scale(r)
+def test_plan_and_notes_batch_reads_at_department_scale_on_postgresql(r, monkeypatch):
+    check_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch)
 
 
-def check_plan_and_notes_batch_reads_at_department_scale(r):
+def check_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch):
     from datetime import date
     from sqlalchemy import event, select, func
     from apps.api import models as m
@@ -987,7 +1061,9 @@ def check_plan_and_notes_batch_reads_at_department_scale(r):
         db.flush()
         db.add_all([m.TraineeNote(department_id=h.seed["department_id"], person_id=people[0], author_id=author.id, body="Synthetic note") for author in authors])
         before = db.get(m.Organisation, h.seed["organisation_id"]).input_revision
-    h.client("programme_lead")
+    # Keep the restored session from crossing the activity refresh threshold between measured requests.
+    freeze_clock(monkeypatch)
+    h.get("programme_lead", "/api/me")
     selects = []
     def count_select(connection, cursor, statement, parameters, context, executemany):
         if statement.lstrip().upper().startswith("SELECT"):
@@ -1330,12 +1406,17 @@ def test_programme_create_inverse_removes_programme_and_owner_atomically(request
         assert len(versions) == 2 and all(v.snapshot["owner_identity_id"] == owner for v in versions)
 
 
+def _build_owned_programme(h, name="Referenced programme"):
+    owner = identity(h, "programme_owner", ["programme_lead"])
+    p = h.configure("programmes", {"name": name, "starts_on": "2026-01-01"}, role="programme_owner")["record"]
+    return owner, p
+
+
 @pytest.mark.parametrize("reference", ["cohort", "tag", "rule", "source", "evidence"])
 def test_programme_create_inverse_refuses_dependencies_and_preserves_owner(h, reference):
     from apps.api import models as m
     from apps.api.db import transaction
-    owner = identity(h, "programme_owner", ["programme_lead"])
-    p = h.configure("programmes", {"name": "Referenced programme", "starts_on": "2026-01-01"}, role="programme_owner")["record"]
+    owner, p = restore_scenario(h, "owned_programme_ref", _build_owned_programme)
     if reference == "cohort":
         h.configure("cohorts", {"name": "Programme cohort", "programme_id": p["id"],
             "starts_on": "2026-01-01", "ends_on": "2027-01-01"}, role="programme_owner")

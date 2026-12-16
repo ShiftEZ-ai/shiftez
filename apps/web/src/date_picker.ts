@@ -18,14 +18,14 @@ export type DateOptions={disabled?:(day:string)=>boolean;maxDays?:number;
 const MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
 const utc=(d:string)=>new Date(d+'T12:00:00Z'),iso=(x:Date)=>x.toISOString().slice(0,10);
 export const shiftDay=(d:string,n:number)=>{const x=utc(d);x.setUTCDate(x.getUTCDate()+n);return iso(x);};
-/** Last included day of an exclusive, date-only end. */
+/** The one last included day of a period: its exclusive end (a day, or the day of a local date and time) minus one day. */
 export const lastIncludedDate=(exclusive:string)=>shiftDay(exclusive.slice(0,10),-1);
 const monthStart=(d:string)=>d.slice(0,8)+'01';
 /** Same day n months on, or the month's last day when shorter (31 Jan + 1 month = 28 Feb). */
 export const shiftMonth=(d:string,n:number)=>{const x=utc(d),y=x.getUTCFullYear(),m=x.getUTCMonth()+n,last=new Date(Date.UTC(y,m+1,0)).getUTCDate();return iso(new Date(Date.UTC(y,m,Math.min(x.getUTCDate(),last),12)));};
 const monthEnd=(d:string)=>shiftDay(shiftMonth(monthStart(d),1),-1);
 /** Server weekday number: Monday 0 … Sunday 6. */
-const weekday=(d:string)=>(utc(d).getUTCDay()+6)%7;
+export const weekday=(d:string)=>(utc(d).getUTCDay()+6)%7;
 const parts=(d:string)=>{const x=utc(d);return {day:x.getUTCDate(),month:MONTHS[x.getUTCMonth()],year:x.getUTCFullYear()};};
 /** How a date shows in a field: "Thu 1 Oct 2026". */
 export const showDay=(d:string)=>formatDay(d,'UTC',true);
@@ -182,10 +182,14 @@ export function timeInput(time:HTMLInputElement,standalone=true):HTMLInputElemen
  *  "2026-10-05T09:00" typed or pasted into the date splits into both parts. disabled/readonly/required follow the date
  *  input; a time change fires input and change on it.
  *  The pair is one group named "<label>: date and time", so the label is announced for what the field holds. */
-export function dateTimeInput(input:HTMLInputElement,label:string,options:DateOptions&{allDay?:'start'|'end'}={}):HTMLElement{
+let allDayHintSeq=0;
+export function dateTimeInput(input:HTMLInputElement,label:string,options:DateOptions&{allDay?:'start'|'end';zone?:string}={}):HTMLElement{
   const start=String(input.value||'');input.value=start.slice(0,10);
   const box=dateInput(input,options),date=controllers.get(input)!;
-  const time=timeInput(el('input',{'aria-label':label+' time',...(options.allDay?{placeholder:'All day','aria-description':'Leave the time blank for all day'}:{})}) as HTMLInputElement,false);
+  const allDayHint=options.allDay?el('span',{class:'sr-only','aria-hidden':'true',id:`dt-allday-${++allDayHintSeq}`},'Leave the time blank for all day'):null;
+  const zoneSuffix=options.zone?el('span',{class:'time-zone',id:`dt-zone-${++allDayHintSeq}`},options.zone):null;
+  const desc=[allDayHint?.id,zoneSuffix?.id].filter(Boolean).join(' ');
+  const time=timeInput(el('input',{'aria-label':label+' time',...(allDayHint?{placeholder:'All day'}:{}),...(desc?{'aria-describedby':desc}:{})}) as HTMLInputElement,false);
   const sync=()=>{
     const hasDate=!!date.day(),typedTime=time.value.trim();
     time.disabled=input.disabled;time.readOnly=input.readOnly;
@@ -218,7 +222,7 @@ export function dateTimeInput(input:HTMLInputElement,label:string,options:DateOp
   time.addEventListener('input',e=>{if(!e.bubbles)return;e.stopPropagation();if(parseTime(time.value)||!time.value.trim())changed();});
   time.addEventListener('change',e=>{sync();e.stopPropagation();});
   new MutationObserver(sync).observe(input,{attributes:true,attributeFilter:['disabled','readonly','required']});
-  return el('div',{class:'datetime-box',role:'group','aria-label':`${label}: date and time`},box,time);
+  return el('div',{class:'datetime-box',role:'group','aria-label':`${label}: date and time`},allDayHint,box,time,zoneSuffix);
 }
 
 /** One field for a pair of dates (first and last day, both included): two typeable inputs that keep their own

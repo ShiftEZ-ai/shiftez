@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 
 from .test_browser import form_submit, route_fetch, browser, live_server, navigate, pick, sign_in, wait_held  # noqa: F401
 from .test_browser_operator_role_coverage import all_roles  # noqa: F401
-from .test_browser_people_merged import row as people_row
+from .test_browser_people_merged import PHONE_LABEL, row as people_row
 from .test_browser_rule_catalogue import shot
 
 pytestmark = pytest.mark.browser
@@ -55,9 +55,11 @@ def test_populated_configuration_preview_scrolls_within_form_and_keeps_save_visi
         dialog.get_by_label('Effective from', exact=True).fill('2026-10-04')
         description = 'A populated impact preview must not widen the form.'
         dialog.get_by_label('Description', exact=True).fill(description)
+        dialog.get_by_role('button', name='Preview impact', exact=True).click()
+        expect(dialog.locator('.configuration-impact')).to_have_attribute('data-impact-state', 'findings', timeout=20000)
         with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview') and r.request.method == 'POST'
                                   and r.request.post_data_json['payload']['value'].get('description') == description) as preview:
-            dialog.get_by_role('button', name='Calculate again', exact=True).click()
+            dialog.get_by_role('button', name='Check again', exact=True).click()
         assert preview.value.status == 200
         assert [r['workspace_id'] for r in preview.value.json()['impacts']] == [workspace['id']]
         impact = dialog.locator('section').filter(has=page.get_by_role('heading', name='Review configuration consequences', exact=True))
@@ -191,18 +193,26 @@ def test_compact_configuration_preview_keeps_review_decisions_visible(browser, l
         expect(dialog.get_by_role('button', name='Back', exact=True)).to_be_hidden()
         expect(dialog.get_by_role('button', name='Add person', exact=True)).to_be_visible()
         impact = dialog.locator('.configuration-impact')
-        checked = 'Configuration checked. Existing duties stay unchanged.' if scenario == 'inventory' else 'Configuration checked.' if scenario == 'contact' else 'Impact not calculated.' if scenario == 'partial' else '1 active rota checked.'
-        expect(impact.get_by_text(checked, exact=False)).to_be_visible()
-        expect(impact.get_by_role('button', name='Calculate again', exact=True)).to_be_enabled()
-        assert_form_contained(dialog)
+        impact.get_by_role('button', name='Preview impact', exact=True).click()
         if scenario in ('inventory', 'contact'):
+            expect(impact).to_have_attribute('data-impact-state', 'clean')
+            expect(impact).to_contain_text('No rota changes found.')
+            expect(dialog.get_by_text('Configuration checked.', exact=False)).to_have_count(0)
+            expect(dialog.get_by_role('button', name='Check again', exact=True)).to_have_count(0)
             expect(impact.locator('.notice')).to_have_count(0)
             expect(impact.locator('details,table')).to_have_count(0)
             expect(impact.get_by_text(re.compile(r'active rotas? checked\.'))).to_have_count(0)
-        else:
-            expect(impact.locator('table')).to_have_count(2 if scenario in ('replacement', 'warning') else 1)
-            expect(impact.get_by_role('heading', name='Rota comparison', exact=True)).to_be_visible()
-            expect(impact.locator('table').first).to_be_visible()
+            assert_form_contained(dialog)
+            shot(page, f'configuration-impact-{scenario}-390-dark')
+            assert not any(p['display_name'] == 'Fictional compact review' for p in h.get('admin', '/api/catalogues?people_scope=department')['people'])
+            return
+        checked = 'Impact not calculated.' if scenario == 'partial' else '1 active rota checked.'
+        expect(impact.get_by_text(checked, exact=False)).to_be_visible()
+        expect(impact.get_by_role('button', name='Check again', exact=True)).to_be_enabled()
+        assert_form_contained(dialog)
+        expect(impact.locator('table')).to_have_count(2 if scenario in ('replacement', 'warning') else 1)
+        expect(impact.get_by_role('heading', name='Rota comparison', exact=True)).to_be_visible()
+        expect(impact.locator('table').first).to_be_visible()
         if scenario == 'replacement':
             # Equal totals cannot hide a newly introduced mandatory finding behind a comparison/help control.
             expect(impact.get_by_role('alert')).to_contain_text('1 new mandatory conflict. Review before saving.')
@@ -243,7 +253,7 @@ def test_compact_configuration_preview_keeps_review_decisions_visible(browser, l
             expect(impact).not_to_contain_text('COVERAGE_TARGET')
             expect(impact).not_to_contain_text('Fictional engine advisory wording.')
         if scenario == 'partial':
-            expect(impact).to_contain_text('are more than this check covers. Save again to apply; each rota is still validated.')
+            expect(impact).to_contain_text('are more than this check covers. Each rota is still validated.')
         if scenario == 'unchanged':
             expect(impact.get_by_text('No finding changes.', exact=False)).to_be_visible()
             expect(impact.get_by_text('mandatory conflict', exact=False)).to_have_count(0)
@@ -253,11 +263,6 @@ def test_compact_configuration_preview_keeps_review_decisions_visible(browser, l
         scope = page.get_by_role('dialog', name='What this preview checks', exact=True)
         expect(scope).to_contain_text('Historical issued snapshots remain unchanged')
         expect(scope).to_contain_text('Nothing saved or approved')
-        if scenario == 'inventory':
-            expect(scope).to_contain_text('Saving this configuration does not create or update duties.')
-        if scenario == 'contact':
-            expect(scope).to_contain_text('Contact details checked.')
-            expect(scope).to_contain_text('no rota validation is needed')
         page.keyboard.press('Escape')
         expect(scope).to_have_count(0)
         expect(impact.get_by_role('button', name='What this preview checks', exact=True)).to_be_focused()
@@ -283,6 +288,7 @@ def test_batch_configuration_preview_opens_people_with_conflicts_or_partial_scop
         dialog.get_by_label('Effective from', exact=True).fill('2026-10-01')
         dialog.get_by_label('Effective until (included)', exact=True).fill('2026-10-31')
         impact = dialog.locator('.configuration-impact')
+        impact.get_by_role('button', name='Preview impact', exact=True).click()
         expect(impact.get_by_text('2 records will be saved.', exact=True)).to_be_visible()
         expect(impact.locator('.notice').filter(has_text='2 records will be saved.')).to_have_count(0)
         for person in chosen:
@@ -291,11 +297,11 @@ def test_batch_configuration_preview_opens_people_with_conflicts_or_partial_scop
             if person == chosen[0]:
                 expect(part.get_by_role('alert')).to_contain_text('Fictional newly introduced mandatory conflict.')
             else:
-                expect(part).to_contain_text('are more than this check covers. Save again to apply; each rota is still validated.')
+                expect(part).to_contain_text('are more than this check covers. Each rota is still validated.')
         expect(impact.get_by_role('alert')).to_contain_text('Fictional reviewed rota · Fictional newly introduced mandatory conflict.')
         expect(impact.get_by_role('alert')).not_to_contain_text('NEW_SAFETY_CONFLICT')
         expect(impact.get_by_role('alert')).to_be_visible()
-        expect(impact).to_contain_text('are more than this check covers. Save again to apply; each rota is still validated.')
+        expect(impact).to_contain_text('are more than this check covers. Each rota is still validated.')
         # Each person's rota comparison is shown under its own heading (nothing folded away).
         expect(impact.get_by_role('heading', name='Rota comparison', exact=True)).to_have_count(2)
         expect(impact).not_to_contain_text(re.compile(r'NEW_SAFETY_CONFLICT|OLD_SAFETY_CONFLICT'))
@@ -393,45 +399,42 @@ def open_person(page, name):
     page.get_by_role('button', name='New person', exact=True).click()
     dialog = page.get_by_role('dialog', name='New person')
     dialog.get_by_label('Display name', exact=True).fill(name)
-    expect(dialog.get_by_text('Configuration checked.', exact=True)).to_be_visible()
+    expect(dialog.locator('.configuration-impact')).to_have_attribute('data-impact-state', 'idle')
+    expect(dialog.get_by_role('button', name='Preview impact', exact=True)).to_be_enabled()
     return dialog
 
 
 @pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}])
-def test_review_keeps_completed_impact_and_creates_person_on_first_save(browser, live_server, h, viewport):
+def test_person_saves_directly_without_preview(browser, live_server, h, viewport):
     context, page = sign_in(browser, live_server, 'admin', viewport)
     try:
         dialog = open_person(page, 'Fictional reviewed person')
 
-        # A needless Review request would clear the completed fingerprint while it is pending.
-        # Hold only that request, then release it after Save, without mocking its real API result.
         held = []
         page.route('**/api/catalogue/preview', lambda route: held.append(route))
         form_submit(dialog).click()
-        for route in held:
-            route.continue_()
         expect(dialog).to_have_count(0)
+        assert not held
         people = h.get('admin', '/api/catalogues?people_scope=department')['people']
         assert any(person['display_name'] == 'Fictional reviewed person' for person in people)
     finally:
         context.close()
 
 
-def test_changed_values_are_checked_before_saving_and_a_harmless_check_saves_on_the_same_click(browser, live_server, h):
+def test_changed_values_save_while_an_optional_check_is_pending(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'admin')
     try:
         dialog = open_person(page, 'Fictional original name')
         held = []
         page.route('**/api/catalogue/preview', lambda route: held.append(route))
         dialog.get_by_label('Display name', exact=True).fill('Fictional changed name')
+        with page.expect_request('**/api/catalogue/preview'):
+            dialog.get_by_role('button', name='Preview impact', exact=True).click()
         expect(dialog.get_by_text('Checking the impact. Nothing has been saved.', exact=True)).to_be_attached()
         form_submit(dialog).click()
-        # Nothing is saved while the check for the changed values is still being worked out.
-        assert not any(person['display_name'] == 'Fictional changed name' for person in h.get('admin', '/api/catalogues?people_scope=department')['people'])
+        expect(dialog).to_have_count(0)
         for route in held:
             route.continue_()
-        # The check for exactly these values changes nothing: the same click saves (no second click asked for).
-        expect(dialog).to_have_count(0)
         people = h.get('admin', '/api/catalogues?people_scope=department')['people']
         assert any(person['display_name'] == 'Fictional changed name' for person in people)
         assert not any(person['display_name'] == 'Fictional original name' for person in people)
@@ -439,27 +442,17 @@ def test_changed_values_are_checked_before_saving_and_a_harmless_check_saves_on_
         context.close()
 
 
-def test_unchanged_form_rejects_stale_shared_inputs_and_explicit_recalculation_recovers(browser, live_server, h):
+def test_routine_save_does_not_bind_an_optional_preview_after_shared_inputs_change(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'admin')
     try:
         dialog = open_person(page, 'Fictional refreshed person')
+        dialog.get_by_role('button', name='Preview impact', exact=True).click()
+        expect(dialog.locator('.configuration-impact')).to_have_attribute('data-impact-state', 'clean')
         h.configure('categories', {'name': 'Fictional new shared rank', 'starts_on': '2020-01-01'})
         with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST') as saved:
             form_submit(dialog).click()
-        assert saved.value.status == 409
-        assert saved.value.json()['error']['code'] == 'STALE_PREVIEW'
-        expect(dialog.get_by_role('alert').filter(has_text='Recalculate configuration impact.')).to_be_visible()
-        assert not any(person['display_name'] == 'Fictional refreshed person' for person in h.get('admin', '/api/catalogues?people_scope=department')['people'])
-
-        calculate = dialog.get_by_role('button', name='Calculate again', exact=True)
-        calculate.focus()
-        expect(calculate).to_be_focused()
-        with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview') and r.request.method == 'POST') as preview:
-            calculate.press('Enter')
-        assert preview.value.status == 200
-        expect(dialog.get_by_text('Configuration checked.', exact=True)).to_be_visible()
-        expect(calculate).to_be_focused()
-        form_submit(dialog).click()
+        assert saved.value.status == 200
+        assert 'expected_fingerprint' not in saved.value.request.post_data_json
         expect(dialog).to_have_count(0)
         assert any(person['display_name'] == 'Fictional refreshed person' for person in h.get('admin', '/api/catalogues?people_scope=department')['people'])
     finally:
@@ -476,21 +469,23 @@ def test_contact_only_preview_explains_unchanged_scheduling_without_an_empty_fin
         people_row(page, person['display_name']).locator('strong').first.click()
         page.get_by_role('region', name=person['display_name'], exact=True).get_by_role('button', name='Edit ' + person['display_name'], exact=True).click()
         dialog = page.get_by_role('dialog', name='Edit person')
-        expect(dialog.get_by_text('Configuration checked.', exact=True)).to_be_visible()
+        impact = dialog.locator('.configuration-impact')
+        impact.get_by_role('button', name='Preview impact', exact=True).click()
+        expect(impact).to_have_attribute('data-impact-state', 'clean')
+        expect(impact).to_contain_text('No rota changes found.')
         with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview') and r.request.method == 'POST') as preview:
-            dialog.get_by_label('Work phone', exact=True).fill('+1 555 0124')
+            dialog.get_by_label(PHONE_LABEL, exact=True).fill('+1 555 0124')
+            impact.get_by_role('button', name='Preview impact', exact=True).click()
         assert preview.value.status == 200
-        assert preview.value.json()['proposed']['work_phone'] == '+1 555 0124'
-        impact = dialog.locator('section').filter(has=page.get_by_role('heading', name='Review configuration consequences', exact=True))
-        expect(impact.get_by_text('Configuration checked.', exact=True)).to_be_visible()
+        preview_body = preview.value.json()
+        assert preview_body['proposed']['work_phone'] == '+1 555 0124'
+        assert preview_body['impacts'] == []
+        assert 'Contact details checked.' in preview_body['message']
+        assert 'no rota validation is needed' in preview_body['message']
+        assert 'Historical issued snapshots remain unchanged' in preview_body['scope']
+        expect(impact).to_have_attribute('data-impact-state', 'clean')
+        expect(impact).to_contain_text('No rota changes found.')
         expect(impact.get_by_text(re.compile(r'active rotas? checked\.'))).to_have_count(0)
-        impact.get_by_role('button', name='What this preview checks', exact=True).click()
-        scope = page.get_by_role('dialog', name='What this preview checks', exact=True)
-        expect(scope.get_by_text('Contact details checked.', exact=False)).to_be_visible()
-        expect(scope).to_contain_text('no rota validation is needed')
-        expect(scope).to_contain_text('Historical issued snapshots remain unchanged')
-        page.keyboard.press('Escape')
-        expect(scope).to_have_count(0)
         expect(impact.get_by_role('table')).to_have_count(0)
         dialog.get_by_role('button', name='Save version', exact=True).click()
         expect(dialog).to_have_count(0)

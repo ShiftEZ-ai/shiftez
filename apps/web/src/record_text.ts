@@ -1,5 +1,5 @@
-import {plural,formatDate} from './dom.js';
-import {shiftDay} from './date_picker.js';
+import {plural,formatDate,EMPTY_DASH} from './dom.js';
+import {lastIncludedDate} from './date_picker.js';
 import {treeText,numbersText,daysText,validText,type Namer} from './rule_catalogue.js';
 import {staffNeeded,SETTING_LABELS} from './forms.js';
 import {RULE_CATALOGUE,RULE_CATALOGUE_V2,type RuleLine} from './generated.js';
@@ -22,9 +22,9 @@ export const isStructured=(key:string,v:unknown)=>key==='catalogue_id'||key==='w
 export function recordText(key:string,v:unknown,name:(id:string)=>string|undefined):string{
   // No who is everyone, no where every clinic (as a rule line says).
   if(v==null&&(key==='who'||key==='where'))return key==='where'?'All clinics':'Everyone';
-  if(v==null||v===''||Array.isArray(v)&&!v.length)return '—';
+  if(v==null||v===''||Array.isArray(v)&&!v.length)return EMPTY_DASH;
   // A day as every list shows it; an end stored as the day after (ends_on) as the last day included.
-  const id=(x:string)=>/^\d{4}-\d{2}-\d{2}$/.test(x)?formatDate(key==='ends_on'?shiftDay(x,-1):x,'UTC'):name(x)||(UUID.test(x)?'Record':/^[a-z]+(_[a-z]+)+$/.test(x)?x.replaceAll('_',' '):x);
+  const id=(x:string)=>/^\d{4}-\d{2}-\d{2}$/.test(x)?formatDate(key==='ends_on'?lastIncludedDate(x):x,'UTC'):name(x)||(UUID.test(x)?'Record':/^[a-z]+(_[a-z]+)+$/.test(x)?x.replaceAll('_',' '):x);
   const names={label:(field:string,x:string)=>{const n=name(x);return n?(field==='tags'?'#'+n:n):UUID.test(x)?'Record':x;},tag:()=>undefined} as unknown as Namer;
   if(key==='catalogue_id'&&typeof v==='string')return (RULE_CATALOGUE_V2.find(e=>e.id===v)||RULE_CATALOGUE.find(e=>e.id===v))?.name||words(v);
   if(key==='weekdays'&&Array.isArray(v))return daysText({weekdays:v} as RuleLine);
@@ -42,13 +42,13 @@ export function recordText(key:string,v:unknown,name:(id:string)=>string|undefin
   }
   const o=v as Record<string,any>;
   if(Array.isArray(o.conditions))return treeText(o as never,names,key==='where'?'All clinics':'Everyone');
-  if(key==='numbers')return numbersText({numbers:o} as RuleLine)||'—';
+  if(key==='numbers')return numbersText({numbers:o} as RuleLine)||EMPTY_DASH;
   if(o.numbers&&('who' in o||'where' in o))return line(o);
   // An audience: everyone, or whom its condition and lists reach.
   if('everyone' in o)return o.everyone?'Everyone':[o.where?.conditions?.length?treeText(o.where,names,'Everyone'):'',
     ...(o.roles||[]).map(words),...Object.entries(o).filter(([k,x])=>/_ids$/.test(k)&&Array.isArray(x)).flatMap(([,x])=>(x as string[]).map(id)),
     ...(o.tags||[]).map((t:string)=>'#'+t)].filter(Boolean).join(', ')||'No one';
   // A duty type's details: as its Configuration list reads them (session hours, staff needed).
-  if('requirements' in o||'purpose' in o)return [o.default_timing?`${o.default_timing.start_time}–${o.default_timing.end_time}`:'',staffNeeded({definition:o} as unknown as Row)].filter(Boolean).join(' · ');
-  return Object.entries(o).filter(([k,x])=>!blank(x)&&k!=='schema_version').map(([k,x])=>`${words(k)}: ${recordText(k,x,name)}`).join(' · ')||'—';
+  if('requirements' in o||'purpose' in o)return [o.default_timing?`${o.default_timing.start_time}–${o.default_timing.end_time}`:'',staffNeeded({definition:o} as unknown as Row)].filter(Boolean).join(' · ')||EMPTY_DASH;
+  return Object.entries(o).filter(([k,x])=>!blank(x)&&k!=='schema_version').map(([k,x])=>`${words(k)}: ${recordText(k,x,name)}`).join(' · ')||EMPTY_DASH;
 }

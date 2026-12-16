@@ -2,11 +2,12 @@
  *  suggestion, something confusing or a question with the page captured as it was and the details that help follow it
  *  up; Developers triage the reports here (System › Feedback) and reporters see where theirs stand (My feedback). */
 import {brand} from './brand.js';
+import {cssToken} from './theme.js';
 import {working} from './loading.js';
 import {el,icon,button,iconButton,showDialog,formInto,area,check,note,notify,empty,sectionHead,statusBadge,badge,plural,
   formatDate,formatTime,select,field,holders,setProblemReporter,phoneQuery,reportError,type Child,type IconName,emptyLine} from './dom.js';
-import {request,get,command,newest} from './api.js';
-import {dataTable,openTableState,tableState,openFiltered,tableSearch,tableSearchOptions,type Column} from './table_view.js';
+import {ApiError,readOutcome,request,get,command,newest} from './api.js';
+import {dataTable,renderMorePager,openTableState,tableState,openFiltered,tableSearch,tableSearchOptions,type Column} from './table_view.js';
 import {searchParam,type SearchOptions} from './search.js';
 import {dockPanel,rowMark,closeDock,type PanelPosition} from './side_panel.js';
 import {recentErrors,recentRequests,recentRoutes,redactCredentials} from './feedback_context.js';
@@ -16,9 +17,10 @@ import {APP_VERSION,FEEDBACK_KINDS,FEEDBACK_STATUSES,FEEDBACK_LIMITS,type Feedba
 import {WEB_COMMIT} from './build.js';
 import {theme} from './theme.js';
 import {parseRoute} from './routes.js';
+import {personName,personRef} from './person_label.js';
 import type {Me} from './types.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
-import {readFailed} from './dom.js';  // a failed read (DL-045)
+import {alive,readFailed,unavailableNote} from './dom.js';  // a failed read (DL-045)
 
 type Kind=typeof FEEDBACK_KINDS[number];type Status=typeof FEEDBACK_STATUSES[number];
 /** The shell's side of feedback: who is signed in and how to move around (set once by app.ts). */
@@ -51,9 +53,9 @@ export function installFeedback(h:FeedbackHost){
   });
 }
 export const SHORTCUT='Ctrl Shift F';
-/** Empty-state guidance for My feedback: phones name a control that exists on a phone (no footer button or shortcut). */
+/** Empty-state guidance for My feedback: phones show "No feedback yet" only because the Send feedback button is already on the page (no footer control or shortcut). */
 export function myFeedbackEmptyCopy(phone=phoneQuery.matches):string{
-  return phone?'Send feedback from any page in the account menu.':`Send feedback from any page: the account menu, the footer, or ${SHORTCUT}.`;
+  return phone?'':`Send feedback from any page: the account menu, the footer, or ${SHORTCUT}.`;
 }
 
 // ---- What a report carries ----
@@ -121,7 +123,10 @@ export function browserName(ua:string){
   const os=/Windows/.test(ua)?'Windows':/iPhone|iPad/.test(ua)?'iOS':/Android/.test(ua)?'Android':/Mac OS X/.test(ua)?'macOS':/Linux/.test(ua)?'Linux':'';
   return [name,os].filter(Boolean).join(' · ');
 }
-const reporterOf=(r:FeedbackRow)=>r.reporter_name||'Unknown';
+const reporterKnown=(r:Pick<FeedbackRow,'reporter_display_name'|'reporter_name'>)=>r.reporter_display_name||r.reporter_name||'';
+const reporterOf=(r:FeedbackRow)=>r.reporter_person_id?personName(r.reporter_person_id,reporterKnown(r)):(reporterKnown(r)||'Unknown');
+export const feedbackReporterNode=(r:Pick<FeedbackRow,'reporter_person_id'|'reporter_display_name'|'reporter_name'>,full=false)=>
+  personRef(r.reporter_person_id,reporterKnown(r),target=>host?.navigate(target),{full,missing:'Unknown'});
 const factList=(facts:[string,Child][])=>el('dl',{class:'request-facts fb-facts'},...facts.flatMap(([k,v])=>[el('dt',{},k),el('dd',{},v)]));
 
 // ---- Send feedback ----
@@ -282,7 +287,9 @@ export function openFeedback(o:{kind?:Kind;error?:string}={}){
       if(include.input.checked&&canvas){
         const out=document.createElement('canvas');out.width=canvas.width;out.height=canvas.height;const g=out.getContext('2d')!;g.drawImage(canvas,0,0);
         // Hidden areas are covered in the picture itself: what is under them never leaves this browser.
-        g.fillStyle='#64748B';for(const a of areas.filter(a=>a.kind==='hide'))g.fillRect(Math.floor(a.x*out.width),Math.floor(a.y*out.height),Math.ceil(a.w*out.width)+1,Math.ceil(a.h*out.height)+1);
+        const fill=cssToken('--redact-a')||(typeof getComputedStyle==='function'?getComputedStyle(document.documentElement).color:'');
+        if(fill)g.fillStyle=fill;
+        for(const a of areas.filter(a=>a.kind==='hide'))g.fillRect(Math.floor(a.x*out.width),Math.floor(a.y*out.height),Math.ceil(a.w*out.width)+1,Math.ceil(a.h*out.height)+1);
         {const {media_type,data}=await encode(out,FEEDBACK_LIMITS.screenshot_bytes);screenshot={media_type,data};}
         const m=areas.find(a=>a.kind==='mark');
         if(m){const r=(v:number)=>Math.round(v*10000)/10000;mark={x:r(m.x),y:r(m.y),w:Math.min(r(m.w),1-r(m.x)),h:Math.min(r(m.h),1-r(m.y))};}
@@ -311,12 +318,13 @@ export async function feedbackPage(target:HTMLElement,o:{mine:boolean;query:URLS
   const tableId=o.mine?'feedback-mine':'feedback';
   if(o.triage&&!o.mine&&!o.query.has('open'))openFiltered(tableId,{status:['New','Triaged','In progress']},tableSearch(tableId));
   // The first read asks for the search the list shows (kept across a redraw or a phone/desktop switch), as other server lists do.
-  let q=tableSearch(tableId).trim(),so=tableSearchOptions(tableId),page=1,data=(await load(1,q,so))!,rows:FeedbackRow[]=data.rows;
+  let q=tableSearch(tableId).trim(),so=tableSearchOptions(tableId),page=1,data=(await load(1,q,so))!;
+  const rows:FeedbackRow[]=[...data.rows];
   const when=(r:FeedbackRow)=>`${formatDate(r.created_at,zone)} ${formatTime(r.created_at,zone)}`;
   const firstLine=(r:FeedbackRow)=>r.message.split('\n')[0];
   const update=async(r:FeedbackRow,change:Partial<Pick<FeedbackRow,'status'|'duplicate_of'|'resolved_in'|'triage_note'>>)=>{
     const reply=await command<{report:FeedbackRow}>('feedback.update',{id:r.id,revision:r.revision,...change});
-    rows=rows.map(x=>x.id===reply.report.id?reply.report:x);return reply.report;};
+    const idx=rows.findIndex(x=>x.id===reply.report.id);if(idx>=0)rows[idx]=reply.report;return reply.report;};
   const columns:Column<FeedbackRow>[]=[
     {key:'report',label:'Report',text:r=>`${r.message} ${r.expected||''}`,sort:false,cell:r=>el('span',{class:'fb-row-title'},el('span',{class:'fb-row-msg'},firstLine(r)),
       r.has_screenshot?el('span',{class:'fb-has-shot','data-tip':'Has a screenshot','aria-label':'Has a screenshot',role:'img'},icon('camera')):null)},
@@ -327,32 +335,56 @@ export async function feedbackPage(target:HTMLElement,o:{mine:boolean;query:URLS
         save:async(list,value)=>{const out:FeedbackRow[]=[];for(const r of list)out.push(await update(r,{status:value as Status}));return out;},afterSave:async()=>{redraw();}}:undefined},
     {key:'page',label:'Page',facet:r=>host!.pageLabel(r.route),text:r=>host!.pageLabel(r.route)+' '+PATH(r.route),cell:r=>el('span',{class:'fb-page'},host!.pageLabel(r.route))},
     {key:'occurrences',label:'Occurrences',num:true,sort:r=>r.occurrences,text:r=>String(r.occurrences),cell:r=>el('span',{class:r.occurrences>1?'fb-count':'','data-tip':'Reported this many times'},String(r.occurrences))},
-    {key:'reporter',label:'Reporter',facet:reporterOf,cell:reporterOf},
+    {key:'reporter',label:'Reporter',facet:reporterOf,text:reporterOf,cell:r=>feedbackReporterNode(r)},
     {key:'version',label:'Version',facet:r=>r.app_version||'—',cell:r=>el('span',{class:'mono muted'},r.app_version||'—')},
     {key:'sent',label:'Sent',sort:r=>r.created_at,text:when,cell:r=>el('span',{class:'nowrap'},when(r))},
   ];
-  const list=el('div',{});
   const more=el('div',{class:'dt-pager fb-more'});
-  const count=el('span',{class:'muted'});
   const openRow=(r:FeedbackRow,position?:PanelPosition)=>reportPanel(r,{triage:o.triage,github:o.github,mine:o.mine,position,update,redraw});
-  function redraw(){
-    list.replaceChildren(dataTable<FeedbackRow>({id:tableId,noun:['report','reports'],rows,rowId:r=>r.id,columns,serverPaged:true,serverTotal:()=>data.total,
-      searchLabel:'Search feedback',searchPlaceholder:'Message, note or page',searchIn:'feedback',onSearch:(text,options)=>{q=text;so=options;page=1;return load(1,q,so).then(next=>{if(next){data=next;rows=next.rows;redraw();}},e=>{reportError(e);return false;});},
-      defaults:{sort:['sent','desc'],hidden:o.mine?['occurrences','version','reporter']:[]},
-      views:o.triage?()=>[{label:'Open',filters:{status:['New','Triaged','In progress']}},{label:'New',filters:{status:['New']}},{label:'All reports',filters:{status:[]}}]:undefined,
-      empty:o.mine?['No feedback yet',myFeedbackEmptyCopy()]:['No feedback yet',`Reports people send from inside ${brand().short_name} appear here.`],
-      onOpen:openRow,
-      card:r=>({title:firstLine(r),line:el('span',{class:'fb-card-line'},kindBadge(r.kind),statusOf(r.status),el('span',{class:'muted'},when(r)))}),
-    }).root);
-    count.textContent=`${plural(rows.length,'report')}${data.total>rows.length?` of ${data.total}`:''}`;
-    more.replaceChildren(...(data.total>rows.length?[button(`Show ${Math.min(PAGE,data.total-rows.length)} more`,async()=>{
-      const next=await load(page+1,q,so);if(!next)return;page++;data=next;rows=[...rows,...next.rows.filter(n=>!rows.some(r=>r.id===n.id))];redraw();},'secondary small')]:[]));
-  }
-  redraw();
+  const paintMore=()=>renderMorePager(more,{
+    show:data.total>rows.length,
+    label:`Show ${Math.min(PAGE,data.total-rows.length)} more`,
+    onMore:async()=>{
+      const next=await load(page+1,q,so);if(!next)return;
+      page++;data=next;rows.push(...next.rows.filter(n=>!rows.some(r=>r.id===n.id)));redraw(false);
+    },
+  });
+  const table=dataTable<FeedbackRow>({id:tableId,noun:['report','reports'],rows,rowId:r=>r.id,columns,serverPaged:true,serverTotal:()=>data.total,
+    searchLabel:'Search feedback',searchPlaceholder:'Message, note or page',searchIn:'feedback',onSearch:(text,options)=>{q=text;so=options;page=1;return load(1,q,so).then(next=>{if(next){data=next;rows.splice(0,rows.length,...next.rows);redraw(true);}},e=>{reportError(e);return false;});},
+    defaults:{sort:['sent','desc'],hidden:o.mine?['occurrences','version','reporter']:[]},
+    views:o.triage?()=>[{label:'Open',filters:{status:['New','Triaged','In progress']}},{label:'New',filters:{status:['New']}},{label:'All reports',filters:{status:[]}}]:undefined,
+    empty:o.mine?['No feedback yet',myFeedbackEmptyCopy()]:['No feedback yet',`Reports people send from inside ${brand().short_name} appear here.`],
+    onOpen:openRow,
+    card:r=>({title:firstLine(r),line:el('span',{class:'fb-card-line'},kindBadge(r.kind),statusOf(r.status),el('span',{class:'muted'},when(r)))}),
+  });
+  function redraw(resetScroll=false){table.refresh(resetScroll);paintMore();}
+  paintMore();
   target.append(o.mine?sectionHead('My feedback','',button('Send feedback',()=>openFeedback(),'primary',phoneQuery.matches?{}:{'data-tip':SHORTCUT})):'',
-    el('section',{class:'panel fb-panel'},list,more));
+    el('section',{class:'panel fb-panel'},table.root,more));
   const open=o.query.get('open');
-  if(open){const r=rows.find(x=>x.id===open)||await get<FeedbackRow>('/api/feedback/'+encodeURIComponent(open)).catch(()=>null);if(r)openRow(r);}
+  if(open){
+    const row=rows.find(x=>x.id===open);
+    if(row){openRow(row);return;}
+    const notice=el('div',{role:'status',hidden:true});
+    table.root.before(notice);
+    await reportRead(notice,'this report',()=>get<FeedbackRow>('/api/feedback/'+encodeURIComponent(open)),openRow,true);
+  }
+}
+
+/** Each link retries in place, keeping the address, list and any edits in the report panel. */
+async function reportRead<T extends FeedbackRow|FeedbackList>(host:HTMLElement,name:string,read:()=>Promise<T>,show:(value:T)=>void,direct=false){
+  const result=await readOutcome(read,r=>'rows' in r&&!r.rows.length);
+  if(!alive(host))return;
+  host.replaceChildren();
+  if(result.status!=='unavailable'){
+    if(direct||result.status==='empty')host.remove();
+    if(result.status==='loaded')show(result.data);
+    return;
+  }
+  host.hidden=false;
+  const error=result.error;
+  if(direct&&error instanceof ApiError&&error.status===404){host.append(note('Report not found. Check the link.'));return;}
+  host.append(unavailableNote(name,error,{what:name,retry:()=>void reportRead(host,name,read,show,direct).catch(reportError)}));
 }
 
 /** A report's side panel: what was sent, the screenshot with its marked spot, where it happened, and (Developers) triage. */
@@ -370,10 +402,19 @@ function reportPanel(r:FeedbackRow,o:{triage:boolean;github:boolean;mine:boolean
       const reply=r.triage_note||r.resolved_in?factList([...(r.resolved_in?[['Fixed in',r.resolved_in] as [string,Child]]:[]),...(r.triage_note?[['Note',el('span',{class:'fb-message'},r.triage_note)] as [string,Child]]:[])]):null;
       // The original and the reports linked to this one are read from the server (they may be on no loaded page).
       const links=el('div',{class:'fb-links'}),triage=o.triage?triageForm(r,o,d):el('div',{});
-      if(r.duplicate_of)void get<FeedbackRow>('/api/feedback/'+encodeURIComponent(r.duplicate_of)).then(x=>links.prepend(el('p',{},'Same as ',link(x,o))),()=>links.prepend(el('p',{class:'muted'},'Same as an earlier report')));
-      if(!o.mine)void get<FeedbackList>(`/api/feedback?duplicate_of=${encodeURIComponent(r.id)}&page_size=100`).then(l=>{if(l.rows.length)links.append(el('h3',{class:'fb-sub'},`Linked reports (${l.total})`),el('ul',{class:'fb-list'},...l.rows.map(x=>el('li',{},link(x,o)))));},()=>{});
+      if(r.duplicate_of){
+        const original=el('div',{}),id=r.duplicate_of;links.append(original);
+        void reportRead(original,'the original report',()=>get<FeedbackRow>('/api/feedback/'+encodeURIComponent(id)),
+          x=>original.append(el('p',{},'Same as ',link(x,o)))).catch(reportError);
+      }
+      if(!o.mine){
+        const linked=el('div',{});links.append(linked);
+        void reportRead(linked,'linked reports',()=>get<FeedbackList>(`/api/feedback?duplicate_of=${encodeURIComponent(r.id)}&page_size=100`),
+          l=>linked.append(el('h3',{class:'fb-sub'},`Linked reports (${l.total})`),
+            el('ul',{class:'fb-list'},...l.rows.map(x=>el('li',{},link(x,o)))))).catch(reportError);
+      }
       d.body.replaceChildren(said,actions,shot,...(reply?[el('h3',{class:'fb-sub'},o.triage?'Reply to the reporter':'From the team'),reply]:[]),links,triage,
-        el('h3',{class:'fb-sub'},'Details'),factList([...(o.mine?[]:[['Reporter',reporterOf(r)] as [string,Child]]),['Sent',`${formatDate(r.created_at,zone)} ${formatTime(r.created_at,zone)}`],...contextFacts(r,zone)]));
+        el('h3',{class:'fb-sub'},'Details'),factList([...(o.mine?[]:[['Reporter',feedbackReporterNode(r,true)] as [string,Child]]),['Sent',`${formatDate(r.created_at,zone)} ${formatTime(r.created_at,zone)}`],...contextFacts(r,zone)]));
     }});
 }
 const link=(x:FeedbackRow,o:Parameters<typeof reportPanel>[1])=>{const b=el('button',{type:'button',class:'link-button'},`${KINDS[x.kind]?.label||x.kind}: ${x.message.split('\n')[0].slice(0,80)}`);

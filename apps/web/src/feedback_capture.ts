@@ -92,10 +92,22 @@ export function snapshot(): Snapshot{
   }
   const body=copyOf(document.body,view) as HTMLElement;
   // Stuck headers: where each would be unstuck, measured in one pass, gives the offset that puts it where it is now.
+  // Inline position/inset styles beat @layer utilities, so override them transiently on the live element and restore verbatim.
   if(sticky.length){
-    sticky.forEach(s=>s.from.classList.add('fb-unstick'));de.classList.add('fb-measuring');
-    const natural=sticky.map(s=>s.from.getBoundingClientRect());
-    de.classList.remove('fb-measuring');sticky.forEach(s=>s.from.classList.remove('fb-unstick'));
+    const unstickProps=['position','top','right','bottom','left'] as const;
+    const saved=sticky.map(s=>{const st=(s.from as HTMLElement).style;
+      return st?unstickProps.map(p=>[p,st.getPropertyValue(p),st.getPropertyPriority(p)] as const):null;});
+    let natural:DOMRect[];
+    try{
+      sticky.forEach(s=>{s.from.classList.add('fb-unstick');const st=(s.from as HTMLElement).style;
+        if(st){st.setProperty('position','relative','important');st.setProperty('inset','auto','important');}});
+      de.classList.add('fb-measuring');
+      natural=sticky.map(s=>s.from.getBoundingClientRect());
+    }finally{
+      de.classList.remove('fb-measuring');
+      sticky.forEach((s,i)=>{s.from.classList.remove('fb-unstick');const st=(s.from as HTMLElement).style,prev=saved[i];
+        if(st&&prev){st.removeProperty('inset');for(const [p,v,pr] of prev){if(v)st.setProperty(p,v,pr);else st.removeProperty(p);}}});
+    }
     sticky.forEach((s,i)=>{s.copy.style.setProperty('position','relative');s.copy.style.setProperty('inset','auto');
       s.copy.style.setProperty('top',px(s.at.top-natural[i].top));s.copy.style.setProperty('left',px(s.at.left-natural[i].left));});
   }

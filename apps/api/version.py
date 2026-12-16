@@ -1,13 +1,17 @@
 """Application release number shared by the API, web client and Python package."""
 import os
+import re
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 
-def build():
+def build(*, full_commit=False):
     """What this process runs: one image holds the API, the worker and the web client. The image build sets the commit
     and date (infra/Dockerfile build args); the deploy names the image (ROTA_IMAGE_DIGEST). Unset outside an image."""
-    commit = os.getenv("ROTA_BUILD_COMMIT", "").strip()[:7] or None
+    revision = os.getenv("ROTA_BUILD_COMMIT", "").strip()
+    commit = revision[:7] or None
+    if full_commit and re.fullmatch(r"[0-9a-fA-F]{40}", revision):
+        commit = revision
     image = os.getenv("ROTA_IMAGE_DIGEST", "").strip().rsplit("@", 1)[-1]
     return {"version": __version__, "commit": commit, "build_date": os.getenv("ROTA_BUILD_DATE", "").strip() or None,
             "image_digest": image[:19] if image.startswith("sha256:") else None,

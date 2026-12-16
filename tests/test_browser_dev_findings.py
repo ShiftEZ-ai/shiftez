@@ -251,7 +251,7 @@ def test_help_never_floats_over_the_open_rota_tools_menu(browser, live_server, h
         open_rota(page, w['id'])
         page.get_by_role('button', name='Rota tools', exact=True).click()
         menu = page.get_by_role('menu', name='Rota tools')
-        expect(menu.get_by_role('menuitem', name='Delete draft…', exact=True)).to_be_visible()
+        expect(menu.get_by_role('menuitem', name='Archive…', exact=True)).to_be_visible()
         # Controls drawn under the menu (toolbar, day headers) still get pointer events as it opens: their help must
         # not open above the menu as a detached box.
         hidden = page.evaluate("""() => {const m=document.querySelector('[role=menu][aria-label="Rota tools"]').getBoundingClientRect();

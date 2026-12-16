@@ -19,8 +19,59 @@ from packages.domain.validation import evaluate
 from packages.domain.cp_sat import generate
 from packages.domain.generation import generate as greedy
 from .governance_support import identity, retire_rule, second_department
+from .unit_seed import (
+    PgTemplatePool,
+    SqliteScenarioPool,
+    fast_publish,
+    fast_shift,
+    fast_workspace,
+    restore_scenario,
+)
 
 pytestmark = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+
+
+def _preauth(harness):
+    for role in ('coordinator', 'approver', 'staff', 'admin'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _governed_leadership_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('governed-leadership'),
+        template_path,
+        seed,
+        base_setup=_preauth,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(request, _governed_leadership_sqlite_pool):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        return request.getfixturevalue('pg')
+    return _governed_leadership_sqlite_pool.prepare_test()
+
+
+@pytest.fixture(scope='module')
+def _governed_leadership_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def pg(_governed_leadership_pg_pool):
+    with _governed_leadership_pg_pool.test_harness() as harness:
+        yield harness
 
 START, END = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
 
@@ -78,12 +129,17 @@ def current_snapshot(h, workspace):
         return domain_snapshot(db, db.get(m.Workspace, workspace['id']), current_scheduling=True)
 
 
-def prepared(h, people=()):
+def _build_prepared(h, people=()):
     typ = h.configure('assignment_types', {'name': 'Governed duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 2, 'maximum': 3}], 'allow_shared_services': True,
                        'shared_duty_reason': 'Single shared fictional team'}})['record']
-    w = h.shift(h.workspace(), typ=typ['id'], people=list(people))['workspace']
+    w = fast_shift(h, fast_workspace(h), typ=typ['id'], people=list(people))['workspace']
     return typ, w
+
+
+def prepared(h, people=()):
+    key = ('prepared', tuple(people))
+    return restore_scenario(h, key, lambda t: _build_prepared(t, people))
 
 
 def errors(data):
@@ -123,7 +179,7 @@ def test_solver_and_greedy_name_governed_leader(h):
     assert [r['participant']['person_id'] for r in result['additions'] if r['participant'].get('team_lead')] == [c]
 
 
-def legacy_type(h, lead=None):
+def _build_legacy_type(h, lead=None):
     """Historical data fixture, deliberately bypassing today's authoring boundary."""
     typ = h.configure('assignment_types', {'name': 'Frozen historical duty', 'starts_on': '2020-01-01',
                         'definition': {'requirements': [{'minimum': 1, 'maximum': 3}]}})['record']
@@ -133,6 +189,13 @@ def legacy_type(h, lead=None):
         row.revision += 1
         typ = record(row)
     return typ
+
+
+def legacy_type(h, lead=None):
+    """Historical data fixture, deliberately bypassing today's authoring boundary."""
+    if lead is None:
+        return restore_scenario(h, ('legacy_type', None), _build_legacy_type)
+    return _build_legacy_type(h, lead=lead)
 
 
 def test_type_authoring_cannot_bypass_rules_or_undo(h):
@@ -154,7 +217,7 @@ def test_conversion_is_equivalent_independent_and_never_resurrects(h):
     from apps.api.services.leadership import conversion_plan
     typ = legacy_type(h)
     a = h.seed['people'][0]
-    w = h.shift(h.workspace(), typ=typ['id'], people=[{'person_id': a, 'start': START, 'end': END, 'team_lead': True}])['workspace']
+    w = fast_shift(h, fast_workspace(h), typ=typ['id'], people=[{'person_id': a, 'start': START, 'end': END, 'team_lead': True}])['workspace']
     before = current_snapshot(h, w)
     actor = SimpleNamespace(department_id=typ['department_id'])
     with transaction(h.app.state.engine) as db:
@@ -214,13 +277,18 @@ def test_conversion_discovery_tracks_only_unowned_legacy_sources(h):
     assert shown() == 0
 
 
-@pytest.mark.parametrize('conflict', ['primary_key', 'department_type'])
-def test_conflict_cannot_rewrite_approved_ownership(h, conflict):
+def _build_conflict_ownership(h):
     from apps.api.services.leadership import conversion_plan
-    typ = legacy_type(h)
+    typ = _build_legacy_type(h)
     with transaction(h.app.state.engine) as db:
         plan = conversion_plan(db, SimpleNamespace(department_id=typ['department_id']), '2026-10-04')
     activate(h, proposal(h, plan['lines'], legacy_lead_conversion=plan['legacy_lead_conversion']))
+    return typ
+
+
+@pytest.mark.parametrize('conflict', ['primary_key', 'department_type'])
+def test_conflict_cannot_rewrite_approved_ownership(h, conflict):
+    restore_scenario(h, 'conflict_ownership', _build_conflict_ownership)
     sqlite = h.app.state.engine.dialect.name == 'sqlite'
     with transaction(h.app.state.engine) as db:
         table = m.TypeLeadOwnership.__table__
@@ -356,12 +424,17 @@ def test_planner_lead_context_and_fill_options_use_proposed_attendance(h):
         assert candidate['can_lead'] is eligible
 
 
+def _build_lead_picker_base(h):
+    first, fallback, _ = h.seed['people']
+    typ, workspace = _build_prepared(h, [first, fallback])
+    activate(h, proposal(h, [ordered_line(typ['id'], [first], [fallback])]))
+    workspace = h.refresh_draft_baseline(workspace)
+    return first, fallback, typ, workspace
+
+
 @pytest.mark.parametrize('blocker', ['UNAVAILABLE', 'NOT_ELIGIBLE'])
 def test_lead_picker_reports_actual_attendance_blocker(h, blocker):
-    first, fallback, _ = h.seed['people']
-    typ, workspace = prepared(h, [first, fallback])
-    activate(h, proposal(h, [ordered_line(typ['id'], [first], [fallback])]))
-    h.snapshot(workspace)
+    first, fallback, typ, workspace = restore_scenario(h, 'lead_picker_base', _build_lead_picker_base)
     if blocker == 'UNAVAILABLE':
         h.command('coordinator', 'availability.record', {
             'person_id': first, 'start': '2026-10-04T09:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00',
@@ -396,7 +469,7 @@ def test_lead_picker_reports_actual_attendance_blocker(h, blocker):
         unknown = h.client('coordinator').post(path, json={**body, 'shift_id': None})
         assert unknown.status_code == 404
     else:
-        candidate_workspace = h.shift(h.workspace(), typ=typ['id'], people=[fallback])['workspace']
+        candidate_workspace = fast_shift(h, fast_workspace(h), typ=typ['id'], people=[fallback])['workspace']
         [candidate_shift] = h.snapshot(candidate_workspace)['shifts']
         for endpoint in ('fill-options', 'staffing-suggestions'):
             options = h.client('coordinator').post(f'/api/planner/{endpoint}', json={
@@ -482,7 +555,7 @@ def test_draft_lead_count_overlay_keeps_departments_separate(h):
 
     own_old = change_leads(1)
     other_old = change_leads(3, coordinator='separate-coordinator', approver='separate-approver')
-    draft = h.shift(h.workspace(), typ=typ['id'], people=[])
+    draft = fast_shift(h, fast_workspace(h), typ=typ['id'], people=[])
     own_live = change_leads(2, own_old)
     change_leads(2, other_old, coordinator='separate-coordinator', approver='separate-approver')
 
@@ -506,10 +579,10 @@ def test_draft_lead_count_conflict_offers_current_line_and_refresh(h, captured, 
         'definition': {'requirements': [{'minimum': 0, 'maximum': 3}]}})['record']
     old_line = line(typ['id'], minimum=captured, maximum=captured)
     old = activate(h, proposal(h, [old_line]))
-    draft = h.workspace()
-    first = h.shift(draft, typ=typ['id'], people=[])
-    second = h.shift(first['workspace'], typ=typ['id'], people=[],
-                     start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')
+    draft = fast_workspace(h)
+    first = fast_shift(h, draft, typ=typ['id'], people=[])
+    second = fast_shift(h, first['workspace'], typ=typ['id'], people=[],
+                        start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')
     draft = second['workspace']
     new_line = line(typ['id'], minimum=live, maximum=live)
     current = activate(h, proposal(h, [new_line], expected_policy_id=old['id'], expected_revision=old['revision']))
@@ -574,7 +647,7 @@ def test_legacy_and_rule_lead_counts_keep_their_own_cutover_intervals(h):
     current = activate(h, proposal(h, [replacement], expected_policy_id=converted['id'],
                                   expected_revision=converted['revision']))
     start, cutover, end = ('2026-10-04T22:00:00+02:00', '2026-10-05T00:00:00+02:00', '2026-10-05T02:00:00+02:00')
-    saved = h.shift(h.workspace(), typ=typ['id'], start=start, end=end, people=h.seed['people'][:2])
+    saved = fast_shift(h, fast_workspace(h), typ=typ['id'], start=start, end=end, people=h.seed['people'][:2])
     data = h.snapshot(saved['workspace'])
     [duty] = data['shifts']
     for participant in duty['participants']:
@@ -601,7 +674,7 @@ def test_draft_lead_order_uses_a_rank_that_ends_after_capture(h):
     h.command('coordinator', 'membership.create', {'person_id': first, 'category_id': rank['id'], 'starts_on': '2026-01-01'})
     typ = h.configure('assignment_types', {'name': 'Ordered leadership duty', 'starts_on': '2026-01-01',
                                           'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']
-    draft = h.workspace()
+    draft = fast_workspace(h)
     requirement = ordered_line(typ['id'], [first], [fallback])
     requirement['settings']['team_lead_requirement']['selection_order'][0] = {
         'conditions': [{'field': 'category_ids', 'values': [rank['id']]}],
@@ -659,9 +732,9 @@ def test_concurrent_duties_share_one_named_leader(h):
     typ = h.configure('assignment_types', {'name': 'Concurrent leadership duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 2}], 'allow_shared_services': True,
                        'shared_duty_reason': 'Synthetic concurrent leadership'}})['record']
-    w = h.workspace()
-    w = h.shift(w, typ=typ['id'], people=[a])['workspace']
-    w = h.shift(w, service=1, typ=typ['id'], people=[b])['workspace']
+    w = fast_workspace(h)
+    w = fast_shift(h, w, typ=typ['id'], people=[a])['workspace']
+    w = fast_shift(h, w, service=1, typ=typ['id'], people=[b])['workspace']
     requirement = line(typ['id'], [a, b])
     requirement['settings']['team_lead_requirement']['count_scope'] = 'concurrent_duties'
     activate(h, proposal(h, [requirement]))
@@ -688,12 +761,12 @@ def test_concurrent_duties_partial_overlap_counts_each_interval(h):
     typ = h.configure('assignment_types', {'name': 'Partial concurrent leadership duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 2}], 'allow_shared_services': True,
                        'shared_duty_reason': 'Synthetic concurrent leadership'}})['record']
-    w = h.workspace()
-    w = h.shift(w, typ=typ['id'], people=[a])['workspace']
-    w = h.shift(w, start='2026-10-04T10:00:00+02:00', end='2026-10-04T14:00:00+02:00',
-                typ=typ['id'], people=[b])['workspace']
-    w = h.shift(w, start='2026-10-04T11:00:00+02:00', end='2026-10-04T15:00:00+02:00',
-                typ=typ['id'], people=[h.seed['people'][2]])['workspace']
+    w = fast_workspace(h)
+    w = fast_shift(h, w, typ=typ['id'], people=[a])['workspace']
+    w = fast_shift(h, w, start='2026-10-04T10:00:00+02:00', end='2026-10-04T14:00:00+02:00',
+                   typ=typ['id'], people=[b])['workspace']
+    w = fast_shift(h, w, start='2026-10-04T11:00:00+02:00', end='2026-10-04T15:00:00+02:00',
+                   typ=typ['id'], people=[h.seed['people'][2]])['workspace']
     requirement = line(typ['id'], [a, b])
     requirement['settings']['team_lead_requirement']['count_scope'] = 'concurrent_duties'
     activate(h, proposal(h, [requirement]))
@@ -713,9 +786,9 @@ def test_solver_concurrent_duties_can_use_one_leader(h):
     a, b, _ = h.seed['people']
     typ = h.configure('assignment_types', {'name': 'Concurrent solver duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 2}]}})['record']
-    w = h.workspace()
-    w = h.shift(w, typ=typ['id'], people=[a])['workspace']
-    w = h.shift(w, typ=typ['id'], people=[b])['workspace']
+    w = fast_workspace(h)
+    w = fast_shift(h, w, typ=typ['id'], people=[a])['workspace']
+    w = fast_shift(h, w, typ=typ['id'], people=[b])['workspace']
     requirement = line(typ['id'], [a, b])
     requirement['settings']['team_lead_requirement']['count_scope'] = 'concurrent_duties'
     activate(h, proposal(h, [requirement]))
@@ -728,8 +801,8 @@ def test_concurrent_order_counts_invalid_flags_for_the_cap(h):
     first, fallback, peer = h.seed['people']
     typ = h.configure('assignment_types', {'name': 'Ordered concurrent duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 2}]}})['record']
-    w = h.shift(h.workspace(), typ=typ['id'], people=[])['workspace']
-    w = h.shift(w, typ=typ['id'], people=[])['workspace']
+    w = fast_shift(h, fast_workspace(h), typ=typ['id'], people=[])['workspace']
+    w = fast_shift(h, w, typ=typ['id'], people=[])['workspace']
     requirement = ordered_line(typ['id'], [first], [fallback, peer], continuity='continuous',
                                count_scope='concurrent_duties')
     approved = activate(h, proposal(h, [requirement]))
@@ -765,8 +838,8 @@ def test_concurrent_order_counts_invalid_flags_for_the_cap(h):
 def test_conversion_freezes_publication_and_future_cutover_then_retire(h):
     from apps.api.services.leadership import conversion_plan
     typ=legacy_type(h);a=h.seed['people'][0]
-    w=h.shift(h.workspace(),typ=typ['id'],people=[{'person_id':a,'start':START,'end':END,'team_lead':True}])['workspace']
-    published=h.publish(w)
+    w=fast_shift(h,fast_workspace(h),typ=typ['id'],people=[{'person_id':a,'start':START,'end':END,'team_lead':True}])['workspace']
+    published=fast_publish(h,w)
     with transaction(h.app.state.engine) as db:
         pub=db.get(m.Publication,published['publication_id']);frozen=copy.deepcopy(pub.snapshot)
         plan=conversion_plan(db,SimpleNamespace(department_id=typ['department_id']),'2026-10-05')
@@ -803,26 +876,31 @@ def test_stale_conversion_is_rejected_without_receipt(h):
         assert list(db.scalars(select(m.TypeLeadOwnership)))==[]
 
 
+def _build_context_cohort_base(h):
+    a, b, _ = h.seed['people']
+    typ, w = _build_prepared(h, [a, b])
+    programme = h.configure('programmes', {'name': 'Fictional leadership programme', 'starts_on': '2026-01-01'})['record']
+    cohort = h.configure('cohorts', {'name': 'Fictional leadership cohort', 'programme_id': programme['id'],
+        'starts_on': '2026-01-01', 'ends_on': '2027-01-01'})['record']
+    h.configure('programme_memberships', {'person_id': a, 'programme_id': programme['id'],
+        'starts_on': '2026-01-01', 'ends_on': '2027-01-01'})
+    requirement = line(typ['id'])
+    requirement['who'] = {'match': 'all', 'conditions': [{'field': 'cohort_ids', 'op': 'any', 'values': [cohort['id']]}]}
+    activate(h, proposal(h, [requirement]))
+    return a, typ, w, programme, cohort
+
+
 @pytest.mark.parametrize('state', ['current', 'ended', 'future', 'parent_inactive'])
 def test_context_cohort_qualification_follows_rotation_and_parent_dates(h, state):
     from apps.api.services.leadership import lead_context
-    a,b,c = h.seed['people']
-    typ,w = prepared(h,[a,b])
-    programme = h.configure('programmes', {'name':'Fictional leadership programme','starts_on':'2026-01-01'})['record']
-    cohort = h.configure('cohorts', {'name':'Fictional leadership cohort','programme_id':programme['id'],
-        'starts_on':'2026-01-01','ends_on':'2027-01-01'})['record']
-    h.configure('programme_memberships', {'person_id':a,'programme_id':programme['id'],
-        'starts_on':'2026-01-01','ends_on':'2027-01-01'})
-    first,last = {'current':('2026-10-01','2026-11-01'), 'ended':('2026-09-01','2026-10-04'),
-                  'future':('2026-10-05','2026-11-01'), 'parent_inactive':('2026-10-01','2026-11-01')}[state]
-    h.configure('rotations', {'person_id':a,'cohort_id':cohort['id'],'service_id':h.seed['services'][0],
-        'starts_on':first,'ends_on':last})
-    requirement = line(typ['id'])
-    requirement['who'] = {'match':'all','conditions':[{'field':'cohort_ids','op':'any','values':[cohort['id']]}]}
-    activate(h,proposal(h,[requirement]))
+    a, typ, w, programme, cohort = restore_scenario(h, 'context_cohort_base', _build_context_cohort_base)
+    first, last = {'current': ('2026-10-01', '2026-11-01'), 'ended': ('2026-09-01', '2026-10-04'),
+                   'future': ('2026-10-05', '2026-11-01'), 'parent_inactive': ('2026-10-01', '2026-11-01')}[state]
+    h.configure('rotations', {'person_id': a, 'cohort_id': cohort['id'], 'service_id': h.seed['services'][0],
+        'starts_on': first, 'ends_on': last})
     if state == 'parent_inactive':
-        with transaction(h.app.state.engine,write=True) as db:
-            db.get(m.Programme,programme['id']).active=False
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Programme, programme['id']).active = False
     shift=h.snapshot(w)['shifts'][0]
     proposed={k:shift[k] for k in s.ShiftInput.model_fields if k in shift}
     proposed['participants']=[{k:p[k] for k in s.ParticipantInput.model_fields if k in p} for p in shift['participants']]

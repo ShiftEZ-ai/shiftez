@@ -6,7 +6,8 @@ import {TERMS} from './terms.js';
  *  `auto`: a stable colour from its id) and the kinds a record cannot be saved without (`needs`). Settings pages and the
  *  Setup guide have no records, so no purpose. */
 export interface ConfigKind {label:string;singular?:string;address?:string;group?:string;purpose?:string;
-  /** What the kind changes in scheduling: a behaviour fact, always shown with the list (never behind ⓘ). */effect?:string;create?:string;colour?:'type'|'own'|'auto';settings?:boolean;needs?:string[]}
+  /** What the kind changes in scheduling: a behaviour fact, always shown with the list (never behind ⓘ). */effect?:string;create?:string;colour?:'type'|'own'|'auto';settings?:boolean;needs?:string[];
+  /** Desktop-only builder or auto-scheduling surface: keeps the phone desktop notice (config_kinds.ts is the one place). */desktopOnly?:boolean}
 
 export const CONFIG_KINDS:Record<string,ConfigKind>={
   setup:{label:'Setup guide',group:'Start'},
@@ -30,12 +31,12 @@ export const CONFIG_KINDS:Record<string,ConfigKind>={
   date_sets:{label:'Holidays & dates off',singular:'date set',address:'holidays',group:'Department',purpose:'Public holidays and other named days off; rules and opening hours can follow them.'},
   department:{label:'Department settings',group:'Department',settings:true},
   notifications:{label:'Notifications',group:'Department',settings:true},
-  auto_schedule:{label:'Auto-schedule & scoring',group:'Department',settings:true},
+  auto_schedule:{label:'Auto-schedule & scoring',group:'Department',settings:true,desktopOnly:true},
   integrations:{label:'Integrations',group:'Department',settings:true},
   sign_in:{label:'Sign-in',address:'sign-in',group:'Department',settings:true},
   ai_provider:{label:'AI provider',address:'ai-provider',group:'Department',settings:true},
   branding:{label:'Name and logo',address:'name-and-logo',group:'Department',settings:true},
-  department_content:{label:TERMS.announcements,singular:'announcement',address:'announcements',group:'Department',purpose:'Shown under Notices on Home.'},
+  department_content:{get label(){return TERMS.announcements;},singular:'announcement',address:'announcements',group:'Department',purpose:'Shown under Notices on Home.'},
   event_types:{label:'Event types',singular:'event type',address:'event-types',group:'Department',colour:'own',purpose:'Kinds of department event, such as teaching or meetings: their usual time, who they are for and whether they take people off duties.'},
   // Programmes (their own page) and people share the same words.
   programmes:{label:'Programmes',singular:'programme',purpose:'Training programmes (for example a postgraduate clinical programme). Members, cohorts and rotations hang off a programme.'},
@@ -68,6 +69,24 @@ export const addressOf=(kind:string)=>kindOf(kind)?.address||kind;
 export const kindAt=(part:string)=>Object.keys(CONFIG_KINDS).find(k=>CONFIG_KINDS[k].address===part)||part;
 /** Settings pages: no record list, so no count. */
 export const isSettings=(kind:string)=>!!kindOf(kind)?.settings;
+const TABLE_SETTINGS_KINDS=new Set(['scheduling_groups','ai_provider']);
+/** The loading skeleton shape matching each Configuration or Programmes section's real layout. */
+export function configSectionShape(kind:string):'table'|'form'|'cards'|'timeline'{
+  const resolved=kindAt(kind);
+  if(resolved==='setup')return 'cards';
+  if(resolved==='board')return 'timeline';
+  if(isSettings(resolved)&&!TABLE_SETTINGS_KINDS.has(resolved))return 'form';
+  return 'table';
+}
+/** Whether a Configuration section opens on a phone: form and list sections open; desktop-only builders stay gated. */
+export const isPhoneConfigKind=(kind:string)=>{const spec=kindOf(kind);return !!spec?.group&&!spec.desktopOnly;};
+/** Whether a Configuration address opens on a phone for `sections`: a permitted phone section, bare `#configuration`
+ *  when at least one permitted section opens on a phone, or an unknown section (which falls through so the page reports it). */
+export function configurationFitsPhone(sections:readonly string[],askedPart=''):boolean{
+  const asked=askedPart?kindAt(askedPart):'';
+  if(!asked)return sections.some(isPhoneConfigKind);
+  return sections.includes(asked)?isPhoneConfigKind(asked):sections.some(isPhoneConfigKind);
+}
 /** Configuration's nav groups, in order, with their kinds in order. */
 export const CONFIG_GROUPS:[string,string[]][]=[...new Set(Object.values(CONFIG_KINDS).map(k=>k.group).filter(Boolean) as string[])]
   .map(group=>[group,Object.keys(CONFIG_KINDS).filter(k=>CONFIG_KINDS[k].group===group)]);

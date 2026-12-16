@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, expect
 
-from .test_browser import browser, live_server, sign_in, navigate, open_app, open_rota, pick_view, new_context, planner_tool, retained_grid_scroll_listeners, SCHEDULE_VIEWS  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_app, open_rota, pick_view, pick_calendar_layout, new_context, planner_tool, retained_grid_scroll_listeners, SCHEDULE_VIEWS  # noqa: F401
 from .test_browser_overflow import adversarial, crawl, surfaces, settle
 
 pytestmark = pytest.mark.browser
@@ -67,9 +67,25 @@ def busy_draft(h):
     return w
 
 
-def schedule(page, guard, w):
+@seeded
+def _adversarial_draft(h):
+    return adversarial(h)
+
+
+@seeded
+def _two_busy_drafts(h):
+    w = busy_draft(h)
+    other = h.workspace('Another rota', '2026-11-01', '2026-11-29')
+    for day in range(1, 8):
+        for k, hour in enumerate((7, 9, 11, 14, 16, 18)):
+            other = h.shift(other, f'2026-11-{day:02}T{hour:02}:00:00+02:00', f'2026-11-{day:02}T{hour + 2:02}:00:00+02:00', service=k % 2, location=k % 2)['workspace']
+    return w, other
+
+
+def schedule(page, guard, w, *, open_first=True):
     """Each layout of the open draft, then the session editor opened from the List (its tabs over a scrolled form)."""
-    open_rota(page, w['id'])
+    if open_first:
+        open_rota(page, w['id'])
     expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
     for view in SCHEDULE_VIEWS:
         if view == 'Year':
@@ -215,12 +231,8 @@ def move_during_fit(grid, start, move, arg=None):
 def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view):
     """The week and month grids scroll themselves (under the toolbar): a redraw (here a search) keeps where they were;
     another rota starts at the top."""
-    w = busy_draft(h)
-    other = h.workspace('Another rota', '2026-11-01', '2026-11-29')
-    for day in range(1, 8):
-        for k, hour in enumerate((7, 9, 11, 14, 16, 18)):
-            other = h.shift(other, f'2026-11-{day:02}T{hour:02}:00:00+02:00', f'2026-11-{day:02}T{hour + 2:02}:00:00+02:00', service=k % 2, location=k % 2)['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    w, other = _two_busy_drafts(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}" if view == 'Week' else None)
     try:
         whole, windows = [], []
         if view == 'Month':
@@ -237,7 +249,7 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
                     windows.append((query['start'][0], query['end'][0]))
 
             page.on('request', record_read)
-        open_rota(page, w['id'])
+            open_rota(page, w['id'])
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
         windows.clear()
         pick_view(page, view)
@@ -346,9 +358,8 @@ def test_the_grid_keeps_the_latest_scroll_around_a_redraw(browser, live_server, 
     and a size change after a redraw does not undo a scroll made since (the page's own scrolls fire no input event).
     Leaving the Schedule and coming back to the same view does not bring an earlier visit's place back."""
     w = busy_draft(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
         pick_view(page, 'Week')
         page.set_viewport_size({'width': 1440, 'height': 600})
@@ -448,9 +459,8 @@ def give_week_grid_two_scroll_axes(grid):
 @pytest.mark.parametrize('action', ['focus below', 'scroll up', 'scroll to top'])
 def test_grid_focus_during_fitting_keeps_its_axis_while_the_other_clamps(browser, live_server, h, action):
     w = busy_draft(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500}, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
         pick_view(page, 'Week')
         grid = page.locator('.planner-main .wk-scroller')
@@ -504,9 +514,8 @@ def test_grid_focus_during_fitting_keeps_its_axis_while_the_other_clamps(browser
                          ids=['prevent-scroll', 'native-scroll', 'native-scroll-before-clamp'])
 def test_grid_focus_after_a_clamp_keeps_only_the_movement_focus_made(browser, live_server, h, quiet, focus_first):
     w = busy_draft(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
         pick_view(page, 'Week')
         grid = page.locator('.planner-main .wk-scroller')
@@ -569,9 +578,8 @@ def test_grid_focus_after_a_clamp_keeps_only_the_movement_focus_made(browser, li
 @pytest.mark.parametrize('relative', [False, True], ids=['scrollTop', 'scrollBy'])
 def test_scroll_before_a_same_axis_clamp_survives_delivery_and_redraw(browser, live_server, h, relative):
     w = busy_draft(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500}, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
         pick_view(page, 'Week')
         grid = page.locator('.planner-main .wk-scroller')
@@ -640,9 +648,8 @@ def test_scroll_before_a_same_axis_clamp_survives_delivery_and_redraw(browser, l
         'smooth-undefined-left', 'smooth-relative-zero', 'smooth-scrollLeft', 'smooth-no-op'])
 def test_grid_scroll_after_regrowth_keeps_the_addressed_axes(browser, live_server, h, start, write, expected, end_axis):
     w = busy_draft(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500}, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
         pick_view(page, 'Week')
         grid = page.locator('.planner-main .wk-scroller')
@@ -689,9 +696,8 @@ def test_grid_scroll_after_regrowth_keeps_the_addressed_axes(browser, live_serve
 ])
 def test_smooth_scroll_after_a_clamp_finishes_and_survives_redraw(browser, live_server, h, command, motion, wanted):
     w = busy_draft(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500}, reduced_motion=motion)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500}, reduced_motion=motion, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
         pick_view(page, 'Week')
         grid = page.locator('.planner-main .wk-scroller')
@@ -737,9 +743,8 @@ def test_smooth_scroll_after_a_clamp_finishes_and_survives_redraw(browser, live_
 @pytest.mark.parametrize('moving', ['column', 'grid'])
 def test_smooth_scroll_preserves_the_other_planner_box(browser, live_server, h, moving):
     w = busy_draft(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500}, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
         pick_view(page, 'Week')
         grid = page.locator('.planner-main .wk-scroller')
@@ -800,9 +805,8 @@ def test_put_back_lands_after_initial_size_report(browser, live_server, h):
     """Put-back landing counts from size reports: on a fresh Week grid, data-placing-scroll stays set until after the
     first size report and sticky-height fitting have run."""
     w = busy_draft(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 600})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 600}, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
         pick_view(page, 'Week')
         page.wait_for_function(PUT_BACK_DONE)
@@ -869,9 +873,8 @@ def test_week_grid_keeps_bottom_scroll_across_redraw_and_sticky_fit(browser, liv
     """Sticky-height fitting preserves a bottom-of-grid scroll position across redraws and across later sticky-height
     refits, both while put-back is active and after user input ends put-back."""
     w = busy_draft(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500}, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
         pick_view(page, 'Week')
         grid = page.locator('.planner-main .wk-scroller')
@@ -934,9 +937,8 @@ def test_fit_clamp_during_smooth_scroll_keeps_unnamed_axis(browser, live_server,
     """A fitting pass that briefly clamps the unnamed axis while a smooth scroll command is running records the seen
     offset without overwriting the saved row, so the saved row and moved column both hold after the motion and redraw."""
     w = busy_draft(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500}, reduced_motion='reduce')
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500}, reduced_motion='reduce', route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
         pick_view(page, 'Week')
         grid = page.locator('.planner-main .wk-scroller')
@@ -1009,13 +1011,12 @@ def test_the_week_grid_is_no_wider_than_its_columns_on_a_phone(browser, live_ser
     """A phone's 44 px tap area around an issue marker at the end of the last day's cell stays inside the cell: the week
     grid scrolls exactly its columns, with its widest content (a day head's marker and coverage, the last day's open
     place and its marker) and no selection box holding the marker in (issue 975)."""
-    w = adversarial(h)
-    context, page = sign_in(browser, live_server, role, viewport={'width': 390, 'height': 844})
+    w = _adversarial_draft(h)
+    context, page = sign_in(browser, live_server, role, viewport={'width': 390, 'height': 844}, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
         # A phone opens the week as the day list; the grid is the layout switch's other choice.
-        page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+        pick_calendar_layout(page, 'Grid')
         grid = page.locator('.planner-main .wk-grid')
         expect(grid).to_be_visible()
         # The check's findings are drawn (a state, waited for): a day head with a marker and its coverage, and a marker
@@ -1040,11 +1041,11 @@ def test_the_week_grid_is_no_wider_than_its_columns_on_a_phone(browser, live_ser
 @pytest.mark.parametrize('role', ['admin', 'coordinator'])
 def test_no_sticky_block_lets_content_through(browser, live_server, h, role):
     w = busy_draft(h)
-    context, page = sign_in(browser, live_server, role)
+    context, page = sign_in(browser, live_server, role, route=f"planner/{w['id']}" if role == 'coordinator' else None)
     guard = Sticky(page, role)
     try:
         if role == 'coordinator':
-            schedule(page, guard, w)
+            schedule(page, guard, w, open_first=False)
         for address in surfaces(page):
             crawl(page, guard, address)
     finally:
@@ -1143,10 +1144,9 @@ def test_schedule_heads_stay_opaque_and_apart_with_a_docked_panel_open(browser, 
     """maintenance (b): the sweep with each docked panel open (Fix list, rules, session) over Week, Month and People, at 1440
     and 390, light: the sticky guard plus the Schedule's own heads (opaque, never over one another)."""
     w = busy_draft(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}")
     guard = Sticky(page, 'coordinator')
     try:
-        open_rota(page, w['id'])
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
         for view in ('Week', 'Month', 'People'):
             pick_view(page, view)
@@ -1157,3 +1157,91 @@ def test_schedule_heads_stay_opaque_and_apart_with_a_docked_panel_open(browser, 
     finally:
         context.close()
     guard.done()
+
+
+def test_phone_week_grid_day_header_stays_below_toolbar_on_scroll(browser, live_server, h):
+    """At 390 px and 1100 px, the planner's Week grid stays in one vertical scroll box under the toolbar: attempting to
+    scroll the page or scrolling the grid keeps the sticky day header visible below the toolbar, while horizontal
+    scrolling still pans the day columns on a phone."""
+    w = busy_draft(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844}, route=f"planner/{w['id']}")
+    try:
+        expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+        pick_calendar_layout(page, 'Grid')
+        for width, height in ((390, 844), (1100, 600)):
+            page.set_viewport_size({'width': width, 'height': height})
+            expect(page.locator('.planner-main .wk-scroller')).to_be_visible()
+            expect(page.locator('.planner-main .wk-grid .wk-head > .wk-day').first).to_be_visible()
+            page.wait_for_function("""() => {
+              const s = document.querySelector('.planner-main .wk-scroller');
+              const g = document.querySelector('.planner-main .wk-grid');
+              return !!s && !!g
+                && parseFloat(g.style.getPropertyValue('--wk-head-h') || '0') > 0
+                && s.scrollHeight - s.clientHeight > 24;
+            }""")
+            settle(page)
+            probe = page.evaluate("""() => {
+              const doc = document.scrollingElement;
+              const bar = document.querySelector('.planner-toolbar');
+              const footer = document.querySelector('.app-footer');
+              const scroller = document.querySelector('.planner-main .wk-scroller');
+              const corner = scroller.querySelector('.wk-head > .wk-corner');
+              const days = [...scroller.querySelectorAll('.wk-head > .wk-day')];
+              const visibleDay = () => {
+                const sr = scroller.getBoundingClientRect(), cr = corner.getBoundingClientRect();
+                const left = Math.max(sr.left, cr.right) + 4, right = Math.min(sr.right, innerWidth) - 4;
+                return days.find(d => {
+                  const r = d.getBoundingClientRect();
+                  return Math.min(r.right, right) - Math.max(r.left, left) > 8;
+                }) || days[0];
+              };
+              const checkVisible = label => {
+                const br = bar.getBoundingClientRect(), fr = footer.getBoundingClientRect(), sr = scroller.getBoundingClientRect();
+                const day = visibleDay(), dr = day.getBoundingClientRect();
+                const x = (Math.max(dr.left, sr.left, corner.getBoundingClientRect().right) + Math.min(dr.right, sr.right, innerWidth)) / 2;
+                const y = (dr.top + dr.bottom) / 2;
+                const hit = document.elementFromPoint(x, y);
+                return {
+                  label,
+                  docTop: doc.scrollTop,
+                  docRange: doc.scrollHeight - doc.clientHeight,
+                  scrollerTop: scroller.scrollTop,
+                  barBottom: br.bottom,
+                  dayTop: dr.top,
+                  dayBottom: dr.bottom,
+                  footerTop: fr.top,
+                  scrollerRectTop: sr.top,
+                  hitDay: !!hit && (hit === day || day.contains(hit)),
+                  hitTag: hit ? hit.tagName.toLowerCase() + '.' + [...hit.classList].join('.') : null,
+                };
+              };
+              doc.scrollTop = 240;
+              const afterPageScroll = checkVisible('page-scroll');
+              doc.scrollTop = 0;
+              const maxY = scroller.scrollHeight - scroller.clientHeight;
+              const samples = [];
+              for (const at of [Math.min(maxY, 200), Math.round(maxY / 2)]) {
+                scroller.scrollTop = at;
+                samples.push(checkVisible('grid-' + at));
+              }
+              scroller.scrollTop = 0;
+              const maxX = scroller.scrollWidth - scroller.clientWidth;
+              scroller.scrollLeft = Math.min(maxX, 120);
+              const movedX = scroller.scrollLeft;
+              const cornerAfterX = corner.getBoundingClientRect().left - scroller.getBoundingClientRect().left;
+              scroller.scrollLeft = 0;
+              return {afterPageScroll, samples, maxY, maxX, movedX, cornerAfterX};
+            }""")
+            assert probe['maxY'] > 24, (width, probe)
+            for sample in (probe['afterPageScroll'], *probe['samples']):
+                assert sample['dayTop'] >= sample['barBottom'] - 1, (width, sample)
+                assert sample['dayTop'] >= sample['scrollerRectTop'] - 1, (width, sample)
+                assert sample['dayBottom'] <= sample['footerTop'] + 1, (width, sample)
+                assert sample['hitDay'], (width, sample)
+            if width == 390:
+                assert probe['maxX'] > 100 and probe['movedX'] > 0, (width, probe)
+                assert abs(probe['cornerAfterX']) <= 2, (width, probe)
+            assert page.evaluate(APART) == [], width
+            assert page.evaluate(GUARD, {'allow': list(ALLOW)}) == [], width
+    finally:
+        context.close()

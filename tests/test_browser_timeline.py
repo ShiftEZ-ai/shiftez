@@ -218,9 +218,15 @@ def test_empty_filtered_and_loading_states(browser, live_server, all_roles):
     context, page = sign_in(browser, live_server, "programme_lead", {"width": 1440, "height": 900})
     try:
         navigate(page, "programmes/board")
-        # No programme yet: one primary, the first setup step; Plan rotations says why it cannot run yet (P-17).
+        # No programme yet: only the empty state and its one next step, without the timeline toolbar.
         expect(page.locator("#main").get_by_text("No programmes yet")).to_be_visible()
         expect(page.locator("#main").get_by_role("button", name="New programme", exact=True)).to_be_visible()
+        expect(page.locator("#main .dt-toolbar")).to_have_count(0)
+        expect(page.get_by_role("button", name="Plan rotations")).to_have_count(0)
+        # Once a programme exists with no members yet, the toolbar renders and Plan rotations says why it cannot run (P-17).
+        h.configure("programmes", {"name": "Fictional empty programme", "starts_on": "2026-01-01"}, role="programme_lead")
+        page.reload()
+        expect(page.locator("#main").get_by_role("button", name="Add programme members", exact=True)).to_be_visible()
         plan = page.get_by_role("button", name="Plan rotations")
         expect(plan).to_have_attribute("aria-disabled", "true")
         plan.focus()

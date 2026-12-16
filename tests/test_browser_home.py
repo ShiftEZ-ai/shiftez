@@ -13,6 +13,7 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
+from .browser_seed import seeded
 from .clock_support import freeze_clock
 from .governance_support import identity, route
 from .test_review_routes import submitted
@@ -60,7 +61,8 @@ def test_approver_home_uses_one_actionable_review_count(browser, live_server, h)
         expect(review.locator('.home-count')).to_have_text('1')
         expect(review).to_contain_text('Ready for your review')
         cell = page.locator(f'.home-month[data-month="{month:%Y-%m}"]')
-        expect(cell.locator('.badge.warn')).to_have_text('Waiting for approval')
+        expect(cell.locator('.badge.info')).to_have_text('Waiting for approval')
+        expect(cell.locator('.badge.info [data-icon="clock"]')).to_have_count(1)
         expect(cell).not_to_contain_text('draft')
         expect(page.locator('#department-nav [data-route=schedule]')).to_have_accessible_description(
             '1 rota waiting for review')
@@ -89,9 +91,11 @@ def test_home_review_stays_current_until_a_publication_enters_its_check_window(b
     try:
         navigate(page, 'home')
         cell = page.locator(f'.home-month[data-month="{checked["starts_on"][:7]}"]')
-        badge = cell.locator('.badge.warn')
+        badge = cell.locator('.badge.info')
         resubmit = page.locator('.home-needs li[data-need=resubmit]')
+        expect(cell).to_contain_text('Rota waiting for review')
         expect(badge).to_have_text('Waiting for approval')
+        expect(badge.locator('[data-icon="clock"]')).to_have_count(1)
         expect(resubmit).to_have_count(0)
 
         h.publish(distant)
@@ -107,6 +111,7 @@ def test_home_review_stays_current_until_a_publication_enters_its_check_window(b
         context.close()
 
 
+@seeded
 def populated(h):
     """A published rota from last month (today: a morning the staff member leads with a colleague, an afternoon on
     overtime, an evening; their next duties tomorrow and in three days), a draft after it with an open place, a leave
@@ -247,7 +252,8 @@ def test_every_role_desktop_and_phone_light_and_dark(browser, live_server, h, ro
             row = needs(page, 'Leave request')
             expect(row.locator('.home-count')).to_have_text('1')
             expect(row).to_contain_text('Staff 01(test)')
-            expect(needs(page, 'Rule change')).to_contain_text('Home proposed rule · proposed by Coordinator · Demo')
+            expect(needs(page, 'Rule change').locator('.home-need-text small')).to_have_text(
+                'Home proposed rule · Everyone · proposed by Coordinator · Demo')
         if role == 'coordinator':
             row = needs(page, 'Home draft rota')
             expect(row).to_contain_text('Must fix before submitting')  # D9: its Fix list's must-fix causes
@@ -563,7 +569,7 @@ def test_my_duties_personal_read_is_scoped_and_detached_lookahead_stops(browser,
     person = h.seed['people'][0]
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Identity, h.seed['identities']['coordinator']).person_id = person
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='requests')
     held = []
     reads = []
 
@@ -577,9 +583,8 @@ def test_my_duties_personal_read_is_scoped_and_detached_lookahead_stops(browser,
             route.continue_()
 
     try:
-        # Leave the landing page and start the app anew there, so no read of the landing Home is still on its way when
+        # Start the app anew away from Home, so no read of Home is still on its way when
         # the route is added; then reload at #home without starting a hash navigation.
-        navigate(page, 'requests')
         restart_app(page)
         page.route('**/api/calendar?**', hold_later)
         page.evaluate("history.replaceState(null, '', '#home')")
@@ -640,7 +645,7 @@ def test_recent_changes_leave_out_sign_ins(browser, live_server, h):
         navigate(page, 'home')
         expect(page.locator('#main h2').first).to_be_visible()  # Home is drawn; with only sign-ins there are no recent changes
         expect(page.locator('#main')).not_to_contain_text('signed in')
-        expect(page.locator('#main .role-chip').filter(has_text='auth')).to_have_count(0)
+        expect(page.locator('#main .audit-kind').filter(has_text='auth')).to_have_count(0)
     finally:
         context.close()
 
@@ -650,10 +655,10 @@ def test_open_on_a_month_with_several_drafts_lands_on_that_month_and_draft(brows
     on whichever month the Schedule showed last."""
     start, end = month_start(local_today(), 2), month_start(local_today(), 3)
     ids = {h.workspace(name, start.isoformat(), end.isoformat())['id'] for name in ('Two drafts A', 'Two drafts B')}
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP,
+                            route=f'schedule/week/{local_today().isoformat()}?edit=none')
     try:
         # The Schedule last showed another month: Open must not land there.
-        navigate(page, f'schedule/week/{local_today().isoformat()}?edit=none')
         navigate(page, 'home')
         month = page.locator(f'#main .home-month[data-month="{start.isoformat()[:7]}"]')
         expect(month).to_contain_text('+1 draft')
@@ -698,7 +703,8 @@ def test_drafts_with_gaps_name_their_open_places(browser, live_server, h):
         expect(main.locator('.home-month')).to_have_count(4)
         widths = main.locator('.home-count').evaluate_all('ns => ns.map(n => Math.round(n.getBoundingClientRect().width))')
         assert len(set(widths)) == 1, widths
-        # A draft edited after its check: the old open places are stale, so the month asks for a check instead.
+        # A draft edited after its check: the old open places are stale, so the month drops them and the coordinator's
+        # footer asks for a check instead (a coordinator's month shows a check's words only while it is current).
         page.unroute_all()
 
         def stale(route):
@@ -710,7 +716,8 @@ def test_drafts_with_gaps_name_their_open_places(browser, live_server, h):
             route.fulfill(json=body)
         page.route('**/api/home/rotas?**', stale)
         page.reload()
-        expect(month).to_contain_text('needs a check')
+        expect(page.locator('.app-footer .page-status')).to_contain_text(f'{start:%B} draft · needs a check')
+        expect(month).to_contain_text('+1 draft')
         expect(month).not_to_contain_text('3 open')
         # A fresh check with no open place but a session missing its lead: that is a session, worded as one.
         page.unroute_all()
@@ -780,9 +787,8 @@ def test_a_lost_connection_is_said_once_and_the_rota_status_stays(browser, live_
     """H-13/N-10/H-14: every card read failing to reach the server shows one line with one Retry (no problem report on a
     lost connection); when only the counts fail, the footer still says the rota status."""
     populated(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='requests')
     try:
-        navigate(page, 'requests')
         for path in ('**/api/home/rotas?**', '**/api/schedule/sessions?**', '**/api/calendar?**', '**/api/content?**'):
             page.route(path, lambda route: route.abort())
         # Reloads on #home: Home opened again within the tab answers from its kept replies (api.ts keptReads,
@@ -811,11 +817,10 @@ def test_a_server_fault_on_several_cards_is_said_once(browser, live_server, h):
     """Several cards failing with a server fault: one line with one Retry and one Report this problem; the cards' own
     notes are quiet (no alert per card)."""
     populated(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='requests')
     try:
-        # Start the app anew away from Home: the landing Home's replies are kept for a few seconds and would answer
+        # Start the app anew away from Home: kept replies would otherwise answer
         # the cards below without passing through the routes.
-        navigate(page, 'requests')
         restart_app(page)
         for path in ('**/api/home/rotas?**', '**/api/schedule/sessions?**', '**/api/calendar?**', '**/api/content?**'):
             page.route(path, lambda route: route.fulfill(status=500, json={'detail': 'Simulated failure'}))
@@ -860,9 +865,8 @@ def test_staff_home_fills_coming_up_across_calendar_windows(browser, live_server
         offset = (date.fromisoformat(query['start'][0]) - day).days
         route.fulfill(json={'events': windows[offset], 'pair_names': {}, **revisions})
 
-    context, page = sign_in(browser, live_server, 'staff', viewport=PHONE)
+    context, page = sign_in(browser, live_server, 'staff', viewport=PHONE, route='requests')
     try:
-        navigate(page, 'requests')
         page.route('**/api/calendar?**', lookahead)
         page.evaluate("history.replaceState(null, '', '#home')")
         restart_app(page)
@@ -896,9 +900,8 @@ def test_a_later_failed_month_does_not_hide_the_next_duty(browser, live_server, 
                    'start': f'{starts}T08:00:00+02:00', 'end': f'{starts}T12:00:00+02:00',
                    'services': [{'name': 'Look-ahead clinic'}]}] if offset == 14 else []
         route.fulfill(json={'events': events, 'pair_names': {}, **revisions})
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='requests')
     try:
-        navigate(page, 'requests')
         page.route('**/api/calendar?**', lookahead)
         page.evaluate("history.replaceState(null, '', '#home')")
         restart_app(page)
@@ -909,16 +912,22 @@ def test_a_later_failed_month_does_not_hide_the_next_duty(browser, live_server, 
         context.close()
 
 
-@pytest.mark.parametrize('blocking_rotas', [1, 2], ids=['wider', 'same-size'])
-def test_a_blocking_draft_and_a_wider_gap_count_stay_two_rows(browser, live_server, h, blocking_rotas):
-    """Blocking issues and an open places count whose drafts may differ (A, and A+B; or A+B and A+C: the same count of
-    drafts is not the same drafts) are two rows, each naming its drafts with its own count."""
+@seeded
+def _two_open_drafts(h):
     typ = h.configure('assignment_types', {'name': 'Three open places', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 3}]}})['record']['id']
     drafts = [h.shift(h.workspace(name), typ=typ, people=[])['workspace'] for name in ('Draft A', 'Draft B')]
     summaries = [h.get('coordinator', f"/api/workspaces/{draft['id']}/summary") for draft in drafts]
     places_open = sum(summary['places_open'] for summary in summaries)
     assert places_open > sum(summary['sessions_with_gaps'] for summary in summaries)
+    return drafts, places_open
+
+
+@pytest.mark.parametrize('blocking_rotas', [1, 2], ids=['wider', 'same-size'])
+def test_a_blocking_draft_and_a_wider_gap_count_stay_two_rows(browser, live_server, h, blocking_rotas):
+    """Blocking issues and an open places count whose drafts may differ (A, and A+B; or A+B and A+C: the same count of
+    drafts is not the same drafts) are two rows, each naming its drafts with its own count."""
+    drafts, places_open = _two_open_drafts(h)
 
     def attention(route):
         body = route_fetch(route).json()
@@ -926,9 +935,8 @@ def test_a_blocking_draft_and_a_wider_gap_count_stay_two_rows(browser, live_serv
             {'key': 'blocking', 'count': 1, 'rota_id': drafts[0]['id'], 'rota_name': drafts[0]['name'], 'rotas': blocking_rotas},
             {'key': 'open_places', 'count': places_open, 'rota_id': drafts[0]['id'], 'rota_name': drafts[0]['name'], 'rotas': 2}]
         route.fulfill(json=body)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='requests')
     try:
-        navigate(page, 'requests')
         page.route('**/api/home', attention)
         page.evaluate("history.replaceState(null, '', '#home')")
         restart_app(page)
@@ -949,9 +957,8 @@ def test_cards_retried_one_by_one_clear_the_lost_connection_line(browser, live_s
     """N-10: once every card that failed offline loaded again through its own Retry (Needs you included), the page-wide
     "Can't reach the server" line goes."""
     populated(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='requests')
     try:
-        navigate(page, 'requests')
         for path in ('**/api/home', '**/api/workspaces?**', '**/api/schedule/sessions?**', '**/api/calendar?**', '**/api/content?**'):
             page.route(path, lambda route: route.abort())
         # Reloads on #home: Home opened again within the tab answers from its kept replies (api.ts keptReads,
@@ -1001,9 +1008,8 @@ def test_needs_you_rule_change_deep_links(browser, live_server, h, key, target):
         context.close()
 
 
-@pytest.mark.parametrize('scheme', ['light', 'dark'])
-def test_today_says_people_on_duty_never_a_ratio(browser, live_server, h, scheme):
-    """D14 (B6): each cell is the people on duty, with or without a configured minimum; no "2/2" ratio or bar."""
+@seeded
+def _configured_and_unset_minima(h):
     day = local_today().isoformat()
     w = h.workspace('Configured and unset staffing minima', day, (local_today() + timedelta(days=1)).isoformat())
     for minimum, hour in ((2, 8), (0, 13)):
@@ -1012,9 +1018,14 @@ def test_today_says_people_on_duty_never_a_ratio(browser, live_server, h, scheme
         w = h.shift(w, start=f'{day}T{hour:02}:00:00+02:00', end=f'{day}T{hour+4:02}:00:00+02:00', typ=typ,
                     people=h.seed['people'][:2] if minimum else h.seed['people'][:1])['workspace']
     h.publish(w)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+
+
+@pytest.mark.parametrize('scheme', ['light', 'dark'])
+def test_today_says_people_on_duty_never_a_ratio(browser, live_server, h, scheme):
+    """D14 (B6): each cell is the people on duty, with or without a configured minimum; no "2/2" ratio or bar."""
+    _configured_and_unset_minima(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, color_scheme=scheme)
     try:
-        page.emulate_media(color_scheme=scheme)
         navigate(page, 'home')
         today = page.locator('.home-today')
         expect(today.locator('.home-filled[title="2 on duty"] [aria-hidden=true]')).to_have_text('2')
@@ -1180,9 +1191,8 @@ def test_a_rota_months_ahead_is_offered_for_review_on_home(browser, live_server,
         context.close()
 
 
-@pytest.mark.parametrize('viewport', [DESKTOP, PHONE], ids=['desktop', 'phone'])
-def test_my_requests_waiting_count_aligns_with_card_heading_and_all_link(browser, live_server, h, viewport):
-    """S-15: the 'N waiting' count on My requests aligns vertically with the heading and All link on desktop and phone."""
+@seeded
+def _two_waiting_requests(h):
     person = h.seed['people'][0]
     day = local_today() + timedelta(days=5)
     for offset in (0, 2):
@@ -1191,6 +1201,12 @@ def test_my_requests_waiting_count_aligns_with_card_heading_and_all_link(browser
             'person_id': person, 'start': f'{d}T09:00:00+02:00', 'end': f'{d}T12:00:00+02:00',
             'private_reason': f'Synthetic leave request {offset}',
         })
+
+
+@pytest.mark.parametrize('viewport', [DESKTOP, PHONE], ids=['desktop', 'phone'])
+def test_my_requests_waiting_count_aligns_with_card_heading_and_all_link(browser, live_server, h, viewport):
+    """S-15: the 'N waiting' count on My requests aligns vertically with the heading and All link on desktop and phone."""
+    _two_waiting_requests(h)
     context, page = sign_in(browser, live_server, 'staff', viewport)
     try:
         navigate(page, 'home')
@@ -1318,10 +1334,8 @@ def test_home_rota_strip_aligns_columns_and_wraps_without_leading_dot(browser, l
         context.close()
 
 
-@pytest.mark.parametrize('theme', ['light', 'dark'])
-def test_phone_home_opens_rota_to_resubmit_and_overlapping_rota(browser, live_server, h, theme):
-    """Phone Home exposes Open for both Rota to resubmit and Overlapping rota (never under 'more items need a
-    desktop'), and tapping Open displays each target rota cleanly at 390 px without hitting the desktop gate."""
+@seeded
+def _resubmit_and_overlap_rotas(h):
     today = local_today()
     start_resubmit = month_start(today, 1)
     at = lambda d, hour: f'{d.isoformat()}T{hour:02}:00:00+02:00'
@@ -1340,6 +1354,14 @@ def test_phone_home_opens_rota_to_resubmit_and_overlapping_rota(browser, live_se
     overlap_rota = h.workspace('Overlapping draft rota', start_overlap.isoformat(), (start_overlap + timedelta(days=7)).isoformat())
     overlap_rota = h.shift(overlap_rota, start=at(start_overlap, 8), end=at(start_overlap, 12))['workspace']
     h.lifecycle(overlap_rota, 'validate')
+    return resubmit_rota, overlap_rota
+
+
+@pytest.mark.parametrize('theme', ['light', 'dark'])
+def test_phone_home_opens_rota_to_resubmit_and_overlapping_rota(browser, live_server, h, theme):
+    """Phone Home exposes Open for both Rota to resubmit and Overlapping rota (never under 'more items need a
+    desktop'), and tapping Open displays each target rota cleanly at 390 px without hitting the desktop gate."""
+    resubmit_rota, overlap_rota = _resubmit_and_overlap_rotas(h)
 
     attention = {item['key']: item for item in h.get('coordinator', '/api/home')['attention']}
     assert attention['resubmit']['rota_id'] == resubmit_rota['id']
@@ -1348,6 +1370,17 @@ def test_phone_home_opens_rota_to_resubmit_and_overlapping_rota(browser, live_se
     context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE, phone_notice=True)
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
+
+    def tap_box(btn):
+        # Retried and re-resolved: a background redraw (notices, live refresh) may replace the row or bar between the
+        # visibility check and the read, so bounding_box() can see a detached button once.
+        for _ in range(50):
+            expect(btn).to_be_visible()
+            box = btn.bounding_box()
+            if box is not None:
+                return box
+        raise AssertionError(f'{btn} never settled attached')
+
     try:
         page.evaluate("t => localStorage.setItem('rota.prefs', JSON.stringify({forms:'all', theme:t}))", theme)
         page.reload()
@@ -1369,7 +1402,7 @@ def test_phone_home_opens_rota_to_resubmit_and_overlapping_rota(browser, live_se
         resubmit_open = resubmit_row.get_by_role('button', name='Open', exact=True)
         overlap_open = overlap_row.get_by_role('button', name='Open', exact=True)
         for btn in (resubmit_open, overlap_open):
-            box = btn.bounding_box()
+            box = tap_box(btn)
             assert box['width'] >= 44 and box['height'] >= 44, box
         no_horizontal_scroll(page)
 
@@ -1382,8 +1415,7 @@ def test_phone_home_opens_rota_to_resubmit_and_overlapping_rota(browser, live_se
         expect(bar).to_contain_text('Outdated approved rota')
         expect(bar).to_contain_text('Needs resubmitting')
         reopen_btn = bar.get_by_role('button', name='Reopen as draft', exact=True)
-        expect(reopen_btn).to_be_visible()
-        reopen_box = reopen_btn.bounding_box()
+        reopen_box = tap_box(reopen_btn)
         assert reopen_box['width'] >= 44 and reopen_box['height'] >= 44, reopen_box
         no_horizontal_scroll(page)
         page.reload()
@@ -1420,11 +1452,8 @@ def test_phone_home_opens_rota_to_resubmit_and_overlapping_rota(browser, live_se
         context.close()
 
 
-@pytest.mark.parametrize('theme', ['light', 'dark'])
-def test_phone_home_short_staffing_rows_open_published_duties(browser, live_server, h, theme):
-    """Coordinator Home Today short rows on a 390 px phone open a single short duty directly in its published
-    session sheet (for both headcount and missing lead gaps), and open a grouped short row on that day, time and
-    service with every short duty in the group marked."""
+@seeded
+def _phone_short_staffing_rota(h):
     a, b, c = h.seed['people']
     today = local_today()
     day_iso = today.isoformat()
@@ -1459,6 +1488,15 @@ def test_phone_home_short_staffing_rows_open_published_duties(browser, live_serv
     s_lead = next(s['id'] for s in shifts if s['assignment_type_id'] == typ_lead)
 
     h.publish(w)
+    return group_clinic, single_clinic, s_group_1, s_later, s_group_2, s_single, s_lead
+
+
+@pytest.mark.parametrize('theme', ['light', 'dark'])
+def test_phone_home_short_staffing_rows_open_published_duties(browser, live_server, h, theme):
+    """Coordinator Home Today short rows on a 390 px phone open a single short duty directly in its published
+    session sheet (for both headcount and missing lead gaps), and open a grouped short row on that day, time and
+    service with every short duty in the group marked."""
+    group_clinic, single_clinic, s_group_1, s_later, s_group_2, s_single, s_lead = _phone_short_staffing_rota(h)
 
     extra_coverage = [
         {'shift_id': s_group_1, 'status': 'gap', 'required': 2, 'scheduled': 1, 'available_eligible': 1, 'places_needed': 2, 'places_filled': 1, 'places_open': 1},
@@ -1600,17 +1638,8 @@ def test_phone_home_short_staffing_rows_open_published_duties(browser, live_serv
         context.close()
 
 
-@pytest.mark.parametrize('viewport,scheme', [
-    (DESKTOP, 'light'),
-    (DESKTOP, 'dark'),
-    (PHONE, 'light'),
-    (PHONE, 'dark'),
-], ids=['desktop-light', 'desktop-dark', 'phone-light', 'phone-dark'])
-def test_cold_submitted_rota_outside_home_months_shows_on_desktop_rota_card_and_opens_review(
-    browser, live_server, h, viewport, scheme
-):
-    """Issue 2411: a cold submitted rota five months ahead never reads Needs resubmitting; desktop Home's Rota card
-    lists submitted rotas outside its four months (excluding drafts/approved/published) with one status badge and Open."""
+@seeded
+def _cold_outside_submitted_rota(h):
     start = month_start(local_today(), 5)
     at = lambda day, hour: f'{day.isoformat()}T{hour:02}:00:00+02:00'
 
@@ -1628,6 +1657,21 @@ def test_cold_submitted_rota_outside_home_months_shows_on_desktop_rota_card_and_
     # Cold read after an unrelated input revision bump, before the background worker runs.
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    return start, far_submitted
+
+
+@pytest.mark.parametrize('viewport,scheme', [
+    (DESKTOP, 'light'),
+    (DESKTOP, 'dark'),
+    (PHONE, 'light'),
+    (PHONE, 'dark'),
+], ids=['desktop-light', 'desktop-dark', 'phone-light', 'phone-dark'])
+def test_cold_submitted_rota_outside_home_months_shows_on_desktop_rota_card_and_opens_review(
+    browser, live_server, h, viewport, scheme
+):
+    """Issue 2411: a cold submitted rota five months ahead never reads Needs resubmitting; desktop Home's Rota card
+    lists submitted rotas outside its four months (excluding drafts/approved/published) with one status badge and Open."""
+    start, far_submitted = _cold_outside_submitted_rota(h)
 
     context, page = sign_in(browser, live_server, 'approver', viewport=viewport, color_scheme=scheme, phone_notice=(viewport == PHONE))
     try:
@@ -1650,7 +1694,8 @@ def test_cold_submitted_rota_outside_home_months_shows_on_desktop_rota_card_and_
             expect(card.get_by_role('button', name='Open Far approved rota')).to_have_count(0)
             expect(outside).to_contain_text(start.strftime('%B %Y'))
             expect(outside.locator('.badge')).to_have_count(1)
-            expect(outside.locator('.badge.warn')).to_have_text('Waiting for approval')
+            expect(outside.locator('.badge.info')).to_have_text('Waiting for approval')
+            expect(outside.locator('.badge.info [data-icon="clock"]')).to_have_count(1)
             expect(outside.locator('.spinner')).to_have_count(0)
             expect(outside).not_to_contain_text('Needs resubmitting')
             outside.get_by_role('button', name='Open Far review rota', exact=True).click()
@@ -1678,3 +1723,32 @@ def test_cold_submitted_rota_outside_home_months_shows_on_desktop_rota_card_and_
             expect(needs(page, 'Rota to review')).to_have_count(0)
     finally:
         context.close()
+
+
+def test_open_give_away_on_home_reads_as_on_requests(browser, live_server, h):
+    """Issue 3245: a colleague's open give-away on Home's My requests is named as Requests names it, never '<name> and null'."""
+    from .test_open_swaps import audience_ready
+    colleague_id = h.seed['people'][1]
+    identity(h, 'staff_two', ['staff'], colleague_id)
+    start = local_today() + timedelta(days=5)
+    w = h.workspace('Home open offer rota', start.isoformat(), (start + timedelta(days=7)).isoformat())
+    w = h.shift(w, f'{start.isoformat()}T08:00:00+02:00', f'{start.isoformat()}T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
+    next_day = (start + timedelta(days=1)).isoformat()
+    w = h.shift(w, f'{next_day}T08:00:00+02:00', f'{next_day}T12:00:00+02:00', people=[colleague_id])['workspace']
+    pub = h.publish(w)['publication_id']
+    duty = h.get('staff', '/api/swaps/options')['assignments'][0]
+    h.command('staff', 'swap.offer', {'kind': 'give', 'publication_id': pub, 'assignment_id': duty['assignment_id'],
+                                      'expires_at': (clock_now() + timedelta(days=1)).isoformat(), 'reason': 'Home open offer check'})
+    audience_ready(h)
+
+    for role in ('staff_two', 'staff'):
+        context, page = sign_in(browser, live_server, role, DESKTOP)
+        try:
+            navigate(page, 'home')
+            mine = page.get_by_role('region', name='My requests')
+            item = mine.locator('.home-request-list li').first
+            expect(item).to_contain_text('Open give-away')
+            expect(item.locator('.badge')).to_have_text('Waiting for a colleague')
+            expect(mine).not_to_contain_text('null')
+        finally:
+            context.close()

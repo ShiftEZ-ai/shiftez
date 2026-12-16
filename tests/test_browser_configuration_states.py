@@ -134,6 +134,7 @@ def test_department_scale_preview_groups_repeated_findings(browser, live_server)
         navigate(page, 'configuration/locations')
         page.locator('.config-pane .dt-body tbody tr').first.get_by_role('button', name='Edit', exact=True).click()
         dialog = page.get_by_role('dialog', name=re.compile('^Edit'))
+        dialog.get_by_role('button', name='Preview impact', exact=True).click()
         changes = dialog.locator('.configuration-impact-comparison > div').filter(has=page.locator('h4', has_text='finding changes')).locator('table')
         expect(changes).to_have_count(4)
         expect(changes.first.locator('tbody tr')).to_have_count(1)  # 500 of one cause: one row with its count

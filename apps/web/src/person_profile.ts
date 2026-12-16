@@ -1,14 +1,14 @@
 /** The person hub's tabs (People › a person). Each tab reads its own permitted source; mutation forms, request
  *  decisions and rule sources stay with their canonical owners. Sections with nothing to say are left out. */
-import {isolate,el,button,field,select,note,empty,badge,armed,notify,roleLabel,grants,weekdayNames,dateUnits,formatDate,formatTime,toLocal,labelOf,tabs,type Child,type IconName,emptyLine,CAPABILITY,PAGE_WHY} from './dom.js';
+import {isolate,el,button,field,select,note,empty,badge,statusBadge,armed,notify,roleLabel,grants,weekdayNames,dateUnits,formatDate,formatTime,toLocal,labelOf,tabs,type Child,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
 import {readFailed,holdsLists,alive} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {get,command,newest,sessionChanged,sessionKey,ApiError} from './api.js';
 import {MEASURES} from './fairness.js';
 import type {CalendarResponse,PersonRotations,PersonAccounts,PersonAuthActivity,PersonAvailability,PersonFairness,PersonFairnessBucket,PersonScore,PersonScoreRota,PersonSession,PersonSessions,PersonWorkload} from './generated.js';
-import {skeleton,observeSize} from './loading.js';
-import {dateRange,dateValue} from './date_picker.js';
+import {skeleton} from './loading.js';
+import {dateRange,dateValue,lastIncludedDate} from './date_picker.js';
 import {addDays} from './planner_logic.js';
-import {dataTable} from './table_view.js';
+import {dataTable,renderPager} from './table_view.js';
 import {catalogueForm,type Context} from './forms.js';
 import {personRequests} from './requests.js';
 import {wishesPanel} from './wishes.js';
@@ -17,6 +17,7 @@ import {personFacts} from './person_facts.js';
 import {whereWhen} from './rule_view.js';
 import {prorated} from './findings.js';
 import {personTimelineTab} from './person_timeline.js';
+import {sessionPlace} from './schedule_item.js';
 import type {Row,Catalogues} from './types.js';
 
 export type PersonPanel=[string,string,()=>Node];
@@ -28,7 +29,7 @@ export type ProfileParts={
   /** The audit feed rows, shared with System › Audit. */feed:(events:Row[])=>Node};
 const permits=(ctx:Context,...keys:string[])=>ctx.permits(...keys);
 const self=(ctx:Context,p:Row)=>ctx.permits(CAPABILITY.STAFF)&&!!ctx.me.person_id&&ctx.me.person_id===p.id;
-const dates=(r:Partial<Row>)=>dateUnits([r.starts_on?formatDate(r.starts_on):'From creation',r.ends_on?'– '+formatDate(addDays(r.ends_on,-1)):'– no end']);
+const dates=(r:Partial<Row>)=>dateUnits([r.starts_on?formatDate(r.starts_on):'From creation',r.ends_on?'– '+formatDate(lastIncludedDate(r.ends_on)):'– no end']);
 
 /** One titled block of the hub: heading, an optional action on the right, then its content. */
 export const profileSection=(title:string,action:Child,...content:Child[])=>
@@ -112,18 +113,13 @@ const SECTION_ICON:Record<string,IconName>={schedule:'calendar',workload:'scale'
 export const personSections=(ctx:Context,p:Row,rules:boolean):[key:string,name:string,icon:IconName][]=>
   personProfilePanels(ctx,p,{contact:()=>el('div'),records:()=>[],rules:rules?()=>el('div'):undefined,feed:()=>el('div')})
     .filter(([key])=>key!=='overview').map(([key,label])=>[key,FULL[key]||label,SECTION_ICON[key]||'menu']);
-/** The hub's tab row: short labels fit one row at the panel's width; where it still scrolls (a phone), the edges fade
- *  on the side with more, and the open tab is brought into view. */
+/** The hub's tab row: short labels fit one row at the panel's width; where it still scrolls (a phone), the shared
+ *  tab strip fades the side with more and keeps the open tab in view. */
 export function personTabs(label:string,list:PersonPanel[],shown:string,select:(key:string)=>void):HTMLElement{
-  let row:HTMLElement|null=null;
-  const reveal=(key:string)=>requestAnimationFrame(()=>{const t=row?.querySelector<HTMLElement>(`[id$="-${key}-tab"]`);if(!row||!t)return;
-    const l=t.offsetLeft-row.offsetLeft,r=l+t.offsetWidth;if(l<row.scrollLeft)row.scrollLeft=l;else if(r>row.scrollLeft+row.clientWidth)row.scrollLeft=r-row.clientWidth;});
-  const box=tabs(label,list,shown,k=>{select(k);reveal(k);});
-  row=box.querySelector<HTMLElement>('[role=tablist]')!;
+  const box=tabs(label,list,shown,select);
+  const row=box.querySelector<HTMLElement>('[role=tablist]')!;
   for(const [key,name] of Object.entries(FULL)){const t=row.querySelector<HTMLElement>(`[id$="-${key}-tab"]`);if(t){t.setAttribute('aria-label',name);t.dataset.tip=name;}}
-  const fade=()=>{row!.classList.toggle('fade-start',row!.scrollLeft>1);row!.classList.toggle('fade-end',row!.scrollLeft+row!.clientWidth<row!.scrollWidth-1);};
-  row.addEventListener('scroll',fade,{passive:true});observeSize(row,fade);
-  reveal(shown);return box;
+  return box;
 }
 
 const num=(n:number|null|undefined,d=1)=>n==null?'—':String(Math.round(n*10**d)/10**d);
@@ -133,7 +129,7 @@ const zoneOf=(ctx:Context)=>ctx.me.organisation.timezone;
 const dayOf=(ctx:Context,iso:string)=>toLocal(iso,zoneOf(ctx)).slice(0,10);
 /** "Today 07:52", "Yesterday 18:10", or the date and time. */
 function moment(ctx:Context,iso:string){
-  const zone=zoneOf(ctx),today=dayOf(ctx,new Date().toISOString()),day=dayOf(ctx,iso);
+  const zone=zoneOf(ctx),today=departmentToday(),day=dayOf(ctx,iso);
   return `${day===today?'Today':day===addDays(today,-1)?'Yesterday':formatDate(iso,zone)} ${formatTime(iso,zone)}`;
 }
 /** "5 min", "2 h", "3 days". */
@@ -160,7 +156,7 @@ const aimOf=(g:{name:string;aim:string;metric:string})=>{const aim=g.aim==='targ
   return g.name.toLowerCase().includes(aim.toLowerCase())?measure(g.metric):`${aim} · ${measure(g.metric)}`;};
 const measure=(m:string)=>MEASURES.find(c=>c.value===m)?.label||(m==='pair_exposure'?'Sessions together':m.replaceAll('_',' '));
 /** The days a period covers, from its start to the day before its (exclusive) end; dates or instants. */
-const span=(ctx:Context,a:string,b:string)=>{const day=(x:string)=>x.length>10?dayOf(ctx,x):x;return `${formatDate(day(a))} – ${formatDate(addDays(day(b),-1))}`;};
+const span=(ctx:Context,a:string,b:string)=>{const day=(x:string)=>x.length>10?dayOf(ctx,x):x;return `${formatDate(day(a))} – ${formatDate(lastIncludedDate(day(b)))}`;};
 
 /** "2 duties", "1 duty", "3 h": a goal's unit, singular for one. */
 const amount=(n:number,unit:string)=>`${num(n)} ${n===1?unit.replace(/ies$/,'y').replace(/s$/,''):unit}`;
@@ -187,7 +183,7 @@ function personWorkload(ctx:Context,p:Row):HTMLElement{
     const rotas=[s.draft,s.published].filter((r):r is PersonScoreRota=>!!r);
     // Opens on the period that covers today: the published rota covering today, else this calendar month (never an
     // empty future draft); planners can still choose their draft.
-    const today=dayOf(ctx,new Date().toISOString()),current=rotas.find(r=>r.publication_id&&r.starts_on<=today&&today<r.ends_on);
+    const today=departmentToday(),current=rotas.find(r=>r.publication_id&&r.starts_on<=today&&today<r.ends_on);
     const pick=select('Period',[...rotas.map(r=>({value:r.workspace_id,label:r.publication_id||/\bdraft\b/i.test(r.name)?r.name:`${r.name} (draft)`,group:'Rotas'})),
       ...PERIODS.map(([value,label])=>({value,label,group:'Calendar'}))],current?.workspace_id||'this_month');
     const dates=el('small',{class:'muted'}),out=el('div',{class:'ph'});
@@ -292,18 +288,18 @@ function opportunityPlaces(ctx:Context,p:Row,rota:PersonScoreRota):Node[]{
 /** Leave and weekly unavailability, past six months to six months ahead; the department's leave-reason setting decides
  *  what each says (the server words it). Requests and swaps follow from the Requests list. */
 function personLeave(ctx:Context,p:Row):HTMLElement{
-  const today=dayOf(ctx,new Date().toISOString()),start=addDays(today,-183),end=addDays(today,183);
+  const today=departmentToday(),start=addDays(today,-183),end=addDays(today,183);
   return loadingSection('Leave',async t=>{
     const a=await absent(get<PersonAvailability>(personPath(p,'availability',{start,end})),{availability:[],patterns:[],availability_partial:false} as unknown as PersonAvailability),zone=zoneOf(ctx);
     const when=(r:Row)=>{const s=dayOf(ctx,r.start),e=dayOf(ctx,r.end),whole=formatTime(r.start,zone)==='00:00'&&formatTime(r.end,zone)==='00:00';
-      return dateUnits(whole?[formatDate(r.start,zone),s===addDays(e,-1)?'':'– '+formatDate(addDays(e,-1))]:[`${formatDate(r.start,zone)} ${formatTime(r.start,zone)}`,`– ${s===e?'':formatDate(r.end,zone)+' '}${formatTime(r.end,zone)}`]);};
+      return dateUnits(whole?[formatDate(r.start,zone),s===lastIncludedDate(e)?'':'– '+formatDate(lastIncludedDate(e))]:[`${formatDate(r.start,zone)} ${formatTime(r.start,zone)}`,`– ${s===e?'':formatDate(r.end,zone)+' '}${formatTime(r.end,zone)}`]);};
     const leave=(a.availability as Row[]).filter(r=>!r.retracted);
     const weekly=(a.patterns as Row[]).filter(r=>['active','proposed'].includes(String(r.status)));
     t.append(profileSection('Leave and time away',el('small',{class:'muted'},`${formatDate(start)} – ${formatDate(end)}`),leave.length?el('ul',{class:'ph-rows'},...leave.map(r=>profileRow(String(r.label),r.note||'',when(r),
         r.end<=new Date().toISOString()?badge('Past'):''))):emptyLine('None in these dates.'),
       a.availability_partial?note('Showing the first 2,000 records.','warning'):''),
       weekly.length?profileSection('Weekly unavailability','',el('ul',{class:'ph-rows'},...weekly.map(r=>profileRow(String(r.label),
-        `${weekdayNames(r.weekdays,true)} · ${r.start_time}–${r.end_time}`,dates(r),r.status==='proposed'?badge('Awaiting decision','info'):'')))):'');
+        `${weekdayNames(r.weekdays,true)} · ${r.start_time}–${r.end_time}`,dates(r),r.status==='proposed'?statusBadge('proposed','Awaiting decision'):'')))):'');
   });
 }
 
@@ -346,7 +342,7 @@ type CalendarEntry=CalendarResponse['events'][number];
 /** Published duties and time away (/api/calendar, which applies the leave-reason setting), rotations, attachments and
  *  academic dates in one chosen period of up to 31 days. */
 function personWork(ctx:Context,p:Row,calendar:boolean):HTMLElement{
-  const zone=ctx.me.organisation.timezone,today=toLocal(new Date().toISOString(),zone).slice(0,10),start=today.slice(0,7)+'-01';
+  const zone=ctx.me.organisation.timezone,today=departmentToday(),start=today.slice(0,7)+'-01';
   const first=field('From','date',start,{required:true}),last=field('Through','date',addDays(addDays(start,32).slice(0,7)+'-01',-1),{required:true});
   const range=dateRange('Dates',first,last,{maxDays:31});range.dataset.lookup='';
   const out=el('div',{class:'ph'}),box=el('div',{class:'ph'},range,out);
@@ -369,7 +365,7 @@ function personWork(ctx:Context,p:Row,calendar:boolean):HTMLElement{
       if(data){
         // Rotations are listed once, from their own records below (with cohort, mentor and availability).
         const events=data.events.filter(r=>r.person_id===p.id&&r.kind!=='rotation');
-        const where=(r:CalendarEntry)=>r.kind==='duty'?[...(r.services||[]).map(s=>s.name),r.location_name].filter(Boolean).join(' · '):'';
+        const where=(r:CalendarEntry)=>r.kind==='duty'?sessionPlace((r.services||[]).map(s=>s.name),r.location_name):'';
         const pairs=(r:CalendarEntry)=>r.kind==='duty'?[...(r.supervisor_person_id?[[r.supervisor_person_id,'with']]:[]),...(r.trainee_ids||[]).map(id=>[id,'supervising'])]:[];
         const reason=(r:CalendarEntry)=>r.kind==='availability'?r.note:null;
         if(events.length)sections.push(el('section',{class:'ph-section'},el('h3',{},'Duties and time away'),dataTable<CalendarEntry>({id:'person-work',noun:['record','records'],rows:events,rowId:r=>r.kind+':'+r.id,toolbar:false,
@@ -434,8 +430,10 @@ function personHistory(ctx:Context,p:Row,feed:(events:Row[])=>Node,signIns:boole
       list.replaceChildren(data.events.length?feed(data.events):empty(offset||fromDay||throughDay?'Nothing matches':'No changes yet',
         offset||fromDay||throughDay?'Try other dates.':'Changes to this person and their records show here.',null,'history'));
       // The pager shows only when there is more than one page.
-      pager.replaceChildren(...(offset||data.has_more?[button('Newer',()=>{offset=Math.max(0,offset-50);return load('Newer');},'secondary small',{disabled:!offset,why:PAGE_WHY.first}),
-        el('span',{class:'muted'},`${offset+1}–${offset+data.events.length}`),button('Older',()=>{offset+=50;return load('Older');},'secondary small',{disabled:!data.has_more,why:PAGE_WHY.last})]:[]));
+      renderPager(pager,{show:offset>0||data.has_more,style:'button',prevLabel:'Newer',nextLabel:'Older',
+        status:`${offset+1}–${offset+data.events.length}`,hasPrevious:offset>0,hasNext:!!data.has_more,
+        onPrevious:()=>{offset=Math.max(0,offset-50);return load('Newer');},
+        onNext:()=>{offset+=50;return load('Older');}});
       if(from&&(!document.activeElement||document.activeElement===document.body)){
         const next=[...pager.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];(next.find(b=>b.textContent===from)||next[0])?.focus({preventScroll:true});}
     }catch(e){if(!sessionChanged(e)){list.replaceChildren(failedWith('history',e,()=>load()));pager.replaceChildren();}}

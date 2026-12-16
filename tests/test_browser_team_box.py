@@ -16,7 +16,8 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, close_popover, live_server, navigate, open_rota, open_session, pick_view, route_fetch, sign_in, show_names, view_settings  # noqa: F401
+from .browser_seed import seeded
+from .test_browser import browser, close_popover, live_server, navigate, open_rota, open_session, pick_calendar_layout, pick_view, route_fetch, sign_in, show_names, view_settings  # noqa: F401
 from .test_browser_rule_catalogue import flag
 
 from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
@@ -32,6 +33,7 @@ def day(n, start='08:00', end='12:00'):
     return f'2026-10-0{4 + n}T{start}:00+02:00', f'2026-10-0{4 + n}T{end}:00+02:00'
 
 
+@seeded
 def fixture(h):
     flag(h)
     ranks = {code: h.configure('categories', {'name': f'Fictional resident {code}', 'short_code': code, 'starts_on': '2020-01-01'})['record']['id']
@@ -76,12 +78,35 @@ def shoot(node, name):
         node.screenshot(path=str(Path(folder) / f'{name}.png'))
 
 
-def open_view(page, w, view, layout='Grid'):
-    navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
+@seeded
+def _list_team_fixture(h):
+    from .test_browser_pairs import paired
+    w = paired(h, h.workspace('Fictional list team'))
+    names = {p['id']: p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people']}
+    return w, names
+
+
+@seeded
+def _phone_cell_marker_fixture(h):
+    person, other = sorted(h.seed['people'][:2])
+    person_name = next(p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people'] if p['id'] == person)
+    cover = h.policy({'kind': 'minimum_cover', 'minimum': 2})
+    h.command('coordinator', 'availability.record', {
+        'person_id': person, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
+        'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00',
+        'private_reason': 'Synthetic leave',
+    })
+    w = h.workspace('Phone cell marker tap')
+    created = h.shift(w, '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00', people=[person, other])
+    w = h.lifecycle(created['workspace'], 'validate')['workspace']
+    return person, other, person_name, cover, w, created
+
+
+def open_view(page, w, view, layout='Grid', *, open_first=True):
+    if open_first:
+        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
     pick_view(page, view)
-    switch = page.get_by_role('radiogroup', name='Calendar layout')
-    if switch.count():
-        switch.get_by_role('radio', name=layout, exact=True).click()
+    pick_calendar_layout(page, layout)
     show_names(page, 'full')
     expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
 
@@ -162,9 +187,10 @@ def no_page_scroll(page):
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (1440, 'dark'), (390, 'light'), (390, 'dark')])
 def test_week_and_month_draw_each_team_and_problem_quietly(browser, live_server, h, width, scheme):
     w, ids = fixture(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900}, color_scheme=scheme)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900}, color_scheme=scheme,
+                            route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        open_view(page, w, 'Week')
+        open_view(page, w, 'Week', open_first=False)
         grid = page.locator('#schedule-view .wk-grid')
         assert_states(grid, limited=True)
         team = named(grid, SUP, ranked(T1, T2, T3, T4))
@@ -217,9 +243,10 @@ def test_a_saved_view_applies_and_shows_its_trainees_per_team(browser, live_serv
     w, _ = fixture(h)
     saved = h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': 'Fictional four trainees',
         'definition': {'planner': {'mode': 'week', 'range': 'week', 'team_rows': 4}}})['view']
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900},
+                            route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        open_view(page, w, 'Week')
+        open_view(page, w, 'Week', open_first=False)
         pick_view(page, saved['name'])
         team = named(page.locator('#schedule-view .wk-grid'), SUP, ranked(T1, T2, T3, T4))
         expect(team.locator('.tm-tr')).to_have_count(4)
@@ -233,9 +260,10 @@ def test_a_saved_view_applies_and_shows_its_trainees_per_team(browser, live_serv
 
 def test_day_list_and_session_panel_use_the_same_group(browser, live_server, h):
     w, _ = fixture(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900},
+                            route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        open_view(page, w, 'List')
+        open_view(page, w, 'List', open_first=False)
         table = page.locator('#schedule-view')
         assert_states(table, limited=False)
         open_session(page, 'Fictional teaching clinic')
@@ -264,13 +292,12 @@ def test_list_people_names_every_member_of_a_team(browser, live_server, h, width
     """List › People (a table cell; on a phone, the card's People line): a team sits among the pills on one line, sized
     by its names. Every member's name is drawn whole inside the cell, the supervisor's first in weight 600. (As a size
     container the team had no content width there: it drew empty pills beside the named lone person.)"""
-    from .test_browser_pairs import paired
-    names = {p['id']: p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people']}
+    w, names = _list_team_fixture(h)
     trainee, supervisor, other = h.seed['people']
-    w = paired(h, h.workspace('Fictional list team'))
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900},
+                            route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        open_view(page, w, 'List')
+        open_view(page, w, 'List', open_first=False)
         cell = page.locator('#schedule-view').locator('td[data-col="people"], .dt-card-props dd').filter(has=page.locator('.team-box'))
         expect(cell).to_have_count(1)
         team = cell.locator('.pill-item > .team-box')
@@ -292,12 +319,95 @@ def test_list_people_names_every_member_of_a_team(browser, live_server, h, width
         context.close()
 
 
+def test_list_phone_card_wraps_large_supervision_team_and_preserves_day_bar(browser, live_server, h):
+    """Issue 1688: in Schedule List on a phone, a supervisor with three or more trainees wraps onto further lines
+    inside the duty card so every member's name stays whole (supervisor first), while Day bar clipping stays nowrap."""
+    sup_name = 'Supervisor 01'
+    trainee_names = [f'Trainee 0{i}' for i in range(1, 5)]
+    ids = {}
+    for name in (sup_name, *trainee_names):
+        pid = ids[name] = h.configure('people', {'display_name': name})['record']['id']
+        category = h.seed['category'] if name == sup_name else h.seed['trainee_category']
+        h.command('coordinator', 'membership.create', {'person_id': pid, 'starts_on': '2020-01-01', 'category_id': category})
+        h.command('credentialer', 'eligibility.create', {'person_id': pid, 'service_id': h.seed['services'][0], 'starts_on': '2020-01-01'})
+    h.command('credentialer', 'grant.create', {
+        'person_id': ids[sup_name], 'capability_id': h.seed['supervisor_capability'],
+        'starts_on': '2020-01-01', 'evidence': 'Synthetic supervision qualification',
+    })
+    typ = h.configure('assignment_types', {
+        'name': 'Supervision clinic', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}], 'supervision': {
+            'trainee_category_ids': [h.seed['trainee_category']],
+            'capability_id': h.seed['supervisor_capability'],
+            'trainees_per_supervisor': 4,
+        }},
+    })['record']['id']
+    a, b = day(0)
+    participants = [{'person_id': ids[sup_name], 'start': a, 'end': b, 'participation': 'supervisor'}] + [
+        {'person_id': ids[name], 'start': a, 'end': b, 'participation': 'trainee', 'supervisor_person_id': ids[sup_name]}
+        for name in trainee_names
+    ]
+    w = h.shift(h.workspace('List phone team wrap'), a, b, typ=typ, people=participants)['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 900},
+                            route=f"schedule/week/2026-10-04?edit={w['id']}")
+    try:
+        open_view(page, w, 'List', open_first=False)
+        cell = page.locator('#schedule-view .dt-card-props dd').filter(has=page.locator('.team-box.row'))
+        expect(cell).to_have_count(1)
+        team = cell.locator('.pill-item > .team-box.row')
+        expect(team).to_have_count(1)
+        head = team.locator('.tm-sup .pchip.sup')
+        expect(head.locator('.pchip-name')).to_have_text(sup_name)
+        assert int(head.evaluate('n=>getComputedStyle(n).fontWeight')) >= 600
+        expect(team.locator('.tm-tr .pchip-name')).to_have_count(len(trainee_names))
+        one_line(team)
+        layout = cell.evaluate('''c=>{
+          const o=c.getBoundingClientRect();
+          const t=c.querySelector('.pill-item > .team-box.row');
+          const k=t.querySelector(':scope > .tm-kids');
+          const items=[...t.querySelectorAll('.pchip-name')].map(n=>{
+            const r=n.getBoundingClientRect();
+            return {name:n.textContent,sup:!!n.closest('.tm-sup'),top:r.top,left:r.left,width:r.width,height:r.height,
+              whole:n.scrollWidth<=n.clientWidth+1,
+              inside:r.left>=o.left-0.5&&r.right<=o.right+0.5&&r.top>=o.top-0.5&&r.bottom<=o.bottom+0.5};
+          });
+          return {teamWrap:getComputedStyle(t).flexWrap,kidsWrap:getComputedStyle(k).flexWrap,items};
+        }''')
+        assert layout['teamWrap'] == 'wrap' and layout['kidsWrap'] == 'wrap', layout
+        items = layout['items']
+        assert len(items) == 1 + len(trainee_names), items
+        assert {item['name'] for item in items} == {sup_name, *trainee_names}, items
+        assert all(item['width'] > 0 and item['height'] > 0 and item['whole'] and item['inside'] for item in items), items
+        sup_item = next(item for item in items if item['sup'])
+        trainee_items = [item for item in items if not item['sup']]
+        assert sup_item['name'] == sup_name and sup_item['top'] <= min(item['top'] for item in trainee_items) + 0.5, items
+        assert max(item['top'] for item in items) - min(item['top'] for item in items) >= 20, items
+        no_page_scroll(page)
+
+        open_view(page, w, 'Day')
+        # Day uses cards on phones and a timeline on larger screens.
+        expect(page.locator('#schedule-view .wk-grid .team-box.card .tm-sup .pchip-name')).to_have_text(sup_name)
+        page.set_viewport_size({'width': 1440, 'height': 900})
+        bar = page.locator('.sd-bar').filter(has=page.locator('.team-box.row'))
+        expect(bar).to_have_count(1)
+        bar_style = bar.evaluate('''b=>{
+          const t=b.querySelector(':scope > .team-box.row');
+          const k=t.querySelector(':scope > .tm-kids');
+          return {barOverflow:getComputedStyle(b).overflow,teamOverflow:getComputedStyle(t).overflow,
+            teamWrap:getComputedStyle(t).flexWrap,kidsWrap:getComputedStyle(k).flexWrap};
+        }''')
+        assert bar_style == {'barOverflow': 'hidden', 'teamOverflow': 'hidden', 'teamWrap': 'nowrap', 'kidsWrap': 'nowrap'}, bar_style
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
 def test_phone_agenda_draws_teams_and_says_them(browser, live_server, h, scheme):
     w, _ = fixture(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844}, color_scheme=scheme)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844}, color_scheme=scheme,
+                            route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        open_view(page, w, 'Week', layout='Agenda')
+        open_view(page, w, 'Week', layout='Agenda', open_first=False)
         agenda = page.locator('.ag')
         expect(agenda.locator('.ag-teams .team-box')).to_have_count(5)
         item = agenda.locator('.ag-item').filter(has=page.locator('.team-box.tm-over'))
@@ -340,17 +450,17 @@ def test_phone_agenda_keeps_an_open_place_the_team_box_does_not_explain(browser,
         context.close()
 
 
-@pytest.mark.skipif(not os.getenv('TEAM_BOX_SHOTS'), reason='screenshots only (TEAM_BOX_SHOTS)')
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
 def test_screenshots(browser, live_server, h, scheme):
-    """Week and Month at 1440 and 390 and the phone agenda, with no assertions, so the same data can be shot on any
-    revision (before/after)."""
+    """Week and Month at 1440 and 390 and the phone agenda draw their grids. TEAM_BOX_SHOTS=<folder> keeps a screenshot
+    of each, so the same data can be shot on any revision (before/after)."""
     w, _ = fixture(h)
     for width in (1440, 390):
-        context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900}, color_scheme=scheme)
+        context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900}, color_scheme=scheme,
+                                route=f"schedule/week/2026-10-04?edit={w['id']}")
         try:
-            for view in ('Week', 'Month'):
-                open_view(page, w, view)
+            for index, view in enumerate(('Week', 'Month')):
+                open_view(page, w, view, open_first=index > 0)
                 grid = page.locator('#schedule-view .wk-grid')
                 expect(grid).to_be_visible()
                 shoot(grid, f'{view.lower()}-{width}-{scheme}')
@@ -401,9 +511,10 @@ def test_issue_marker_opens_on_hover_keyboard_and_tap(browser, live_server, h, w
     w, _ = fixture(h)
     touch = width == 390
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900}, color_scheme=scheme,
+                            route=f"schedule/week/2026-10-04?edit={w['id']}",
                             **({'has_touch': True, 'is_mobile': True} if touch else {}))
     try:
-        open_view(page, w, 'Week')
+        open_view(page, w, 'Week', open_first=False)
         grid = page.locator('#schedule-view .wk-grid')
         needs = marker(grid.get_by_role('group', name=f'Needs supervisor: {T5} (FR2)', exact=True), 'error', 'Needs supervisor')
         unpaired = marker(grid.get_by_role('group', name=f'Unpaired: {T3} (FR1)', exact=True), 'warning', 'Unpaired')
@@ -448,9 +559,10 @@ def test_supervision_teams_tree_or_box_is_a_view_setting(browser, live_server, h
     """View › Properties › Supervision teams: Tree (the contract's first form, the default) joins the trainees with one
     straight neutral guide; Box draws a hairline outline. Same pills, same marker, one renderer."""
     w, _ = fixture(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, color_scheme=scheme)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, color_scheme=scheme,
+                            route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        open_view(page, w, 'Week')
+        open_view(page, w, 'Week', open_first=False)
         grid = page.locator('#schedule-view .wk-grid')
         team = named(grid, SUP, ranked(T1, T2, T3, T4))
         expect(team).to_have_class(re.compile(r'\btree\b'))
@@ -472,9 +584,10 @@ def test_a_cells_first_line_alone_clears_the_selection_box(browser, live_server,
     """Only a Week cell's first line clears its selection box; the pills below take the cell's full width, and no pill
     leaves its cell (truncation guard: a long name ends in … inside its pill)."""
     w, _ = fixture(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900},
+                            route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        open_view(page, w, 'Week')
+        open_view(page, w, 'Week', open_first=False)
         # filter(has=) is searched from the cell, so its locator cannot start at #schedule-view (the cell's ancestor).
         cell = page.locator('#schedule-view .wk-cell').filter(has=page.locator('.wk-check-hit')).filter(
             has=named(page, SUP, ranked(T1, T2, T3, T4))).first
@@ -506,9 +619,10 @@ def test_open_place_marker_and_header_roll_ups(browser, live_server, h):
         a, b = day(n, '18:00', '20:00')
         w = retained_staffing(h, w, a, b, typ=paired, people=[{'person_id': ids[T4], 'start': a, 'end': b, 'participation': 'trainee'}])['workspace']
     w = h.lifecycle(w, 'validate')['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900},
+                            route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        open_view(page, w, 'Week')
+        open_view(page, w, 'Week', open_first=False)
         grid = page.locator('#schedule-view .wk-grid')
         open_row = grid.locator('.wk-open-row').first
         expect(open_row.locator('.pchip.gap')).to_have_count(1)
@@ -539,9 +653,10 @@ def test_every_surface_draws_the_same_person_pill(browser, live_server, h, width
     """One person pill (person_pill.ts, D78): the Week, the List, the session panel and the phone agenda draw a person
     with the same type size, radius, padding and height (the --pill-* tokens); only Month's compact density is lower."""
     w, _ = fixture(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900}, color_scheme=scheme)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900}, color_scheme=scheme,
+                            route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        open_view(page, w, 'Week')
+        open_view(page, w, 'Week', open_first=False)
         looks = {'week': page.locator('#schedule-view .wk-grid .team-box .pchip').first.evaluate(PILL_STYLE)}
         open_view(page, w, 'List')
         looks['list'] = page.locator('#schedule-view .pill-item .pchip').first.evaluate(PILL_STYLE)
@@ -573,25 +688,15 @@ def test_every_surface_draws_the_same_person_pill(browser, live_server, h, width
 def test_phone_cell_issue_marker_does_not_cover_first_pill_marker(browser, live_server, h, role):
     """On a phone, a week cell's 44 px issue-marker tap area grows inward without covering the first pill's own marker
     or encroaching on the second line, both with and without the selection checkbox (issue 2667)."""
-    person, other = sorted(h.seed['people'][:2])
-    person_name = next(p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people'] if p['id'] == person)
-    cover = h.policy({'kind': 'minimum_cover', 'minimum': 2})
-    h.command('coordinator', 'availability.record', {
-        'person_id': person, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
-        'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00',
-        'private_reason': 'Synthetic leave',
-    })
-    w = h.workspace('Phone cell marker tap')
-    created = h.shift(w, '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00', people=[person, other])
-    w = h.lifecycle(created['workspace'], 'validate')['workspace']
+    person, other, person_name, cover, w, created = _phone_cell_marker_fixture(h)
     findings = h.detail(w)['workspace']['validation']['findings']
     assert any(f['code'] == 'SCOPED_COVERAGE_GAP' and f['severity'] == 'error' and not f.get('person_id') for f in findings), findings
     assert any(f['code'] == 'UNAVAILABLE' and f['severity'] == 'error' and f.get('person_id') == person for f in findings), findings
-    context, page = sign_in(browser, live_server, role, viewport={'width': 390, 'height': 844}, has_touch=True, is_mobile=True)
+    context, page = sign_in(browser, live_server, role, viewport={'width': 390, 'height': 844}, has_touch=True, is_mobile=True,
+                            route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
-        page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+        pick_calendar_layout(page, 'Grid')
         grid = page.locator('.planner-main .wk-grid')
         expect(grid).to_be_visible()
         cell = grid.locator(f'.wk-cell[data-session~="{created["shift_id"]}"]')

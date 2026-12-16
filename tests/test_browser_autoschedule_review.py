@@ -12,7 +12,7 @@ from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS, GENERATION_WEIGHT_P
 from packages.domain.finding_causes import COVERAGE_CODES
 from .browser_seed import seeded
 from .test_browser import (
-    auto_result, auto_setup, browser, decide, live_server, minutes_words, navigate, open_rota,
+    open_add_session, auto_result, auto_setup, browser, decide, live_server, minutes_words, navigate, open_rota,
     open_scheduling, open_session, restart_app, route_fetch, save_dialog, sign_in, wait_run_created,
 )
 from .test_browser_cp_sat import cp_server, _process_and_poll, _review, _finish, _job, _still, _apply
@@ -96,9 +96,9 @@ def test_partial_one_run_says_what_needs_you_then_apply_and_undo(browser, cp_ser
         expect(still.first).to_contain_text(cause['sentence'])
         expect(still.first.locator('.fix-tag')).to_have_text('Safety')
         expect(still.first.get_by_role('button', name='Who can work it', exact=True)).to_be_visible()
-        # What changes: grouped by the cause each change works on, with its count.
+        # What changes: grouped by the cause each change works on; Apply carries the total once.
         changes = review.get_by_role('region', name='Changes')
-        expect(changes.get_by_role('heading')).to_have_text('1 change')
+        expect(changes.get_by_role('heading')).to_have_text('Changes')
         expect(changes.locator('li')).to_have_count(len(job['result']['changes_by_cause']))
         # One press of Run is one run: the stopped run and its follow-on are not two rows (G-11).
         expect(panel.locator('.run-list')).to_have_count(0)
@@ -246,13 +246,11 @@ def test_success_ready_to_apply_one_score_apply_and_undo(browser, cp_server, h, 
         score = review.get_by_role('group', name='Result').locator('.auto-stat').filter(has_text='Score')
         expect(score).to_have_text(re.compile(r'^Score\s*\+' + re.escape(f"{job['result']['score_delta']:g}") + r'\s*vs now$'))
         expect(review.get_by_role('group', name='Result').locator('.auto-stat').filter(has_text='Open places')).to_contain_text('−2 from 2')
-        expect(review.get_by_role('region', name='Changes').get_by_role('heading')).to_have_text('2 changes')
-        # One primary action; Discard is a quiet link; reversibility on one line.
+        expect(review.get_by_role('region', name='Changes').get_by_role('heading')).to_have_text('Changes')
+        # One primary action; Discard is a quiet link; no "You can undo" helper text in the footer.
         expect(panel.locator('.button.primary')).to_have_count(1)
         expect(panel.get_by_role('button', name='Discard', exact=True)).to_have_class(re.compile(r'link-button'))
-        hint = panel.locator('.auto-foot .hint')
-        expect(hint).to_have_text('You can undo')
-        assert hint.evaluate('e => { const r = document.createRange(); r.selectNodeContents(e); return r.getClientRects().length; }') == 1
+        expect(panel.locator('.auto-foot')).not_to_contain_text('You can undo')
         details = panel.get_by_role('button', name='Review latest result', exact=True)
         assert details.evaluate('b => getComputedStyle(b).borderTopWidth') != '0px'
         shot(page, f'asr-success-{_name(view, scheme)}', full_page=False)
@@ -301,7 +299,7 @@ def test_admin_creates_moves_schedules_and_publishes_rota(browser, cp_server, h)
     try:
         navigate(page, f'schedule/week/{first}?edit=none')
         main = page.get_by_role('main')
-        main.get_by_role('button', name='New rota', exact=True).click()
+        page.get_by_role('button', name='New rota', exact=True).click()
         form = page.get_by_role('dialog', name='New rota', exact=True)
         form.get_by_label('First day', exact=True).fill(first)
         form.get_by_label('Last day', exact=True).fill(last)
@@ -312,7 +310,7 @@ def test_admin_creates_moves_schedules_and_publishes_rota(browser, cp_server, h)
         w = created.value.json()['workspace']
         assert (w['name'], w['starts_on'], w['status']) == (name, first, 'draft')
 
-        main.get_by_role('button', name='Add session', exact=True).click()
+        open_add_session(page)
         form = page.get_by_role('region', name='Add session', exact=True)
         form.get_by_label('Duty type', exact=True).select_option(duty_type)
         form.get_by_label('Location', exact=True).select_option(h.seed['locations'][0])
@@ -831,7 +829,7 @@ def test_department_scale_result_stays_a_few_lines(browser, cp_server, h, view, 
         expect(_still(review)).to_have_count(1)
         expect(review.get_by_role('button', name='11 more causes in the Fix list', exact=True)).to_be_visible()
         changes = review.get_by_role('region', name='Changes')
-        expect(changes.get_by_role('heading')).to_have_text('630 changes')
+        expect(changes.get_by_role('heading')).to_have_text('Changes')
         expect(changes.locator('li')).to_have_count(3)
         expect(changes.locator('li .home-count')).to_have_text(['400', '120', '110'])
         # No run-on lists of names: nothing in the panel names the people moved.
@@ -1004,6 +1002,8 @@ def test_applied_run_says_why_undo_is_gone(browser, cp_server, h):
         _run(page, h, panel)
         _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'))
         expect(_undo(panel)).to_be_visible()
+        # Let the post-apply rota check (BE-18) finish before fast-forwarding keptReads so its response cannot refresh k.at after fast_forward.
+        expect(panel.locator('.run-list li').filter(has_text='Full rota check')).to_be_visible()
         h.shift(h.detail(w)['workspace'], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])
         # The edit comes from elsewhere: the forked SQLite server pushes no pulse for it (_process_and_poll), and a kept
         # reply younger than fresh_ms is shown without a check (api.ts keptReply). Age the kept draft so the reopened
@@ -1037,10 +1037,9 @@ def test_change_count_matches_change_rows(browser, cp_server, h):
     try:
         _run(page, h, panel)
         changes = panel.get_by_role('region', name='Changes')
-        heading = changes.get_by_role('heading')
-        expect(heading).to_have_text(re.compile(r'^\d+ changes?$'), timeout=15000)
-        n = int(heading.inner_text().split(' ')[0])
-        assert sum(int(x) for x in changes.locator('li .home-count').all_inner_texts()) == n
+        expect(changes.get_by_role('heading')).to_have_text('Changes', timeout=15000)
+        n = sum(int(x) for x in changes.locator('li .home-count').all_inner_texts())
+        assert n > 0
         expect(panel.get_by_role('button', name=f"Apply {n} change{'s' if n != 1 else ''}", exact=True)).to_be_visible()
     finally:
         context.close()
@@ -1173,11 +1172,11 @@ def test_change_count_and_cause_breakdown_match_for_same_session_replacement(bro
         open_scheduling(page)
         auto_result(panel)
         changes = panel.get_by_role('region', name='Changes')
-        expect(changes.get_by_role('heading')).to_have_text('3 changes', timeout=15000)
+        expect(changes.get_by_role('heading')).to_have_text('Changes', timeout=15000)
         assert sum(int(x) for x in changes.locator('li .home-count').all_inner_texts()) == 3
         expect(panel.get_by_role('button', name='Apply 3 changes', exact=True)).to_be_visible()
 
-        # Legacy stored job whose changes_by_cause summed to 4 falls back cleanly to "What changes · 3" (no contradiction).
+        # Legacy stored job whose changes_by_cause summed to 4 falls back cleanly to "What changes" (no contradiction).
         legacy_mismatch[0] = True
         page.reload()
         open_rota(page, w['id'])
@@ -1185,7 +1184,7 @@ def test_change_count_and_cause_breakdown_match_for_same_session_replacement(bro
         auto_result(panel)
         expect(panel.get_by_role('region', name='Changes', exact=True)).to_have_count(0)
         what = panel.get_by_role('region', name='What changes', exact=True)
-        expect(what.get_by_role('heading')).to_have_text('What changes · 3', timeout=15000)
+        expect(what.get_by_role('heading')).to_have_text('What changes', timeout=15000)
         expect(panel.get_by_role('button', name='Apply 3 changes', exact=True)).to_be_visible()
     finally:
         context.close()

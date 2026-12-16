@@ -1066,8 +1066,8 @@ def requests_etag(db, actor, representation):
     # outbox payload; its revision changes when the worker freezes that payload.
     stamp.append(tuple(db.execute(select(func.count(), func.sum(m.Outbox.revision), func.max(m.Outbox.created_at))
         .where(m.Outbox.department_id == actor.department_id, m.Outbox.event_key.like('swap:%'))).one()))
-    # Expire durable projections built before withdrawal privacy was applied.
-    return revision_etag("requests-v6", actor.department_id, actor.identity_id, actor.person_id,
+    # Expire durable projections built before viewer turnaround facts were attached to swaps.
+    return revision_etag("requests-v7", actor.department_id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), representation, stamp)
 
 
@@ -1143,8 +1143,16 @@ def _sources(db, actor, team, person_id, types, stages, q=None, person_ids=(), o
             query = query.where(predicate(db, actor, 'scheduling_facts', q, search_options,
                 as_of=collection_filter.as_of, columns=[case(scheduling_facts.FACT_LABELS, value=F.kind)], people=(F.person_id,)))
         elif term:
-            proposers = select(m.Identity.id).where(m.Identity.display_name.ilike(like, escape="\\"))
-            calendars = select(m.ProgrammeCalendarEntry.id).where(m.ProgrammeCalendarEntry.name.ilike(like, escape="\\"))
+            from apps.api.auth import department_person
+            linked_person = aliased(m.Person)
+            linked_scope = and_(linked_person.id == m.Identity.person_id,
+                                department_person(actor.organisation_id, actor.department_id, person=linked_person))
+            proposer_name = func.coalesce(linked_person.display_name, m.Identity.display_name)
+            proposers = select(m.Identity.id).outerjoin(linked_person, linked_scope).where(
+                proposer_name.ilike(like, escape="\\"))
+            calendars = select(m.ProgrammeCalendarEntry.id).where(
+                m.ProgrammeCalendarEntry.department_id == actor.department_id,
+                m.ProgrammeCalendarEntry.name.ilike(like, escape="\\"))
             query = query.where(or_(F.person_id.in_(named), F.proposed_by.in_(proposers),
                                    F.calendar_entry_id.in_(calendars),
                                    case(scheduling_facts.FACT_LABELS, value=F.kind).ilike(like, escape="\\")))
@@ -1311,10 +1319,12 @@ def absence_report_record(row, actor=None, db=None, *, include_private_reason=Fa
 
 
 def _project(db, actor, team, source, row, names, recorded_details=False, swap_cache=None, rotation_names=None,
-             decidable=(), duty_cache=None, assignment_types=None, *, erased=None, shared=None):
+             decidable=(), duty_cache=None, assignment_types=None, *, erased=None, shared=None,
+             proposer_refs=None, calendar_entries=None):
     from . import swaps
     if source == "scheduling_fact":
-        return scheduling_facts.approval_item(db, actor, row, names)
+        return scheduling_facts.approval_item(db, actor, row, names,
+                                              proposer_refs=proposer_refs, calendar_entries=calendar_entries)
     if source == "request":
         # Staff see progress on their request, never the rota's identifier: _links reads the state, then drops the id.
         item = {**absence_report_record(row, actor, db, include_private_reason=True, erased=erased, shared=shared),
@@ -1867,6 +1877,8 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
                 _impact(db, actor, [item])
                 _settled(db, actor, [item])
                 _links(db, team, [item])
+                if source == "swap" and "viewer_turnaround" not in item:
+                    swaps.attach_viewer_turnarounds(db, actor, [item])
                 history = [] if source == "swap" and swaps.public_offer(actor, row[0]) else _history(db, actor, source, row[0], item)
                 result = {"item": item, "history": history}
                 if source == "scheduling_fact":
@@ -1924,8 +1936,20 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
     erased = erased_request_subjects(db, actor, (row for source, row, _ in shown if source == 'request'))
     shared = shared_decision_narratives(db, {row.id for source, row, _ in shown
                                             if source == 'request' and row.status in SHARED_DECISION_STATES})
+    fact_rows = [row for source, row, _ in shown if source == "scheduling_fact"]
+    proposer_refs = None
+    calendar_entries = None
+    if fact_rows:
+        from .people import visible_identity_references
+        proposer_refs = visible_identity_references(
+            db, actor, {row.proposed_by for row in fact_rows if row.proposed_by}, include_unaffiliated=True)
+        calendar_ids = {row.calendar_entry_id for row in fact_rows if row.calendar_entry_id}
+        calendar_entries = dict(db.execute(select(m.ProgrammeCalendarEntry.id, m.ProgrammeCalendarEntry.name).where(
+            m.ProgrammeCalendarEntry.department_id == actor.department_id,
+            m.ProgrammeCalendarEntry.id.in_(calendar_ids))).all()) if calendar_ids else {}
     items = [_project(db, actor, team, source, row, names, recorded_details, swap_cache,
-                      rotation_names, decidable, duty_cache, assignment_types, erased=erased, shared=shared)
+                      rotation_names, decidable, duty_cache, assignment_types, erased=erased, shared=shared,
+                      proposer_refs=proposer_refs, calendar_entries=calendar_entries)
              for source, row, _ in shown]
     decisions = _decision_times(db, [(source, row) for source, row, _ in shown])
     own = _self_approved(db, actor.department_id, [(source, row) for source, row, _ in shown])
@@ -1941,6 +1965,8 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
     _impact(db, actor, items)
     _settled(db, actor, items)
     _links(db, team, items)
+    swaps.attach_viewer_turnarounds(db, actor, [i for i in items if i["source"] == "swap"],
+                                    zone=swap_cache.get("zone") if swap_cache else None)
     del held
     return {"items": items, "total": total, "limit": limit, "offset": offset, "has_more": offset + limit < total,
             "counts": {**_counts(db, actor, pending=pending),
@@ -1951,18 +1977,22 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
 
 def _history(db, actor, source, row, item):
     """Who did what to one request, oldest first: its creation, then each recorded decision with its reason."""
-    who = {}
+    from .people import visible_identity_references
 
-    def by(identity):
-        if identity and identity not in who:
-            who[identity] = getattr(db.get(m.Identity, identity), "display_name", "")
-        return who.get(identity, "")
+    def resolve(identity_ids):
+        return visible_identity_references(db, actor, identity_ids, include_unaffiliated=True)
+
+    def actor_fields(refs, identity):
+        ref = refs.get(identity) or {}
+        return {"actor": ref.get("display_name") or "", "actor_person_id": ref.get("person_id")}
+
     if source == "swap":  # a swap records its own events, the offer first; a reopened swap continues the thread of the one before
         from . import swaps
-        return [{"action": "swap." + event["action"], "at": event["created_at"], "actor": by(event["actor_id"]),
-                 "reason": event["reason"]} for event in swaps.events_for(db, actor, row, thread=True)]
-    events = [{"action": "created", "at": json_value(row.created_at),
-               "actor": by(item.get("created_by", item.get("proposed_by"))), "reason": ""}]
+        swap_events = swaps.events_for(db, actor, row, thread=True)
+        refs = resolve(event["actor_id"] for event in swap_events)
+        return [{"action": "swap." + event["action"], "at": event["created_at"], **actor_fields(refs, event["actor_id"]),
+                 "reason": event["reason"]} for event in swap_events]
+    created_by = item.get("created_by", item.get("proposed_by"))
     targets = [row.id, *([item["record_id"]] if item.get("record_id") else [])]
     linked = m.AuditEvent.target_id.in_(targets)
     if source == "availability":
@@ -1973,9 +2003,12 @@ def _history(db, actor, source, row, item):
     reason = func.coalesce(hidden_withdrawal_reason(db, actor, event), event.reason)
     recorded = list(db.execute(select(event, reason).where(event.department_id == row.department_id, linked,
         event.action != 'command.refused').order_by(event.created_at, event.seq)))
+    refs = resolve([created_by, *(e.actor_id for e, _ in recorded)])
+    events = [{"action": "created", "at": json_value(row.created_at), **actor_fields(refs, created_by), "reason": ""}]
     show_balance = (source == 'request' and any((e.detail or {}).get('leave_balance_overdrawn') for e, _ in recorded)
                     and row.id in readable_request_balance_ids(db, actor, [row.id]))
-    return events + [{"action": e.action, "at": json_value(e.created_at), "actor": by(e.actor_id), "reason": "" if text == e.action else text,
+    return events + [{"action": e.action, "at": json_value(e.created_at), **actor_fields(refs, e.actor_id),
+                      "reason": "" if text == e.action else text,
                       **({"self_approved": True} if (e.detail or {}).get("self_approved") else {}),
                       **({"leave_balance_overdrawn": True} if show_balance and (e.detail or {}).get("leave_balance_overdrawn") else {})}
                      for e, text in recorded]

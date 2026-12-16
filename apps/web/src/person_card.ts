@@ -2,7 +2,7 @@
  *  every visible contact as a row (tap to copy, Call / Message where configured), and More with what this reader may see. Everything comes from
  *  GET /api/people/{id}/card (sections and contacts the server permits) and the contact-type rows; nothing about a
  *  type, label or visibility is decided here. */
-import {el,button,icon,iconButton,note,notify,formatDate,formatTime,formatDutySpan,toLocal,field,select,formDialog,routineReason,grants,legend,type Child,type Legend} from './dom.js';
+import {el,button,icon,iconButton,note,notify,formatDate,formatTime,formatDutySpan,toLocal,field,select,formDialog,routineReason,grants,legend,type Child,type Legend,departmentToday} from './dom.js';
 import {readFailed} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {get,command,sessionChanged,sessionKey} from './api.js';
 import {skeleton} from './loading.js';
@@ -12,6 +12,7 @@ import {personPill} from './person_pill.js';
 import {personLink,personName} from './person_label.js';
 import {activeOn,type Context} from './forms.js';
 import {contactAutocomplete,contactTypeLabel,contactVisibleTo} from './contacts.js';
+import {sessionPlace} from './schedule_item.js';
 import {CONTACT_KIND_ACTIONS,type PersonCard,type PersonCardDuty,type VisibleContact,type ContactTypeInput} from './generated.js';
 import type {Row} from './types.js';
 
@@ -59,7 +60,7 @@ function draw(ctx:Context,p:Row,card:PersonCard,types:ContactType[],hooks:CardHo
   const sub=[...names('categorys'),...names('programmes')].join(' · ');
   if(sub)hooks.sub?.(sub);
   const time=(d:PersonCardDuty)=>formatDutySpan(d.start,d.end,zone,{weekday:true,omitSameDayDate:true});
-  const what=(d:PersonCardDuty)=>[d.duty_type,d.location&&d.location!==d.duty_type?d.location:'',d.status!=='published'?'draft':''].filter(Boolean).join(' · ');
+  const what=(d:PersonCardDuty)=>{const where=sessionPlace(d.services||[],d.location);return [d.duty_type,where&&where!==d.duty_type?where:'',d.status!=='published'?'draft':''].filter(Boolean).join(' · ');};
   // The card's own key (the shared legend, as the session panel's): today's team boxes, as drawn (every mark has one).
   const key=legend('Key'),today=card.today.map(d=>el('div',{class:'pc-duty'},el('p',{class:'pc-when'},el('span',{class:'mono'},time(d)),' · '+what(d)),team(ctx,p,d,key)));
   const contacts=contactRows(ctx,p,name,card.contacts,types),extra=more(ctx,p,card,hooks);
@@ -85,7 +86,7 @@ function team(ctx:Context,p:Row,d:PersonCardDuty,key:Legend):HTMLElement|null{
 
 /** More: next duty, hours, fairness, skills, leave and rules, each only when the server sent it. */
 function more(ctx:Context,p:Row,card:PersonCard,hooks:CardHooks):{toggle:HTMLElement;body:HTMLElement}|null{
-  const zone=ctx.me.organisation.timezone,today=toLocal(new Date().toISOString(),zone).slice(0,10),facts:[string,Child][]=[];
+  const zone=ctx.me.organisation.timezone,today=departmentToday(),facts:[string,Child][]=[];
   const next=card.coming_up[0];
   if(next)facts.push(['Next',el('span',{class:'pc-lines'},...card.coming_up.map(duty=>el('span',{},
     `${formatDate(duty.start,zone)} · ${formatTime(duty.start,zone)} ${duty.duty_type}`)))]);
@@ -122,7 +123,7 @@ let moreSequence=0;
  *  copies it; Message and Call sit on the row only where the type's configuration gives a dial target; Edit where the
  *  server says this reader may change it; Add for an empty type they may fill. Order and labels are the server's. */
 function contactRows(ctx:Context,p:Row,name:string,contacts:VisibleContact[],types:ContactType[]):{list:HTMLElement|null;add:HTMLElement|null}{
-  const shown=contacts.filter(c=>c.value),today=toLocal(new Date().toISOString(),ctx.me.organisation.timezone).slice(0,10);
+  const shown=contacts.filter(c=>c.value),today=departmentToday();
   const own=!!ctx.me.person_id&&ctx.me.person_id===p.id,admin=grants(ctx.me.roles,'catalogue.department');
   const empty=types.filter(t=>activeOn(t as unknown as Row,today)&&(admin||own&&t.edited_by==='person_and_admins')&&contactVisibleTo(t.visibility,ctx.me,p.id)
     &&!shown.some(c=>c.contact_type_id===t.id));

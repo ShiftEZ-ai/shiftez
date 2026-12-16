@@ -125,6 +125,83 @@ def test_session_horizon_uses_the_selected_proration_weekdays(working_data):
     assert row['proration']['working_days'] == row['proration']['full_working_days'] == 1
 
 
+@pytest.mark.parametrize('basis', ['eligible_duty_days', 'countable_session_days'])
+@pytest.mark.parametrize('comparison', ['minimum', 'target', 'maximum'])
+@pytest.mark.parametrize('case', ['present', 'closed', 'leave', 'partial-absent', 'partial-missing'])
+def test_selected_day_without_matching_sessions(working_data, basis, comparison, case):
+    from packages.domain.cp_sat import generate
+
+    data, pid = working_data
+    # The only duty is Thursday. Monday is open, Friday is closed.
+    weekdays = [4] if case == 'closed' else [0]
+    if case == 'leave':
+        data['availability'] = [{'id': uid('selected-monday-leave'), 'person_id': pid, 'kind': 'approved_leave',
+            'start': '2026-09-28T00:00:00+02:00', 'end': '2026-09-29T00:00:00+02:00'}]
+    if case == 'partial-absent':
+        data['workspace']['starts_on'] = '2026-10-01'
+    window = {'window_alignment': 'rolling', 'ends_on': '2026-10-18'} if case == 'partial-missing' else {}
+    quota = add_quota(data, pid, comparison=comparison, proration_basis=basis, proration_weekdays=weekdays,
+                      scope={'weekdays': weekdays}, **window)
+    checked = evaluate(data)
+    result = generate(data, 5, feasibility_only=True)
+    if case == 'partial-missing' and comparison != 'maximum':
+        assert not checked['quota_report']['complete'] and not checked['quota_report']['rows']
+        [finding] = [f for f in checked['findings'] if f['code'] == 'QUOTA_PRORATION_UNRESOLVED']
+        assert result['status'] == 'invalid_inputs'
+        [issue] = [i for i in result['issues'] if i['code'] == finding['code']]
+        assert issue['rule_id'] == finding['rule_id'] == quota['id']
+        assert issue['detail']['reason'] == finding['detail']['reason'] == 'unprojected_duty_type'
+        return
+
+    assert checked['quota_report']['complete']
+    [row] = checked['quota_report']['rows']
+    expected = 6 if comparison == 'maximum' or case == 'present' else 0
+    assert row['amount'] == expected
+    if comparison == 'maximum':
+        assert 'proration' not in row
+    else:
+        assert row['proration']['full_working_days'] == 0
+        assert ('configured amount retained' in row['display']) == (expected == 6)
+    if case == 'present' and comparison == 'minimum':
+        assert row['status'] == 'below_minimum'
+        assert any(f['code'] == 'QUOTA_BELOW_MINIMUM' for f in checked['findings'])
+        assert (result['status'], result['solver_status']) == ('requirements_conflict', 'INFEASIBLE')
+        return
+    assert result['status'] == 'candidate_feasible', result
+    [generated] = result['validation']['quota_report']['rows']
+    assert generated['amount'] == expected and generated.get('proration') == row.get('proration')
+    assert generated['status'] == row['status'] == ('below_target' if case == 'present' and comparison == 'target' else 'met')
+
+
+@pytest.mark.parametrize('basis', ['eligible_duty_days', 'countable_session_days'])
+@pytest.mark.parametrize('comparison', ['minimum', 'target'])
+@pytest.mark.parametrize('partial', [False, True])
+@pytest.mark.parametrize('context', ['missing', 'incomplete'])
+def test_incomplete_session_context_cannot_confirm_zero(working_data, basis, comparison, partial, context):
+    from packages.domain.cp_sat import generate
+    from packages.domain.quotas import ProrationUnresolvedError, window_proration
+
+    data, pid = working_data
+    if partial:
+        data['workspace']['starts_on'] = '2026-10-01'
+    quota = add_quota(data, pid, comparison=comparison, proration_basis=basis, proration_weekdays=[0])
+    if context == 'missing':
+        del data['quota_context']
+    else:
+        data['quota_context']['complete'] = False
+    with pytest.raises(ProrationUnresolvedError) as error:
+        window_proration(data, quota, pid, 6, {}, [100])
+    assert error.value.reason == 'incomplete_quota_context'
+
+    # Whole-report validation rejects the source before individual rows are calculated.
+    checked = evaluate(data)
+    assert not checked['quota_report']['complete'] and not checked['quota_report']['rows']
+    assert any(f['code'] == 'QUOTA_CONTEXT_MISSING' for f in checked['findings'])
+    result = generate(data, 5, feasibility_only=True)
+    assert result['status'] == 'invalid_inputs'
+    assert any(i['code'] == 'QUOTA_CONTEXT_MISSING' for i in result['issues'])
+
+
 def test_session_basis_counts_distinct_matching_days_and_the_effective_overlap(working_data):
     data, pid = working_data
     current = data['shifts'][0]
@@ -233,15 +310,144 @@ def test_eligible_basis_prorates_by_the_planned_share_of_the_window(working_data
     assert (row['proration']['planned_days'], row['proration']['window_days']) == (planned, window), row
 
 
-def test_eligible_basis_is_unresolved_without_eligible_days_in_a_partly_planned_window(working_data):
-    data, pid = working_data
-    quota = add_quota(data, pid, ends_on='2026-10-18', window_alignment='rolling',
-                     proration_basis='eligible_duty_days', proration_weekdays=[0])
+def assert_unresolved_eligible_proration(data, quota, pid):
+    from packages.domain.cp_sat import generate
+
     checked = evaluate(data)
     assert checked['valid'] is False and checked['quota_report']['complete'] is False
     assert checked['quota_report']['rows'] == []
     [finding] = [f for f in checked['findings'] if f['code'] == 'QUOTA_PRORATION_UNRESOLVED']
     assert (finding['rule_id'], finding['person_id']) == (quota['id'], pid)
+    assert finding['message'].startswith('No eligible duty days are loaded in the planned part of this workload window')
+    assert finding['start'] and finding['end']
+    assert finding['detail']['reason'] in {'missing_schedule_data', 'unprojected_duty_type', 'no_eligible_days_in_slice'}
+    result = generate(data, 5, feasibility_only=True)
+    assert result['status'] == 'invalid_inputs', result
+    [issue] = [item for item in result['issues'] if item['code'] == finding['code']]
+    assert (issue['message'], issue['rule_id'], issue['person_id']) == (finding['message'], quota['id'], pid)
+    assert (issue['rule'], issue['person']) == (quota['id'], pid)
+    assert issue['start'] == finding['start'] and issue['end'] == finding['end']
+    assert issue['detail']['reason'] == finding['detail']['reason']
+
+
+def test_eligible_basis_is_unresolved_without_eligible_days_in_a_partly_planned_window(working_data):
+    data, pid = working_data
+    quota = add_quota(data, pid, ends_on='2026-10-18', window_alignment='rolling',
+                     proration_basis='eligible_duty_days', proration_weekdays=[0])
+    assert_unresolved_eligible_proration(data, quota, pid)
+
+
+def test_eligible_day_zero_requires_the_complete_mixed_scope(working_data):
+    data, pid = working_data
+    other_person = next(person for person in data['people'] if person != pid)
+    other_type = uid('other-mixed-scope-duty-type')
+    data['types'][other_type] = {**data['types'][data['shifts'][0]['assignment_type_id']], 'id': other_type}
+    data['eligibilities'] = [row for row in data['eligibilities'] if row['person_id'] != pid]
+    scope = {'conditions': {'match': 'any', 'conditions': [
+        {'field': 'person_ids', 'op': 'any', 'values': [other_person]},
+        {'field': 'assignment_type_ids', 'op': 'any', 'values': [other_type]},
+    ]}}
+    quota = add_quota(data, pid, ends_on='2026-10-18', window_alignment='rolling',
+                      proration_basis='eligible_duty_days', scope=scope)
+    assert_unresolved_eligible_proration(data, quota, pid)
+
+
+def test_eligible_day_zero_requires_the_rank_at_duty_time(working_data):
+    data, pid = working_data
+    [membership] = [row for row in data['memberships'] if row['person_id'] == pid]
+    next_rank = next(rank for rank in data['categories'] if rank != membership['category_id'])
+    membership['ends_on'] = '2026-10-02'
+    data['memberships'].append({**membership, 'id': uid('later-quota-rank'), 'category_id': next_rank,
+                                'starts_on': '2026-10-02', 'ends_on': None})
+    quota = add_quota(data, pid, ends_on='2026-10-18', window_alignment='rolling',
+                      proration_basis='eligible_duty_days', scope={'category_id': next_rank})
+    assert_unresolved_eligible_proration(data, quota, pid)
+
+
+def test_eligible_day_zero_requires_overnight_credit_inside_the_effective_window(working_data):
+    data, pid = working_data
+    data['eligibilities'] = [row for row in data['eligibilities'] if row['person_id'] != pid]
+    data['workspace']['ends_on'] = '2026-10-03'
+    data['shifts'][0].update(start='2026-10-01T22:00:00+02:00', end='2026-10-02T02:00:00+02:00')
+    quota = add_quota(data, pid, ends_on='2026-10-02', proration_basis='eligible_duty_days',
+                      metric='weekends', weekend_start=4, weekend_days=2)
+    assert_unresolved_eligible_proration(data, quota, pid)
+
+
+@pytest.mark.parametrize('boundary', ['workspace', 'rule', 'policy'])
+@pytest.mark.parametrize('edge', ['start', 'end'])
+@pytest.mark.parametrize('matching_duty', [False, True], ids=['no-match', 'ineligible-match'])
+def test_nominal_eligible_day_cannot_establish_an_effective_zero(working_data, boundary, edge, matching_duty):
+    from packages.domain.cp_sat import generate
+
+    data, pid = working_data
+    [inside] = data['shifts']
+    type_id = inside['assignment_type_id']
+    outside_day, cutoff = ('2026-09-28', '2026-10-01') if edge == 'start' else ('2026-10-02', '2026-10-02')
+    outside = {**inside, 'id': uid('nominal-eligible-duty'),
+               'start': f'{outside_day}T08:00:00+02:00', 'end': f'{outside_day}T12:00:00+02:00'}
+    data['shifts'].append(outside)
+    data['workspace']['ends_on'] = '2026-10-03'
+    if boundary == 'workspace':
+        outside['workspace_id'] = uid('nominal-publication-workspace')
+        data['quota_context']['publications'] = [{'publication_id': uid('nominal-publication'), 'sequence': 1,
+                                                'workspace_id': outside['workspace_id']}]
+        publication = ('2026-09-27', cutoff) if edge == 'start' else (cutoff, '2026-10-04')
+        data['quota_context']['planned_publication_intervals'] = [publication]
+    else:
+        data['focus_ids'].append(outside['id'])
+    alignment, end = ('rolling', '2026-10-18') if boundary == 'workspace' else ('calendar_week', '2026-10-04')
+    quota = add_quota(data, pid, ends_on=end, window_alignment=alignment, proration_basis='eligible_duty_days',
+                      assignment_type_ids=[type_id])
+    bound = {'workspace': data['workspace'], 'rule': quota['definition']['rule'], 'policy': quota}[boundary]
+    date_field = 'starts_on' if edge == 'start' else 'ends_on'
+    bound[date_field] = cutoff
+    if matching_duty:
+        eligibility_field = 'ends_on' if edge == 'start' else 'starts_on'
+        for item in data['eligibilities']:
+            if item['person_id'] == pid:
+                item[eligibility_field] = cutoff
+    else:
+        other_type = {**data['types'][type_id], 'id': uid('unrelated-in-slice-duty-type')}
+        data['types'][other_type['id']] = other_type
+        inside.update(assignment_type_id=other_type['id'], type_snapshot=other_type)
+
+    before = copy.deepcopy(data)
+    if matching_duty:
+        checked, row = checked_row(data)
+        assert (row['amount'], row['status'], row['severity']) == (0, 'met', 'mandatory')
+        assert (row['proration']['working_days'], row['proration']['full_working_days']) == (0, 1)
+        assert not any(f['rule_id'] == quota['id'] for f in checked['findings'])
+        result = generate(data, 5, feasibility_only=True)
+        assert result['status'] == 'candidate_feasible', result
+        [generated] = result['validation']['quota_report']['rows']
+        assert generated['amount'] == 0 and generated['proration'] == row['proration']
+    else:
+        assert_unresolved_eligible_proration(data, quota, pid)
+    assert data == before
+
+
+@pytest.mark.parametrize('excluded_by', ['empty', 'assignment_type', 'workspace', 'rule', 'policy'])
+def test_eligible_day_zero_requires_a_matching_duty_in_the_effective_window(working_data, excluded_by):
+    from packages.domain.quotas import window_proration
+
+    data, pid = working_data
+    data['eligibilities'] = [row for row in data['eligibilities'] if row['person_id'] != pid]
+    first, last = '2026-09-27', '2026-10-18'
+    day_after_duty = '2026-10-02'
+    quota = add_quota(data, pid, starts_on=day_after_duty if excluded_by == 'rule' else first,
+                      ends_on=last, window_alignment='rolling', proration_basis='eligible_duty_days')
+    quota['_quota_full_window'] = first, last
+    if excluded_by == 'empty':
+        data['shifts'] = []
+    elif excluded_by == 'assignment_type':
+        quota['definition']['rule']['assignment_type_ids'] = [uid('different-duty-type')]
+    elif excluded_by == 'workspace':
+        data['workspace']['starts_on'] = day_after_duty
+    elif excluded_by == 'policy':
+        quota['starts_on'] = day_after_duty
+    with pytest.raises(ValueError, match='No eligible duty days are loaded in the planned part'):
+        window_proration(data, quota, pid, 6, {}, [100])
 
 
 @pytest.mark.parametrize('first,last,days,amount', [

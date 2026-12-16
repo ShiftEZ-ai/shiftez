@@ -1,0 +1,77 @@
+"""What a form shows stays while a background read it does not depend on finishes (compiled client in Node, controlled
+replies and timers): a people list that loads without changing the session keeps the draft impact on screen or on its
+way, while a change or a retried list checks it again; a rota's takeover choice stays editable while the overlap check
+for new dates runs, then is redrawn from what it holds."""
+from tests.test_client_read_recovery import run
+
+
+def test_a_people_list_that_changes_nothing_keeps_the_draft_impact_and_a_retry_checks_again(client_modules):
+    run(client_modules, r"""
+const {draftImpact}=await mod('draft_impact.js');
+const form=document.createElement('form');main.append(form);
+form.checkValidity=form.reportValidity=()=>true;
+let people=['p1'],ready=true,loaded=true;
+const read=()=>{if(!loaded)throw new Error('The people list is loading.');return {kind:'shift.create',payload:{people}};};
+const asks=[];
+const preview=()=>({source_fingerprint:'f',impact:{counts:{added:1,removed:0,changed:0},changes:[]},
+  validation:{valid:true,error_count:0,findings:[]}});
+globalThis.fetch=async path=>{if(!path.includes('/api/planner/preview'))throw new Error(path);const h=hold();asks.push(h);return h.promise;};
+draftImpact(form,ctx,read,true,undefined,undefined,()=>ready);
+const listed=async()=>{form.dispatchEvent(new Event('participants-changed'));await settle();};
+const said=()=>form.textContent;
+await tick(50);await tick(900);assert.equal(asks.length,1);
+// The people list finishes loading while the preview is on its way, and the session is unchanged: the preview stays.
+await listed();asks[0].send(json(preview()));await settle();
+assert.match(said(),/Not saved yet/);assert.doesNotMatch(said(),/Values changed/);
+// Loaded again (another day's list) with the same people: the preview on screen stays, nothing is asked again.
+await listed();await tick(900);
+assert.equal(asks.length,1);assert.match(said(),/Not saved yet/);assert.doesNotMatch(said(),/Values changed/);
+// A participant changed: the preview no longer applies and live mode calculates again.
+people=['p1','p2'];await listed();assert.match(said(),/Values changed/);
+await tick(900);assert.equal(asks.length,2);asks[1].send(json(preview()));await settle();assert.match(said(),/Not saved yet/);
+// The list fails (the form cannot be read, not ready): the preview goes and nothing is calculated.
+loaded=false;ready=false;await listed();assert.match(said(),/Values changed/);await tick(900);assert.equal(asks.length,2);
+// Its retry loads the same people: nothing valid is on screen, so live mode calculates again.
+loaded=true;ready=true;await listed();await tick(900);assert.equal(asks.length,3);
+asks[2].send(json(preview()));await settle();assert.match(said(),/Not saved yet/);
+// A change while a run is on its way is still caught by that run, then calculated again.
+people=['p2'];await listed();await tick(900);assert.equal(asks.length,4);
+people=['p3'];await listed();asks[3].send(json(preview()));await settle();
+assert.match(said(),/Values changed during calculation/);
+await tick(900);assert.equal(asks.length,5);asks[4].send(json(preview()));await settle();assert.match(said(),/Not saved yet/);
+""")
+
+
+def test_the_takeover_choice_stays_editable_while_new_dates_are_checked(client_modules):
+    run(client_modules, r"""
+const {workspaceForm}=await mod('forms.js');
+const pub={id:'pub1',name:'October rota',relation:'conflict',starts_on:'2026-10-01',ends_on:'2026-11-20',
+  overlap:{starts_on:'2026-11-01',ends_on:'2026-11-20'}};
+const overlaps=(ends_on,latest)=>({starts_on:'2026-11-01',ends_on,publications:[pub],drafts:[],conflict:true,options:[
+  {choice:'replace_from',available:true,default:true,publication_id:'pub1',starts_on:'2026-11-01',ends_on,earliest:'2026-11-01',latest}]});
+let next=()=>json(overlaps('2026-12-01','2026-11-20'));
+globalThis.fetch=async path=>{
+  if(path.includes('copy_starts_on'))return json({previous_workspace_id:null});
+  if(path.includes('/overlaps'))return next();
+  return json({workspaces:[],coverage_gaps:[],has_more:false});
+};
+await workspaceForm(ctx,undefined,{starts_on:'2026-11-01',ends_on:'2026-12-01'});await settle();
+const dialog=document.querySelector('dialog'),last=named(dialog,'Last day');
+const takeover=()=>dialog.querySelectorAll('input').find(n=>n.getAttribute('aria-label')==='Takes over from');
+const choose=(input,day)=>{picker.setDateValue(input,day);input.dispatchEvent(new Event('input',{bubbles:true}));};
+const first=takeover();assert.ok(first,dialog.textContent);choose(first,'2026-11-10');
+// The check for the new last day is on its way: the choice stays on screen and can still be changed.
+const held=hold();next=()=>held.promise;change(last,'2026-11-28');await settle();
+assert.ok(takeover()===first,'The takeover choice left while its dates were checked.');choose(first,'2026-11-12');
+// Its answer redraws the choice with the date chosen meanwhile, which the new bounds still allow.
+held.send(json(overlaps('2026-11-29','2026-11-20')));await settle();
+const second=takeover();assert.ok(second&&second!==first,'The choice was not redrawn for the new dates.');assert.equal(picker.dateValue(second),'2026-11-12');
+// Bounds that no longer allow it: the server's suggestion instead.
+next=()=>json(overlaps('2026-11-28','2026-11-05'));change(last,'2026-11-27');await settle();
+assert.equal(picker.dateValue(takeover()),'2026-11-01');choose(takeover(),'2026-11-04');
+// The check is unavailable: the choice made is kept for its retry.
+next=()=>fail();change(last,'2026-11-26');await settle();
+assert.equal(takeover(),undefined);assert.match(dialog.textContent,/rota overlap check/);
+next=()=>json(overlaps('2026-11-27','2026-11-05'));await retry(dialog,'the rota overlap check');clear(dialog);
+assert.equal(picker.dateValue(takeover()),'2026-11-04');
+""")

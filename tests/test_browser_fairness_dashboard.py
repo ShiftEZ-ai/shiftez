@@ -261,13 +261,15 @@ def test_custom_dates_reload_once_they_rest(browser, live_server, h):
     try:
         october(page)
         expect(page.locator('.fx-page[data-ready=true]')).to_have_count(1)
+        page.clock.install()
         reads = []
         page.on('request', lambda r: '/api/fairness/goals' in r.url and reads.append(r.url))
         until = page.get_by_label('Until (included)', exact=True)
         until.select_text()
         page.keyboard.type('31/10/2028')  # quick keystrokes, each an input
+        with page.expect_request_finished(lambda r: '/api/fairness/goals' in r.url):
+            page.clock.run_for(1000)
         expect(page.locator('.fx-page[data-ready=true]')).to_have_count(1)
-        page.wait_for_timeout(1000)
         assert len(reads) == 1, reads
         expect(until).to_be_focused()
         assert 'ends_on=2028-11-01' in reads[0], reads
@@ -275,7 +277,8 @@ def test_custom_dates_reload_once_they_rest(browser, live_server, h):
         # Leaving the field applies at once.
         until.select_text()
         page.keyboard.type('31/10/2029')
-        page.get_by_label('Measure', exact=True).focus()
+        with page.expect_request_finished(lambda r: '/api/fairness/goals' in r.url):
+            page.get_by_label('Measure', exact=True).focus()
         expect(page.locator('.fx-page[data-ready=true]')).to_have_count(1)
         expect(until).to_have_value('Wed 31 Oct 2029')
         assert len(reads) == 2 and 'ends_on=2029-11-01' in reads[1], reads
@@ -528,7 +531,8 @@ def test_compare_drafts_shows_parts_goals_and_people(browser, live_server, h):
         # Every column, the change included, shows without scrolling the tables sideways.
         assert compare.locator('.table-scroll').evaluate_all('ts => ts.every(t => t.scrollWidth <= t.clientWidth + 1)')
         page.set_viewport_size({'width': 390, 'height': 844})  # phone: nothing wider than the sheet (tables scroll inside)
-        page.wait_for_timeout(100)
+        page.wait_for_function('() => window.innerWidth === 390')
+        page.evaluate('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
         assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1'), 'compare overflows at 390px'
     finally:
         context.close()
@@ -560,7 +564,8 @@ def test_big_department_renders_quickly(big_department_dashboard):
     expect(page.locator('.fx-drow')).to_have_count(153)
     expect(page.locator('table.fx-heat tbody tr')).to_have_count(30)
     expect(page.locator('table.fx-heat thead th.fx-col:not(.fx-total)')).to_have_count(30)
-    expect(page.locator('[data-section=exposure] .fx-legend')).to_contain_text('of 153 × 153')
+    expect(page.locator('[data-section=exposure] .fx-legend')).to_have_count(0)
+    expect(page.locator('[data-section=exposure] .fx-cap')).to_contain_text('of 153 × 153')
     expect(page.locator('[data-section=score] .fx-point')).to_have_count(12)
     # Long names end in … inside each goal card; the counts beside them stay whole.
     spill = page.locator('.fx-goal').evaluate_all('''cards => cards.filter(c => { const r = c.getBoundingClientRect().right;
@@ -888,6 +893,39 @@ def test_insights_asks_once_per_distribution_url_across_rebuilds_without_console
         section(page, 'distribution')
         assert asked and len(asked) == len(set(asked)), asked
         assert errors == []
+    finally:
+        context.close()
+
+
+def test_schedule_score_shows_an_amended_publication_without_plotting_a_score(browser, live_server, h):
+    from .test_fairness_dashboard import publish_amendment
+
+    a, b, _ = published_month(h)
+    original = h.get('coordinator', '/api/fairness/goals?starts_on=2026-10-01&ends_on=2026-11-01')['score_trend']
+    amended = publish_amendment(h, original[-1]['publication_id'])
+    name = h.get('coordinator', '/api/publications/' + amended)['snapshot']['workspace']['name']
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'insights/fairness')
+        october(page)
+        score = section(page, 'score')
+        expect(score.get_by_role('button', name='October week 1', exact=True)).to_be_visible()
+        expect(score.locator('.fx-one').filter(has=page.get_by_role('button', name=name, exact=True))).to_contain_text(
+            'has no whole-rota score')
+        expect(score.locator('.fx-trend')).to_have_count(0)
+
+        third = h.workspace('October week 3', '2026-10-18', '2026-10-25')
+        h.publish(session(h, third, 18, [a, b]))
+        page.reload()
+        october(page)
+        score = section(page, 'score')
+        expect(score.locator('.fx-trend .fx-point')).to_have_count(2)
+        expect(score.locator('.fx-trend .fx-line')).to_have_attribute('d', re.compile(r'^M[^L]+M[^L]+$'))
+        expect(score.locator('.fx-one')).to_have_count(0)
+        score.get_by_text('Scores as a table', exact=True).click()
+        row = score.get_by_role('table').get_by_role('row').filter(has_text=name)
+        expect(row).to_contain_text('No whole-rota score')
+        expect(row.get_by_role('button', name=name, exact=True)).to_be_visible()
     finally:
         context.close()
 

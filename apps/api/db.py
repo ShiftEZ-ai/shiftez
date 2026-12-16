@@ -18,7 +18,7 @@ from pathlib import Path
 from threading import Lock, get_native_id
 import time
 from typing import Callable
-from sqlalchemy import and_, create_engine, event, exists, func, inspect, or_, select, text
+from sqlalchemy import and_, create_engine, event, exists, func, inspect, or_, select, text, tuple_
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session, load_only, with_loader_criteria
 from sqlalchemy.sql.expression import RollbackToSavepointClause
@@ -45,6 +45,9 @@ request_database: ContextVar[RequestDatabase | None] = ContextVar("request_datab
 _lock_diagnostic_guard = Lock()
 _lock_diagnostic_last_at = None
 _lock_diagnostic_suppressed = 0
+# pg_locks covers every database on the server, and databases cloned from one template share relation OIDs, so
+# each lock diagnostic keeps only locks taken in the current database.
+_CURRENT_DATABASE_LOCK = "l.database = (SELECT oid FROM pg_database WHERE datname = current_database())"
 
 
 @event.listens_for(Session, 'do_orm_execute')
@@ -109,6 +112,7 @@ def _invalidate_snapshot_input_caches(session, organisation_ids=None):
                 del memo[key]
     session.info.pop('write_domain_snapshots', None)
     session.info.pop('_activation_projection_cache', None)
+    session.info.pop('_conversion_receipts', None)
     session.info.pop('_baseline_hints', None)
 
 
@@ -231,10 +235,18 @@ def snapshot_input_listener_classes():
 
 
 def _snapshot_attribute_changes(row, name, old, new, exclusions):
+    from sqlalchemy.orm.attributes import NO_VALUE
     from . import models as m
     # A selected operating calendar makes weekend days display-only.
     if name in exclusions or (name == 'weekend_days' and isinstance(row, m.Department)
                               and row.operating_calendar_id is not None):
+        return False
+    # A private draft gets its first access version after the draft insert. Later access
+    # changes can expose wish overrides to other rotas, even without a content edit.
+    if (isinstance(row, m.Workspace) and name == 'access_version' and 'access_version_id' in exclusions
+            and (old is None or old is NO_VALUE) and isinstance(new, m.WorkspaceAccessVersion)
+            and new.workspace_id == row.id and new.visibility == 'private'
+            and new.revision == 1 and new.previous_id is None):
         return False
     keys = {key.split('.', 1)[1] for key in exclusions if key.startswith(name + '.')}
     if keys and isinstance(old, (dict, type(None))) and isinstance(new, (dict, type(None))):
@@ -508,6 +520,57 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
         bump_snapshot_input_revisions(session, availability, availability=True)
 
 
+def _snapshot_update_strategy(execution):
+    # SQLAlchemy chooses this before do_orm_execute. A mapped WHERE expression
+    # can make a Core table UPDATE an ORM statement without adding a PK filter.
+    return execution.update_delete_options._dml_strategy if execution.is_orm_statement else 'core_only'
+
+
+def _snapshot_update_criteria(statement, mapper):
+    # Include mapped entities in subqueries. A criterion on an unrelated
+    # mapper or a different alias must not contribute parameter defaults.
+    from sqlalchemy.sql.visitors import iterate
+    criteria = {}
+    for option in statement._with_options:
+        if option._is_criteria_option:
+            option.get_global_criteria(criteria)
+    if not criteria:
+        return ()
+    entities = {mapper}
+    entities.update(node._annotations['parententity'] for node in iterate(statement)
+                    if 'parententity' in node._annotations)
+    return {opt for entity in entities
+            for opt in criteria.get(('additional_entity_criteria', entity.mapper), ())
+            if opt.include_aliases or opt.entity is entity}
+
+
+def _snapshot_update_targets(execution, query, mapper, parameter_rows):
+    """Pair persisted values with each assignment without reusing or refreshing pending ORM state."""
+    def stored(statement, params=None):
+        for values in execution.session.execute(statement, params).mappings():
+            yield mapper.class_(**values)
+
+    if _snapshot_update_strategy(execution) != 'bulk':
+        params, = parameter_rows
+        options = (opt for opt in execution.statement._with_options if opt._is_criteria_option)
+        return [(row, params) for row in stored(query.options(*options), params)]
+
+    # Bulk adds implicit PK predicates. Bound both expression depth and
+    # parameter count, preserving the caller's mapping order across chunks.
+    pk = mapper.primary_key
+    if execution.statement.whereclause is not None:
+        params, = parameter_rows
+        filtered = query.where(*(column == params[column.key] for column in pk))
+        return [(row, params) for row in stored(filtered, params)]
+    keys = [tuple(params[column.key] for column in pk) for params in parameter_rows]
+    size = 900 // len(pk)  # Leave room under SQLite's legacy 999-variable limit.
+    by_key = {}
+    for start in range(0, len(keys), size):
+        for row in stored(query.where(tuple_(*pk).in_(keys[start:start + size]))):
+            by_key[mapper.primary_key_from_instance(row)] = row
+    return [(by_key[key], params) for key, params in zip(keys, parameter_rows) if key in by_key]
+
+
 @event.listens_for(Session, 'do_orm_execute', retval=True)
 def stamp_snapshot_input_statement(execution):
     """Session DML bypasses before_flush; direct Connection DML is guarded in CI.
@@ -518,7 +581,6 @@ def stamp_snapshot_input_statement(execution):
     if not (execution.is_insert or execution.is_update or execution.is_delete):
         return
     from .snapshots import snapshot_input_specs
-    from sqlalchemy.sql.elements import BindParameter
     statement, session = execution.statement, execution.session
     table = getattr(statement, 'table', None)
     from .models import Department, Identity, Organisation, RoleBinding, SelfApprovalPermission
@@ -531,127 +593,273 @@ def stamp_snapshot_input_statement(execution):
                  if spec.model.__tablename__ == getattr(table, 'name', None)), None)
     if spec is None:
         return
-    cls, category, exclusions = spec.model, spec.category, spec.exclusions
+    if execution.is_update:
+        _prepare_snapshot_update(execution, spec.model, _snapshot_update_strategy(execution))
+        # In-memory predicates can match pending edits that SQL did not.
+        # Synchronize the selected identities ourselves, even for literal SETs.
+        execution.update_execution_options(synchronize_session=False)
+    if session.autoflush and execution.execution_options.get('autoflush', True):
+        session.flush()
+    with session.no_autoflush:
+        ids, updated = set(), {}
+        if execution.is_update and execution.is_executemany and len(execution.parameters) > 1:
+            # Session.begin_nested() flushes even under no_autoflush. Protect
+            # only the SQL batch and apply its ORM effects once it succeeds.
+            connection = session.connection()
+            if connection.dialect.name == 'sqlite' and not connection.connection.driver_connection.in_transaction:
+                session.execute(text('BEGIN'))
+            with connection.begin_nested():
+                result = _snapshot_batch(execution, spec, ids, updated)
+        else:
+            result = _stamp_snapshot_dml(execution, spec, ids, updated)
+        if updated:
+            _remember_snapshot_updates(session, updated)
+            for key, names in updated.items():
+                row = session.identity_map.get(key)
+                if row is not None:
+                    session.expire(row, list(names))
+        if spec.model in (Identity, RoleBinding):
+            ids = _role_input_organisations(session, ids)
+        if ids:
+            bump_snapshot_input_revisions(session, ids, availability=spec.category == 'availability')
+        return result
+
+
+def _prepare_snapshot_update(execution, model, strategy):
+    """Resolve each named default once for the target query, stamp and UPDATE."""
+    from sqlalchemy.sql.elements import BindParameter
+    from sqlalchemy.sql.visitors import iterate
+    statement = execution.statement
+    batch = execution.is_executemany
+    rows = execution.parameters if batch else [execution.parameters or {}]
+    if batch and (statement._returning or statement._return_defaults):
+        raise ValueError('Batched snapshot updates cannot return rows or defaults')
+    required = set()
+    if strategy == 'bulk':
+        required.update(column.key for column in inspect(model).primary_key)
+    if batch and strategy != 'bulk' and any(row.keys() != rows[0].keys() for row in rows):
+        # Core compiles one SET list for the batch. Splitting heterogeneous
+        # mappings could turn an ignored key into an additional assignment.
+        raise ValueError('Core snapshot updates require uniform parameter keys')
+    criteria = _snapshot_update_criteria(statement, inspect(model))
+    if criteria and strategy != 'orm':
+        # Core and bulk-by-PK do not apply ORM loader criteria to the UPDATE.
+        raise ValueError('Loader criteria require an ORM snapshot update')
+    defaults = {}
+    for clause in (statement, *(opt.where_criteria for opt in criteria)):
+        for bind in iterate(clause):
+            if not isinstance(bind, BindParameter):
+                continue
+            if bind.required:
+                required.add(bind.key)
+            if all(bind.key in row for row in rows):
+                continue
+            if bind.callable is not None and (bind.unique or bind.key in statement.table.c):
+                raise ValueError('Snapshot updates require an unambiguous named callable parameter')
+            if bind.unique:
+                continue
+            # SET and WHERE share one SQL parameter namespace. Conflicting
+            # defaults are safe only when every mapping supplies the value.
+            prior = defaults.setdefault(bind.key, bind)
+            if (prior.callable is not bind.callable or prior.required != bind.required
+                    or prior.value != bind.value):
+                raise ValueError('Conflicting defaults for a snapshot update parameter')
+    if batch and any(not required.issubset(row) for row in rows):
+        raise ValueError('Missing primary key or required bind in snapshot update batch')
+    # Adding a mapped key could introduce an implicit SET assignment.
+    named = {key: bind for key, bind in defaults.items() if not bind.required and key not in statement.table.c}
+    if named:
+        resolved = [{**row, **{key: bind.effective_value for key, bind in named.items() if key not in row}}
+                    for row in rows]
+        execution.parameters = resolved if batch else resolved[0]
+
+
+def _snapshot_batch(execution, spec, ids, updated):
+    """Only independent primary keys with the same bind shape can share one preselect."""
+    parameters = execution.parameters
+    if (_snapshot_update_strategy(execution) == 'bulk' and execution.statement.whereclause is None
+            and all(row.keys() == parameters[0].keys() for row in parameters)):
+        primary_key = inspect(spec.model).primary_key
+        keys = {tuple(row[column.key] for column in primary_key) for row in parameters}
+        if len(keys) == len(parameters):
+            return _stamp_snapshot_dml(execution, spec, ids, updated)
+
+    count = 0
+    try:
+        for row in parameters:
+            # Keep the list form so ORM bulk updates retain their implicit PK filter.
+            execution.parameters = [row]
+            result = _stamp_snapshot_dml(execution, spec, ids, updated)
+            if hasattr(result, 'rowcount'):
+                count = count + result.rowcount if min(count, result.rowcount) >= 0 else -1
+    finally:
+        execution.parameters = parameters
+    if hasattr(result, 'rowcount'):
+        result.rowcount = count
+    return result
+
+
+def _remember_snapshot_updates(session, keys):
+    # A later get or RETURNING may load a different instance of this identity.
+    # An enclosing savepoint can also undo a released one.
+    savepoints = _snapshot_stamp_state(session)['savepoints']
+    savepoint = session.get_nested_transaction()
+    while savepoint is not None and savepoint.nested:
+        _, _, updated = savepoints[savepoint]
+        updated.update(keys)
+        savepoint = savepoint.parent
+
+
+def _stamp_snapshot_dml(execution, spec, affected, updated):
+    from sqlalchemy.sql import operators
+    from sqlalchemy.sql.elements import BindParameter
+    from .models import Department
+    statement, session = execution.statement, execution.session
+    table = statement.table
+    cls, exclusions = spec.model, spec.exclusions
     # These SQLAlchemy 2.1 DML value containers have no public inspection API.
     from sqlalchemy.orm.attributes import NO_VALUE
     values = {getattr(key, 'key', key): value for key, value in (
         getattr(statement, '_values', None) or dict(getattr(statement, '_ordered_values', None) or ())).items()}
     parameters = execution.parameters
     parameter_rows = parameters if isinstance(parameters, list) else [parameters or {}]
-    by_id = {row['id']: row for row in parameter_rows if 'id' in row}
+    mapper = inspect(cls)
+    set_keys = set(mapper.column_attrs.keys()) - values.keys()
+    if execution.is_update and _snapshot_update_strategy(execution) == 'bulk':
+        set_keys.difference_update(column.key for column in mapper.primary_key)
+
     def changed_values(row_parameters):
-        return {name: row_parameters.get(value.key, value.value) if isinstance(value, BindParameter) else NO_VALUE
-                for name, value in values.items()}
-    if execution.is_update and values and set(values) <= exclusions and not (
-            cls.__tablename__ == 'workspaces' and 'validation' in values):
-        return
-    if session.autoflush and execution.execution_options.get('autoflush', True):
-        session.flush()
+        # SQLAlchemy names the anonymous bind for a literal after its SET column.
+        # A named bind uses its own key, even if a WHERE bind has the column's name.
+        changes = {name: row_parameters.get(name if value.unique else value.key, value.value)
+                   if isinstance(value, BindParameter) else NO_VALUE for name, value in values.items()}
+        if execution.is_update:
+            changes.update((name, value) for name, value in row_parameters.items() if name in set_keys)
+        return changes
+
     ids, related = set(), {}
-    with session.no_autoflush:
-        if execution.is_insert:
-            rows = parameters or []
-            if isinstance(rows, dict):
-                rows = [rows]
-            if not rows and statement.select is not None:
-                projected = {name: value for name, value in zip(statement._select_names, statement.select.selected_columns)
-                             if name in _snapshot_input_scope_columns(cls)}
-                if projected and all(isinstance(value, BindParameter) for value in projected.values()):
-                    rows = [{name: value.value for name, value in projected.items()}]
-                elif projected:
-                    rows = [dict(row) for row in session.execute(statement.select.with_only_columns(
-                        *(value.label(name) for name, value in projected.items())).distinct()
-                        .execution_options(include_withdrawn=True), execution.parameters).mappings()]
-                    if not rows:
-                        return execution.invoke_statement()
-            if not rows:
-                rows = list(statement._multi_values[0]) if statement._multi_values else [{}]
-            candidates = [cls(**{name: value for name, value in {**changed_values(row), **row}.items()
-                                if name in inspect(cls).column_attrs and value is not NO_VALUE}) for row in rows]
+    # History updates one known department for every catalogue item. For
+    # excluded-only writes to a literal PK we already know the identity.
+    if (execution.is_update and cls is Department and not execution.is_executemany and not parameters and values
+            and values.keys() <= exclusions and not statement._returning and not statement._with_options):
+        predicate = statement.whereclause
+        if (getattr(predicate, 'operator', None) is operators.eq
+                and predicate.left.shares_lineage(Department.__table__.c.id)
+                and isinstance(predicate.right, BindParameter) and predicate.right.unique):
+            key = mapper.identity_key_from_primary_key((predicate.right.value,))
+            loaded = session.identity_map.get(key)
+            if loaded is None or not any(inspect(loaded).attrs[name].history.has_changes() for name in values):
+                result = execution.invoke_statement()
+                if result.rowcount:
+                    updated[key] = values.keys()
+                return result
+    if execution.is_insert:
+        rows = parameters or []
+        if isinstance(rows, dict):
+            rows = [rows]
+        if not rows and statement.select is not None:
+            projected = {name: value for name, value in zip(statement._select_names, statement.select.selected_columns)
+                         if name in _snapshot_input_scope_columns(cls)}
+            if projected and all(isinstance(value, BindParameter) for value in projected.values()):
+                rows = [{name: value.value for name, value in projected.items()}]
+            elif projected:
+                rows = [dict(row) for row in session.execute(statement.select.with_only_columns(
+                    *(value.label(name) for name, value in projected.items())).distinct()
+                    .execution_options(include_withdrawn=True), execution.parameters).mappings()]
+                if not rows:
+                    return execution.invoke_statement()
+        if not rows:
+            rows = list(statement._multi_values[0]) if statement._multi_values else [{}]
+        targets = [(cls(**{name: value for name, value in {**changed_values(row), **row}.items()
+                          if name in mapper.column_attrs and value is not NO_VALUE}), row) for row in rows]
+    else:
+        scope_columns = _snapshot_input_scope_columns(cls)
+        whereclause = statement.whereclause
+        reflected = not execution.is_orm_statement and table is not cls.__table__
+        if execution.is_delete:
+            query = select(*(getattr(cls, name) for name in sorted(scope_columns))).distinct()
         else:
-            scope_columns = _snapshot_input_scope_columns(cls)
-            query = (select(*(getattr(cls, name) for name in sorted(scope_columns))).distinct()
-                     if execution.is_delete else select(cls))
-            whereclause = statement.whereclause
-            if not execution.is_orm_statement and table is not cls.__table__:
-                from sqlalchemy.sql.visitors import replacement_traverse
-                if execution.is_update:
-                    # Historical tables can predate columns on the current mapper.
-                    query = query.options(load_only(*(getattr(cls, name) for name in sorted(scope_columns))))
-                if whereclause is not None:
-                    whereclause = replacement_traverse(whereclause, {}, lambda element:
-                        cls.__table__.c.get(getattr(element, 'key', None))
-                        if getattr(element, 'table', None) is table else None)
+            # Reflected historical tables can predate columns on the mapper.
+            query = select(*(getattr(cls, prop.key) for prop in mapper.column_attrs
+                             if not reflected or prop.columns[0].name in table.c))
+        if reflected:
+            from sqlalchemy.sql.visitors import replacement_traverse
             if whereclause is not None:
-                query = query.where(whereclause)
-            query_parameters = parameters
-            if isinstance(parameters, list):
-                primary_key = inspect(cls).primary_key
-                identities = [
-                    and_(*(column == row[column.key] for column in primary_key))
-                    for row in parameter_rows
-                    if all(column.key in row for column in primary_key)
-                ]
-                if identities:
-                    query = query.where(or_(*identities))
-                    query_parameters = None
-            query = query.execution_options(include_withdrawn=True)
-            candidates = ([cls(**dict(row)) for row in session.execute(query, query_parameters).mappings()]
-                          if execution.is_delete else list(session.scalars(query, query_parameters)))
-        loaded_deleted = ([row for row in session.identity_map.values() if isinstance(row, cls)]
-                          if execution.is_delete and not execution.is_orm_statement else [])
-        unresolved_ownership, updated_columns = [], {}
-        for row in candidates:
-            if _notice_receipt(row):
+                whereclause = replacement_traverse(whereclause, {}, lambda element:
+                    cls.__table__.c.get(getattr(element, 'key', None))
+                    if getattr(element, 'table', None) is table else None)
+        if whereclause is not None:
+            query = query.where(whereclause)
+        query_parameters = parameters
+        if execution.is_delete and isinstance(parameters, list):
+            primary_key = inspect(cls).primary_key
+            identities = [
+                and_(*(column == row[column.key] for column in primary_key))
+                for row in parameter_rows
+                if all(column.key in row for column in primary_key)
+            ]
+            if identities:
+                query = query.where(or_(*identities))
+                query_parameters = None
+        query = query.execution_options(include_withdrawn=True)
+        if execution.is_delete:
+            targets = [(cls(**dict(row)), {}) for row in session.execute(query, query_parameters).mappings()]
+        else:
+            targets = _snapshot_update_targets(execution, query, mapper, parameter_rows)
+    loaded_deleted = ([row for row in session.identity_map.values() if isinstance(row, cls)]
+                      if execution.is_delete and not execution.is_orm_statement else [])
+    unresolved_ownership = []
+    for row, parameters_for_row in targets:
+        if execution.is_update:
+            changes = changed_values(parameters_for_row)
+            key = mapper.identity_key_from_instance(row)
+            loaded = session.identity_map.get(key)
+            if loaded is not None and any(inspect(loaded).attrs[name].history.has_changes()
+                                          and getattr(loaded, name) != value for name, value in changes.items()):
+                raise ValueError(f'Snapshot update conflicts with an unflushed {cls.__name__.lower()} edit')
+            updated.setdefault(key, set()).update(changes)
+        if _notice_receipt(row):
+            continue
+        if execution.is_update:
+            changed = [name for name, value in changes.items()
+                       if _snapshot_attribute_changes(row, name, getattr(row, name), value, exclusions)
+                       or _wish_reservation_changes(row, name, getattr(row, name), value)]
+            if changes and (not changed or _unread_status_change(session, row, changed)):
                 continue
-            if by_id:
-                parameters_for_row = by_id.get(getattr(row, 'id', None), parameter_rows[0])
-            else:
-                primary_key = inspect(cls).primary_key
-                parameters_for_row = next((values for values in parameter_rows
-                    if all(values.get(column.key) == getattr(row, column.key) for column in primary_key)),
-                    parameter_rows[0])
-            changes = {} if execution.is_delete else changed_values(parameters_for_row)
-            if execution.is_update:
-                if not values:
-                    changes = {name: value for name, value in parameters_for_row.items()
-                               if name in inspect(cls).column_attrs and (name != 'id' or not execution.is_executemany)}
-                updated_columns[id(row)] = list(changes)
-                changed = [name for name, value in changes.items()
-                           if _snapshot_attribute_changes(row, name, getattr(row, name), value, exclusions)
-                           or _wish_reservation_changes(row, name, getattr(row, name), value)]
-                if changes and (not changed or _unread_status_change(session, row, changed)):
-                    continue
-            resolved = _snapshot_input_organisation_ids(session, row, related)
-            if resolved is None:
-                resolved = _unresolved_snapshot_input(session, row, related)
-            ids.update(resolved)
-            if execution.is_update and changes:
-                constants = {name: value for name, value in changes.items() if value is not NO_VALUE}
-                if any(value is NO_VALUE and name in _snapshot_input_scope_columns(cls) for name, value in changes.items()):
-                    ids.update(_unresolved_snapshot_input(session, row, related))
-                    unresolved_ownership.append(row)
-                replacement = cls(**{name: constants.get(name, getattr(row, name))
-                                     for name in _snapshot_input_scope_columns(cls)})
-                resolved = _snapshot_input_organisation_ids(session, replacement, related)
-                ids.update(resolved if resolved is not None else _unresolved_snapshot_input(session, replacement, related))
-        result = execution.invoke_statement()
-        if getattr(result, 'rowcount', None) == 0:
-            return result
-        for row in unresolved_ownership:
-            session.expire(row, list(_snapshot_input_scope_columns(cls)))
-            resolved = _snapshot_input_organisation_ids(session, row, related)
-            ids.update(resolved if resolved is not None else _unresolved_snapshot_input(session, row, related))
-        if execution.is_update or execution.is_delete and not execution.is_orm_statement:
-            for row in loaded_deleted if execution.is_delete else candidates:
-                if inspect(row).persistent:
-                    # ORM evaluation of explicit bind parameters can also retain a stale value.
-                    session.expire(row, updated_columns.get(id(row)) or None)
-        if cls in (Identity, RoleBinding):
-            ids = _role_input_organisations(session, ids)
-        if ids:
-            bump_snapshot_input_revisions(session, ids, availability=category == 'availability')
+        resolved = _snapshot_input_organisation_ids(session, row, related)
+        if resolved is None:
+            resolved = _unresolved_snapshot_input(session, row, related)
+        ids.update(resolved)
+        if execution.is_update and changes:
+            constants = {name: value for name, value in changes.items() if value is not NO_VALUE}
+            if any(value is NO_VALUE and name in _snapshot_input_scope_columns(cls) for name, value in changes.items()):
+                ids.update(_unresolved_snapshot_input(session, row, related))
+                unresolved_ownership.append(key)
+            replacement = cls(**{name: constants.get(name, getattr(row, name))
+                                 for name in _snapshot_input_scope_columns(cls)})
+            resolved = _snapshot_input_organisation_ids(session, replacement, related)
+            ids.update(resolved if resolved is not None else _unresolved_snapshot_input(session, replacement, related))
+    result = execution.invoke_statement()
+    if getattr(result, 'rowcount', None) == 0 and not (execution.is_update and getattr(result, 'returns_rows', False)):
         return result
+    if execution.is_update and statement._returning and _snapshot_update_strategy(execution) == 'orm':
+        # Deferred ORM loads can install rolled-back values. Scalar rows
+        # need draining only when SQLite must release a savepoint.
+        entities = any(expr.is_selectable and 'parententity' in expr._annotations for expr in statement._returning)
+        if entities or (session.in_nested_transaction() and session.get_bind().dialect.name == 'sqlite'):
+            result = result.freeze()()
+    for _, identity, _ in unresolved_ownership:
+        columns = _snapshot_input_scope_columns(cls)
+        query = select(*(getattr(cls, name) for name in columns)).where(
+            *(column == value for column, value in zip(mapper.primary_key, identity)))
+        row = cls(**session.execute(query.execution_options(include_withdrawn=True)).mappings().one())
+        resolved = _snapshot_input_organisation_ids(session, row, related)
+        ids.update(resolved if resolved is not None else _unresolved_snapshot_input(session, row, related))
+    for row in loaded_deleted:
+        if inspect(row).persistent:
+            session.expire(row)
+    affected.update(ids)
+    return result
 
 
 class DatabaseWriteTimeout(Problem):
@@ -778,8 +986,8 @@ def _advisory_blockers(db, settings=None):
         FROM pg_locks l
         WHERE l.locktype = 'advisory' AND l.granted AND l.classid = 0
           AND l.objid = :key AND l.objsubid = 1
-          AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-    """, {"key": WRITE_LOCK_KEY}, "advisory")
+          AND {current_database}
+    """.format(current_database=_CURRENT_DATABASE_LOCK), {"key": WRITE_LOCK_KEY}, "advisory")
 
 
 def _row_lock_blockers(db, settings=None, relations=()):
@@ -789,8 +997,8 @@ def _row_lock_blockers(db, settings=None, relations=()):
         FROM pg_locks l
         JOIN pg_class c ON c.oid = l.relation
         WHERE l.granted AND l.pid <> pg_backend_pid() AND l.mode <> 'AccessShareLock'
-          AND c.relname = ANY(:relations)
-    """
+          AND c.relname = ANY(:relations) AND {current_database}
+    """.format(current_database=_CURRENT_DATABASE_LOCK)
     return _describe_blockers(db, settings, source, {"relations": list(relations)}, "row_lock")
 
 
@@ -806,10 +1014,12 @@ def log_row_lock_diagnostic(db, settings, context, *, savepoint=None):
     log.warning("password_login_row_lock_diagnostic", extra={**context, "blockers": blockers})
 
 
-def make_engine(url: str, *, settings: Settings | None = None):
+def make_engine(url: str, *, settings: Settings | None = None, long_statements: bool = False):
+    """Create the pooled engine; long_statements drops the PostgreSQL read statement default for that engine only."""
     settings = settings or Settings(sqlite_synchronous=os.getenv("ROTA_SQLITE_SYNCHRONOUS", Settings.sqlite_synchronous),
         **{name: int(os.getenv("ROTA_" + name.upper(), getattr(Settings, name)))
-        for name in ("db_idle_tx_timeout_minutes", "db_pool_size", "db_max_overflow")})
+        for name in ("db_idle_tx_timeout_minutes", "read_statement_timeout_ms", "db_pool_size", "db_max_overflow")})
+    read_statement_timeout_ms = 0 if long_statements else settings.read_statement_timeout_ms
     if url.startswith("sqlite"):
         settings.check_sqlite_synchronous()
     if url.startswith("sqlite:///"):
@@ -842,9 +1052,13 @@ def make_engine(url: str, *, settings: Settings | None = None):
     else:
         @event.listens_for(engine, "connect")
         def postgres_timeouts(connection, _record):
-            # Also bounds session activity and rate-limit writes outside the command transaction.
+            # Also bounds session activity and rate-limit writes outside the command transaction. The statement
+            # default bounds reads; write transactions replace both locally (_write_timeouts) before each statement.
+            # Zero leaves the server's own statement_timeout in place.
             with connection.cursor() as cursor:
                 cursor.execute("SELECT set_config('lock_timeout', %s, false)", (str(settings.command_lock_timeout_ms) + "ms",))
+                if read_statement_timeout_ms:
+                    cursor.execute("SELECT set_config('statement_timeout', %s, false)", (str(int(read_statement_timeout_ms)) + "ms",))
                 cursor.execute(f"SET idle_in_transaction_session_timeout = '{int(settings.db_idle_tx_timeout_minutes)}min'")
             connection.commit()
 
@@ -893,7 +1107,14 @@ def make_engine(url: str, *, settings: Settings | None = None):
 def retain_snapshot_input_savepoint(session, transaction):
     if transaction.nested:
         state = _snapshot_stamp_state(session)
-        state['savepoints'][transaction] = (set(state['general']), set(state['availability']))
+        state['savepoints'][transaction] = (set(state['general']), set(state['availability']), set())
+
+
+@event.listens_for(Session, 'after_commit')
+def discard_released_snapshot_savepoint(session):
+    # Ancestors already track their own keys and revision sets.
+    if (point := session.get_nested_transaction()) is not None:
+        _snapshot_stamp_state(session)['savepoints'].pop(point, None)
 
 
 @event.listens_for(Session, 'after_soft_rollback')
@@ -905,10 +1126,15 @@ def discard_rolled_back_snapshot(session, previous_transaction):
     session.info.pop('write_domain_snapshots', None)
     session.info.pop('_live_safety_sources', None)
     session.info.pop('_activation_projection_cache', None)
+    session.info.pop('_conversion_receipts', None)
     session.info.pop('_planning_group_authority_contexts', None)
     state = session.info.get('_snapshot_input_revisions')
     if state is not None and previous_transaction in state['savepoints']:
-        state['general'], state['availability'] = state['savepoints'].pop(previous_transaction)
+        state['general'], state['availability'], keys = state['savepoints'].pop(previous_transaction)
+        for key in keys:
+            row = session.identity_map.get(key)
+            if row is not None:
+                session.expire(row)
 
 
 @event.listens_for(Session, 'after_rollback')
@@ -928,6 +1154,7 @@ def discard_finished_snapshot_input_state(session, transaction):
         session.info.pop('_baseline_hints', None)
         session.info.pop('_request_workspace_criteria', None)
         session.info.pop('_snapshot_input_revisions', None)
+        session.info.pop('_conversion_receipts', None)
 
 
 def allow_long_idle(db, minutes: int):
@@ -987,7 +1214,8 @@ def _write_phase(state, phase):
     try:
         yield
     except BaseException as exc:
-        log.warning("write_phase_failed", extra={**fields,
+        # A planned preparation rollback is control flow, not a failed write.
+        (log.debug if getattr(exc, "planned_rollback", False) else log.warning)("write_phase_failed", extra={**fields,
                     "phase_wait_ms": round((time.monotonic() - state["phase_started"]) * 1000, 2),
                     "error_code": getattr(getattr(exc, "orig", None), "sqlstate", None) or type(exc).__name__})
         raise
@@ -1092,7 +1320,8 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
             log_row_lock_diagnostic(session, settings, state["context"],
                                     savepoint=state.pop("lock_diagnostic_savepoint", None))
         if write:
-            (log.debug if isinstance(exc, DatabaseWriteDeferred) else log.warning)("write_transaction_failed", extra={**state["context"], "backend_pid": state.get("backend_pid"),
+            (log.debug if isinstance(exc, DatabaseWriteDeferred) or getattr(exc, "planned_rollback", False)
+             else log.warning)("write_transaction_failed", extra={**state["context"], "backend_pid": state.get("backend_pid"),
                         "statement_kind": state.get("statement_kind"), "phase": state.get("phase", phase),
                         "phase_wait_ms": round((time.monotonic() - state.get("phase_started", phase_started)) * 1000, 2),
                         "duration_ms": round((time.monotonic() - started) * 1000, 2),

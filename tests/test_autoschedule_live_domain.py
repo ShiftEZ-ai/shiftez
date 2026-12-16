@@ -131,3 +131,22 @@ def test_cp_sat_progress_exposes_actual_assignments_and_retains_locked_work(h):
     expected = baseline | {(pair['shift_id'], pair['participant']['person_id']) for pair in result['additions']}
     assert selected == expected
     assert events[-1]['open_places'] == 0 and events[-1]['warnings'] is None
+
+
+def test_cp_sat_preparing_progress_stays_monotonic_before_search(h):
+    """Issue 1254: preparing progress updates emitted before search never drop prepared_sessions/total_sessions back to 0."""
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00')['workspace']
+    data = h.snapshot(workspace)
+    progress = []
+    result = generate(data, 10, feasibility_only=True, progress=progress.append)
+    assert result['status'] == 'candidate_feasible', result
+    preparing = [u for u in progress if u.get('stage') == 'preparing']
+    assert len(preparing) >= 2, preparing
+    ratios = [
+        (u['prepared_sessions'] / u['total_sessions']) if u.get('total_sessions') else 0.0
+        for u in preparing
+    ]
+    assert ratios == sorted(ratios), preparing
+    assert ratios[-1] == 1.0, preparing

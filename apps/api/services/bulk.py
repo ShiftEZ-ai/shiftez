@@ -1854,7 +1854,7 @@ def _unchecked_input(command):
 
 def _prepare_approval_context(db, actor, value, plan, settings):
     """Bind the complete executed activation union before its first mutation."""
-    if settings.generation_engine != "cp_sat" or not _has_approvals(value, [p["item"] for p in plan.values()]):
+    if not _has_approvals(value, [p["item"] for p in plan.values()]):
         return
     from apps.api.commands import authorization_command, authorize_command_context
     from packages.domain.rule_lines import fact_policy
@@ -1874,7 +1874,8 @@ def _prepare_approval_context(db, actor, value, plan, settings):
     activations = [(index, command) for index, command in commands if _approval(command.kind)
                    and not duty_staffing.handles(command.kind, command.payload)]
     indexes = sorted({index for index, _ in activations})
-    if not activations:
+    # If any item cites evidence, verify it against the entire executed union.
+    if not any(command.payload.get("check_job_ids") for _, command in activations):
         return
     contains_facts = False
     checking_feasibility = False
@@ -2482,7 +2483,8 @@ def _preview_diagnostics(db, actor, value, items, settings, only=None, undo_sour
                 row = {"target_id": original.get("target_id"), "result": "problem",
                        "before": _details(error).get("before", {}),
                        "after": _details(error).get("after", {}), "issues": [issue]}
-                if error.code in {"UNASSIGN_INVALID", "RELEASE_UNAVAILABLE_INVALID"}:
+                if error.code in {"UNASSIGN_INVALID", "RELEASE_UNAVAILABLE_INVALID",
+                                  "SERIES_TIME_UNRESOLVED", "SERIES_DURATION_INVALID"}:
                     row["_refusal_details"] = _details(error)
                 chosen = _chosen(value, index, [issue])
                 if chosen:
@@ -2526,8 +2528,15 @@ def read_reply(db, actor, result, *, receipt=None):
     from .availability import project_absence_receipt
     from .leave_disclosure import bulk_overlap_labels
 
+    from .series_conflicts import conflict_details
+
     project_absence_receipt(db, actor, 'bulk.apply', result, receipt=receipt)
-    return bulk_overlap_labels(db, actor, result)
+    result = bulk_overlap_labels(db, actor, result)
+    for row in [*result.get('items', ()), *result.get('rows', ())]:
+        for reply in row.get('results', ()):
+            if 'overlap_conflicts' in reply:
+                conflict_details(reply)
+    return result
 
 
 def preview(db, actor, command, settings):

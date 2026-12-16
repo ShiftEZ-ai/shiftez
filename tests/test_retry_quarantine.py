@@ -14,6 +14,19 @@ import pytest
 from ci.quarantine_registry import utc_today
 from scripts.system_command import LEGACY_PREFIX
 from tests.quarantine import entries
+import tests.quarantine as quarantine_plugin
+
+
+def nested_plugin(root):
+    """Install the plugin tests/conftest.py registers under its own module name; return its -p value."""
+    package = root / "tests"
+    package.mkdir(exist_ok=True)
+    (package / "__init__.py").write_text("")
+    shutil.copyfile(quarantine_plugin.__file__, package / "quarantine.py")
+    retired = package / "quarantine-retired.json"
+    if not retired.exists():
+        retired.write_text("[]", encoding="utf-8")
+    return quarantine_plugin.__name__
 
 
 @pytest.fixture
@@ -248,6 +261,7 @@ def test_blocking():
     rows = [{**entry("tests/test_sample.py::test_" + name), "added": today.isoformat(), "expires": (today + timedelta(days=1)).isoformat()}
             for name in ("fail", "pass", "setup", "teardown")]
     (tmp_path / "quarantine.json").write_text(json.dumps(rows))
+    (tmp_path / "quarantine-retired.json").write_text("[]")
     (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers = cpu_budget\n")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CI_CASE_", "PYTEST_"))}
     env["PYTHONPATH"] = str(Path(__file__).parents[1])
@@ -323,10 +337,9 @@ def test_retry_cannot_clear_a_cpu_failure_in_a_mixed_shard(wrapper, monkeypatch,
 
 @pytest.mark.parametrize("include_cpu,workers", [(False, 0), (True, 2)])
 def test_real_pytest_reruns_only_classified_failed_non_budget_nodes(tmp_path, wrapper, include_cpu, workers):
-    shutil.copyfile(Path(__file__).with_name("quarantine.py"), tmp_path / "quarantine.py")
-    (tmp_path / "quarantine.json").write_text("[]")
+    plugin = nested_plugin(tmp_path)
+    (tmp_path / "tests/quarantine.json").write_text("[]")
     (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers = cpu_budget\n")
-    (tmp_path / "tests").mkdir()
     (tmp_path / "tests/test_sample.py").write_text('''from pathlib import Path
 import pytest
 def record(name):
@@ -346,7 +359,7 @@ def test_cpu():
     env.update(GITHUB_JOB="unit", GITHUB_EVENT_NAME="pull_request", GITHUB_REF="refs/pull/1/merge",
                TMP=str(tmp_path), TEMP=str(tmp_path), PYTHONPATH=str(Path(__file__).parents[1]))
     script = wrapper.__file__
-    result = subprocess.run([sys.executable, str(script), "run", "-c", "pytest.ini", "-p", "quarantine", "tests/test_sample.py",
+    result = subprocess.run([sys.executable, str(script), "run", "-c", "pytest.ini", "-p", plugin, "tests/test_sample.py",
         "-n", str(workers), "-m", "" if include_cpu else "not cpu_budget", "--basetemp=" + str(tmp_path / "nested"), "--junitxml=junit-unit.xml"],
         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
     assert result.returncode == 1, result.stdout + result.stderr
@@ -369,6 +382,7 @@ def test_expired_quarantine_does_not_abort_unrelated_pytest_sessions(tmp_path):
     tests.mkdir()
     stale = {**entry(), 'added': '2000-01-01', 'expires': '2000-01-02'}
     (tmp_path / 'quarantine.json').write_text(json.dumps([stale]))
+    (tmp_path / 'quarantine-retired.json').write_text('[]')
     (tmp_path / 'conftest.py').write_text('pytest_plugins = ["quarantine"]')
     (tests / 'test_sample.py').write_text('def test_unrelated(): pass\ndef test_fail(): assert False\n')
     validity = tests / 'test_validity.py'
@@ -401,8 +415,7 @@ def test_real_quarantine_plugin_registered_failure_is_xfail_without_retry(wrappe
     registry = root / "tests/quarantine.json"
     reviewed = [row for row in json.loads(registry.read_text()) if row["nodeid"].endswith("::test_flaky")]
     registry.write_text(json.dumps(reviewed))
-    shutil.copyfile(Path(__file__).with_name("quarantine.py"), root / "tests/quarantine.py")
-    (root / "tests/__init__.py").write_text("")
+    plugin = nested_plugin(root)
     (root / "pytest.ini").write_text("[pytest]\n")
     (root / "tests/test_sample.py").write_text('''from pathlib import Path
 def test_flaky():
@@ -415,7 +428,7 @@ def test_flaky():
     env.update(GITHUB_JOB="unit", GITHUB_EVENT_NAME="pull_request", GITHUB_REF="refs/pull/1/merge",
                TMP=str(root), TEMP=str(root), PYTHONPATH=str(Path(__file__).parents[1]),
                PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
-    result = subprocess.run([sys.executable, str(script), "run", "-c", "pytest.ini", "-p", "tests.quarantine",
+    result = subprocess.run([sys.executable, str(script), "run", "-c", "pytest.ini", "-p", plugin,
                              "-q", "tests/test_sample.py", "--junitxml=junit-unit.xml", "--basetemp=nested"],
                             cwd=root, env=env, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -437,3 +450,79 @@ def test_retry_push_eligibility_follows_the_default_branch(wrapper, monkeypatch,
             ref, ref.replace("queue/dev/", "queue/main/"))
         (tmp_path / "event.json").write_text(json.dumps({"repository": {"default_branch": default}}), encoding="utf-8")
     test_retry_only_eligible_events_preserves_first_evidence(wrapper, monkeypatch, tmp_path, event, ref, allowed, False)
+
+
+def test_retired_quarantine_entries_run_as_ordinary_pass_and_fail_locally(tmp_path, wrapper):
+    shutil.copyfile(Path(__file__).with_name("quarantine.py"), tmp_path / "quarantine.py")
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_sample.py").write_text('''def test_retired_pass():
+    pass
+def test_retired_fail():
+    assert False
+def test_still_quarantined():
+    assert False
+''')
+    today = utc_today()
+    rows = [
+        {**entry("tests/test_sample.py::test_retired_pass"),
+         "added": today.isoformat(), "expires": (today + timedelta(days=1)).isoformat()},
+        {**entry("tests/test_sample.py::test_retired_fail"),
+         "added": "2000-01-01", "expires": "2000-01-02"},
+        {**entry("tests/test_sample.py::test_still_quarantined"),
+         "added": today.isoformat(), "expires": (today + timedelta(days=1)).isoformat()},
+    ]
+    (tmp_path / "quarantine.json").write_text(json.dumps(rows), encoding="utf-8")
+    (tmp_path / "quarantine-retired.json").write_text(json.dumps([
+        "tests/test_sample.py::test_retired_pass",
+        "tests/test_sample.py::test_retired_fail",
+    ]), encoding="utf-8")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CI_CASE_", "PYTEST_"))}
+    env.update(PYTHONPATH=os.pathsep.join((str(tmp_path), str(Path(__file__).parents[1]))),
+               PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
+    command = [sys.executable, "-m", "pytest", "-p", "quarantine", "-c", "pytest.ini", "-q",
+               "--basetemp=" + str(tmp_path / "nested"), "tests/test_sample.py"]
+
+    passed = subprocess.run([*command, "-k", "test_retired_pass or test_still_quarantined",
+                             "--junitxml=pass_and_active.xml"],
+                            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+    assert passed.returncode == 0, passed.stdout + passed.stderr
+    assert "1 passed" in passed.stdout and "1 xfailed" in passed.stdout and "xpassed" not in passed.stdout
+    assert "Expired quarantine" not in passed.stdout
+    pass_and_active = wrapper.cases([tmp_path / "pass_and_active.xml"])
+    assert pass_and_active["tests/test_sample.py::test_retired_pass"]["outcome"] == "passed"
+    assert pass_and_active["tests/test_sample.py::test_still_quarantined"]["outcome"] == "skipped"
+    assert set(wrapper.case_properties(tmp_path / "pass_and_active.xml", "rota_quarantine")) == {
+        "tests/test_sample.py::test_still_quarantined",
+    }
+
+    failed = subprocess.run([*command, "-k", "test_retired_fail", "--junitxml=retired_fail.xml"],
+                            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+    assert failed.returncode == 1, failed.stdout + failed.stderr
+    assert "1 failed" in failed.stdout and "xfailed" not in failed.stdout
+    assert wrapper.cases([tmp_path / "retired_fail.xml"])["tests/test_sample.py::test_retired_fail"]["outcome"] == "failed"
+    assert wrapper.case_properties(tmp_path / "retired_fail.xml", "rota_quarantine") == {}
+
+
+@pytest.mark.parametrize(("content", "expected"), [
+    pytest.param(None, "quarantine-retired.json", id="missing"),
+    pytest.param(b"{", "quarantine-retired.json", id="invalid-json"),
+    pytest.param(b"{}", "retired list must be a JSON list", id="not-list"),
+    pytest.param(b'["bad"]', "anonymous test nodeid strings", id="bad-nodeid"),
+    pytest.param(b'["tests/test_a.py::test_x", "tests/test_a.py::test_x"]', "duplicate retired nodeid", id="duplicate"),
+])
+def test_missing_or_malformed_retired_quarantine_stops_the_session(tmp_path, monkeypatch, content, expected):
+    import tests.quarantine as plugin
+
+    valid = tmp_path / "quarantine.json"
+    valid.write_text("[]", encoding="utf-8")
+    retired = tmp_path / "quarantine-retired.json"
+    if content is not None:
+        retired.write_bytes(content)
+    monkeypatch.setattr(plugin, "QUARANTINE_FILE", valid)
+    monkeypatch.setattr(plugin, "QUARANTINE_RETIRED_FILE", retired)
+    config = type("Config", (), {})()
+    with pytest.raises(pytest.UsageError, match=expected):
+        plugin.pytest_configure(config)
+    assert not hasattr(config, "_quarantine_entries")

@@ -6,13 +6,16 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.inspection import inspect
-from packages.contracts.schemas import (AutoscheduleAnimationSettings, GENERATION_STOP_REASONS, PRINT_MIN_SCALE_DEFAULT,
-                                        PRINT_MIN_SCALE_LIMITS, ProposalReconciliation, SCHEDULE_DETAIL_FIELDS, WishSettings)
+from packages.contracts.schemas import (AutoscheduleAnimationSettings, GENERATION_STOP_REASONS,
+                                        OFFLINE_DUTIES_TTL_HOURS_DEFAULT, OFFLINE_DUTIES_TTL_HOURS_LIMITS,
+                                        PRINT_MIN_SCALE_DEFAULT, PRINT_MIN_SCALE_LIMITS,
+                                        ProposalReconciliation, SCHEDULE_DETAIL_FIELDS, WishSettings)
 from packages.domain.time import aware
 from packages.domain.rota_summary import normalized_check, normalized_score
 from packages.domain.serialization import PLAIN, json_default, json_value
 from packages.domain.generation_scope import selected_session_ids
 from packages.domain.generation_outcome import GENERATION_RUN_ERROR_RESULTS, coupled_witness, unvalidated_checkpoint
+from packages.domain.input_manifest import digest
 
 
 CHECK_SUMMARY = ('valid', 'error_count', 'warning_count', 'evaluated_at', 'fingerprint', 'engine_version', 'scope',
@@ -23,6 +26,7 @@ CANDIDATE_EVIDENCE_REF = 'candidate_evidence_ref'
 CANDIDATE_EVIDENCE_VERSION = 1
 GENERATION_RECOVERY_MARKER = '_checkpoint_recovery'
 JOB_RESULT_VISIBILITY = '_result_visible'
+JOB_GENERATION_CURRENCY = '_generation_currency'
 JOB_INPUT_FIELDS = ('generation_engine', 'generation_options', 'compiler_version', 'diagnostic_proposal', 'bindings',
                     'generation_scope', 'generation_scope_source', 'run_context', 'currency_hint', 'input_manifest',
                     'quota_policy_limit', 'planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context',
@@ -146,6 +150,13 @@ def record(row, exclude=(), *, replaced=()):
     return _finish_record(mapper.local_table.name, value, row)
 
 
+def offline_duties_ttl_hours(display):
+    """An unset department uses the default. Invalid stored policy must never enable a copy."""
+    ttl = display.get('offline_duties_ttl_hours', OFFLINE_DUTIES_TTL_HOURS_DEFAULT)
+    limits = OFFLINE_DUTIES_TTL_HOURS_LIMITS
+    return ttl if type(ttl) is int and limits['minimum'] <= ttl <= limits['maximum'] else 0
+
+
 def _finish_record(table, value, row=None):
     if table == 'requests' and 'withdrawn_approval' in (value.get('details') or {}):
         value['details'] = {key: part for key, part in value['details'].items() if key != 'withdrawn_approval'}
@@ -190,6 +201,7 @@ def _finish_record(table, value, row=None):
             and PRINT_MIN_SCALE_LIMITS['minimum'] <= float(raw_scale) <= PRINT_MIN_SCALE_LIMITS['maximum']
             else PRINT_MIN_SCALE_DEFAULT
         )
+        value['offline_duties_ttl_hours'] = offline_duties_ttl_hours(ds)
     return value
 
 
@@ -484,6 +496,13 @@ def job_result_metadata(result, *, include_error_detail=False):
     return value
 
 
+def generation_currency_inputs(snapshot):
+    if 'generation_scope' not in snapshot and 'generation_role_bindings' not in snapshot:
+        return {}
+    return {key: snapshot[key] for key in ('generation_scope', 'generation_scope_source', 'generation_role_bindings')
+            if key in snapshot}
+
+
 def job_read_metadata(snapshot, result):
     # Always recorded (None when not recoverable), so a detail read never reloads the frozen input to find it again.
     from .services.generation_sequence import BINDING
@@ -500,6 +519,10 @@ def job_read_metadata(snapshot, result):
     value = {'input_snapshot': {key: snapshot[key] for key in JOB_INPUT_FIELDS if key in snapshot
                                 and (snapshot[key] is not None or key in ('generation_engine', 'run_context'))},
              'result': result_value}
+    currency = generation_currency_inputs(snapshot)
+    # Every generation request freezes its engine. Other jobs and engine-less legacy rows get no stamp.
+    if snapshot.get('generation_engine') is not None or currency:
+        value[JOB_GENERATION_CURRENCY] = digest(currency)
     if result is not None:
         value[JOB_RESULT_VISIBILITY] = not unvalidated_checkpoint(result)
     if snapshot.get('_generation_authority_pending'):

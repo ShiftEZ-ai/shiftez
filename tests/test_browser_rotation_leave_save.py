@@ -80,7 +80,7 @@ def test_import_review_and_rotation_show_the_retained_leave_conflict(browser, h,
         page.get_by_role('button', name='More rotation actions').click()
         page.get_by_role('menuitem', name='Import reference rotations').click()
         upload = page.get_by_role('dialog', name='Import reference rotations')
-        upload.get_by_label('Reference file').set_input_files({
+        upload.get_by_label('Reference file').and_(page.locator('input[type="file"]')).set_input_files({
             'name': 'rotations.json', 'mimeType': 'application/json',
             'buffer': dumps({'rotations': [value]}).encode('utf-8'),
         })

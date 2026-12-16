@@ -30,7 +30,7 @@ const node=(tag:string,cls:string,text='')=>{const n=document.createElement(tag)
  * the animation frame after `el`'s border box changed size, never inside the observer's delivery: a callback that
  * resizes an observed box there is the "ResizeObserver loop completed with undelivered notifications" error. It skips a
  * size (whole pixels) it already ran for, and a box off the page: one built off-page runs once it is shown, one that was
- * shown and has left is let go. Returns the stop. (Here, not dom.ts: this module has no imports, so api.ts can use it.) */
+ * shown and has left, or is in a page given up before it was shown, is let go. Returns the stop. (Here, not dom.ts: this module has no imports, so api.ts can use it.) */
 type SizeRun=(el:Element,size:{width:number;height:number})=>void;
 type SizeWatch={run:SizeRun;last:string;read?:()=>void};
 type Sized={runs:Set<SizeWatch>;size:{width:number;height:number};key:string;shown?:boolean;attached?:boolean;ref:WeakRef<Element>};
@@ -39,9 +39,15 @@ const sized=new WeakMap<Element,Sized>();let sizes:ResizeObserver|null=null,size
 // is never reported, so the observer would hold it for good: once a frame, one that was on the page and has left goes.
 // Weakly: a box built off-page that left before any sweep saw it mounted must not keep its old page alive (SC-01).
 const observed=new Set<WeakRef<Element>>();let sweepDue=false;
+// Pages given up before they were shown (dom.ts buildingPage: a build overtaken by the next, or dropped): a box still in
+// one, observed before or after it was given up, never comes on the page, so the sweep lets it go as one that left.
+const dropped=new WeakSet<Node>();
 const letGo=(el:Element)=>{const s=sized.get(el);if(s)observed.delete(s.ref);sized.delete(el);sizes?.unobserve(el);};
 function sweep(){sweepDue=false;for(const ref of observed){const el=ref.deref(),s=el&&sized.get(el);if(!el||!s){observed.delete(ref);continue;}
-  if(el.isConnected)s.attached=true;else if(s.attached||s.shown)letGo(el);}}
+  if(el.isConnected)s.attached=true;else if(s.attached||s.shown||dropped.has(el.getRootNode()))letGo(el);}}
+/** `page`, built off-page, will never be shown: the boxes observed in it leave the observer at its next frame (the next
+ *  page's own observing, or any size report, brings one; the page lifecycle itself never asks for a frame). */
+export function dropOffPage(page:Node){dropped.add(page);sweepDue=true;}
 function sizesLater(){if(!sizesFrame)sizesFrame=requestAnimationFrame(()=>{sizesFrame=0;const due=sizesDue;sizesDue=new Set();
   if(sweepDue)sweep();
   for(const el of due){const s=sized.get(el);if(!s)continue;
@@ -55,10 +61,13 @@ export function observeSize(el:Element,run:SizeRun,read?:()=>void):()=>void{
   if(typeof ResizeObserver==='undefined')return ()=>{};
   sizes??=new ResizeObserver(list=>{for(const e of list){const s=sized.get(e.target);if(!s)continue;
     const b=e.borderBoxSize?.[0],width=Math.round(b?.inlineSize??e.contentRect.width),height=Math.round(b?.blockSize??e.contentRect.height);
-    s.size={width,height};s.key=`${width}x${height}`;sizesDue.add(e.target);
-    if(e.target.isConnected)for(const watch of s.runs)if(watch.read){
+    // A size that changes and comes back before the frame (A, B, A) runs again: the size between can have changed
+    // the box (a scroller clamped while it was taller). The same size reported twice runs once.
+    const next=`${width}x${height}`,changed=s.key!==''&&s.key!==next;
+    s.size={width,height};s.key=next;sizesDue.add(e.target);
+    if(e.target.isConnected)for(const watch of s.runs)if(changed||watch.read){
       watch.last='';  // A reported size may return to its previous value before the frame.
-      try{watch.read();}catch(e){queueMicrotask(()=>{throw e;});}}}
+      if(watch.read)try{watch.read();}catch(e){queueMicrotask(()=>{throw e;});}}}
     if(sizesDue.size)sizesLater();});
   const mine:SizeWatch={run,read,last:''};
   let s=sized.get(el);
@@ -133,16 +142,18 @@ let afresh=()=>{};
 export const setRetryAfresh=(f:()=>void)=>{afresh=f;};
 /** A Retry's action: shared reads are let go first (so it asks afresh), then `retry` reads again. */
 export const retrying=(retry:()=>unknown)=>()=>{afresh();return retry();};
-export type Shape='table'|'cards'|'calendar'|'panel'|'lines'|'line'|'timeline'|'boot';
+export type Shape='table'|'rules'|'form'|'cards'|'calendar'|'panel'|'lines'|'line'|'timeline'|'boot';
 // `line`: one bar where one line of text will be (a row's description, a hover card, a list item).
 // `boot`: start-up, before any page has a layout: one thin accent line under the centred emblem.
-const ROWS:Record<Shape,[number,number]>={table:[8,4],cards:[6,3],calendar:[35,1],panel:[3,3],lines:[3,1],line:[1,1],timeline:[8,2],boot:[1,1]};
-/** A page's skeleton (`fill`): the most rows a tall screen fits (calendar weeks, card rows of 4), clipped to its room. */
-const FILL_ROWS:Partial<Record<Shape,number>>={table:40,calendar:12,cards:8,timeline:40};
-const MIN_FILL=240;
-/** A skeleton in the real layout (table rows, cards, a calendar month, panel sections or a few lines) — never a blank
+// `rules`: grouped rule catalogue (toolbar + section headers + compact rule rows).
+// `form`: settings/form sections (section heading + label/input grid + action bar).
+const ROWS:Record<Shape,[number,number]>={table:[8,4],rules:[9,3],form:[6,2],cards:[6,3],calendar:[35,1],panel:[3,3],lines:[3,1],line:[1,1],timeline:[8,2],boot:[1,1]};
+/** A page's skeleton (`fill`): the most rows a tall screen fits (calendar weeks, card rows of 4, rule groups, form cards), clipped to its room. */
+const FILL_ROWS:Partial<Record<Shape,number>>={table:40,rules:24,form:12,calendar:12,cards:8,timeline:40};
+/** A skeleton in the real layout (table rows, grouped rules, form fields, cards, a calendar month, panel sections or a few lines) — never a blank
  *  page or a bare "Loading…". Invisible for its first 300 ms. `fill` (a page's skeleton): it takes the content area's
- *  height, measured from where it sits down to the footer (ResizeObserver), its rows repeating to fill it. While it waits
+ *  height, measured from where it sits down to the footer (ResizeObserver), its rows repeating to fill it without
+ *  overflowing past the footer or adding a scrollbar. While it waits
  *  nothing is drawn over it reviewed: the moving skeleton says it, and the words are for screen readers only.
  *  Past RETRY_AFTER one quiet line in flow at its top (under the bar at start-up), "Still loading · 0:18", its clock
  *  ticking each second; said once. A caller may provide a Retry only for an idempotent read it can replace; its late
@@ -157,17 +168,49 @@ export function skeleton(shape:Shape,label='Loading…',o:{fill?:boolean;retry?:
   // Enough rows for a tall screen; the box's measured height clips them (a short one shows fewer, never a gap below).
   const items=fill?FILL_ROWS[shape]!*(shape==='calendar'?7:shape==='cards'?4:1):base;
   if(shape==='table')grid.append(node('span','sk sk-tools'));
-  if(shape==='calendar')for(let d=0;d<7;d++)grid.append(node('span','sk sk-head'));
-  for(let i=0;i<items;i++){const item=node('div','sk-item');for(let j=0;j<lines;j++)item.append(node('span','sk'));grid.append(item);}
+  if(shape==='rules'){
+    const bar=node('div','sk-toolbar');
+    bar.append(node('span','sk sk-tools'),node('span','sk sk-tool-chip'),node('span','sk sk-tool-chip'));
+    grid.append(bar);
+    for(let i=0;i<items;i++){
+      if(i%3===0){const head=node('div','sk-group-head');head.append(node('span','sk'));grid.append(head);}
+      const item=node('div','sk-item');for(let j=0;j<lines;j++)item.append(node('span','sk'));grid.append(item);
+    }
+  }else if(shape==='form'){
+    const cards=Math.max(1,Math.ceil(items/6));
+    for(let c=0;c<cards;c++){
+      const card=node('div','sk-form-card'),fields=node('div','sk-form-fields');
+      card.append(node('span','sk sk-form-head'));
+      const count=Math.min(6,items-c*6);
+      for(let i=0;i<count;i++){
+        const item=node('div','sk-item sk-field');
+        item.append(node('span','sk sk-label'),node('span','sk sk-input'));
+        fields.append(item);
+      }
+      card.append(fields);
+      if(c===0){const acts=node('div','sk-form-actions');acts.append(node('span','sk sk-action'),node('span','sk sk-action secondary'));card.append(acts);}
+      grid.append(card);
+    }
+  }else{
+    if(shape==='calendar')for(let d=0;d<7;d++)grid.append(node('span','sk sk-head'));
+    for(let i=0;i<items;i++){const item=node('div','sk-item');for(let j=0;j<lines;j++)item.append(node('span','sk'));grid.append(item);}
+  }
   box.append(grid);
   const later=(ms:number,run:()=>void)=>setTimeout(()=>{if(box.getAttribute('aria-busy'))run();},ms);
   let measure=()=>{};
   if(fill){box.classList.add('sk-fill');
     let unwatch=()=>{};
-    const stop=()=>{unwatch();removeEventListener('resize',measure);};
+    const stop=()=>{unwatch();if(typeof removeEventListener==='function')removeEventListener('resize',measure);};
     measure=()=>{if(!box.isConnected||!box.getAttribute('aria-busy')){if(!box.getAttribute('aria-busy'))stop();return;}
-      const top=Math.max(0,box.getBoundingClientRect().top),foot=document.querySelector('.app-footer')?.getBoundingClientRect().top||innerHeight;
-      box.style.setProperty('--sk-room',Math.max(MIN_FILL,Math.min(innerHeight,foot)-top-12)+'px');};
+      const viewH=typeof innerHeight==='number'&&innerHeight>0?innerHeight:0;
+      const top=typeof box.getBoundingClientRect==='function'?Math.max(0,box.getBoundingClientRect().top):0;
+      const footEl=typeof document.querySelector==='function'?document.querySelector<HTMLElement>('.app-footer'):null;
+      const footRect=footEl&&typeof footEl.getBoundingClientRect==='function'?footEl.getBoundingClientRect():null;
+      const foot=footRect?(viewH?Math.min(footRect.top,viewH-footRect.height):footRect.top):viewH;
+      const host=typeof box.closest==='function'?box.closest<HTMLElement>('#main'):null;
+      const padBottom=host&&typeof getComputedStyle==='function'?Math.ceil(parseFloat(getComputedStyle(host).paddingBottom)||0):0;
+      const room=Math.floor((viewH?Math.min(viewH,foot):foot)-top-Math.max(12,padBottom));
+      if(room>0)box.style.setProperty('--sk-room',room+'px');};
     unwatch=observeSize(document.documentElement,()=>measure());addEventListener('resize',measure);requestAnimationFrame(()=>measure());}
   later(SHOW_AFTER,()=>{box.classList.remove('sk-wait');measure();if(box.isConnected)say(label);});
   // D-1, DL-045: past RETRY_AFTER one line says how long it has waited, in flow; the clock is not re-announced.
@@ -234,21 +277,27 @@ export function joinRun<K>(runs:Map<K,Promise<unknown>>,key:K,run:()=>unknown,sl
   const t=slow&&setTimeout(slow,SLOW_AFTER),p=Promise.resolve().then(run).finally(()=>{clearTimeout(t||undefined);runs.delete(key);});
   runs.set(key,p);return p;
 }
+const phases=new WeakMap<HTMLButtonElement,(label?:string)=>void>();
+/** One status per action: a busy button says the step it is on ("Checking impact…" while a save first works out its
+ *  impact); no label puts back its own busy label once the work itself starts. A button that is not busy is left alone. */
+export function busyAs(b:HTMLButtonElement|null,label?:string){if(b)phases.get(b)?.(label);}
 /** A button doing its work: at once aria-busy and disabled (no double press); after 300 ms a spinner replaces its icon
  *  and its label reads "Applying…". The returned function restores it (after the 400 ms minimum). The label is read
  *  when the spinner shows, not at the press: one rewritten meanwhile (settings arriving) is kept, never put back.
  *  Releasing twice restores once. */
 export function busy(b:HTMLButtonElement,label?:string):()=>Promise<void>{
   b.setAttribute('aria-busy','true');b.disabled=true;
-  let before:ChildNode[]=[];const spin=node('span','spinner');spin.setAttribute('aria-hidden','true');
-  const t=delayed(()=>{before=[...b.childNodes];b.classList.add('is-busy');b.replaceChildren(spin,label??(b.dataset.busy||busyLabel(b.textContent||'')));});
+  let before:ChildNode[]=[],own='',step:string|undefined;const spin=node('span','spinner');spin.setAttribute('aria-hidden','true');
+  const put=(text:string)=>b.replaceChildren(spin,text,...(time.isConnected?[time]:[]));
+  const t=delayed(()=>{before=[...b.childNodes];own=label??(b.dataset.busy||busyLabel(b.textContent||''));b.classList.add('is-busy');put(step??own);});
+  const phase=(to?:string)=>{step=to;if(b.firstChild===spin)put(to??own);};phases.set(b,phase);
   // SW-12: work past SLOW_AFTER says how long it has run ("Publishing… · 0:12"), the same clock as elapsed(), for every
   // long action (submit, publish, apply, approve) from this one place.
   const start=Date.now(),time=node('span','elapsed-time');time.setAttribute('aria-hidden','true');
   const timer=setInterval(()=>{const ms=Date.now()-start;if(ms<SLOW_AFTER||b.firstChild!==spin||!b.isConnected)return;
     if(!time.isConnected)b.append(time);time.textContent=' · '+clock(ms);},1000);  // hidden: the button's name stays its label
   let done:Promise<void>|undefined;
-  return ()=>done??=(async()=>{clearInterval(timer);await t.end();if(b.firstChild===spin)b.replaceChildren(...before);b.classList.remove('is-busy');b.removeAttribute('aria-busy');b.disabled=false;})();
+  return ()=>done??=(async()=>{if(phases.get(b)===phase)phases.delete(b);clearInterval(timer);await t.end();if(b.firstChild===spin)b.replaceChildren(...before);b.classList.remove('is-busy');b.removeAttribute('aria-busy');b.disabled=false;})();
 }
 
 /** The sign-in card fades out (~150 ms) over the app frame that replaced it. */

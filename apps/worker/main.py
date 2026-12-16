@@ -32,8 +32,8 @@ from apps.api.db import (DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long
 from apps.api.logging_setup import configure_logging
 from apps.api.settings import Settings
 from apps.api.schema import require_current_schema
-from apps.api.serialization import (GENERATION_RECOVERY_MARKER, clear_generation_recovery_marker,
-                                    job_progress_record, job_read_metadata)
+from apps.api.serialization import (GENERATION_RECOVERY_MARKER, JOB_GENERATION_CURRENCY, clear_generation_recovery_marker,
+                                    generation_currency_inputs, job_progress_record, job_read_metadata)
 from apps.api.snapshots import currency_hint, fingerprint
 from apps.api.version import build
 from apps.api.errors import Problem
@@ -47,6 +47,7 @@ from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, check_s
                                          queued_job_admission)
 from packages.domain.generation import generate
 from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, generation_outcome, unvalidated_checkpoint
+from packages.domain.input_manifest import digest
 from packages.domain.validation import evaluate
 from packages.domain.time import aware
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
@@ -813,6 +814,23 @@ def generation_result_current(db, job, *, snapshot=None):
     return True
 
 
+def generation_candidate_current(db, job, claim):
+    # The writer has matched the lease and fingerprint. The input fingerprint alone does not bind scoped roles.
+    prepared = claim.get(JOB_GENERATION_CURRENCY)
+    metadata = job.read_metadata or {}
+    if prepared is not None and JOB_GENERATION_CURRENCY in metadata:
+        inputs, stamp = prepared
+        if stamp != metadata[JOB_GENERATION_CURRENCY]:
+            return False
+    else:
+        # Older rows and direct callers still check the authoritative frozen input.
+        inputs = generation_currency_inputs(job.input_snapshot)
+        claimed = prepared[0] if prepared is not None else generation_currency_inputs(claim['input'])
+        if inputs != claimed:
+            return False
+    return not inputs or generation_result_current(db, job, snapshot=inputs)
+
+
 def staged_generation_result(result):
     return (result.get('status') in GENERATION_RUN_ERROR_RESULTS
             or result.get('status') in RESUMABLE_GENERATION_RESULTS and result.get('stop_reason') == 'operator_stop')
@@ -878,17 +896,15 @@ def persist_generation_candidate(engine, claim, result, *, deadline=None):
     def persist(db):
         job = db.get(m.Job, claim['id'], with_for_update=True,
                      options=[load_only(m.Job.status, m.Job.attempts, m.Job.worker_id, m.Job.input_fingerprint, m.Job.result,
-                                        m.Job.revision, m.Job.department_id, m.Job.requested_by, m.Job.kind,
+                                        m.Job.revision, m.Job.department_id, m.Job.requested_by, m.Job.kind, m.Job.workspace_id,
                                         m.Job.read_metadata, m.Job.supersedes)])
-        if (not job or job.status != 'running' or job.attempts != claim['attempt']
-                or job.worker_id != WORKER_ID or staged_generation_result(job.result or {})
+        if (not owns_running_attempt(job, claim) or staged_generation_result(job.result or {})
                 or job.input_fingerprint != claim.get('input_fingerprint')):
             return False
         identity = db.get(m.Identity, job.requested_by)
         if not identity or identity.disabled or not may_run(db, identity, job):
             return False
-        if ('generation_scope' in claim['input'] or 'generation_role_bindings' in claim['input']) and (
-                not generation_result_current(db, job)):
+        if not generation_candidate_current(db, job, claim):
             return False
         store_generation_candidate(job, prepared, key, projections=projections)
         job.revision += 1
@@ -1609,10 +1625,7 @@ def checkpoint_job(db, claim, state, *, prepared=None, encoded_checkpoint=None, 
         m.Job.status, m.Job.attempts, m.Job.requested_by, m.Job.department_id, m.Job.kind, m.Job.resume_checkpoint,
         m.Job.workspace_id, m.Job.input_fingerprint, m.Job.search_control, m.Job.worker_id, m.Job.result,
         m.Job.read_metadata, m.Job.supersedes)])
-    if (not job or job.attempts != claim['attempt'] or job.worker_id != WORKER_ID
-            or job.input_fingerprint != claim['input_fingerprint']):
-        return False
-    if job.status != 'running':
+    if not owns_running_attempt(job, claim) or job.input_fingerprint != claim['input_fingerprint']:
         return False
     candidate = state.get('result')
     validated = validated_proposal(candidate, job.input_fingerprint)
@@ -1622,8 +1635,7 @@ def checkpoint_job(db, claim, state, *, prepared=None, encoded_checkpoint=None, 
     if not identity or identity.disabled or not may_run(db, identity, job):
         clear_generation_resume(db, job_id=job.id)
         return False
-    if validated and ('generation_scope' in claim['input'] or 'generation_role_bindings' in claim['input']) and (
-            not generation_result_current(db, job)):
+    if validated and not generation_candidate_current(db, job, claim):
         return False
     search_spent(job, state)
     if validated and not durable_result:
@@ -1889,6 +1901,25 @@ def prune_generation_state(engine, *, settings=None):
     return count
 
 
+def overtime_limits_unchanged(prior, current):
+    """With identical captured policies, only limits pinned by an offer or request affect reuse."""
+    from packages.domain.conditions import active_rules
+
+    if prior.get('_overtime_current_offers') != current.get('_overtime_current_offers'):
+        return False
+    if prior.get('_overtime_authority') == current.get('_overtime_authority'):
+        return True
+    pins = {pin for p in active_rules(prior, read_quality={}) if p['definition']['rule']['kind'] == 'allocation_overtime'
+            for pin in p['definition']['rule'].get('required_policy_ids', ())}
+
+    def required(snapshot):
+        if '_overtime_authority' not in snapshot:
+            return None
+        return [row for row in snapshot['_overtime_authority'] if pins.intersection(row['pins'])]
+
+    return not pins or required(prior) == required(current)
+
+
 def prepare_deferred_generation(engine, claim, settings):
     """Recheck generation authority on lease, then freeze or refresh the solver inputs."""
     if claim['kind'] != 'generation':
@@ -1901,7 +1932,7 @@ def prepare_deferred_generation(engine, claim, settings):
     from apps.api.workspace_baselines import (baseline_reference, frozen_department_settings, generation_manifest,
                                              verify, verify_generation_snapshot)
     from apps.api.services.planning_groups import guard_generation
-    from apps.api.snapshots import domain_snapshot, draft_policy_hint
+    from apps.api.snapshots import domain_snapshot, draft_policy_hint, has_overtime_offers
     from packages.contracts import schemas as s
     from packages.domain.generation_scope import has_population
     from packages.domain.solver_rules import COMPILER_VERSION
@@ -1944,9 +1975,10 @@ def prepare_deferred_generation(engine, claim, settings):
         if not deferred:
             organisation = db.get(m.Organisation, department.organisation_id)
             hint = (prior.get('input_manifest') or {}).get('dirty_hint') or {}
-            if not (prior.get('baseline') and 'policies' in prior) or (
-                    hint.get('input_revision') == organisation.input_revision and all(
-                        hint.get(key) == value for key, value in draft_policy_hint(workspace).items())):
+            hints_match = hint.get('input_revision') == organisation.input_revision and all(
+                hint.get(key) == value for key, value in draft_policy_hint(workspace).items())
+            # A prior-version job can have current revision hints but no live cap evidence.
+            if not has_overtime_offers(prior) and (not prior.get('baseline') or 'policies' not in prior or hints_match):
                 accept_frozen_scope(guard_generation(db, actor, workspace, None, value,
                                                      retained_population=retained_population))
                 return
@@ -1963,7 +1995,7 @@ def prepare_deferred_generation(engine, claim, settings):
         scope = guard_generation(db, actor, workspace, snapshot, value, require_population=not deferred,
                                  retained_population=retained_population)
         if not deferred:
-            if snapshot['policies'] == prior['policies']:
+            if snapshot['policies'] == prior['policies'] and overtime_limits_unchanged(prior, snapshot):
                 accept_frozen_scope(scope)
                 return
             require(snapshot['baseline']['id'] == baseline.id, 'STALE_INPUTS',
@@ -2111,6 +2143,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             if prepare_deferred_generation(engine, claim, settings) and not deferred_generation:
                 deferred_generation = True
                 progress = dict(claim['progress'])
+            if claim['kind'] == 'generation':
+                currency = copy.deepcopy(generation_currency_inputs(claim['input']))
+                claim[JOB_GENERATION_CURRENCY] = currency, digest(currency)
         except Exception as exc:
             error = getattr(exc, 'code', type(exc).__name__)
             if deferred_generation:
@@ -2967,8 +3002,9 @@ def main():
                     raise
             except SQLAlchemyError as exc:
                 # PostgreSQL can briefly reject every connection while it recovers. Keep the worker alive so
-                # the lease/recovery path can resume jobs instead of creating a restart storm.
-                if not is_transient_database_error(exc):
+                # the lease/recovery path can resume jobs instead of creating a restart storm. A read cancelled
+                # by the read statement timeout (57014) is retried on the next pass like a write timeout.
+                if not (is_transient_database_error(exc) or getattr(getattr(exc, 'orig', None), 'sqlstate', None) == '57014'):
                     raise
                 log.warning('worker_pass_database_error', extra={
                     'error_code': getattr(getattr(exc, 'orig', None), 'sqlstate', None) or type(exc).__name__})

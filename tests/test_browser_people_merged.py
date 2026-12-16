@@ -12,6 +12,7 @@ from apps.api import models as m
 from apps.api.auth import effective_roles
 from apps.api.db import transaction
 from packages.contracts.schemas import DEFAULT_CONTACT_TYPES, ROLE_LABELS
+from .browser_seed import seeded
 from .governance_support import add_current_rank, add_department_people, identity, second_department
 from .test_browser import TEST_PASSWORD, browser, live_server, sign_in, navigate, filter_by, save_dialog, pick, wait_held, wait_until  # noqa: F401
 from .test_browser_access_page import sign_out
@@ -56,10 +57,97 @@ TABS = {
 }
 
 
+@seeded
 def contact(h):
     person = h.configure('people', {'display_name': 'Fictional Colleague Contact', 'title': 'Registrar', 'directory_section': 'Urgent cover',
                                   'work_phone': '+1 555 0124', 'work_extension': '4321 / 8765', 'staff_number': 'PRIVATE-77'})['record']
     add_current_rank(h, person['id'])
+    return person
+
+
+@seeded
+def _role_ready(h, role):
+    h.client(role)
+
+
+@seeded
+def _role_contact(h, role):
+    if role == 'programme_lead':
+        identity(h, role, ['programme_lead'])
+    person = contact(h)
+    shown = visible_contact_fields(h, role, person)
+    return person, shown
+
+
+@seeded
+def _two_dept_colleagues(h):
+    staff_label = ROLE_LABELS['staff']
+    local = h.command('admin', 'catalogue.create', {'catalogue': 'people',
+        'value': {'display_name': f'{staff_label} 04(test)'}, 'reason': 'Add synthetic colleague'})['record']
+    expected = {*h.seed['people'], local['id']}
+    second_department(h)
+    outside = h.command('separate-admin', 'catalogue.create', {'catalogue': 'people',
+        'value': {'display_name': f'{staff_label} 05(test)'}, 'reason': 'Add synthetic colleague'})['record']
+    h.client('staff')
+    return expected, outside
+
+
+@seeded
+def _configured_contact_numbers(h):
+    person = contact(h)
+    mobile = contact_type(h, name='Mobile', visibility={'mode': 'roles', 'roles': ['staff', 'admin']})
+    private = contact_type(h, name='Private phone', visibility={'mode': 'self_and_admins'})
+    set_value(h, mobile, '+1 555 0144', person=person['id'])
+    set_value(h, private, '+1 555 0188', person=person['id'])
+    h.client('staff')
+    return person
+
+
+@seeded
+def _scale_people_db(h):
+    org = h.seed['organisation_id']
+    with transaction(h.app.state.engine, write=True) as db:
+        add_department_people(h, db, [
+            m.Person(organisation_id=org, display_name=f'Scale Person {k:03}', title='Resident',
+                     work_phone=f'5550{k:03}', tags=['night'] if k % 3 else []) for k in range(160)
+        ])
+    h.client('coordinator')
+
+
+@seeded
+def _long_text_people(h):
+    title = 'Consultant Department A Physician, Department of Field Medicine'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Service, h.seed['services'][0]).name = 'Field Medicine Virtual Clinic for Urgent Cover'
+        person = db.get(m.Person, h.seed['people'][0])
+        person.title, name = title, person.display_name
+    h.client('coordinator')
+    return title, name
+
+
+@seeded
+def _compact_search_people(h, role):
+    duplicates = [h.configure('people', {'display_name': 'Dr. Fictional Al-Example', 'directory_section': section,
+                  'work_phone': mobile, 'work_extension': extension})['record']
+                  for section, mobile, extension in [('Alpha', '+15550101', '1234'), ('Beta', '+15550102', '6543')]]
+    accent = h.configure('people', {'display_name': 'Dr. Synthétique Al-Example', 'work_extension': '7410'})['record']
+    arabic = h.configure('people', {'display_name': 'كيذش قيثه', 'work_extension': '8520'})['record']
+    h.configure('people', {'display_name': 'Unrelated Colleague', 'work_extension': '9999'})
+    shown = visible_contact_fields(h, role, duplicates[1])
+    return duplicates, accent, arabic, shown
+
+
+@seeded
+def _held_directory_scenario(h):
+    person = contact(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        org = m.Organisation(name='Other hospital', timezone='Etc/GMT-2', week_start=6)
+        db.add(org); db.flush()
+        dept = m.Department(organisation_id=org.id, name='Elsewhere')
+        db.add(dept); db.flush()
+        dept_id = dept.id
+    identity(h, 'other_staff', ['staff'], department=dept_id)
+    h.client('credentialer')
     return person
 
 
@@ -101,18 +189,14 @@ def open_contact_details(panel):
 
 @pytest.mark.parametrize('role', list(COLUMNS))
 def test_every_role_sees_its_columns_and_panel_in_both_themes_and_widths(browser, live_server, h, role):
-    if role == 'programme_lead':
-        identity(h, role, ['programme_lead'])
-    person = contact(h)
-    shown = visible_contact_fields(h, role, person)
+    person, shown = _role_contact(h, role)
     for viewport in (None, PHONE):
-        context, page = sign_in(browser, live_server, role, viewport=viewport)
+        context, page = sign_in(browser, live_server, role, viewport=viewport, route='people')
         errors = []
         page.on('pageerror', lambda e: errors.append(str(e)))
         try:
             for scheme in ('light', 'dark'):
                 page.emulate_media(color_scheme=scheme)
-                navigate(page, 'people')
                 expect(row(page, person['display_name'])).to_be_visible()
                 if viewport is None:
                     expect(page.locator('#main .dt thead th[scope=col]')).to_have_text(COLUMNS[role])
@@ -175,17 +259,10 @@ def test_staff_directory_search_preserves_contact_privacy(browser, live_server, 
 
 @pytest.mark.parametrize('width', [1440, 390], ids=['desktop', 'phone'])
 def test_staff_people_lists_only_department_colleagues_and_opens_every_card(browser, live_server, h, width):
-    staff_label = ROLE_LABELS['staff']
-    local = h.command('admin', 'catalogue.create', {'catalogue': 'people',
-        'value': {'display_name': f'{staff_label} 04(test)'}, 'reason': 'Add synthetic colleague'})['record']
-    expected = {*h.seed['people'], local['id']}
-    second_department(h)
-    outside = h.command('separate-admin', 'catalogue.create', {'catalogue': 'people',
-        'value': {'display_name': f'{staff_label} 05(test)'}, 'reason': 'Add synthetic colleague'})['record']
+    expected, outside = _two_dept_colleagues(h)
 
-    context, page = sign_in(browser, live_server, 'staff', {'width': width, 'height': 844})
+    context, page = sign_in(browser, live_server, 'staff', {'width': width, 'height': 844}, route='people')
     try:
-        navigate(page, 'people')
         records = page.locator('#main .dt-body tbody tr[data-row], #main .dt-body .dt-card[data-row]')
         expect(records).to_have_count(len(expected))
         expect(records.filter(has_text=outside['display_name'])).to_have_count(0)
@@ -211,16 +288,11 @@ def test_staff_people_lists_only_department_colleagues_and_opens_every_card(brow
 
 @pytest.mark.parametrize('viewport', [None, PHONE], ids=['desktop', 'phone'])
 def test_staff_find_configured_contact_by_number_and_open_the_card(browser, live_server, h, viewport):
-    person = contact(h)
-    mobile = contact_type(h, name='Mobile', visibility={'mode': 'roles', 'roles': ['staff', 'admin']})
-    private = contact_type(h, name='Private phone', visibility={'mode': 'self_and_admins'})
-    set_value(h, mobile, '+1 555 0144', person=person['id'])
-    set_value(h, private, '+1 555 0188', person=person['id'])
+    person = _configured_contact_numbers(h)
 
     context, page = sign_in(browser, live_server, 'staff', viewport=viewport,
-                            phone_notice=viewport is not None)
+                            phone_notice=viewport is not None, route='people')
     try:
-        navigate(page, 'people')
         search = page.get_by_role('searchbox', name='Search people', exact=True)
         search.fill('15550188')
         expect(page.get_by_role('heading', name='No matching people', exact=True)).to_be_visible()
@@ -294,14 +366,20 @@ def test_a_credentialer_on_a_phone_gets_the_directory_never_the_collection(brows
     try:
         asked = []
         page.on('request', lambda r: asked.append(r.url) if '/api/' in r.url else None)
+        # A reload empties the tab's kept replies (api.ts keptReads), so People's read is seen here on the network. The
+        # page's resource timings cannot show it: the harness clock (new_context) fakes `performance`, whose list is empty.
+        page.reload()
         navigate(page, 'people')
-        expect(page.locator('#main .dt tbody tr').first).to_be_visible()
-        # Its rows are the directory's: this tab read /api/directory (at start, kept since: api.ts keptReads, ,
-        # so People opened now may answer from memory), and People asked for no timeline.
-        assert page.evaluate(r"() => performance.getEntriesByType('resource').some(e => /\/api\/directory$/.test(e.name))")
+        # A phone draws the list as cards (table_view cardOf), never table rows.
+        expect(page.locator('#main .dt-card[data-row]').first).to_be_visible()
+        # Its cards are the directory's: this tab read /api/directory, and asked for no timeline.
+        assert [u for u in asked if re.search(r'/api/directory$', u)], asked
         assert not [u for u in asked if re.search(r'/api/timeline\b', u)], asked
         expect(page.get_by_role('searchbox', name='Search people')).to_have_attribute('placeholder', 'Name, title, phone or extension')
         expect(page.get_by_role('columnheader', name='Clinical eligibility')).to_have_count(0)
+        # The same column on a card is a labelled field; the collection always draws it (an empty one is a "No current
+        # eligibility" badge), the directory never does.
+        expect(page.locator('#main .dt-card-props > dt').filter(has_text=re.compile(r'^\s*Clinical eligibility'))).to_have_count(0)
     finally:
         context.close()
 
@@ -328,9 +406,8 @@ def test_credentialer_authorises_from_the_panel_and_it_stays_after_reload(browse
     person = h.configure('people', {'display_name': 'Fictional Panel Person'})['record']
     add_current_rank(h, person['id'])
     service = h.get('credentialer', '/api/catalogues')['services'][0]
-    context, page = sign_in(browser, live_server, 'credentialer')
+    context, page = sign_in(browser, live_server, 'credentialer', route='people')
     try:
-        navigate(page, 'people')
         row(page, person['display_name']).locator('strong').first.click()
         panel = page.get_by_role('region', name=person['display_name'])
         # A credentialer starts with clinics and skills at the top of Overview.
@@ -360,9 +437,8 @@ def test_credentialer_authorises_from_the_panel_and_it_stays_after_reload(browse
 
 def test_panel_tabs_follow_the_keyboard_and_close_returns_focus(browser, live_server, h):
     person = contact(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='people')
     try:
-        navigate(page, 'people')
         r = row(page, person['display_name'])
         r.get_by_role('button', name='Open ' + person['display_name'], exact=True).click()  # one action: Open (P-02)
         panel = page.get_by_role('region', name=person['display_name'])
@@ -385,12 +461,7 @@ def test_panel_tabs_follow_the_keyboard_and_close_returns_focus(browser, live_se
 @pytest.fixture
 def department_scale_people(browser, live_server, h):
     """150+ people: People opens without reading people again (saved views and, on its first open, the deferred lists)."""
-    org = h.seed['organisation_id']
-    with transaction(h.app.state.engine, write=True) as db:
-        add_department_people(h, db, [
-            m.Person(organisation_id=org, display_name=f'Scale Person {k:03}', title='Resident',
-                     work_phone=f'5550{k:03}', tags=['night'] if k % 3 else []) for k in range(160)
-        ])
+    _scale_people_db(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     calls = []
     page.on('request', lambda r: calls.append(r.url) if '/api/' in r.url else None)
@@ -434,11 +505,7 @@ def test_long_text_stays_on_one_line_and_badges_and_chips_stay_inside_their_cell
     """A long job title is one line (the full title is the tooltip), names are never broken, Details to review badges
     stay inside their cell, the Person column stays pinned while the table scrolls sideways, and on phones a long clinic
     chip wraps inside its card."""
-    title = 'Consultant Department A Physician, Department of Field Medicine'
-    with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Service, h.seed['services'][0]).name = 'Field Medicine Virtual Clinic for Urgent Cover'
-        person = db.get(m.Person, h.seed['people'][0])
-        person.title, name = title, person.display_name
+    title, name = _long_text_people(h)
     for viewport in (None, PHONE):
         context, page = sign_in(browser, live_server, 'coordinator', viewport=viewport)
         try:
@@ -480,9 +547,8 @@ def test_six_clinics_stay_one_line_until_the_column_wraps(browser, live_server, 
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(insert(m.Eligibility), [{'person_id': person['id'], 'department_id': h.seed['department_id'], 'service_id': s,
                                             'starts_on': date(2020, 1, 1)} for s in clinics])
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='people')
     try:
-        navigate(page, 'people')
         cell = row(page, person['display_name']).locator('td[data-col=services]')
         for scheme in ('light', 'dark'):
             page.emulate_media(color_scheme=scheme)
@@ -504,17 +570,9 @@ def test_six_clinics_stay_one_line_until_the_column_wraps(browser, live_server, 
 @pytest.mark.parametrize('role', ['coordinator', 'staff'])
 @pytest.mark.parametrize('width,theme', [(1440, 'light'), (390, 'dark')])
 def test_people_compact_search_opens_exact_name_and_survives_reload(browser, live_server, h, role, width, theme):
-    duplicates = [h.configure('people', {'display_name': 'Dr. Fictional Al-Example', 'directory_section': section,
-                  'work_phone': mobile, 'work_extension': extension})['record']
-                  for section, mobile, extension in [('Alpha', '+15550101', '1234'), ('Beta', '+15550102', '6543')]]
-    accent = h.configure('people', {'display_name': 'Dr. Synthétique Al-Example', 'work_extension': '7410'})['record']
-    arabic = h.configure('people', {'display_name': 'كيذش قيثه', 'work_extension': '8520'})['record']
-    h.configure('people', {'display_name': 'Unrelated Colleague', 'work_extension': '9999'})
-    shown = visible_contact_fields(h, role, duplicates[1])
-    context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900})
+    duplicates, accent, arabic, shown = _compact_search_people(h, role)
+    context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900}, color_scheme=theme, route='people')
     try:
-        page.emulate_media(color_scheme=theme)
-        navigate(page, 'people')
         search = page.get_by_label('Search people', exact=True)
         records = page.locator('#main .dt-body tbody tr[data-row], #main .dt-body .dt-card[data-row]')
         search.fill('fictionalalexample')
@@ -554,9 +612,9 @@ def test_people_compact_search_opens_exact_name_and_survives_reload(browser, liv
 
 def test_collection_search_draws_one_focus_ring(browser, live_server, h):
     """The search box's frame shows focus; the input inside it draws no second ring of its own."""
-    context, page = sign_in(browser, live_server, 'coordinator')
+    _role_ready(h, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='people')
     try:
-        navigate(page, 'people')
         search = page.get_by_label('Search people', exact=True)
         search.fill('Staff 01')
         expect(search).to_be_focused()
@@ -574,15 +632,14 @@ def test_wide_table_shows_columns_continue_under_the_pinned_actions(browser, liv
         context, page, _, held, release = held_app(browser, live_server, 'coordinator', route='people')
         page.set_viewport_size({'width': 1100, 'height': 900})
     else:
-        context, page = sign_in(browser, live_server, 'coordinator', {'width': 1100, 'height': 900})
+        _role_ready(h, 'coordinator')
+        context, page = sign_in(browser, live_server, 'coordinator', {'width': 1100, 'height': 900}, route='people')
     try:
         if loading:
             wait_held(page, held)
             expect(page.locator('#main .loading.page-sk:not(.sk-wait)')).to_be_visible()
             release()
             expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'people')
-        else:
-            navigate(page, 'people')
         scroll = page.locator('#main .dt-body > .table-scroll')
         assert scroll.evaluate('s => s.scrollWidth > s.clientWidth + 1')
         expect(scroll).to_have_class(re.compile(r'\bmore-right\b'))
@@ -597,10 +654,10 @@ def test_wide_table_shows_columns_continue_under_the_pinned_actions(browser, liv
 
 
 def test_phone_person_tabs_show_they_scroll_and_keep_the_open_tab_in_view(browser, live_server, h):
-    context, page = sign_in(browser, live_server, 'admin', PHONE)
+    _role_ready(h, 'admin')
+    pid = h.seed['people'][0]
+    context, page = sign_in(browser, live_server, 'admin', PHONE, route=f'people?open={pid}&tab=overview')
     try:
-        pid = h.seed['people'][0]
-        navigate(page, f'people?open={pid}&tab=overview')
         tabs = page.locator('.person-panel [role=tablist]')
         expect(tabs).to_have_class(re.compile(r'\bfade-end\b'))  # more tabs to the right
         navigate(page, f'people?open={pid}&tab=access')
@@ -615,11 +672,9 @@ def test_phone_person_tabs_show_they_scroll_and_keep_the_open_tab_in_view(browse
 @pytest.mark.parametrize('role', ['credentialer', 'auditor'])
 def test_withheld_numbers_are_not_missing_and_contacts_come_from_the_directory(browser, live_server, h, role):
     """Contacts follow configured visibility in the list, card and reload; a withheld employee number is not missing."""
-    person = contact(h)
-    shown = visible_contact_fields(h, role, person)
-    context, page = sign_in(browser, live_server, role)
+    person, shown = _role_contact(h, role)
+    context, page = sign_in(browser, live_server, role, route='people')
     try:
-        navigate(page, 'people')
         page.get_by_role('button', name=re.compile('^View')).click()
         review = page.get_by_role('dialog', name='View settings').get_by_role('checkbox', name='Details to review', exact=True)
         if role == 'credentialer':
@@ -647,14 +702,7 @@ def test_a_directory_read_held_across_a_sign_in_never_shows_the_last_accounts_pe
     """Account A's (credentialer: contacts withheld) directory read is held; A signs out and staff
     of another organisation (B) signs in; A's read then fails or answers. B's People reads B's own directory and never
     shows A's people, whatever A's read did."""
-    person = contact(h)
-    with transaction(h.app.state.engine, write=True) as db:
-        org = m.Organisation(name='Other hospital', timezone='Etc/GMT-2', week_start=6)
-        db.add(org); db.flush()
-        dept = m.Department(organisation_id=org.id, name='Elsewhere')
-        db.add(dept); db.flush()
-        dept_id = dept.id
-    identity(h, 'other_staff', ['staff'], department=dept_id)
+    person = _held_directory_scenario(h)
     context, page = sign_in(browser, live_server, 'credentialer')
     calls = []
     try:
@@ -700,9 +748,8 @@ def test_people_list_and_person_card_use_the_same_contact_type_label(browser, li
     both with the default contact type name and after an administrator renames it."""
     person = contact(h)
     typ = next(t for t in h.get('admin', '/api/contact-types')['contact_types'] if t['legacy_field'] == 'work_phone')
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='people')
     try:
-        navigate(page, 'people')
         main = page.locator('#main')
         expect(main.locator('th', has_text=PHONE_LABEL)).to_have_count(1)
         expect(main.locator('th', has_text='Work phone')).to_have_count(0)

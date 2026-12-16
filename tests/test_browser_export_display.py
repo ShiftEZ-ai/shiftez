@@ -892,6 +892,11 @@ def test_department_week_prints_on_few_pages_and_fits_one_page_when_asked(browse
         # shortcut: provisional budget (AGENTS › Limits: measure before limits); set it to the recorded count plus one
         # once CI has measured it at this scale.
         assert 1 <= count <= 6, count
+        assert preview.evaluate(NAMES_CUT) == []
+        # Paper strips honorific titles and repeats the filtered key on every page of the department week.
+        printed_names = preview.locator('.export-body .pchip-name').all_inner_texts()
+        assert printed_names and all(not n.strip().startswith(('Dr.', 'Prof.')) for n in printed_names), printed_names[:10]
+        assert preview.locator('.export-page .export-foot .export-key .view-legend').count() == count
         dialog.get_by_label('Scale', exact=True).select_option('fit_page')
         # Readability floor (default 0.8): Fit on one page never shrinks below the floor; a department-scale week on A4
         # splits cleanly across readable pages and explains why with an A3 suggestion.

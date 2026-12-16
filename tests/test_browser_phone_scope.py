@@ -2,6 +2,7 @@
 (own published duties), Requests (incl. deciding them) and the Inbox open there for every role (QA-113); every other page says "Best on a desktop"
 with Back to Home and Continue anyway. Desktops and tablets keep everything. Every other browser test bypasses the notice
 (test_browser.Clocked), so the operator screens' phone layouts stay tested; these tests turn it on (phone_notice=True)."""
+import json
 import os
 import re
 from pathlib import Path
@@ -9,10 +10,12 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
-from packages.contracts.schemas import ROLE_NAMES
+from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE, ROLE_NAMES
 
+from .browser_seed import authenticated, seeded
+from .conftest import TEST_PASSWORD
 from .governance_support import identity
-from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, save_dialog  # noqa: F401
+from .test_browser import browser, live_server, new_context, open_app, sign_in, navigate, expect_loaded, save_dialog  # noqa: F401
 from .test_browser_requests import published, day, new_request
 
 pytestmark = pytest.mark.browser
@@ -23,15 +26,93 @@ SHOTS = os.getenv('PHONE_SCOPE_SHOTS')
 # whoever reads the timeline .
 DESKTOP_ONLY = [('schedule/issues?view=checks', 'Fix list'), ('schedule/week?edit=00000000-0000-0000-0000-000000000000', 'Schedule planning'),
                 ('programmes', 'Programmes & rotations'), ('insights', 'Insights'), ('rules', 'Rules'),
-                ('configuration', 'Configuration'), ('access/people', 'Access & approvals'), ('system', 'System')]
+                ('configuration/auto_schedule', 'Configuration'), ('access/people', 'Access & approvals'), ('system', 'System')]
 
 
-def phone(browser, origin, role, theme='light', viewport=PHONE):
-    context, page = sign_in(browser, origin, role, viewport, phone_notice=True)
-    page.evaluate("t => localStorage.setItem('rota.prefs', JSON.stringify({forms:'all', theme:t}))", theme)
-    page.reload()
-    expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=30000)
-    return context, page
+def phone(browser, origin, role, theme='light', viewport=PHONE, *, route=None):
+    context = new_context(browser, viewport, phone_notice=True)
+    try:
+        cookies = getattr(getattr(browser, 'harness', None), 'browser_auth', {}).get(role, {})
+        if not authenticated(context, origin, cookies):
+            reply = context.request.post(origin + '/auth/login', data={'username': role, 'password': TEST_PASSWORD}, headers={'origin': origin})
+            assert reply.ok, f'Sign-in failed (HTTP {reply.status})'
+        context.add_init_script(f"try{{if(!localStorage.getItem('rota.prefs'))localStorage.setItem('rota.prefs',JSON.stringify({{forms:'all',theme:{json.dumps(theme)}}}))}}catch(e){{}}")
+        page = open_app(context, origin, route=route)
+        expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible(timeout=20000)
+        if route is not None:
+            expect_loaded(page, route)
+            expect(page.locator('#main [role=alert]')).to_have_count(0)
+        else:
+            expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=30000)
+        return context, page
+    except BaseException:
+        context.close()
+        raise
+
+
+@seeded
+def _role_ready(h, role):
+    if role not in h.seed['identities']:
+        identity(h, role, [role])
+    h.client(role)
+
+
+@seeded
+def _review_route(h):
+    h.command('admin', 'review_route.create', {'name': 'Phone decided route', 'purpose': 'rota', 'starts_on': '2027-03-01',
+        'ends_on': '2027-04-01', 'definition': {'schema_version': 1, 'steps': [{'key': 'clinical_review',
+        'label': 'Independent clinical review', 'role': 'approver', 'escalation_role': 'programme_lead'}],
+        'urgent_steps': None}, 'reason': 'Phone approval browser check'})
+    h.client('approver')
+
+
+@seeded
+def _published_staff(h, days=1):
+    published(h, days=days)
+    h.client('staff')
+
+
+@seeded
+def _published_leave_users(h):
+    published(h)
+    h.client('staff')
+    h.client('approver')
+
+
+@seeded
+def _schedule_planning_draft(h):
+    published(h)
+    return h.workspace('Phone planning draft', day(10), day(17))
+
+
+@seeded
+def _all_desktop_user(h):
+    identity(h, 'admin_coordinator_staff', ['admin', 'coordinator', 'staff'], h.seed['people'][0])
+    h.client('admin_coordinator_staff')
+
+
+@seeded
+def _multi_role_phone(h, roles):
+    published(h)
+    draft = h.workspace('Phone draft', day(10), day(17))  # planner work on Home's Needs you at a desk, never on a phone
+    # A draft without a current check is a row a phone shows too, with its Fix list (coordinator ruling 7 Nov 2026,
+    # home.ts 'unchecked'; test_browser_fix_list_qa3). Checked with nothing to fix, it is no row: check it first, so
+    # the assertion below never depends on whether the automatic check finished before Home was read.
+    h.lifecycle(draft, 'validate')
+    username = '_'.join(roles)
+    identity(h, username, list(roles), h.seed['people'][0])
+    assert not [i for i in h.get('coordinator', '/api/home')['attention'] if i.get('rota_id') == draft['id']]
+    h.client(username)
+    return draft, username
+
+
+@seeded
+def _schedule_tools_user(h, roles, linked):
+    published(h)
+    username = 'tools_' + '_'.join(roles)
+    identity(h, username, list(roles), h.seed['people'][0] if linked else None)
+    h.client(username)
+    return username
 
 
 def nav(page):
@@ -53,13 +134,14 @@ def shot(page, name):
 
 @pytest.mark.parametrize('role,theme,pages', [
     ('staff', 'light', ['home', 'schedule', 'requests', 'people']), ('staff', 'dark', ['home', 'schedule', 'requests', 'people']),
-    ('approver', 'dark', ['home', 'schedule', 'requests', 'people', 'access']), ('coordinator', 'light', ['home', 'schedule', 'requests', 'people', 'access']),
-    ('admin', 'dark', ['home', 'schedule', 'requests', 'people', 'access']), ('auditor', 'light', ['home', 'schedule', 'requests', 'people', 'access'])])
+    ('approver', 'dark', ['home', 'schedule', 'requests', 'people', 'access']), ('coordinator', 'light', ['home', 'schedule', 'requests', 'people', 'configuration', 'access']),
+    ('admin', 'dark', ['home', 'schedule', 'requests', 'people', 'configuration', 'access']), ('auditor', 'light', ['home', 'schedule', 'requests', 'people', 'access'])])
 def test_phone_navigation_lists_only_phone_views(browser, live_server, h, role, theme, pages):
     """QA-113: every account that may open them gets the published Schedule and Requests, with or without a person link;
     everyone gets Home, its phone version (H-04); whoever reads the team's timeline gets People as Where is everyone
     , staff their contact directory; approvers and route readers Access & approvals › Review routes
     ."""
+    _role_ready(h, role)
     context, page = phone(browser, live_server, role, theme)
     try:
         expect(page.locator('html')).to_have_attribute('data-theme', theme)
@@ -79,7 +161,7 @@ def test_phone_navigation_lists_only_phone_views(browser, live_server, h, role, 
         expect(page.get_by_role('option', name=re.compile(r'^Rules'))).to_have_count(0)
         # Commands follow the same rule: no planning or setup actions, no People results.
         expect(page.get_by_role('option').first).to_be_visible()
-        expect(page.get_by_role('option', name=re.compile(r'New rota|announcement|Auto-schedule', re.I))).to_have_count(0)
+        expect(page.get_by_role('option', name=re.compile(r'New rota|New announcement|Auto-schedule', re.I))).to_have_count(0)
         expect(page.get_by_role('option', name=re.compile(r'Staff 01\(test\)'))).to_have_count(0)
         page.keyboard.press('Escape')
         if role == 'staff':
@@ -92,8 +174,7 @@ def test_phone_navigation_lists_only_phone_views(browser, live_server, h, role, 
 def test_every_role_lands_on_a_usable_home_on_a_phone(browser, live_server, h, role):
     """H-04 / N-04: no account lands on "Best on a desktop" (whose Back to Home looped onto itself): Home is always the
     phone Home, the menu lists it, and nothing offers Home while on Home."""
-    if role not in h.seed['identities']:
-        identity(h, role, [role])
+    _role_ready(h, role)
     context, page = phone(browser, live_server, role, 'dark')
     try:
         expect_loaded(page, 'home')
@@ -111,12 +192,12 @@ def test_employee_views_and_approvals_open_on_a_phone_for_every_role(browser, li
     """QA-113 : Requests and the published Schedule never show "Best on a desktop", whatever the role and
     with or without a person link; the route table's `phone` flag is the one place that decides."""
     assert role in ROLE_NAMES
-    if role == 'programme_lead':
-        identity(h, 'programme_lead', ['programme_lead'])
-    context, page = phone(browser, live_server, role, theme)
+    _role_ready(h, role)
+    context, page = phone(browser, live_server, role, theme, route='requests')
     try:
         for view in ('requests', 'schedule'):
-            navigate(page, view)
+            if view != 'requests':
+                navigate(page, view)
             expect_loaded(page, view)
             expect(page.locator('#main .desktop-only')).to_have_count(0)
             expect(page.get_by_role('heading', name='Best on a desktop', exact=True)).to_have_count(0)
@@ -131,14 +212,10 @@ def test_approver_decides_review_routes_on_a_phone(browser, live_server, h, them
     """QA-113 : Access & approvals opens on a phone as its approvals part, with no gate and no
     "Not optimised for phones": each route a card with stacked steps and a 44px Activate route that keeps its reason
     and confirm. Access administration (self-approval, delegation, People & roles) stays on the desktop."""
-    h.command('admin', 'review_route.create', {'name': 'Phone decided route', 'purpose': 'rota', 'starts_on': '2027-03-01',
-        'ends_on': '2027-04-01', 'definition': {'schema_version': 1, 'steps': [{'key': 'clinical_review',
-        'label': 'Independent clinical review', 'role': 'approver', 'escalation_role': 'programme_lead'}],
-        'urgent_steps': None}, 'reason': 'Phone approval browser check'})
-    context, page = phone(browser, live_server, 'approver', theme)
+    _review_route(h)
+    context, page = phone(browser, live_server, 'approver', theme, route='access')
     try:
         assert 'access' in nav(page)
-        navigate(page, 'access')
         expect_loaded(page, 'access')
         expect(page.locator('#main .desktop-only, #main .phone-banner')).to_have_count(0)
         expect(page.get_by_role('tab')).to_have_count(0)  # only Review routes: no tab into the desktop notice
@@ -164,9 +241,9 @@ def test_approver_decides_review_routes_on_a_phone(browser, live_server, h, them
 
 def test_staff_open_the_contact_directory_on_a_phone(browser, live_server, h):
     """finding a colleague is an employee view; staff's People opens on a phone, no gate."""
-    context, page = phone(browser, live_server, 'staff')
+    _role_ready(h, 'staff')
+    context, page = phone(browser, live_server, 'staff', route='people')
     try:
-        navigate(page, 'people')
         expect_loaded(page, 'people')
         expect(page.locator('#main .desktop-only')).to_have_count(0)
         expect(page.get_by_label('Search people', exact=True)).to_be_visible()
@@ -181,7 +258,7 @@ def test_staff_open_the_contact_directory_on_a_phone(browser, live_server, h):
 def test_staff_open_my_hours_directly_on_a_phone(browser, live_server, h, theme):
     """Employee self-service (My hours) opens directly on a 390 px phone without the desktop gate, phone banner, or team
     tabs; desktop-only Insights tabs stay gated."""
-    published(h, days=2)
+    _published_staff(h, days=2)
     context, page = phone(browser, live_server, 'staff', theme)
     try:
         expect_loaded(page, 'home')
@@ -216,6 +293,7 @@ def test_staff_open_my_hours_directly_on_a_phone(browser, live_server, h, theme)
 
 
 def test_coordinator_planner_editing_keeps_the_desktop_notice_on_a_phone(browser, live_server, h):
+    _role_ready(h, 'coordinator')
     context, page = phone(browser, live_server, 'coordinator')
     try:
         page.evaluate('a => location.hash = a', DESKTOP_ONLY[1][0])
@@ -224,15 +302,50 @@ def test_coordinator_planner_editing_keeps_the_desktop_notice_on_a_phone(browser
         context.close()
 
 
+OPEN_PUBLISHED = 'Open the published schedule'
+
+
+@pytest.mark.parametrize('theme', ['light', 'dark'])
+def test_schedule_planning_notice_opens_the_published_schedule_on_a_phone(browser, live_server, h, theme):
+    """A planner on a draft's address on a phone gets a quiet third action, Open the published schedule, between Back to
+    Home and Continue anyway, when the Schedule's `phone` test lets them read it there: it opens the phone menu's Schedule
+    with no draft, and Back returns to the notice. Other desktop-only pages keep two actions."""
+    draft = _schedule_planning_draft(h)
+    address = f"schedule/week?edit={draft['id']}"
+    context, page = phone(browser, live_server, 'coordinator', theme)
+    try:
+        page.evaluate('a => location.hash = a', address)
+        box = notice(page, 'Schedule planning')
+        expect(box.get_by_role('button')).to_have_text(['Back to Home', OPEN_PUBLISHED, 'Continue anyway'])
+        # The three actions fit 390 wide: each inside the screen, no sideways scroll.
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+        for b in box.get_by_role('button').all():
+            r = b.bounding_box()
+            assert r['x'] >= 0 and r['x'] + r['width'] <= PHONE['width'], r
+        shot(page, f'notice-published-schedule-{theme}')
+        box.get_by_role('button', name=OPEN_PUBLISHED, exact=True).click()
+        expect_loaded(page, 'schedule')
+        expect(page.locator('#main .desktop-only, #main .phone-banner')).to_have_count(0)
+        expect(page.locator('#main .planner-toolbar')).to_be_visible()
+        assert draft['id'] not in page.evaluate('location.hash')  # the published schedule: no draft named
+        page.go_back()
+        expect(notice(page, 'Schedule planning').get_by_role('button', name=OPEN_PUBLISHED, exact=True)).to_be_visible()
+        assert draft['id'] in page.evaluate('location.hash')
+        # The Fix list's All checks keeps its two actions.
+        page.evaluate('a => location.hash = a', DESKTOP_ONLY[0][0])
+        expect(notice(page, 'Fix list').get_by_role('button')).to_have_text(['Back to Home', 'Continue anyway'])
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('view', ['home', 'requests'])
 def test_phone_home_primary_is_an_icon_in_the_title_row_before_the_bell(browser, live_server, h, view):
     """H-24: on a phone, a page's icon-only action (New request; also Inbox's Mark all as read, by the same rule) sits in the top bar row (not
     a row of its own), beside the bell in both the visual and the keyboard order — the same on every page."""
-    context, page = phone(browser, live_server, 'staff')
+    _role_ready(h, 'staff')
+    context, page = phone(browser, live_server, 'staff', route=view)
     try:
-        expect_loaded(page, 'home')
-        if view != 'home':
-            navigate(page, view)
+        expect_loaded(page, view)
         top = page.locator('.topbar')
         new = top.get_by_role('button', name='New request', exact=True)
         bell = top.get_by_role('button', name=re.compile(r'^Inbox'))
@@ -256,7 +369,7 @@ def test_phone_home_primary_is_an_icon_in_the_title_row_before_the_bell(browser,
 def test_every_desktop_only_route_shows_the_notice_and_leads_home(browser, live_server, h, theme):
     # Include admin so the account is permitted to open every desktop-only route (including access/people);
     # S-32 refuses role-restricted tabs with Restricted page before the phone desktop notice.
-    identity(h, 'admin_coordinator_staff', ['admin', 'coordinator', 'staff'], h.seed['people'][0])
+    _all_desktop_user(h)
     context, page = phone(browser, live_server, 'admin_coordinator_staff', theme)
     try:
         errors = []
@@ -278,6 +391,7 @@ def test_every_desktop_only_route_shows_the_notice_and_leads_home(browser, live_
 
 
 def test_continue_anyway_opens_the_page_with_a_banner_and_is_remembered_per_route(browser, live_server, h):
+    _role_ready(h, 'coordinator')
     context, page = phone(browser, live_server, 'coordinator')
     try:
         page.evaluate("location.hash = 'rules'")
@@ -286,7 +400,7 @@ def test_continue_anyway_opens_the_page_with_a_banner_and_is_remembered_per_rout
         banner = page.locator('#main .phone-banner')
         expect(banner).to_contain_text('Not optimised for phones.')
         # The navigation still lists only the phone views (a coordinator's Schedule changes published sessions, D10).
-        assert nav(page) == ['home', 'schedule', 'requests', 'people', 'access']  # Review routes is a phone tab (QA-113)
+        assert nav(page) == ['home', 'schedule', 'requests', 'people', 'configuration', 'access']  # Review routes is a phone tab (QA-113)
         banner.get_by_role('button', name='Dismiss', exact=True).click()
         expect(banner).to_have_count(0)
         # Remembered for this route for the session (a reload too); dismissed stays dismissed this visit.
@@ -297,7 +411,7 @@ def test_continue_anyway_opens_the_page_with_a_banner_and_is_remembered_per_rout
         expect_loaded(page, 'rules')
         expect(page.locator('#main .phone-banner')).to_have_count(1)
         # Other routes still ask.
-        page.evaluate("location.hash = 'configuration'")
+        page.evaluate("location.hash = 'configuration/auto_schedule'")
         notice(page, 'Configuration')
         # Signing out leaves nothing in browser storage, the remembered choice included.
         page.get_by_role('button', name=re.compile(r'^Account menu, ')).click()
@@ -310,18 +424,10 @@ def test_continue_anyway_opens_the_page_with_a_banner_and_is_remembered_per_rout
 
 @pytest.mark.parametrize('roles,theme', [(['coordinator', 'staff'], 'light'), (['admin', 'staff'], 'dark')])
 def test_multi_role_accounts_get_the_employee_views_on_a_phone(browser, live_server, h, roles, theme):
-    published(h)
-    draft = h.workspace('Phone draft', day(10), day(17))  # planner work on Home's Needs you at a desk, never on a phone
-    # A draft without a current check is a row a phone shows too, with its Fix list (coordinator ruling 7 Nov 2026,
-    # home.ts 'unchecked'; test_browser_fix_list_qa3). Checked with nothing to fix, it is no row: check it first, so
-    # the assertion below never depends on whether the automatic check finished before Home was read.
-    h.lifecycle(draft, 'validate')
-    username = '_'.join(roles)
-    identity(h, username, roles, h.seed['people'][0])
-    assert not [i for i in h.get('coordinator', '/api/home')['attention'] if i.get('rota_id') == draft['id']]
+    draft, username = _multi_role_phone(h, tuple(roles))
     context, page = phone(browser, live_server, username, theme)
     try:
-        assert nav(page) == ['home', 'schedule', 'requests', 'people', 'access']  # Review routes is a phone tab (QA-113)
+        assert nav(page) == ['home', 'schedule', 'requests', 'people', 'configuration', 'access']  # Review routes is a phone tab (QA-113)
         expect_loaded(page, 'home')
         main = page.locator('#main')
         expect(main.locator('.home-rota, .ov-recent, .setup-card')).to_have_count(0)
@@ -347,13 +453,10 @@ def test_schedule_tools_on_a_phone_are_the_same_set_whatever_the_role_mix(browse
     """DESIGN.md § Phone scope, Schedule tools on a phone: each tool's `phone` flag decides, never the role mix. At 390 a
     coordinator alone and a coordinator who also holds staff both get Print or export… and Published versions…, and
     never Change a published rota… (planner editing); at 1440 the full menu is unchanged."""
-    published(h)
-    username = 'tools_' + '_'.join(roles)
-    identity(h, username, roles, h.seed['people'][0] if linked else None)
+    username = _schedule_tools_user(h, tuple(roles), linked)
     for viewport, key, change in ((PHONE, f'schedule/week/{day()}', 0), (DESKTOP, f'schedule/week/{day()}?edit=none', 1)):
-        context, page = phone(browser, live_server, username, viewport=viewport)
+        context, page = phone(browser, live_server, username, viewport=viewport, route=key)
         try:
-            navigate(page, key)
             page.get_by_role('button', name='Schedule tools', exact=True).click()
             menu = page.get_by_role('menu', name='Schedule tools', exact=True)
             for name in ('Print or export…', 'Published versions…'):
@@ -365,7 +468,7 @@ def test_schedule_tools_on_a_phone_are_the_same_set_whatever_the_role_mix(browse
 
 @pytest.mark.parametrize('theme', ['light', 'dark'])
 def test_staff_ask_for_leave_and_an_approver_decides_it_on_a_phone(browser, live_server, h, theme):
-    published(h)
+    _published_leave_users(h)
     context, page = phone(browser, live_server, 'staff', theme)
     try:
         page.get_by_role('button', name='New request', exact=True).click()
@@ -392,7 +495,7 @@ def test_staff_ask_for_leave_and_an_approver_decides_it_on_a_phone(browser, live
         expect_loaded(page, 'requests')
         card = page.locator('#main .dt-card').filter(has_text='Leave').first
         expect(card).to_contain_text('Approving opens 1 place')
-        expect(card.get_by_role('button', name='Decline', exact=True)).to_be_visible()
+        expect(card.get_by_role('button', name=re.compile(r'^Decline '))).to_be_visible()
         shot(page, f'approvals-{theme}')
         # The request opens full width on a phone: no resize grip (#246).
         card.locator('.request-title strong').click()
@@ -400,7 +503,7 @@ def test_staff_ask_for_leave_and_an_approver_decides_it_on_a_phone(browser, live
         expect(page.locator('.panel-grip:visible')).to_have_count(0)
         page.keyboard.press('Escape')
         expect(page.get_by_role('region', name='Leave')).to_have_count(0)
-        card.get_by_role('button', name='Approve', exact=True).click()
+        card.get_by_role('button', name=re.compile(r'^Approve ')).click()
         page.get_by_role('dialog', name='Approve leave').get_by_role('button', name='Approve', exact=True).click()
         expect(page.locator('#toast-tray').get_by_text('Approved · ', exact=False)).to_be_visible()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
@@ -410,6 +513,7 @@ def test_staff_ask_for_leave_and_an_approver_decides_it_on_a_phone(browser, live
 
 
 def test_desktop_keeps_everything_and_a_narrowed_window_takes_the_phone_scope(browser, live_server, h):
+    _role_ready(h, 'coordinator')
     context, page = phone(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
         assert {'schedule', 'rules', 'configuration', 'people'} <= set(nav(page))
@@ -421,7 +525,7 @@ def test_desktop_keeps_everything_and_a_narrowed_window_takes_the_phone_scope(br
         # Narrowed below the phone breakpoint, the same rule applies at once; widened again, everything is back.
         page.set_viewport_size(PHONE)
         notice(page, 'Rules')
-        assert nav(page) == ['home', 'schedule', 'requests', 'people', 'access']  # a coordinator changes published sessions on a phone (D10)
+        assert nav(page) == ['home', 'schedule', 'requests', 'people', 'configuration', 'access']  # a coordinator changes published sessions on a phone (D10)
         page.set_viewport_size(DESKTOP)
         expect_loaded(page, 'rules')
         expect(page.locator('#main .desktop-only')).to_have_count(0)
@@ -435,6 +539,7 @@ def test_the_phone_menu_is_a_modal_drawer(browser, live_server, h, theme):
     """N-03 / N-08: the phone menu opens over a scrim with the page behind inert; a tap on the scrim (or its close button)
     closes it and focus returns to Menu. Its head is the department and a close button: no pin, no key chip, no empty
     account strip."""
+    _role_ready(h, 'staff')
     context, page = phone(browser, live_server, 'staff', theme)
     try:
         menu = page.get_by_role('button', name='Menu', exact=True)
@@ -462,6 +567,7 @@ def test_the_phone_menu_is_a_modal_drawer(browser, live_server, h, theme):
 def test_widening_past_the_phone_width_closes_the_phone_menu(browser, live_server, h):
     """N-03: the open phone menu makes the page behind it inert. Widened (a rotated tablet, a resized window) with the
     phone scope off, nothing redraws the page: the menu must still close, or the desktop page stays unusable."""
+    _role_ready(h, 'coordinator')
     context, page = sign_in(browser, live_server, 'coordinator', PHONE)
     try:
         expect_loaded(page, 'home')
@@ -478,41 +584,42 @@ def test_widening_past_the_phone_width_closes_the_phone_menu(browser, live_serve
 
 
 def test_phone_schedule_toolbar_order_and_schedule_tools_escape_tooltip(browser, live_server, h):
-    """W-08: at 390px on Schedule Month and Week, row 1 holds the readable saved view name and tools icon,
-    row 2 holds period navigation (< Today ... >), row 3 holds the layout switcher (List / Grid), and pressing
-    Escape dismisses Schedule tools without leaving a lingering tooltip over Today."""
-    published(h)
-    context, page = phone(browser, live_server, 'staff')
+    """At 390px on Schedule Month and Week, the toolbar follows the shared DESIGN.md and Tab reading order
+    (Saved view -> period -> Search -> View settings) with Calendar layout inside View settings (never in the toolbar),
+    and pressing Escape dismisses Schedule tools without leaving a lingering tooltip over Today."""
+    _published_staff(h)
+    context, page = phone(browser, live_server, 'staff', route=f'schedule/month/{day()}')
     try:
         for route in (f'schedule/month/{day()}', f'schedule/week/{day()}'):
-            navigate(page, route)
+            if route != f'schedule/month/{day()}':
+                navigate(page, route)
             bar = page.locator('#main .planner-toolbar')
             saved = bar.locator('> .dt-saved')
-            tools_btn = bar.locator('> .dt-tool:not(.dt-saved)').last
             nav = bar.locator('> .wk-nav')
-            layout = bar.locator('> .pv-range')
+            search = bar.locator('> .dt-search-wrap')
+            view_btn = bar.locator('> .dt-tool.dt-glyph')
             expect(saved).to_be_visible()
             expect(nav).to_be_visible()
-            expect(layout).to_be_visible()
+            expect(search).to_be_visible()
+            expect(view_btn).to_be_visible()
+            expect(bar.locator('> .pv-range')).to_have_count(0)
             geo = page.evaluate("""() => {
               const bar = document.querySelector('#main .planner-toolbar');
               const saved = bar.querySelector(':scope > .dt-saved');
               const label = saved.querySelector('.dt-tool-label');
-              const tool = [...bar.querySelectorAll(':scope > .dt-tool:not(.dt-saved)')].at(-1);
               const nav = bar.querySelector(':scope > .wk-nav');
-              const layout = bar.querySelector(':scope > .pv-range');
+              const search = bar.querySelector(':scope > .dt-search-wrap');
+              const tool = bar.querySelector(':scope > .dt-tool.dt-glyph');
               const r = n => { const b = n.getBoundingClientRect(); return {x: b.x, y: b.y, w: b.width, h: b.height, bottom: b.bottom}; };
               return {saved: r(saved), labelText: label.textContent.trim(), labelW: label.getBoundingClientRect().width,
                       labelScroll: label.scrollWidth, labelClient: label.clientWidth,
-                      tool: r(tool), nav: r(nav), layout: r(layout)};
+                      nav: r(nav), search: r(search), tool: r(tool)};
             }""")
             assert geo['labelText'] == 'Default view' and geo['labelW'] >= 60 and geo['labelScroll'] <= geo['labelClient'] + 1, geo
-            # Row 1: saved view + tools on the right.
-            assert abs(geo['saved']['y'] - geo['tool']['y']) <= 4 and geo['saved']['x'] < geo['tool']['x'], geo
-            # Row 2: period navigation sits cleanly below row 1.
+            # Shared slot order matching visual and Tab order: Saved view -> period -> Search -> View settings.
             assert geo['nav']['y'] >= geo['saved']['bottom'] - 2, geo
-            # Row 3: layout switcher sits cleanly below period navigation.
-            assert geo['layout']['y'] >= geo['nav']['bottom'] - 2, geo
+            assert geo['search']['y'] >= geo['nav']['bottom'] - 2, geo
+            assert geo['tool']['y'] >= geo['search']['bottom'] - 2, geo
         # Schedule tools opened and dismissed with Escape leaves no lingering tooltip over Today.
         page.get_by_role('button', name='Schedule tools', exact=True).click()
         expect(page.get_by_role('menu', name='Schedule tools', exact=True)).to_be_visible()
@@ -520,5 +627,42 @@ def test_phone_schedule_toolbar_order_and_schedule_tools_escape_tooltip(browser,
         expect(page.get_by_role('menu', name='Schedule tools', exact=True)).to_have_count(0)
         page.clock.run_for(500)
         expect(page.locator('.help-tooltip')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_configuration_forms_and_lists_open_on_a_phone_while_auto_schedule_stays_gated(browser, live_server, h):
+    """Form and list Configuration pages (Setup guide, Locations, Department settings, Duty types, Sign-in) open
+    directly at 390 px with no desktop notice or phone banner, while Auto-schedule & scoring stays desktop-only."""
+    context, page = phone(browser, live_server, 'admin')
+    try:
+        navigate(page, 'configuration')
+        expect_loaded(page, 'configuration')
+        expect(page.locator('#main .desktop-only, #main .phone-banner')).to_have_count(0)
+        expect(page.locator('.config-nav [data-section="auto_schedule"]')).to_have_count(0)
+        for address, kind in (
+            ('configuration/setup', 'setup'),
+            ('configuration/locations', 'locations'),
+            ('configuration/department', 'department'),
+            ('configuration/assignment_types', 'assignment_types'),
+        ):
+            navigate(page, address)
+            expect_loaded(page, 'configuration')
+            expect(page.locator(f'.config-pane[data-kind="{kind}"]')).to_be_visible()
+            expect(page.locator('#main .desktop-only, #main .phone-banner')).to_have_count(0)
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), address
+        page.evaluate("location.hash = 'configuration/auto_schedule'")
+        notice(page, 'Configuration')
+    finally:
+        context.close()
+
+    h.client(INSTALLATION_ADMIN_ROLE)
+    context, page = phone(browser, live_server, INSTALLATION_ADMIN_ROLE)
+    try:
+        navigate(page, 'configuration/sign-in')
+        expect_loaded(page, 'configuration')
+        expect(page.locator('.config-pane[data-kind="sign_in"]')).to_be_visible()
+        expect(page.locator('#main .desktop-only, #main .phone-banner')).to_have_count(0)
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
     finally:
         context.close()

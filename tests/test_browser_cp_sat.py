@@ -18,6 +18,11 @@ APPLY_ALL = re.compile(r'^Apply (the change|all \d+ changes)$')
 pytestmark = pytest.mark.browser
 
 
+def _setup_line(panel):
+    """The run's setup line, directly under the panel body (the open Stop when group has a done line of its own)."""
+    return panel.locator('.auto-body > .rl-done')
+
+
 def _process_and_poll(page, h, **kw):
     """Run one queued worker pass in-process and advance the page's 3 s poll timer on SQLite."""
     ran = process_one(h.app.state.engine, **kw)
@@ -103,8 +108,8 @@ def test_planner_configures_generates_and_applies_cp_sat(browser, cp_server, h):
     # Keep existing assignments is the default; the setup line says what was chosen (D76: one line with Change).
     auto_setup(page.locator('#auto-panel'))
     expect(page.get_by_label('Keep existing assignments', exact=True)).to_be_checked()
-    expect(page.locator('#auto-panel .rl-done')).to_have_count(1)
-    expect(page.locator('#auto-panel .rl-done').first).to_contain_text('keep existing assignments')
+    expect(_setup_line(panel)).to_have_count(1)
+    expect(_setup_line(panel)).to_contain_text('keep existing assignments')
     queued_requests = []
     page.on('request', lambda request: queued_requests.append(request.url))
     page.get_by_role('button', name='Run auto-schedule', exact=True).click()
@@ -695,6 +700,7 @@ def test_rule_review_checks_and_independent_activation(browser, cp_server, h, bl
     navigate(page, 'rules')
     page.get_by_role('button', name='Review', exact=True).click()
     expect(page.get_by_role('cell', name=outcome, exact=True)).to_be_visible()
+    page.get_by_label('Use completed checks for approval', exact=True).check()
     if not blocks:
         expect(page.get_by_label(
             'Activate even though some affected rotas are not checked or still have problems.',
@@ -718,8 +724,8 @@ def _rule_status(h, workspace, policy):
     return next(p for p in h.snapshot(draft)['policies'] if p['id'] == policy['id'])['status']
 
 
-def test_activation_says_a_fresh_check_is_needed_before_the_click(browser, cp_server, h):
-    """No fresh rota check: the dialog says so beside Activate, with the check to run, before anyone presses it."""
+def test_activation_available_before_and_during_an_optional_check(browser, cp_server, h):
+    """A missing or running check is visible without holding activation."""
     workspace = h.shift(h.workspace('FM unchecked rota'), people=[])['workspace']
     policy = h.command('coordinator', 'policy.create', {
         'name': 'Monday protected teaching', 'owner': 'FM coordinator', 'source': 'Review scenario',
@@ -730,13 +736,12 @@ def test_activation_says_a_fresh_check_is_needed_before_the_click(browser, cp_se
     dialog = page.get_by_role('dialog')
     expect(dialog.get_by_role('cell', name='Not checked', exact=True)).to_be_visible()
     dialog.get_by_label('Reason', exact=True).fill('Independent review of FM teaching')
-    # Said before the click, beside the button, with the check to run; Activate waits for it.
-    gate = dialog.locator('.rule-gate')
-    expect(gate).to_have_text('Activation needs a fresh check of FM unchecked rota first. Check FM unchecked rota')
-    expect(dialog.get_by_role('button', name='Activate', exact=True)).to_be_disabled()
-    gate.get_by_role('button', name='Check FM unchecked rota', exact=True).click()
+    activate = dialog.get_by_role('button', name='Activate', exact=True)
+    expect(activate).to_be_enabled()
+    assert not h.get('approver', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
+    dialog.get_by_role('button', name='Check rota', exact=True).click()
     expect(dialog.get_by_role('cell', name='Waiting to check', exact=True)).to_be_visible()
-    expect(gate).to_have_text('Checking FM unchecked rota. Activate when it finishes.')
+    expect(activate).to_be_enabled()
     job = h.get('approver', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]
     _process_and_poll(page, h)
     result = h.get('approver', '/api/jobs/' + job['id'])['job']['result']
@@ -944,7 +949,7 @@ def test_auto_schedule_steps_review_issues_show_apply_and_undo(browser, cp_serve
         _shot(page, f'run-options-{viewport["width"]}')
         submitted = []
         page.on('request', lambda r: submitted.append(r.post_data_json) if r.url.endswith('/api/commands') and r.method == 'POST' else None)
-        expect(panel.locator('.rl-done')).to_contain_text('all clinics')
+        expect(_setup_line(panel)).to_contain_text('all clinics')
         panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
         expect(panel.locator('.auto-body')).to_have_attribute('data-state', 'run')
         request = next(r['payload']['generation_options'] for r in submitted if r['kind'] == 'job.create')
@@ -975,7 +980,7 @@ def test_auto_schedule_steps_review_issues_show_apply_and_undo(browser, cp_serve
         assert not summary['score']['publishable'] and not summary['score_before']['publishable']
         _change_tile(review, result)
         _shot(page, f"auto-review-score-{viewport['width']}-light", full_page=False)
-        expect(panel.locator('.rl-done')).to_have_count(1)  # the run's setup is one line
+        expect(_setup_line(panel)).to_have_count(1)  # the run's setup is one line
         run_context = job['run_context']
         assert run_context['basis'] == 'frozen_workspace_and_selected_duties'
         assert run_context['scope_window'] == {'start': w['starts_on'], 'end': w['ends_on']}
@@ -985,19 +990,19 @@ def test_auto_schedule_steps_review_issues_show_apply_and_undo(browser, cp_serve
         assert set(run_context['service_ids']) == {service for s in duties for service in s['service_ids']}
         queued_payload = next(r['payload'] for r in submitted if r['kind'] == 'job.create')
         assert job.get('generation_scope') == queued_payload.get('generation_scope') is None
-        expect(panel.locator('.rl-done')).to_contain_text('duties 4 Oct 2026 – 5 Oct 2026')
+        expect(_setup_line(panel)).to_contain_text('duties 4 Oct 2026 – 5 Oct 2026')
         # ME-19: a run over every clinic of the rota says "all clinics" (never a list of every clinic).
         rota_services = {sid for s in duties for sid in s['service_ids']}
         assert set(run_context['service_ids']) == rota_services
-        expect(panel.locator('.rl-done')).to_contain_text(' · '.join([
+        expect(_setup_line(panel)).to_contain_text(' · '.join([
             'all clinics', 'Everyone', 'kept existing assignments', 'Fairness first']))
-        frozen_header = panel.locator('.rl-done').inner_text()
+        frozen_header = _setup_line(panel).inner_text()
         auto_setup(panel)
         panel.get_by_label('Keep existing assignments', exact=True).uncheck()
         auto_setup(panel, fields=False)
         panel.get_by_role('radio', name='Department defaults', exact=True).click()
         auto_result(panel)
-        expect(panel.locator('.rl-done')).to_have_text(frozen_header, use_inner_text=True)
+        expect(_setup_line(panel)).to_have_text(frozen_header, use_inner_text=True)
         stored_job = h.get('coordinator', '/api/jobs/' + job['id'])['job']
         for key in ('run_context', 'generation_scope', 'effective_options', 'input_fingerprint'):
             assert stored_job.get(key) == job.get(key)
@@ -1017,8 +1022,7 @@ def test_auto_schedule_steps_review_issues_show_apply_and_undo(browser, cp_serve
         # Show proposal on grid: the proposal is drawn on the schedule; nothing is saved yet.
         panel.get_by_role('button', name='Show proposal on grid', exact=True).click()
         assert not any(s['participants'] for s in h.detail(w)['shifts'])
-        # Reversibility decides whether to apply, so it stays visible next to the button (not in a tooltip).
-        expect(panel.locator('.auto-foot')).to_contain_text('You can undo')
+        expect(panel.locator('.auto-foot')).not_to_contain_text('You can undo')
         _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'))
         toast = page.locator('.toast').filter(has_text='Suggestions applied')
         expect(toast).to_be_visible()
@@ -1118,10 +1122,11 @@ def _auto_schedule_empty_review_and_a_refused_range(browser, cp_server, h, width
             page.wait_for_function("""() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--topbar-height')) ===
                 document.querySelector('.topbar').getBoundingClientRect().height""")
             expect(panel.get_by_role('button', name='Close auto-schedule', exact=True)).to_be_in_viewport(ratio=1)
-            assert panel.locator('.auto-foot .hint').evaluate("""hint => {
-                const text=document.createRange();text.selectNodeContents(hint);
+            apply = panel.locator('.auto-foot').get_by_role('button', name='Apply 1 change', exact=True)
+            assert apply.evaluate("""button => {
+                const text=document.createRange();text.selectNodeContents(button);
                 return [...text.getClientRects()].length === 1;
-            }""")  # Undo availability remains readable on one line.
+            }""")  # The apply action remains readable on one line.
             panel.locator('.auto-foot').evaluate("""foot => window.scrollBy(0,Math.max(0,
                 foot.getBoundingClientRect().bottom-document.querySelector('.app-footer').getBoundingClientRect().top+12))""")
             assert panel.locator('.auto-foot').evaluate("""foot => foot.getBoundingClientRect().bottom <=

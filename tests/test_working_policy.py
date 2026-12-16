@@ -1,6 +1,7 @@
 """Synthetic policy regressions, reusable as tests/test_working_policy.py in PR #1."""
 import contextlib
 import copy
+from datetime import timedelta
 from fnmatch import fnmatchcase
 import hashlib
 import io
@@ -34,6 +35,30 @@ import xml.etree.ElementTree as ET
 LEGACY_ROUTE = "Tier 1 control changes require the audited maintenance route"
 
 import pytest
+
+
+def test_test_budget_additions_need_a_labelled_pr_and_a_live_expiry():
+    from tests.test_runner_budgets import TODAY, sample_registry
+
+    before = sample_registry()
+    expiry = TODAY + timedelta(days=2)
+    after = sample_registry(["tests/test_example.py::test_one", "unit", 2, 2, 3, expiry.isoformat()])
+    labelled = {"pull_request": {"labels": [{"name": policy.BUDGET_INCREASE_LABEL}]}}
+    assert not policy.test_budget_change(before, after, TODAY, {}, "pull_request")
+    assert not policy.test_budget_change(before, after, TODAY, labelled, "push")
+    assert policy.test_budget_change(before, after, TODAY, labelled, "pull_request")
+    assert not policy.test_budget_change(before, after, expiry, labelled, "pull_request")
+
+
+def test_runner_module_body_change_triggers_full_test_selection():
+    from trusted_ci import pr_test_controls
+
+    path = "tests/budgets.py"
+    before = b"def assign(timeout):\n    return max(timeout, 1)\n"
+    after = b"def assign(timeout):\n    return min(timeout, 1)\n"
+    with patch.object(policy, "git", return_value=(path + "\0").encode()), patch.object(
+            policy, "read_file", side_effect=lambda revision, _: before if revision == "base" else after):
+        assert pr_test_controls({path}, "base", "candidate").startswith(path + " (")
 
 
 @pytest.mark.parametrize("title", [
@@ -720,8 +745,9 @@ def pytest_runtest_makereport(item, call):
             if step.get("id") == "plan" or step.get("uses", "").startswith("actions/upload-artifact@"):
                 self.assertLess(steps.index(guard), i)
         for job in ("unit", "browser", "static"):
-            self.assertEqual(jobs[job]["needs"], "checks")
+            self.assertEqual(jobs[job]["needs"], ["checks", "fast-static"])
             self.assertIn("needs.checks.result == 'success'", jobs[job]["if"])
+        self.assertNotIn("browser-bundle", jobs)
         standalone = yaml.load((workflows / "working-policy.yml").read_bytes(), Loader=yaml.BaseLoader)
         standalone_steps = standalone["jobs"]["policy"]["steps"]
         standalone_guard = next(s for s in standalone_steps if s.get("name") == "Enforce target policy without executing PR code")
@@ -730,7 +756,10 @@ def pytest_runtest_makereport(item, call):
             {
                 "name": "Enforce target policy without executing PR code",
                 "env": {**guard_env, "POLICY_CHECK_PR_BODY": "true"},
-                "run": "python -I .github/scripts/working_policy.py guard\n",
+                "run": (
+                    'git config --global --add safe.directory "$GITHUB_WORKSPACE"\n'
+                    "python -I .github/scripts/working_policy.py guard\n"
+                ),
             },
         )
         self.assertIn("edited", standalone["on"]["pull_request"]["types"])
@@ -740,7 +769,7 @@ def pytest_runtest_makereport(item, call):
                          '"${{ steps.policy-python.outputs.python }}" -I .github/scripts/working_policy.py guard')
 
     def test_checks_plan_parses_trusted_workflows_for_a_new_test_file(self):
-        # A new PR test file makes the plan parse workflows. A cached core bundle sets no POLICY_YAML_PATH.
+        # A new PR test file makes the plan parse workflows. The pinned image sets no POLICY_YAML_PATH.
         import yaml
         workflows = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
         steps = yaml.load((workflows / "ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]["checks"]["steps"]
@@ -804,11 +833,11 @@ def pytest_runtest_makereport(item, call):
         import yaml
         workflows = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
         workflow = yaml.load((workflows / "ci.yml").read_bytes(), Loader=yaml.BaseLoader)
-        static = workflow["jobs"]["static"]
+        fast_static = workflow["jobs"]["fast-static"]
         self.assertEqual(workflow["permissions"], {"contents": "read"})
-        self.assertEqual(static.get("permissions", workflow["permissions"]), {"contents": "read"})
+        self.assertEqual(fast_static.get("permissions", workflow["permissions"]), {"contents": "read"})
 
-        steps = static["steps"]
+        steps = fast_static["steps"]
         index = next(i for i, step in enumerate(steps) if step.get("id") == "contracts")
         check, regenerate, upload = steps[index:index + 3]
         self.assertEqual(check, {
@@ -890,20 +919,47 @@ def pytest_runtest_makereport(item, call):
     def test_review_required_patterns_cover_tracked_or_reserved_paths(self):
         root = HELPERS.parents[1]
         paths = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z"]).decode("utf-8").split("\0")[:-1]
+        reserved = [".github/actions/example/action.yml", ".github/CODEOWNERS",
+                    ".github/rulesets/main.json", ".github/settings.yml"]
         rules = (root / "ci/review_required_paths.txt").read_text(encoding="utf-8")
         for line in rules.splitlines():
             pattern, _, note = line.partition("#")
             if pattern := pattern.strip():
                 with self.subTest(pattern=pattern):
-                    self.assertEqual(any(fnmatchcase(path, pattern) for path in paths),
+                    candidates = reserved if note.strip() == "reserved" else paths
+                    self.assertEqual(any(fnmatchcase(path, pattern) for path in candidates),
                                      note.strip() != "must never exist")
         for path in ("apps/api/auth.py", "apps/api/commands.py", "apps/api/services/access.py", "apps/api/data_crypto.py",
                      "packages/domain/rule_lines.py", "migrations/versions/new.py", ".github/workflows/ci.yml",
-                     "ci/review_required_paths.txt", "infra/Dockerfile", "DESIGN.md"):
+                     "ci/review_required_paths.txt", "infra/Dockerfile", "AGENTS.md", "DELIVERY.md",
+                     "infra/compose.yml", "infra/database-roles.sql", "apps/api/services/independence.py",
+                     "packages/contracts/tenancy.py", "scripts/backup_job.py", "scripts/restore_drill.py",
+                     "scripts/privacy_check.py", ".github/scripts/working_policy.py", *reserved,
+                     ".github/privacy-pr-openers.json", ".github/review-verdict-reviewers.json",
+                     ".github/ci-toolchain-trivy-ignore.yaml", "requirements/ci-toolchain.lock.json",
+                     "requirements/ci-runtimes.json", "requirements/policy.lock", "requirements/hosted-lint.lock"):
             with self.subTest(path=path):
                 self.assertTrue(policy.review_required(["tests/test_example.py", path]))
-        self.assertFalse(policy.review_required(["tests/test_example.py", "apps/web/src/branding.ts"]))
+        for path in ("DESIGN.md", "CLAUDE.md", "NOTES.md", ".github/pull_request_template.md",
+                     ".github/release.yml", "package-lock.json", "requirements/build.lock",
+                     "requirements/test.lock", "scripts/install_browser.py"):
+            with self.subTest(path=path):
+                self.assertFalse(policy.review_required(["tests/test_example.py", "apps/web/src/branding.ts", path]))
         self.assertFalse(policy.review_required([]))
+
+    def test_manifest_review_requires_complete_evidence_and_unchanged_controls(self):
+        for path, before, after, control in (
+            ("package.json", b'{}', b'{"dependencies":{"x":"1"}}', b'{"scripts":{"check":"true"}}'),
+            ("pyproject.toml", b'[project]', b'[project.optional-dependencies]\ntest=["x"]',
+             b'[project.entry-points.pytest11]\nplugin="example"'),
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(policy.review_required([path]))
+                for versions in ([], [after], [before, None], [after, before, control]):
+                    self.assertTrue(policy.review_required([path], manifest_versions=lambda _: versions))
+                self.assertFalse(policy.review_required([path], manifest_versions=lambda _: [after, before]))
+                self.assertTrue(policy.review_required([path, "ci/removed-tests.json"],
+                                                       manifest_versions=lambda _: [after, before]))
 
     def test_guard_refuses_previous_event(self):
         with self.assertRaisesRegex(ValueError,'Unsupported policy event'):
@@ -1425,6 +1481,7 @@ def pytest_runtest_makereport(item, call):
             ("packages/domain/cp_sat.py", "clinical safety", clinical),
             ("packages/contracts/rule_catalogue.py", "clinical safety", clinical),
             ("packages/contracts/schemas.py", "clinical safety", clinical),
+            ("apps/api/workspace_baselines.py", "clinical safety", clinical | isolation),
             ("migrations/versions/change.py", "data safety", data_safety),
             ("packages/contracts/audit.py", "data safety", data_safety),
             ("apps/api/services/audit_log.py", "data safety", data_safety | isolation),
@@ -1693,6 +1750,8 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             if revision == "9"*40:
                 raise AssertionError("Old main has no lists; it must never be read")
             reads.append((revision, name))
+            if name == policy.BUDGET_PATH:
+                return None
             if name == policy.KNOWN:
                 if old_base_pr and revision == head:
                     return stale
@@ -1717,6 +1776,10 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             if args[0] == "ls-tree": return inventory
             if args == ("diff", "--no-renames", "--name-only", "-z", base, candidate, "--") and census_sources:
                 return b"tests/test_a.py\0" + (b"tests/conftest.py\0" if census_external_change else b"")
+            if args == ("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", base, candidate, "--"):
+                # The pull request changes no CI or test control, so the current-base guard never reads the default branch.
+                self.assertEqual((event, branch), ("pull_request", default))
+                return b""
             if args[0] == "show": return json.dumps(after if args[1] == candidate+":"+policy.KNOWN else before).encode()
             if args[:4] == ("rev-list", "--parents", "-n", "1"):
                 return (f"{candidate} {target} {head}" if args[4] == candidate else f"{head} {'6' * 40}").encode()
@@ -1755,7 +1818,8 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             if quarantine_node_disappears:
                 del observed["tests/test_a.py::test_a"]
 
-            def collect(*a, evidence=None, **kw):
+            def collect(*a, budget_active, evidence=None, **kw):
+                self.assertIs(budget_active, False)
                 if recovered and evidence is not None:
                     evidence.recovered.update(recovered)
                 return [observed | (recovered or {})]
@@ -1778,7 +1842,9 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             summaries = []
             maker.write_summary = lambda: summaries.append(True)
             expected_release = release
-            def compare(*, runs, evidence, product_errors, quarantine, release, quarantine_registry, **stale_options):
+            def compare(*, runs, evidence, product_errors, quarantine, release, quarantine_registry,
+                        budget_active, **stale_options):
+                self.assertIs(budget_active, False)
                 self.assertEqual(quarantine, {row["nodeid"]: row for row in quarantine_rows})
                 self.assertEqual(quarantine_registry, quarantine)
                 self.assertEqual(release, expected_release)
@@ -1796,8 +1862,10 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             event_file = folder / "event.json"
             event_file.write_text(json.dumps(payload))
             step_summary = folder / "step-summary.md"
+            needs = {k: {"result": "success"} for k in ("checks", "static", "unit", "browser")}
+            needs["checks"]["outputs"] = {"artifact_attempt": "1"}
             env = {"GITHUB_STEP_SUMMARY": str(step_summary),
-                   "NEEDS_JSON": json.dumps({k: {"result": "success"} for k in ("checks", "static", "unit", "browser")}),
+                   "NEEDS_JSON": json.dumps(needs),
                    "CANDIDATE_SHA": candidate, "GITHUB_SHA": candidate, "GITHUB_EVENT_NAME": event, "GITHUB_EVENT_PATH": str(event_file),
                    "GITHUB_REF": "refs/pull/1/merge" if event == "pull_request" else "refs/heads/" + branch,
                    "TRUSTED_BOOTSTRAP": "false", "RUNNER_TEMP": str(folder),
@@ -1819,12 +1887,8 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
                 stack.enter_context(patch.dict(sys.modules, {"make_known_failures": maker}))
                 stack.enter_context(patch.object(verifier, "git", side_effect=fake_git))
                 stack.enter_context(patch.object(policy, "git", fake_git))
-                def fake_fetch(ref, expected=None):
-                    # A default-branch target has not moved past the tested merge base.
-                    if expected is None and branch == default and ref == "refs/heads/" + default:
-                        return base
-                    return expected or trusted
-                fetched = stack.enter_context(patch.object(policy, "fetch", side_effect=fake_fetch))
+                fetched = stack.enter_context(
+                    patch.object(policy, "fetch", side_effect=lambda ref, expected=None: expected or trusted))
                 stack.enter_context(patch.object(policy, "accepted_dev_commit", return_value=base))
                 stack.enter_context(patch.object(policy, "event", return_value=payload))
                 stack.enter_context(patch.object(policy, "read_file", side_effect=object_read))
@@ -1859,7 +1923,9 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             for path in quarantine_paths:
                 self.assertEqual({revision for revision, name in reads if name == path},
                                  {base} if release else {base, candidate})
-            source_reads = [(revision, name) for revision, name in reads if name not in policy.LISTS]
+            self.assertEqual({revision for revision, name in reads if name == policy.BUDGET_PATH}, {base, candidate})
+            source_reads = [(revision, name) for revision, name in reads
+                            if name not in policy.LISTS and name != policy.BUDGET_PATH]
             self.assertEqual(source_reads, [(base, "tests/test_a.py"), (candidate, "tests/test_a.py")]
                              if census_sources and census_enabled else [])
             self.assertTrue(all(revision == base for revision, name in reads
@@ -1881,8 +1947,10 @@ class BootstrapControlTests(unittest.TestCase):
                 checks = doc['jobs']['checks']['steps']
                 merge_ref = "${{ github.event_name == 'pull_request' && steps.bootstrap.outputs.bootstrap == 'false' && github.sha || steps.select.outputs.candidate_sha }}"
                 for job in ('checks', 'static'):
-                    checkout = next(step for step in doc['jobs'][job]['steps'] if step.get('with', {}).get('path') == 'candidate')
-                    self.assertEqual(checkout['with']['ref'], merge_ref)
+                    checkout = next(step for step in doc['jobs'][job]['steps'] if step.get('id') == 'candidate')
+                    self.assertEqual(checkout['env']['CANDIDATE_SHA'], merge_ref)
+                    self.assertEqual(checkout['working-directory'], '.trusted-controls')
+                    self.assertNotIn('if', checkout)
                 self.assertEqual(doc['jobs']['checks']['outputs']['candidate_sha'], '${{ steps.candidate.outputs.commit }}')
                 context_index = next(i for i, step in enumerate(checks) if step.get('id') == 'context')
                 plan_index = next(i for i, step in enumerate(checks) if step.get('id') == 'plan')

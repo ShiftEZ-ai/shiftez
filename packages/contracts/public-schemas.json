@@ -2843,7 +2843,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Kind",
             "type": "string"
@@ -6324,6 +6325,7 @@
                 "run_length": "#/$defs/RunLength",
                 "shift_succession": "#/$defs/ShiftSuccession",
                 "spread_evenly": "#/$defs/SpreadEvenly",
+                "staffing_combinations": "#/$defs/StaffingCombinations",
                 "supervision_limit": "#/$defs/SupervisionLimit",
                 "team_lead_requirement": "#/$defs/TeamLeadRequirement",
                 "together_apart": "#/$defs/TogetherApart",
@@ -6404,6 +6406,9 @@
               },
               {
                 "$ref": "#/$defs/BalanceGoal"
+              },
+              {
+                "$ref": "#/$defs/StaffingCombinations"
               },
               {
                 "$ref": "#/$defs/CatalogueRule"
@@ -7082,7 +7087,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -7662,6 +7668,56 @@
           "kind"
         ],
         "title": "SpreadEvenly",
+        "type": "object"
+      },
+      "StaffingCombinations": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "staffing_combinations",
+            "title": "Kind",
+            "type": "string"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/$defs/Conditions"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Groups",
+            "type": "array",
+            "x-condition-fields": [
+              "capability_ids",
+              "category_ids",
+              "cohort_ids",
+              "eligible_service_ids",
+              "person_ids",
+              "programme_ids",
+              "rotation_type_ids",
+              "tags"
+            ]
+          },
+          "combinations": {
+            "items": {
+              "items": {
+                "maximum": 20,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "title": "Combinations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "groups",
+          "combinations"
+        ],
+        "title": "StaffingCombinations",
         "type": "object"
       },
       "StrengthMultipliers": {
@@ -10259,6 +10315,34 @@
             "default": null,
             "title": "Person Id"
           },
+          "source_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "policy",
+                  "fact"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Kind"
+          },
+          "policy_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Policy Revision"
+          },
           "line_id": {
             "anyOf": [
               {
@@ -10664,6 +10748,22 @@
             ],
             "default": null,
             "title": "Revision"
+          },
+          "source_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "policy",
+                  "fact"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Kind"
           },
           "line_id": {
             "anyOf": [
@@ -12546,6 +12646,20 @@
         "default": null,
         "title": "Print Min Scale"
       },
+      "offline_duties_ttl_hours": {
+        "anyOf": [
+          {
+            "maximum": 168,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Offline Duties Ttl Hours"
+      },
       "bulk_settings": {
         "anyOf": [
           {
@@ -12650,6 +12764,18 @@
         "minimum": 0,
         "title": "Week Start",
         "type": "integer"
+      },
+      "share_people_between_departments": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Share People Between Departments"
       },
       "weekend_days": {
         "anyOf": [
@@ -19977,6 +20103,7 @@
                 "run_length": "#/$defs/RunLength",
                 "shift_succession": "#/$defs/ShiftSuccession",
                 "spread_evenly": "#/$defs/SpreadEvenly",
+                "staffing_combinations": "#/$defs/StaffingCombinations",
                 "supervision_limit": "#/$defs/SupervisionLimit",
                 "team_lead_requirement": "#/$defs/TeamLeadRequirement",
                 "together_apart": "#/$defs/TogetherApart",
@@ -20057,6 +20184,9 @@
               },
               {
                 "$ref": "#/$defs/BalanceGoal"
+              },
+              {
+                "$ref": "#/$defs/StaffingCombinations"
               },
               {
                 "$ref": "#/$defs/CatalogueRule"
@@ -20642,7 +20772,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -21075,6 +21206,56 @@
         "title": "SpreadEvenly",
         "type": "object"
       },
+      "StaffingCombinations": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "staffing_combinations",
+            "title": "Kind",
+            "type": "string"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/$defs/Conditions"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Groups",
+            "type": "array",
+            "x-condition-fields": [
+              "capability_ids",
+              "category_ids",
+              "cohort_ids",
+              "eligible_service_ids",
+              "person_ids",
+              "programme_ids",
+              "rotation_type_ids",
+              "tags"
+            ]
+          },
+          "combinations": {
+            "items": {
+              "items": {
+                "maximum": 20,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "title": "Combinations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "groups",
+          "combinations"
+        ],
+        "title": "StaffingCombinations",
+        "type": "object"
+      },
       "SupervisionLimit": {
         "additionalProperties": false,
         "properties": {
@@ -21467,35 +21648,7 @@
   },
   "SeriesInput": {
     "$defs": {
-      "SeriesDay": {
-        "additionalProperties": false,
-        "properties": {
-          "weekday": {
-            "maximum": 6,
-            "minimum": 0,
-            "title": "Weekday",
-            "type": "integer"
-          },
-          "start_time": {
-            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
-            "title": "Start Time",
-            "type": "string"
-          },
-          "end_time": {
-            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
-            "title": "End Time",
-            "type": "string"
-          }
-        },
-        "required": [
-          "weekday",
-          "start_time",
-          "end_time"
-        ],
-        "title": "SeriesDay",
-        "type": "object"
-      },
-      "SeriesDefinition": {
+      "DutySeriesDefinition": {
         "additionalProperties": false,
         "properties": {
           "schema_version": {
@@ -21602,13 +21755,84 @@
             "default": false,
             "title": "Close When All Usual Unavailable",
             "type": "boolean"
+          },
+          "time_overrides": {
+            "maxProperties": 366,
+            "patternProperties": {
+              "^[0-9]{4}-[0-9]{2}-[0-9]{2}$": {
+                "$ref": "#/$defs/SeriesTimeOverride"
+              }
+            },
+            "title": "Time Overrides",
+            "type": "object"
           }
         },
         "required": [
           "anchor",
           "days"
         ],
-        "title": "SeriesDefinition",
+        "title": "DutySeriesDefinition",
+        "type": "object"
+      },
+      "SeriesDay": {
+        "additionalProperties": false,
+        "properties": {
+          "weekday": {
+            "maximum": 6,
+            "minimum": 0,
+            "title": "Weekday",
+            "type": "integer"
+          },
+          "start_time": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "Start Time",
+            "type": "string"
+          },
+          "end_time": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "End Time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "weekday",
+          "start_time",
+          "end_time"
+        ],
+        "title": "SeriesDay",
+        "type": "object"
+      },
+      "SeriesTimeOverride": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End"
+          }
+        },
+        "title": "SeriesTimeOverride",
         "type": "object"
       }
     },
@@ -21667,7 +21891,7 @@
         "type": "string"
       },
       "definition": {
-        "$ref": "#/$defs/SeriesDefinition",
+        "$ref": "#/$defs/DutySeriesDefinition",
         "bulk": true
       }
     },
@@ -32250,7 +32474,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -32642,6 +32867,45 @@
       "reason": {
         "title": "Reason",
         "type": "string"
+      },
+      "reason_code": {
+        "anyOf": [
+          {
+            "enum": [
+              "invalid_rule_settings",
+              "no_catalogue_slot",
+              "mixed_conditions",
+              "too_many_conditions",
+              "rota_only",
+              "replaces_rule",
+              "replaced_rule",
+              "person_exceptions",
+              "rota_adjustment",
+              "target_override",
+              "pending_replacement",
+              "overtime_limit_needed",
+              "safety_review",
+              "pending_catalogue_proposal",
+              "different_checks",
+              "fair_share_measure_missing",
+              "pending_proposals",
+              "selector_review",
+              "override_review",
+              "already_converted",
+              "source_default_needed",
+              "overtime_people_needed",
+              "inherited_default",
+              "invalid_converted_catalogue",
+              "invalid_converted_fact"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Reason Code"
       },
       "proposal_ids": {
         "items": {
@@ -34686,7 +34950,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -35426,6 +35691,19 @@
         "title": "Proposer Name",
         "type": "string"
       },
+      "proposer_person_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Proposer Person Id"
+      },
       "proposed_at": {
         "format": "date-time",
         "title": "Proposed At",
@@ -35806,6 +36084,54 @@
       "retry_after_seconds"
     ],
     "title": "CatalogueUpdating",
+    "type": "object"
+  },
+  "RuleGroupProblem": {
+    "additionalProperties": false,
+    "properties": {
+      "shape": {
+        "title": "Shape",
+        "type": "string"
+      },
+      "rule_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "title": "Rule Ids",
+        "type": "array"
+      },
+      "kind": {
+        "title": "Kind",
+        "type": "string"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "problem": {
+        "title": "Problem",
+        "type": "string"
+      },
+      "problem_code": {
+        "enum": [
+          "invalid_group_settings",
+          "too_many_group_members",
+          "different_group_checks"
+        ],
+        "title": "Problem Code",
+        "type": "string"
+      }
+    },
+    "required": [
+      "shape",
+      "rule_ids",
+      "kind",
+      "name",
+      "problem",
+      "problem_code"
+    ],
+    "title": "RuleGroupProblem",
     "type": "object"
   },
   "JobErrorDetail": {
@@ -40128,6 +40454,18 @@
         "title": "Reporter Name",
         "type": "string"
       },
+      "reporter_display_name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Reporter Display Name"
+      },
       "kind": {
         "enum": [
           "problem",
@@ -40479,6 +40817,18 @@
           "reporter_name": {
             "title": "Reporter Name",
             "type": "string"
+          },
+          "reporter_display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reporter Display Name"
           },
           "kind": {
             "enum": [
@@ -58621,7 +58971,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -59924,7 +60275,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -66374,6 +66726,84 @@
     "title": "CatalogueCounts",
     "type": "object"
   },
+  "PeoplePickerPage": {
+    "$defs": {
+      "PeoplePickerPerson": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "ambiguous": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ambiguous"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "PeoplePickerPerson",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "people": {
+        "items": {
+          "$ref": "#/$defs/PeoplePickerPerson"
+        },
+        "title": "People",
+        "type": "array"
+      },
+      "sharing": {
+        "title": "Sharing",
+        "type": "boolean"
+      },
+      "has_more": {
+        "title": "Has More",
+        "type": "boolean"
+      },
+      "saved_people": {
+        "anyOf": [
+          {
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Saved People"
+      }
+    },
+    "required": [
+      "people",
+      "sharing",
+      "has_more"
+    ],
+    "title": "PeoplePickerPage",
+    "type": "object"
+  },
   "ConditionResolution": {
     "additionalProperties": false,
     "properties": {
@@ -67511,6 +67941,167 @@
     "title": "ConditionResolveBatchResult",
     "type": "object"
   },
+  "TimeResolveResult": {
+    "$defs": {
+      "TimeResolveAmbiguous": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "ambiguous",
+            "title": "Kind",
+            "type": "string"
+          },
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "time": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "Time",
+            "type": "string"
+          },
+          "choices": {
+            "items": {
+              "$ref": "#/$defs/TimeResolveOption"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "title": "Choices",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "date",
+          "time",
+          "choices"
+        ],
+        "title": "TimeResolveAmbiguous",
+        "type": "object"
+      },
+      "TimeResolveNonexistent": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "nonexistent",
+            "title": "Kind",
+            "type": "string"
+          },
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "time": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "Time",
+            "type": "string"
+          },
+          "replacement": {
+            "$ref": "#/$defs/TimeResolveReplacement"
+          }
+        },
+        "required": [
+          "kind",
+          "date",
+          "time",
+          "replacement"
+        ],
+        "title": "TimeResolveNonexistent",
+        "type": "object"
+      },
+      "TimeResolveOption": {
+        "additionalProperties": false,
+        "properties": {
+          "instant": {
+            "title": "Instant",
+            "type": "string"
+          },
+          "utc_offset": {
+            "title": "Utc Offset",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instant",
+          "utc_offset"
+        ],
+        "title": "TimeResolveOption",
+        "type": "object"
+      },
+      "TimeResolveReplacement": {
+        "additionalProperties": false,
+        "properties": {
+          "instant": {
+            "title": "Instant",
+            "type": "string"
+          },
+          "utc_offset": {
+            "title": "Utc Offset",
+            "type": "string"
+          },
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "time": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "Time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instant",
+          "utc_offset",
+          "date",
+          "time"
+        ],
+        "title": "TimeResolveReplacement",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "timezone": {
+        "title": "Timezone",
+        "type": "string"
+      },
+      "instant": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Instant"
+      },
+      "unresolved": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/TimeResolveAmbiguous"
+          },
+          {
+            "$ref": "#/$defs/TimeResolveNonexistent"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Unresolved"
+      }
+    },
+    "required": [
+      "timezone"
+    ],
+    "title": "TimeResolveResult",
+    "type": "object"
+  },
   "TimeResolveBatchInput": {
     "additionalProperties": false,
     "properties": {
@@ -67524,6 +68115,35 @@
         "minItems": 1,
         "title": "Locals",
         "type": "array"
+      },
+      "choices": {
+        "anyOf": [
+          {
+            "items": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "maxItems": 1000,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Choices"
+      },
+      "include_unresolved": {
+        "default": false,
+        "title": "Include Unresolved",
+        "type": "boolean"
       }
     },
     "required": [
@@ -67533,11 +68153,165 @@
     "type": "object"
   },
   "TimeResolveBatchResult": {
+    "$defs": {
+      "TimeResolveAmbiguous": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "ambiguous",
+            "title": "Kind",
+            "type": "string"
+          },
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "time": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "Time",
+            "type": "string"
+          },
+          "choices": {
+            "items": {
+              "$ref": "#/$defs/TimeResolveOption"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "title": "Choices",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "date",
+          "time",
+          "choices"
+        ],
+        "title": "TimeResolveAmbiguous",
+        "type": "object"
+      },
+      "TimeResolveBatchIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "index": {
+            "minimum": 0,
+            "title": "Index",
+            "type": "integer"
+          },
+          "time": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TimeResolveAmbiguous"
+              },
+              {
+                "$ref": "#/$defs/TimeResolveNonexistent"
+              }
+            ],
+            "title": "Time"
+          }
+        },
+        "required": [
+          "index",
+          "time"
+        ],
+        "title": "TimeResolveBatchIssue",
+        "type": "object"
+      },
+      "TimeResolveNonexistent": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "nonexistent",
+            "title": "Kind",
+            "type": "string"
+          },
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "time": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "Time",
+            "type": "string"
+          },
+          "replacement": {
+            "$ref": "#/$defs/TimeResolveReplacement"
+          }
+        },
+        "required": [
+          "kind",
+          "date",
+          "time",
+          "replacement"
+        ],
+        "title": "TimeResolveNonexistent",
+        "type": "object"
+      },
+      "TimeResolveOption": {
+        "additionalProperties": false,
+        "properties": {
+          "instant": {
+            "title": "Instant",
+            "type": "string"
+          },
+          "utc_offset": {
+            "title": "Utc Offset",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instant",
+          "utc_offset"
+        ],
+        "title": "TimeResolveOption",
+        "type": "object"
+      },
+      "TimeResolveReplacement": {
+        "additionalProperties": false,
+        "properties": {
+          "instant": {
+            "title": "Instant",
+            "type": "string"
+          },
+          "utc_offset": {
+            "title": "Utc Offset",
+            "type": "string"
+          },
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "time": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "Time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instant",
+          "utc_offset",
+          "date",
+          "time"
+        ],
+        "title": "TimeResolveReplacement",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "instants": {
         "items": {
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "title": "Instants",
         "type": "array"
@@ -67545,6 +68319,21 @@
       "timezone": {
         "title": "Timezone",
         "type": "string"
+      },
+      "unresolved": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/TimeResolveBatchIssue"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Unresolved"
       }
     },
     "required": [
@@ -69579,6 +70368,19 @@
               }
             ],
             "title": "Display Name"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person Id"
           }
         },
         "required": [
@@ -69679,6 +70481,19 @@
               }
             ],
             "title": "Actor Display Name"
+          },
+          "actor_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Actor Person Id"
           },
           "target_label": {
             "anyOf": [
@@ -70006,6 +70821,18 @@
             "title": "Person Id",
             "type": "string"
           },
+          "person": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person"
+          },
           "start": {
             "format": "date-time",
             "title": "Start",
@@ -70208,6 +71035,18 @@
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "title": "Person Id",
             "type": "string"
+          },
+          "person": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person"
           },
           "start": {
             "format": "date-time",
@@ -71518,6 +72357,45 @@
         "default": null,
         "title": "Ends On"
       },
+      "expected_policy_revision": {
+        "anyOf": [
+          {
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Expected Policy Revision"
+      },
+      "finding_key": {
+        "anyOf": [
+          {
+            "maxLength": 512,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Finding Key"
+      },
+      "evidence_hash": {
+        "anyOf": [
+          {
+            "maxLength": 128,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Evidence Hash"
+      },
       "reason": {
         "maxLength": 500,
         "minLength": 3,
@@ -71638,6 +72516,45 @@
             ],
             "default": null,
             "title": "Ends On"
+          },
+          "expected_policy_revision": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Policy Revision"
+          },
+          "finding_key": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Finding Key"
+          },
+          "evidence_hash": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence Hash"
           },
           "reason": {
             "maxLength": 500,
@@ -72008,35 +72925,7 @@
   },
   "SeriesPreviewInput": {
     "$defs": {
-      "SeriesDay": {
-        "additionalProperties": false,
-        "properties": {
-          "weekday": {
-            "maximum": 6,
-            "minimum": 0,
-            "title": "Weekday",
-            "type": "integer"
-          },
-          "start_time": {
-            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
-            "title": "Start Time",
-            "type": "string"
-          },
-          "end_time": {
-            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
-            "title": "End Time",
-            "type": "string"
-          }
-        },
-        "required": [
-          "weekday",
-          "start_time",
-          "end_time"
-        ],
-        "title": "SeriesDay",
-        "type": "object"
-      },
-      "SeriesDefinition": {
+      "DutySeriesDefinition": {
         "additionalProperties": false,
         "properties": {
           "schema_version": {
@@ -72143,13 +73032,51 @@
             "default": false,
             "title": "Close When All Usual Unavailable",
             "type": "boolean"
+          },
+          "time_overrides": {
+            "maxProperties": 366,
+            "patternProperties": {
+              "^[0-9]{4}-[0-9]{2}-[0-9]{2}$": {
+                "$ref": "#/$defs/SeriesTimeOverride"
+              }
+            },
+            "title": "Time Overrides",
+            "type": "object"
           }
         },
         "required": [
           "anchor",
           "days"
         ],
-        "title": "SeriesDefinition",
+        "title": "DutySeriesDefinition",
+        "type": "object"
+      },
+      "SeriesDay": {
+        "additionalProperties": false,
+        "properties": {
+          "weekday": {
+            "maximum": 6,
+            "minimum": 0,
+            "title": "Weekday",
+            "type": "integer"
+          },
+          "start_time": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "Start Time",
+            "type": "string"
+          },
+          "end_time": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "End Time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "weekday",
+          "start_time",
+          "end_time"
+        ],
+        "title": "SeriesDay",
         "type": "object"
       },
       "SeriesInput": {
@@ -72208,7 +73135,7 @@
             "type": "string"
           },
           "definition": {
-            "$ref": "#/$defs/SeriesDefinition",
+            "$ref": "#/$defs/DutySeriesDefinition",
             "bulk": true
           }
         },
@@ -72259,6 +73186,39 @@
           "value"
         ],
         "title": "SeriesPreviewItem",
+        "type": "object"
+      },
+      "SeriesTimeOverride": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End"
+          }
+        },
+        "title": "SeriesTimeOverride",
         "type": "object"
       }
     },
@@ -72324,29 +73284,6 @@
   },
   "SeriesOverlapPreview": {
     "$defs": {
-      "InstantInterval": {
-        "additionalProperties": false,
-        "properties": {
-          "start": {
-            "bulk": true,
-            "format": "date-time",
-            "title": "Start",
-            "type": "string"
-          },
-          "end": {
-            "bulk": true,
-            "format": "date-time",
-            "title": "End",
-            "type": "string"
-          }
-        },
-        "required": [
-          "start",
-          "end"
-        ],
-        "title": "InstantInterval",
-        "type": "object"
-      },
       "OverlapCancelAction": {
         "additionalProperties": false,
         "properties": {
@@ -72649,6 +73586,189 @@
         "title": "SeriesOverlapConflict",
         "type": "object"
       },
+      "SeriesPreviewOccurrence": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "bulk": true,
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "bulk": true,
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "occurrence_on": {
+            "format": "date",
+            "title": "Occurrence On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "occurrence_on"
+        ],
+        "title": "SeriesPreviewOccurrence",
+        "type": "object"
+      },
+      "SeriesTimeIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "occurrence_on": {
+            "format": "date",
+            "title": "Occurrence On",
+            "type": "string"
+          },
+          "field": {
+            "enum": [
+              "start",
+              "end"
+            ],
+            "title": "Field",
+            "type": "string"
+          },
+          "time": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TimeResolveAmbiguous"
+              },
+              {
+                "$ref": "#/$defs/TimeResolveNonexistent"
+              }
+            ],
+            "title": "Time"
+          }
+        },
+        "required": [
+          "occurrence_on",
+          "field",
+          "time"
+        ],
+        "title": "SeriesTimeIssue",
+        "type": "object"
+      },
+      "TimeResolveAmbiguous": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "ambiguous",
+            "title": "Kind",
+            "type": "string"
+          },
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "time": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "Time",
+            "type": "string"
+          },
+          "choices": {
+            "items": {
+              "$ref": "#/$defs/TimeResolveOption"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "title": "Choices",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "date",
+          "time",
+          "choices"
+        ],
+        "title": "TimeResolveAmbiguous",
+        "type": "object"
+      },
+      "TimeResolveNonexistent": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "nonexistent",
+            "title": "Kind",
+            "type": "string"
+          },
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "time": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "Time",
+            "type": "string"
+          },
+          "replacement": {
+            "$ref": "#/$defs/TimeResolveReplacement"
+          }
+        },
+        "required": [
+          "kind",
+          "date",
+          "time",
+          "replacement"
+        ],
+        "title": "TimeResolveNonexistent",
+        "type": "object"
+      },
+      "TimeResolveOption": {
+        "additionalProperties": false,
+        "properties": {
+          "instant": {
+            "title": "Instant",
+            "type": "string"
+          },
+          "utc_offset": {
+            "title": "Utc Offset",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instant",
+          "utc_offset"
+        ],
+        "title": "TimeResolveOption",
+        "type": "object"
+      },
+      "TimeResolveReplacement": {
+        "additionalProperties": false,
+        "properties": {
+          "instant": {
+            "title": "Instant",
+            "type": "string"
+          },
+          "utc_offset": {
+            "title": "Utc Offset",
+            "type": "string"
+          },
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "time": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "Time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instant",
+          "utc_offset",
+          "date",
+          "time"
+        ],
+        "title": "TimeResolveReplacement",
+        "type": "object"
+      },
       "WhyLeave": {
         "additionalProperties": false,
         "properties": {
@@ -72692,7 +73812,7 @@
     "properties": {
       "occurrences": {
         "items": {
-          "$ref": "#/$defs/InstantInterval"
+          "$ref": "#/$defs/SeriesPreviewOccurrence"
         },
         "title": "Occurrences",
         "type": "array"
@@ -72711,6 +73831,26 @@
       "conflict_token": {
         "title": "Conflict Token",
         "type": "string"
+      },
+      "unresolved_times": {
+        "items": {
+          "$ref": "#/$defs/SeriesTimeIssue"
+        },
+        "title": "Unresolved Times",
+        "type": "array"
+      },
+      "invalid_duration_dates": {
+        "items": {
+          "format": "date",
+          "type": "string"
+        },
+        "title": "Invalid Duration Dates",
+        "type": "array"
+      },
+      "conflict_check_incomplete": {
+        "default": false,
+        "title": "Conflict Check Incomplete",
+        "type": "boolean"
       }
     },
     "required": [
@@ -72724,29 +73864,6 @@
   },
   "SeriesOverlapBatchPreview": {
     "$defs": {
-      "InstantInterval": {
-        "additionalProperties": false,
-        "properties": {
-          "start": {
-            "bulk": true,
-            "format": "date-time",
-            "title": "Start",
-            "type": "string"
-          },
-          "end": {
-            "bulk": true,
-            "format": "date-time",
-            "title": "End",
-            "type": "string"
-          }
-        },
-        "required": [
-          "start",
-          "end"
-        ],
-        "title": "InstantInterval",
-        "type": "object"
-      },
       "OverlapCancelAction": {
         "additionalProperties": false,
         "properties": {
@@ -73072,7 +74189,7 @@
           },
           "occurrences": {
             "items": {
-              "$ref": "#/$defs/InstantInterval"
+              "$ref": "#/$defs/SeriesPreviewOccurrence"
             },
             "title": "Occurrences",
             "type": "array"
@@ -73087,6 +74204,26 @@
             },
             "title": "Conflicts",
             "type": "array"
+          },
+          "unresolved_times": {
+            "items": {
+              "$ref": "#/$defs/SeriesTimeIssue"
+            },
+            "title": "Unresolved Times",
+            "type": "array"
+          },
+          "invalid_duration_dates": {
+            "items": {
+              "format": "date",
+              "type": "string"
+            },
+            "title": "Invalid Duration Dates",
+            "type": "array"
+          },
+          "conflict_check_incomplete": {
+            "default": false,
+            "title": "Conflict Check Incomplete",
+            "type": "boolean"
           }
         },
         "required": [
@@ -73096,6 +74233,189 @@
           "conflicts"
         ],
         "title": "SeriesOverlapPreviewItem",
+        "type": "object"
+      },
+      "SeriesPreviewOccurrence": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "bulk": true,
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "bulk": true,
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "occurrence_on": {
+            "format": "date",
+            "title": "Occurrence On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "occurrence_on"
+        ],
+        "title": "SeriesPreviewOccurrence",
+        "type": "object"
+      },
+      "SeriesTimeIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "occurrence_on": {
+            "format": "date",
+            "title": "Occurrence On",
+            "type": "string"
+          },
+          "field": {
+            "enum": [
+              "start",
+              "end"
+            ],
+            "title": "Field",
+            "type": "string"
+          },
+          "time": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TimeResolveAmbiguous"
+              },
+              {
+                "$ref": "#/$defs/TimeResolveNonexistent"
+              }
+            ],
+            "title": "Time"
+          }
+        },
+        "required": [
+          "occurrence_on",
+          "field",
+          "time"
+        ],
+        "title": "SeriesTimeIssue",
+        "type": "object"
+      },
+      "TimeResolveAmbiguous": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "ambiguous",
+            "title": "Kind",
+            "type": "string"
+          },
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "time": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "Time",
+            "type": "string"
+          },
+          "choices": {
+            "items": {
+              "$ref": "#/$defs/TimeResolveOption"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "title": "Choices",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "date",
+          "time",
+          "choices"
+        ],
+        "title": "TimeResolveAmbiguous",
+        "type": "object"
+      },
+      "TimeResolveNonexistent": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "nonexistent",
+            "title": "Kind",
+            "type": "string"
+          },
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "time": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "Time",
+            "type": "string"
+          },
+          "replacement": {
+            "$ref": "#/$defs/TimeResolveReplacement"
+          }
+        },
+        "required": [
+          "kind",
+          "date",
+          "time",
+          "replacement"
+        ],
+        "title": "TimeResolveNonexistent",
+        "type": "object"
+      },
+      "TimeResolveOption": {
+        "additionalProperties": false,
+        "properties": {
+          "instant": {
+            "title": "Instant",
+            "type": "string"
+          },
+          "utc_offset": {
+            "title": "Utc Offset",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instant",
+          "utc_offset"
+        ],
+        "title": "TimeResolveOption",
+        "type": "object"
+      },
+      "TimeResolveReplacement": {
+        "additionalProperties": false,
+        "properties": {
+          "instant": {
+            "title": "Instant",
+            "type": "string"
+          },
+          "utc_offset": {
+            "title": "Utc Offset",
+            "type": "string"
+          },
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "time": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "Time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instant",
+          "utc_offset",
+          "date",
+          "time"
+        ],
+        "title": "TimeResolveReplacement",
         "type": "object"
       },
       "WhyLeave": {
@@ -79510,6 +80830,18 @@
             "default": null,
             "title": "Line Id"
           },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
           "slot": {
             "anyOf": [
               {
@@ -79521,6 +80853,82 @@
             ],
             "default": null,
             "title": "Slot"
+          },
+          "source_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "policy",
+                  "fact"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Kind"
+          },
+          "policy_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Policy Revision"
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Comparison"
+          },
+          "catalogue_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Catalogue Id"
+          },
+          "adjustable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Adjustable"
+          },
+          "exception_allowed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Exception Allowed"
           },
           "acknowledgement": {
             "anyOf": [
@@ -86549,7 +87957,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -87739,7 +89148,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -94046,6 +95456,17 @@
             ],
             "default": null,
             "title": "Own Report Status"
+          },
+          "turnaround": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DutyTurnaround"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -94382,6 +95803,49 @@
           "name"
         ],
         "title": "DateSetMarker",
+        "type": "object"
+      },
+      "DutyTurnaround": {
+        "additionalProperties": false,
+        "properties": {
+          "rest_before_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rest Before Hours"
+          },
+          "rest_after_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rest After Hours"
+          },
+          "consecutive_duty_days": {
+            "title": "Consecutive Duty Days",
+            "type": "integer"
+          },
+          "tight_turnaround": {
+            "default": false,
+            "title": "Tight Turnaround",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "consecutive_duty_days"
+        ],
+        "title": "DutyTurnaround",
         "type": "object"
       },
       "OverlapCancelAction": {
@@ -95267,6 +96731,18 @@
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "title": "Person Id",
             "type": "string"
+          },
+          "person": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person"
           },
           "start": {
             "format": "date-time",
@@ -97172,6 +98648,49 @@
         "title": "BalanceGoalPeriod",
         "type": "object"
       },
+      "DutyTurnaround": {
+        "additionalProperties": false,
+        "properties": {
+          "rest_before_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rest Before Hours"
+          },
+          "rest_after_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rest After Hours"
+          },
+          "consecutive_duty_days": {
+            "title": "Consecutive Duty Days",
+            "type": "integer"
+          },
+          "tight_turnaround": {
+            "default": false,
+            "title": "Tight Turnaround",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "consecutive_duty_days"
+        ],
+        "title": "DutyTurnaround",
+        "type": "object"
+      },
       "LineNumber": {
         "additionalProperties": false,
         "description": "One number of a line and how much it counts: mandatory (a constraint) or a preference's strength.\n`apply` (a rule without a number) has no value. Blank inherits: a number a line\nleaves out, or a level left null, comes from the broader line that sets it; any other number without a value is an\nexplicit None (it removes the broader line's number for this line's people).",
@@ -98103,6 +99622,19 @@
             "title": "Proposer Name",
             "type": "string"
           },
+          "proposer_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Proposer Person Id"
+          },
           "proposed_at": {
             "format": "date-time",
             "title": "Proposed At",
@@ -98743,6 +100275,17 @@
             ],
             "default": null,
             "title": "Delivery Status"
+          },
+          "viewer_turnaround": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DutyTurnaround"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -99431,6 +100974,49 @@
         "title": "BalanceGoalPeriod",
         "type": "object"
       },
+      "DutyTurnaround": {
+        "additionalProperties": false,
+        "properties": {
+          "rest_before_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rest Before Hours"
+          },
+          "rest_after_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rest After Hours"
+          },
+          "consecutive_duty_days": {
+            "title": "Consecutive Duty Days",
+            "type": "integer"
+          },
+          "tight_turnaround": {
+            "default": false,
+            "title": "Tight Turnaround",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "consecutive_duty_days"
+        ],
+        "title": "DutyTurnaround",
+        "type": "object"
+      },
       "LineNumber": {
         "additionalProperties": false,
         "description": "One number of a line and how much it counts: mandatory (a constraint) or a preference's strength.\n`apply` (a rule without a number) has no value. Blank inherits: a number a line\nleaves out, or a level left null, comes from the broader line that sets it; any other number without a value is an\nexplicit None (it removes the broader line's number for this line's people).",
@@ -100050,6 +101636,19 @@
             "title": "Actor",
             "type": "string"
           },
+          "actor_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Actor Person Id"
+          },
           "reason": {
             "title": "Reason",
             "type": "string"
@@ -100339,6 +101938,19 @@
           "proposer_name": {
             "title": "Proposer Name",
             "type": "string"
+          },
+          "proposer_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Proposer Person Id"
           },
           "proposed_at": {
             "format": "date-time",
@@ -100980,6 +102592,17 @@
             ],
             "default": null,
             "title": "Delivery Status"
+          },
+          "viewer_turnaround": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DutyTurnaround"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -102836,7 +104459,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"

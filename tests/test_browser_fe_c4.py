@@ -253,8 +253,8 @@ def test_run_changes_are_named_by_cause_and_a_busy_button_shows_its_time(browser
           const n=R.changesByCause({beforeCauses:[{id:'c1',sentence:'3 sessions need cover',meta:'Fri 7 May'}],
             changesByCause:[{cause_id:null,changes:3},{cause_id:'c1',changes:5}]},8);
           return [...n.querySelectorAll('li')].map(li=>li.innerText.replace(/\\s+/g,' ').trim());}""")
-        assert text[0].startswith('5') and '3 sessions need cover' in text[0] and '5 changes · Fri 7 May' in text[0]
-        assert 'Other changes' in text[1] and '3 changes' in text[1]
+        assert text[0].startswith('5') and '3 sessions need cover' in text[0] and 'Fri 7 May' in text[0] and '5 changes' not in text[0]
+        assert text[1].startswith('3') and 'Other changes' in text[1] and '3 changes' not in text[1]
         # SW-12: a button whose work runs past 3 s shows its elapsed time; its name stays its label.
         page.clock.pause_at(page.evaluate('new Date(Date.now() + 1000).toISOString()'))
         page.clock.run_for(1000)

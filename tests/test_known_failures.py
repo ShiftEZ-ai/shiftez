@@ -146,7 +146,8 @@ def test_empty_quarantine_verdict_matches_pre_quarantine_dev(monkeypatch, tmp_pa
     Path("plan.json").write_text(json.dumps(plan), encoding="utf-8")
     quarantine = decode_registry(b"[]", TODAY)
 
-    def collect_reports(*_, evidence, first_attempt):
+    def collect_reports(*_, evidence, first_attempt, budget_active=False):
+        assert budget_active is False
         evidence.recovered[RED] = "failed"
         evidence.reruns[RED] = 1
         return [runs[0] | {RED: "failed"}] if first_attempt else runs
@@ -393,7 +394,8 @@ def test_invalid_known_file_is_refused(fault):
 
 
 def reports(tmp_path, *, replicas=(1, 2), red_suites=("unit", "browser"), unit_node=RED,
-            unit_outcome=None, unit_retry=None, base_sha=None, run_id="fixture", browser_shards=1):
+            unit_outcome=None, unit_retry=None, base_sha=None, run_id="fixture", browser_shards=1,
+            seconds=None, seal_timing=True):
     browser_files = ["tests/test_browser_sample.py"]
     browser_files.extend(f"tests/test_browser_sample_{index}.py" for index in range(1, browser_shards))
     plan = {"sha": "b" * 40, "tree": TREE, "replicas": list(replicas), "suites": {
@@ -403,13 +405,13 @@ def reports(tmp_path, *, replicas=(1, 2), red_suites=("unit", "browser"), unit_n
     if base_sha is not None:
         plan.update(base_sha=base_sha, smoke=False)
 
-    def invocation(report, node, outcome):
+    def invocation(report, node, outcome, suite):
         if isinstance(outcome, Path):
             shutil.copyfile(outcome, report)
             red = any(case.find("failure") is not None or case.find("error") is not None
                       for case in ET.parse(report).getroot().iter("testcase"))
         else:
-            red = outcome in ("failed", "error")
+            red = outcome in ("failed", "error", "crashed")
             file, name = node.split("::")
             xml = ET.Element("testsuite")
             case = ET.SubElement(xml, "testcase", classname=file[:-3].replace("/", "."), name=name)
@@ -417,6 +419,8 @@ def reports(tmp_path, *, replicas=(1, 2), red_suites=("unit", "browser"), unit_n
                 ET.SubElement(case, "failure")
             elif outcome == "error":
                 ET.SubElement(case, "error", message="ValueError").text = file + ":1"
+            elif outcome == "crashed":
+                ET.SubElement(case, "error").text = f"worker 'gw0' crashed while running {node!r}"
             elif outcome == "skipped":
                 ET.SubElement(case, "skipped", type="pytest.skip", message="QUARANTINED (fixture)")
             elif outcome in ("quarantine-xfail", "ordinary-xfail"):
@@ -428,9 +432,22 @@ def reports(tmp_path, *, replicas=(1, 2), red_suites=("unit", "browser"), unit_n
         deselected = report.with_suffix(".deselected.json")
         selected.write_text(json.dumps([node]))
         deselected.write_text("[]")
+        files = [report, selected, deselected]
+        if seconds is not None:
+            from ci.test_budgets import LAYER_PROPERTY
+
+            tree = ET.parse(report)
+            if outcome != "crashed":
+                for case in tree.iter("testcase"):
+                    case.set("time", str(seconds))
+                    ET.SubElement(ET.SubElement(case, "properties"), "property", name=LAYER_PROPERTY, value=suite)
+            tree.write(report)
+            if seal_timing:
+                sidecar = report.with_suffix(".collection.layers.json")
+                sidecar.write_text(json.dumps({ratchet.canonical_node(node): suite}), encoding="utf-8")
+                files.append(sidecar)
         return {"file": report.name, "exit_code": int(red),
-                "sha256": {file.name: hashlib.sha256(file.read_bytes()).hexdigest()
-                           for file in (report, selected, deselected)}}
+                "sha256": {file.name: hashlib.sha256(file.read_bytes()).hexdigest() for file in files}}
 
     for suite, layout in plan["suites"].items():
         outcome = unit_outcome if suite == "unit" and unit_outcome else ("failed" if suite in red_suites else "passed")
@@ -439,14 +456,303 @@ def reports(tmp_path, *, replicas=(1, 2), red_suites=("unit", "browser"), unit_n
             for replica in plan["replicas"]:
                 folder = tmp_path / f"ci-test-1-{suite}-{shard}-{replica}"
                 folder.mkdir(parents=True)
-                evidence = invocation(folder / "junit.xml", node, outcome)
+                evidence = invocation(folder / "junit.xml", node, outcome, suite)
                 if suite == "unit" and unit_retry is not None:
-                    evidence["retry"] = invocation(folder / "junit-retry.xml", node, unit_retry)
+                    evidence["retry"] = invocation(folder / "junit-retry.xml", node, unit_retry, suite)
                 receipt = {"schema": 1, "sha": plan["sha"], "tree": TREE, "plan_sha256": ratchet.digest(plan),
                            "suite": suite, "shard": shard, "replica": replica, "run_id": run_id, "run_attempt": "1",
                            "reports": [evidence]}
                 (folder / "shard-receipt.json").write_text(json.dumps(receipt))
+                (folder / "shard-plan.json").write_text(json.dumps(plan))
     return plan
+
+
+def sweep_reader(tmp_path, source, selected, deselected, *, cases, skip=False):
+    """Seal a second Browser file alongside a passing sibling, including malformed evidence."""
+    import trusted_ci
+
+    directory = tmp_path / "reports"
+    plan = reports(directory, replicas=(1,), red_suites=())
+    plan["selection"] = trusted_ci.MAIN_BROWSER_SWEEP
+    plan["suites"]["unit"]["shards"].clear()
+    shutil.rmtree(directory / "ci-test-1-unit-1-1")
+    first, second = "tests/test_browser_sample.py", "tests/test_browser_second.py"
+    plan["suites"]["browser"]["shards"][0]["files"].append(second)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / first).write_text("def test_red(): pass\n")
+    (tmp_path / second).write_text(source)
+
+    folder = directory / "ci-test-1-browser-1-1"
+    report = folder / "junit.xml"
+    xml = ET.parse(report)
+    for name in selected:
+        owner, _, method = name.rpartition("::")
+        classname = "tests.test_browser_second" + ("." + owner.replace("::", ".") if owner else "")
+        result = ET.SubElement(xml.getroot(), "testcase", classname=classname, name=method)
+        if skip:
+            ET.SubElement(result, "skipped")
+    xml.write(report)
+    nodes = [first + "::test_red", *(second + "::" + name for name in selected)]
+    omitted = [name if name.startswith("tests/") else second + "::" + name for name in deselected]
+    report.with_suffix(".selection.json").write_text(json.dumps(nodes))
+    report.with_suffix(".deselected.json").write_text(json.dumps(omitted))
+    path = folder / "shard-receipt.json"
+    receipt = json.loads(path.read_bytes())
+    receipt["plan_sha256"] = ratchet.digest(plan)
+    (folder / "shard-plan.json").write_text(json.dumps(plan))
+    hashes = receipt["reports"][0]["sha256"]
+    # These rows model what the runner saw before filtering, independently of the reports.
+    inventory = report.with_suffix(trusted_ci.SWEEP_CASES_SUFFIX)
+    rows = [[first + "::test_red", []]]
+    rows.extend([ratchet.canonical_node(second + "::" + name), reasons] for name, reasons in cases)
+    inventory.write_text(json.dumps(rows))
+    hashes[inventory.name] = None
+    for name in hashes:
+        hashes[name] = hashlib.sha256((folder / name).read_bytes()).hexdigest()
+    path.write_text(json.dumps(receipt))
+    return partial(ratchet.collect_reports, plan, directory, "fixture", "1")
+
+
+@pytest.mark.parametrize("case", [
+    "silent", "mixed", "false-deselection", "benchmark-result", "missing-exclusion", "wrong-exclusion",
+    "wall_benchmark", "cpu_budget", "quarantine", "module", "reviewed-skip", "functional",
+])
+def test_sweep_requires_execution_or_explicit_exclusions_per_browser_file(tmp_path, case):
+    second = "tests/test_browser_second.py"
+    excluded = case in {"wall_benchmark", "cpu_budget", "quarantine"}
+    marker = case if excluded else "wall_benchmark"
+    source = f"@pytest.mark.{marker}\ndef test_budget(): pass\n"
+    if case == "module":
+        source = "pytestmark = [pytest.mark.browser, pytest.mark.wall_benchmark]\ndef test_budget(): pass\n"
+    elif not excluded and case not in {"missing-exclusion", "wrong-exclusion"}:
+        source += "def test_product(): pass\n"
+    selected = {"benchmark-result": ["test_budget"], "functional": ["test_product"],
+                "reviewed-skip": ["test_product"]}.get(case, [])
+    omitted = {"silent": [], "missing-exclusion": [], "benchmark-result": [],
+               "false-deselection": ["test_budget", "test_product"], "wrong-exclusion": ["test_other"]}
+    cases = [("test_budget", [marker])]
+    if "def test_product" in source:
+        cases.append(("test_product", []))
+    read = sweep_reader(tmp_path, source, selected, omitted.get(case, ["test_budget"]),
+                        cases=cases, skip=case == "reviewed-skip")
+
+    # Only the trusted hourly verdict opts into the per-file check.
+    ordinary = read()
+    if excluded or case in {"functional", "reviewed-skip", "module"}:
+        assert read(sweep_root=tmp_path) == ordinary
+        if case == "reviewed-skip":
+            import known_skips
+
+            with pytest.raises(ValueError, match="New skip"):
+                known_skips.comparison_runs(ordinary, set(), release=False)
+            known_skips.comparison_runs(ordinary, {second + "::test_product"}, release=False)
+    else:
+        with pytest.raises(ValueError, match="deselections differ from the pre-filter cases"):
+            read(sweep_root=tmp_path)
+
+
+@pytest.mark.parametrize("marker", ["cpu_budget", "wall_benchmark"])
+@pytest.mark.parametrize("case", [
+    "functional", "budget", "distinct", "all-excluded", "incomplete", "imported", "imported-budget",
+    "unknown-mark", "unknown-id", "duplicate-id", "wrong-id", "overlap", "other-shard", "duplicate",
+    "excluded-overlap", "functional-deselected", "implicit-ids", "reviewed-skips", "computed",
+])
+def test_sweep_preserves_parameter_identity_and_checks_all_deselections(tmp_path, marker, case):
+    source = ("from pytest import mark, param\n"
+              "@mark.parametrize('size', [param(1, id='functional'), "
+              f"param(2, id='budget', marks=mark.{marker})])\n"
+              "def test_view(size): pass\n")
+    functional, budget = "test_view[functional]", "test_view[budget]"
+    if case in {"all-excluded", "incomplete", "excluded-overlap"}:
+        source = source.replace("param(1,", f"param(1, marks=mark.{marker},")
+    if case == "computed":
+        source = "import pytest\n@pytest.mark.parametrize('size', rows())\ndef test_view(size): pass\n"
+    if case == "unknown-mark":
+        source = source.replace("marks=mark." + marker, "marks=choose_mark()")
+    if case == "unknown-id":
+        source = source.replace("id='budget'", "id=choose_id()")
+    if case == "duplicate-id":
+        source = source.replace("id='budget'", "id='functional'")
+    if case == "implicit-ids":
+        source = source.replace(", id='budget'", "").replace(", id='functional'", "")
+        functional, budget = "test_view[1]", "test_view[2]"
+    if case in {"imported", "imported-budget"}:
+        source = ("from pytest import mark as m\n"
+                  f"@m.{marker}\ndef test_budget(): pass\ndef test_product(): pass\n")
+        functional, budget = "test_product", "test_budget"
+    selected, excluded = [functional], [budget]
+    if case == "functional":
+        excluded = []
+    elif case in {"budget", "imported-budget", "unknown-mark", "unknown-id", "duplicate-id", "computed"}:
+        selected, excluded = [budget], []
+    elif case == "wrong-id":
+        selected = ["test_view[other]"]
+    elif case == "all-excluded":
+        selected, excluded = [], [budget, functional]
+    elif case == "incomplete":
+        selected = []
+    elif case == "overlap":
+        excluded.append(functional)
+    elif case == "excluded-overlap":
+        selected, excluded = [budget], [budget, functional]
+    elif case == "other-shard":
+        excluded.append("tests/test_browser_other.py::test_x")
+    elif case == "duplicate":
+        excluded.append(budget)
+    elif case == "functional-deselected":
+        selected, excluded = [], [functional, budget]
+
+    all_excluded = case in {"all-excluded", "incomplete", "excluded-overlap"}
+    cases = [(functional, [marker] if all_excluded else []), (budget, [marker])]
+    if case == "unknown-mark":
+        cases[1] = (budget, ["unknown"])
+    if case == "duplicate-id":
+        cases[1] = (functional, [marker])
+    read = sweep_reader(tmp_path, source, selected, excluded, cases=cases, skip=case == "reviewed-skips")
+    ordinary = read()
+    if case in {"distinct", "all-excluded", "imported", "implicit-ids", "reviewed-skips"}:
+        assert read(sweep_root=tmp_path) == ordinary
+    else:
+        reason = "Invalid Browser case" if case in {"unknown-mark", "duplicate-id"} else "deselection"
+        with pytest.raises(ValueError, match=reason):
+            read(sweep_root=tmp_path)
+
+
+def test_sweep_computed_parameter_needs_the_same_marker_filtered_case(tmp_path):
+    import trusted_verdict
+
+    source = "import pytest\n@pytest.mark.parametrize('size', rows())\ndef test_view(size): pass\n"
+    name = "test_view[functional]"
+    read = sweep_reader(tmp_path, source, [name], [], cases=[(name, [])])
+    reports_dir = tmp_path / "reports"
+    folder = reports_dir / "ci-test-1-browser-1-1"
+    census = folder / "junit.collection.json"
+    ledger = folder / "junit.canaries.json"
+    raw = folder / "junit.raw.xml"
+    xml = ET.parse(folder / "junit.xml")
+    sentinels = {kind: "test_sentinel_" + kind for kind in ("passed", "failed", "skipped", "error")}
+    for kind, token in sentinels.items():
+        result = ET.SubElement(xml.getroot(), "testcase", name=token)
+        if kind != "passed":
+            ET.SubElement(result, "failure" if kind == "failed" else kind)
+    xml.write(raw)
+    receipt = json.loads((folder / "shard-receipt.json").read_bytes())
+
+    def record(case):
+        census.write_text(json.dumps(["tests/test_browser_sample.py::test_red",
+                                      "tests/test_browser_second.py::test_view[" + case + "]"]))
+        ledger.write_text(json.dumps({**receipt, "sentinels": sentinels,
+                                      "raw_sha256": hashlib.sha256(raw.read_bytes()).hexdigest(),
+                                      "collection_sha256": hashlib.sha256(census.read_bytes()).hexdigest()}))
+
+    record("functional")
+    trusted_verdict.verify_canaries(reports_dir, allow_product_errors=False, partial=True)
+    assert read(sweep_root=tmp_path) == read()
+    census.write_text("[]")
+    with pytest.raises(ValueError, match="collection evidence changed"):
+        trusted_verdict.verify_canaries(reports_dir, allow_product_errors=False, partial=True)
+    record("different")
+    with pytest.raises(ValueError, match="differs from trusted collection"):
+        trusted_verdict.verify_canaries(reports_dir, allow_product_errors=False, partial=True)
+
+
+@pytest.mark.parametrize("marker", ["cpu_budget", "wall_benchmark", "quarantine"])
+@pytest.mark.parametrize("table", ["expanded", "annotated", "rebound", "computed", "computed-all", "stacked",
+                                    "tuple", "class-mark", "module-mark", "fixture"])
+def test_sweep_resolved_cases_control_eligibility(tmp_path, marker, table):
+    from types import SimpleNamespace
+    from sweep_cases import SweepCases
+
+    source = ("from pytest import mark as m, param as p\n"
+              f"ROWS = [p(1, id='functional'), p(2, id='budget', marks=m.{marker})]\n")
+    arg = {"expanded": "[*ROWS]", "computed": "rows()", "computed-all": "rows()"}.get(table, "ROWS")
+    if table.startswith("computed"):
+        source += "def rows(): return ROWS\n"
+    source += f"@m.parametrize('x', {arg})\ndef test_view(x): pass\n"
+    functional, budget = "test_view[functional]", "test_view[budget]"
+    if table == "annotated":
+        source = source.replace("ROWS =", "ROWS: list =")
+    if table == "rebound":
+        source += "ROWS = [1, 2]\n"
+    if table == "computed-all":
+        source = source.replace("p(1,", f"p(1, marks=m.{marker},")
+    if table == "stacked":
+        source = source.replace("@m.parametrize", "@m.parametrize('y', [1])\n@m.parametrize")
+        source = source.replace("test_view(x)", "test_view(x, y)")
+        functional, budget = "test_view[functional-1]", "test_view[budget-1]"
+    if table == "tuple":
+        source = source.replace("'x',", "('x', 'y'),").replace("test_view(x)", "test_view(x, y)")
+        source = source.replace("p(1,", "p(1, 3,").replace("p(2,", "p(2, 4,")
+    if table == "class-mark":
+        source = (f"from pytest import mark as m\nclass TestView:\n    pytestmark: list = [m.{marker}]\n"
+                  "    def test_budget(self): pass\ndef test_product(): pass\n")
+        functional, budget = "test_product", "TestView::test_budget"
+    if table == "module-mark":
+        source = source.replace("@m.parametrize", f"pytestmark: list = [m.{marker}]\n@m.parametrize")
+    if table == "fixture":
+        source = source.replace("@m.parametrize('x', ROWS)", "from pytest import fixture\n"
+                                "@fixture(params=ROWS)\ndef x(request): return request.param\n")
+
+    all_excluded = table in {"computed-all", "module-mark"}
+    snapshot = tmp_path / "snapshot.json"
+    recorder = SweepCases(snapshot)
+    # Model the resolved items at pytest_itemcollected, before deselection.
+    for node, reasons in [(functional, [marker] if all_excluded else []), (budget, [marker])]:
+        marks = [SimpleNamespace(name=m) for m in ["browser", *reasons]]
+        recorder.pytest_itemcollected(SimpleNamespace(nodeid=node, iter_markers=lambda: iter(marks)))
+    recorder.pytest_collection_finish(None)
+    cases = json.loads(snapshot.read_bytes())
+    selected, omitted = ([], [budget, functional]) if all_excluded else ([functional], [budget])
+    good = sweep_reader(tmp_path / "valid", source, selected, omitted, cases=cases)
+    assert good(sweep_root=tmp_path / "valid") == good()
+    bad = sweep_reader(tmp_path / "invalid", source, [budget], [], cases=cases)
+    with pytest.raises(ValueError, match="pre-filter cases"):
+        bad(sweep_root=tmp_path / "invalid")
+
+
+def test_sweep_all_excluded_fixture_variants_need_exact_identities(tmp_path):
+    source = ("import pytest\n@pytest.fixture(params=[1, 2])\ndef size(request): return request.param\n"
+              "@pytest.mark.cpu_budget\ndef test_view(size): pass\n")
+    nodes = ["test_view[1]", "test_view[2]"]
+    cases = [(node, ["cpu_budget"]) for node in nodes]
+    control = sweep_reader(tmp_path / "control", source, [], nodes, cases=cases)
+    assert control(sweep_root=tmp_path / "control") == control()
+    for index, omitted in enumerate([["test_view"], nodes[:1], [nodes[0], "test_view[phantom]"]]):
+        folder = tmp_path / str(index)
+        read = sweep_reader(folder, source, [], omitted, cases=cases)
+        with pytest.raises(ValueError, match="pre-filter cases"):
+            read(sweep_root=folder)
+
+
+@pytest.mark.parametrize("fault", ["phantom", "extra", "partial-skip", "partial-proof", "tamper", "missing",
+                                  "omitted-function"])
+def test_sweep_exceptions_require_every_exact_case(tmp_path, fault):
+    source = "import pytest\n@pytest.mark.wall_benchmark\ndef test_budget(): pass\n"
+    cases = [("test_budget", ["wall_benchmark"])]
+    selected, omitted, reviewed = [], ["test_budget"], set()
+    if fault in {"partial-skip", "partial-proof"}:
+        source += "@pytest.mark.parametrize('size', [1, 2])\ndef test_product(size): pass\n"
+        selected = ["test_product[1]", "test_product[2]"]
+        cases.extend((name, []) for name in selected)
+        reviewed = {ratchet.canonical_node("tests/test_browser_second.py::" + name) for name in selected}
+    control = sweep_reader(tmp_path / "control", source, selected, omitted, cases=cases, skip=True)
+    assert control(sweep_root=tmp_path / "control", sweep_skips=reviewed) == control()
+    if fault in {"phantom", "extra"}:
+        omitted = ([] if fault == "phantom" else omitted) + ["test_budget[phantom]"]
+    elif fault.startswith("partial"):
+        selected.pop()
+        if fault == "partial-proof":
+            cases.pop()
+    elif fault == "omitted-function":
+        source += "def test_product(): pass\n"
+    read = sweep_reader(tmp_path / "invalid", source, selected, omitted, cases=cases, skip=True)
+    inventory = tmp_path / "invalid/reports/ci-test-1-browser-1-1/junit.sweep-cases.json"
+    if fault == "tamper":
+        inventory.write_text("[]")
+    elif fault == "missing":
+        inventory.unlink()
+    with pytest.raises(ValueError, match="Browser"):
+        read(sweep_root=tmp_path / "invalid", sweep_skips=reviewed)
 
 
 @pytest.fixture(scope="module")
@@ -466,22 +772,29 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
             base_kind=None, candidate_kind=None, base_registry=(), candidate_registry=None, reviewed_skip=False,
             base_retired=(), candidate_retired=(), base_legacy=False, candidate_legacy=False,
             browser_shards=1, merge_group_shards=None, default="dev", replicas=None, missing_browser=False,
-            plan_base=None, event_base=None, changed_files=(), main_tip=None, main_changed=()):
+            plan_base=None, event_base=None, changed_files=(), main_tip=None, main_changed=(),
+            base_budget=None, candidate_budget=None, seconds=None, later_seconds=None, seal_timing=True,
+            canaries=False, prepare_first=None, gate_attempt="1", checks_attempt=None, failed_upload=False):
+        from ci.test_budgets import BUDGET_PATH
+
         sources = historical_verdict_sources
         folder = tmp_path / label
         base, head = "a" * 40, "c" * 40
         if replicas is None:
             replicas = (1, 2) if event == "push" and (old or branch != default) else (1,)
         plan = reports(folder / "reports", replicas=replicas, red_suites=(), unit_node=node, unit_outcome=outcome,
-                       unit_retry=retry, base_sha=plan_base or base, run_id="1", browser_shards=browser_shards)
-        attempt = "1"
+                       unit_retry=retry, base_sha=plan_base or base, run_id="1", browser_shards=browser_shards,
+                       seconds=seconds, seal_timing=seal_timing)
+        if prepare_first is not None:
+            prepare_first(folder / "reports")
+        attempt = gate_attempt
         if later is not None:
             from latest_reports import keep_latest
 
             attempt = "2"
             newer = folder / "newer"
             reports(newer, replicas=replicas, red_suites=(), unit_node=node, unit_outcome=later,
-                    base_sha=plan_base or base, run_id="1", browser_shards=browser_shards)
+                    base_sha=plan_base or base, run_id="1", browser_shards=browser_shards, seconds=later_seconds)
             for artifact in newer.iterdir():
                 receipt = artifact / "shard-receipt.json"
                 data = json.loads(receipt.read_bytes())
@@ -525,6 +838,8 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
             skip_list["skips"].sort(key=lambda row: row["node"])
 
         def read_file(revision, name):
+            if name == BUDGET_PATH:
+                return {base: base_budget, candidate: candidate_budget}[revision]
             if reviewed_skip and name == "ci/known-skips.json":
                 return json.dumps(skip_list).encode()
             if name == ratchet.KNOWN:
@@ -565,7 +880,7 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
         def git(*args):
             if args[0] == "ls-tree":
                 if "--name-only" in args:
-                    return ratchet.KNOWN.encode()
+                    return ratchet.KNOWN.encode() + (b"\0" if "-z" in args else b"")
                 return inventory
             if args[0] == "show":
                 revision, name = args[1].split(":", 1)
@@ -611,6 +926,8 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
                 patch.setattr(reader, "datetime", PolicyClock)
             patch.setattr(ratchet, "utc_today", lambda: TODAY)
             patch.setattr(trusted_ci, "utc_today", lambda: date(2026, 11, 19))
+            if candidate_budget is not None or base_budget is not None:
+                patch.setattr(target, "utc_today", lambda: TODAY)
             patch.setattr(trusted_ci, "TRUSTED", folder)
             patch.setattr(target, "git", git)
             patch.setattr(target.policy, "git", git)
@@ -618,7 +935,11 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
             patch.setattr(target.policy, "fetch", fetch)
             patch.setattr(target.policy, "accepted_dev_commit", lambda tree, tip: base)
             patch.setattr(target.policy, "read_file", read_file)
-            patch.setattr(target.hardening, "load", lambda: {"canaries": False, "node_census": False})
+            # The current-base guard classifies default-branch pull requests with the real control classifier.
+            patch.setattr(target.hardening, "load",
+                          lambda: {"canaries": canaries, "node_census": False, "content_classifier": True})
+            if canaries:
+                patch.setattr(target, "verify_canaries", lambda *_args, **_options: None)
             settings = {"unit_shards": 1, "browser_shards": 1, "unit_workers": 1, "browser_workers": 1,
                         "unstable_limit": 80, "unstable_issue": 1, "unstable_expires_on": "2026-12-19", "cleanup_issue": 1}
             if merge_group_shards is None:
@@ -630,12 +951,16 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
             patch.setattr(sys, "argv", ["trusted_verdict", "--plan", str(plan_path), "--reports", str(folder / "reports"),
                                        "--output", str(output)])
             patch.delenv("GH_TOKEN", raising=False)
+            needs = {key: {"result": "success"} for key in ("checks", "static", "unit", "browser")}
+            needs["checks"]["outputs"] = {"artifact_attempt": checks_attempt or attempt}
+            if failed_upload:
+                needs["unit"]["result"] = "failure"
             for key, value in {
                 "GITHUB_EVENT_NAME": event, "GITHUB_REF": "refs/heads/" + branch,
                 "GITHUB_SHA": candidate, "CANDIDATE_SHA": candidate,
                 "TRUSTED_BOOTSTRAP": "false", "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": attempt,
                 "GITHUB_STEP_SUMMARY": str(step_summary), "RUNNER_TEMP": str(folder),
-                "NEEDS_JSON": json.dumps({key: {"result": "success"} for key in ("checks", "static", "unit", "browser")}),
+                "NEEDS_JSON": json.dumps(needs),
             }.items():
                 patch.setenv(key, value)
             try:
@@ -687,6 +1012,161 @@ def test_release_verdict_requires_its_base_and_all_shard_evidence(trusted_result
     assert "Missing or unexpected shard artifacts: browser-1-1" in error and verdict is None
 
 
+@pytest.mark.parametrize("fault", [
+    "failed-upload", "missing-receipt", "truncated-report", "missing-plan", "different-plan",
+    "wrong-run", "wrong-attempt", "stale-upload",
+])
+def test_shard_publication_fault_cannot_pass_the_trusted_verdict(trusted_result, fault):
+    def damage(reports):
+        folder = reports / "ci-test-1-unit-1-1"
+        receipt = folder / "shard-receipt.json"
+        if fault == "missing-receipt":
+            receipt.unlink()
+        elif fault == "truncated-report":
+            (folder / "junit.xml").write_bytes(b"<testsuite>")
+        elif fault == "missing-plan":
+            (folder / "shard-plan.json").unlink()
+        elif fault == "different-plan":
+            (folder / "shard-plan.json").write_text("{}")
+        elif fault in {"wrong-run", "wrong-attempt"}:
+            data = json.loads(receipt.read_bytes())
+            data["run_id" if fault == "wrong-run" else "run_attempt"] = "2"
+            receipt.write_text(json.dumps(data))
+
+    (error, verdict), _ = trusted_result(fault, outcome="passed", prepare_first=damage,
+                                         failed_upload=fault == "failed-upload",
+                                         gate_attempt="2" if fault == "stale-upload" else "1")
+    assert error and verdict is None
+
+
+def test_gate_only_rerun_verifies_the_original_shard_publication(trusted_result):
+    (error, verdict), _ = trusted_result("review", outcome="passed", gate_attempt="2", checks_attempt="1")
+    assert error is None and verdict["passed"] is True
+
+
+def test_main_budget_requires_sealed_timing_evidence(trusted_result):
+    from tests.test_runner_budgets import sample_registry
+
+    raw = sample_registry()
+    (error, verdict), _ = trusted_result("no-timing", branch="main", default="main", event="push",
+                                         outcome="passed", base_budget=raw, candidate_budget=raw,
+                                         seconds=0.1, seal_timing=False)
+    assert error == "Trusted known-failure comparison refused the evidence"
+    assert verdict == {"passed": False, "reason": "Invalid test-budget evidence: Missing trusted timing layers"}
+
+
+def test_main_budget_checks_first_attempt_even_after_a_faster_rerun(trusted_result):
+    from tests.test_runner_budgets import sample_registry
+
+    expiry = (TODAY + timedelta(days=30)).isoformat()
+    raw = sample_registry([RED, "unit", 0.6, 2, 0.8, expiry])
+    options = {"branch": "main", "default": "main", "event": "push", "outcome": "passed",
+               "base_budget": raw, "candidate_budget": raw}
+    (error, verdict), (_, summary, artifacts) = trusted_result("within", seconds=0.8, **options)
+    assert error is None and verdict["passed"] is True
+    assert b"Slowest 2 tests" in summary
+    weekly = json.loads(artifacts["weekly-test-timings.json"])
+    assert weekly["samples"] == {RED: ["unit", 0.8, "passed"]}
+    (error, verdict), (_, summary, _) = trusted_result("beyond", seconds=0.9, later="passed", later_seconds=0.1,
+                                                       **options)
+    assert error == "Trusted known-failure comparison refused the evidence"
+    assert verdict == {"passed": False, "reason": "Test duration budget exceeded"}
+    assert (RED + " (0.9 s > 0.8 s, unit)").encode() in summary
+
+
+def test_initial_budget_pr_requires_complete_first_attempt_collection(trusted_result):
+    from tests.test_runner_budgets import sample_registry
+
+    expiry = (TODAY + timedelta(days=30)).isoformat()
+    raw = sample_registry([RED, "unit", 0.6, 2, 1.0, expiry])
+    options = {"outcome": "passed", "candidate_budget": raw, "seconds": 0.8}
+    (error, verdict), (_, summary, _) = trusted_result("seed", canaries=True, **options)
+    assert error is None and verdict["passed"] is True
+    assert b"matched protected collection across all 2 first-attempt shards" in summary
+    (error, verdict), _ = trusted_result("missing-shard", canaries=True, missing_browser=True, **options)
+    assert error == "Missing or unexpected shard artifacts: browser-1-1" and verdict is None
+    (error, verdict), _ = trusted_result("unprotected-seed", **options)
+    assert error == "The initial test budget requires full protected first-attempt collection" and verdict is None
+    (error, verdict), _ = trusted_result("admitted-seed-push", branch="main", default="main", event="push", **options)
+    assert error is None and verdict["passed"] is True
+
+
+def test_test_budget_qualifies_the_same_replica_sets_it_compares(trusted_result):
+    from tests.test_runner_budgets import sample_registry
+
+    def add_first_test(reports, replica):
+        folder = reports / f"ci-test-1-unit-1-{replica}"
+        junit = folder / "junit.xml"
+        selection = junit.with_suffix(".selection.json")
+        layers = junit.with_suffix(".collection.layers.json")
+        xml = ET.parse(junit)
+        extra = deepcopy(xml.find("testcase"))
+        extra.set("name", "test_green")
+        xml.getroot().append(extra)
+        xml.write(junit)
+        selection.write_text(json.dumps([RED, GREEN]), encoding="utf-8")
+        layers.write_text(json.dumps(dict.fromkeys((RED, GREEN), "unit")), encoding="utf-8")
+        receipt = folder / "shard-receipt.json"
+        payload = json.loads(receipt.read_bytes())
+        payload["reports"][0]["sha256"].update(
+            {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in (junit, selection, layers)})
+        receipt.write_text(json.dumps(payload), encoding="utf-8")
+
+    raw = sample_registry()
+    options = {"branch": "release/v1.2.3", "default": "main", "event": "push", "replicas": (1, 2),
+               "outcome": "passed", "later": "passed", "base_budget": raw, "candidate_budget": raw,
+               "seconds": 0.1, "later_seconds": 0.1}
+    (error, verdict), _ = trusted_result("same-first", **options)
+    assert error is None and verdict["passed"] is True
+    for replica in (2, 1):
+        result, _ = trusted_result(f"different-first-{replica}", **options,
+                                   prepare_first=partial(add_first_test, replica=replica))
+        assert result == ("First-attempt replicas collected different node sets", None)
+
+
+def test_weekly_budget_does_not_sample_a_reviewed_skip(trusted_result):
+    from ci_budget_evidence import checked_budget_samples
+    from ci.test_budgets import tighten_budgets
+    from tests.test_runner_budgets import sample_registry
+
+    expiry = (TODAY + timedelta(days=30)).isoformat()
+    raw = sample_registry([RED, "unit", 2, 2, 3, expiry])
+    (error, verdict), (_, _, artifacts) = trusted_result(
+        "weekly-skip", branch="main", default="main", event="push", outcome="skipped",
+        reviewed_skip=True, base_budget=raw, candidate_budget=raw, seconds=0.1)
+    assert error is None and verdict["passed"] is True
+    weekly = json.loads(artifacts["weekly-test-timings.json"])
+    samples, breaches = checked_budget_samples(weekly, 1)
+    assert RED not in samples and not breaches
+    assert all(row["test"] != RED for row in weekly["tests"])
+    durations = [samples[RED][1] for _ in range(5) if RED in samples]
+    assert tighten_budgets(raw, {RED: durations}, TODAY)["slow"][0][4] == 3
+    weekly["samples"][RED] = ["unit", 0.1, "skipped"]
+    with pytest.raises(ValueError, match="Invalid weekly per-case test timings"):
+        checked_budget_samples(weekly, 1)
+    (error, verdict), (_, _, artifacts) = trusted_result(
+        "weekly-setup-error", branch="main", default="main", event="push", outcome="error",
+        base_budget=raw, candidate_budget=raw, seconds=3.1)
+    assert error and verdict["passed"] is False
+    samples, breaches = checked_budget_samples(json.loads(artifacts["weekly-test-timings.json"]), 1)
+    assert RED not in samples
+    assert [RED, "(3.1 s > 3 s, unit)"] in breaches
+
+
+def test_weekly_budget_keeps_the_named_first_attempt_worker_crash(trusted_result):
+    from ci_budget_evidence import checked_budget_samples
+    from tests.test_runner_budgets import sample_registry
+
+    raw = sample_registry()
+    (error, _), (_, _, artifacts) = trusted_result(
+        "weekly-crash", branch="main", default="main", event="push", outcome="crashed",
+        base_budget=raw, candidate_budget=raw, seconds=0.1)
+    assert error == "Unclassified test error needs review: " + RED
+    samples, breaches = checked_budget_samples(json.loads(artifacts["weekly-test-timings.json"]), 1)
+    assert RED not in samples
+    assert [RED, "(worker crashed, unit)"] in breaches
+
+
 def test_two_replica_push_refuses_recovered_known_skip(trusted_result):
     options = {"branch": "release/v1.2.3", "default": "main", "event": "push",
                "replicas": (1, 2), "reviewed_skip": True, "later": "passed"}
@@ -729,7 +1209,9 @@ def test_default_branch_control_pr_must_be_tested_with_main_controls(trusted_res
                "changed_files": (changed,), "main_changed": (landed,)}
     (error, verdict), _ = trusted_result("current", **options)
     assert error is None and verdict["passed"] is True
-    assert classified == []
+    expected = [({changed}, "a" * 40)] if event == "pull_request" else []
+    assert [(paths, base) for paths, base, _ in classified] == expected
+    classified.clear()
     tip = "d" * 40
     (error, verdict), _ = trusted_result("moved", **options, main_tip=tip)
     if event == "pull_request" and changed.startswith(".github/") and landed.startswith(".github/"):
@@ -746,6 +1228,9 @@ def test_default_branch_control_pr_must_be_tested_with_main_controls(trusted_res
             expected.append(({landed}, "a" * 40))
     assert [(paths, base) for paths, base, _ in classified] == expected
     assert [revision for _, _, revision in classified][1:] == ([tip] if len(expected) == 2 else [])
+
+
+RETIREMENT = (QUARANTINE, quarantine_registry.QUARANTINE_RETIRED)
 
 
 @pytest.mark.parametrize(("changed", "main_change", "refusal"), [
@@ -765,6 +1250,12 @@ def test_default_branch_control_pr_must_be_tested_with_main_controls(trusted_res
                  "Pipeline control .github/scripts/tool.py (CI policy, allowance or mechanically derived helper) "
                  "changed here and main changes since tested base {base} could not be read; main is now {tip}; "
                  "merge main and push", id="control-with-unreadable-main"),
+    pytest.param(".github/scripts/tool.py", "unfetchable",
+                 "Pipeline control .github/scripts/tool.py (CI policy, allowance or mechanically derived helper) "
+                 "changed here and main could not be read; merge main and push", id="control-with-unfetchable-main"),
+    pytest.param(RETIREMENT, ".github/scripts/main_tool.py", None, id="retirement-with-main-control"),
+    pytest.param(".github/scripts/tool.py", RETIREMENT, None, id="control-with-main-retirement"),
+    pytest.param("apps/api/tool.py", "unfetchable", None, id="product-with-unfetchable-main"),
 ])
 def test_current_base_guard_reads_live_main_and_the_control_classifier(tmp_path, monkeypatch, changed, main_change,
                                                                        refusal):
@@ -792,9 +1283,12 @@ def test_current_base_guard_reads_live_main_and_the_control_classifier(tmp_path,
     git("remote", "add", "origin", str(tmp_path / "origin.git"))
     for path in (".github/scripts/tool.py", ".github/scripts/main_tool.py", "apps/api/tool.py"):
         write(path, "VALUE = 1\n")
+    for path in RETIREMENT:
+        write(path, '[{"nodeid": "tests/test_a.py::test_a"}]\n')
     base = commit("Base")
     git("switch", "-q", "-c", "feature")
-    write(changed, "VALUE = 2\n")
+    for path in changed if isinstance(changed, tuple) else (changed,):
+        write(path, "[]\n" if path in RETIREMENT else "VALUE = 2\n")
     commit("Change")
     git("switch", "-q", "--detach", base)
     git("merge", "-q", "--no-ff", "-m", "Merge", "feature")
@@ -806,7 +1300,11 @@ def test_current_base_guard_reads_live_main_and_the_control_classifier(tmp_path,
         commit("Rewritten main")
         git("push", "-q", "--force", "origin", "rewritten:main")
     else:
-        if main_change not in {None, "missing"}:
+        if main_change == RETIREMENT:
+            for path in RETIREMENT:
+                write(path, "[]\n")
+            commit("Later main")
+        elif main_change not in {None, "missing", "unfetchable"}:
             write(main_change, "later\n")
             commit("Later main")
         git("push", "-q", "origin", "main")
@@ -815,13 +1313,27 @@ def test_current_base_guard_reads_live_main_and_the_control_classifier(tmp_path,
     monkeypatch.setattr(trusted.policy, "git", git)
     if main_change == "missing":
         tip = "f" * 40
-        monkeypatch.setattr(trusted.policy, "fetch", lambda ref: tip)
+    if main_change == "unfetchable":
+        git("remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    fetched, read = [], trusted.policy.fetch
+
+    def fetch(ref):
+        fetched.append(ref)
+        return tip if main_change == "missing" else read(ref)
+
+    monkeypatch.setattr(trusted.policy, "fetch", fetch)
+    if main_change == RETIREMENT or changed == RETIREMENT:
+        # Without the unit selector's exclusion, the quarantine files classify as pipeline controls.
+        retired = git("rev-parse", "main" if main_change == RETIREMENT else candidate).decode().strip()
+        assert trusted.pr_test_controls(set(RETIREMENT), base, retired) is not None
     if refusal is None:
         assert trusted.require_current_base(base, candidate, "main") is None
     else:
         with pytest.raises(ValueError) as error:
             trusted.require_current_base(base, candidate, "main")
         assert str(error.value) == refusal.format(base=base[:12], tip=tip[:12])
+    # Only a pull request that changes a control reads the default branch.
+    assert fetched == ([] if changed in {RETIREMENT, "apps/api/tool.py"} else ["refs/heads/main"])
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group", "push"])
@@ -1039,6 +1551,7 @@ def test_real_quarantine_plugin_junit_reaches_trusted_verdict(tmp_path, trusted_
     today = utc_today()
     row = {**quarantine_row(), "added": "2000-01-01", "expires": today.isoformat()}
     (tmp_path / "quarantine.json").write_text(json.dumps([row]), encoding="utf-8")
+    (tmp_path / "quarantine-retired.json").write_text("[]", encoding="utf-8")
     (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     tests = tmp_path / "tests"
     tests.mkdir()
@@ -1196,8 +1709,9 @@ def test_main_quarantine_verdict_matches_known_failure_history(trusted_result, e
 def test_main_refuses_verified_recovery_outside_known_failures(trusted_result):
     options = {"branch": "main", "outcome": "failed", "retry": "passed"}
     expected, _ = trusted_result("old", old=True, **options)
-    actual, _ = trusted_result("new", **options)
+    actual, (captured, _, _) = trusted_result("new", **options)
     assert actual == expected == ("Release/known-skip execution contains a failure or error", None)
+    assert f"Recovered nodes: {RED}" in captured.out.splitlines()
 
 
 def test_aggregate_requires_every_source_bound_shard(tmp_path, monkeypatch):
@@ -1344,6 +1858,7 @@ def test_pr_verdict_uses_verified_retry(tmp_path, monkeypatch, outcome):
     for receipt in tmp_path.rglob("shard-receipt.json"):
         data = json.loads(receipt.read_text(encoding="utf-8"))
         data["plan_sha256"] = ratchet.digest(plan)
+        receipt.with_name("shard-plan.json").write_text(json.dumps(plan))
         if data["suite"] == "unit" and outcome is not None:
             retry = receipt.with_name("junit-retry.xml")
             xml = ET.Element("testsuite")
@@ -1389,6 +1904,7 @@ def test_pr_verdict_reports_rerun_recovery_for_a_listed_node(tmp_path, monkeypat
     for receipt in reports_dir.rglob("shard-receipt.json"):
         data = json.loads(receipt.read_bytes())
         data["plan_sha256"] = ratchet.digest(plan)
+        receipt.with_name("shard-plan.json").write_text(json.dumps(plan))
         data["run_attempt"] = "2" if receipt.parent.name.startswith("ci-test-2-") else "1"
         receipt.write_text(json.dumps(data), encoding="utf-8")
     keep_latest(reports_dir, plan)
@@ -1592,7 +2108,8 @@ def test_bootstrap_cli_produces_then_accepts_the_exact_add_only_file(tmp_path):
     repo.mkdir()
     for name in (".github/scripts/hosted_ci.py", "ci/make_known_failures.py", ".github/scripts/canary_evidence.py",
                  ".github/scripts/node_census.py", ".github/scripts/latest_reports.py",
-                 "ci/quarantine_registry.py", "ci/hosted-env-exceptions.json", "ci/removed-tests.json"):
+                 "ci/quarantine_registry.py", "ci/test_budgets.py", "ci/hosted-env-exceptions.json",
+                 "ci/removed-tests.json"):
         destination = repo / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, destination)
@@ -1624,6 +2141,7 @@ def test_bootstrap_cli_produces_then_accepts_the_exact_add_only_file(tmp_path):
         for path in evidence.rglob("shard-receipt.json"):
             receipt = json.loads(path.read_text())
             receipt.update(sha=plan["sha"], tree=plan["tree"], plan_sha256=ratchet.digest(plan))
+            path.with_name("shard-plan.json").write_text(json.dumps(plan))
             path.write_text(json.dumps(receipt))
 
     allowance_date = utc_calendar_date()

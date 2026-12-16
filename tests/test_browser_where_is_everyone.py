@@ -432,8 +432,12 @@ def test_a_phone_opens_people_as_where_is_everyone(browser, live_server, h):
         board = page.get_by_role("region", name="People timeline")
         expect(board).to_be_visible()
         expect(page.locator("#main .desktop-only")).to_have_count(0)
-        expect(page.locator("#main button.dt-tool").filter(has_text="Where is everyone")).to_have_count(0)  # pinned: no Saved view menu
-        expect(page.locator("#main .dt-toolbar")).to_be_visible()
+        bar = page.locator("#main .dt-toolbar")
+        expect(bar).to_be_visible()
+        saved = bar.locator("> button.dt-saved:first-child")
+        expect(saved).to_be_visible()
+        expect(saved.locator(".dt-tool-label")).to_have_text("Where is everyone")
+        assert bar.locator("> [data-toolbar-slot]").evaluate_all("ns => ns.every(n => getComputedStyle(n).order === '0')")
         who = row(board, people[0]).locator(".tl-who")
         expect(row(board, people[0]).locator(".tl-lane>.tl-bar").first).to_be_visible()
         # The view's 12 months, wider than the screen: it opens near today and swipes; the names stay put.
@@ -578,5 +582,72 @@ def test_a_phone_shows_the_same_compact_legend(browser, live_server, h):
         assert_legend_matches(page, root=".tl-host", scrollers=[".tl"])
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         expect(board.locator(".tl-lane>.tl-bar").first).to_be_visible()
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_phone_people_timeline_keeps_shared_prefix_names_distinguishable(browser, live_server, h, scheme):
+    """At 390x844 in light and dark themes, people sharing a long first-word prefix remain completely readable and
+    distinguishable in the sticky name column without single-line ellipsis truncation or horizontal page overflow."""
+    prefixed = []
+    for i in range(1, 10):
+        name = f"Consultant Clinical Staff {i:02d}"
+        pid = h.configure("people", {"display_name": name})["record"]["id"]
+        h.command("coordinator", "membership.create", {"person_id": pid, "category_id": h.seed["category"], "starts_on": "2020-01-01"})
+        prefixed.append((pid, name))
+    context, page = sign_in(browser, live_server, "coordinator", {"width": 390, "height": 844}, phone_notice=True)
+    try:
+        page.emulate_media(color_scheme=scheme)
+        serve(page, h)
+        navigate(page, "people")
+        board = page.get_by_role("region", name="People timeline")
+        expect(board).to_be_visible()
+        for pid, name in prefixed:
+            expect(row(board, pid).locator(".tl-nm b")).to_have_text(name)
+        metrics = board.evaluate("""(_, ids) => {
+          const rows = ids.map(id => document.querySelector(`.tl-row[data-row="${id}"]`));
+          const allHeights = [...new Set([...document.querySelectorAll('.tl-row')].map(n => Math.round(n.getBoundingClientRect().height)))];
+          return {
+            docScroll: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+            boardScroll: document.querySelector('.tl').scrollWidth,
+            boardClient: document.querySelector('.tl').clientWidth,
+            allHeights,
+            rows: rows.map(r => {
+              const who = r.querySelector('.tl-who');
+              const b = r.querySelector('.tl-nm b');
+              const cs = getComputedStyle(b);
+              return {
+                text: b.textContent.trim(),
+                whoWidth: who.getBoundingClientRect().width,
+                whoScrollH: who.scrollHeight,
+                rowClientH: r.clientHeight,
+                whiteSpace: cs.whiteSpace,
+                scrollW: b.scrollWidth,
+                clientW: b.clientWidth,
+                scrollH: b.scrollHeight,
+                clientH: b.clientHeight,
+              };
+            }),
+          };
+        }""", [pid for pid, _ in prefixed])
+        assert metrics["docScroll"] <= metrics["innerWidth"], metrics
+        assert metrics["boardScroll"] > metrics["boardClient"], metrics
+        assert len(metrics["allHeights"]) == 1 and metrics["allHeights"][0] >= 44, metrics
+        seen_texts = set()
+        for entry in metrics["rows"]:
+            seen_texts.add(entry["text"])
+            assert entry["whoWidth"] >= 160, entry
+            assert entry["whiteSpace"] == "normal", entry
+            assert entry["scrollW"] <= entry["clientW"] + 1, entry
+            assert entry["scrollH"] <= entry["clientH"] + 1, entry
+            assert entry["whoScrollH"] <= entry["rowClientH"] + 1, entry
+        assert len(seen_texts) == len(prefixed), seen_texts
+        # Swiping the timeline horizontally keeps the wider sticky name column pinned at the left edge.
+        first_who = row(board, prefixed[0][0]).locator(".tl-who")
+        left_before = first_who.evaluate("n => n.getBoundingClientRect().left")
+        board.evaluate("n => { n.scrollLeft += 200; }")
+        assert first_who.evaluate("n => n.getBoundingClientRect().left") == left_before
     finally:
         context.close()

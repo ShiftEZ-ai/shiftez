@@ -19,16 +19,16 @@ JSON_SCALAR_TYPES = (str, int, float, bool, type(None))
 # Private keys are transient unless they carry rule semantics or approved source provenance.
 SEMANTIC_PREPARATION_KEYS = frozenset({
     '_advisory_catalogue_slot', '_allocation_strengths', '_apply_quality', '_catalogue_v2_materialized', '_catalogue_sources',
-    '_captured_locations', '_current_locations', '_current_openings', '_preview_openings',
+    '_catalogue_source_id', '_captured_locations', '_current_locations', '_current_openings', '_preview_openings',
     '_current_safety_scope', '_current_safety_scope_inputs', '_skip_safety_scope', '_safety_person_tags',
     '_scoped_cover_key',
     '_count_scope', '_draft_type_safety', '_quota_full_window', '_protected_interval',
-    '_duty_capabilities', '_duty_categories',
+    '_draft_exclusions', '_duty_capabilities', '_duty_categories', '_fact_person_id', '_fact_source',
     '_lead_count_sources', '_lead_source', '_live_validity_changes', '_live_zero', '_live_zero_line_ids',
     '_live_mandatory_recheck',
     '_legacy_shadow_rows', '_legacy_own_lines',
     '_quota_line_indices', '_quota_template_people', '_zero_max_projection',
-    '_overtime_fact', '_overtime_request', '_overtime_source', '_overtime_dates',
+    '_overtime_authority', '_overtime_current_offers', '_overtime_fact', '_overtime_request', '_overtime_source', '_overtime_dates',
     '_source_default_only', '_source_identity', '_source_index', '_source_policy_id',
     '_solver_provenance',
     '_v2_source', '_v2_source_lines', '_v2_source_default', '_v2_row_indices',
@@ -121,6 +121,9 @@ def resume_key(snapshot, options, feasibility_only, diagnostic_proposal, *, lega
               if not name.startswith('_') and name not in {
                   'generation_options', 'generation_defaults', 'generation_options_overridden', 'diagnostic_proposal',
                   'continuation', 'generation_manifest'}}
+    for name in ('_overtime_authority', '_overtime_current_offers'):
+        if name in snapshot:
+            inputs[name] = snapshot[name]
     if not legacy:
         # Currency hints trigger re-reading inputs. They are not inputs to the prepared model.
         for field, hints in (
@@ -143,6 +146,32 @@ def resume_key(snapshot, options, feasibility_only, diagnostic_proposal, *, lega
         'feasibility_only': feasibility_only,
         **_PREPARATION_SEMANTICS,
     }, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def _private_digest_value(value):
+    # ponytail: JSON states tuples as lists and sets as sorted lists, so only those container types can share a
+    # digest; frozen job inputs are JSON already. If a private input ever needs the distinction, digest pack() output.
+    if isinstance(value, (set, frozenset)):
+        return sorted(json.dumps(item, sort_keys=True, default=_private_digest_value) for item in value)
+    raise TypeError
+
+
+def in_memory_preparation_key(snapshot, options, feasibility_only, diagnostic_proposal, *, key=None):
+    """Identity of a prepared model reused within one process; None when it cannot be stated exactly.
+
+    The tenant scope is explicit, and semantic private inputs count even when a direct caller left the fingerprint
+    unchanged. `resume_key` is unchanged so persisted checkpoints keep their keys."""
+    organisation = snapshot.get('organisation') or {}
+    department = snapshot.get('department') or {}
+    workspace = snapshot.get('workspace') or {}
+    private = {name: snapshot[name] for name in sorted(SEMANTIC_PREPARATION_KEYS) if name in snapshot}
+    try:
+        private_digest = hashlib.sha256(json.dumps(
+            private, sort_keys=True, separators=(',', ':'), default=_private_digest_value).encode()).hexdigest()
+    except (TypeError, ValueError):
+        return None
+    return (organisation.get('id'), department.get('id') or workspace.get('department_id'), workspace.get('id'),
+            key or resume_key(snapshot, options, feasibility_only, diagnostic_proposal), private_digest)
 
 
 def checkpoint_strict_conflict(checkpoint, key, fingerprint):

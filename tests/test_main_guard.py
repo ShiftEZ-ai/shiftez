@@ -59,7 +59,7 @@ def test_main_guard_coalesces_main_runs_with_read_only_hosted_execution(workflow
     for job in workflow["jobs"].values():
         assert job["if"] == "vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private"
         assert job["runs-on"] == "ubuntu-24.04"
-        assert job["timeout-minutes"] == "10"
+        assert job["timeout-minutes"] == "3"
         assert {"permissions", "environment", "concurrency", "continue-on-error", "needs"}.isdisjoint(job)
         assert job["steps"][0] == HOSTED_STEP
         assert all({"if", "continue-on-error"}.isdisjoint(step) for step in job["steps"])
@@ -178,7 +178,9 @@ def test_main_guard_parts_collect_every_selected_test_exactly_once():
     for run in runs:
         output, _ = run.communicate(timeout=300)
         assert run.returncode == 0, output
-        selections.append([line for line in output.splitlines() if "::" in line])
+        # Only the node listing before the first blank line; summary sections (expired quarantine) also name nodes.
+        listing, _, _ = output.partition("\n\n")
+        selections.append([line for line in listing.splitlines() if "::" in line])
     everything, *jobs = selections
     assert all(jobs) and len(everything) == len(set(everything))
     assert sorted(node for job in jobs for node in job) == sorted(everything)

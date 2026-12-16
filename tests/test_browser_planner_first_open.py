@@ -3,13 +3,13 @@ the whole rota once, then opens its panel. Bytes and time to each are printed (F
 import json
 import time
 from collections import Counter
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from playwright.sync_api import expect
 
 from .test_backend_scale import scale_department
-from .test_browser import PAGE_LOAD_MS, browser, live_server, sign_in, navigate, wait_held  # noqa: F401
+from .test_browser import PAGE_LOAD_MS, browser, live_server, sign_in, navigate, wait_held, wait_until  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -114,5 +114,81 @@ def test_the_window_draws_the_same_open_places_and_short_days_as_the_whole_rota(
         expect(page.get_by_role('region', name='Add session', exact=True)).to_be_visible()
         expect(page.locator('#schedule-view:not([data-reading]) .pchip.gap').first).to_be_visible()
         assert page.evaluate(DRAWN) == window
+    finally:
+        context.close()
+
+
+@pytest.fixture
+def short_window_server(h, request):
+    h.server_env = {**getattr(h, 'server_env', {}), 'ROTA_WORKSPACE_READ_MAX_DAYS': '3'}  # shorter than Week and Month
+    return request.getfixturevalue('live_server')
+
+
+def rota_reads(page, w):
+    """Each answered read of rota `w` (path with {id}, query, status, error code) and each whole-rota request sent."""
+    answered, whole = [], []
+    def answer(r):
+        url = urlsplit(r.url)
+        if url.path.startswith(f"/api/workspaces/{w['id']}"):
+            code = r.json().get('error', {}).get('code') if r.status >= 400 else None
+            answered.append((url.path.replace(w['id'], '{id}'), url.query, r.status, code))
+    def sent(r):
+        url = urlsplit(r.url)
+        if url.path == f"/api/workspaces/{w['id']}" and url.query == 'view=schedule':
+            whole.append(r.url)
+    page.on('response', answer)
+    page.on('request', sent)
+    return answered, whole
+
+
+@pytest.mark.parametrize('period', ['week', 'month'])
+def test_a_window_longer_than_the_server_read_limit_draws_the_draft_from_the_whole_rota(browser, short_window_server, h, period):
+    """Issue 2399: the read limit is server configuration the client never sees; a refused window is read whole."""
+    w = h.shift(h.workspace('Short window rota'), start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
+    context, page = sign_in(browser, short_window_server, 'coordinator')
+    try:
+        reads, whole = rota_reads(page, w)
+        navigate(page, f"schedule/{period}/2026-10-04?edit={w['id']}")
+        expect(page.locator('#schedule-view:not([data-reading]) [data-session]').first).to_be_visible(timeout=PAGE_LOAD_MS)
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
+        expect(page.get_by_text('Couldn’t load', exact=False)).to_have_count(0)
+        refused = [r for r in reads if r[0] == '/api/workspaces/{id}/parts']
+        assert {parse_qs(r[1])['part'][0] for r in refused} == {'shifts', 'validation'}, reads
+        assert all(r[2:] == (422, 'WORKSPACE_READ_WINDOW') for r in refused), reads
+        assert [r for r in reads if r[0] == '/api/workspaces/{id}' and r[1] == 'view=schedule'] == [
+            ('/api/workspaces/{id}', 'view=schedule', 200, None)], reads  # read whole once
+        assert len(whole) == 1, whole
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('held_part', ['shifts', 'validation'])
+def test_leaving_while_the_other_window_part_is_read_starts_no_whole_read(browser, short_window_server, h, held_part):
+    """Issue 2399 review: one part refused for its length waits for the other. Left meanwhile, that part ends PAGE_LEFT and
+    the left page reads nothing whole (before the fix the first refusal started the whole read at once)."""
+    w = h.shift(h.workspace('Left window rota'), start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
+    context, page = sign_in(browser, short_window_server, 'coordinator')
+    try:
+        reads, whole = rota_reads(page, w)
+        held = []
+        is_held = lambda url: urlsplit(url).path == f"/api/workspaces/{w['id']}/parts" and parse_qs(urlsplit(url).query)['part'] == [held_part]
+        page.route(is_held, lambda route: held.append(route))
+        page.evaluate('key => { location.hash = key; }', f"schedule/week/2026-10-04?edit={w['id']}")
+        wait_held(page, held)
+        refused = lambda: [r for r in reads if r[0] == '/api/workspaces/{id}/parts' and r[2] == 422]
+        wait_until(page, lambda: refused(), lambda: f'the other part was never refused: {reads}')
+        assert refused()[0][3] == 'WORKSPACE_READ_WINDOW' and parse_qs(refused()[0][1])['part'] != [held_part], reads
+        page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+        assert whole == [], 'a refused part must wait for the other before any whole read'
+        navigate(page, 'home')
+        page.unroute(is_held)
+        for route in held:
+            try:
+                route.continue_()
+            except Exception:  # noqa: BLE001 - the left page already cancelled it
+                pass
+        page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+        expect(page.get_by_text('Couldn’t load', exact=False)).to_have_count(0)
+        assert whole == [], whole
     finally:
         context.close()

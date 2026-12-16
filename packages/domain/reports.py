@@ -251,7 +251,7 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
     status = 'current version' if current else 'replaced by a newer version'
     day = lambda d: f'{d.day} {d:%b %Y}'
     period = day(start) if end - start == timedelta(days=1) else f'{day(start)} – {day(end - timedelta(days=1))}'
-    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light">'
         '<title>' + escape(title) + '</title><link rel="stylesheet" href="' + escape(stylesheet_url, quote=True) + '"></head><body>'
         '<nav><a href="/#published">Back to schedule</a><p>Use your browser’s Print command to print or save as PDF.</p></nav>'
         '<h1>' + escape(title) + '</h1><p><span class="print-period">' + escape(period) + '</span>'
@@ -501,6 +501,47 @@ CALENDAR_FEED_DETAIL = {'generic': frozenset(), 'event': frozenset({'type'}),
                         'event_date': frozenset({'type', 'place', 'role'})}
 assert tuple(CALENDAR_FEED_DETAIL) == PWA_DETAIL_LEVELS
 
+_MISSING_PLACE_LABELS = frozenset({'service not recorded', 'location not recorded'})
+
+
+def session_place(service_names, location_name) -> str:
+    """Canonical place label for a session: service and location together, deduplicated when identical or missing."""
+    seen, services = set(), []
+    for raw in service_names or ():
+        name = str(raw or '').strip()
+        low = name.casefold()
+        if not name or low in _MISSING_PLACE_LABELS or low in seen:
+            continue
+        seen.add(low)
+        services.append(name)
+    service = ' + '.join(services)
+    location = str(location_name or '').strip()
+    if location.casefold() in _MISSING_PLACE_LABELS:
+        location = ''
+    if not service:
+        return location
+    if not location:
+        return service
+    svc_low, loc_low = service.casefold(), location.casefold()
+    if loc_low == svc_low:
+        return service
+    sep = ' · '
+    if loc_low.endswith(sep + svc_low):
+        location = location[:-(len(service) + len(sep))].strip()
+    elif loc_low.startswith(svc_low + sep):
+        location = location[len(service) + len(sep):].strip()
+    if not location or location.casefold() == svc_low:
+        return service
+    return f'{service}{sep}{location}'
+
+
+def _shift_place(snapshot: dict, shift: dict) -> str:
+    services_map = snapshot.get('services') or {}
+    locations_map = snapshot.get('locations') or {}
+    service_names = [services_map.get(sid, {}).get('name', '') for sid in (shift.get('service_ids') or ())]
+    location_name = locations_map.get(shift.get('location_id'), {}).get('name', '')
+    return session_place(service_names, location_name)
+
 
 def calendar_feed(snapshots: list, person_id: str, name: str, *, detail: str, events=()) -> str:
     """A subscribed calendar: one person's duties across the current published rotas and audience-visible department events."""
@@ -530,7 +571,9 @@ def calendar_feed(snapshots: list, person_id: str, name: str, *, detail: str, ev
                           "DTSTART:" + stamp(start), "DTEND:" + stamp(end),
                           "SUMMARY:" + ics_escape(shift["type_snapshot"]["name"] if 'type' in shows else "Duty")]
                 if 'place' in shows:
-                    lines.append("LOCATION:" + ics_escape(snapshot["locations"][shift["location_id"]]["name"]))
+                    place = _shift_place(snapshot, shift)
+                    if place:
+                        lines.append("LOCATION:" + ics_escape(place))
                 lines.append("DESCRIPTION:" + ics_escape(description))
                 if label:
                     lines.append('X-FMUC-DATE-SETS:' + ics_escape(label))
@@ -568,11 +611,13 @@ def calendar(snapshot: dict, publication_id: str, sequence: int, person_id: str,
                     date_label=label)
                 if segmented:
                     description += " Full duty reservation: " + p["start"] + " to " + p["end"] + ". Off-cover gaps do not mean availability for another duty."
+                place = _shift_place(snapshot, shift)
                 lines += ["BEGIN:VEVENT", f"UID:{publication_id}-{shift['id']}-{person_id}{suffix}@rota.invalid", f"SEQUENCE:{sequence}",
                           "DTSTAMP:" + now_stamp, "DTSTART:" + stamp(start), "DTEND:" + stamp(end),
-                          "SUMMARY:" + ics_escape(shift["type_snapshot"]["name"]),
-                          "LOCATION:" + ics_escape(snapshot["locations"][shift["location_id"]]["name"]),
-                          "DESCRIPTION:" + ics_escape(description)]
+                          "SUMMARY:" + ics_escape(shift["type_snapshot"]["name"])]
+                if place:
+                    lines.append("LOCATION:" + ics_escape(place))
+                lines.append("DESCRIPTION:" + ics_escape(description))
                 if label:
                     lines.append('X-FMUC-DATE-SETS:' + ics_escape(label))
                 lines.append('END:VEVENT')

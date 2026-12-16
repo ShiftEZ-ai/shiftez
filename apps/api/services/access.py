@@ -3,7 +3,7 @@ from packages.contracts import schemas as s
 from apps.api import models as m
 from apps.api.auth import _live, current_roles, department_person, has_installation_admin, require_role, person_access
 from apps.api.errors import require
-from apps.api.serialization import record, generation_defaults_record
+from apps.api.serialization import record, generation_defaults_record, offline_duties_ttl_hours
 from .common import scoped, expected, history, range_overlaps, bump_inputs
 from .bulk_settings import limits as bulk_limits
 
@@ -17,6 +17,17 @@ def require_sign_in(identity):
     system = {SWAP_AUTOMATION_ISSUER: "Department swap automation", MAINTENANCE_ISSUER: "System maintenance"}
     require(identity.issuer not in system, "AUTOMATION_IDENTITY",
             f"{system.get(identity.issuer, 'This identity')} is not a sign-in account", 409)
+
+
+def require_unlinked_person(db, person_id, *, identity_id=None):
+    # Serialize links across departments and count every linked sign-in, including pending invitations.
+    locked = db.scalar(select(m.Person.id).where(m.Person.id == person_id).with_for_update(key_share=True))
+    require(locked is not None, "NOT_FOUND", "Person not found", 404)
+    linked = select(m.Identity.id).where(m.Identity.person_id == person_id)
+    if identity_id is not None:
+        linked = linked.where(m.Identity.id != identity_id)
+    require(db.scalar(linked.limit(1)) is None,
+            "PERSON_LINKED", "This person is already linked to another sign-in. Remove that link first", 409)
 
 
 def identity_for_change(db, actor, target_id):
@@ -150,8 +161,10 @@ def department_settings(db, actor, command, settings):
     if changed_calendar and calendar_id is not None:
         calendar = scoped(db, m.OperatingCalendar, calendar_id, actor)
         require(calendar.active, 'CALENDAR_INACTIVE', 'Choose an active department operating calendar', 409)
-    changed_org = any(getattr(organisation, key) != val for key, val in
-        {'name': value.organisation_name, 'timezone': value.timezone, 'week_start': value.week_start}.items())
+    org_values = {'name': value.organisation_name, 'timezone': value.timezone, 'week_start': value.week_start}
+    if value.share_people_between_departments is not None:
+        org_values['share_people_between_departments'] = value.share_people_between_departments
+    changed_org = any(getattr(organisation, key) != val for key, val in org_values.items())
     stored_defaults = s.GenerationOptions.model_validate(generation_defaults_record(department.generation_defaults) or {})
     from . import score_settings
     previous_score_definition = score_settings.definition_from_options(stored_defaults.model_dump(mode='json'))
@@ -233,6 +246,8 @@ def department_settings(db, actor, command, settings):
     print_min_scale = (float(value.print_min_scale) if value.print_min_scale is not None
                        else display.get('print_min_scale'))
     changed_print_min_scale = display.get('print_min_scale') != print_min_scale
+    offline_ttl = value.offline_duties_ttl_hours
+    changed_offline_duties_ttl = offline_ttl is not None and offline_ttl != offline_duties_ttl_hours(display)
     score_check_enabled = (value.score_check_enabled if value.score_check_enabled is not None
                            else department.score_check_enabled)
     changed_score_check = department.score_check_enabled != score_check_enabled
@@ -280,12 +295,17 @@ def department_settings(db, actor, command, settings):
             if isinstance(raw_scale, (int, float)) and not isinstance(raw_scale, bool)
             else s.PRINT_MIN_SCALE_DEFAULT
         )
+    if offline_ttl is not None:
+        previous['offline_duties_ttl_hours'] = offline_duties_ttl_hours(display)
+    if value.share_people_between_departments is not None:
+        previous['share_people_between_departments'] = organisation.share_people_between_departments
     if changed_org:
         require(actor.identity_id in organisation_settings_holders(db, organisation.id),
                 'ORGANISATION_ADMIN_REQUIRED', 'Organisation-wide settings require admin access to every affected department', 403)
-        organisation.name, organisation.timezone, organisation.week_start = value.organisation_name, value.timezone, value.week_start
+        for key, val in org_values.items():
+            setattr(organisation, key, val)
         organisation.revision += 1
-    if changed_department or changed_calendar or changed_generation or changed_display or changed_announcements or changed_events or changed_cover_alerts or changed_swaps or changed_bulk or changed_policy_approvals or changed_animation or changed_controls or changed_print_min_scale or changed_score_check or changed_agent_access:
+    if changed_department or changed_calendar or changed_generation or changed_display or changed_announcements or changed_events or changed_cover_alerts or changed_swaps or changed_bulk or changed_policy_approvals or changed_animation or changed_controls or changed_print_min_scale or changed_offline_duties_ttl or changed_score_check or changed_agent_access:
         department.score_check_enabled = score_check_enabled
         department.agent_access_enabled = agent_access_enabled
         department.name = value.department_name
@@ -298,12 +318,13 @@ def department_settings(db, actor, command, settings):
         department.leave_reason_display = leave
         department.bulk_settings = bulk_settings
         department.policy_retire_approvals_required = policy_approvals
-        if changed_animation or changed_controls or changed_print_min_scale:
+        if changed_animation or changed_controls or changed_print_min_scale or changed_offline_duties_ttl:
             from .display_settings import append
             append(db, actor, department, {**display,
                 **({'autoschedule_animation': animation} if changed_animation else {}),
                 **({'generation_controls': controls} if changed_controls else {}),
-                **({'print_min_scale': print_min_scale} if changed_print_min_scale else {})}, value.reason)
+                **({'print_min_scale': print_min_scale} if changed_print_min_scale else {}),
+                **({'offline_duties_ttl_hours': offline_ttl} if changed_offline_duties_ttl else {})}, value.reason)
         department.swap_kinds_allowed = swap_kinds
         department.swap_open_offers = swap_open
         department.cover_alert_lead_hours = cover_alert_hours
@@ -471,12 +492,7 @@ def access_command(db, actor, command, settings):
         lock_agent_identity(db, row.id)
         if value.person_id:
             person_access(db, actor, value.person_id)
-            # The person row lock serializes concurrent links of one person, across departments too.
-            db.execute(select(m.Person.id).where(m.Person.id == value.person_id).with_for_update(key_share=True))
-            # Disabled sign-ins count too: enabling one again must never give a person two working sign-ins.
-            require(db.scalar(select(m.Identity.id).where(m.Identity.person_id == value.person_id, m.Identity.id != row.id)
-                              .limit(1)) is None,
-                    "PERSON_LINKED", "This person is already linked to another sign-in. Remove that link first", 409)
+            require_unlinked_person(db, value.person_id, identity_id=row.id)
         previous = row.person_id
         row.person_id, row.revision = value.person_id, row.revision + 1
         return {"record": record(row, exclude=("password_hash",)), "previous_person_id": previous}

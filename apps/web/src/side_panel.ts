@@ -14,6 +14,21 @@ const remember=(key:string,w:number|null)=>{try{if(w===null)localStorage.removeI
 /** The width actually used: within min/max and leaving room for what it sits beside. */
 export const clampWidth=(w:number,min:number,max:number,room=Infinity)=>Math.round(Math.max(min,Math.min(w,max,room-KEEP)));
 
+// The shell sizes its grid track. Keep the requested width on the panel too, across shell redraws.
+const dockShell=(aside:HTMLElement)=>aside.parentElement?.classList.contains('shell')?aside.parentElement:null;
+const dockWidths=new WeakMap<HTMLElement,string>();
+export function setPanelWidth(aside:HTMLElement,width:string){
+  dockWidths.set(aside,width);
+  aside.style.setProperty('--panel-w',width);
+  dockShell(aside)?.style.setProperty('--panel-w',width);
+}
+function mountDock(shell:HTMLElement,aside:HTMLElement){
+  dockShell(aside)?.style.removeProperty('--panel-w');
+  shell.append(aside);
+  const width=dockWidths.get(aside);
+  if(width)dockShell(aside)?.style.setProperty('--panel-w',width);
+}
+
 /**
  * A docked side panel (the session panel, Why, Auto-schedule, rules, a line editor…): it sits beside the content, which
  * reflows (never floats over it), has no coloured edge, and is resizable from a grip on its left edge — drag, double-click
@@ -34,14 +49,14 @@ export function sidePanel<T extends HTMLElement>(aside:T,o:{key:string;width?:nu
   const grip=el('div',{class:'panel-grip',role:'separator',tabindex:0,'aria-orientation':'vertical','aria-label':'Resize panel',
     'aria-valuemin':String(min),'data-tip':'Drag to resize · double-click to reset'});
   // A person's resize stays within 360px … 60% of the window; the default (and a reset) is the panel's own width. The
-  // page beside keeps its 360px either way (CSS max-width on the docked panel).
-  const set=(w:number,keep=true)=>{width=w===base?defaultWidth():clampWidth(w,min,max());aside.style.setProperty('--panel-w',width+'px');grip.setAttribute('aria-valuemax',String(max()));
+  // page beside keeps its 360px either way (the shell caps the dock track).
+  const set=(w:number,keep=true)=>{width=w===base?defaultWidth():clampWidth(w,min,max());setPanelWidth(aside,width+'px');grip.setAttribute('aria-valuemax',String(max()));
     grip.setAttribute('aria-valuenow',String(width));grip.setAttribute('aria-valuetext',`${width} pixels wide`);if(keep)remember(o.key,width===base?null:width);restackToasts();return width;};
-  const current=()=>parseFloat(aside.style.getPropertyValue('--panel-w'))||Math.round(aside.getBoundingClientRect().width)||width;
+  const current=()=>Math.round(aside.getBoundingClientRect().width)||parseFloat(aside.style.getPropertyValue('--panel-w'))||width;
   const step=(delta:number)=>{const from=delta<0?Math.min(current(),max()):current();return set(from+delta,true);};
   const reset=()=>set(base,true);
   resizers.set(aside,{min,max,width:current,isDefault:()=>!remembered(o.key)&&Math.abs(current()-defaultWidth())<=1,step,reset});
-  aside.style.setProperty('--panel-w',width+'px');grip.setAttribute('aria-valuenow',String(width));grip.setAttribute('aria-valuemax',String(max()));
+  setPanelWidth(aside,width+'px');grip.setAttribute('aria-valuenow',String(width));grip.setAttribute('aria-valuemax',String(max()));
   grip.addEventListener('pointerdown',e=>{
     if(e.button!==0)return;e.preventDefault();grip.setPointerCapture(e.pointerId);
     const x=e.clientX,start=aside.getBoundingClientRect().width;aside.classList.add('resizing');
@@ -131,7 +146,8 @@ export type DockOptions={key:string;title:Child;sub?:Child;/** Include the subti
   rota?:string;
   /** The record or rule the panel edits, so discarding its draft closes matching panels even if stacked. */
   scope?:string};
-type Open={aside:HTMLElement;key:string;inner:HTMLElement;g:ReturnType<typeof guard>;opener:Opener|null;mark?:string;onClose?:(leaving:boolean)=>void;o:DockOptions;h2:HTMLElement;outlived?:string};
+/** `at`: the slot generation (`sequence`) in which the person opened it; a refresh of the same panel keeps it. */
+type Open={aside:HTMLElement;key:string;inner:HTMLElement;g:ReturnType<typeof guard>;opener:Opener|null;mark?:string;onClose?:(leaving:boolean)=>void;o:DockOptions;h2:HTMLElement;at:number;outlived?:string};
 let open:Open|null=null,pending:(()=>void)|null=null,sequence=0;
 let focusReturn:{mark:string;fallback:HTMLElement;route:string}|null=null;
 // A mark that is itself a control (a timeline bar) takes focus back; a row gives it to its first control.
@@ -159,7 +175,9 @@ function focusWhenModalCloses(aside:HTMLElement){
  * - a docked panel opened from inside the panel in the slot takes its place, at its width, with "‹ Back to <it>": a page
  *   panel is only hidden (`covered`) and comes back; a docked one is kept on `stack` and drawn again;
  * - opened from anywhere else, it replaces it (a page panel is dismissed);
- * - a page panel shown while a docked one is open replaces that, after its unsaved-changes guard.
+ * - a page panel shown while a docked one is open replaces that, after its unsaved-changes guard; but a page panel a redraw
+ *   built before the docked one opened (a draw already under way when the person opened it) gives way to it instead:
+ *   the person's latest choice holds the slot.
  * × and Esc close them all; Close after a save goes back to a covered page panel. */
 type Return={name:string;row:string};
 let covered:{key:string;label:string;back:boolean;dismiss?:()=>void}|null=null,stack:{o:DockOptions;title:string;focus:Return}[]=[];
@@ -192,15 +210,24 @@ function uncover(focus=false){
   restackToasts();
   const h=n?.querySelector<HTMLElement>('h2');if(focus&&h){h.tabIndex=-1;h.focus();}
 }
+/** A page panel gives the slot to a docked one: hidden under it (`within`: Back returns to it), else dismissed. */
+function giveWay(page:HTMLElement,within:boolean){const dismiss=dismissOf.get(page);
+  if(within||!dismiss){page.classList.add('slot-covered');covered={key:page.dataset.slot||'',label:slotLabel(page),back:within,dismiss};}
+  else dismiss();}
 function pagePanel(aside:HTMLElement,key:string,dismiss?:()=>void){
   focusReturn=null;
+  // The slot generation this panel was drawn in: a docked panel opened after it is a later choice than this draw.
+  const drawn=sequence;
   aside.dataset.slot=key;dismissOf.set(aside,dismiss);
   const prev=shownPagePanels.get(key);
   // Already visible before this redraw (off-screen swap, kept node, or same-turn direct replacement): not a fresh open.
   const replacesOpen=!!prev&&(prev===aside||shown(prev)||prev.parentElement===null);
   // The same panel drawn again (a live update) under a docked one stays under it.
   if(covered?.key===key&&covered.label===slotLabel(aside)){aside.classList.add('slot-covered');return;}
-  const check=()=>{const cur=live();if(!cur||!shown(aside))return;
+  // `from`: the generation of what shows it. Its draw mounting (from the draw's start) yields to a docked panel opened
+  // since; shown by un-hiding (the person's own step now) it replaces any.
+  const check=(from=Infinity)=>{const cur=live();if(!cur||!shown(aside))return;
+    if(cur.at>from){giveWay(aside,false);return;}
     if(!cur.g.dirty()){stack=[];finish(false);uncover();return;}
     aside.classList.add('slot-covered');covered={key,label:slotLabel(aside),back:false,dismiss};
     pending=()=>{stack=[];finish(false);uncover();};cur.g.tryClose();};
@@ -230,7 +257,7 @@ function pagePanel(aside:HTMLElement,key:string,dismiss?:()=>void){
     mounted=true;
     if(shown(aside))trackShown(!replacesOpen);
     else if(!replacesOpen)dropShown();
-    check();
+    check(drawn);
   },()=>{watch.disconnect();stopParent();});
 }
 /** The list row (dataTable `data-row`) a docked panel has open, as its `mark`. */
@@ -271,17 +298,15 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
   const scrollTop=o.refresh&&cur?.key===o.key?cur.aside.querySelector<HTMLElement>('.dock-body')?.scrollTop||0:0;
   const page=cur?null:pageShown(),width=cur&&cur.key!==o.key?cur.aside.getBoundingClientRect().width:page?.getBoundingClientRect().width;
   if(cur&&cur.key!==o.key&&how!=='back')stack=how==='within'?[...stack,{o:cur.o,title:cur.h2.textContent||'',focus:returnOf(active,o.mark)}]:[];
-  if(page){const dismiss=dismissOf.get(page);
-    if(how==='within'||!dismiss){page.classList.add('slot-covered');covered={key:page.dataset.slot||'',label:slotLabel(page),back:how==='within',dismiss};}
-    else dismiss();}
+  if(page)giveWay(page,how==='within');
   let aside:HTMLElement;
   if(cur&&cur.key===o.key){cur.g.dispose();cur.inner.remove();if(!o.refresh)cur.onClose?.(false);aside=cur.aside;}
   else{
     if(cur)finish(false);
     aside=sidePanel(el('aside',{role:'region'}),{key:o.key,width:o.width||560,dock:true,close:()=>{pending=null;open?.g.tryClose();}});
     // It takes the slot at the width of the panel it replaces.
-    if(width)aside.style.setProperty('--panel-w',Math.round(width)+'px');
-    (document.querySelector('.shell')||document.body).append(aside);
+    if(width)setPanelWidth(aside,Math.round(width)+'px');
+    mountDock(document.querySelector<HTMLElement>('.shell')||document.body,aside);
   }
   const id='dock-title-'+(++sequence),subId=o.labelWithSub?`${id}-sub`:undefined;
   aside.className=`side-panel dock-panel ${o.className||''}`.trim();aside.setAttribute('aria-labelledby',subId&&o.sub?`${id} ${subId}`:id);
@@ -297,7 +322,8 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
   aside.append(inner);
   // Discard in the guard's bar: what was asked for next (another item, Back) goes ahead; otherwise the panels close.
   const g=guard(inner,()=>{const next=pending;pending=null;if(next){g.reset();next();}else all();});
-  open={aside,key:o.key,inner,g,opener:within||(o.refresh&&cur?.key===o.key)?cur!.opener:openerOf(active),mark:o.mark,onClose:o.onClose,o,h2};
+  open={aside,key:o.key,inner,g,opener:within||(o.refresh&&cur?.key===o.key)?cur!.opener:openerOf(active),mark:o.mark,onClose:o.onClose,o,h2,
+    at:o.refresh&&cur?.key===o.key?cur.at:sequence};
   const setHead=(title:Child,sub?:Child,step?:{label:string;go:()=>void}|null)=>{h2.replaceChildren(...el('span',{},title).childNodes);const text=h2.parentElement!;
     // A step's Back stands in for the panel's own Back (which comes back when the step ends).
     if(step!==undefined){text.querySelector(':scope>.side-step')?.remove();const own=text.querySelector<HTMLElement>(':scope>.side-back');if(own)own.hidden=!!step;
@@ -320,7 +346,7 @@ function finish(back:boolean,leaving=false){
   stopRefocus?.();
   const cur=open;if(!cur)return;open=null;pending=null;
   // Only a mark it drew is cleared (a session's mark finds no row in the week grid, which keeps its own highlight).
-  cur.g.dispose();cur.aside.remove();if(cur.mark&&document.querySelector(cur.mark+'.is-explained'))panelHighlight.clear();cur.onClose?.(leaving);
+  cur.g.dispose();dockShell(cur.aside)?.style.removeProperty('--panel-w');cur.aside.remove();if(cur.mark&&document.querySelector(cur.mark+'.is-explained'))panelHighlight.clear();cur.onClose?.(leaving);
   if(!back)return;
   // Back to the opener (or its redrawn replacement / popover trigger); when that is gone, to the open item's row.
   const row=cur.mark?document.querySelector(cur.mark):null,rowTarget=rowFocus(row),fallback=document.querySelector<HTMLElement>('#main');
@@ -363,4 +389,4 @@ export function dockOutlived(rota:string){const cur=live();if(!cur?.o.rota||cur.
 /** The shell is rebuilt on every page draw: the open panel moves into the new one, keeping its state; call the result
  *  once the new shell is in the page to give focus back. */
 export function keepDock(shell:HTMLElement){const cur=live();if(!cur)return ()=>{};
-  const had=cur.aside.contains(document.activeElement)?document.activeElement as HTMLElement:null;shell.append(cur.aside);return ()=>had?.focus({preventScroll:true});}
+  const had=cur.aside.contains(document.activeElement)?document.activeElement as HTMLElement:null;mountDock(shell,cur.aside);return ()=>had?.focus({preventScroll:true});}

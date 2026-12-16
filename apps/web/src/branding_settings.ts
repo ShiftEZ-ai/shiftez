@@ -4,6 +4,7 @@ import {el,field,area,button,note,readFailed,sectionHead,formDialog,historyDialo
 import {get,request,command,sessionChanged,keptRead,type KeptReadOptions} from './api.js';
 import {skeleton} from './loading.js';
 import {BRANDING_DEFAULTS} from './brand.js';
+import {cssToken} from './theme.js';
 import {BRANDING_IMAGE_FORMATS,BRANDING_IMAGE_LIMITS,INSTALLATION_ADMIN_ROLE,type BrandingImage,type BrandingSettings,type BrandingStatus} from './generated.js';
 
 // The image types and limits POST /api/admin/branding/images accepts (its contract): checked here first, so a file it
@@ -21,8 +22,8 @@ const preview=(kind:Logo,url:string,alt:string)=>url?el('div',{class:`brand-prev
  *  the name or a logo never puts it back to its defaults. */
 const installLook=(st:BrandingSettings)=>Object.fromEntries((['theme_color','background_color','icon_background','icon_fill','maskable_fill'] as const)
   .filter(k=>st[k]!==undefined).map(k=>[k,st[k]]));
-/** The icon backgrounds offered (mockup P7): white, the accent and dark. */
-const ICON_BACKGROUNDS:{value:string;label:string}[]=[{value:'#ffffff',label:'White'},{value:'#0f7b6c',label:'Accent'},{value:'#16191b',label:'Dark'}];
+/** The icon backgrounds offered (mockup P7): light, accent and dark, resolved from shared :root tokens. */
+const ICON_BACKGROUND_TOKENS:{token:string;label:string}[]=[{token:'--icon-bg-light',label:'White'},{token:'--icon-bg-accent',label:'Accent'},{token:'--icon-bg-dark',label:'Dark'}];
 
 // maintenance: the linked manifest, read once and kept across rebuilds of Configuration (api.ts keptRead). It is generated
 // from the branding: a branding change (live scope settings) or the person's own save reads it again.
@@ -43,12 +44,13 @@ async function installed(status:BrandingStatus,change:(fields:Record<string,unkn
   const icon=(purpose:string)=>{const i=(m.icons||[]).filter(x=>(x.purpose||'any')===purpose).sort((x,y)=>parseInt(y.sizes||'0')-parseInt(x.sizes||'0'))[0];return i?new URL(i.src,link.href).href:'';};
   const any=icon('any'),mask=icon('maskable')||any;if(!any)return box;
   const tile=(cls:string,src:string,name:string,where:string)=>el('figure',{},el('span',{class:`ic ${cls}`},el('img',{src,alt:''})),el('b',{},name),el('figcaption',{},where));
-  const current=(status.settings.icon_background||'#ffffff').toLowerCase();
+  const backgrounds=ICON_BACKGROUND_TOKENS.map(c=>({...c,value:cssToken(c.token).toLowerCase()}));
+  const current=(status.settings.icon_background||backgrounds[0].value).toLowerCase();
   const swatches=status.can_edit?el('div',{class:'brand-icon-bg'},el('span',{id:'icon-bg-label'},'Icon background'),
-    el('div',{role:'radiogroup','aria-labelledby':'icon-bg-label',class:'swatch-row',activation:'manual'},...ICON_BACKGROUNDS.map(c=>{
+    el('div',{role:'radiogroup','aria-labelledby':'icon-bg-label',class:'swatch-row',activation:'manual'},...backgrounds.map(c=>{
       const r=el('button',{type:'button',role:'radio',class:'icon-swatch','aria-checked':String(c.value===current),'aria-label':c.label,'data-tip':c.label});
-      r.style.setProperty('--swatch',c.value);
-      r.addEventListener('click',()=>{if(c.value!==current)change({icon_background:c.value},`Icon background: ${c.label}`);});
+      r.style.setProperty('--swatch',`var(${c.token})`);
+      r.addEventListener('click',()=>{if(c.value&&c.value!==current)change({icon_background:c.value},`Icon background: ${c.label}`);});
       return r;}))):'';
   box.append(el('h3',{},'On phones and computers'),
     el('div',{class:'brand-installed-row'},
@@ -114,9 +116,10 @@ export async function brandingPanel():Promise<HTMLElement>{
       // A validity set outside the field's own input/change (a read that lands later, Use default) is announced as one,
       // so the shared field-error UI (dom.ts watchErrors) clears or updates its message, aria-invalid and description.
       const settled=()=>file.input.dispatchEvent(new Event('input',{bubbles:true}));
-      const reset=button('Use default',()=>{choice=null;file.input.value='';file.input.setCustomValidity('');show(BRANDING_DEFAULTS[`${kind}_url` as const]);settled();},'ghost small');
+      const reset=button('Use default',()=>{choice=null;file.input.value='';file.input.setCustomValidity('');show(BRANDING_DEFAULTS[`${kind}_url` as const]);settled();},'secondary small');
+      const resetRow=el('div',{class:'actions'},reset);
       const show=(url:string)=>{const image=preview(kind,url,alt.input.value);
-        shown.replaceChildren(...(image?[image]:[]));reset.hidden=url===BRANDING_DEFAULTS[`${kind}_url` as const];};
+        shown.replaceChildren(...(image?[image]:[]));const isDefault=url===BRANDING_DEFAULTS[`${kind}_url` as const];reset.hidden=isDefault;resetRow.hidden=isDefault;};
       // A chosen file is the field's value only once it is read and checked: until then (and when refused) the field is
       // invalid, so Save cannot go ahead without the logo asked for. A file chosen later supersedes an earlier one.
       file.input.addEventListener('change',()=>{const f=file.input.files?.[0];choice=undefined;file.input.setCustomValidity('');
@@ -128,9 +131,10 @@ export async function brandingPanel():Promise<HTMLElement>{
           img.decode().then(()=>img.naturalWidth*img.naturalHeight<=BRANDING_IMAGE_LIMITS.image_pixels,()=>false).then(ok=>{
             if(file.input.files?.[0]!==f)return;if(!ok){refuse();return;}choice=f;file.input.setCustomValidity('');show(url);settled();});});reader.readAsDataURL(f);});
       show(current);
-      return {kind,choice:()=>choice,alt,file,wrap:el('fieldset',{class:'span-2 brand-pick'},el('legend',{},label),shown,el('div',{class:'actions'},reset),file.wrap,alt.wrap)};});
+      const headingId=`brand-pick-${kind}`;
+      return {kind,choice:()=>choice,alt,file,wrap:el('section',{class:'span-2 brand-pick','aria-labelledby':headingId},el('h3',{id:headingId,class:'brand-pick-title'},label),shown,resetRow,file.wrap,alt.wrap)};});
     const reason=area('Reason for the change','',2);reason.input.name='reason';reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
-    formDialog('Name and logo','Shown on sign-in, in the navigation and in page titles, for every department.',form=>{
+    formDialog('Name and logo','',form=>{
       form.append(app.wrap,short.wrap,institution.wrap,...picks.map(p=>p.wrap),reason.wrap);
       return async()=>{
         const images:Record<string,string|null>={};

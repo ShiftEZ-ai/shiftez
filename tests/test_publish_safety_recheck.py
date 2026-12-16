@@ -6,6 +6,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import planning
 from packages.domain import validation
+from packages.domain.conditions import active_rules
 
 
 def _approved(h, mutation):
@@ -52,7 +53,9 @@ def test_publish_rechecks_every_approved_input_change_before_review_gate(h, monk
                 shift = db.scalar(select(m.Shift).where(m.Shift.workspace_id == row.id).limit(1))
                 shift.attributes = {**(shift.attributes or {}), "currency_test": True}
             elif mutation == "rule":
-                db.get(m.Policy, policy["id"]).revision += 1
+                rule = db.get(m.Policy, policy["id"])
+                rule.definition = {**rule.definition, "rule": {**rule.definition["rule"], "maximum": 98}}
+                rule.revision += 1
             else:  # adjustment
                 row.rule_adjustments = [{"id": m.uid(), "policy_id": policy["id"],
                                          "policy_revision": policy["revision"], "mode": "off", "amount": None,
@@ -67,6 +70,12 @@ def test_publish_rechecks_every_approved_input_change_before_review_gate(h, monk
 
     def counted(data, **kwargs):
         calls.append(True)
+        if mutation == "rule":
+            effective, = [rule for rule in active_rules(data) if rule["id"] == policy["id"]]
+            definition = effective["definition"]
+            assert effective["revision"] == policy["revision"] + 1
+            assert definition["severity"] == "mandatory" and definition["scope"] == policy["definition"]["scope"]
+            assert definition["rule"] == {**policy["definition"]["rule"], "maximum": 98}
         result = original(data, **kwargs)
         shift = next(item for item in data["shifts"] if item["id"] in data["focus_ids"])
         finding = {"code": "SYNTHETIC_MANDATORY", "severity": "error", "message": "Synthetic mandatory finding",

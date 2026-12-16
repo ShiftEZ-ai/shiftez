@@ -1,6 +1,7 @@
 """Real migrated database fixtures. Expected results are asserted independently."""
 from contextlib import closing, contextmanager, ExitStack
 import copy
+import inspect
 import json
 import os
 import re
@@ -350,12 +351,50 @@ def pytest_generate_tests(metafunc):
         metafunc.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 
 
+_INTEGRATION_FIXTURES = {
+    'h', 'pg', 'database_template', 'postgres_url', 'live_server', 'client', 'app',
+    'budget_h', 'issued_harness', 'harness', 'sqlite_harness', 'db', 'server',
+    'http_client', 'api_client', 'worker', 'tmp_path', 'tmp_path_factory', 'tmpdir',
+}
+_BOUNDARY_NAMES = {
+    'getfixturevalue', 'Harness', 'sqlite_harness', 'postgres_harness', 'TestClient',
+    'create_app', 'make_engine', 'create_engine', 'sqlite3', 'subprocess', 'sleep',
+    'read_text', 'read_bytes', 'write_text', 'write_bytes', 'HTTPServer', 'ThreadingHTTPServer',
+    'TCPServer', 'ThreadingTCPServer', 'process_one',
+}
+
+
+def _uses_boundary(item):
+    if item.get_closest_marker('postgres') or not _INTEGRATION_FIXTURES.isdisjoint(item.fixturenames):
+        return True
+    # Dynamic backend fixtures and direct clients are absent from pytest's fixture closure.
+    # Check referenced names, never parameter values, docstrings or unrelated module imports.
+    definitions = getattr(getattr(item, '_fixtureinfo', None), 'name2fixturedefs', {})
+    functions = [getattr(item, 'obj', None), *(defs[-1].func for defs in definitions.values() if defs)]
+    seen = set()
+    while functions:
+        function = inspect.unwrap(functions.pop())
+        if not (inspect.isfunction(function) or inspect.ismethod(function)) or function in seen:
+            continue
+        seen.add(function)
+        names = function.__code__.co_names
+        if not _BOUNDARY_NAMES.isdisjoint(names):
+            return True
+        # Follow test helpers such as context managers that start a local HTTP server.
+        for name in names:
+            helper = function.__globals__.get(name)
+            if inspect.isfunction(helper) and helper.__module__.startswith('tests.'):
+                functions.append(helper)
+    return False
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(items):
-    """Mark browser files and PostgreSQL dependencies before pytest applies marker filters."""
+    """Assign layers and PostgreSQL aliases before pytest applies marker filters."""
     for item in items:
         # Hosted CI assigns browser files by this prefix.
-        if item.path.name.startswith('test_browser') and item.get_closest_marker('browser') is None:
+        if ((item.path.name.startswith('test_browser') or {'page', 'browser', 'chromium'} & set(item.fixturenames))
+                and item.get_closest_marker('browser') is None):
             item.add_marker(pytest.mark.browser)
         callspec = getattr(item, 'callspec', None)
         parameters = getattr(callspec, 'params', {})
@@ -368,6 +407,14 @@ def pytest_collection_modifyitems(items):
             for name in ('postgres', 'postgresql'):
                 if item.get_closest_marker(name) is None:
                     item.add_marker(getattr(pytest.mark, name))
+
+        layers = [name for name in ('unit', 'integration', 'browser') if item.get_closest_marker(name)]
+        if len(layers) > 1:
+            raise pytest.UsageError(f"{item.nodeid}: conflicting test layers {layers}")
+        if not layers:
+            item.add_marker(pytest.mark.integration if _uses_boundary(item) else pytest.mark.unit)
+        elif layers == ['unit'] and _uses_boundary(item):
+            raise pytest.UsageError(f"{item.nodeid}: unit test uses an integration boundary")
 
 
 @pytest.fixture

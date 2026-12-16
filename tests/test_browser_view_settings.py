@@ -4,6 +4,7 @@ import os
 import re
 import pytest
 from playwright.sync_api import expect
+from .browser_seed import seeded
 from .test_browser import browser, live_server, sign_in, navigate, toolbar, close_popover, view_settings, choose_radio, choose_layout, save_dialog, pick_view, choose, draft_chip
 from .test_browser_combined_acceptance import save_view
 
@@ -28,6 +29,49 @@ def person_with_pager(h):
     return h.configure("people", {**value, "pager": "4471"}, p["id"], p["revision"])["record"]
 
 
+@seeded
+def _checked_rota(h):
+    from .test_browser_qa_planner import checked_rota
+    return checked_rota(h)
+
+
+@seeded
+def _staffing_hidden_rota(h):
+    _checked_rota(h)
+    h.command("coordinator", "table_view.create", {"table_key": "planner", "name": "Fictional no staffing numbers",
+        "definition": {"planner": {"mode": "week", "range": "week", "staffing": False}}})
+
+
+@seeded
+def _session_cells_people_rota(h):
+    _checked_rota(h)
+    names = [p["display_name"] for p in h.get("coordinator", "/api/catalogues")["people"]]
+    for name, on in (("Fictional services plain", False), ("Fictional services with people", True)):
+        h.command("coordinator", "table_view.create", {"table_key": "planner", "name": name, "definition": {"planner": {
+            "mode": "timeline", "range": "week", "rows": "service", "group_by": "none",  # rows and group: different dimensions
+            "properties": [{"key": "people", "on": on, "form": "text"}]}}})
+    return names
+
+
+@seeded
+def _grid_leave_rota(h):
+    _checked_rota(h)
+    person = h.seed["people"][0]
+    h.command("coordinator", "availability.record", {"person_id": person, "kind": "recorded_leave", "leave_type": "Annual leave",
+        "start": "2026-10-06T00:00:00+02:00", "end": "2026-10-07T00:00:00+02:00", "private_reason": "Fictional leave"})
+    for name, on in (("Fictional codes without leave", False), ("Fictional codes with leave", True)):
+        h.command("coordinator", "table_view.create", {"table_key": "planner", "name": name, "definition": {"planner": {
+            "mode": "timeline", "range": "week", "properties": [{"key": "leave", "on": on, "form": "text"}]}}})
+    return person
+
+
+@seeded
+def _coverage_service_rota(h):
+    _checked_rota(h)
+    h.command("coordinator", "table_view.create", {"table_key": "planner", "name": "Fictional coverage by service",
+        "definition": {"planner": {"mode": "coverage", "range": "week", "rows": "service", "columns": "week", "group_by": "none"}}})
+
+
 def test_toolbar_order_and_saved_view_journey(browser, live_server, h):
     w = h.workspace("View settings rota")
     person = person_with_pager(h)
@@ -35,9 +79,8 @@ def test_toolbar_order_and_saved_view_journey(browser, live_server, h):
     given, family = person["display_name"].split()
     pager_prefix = f'{person["pager"]}, '
     expected_label = f"{pager_prefix}{given[0]}. {family}"
-    context, page = sign_in(browser, live_server, "coordinator")
+    context, page = sign_in(browser, live_server, "coordinator", route="schedule/week/2026-10-04")
     try:
-        navigate(page, "schedule/week/2026-10-04")
         bar = page.locator(".planner-toolbar")
         chip_name = page.locator("#schedule-view").locator(draft_chip(person["id"])).locator(".pchip-name")
         # One order everywhere : saved view (named after what is shown), period, Search, Filter, Group, Sort, View settings.
@@ -150,8 +193,8 @@ def test_view_settings_fit_a_phone(browser, live_server, h):
 def test_calendar_rows_are_duties_or_people_and_people_group_by_rank(browser, live_server, h):
     """Calendar is one layout: its rows are duties or people; people's cells show duty codes or duties and hours (kept
     when rows switch back); people can be grouped by their rank."""
-    from .test_browser_qa_planner import checked_rota, settled
-    checked_rota(h)
+    from .test_browser_qa_planner import settled
+    _checked_rota(h)
     context, page = sign_in(browser, live_server, "coordinator", route="planner")
     try:
         settled(page)
@@ -190,8 +233,8 @@ def test_people_rows_show_the_views_properties_and_colour(browser, live_server, 
     """a cell's properties change whatever the rows and columns are. People × Days (Duties and hours,
     mode person) and the codes grid (mode timeline) draw each duty with its code, then the view's properties in its
     order (Place here), say them in the chip's name, and follow Colour by (one colour per person)."""
-    from .test_browser_qa_planner import checked_rota, settled
-    checked_rota(h)
+    from .test_browser_qa_planner import settled
+    _checked_rota(h)
     off = [{"key": "location", "on": False, "form": "text"}]
     on = [{"key": "location", "on": True, "form": "text"}]
     for name, props, colour in ((f"Fictional places off {mode}", off, "type"), (f"Fictional places on {mode}", on, "person")):
@@ -219,10 +262,8 @@ def test_people_rows_show_the_views_properties_and_colour(browser, live_server, 
 def test_staffing_numbers_can_be_hidden_per_view(browser, live_server, h, scheme):
     """the staffing numbers on the columns can be hidden. PlannerViewSettings.staffing false hides the
     places filled / needed under each day (and the group totals) for that view; the default view still shows them."""
-    from .test_browser_qa_planner import checked_rota, settled
-    checked_rota(h)
-    h.command("coordinator", "table_view.create", {"table_key": "planner", "name": "Fictional no staffing numbers",
-        "definition": {"planner": {"mode": "week", "range": "week", "staffing": False}}})
+    from .test_browser_qa_planner import settled
+    _staffing_hidden_rota(h)
     context, page = sign_in(browser, live_server, "coordinator", color_scheme=scheme, route="planner")
     try:
         settled(page)
@@ -248,8 +289,8 @@ def test_view_settings_choices_redraw_without_reading_again_after_two_minutes(br
     """QA-024: past the planner memo's two minutes, turning Staffing numbers off read the rota list, saved views, the
     draft and its jobs again (1.5–4 s on DEV) while Time had toggled at once. A View settings choice that only changes how
     the same rota is drawn reads nothing, however long the page has been open; the saved view still turns dirty."""
-    from .test_browser_qa_planner import checked_rota, settled
-    checked_rota(h)
+    from .test_browser_qa_planner import settled
+    _checked_rota(h)
     # A phone's Week is an agenda (no staffing numbers): there the People × Days grid's Staffed / needed row.
     phone = width < 600
     layout = {"mode": "timeline", "rows": "person"} if phone else {"mode": "week"}
@@ -264,7 +305,7 @@ def test_view_settings_choices_redraw_without_reading_again_after_two_minutes(br
         numbers = page.locator("#schedule-view " + (".tl-cover" if phone else ".wk-day .wk-cov"))
         expect(numbers.first).to_be_visible()
         # Three minutes later without firing timers (no live poll or refresh resets the memo's age).
-        page.clock.set_system_time(page.evaluate("Date.now()") + 180_000)
+        page.clock.set_system_time(page.evaluate("new Date(Date.now() + 180_000).toISOString()"))
         reads.clear()
         bar = page.locator(".planner-toolbar")
         box = view_settings(bar).get_by_label("Staffing numbers", exact=True)
@@ -291,27 +332,29 @@ def test_view_settings_choices_redraw_without_reading_again_after_two_minutes(br
 @pytest.mark.parametrize("width,scheme", [(1440, "light"), (390, "dark")])
 def test_session_cells_name_their_people_when_the_view_shows_them(browser, live_server, h, width, scheme):
     """D80: People is a registry property, hidden by default. Where a cell is a session (a codes grid whose rows are not
-    people), it names the session's people by the view's Person label; it is offered there and not on Week's cards."""
-    from .test_browser_qa_planner import checked_rota, settled
-    checked_rota(h)
-    names = [p["display_name"] for p in h.get("coordinator", "/api/catalogues")["people"]]
-    for name, on in (("Fictional services plain", False), ("Fictional services with people", True)):
-        h.command("coordinator", "table_view.create", {"table_key": "planner", "name": name, "definition": {"planner": {
-            "mode": "timeline", "range": "week", "rows": "service", "group_by": "none",  # rows and group: different dimensions
-            "properties": [{"key": "people", "on": on, "form": "text"}]}}})
-    context, page = sign_in(browser, live_server, "coordinator", {"width": width, "height": 900}, color_scheme=scheme)
+    people), it names the session's people by the view's Person label; it is offered there and not on Week's cards. A
+    phone's Week is an agenda, whose items name their people under the same property, so it is offered there too."""
+    from .test_browser_qa_planner import settled
+    names = _session_cells_people_rota(h)
+    if width < 600:  # a phone's Person label is the short name by default (app.ts labelNow): "S. 01(test)"
+        names = [f"{n[0]}. {n.split(' ', 1)[1]}" if " " in n else n for n in names]
+    context, page = sign_in(browser, live_server, "coordinator", {"width": width, "height": 900}, color_scheme=scheme, route="planner")
     try:
-        navigate(page, "planner"); settled(page)
+        settled(page)
         bar = page.locator(".planner-toolbar")
         panel = view_settings(bar, "Properties")
-        expect(panel.locator('.vs-prop[data-part="people"]')).to_have_count(0)  # Week's cards always name their people
+        # Week's cards always name their people; a phone's agenda items draw People (ITEM_DRAWS.agenda), so it is offered.
+        expect(panel.locator('.vs-prop[data-part="people"]')).to_have_count(1 if width < 600 else 0)
         close_popover(page)
         meta = page.locator("#schedule-view .pg-chip[data-session] .pg-chip-meta")
+        # People can be a chip's first words, its bold head (schedule_item.ts itemHead), so it is reached by name.
+        people = page.locator('#schedule-view .pg-chip[data-session] [data-part="people"]')
         pick_view(page, "Fictional services plain"); settled(page)
         expect(page.locator("#schedule-view .pg-chip[data-session]").first).to_be_visible()
         expect(meta).to_have_count(0)
+        expect(people).to_have_count(0)
         pick_view(page, "Fictional services with people"); settled(page)
-        named = meta.filter(has_text=re.compile("|".join(re.escape(n) for n in names))).first
+        named = people.filter(has_text=re.compile("|".join(re.escape(n) for n in names))).first
         expect(named).to_be_visible()
         chip = named.locator(CHIP_OF)
         expect(chip).to_have_attribute("aria-label", re.compile(re.escape(named.inner_text())))
@@ -326,14 +369,8 @@ def test_session_cells_name_their_people_when_the_view_shows_them(browser, live_
 def test_grid_person_rows_show_leave_and_wishes_when_the_view_shows_them(browser, live_server, h, width, scheme):
     """D80: Leave and wishes is a registry property, hidden by default, drawn where a grid has a person's days (people
     rows by day, the codes grid) by the same leave layer People × Days uses; People keeps its Layers switch."""
-    from .test_browser_qa_planner import checked_rota, settled
-    checked_rota(h)
-    person = h.seed["people"][0]
-    h.command("coordinator", "availability.record", {"person_id": person, "kind": "recorded_leave", "leave_type": "Annual leave",
-        "start": "2026-10-06T00:00:00+02:00", "end": "2026-10-07T00:00:00+02:00", "private_reason": "Fictional leave"})
-    for name, on in (("Fictional codes without leave", False), ("Fictional codes with leave", True)):
-        h.command("coordinator", "table_view.create", {"table_key": "planner", "name": name, "definition": {"planner": {
-            "mode": "timeline", "range": "week", "properties": [{"key": "leave", "on": on, "form": "text"}]}}})
+    from .test_browser_qa_planner import settled
+    person = _grid_leave_rota(h)
     context, page = sign_in(browser, live_server, "coordinator", {"width": width, "height": 900}, color_scheme=scheme, route="planner")
     try:
         settled(page)
@@ -358,10 +395,8 @@ def test_grid_person_rows_show_leave_and_wishes_when_the_view_shows_them(browser
 def test_coverage_rows_and_columns_are_chosen_and_saved(browser, live_server, h, width, scheme):
     """D80: Coverage takes Rows and Columns. The default (duty types over days) keeps the Coverage table; services over
     weeks (or any session dimension and date axis) count places filled / needed in the one counts grid, saved with the view."""
-    from .test_browser_qa_planner import checked_rota, settled
-    checked_rota(h)
-    h.command("coordinator", "table_view.create", {"table_key": "planner", "name": "Fictional coverage by service",
-        "definition": {"planner": {"mode": "coverage", "range": "week", "rows": "service", "columns": "week", "group_by": "none"}}})
+    from .test_browser_qa_planner import settled
+    _coverage_service_rota(h)
     context, page = sign_in(browser, live_server, "coordinator", {"width": width, "height": 900}, color_scheme=scheme, route="planner")
     try:
         settled(page)
@@ -390,11 +425,11 @@ def test_each_layout_keeps_its_own_columns(browser, live_server, h, width, schem
     """D80 (Notion: a view's layout settings are its own): the grid's Columns set to weeks never carry into Coverage,
     which opens as its table (duty types over days); Coverage's own axes are saved with the view (coverage) and the
     calendar's Columns are still weeks when it comes back."""
-    from .test_browser_qa_planner import checked_rota, settled
-    checked_rota(h)
-    context, page = sign_in(browser, live_server, "coordinator", {"width": width, "height": 900}, color_scheme=scheme)
+    from .test_browser_qa_planner import settled
+    _checked_rota(h)
+    context, page = sign_in(browser, live_server, "coordinator", {"width": width, "height": 900}, color_scheme=scheme, route="planner")
     try:
-        navigate(page, "planner"); settled(page)
+        settled(page)
         bar = page.locator(".planner-toolbar")
         panel = view_settings(bar)
         choose_radio(panel, "Rows", "People")
@@ -422,8 +457,8 @@ def test_each_layout_keeps_its_own_columns(browser, live_server, h, width, schem
 def test_people_view_keeps_supervision_team_grouping_in_a_saved_view(browser, live_server, h):
     """The People view's Supervision team grouping is saved as itself (once saved as Rank), and its default sort is
     left out of the view."""
-    from .test_browser_qa_planner import checked_rota, settled
-    checked_rota(h)
+    from .test_browser_qa_planner import settled
+    _checked_rota(h)
     context, page = sign_in(browser, live_server, "coordinator", route="planner")
     try:
         settled(page)
@@ -449,8 +484,8 @@ def test_people_view_keeps_supervision_team_grouping_in_a_saved_view(browser, li
 def test_filters_take_several_values_and_are_saved_in_the_view(browser, live_server, h):
     """Filter: each field takes any of several values (the shared picker), shows as one chip, and a saved view keeps it."""
     from .test_browser import planner_filter, filter_pick
-    from .test_browser_qa_planner import checked_rota, settled
-    _, typ = checked_rota(h)
+    from .test_browser_qa_planner import settled
+    _, typ = _checked_rota(h)
     context, page = sign_in(browser, live_server, "coordinator", route="planner")
     try:
         settled(page)
@@ -470,11 +505,11 @@ def test_filters_take_several_values_and_are_saved_in_the_view(browser, live_ser
 def test_columns_by_week_or_weekday_show_counts_and_are_saved(browser, live_server, h):
     """Columns: days, weeks or weekdays. Weeks and weekdays (and duty rows' Counts cells) show numbers: places filled /
     needed per duty, duties per person; the view keeps the choice."""
-    from .test_browser_qa_planner import checked_rota, settled
-    checked_rota(h)
-    context, page = sign_in(browser, live_server, "coordinator")
+    from .test_browser_qa_planner import settled
+    _checked_rota(h)
+    context, page = sign_in(browser, live_server, "coordinator", route="planner")
     try:
-        navigate(page, "planner"); settled(page)
+        settled(page)
         bar = page.locator(".planner-toolbar")
         panel = view_settings(bar)
         choose_radio(panel, "Range", "2 weeks")
@@ -501,8 +536,8 @@ def test_columns_by_week_or_weekday_show_counts_and_are_saved(browser, live_serv
 def test_any_rows_columns_group_and_then_by_are_saved_with_collapsed_groups(browser, live_server, h):
     """The Schedule grid: Rows = any dimension, Columns = weeks or a category, Group › Then by nested and folded; the
     saved view keeps all of it and a reload draws the same grid, the folded subgroup still folded."""
-    from .test_browser_qa_planner import checked_rota, settled
-    checked_rota(h)
+    from .test_browser_qa_planner import settled
+    _checked_rota(h)
     context, page = sign_in(browser, live_server, "coordinator", route="planner")
     try:
         settled(page)
@@ -544,14 +579,14 @@ def test_any_rows_columns_group_and_then_by_are_saved_with_collapsed_groups(brow
 
 def test_views_saved_before_the_axes_still_open(browser, live_server, h):
     """Older saved views (no rows or subgroup; a Timeline by weekday, a "month" calendar) open as they were saved."""
-    from .test_browser_qa_planner import checked_rota, settled
-    checked_rota(h)
+    from .test_browser_qa_planner import settled
+    _checked_rota(h)
     h.command("coordinator", "table_view.create", {"table_key": "planner", "name": "Old weekday counts",
               "definition": {"planner": {"mode": "timeline", "columns": "weekday", "group_by": "rank"}}})
     h.command("coordinator", "table_view.create", {"table_key": "planner", "name": "Old month", "definition": {"planner": {"mode": "month"}}})
-    context, page = sign_in(browser, live_server, "coordinator")
+    context, page = sign_in(browser, live_server, "coordinator", route="planner")
     try:
-        navigate(page, "planner"); settled(page)
+        settled(page)
         bar = page.locator(".planner-toolbar")
         toolbar(bar, "Saved views").get_by_role("menuitemradio", name=re.compile(r"^Old weekday counts")).click()
         close_popover(page)
@@ -567,8 +602,8 @@ def test_views_saved_before_the_axes_still_open(browser, live_server, h):
 
 def test_a_coordinator_shares_a_view_with_the_department(browser, live_server, h):
     """New view › Share with the department: listed for everyone under Department, changed only by coordinators and admins."""
-    from .test_browser_qa_planner import checked_rota, settled
-    checked_rota(h)
+    from .test_browser_qa_planner import settled
+    _checked_rota(h)
     context, page = sign_in(browser, live_server, "coordinator", route="planner")
     try:
         settled(page)
@@ -587,8 +622,8 @@ def test_a_coordinator_shares_a_view_with_the_department(browser, live_server, h
 def test_interactive_schedule_grids_take_clicks(browser, live_server, h):
     """The Timeline's decorative grid lines take no clicks, but the Schedule grids sharing its class must: a duty opens
     and a group folds in the people timeline, and the Counts grid stays in flow and hit-testable."""
-    from .test_browser_qa_planner import checked_rota, settled
-    checked_rota(h)
+    from .test_browser_qa_planner import settled
+    _checked_rota(h)
     context, page = sign_in(browser, live_server, "coordinator", route="planner")
     try:
         settled(page)
@@ -623,11 +658,11 @@ def test_interactive_schedule_grids_take_clicks(browser, live_server, h):
 def test_a_saved_view_changed_only_in_its_or_filter_offers_update(browser, live_server, h):
     """a saved view whose only change is its Or (nonplain) filter reads as changed: the menu
     names it "(changed)" and View settings offers Update view, not "Saved to this view"."""
-    from .test_browser_qa_planner import checked_rota, settled
-    checked_rota(h)
-    context, page = sign_in(browser, live_server, "coordinator")
+    from .test_browser_qa_planner import settled
+    _checked_rota(h)
+    context, page = sign_in(browser, live_server, "coordinator", route="planner")
     try:
-        navigate(page, "planner"); settled(page)
+        settled(page)
         bar = page.locator(".planner-toolbar")
         toolbar(bar, "Saved views").get_by_role("menuitem", name="New view…", exact=True).click()
         form = page.get_by_role("dialog", name="New view"); form.get_by_label("View name", exact=True).fill("Plain")

@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 
 from packages.contracts.schemas import ROLE_LABELS
 from .test_browser import (
-    add_filter, auto_setup, browser, condition, decide, live_server, navigate, new_draft, open_rota,
+    open_add_session, add_filter, auto_setup, browser, condition, decide, live_server, navigate, new_draft, open_rota,
     open_scheduling, pick, save_dialog, sign_in, wait_run_created,
 )
 from .test_browser_cp_sat import cp_server
@@ -127,7 +127,7 @@ def test_release_chain_from_new_people_to_audit(browser, cp_server, h):
         expect(coordinator.get_by_role('button', name='Switch draft · ' + rota, exact=True)).to_be_visible()
 
         for day in ('2026-10-06', '2026-10-05'):
-            coordinator.get_by_role('main').get_by_role('button', name='Add session', exact=True).click()
+            open_add_session(coordinator)
             form = coordinator.get_by_role('region', name='Add session', exact=True)
             form.get_by_label('Duty type', exact=True).select_option(label=duty)
             form.get_by_label('Location', exact=True).select_option(label='North consulting room')

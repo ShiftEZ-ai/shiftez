@@ -11,11 +11,12 @@ from math import ceil
 from threading import Lock
 from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, func, literal, or_, select, union_all
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import aliased, load_only
 from apps.api import models as m
 from apps.api.auth import department_person, require_role
 from apps.api.serialization import record
-from apps.api.snapshots import cheap_fingerprints, inactive_series_shift_ids
+from apps.api.snapshots import collection_fresh_checks, inactive_series_shift_ids
+from packages.contracts.audit import NON_CHANGE_AUDIT_ACTIONS
 from packages.contracts.schemas import PERMISSIONS
 from packages.domain.time import aware
 from packages.domain.finding_causes import DUTIES_DURING_APPROVED_LEAVE
@@ -29,7 +30,7 @@ from packages.domain.input_manifest import digest
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 15
+_HOME_PROJECTION_VERSION = 19
 
 
 def _pending_acknowledgements(actor, today):
@@ -57,8 +58,11 @@ def _home_stamp(db, actor, now):
     today = now.astimezone(ZoneInfo(row.timezone)).date()
     content = m.DepartmentContent
     pending = _pending_acknowledgements(actor, today).with_only_columns(content.id, content.revision)
-    latest_audit, acknowledgement_stamp = db.execute(
-        select(func.max(m.AuditEvent.created_at), row_revision_stamp(db, pending))
+    from .workspace_reads import collection_fingerprint_stamp
+    rotas = collection_fingerprint_stamp(db, actor) if actor.permits(
+        'coordinator', 'approver', 'programme_lead', 'auditor') else literal(None)
+    latest_audit, acknowledgement_stamp, rota_stamp = db.execute(
+        select(func.max(m.AuditEvent.created_at), row_revision_stamp(db, pending), rotas)
         .where(m.AuditEvent.department_id == actor.department_id)).one()
     delegation_edge = review_refresh_at = None
     if actor.roles & reviews.REVIEW_ROLES:
@@ -74,7 +78,7 @@ def _home_stamp(db, actor, now):
         delegation_edge, review_refresh_at = db.execute(
             select(func.max(edge), func.min(future)).where(G.department_id == actor.department_id,
                 G.revoked.is_(False), or_(G.delegate_id == actor.identity_id, G.id.in_(used)))).one()
-    stamp = (*row, latest_audit, acknowledgement_stamp, today, delegation_edge, review_refresh_at,
+    stamp = (*row, latest_audit, acknowledgement_stamp, rota_stamp, today, delegation_edge, review_refresh_at,
              validation_job_stamp(db, department_id=actor.department_id))
     return stamp, review_refresh_at, acknowledgement_stamp != EMPTY_ROW_REVISION_STAMP
 
@@ -88,7 +92,7 @@ def rota_strip(db, actor, start, end, limit, offset):
     W = m.Workspace
     rows = list(db.scalars(select(W).options(load_only(W.id, W.name, W.status, W.starts_on, W.ends_on,
         W.revision, W.content_revision, W.base_publication_id, W.department_id, W.accepted_issues,
-        W.context_draft_id, W.submitted_fingerprint)).where(
+        W.context_draft_id, W.submitted_fingerprint, W.archived_at)).where(
         W.department_id == actor.department_id, W.archived_at.is_(None),
         W.status.in_((*schedule.LIVE, 'published')), W.starts_on < end, W.ends_on > start)
         .order_by(W.starts_on, W.id).offset(offset).limit(limit + 1)))
@@ -97,8 +101,9 @@ def rota_strip(db, actor, start, end, limit, offset):
     proposal_by_workspace = proposals(db, actor, rows[:limit])
     from .workspace_reads import stored_checks
     checks = stored_checks(db, rows[:limit])
-    current_inputs = cheap_fingerprints(db, rows[:limit], checks=checks, confirm_catalogue_changes=True)
-    _, outdated = reviews.read_input_status(db, rows[:limit], checks=checks)
+    review_inputs, outdated = reviews.read_input_status(db, rows[:limit], checks=checks)
+    fresh = collection_fresh_checks(db, rows[:limit], checks, review_inputs=review_inputs,
+                                    confirm_catalogue_changes=True)
     from .rota_summary import checking_workspaces
     checking = checking_workspaces(db, [row.id for row in rows[:limit]])
     names = rota_names(db, actor.roles, actor.person_id, {row.id: row.name for row in rows[:limit]})
@@ -114,7 +119,7 @@ def rota_strip(db, actor, start, end, limit, offset):
             value = {**value, 'summary': {key: summary[key] for key in (
                 'session_count', 'places_needed', 'places_filled', 'places_open', 'sessions_with_gaps',
                 'other_gaps', 'issues', 'repair_counts', 'fix_list')}}
-        value['fresh'] = bool(checks[row.id]['checked'] and checks[row.id]['fingerprint'] == current_inputs.get(row.id))
+        value['fresh'] = row.id in fresh
         workspaces.append({**{key: getattr(row, key) for key in ('id', 'status', 'starts_on', 'ends_on', 'base_publication_id')},
                            'name': names[row.id], 'outdated': row.id in outdated,
                            'health': value, **({'proposal': proposal_by_workspace[row.id]} if row.id in proposal_by_workspace else {})})
@@ -187,8 +192,7 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         checking = checking_workspaces(db, [w.id for w in live])
         from .workspace_reads import stored_checks
         checks = stored_checks(db, live)
-        # Drafts with stale checks stay unchecked until a current check is saved.
-        current_inputs = cheap_fingerprints(db, drafts, checks=checks, confirm_catalogue_changes=True)
+        fresh = collection_fresh_checks(db, drafts, checks, confirm_catalogue_changes=True)
         _, outdated = reviews.read_input_status(db, live, checks=checks)
         review_rotas = [
             {'id': w.id, 'name': names[w.id], 'status': w.status,
@@ -196,7 +200,6 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
              'base_publication_id': w.base_publication_id, 'outdated': w.id in outdated}
             for w in live if w.status == 'submitted'
         ]
-        fresh = {w.id for w in drafts if checks[w.id]['checked'] and checks[w.id]['fingerprint'] == current_inputs.get(w.id)}
 
         def health(w):
             summary = checks[w.id].get('health', {}).get('summary')
@@ -257,10 +260,16 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             for w in unchecked:
                 add(75, "unchecked", 1, **first([w]))
             returned = [w for w in drafts if w.return_note]
+            from .people import visible_identity_references
+            returned_refs = visible_identity_references(
+                db, actor, [(w.return_note or {}).get("by") for w in returned[:2]], include_unaffiliated=True)
             add(12, "returned", len(returned), sample=[{
                 "rota_id": w.id, "rota_name": names[w.id],
                 "returned_at": (w.return_note or {}).get("at"),
-                "by": (w.return_note or {}).get("by_name"),
+                "by": (returned_refs.get((w.return_note or {}).get("by")) or {}).get("display_name")
+                      or (w.return_note or {}).get("by_name"),
+                **({"by_person_id": pid}
+                   if (pid := (returned_refs.get((w.return_note or {}).get("by")) or {}).get("person_id")) else {}),
                 "reason": (w.return_note or {}).get("reason")
             } for w in returned[:2]])
         if can("approver", "programme_lead"):
@@ -320,8 +329,8 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
     R = m.RequestRecord
     pending_requests = availability.pending_request_decisions(db, actor)
     waiting = db.scalar(select(func.count()).select_from(pending_requests.subquery())) or 0
-    add(25, "requests", waiting, sample=[{"person": n, "kind": k, "start": aware(a).isoformat(), "end": aware(b).isoformat()}
-        for k, a, b, n in db.execute(pending_requests.with_only_columns(R.kind, R.start, R.end, P.display_name)
+    add(25, "requests", waiting, sample=[{"person": n, "person_id": pid, "kind": k, "start": aware(a).isoformat(), "end": aware(b).isoformat()}
+        for k, a, b, n, pid in db.execute(pending_requests.with_only_columns(R.kind, R.start, R.end, P.display_name, R.person_id)
             .join(P, P.id == R.person_id).order_by(R.start, R.id).limit(2))] if waiting else [])
     if can("approver"):
         pending = scheduling_facts.pending_query(db, actor, decidable=True)
@@ -333,10 +342,23 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         self_actions = my_actions(db, actor)
         others = (Po.status == "proposed", *(() if 'rule.activate' in self_actions else (Po.created_by.not_in(my_ids),)))
         proposed = count(Po, *others)
-        proposal = db.execute(select(Po.id, Po.name, I.display_name).outerjoin(I, I.id == Po.created_by).where(
-            Po.department_id == dept, *others).order_by(Po.created_at, Po.seq).limit(1)).first() if proposed else None
-        add(65, "rules", proposed, sample=[{"name": proposal.name, "by": proposal.display_name}] if proposal else [],
-            link_target="#rules?source=" + proposal.id if proposal else None)
+        proposals = list(db.execute(select(Po.id, Po.name, Po.created_by, Po.definition).where(
+            Po.department_id == dept, *others).order_by(Po.created_at, Po.seq).limit(50)).all()) if proposed else []
+        sampled = proposals[:3]
+        proposal_refs = {}
+        if sampled:
+            from .people import visible_identity_references
+            proposal_refs = visible_identity_references(
+                db, actor, [row.created_by for row in sampled], include_unaffiliated=True)
+        combined_reach, sample_reaches = _proposed_rules_reach(db, actor, proposals, sample_limit=len(sampled)) if proposals else ("", [])
+        add(65, "rules", proposed, sample=[{
+            "name": row.name, "by": (proposal_refs.get(row.created_by) or {}).get("display_name"),
+            **({"by_person_id": pid}
+               if (pid := (proposal_refs.get(row.created_by) or {}).get("person_id")) else {}),
+        } for row in sampled],
+            reach=combined_reach,
+            sample_reaches=sample_reaches,
+            link_target=("#rules?source=" + proposals[0].id if proposed == 1 else "#rules?status=waiting") if proposals else None)
         exceptions = (Pe.department_id == dept, Pe.status == "proposed",
                       *(() if 'exception.approve' in self_actions else (independence.subject_independent(
                           db, actor, (Pe.person_id,), Pe.created_by, sql=True),)))
@@ -371,14 +393,12 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
 
     current = lambda cls: and_(cls.department_id == dept, cls.starts_on <= today, or_(cls.ends_on.is_(None), cls.ends_on > today))
     if can("admin", "credentialer"):
-        from .people import active_people_on, current_department_member
-        management = can(*PERMISSIONS["membership.create"])
-        visible_people = active_people_on(today) if management else current_department_member(dept, today)
-        people = select(func.count()).select_from(m.Person).where(
-            department_person(actor.organisation_id, dept), visible_people)
+        from .people import current_relationship, department_people_on
+        people = select(func.count()).select_from(m.Person).where(*department_people_on(actor, today))
         E = m.Eligibility
-        eligible = select(E.person_id).where(current(E), E.withdrawn.is_(False))
-        add(55, "no_eligibility", db.scalar(people.where(~m.Person.id.in_(eligible))) or 0)
+        eligible = select(E.id).where(E.person_id == m.Person.id, E.department_id == dept,
+                                      *current_relationship(E, today)).exists()
+        add(55, "no_eligibility", db.scalar(people.where(~eligible)) or 0)
     if can("admin", "coordinator"):
         from .people import current_people_counts
         add(56, "no_rank", current_people_counts(db, actor, today)['people_without_current_rank'])
@@ -407,13 +427,20 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         grouped = select(E.id,
             func.count().over(partition_by=group).label("count"),
             func.row_number().over(partition_by=group, order_by=(E.created_at.desc(), E.seq.desc())).label("position"))\
-            .where(E.department_id == dept, E.action.not_like('auth.%'), audit_log.authentication_read_scope(actor),
+            .where(E.department_id == dept, E.action.not_in(NON_CHANGE_AUDIT_ACTIONS),
+                   audit_log.authentication_read_scope(actor),
                    or_(E.detail["batch_id"].as_string().is_(None), E.detail["count"].as_integer().is_(None))).subquery()
-        recent = [{**record(e, exclude=("detail", "reason")), "actor_display_name": name, "count": count,
+        actor_person = aliased(m.Person)
+        recent = [{**record(e, exclude=("detail", "reason")), "actor_display_name": name, "actor_person_id": pid, "count": count,
                    "action": ('request.undo' if e.action.endswith('.undo') else 'request.decide')
-                             if e.detail.get('batch_id') else e.action} for e, name, count in db.execute(
-            select(E, m.Identity.display_name, grouped.c.count).join(grouped, grouped.c.id == E.id)
-            .outerjoin(m.Identity, m.Identity.id == E.actor_id).where(grouped.c.position == 1)
+                             if e.detail.get('batch_id') else e.action} for e, name, pid, count in db.execute(
+            select(E, audit_log.actor_display_name(E, actor_person), audit_log.actor_person_id(E, actor_person), grouped.c.count)
+            .join(grouped, grouped.c.id == E.id)
+            .outerjoin(m.Identity, m.Identity.id == E.actor_id)
+            .outerjoin(actor_person, and_(
+                actor_person.id == m.Identity.person_id,
+                department_person(actor.organisation_id, actor.department_id, person=actor_person)))
+            .where(grouped.c.position == 1)
             .order_by(E.created_at.desc(), E.seq.desc()).limit(40))]
 
     mine = []
@@ -421,7 +448,7 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         # Personal rows and authorized open offers, with Requests' waiting-first order and every request kind.
         # Home only needs public summary words and dates: reasons, rota IDs and workflow metadata stay out.
         fields = {"id", "person_id", "source", "type", "stage", "status", "kind", "start", "end", "starts_on",
-                  "ends_on", "first_day", "last_day", "duty_type", "proposer_name", "recipient_name",
+                  "ends_on", "first_day", "last_day", "duty_type", "open_offer", "proposer_name", "recipient_name",
                   "leave_type_id", "leave_type_name", "counts_as_unavailable", "effective_status", "decided_at",
                   "audience_pending", "audience_failed", "audience_count", "no_eligible_recipients",
                   "no_eligible_recipients_reason"}
@@ -488,6 +515,182 @@ def home(db, actor, *, settings=None):
     return response(value)
 
 
+def _compact_labels(labels, *, limit=2):
+    unique = list(dict.fromkeys(label for label in labels if label))
+    if not unique:
+        return ""
+    if len(unique) <= limit:
+        return ", ".join(unique)
+    return f"{', '.join(unique[:limit])} and {len(unique) - limit} more"
+
+
+def _proposed_rules_reach(db, actor, proposals, *, sample_limit=3):
+    """Concise reach summary across waiting rule proposals (tenant-scoped, batched, zero N+1)."""
+    from packages.domain.rule_explainer import WHO_FIELDS, WHERE_FIELDS, _rank_text, _tree_values
+    who_fields = WHO_FIELDS | {"eligible_service_ids"}
+    where_fields = WHERE_FIELDS
+    scope_aliases = {
+        "person_id": "person_ids", "category_id": "category_ids", "programme_id": "programme_ids",
+        "rotation_type_id": "rotation_type_ids", "cohort_id": "cohort_ids", "service_id": "service_ids",
+        "location_id": "location_ids", "assignment_type_id": "assignment_type_ids",
+    }
+    who_order = ("person_ids", "category_ids", "tags", "programme_ids", "rotation_type_ids",
+                 "cohort_ids", "capability_ids", "eligible_service_ids")
+    where_order = ("service_ids", "location_ids", "assignment_type_ids")
+
+    def extract_scope(scope, fields):
+        out = {}
+        for field in fields:
+            raw = scope.get(field)
+            if not raw:
+                continue
+            target = scope_aliases.get(field, field)
+            bucket = out.setdefault(target, [])
+            for item in (raw if isinstance(raw, (list, tuple, set)) else (raw,)):
+                if item and item not in bucket:
+                    bucket.append(item)
+        for field, found in _tree_values(scope.get("conditions"), fields, positive_only=True).items():
+            target = scope_aliases.get(field, field)
+            bucket = out.setdefault(target, [])
+            for item in found:
+                if item and item not in bucket:
+                    bucket.append(item)
+        return out
+
+    parsed = []
+    ids_by_field = {}
+    all_ids = set()
+
+    def collect(values):
+        for field, vals in values.items():
+            if not vals:
+                continue
+            bucket = ids_by_field.setdefault(field, set())
+            for value in vals:
+                sval = str(value)
+                bucket.add(sval)
+                all_ids.add(sval)
+
+    for row in proposals:
+        definition = row.definition if isinstance(row.definition, dict) else {}
+        rule = definition.get("rule") if isinstance(definition.get("rule"), dict) else {}
+        any_everyone = False
+        any_all_where = False
+        who_vals = {field: [] for field in who_order}
+        where_vals = {field: [] for field in where_order}
+        if rule.get("kind") == "catalogue":
+            lines = rule.get("lines") or []
+            if not lines:
+                any_everyone = True
+                any_all_where = True
+            for line in lines:
+                if not isinstance(line, dict):
+                    continue
+                line_who = _tree_values(line.get("who"), who_fields, positive_only=True)
+                line_where = _tree_values(line.get("where"), where_fields, positive_only=True)
+                if not any(line_who.values()):
+                    any_everyone = True
+                else:
+                    collect(line_who)
+                    for field in who_order:
+                        who_vals[field].extend(line_who.get(field, ()))
+                if not any(line_where.values()):
+                    any_all_where = True
+                else:
+                    collect(line_where)
+                    for field in where_order:
+                        where_vals[field].extend(line_where.get(field, ()))
+        else:
+            scope = definition.get("scope") if isinstance(definition.get("scope"), dict) else {}
+            scoped_who = extract_scope(scope, who_fields)
+            scoped_where = extract_scope(scope, where_fields)
+            if not any(scoped_who.values()):
+                any_everyone = True
+            else:
+                collect(scoped_who)
+                for field in who_order:
+                    who_vals[field].extend(scoped_who.get(field, ()))
+            if not any(scoped_where.values()):
+                any_all_where = True
+            else:
+                collect(scoped_where)
+                for field in where_order:
+                    where_vals[field].extend(scoped_where.get(field, ()))
+        parsed.append((any_everyone, any_all_where, who_vals, where_vals))
+
+    dept = actor.department_id
+    tags = {tid: f"#{name}" for tid, name in db.execute(
+        select(m.Tag.id, m.Tag.name).where(m.Tag.department_id == dept, m.Tag.id.in_(all_ids))
+    ).all()} if all_ids else {}
+
+    def lookup(model, field_keys, col=None, *, person_scoped=False):
+        wanted = set()
+        for fk in field_keys:
+            wanted.update(ids_by_field.get(fk, ()))
+        wanted -= tags.keys()
+        if not wanted:
+            return {}
+        where = (department_person(actor.organisation_id, dept, person=model),) if person_scoped else (model.department_id == dept,)
+        if model is m.Category:
+            return {rid: _rank_text({"name": name, "short_code": code}) for rid, name, code in db.execute(
+                select(model.id, model.name, model.short_code).where(*where, model.id.in_(wanted))
+            ).all()}
+        name_col = col or model.name
+        return {rid: name for rid, name in db.execute(
+            select(model.id, name_col).where(*where, model.id.in_(wanted))
+        ).all() if name}
+
+    labels_by_field = {
+        "person_ids": lookup(m.Person, ("person_ids",), m.Person.display_name, person_scoped=True),
+        "category_ids": lookup(m.Category, ("category_ids",)),
+        "programme_ids": lookup(m.Programme, ("programme_ids",)),
+        "rotation_type_ids": lookup(m.RotationType, ("rotation_type_ids",)),
+        "cohort_ids": lookup(m.Cohort, ("cohort_ids",)),
+        "capability_ids": lookup(m.Capability, ("capability_ids",)),
+        "service_ids": lookup(m.Service, ("service_ids", "eligible_service_ids")),
+        "location_ids": lookup(m.Location, ("location_ids",)),
+        "assignment_type_ids": lookup(m.AssignmentType, ("assignment_type_ids",)),
+    }
+
+    def resolve_list(vals_map, order):
+        out = []
+        for field in order:
+            table = labels_by_field.get("service_ids" if field == "eligible_service_ids" else field, {})
+            for value in vals_map[field]:
+                sval = str(value)
+                if sval in tags:
+                    label = tags[sval]
+                elif field == "tags":
+                    label = sval if sval.startswith("#") else f"#{sval}"
+                else:
+                    label = table.get(sval)
+                    if label and field == "eligible_service_ids":
+                        label = f"Can work at {label}"
+                if label and label not in out:
+                    out.append(label)
+        return out
+
+    per_rule = []
+    formatted = []
+    for any_everyone, any_all_where, who_vals, where_vals in parsed:
+        who_labels = resolve_list(who_vals, who_order)
+        where_labels = resolve_list(where_vals, where_order)
+        who_text = "Everyone" if (any_everyone or not who_labels) else _compact_labels(who_labels)
+        where_text = "" if (any_all_where or not where_labels) else _compact_labels(where_labels)
+        text = f"{who_text} · {where_text}" if where_text else who_text
+        per_rule.append((any_everyone, any_all_where, who_labels, where_labels, text))
+        formatted.append(text)
+
+    if any(everyone and all_where for everyone, all_where, _, _, _ in per_rule):
+        combined = "Everyone"
+    elif per_rule and all(everyone or not who for everyone, _, who, _, _ in per_rule):
+        all_wheres = [w for _, _, _, wheres, _ in per_rule for w in wheres]
+        combined = f"Everyone · {_compact_labels(all_wheres)}" if all_wheres else "Everyone"
+    else:
+        combined = _compact_labels(formatted) or "Everyone"
+    return combined, formatted[:sample_limit]
+
+
 def swap_sample(db, dept, where):
     """The swap expiring first among `where`: both names and the offered duty's time (nothing from its message)."""
     S, A, P = m.SwapRequest, m.Assignment, m.Person
@@ -498,4 +701,4 @@ def swap_sample(db, dept, where):
     proposer, recipient, start, end = rows[0]
     names = dict(db.execute(select(P.id, P.display_name).where(P.id.in_((proposer, recipient)))).all())
     return [{"proposer": names.get(proposer), "recipient": names.get(recipient), "proposer_id": proposer,
-             "start": aware(start).isoformat(), "end": aware(end).isoformat()}]
+             "recipient_id": recipient, "start": aware(start).isoformat(), "end": aware(end).isoformat()}]

@@ -2,14 +2,15 @@ import {groupSections,attributed,groupRow,groupFill,planningOf,type PlanningCont
 import {issueGlyph,issueList,dayLabels,type Issue} from './issue_marker.js';
 import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,formatDate,departmentTimeZone,type Child,needText,legend,type Legend,emptyLine,readFailed,alive} from './dom.js';
 import {get,keptRead,ApiError,sessionChanged,type KeptReadOptions} from './api.js';
-import {CHECK_AGAIN,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
-import {addDays,isClosed} from './planner_logic.js';
+import {CHECK_AGAIN,activeSummaryCheck,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
+import {isClosed} from './planner_logic.js';
 import {skeleton,swap,clock} from './loading.js';
 import {collectionToolbar,builtinViewItems,savedViewItems,optionMenu,readViews,conditionFilter,joinFilter,mentions,type SavedView,type FilterState} from './table_view.js';
 import {treeMatches,lineMatches} from './conditions.js';
 import type {Row} from './types.js';
 import type {Conditions,FindingFixPrefill,FixList as FixListWire,FixListCause,FixListDetail,FixListLean,FixListSummary,RotaReviewItem,RotaItemDecision} from './generated.js';
 import {FIX_ACTION_LABELS} from './generated.js';
+import {lastIncludedDate} from './date_picker.js';
 
 /** The Fix list (owner decision D9): ONE server object (packages/domain/rota_summary.py, GET /api/workspaces/{id}/fix-list,
  *  also attached as `fix_list` to rota summaries, lifecycle replies and Home items) drawn on its page, the footer, Home,
@@ -20,7 +21,9 @@ import {FIX_ACTION_LABELS} from './generated.js';
  *  lines, who and since) to the fields this client reads: one place, and a renamed server field fails the build here. */
 export type FixLevel=FixListCause['level'];
 export type FixActionKind=FixListCause['action']['kind'];
-export interface FixRuleLine{rule_id:string;line_id?:string|null;line:number|null;slot?:string|number|null;href?:string|null}
+export interface FixRuleLine{rule_id:string;line_id?:string|null;line:number|null;slot?:string|number|null;href?:string|null;
+  source_kind?:'policy'|'fact';policy_revision?:number|null;comparison?:string|null;catalogue_id?:string|null;
+  adjustable?:boolean|null;exception_allowed?:boolean|null;name?:string|null;person_id?:string|null}
 /** `prefills`: the exact canonical fix hints behind an add_sessions / open_eligibility action (clinic, duty, place,
  *  days, dates, person), each an alternative; dates already clipped to the draft. */
 export interface FixScope{person_ids?:string[];shift_ids?:string[];starts_on?:string|null;ends_on?:string|null;keep_existing?:boolean;classification?:string;rule_lines?:FixRuleLine[];prefills?:FindingFixPrefill[]}
@@ -66,7 +69,9 @@ const rowFacts=(l:FixListLean):FixList=>({...l,summary:l.summary as FixSummary,r
     // Every finding key, the per-session ones included once (session_findings), however the lean view sends them.
     finding_keys:[...new Set([...c.finding_keys||[],...Object.values(c.session_findings||{})])],
     // Its first rule and binding line (line_id, slot: tests/test_fix_list_row_facts.py), the rest with the detail.
-    rule_lines:c.rule_id?[{rule_id:c.rule_id,line:null,line_id:(c as {line_id?:string}).line_id,slot:(c as {slot?:string|number}).slot}]:[],
+    rule_lines:c.rule_id?[{rule_id:c.rule_id,line:c.line??null,line_id:c.line_id??null,slot:c.slot??null,
+      source_kind:c.source_kind??undefined,policy_revision:c.policy_revision??null,comparison:c.comparison??null,
+      catalogue_id:c.catalogue_id??null,adjustable:c.adjustable??null,exception_allowed:c.exception_allowed??null}]:[],
     action:leanAction(c,c.action),fixes:(c.fixes||[]).map(f=>leanAction(c,f))}) as unknown as FixCause)});
 /** One cause's detail (its evidence, rule lines, who), read once per [rota, revision, fingerprint, cause] through api.ts
  *  keptRead: a second Show evidence, or the row drawn again, reads nothing. */
@@ -208,8 +213,15 @@ function evidence(c:FixCause,h:FixHooks,own?:HTMLElement|null):HTMLElement|null{
   if(h.show&&h.shows?.(c))parts.push(el('p',{},button('Show on schedule',()=>h.show!(c,h.all||[c]),'link-button')));
   // With Assign as the row's fix, the cause's own action (a scoped run, the rule) is one of its other fixes here.
   const more=h.act?[...(own?[own]:[]),...h.fixes?.(c)||[]]:[];if(more.length)parts.push(el('div',{class:'actions fix-more-actions'},...more));
+  const blockedAdjust=(c.fixes||[]).find(f=>f.kind==='adjust_rota'&&f.available===false&&f.unavailable_reason);
+  if(blockedAdjust?.unavailable_reason)parts.push(el('p',{class:'muted'},blockedAdjust.unavailable_reason));
   const lines=c.rule_lines||[];
-  if(lines.length)parts.push(el('p',{},...lines.flatMap((l,i)=>{const label=`${h.ruleName?.(l.rule_id)||'Rule'}${l.line!=null?` · line ${l.line+1}`:''}`;
+  const slotText=(l:FixRuleLine)=>{const raw=String(l.slot||l.comparison||'').toLowerCase();
+    return raw==='min'||raw==='minimum'?'Minimum':raw==='max'||raw==='maximum'?'Maximum':raw==='target'?'Target':raw?raw.replaceAll('_',' '):'';};
+  if(lines.length)parts.push(el('p',{},...lines.flatMap((l,i)=>{const name=l.name||h.ruleName?.(l.rule_id)||'Rule';
+    const slot=slotText(l);
+    const meta=l.source_kind==='fact'?'Person fact':l.policy_revision!=null?`rev ${l.policy_revision}`:'';
+    const label=[name,l.line!=null?`line ${l.line+1}`:'',slot,meta].filter(Boolean).join(' · ');
     return [...(i?[' · ']:[]),h.openLine?button(label,()=>h.openLine!(l),'link-button'):el('span',{},label)];})));
   return parts.length?el('div',{class:'fix-detail'},...parts):null;
 }
@@ -306,7 +318,7 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
   if(s.check_stop){const {lead,cause,tryAgain}=s.check_stop;
     return el('div',{class:'fix-gate warn check-stopped'},icon('clock'),
       el('span',{class:'grow'},el('strong',{},lead),cause?' '+cause:''),
-      tryAgain?button(CHECK_AGAIN,tryAgain,'secondary small'):'');}
+      tryAgain?button(CHECK_AGAIN,tryAgain,'secondary small warn'):'');}
   const state=check??summaryGateCheck(s);
   const active=state.kind==='waiting'||state.kind==='running';
   const warning=state.kind==='unstarted'||state.kind==='stopped'||state.kind==='stale';
@@ -330,7 +342,7 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
         Promise.resolve(state.checkAgain!()).finally(()=>{
           if(alive(btn)&&!state.running){btn.disabled=false;btn.removeAttribute('aria-busy');}
         });
-      },'secondary small fix-check-again');
+      },'secondary small warn fix-check-again');
       if(state.running){btn.disabled=true;btn.setAttribute('aria-busy','true');}
       retryBtn=btn;
     }
@@ -371,11 +383,11 @@ export function fixPills(s:FixSummary,o:{load?:()=>Promise<FixList>;held?:()=>Fi
   const wrap=el('div',{class:'health-pills fix-pills',role:'group','aria-label':'Rota health'});
   if(s.submission_issue){wrap.append(el('span',{class:'health-pill neutral',role:'status'},s.submission_issue.message),
     o.hooks?.addSession?button('Add session',o.hooks.addSession,'secondary small'):'');return wrap;}
-  const score=s.must?null:s.score??null;
+  const score=s.must?null:s.score??null,checking=activeSummaryCheck(s);
   const pill=(tone:string,glyph:Parameters<typeof icon>[0]|null,num:string,label:string,full:string)=>{
     const b=el('button',{type:'button',class:'health-pill '+tone,'aria-haspopup':'dialog','aria-expanded':'false','aria-label':full,'data-ctip':full},
-      s.checking&&tone!=='neutral'?el('span',{class:'spinner','aria-hidden':'true'}):glyph?icon(glyph):'',el('span',{class:'num'},num),el('span',{class:'label'},label));
-    if(s.checking)b.setAttribute('aria-busy','true');
+      checking&&tone!=='neutral'?el('span',{class:'spinner','aria-hidden':'true'}):glyph?icon(glyph):'',el('span',{class:'num'},num),el('span',{class:'label'},label));
+    if(checking)b.setAttribute('aria-busy','true');
     // maintenance: the footer's one delegated handler (dom.ts footerAct), and a popover keyed to the pill, so a redraw of the
     // footer neither drops the press nor closes what it opened: the new pill takes the open popover over.
     const key='fix-pill:'+tone;
@@ -494,7 +506,9 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
     const shown=list.causes.filter(c=>inView(c)).sort((a,b)=>rankOf(a,view.sort)-rankOf(b,view.sort));h.all=shown;key.clear();
     const must=shown.filter(c=>c.level==='must'),could=shown.filter(c=>c.level==='could'),filtered=narrows(view);
     const summary=h.checkSummary?.(list.summary)??list.summary;
-    const parts:HTMLElement[]=[fixGate(summary,undefined,filtered?{count:must.length,view:active()?.name||'this view'}:undefined,h.step,gateCheckOf(h,summary))];
+    const gateState=gateCheckOf(h,summary)??summaryGateCheck(summary);
+    const gateBusy=gateState.kind==='waiting'||gateState.kind==='running';
+    const parts:HTMLElement[]=[fixGate(summary,undefined,filtered?{count:must.length,view:active()?.name||'this view'}:undefined,h.step,gateState)];
     if(list.summary.submission_issue&&h.addSession)parts.push(button('Add session',h.addSession,'primary small'));
     if(view.group==='rule'){
       const by=new Map<string,FixCause[]>();for(const c of shown){const k=h.ruleName?.(c.rule_lines[0]?.rule_id||'')||'Other';by.set(k,[...(by.get(k)||[]),c]);}
@@ -507,7 +521,7 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
       const row=(name:string,n:number,open?:()=>void)=>el('li',{class:'fix-outside'},el('strong',{},name),el('span',{class:'grow'}),badge(String(n),n?'err':'neutral','fix-count'),el('span',{class:'muted'},'must fix'),open?button('Open view',open,'link-button'):'');
       const rows=[...others.map(v=>row(v.name,rest.filter(c=>inView(c,stateOf(v.definition))).length,()=>{take(v);})),...(elsewhere.length?[row('Everyone else',elsewhere.length)]:[])];
       if(rows.length)parts.push(el('section',{class:'panel fix-panel','aria-label':'Outside this view'},el('div',{class:'fix-level'},el('h2',{},'Outside this view'),badge(String(rest.length),'neutral')),el('ul',{class:'fix-list'},...rows)));}
-    if(summary.checking)body.setAttribute('aria-busy','true');else body.removeAttribute('aria-busy');
+    if(gateBusy)body.setAttribute('aria-busy','true');else body.removeAttribute('aria-busy');
     body.replaceChildren(...parts);search();bar.sync();};
   // Search reads what each row says (its sentence, line and evidence, names included): nothing is counted again.
   let searching:Promise<void>|null=null;
@@ -560,7 +574,7 @@ export function reviewedWithRota(items:ReviewItem[],causes:FixCause[],h:FixHooks
     const q=why?el('blockquote',{class:'fix-quote'},`“${why}”`):el('p',{class:'fix-quote muted'},'No justification recorded');
     return by&&why?el('figure',{class:'fix-quoted'},q,el('figcaption',{},[by,at?formatDate(at,departmentTimeZone()):''].filter(Boolean).join(' · '))):q;};
   // Adjustment dates are stored with an exclusive end (maintenance); said as the last day included.
-  const zone=departmentTimeZone(),dates=(x:Row)=>{if(!x.starts_on)return '';const last=x.ends_on?addDays(String(x.ends_on).slice(0,10),-1):x.starts_on;
+  const zone=departmentTimeZone(),dates=(x:Row)=>{if(!x.starts_on)return '';const last=x.ends_on?lastIncludedDate(String(x.ends_on)):x.starts_on;
     return last>x.starts_on?`${formatDate(x.starts_on,zone)} – ${formatDate(last,zone)}`:formatDate(x.starts_on,zone);};
   const NUMBER_WORDS:Record<string,string>={max:'At most',min:'At least',target:'Target'};
   const decide=(i:ReviewItem,what:string,li:HTMLElement,section:number)=>{if(!o.decide)return '';

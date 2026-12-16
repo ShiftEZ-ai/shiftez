@@ -8,6 +8,7 @@ from playwright.sync_api import expect
 from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
 from .test_browser_rule_catalogue import catalogue_rule, flag, line, shot
 from .test_browser_rules_column_menus import column
+from .test_browser_rules_database import UNCLIPPED
 from .test_browser_toolbar_layout import GEOMETRY
 
 pytestmark = pytest.mark.browser
@@ -52,13 +53,13 @@ def assert_collection_spacing(page):
 
 
 def assert_line_facts_are_separate(page):
-    # A phone reads each issue as one block (issue 1639): there a line's facts may also sit one below the other.
-    stacked = page.viewport_size['width'] < 720
-    result = page.locator('.rt-iline').evaluate_all(r'''(lines, stacked) => {
+    # Narrow and mid-width panes switch rows to stacked grid layout by container width, not viewport width (issue 1924).
+    result = page.locator('.rt-iline').evaluate_all(r'''lines => {
       const failures=[];
       let facts=0;
       for (const [index,line] of lines.entries()) {
-        const owner=line.closest('td'),cell=owner.getBoundingClientRect();
+        const owner=line.closest('td'),row=line.closest('tr.rt-issue'),cell=owner.getBoundingClientRect();
+        const stacked=!!row&&getComputedStyle(row).display==='grid';
         const slots=[...line.children].map(n=>n.getBoundingClientRect());
         if(slots.some((r,i)=>i&&r.left<slots[i-1].right-1&&!(stacked&&r.top>=slots[i-1].bottom-1)))
           failures.push({line:index,reason:'line facts no longer scan in separate columns'});
@@ -90,7 +91,7 @@ def assert_line_facts_are_separate(page):
         }
       }
       return {lines:lines.length,facts,failures,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth};
-    }''', stacked)
+    }''')
     assert result['lines'] > 0 and result['facts'] >= 4, result
     assert not result['failures'], result
     assert result['scrollWidth'] <= result['viewport'], result
@@ -210,5 +211,64 @@ def test_issue_column_and_view_wrap_controls_are_shared_persistent_and_separate_
         view(page, 'All rules')
         expect(page.locator('.rt-scroll thead')).to_have_count(0)
         assert h.get('auditor', '/api/rules/catalogue') == before
+    finally:
+        context.close()
+
+
+def test_needs_attention_fits_actions_without_sideways_scroll_at_1024_and_docked_1440(browser, live_server, h):
+    """Mid-width panes (1024 laptop and 1440 with a docked panel) keep every action unclipped with zero sideways scroll,
+    single-line ellipsised pills by default, and explicit ARIA table roles on stacked rows (issue 1924)."""
+    issue_fixture(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1024, 'height': 900})
+    try:
+        navigate(page, 'rules')
+        view(page, 'Needs attention')
+        expect(page.locator('tr.rt-issue').first).to_be_visible()
+
+        def assert_mid_width_fit():
+            scroll = page.locator('#main .rt-scroll')
+            assert scroll.evaluate('e => e.scrollWidth <= e.clientWidth + 1'), scroll.evaluate('e => [e.scrollWidth, e.clientWidth]')
+            assert_line_facts_are_separate(page)
+            actions = page.locator('tr.rt-issue .rt-recommended-action, tr.rt-issue .rt-fixes button')
+            for found in [actions.evaluate_all(UNCLIPPED), page.locator('tr.rt-issue .rt-what-text').evaluate_all(UNCLIPPED)]:
+                assert len(found) >= 1, found
+                assert not [x for x in found if x['clipped'] or x['outside'] or x['covered']], found
+            # Explicit ARIA table roles keep stacked block/grid rows accessible in VoiceOver/WebKit.
+            roles = page.locator('.rt-issues').evaluate('''t => ({
+                table: t.getAttribute('role'),
+                rowgroups: [...t.querySelectorAll(':scope > thead, :scope > tbody')].map(n => n.getAttribute('role')),
+                rows: [...t.querySelectorAll('tr')].map(n => n.getAttribute('role')),
+                headers: [...t.querySelectorAll('th[data-col]')].map(n => n.getAttribute('role')),
+                cells: [...t.querySelectorAll('tbody td')].map(n => n.getAttribute('role')),
+            })''')
+            assert roles['table'] == 'table', roles
+            assert roles['rowgroups'] == ['rowgroup', 'rowgroup'], roles
+            assert roles['rows'] and set(roles['rows']) == {'row'}, roles
+            assert roles['headers'] and set(roles['headers']) == {'columnheader'}, roles
+            assert roles['cells'] and set(roles['cells']) == {'cell'}, roles
+            # Unwrapped issue-line pills stay single-line with ellipsis inside the pill cap.
+            pills = page.locator('.rt-iline .pill-list > .pill-item > .rp').evaluate_all(
+                'ns => ns.map(n => { const s = getComputedStyle(n); return {ws: s.whiteSpace, to: s.textOverflow, h: n.getBoundingClientRect().height}; })'
+            )
+            assert pills and all(p['ws'] == 'nowrap' and p['to'] == 'ellipsis' and p['h'] <= 26 for p in pills), pills
+
+        assert_mid_width_fit()
+        shot(page, 'attention-layout-1024-light')
+
+        # Docked panel at 1440 narrows the Rules pane into the mid-width range: container-based stacking keeps all actions visible.
+        page.set_viewport_size({'width': 1440, 'height': 900})
+        page.get_by_role('button', name=re.compile('^More rule actions')).click()
+        page.get_by_role('menu', name='More rule actions', exact=True).get_by_role('menuitem', name=re.compile('^Exceptions')).click()
+        dock = page.locator('.dock-panel')
+        expect(dock).to_be_visible()
+        # Narrow the docked panel to its minimum (360 px) so the main pane lands in the 721-1080 px mid-width band.
+        grip = dock.get_by_role('separator', name='Resize panel', exact=True)
+        expect(grip).to_be_visible()
+        grip.focus()
+        page.keyboard.press('Home')
+        pane_width = page.locator('#main .rt-scroll').evaluate('e => e.clientWidth')
+        assert 720 < pane_width <= 1080, pane_width
+        assert_mid_width_fit()
+        shot(page, 'attention-layout-1440-docked-light')
     finally:
         context.close()

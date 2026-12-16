@@ -49,7 +49,14 @@ def test_entering_for_someone_else_allows_decision_queue_badge_and_home(database
     assert decided["status"] == "approved"
     assert decided["created_by"] == decided["decided_by"] == reviewer
     detail = read(h, "request_reviewer", id=row["id"])
-    assert detail["history"][0]["actor"] == detail["history"][-1]["actor"] == "Fictional request_reviewer"
+    with transaction(h.app.state.engine) as db:
+        expected_actor = (
+            db.get(m.Person, h.seed["people"][0]).display_name if linked else "Fictional request_reviewer"
+        )
+    assert detail["history"][0]["actor"] == detail["history"][-1]["actor"] == expected_actor
+    assert detail["history"][0]["actor_person_id"] == detail["history"][-1]["actor_person_id"] == (
+        h.seed["people"][0] if linked else None
+    )
     event = next(e for e in h.get("auditor", "/api/audit")["events"] if e["action"] == "request.decide")
     assert event["actor_id"] == reviewer and "self_approved" not in event["detail"]
     assert event["detail"]["entered_on_behalf_by"] == [reviewer]

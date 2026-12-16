@@ -26,7 +26,12 @@ def main(setup):
     if result.stdout.strip() != os.environ["GITHUB_SHA"]:
         raise ValueError("Unexpected protected proof checkout before checks")
     workflow = yaml.load(Path(".github/workflows/ci.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
-    scripts = {step.get("name"): step["run"] for step in workflow["jobs"]["static"]["steps"] if "run" in step}
+    scripts = {
+        step.get("name"): step["run"]
+        for job in ("fast-static", "static")
+        for step in workflow["jobs"][job]["steps"]
+        if "run" in step
+    }
     typecheck = scripts["Typecheck"]
 
     check("Lint", scripts["Lint"], env)

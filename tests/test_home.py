@@ -55,7 +55,7 @@ def test_roles_see_only_their_work(h):
     # A row says which: the person and times of the first requests, the rule's name and who proposed it, nothing private.
     sample = approver['requests']['sample']
     assert [(r['person'], r['kind'], r['start'][:10]) for r in sample] == [('Staff 01(test)', 'leave', '2026-10-06')]
-    assert set(sample[0]) == {'person', 'kind', 'start', 'end'}
+    assert set(sample[0]) == {'person', 'person_id', 'kind', 'start', 'end'}
     assert approver['rules']['sample'] == [{'name': 'Home proposed rule', 'by': 'Coordinator · Demo'}]
     assert keys(h.get('coordinator', '/api/home')) & {'unchecked', 'blocking'}
     item = next(i for i in h.get('coordinator', '/api/home')['attention'] if i.get('rota_id'))
@@ -232,9 +232,18 @@ def _check_distant_rota_review(h):
 def test_people_attention_counts_only_active_people_with_the_relevant_gap(h):
     missing_eligibility = h.configure('people', {'display_name': 'Active eligibility gap'})['record']
     missing_rank = h.configure('people', {'display_name': 'Active rank gap'})['record']
-    h.configure('people', {'display_name': 'Inactive both gaps', 'active': False})
+    inactive = h.configure('people', {'display_name': 'Inactive both gaps', 'active': False})['record']
+    h.configure('people', {'display_name': 'No department membership'})
     h.command('coordinator', 'membership.create', {'person_id': missing_eligibility['id'],
         'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
+    with transaction(h.app.state.engine, write=True) as db:
+        former_rank = m.Category(department_id=h.seed['department_id'], name='Ended rank',
+                                 starts_on=date(2020, 1, 1), ends_on=date(2026, 10, 3))
+        db.add(former_rank)
+        db.flush()
+        db.add_all([m.Membership(department_id=h.seed['department_id'], person_id=pid,
+                    category_id=former_rank.id, starts_on=date(2020, 1, 1))
+                    for pid in (missing_rank['id'], inactive['id'])])
     h.command('credentialer', 'eligibility.create', {'person_id': missing_rank['id'],
         'service_id': h.seed['services'][0], 'starts_on': '2020-01-01'})
     for role, expected in [('admin', {'no_eligibility', 'no_rank'}),
@@ -273,7 +282,7 @@ def test_swap_rows_name_both_people_and_the_offered_duty(h):
     item = next(i for i in h.get('colleague', '/api/home')['attention'] if i['key'] == 'my_swaps')
     assert item['count'] == 1
     assert item['sample'] == [{'proposer': 'Staff 01(test)', 'recipient': 'Staff 02(test)', 'proposer_id': h.seed['people'][0],
-                               'start': item['sample'][0]['start'], 'end': item['sample'][0]['end']}]
+                               'recipient_id': other, 'start': item['sample'][0]['start'], 'end': item['sample'][0]['end']}]
     assert datetime.fromisoformat(item['sample'][0]['start']) == start  # the offered duty, never the message
     assert 'my_swaps' not in keys(h.get('staff', '/api/home'))  # the proposer waits; nothing needs them yet
 
@@ -348,7 +357,7 @@ def test_empty_department(h):
         reply = h.get('empty-' + role, '/api/home')
         assert reply['my_requests'] == []
         assert reply['recent_changes'] == []
-        assert keys(reply) <= {'no_rank', 'no_eligibility'}, (role, reply)
+        assert not keys(reply), (role, reply)
     assert h.get('empty-coordinator', '/api/home')['rotas'] == 0
     assert h.get('empty-credentialer', '/api/home')['rotas'] is None
 
@@ -444,6 +453,108 @@ def test_recent_changes_filters_auth_before_limiting_and_keeps_department_scope(
     assert auth_ids <= {row['id'] for row in history['events']}
 
 
+def test_recent_changes_excludes_reads_and_acknowledgements_before_limiting(h):
+    now, actor = clock_now(), h.seed['identities']['staff']
+    read_actions = (
+        'department_content.seen', 'notification.ack', 'notification.ack_all', 'notification.unack',
+        'notification.acknowledge', 'person.organisation_read', 'feedback.screenshot.read', 'schedule.export',
+        'import.preview', 'import.reference_preview', 'staff_import.preview',
+        'workspace.baseline.refresh.preview', 'workspace.merge.preview',
+        'ai_provider.test', 'integration.github.test', 'push.test', 'session.logout',
+    )
+    change_actions = ('shift.update', 'workspace.publish', 'policy.activate', 'auth.config.update', 'rule.acknowledge')
+    read_ids = [str(uuid.uuid4()) for _ in range(51)]
+    with transaction(h.app.state.engine, write=True) as db:
+        other = m.Department(organisation_id=h.seed['organisation_id'], name='Other department')
+        db.add(other)
+        db.flush()
+        db.execute(insert(m.AuditEvent), [{'department_id': h.seed['department_id'], 'actor_id': actor,
+            'action': change_actions[n % len(change_actions)], 'created_at': now - timedelta(minutes=120 + n),
+            'reason': 'Synthetic change', 'detail': {}, 'correlation_id': f'real-change-{n}'} for n in range(45)])
+        db.execute(insert(m.AuditEvent), [{'id': event_id, 'department_id': h.seed['department_id'], 'actor_id': actor,
+            'action': read_actions[n % len(read_actions)], 'created_at': now - timedelta(minutes=n),
+            'reason': 'Synthetic read or receipt', 'detail': {}, 'correlation_id': f'read-{n}'}
+            for n, event_id in enumerate(read_ids)])
+        db.add(m.AuditEvent(department_id=other.id, actor_id=actor, action='workspace.publish',
+            created_at=now + timedelta(minutes=1), reason='Other department change', detail={}, correlation_id='foreign'))
+    for role in ('operator', 'auditor'):
+        recent = h.get(role, '/api/home')['recent_changes']
+        assert [row['correlation_id'] for row in recent] == [f'real-change-{n}' for n in range(40)]
+        assert {row['department_id'] for row in recent} == {h.seed['department_id']}
+        assert not ({row['action'] for row in recent} & set(read_actions))
+    # Full audit history still retains every read and read-acknowledgement event.
+    audit_ids = {row['id'] for row in h.get('auditor', '/api/audit?limit=100')['events']}
+    assert set(read_ids) <= audit_ids
+
+
+def test_recent_changes_excludes_live_notice_receipts_and_stays_empty_without_mutations(h):
+    notice = h.command('coordinator', 'catalogue.create', {
+        'catalogue': 'department_content', 'reason': 'Publish synthetic briefing',
+        'value': {'kind': 'announcement', 'name': 'Synthetic safety briefing',
+                  'description': 'Please confirm reading', 'importance': 'must_acknowledge',
+                  'starts_on': '2020-01-01', 'audience': {'roles': ['staff']}, 'notify': False},
+    })['record']
+    receipt = h.command('staff', 'department_content.seen', {'ids': [notice['id']]})['receipts'][notice['id']]
+    h.command('staff', 'notification.acknowledge', {'reason': 'Acknowledged by recipient'},
+              receipt['id'], receipt['revision'])
+    recent_actions = [row['action'] for row in h.get('auditor', '/api/home')['recent_changes']]
+    assert 'catalogue.create' in recent_actions
+    assert 'department_content.seen' not in recent_actions
+    assert 'notification.acknowledge' not in recent_actions
+    audit_actions = {row['action'] for row in h.get('auditor', '/api/audit?limit=100')['events']}
+    assert {'catalogue.create', 'department_content.seen', 'notification.acknowledge'} <= audit_actions
+
+    # When a department has only read, read-acknowledgement, and sign-in audit rows, recent_changes is empty.
+    with transaction(h.app.state.engine, write=True) as db:
+        dept = m.Department(organisation_id=h.seed['organisation_id'], name='Reads only department')
+        db.add(dept)
+        db.flush()
+        dept_id = dept.id
+    auditor_id = identity(h, 'reads-only-auditor', ['auditor'], department=dept_id)
+    now = clock_now()
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(insert(m.AuditEvent), [
+            {'department_id': dept_id, 'actor_id': auditor_id, 'action': action,
+             'created_at': now - timedelta(minutes=index), 'reason': 'Synthetic read activity',
+             'detail': {}, 'correlation_id': f'reads-only-{index}'}
+            for index, action in enumerate((
+                'department_content.seen', 'notification.ack', 'notification.acknowledge',
+                'person.organisation_read', 'schedule.export', 'auth.sign_in', 'session.logout',
+            ))
+        ])
+    assert h.get('reads-only-auditor', '/api/home')['recent_changes'] == []
+    reads_only_audit = {row['correlation_id'] for row in h.get('reads-only-auditor', '/api/audit?limit=50')['events']}
+    assert {f'reads-only-{index}' for index in range(7)} <= reads_only_audit
+
+
+def test_recent_changes_rebuilds_legacy_v16_projection_without_read_receipts(h, monkeypatch):
+    from apps.api.services import home
+
+    h.workspace('Synthetic Home anchor')
+    notice = h.command('coordinator', 'catalogue.create', {
+        'catalogue': 'department_content', 'reason': 'Publish synthetic notice',
+        'value': {'kind': 'announcement', 'name': 'Synthetic notice', 'description': 'Read receipt check',
+                  'importance': 'normal', 'starts_on': '2020-01-01', 'audience': {'roles': ['staff']}, 'notify': False},
+    })['record']
+    h.command('staff', 'department_content.seen', {'ids': [notice['id']]})
+    build = home._home_uncached
+
+    def legacy_v16(*args, **kwargs):
+        value = build(*args, **kwargs)
+        value['recent_changes'] = [{'id': 'legacy-read', 'action': 'department_content.seen', 'count': 1,
+            'created_at': clock_now().isoformat(), 'actor_display_name': 'Staff'}] + value['recent_changes']
+        return value
+
+    with monkeypatch.context() as old:
+        old.setattr(home, '_HOME_PROJECTION_VERSION', 16)
+        old.setattr(home, '_home_uncached', legacy_v16)
+        assert any(row['action'] == 'department_content.seen' for row in h.get('auditor', '/api/home')['recent_changes'])
+
+    rebuilt = h.get('auditor', '/api/home')['recent_changes']
+    assert all(row['action'] != 'department_content.seen' for row in rebuilt)
+    assert any(row['action'] == 'catalogue.create' for row in rebuilt)
+
+
 def test_ready_to_submit_requires_a_non_cancelled_session(h):
     empty = h.workspace('Checked empty draft')
     assert empty['validation']
@@ -469,8 +580,12 @@ def big_department(h, people=160, months=12, per_day=18, today_sessions=0):
     with transaction(h.app.state.engine, write=True) as db:
         add_department_people(h, db, (m.Person(id=p, organisation_id=s['organisation_id'],
                               display_name=f'Person {k:03}') for k, p in enumerate(ids)))
+        former_rank = m.Category(department_id=s['department_id'], name='Ended rank', active=False,
+                                 starts_on=date(2020, 1, 1))
+        db.add(former_rank)
+        db.flush()
         db.execute(insert(m.Membership), [{'person_id': p, 'department_id': s['department_id'], 'starts_on': date(2020, 1, 1),
-                                           'category_id': s['category']} for p in ids[:-5]])
+                    'category_id': s['category'] if n < people - 5 else former_rank.id} for n, p in enumerate(ids)])
         db.execute(insert(m.Eligibility), [{'person_id': p, 'department_id': s['department_id'], 'starts_on': date(2020, 1, 1),
                                             'service_id': s['services'][0]} for p in ids[:-7]])
         start = first
@@ -580,7 +695,7 @@ def assert_department_home(result):
     assert not any(i['key'] == 'open_places' for i in coordinator['attention'])
     assert attention['no_rank']['count'] == 5
     assert counts(h.get('approver', '/api/home'))['requests'] == 60
-    assert counts(h.get('credentialer', '/api/home'))['no_eligibility'] == 2
+    assert counts(h.get('credentialer', '/api/home'))['no_eligibility'] == 7
     assert counts(h.get('admin', '/api/home'))['no_eligibility'] == 7
     assert len(h.get('auditor', '/api/home')['recent_changes']) <= 40
 

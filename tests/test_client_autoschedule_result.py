@@ -55,6 +55,30 @@ def test_solver_receipt_distinguishes_unfinished_score_from_no_candidate(client_
     assert text[1].endswith(' · no score: nothing placed')
 
 
+def test_recent_runs_distinguishes_a_manual_stop_from_a_timeout(client_modules):
+    from packages.contracts.schemas import GENERATION_STOP_REASONS
+
+    empty = {'solver_status': 'UNKNOWN', 'change_count': 0}
+    cases = [
+        {**empty, 'status': 'needs_more_time', 'search_stop': {'reason': 'operator_stop'}, 'stop_reason': 'time_limit'},
+        {**empty, 'status': 'unknown_time_limit', 'stop_reason': 'operator_stop'},
+        {**empty, 'status': 'needs_more_time', 'search_stop': {'reason': 'time_limit'}, 'stop_reason': 'operator_stop'},
+        {**empty, 'status': 'unknown_time_limit'},
+    ]
+    rows = run(client_modules, """
+        console.log(JSON.stringify(a.map(result => [m.solverReceipt({result}).textContent, m.nothingWhy(result)])));
+    """, cases)
+    for header, why in rows:
+        assert 'Solver status: UNKNOWN' in header
+    for header, why in rows[:2]:
+        assert GENERATION_STOP_REASONS['operator_stop'] in header and GENERATION_STOP_REASONS['operator_stop'] in why
+        assert 'usable rota' in why and 'Continue' in why
+        assert 'ran out' not in why and 'Run again' not in why
+    for _, why in rows[2:]:
+        assert 'search time ran out' in why and 'more search time' in why
+        assert 'Stop and keep best' not in why
+
+
 def test_solver_receipt_says_only_what_the_run_row_knows(client_modules):
     """A run that placed something but whose row carries no score or stop reason drops those clauses (#2270): never
     "no score: nothing placed" for a run that changed the rota, never "Stop reason: unknown"."""
@@ -291,11 +315,11 @@ def test_changes_by_cause_name_the_cause_each_change_clears(client_modules):
     facts = {**FACTS, 'beforeCauses': before, 'changesByCause': [{'cause_id': None, 'changes': 1}, {'cause_id': 'c1', 'changes': 2}]}
     # FAKE_DOM matches selectors by class only (a tag selector matches every node), so rows are read by class.
     out = run(client_modules, "const n=m.changesByCause(a.facts,3),q=s=>n.querySelectorAll(s).map(x=>x.textContent);"
-              "console.log(JSON.stringify({rows:q('.home-need-text'),counts:q('.home-count')}));", {'facts': facts})
-    assert out == {'rows': ['1 session needs cover.2 changes · Sun 4 Oct · 1 check', 'Other changes1 change'], 'counts': ['2', '1']}
+              "console.log(JSON.stringify({heading:n.children[0]?.textContent,rows:q('.home-need-text'),counts:q('.home-count')}));", {'facts': facts})
+    assert out == {'heading': 'Changes', 'rows': ['1 session needs cover.Sun 4 Oct · 1 check', 'Other changes'], 'counts': ['2', '1']}
     gone = run(client_modules, "console.log(JSON.stringify(m.changesByCause(a.facts,1).querySelectorAll('.home-need-text').map(x=>x.textContent)));",
                {'facts': {**FACTS, 'beforeCauses': [], 'changesByCause': [{'cause_id': 'gone', 'changes': 1}]}})
-    assert gone == ['Other changes1 change']  # a cause the before list no longer names is never a blank row
+    assert gone == ['Other changes']  # a cause the before list no longer names is never a blank row
     empty = run(client_modules, "console.log(JSON.stringify(m.changesByCause(a.facts,0)));", {'facts': {**FACTS, 'beforeCauses': [], 'changesByCause': []}})
     assert empty == ''
     # A legacy stored breakdown whose rows sum to more/less than the deduplicated total is omitted so the caller falls
@@ -812,3 +836,79 @@ def test_pre_apply_drift_action_and_reconciliation_page_readers(client_modules):
     assert out['pre']['total'] == 30 and out['pre']['has_more'] is False and len(out['pre']['rows']) == 1
     assert out['factsPage']['receipt_id'] == 'rec-1' and out['factsPage']['has_more'] is True and len(out['factsPage']['rows']) == 1
     assert out['conflictsPage']['receipt_id'] == 'rec-1' and out['conflictsPage']['total'] == 28 and len(out['conflictsPage']['rows']) == 1
+
+
+def test_place_shortages_filters_conflict_and_quota_diagnostics_preserving_indices(client_modules):
+    """Infeasible conflict explanations and person-level quota shortfalls do not name a session place; only place
+    shortages (with a start timestamp and not a strict_status conflict) enter Places nobody can fill, keeping their
+    original diagnostic index in _key so Who and why reads the exact server diagnostic_index."""
+    conflict = {'code': 'CONFLICTING_REQUIREMENTS', 'strict_status': 'INFEASIBLE', 'proven': True, 'causes': []}
+    place_a = {'code': 'INSUFFICIENT_WHOLE_DUTY_CANDIDATES', 'shift_id': 's1',
+               'start': '2026-10-05T08:00:00Z', 'end': '2026-10-05T12:00:00Z',
+               'requirement_name': 'Clinic AM', 'required': 2, 'available_upper_bound': 1, 'candidate_count': 4}
+    quota = {'code': 'QUOTA_STRUCTURAL_SHORTFALL', 'rule_id': 'r1', 'person_id': 'p1',
+             'required': 4, 'available_upper_bound': 2}
+    place_b = {'code': 'INSUFFICIENT_CAPABILITY_CANDIDATES', 'shift_id': 's2',
+               'start': '2026-10-06T08:00:00Z', 'end': '2026-10-06T12:00:00Z',
+               'requirement_name': 'Clinic PM', 'required': 1, 'available_upper_bound': 0, 'candidate_count': 3}
+    out = run(client_modules, """
+        console.log(JSON.stringify({
+            conflictOnly: m.placeShortages(a.conflictOnly),
+            mixed: m.placeShortages(a.mixed).map(d => ({shift_id: d.shift_id, _key: d._key})),
+            empty: m.placeShortages(null),
+        }));
+    """, {'conflictOnly': [conflict], 'mixed': [conflict, place_a, quota, place_b]})
+    assert out == {
+        'conflictOnly': [],
+        'mixed': [{'shift_id': 's1', '_key': '1'}, {'shift_id': 's2', '_key': '3'}],
+        'empty': [],
+    }
+    from pathlib import Path
+    app_src = (Path(__file__).resolve().parents[1] / 'apps/web/src/app.ts').read_text(encoding='utf-8')
+    assert 'const shortages:Row[]=placeShortages(r.diagnostics);' in app_src
+    assert 'placeShortages(result.diagnostics).find(d=>d.shift_id)?.shift_id' in app_src
+
+
+def test_clash_card_omits_empty_pair_and_infeasible_spacing_has_one_clean_gap(client_modules):
+    """A proven conflict whose cause lists no policy requirements omits the empty .clash container; CSS leaves no
+    extra top margin on .clash or stale side-panel paragraph margin below .shortfall/.auto-excluded."""
+    hooks = ("{ruleName:id=>id,person:id=>id,openRule(){},eligibility(){},clinic:id=>id,"
+             "workspace:{id:'w1',revision:1},done:async()=>{}}")
+    no_policy = {
+        'strict_status': 'INFEASIBLE', 'proven': True,
+        'causes': [{'requirements': [{'kind': 'duty', 'shift_id': 's1'}],
+                    'evidence': {'complete': True, 'required_places': 2, 'maximum_possible': 1, 'message': 'Only 1 person free.'},
+                    'decisions': []}],
+    }
+    two_policies = {
+        'strict_status': 'INFEASIBLE', 'proven': True,
+        'causes': [{'requirements': [
+            {'kind': 'policy', 'rule_id': 'r1', 'name': 'Max duties', 'safety': False},
+            {'kind': 'policy', 'rule_id': 'r2', 'name': 'Min rest', 'safety': True},
+        ], 'evidence': {'complete': True, 'message': 'Cannot satisfy both.'}, 'decisions': []}],
+    }
+    out = run(client_modules, f"""
+        const h = {hooks};
+        const aNode = m.clashCard(a.noPolicy, h);
+        const bNode = m.clashCard(a.twoPolicies, h);
+        console.log(JSON.stringify({{
+            noPolicyClashCount: aNode.querySelectorAll('.clash').length,
+            noPolicyFirstClass: aNode.firstElementChild?.className || '',
+            twoPoliciesClashCount: bNode.querySelectorAll('.clash').length,
+            twoPoliciesRulesCount: bNode.querySelectorAll('.clash-rule').length,
+        }}));
+    """, {'noPolicy': no_policy, 'twoPolicies': two_policies})
+    assert out == {
+        'noPolicyClashCount': 0,
+        'noPolicyFirstClass': 'clash-math',
+        'twoPoliciesClashCount': 1,
+        'twoPoliciesRulesCount': 2,
+    }
+    from pathlib import Path
+    css = (Path(__file__).resolve().parents[1] / 'apps/web/public/assets/app.css').read_text(encoding='utf-8')
+    assert '.clash{display:grid;grid-template-columns:1fr auto 1fr;gap:var(--space-2-5);align-items:stretch;margin:0 0 var(--space-3)}' in css
+    assert '--space-2-5:10px' in css and '--space-3:12px' in css
+    assert '.auto-clash>:first-child{margin-top:0}' in css
+    assert '.auto-clash>:last-child{margin-bottom:0}' in css
+    assert '.automatic-scheduling .scheduling-result p{' not in css
+    assert '.shortfall{margin-bottom:' not in css

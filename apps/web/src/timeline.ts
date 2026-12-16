@@ -1,10 +1,11 @@
-import {el,icon,groupToggle,check,select,hoverCard,popover,WEEKEND_DAYS,weekOrder,departmentToday,PALETTE,plural,type Child,type IconName,type Legend} from './dom.js';
+import {el,icon,groupToggle,check,select,hoverCard,popover,phoneQuery,WEEKEND_DAYS,weekOrder,departmentToday,PALETTE,plural,type Child,type IconName,type Legend} from './dom.js';
 import {spokenName} from './person_label.js';
 import {observeSize} from './loading.js';
 import {segment} from './view_settings.js';
 import {markOpen} from './side_panel.js';
 import {issueMarker} from './issue_marker.js';
 import {enableDrag,focusOwed,type DragSpec} from './timeline_drag.js';
+import {lastIncludedDate} from './date_picker.js';
 
 /**
  * The Timeline layout of the shared collection system (Table · Cards · Timeline; approved mockup 21 Oct 2026): one row
@@ -74,7 +75,7 @@ const weekday=(day:string)=>(new Date(day+'T00:00:00Z').getUTCDay()+6)%7;
 const fmt=(day:string,o:Intl.DateTimeFormatOptions)=>new Intl.DateTimeFormat('en-GB',{...o,timeZone:'UTC'}).format(new Date(day+'T12:00:00Z')).replace('Sept','Sep');  // three-letter months everywhere
 export const shortDay=(day:string)=>fmt(day,{day:'numeric',month:'short'});
 /** "1 Oct – 30 Nov 2026" (the year once when both share it), from a start and the day after the last. */
-export const spanWords=(a:string,b:string)=>{const last=plusDays(b,-1);return `${shortDay(a)}${a.slice(0,4)===last.slice(0,4)?'':' '+a.slice(0,4)} – ${shortDay(last)} ${last.slice(0,4)}`;};
+export const spanWords=(a:string,b:string)=>{const last=lastIncludedDate(b);return `${shortDay(a)}${a.slice(0,4)===last.slice(0,4)?'':' '+a.slice(0,4)} – ${shortDay(last)} ${last.slice(0,4)}`;};
 export const lengthWords=(a:string,b:string)=>{const d=dayNumber(b)-dayNumber(a);return d>=14?`${Math.round(d/7)} wk`:plural(d,'day');};
 
 /** The first day of the department week (its first weekday) that holds a day. */
@@ -84,7 +85,7 @@ export function timelineWindow(zoom:Zoom,from:string){
   const s=SHOWS[zoom];
   const start=s.weeks?weekStartOf(from):from.slice(0,7)+'-01';
   const end=s.weeks?plusDays(start,s.weeks*7):plusMonths(start,s.months!);
-  const last=plusDays(end,-1);
+  const last=lastIncludedDate(end);
   const label=s.weeks?`${fmt(start,{day:'numeric',month:'short',year:'numeric'})} – ${fmt(last,{day:'numeric',month:'short',year:'numeric'})}`
     :`${fmt(start,{month:'short',year:'numeric'})} – ${fmt(last,{month:'short',year:'numeric'})}`;
   /** Previous or next: a week at week zoom, a month otherwise. */
@@ -115,10 +116,10 @@ type Layout={placed:Placed[];height:number;pad:number;main:number;heatTop:number
 
 /** Greedy lanes: each bar takes the first lane free from its start (time away that shows its words beside it keeps
  *  room for them, so nothing in its lane covers them). */
-export function layoutRow(r:TimelineRow,span:[number,number],width:number,compact:boolean,oneLine=false,fold=false):Layout{
+export function layoutRow(r:TimelineRow,span:[number,number],width:number,compact:boolean,oneLine=false,fold=false,twoLineName=false):Layout{
   // WCAG 2.5.8: a bar that opens something is at least 24 × 24 px (TARGET); its lane keeps that room free.
   const total=span[1]-span[0],perDay=width/Math.max(1,total),GAP=compact?3:4,PAD=compact?4:7;
-  if(oneLine)return lineRow(r,span,perDay,compact,fold);
+  if(oneLine)return lineRow(r,span,perDay,compact,fold,twoLineName);
   const placed:Placed[]=r.bars.filter(b=>dayNumber(b.end)>span[0]&&dayNumber(b.start)<span[1]).map(bar=>{
     const a=Math.max(dayNumber(bar.start),span[0]),b=Math.min(dayNumber(bar.end),span[1]),px=(b-a)*perDay;
     const track=bar.style==='rail'||bar.style==='milestone'?'thin':'main';let mode:Placed['mode']='in',end=b;
@@ -137,7 +138,8 @@ export function layoutRow(r:TimelineRow,span:[number,number],width:number,compac
   const top=PAD+(r.zones?.length?16:0),main=top+lanes.thin*(LH.thin+GAP);
   for(const p of placed)p.lane=p.track==='thin'?top+p.lane*(LH.thin+GAP):main+p.lane*(LH.main+GAP);
   let y=main+lanes.main*(LH.main+GAP);const heatTop=y+2;if(r.heat)y+=12;
-  return {placed,height:Math.max(compact?34:44,y+PAD-GAP),pad:top,main,heatTop,lanes};
+  const minHeight=twoLineName?(r.sub?(compact?54:60):(compact?44:48)):(compact?34:44);
+  return {placed,height:Math.max(minHeight,y+PAD-GAP),pad:top,main,heatTop,lanes};
 }
 
 /** Width (px) a bar needs for its words: 6.5 px a character (11.5 px Geist) and its padding; a leave code alone needs
@@ -150,8 +152,9 @@ const absorb=(into:Bar,x:Bar):Bar=>({...into,start:into.start<x.start?into.start
 /** One line: every bar in one lane (the page gives stretches that never overlap). The words that fit: the label, the
  *  short name (or a leave code), else no words (thin, or folded into a neighbour with `fold`). A bar that continues the
  *  one before it (same words, only published/draft differs) joins it, and the run says its words once. */
-function lineRow(r:TimelineRow,span:[number,number],perDay:number,compact:boolean,fold:boolean):Layout{
-  const PAD=compact?3:6,px=(b:Bar)=>(Math.min(dayNumber(b.end),span[1])-Math.max(dayNumber(b.start),span[0]))*perDay;
+function lineRow(r:TimelineRow,span:[number,number],perDay:number,compact:boolean,fold:boolean,twoLineName=false):Layout{
+  const height=twoLineName?(compact?44:48):(compact?30:36),barTop=Math.round((height-24)/2);
+  const px=(b:Bar)=>(Math.min(dayNumber(b.end),span[1])-Math.max(dayNumber(b.start),span[0]))*perDay;
   const mode=(b:Bar):Placed['mode']=>{const w=px(b),short=b.code||b.short||b.label;return fits(b.label,w)?'in':fits(short,w)?'short':fits(short,w,!!b.code)?'bare':'thin';};
   let bars=r.bars.filter(b=>dayNumber(b.end)>span[0]&&dayNumber(b.start)<span[1]).sort((a,b)=>a.start.localeCompare(b.start));
   if(fold){const out:Bar[]=[];
@@ -160,13 +163,13 @@ function lineRow(r:TimelineRow,span:[number,number],perDay:number,compact:boolea
       if(prev&&prev.end===b.start)out[out.length-1]=absorb(prev,b);
       else if(next&&next.start===b.end)bars[i+1]=absorb(next,b);}
     bars=out;}
-  const placed:Placed[]=bars.map(bar=>({bar,track:'main',lane:PAD,px:px(bar),mode:mode(bar),end:Math.min(dayNumber(bar.end),span[1])}));
+  const placed:Placed[]=bars.map(bar=>({bar,track:'main',lane:barTop,px:px(bar),mode:mode(bar),end:Math.min(dayNumber(bar.end),span[1])}));
   for(let i=1;i<placed.length;i++){const a=placed[i-1],b=placed[i];if(a.bar.end===b.bar.start&&same(a.bar,b.bar))b.joined=true;}
   // A joined run says its words once: on its first part that fits them, its other parts quiet.
   for(let i=0;i<placed.length;){let j=i+1;while(j<placed.length&&placed[j].joined)j++;
     if(j-i>1){const at=placed.slice(i,j).findIndex(p=>p.mode!=='thin');placed.slice(i,j).forEach((p,k)=>{if(k!==at)p.mode='quiet';});}
     i=j;}
-  return {placed,height:PAD*2+24,pad:PAD,main:PAD,heatTop:PAD+24,lanes:{thin:0,main:1}};
+  return {placed,height,pad:barTop,main:barTop,heatTop:barTop+24,lanes:{thin:0,main:1}};
 }
 
 /** The axis's calendar periods from `start` to `end` (exclusive), each [start, end): weeks from the department's week
@@ -237,7 +240,7 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
   const rowNode=(r:TimelineRow,lay:Layout)=>{
     const who=el(r.open?'button':'div',{class:'tl-who',...(r.open?{type:'button','aria-label':`${spokenName(r.label||r.name,r.name)}: open`}:{})},
       // No initials disc (DESIGN: a name says who; audit C19 keeps one avatar, for accounts and candidates).
-      el('span',{class:'tl-nm'},el('b',{'data-tip':r.label&&r.label!==r.name?r.name:undefined},r.label||r.name,!r.open&&spokenName(r.label||r.name,r.name)!==(r.label||r.name)?el('span',{class:'sr-only'},', '+r.name):''),r.sub?el('small',{},r.sub):null),...(r.tags||[]).map(t=>{const n=el('abbr',{class:t.class||'wk-tag ext','data-tip':t.tip,'aria-label':t.tip},t.icon?icon(t.icon):null,t.text);stamp(n,t.key&&[t.key]);return n;}),
+      el('span',{class:'tl-nm'},el('b',{'data-tip':r.label&&r.label!==r.name?r.name:undefined,'data-ctip':!r.label||r.label===r.name?r.name:undefined},r.label||r.name,!r.open&&spokenName(r.label||r.name,r.name)!==(r.label||r.name)?el('span',{class:'sr-only'},', '+r.name):''),r.sub?el('small',{},r.sub):null),...(r.tags||[]).map(t=>{const n=el('abbr',{class:t.class||'wk-tag ext','data-tip':t.tip,'aria-label':t.tip},t.icon?icon(t.icon):null,t.text);stamp(n,t.key&&[t.key]);return n;}),
       r.flag?(m=>(m&&stamp(m,[ZONE_KEYS.error]),m))(issueMarker([{severity:'error',words:r.flag}],{title:r.name})):null);  // its key: the row's conflict
     if(r.open)who.addEventListener('click',r.open);
     const lane=el('div',{class:'tl-lane','data-main':String(lay.main)});
@@ -275,12 +278,13 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
   };
   const build=()=>{
     width=Math.max(120,body.offsetWidth-(parseFloat(getComputedStyle(root).getPropertyValue('--tl-name'))||240));
+    const twoLine=phoneQuery.matches;
     entries=[];let y=0;spec.legend?.clear();
     const add=(key:string,h:number,draw:()=>HTMLElement)=>{entries.push({key,h,top:y,draw});y+=h;};
     for(const g of spec.groups){
       if(g.key||g.name)add('g:'+g.key,compact?30:34,()=>groupHead(g));
       if(collapsed.has(g.key))continue;
-      for(const r of g.rows){const lay=layoutRow(r,span,width,compact,spec.oneLine,spec.fold);add('r:'+g.key+':'+r.id,lay.height,()=>rowNode(r,lay));
+      for(const r of g.rows){const lay=layoutRow(r,span,width,compact,spec.oneLine,spec.fold,twoLine);add('r:'+g.key+':'+r.id,lay.height,()=>rowNode(r,lay));
         // The key lists the whole laid-out view (rows drawn as they scroll into view stamp the same entries).
         if(spec.legend)for(const k of rowKeys(r,lay))spec.legend.laidOut(k.key,swatchOf(k),k.words,k.order);}
     }
@@ -301,9 +305,9 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
   };
   let frame=0;
   root.addEventListener('scroll',()=>{kept.set(spec.label,root.scrollTop);if(!frame)frame=requestAnimationFrame(()=>{frame=0;paint();});},{passive:true});
-  // Drawn once in the page (widths are known then), and again when its width changes.
-  let seen=0;
-  const fit=()=>{const w=root.clientWidth;if(!w||w===seen)return;const first=!seen;seen=w;
+  // Drawn once in the page (widths are known then), and again when its width or phone breakpoint changes.
+  let seen=0,seenPhone=false;
+  const fit=()=>{const w=root.clientWidth,phone=phoneQuery.matches;if(!w||(w===seen&&phone===seenPhone))return;const first=!seen;seen=w;seenPhone=phone;
     // Rows are drawn afresh at the new width: a bar or name that had focus has it again.
     const had=document.activeElement instanceof HTMLElement&&root.contains(document.activeElement)?document.activeElement:null;
     const again=had?.dataset.bar?`[data-bar="${CSS.escape(had.dataset.bar)}"]`:had?.matches('.tl-who')?`[data-row="${CSS.escape(had.closest<HTMLElement>('[data-row]')!.dataset.row!)}"] .tl-who`:'';

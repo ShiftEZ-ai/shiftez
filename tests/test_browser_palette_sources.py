@@ -8,6 +8,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.schemas import DEFAULT_CONTACT_TYPES
+from .browser_seed import seeded
 from .governance_support import add_current_rank, add_department_people, developer, identity
 from .test_browser import browser, live_server, sign_in, navigate, planner_filter, view_settings, close_popover  # noqa: F401
 from .test_workspace_search import workspace_row
@@ -28,12 +29,56 @@ def search(page, query):
     return menu
 
 
+@seeded
+def _seed_duplicate_people(h):
+    person = None
+    for section in ("Alpha section", "Beta section"):
+        person = h.configure("people", {"display_name": "Dr. Olivia Quinn", "title": "Registrar",
+                                        "directory_section": section, "work_extension": "6543" if section.startswith("Beta") else "1234",
+                                        "staff_number": "PRIVATE-BETA" if section.startswith("Beta") else "PRIVATE-ALPHA"})["record"]
+        add_current_rank(h, person['id'])
+    return person
+
+
+@seeded
+def _seed_rota_search_history(h):
+    old = h.shift(h.workspace("Original searched publication"))["workspace"]
+    old_pub = h.publish(old)["publication_id"]
+    amendment = h.workspace("Current searched publication", base=old_pub)
+    current_pub = h.publish(amendment)["publication_id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        draft = workspace_row(h, "Historical unique draft", 1000)
+        db.add_all([draft, *[workspace_row(h, f"Recent unrelated draft {n}", n) for n in range(60)]]); db.flush()
+        draft_id = draft.id
+    return old_pub, current_pub, draft_id
+
+
+@seeded
+def _seed_publication_ownership(h):
+    original = h.shift(h.workspace('Historical source ownership'))['workspace']
+    old_pub = h.publish(original)['publication_id']
+    current = h.workspace('Currently published ownership', base=old_pub)
+    current_pub = h.publish(current)['publication_id']
+    draft = h.workspace('Separate editable November', '2026-11-01', '2026-11-08')
+    return old_pub, current_pub, draft
+
+
+@seeded
+def _seed_action_source_draft(h):
+    return h.shift(h.workspace("Action source draft"))["workspace"], developer(h)
+
+
+@seeded
+def _seed_clean_target_draft(h):
+    w = h.shift(h.workspace("Exact filled clean target"))["workspace"]
+    h.lifecycle(w, "validate")
+    return w, h.detail(w)
+
+
 @pytest.mark.parametrize("width,scheme", PRESENTATIONS)
 def test_palette_normalizes_ranks_exact_matches_and_owns_async_results(browser, live_server, width, scheme):
-    context, page = sign_in(browser, live_server, "staff", viewport={"width": width, "height": 900})
+    context, page = sign_in(browser, live_server, "staff", viewport={"width": width, "height": 900}, route="home", color_scheme=scheme)
     try:
-        page.emulate_media(color_scheme=scheme)
-        navigate(page, "home")
         page.locator("#main").focus()
         page.evaluate("""async () => {
           const {openPalette}=await window.importBundle('palette.js');window.palettePicked=null;window.paletteLoads=[];
@@ -105,17 +150,11 @@ def test_palette_normalizes_ranks_exact_matches_and_owns_async_results(browser, 
 @pytest.mark.parametrize("role", ["admin", "coordinator", "approver", "credentialer", "programme_lead", "auditor", "staff"])
 @pytest.mark.parametrize("width,scheme", [(1440, "light"), (390, "dark")])
 def test_person_results_open_exact_duplicates_from_home_and_survive_reload(browser, live_server, h, role, width, scheme):
+    person = _seed_duplicate_people(h)
     if role == "programme_lead":
         identity(h, role, [role])
-    for section in ("Alpha section", "Beta section"):
-        person = h.configure("people", {"display_name": "Dr. Olivia Quinn", "title": "Registrar",
-                                        "directory_section": section, "work_extension": "6543" if section.startswith("Beta") else "1234",
-                                        "staff_number": "PRIVATE-BETA" if section.startswith("Beta") else "PRIVATE-ALPHA"})["record"]
-        add_current_rank(h, person['id'])
-    context, page = sign_in(browser, live_server, role, viewport={"width": width, "height": 900})
+    context, page = sign_in(browser, live_server, role, viewport={"width": width, "height": 900}, route="home", color_scheme=scheme)
     try:
-        page.emulate_media(color_scheme=scheme)
-        navigate(page, "home")
         menu = search(page, "oliviaquinn")
         choices = menu.get_by_role("option").filter(has_text="Dr. Olivia Quinn")
         expect(choices).to_have_count(2)
@@ -171,9 +210,8 @@ def test_person_search_includes_late_catalogue_entries_and_import_aliases(browse
         person_id = person.id
         db.add(m.SourceMapping(department_id=h.seed["department_id"], source_name="Synthetic alias", source_key="alias:latepersonlogin",
                                target_kind="people", target_id=person.id))
-    context, page = sign_in(browser, live_server, "coordinator")
+    context, page = sign_in(browser, live_server, "coordinator", route="home")
     try:
-        navigate(page, "home")
         menu = search(page, "ZLastPerson")
         expect(menu.get_by_role("option").filter(has_text="Z Last Person")).to_be_visible()
         menu.get_by_role("combobox").press("Escape")
@@ -187,18 +225,9 @@ def test_person_search_includes_late_catalogue_entries_and_import_aliases(browse
 
 @pytest.mark.parametrize("width,scheme", [(1440, "light"), (390, "dark")])
 def test_rota_search_opens_unloaded_draft_and_exact_publication_sources(browser, live_server, h, width, scheme):
-    old = h.shift(h.workspace("Original searched publication"))["workspace"]
-    old_pub = h.publish(old)["publication_id"]
-    amendment = h.workspace("Current searched publication", base=old_pub)
-    current_pub = h.publish(amendment)["publication_id"]
-    with transaction(h.app.state.engine, write=True) as db:
-        draft = workspace_row(h, "Historical unique draft", 1000)
-        db.add_all([draft, *[workspace_row(h, f"Recent unrelated draft {n}", n) for n in range(60)]]); db.flush()
-        draft_id = draft.id
-    context, page = sign_in(browser, live_server, "coordinator", viewport={"width": width, "height": 900})
+    old_pub, current_pub, draft_id = _seed_rota_search_history(h)
+    context, page = sign_in(browser, live_server, "coordinator", viewport={"width": width, "height": 900}, route="home", color_scheme=scheme)
     try:
-        page.emulate_media(color_scheme=scheme)
-        navigate(page, "home")
         menu = search(page, "Historicalunique")
         menu.get_by_role("option", name=re.compile("^Historical unique draft")).click()
         expect(page).to_have_url(re.compile(r"#schedule/week/2026-10-04\?edit=" + draft_id + "$"))
@@ -260,17 +289,11 @@ def test_rota_search_opens_unloaded_draft_and_exact_publication_sources(browser,
 def test_publication_sources_release_ownership_for_drafts_and_year(browser, live_server, h, width, scheme):
     from .test_browser import new_draft, save_dialog
 
-    original = h.shift(h.workspace('Historical source ownership'))['workspace']
-    old_pub = h.publish(original)['publication_id']
-    current = h.workspace('Currently published ownership', base=old_pub)
-    current_pub = h.publish(current)['publication_id']
-    draft = h.workspace('Separate editable November', '2026-11-01', '2026-11-08')
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
+    old_pub, current_pub, draft = _seed_publication_ownership(h)
+    old_route = 'schedule/week/2026-10-11?edit=none&source=' + old_pub
+    current_route = 'schedule/week/2026-10-04?edit=none&source=' + current_pub
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900}, route=old_route, color_scheme=scheme)
     try:
-        page.emulate_media(color_scheme=scheme)
-        old_route = 'schedule/week/2026-10-11?edit=none&source=' + old_pub
-        current_route = 'schedule/week/2026-10-04?edit=none&source=' + current_pub
-        navigate(page, old_route)
         expect(page.locator('#main')).to_contain_text('superseded and read-only')
         navigate(page, current_route)
         expect(page.locator('#main')).to_contain_text('Currently published ownership · version')
@@ -324,9 +347,8 @@ def test_programme_lead_results_do_not_link_forbidden_publications_and_operator_
     identity(h, "programme_lead", ["programme_lead"])
     h.publish(h.shift(h.workspace("Publication source permission"))["workspace"])
     for role in ("programme_lead", "operator"):
-        context, page = sign_in(browser, live_server, role)
+        context, page = sign_in(browser, live_server, role, route="home")
         try:
-            navigate(page, "home")
             menu = search(page, "Publication source permission" if role == "programme_lead" else "Alex")
             expect(menu.get_by_text("No matches. Try a page name, a person or an action.", exact=True)).to_be_visible()
             expect(menu.get_by_role("option")).to_have_count(0)
@@ -337,10 +359,9 @@ def test_programme_lead_results_do_not_link_forbidden_publications_and_operator_
 
 @pytest.mark.parametrize("width,scheme", [(1440, "dark"), (390, "light")])
 def test_page_section_and_action_results_keep_their_exact_destinations(browser, live_server, h, width, scheme):
-    draft = h.shift(h.workspace("Action source draft"))["workspace"]
-    context, page = sign_in(browser, live_server, developer(h), viewport={"width": width, "height": 900})
+    draft, dev = _seed_action_source_draft(h)
+    context, page = sign_in(browser, live_server, dev, viewport={"width": width, "height": 900}, color_scheme=scheme)
     try:
-        page.emulate_media(color_scheme=scheme)
         for query, label, route in (("Home", "Home", "home"), ("Audit log", "Audit log", "system/audit"),
                                      ("scoring weights", "Auto-schedule", "configuration/auto_schedule")):
             menu = search(page, query)
@@ -371,9 +392,8 @@ def test_missing_or_changed_workspace_never_substitutes_another_draft(browser, l
         db.get(m.Workspace, changing["id"]).created_at = workspace_row(h, "older timestamp", 1000).created_at
         db.add_all([workspace_row(h, f"Newer unrelated rota {n}", n) for n in range(60)])
     assert changing["id"] not in {w["id"] for w in h.get("coordinator", "/api/workspaces?limit=50")["workspaces"]}
-    context, page = sign_in(browser, live_server, "coordinator")
+    context, page = sign_in(browser, live_server, "coordinator", route="home")
     try:
-        navigate(page, "home")
         page.evaluate("id=>location.hash='schedule/week/2026-10-04?edit='+id", str(uuid.uuid4()))
         expect(page.get_by_text("That rota is not available. Showing the schedule without it.", exact=True)).to_be_visible()
         expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
@@ -411,17 +431,14 @@ def test_missing_or_changed_workspace_never_substitutes_another_draft(browser, l
 
 @pytest.mark.parametrize("width,scheme", [(1440, "light"), (390, "dark")])
 def test_rota_result_resets_restrictive_planner_filters_and_days(browser, live_server, h, width, scheme):
-    w = h.shift(h.workspace("Exact filled clean target"))["workspace"]
-    h.lifecycle(w, "validate")
-    detail = h.detail(w)
+    w, detail = _seed_clean_target_draft(h)
     shift_id = detail["shifts"][0]["id"]
     validation = detail["workspace"]["validation"]
     assert not any(c["status"] == "gap" for c in validation["coverage"])
     assert not any(f["severity"] == "error" for f in validation["findings"])
-    context, page = sign_in(browser, live_server, "coordinator", viewport={"width": width, "height": 900})
+    context, page = sign_in(browser, live_server, "coordinator", viewport={"width": width, "height": 900},
+                            route="schedule/week/2026-10-04?edit=" + w["id"], color_scheme=scheme)
     try:
-        page.emulate_media(color_scheme=scheme)
-        navigate(page, "schedule/week/2026-10-04?edit=" + w["id"])
         target = page.locator(f'#schedule-view [data-rk*="{shift_id}"]').first
         expect(target).to_be_visible()
         labels = ("Only sessions with open places", "Only sessions that break a rule")

@@ -62,7 +62,7 @@ def test_adding_unstaffed_session_reports_the_fix_list_total_in_the_undo_message
         open_rota(page, w['id'])
         pills = page.locator('.app-footer .fix-pills')
         expect(pills.get_by_role('button', name=re.compile(r'^1 must fix'))).to_be_visible()
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        page.get_by_role('button', name='Add session', exact=True).click()
         form = page.locator('.dock-panel')
         form.get_by_label('Duty type', exact=True).select_option(duty_types[1])
         form.get_by_label('Location', exact=True).select_option(h.seed['locations'][0])

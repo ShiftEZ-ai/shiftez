@@ -27,7 +27,7 @@ def test_a_save_during_a_slow_list_read_shows_the_saved_record(browser, live_ser
         wait_held(page, held, 40)
         page.get_by_role('button', name='New rotation type', exact=True).click()
         dialog = fill_catalogue(page, 'Procedure-UCC')
-        expect(dialog.get_by_text('Configuration checked.', exact=True)).to_be_visible(timeout=20000)  # worked out as it is filled in
+        expect(dialog.locator('.configuration-impact')).to_have_attribute('data-impact-state', 'idle')
         form_submit(dialog).click()
         expect(dialog.get_by_role('button', name='Saving…')).to_be_visible()  # saved; its refresh waits for the held one
         route, stale = held[0]
@@ -70,7 +70,7 @@ def test_an_older_filtered_answer_never_draws_over_cleared_filters(browser, live
     try:
         navigate(page, 'system/audit')
         rows = page.locator('.audit-row')
-        rotas = page.locator('.audit-row .role-chip').filter(has_text=re.compile('^Rotas$'))
+        rotas = page.locator('.audit-row .audit-kind').filter(has_text=re.compile('^Rotas$'))
         expect(rotas).not_to_have_count(0)
         before = rows.count()
         page.route(re.compile(r'.*/api/audit\?.*action=catalogue.*'), lambda route: held.append((route, route_fetch(route))))

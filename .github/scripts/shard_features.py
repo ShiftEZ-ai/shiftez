@@ -22,12 +22,18 @@ DATABASE_NAMES = {
     "worker_postgres_template", "postgres_harness", "disposable_postgres_url",
 }
 WEB_TERMS = (
-    "apps/web/dist", "compiled_client", "client_modules", "bundle_directory",
-    "preload_web", "build_web", "index.html", "app.js",
-    "web_assets", "asset_url", "sw.js", "/assets/",
+    "apps/web/dist", "index.html", "app.js", "sw.js",
     "/api/branding", "/api/admin/branding", "branding.update", "branding.undo",
     "branding.public", "format=print", "'print'", '"print"',
 )
+WEB_SYMBOLS = frozenset({
+    "compiled_client", "bundle_directory", "preload_web", "build_web", "web_assets", "asset_url",
+})
+WEB_FIXTURE_NAME = "client_modules"
+WEB_SYMBOL_CANDIDATES = tuple(sorted(WEB_SYMBOLS | {WEB_FIXTURE_NAME}))
+WEB_MODULE_REFERENCE = re.compile(r"(?:[A-Za-z_]\w*\.)*(?:" + "|".join(sorted(WEB_SYMBOLS)) + r")")
+# Built web assets are served from root-relative or origin-root /assets/ URLs, not committed public/assets/ paths.
+ASSET_URL = re.compile(r"(?:https?://[^/\s'\"`]+|(?<![A-Za-z0-9_.-]))/assets/")
 
 
 def read_plan(plan_file, plan_encoded):
@@ -163,20 +169,42 @@ def import_statements(tree):
             pending.extend(getattr(node, field, ()))
 
 
+def module_alias_members(tree, alias):
+    if any(isinstance(node, ast.arg) and node.arg == alias for node in ast.walk(tree)):
+        return ()
+    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+    members = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == alias:
+            parent = parents.get(node)
+            if isinstance(parent, ast.Attribute) and parent.value is node:
+                members.add(parent.attr)
+            elif (isinstance(parent, ast.Call)
+                  and (isinstance(parent.func, ast.Name) and parent.func.id == "setattr"
+                       or isinstance(parent.func, ast.Attribute) and parent.func.attr == "setattr")
+                  and len(parent.args) >= 2 and parent.args[0] is node
+                  and isinstance(parent.args[1], ast.Constant) and isinstance(parent.args[1].value, str)):
+                members.add(parent.args[1].value)
+            else:
+                return ()
+    return tuple(sorted(members))
+
+
 def local_helpers(paths, tree):
     for node in import_statements(tree):
         if isinstance(node, ast.Import):
-            modules = [alias.name for alias in node.names]
-            members = ()
+            entries = [
+                (alias.name, alias.asname or (alias.name if "." not in alias.name else None), ())
+                for alias in node.names
+            ]
         elif (node.level, node.module) in ((0, "tests"), (1, None)):
-            modules = [alias.name for alias in node.names]
-            members = ()
+            entries = [(alias.name, alias.asname or alias.name, ()) for alias in node.names]
         elif node.level <= 1 and node.module:
-            modules = [node.module]
             members = tuple(alias.name for alias in node.names)
+            entries = [(node.module, None, () if "*" in members else members)]
         else:
             continue
-        for module in modules:
+        for module, alias, members in entries:
             parts = module.split(".")
             if parts[0] == "tests" and len(parts) > 1:
                 name = parts[1]
@@ -185,9 +213,9 @@ def local_helpers(paths, tree):
             else:
                 continue
             if name in paths:
-                # Test modules also export fixtures and parameter lists. Scan those imports
-                # without inheriting markers from unrelated tests in the same module.
-                yield paths[name], members if name.startswith("test_") and "*" not in members else ()
+                if not members and alias:
+                    members = module_alias_members(tree, alias)
+                yield paths[name], members
 
 
 def module_definitions(tree):
@@ -218,6 +246,18 @@ def imported_definitions(definitions, members):
                 pending.extend(name for name in code_references(statement) if name in definitions)
 
 
+def module_initializers(tree):
+    # A named import still executes module statements, decorators, defaults and annotations.
+    for statement in tree.body:
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            args = statement.args
+            annotations = [arg.annotation for arg in ast.iter_child_nodes(args) if isinstance(arg, ast.arg)]
+            expressions = [*statement.decorator_list, *args.defaults, *args.kw_defaults, *annotations, statement.returns]
+            yield from (ast.Expr(value=expr) for expr in expressions if expr is not None)
+        else:
+            yield statement
+
+
 def shard_sources(root, files):
     paths = {path.stem: path.relative_to(root) for path in (root / "tests").glob("*.py") if path.is_file()}
 
@@ -227,16 +267,22 @@ def shard_sources(root, files):
 
     @lru_cache(maxsize=128)
     def definitions(path):
-        return module_definitions(ast.parse(source(path)))
+        tree = ast.parse(source(path))
+        known = module_definitions(tree)
+        # Unrelated test parameter lists can carry marks that only apply when collected.
+        initializers = () if path.name.startswith("test_") else tuple(module_initializers(tree))
+        return known, initializers
 
     @cache
     def selected_source(path, members):
         content = source(path)
         tree = None
         if members:
-            known = definitions(path)
+            known, initializers = definitions(path)
             if all(name in known for name in members):
-                tree = ast.Module(body=list(imported_definitions(known, members)), type_ignores=[])
+                references = {name for node in initializers for name in code_references(node) if name in known}
+                selected = imported_definitions(known, (*members, *sorted(references)))
+                tree = ast.Module(body=list(dict.fromkeys((*initializers, *selected))), type_ignores=[])
                 content = ast.unparse(tree)
         return content, tree
 
@@ -270,10 +316,42 @@ def needs_postgres(fixture_requirements, sources):
     return autouse or any(pattern.search(source) for source in sources)
 
 
+def source_uses_web(source):
+    if any(term in source for term in WEB_TERMS) or ASSET_URL.search(source):
+        return True
+    if not any(symbol in source for symbol in WEB_SYMBOL_CANDIDATES):
+        return False
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.arg) and node.arg == WEB_FIXTURE_NAME:
+            return True
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in WEB_SYMBOLS | {WEB_FIXTURE_NAME}:
+            return True
+        if isinstance(node, ast.Name) and node.id in WEB_SYMBOLS | {WEB_FIXTURE_NAME}:
+            return True
+        if isinstance(node, ast.Attribute) and node.attr in WEB_SYMBOLS | {WEB_FIXTURE_NAME}:
+            return True
+        if isinstance(node, ast.Import):
+            if any(set(alias.name.split(".")) & WEB_SYMBOLS for alias in node.names):
+                return True
+        elif isinstance(node, ast.ImportFrom):
+            if (set((node.module or "").split(".")) & WEB_SYMBOLS
+                    or any(alias.name in WEB_SYMBOLS for alias in node.names)):
+                return True
+        elif isinstance(node, ast.Call):
+            name = (node.func.id if isinstance(node.func, ast.Name)
+                    else node.func.attr if isinstance(node.func, ast.Attribute) else None)
+            if name in {"usefixtures", "getfixturevalue"} and any(
+                isinstance(arg, ast.Constant) and arg.value == WEB_FIXTURE_NAME for arg in node.args
+            ):
+                return True
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and WEB_MODULE_REFERENCE.fullmatch(node.value):
+            return True
+    return False
+
+
 def needs_web_build(path, sources):
-    return path.name.startswith(("test_web_", "test_client_")) or any(
-        term in source for source in sources for term in WEB_TERMS
-    )
+    return any(source_uses_web(source) for source in sources)
 
 
 def scan_unit_shard(root, files, fixture_requirements):

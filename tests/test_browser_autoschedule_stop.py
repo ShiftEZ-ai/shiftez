@@ -20,13 +20,105 @@ from packages.contracts.rule_catalogue import FIX_LIST_WORDS
 from packages.contracts.schemas import GENERATION_CONFLICT_CHOICES, GENERATION_STOP_REASONS
 from packages.domain import cp_sat
 from packages.domain.rota_summary import generation_fix_lists
+from .browser_seed import seeded
 from .test_browser import auto_setup, open_rota, open_scheduling, sign_in, wait_run_created, browser, live_server  # noqa: F401
 from .test_browser_autoschedule_budget import confirm
 from .test_browser_autoschedule_live import STEP, rota, seen_done
 from .test_browser_cp_sat import cp_server  # noqa: F401
-from .test_browser_autoschedule_review import _open, DESKTOP, FOUR, TWO
+from .test_browser_autoschedule_review import DESKTOP, FOUR, TWO
 
 pytestmark = pytest.mark.browser
+
+
+def _open(browser, server, h, w, view, scheme):
+    context, page = sign_in(browser, server, 'coordinator', viewport=view, color_scheme=scheme, route=f"planner/{w['id']}")
+    open_scheduling(page)
+    return context, page, page.locator('#auto-panel')
+
+
+@seeded
+def _seed_empty_rota(h, name='Auto-schedule stop rota'):
+    return h.shift(h.workspace(name), people=[])['workspace']
+
+
+@seeded
+def _seed_stopped_checkpoint(h, reason='operator_stop'):
+    w = h.shift(h.workspace('Resume stopped run'), people=[])['workspace']
+    return w, _stopped(h, w, reason)
+
+
+@seeded
+def _seed_stage_receipt(h):
+    w = h.shift(h.workspace('Stage receipt'), people=[])['workspace']
+    stage = {'value': 0, 'stopped_without_improvement': False}
+    _stored(h, w, lambda _: {'status': 'candidate_with_gaps', 'solver_status': 'FEASIBLE', 'solver_workers': 8,
+        'validation': {'valid': False, 'error_count': 1},
+        'stop_reason': 'time_limit', 'search_stop': {'reason': 'time_limit', 'search_seconds': 42, 'detail': ''},
+        'objectives': [
+            {**stage, 'tier': 0, 'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+            {**stage, 'tier': 1, 'name': 'weighted', 'proven_optimal': False, 'search_status': 'FEASIBLE'}]}, checkpoint=True)
+    return w
+
+
+@seeded
+def _seed_conflict_breaks(h):
+    w = h.shift(h.workspace('Continued past breaks'), people=[])['workspace']
+    shift = h.detail(w)['shifts'][0]['id']
+    _stored(h, w, lambda snapshot: {'status': 'candidate_with_gaps', 'on_conflict': 'continue_flagged',
+        'breaks': [{'rule_id': None, 'session_id': shift, 'person_id': None}, {'rule_id': None, 'session_id': shift, 'person_id': None}],
+        'search_stop': {'reason': 'plateau', 'search_seconds': 12, 'detail': ''},
+        'validation': {'valid': False, 'error_count': 2, 'warning_count': 0, 'findings': [], 'coverage': []}, 'summary': {}})
+    return w
+
+
+@seeded
+def _seed_rules_conflict(h):
+    one_a_day = h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'day'}, exception=True)['id']
+    cap = h.policy({'kind': 'max_duties', 'maximum': 3, 'window': 'week'})['id']
+    rest = h.policy({'kind': 'min_rest', 'hours': 11})['id']
+    person = h.seed['people'][0]
+    w = h.shift(h.workspace('Conflict rota'), people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    shifts = sorted(h.detail(w)['shifts'], key=lambda s: s['start'])
+    first, second = shifts[0], shifts[1]
+    day = lambda s: s['start'][:10]
+
+    def decision(kind, rule=None, s=first, **extra):
+        return {'kind': kind, 'rule_id': rule, 'person_id': person if kind == 'person_exception' else None,
+                'person_ids': [person] if kind in ('person_exception', 'propose_cap_change') else [], 'session_ids': [s['id']],
+                'starts_on': day(s), 'ends_on': day(s), 'requires_approval': kind != 'leave_open', **extra}
+
+    def cause(key, message, rules, decisions, s):
+        return {'key': key, 'message': message, 'requirements': [{'kind': 'policy', 'rule_id': r, 'name': n, 'safety': safe} for r, n, safe in rules],
+                'evidence': {'complete': True, 'required_places': 2, 'maximum_possible': 1, 'message': ''}, 'decisions': decisions,
+                'session_ids': [s['id']], 'service_ids': s.get('service_ids') or [], 'starts_on': day(s), 'ends_on': day(s)}
+    conflict = {'strict_status': 'INFEASIBLE', 'explanation_status': 'INFEASIBLE', 'proven': True, 'message': 'These rules cannot all be met.',
+        'causes': [cause('a', 'One duty a day leaves the clinic short', [(one_a_day, 'One duty a day', False), (cap, 'Weekly cap', False)],
+                         [decision('person_exception', one_a_day), decision('leave_open'), decision('open_rule', one_a_day)], first),
+                   cause('b', 'The weekly cap leaves Monday short', [(cap, 'Weekly cap', False)], [decision('propose_cap_change', cap, second)], second),
+                   cause('c', 'Rest between duties leaves Monday short', [(rest, 'Minimum rest', True)],
+                         [decision('propose_cap_change', rest, second), decision('leave_open', s=second)], second)]}
+    job = _stored(h, w, lambda snapshot: {'status': 'requirements_conflict', 'on_conflict': 'report', 'stop_reason': 'conflict', 'resume_available': True,
+        'search_stop': {'reason': 'conflict', 'search_seconds': 3, 'detail': conflict['message']}, 'conflict': conflict,
+        'summary': {'open_places_count': 2, 'sessions_affected': 2}}, checkpoint=True)
+    return w, first, job
+
+
+@seeded
+def _seed_stopped_run_during_check(h):
+    assigned, extra = h.seed['people'][:2]
+    w, (shift_id,) = rota(h, [(5, 8, [assigned])], name='Stop during a rota check')
+    engine = h.app.state.engine
+    check = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'validation'},
+                      revision=w['revision'])['job']
+    assert retry_write(engine, claim_job)['id'] == check['id']
+    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
+                    revision=w['revision'])['job']
+    claim = retry_write(engine, claim_job)
+    assert claim['id'] == job['id']
+    prepare_deferred_generation(engine, claim, engine.get_execution_options()['rota_write_settings'])
+    assert retry_write(engine, lambda db: heartbeat_job(db, claim, {'stage': 'finding'}))
+    return extra, w, shift_id, check, job, claim
 
 
 def _commands(page, kind):
@@ -104,22 +196,11 @@ def test_stopped_run_with_no_changes_shows_one_outcome_when_fix_list_is_missing(
 
 
 def _check_stopped_run_without_fix_list(browser, cp_server, h, *, has_changes):
-    assigned, extra = h.seed['people'][:2]
-    w, (shift_id,) = rota(h, [(5, 8, [assigned])], name='Stop during a rota check')
+    extra, w, shift_id, check, job, claim = _seed_stopped_run_during_check(h)
     engine = h.app.state.engine
-    check = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'validation'},
-                      revision=w['revision'])['job']
-    assert retry_write(engine, claim_job)['id'] == check['id']
-    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
-                    revision=w['revision'])['job']
-    claim = retry_write(engine, claim_job)
-    assert claim['id'] == job['id']
-    prepare_deferred_generation(engine, claim, engine.get_execution_options()['rota_write_settings'])
-    assert retry_write(engine, lambda db: heartbeat_job(db, claim, {'stage': 'finding'}))
 
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport=DESKTOP, color_scheme='light')
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport=DESKTOP, color_scheme='light', route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         # The running job opens the panel as it loads. Pressing the toggle can close it instead.
         panel = page.locator('#auto-panel')
         expect(panel).to_be_visible()
@@ -171,7 +252,7 @@ def _check_stopped_run_without_fix_list(browser, cp_server, h, *, has_changes):
 
 @pytest.mark.parametrize('view,scheme', FOUR)
 def test_stop_when_is_one_line_until_changed_and_a_run_sends_only_a_change(browser, cp_server, h, view, scheme):
-    w = h.shift(h.workspace(f"Stop when {view['width']} {scheme}"), people=[])['workspace']
+    w = _seed_empty_rota(h)
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         auto_setup(panel)
@@ -227,10 +308,27 @@ def test_stop_when_is_one_line_until_changed_and_a_run_sends_only_a_change(brows
         _clean(h, w)
 
 
+def test_recent_runs_keeps_a_manual_stop_distinct_from_a_timeout(browser, cp_server, h):
+    w = _seed_empty_rota(h)
+    for reason in ('time_limit', 'operator_stop'):
+        _stored(h, w, lambda _: {'status': 'needs_more_time', 'solver_status': 'UNKNOWN',
+                                'search_stop': {'reason': reason}, 'stop_reason': reason})
+    context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
+    try:
+        stopped = GENERATION_STOP_REASONS['operator_stop']
+        expect(panel.locator('.solver-receipt')).to_contain_text('Solver status: UNKNOWN · Stop reason: ' + stopped)
+        expect(panel.get_by_role('button', name=re.compile('^Continue for '))).to_be_visible()
+        reasons = panel.locator('.run-list .run-why')
+        expect(reasons).to_contain_text([stopped, 'search time ran out'])
+        expect(reasons.first).to_contain_text('Continue')
+        expect(reasons.first).not_to_contain_text('ran out')
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('view,scheme', TWO)
 def test_a_stopped_run_with_a_checkpoint_continues_for_the_minutes_chosen(browser, cp_server, h, view, scheme):
-    w = h.shift(h.workspace(f"Resume {view['width']} {scheme}"), people=[])['workspace']
-    job = _stopped(h, w, 'operator_stop')
+    w, job = _seed_stopped_checkpoint(h, 'operator_stop')
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         card = panel.get_by_role('region', name='Best found before it stopped')
@@ -265,7 +363,7 @@ def test_a_stopped_run_with_a_checkpoint_continues_for_the_minutes_chosen(browse
 @pytest.mark.parametrize('view,scheme', TWO)
 def test_why_a_search_stopped_is_said_in_the_contract_words(browser, cp_server, h, view, scheme):
     """An older run keeps its reason and Continue even when its proposed edits are private."""
-    w = h.shift(h.workspace(f"Stop reasons {view['width']} {scheme}"), people=[])['workspace']
+    w = _seed_empty_rota(h)
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         # A proven model cannot improve with more search, so it offers no best-so-far card (#34).
@@ -288,14 +386,8 @@ def test_why_a_search_stopped_is_said_in_the_contract_words(browser, cp_server, 
 def test_the_receipt_lists_each_priority_stage_with_its_proof(browser, cp_server, h, view, scheme):
     """Each stage the engine searched, in its order, with the contract's name and stop words; Best proven only for a
     proven stage; no worker count; a run that placed nothing lists no stage."""
-    w = h.shift(h.workspace(f"Stage receipt {view['width']} {scheme}"), people=[])['workspace']
     stage = {'value': 0, 'stopped_without_improvement': False}
-    _stored(h, w, lambda _: {'status': 'candidate_with_gaps', 'solver_status': 'FEASIBLE', 'solver_workers': 8,
-        'validation': {'valid': False, 'error_count': 1},
-        'stop_reason': 'time_limit', 'search_stop': {'reason': 'time_limit', 'search_seconds': 42, 'detail': ''},
-        'objectives': [
-            {**stage, 'tier': 0, 'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
-            {**stage, 'tier': 1, 'name': 'weighted', 'proven_optimal': False, 'search_status': 'FEASIBLE'}]}, checkpoint=True)
+    w = _seed_stage_receipt(h)
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         receipt = panel.locator('.solver-receipt')
@@ -329,12 +421,7 @@ def test_the_receipt_lists_each_priority_stage_with_its_proof(browser, cp_server
 
 @pytest.mark.parametrize('view,scheme', TWO)
 def test_a_run_continued_past_a_conflict_says_its_breaks(browser, cp_server, h, view, scheme):
-    w = h.shift(h.workspace(f"Breaks {view['width']} {scheme}"), people=[])['workspace']
-    shift = h.detail(w)['shifts'][0]['id']
-    _stored(h, w, lambda snapshot: {'status': 'candidate_with_gaps', 'on_conflict': 'continue_flagged',
-        'breaks': [{'rule_id': None, 'session_id': shift, 'person_id': None}, {'rule_id': None, 'session_id': shift, 'person_id': None}],
-        'search_stop': {'reason': 'plateau', 'search_seconds': 12, 'detail': ''},
-        'validation': {'valid': False, 'error_count': 2, 'warning_count': 0, 'findings': [], 'coverage': []}, 'summary': {}})
+    w = _seed_conflict_breaks(h)
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         review = panel.get_by_role('region', name='Review')
@@ -347,34 +434,8 @@ def test_a_run_continued_past_a_conflict_says_its_breaks(browser, cp_server, h, 
 
 @pytest.mark.parametrize('view,scheme', TWO)
 def test_a_rules_conflict_offers_each_cause_its_smallest_fix_and_two_choices(browser, cp_server, h, view, scheme):
-    one_a_day = h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'day'}, exception=True)['id']
-    cap = h.policy({'kind': 'max_duties', 'maximum': 3, 'window': 'week'})['id']
-    rest = h.policy({'kind': 'min_rest', 'hours': 11})['id']
-    person = h.seed['people'][0]
-    w = h.shift(h.workspace(f"Conflict {view['width']} {scheme}"), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
-    shifts = sorted(h.detail(w)['shifts'], key=lambda s: s['start'])
-    first, second = shifts[0], shifts[1]
+    w, first, job = _seed_rules_conflict(h)
     day = lambda s: s['start'][:10]
-
-    def decision(kind, rule=None, s=first, **extra):
-        return {'kind': kind, 'rule_id': rule, 'person_id': person if kind == 'person_exception' else None,
-                'person_ids': [person] if kind in ('person_exception', 'propose_cap_change') else [], 'session_ids': [s['id']],
-                'starts_on': day(s), 'ends_on': day(s), 'requires_approval': kind != 'leave_open', **extra}
-
-    def cause(key, message, rules, decisions, s):
-        return {'key': key, 'message': message, 'requirements': [{'kind': 'policy', 'rule_id': r, 'name': n, 'safety': safe} for r, n, safe in rules],
-                'evidence': {'complete': True, 'required_places': 2, 'maximum_possible': 1, 'message': ''}, 'decisions': decisions,
-                'session_ids': [s['id']], 'service_ids': s.get('service_ids') or [], 'starts_on': day(s), 'ends_on': day(s)}
-    conflict = {'strict_status': 'INFEASIBLE', 'explanation_status': 'INFEASIBLE', 'proven': True, 'message': 'These rules cannot all be met.',
-        'causes': [cause('a', 'One duty a day leaves the clinic short', [(one_a_day, 'One duty a day', False), (cap, 'Weekly cap', False)],
-                         [decision('person_exception', one_a_day), decision('leave_open'), decision('open_rule', one_a_day)], first),
-                   cause('b', 'The weekly cap leaves Monday short', [(cap, 'Weekly cap', False)], [decision('propose_cap_change', cap, second)], second),
-                   cause('c', 'Rest between duties leaves Monday short', [(rest, 'Minimum rest', True)],
-                         [decision('propose_cap_change', rest, second), decision('leave_open', s=second)], second)]}
-    job = _stored(h, w, lambda snapshot: {'status': 'requirements_conflict', 'on_conflict': 'report', 'stop_reason': 'conflict', 'resume_available': True,
-        'search_stop': {'reason': 'conflict', 'search_seconds': 3, 'detail': conflict['message']}, 'conflict': conflict,
-        'summary': {'open_places_count': 2, 'sessions_affected': 2}}, checkpoint=True)
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     sent = []
 

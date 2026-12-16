@@ -148,6 +148,146 @@ def route_snapshot(route, workspace):
             "steps": [step.model_dump(mode="json") for step in steps]}
 
 
+_MAX_AFFECTED_ROTAS = 20
+
+
+def _route_steps_summary(route):
+    steps = (route.definition or {}).get("steps") or []
+    return [{
+        "role": step.get("role", "approver"),
+        "approvals_required": int(step.get("approvals_required") or 1),
+        "label": step.get("label") or "",
+    } for step in steps]
+
+
+def _route_ref(route):
+    return {"id": route.id, "name": route.name, "steps": _route_steps_summary(route)}
+
+
+def _covers_span(covering_routes, start, end):
+    """True when `covering_routes` (non-overlapping active rota routes) cover `[start, end)` without gaps."""
+    if not covering_routes:
+        return False
+    cursor = start
+    for route in sorted(covering_routes, key=lambda r: (r.starts_on, r.id)):
+        if route.starts_on > cursor:
+            return False
+        if route.ends_on is None:
+            return True
+        if route.ends_on > cursor:
+            cursor = route.ends_on
+        if end is not None and cursor >= end:
+            return True
+    return end is not None and cursor >= end
+
+
+def retire_impacts(db, actor, routes):
+    """Report affected in-review rotas and post-retirement approval authority for each active route.
+
+    Matches `resolve_route` and `route_command('review_route.retire')` using bounded batch queries.
+    """
+    active_routes = [route for route in routes if route.status == "active"]
+    if not active_routes:
+        return {}
+    dept = db.get(m.Department, actor.department_id)
+    swap_route_id = dept.swap_review_route_id if dept else None
+    all_routes = list(db.scalars(select(m.ReviewRoute).where(
+        m.ReviewRoute.department_id == actor.department_id,
+        m.ReviewRoute.status.in_(("active", "proposed", "retired")),
+    ).order_by(m.ReviewRoute.starts_on, m.ReviewRoute.id)))
+    by_id = {route.id: route for route in all_routes}
+
+    can_read_rotas = actor.permits("coordinator", "approver", "programme_lead", "auditor")
+    affected_by_route = {route.id: [] for route in active_routes}
+    if can_read_rotas:
+        from sqlalchemy.orm import load_only
+        from .common import rota_names
+        W = m.Workspace
+        live = list(db.scalars(select(W).options(load_only(
+            W.id, W.name, W.status, W.starts_on, W.ends_on, W.review_snapshot,
+        )).where(
+            W.department_id == actor.department_id,
+            W.archived_at.is_(None),
+            W.status.in_(("submitted", "approved")),
+            ~W.id.in_(select(m.PublicationChangeList.workspace_id)),
+        ).order_by(W.starts_on, W.id)))
+        if live:
+            names = rota_names(db, actor.roles, actor.person_id, {w.id: w.name for w in live})
+            legacy_ids = [w.id for w in live if w.review_snapshot is None]
+            swap_workspace_ids = set(db.scalars(select(m.SwapRequest.workspace_id).where(
+                m.SwapRequest.department_id == actor.department_id,
+                m.SwapRequest.workspace_id.in_(legacy_ids),
+            ))) if legacy_ids else set()
+            for w in live:
+                item = {
+                    "id": w.id,
+                    "name": names[w.id],
+                    "status": w.status,
+                    "starts_on": w.starts_on.isoformat(),
+                    "ends_on": w.ends_on.isoformat(),
+                }
+                if w.review_snapshot is not None:
+                    rid = w.review_snapshot.get("route_id")
+                    if rid in affected_by_route:
+                        affected_by_route[rid].append(item)
+                else:
+                    for route in active_routes:
+                        if route.purpose == "swap":
+                            if w.id in swap_workspace_ids and swap_route_id == route.id:
+                                affected_by_route[route.id].append(item)
+                        elif (w.id not in swap_workspace_ids or not swap_route_id) and range_overlaps(
+                            w.starts_on, w.ends_on, route.starts_on, route.ends_on
+                        ):
+                            affected_by_route[route.id].append(item)
+
+    impacts = {}
+    for route in active_routes:
+        overlapping_proposed = [
+            _route_ref(r) for r in all_routes
+            if r.purpose == "rota" and r.status == "proposed"
+            and range_overlaps(route.starts_on, route.ends_on, r.starts_on, r.ends_on)
+        ][:3]
+        in_use_swap = route.purpose == "swap" and swap_route_id == route.id
+        if in_use_swap:
+            after = {"kind": "blocked_swap_setting", "routes": [], "proposed_replacements": []}
+        elif route.purpose == "rota":
+            after = {"kind": "replacement_required", "routes": [], "proposed_replacements": overlapping_proposed}
+        elif swap_route_id and swap_route_id != route.id:
+            selected = by_id.get(swap_route_id)
+            if selected is not None and selected.status == "active" and selected.purpose == "swap":
+                after = {"kind": "route", "routes": [_route_ref(selected)], "proposed_replacements": []}
+            else:
+                after = {"kind": "replacement_required", "routes": [], "proposed_replacements": []}
+        else:
+            rota_overlapping = [
+                r for r in all_routes
+                if r.purpose == "rota" and r.status in ("active", "retired")
+                and range_overlaps(route.starts_on, route.ends_on, r.starts_on, r.ends_on)
+            ]
+            active_rota = [r for r in rota_overlapping if r.status == "active"]
+            retired_rota = [r for r in rota_overlapping if r.status == "retired"]
+            if active_rota and _covers_span(active_rota, route.starts_on, route.ends_on):
+                after = {"kind": "route", "routes": [_route_ref(r) for r in active_rota], "proposed_replacements": []}
+            elif active_rota:
+                after = {
+                    "kind": "route_or_replacement" if retired_rota else "route_or_built_in",
+                    "routes": [_route_ref(r) for r in active_rota],
+                    "proposed_replacements": overlapping_proposed if retired_rota else [],
+                }
+            elif retired_rota:
+                after = {"kind": "replacement_required", "routes": [], "proposed_replacements": overlapping_proposed}
+            else:
+                after = {"kind": "built_in", "routes": [], "proposed_replacements": []}
+        rows = affected_by_route[route.id]
+        impacts[route.id] = {
+            "affected_rotas": rows[:_MAX_AFFECTED_ROTAS],
+            "affected_rota_count": len(rows),
+            "in_use_as_swap_route": in_use_swap,
+            "after_retirement": after,
+        }
+    return impacts
+
+
 def require_swap_independence(db, workspace, keys):
     swap = db.scalar(select(m.SwapRequest).where(m.SwapRequest.workspace_id == workspace.id))
     if swap:

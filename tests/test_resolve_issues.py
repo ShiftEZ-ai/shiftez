@@ -12,22 +12,104 @@ from apps.api.services.issues import issue_key, best_replacements
 from apps.api.services.staffing import best_order_key
 from packages.domain.time import aware
 from tests.test_scheduler_performance import _budget
+from .unit_seed import (
+    PgTemplatePool,
+    SqliteScenarioPool,
+    fast_shift,
+    fast_workspace,
+    restore_scenario,
+)
 
 PREVIEW = '/api/planner/issues/replace-preview'
 
 
-def leave_rota(h, days=('04', '05'), *, seed_restricted=False):
+def _preauth_resolve_roles(harness):
+    for role in ('coordinator', 'approver', 'auditor', 'staff'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _resolve_issues_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('resolve-issues'),
+        template_path,
+        seed,
+        base_setup=_preauth_resolve_roles,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_resolve_issues_sqlite_pool, request):
+    from apps.api.services import issues as service
+    service.PLANS.clear()
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        yield request.getfixturevalue('pg')
+        return
+    try:
+        yield _resolve_issues_sqlite_pool.prepare_test()
+    finally:
+        service.PLANS.clear()
+
+
+@pytest.fixture(scope='module')
+def _resolve_issues_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_resolve_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def pg(_resolve_issues_pg_pool):
+    from apps.api.services import issues as service
+    service.PLANS.clear()
+    with _resolve_issues_pg_pool.test_harness() as harness:
+        try:
+            yield harness
+        finally:
+            service.PLANS.clear()
+
+
+def _build_leave_rota(h, days=('04', '05'), *, seed_restricted=False):
     """Alex on three morning sessions (4, 5 and 6 Oct) and on leave 4–5 Oct: two leave issues."""
     alex = h.seed['people'][0]
-    w = h.workspace('Resolve issues')
+    w = fast_workspace(h, 'Resolve issues')
     for day in ('04', '05', '06'):
-        w = h.shift(w, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00',
-                    people=[alex], seed_restricted=seed_restricted)['workspace']
+        if seed_restricted:
+            w = h.shift(w, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00',
+                        people=[alex], seed_restricted=True)['workspace']
+        else:
+            w = fast_shift(h, w, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00',
+                           people=[alex])['workspace']
     # Recorded after the draft exists: leave binds an existing draft live (no baseline refresh).
     h.command('coordinator', 'availability.record', {'person_id': alex, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
-        'start': f'2026-10-{days[0]}T00:00:00+02:00', 'end': f'2026-10-{int(days[-1]) + 1:02d}T00:00:00+02:00', 'private_reason': 'Conference'})
+        'start': f'2026-10-{days[0]}T00:00:00+02:00', 'end': f'2026-10-{int(days[-1]) + 1:02d}T00:00:00+02:00', 'private_reason': 'Conference'},
+        hydrate_validation=False)
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     return w
+
+
+def leave_rota(h, days=('04', '05'), *, seed_restricted=False):
+    """Alex on three morning sessions (4, 5 and 6 Oct) and on leave 4–5 Oct: two leave issues."""
+    return restore_scenario(
+        h,
+        ('leave_rota', tuple(days), bool(seed_restricted)),
+        lambda target: _build_leave_rota(target, days=days, seed_restricted=seed_restricted),
+    )
+
+
+def _advisory_leave_rota(h):
+    def build(target):
+        target.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
+        return _build_leave_rota(target)
+    return restore_scenario(h, 'advisory_leave_rota', build)
 
 
 def issues(h, w, code=None):
@@ -178,21 +260,29 @@ def test_issue_batch_locked_selection_is_atomic(h, action):
     assert h.detail(workspace) == before and resolution_history(h, workspace) == history
 
 
+def _build_bulk_session_scope(h, invalid):
+    workspace = fast_shift(h, fast_workspace(h))['workspace']
+    first = h.detail(workspace)['shifts'][0]['id']
+    bad = m.uid()
+    if invalid == 'foreign':
+        other = fast_shift(h, fast_workspace(h, 'Other owned synthetic rota'))['workspace']
+        bad = h.detail(other)['shifts'][0]['id']
+    elif invalid == 'locked':
+        workspace = fast_shift(h, workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
+        bad = next(row['id'] for row in h.detail(workspace)['shifts'] if row['id'] != first)
+        workspace = h.command('coordinator', 'shift.action', {'workspace_id': workspace['id'],
+            'shift_ids': [bad], 'action': 'lock', 'reason': 'Protect the second session'}, revision=workspace['revision'],
+            hydrate_validation=False)['workspace']
+    return workspace, first, bad
+
+
 @pytest.mark.parametrize('action,invalid', [
     ('lock', 'foreign'), ('lock', 'missing'), ('lock', 'locked'),
     ('remove', 'foreign'), ('remove', 'missing'), ('remove', 'locked'), ('copy', 'foreign'), ('copy', 'missing')])
 def test_bulk_session_selection_keeps_scope_and_preconditions(h, action, invalid):
-    workspace = h.shift(h.workspace())['workspace']
-    first = h.detail(workspace)['shifts'][0]['id']
-    bad = m.uid()
-    if invalid == 'foreign':
-        other = h.shift(h.workspace('Other owned synthetic rota'))['workspace']
-        bad = h.detail(other)['shifts'][0]['id']
-    elif invalid == 'locked':
-        workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
-        bad = next(row['id'] for row in h.detail(workspace)['shifts'] if row['id'] != first)
-        workspace = h.command('coordinator', 'shift.action', {'workspace_id': workspace['id'],
-            'shift_ids': [bad], 'action': 'lock', 'reason': 'Protect the second session'}, revision=workspace['revision'])['workspace']
+    workspace, first, bad = restore_scenario(
+        h, ('bulk_session_scope', invalid), lambda target: _build_bulk_session_scope(target, invalid)
+    )
     before, history = h.detail(workspace), resolution_history(h, workspace)
     payload = {'workspace_id': workspace['id'], 'shift_ids': [first, bad], 'reason': 'Atomic synthetic action'}
     payload.update({'offset_days': 1} if action == 'copy' else {'action': action})
@@ -204,12 +294,12 @@ def test_bulk_session_selection_keeps_scope_and_preconditions(h, action, invalid
 
 def test_chunked_batch_helpers_keep_unselected_people_and_other_workspaces(h, monkeypatch):
     from apps.api.services import planning
-    workspace = h.workspace()
+    workspace = fast_workspace(h)
     for day in ('04', '05', '06'):
-        workspace = h.shift(workspace, start=f'2026-10-{day}T08:00:00+02:00',
+        workspace = fast_shift(h, workspace, start=f'2026-10-{day}T08:00:00+02:00',
             end=f'2026-10-{day}T12:00:00+02:00', people=h.seed['people'][:2])['workspace']
     ids = {row['id'] for row in h.detail(workspace)['shifts']}
-    other = h.shift(h.workspace('Untouched batch helper control'))['workspace']
+    other = fast_shift(h, fast_workspace(h, 'Untouched batch helper control'))['workspace']
     original = planning.chunks
     monkeypatch.setattr(planning, 'chunks', lambda values, size=1000: original(values, size=2))
     with transaction(h.app.state.engine, write=True) as db:
@@ -255,8 +345,7 @@ def test_replace_says_who_stays_open_and_refuses_a_changed_plan(request, backend
 @pytest.mark.parametrize('action', ['preview', 'replace', 'unassign', 'remove', 'accept'])
 @pytest.mark.parametrize('change', ['record', 'retract'])
 def test_resolving_requires_a_current_check_after_external_inputs_change(h, action, change):
-    h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
-    w = leave_rota(h)
+    w = _advisory_leave_rota(h)
     findings = issues(h, w)
     keys = [issue_key(f) for f in findings if (f['severity'] != 'error' if action == 'accept' else f['code'] == 'UNAVAILABLE')]
     plan_hash = preview(h, w, keys)['plan_hash'] if action == 'replace' else None
@@ -288,8 +377,7 @@ def test_resolving_requires_a_current_check_after_external_inputs_change(h, acti
 @pytest.mark.parametrize('action', ['preview', 'replace', 'unassign', 'remove', 'accept'])
 @pytest.mark.parametrize('person,day,check_current', [(0, '2026-12-01', True), (1, '2026-10-10', False)])
 def test_resolving_rechecks_and_proceeds_after_unrelated_availability_changes(h, action, person, day, check_current):
-    h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
-    w = leave_rota(h)
+    w = _advisory_leave_rota(h)
     keys = [issue_key(f) for f in issues(h, w)
             if (f['severity'] != 'error' if action == 'accept' else f['code'] == 'UNAVAILABLE')]
     first = preview(h, w, keys) if action == 'replace' else None
@@ -313,8 +401,7 @@ def test_resolving_rechecks_and_proceeds_after_unrelated_availability_changes(h,
 
 @pytest.mark.parametrize('action', ['preview', 'replace', 'unassign', 'remove', 'accept'])
 def test_resolving_refuses_changed_issues_from_new_rules_in_force(h, action):
-    h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
-    w = leave_rota(h)
+    w = _advisory_leave_rota(h)
     keys = [issue_key(f) for f in issues(h, w)
             if (f['severity'] != 'error' if action == 'accept' else f['code'] == 'UNAVAILABLE')]
     plan_hash = preview(h, w, keys)['plan_hash'] if action == 'replace' else None
@@ -383,8 +470,7 @@ def test_replace_refuses_tokens_from_the_previous_fingerprint_based_format(h):
 
 def test_unassign_remove_and_accept_are_one_change_each_and_check_what_they_touch(h):
     alex = h.seed['people'][0]
-    h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
-    w = leave_rota(h)
+    w = _advisory_leave_rota(h)
     leave = [issue_key(f) for f in issues(h, w, 'UNAVAILABLE')]
     advisory = [issue_key(f) for f in issues(h, w) if f['severity'] != 'error']
     assert advisory, 'three duties in a week break the advisory weekly maximum'
@@ -519,11 +605,11 @@ def test_every_draft_edit_says_what_changed_like_a_batch_and_its_undo(h):
 def test_replacement_apply_reports_resolved_keys_for_the_seven_issue_browser_fixture(h):
     h.policy({'kind': 'min_rest', 'hours': 12})
     person = h.seed['people'][0]
-    workspace = h.workspace('Replacement lifecycle count')
+    workspace = fast_workspace(h, 'Replacement lifecycle count')
     for day in (4, 5, 6):
         for start, end in (('08', '12'), ('13', '17')):
-            workspace = h.shift(workspace, f'2026-10-{day:02}T{start}:00:00+02:00',
-                                f'2026-10-{day:02}T{end}:00:00+02:00', people=[person])['workspace']
+            workspace = fast_shift(h, workspace, f'2026-10-{day:02}T{start}:00:00+02:00',
+                                   f'2026-10-{day:02}T{end}:00:00+02:00', people=[person])['workspace']
     h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',
         'leave_type': 'Annual leave', 'start': '2026-10-05T00:00:00+02:00',
         'end': '2026-10-07T00:00:00+02:00', 'private_reason': 'Synthetic absence'})

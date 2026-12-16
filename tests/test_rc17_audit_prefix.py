@@ -37,7 +37,7 @@ def test_audit_query_treats_all_pattern_characters_literally(both, prefix):
     with transaction(h.app.state.engine) as db:
         actor = authenticate(db, token, settings=h.settings)
         query, _, _ = audit_query(db, actor, filters)
-        assert {event.id for event, _ in db.execute(query)} == {expected}
+        assert {event.id for event, *_ in db.execute(query)} == {expected}
 
 
 def test_audit_page_and_csv_share_literal_underscore_prefix_filter(both):

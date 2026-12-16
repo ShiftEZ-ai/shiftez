@@ -11,7 +11,7 @@ def test_observe_size_lets_go_of_boxes_that_left_the_page(client_modules):
         "const frames=[];globalThis.requestAnimationFrame=f=>{frames.push(f);return frames.length;};"
         "const flush=()=>{while(frames.length)frames.shift()(0);};"
         "const watched=new Set();globalThis.ResizeObserver=class{observe(e){watched.add(e);}unobserve(e){watched.delete(e);}};"
-        "const box=on=>({isConnected:on});"
+        "const box=on=>({isConnected:on,getRootNode(){return this;}});"
         f"const m=await import({json.dumps(loading)});"
         # Hidden on the page (never reported), then removed while hidden: let go at the next frame.
         "const hidden=box(true);m.observeSize(hidden,()=>{});flush();const out={hiddenOn:watched.has(hidden)};"
@@ -39,12 +39,36 @@ def test_observe_size_never_keeps_a_box_alive_by_itself(client_modules):
         "const flush=()=>{while(frames.length)frames.shift()(0);};"
         "globalThis.ResizeObserver=class{observe(){}unobserve(){}};"
         f"const m=await import({json.dumps(loading)});"
-        "const ref=(()=>{const box={isConnected:false};m.observeSize(box,()=>{});flush();return new WeakRef(box);})();"
+        "const ref=(()=>{const box={isConnected:false,getRootNode(){return box;}};m.observeSize(box,()=>{});flush();return new WeakRef(box);})();"
         "for(let i=0;i<5&&ref.deref();i++){await new Promise(r=>setTimeout(r,0));gc();}"
         "console.log(JSON.stringify({released:!ref.deref()}));")
     run = subprocess.run(['node', '--expose-gc', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr
     assert json.loads(run.stdout.strip().splitlines()[-1]) == {'released': True}
+
+
+def test_a_page_given_up_before_it_is_shown_lets_its_boxes_go(client_modules):
+    """A page build overtaken by the next, or dropped (dom.ts buildingPage), never comes on the page: the boxes observed in
+    it, before it was given up or by its late reads after, leave the observer at its next frame (giving the page up asks
+    for none: the next page's observing brings it). A box moved out of it into another page before that frame stays, as
+    does a box of a page still being built."""
+    loading = (client_modules / 'loading.js').as_uri()
+    script = (
+        "const frames=[];globalThis.requestAnimationFrame=f=>{frames.push(f);return frames.length;};"
+        "const flush=()=>{while(frames.length)frames.shift()(0);};"
+        "const watched=new Set();globalThis.ResizeObserver=class{observe(e){watched.add(e);}unobserve(e){watched.delete(e);}};"
+        "const page={},building={},box=root=>({isConnected:false,root,getRootNode(){return this.root;}});"
+        f"const m=await import({json.dumps(loading)});"
+        "const early=box(page),moved=box(page),other=box(building);"
+        "for(const b of [early,moved,other])m.observeSize(b,()=>{});flush();const out={keptWhileBuilt:watched.has(early)};"
+        "m.dropOffPage(page);moved.root=building;out.noFrameAsked=!frames.length;m.observeSize(box(building),()=>{});flush();"
+        "Object.assign(out,{earlyGone:!watched.has(early),movedKept:watched.has(moved),otherKept:watched.has(other)});"
+        "const late=box(page);m.observeSize(late,()=>{});flush();out.lateGone=!watched.has(late);"
+        "console.log(JSON.stringify(out));")
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout.strip().splitlines()[-1]) == {
+        'keptWhileBuilt': True, 'noFrameAsked': True, 'earlyGone': True, 'movedKept': True, 'otherKept': True, 'lateGone': True}
 
 
 def test_a_kept_stop_never_keeps_its_box_alive(client_modules):
@@ -112,4 +136,26 @@ def test_a_layout_read_sees_a_size_that_returns_before_the_next_frame(client_mod
     run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr
     before = [['read', 80], ['ordinary', 80], ['write', 80], ['read', 40], ['read', 80]]
-    assert json.loads(run.stdout) == {'before': before, 'calls': [*before, ['write', 80]]}
+    # Back at the size they last ran for, both run again: the size between can have changed the box (a clamped scroll).
+    assert json.loads(run.stdout) == {'before': before, 'calls': [*before, ['ordinary', 80], ['write', 80]]}
+
+
+def test_a_size_that_comes_back_before_the_frame_runs_again_and_a_repeat_runs_once(client_modules):
+    """Configuration's section list (app.ts revealConfigNav) taller then back before the frame (a reload's viewport): its
+    scroll was clamped to the top while taller, so the run at the size it last ran for must bring the open item back
+    into view. The same size reported again with no change between runs once."""
+    loading = (client_modules / 'loading.js').as_uri()
+    script = (
+        "const frames=[];globalThis.requestAnimationFrame=f=>{frames.push(f);return frames.length;};"
+        "const flush=()=>{while(frames.length)frames.shift()(0);};"
+        "let report;globalThis.ResizeObserver=class{constructor(f){report=f;}observe(){}unobserve(){}};"
+        f"const m=await import({json.dumps(loading)});"
+        "const box={isConnected:true},calls=[];"
+        "const resize=n=>report([{target:box,contentRect:{width:1440,height:n}}]);"
+        "m.observeSize(box,(_,size)=>calls.push(size.height));"
+        "resize(900);flush();resize(900);flush();resize(1200);resize(900);flush();resize(900);resize(900);flush();"
+        "resize(1200);flush();resize(900);flush();"
+        "console.log(JSON.stringify(calls));")
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout) == [900, 900, 1200, 900]

@@ -4,18 +4,30 @@ from pathlib import Path
 
 import pytest
 
-from ci.quarantine_registry import QUARANTINE_XFAIL_PREFIX, canonical_node, decode_registry, expired_entries, utc_today
+from ci.quarantine_registry import (
+    QUARANTINE_XFAIL_PREFIX, canonical_node, decode_registry, decode_retired, expired_entries, utc_today)
 
 QUARANTINE_FILE = Path(__file__).with_name("quarantine.json")
+QUARANTINE_RETIRED_FILE = Path(__file__).with_name("quarantine-retired.json")
 
 
-def entries(path, today):
-    return decode_registry(path.read_text(encoding="utf-8"), today)
+def entries(path, today, retired_path=None):
+    registry = decode_registry(path.read_text(encoding="utf-8"), today)
+    if retired_path is None:
+        sibling = path.with_name(QUARANTINE_RETIRED_FILE.name)
+        if not sibling.exists():
+            return registry
+        retired_path = sibling
+    try:
+        retired = decode_retired(retired_path.read_bytes())
+    except (ValueError, OSError, RecursionError) as exc:
+        raise ValueError(f"{retired_path.name}: {exc}") from None
+    return {node: row for node, row in registry.items() if node not in retired}
 
 
 def pytest_configure(config):
     try:
-        config._quarantine_entries = entries(QUARANTINE_FILE, utc_today())
+        config._quarantine_entries = entries(QUARANTINE_FILE, utc_today(), QUARANTINE_RETIRED_FILE)
     except (ValueError, OSError, RecursionError) as exc:
         raise pytest.UsageError("Invalid " + QUARANTINE_FILE.name + ": " + str(exc)) from None
 

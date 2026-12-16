@@ -884,7 +884,7 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
             if not verification_reserved:
                 db.execute(delete(RateLimit).where(RateLimit.key_hash.in_(created_delays)))
                 login_event(db, keys, "LOGIN_RATE_LIMIT", correlation_id, window=window)
-                return password_work_busy()
+                return None  # Commit the refusal without reserving a verification slot.
         if progressive:
             failures = (prior.hits if prior and aware(prior.expires_at) > moment else 0) + 1
             # Keep a monotonic stamp through resets so an older success cannot erase a new failure.
@@ -912,6 +912,8 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
     try:
         try:
             reserved = liveness_write(engine, reserve, context={"route": "auth.login", "phase": "reserve"})
+            if reserved is None:
+                return password_work_busy()
             if isinstance(reserved, Problem):
                 return reserved
             account, identity = reserved
@@ -1061,18 +1063,18 @@ def rotate_session(db, actor, settings, *, presented_token):
             "cookie_expires_at": cookie_deadline.isoformat() if cookie_deadline else None}
 
 
-def department_person(organisation_id, department_id):
+def department_person(organisation_id, department_id, *, person=Person):
     """A person's department links also preserve access to retired records."""
-    identities = select(Identity.id).where(Identity.person_id == Person.id).correlate(Person)
-    return and_(Person.organisation_id == organisation_id, or_(
+    identities = select(Identity.id).where(Identity.person_id == person.id).correlate(person)
+    return and_(person.organisation_id == organisation_id, or_(
         select(DefinitionHistory.id).where(DefinitionHistory.department_id == department_id,
-            DefinitionHistory.kind == "people", DefinitionHistory.object_id == Person.id).correlate(Person, Department).exists(),
+            DefinitionHistory.kind == "people", DefinitionHistory.object_id == person.id).correlate(person, Department).exists(),
         select(Membership.id).where(Membership.department_id == department_id,
-            Membership.person_id == Person.id).correlate(Person, Department).exists(),
+            Membership.person_id == person.id).correlate(person, Department).exists(),
         select(RoleBinding.id).where(RoleBinding.department_id == department_id,
-            RoleBinding.identity_id.in_(identities)).correlate(Person, Department).exists(),
+            RoleBinding.identity_id.in_(identities)).correlate(person, Department).exists(),
         select(Session.id).where(Session.department_id == department_id,
-            Session.identity_id.in_(identities)).correlate(Person, Department).exists()))
+            Session.identity_id.in_(identities)).correlate(person, Department).exists()))
 
 
 def person_access(db, actor: Actor, person_id: str, *, department_people=None):

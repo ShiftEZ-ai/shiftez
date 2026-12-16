@@ -4,7 +4,7 @@ import pytest
 from playwright.sync_api import expect
 from packages.contracts.schemas import ROLE_LABELS, ROLE_NAMES
 from .governance_support import second_department
-from .test_browser import browser, expect_loaded, holding, live_server, sign_in, navigate, route_fetch  # noqa: F401
+from .test_browser import open_add_session, browser, expect_loaded, holding, live_server, sign_in, navigate, route_fetch  # noqa: F401
 from .test_browser_accounts import users_file  # noqa: F401  (accounts on: Invite person is offered)
 
 pytestmark = pytest.mark.browser
@@ -88,7 +88,7 @@ def test_typing_on_a_dropdown_searches_ignoring_accents_and_enter_picks(browser,
     try:
         h.workspace('Picker draft')  # a draft: Add session opens the session form (a long single choice: Location)
         navigate(page, 'planner')
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        open_add_session(page)
         location = page.locator('.dock-panel').get_by_label('Location', exact=True)
         location.focus()
         page.keyboard.type("zur")
@@ -244,6 +244,40 @@ def test_phone_sheet_follows_the_one_breakpoint_names_its_field_and_closes(brows
         context.close()
 
 
+def test_a_picker_field_says_it_opens_a_dialog_and_names_it_while_open(browser, live_server, h):
+    """WAI-ARIA APG combobox, as the date picker's openers: a select that opens the shared picker says it opens a dialog
+    before it is used, names the open dialog with aria-controls, and drops that reference when the dialog closes."""
+    context, page = sign_in(browser, live_server, "coordinator")
+    try:
+        navigate(page, "people")
+        page.evaluate(MOUNT_FIELDS)
+        # By its id: once open, the dialog and its list (placed in the fixture) carry the field's name too.
+        label = page.locator("#picker-fixture").get_by_label("Scheduling timezone", exact=True)
+        zones = page.locator("#" + label.get_attribute("id"))
+        zones.focus()
+        expect(zones).to_have_attribute("aria-haspopup", "dialog")
+        expect(zones).not_to_have_attribute("aria-controls", re.compile(".*"))
+        zones.press("Enter")
+        dialog = page.get_by_role("dialog", name="Scheduling timezone", exact=True)
+        expect(dialog).to_be_visible()
+        dialog_id = dialog.get_attribute("id")
+        assert dialog_id
+        expect(zones).to_have_attribute("aria-expanded", "true")
+        expect(zones).to_have_attribute("aria-controls", dialog_id)
+        page.keyboard.press("Escape")  # nothing typed: Esc closes it
+        expect(dialog).to_have_count(0)
+        expect(zones).to_have_attribute("aria-expanded", "false")
+        expect(zones).not_to_have_attribute("aria-controls", re.compile(".*"))
+        expect(zones).to_have_attribute("aria-haspopup", "dialog")
+        status = page.locator("#picker-fixture .pick-button")
+        expect(status).to_have_attribute("aria-haspopup", "dialog")
+        status.click()
+        multiple = page.get_by_role("dialog", name="Status", exact=True)
+        expect(status).to_have_attribute("aria-controls", multiple.get_attribute("id"))
+    finally:
+        context.close()
+
+
 def test_multiple_choice_is_a_multiselectable_listbox(browser, live_server, h):
     """X-36: the combobox's list is a listbox (aria-multiselectable) of options, each selected and checked or not; the
     highlight moving with ↓ points at an option, so screen readers announce it."""
@@ -324,14 +358,14 @@ def test_a_group_option_is_reached_and_chosen_by_keyboard(browser, live_server, 
         context.close()
 
 
-def synthetic_people(h, *, ranked=False):
-    """Ten people added out of name order, one in lower case, all in the same picker group."""
+def synthetic_people(h):
+    """Ten current department members added out of name order, one in lower case, all in the same picker group.
+    People pickers list only current members (issue 125), so each holds the seeded rank."""
     name = lambda n: f'synthetic person {n}' if n == 3 else f'Synthetic person {n}'
     for n in (7, 10, 2, 9, 1, 4, 8, 3, 6, 5):
         person = h.configure('people', {'display_name': name(n)})['record']
-        if ranked:
-            h.command('coordinator', 'membership.create', {'person_id': person['id'],
-                'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
+        h.command('coordinator', 'membership.create', {'person_id': person['id'],
+            'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
     return [name(n) for n in range(1, 11)]
 
 
@@ -351,7 +385,7 @@ def test_the_participant_picker_lists_people_by_name_whatever_order_they_were_ad
     try:
         h.workspace('Picker draft')
         navigate(page, 'planner')
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        open_add_session(page)
         form = page.locator('.dock-panel')
         form.get_by_role('button', name='Add participant', exact=True).click()
         form.get_by_label('Participant', exact=True).last.click()
@@ -363,7 +397,7 @@ def test_the_participant_picker_lists_people_by_name_whatever_order_they_were_ad
 
 
 def test_the_invite_profile_picker_lists_people_by_name_whatever_order_they_were_added(users_file, browser, live_server, h):
-    expected = synthetic_people(h, ranked=True)
+    expected = synthetic_people(h)
     unranked = 'Synthetic person without a rank'
     h.configure('people', {'display_name': unranked})
     context, page = sign_in(browser, live_server, 'admin')
@@ -491,7 +525,7 @@ def test_a_multiple_choice_of_people_keeps_rank_sections_in_the_department_rank_
         navigate(page, 'requests')
         page.get_by_role('button', name='New request', exact=True).click()
         dialog = page.get_by_role('dialog', name='New request')
-        dialog.get_by_role('radio', name=re.compile('^Leave or absence')).check()
+        dialog.get_by_role('radio', name=re.compile('^Record leave or absence')).check()
         dialog.get_by_role('button', name=re.compile('^People:')).click()
         picker = page.locator('.picker')
         expect(picker.get_by_role('listbox')).to_have_attribute('aria-multiselectable', 'true')

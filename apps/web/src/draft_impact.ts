@@ -5,7 +5,7 @@ import {request,command,ApiError} from './api.js';
 import type {Command} from './generated.js';
 import type {Context} from './forms.js';
 import type {Row} from './types.js';
-import {findingNumbers} from './findings.js';
+import {findingNumbers,mandatoryFindingsRemain} from './findings.js';
 import {missingSetup} from './setup_guide.js';
 
 // ponytail: the engine's overlap finding ends with the rota's next step (validation.py TIME_OVERLAP), matched as text;
@@ -21,6 +21,15 @@ export function previewFindings(ctx:Context,findings:Row[],shiftIds:string[],exc
   // Both shown under their own heading: the checks on the sessions changed first, then the rest of the rota's.
   return el('div',{},relevant.length?el('section',{class:'preview-findings'},el('h4',{},`Checks for changed sessions · ${relevant.length}`),rows(relevant)):null,
     other.length?el('section',{class:'preview-findings'},el('h4',{},`Other rota checks · ${other.length}`),rows(other)):null);
+}
+
+/** Preview summary banner for single-session (`prompt=true`) and bulk (`prompt=false`) draft changes. */
+export function draftImpactSummary(counts:{added:number;removed:number;changed:number},errorCount:number,prompt=true):string{
+  const changes=`${counts.added} added, ${counts.removed} removed, ${counts.changed} changed`;
+  const remaining=mandatoryFindingsRemain(errorCount);
+  return prompt
+    ?`Not saved yet: review what this changes, then Save. ${changes}; ${remaining}.`
+    :`Not saved yet. ${changes}. ${remaining}.`;
 }
 
 /** The server executes the same mutation inside a rolled-back savepoint.
@@ -65,7 +74,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:()=>Command|Pr
       captured=body;fingerprint=result.source_fingerprint;
       form.dispatchEvent(new Event('impact-calculated'));
       // A preview is neutral (never success green): nothing is saved until Save.
-      output.replaceChildren(note(`Not saved yet: review what this changes, then Save. ${result.impact.counts.added} added, ${result.impact.counts.removed} removed, ${result.impact.counts.changed} changed; ${result.validation.error_count} mandatory findings remain.`,result.validation.valid?'info':'warning'),
+      output.replaceChildren(note(draftImpactSummary(result.impact.counts,result.validation.error_count),result.validation.valid?'info':'warning'),
         table(['Change','Before','After','Changed fields'],result.impact.changes.map((r:Row)=>[r.kind,describe(r.before),describe(r.after),r.fields.join(', ')||'Whole session'])));
       if(result.validation.findings.length)output.append(previewFindings(ctx,result.validation.findings,result.impact.changes.flatMap((r:Row)=>[r.before_id,r.after_id].filter(Boolean))));
     }catch(error){
@@ -80,7 +89,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:()=>Command|Pr
       if(said)refused=body;
       // The server's refusal as sent (it names the blocker first); who and when are in the checks under it.
       const missing=error instanceof ApiError&&error.code==='SERVICE_REQUIRED'&&!form.querySelector('.missing-setup')?missingSetup(ctx,'services'):null;
-      output.replaceChildren(note((error as Error).message,'error',error),...(missing?[missing]:[]),...saveWithout(error),...(touching.length?[previewFindings(ctx,touching,touching.map(f=>f.shift_id),JSON.parse(body).kind==='draft.swap')]:[]));}
+      output.replaceChildren(note((error as Error).message,'error',error),...(missing?[missing]:[]),...saveWithout(error),...(touching.length?[previewFindings(ctx,touching,touching.map(f=>f.shift_id),['draft.swap','draft.move'].includes(JSON.parse(body).kind))]:[]));}
   }
   // RUL-E04: PERSON_UNAVAILABLE names who only the fill panel's reason can admit (details.people, in the server's order);
   // this form has no reason, so it offers to save without them.
@@ -89,10 +98,18 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:()=>Command|Pr
   const invalidate=()=>{epoch++;refused='';if(captured){captured='';fingerprint='';output.replaceChildren(note('Values changed. Recalculate draft impact.','warning'));}else if(output.querySelector('.notice.error'))output.replaceChildren();};
   form.addEventListener('input',invalidate);form.addEventListener('change',invalidate);
   // Live mode: recalculate a moment after each change while the form is valid. Still nothing is saved.
-  if(live){let timer=0;const again=()=>{window.clearTimeout(timer);timer=window.setTimeout(()=>{if(!saving&&form.isConnected&&!calculate.disabled&&(!ready||ready())&&probeValidity(form))calculate.click();},900);};
-    form.addEventListener('input',again);form.addEventListener('change',again);form.addEventListener('participants-changed',again);window.setTimeout(again,50);}
-  form.append(el('section',{class:'span-2 form-section'},el('h3',{},'What this changes'),
-    note('Problems can be fixed later in the draft, but they block submitting it for review.'),calculate,output));
+  let soon=()=>{};
+  if(live){let timer=0;soon=()=>{window.clearTimeout(timer);timer=window.setTimeout(()=>{if(!saving&&form.isConnected&&!calculate.disabled&&(!ready||ready())&&probeValidity(form))calculate.click();},900);};
+    form.addEventListener('input',soon);form.addEventListener('change',soon);window.setTimeout(soon,50);}
+  // participants-changed: a participant added or removed, or a people list that finished loading (a retry too). Only a
+  // change to what would be sent counts: a list that loaded and changed nothing keeps the preview shown or on its way
+  // (a run in flight reads the form again before it shows anything). Anything else checks the draft again.
+  form.addEventListener('participants-changed',async()=>{
+    const was=epoch;if(running)await running.catch(()=>{});
+    const now=await Promise.resolve().then(read).then(value=>JSON.stringify(value),()=>'');
+    if(was!==epoch||running||(now&&now===captured))return;
+    invalidate();soon();});
+  form.append(el('section',{class:'span-2 form-section'},el('h3',{},'What this changes'),calculate,output));
   return async()=>{
     // D-077: a draft edit saves on one press. The preview is optional: the server refuses what it will not admit, keeps
     // the rest as findings that block submission, and the edit is undoable. A preview on screen for exactly these values

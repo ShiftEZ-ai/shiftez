@@ -17,7 +17,7 @@ def activate(h, policy, job_id, acknowledge=False):
         actor = authenticate(db, client.cookies['rota_session'], client.cookies['rota_csrf'], write=True)
         return activate_policies(db, actor, [Command(kind='policy.activate', target_id=policy['id'],
             expected_revision=policy['revision'], payload={'reason': 'Independent contextual review',
-            'check_job_ids': [job_id] if job_id else [], 'acknowledge_unresolved': acknowledge})], require_checks=True)
+            'check_job_ids': [job_id], 'acknowledge_unresolved': acknowledge})])
 
 
 def test_safety_activation_survives_fair_share_read(h):
@@ -155,9 +155,6 @@ def test_reviewed_repair_requires_a_proven_baseline_and_a_current_receipt(h, mon
     assert effect['repair_evidence'] == proof and effect['job_id'] == job['id']
     own_review = h.get('repair_proposer', review_path)
     assert not own_review['can_decide'] and own_review['effect'][0]['repair_evidence'] == proof
-    refused = h.command('approver', 'policy.activate', {**payload, 'check_job_ids': []},
-                        policy['id'], policy['revision'], status=409)
-    assert refused['error']['code'] == 'RULE_CHECK_REQUIRED'
     refused = h.command('repair_proposer', 'policy.activate', payload, policy['id'], policy['revision'], status=403)
     assert refused['error']['code'] == 'SELF_APPROVAL'
     refused = h.command('repair_proposer', 'bulk.apply', {
@@ -278,6 +275,9 @@ def test_context_check_proves_new_conflict_and_what_if_is_nonmutating(h):
     with pytest.raises(Problem) as error:
         activate(h, policy, job['id'])
     assert error.value.code == 'RULE_INTRODUCES_CONFLICT'
+    refused = h.command('approver', 'policy.activate', {'reason': 'Checked activation',
+        'check_job_ids': [job['id']]}, policy['id'], policy['revision'], status=409)
+    assert refused['error']['code'] == 'RULE_INTRODUCES_CONFLICT'
     assert 'additions' not in checked['result']['checks']['proposed']
     h.command('coordinator', 'generation.apply', {'workspace_id': w['id'], 'job_id': job['id'],
               'reason': 'Check results cannot be applied'}, revision=w['revision'], status=409)
@@ -361,12 +361,12 @@ def test_activation_requires_a_fresh_matching_receipt(h):
     policy = h.command('coordinator', 'policy.create', {
         'name': 'Monday protection', 'owner': 'FM coordinator', 'source': 'Constructed rule review',
         'starts_on': '2026-01-01', 'definition': {'rule': {'kind': 'restriction', 'weekdays': [0]}}})['record']
-    with pytest.raises(Problem) as error:
-        activate(h, policy, None)
-    assert error.value.code == 'RULE_CHECK_REQUIRED'
     payload = {'workspace_id': w['id'], 'kind': 'feasibility',
                'rule_changes': [{'policy_id': policy['id'], 'expected_revision': policy['revision']}]}
     job = h.command('coordinator', 'job.create', payload, revision=w['revision'])['job']
+    with pytest.raises(Problem) as error:
+        activate(h, policy, job['id'])
+    assert error.value.code == 'RULE_CHECK_REQUIRED'
     process_one(h.app.state.engine)
     w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
     with pytest.raises(Problem) as error:
@@ -712,3 +712,45 @@ def test_harmless_block_quota_activates_without_override_when_loaded_inputs_are_
     decision = h.command('approver', 'policy.activate', {'reason': 'No new quota problems',
         'check_job_ids': [job['id']]}, policy['id'], policy['revision'])
     assert decision['record']['status'] == 'active' and not decision['unresolved_acknowledged']
+
+
+def test_sequential_approvals_skip_draft_checks_and_invalidate_validation(h, monkeypatch):
+    from sqlalchemy import select
+    from apps.api.services import policies, rule_effects
+    from .test_rule_templates import propose
+    from .test_scheduling_facts_api import workload, decide
+
+    use_checked_activation(h)
+    workspace = h.shift(h.workspace())['workspace']
+    h.shift(h.workspace('Second overlapping draft'))
+    single = propose(h, {'kind': 'restriction'})
+    batch = [propose(h, {'kind': 'min_rest', 'hours': 12}),
+             propose(h, {'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01',
+                         'metric': 'duties', 'comparison': 'maximum', 'amount': 5})]
+    fact = h.command('coordinator', 'person.workload.propose', workload(h))['fact']
+    reason = 'Independent synthetic approval'
+    bulk = propose(h, {'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
+    h.client('approver')
+    with monkeypatch.context() as fast:
+        def unexpected(*args, **kwargs):
+            pytest.fail('Approval requested a draft check without receipts')
+
+        for name in ('policy_impact', 'require_context_receipts', 'prepare_activation'):
+            fast.setattr(policies, name, unexpected)
+        fast.setattr(rule_effects, 'affected_workspaces', unexpected)
+        result = h.command('approver', 'policy.activate', {'reason': reason}, single['id'], single['revision'])
+        assert result['record']['status'] == 'active' and result['context_check_evidence'] == []
+        result = h.command('approver', 'policy.activate_many', {'reason': reason, 'check_job_ids': [],
+            'items': [{'policy_id': p['id'], 'expected_revision': p['revision']} for p in batch]})
+        assert [p['status'] for p in result['records']] == ['active', 'active']
+        assert decide(h, fact)['fact']['status'] == 'active'
+        result = h.command('approver', 'bulk.apply', {'reason': reason, 'item_kind': 'policy.activate',
+            'items': [{'target_id': bulk['id'], 'expected_revision': bulk['revision']}]})
+        assert result['items'][0]['results'][0]['record']['status'] == 'active'
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Policy, bulk['id']).status == 'active'
+        assert db.scalar(select(m.Job.id).where(m.Job.kind == 'feasibility')) is None
+    detail = h.detail(workspace)
+    assert detail['workspace']['validation']['fingerprint'] != detail['current_fingerprint']
+    validation = h.lifecycle(workspace, 'validate')['workspace']['validation']
+    assert any(f['rule_id'] == single['id'] and f['severity'] == 'error' for f in validation['findings'])

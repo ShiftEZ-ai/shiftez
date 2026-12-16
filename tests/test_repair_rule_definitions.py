@@ -135,36 +135,108 @@ def test_repair_requires_enabled_admin_and_reason(h):
 
 
 def test_repair_preserves_scheduling_and_conversion_evidence_but_guards_undo(h):
+    from packages.domain.conditions import active_rules, multiple_versions
+    from packages.domain.input_manifest import bound_policy_ids, manifest
     from packages.domain.rule_migration_proof import canonical_full_model
     from tests.test_rule_catalogue_v2_api import captured_snapshot, proposed
-    h.policy({'kind': 'max_duties', 'maximum': 3, 'window': 'week'})
+
+    source = h.policy({'kind': 'max_duties', 'maximum': 3, 'window': 'week'})
     conversion = proposed(h)
     activated = h.command('approver', 'rule.catalogue.activate', {'reason': 'Independent metadata fixture review'},
                           conversion['id'], conversion['revision'])['record']
     with transaction(h.app.state.engine) as db:
-        destination = record(next(policy for policy in db.scalars(select(m.Policy).where(
-            m.Policy.kind == 'catalogue', m.Policy.status == 'active'))
-            if policy.definition['rule']['id'] == 'workload_limit'))
+        binding = db.scalars(select(m.RuleSourceBinding).where(
+            m.RuleSourceBinding.migration_proposal_id == activated['id'],
+            m.RuleSourceBinding.source_policy_id == source['id'])).one().data
+        target, = (row for row in binding['destinations'] if row['kind'] == 'policy')
+        destination = record(db.get(m.Policy, target['id']))
+        assert db.scalar(select(m.PolicySeedLine.id).where(
+            m.PolicySeedLine.policy_id.in_((source['id'], destination['id'])))) is None
+    assert binding['source_revision'] == source['revision']
+    assert (destination['kind'], destination['status'], destination['active'], destination['revision']) == (
+        'catalogue', 'active', True, 1)
+    workload = destination['definition']['rule']
+    assert workload['id'] == 'workload_limit'
+    assert any(line['id'] == target['line_id'] for line in workload['lines'])
+
     workspace = h.shift(h.workspace())['workspace']
     baseline_snapshot = captured_snapshot(h, workspace)
     baseline = evaluate(baseline_snapshot)
     baseline_model = canonical_full_model(baseline_snapshot)
     assert baseline_model['ready']
+
     dirty(h, destination)
     before = state(h)
-    assert execute(h, apply=True, reason='Fix stored private catalogue line keys')['count'] == 1
+    dirty_row, = (row for row in before['policies'] if row['id'] == destination['id'])
+    assert dirty_row['revision'] == destination['revision'] + 1
+    assert dirty_row['definition'] != destination['definition']
+    reason = 'Fix stored private catalogue line keys'
+    repair = execute(h, apply=True, reason=reason)
+    assert repair['applied'] and repair['count'] == 1
+    assert repair['rules'] == [{'id': destination['id'], 'from_revision': dirty_row['revision'],
+                               'to_revision': dirty_row['revision'] + 1}]
     after = state(h)
+    repaired_row, = (row for row in after['policies'] if row['id'] == destination['id'])
+    assert repaired_row == {**destination, 'revision': dirty_row['revision'] + 1}
+    assert after['organisations'][0]['input_revision'] == before['organisations'][0]['input_revision'] + 1
+    prior_history = {row['id']: row for row in before['definition_history']}
+    assert any(row['snapshot'] == dirty_row for row in prior_history.values())
+    assert {row['id']: row for row in after['definition_history'] if row['id'] in prior_history} == prior_history
+    new_history, = (row for row in after['definition_history'] if row['id'] not in prior_history)
+    assert (new_history['kind'], new_history['object_id'], new_history['object_revision'], new_history['snapshot']) == (
+        'policy', destination['id'], repaired_row['revision'], repaired_row)
+    admin = h.seed['identities']['admin']
+    prior_audit = {row['id'] for row in before['audit_events']}
+    audit, = (row for row in after['audit_events'] if row['id'] not in prior_audit)
+    assert audit['action'] == 'policy.repair_private_metadata' and audit['actor_id'] == admin
+    assert audit['reason'] == new_history['reason'] == f'Private rule metadata repair: {reason}'
+    assert new_history['actor_id'] == admin and audit['detail'] == {'rules': repair['rules']}
+
     repaired_snapshot = captured_snapshot(h, workspace)
     validation = evaluate(repaired_snapshot)
-    assert validation['fingerprint'] != baseline['fingerprint']
-    assert {key: value for key, value in validation.items() if key != 'fingerprint'} == {
-        key: value for key, value in baseline.items() if key != 'fingerprint'}
+    relevant_ids = {source['id'], destination['id']}
+    for snapshot, stored in ((baseline_snapshot, destination), (repaired_snapshot, repaired_row)):
+        live = snapshot['_live_safety_staleness']
+        for pool in (snapshot, live):
+            assert relevant_ids.isdisjoint(bound_policy_ids(pool))
+            assert relevant_ids.isdisjoint(multiple_versions(pool['policies']))
+        assert binding in snapshot['source_bindings']
+        live_destination, = (row for row in live['policies'] if row['id'] == destination['id'])
+        assert live_destination['revision'] == stored['revision']
+        assert live_destination['definition'] == stored['definition']
+
+    baseline_rules, repaired_rules = (active_rules(snapshot) for snapshot in (baseline_snapshot, repaired_snapshot))
+    assert repaired_rules == baseline_rules
+    effective, = (row for row in repaired_rules if row['id'] == source['id'])
+    assert effective['_v2_source'] and effective['revision'] == source['revision']
+    rule = effective['definition']['rule']
+    assert (rule['kind'], rule['maximum'], rule['window']) == ('max_duties', 3, 'week')
+    fresh_before, fresh_after = (manifest(snapshot) for snapshot in (baseline_snapshot, repaired_snapshot))
+    assert fresh_before['format'] == fresh_after['format']
+    assert fresh_before['components'] == fresh_after['components']
+    assert fresh_before['token'] and fresh_before['token'] == baseline_snapshot['fingerprint'] == baseline['fingerprint']
+    assert fresh_after['token'] and fresh_after['token'] == repaired_snapshot['fingerprint'] == validation['fingerprint']
+    assert fresh_before['token'] == fresh_after['token']
+    assert fresh_before['dirty_hint']['input_revision'] < fresh_after['dirty_hint']['input_revision']
+    assert fresh_after['dirty_hint']['input_revision'] == after['organisations'][0]['input_revision']
+    assert validation == baseline
+
+    changed = copy.deepcopy(repaired_snapshot)
+    changed.pop('input_manifest')
+    changed.pop('fingerprint')
+    changed_source, = (row for row in changed['policies'] if row['id'] == source['id'])
+    changed_source['definition']['rule']['maximum'] = 2
+    assert [row['definition']['rule']['maximum'] for row in active_rules(changed) if row['id'] == source['id']] == [2]
+    assert manifest(changed)['token'] != fresh_after['token']
+    assert repaired_snapshot['input_manifest']['token'] == manifest(repaired_snapshot)['token'] == fresh_after['token']
+    assert effective['definition']['rule']['maximum'] == 3
+
     repaired_model = canonical_full_model(repaired_snapshot)
     assert repaired_model['status'] == baseline_model['status'] == 'model_ready'
     assert repaired_model['variables'] == baseline_model['variables']
     assert repaired_model['constraints'] == baseline_model['constraints']
     assert repaired_model['tiers'] == baseline_model['tiers']
-    # Repair creates a new source revision while the compiled model stays identical.
+    # Storage advances while the captured scheduling model stays identical.
     assert repaired_model['digest'] == baseline_model['digest']
     for table in ('catalogue_conversions', 'rule_source_bindings', 'publications'):
         assert after[table] == before[table]

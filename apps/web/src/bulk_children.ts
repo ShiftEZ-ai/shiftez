@@ -1,10 +1,10 @@
-import {el,icon,menu,opens,menuItem,button,empty,note,plural,departmentToday,departmentDateTime} from './dom.js';
-import {sessionChanged,onSessionReset} from './api.js';
+import {unavailableNote,el,icon,menu,opens,menuItem,button,empty,note,plural,departmentToday,departmentDateTime} from './dom.js';
+import {readOutcome,sessionChanged,onSessionReset} from './api.js';
 import {skeleton} from './loading.js';
-import {dataTable,selectionKey,tableFilters,tableFiltered,tableSearch,tableSearchOptions,tableAsOfReady,openAsOf,tableServerConditions,type Column} from './table_view.js';
+import {dataTable,renderMorePager,selectionKey,tableFilters,tableFiltered,tableSearch,tableSearchOptions,tableAsOfReady,openAsOf,tableServerConditions,type Column} from './table_view.js';
 import type {SearchOptions} from './search.js';
 import {registry,canRead,knownName,nounOf,resolveSelection,bulkRows,bulkContext,keepSelection,LAST_DAY,type SelectionValue} from './bulk.js';
-import {showDay,shiftDay} from './date_picker.js';
+import {showDay,lastIncludedDate} from './date_picker.js';
 import {isTyped,kindOf} from './conditions.js';
 import {TABLE_CONDITION_DEFINITIONS} from './generated.js';
 import {writeAddress} from './routes.js';
@@ -87,7 +87,7 @@ export async function relatedPage(target:HTMLElement,child:string){
       disabled:p.ids.length<2})),
     ...(p.ids.length>50?[{label:`and ${p.ids.length-50} more`,icon:'dots' as const,run:()=>undefined,disabled:true}]:[])],{placement:'below'}));
   const text=(key:string,v:unknown):string=>v===null||v===undefined||v===''?'':isStructured(key,v)?recordText(key,v,knownName):Array.isArray(v)?v.map(x=>text(key,x)).join(', '):typeof v==='boolean'?(v?'Yes':'No')
-    :/^\d{4}-\d{2}-\d{2}T/.test(String(v))?departmentDateTime(String(v)):/^\d{4}-\d{2}-\d{2}$/.test(String(v))?showDay(LAST_DAY.has(key)?shiftDay(String(v),-1):String(v)):/^[0-9a-f]{8}-[0-9a-f]{4}-/.test(String(v))?bulkContext().labelOf('',String(v)):String(v);
+    :/^\d{4}-\d{2}-\d{2}T/.test(String(v))?departmentDateTime(String(v)):/^\d{4}-\d{2}-\d{2}$/.test(String(v))?showDay(LAST_DAY.has(key)?lastIncludedDate(String(v)):String(v)):/^[0-9a-f]{8}-[0-9a-f]{4}-/.test(String(v))?bulkContext().labelOf('',String(v)):String(v);
   const list=(v:unknown,key:string)=>Array.isArray(v)?v.map(x=>text(key,x)).filter(Boolean):[text(key,v)].filter(Boolean);
   // Status is the server's, in the collection's own words (a workflow's Proposed / Active, or Current / Future / Ended at
   // the list's day), as its Status filter is: never derived here.
@@ -110,13 +110,13 @@ export async function relatedPage(target:HTMLElement,child:string){
   // server's, so the count, "Select all N matching" and Change… all mean the same records.
   // `want`: how many rows the reader has asked for (Show more); a reload after a save reads them all again, not just the first page.
   const PAGE=200,rows:Record<string,any>[]=[];let want=PAGE,total=0,q='',so:SearchOptions|undefined,states:string[]=[],tree='',read=0,table:ReturnType<typeof dataTable<Record<string,any>>>|null=null;
-  const more=el('div',{class:'dt-more-row bulk-more'});
+  const more=el('div',{class:'dt-pager dt-more-row bulk-more'});
   // The list's Or / is-not conditions are the server's too (tableServerConditions), as on every paged list.
   const selection=()=>({collection:child,parent:parentSelection(p!),where:{...(day?{as_of:day}:{}),...(q?{q}:{}),...(so?{search_options:so}:{}),...(states.length?{filters:{status:states.map(value)}}:{}),...(tree?{conditions:JSON.parse(tree)}:{})}});
   // Each read is numbered: a slower earlier search or page never overwrites a newer one's rows, total or Show more.
   const page=async(offset:number,limit=PAGE)=>{const mine=read,r=await bulkRows(selection(),{offset,limit});if(mine!==read)return null;total=r.count;return r.rows;};
-  const paintMore=()=>{const left=total-rows.length;more.replaceChildren(...(left>0?[el('span',{class:'muted'},`Showing ${rows.length} of ${total}`),
-    button(`Show ${Math.min(left,PAGE)} more`,async()=>{want=rows.length+PAGE;const next=await page(rows.length);if(!next)return;rows.push(...next);table?.refresh();paintMore();},'secondary small')]:[]));};
+  const paintMore=()=>{const left=total-rows.length;renderMorePager(more,{show:left>0,status:`Showing ${rows.length} of ${total}`,
+    label:`Show ${Math.min(left,PAGE)} more`,onMore:async()=>{want=rows.length+PAGE;const next=await page(rows.length);if(!next)return;rows.push(...next);table?.refresh();paintMore();}});};
   // Resolves false when the read failed and was reported (a search's busy rows clear).
   async function load():Promise<boolean|void>{
     if(!table)section.replaceChildren(skeleton('table'));
@@ -137,9 +137,22 @@ export async function relatedPage(target:HTMLElement,child:string){
     if(table){table.refresh(true);paintMore();return;}
     if(carry){
       // Kept: the picks still in the narrowed list, checked against all of it (picks on later pages too), not only the first page.
-      let scope=new Set(rows.map(r=>String(r.id)));
-      if(carry.length&&total>rows.length){try{scope=new Set((await bulkRows(selection(),{columns:[]})).rows.map(r=>String(r.id)));}
-        catch(e){if(sessionChanged(e))return;}if(mine!==read)return;}
+      let members=rows;
+      if(carry.length&&total>rows.length){
+        const scope=await readOutcome(async()=>{
+          const result=await bulkRows(selection(),{columns:[]});
+          if(result.rows.length<result.count)throw new Error('Some related records are missing.');
+          return result.rows;
+        }).catch(e=>{if(!sessionChanged(e))throw e;});
+        if(!scope||mine!==read||onScreen?.target!==target)return;
+        if(scope.status==='unavailable'){
+          section.replaceChildren(unavailableNote('the full list of related records',scope.error,{
+            after:'Your selection is pending.',retry:load,what:'related records'}));
+          return false;
+        }
+        members=scope.data;
+      }
+      const scope=new Set(members.map(r=>String(r.id)));
       keepSelection(selectionKey('related-'+child,parentSelection(p!)),carry.filter(id=>scope.has(id)));carry=null;}
     table=dataTable<Record<string,any>>({id:'related-'+child,noun:nounOf(child),rows,rowId:r=>String(r.id),
       collection:child,parent:()=>parentSelection(p!),controls:[chip],serverPaged:true,serverTotal:()=>total,serverFilters:['status'],

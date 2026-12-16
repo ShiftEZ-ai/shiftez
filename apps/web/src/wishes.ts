@@ -2,7 +2,7 @@
  * wishesPanel (a month calendar with a points meter and the list with outcomes) is where programme leads and auditors,
  * who have no Requests page, read everyone's (Insights › Fairness).
  * The server enforces the budget, sums each budget period and locks the days of a submitted rota (apps/api/services/wishes.py). */
-import {withIcon,el,field,select,table,button,badge,note,notify,formDialog,icon,iconButton,labelOf,formatDate,toLocal,weekdayNames,type Tone,CAPABILITY} from './dom.js';
+import {withIcon,el,field,select,table,button,badge,note,notify,formDialog,icon,iconButton,labelOf,formatDate,weekdayNames,type Tone,CAPABILITY,departmentToday} from './dom.js';
 import {readFailed,unavailableNote} from './dom.js';  // a failed read (DL-045)
 import {overflowMore} from './dom.js';  // the one "+N" (DESIGN D8); the day's name says every wish
 import {fullNameOf} from './person_label.js';
@@ -41,9 +41,11 @@ const closedWords=(name:string,days='these days')=>`The rota for ${days} (${name
 // One page visit keeps its month and person (not saved).
 const state={month:'',person:null as string|null};
 
-/** `changed`: called instead of redrawing after a save (the Requests page redraws itself and this calendar). */
-export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personId?:string){
-  const me=ctx.me,today=toLocal(new Date().toISOString(),me.organisation.timezone).slice(0,10);  // the department's date, not UTC
+/** `changed`: called instead of redrawing after a save (the Requests page redraws itself and this calendar).
+ *  `opts.liftFooter`: default false because wishesPanel is embedded under Fairness, Requests or a person hub;
+ *  pass `{liftFooter:true}` only if mounted as a standalone screen that owns the page footer. */
+export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personId?:string,opts:{liftFooter?:boolean}={}):Promise<HTMLElement>{
+  const me=ctx.me,today=departmentToday();  // the department's date, not UTC
   const forAnyone=ctx.permits(CAPABILITY.COORDINATOR),readsAll=forAnyone||ctx.permits(CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
   const ownWishes=ctx.permits(CAPABILITY.STAFF)&&!!me.person_id;
   if(personId&&!readsAll&&!(ownWishes&&personId===me.person_id))return note('You can view only your own wishes.');
@@ -52,7 +54,7 @@ export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personI
   if(!view.month)view.month=today.slice(0,7)+'-01';
   if(view.person===null)view.person=(forAnyone||ownWishes)&&me.person_id?me.person_id:'';
   // In a person's hub the tab already names it: no panel frame or heading.
-  const section=el('section',{class:personId?'wishes':'panel wishes','aria-label':'Wishes'});
+  const section=el('section',{class:personId?'wishes':'panel wishes','aria-label':'Wishes',...(opts.liftFooter?{}:{'data-no-footer-lift':''})});
   // A person change then Next month at once: only the newest answer draws, never a late one for the old month.
   const read=newest((path:string)=>get<WishList>(path));
   const draw=async()=>{

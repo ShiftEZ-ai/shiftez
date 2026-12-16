@@ -16,6 +16,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker.main import process_one
 from packages.contracts.schemas import FindingCauseGroup, ROLE_NAMES
+from .browser_seed import seeded
 from .test_browser import (browser, live_server, sign_in, navigate, open_rota, open_scheduling, auto_setup, auto_result,
                            open_session, form_submit, planner_tool, pick_view, route_fetch,
                            holding, wait_held, expect_loaded)  # noqa: F401
@@ -35,8 +36,8 @@ DESKTOP = {'width': 1440, 'height': 1000}
 READY = 'Auto-schedule proposal ready · review it'
 
 
-@pytest.fixture
-def waiting_proposal(h):
+@seeded
+def _waiting_proposal(h):
     """A retained roster and an empty later duty, completed by the ordinary basic worker."""
     w = h.shift(h.workspace('Fictional repair proposal'), people=h.seed['people'][:1])['workspace']
     w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
@@ -50,6 +51,19 @@ def waiting_proposal(h):
     return w, job
 
 
+@seeded
+def _queued_finished_run(h):
+    w = h.shift(h.workspace('Fictional finished run'), people=[])['workspace']
+    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=w['revision'])['job']
+    assert job['generation_engine'] == 'legacy'
+    return w, job
+
+
+@pytest.fixture
+def waiting_proposal(h):
+    return _waiting_proposal(h)
+
+
 def test_same_session_requirements_are_one_fix_list_cause_without_losing_rules(browser, live_server, h):
     """D9: two rules short on the same session are one decision on the Fix list; its ▾ names both rules."""
     rules = [h.policy({'kind': 'minimum_cover', 'minimum': 1}) for _ in range(2)]
@@ -60,9 +74,8 @@ def test_same_session_requirements_are_one_fix_list_cause_without_losing_rules(b
     w = h.shift(h.workspace('Fictional same-task requirements'), typ=rule_only, people=[])['workspace']
     fix = h.get('coordinator', f"/api/workspaces/{w['id']}/fix-list")
     assert fix['summary']['must'] == 1
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route=f"schedule/issues?draft={w['id']}")
     try:
-        navigate(page, f"schedule/issues?draft={w['id']}")
         rows = page.locator('#main section[data-level=must] .fix-list > li[data-cause]')
         expect(rows).to_have_count(1)
         rows.first.get_by_role('button', name='Show evidence', exact=True).click()
@@ -79,9 +92,8 @@ def test_same_cause_and_exact_repair_tasks_merge_without_losing_rules(browser, l
     assert len(summary['repair_tasks']) == 1
     assert {r['id'] for r in rules} <= {f['rule_id'] for f in summary['findings']}
     assert set(summary['repair_tasks'][0]['finding_keys']) == {f['key'] for f in summary['findings']}
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         pop = open_cause(page, w['id'], len(h.detail(w)['workspace']['validation']['findings']), 'unfilled')
         card = pop.locator('.issue-card[data-cause=unfilled]')
         expect(card).to_have_count(1)
@@ -127,10 +139,8 @@ def test_independent_causes_under_one_parent_keep_both_details_and_actions(brows
 @pytest.mark.parametrize('role,scheme', [('coordinator', 'light'), ('admin', 'dark')])
 def test_waiting_proposal_is_single_on_schedule_resolve_and_submit(browser, live_server, h, waiting_proposal, role, scheme):
     w, job = waiting_proposal
-    context, page = sign_in(browser, live_server, role, viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, role, viewport=DESKTOP, color_scheme=scheme, route=f"planner/{w['id']}")
     try:
-        page.emulate_media(color_scheme=scheme)
-        open_rota(page, w['id'])
         navigate(page, 'home')
         home_row = page.locator('.home-month').filter(has_text=w['name'])
         expect(home_row).to_contain_text('proposal ready')
@@ -162,10 +172,9 @@ def test_cancel_edit_guard_preserves_form_and_hidden_roster_then_edit_stales_his
     w, job = waiting_proposal
     before = h.detail(w)
     staffed = next(s for s in before['shifts'] if s['participants'])
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route=f"planner/{w['id']}")
     commands = []
     try:
-        open_rota(page, w['id'])
         expect(page.get_by_role('button', name=READY, exact=True)).to_be_visible()
         open_session(page, staffed['type_snapshot']['name'])
         page.locator('.wk-panel').get_by_role('button', name='Edit session', exact=True).click()
@@ -216,9 +225,8 @@ def test_a_superseded_run_offers_no_apply_and_its_refusal_leads_to_the_latest_ru
     with the shared badge and its Review offers no Apply, only that next step."""
     w, older = waiting_proposal
     words = 'A newer run replaced this one. Review the latest run.'
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         panel.get_by_role('button', name='Review latest result', exact=True).click()
@@ -331,10 +339,9 @@ def test_other_input_changes_stale_proposal_without_a_draft_revision_change(brow
 def test_edit_guard_review_returns_to_its_own_draft_without_writing(browser, live_server, h, waiting_proposal):
     w, job = waiting_proposal
     other = h.shift(h.workspace('Fictional other draft'), people=[])['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route=f"planner/{other['id']}")
     commands = []
     try:
-        open_rota(page, other['id'])
         open_rota(page, w['id'])
         expect(page.get_by_role('button', name=READY, exact=True)).to_be_visible()
         open_session(page)
@@ -362,10 +369,10 @@ def test_edit_guard_review_returns_to_its_own_draft_without_writing(browser, liv
 def test_bulk_issue_edit_cancel_keeps_selection_and_sends_no_command(browser, live_server, h, waiting_proposal):
     w, _ = waiting_proposal
     before = h.detail(w)['shifts']
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP,
+                            route='schedule/issues?draft=' + w['id'] + '&view=checks')  # the Fix list's All checks table
     commands = []
     try:
-        navigate(page, 'schedule/issues?draft=' + w['id'] + '&view=checks')  # the Fix list's All checks table
         expect(page.locator('.proposal-note')).to_be_visible()
         row = page.locator('.issues-list tbody tr[data-row]')
         expect(row).to_have_count(1)
@@ -385,12 +392,9 @@ def test_bulk_issue_edit_cancel_keeps_selection_and_sends_no_command(browser, li
 
 @pytest.mark.parametrize('finish', ['apply', 'discard'])
 def test_apply_or_discard_clears_ready_signals_and_finished_footer(browser, live_server, h, finish):
-    w = h.shift(h.workspace('Fictional finished run'), people=[])['workspace']
-    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=w['revision'])['job']
-    assert job['generation_engine'] == 'legacy'
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    w, job = _queued_finished_run(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         panel = page.locator('#auto-panel')
         expect(panel.get_by_role('progressbar', name='Auto-schedule progress')).to_be_visible()
         expect(page.locator('.app-footer .asl-strip')).to_be_visible()
@@ -423,10 +427,9 @@ def test_finishing_an_older_apply_does_not_remove_another_runs_footer(browser, l
     w, _ = waiting_proposal
     other = h.shift(h.workspace('Fictional next run'), people=[])['workspace']
     queued = h.command('coordinator', 'job.create', {'workspace_id': other['id'], 'kind': 'generation'}, revision=other['revision'])['job']
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route=f"planner/{w['id']}")
     try:
         with holding(page) as held:
-            open_rota(page, w['id'])
             open_scheduling(page)
             apply = page.locator('#auto-panel').get_by_role('button', name=re.compile(r'^Apply \d+ changes?$'))
             expect(apply).to_be_visible()
@@ -459,9 +462,8 @@ def test_review_describes_the_job_after_keep_and_preset_settings_change(browser,
     assert process_one(h.app.state.engine, settings=h.settings)  # the worker runs the engine the run was queued for
     completed = h.get('coordinator', '/api/jobs/' + job['id'])['job']
     assert not completed['result_stale'] and completed['status'] == 'succeeded'
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport=DESKTOP)
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport=DESKTOP, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         expect(panel.get_by_role('region', name='Review')).to_be_visible()
@@ -518,9 +520,8 @@ def test_proposal_permissions_and_phone_home_health(browser, live_server, h, wai
 
 
 def test_new_person_save_opens_rank_and_clinic_next_steps(browser, live_server, h):
-    context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP, route='people')
     try:
-        navigate(page, 'people')
         page.get_by_role('button', name='New person', exact=True).click()
         form = page.get_by_role('dialog', name='New person', exact=True)
         form.get_by_label('Display name', exact=True).fill('Fictional Noor Preparation')
@@ -541,9 +542,8 @@ def test_setup_hours_need_every_service_and_recurring_stays_optional(browser, li
     services = h.get('admin', '/api/catalogues')['services']
     missing = [s for s in services if s.get('active') is not False and not s.get('calendar_id')]
     assert missing, 'The ordinary seed has clinics without hours despite an existing calendar'
-    context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP, route='configuration/setup')
     try:
-        navigate(page, 'configuration/setup')
         hours = page.locator('.setup-step').filter(has=page.get_by_text('Opening hours', exact=True))
         expect(hours).not_to_have_class(re.compile(r'\bdone\b'))
         expect(hours).to_contain_text(f'{len(missing)} services without opening hours')
@@ -587,9 +587,8 @@ def test_approver_sees_rule_on_off_and_department_day_at_utc_boundary(browser, l
 def test_population_picker_has_one_blank_line_without_silently_restricting_everyone(browser, cp_server, h):
     """Presentation only: a CP-capable server is needed for this control, but no job is started."""
     w = h.shift(h.workspace('Fictional population picker'), people=[])['workspace']
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport=DESKTOP)
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport=DESKTOP, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         auto_setup(panel)  # D76: the setup's fields open under Change
@@ -611,9 +610,8 @@ def test_population_picker_has_one_blank_line_without_silently_restricting_every
 
 def test_draft_csv_marks_filename_without_adding_columns(browser, live_server, h, tmp_path):
     w = h.shift(h.workspace('Fictional draft export'))['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         pick_view(page, 'List')
         planner_tool(page, 'Export…')
         dialog = page.get_by_role('dialog', name='Print or export', exact=True)

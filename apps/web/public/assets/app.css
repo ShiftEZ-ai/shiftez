@@ -5799,7 +5799,8 @@ button.tl-ag-item{cursor:pointer}
 .export-body .people-grid:not(.tl-grid){min-width:min-content}
 /* The names column is the view's width (as wide on a phone as on a desktop: paper is not the screen), and never narrower
    than a name's longest word, so no name runs into the first day. */
-.export-body .people-grid:not(.tl-grid){--pg-head:var(--sched-head,200px);grid-template-columns:min-content repeat(var(--days),minmax(min-content,1fr)) repeat(var(--totals,1),96px)}
+.export-body .people-grid{--pg-head:var(--sched-head,200px)}
+.export-body .people-grid:not(.tl-grid){grid-template-columns:min-content repeat(var(--days),minmax(min-content,1fr)) repeat(var(--totals,1),96px)}
 .export-body .people-grid:not(.tl-grid).no-totals{grid-template-columns:min-content repeat(var(--days),minmax(min-content,1fr))}
 .export-body .people-grid:not(.tl-grid) .pg-name{min-width:var(--pg-head)}
 .export-body .people-grid .pg-name :is(strong,small,.truncate){white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual}

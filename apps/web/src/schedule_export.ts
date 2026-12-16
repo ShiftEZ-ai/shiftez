@@ -377,13 +377,17 @@ export function plan(m:{units:{kind:Unit['kind']}[];heights:number[];pre:number;
   // What follows the last row, when the least of that row would fit with it on a next page; else moving the row gains nothing.
   // The least of a cut row is its last part: in each day, from after the last unit a page may end at.
   const leastOf=(r:Cut)=>Math.max(r.min,...r.cells.map(ps=>{const l=ps.length-1;let f=l;while(f>0&&!ps[f-1].ok)f--;return l<0?0:ps[f].carry+ps[l].bottom+(ps[l].end??0)-ps[f].top;}));
+  // ...and its first part: in each day, up to the first unit a page may end at.
+  const firstOf=(r:Cut)=>Math.max(r.min,...r.cells.map(ps=>{let l=0;while(l<ps.length-1&&!ps[l].ok)l++;return ps.length?ps[0].carry+ps[l].bottom+(ps[l].end??0)-ps[0].top:0;}));
+  // A page with a row on it (a page of group headers alone is never ended).
+  const rowsHere=()=>cur.rows.some(j=>m.units[j].kind!=='group');
   const tailOf=(i:number,least:number,g=group)=>i===m.units.length-1&&least+m.post<=budget.next-(repeat?headH:0)-(g>=0?m.heights[g]:0)?m.post:0;
   open(true);
   for(let i=nHead;i<m.units.length;i++){
     const u=m.units[i],h=m.heights[i],r=m.cuts?.[i];
     if(r){
       const tail=tailOf(i,leastOf(r));
-      if(cur.rows.length&&breakAt(i)){open(false);carry();}
+      if(rowsHere()&&breakAt(i)){open(false);carry();}
       let from=r.cells.map(()=>0);
       const done=(to:number[])=>to.every((t,c)=>t>=r.cells[c].length);
       for(;;){
@@ -401,10 +405,12 @@ export function plan(m:{units:{kind:Unit['kind']}[];heights:number[];pre:number;
       }
       continue;
     }
-    // A group header keeps the headers under it, their first row (and what follows that row when it is the last) on its page.
+    // A group header keeps the headers under it and their first row (a cut row's first part; with what follows the row
+    // when it is the last) on its page.
     let k=i+1,under=0;if(u.kind==='group')while(m.units[k]?.kind==='group')under+=m.heights[k++];
-    const tail=tailOf(i,h),withNext=u.kind==='group'&&m.units[k]?.kind==='row'&&!m.cuts?.[k]?under+m.heights[k]+tailOf(k,m.heights[k],k-1):0;
-    if(cur.rows.length&&(breakAt(i)||h+withNext+tail>room())){
+    const next=m.cuts?.[k],withNext=u.kind!=='group'||m.units[k]?.kind!=='row'?0:under+(next?firstOf(next):m.heights[k]+tailOf(k,m.heights[k],k-1));
+    const tail=tailOf(i,h);
+    if(rowsHere()&&(breakAt(i)||h+withNext+tail>room())){
       open(false);
       if(u.kind!=='group')carry();
     }
@@ -498,11 +504,13 @@ function measure(copy:HTMLElement,width:number,host:HTMLElement,zoom=1,room=0,re
   // header and the group headers above it.
   const heads=units.findIndex(u=>u.kind!=='head'),allH=heights.slice(0,heads<0?0:heads).reduce((a,b)=>a+b,0),headH=repeat?allH:0,cuts:Record<number,Cut>={};
   const pre=units.length?units[0].top-top:0;
-  // A row taller than a page with nothing to cut it at (`over`) is drawn past its page.
-  let group=-1,lead=first-pre-allH,over=0;
-  if(room)units.forEach((u,i)=>{if(u.kind==='group'){group=i;lead-=heights[i];}if(u.kind!=='row')return;
-    const page=room-headH-(group>=0?heights[group]:0),fresh=Math.min(page,lead);lead=Infinity;
-    const c=heights[i]>fresh&&cutOf(u,fresh,zoom);if(c)cuts[i]=c;else if(heights[i]>page)over++;});
+  // A row right under group headers opens a page with all of them (plan keeps them together); a later row, with the
+  // innermost carried. A row taller than a page with nothing to cut it at (`over`) is drawn past its page.
+  let group=-1,stack=0,lead=first-pre-allH,over=0;
+  if(room)units.forEach((u,i)=>{if(u.kind==='group'){group=i;lead-=heights[i];stack+=heights[i];}if(u.kind!=='row')return;
+    const page=room-headH-(stack||(group>=0?heights[group]:0)),fresh=Math.min(page,lead);lead=Infinity;stack=0;
+    // A cut with one unit in all moves nothing to a next page: drawn whole, past its page.
+    const c=heights[i]>fresh&&cutOf(u,fresh,zoom);if(c&&c.cells.flat().length>1)cuts[i]=c;else if(heights[i]>fresh)over++;});
   // Every page keeps the same columns: the widths drawn for the whole view, fixed.
   if(container instanceof HTMLTableElement){container.querySelectorAll<HTMLElement>('thead th').forEach(th=>th.style.setProperty('width',th.getBoundingClientRect().width/zoom+'px'));container.classList.add('fixed-cols');}
   else{const cols=getComputedStyle(container).gridTemplateColumns;if(cols&&cols!=='none')container.style.setProperty('grid-template-columns',cols);}

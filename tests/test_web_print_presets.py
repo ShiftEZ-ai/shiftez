@@ -241,6 +241,24 @@ def test_a_group_header_left_alone_by_a_cut_row_goes_with_it_however_many(run):
     assert [p['rows'] for p in pages] == [[1], [2, 3, 4]]
 
 
+def test_nested_group_headers_open_a_page_together_with_their_first_row_or_part(run):
+    # A service and a duty type above a cut row: the service fits under row 1 (15 px left) and the duty type does not;
+    # both move, with the row's first part, rather than leave the service alone at the foot of page 1 (issue 2173 review).
+    pages = plan(run, ['head', 'row', 'group', 'group', 'row'], [10, 75, 10, 10, 300], (100, 100), cuts={4: tall(10)})
+    assert pages[0]['rows'] == [1] and pages[1]['rows'][:3] == [2, 3, 4]
+    # A row that fits a page under the duty type alone, not under both headers: no page of headers alone, cut (as
+    # measure cuts it) or not.
+    for cuts in ({}, {4: tall(5, 15)}):
+        pages = plan(run, ['head', 'row', 'group', 'group', 'row'], [10, 60, 10, 10, 75], (100, 100), cuts=cuts)
+        assert pages[0]['rows'] == [1] and pages[1]['rows'][:3] == [2, 3, 4], (cuts, pages)
+    # A new page at each group: a header and the one under it share a page, never a page each.
+    kinds = ['head', 'group', 'group', 'row', 'group', 'group', 'row']
+    pages = plan(run, kinds, [10] * 7, (1000, 1000), breaks=[1, 2, 4, 5])
+    assert [p['rows'] for p in pages] == [[1, 2, 3], [4, 5, 6]]
+    pages = plan(run, kinds, [10, 10, 10, 300, 10, 10, 300], (100, 100), breaks=[1, 2, 4, 5], cuts={3: tall(10), 6: tall(10)})
+    assert all(any(kinds[j] == 'row' for j in p['rows']) for p in pages), pages
+
+
 def test_a_cut_rows_last_part_keeps_what_follows_when_its_page_holds_both(run):
     # The last part (one 20 px unit) and the 75 after the rows fit a page under its header: they stay together, and the
     # first row is not moved off page 1 for it (issue 2173 review).

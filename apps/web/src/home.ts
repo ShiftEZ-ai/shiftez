@@ -1,6 +1,6 @@
 import {brand} from './brand.js';
 import {skeleton,swap} from './loading.js';
-import {needRow,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,type Tone,needText,needCount,CAPABILITY,departmentToday,phoneQuery} from './dom.js';
+import {needRow,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,type Tone,needText,needCount,CAPABILITY,departmentToday,phoneQuery} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
@@ -55,6 +55,8 @@ export interface HomeHooks {
 
 interface Item {key:string;count:number;classification?:string;rota_id?:string;rota_ids?:string[];rota_name?:string;rotas?:number;checked_at?:string;
   /** A draft row (home.py): false while its check is out of date or running; its fix_list is then the last check's. */checked?:boolean;sample?:Row[];link_target?:string;fix_list?:{summary?:unknown};action?:PublishedOperationalAction|null;
+  /** D-166: combined and per-sample reach labels for waiting rule changes. */
+  reach?:string;sample_reaches?:string[];
   /** ME-28: the first rota to review amends a published one: its changes and their reasons (Sick, Leave…). */
   amendment?:{changes:number;reasons:string[]}}
 type ReviewRota=Omit<HomeRotaRow,'health'|'proposal'>;
@@ -353,10 +355,27 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
         row={tone:'warn',title:s(n,'Returned to you','Rotas returned to you'),action:'Open',go:()=>{if(id)ctx.setWorkspace(id);ctx.navigate('schedule');},
           context:x?[x.rota_name,x.by,x.reason?`“${x.reason}”`:''].filter(Boolean).join(' · ')+(n>1?` · ${n-1} more`:''):named(i),
           renderContext:x?()=>joinNodes([x.rota_name,x.by||x.by_person_id?personRef(x.by_person_id,x.by,ctx.navigate):null,x.reason?`“${x.reason}”`:'',n>1?`${n-1} more`:'']):undefined};break;}
-      // The server's link_target opens the proposal or the exceptions waiting (maintenance); without it, the Rules page.
-      case 'rules':row={tone:'duty-violet',title:s(n,'Rule change','Rule changes'),action:'Review',go:linked(i,'rules'),
-        context:x?[x.name,x.by?'proposed by '+x.by:'',n>1?`${n-1} more`:''].filter(Boolean).join(' · '):'Waiting for approval',
-        renderContext:x?()=>joinNodes([x.name,x.by||x.by_person_id?['proposed by ',personRef(x.by_person_id,x.by,ctx.navigate)]:null,n>1?`${n-1} more`:'']):undefined};break;
+      // The server's link_target opens the single proposal or Rules filtered to waiting for approval (D-166).
+      case 'rules':{
+        const list=i.sample||[],reaches=(i.sample_reaches||[]).filter(Boolean);
+        const reach=i.reach||[...new Set(reaches)].slice(0,2).join(', ');
+        if(n===1&&x){
+          const oneReach=reaches[0]||reach;
+          row={tone:'duty-violet',title:'Rule change',action:'Review',go:linked(i,'rules'),
+            context:[x.name,oneReach,x.by?'proposed by '+x.by:''].filter(Boolean).join(' · '),
+            renderContext:()=>joinNodes([x.name,oneReach,x.by||x.by_person_id?['proposed by ',personRef(x.by_person_id,x.by,ctx.navigate)]:null])};
+        }else{
+          const names=list.slice(0,3).map(r=>String(r.name||'')).filter(Boolean);
+          const rest=Math.max(0,n-names.length);
+          const listed=names.length?names.join(', ')+(rest>0?' '+moreWords(rest):''):'';
+          const go=n>1?()=>{
+            const to=i.link_target&&!String(i.link_target).includes('source=')?String(i.link_target).replace(/^#/,''):'rules?status=waiting';
+            ctx.navigate(to);
+          }:linked(i,'rules');
+          row={tone:'duty-violet',title:s(n,'Rule change','Rule changes'),action:'Review',go,
+            context:[listed,reach].filter(Boolean).join(' · ')||'Waiting for approval'};
+        }
+        break;}
       case 'scheduling_facts':row={tone:'duty-violet',title:s(n,'Person fact to approve','Person facts to approve'),action:'Review',
         go:()=>ctx.navigate(n===1&&x?.link_target?String(x.link_target).slice(1):'requests?status=waiting'),to:'requests',
         context:x?[x.person_name||x.calendar_entry_name,requestTitle(x),...factWords(x),requestWhen(x,zone),'proposed by '+x.proposer_name].filter(Boolean).join(' · ')+(n>1?` · ${n-1} more`:''):'Waiting for approval',

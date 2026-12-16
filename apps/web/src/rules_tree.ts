@@ -31,7 +31,7 @@ import {WAITING,linesOf,isOn,numberText,draftOf,draftView,keepDraft,discardDraft
   newLine,newLinePicker,propose,moreActions,checkBeforeProposing,checkWords,changeList,missingNeeds,settingsOf,numbersPopover,datesDialog,barButton,keptRules,otherRulesContext,capturedRulesContext,ruleViewKey,validNode,olderPending,olderEffect,mayReviewOlder,reviewOlder,
   type Catalogue,type Entry,type Issue,type Fix,type Options,type Chosen,type Namer,type Draft} from './rule_catalogue.js';
 import {lastIncludedDate} from './date_picker.js';
-import {ruleNotice} from './routes.js';
+import {ruleNotice,writeAddress} from './routes.js';
 
 type Mode=NonNullable<RulesViewSettings['mode']>;
 /** `order`: the columns after Rule / who, as moved (Move left / right). `filters` + `conditions`: the shared Filter's
@@ -184,6 +184,9 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // (a missing grouping already reads the new default); widths, wraps and the rest stay, and a grouping chosen since is kept.
     if(!kept.question_default){if(kept.group==='family')kept.group='question';kept.question_default=true;write(store,{...kept,viewId:id});}state={...kept,conditions:kept.conditions||null,then_sort:kept.then_sort||[],widths:kept.widths||{}};viewId=id;}
   const s=state;
+  const openWaiting=new URLSearchParams(location.hash.split('?')[1]||'').get('status')==='waiting';
+  if(openWaiting){viewId='';preset='';s.mode='rules';s.filters={state:[WAITING]};s.conditions=null;write(store,{...s,viewId});}
+  const clearWaitingQuery=()=>{if(new URLSearchParams(location.hash.split('?')[1]||'').get('status')==='waiting')writeAddress('#rules');};
   // By question needs the projection; when its read failed (rule_catalogue.ts says so) the list groups by family.
   const grouping=(v:State=s)=>v.group==='question'&&!byQuestion?'family':v.group;
   // A rule's summary by its catalogue entry: the first the server lists (its order), never a wording of our own.
@@ -319,7 +322,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   let saved:SavedView<Saved>[]=[],viewsError:unknown=null;
   const loadSaved=()=>{void readViews<Saved>('rule-tree',saved).then(outcome=>{
     if(outcome.status==='unavailable'){viewsError=outcome.error;toolbar.sync();return;}
-    viewsError=null;saved=outcome.data;const open=openingView('rule-tree',saved);
+    viewsError=null;saved=outcome.data;const open=openWaiting?undefined:openingView('rule-tree',saved);
     if(open!==undefined&&((open?.id||'')!==viewId||!open&&!!preset)){viewId=open?.id||'';preset='';Object.assign(s,open?stateOf(open.definition):{...DEFAULT,filters:{},then_sort:[]});save();rebuild();return;}
     if(viewId&&!saved.some(x=>x.id===viewId)){viewId='';save();}toolbar.sync();
   }).catch(e=>{if(!sessionChanged(e))throw e;});};
@@ -339,7 +342,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     if(p==='Self-approved and recently changed')return isSelfApprovedOrRecent(e.rule);
     return true;
   };
-  const openPreset=(name:string)=>{viewId='';preset=name;s.mode='rules';s.filters={};s.conditions=null;s.group=DEFAULT.group;selected.clear();picked.clear();rebuild();};
+  const openPreset=(name:string)=>{clearWaitingQuery();viewId='';preset=name;s.mode='rules';s.filters={};s.conditions=null;s.group=DEFAULT.group;selected.clear();picked.clear();rebuild();};
   /** The toolbar for the view shown (Rules or Needs attention have their own filters, groups and sorts). */
   function build(){
     const attention=s.mode!=='rules';
@@ -359,7 +362,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
         warn:()=>[!attention&&issues().length?attentionNow():'',unexplainedCount()?TERMS.rulesUnexplained(unexplainedCount()):''].filter(Boolean).join(' · '),dirty:()=>{const a=saved.find(x=>x.id===viewId);return !!a&&dirty(a.definition);},
         unavailable:()=>viewsError?{error:viewsError,retry:loadSaved}:null,
         items:close=>savedViewItems<Saved>({key:'rule-tree',noun:'rules',saved,activeId:viewId,current:definition,dirty,
-          builtins:builtins(),close,apply:v=>{viewId=v?.id||'';preset='';Object.assign(s,v?stateOf(v.definition):{...DEFAULT,filters:{},then_sort:[]});rebuild();},done:(next,id)=>{saved=next;viewsError=null;viewId=id;if(id)preset='';save();t.sync();},reset:()=>{preset='';Object.assign(s,{...DEFAULT,filters:{},then_sort:[],mode:s.mode});rebuild();}})},
+          builtins:builtins(),close,apply:v=>{clearWaitingQuery();viewId=v?.id||'';preset='';Object.assign(s,v?stateOf(v.definition):{...DEFAULT,filters:{},then_sort:[]});rebuild();},done:(next,id)=>{saved=next;viewsError=null;viewId=id;if(id)preset='';save();t.sync();},reset:()=>{clearWaitingQuery();preset='';Object.assign(s,{...DEFAULT,filters:{},then_sort:[],mode:s.mode});rebuild();}})},
       // Drawn once typing pauses (one letter used to draw nearly every line); Enter searches at once.
       search:{value:s.q,label:attention?'Search issues':'Search rules',placeholder:'Rule, clinic or #tag',wait:200,onInput:q=>{s.q=q;},apply:()=>{draw();toolbar.sync();},
         // Own text: a rule's name and its lines' numbers, days and notes; related: the people, programmes, tags and
@@ -389,7 +392,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   }
   function definition():Saved{return definitionOf(s);}
   function dirty(d:Saved){return JSON.stringify(definitionOf(stateOf(d)))!==JSON.stringify(definition());}
-  function open(mode:Mode,filters:Record<string,string[]>){viewId='';preset='';s.mode=mode;s.filters=filters;s.conditions=null;s.group=mode==='rules'?DEFAULT.group:'kind';selected.clear();picked.clear();rebuild();}
+  function open(mode:Mode,filters:Record<string,string[]>){clearWaitingQuery();viewId='';preset='';s.mode=mode;s.filters=filters;s.conditions=null;s.group=mode==='rules'?DEFAULT.group:'kind';selected.clear();picked.clear();rebuild();}
   function rebuild(){toolbar=build();redraw();}
   // A printed rule set shows every rule shown opened to its lines, whatever is open on screen: from Print and from the
   // browser's own print (Ctrl+P). The screen's open rules come back afterwards.

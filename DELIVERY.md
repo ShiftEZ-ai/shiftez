@@ -522,6 +522,13 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
 
 ## Backup and restore
 
+- In every deployed environment use the deployment kit's sealed restore drill. Take a fresh named logical
+  dump, verify its SHA-256, restore into an approved empty scratch database and compare table counts and key
+  digests with the source. Record UTC time, elapsed time, archive checksum, restored migration head, comparison
+  results and outcome in the private receipt.
+- Even an additive migration can prevent the older image from starting. Follow the write freeze and approval
+  gates in [Deploys](#deploys). Only while rollback remains permitted, restore the verified pre-migration
+  snapshot, check the previous schema head and data, then start the previous image by digest.
 - For upgrades, take and verify the release snapshot online before requesting production approval.
 - Production alpha (owner decision, 1 Dec 2026): no scheduled backup. The deploy step takes a full database snapshot
   before each release and stops the deploy if the snapshot fails. It keeps the last 3 on the production host
@@ -534,19 +541,36 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
   60 s), recovery time 1 hour from the decision to restore until health checks answer on the restored data.
 - Physical backups: a full backup weekly and a differential daily, kept by time so point-in-time recovery reaches at
   least 14 days back.
-- Use `scripts/backup_job.py` for scheduled logical backups. It validates the archive inventory and checksum before
-  rotating archives and their manifests. Keep its settings (7 daily, 4 weekly, every archive of the last 7 days).
+- The repository tools run separately on an approved operations system with the matching application code,
+  Python dependencies, PostgreSQL clients and GnuPG for encryption. The application image lacks these tools.
+  For scheduled logical backups, `scripts/backup_job.py` checks the inventory and checksum before rotation.
+  Keep 7 daily, 4 weekly and every archive of the last 7 days.
   For production deploys outside the alpha, verify a fresh backup before each deploy and include the evidence in
   the deploy item. Keep the backup for 30 days after that release goes live. An archive that can hold production
   data follows this retention.
+- For encrypted pulls set `ROTA_BACKUP_OFFHOST_SPOOL` to a separate, private directory outside
+  `ROTA_BACKUP_DIR`. Verify the parent chain against replacement and use a non-root job owner with mode
+  `0700` on the spool. Use a filesystem supporting directory locks, directory sync and atomic no-replace
+  rename. Keep `ROTA_BACKUP_GPG_HOME` separate with only the public key. Set `ROTA_BACKUP_GPG_RECIPIENT`
+  to the independently verified full uppercase encryption subkey fingerprint, or the primary fingerprint
+  only if it encrypts directly. The job appends the [exact key selector](https://www.gnupg.org/documentation/manuals/gnupg/Specify-a-User-ID.html).
+  Keep recovery keys in separate custody.
+- Pull only `rota-YYYYMMDDTHHMMSSZ.dump.gpg` with its matching `.sha256` completion marker. The producer
+  publishes the read-only marker last and withdraws it first on expiry. A failed publication fails the job
+  and leaves verified local backups in place. Verify size, recipient and ciphertext checksum on transfer.
 - Off-host copies: a deleted or overwritten backup stays recoverable for 7 days, write-once where it costs nothing
   extra; backups are encrypted at rest. Deploy evidence without personal data is kept 400 days, append-only.
 - Alert the operator route on a failed backup job, log archiving over 5 minutes behind, no differential in 26 hours,
   no full backup in 8 days, or a failed restore check. Delivery receives each alert on the production readiness item.
 - Before the first production deploy, run one point-in-time restore and one logical restore into an empty scratch
-  database, each within the recovery time, and record both below. Then, once per quarter, run
-  `python -m scripts.restore_drill` with an approved empty scratch database. Review the migration head and
-  table/count report. Record the date, result and evidence reference here without private backup details.
+  database, each within the recovery time, and record both below. Repeat the kit drill quarterly.
+- Before enabling encrypted pulls, rehearse recovery of the current archive and a second archive with a
+  distinct ciphertext digest in approved isolated recovery storage. Repeat quarterly and after recipient or
+  encryption format changes. For `python -m scripts.restore_drill`, name the trusted archive, supply its
+  verified `.sha256` or independently recorded `ROTA_DRILL_ARCHIVE_SHA256`, and use `ROTA_DRILL_GPG_HOME`,
+  protected temporary storage and an empty `ROTA_DRILL_DATABASE_URL` target. Compare `archive_sha256`,
+  `migration_head` and counts. Keep the basename, recipient fingerprint, approval, `drill_at`, `restore_seconds`
+  and `ok` with the private receipt. Record only the date, result and evidence reference here.
 - A new paid service or a larger paid plan for any of this is the owner's decision.
 
 | Restore record | Date | Result and evidence |
@@ -554,7 +578,7 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
 | Synthetic point-in-time restore after a forced loss of the database host | 2026-11-30 | Passed: recovery time 225 s, recovery point 8 s (issue 1198, Delivery receipt). |
 | Synthetic logical restore drill | 2026-11-30 | Passed in 21 s (issue 1198). |
 | Point-in-time and logical restore on the production receiving target | Pending | Before the first production deploy. |
-| First quarterly production drill | Pending | See the production backup and restore deviation. |
+| First quarterly production drill | Pending | Use the deployment kit's sealed restore drill and record the private receipt reference. |
 
 ## Deviations
 

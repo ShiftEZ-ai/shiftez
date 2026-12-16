@@ -2064,7 +2064,8 @@ def create_app(settings: Settings | None = None, engine=None):
             total = db.scalar(select(func.count()).select_from(query.subquery()))
             routes = list(db.scalars(query.order_by(m.ReviewRoute.starts_on.desc(), m.ReviewRoute.id).offset(offset).limit(limit)))
             return {"routes": [record(row) for row in routes], "total": total, "limit": limit, "offset": offset,
-                    "has_more": offset + len(routes) < total}
+                    "has_more": offset + len(routes) < total,
+                    "retire_impacts": reviews.retire_impacts(db, actor, routes)}
 
     @app.get("/api/review-delegations")
     def review_delegations(request: Request):

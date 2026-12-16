@@ -1,52 +1,67 @@
-"""Fast (<1 s) fail-open contract tests for scripts/affected_tests.py (engineering-standard r59)."""
+"""Fast (<1 s) fail-open contract tests for scripts/affected_tests.py."""
+from functools import cache
 import json
-from pathlib import Path
-import subprocess
+from pathlib import PurePosixPath
+from types import SimpleNamespace
 
 import pytest
 
 from scripts import affected_tests as selector
 
 
-def _mini_repo(tmp_path):
-    """Create a small self-contained repository so graph/selection assertions run in milliseconds."""
+# Discover the real inventory once at collection. Sharding uses only these names.
+REPOSITORY_TESTS = tuple(selector.test_files())
+
+
+class RepoPath(PurePosixPath):
+    """Read-only source tree for the selector's real graph and file readers."""
+
     files = {
         "packages/__init__.py": "",
         "packages/core.py": "def value():\n    return 1\n",
         "packages/other.py": "def other():\n    return 2\n",
         "apps/__init__.py": "",
         "apps/service.py": "from packages.core import value\n\ndef compute():\n    return value()\n",
+        "packages/domain/leaf.py": "value = 1",
+        "apps/api/shared.py": "from packages.domain.leaf import value",
+        "apps/api/consumer.py": "from apps.api.shared import value",
+        "tests/test_first.py": "from apps.api.shared import value",
+        "tests/test_second.py": "from apps.api.consumer import value",
         "tests/__init__.py": "",
         "tests/test_service.py": "from apps.service import compute\n\ndef test_compute():\n    assert compute() == 1\n",
         "tests/test_other.py": "from packages.other import other\n\ndef test_other():\n    assert other() == 2\n",
         "changelog.d/inert.md": "Inert release note.\n",
         "unknown_root/unowned.txt": "unmapped\n",
     }
-    for rel, content in files.items():
-        path = tmp_path / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
-    return tmp_path
+
+    @cache
+    def rglob(self, pattern):
+        return tuple(path for path in map(RepoPath, self.files) if self in path.parents and path.match(pattern))
+
+    def is_file(self):
+        return str(self) in self.files
+
+    def stat(self):
+        return SimpleNamespace(st_mtime_ns=1, st_size=len(self.files[str(self)]))
+
+    def read_text(self, **kwargs):
+        return self.files[str(self)]
+
+    def read_bytes(self):
+        # CI includes a source digest in the plan.
+        assert str(self) == selector.__file__
+        return b"selector"
 
 
-def _git_repo(tmp_path, branch="main"):
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    git = lambda *args: subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
-    git("init", "-q", "-b", branch)
-    git("config", "user.name", "Test")
-    git("config", "user.email", "test@example.invalid")
-    (repo / "README.md").write_text("", encoding="utf-8")
-    git("add", "README.md")
-    git("commit", "-qm", "base")
-    return repo, git
+@pytest.fixture
+def mini_repo(monkeypatch):
+    monkeypatch.setattr(selector, "ROOT", RepoPath())
+    monkeypatch.setattr(selector, "TESTS", RepoPath("tests"))
+    monkeypatch.setattr(selector, "Path", RepoPath)
+    monkeypatch.setattr(selector, "durations", dict)
 
 
-def test_inert_docs_change_selects_zero_tests_and_skips_shards(tmp_path, monkeypatch):
-    repo = _mini_repo(tmp_path)
-    monkeypatch.setattr(selector, "ROOT", repo)
-    monkeypatch.setattr(selector, "TESTS", repo / "tests")
-
+def test_inert_docs_change_selects_zero_tests_and_skips_shards(mini_repo):
     picked, reason = selector.select_with_reason(["changelog.d/inert.md"])
     assert picked == {"unit": set(), "browser": set()}
     assert reason == ""
@@ -58,10 +73,7 @@ def test_inert_docs_change_selects_zero_tests_and_skips_shards(tmp_path, monkeyp
     assert plan["browser_tests"] == ""
 
 
-def test_affected_module_selects_transitive_dependents_only(tmp_path, monkeypatch):
-    repo = _mini_repo(tmp_path)
-    monkeypatch.setattr(selector, "ROOT", repo)
-    monkeypatch.setattr(selector, "TESTS", repo / "tests")
+def test_affected_module_selects_transitive_dependents_only(mini_repo, monkeypatch):
     monkeypatch.setattr(selector, "SMOKE", {"unit": [], "browser": []})
 
     picked, reason = selector.select_with_reason(["packages/core.py"])
@@ -81,11 +93,7 @@ def test_affected_module_selects_transitive_dependents_only(tmp_path, monkeypatc
     ("unknown_root/unowned.txt", "unknown-owner:", True),
     ("unknown_root/missing.py", "missing-changed-path:", True),
 ])
-def test_global_config_lockfiles_and_unknown_paths_fail_open_to_full(tmp_path, monkeypatch, path, expected_prefix, pr):
-    repo = _mini_repo(tmp_path)
-    monkeypatch.setattr(selector, "ROOT", repo)
-    monkeypatch.setattr(selector, "TESTS", repo / "tests")
-
+def test_global_config_lockfiles_and_unknown_paths_fail_open_to_full(mini_repo, path, expected_prefix, pr):
     picked, reason = selector.select_with_reason([path], pr=pr)
     assert picked == {"unit": "all", "browser": "all"}
     assert reason.startswith(expected_prefix), reason
@@ -95,10 +103,7 @@ def test_global_config_lockfiles_and_unknown_paths_fail_open_to_full(tmp_path, m
         assert pr_reason.startswith(expected_prefix), pr_reason
 
 
-def test_empty_ci_change_list_fails_open_to_full(tmp_path, monkeypatch):
-    repo = _mini_repo(tmp_path)
-    monkeypatch.setattr(selector, "ROOT", repo)
-    monkeypatch.setattr(selector, "TESTS", repo / "tests")
+def test_empty_ci_change_list_fails_open_to_full(mini_repo, monkeypatch):
     monkeypatch.setattr(selector, "SMOKE", {"unit": [], "browser": []})
 
     plan = dict(line.split("=", 1) for line in selector.ci([], True, {"unit": 2, "browser": 1}, pr=True))
@@ -110,7 +115,7 @@ def test_empty_ci_change_list_fails_open_to_full(tmp_path, monkeypatch):
 
 
 def test_zero_orphan_tests_and_full_shard_coverage():
-    all_tests = selector.test_files()
+    all_tests = REPOSITORY_TESTS
     assert all_tests, "Repository must contain committed tests"
     by_suite = {"unit": [], "browser": []}
     for path in all_tests:
@@ -130,26 +135,52 @@ def test_zero_orphan_tests_and_full_shard_coverage():
         assert set(seen) == expected, f"Orphan or missing {kind} tests across shards"
 
 
-def test_base_cli_flag_defaults_to_origin_main_and_supports_explicit_ref(tmp_path, monkeypatch):
-    repo, git = _git_repo(tmp_path, branch="main")
-    (repo / "tests").mkdir()
-    git("checkout", "-qb", "feature")
-    (repo / "changelog.d").mkdir()
-    (repo / "changelog.d/note.md").write_text("note\n", encoding="utf-8")
-    git("add", "changelog.d/note.md")
-    git("commit", "-qm", "add note")
-    monkeypatch.setattr(selector, "ROOT", repo)
-    monkeypatch.setattr(selector, "TESTS", repo / "tests")
+def test_base_cli_flag_defaults_to_origin_main_and_supports_explicit_ref(mini_repo, monkeypatch):
+    # Local main exists, origin/main does not, and the feature branch adds one note.
+    def git(command, **kwargs):
+        assert kwargs["cwd"] == selector.ROOT
+        outputs = {
+            ("git", "rev-parse", "--verify", "--quiet", "origin/main^{commit}"): (1, ""),
+            ("git", "rev-parse", "--verify", "--quiet", "main^{commit}"): (0, ""),
+            ("git", "diff", "--no-renames", "--name-only", "main...HEAD"): (0, "changelog.d/inert.md\n"),
+            ("git", "diff", "--no-renames", "--name-only", "HEAD"): (0, ""),
+            ("git", "ls-files", "--others", "--exclude-standard"): (0, ""),
+        }
+        status, output = outputs[tuple(command)]
+        return SimpleNamespace(returncode=status, stdout=output)
 
+    monkeypatch.setattr(selector, "subprocess", SimpleNamespace(run=git))
     seen_bases = []
     real_changed_files = selector.changed_files
 
     def spy_changed_files(base):
         seen_bases.append(base)
-        return real_changed_files(base)
+        changed = real_changed_files(base)
+        assert changed == ["changelog.d/inert.md"]
+        return changed
 
     monkeypatch.setattr(selector, "changed_files", spy_changed_files)
     assert selector.resolve_base("origin/main") == "main"
     assert selector.main([]) == 0
     assert selector.main(["--base", "main"]) == 0
     assert seen_bases == ["origin/main", "main"]
+
+
+@pytest.mark.parametrize("path", ["packages/domain/leaf.py", "apps/api/shared.py"])
+def test_pr_direct_only_keeps_shared_and_transitive_owners(mini_repo, path):
+    owners = selector.direct_test_owners([path], selector.test_files(), direct_only=True)
+    assert owners == {"tests/test_first.py", "tests/test_second.py"}
+
+
+@pytest.mark.parametrize("path", [
+    "unknown_root/unowned.txt",
+    "unknown_root/missing.py",
+    "pyproject.toml",
+    "requirements/test.lock",
+    ".github/workflows/ci.yml",
+    "tests/conftest.py",
+    "apps/api/main.py",
+])
+def test_pr_direct_only_fails_open_even_with_a_known_owner(mini_repo, path):
+    changed = ["apps/api/shared.py", path]
+    assert selector.direct_test_owners(changed, selector.test_files(), direct_only=True) is None

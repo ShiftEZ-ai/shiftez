@@ -229,8 +229,6 @@ def test_desktop_alert_permission_and_preference_survive_reload(browser, live_se
             expect(control).to_have_count(0)
             assert page.evaluate("localStorage.getItem('rota.alerts')") != 'on'
         else:
-            # Department and server push are both off here: the tab alerts can be chosen, and the panel says they stay silent.
-            expect(page.locator('.np-panel .notice.info', has_text='so desktop alerts in an open tab stay silent')).to_be_visible()
             expect(control).to_have_text('Turn on')
             control.click()
             expect(page.get_by_text('Desktop alerts are on when push delivery is enabled.', exact=True)).to_be_visible()

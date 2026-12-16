@@ -2142,30 +2142,33 @@ console.log(JSON.stringify({
         assert chip['text'] and chip['ctip'] == chip['text'], chip
 
 
-def test_desktop_alert_silence_names_each_off_switch_and_never_guesses_the_server_switch(client_modules):
-    """Account › Notifications: desktop alerts in a tab follow the pulse's push switch (server and department both on).
-    Each off switch is named; an older server's reply without `system_enabled` leaves the server switch unknown."""
+def test_this_device_row_says_off_switches_plainly_and_never_guesses_the_server_switch(client_modules):
+    """Account › Notifications › This device (SKvgw): alerts off for the department or the server are said with no
+    button, browser steps or Add to Home Screen on any device and in any browser state; readiness alone decides, so a
+    reply without `system_enabled` is never read as off; only while the server cannot send push yet does a computer
+    keep its tab-alert choice."""
     got = node(
         "globalThis.document={cookie:'',hidden:false};"
         "globalThis.matchMedia=()=>({matches:false,addEventListener(){}});"
         f"const n=await import({json.dumps((client_modules / 'notifications.js').as_uri())});"
         r"""
-const say=s=>n.desktopSilence(s);
+const states=['off','on','repair','blocked','unsupported','needs-install'];
+const every=(s)=>[...new Set(states.flatMap(state=>[true,false].map(mobile=>n.deviceRowKind(s,state,mobile))))];
+const k=(s,state,mobile=false)=>n.deviceRowKind(s,state,mobile);
 console.log(JSON.stringify({
-  bothOn:say({enabled:true,system_enabled:true}),
-  serverOff:say({enabled:true,system_enabled:false}),
-  departmentOff:say({enabled:false,system_enabled:true}),
-  bothOff:say({enabled:false,system_enabled:false}),
-  olderServerReady:say({enabled:true}),
-  olderServerDepartmentOff:say({enabled:false}),
-  noStatus:say(null),
-  serverOffText:n.SYSTEM_PUSH_OFF}));""")
-    department = ('Your department hasn’t turned alerts on, so desktop alerts in an open tab stay silent. '
-                  'Updates still reach the inbox.')
-    assert got['bothOn'] == '' and got['noStatus'] == ''
-    assert got['serverOff'] == got['serverOffText']
-    assert 'desktop alerts in an open tab included' in got['serverOff']
-    assert got['departmentOff'] == department
-    assert got['bothOff'].startswith('Push delivery is off for this server and your department hasn’t turned alerts on')
-    assert got['olderServerReady'] == '', 'a reply without the server switch never claims it is off'
-    assert got['olderServerDepartmentOff'] == department
+  departmentOff:every({readiness:'disabled_by_department',enabled:false,system_enabled:false}),
+  departmentOffServerOn:every({readiness:'disabled_by_department',enabled:false,system_enabled:true}),
+  serverOff:every({readiness:'disabled_by_system',enabled:true,system_enabled:false}),
+  serverOffOlderReply:every({readiness:'disabled_by_system',enabled:true}),
+  notConfigured:{desktop:k({readiness:'not_configured'},'off'),phone:k({readiness:'not_configured'},'off',true),
+    install:k({readiness:'not_configured'},'needs-install',true),blocked:k({readiness:'not_configured'},'blocked'),
+    phoneBlocked:k({readiness:'not_configured'},'blocked',true)},
+  noStatus:{desktop:k(null,'off'),phone:k(null,'off',true),install:k(null,'needs-install',true)},
+  readyOlderReply:{desktop:k({readiness:'ready',enabled:true},'off'),install:k({readiness:'ready'},'needs-install',true),
+    on:k({readiness:'ready'},'on'),repair:k({readiness:'ready'},'repair')}}));""")
+    assert got['departmentOff'] == got['departmentOffServerOn'] == ['department-off']
+    assert got['serverOff'] == got['serverOffOlderReply'] == ['server-off']
+    assert got['notConfigured'] == {'desktop': 'tab', 'phone': 'unavailable', 'install': 'unavailable', 'blocked': 'blocked',
+                                    'phoneBlocked': 'unavailable'}
+    assert got['noStatus'] == {'desktop': 'unavailable', 'phone': 'unavailable', 'install': 'unavailable'}
+    assert got['readyOlderReply'] == {'desktop': 'off', 'install': 'install', 'on': 'on', 'repair': 'repair'}

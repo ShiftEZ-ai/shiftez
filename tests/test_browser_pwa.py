@@ -468,7 +468,7 @@ def test_operator_alone_saves_and_undoes_only_the_delivery_switches_with_impact_
         tabs.filter(has_text='Delivery').click()
         expect_loaded(page, 'system/delivery')
         section, delivery, feeds, save, undo = _delivery(page)
-        expect(page.locator('#main')).to_contain_text(WIDE)
+        expect(section.get_by_text(WIDE, exact=True)).to_be_visible()  # in the page, not only the lifted header
         expect(delivery).not_to_be_checked()
         expect(feeds).not_to_be_checked()
         expect(section.locator('.notice.info', has_text=SILENT)).to_be_visible()
@@ -518,6 +518,16 @@ def test_operator_alone_saves_and_undoes_only_the_delivery_switches_with_impact_
         expect(page.locator('#main').get_by_text('Someone else changed the delivery settings')).to_be_visible()
         after = h.get('operator', '/api/operator/pwa')['settings']
         assert (after['enabled'], after['batch_size']) == (False, 30)
+        # A Reload that fails keeps the unsaved switches; one that works shows the stored state.
+        page.route('**/api/operator/pwa*', lambda route: route.fulfill(status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'Try again'}}))
+        page.locator('#main').get_by_role('button', name='Reload', exact=True).click()
+        expect(delivery).to_be_checked()
+        expect(save).to_be_enabled()
+        page.unroute('**/api/operator/pwa*')
+        page.locator('#main').get_by_role('button', name='Reload', exact=True).click()
+        expect(delivery).not_to_be_checked()
+        expect(feeds).to_be_checked()
+        expect(save).to_be_disabled()
         # The operator holds no department policy: Configuration › Notifications is not theirs.
         navigate(page, 'configuration')
         expect(page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Notifications', exact=True)).to_have_count(0)
@@ -563,13 +573,16 @@ def test_admin_and_operator_roles_stay_separate_on_one_account(browser, h, live_
         context.close()
 
 
+DEPARTMENT_OFF = 'Your department hasn’t turned alerts on · updates appear in your Inbox'
+SERVER_OFF = 'Alerts are off for this server · updates appear in your Inbox'
+
+
 @pytest.mark.parametrize(('server', 'department', 'says'), [
-    (False, False, 'Push delivery is off for this server and your department hasn’t turned alerts on, so desktop alerts in an open tab stay silent.'),
-    (True, False, 'Your department hasn’t turned alerts on, so desktop alerts in an open tab stay silent.'),
-    (False, True, SILENT),
-    (True, True, None),
+    (False, False, DEPARTMENT_OFF), (True, False, DEPARTMENT_OFF), (False, True, SERVER_OFF), (True, True, None),
 ], ids=['both-off', 'department-off', 'server-off', 'both-on'])
-def test_desktop_alerts_say_why_they_stay_silent_for_each_switch(browser, h, live_server, server, department, says):
+def test_this_device_says_each_off_switch_plainly_with_no_button(browser, h, live_server, server, department, says):
+    """SKvgw: an off switch is said plainly, with no button or notice, even with desktop permission granted; with both
+    on and no sender key yet (not configured), the computer keeps its own tab-alert choice."""
     if server:
         h.command('operator', 'pwa.system.update', {'enabled': True, 'reason': 'Server push on'}, revision=1)
     if department:
@@ -579,19 +592,24 @@ def test_desktop_alerts_say_why_they_stay_silent_for_each_switch(browser, h, liv
         context.grant_permissions(['notifications'], origin=live_server)
         _account(page, 'Notifications')
         panel = _device(page)
+        expect(panel.locator('.notice.info')).to_have_count(0)
         if says:
-            expect(panel.locator('.notice.info', has_text=says)).to_be_visible()
+            expect(panel.get_by_text(says, exact=True)).to_be_visible()
+            expect(panel.get_by_role('button', name=re.compile('^Turn (on|off)$'))).to_have_count(0)
+            expect(panel.locator('.np-steps')).to_have_count(0)
         else:
-            expect(panel.locator('.notice.info', has_text='stay silent')).to_have_count(0)
-            expect(panel.get_by_text(SILENT)).to_have_count(0)
+            expect(panel.get_by_role('button', name='Turn on', exact=True)).to_be_visible()
+            expect(panel.get_by_text(DEPARTMENT_OFF)).to_have_count(0)
+            expect(panel.get_by_text(SERVER_OFF)).to_have_count(0)
     finally:
         context.close()
 
 
-@pytest.mark.parametrize('department', [True, False], ids=['department-on', 'department-off'])
-def test_an_older_server_reply_without_the_server_switch_never_claims_it_is_off(browser, h, live_server, department):
-    if department:
-        policy(h)
+@pytest.mark.parametrize('server', [True, False], ids=['server-on', 'server-off'])
+def test_an_older_server_reply_without_the_server_switch_never_claims_it_is_off(browser, h, live_server, server):
+    if server:
+        h.command('operator', 'pwa.system.update', {'enabled': True, 'reason': 'Server push on'}, revision=1)
+    policy(h)
     context, page = sign_in(browser, live_server, 'staff')
     try:
         context.grant_permissions(['notifications'], origin=live_server)
@@ -604,11 +622,11 @@ def test_an_older_server_reply_without_the_server_switch_never_claims_it_is_off(
         page.route('**/api/me/push*', legacy)
         _account(page, 'Notifications')
         panel = _device(page)
-        expect(panel.get_by_text(SILENT)).to_have_count(0)
-        if department:
-            expect(panel.locator('.notice.info', has_text='stay silent')).to_have_count(0)
-        else:
-            expect(panel.locator('.notice.info', has_text='Your department hasn’t turned alerts on, so desktop alerts')).to_be_visible()
+        if server:
+            expect(panel.get_by_text(SERVER_OFF)).to_have_count(0)
+            expect(panel.get_by_role('button', name='Turn on', exact=True)).to_be_visible()
+        else:  # readiness still says so
+            expect(panel.get_by_text(SERVER_OFF, exact=True)).to_be_visible()
     finally:
         context.close()
 

@@ -142,17 +142,36 @@ export function notificationsPanel(departmentId:string){
   }});
 }
 
+/** What this device's row offers (SKvgw), decided before any browser state: alerts off for the department or for the
+ *  server are said plainly, with no button, no browser steps and no Add to Home Screen, whatever the device. Readiness
+ *  alone decides it (an older reply without `system_enabled` is never read as off). With no status there is nothing to
+ *  offer; while both switches are on but push is not configured yet, a computer keeps its own tab-alert choice and a phone
+ *  has nothing to turn on. */
+export type DeviceRowKind='department-off'|'server-off'|'install'|'unavailable'|'unsupported'|'blocked'|'tab'|'on'|'repair'|'off';
+export function deviceRowKind(s:{readiness:string}|null,state:DeviceState,mobile:boolean):DeviceRowKind{
+  if(s?.readiness==='disabled_by_department')return 'department-off';
+  if(s?.readiness==='disabled_by_system')return 'server-off';
+  if(!s)return 'unavailable';
+  const ready=s.readiness==='ready';
+  if(state==='needs-install')return ready?'install':'unavailable';
+  if(!ready&&mobile)return 'unavailable';
+  if(state==='unsupported')return 'unsupported';
+  if(state==='blocked')return 'blocked';
+  if(!ready)return 'tab';
+  return state==='on'?'on':state==='repair'?'repair':'off';
+}
+
 export function thisDeviceRow(s:PushStatus|null,state:DeviceState,redraw:()=>void):HTMLElement{
   const me=thisDevice(),lead=icon(me.mobile?'phone':'monitor');
   const row=(sub:Child,...actions:Child[])=>el('ul',{class:'np-list'},el('li',{},lead,el('span',{class:'np-t'},el('span',{},me.title),el('small',{},sub)),...actions));
-  // SX-09/SW3-C-08: while department or installation push is off, tab alerts never fire (inboxPulse requires
-  // pulse.push_enabled), so never offer an ineffective toggle or browser permission steps on any device.
-  if(s?.readiness==='disabled_by_department')return row('Your department hasn’t turned alerts on · updates appear in your Inbox');
-  if(s?.readiness==='disabled_by_system')return row('Alerts are off for this server · updates appear in your Inbox');
-  if(!s)return row('Alerts aren’t ready on this server yet');
-  if(state==='needs-install')return row('Add to Home Screen to get alerts',installWay()?button('How to add',()=>install(),'secondary small'):null);
-  if(state==='unsupported')return row('This browser can’t show alerts');
-  if(state==='blocked'){
+  const kind=deviceRowKind(s,state,me.mobile);
+  if(kind==='department-off')return row('Your department hasn’t turned alerts on · updates appear in your Inbox');
+  if(kind==='server-off')return row('Alerts are off for this server · updates appear in your Inbox');
+  // SX-09: Add to Home Screen is the way to alerts only where the server can send them.
+  if(kind==='install')return row('Add to Home Screen to get alerts',installWay()?button('How to add',()=>install(),'secondary small'):null);
+  if(kind==='unavailable')return row('Alerts aren’t ready on this server yet');
+  if(kind==='unsupported')return row('This browser can’t show alerts');
+  if(kind==='blocked'){
     const b=(t:string)=>el('b',{},t);
     const steps:Child[][]=ios?[['Open ',b('Settings'),' › ',b('Notifications')],['Choose ',b(brand().short_name)],['Turn on ',b('Allow Notifications')]]
       :android&&standalone()?[['Open ',b('Settings'),' › ',b('Apps')],['Choose ',b(brand().short_name),' › ',b('Notifications')],['Turn on ',b('All notifications')]]
@@ -161,29 +180,14 @@ export function thisDeviceRow(s:PushStatus|null,state:DeviceState,redraw:()=>voi
     list.append(el('li',{},el('ol',{class:'np-steps'},...steps.map(parts=>el('li',{},...parts)))));
     return list;}
   // Department and installation push are both on, so a computer can opt into tab alerts even before VAPID push keys exist.
-  if(s.readiness==='not_configured'){
-    if(me.mobile)return row('Alerts aren’t ready on this server yet');
+  if(kind==='tab'){
     const wanted=tabAlertsWanted();
-    return withSilence(s,row(wanted?'Alerts while open in a tab':'Alerts off',button(wanted?'Turn off':'Turn on',async()=>{await toggleTabAlerts();redraw();},wanted?'ghost small':'primary small')));}
-  if(s.readiness!=='ready')return withSilence(s,row('Alerts aren’t ready on this server yet'));
-  if(state==='on')return row(standalone()?`${me.label.split(' · ')[1]} · alerts on`:'Alerts on',button('Send a test',()=>sendTest(s),'secondary small'),
-    button('Turn off',async()=>{await turnOff(s);notify('Alerts are off on this device.');redraw();},'ghost small'));
-  return row(state==='repair'?'Alerts stopped on this device':'Alerts off',
-    button(state==='repair'?'Turn on again':'Turn on',async()=>{if(await turnOn(s)){turnedOn();redraw();}},'primary small'));
+    return row(wanted?'Alerts while open in a tab':'Alerts off',button(wanted?'Turn off':'Turn on',async()=>{await toggleTabAlerts();redraw();},wanted?'ghost small':'primary small'));}
+  if(kind==='on')return row(standalone()?`${me.label.split(' · ')[1]} · alerts on`:'Alerts on',button('Send a test',()=>sendTest(s!),'secondary small'),
+    button('Turn off',async()=>{await turnOff(s!);notify('Alerts are off on this device.');redraw();},'ghost small'));
+  return row(kind==='repair'?'Alerts stopped on this device':'Alerts off',
+    button(kind==='repair'?'Turn on again':'Turn on',async()=>{if(await turnOn(s!)){turnedOn();redraw();}},'primary small'));
 }
-
-/** Why desktop alerts in an open tab stay silent, or '' when nothing known silences them. They follow the pulse's push
- *  switch, on only while both the server's and the department's switches are on. A reply without the server's switch
- *  (an older server) leaves it unknown: only the department's switch is said then. */
-export function desktopSilence(s:{enabled:boolean;system_enabled?:boolean}|null):string{
-  if(!s)return '';
-  const server=s.system_enabled===false,department=!s.enabled;
-  if(server&&department)return 'Push delivery is off for this server and your department hasn’t turned alerts on, so desktop alerts in an open tab stay silent. Updates still reach the inbox.';
-  if(server)return SYSTEM_PUSH_OFF;
-  if(department)return 'Your department hasn’t turned alerts on, so desktop alerts in an open tab stay silent. Updates still reach the inbox.';
-  return '';
-}
-const withSilence=(s:PushStatus|null,list:HTMLElement)=>{const why=desktopSilence(s);return why?el('div',{class:'np-device'},list,note(why,'info')):list;};
 
 function otherRow(i:Installation,redraw:()=>void){
   const phone=/iPhone|iPad|Android|phone/i.test(i.label+' '+i.platform);
@@ -370,7 +374,7 @@ function impact(from:SystemSettings,to:SystemSettings){
  *  read-only, also when the window narrows while it is open. */
 export async function systemDeliveryPage(target:HTMLElement,setLeave:(dirty:(()=>boolean)|null)=>void){
   const conflict=el('div',{}),body=el('section',{class:'panel dn-panel dn-system','aria-labelledby':'dn-system'});
-  target.append(sectionHead('Delivery',INSTALLATION_WIDE),el('div',{class:'settings-form'},conflict,body));
+  target.append(sectionHead('Delivery',''),el('div',{class:'settings-form'},conflict,body));
   /** The stored settings, their revision and the version before them (null: none, or the history moved on). */
   let state:SystemRead&{previous:SystemSettings|null};
   const read=async()=>{
@@ -399,6 +403,7 @@ export async function systemDeliveryPage(target:HTMLElement,setLeave:(dirty:(()=
       catch(e){if(stale.refused(e))return false;throw e;}
       // The command's reply is the saved state: no second read, so a slow or failed read never reports a failed save.
       state={settings:reply.settings,revision:reply.revision,previous:settings};
+      forgetPushStatus();  // Account › Notifications reads the new readiness next time it opens.
       if(alive(body))draw();
       return true;};
     const save=button('Save…',()=>confirmAction('Save delivery settings','Check what changes before saving.',async reason=>{
@@ -415,6 +420,8 @@ export async function systemDeliveryPage(target:HTMLElement,setLeave:(dirty:(()=
       'ghost small',{disabled:!undoable,why:previous?'The last change didn’t move these switches.':'There is no earlier change to undo.'}),'undo');
     body.replaceChildren(el('div',{class:'np-head'},el('h3',{id:'dn-system'},'System delivery'),
         help('Each change is saved with its reason in the history.')),
+      // Said on the page itself: the page header moves into the top bar.
+      el('p',{class:'muted'},INSTALLATION_WIDE),
       el('ul',{class:'np-list'},
         toggle('dn-push','System push delivery','Alerts to phones and computers for every department. Default off.','enabled'),
         toggle('dn-feeds','Pause calendar feeds','Subscribed calendars get no updates while paused; links are kept. Default off.','paused')),

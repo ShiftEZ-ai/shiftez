@@ -919,19 +919,22 @@ def test_browser_shard_container_invocation_binds_workspace_user_and_env(tmp_pat
 
 
 def test_the_shard_evidence_upload_is_retried_once():
-    steps = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]["tests"]["steps"]
-    names = [step.get("name") for step in steps]
-    first = steps[names.index("Retain first-attempt reports and failure evidence")]
-    retry = steps[names.index("Retry the evidence upload once")]
-    assert names.index("Retry the evidence upload once") == names.index("Retain first-attempt reports and failure evidence") + 1
-    evidence = "always()"
-    assert first["id"] == "evidence" and first["continue-on-error"] == "true" and first["if"] == evidence
-    assert retry["if"] == evidence + " && steps.evidence.outcome == 'failure'" and "continue-on-error" not in retry
-    assert retry["uses"] == first["uses"]
-    assert {**first["with"], "overwrite": "true"} == retry["with"]
-
-    paths = set(first["with"]["path"].splitlines())
-    assert {"candidate/.run/reports/", "candidate/.run/traces/", "candidate/.run/api-logs/"} <= paths
+    """Keep the original node ID while enforcing a single, mandatory publication."""
+    job = shard_job()
+    steps = job["steps"]
+    upload, = [step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")]
+    assert "continue-on-error" not in job and "continue-on-error" not in upload
+    assert upload["id"] == "evidence" and upload["if"] == "success()"
+    run = steps[steps.index(upload) - 1]
+    assert run["name"] == "Run the exact planned shard once" and "continue-on-error" not in run
+    assert not any("steps.evidence.outcome" in step.get("if", "") for step in steps)
+    config = upload["with"]
+    assert "overwrite" not in config and config["if-no-files-found"] == "error"
+    assert config["retention-days"] == "7" and config["include-hidden-files"] == "true"
+    assert config["name"] == "ci-test-${{ github.run_attempt }}-${{ inputs.suite }}-${{ inputs.shard }}-${{ inputs.replica }}"
+    paths = set(config["path"].splitlines())
+    assert {"candidate/.run/reports/", "candidate/.run/traces/", "candidate/.run/api-logs/",
+            "candidate/.run/failure-screenshots/"} <= paths
     assert "${{ inputs.suite == 'browser' && 'candidate/.run/captures/*.png' || '' }}" in paths
 
 
@@ -1339,7 +1342,7 @@ def test_shard_postgres_cleanup_is_bounded_and_preserves_the_result(tmp_path, mo
     cleanup = steps[-1]
     assert cleanup["name"] == "Remove the disposable shard database"
     assert cleanup["if"] == "always() && steps.postgres.outcome != '' && steps.postgres.outcome != 'skipped'"
-    assert steps[-2]["name"] == "Retry the evidence upload once"
+    assert steps[-2]["name"] == "Retain first-attempt reports and failure evidence"
 
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setenv("CI_POSTGRES_NAME", job["env"]["CI_POSTGRES_NAME"])

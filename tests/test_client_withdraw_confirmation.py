@@ -8,6 +8,19 @@ APP_TS = (ROOT / 'apps/web/src/app.ts').read_text(encoding='utf-8')
 BULK_CHANGE_TS = (ROOT / 'apps/web/src/bulk_change.ts').read_text(encoding='utf-8')
 
 DOM_EXTRAS = r"""
+const {createHash: _createHash} = await import('node:crypto');
+// Compute SHA-256 synchronously inside Promise.resolve so api.ts bodyId() never waits on
+// Node's libuv threadpool (which can outlast setImmediate settle() loops on busy CI runners).
+const _syncSubtle = {
+  digest: (_alg, data) => {
+    const view = ArrayBuffer.isView(data)
+      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+      : new Uint8Array(data);
+    const out = _createHash('sha256').update(view).digest();
+    return Promise.resolve(out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength));
+  },
+};
+Object.defineProperty(globalThis.crypto, 'subtle', {value: _syncSubtle, configurable: true});
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); };
 // Deterministic timers: zero-delay callbacks run via setImmediate, while positive-delay UI timers
 // (loading.ts 300/400 ms busy hold, 500 ms preview debounce, toast auto-dismiss, armed disarm) stay parked

@@ -11,9 +11,9 @@ import {dateRange,dateValue,lastIncludedDate} from './date_picker.js';
 import {segment} from './view_settings.js';
 import {render} from './feedback_capture.js';
 import {zipStore} from './zip.js';
-import {savedViewItems,builtinViewItems,fetchViews,type SavedView} from './table_view.js';
+import {savedViewItems,builtinViewItems,fetchViewList,type SavedView} from './table_view.js';
 import {PRINT_IMAGE_DPI,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,PRINT_SETS_LIMIT,SCHEDULE_EXPORT_MAX_SHIFTS,SCHEDULE_EXPORT_PATH,type PrintSettings,type PublishedScheduleSource,type ScheduleExportDraft,type ScheduleExportInput,type ScheduleExportPublished,type ScheduleExportRange,type TableViewDefinition,type TableViewDefaults} from './generated.js';
-import {BUILT_INS,INCLUDES,normalise,samePrint,samePreset,applyPreset,startingPreset,listPresets,session,openingPrint,dpiOf,PRINT_KEY,type Print,type Include} from './print_presets.js';
+import {BUILT_INS,INCLUDES,normalise,samePrint,samePreset,applyPreset,startingPreset,session,openingPrint,dpiOf,PRINT_KEY,type Print,type Include} from './print_presets.js';
 import {TERMS} from './terms.js';
 import {renderSchedulePrint,type PrintData} from './schedule_print.js';
 
@@ -1123,12 +1123,12 @@ export function exportDialog(host:ExportHost){
       builtins:BUILT_INS.map(b=>({label:b.name,on:presetId===b.id,apply:()=>use(b.id,b.print)}))});
     // A preset is how pages look: What (views/view_id), Range (range/dates) and Format (format/groups) are preserved.
     const use=(id:string,print:Print)=>{if(closed||saving)return;applyDefault=false;presetId=id;s=paged?{...print,view_id:s.view_id,range:s.range,format:s.format}:applyPreset(s,print);refresh();build();void draw();};
-    // shortcut: fetchViews (cached per session, cleared by any saved-view change) only fills the shared menu's default
-    // choices, beside listPresets' fresh read; one read once table_view.ts can return a list's defaults with its views.
+    // One shared read (fetchViewList: cached per session, cleared by any saved-view change) gives the presets and the
+    // defaults of the same snapshot, and fills the shared menu's default choices.
     // Reads answer in any order: only the latest one started is applied, so an older list never replaces a newer one.
     // A read that lands mid-save keeps the new list for when the save finishes, never rebuilding the form or mutating sets.
     let reads=0,applyDefault=fresh,pendingPresets=false;
-    const reload=(initial=false)=>{const mine=++reads;return Promise.all([listPresets(),fetchViews(PRINT_KEY)]).then(([r])=>{if(mine!==reads||closed)return;
+    const reload=(initial=false)=>{const mine=++reads;return fetchViewList<TableViewDefinition>(PRINT_KEY).then(r=>{if(mine!==reads||closed)return;
       presets=r.views as View[];defaults=r.defaults;
       if(saving){pendingPresets=true;return;}
       if(initial&&applyDefault){applyDefault=false;const start=startingPreset(presets,defaults);if(start.id!==presetId){use(start.id,start.print);redrawMenu();return;}}

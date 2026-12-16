@@ -46,6 +46,26 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertIn("First user-facing outage or write lock → user access restored and readiness verified | "
                       "Record both timestamps in the production deploy audit", releases)
 
+    def test_delivery_documents_rollback_safe_stored_formats(self):
+        delivery = (Path(__file__).resolve().parents[1] / "DELIVERY.md").read_text(encoding="utf-8")
+        deploys = delivery.split("\n## Deploys\n", 1)[1].split("\n## ", 1)[0]
+        title = "- **Rollback-safe stored formats.**"
+        self.assertIn(title, deploys)
+        rule = " ".join(deploys.split(title, 1)[1].split("\n- ", 1)[0].split())
+        for requirement in (
+            "two releases", "Read both formats", "code constant to write only the previous format",
+            "separate follow-up issue and PR", "deploy audit or running image metadata",
+            "every active environment's rollback target contains the reader-first commit",
+            "previous deployed digest for `dev` and `production`", "exact predecessor digest",
+            "synthetic records in the new format", "roll back to the verified digest with those records retained",
+            "without schema rejection, invalid baselines, silent weakening or data loss",
+            "version stamps fence stale worker jobs", "redeploy the candidate digest and verify its health",
+            "hold writer activation", "image rollback only before the first new-format write",
+            "compatible forward fix or separately approved recovery", "prove predecessor behaviour on synthetic inputs",
+        ):
+            with self.subTest(requirement=requirement):
+                self.assertIn(requirement, rule)
+
     def test_merge_group_probe_only_stops_on_confirmed_supersession(self):
         ref = "refs/heads/gh-readonly-queue/main/pr-3-" + "a" * 40
         sha = "b" * 40

@@ -577,7 +577,6 @@ def test_first_admin_recovery_replaces_and_consumes_link_on_sqlite(tmp_path, mon
         ("ROTA_ENV", "test"),
         ("PUBLIC_ORIGIN", origin),
         ("ROTA_IDENTITY_USERS_FILE", str(users)),
-        ("FMUC_DATA_KEY", secrets.token_hex(32)),
     ):
         monkeypatch.setenv(name, val)
 

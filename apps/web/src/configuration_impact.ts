@@ -77,8 +77,9 @@ function leaveClashes(found:TimelineConflict[]){
 
 /** A cover loss needs a current, fingerprint-bound preview. Routine catalogue previews are optional. */
 export function configurationImpact(form:HTMLFormElement,read:()=>Command|Command[],{
-  cover=false,previous,names,finalize=c=>c,onSaved,
-}:{cover?:boolean;previous?:Row;names?:()=>string[];finalize?:(c:Command)=>Command;onSaved?:(result:SavedConfiguration)=>void}={}){
+  cover=false,previous,names,finalize=c=>c,onSaved,series,
+}:{cover?:boolean;previous?:Row;names?:()=>string[];finalize?:(c:Command)=>Command;onSaved?:(result:SavedConfiguration)=>void;
+   series?:{confirmed:(token:string)=>Promise<boolean>;refused:(error:unknown)=>boolean}}={}){
   // A catalogue edit can also end or shorten a record (catalogue_preview.ends_record).
   const needsCover=(values:Command[])=>cover||!!previous&&values.some(({payload})=>{
     const next=(payload?.value||{}) as Row;
@@ -131,7 +132,7 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
     }
     into.append(comparison);
   };
-  let running:Promise<void>|null=null,timer=0;
+  let running:Promise<void>|null=null,timer=0,inputVersion=0;
   const run=async(asked:boolean)=>{
     if(!(asked?form.reportValidity():probeValidity(form)))return;
     if(running){await running;if(captured===JSON.stringify(many()))return;}
@@ -156,7 +157,7 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
   };
   setState('idle',false);
   async function calculateNow(asked:boolean){
-    const values=many(),body=JSON.stringify(values),labels=names?.()||[];
+    const version=inputVersion,values=many(),body=JSON.stringify(values),labels=names?.()||[];
     const recheckFocused=asked&&document.activeElement===calculate;
     calculate.disabled=true;captured='';previews=[];harmless=false;
     if(!values.length){output.replaceChildren(note('Choose at least one person first.','warning'));setState('findings',false);calculate.disabled=false;return;}
@@ -170,7 +171,17 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
       for(const value of values){
         results.push(await request<any>('/api/catalogue/preview',{method:'POST',body:JSON.stringify(value)}));
         if(!form.isConnected)return;
-        if(JSON.stringify(many())!==body){output.replaceChildren();setState('idle',false);return;}
+        if(version!==inputVersion||JSON.stringify(many())!==body){output.replaceChildren();setState('idle',false);return;}
+      }
+      if(series){
+        const matched=await series.confirmed(results[0].conflict_token);
+        if(!form.isConnected||version!==inputVersion||JSON.stringify(many())!==body){
+          output.replaceChildren();setState('idle',false);return;
+        }
+        if(!matched){
+          output.replaceChildren(note('Double bookings could not be confirmed. Check again before saving.','warning'));
+          setState('error',true);return;
+        }
       }
       if(results.some(r=>r.cover_preview&&r.partial)){
         output.replaceChildren(note('The full duty impact could not be checked. Nothing has been saved.','warning'));setState('error',true);return;}
@@ -192,7 +203,10 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
         if(!cover)output.append(el('p',{class:'configuration-impact-status'},'No rota changes found.'));
         setState('clean',false);
       }
-    }catch(error){output.replaceChildren(note((error as Error).message,'error',error));setState('error',true);}
+    }catch(error){
+      if(version!==inputVersion||JSON.stringify(many())!==body){output.replaceChildren();setState('idle',false);return;}
+      series?.refused(error);output.replaceChildren(note((error as Error).message,'error',error));setState('error',true);
+    }
     finally{
       calculate.disabled=false;
       if(recheckFocused&&(!document.activeElement||document.activeElement===document.body||document.activeElement===calculate)){
@@ -213,6 +227,8 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
     }
     if(cover||previous)soon();};
   form.addEventListener('input',invalidate);form.addEventListener('change',invalidate);
+  // A change on the other side of a booking can invalidate even an unchanged proposal.
+  if(series)form.addEventListener('configuration-inputs-changed',()=>{inputVersion++;captured='';previews=[];invalidate();});
   if(cover)soon();
   return async()=>{
     // The form's busy Save (dom.ts formInto) says the step it is on, as the status line here does: checking, then saving.
@@ -242,7 +258,7 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
         onSaved?.(saved);
       }
       catch(e){
-        if(e instanceof ApiError&&e.code==='STALE_PREVIEW'){
+        if(series?.refused(e)||e instanceof ApiError&&e.code==='STALE_PREVIEW'){
           captured='';previews=[];
           output.replaceChildren(el('p',{class:'configuration-impact-status'},'Impact preview is out of date.'));
           setState('stale',true);

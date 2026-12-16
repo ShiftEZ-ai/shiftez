@@ -363,7 +363,7 @@ export function signInPersonText(identity:Pick<SignInIdentity,'display_name'>|Ro
 /** Render the concise "Signs in with" cell without repeating adjacent identity fields. */
 export function signInCell(identity:Pick<SignInIdentity,'display_name'|'issuer'>|Row,account?:SignInAccount|null):HTMLElement{
   const d=signInDisplay(identity,account);
-  if(d.secondary)return el('span',{},el('span',{class:'mono'},d.primary),el('small',{class:'muted'},' · '+d.secondary));
-  if(d.muted)return el('small',{class:d.mono?'mono muted':'muted'},d.primary);
-  return el('span',{class:'mono'},d.primary);
+  return el('span',{class:'dt-clip truncate'},
+    d.muted?el('small',{class:d.mono?'mono muted':'muted'},d.primary):el('span',{class:'mono'},d.primary),
+    d.secondary?el('small',{class:'muted'},' · '+d.secondary):null);
 }

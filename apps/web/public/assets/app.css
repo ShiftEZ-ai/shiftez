@@ -4757,7 +4757,7 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .dt-wrap .pill-more:not(.others){display:none}
 .dt-wrap .pill-list>.pill-item>:is(.rp,.tag-chip){max-width:100%;height:auto;min-height:22px;white-space:normal;overflow-wrap:break-word;border-radius:var(--r-sm)}
 .dt-wrap .pill-list>.pill-item>.tag-chip .chip-text{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:break-word}
-.dt-wrap .dt-clip{white-space:normal;overflow:visible}
+.dt-wrap .dt-clip,.dt-card-props .dt-clip{white-space:normal;overflow:visible}
 .dt-wrap .request-detail{max-width:none;white-space:normal;overflow:visible}
 .dt-table .dt-wrap .person-cell strong{white-space:normal}
 .dt-table td.dt-wrap{white-space:normal}

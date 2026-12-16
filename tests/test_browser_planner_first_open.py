@@ -116,3 +116,29 @@ def test_the_window_draws_the_same_open_places_and_short_days_as_the_whole_rota(
         assert page.evaluate(DRAWN) == window
     finally:
         context.close()
+
+
+@pytest.fixture
+def short_window_server(h, request):
+    h.server_env = {**getattr(h, 'server_env', {}), 'ROTA_WORKSPACE_READ_MAX_DAYS': '3'}  # shorter than Week and Month
+    return request.getfixturevalue('live_server')
+
+
+@pytest.mark.parametrize('period', ['week', 'month'])
+def test_a_window_longer_than_the_server_read_limit_draws_the_draft_from_the_whole_rota(browser, short_window_server, h, period):
+    """Issue 2399: the read limit is server configuration the client never sees; a refused window is read whole."""
+    w = h.shift(h.workspace('Short window rota'), start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
+    context, page = sign_in(browser, short_window_server, 'coordinator')
+    try:
+        reads = []
+        page.on('response', lambda r: reads.append((urlsplit(r.url).path.replace(w['id'], '{id}'), urlsplit(r.url).query, r.status))
+                if urlsplit(r.url).path.startswith(f"/api/workspaces/{w['id']}") else None)
+        navigate(page, f"schedule/{period}/2026-10-04?edit={w['id']}")
+        expect(page.locator('#schedule-view:not([data-reading]) [data-session]').first).to_be_visible(timeout=PAGE_LOAD_MS)
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
+        expect(page.get_by_text('Couldn’t load', exact=False)).to_have_count(0)
+        refused = [r for r in reads if r[0] == '/api/workspaces/{id}/parts']
+        assert refused and all(r[2] == 422 for r in refused), reads
+        assert [r for r in reads if r[0] == '/api/workspaces/{id}' and r[1] == 'view=schedule' and r[2] == 200], reads
+    finally:
+        context.close()

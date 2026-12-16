@@ -450,7 +450,8 @@ function afterWired(n:HTMLElement,go:()=>void){
 let rulesAhead:ReturnType<typeof readRulesAhead>|null=null;
 const rulesListFirst=()=>view==='rules'&&!routeParts.length&&!routeQuery.has('source')&&ruleCatalogueOn()&&allowed(view)&&(!phoneLite()||fitsPhone(view,routeParts,routeQuery));
 /** A rota's days in view: compact detail, then every page of its sessions and findings there. A rota that changes while
- *  the pages are read is read whole instead. */
+ *  the pages are read is read whole instead, as is a window longer than the server's read limit (server configuration
+ *  the client never sees, WORKSPACE_READ_WINDOW). */
 async function readWindow(meta:Awaited<ReturnType<typeof rotaMeta>>,days:string[]):Promise<WorkspaceData|null>{
   const id=meta.workspace.id,range=`start=${days[0]}&end=${addDays(days.at(-1)!,1)}`;
   // Findings (items) and coverage are paged side by side: read on while either has more, by the page size (a page can
@@ -460,7 +461,8 @@ async function readWindow(meta:Awaited<ReturnType<typeof rotaMeta>>,days:string[
       if(p.revision!==meta.workspace.revision)return null;items.push(...p.items as Row[]);coverage.push(...(p.coverage||[]) as Row[]);
       if(part==='shifts'&&!offset)wishes=(p.wishes||[]) as WorkspaceData['wishes'];
       if(!p.has_more&&!p.coverage_has_more||!p.limit)return {items,coverage,wishes};offset+=p.limit;}};
-  const [shifts,checks]=await Promise.all([pages('shifts'),pages('validation')]);
+  const [shifts,checks]=await Promise.all([pages('shifts'),pages('validation')])
+    .catch(e=>{if(e instanceof ApiError&&e.code==='WORKSPACE_READ_WINDOW')return [null,null];throw e;});
   if(!shifts||!checks)return null;
   // The window's open places and filled counts (coverOf) come from its coverage rows, as the whole rota's do.
   const validation=meta.workspace.validation?{...meta.workspace.validation,findings:checks.items,coverage:checks.coverage}:meta.workspace.validation;

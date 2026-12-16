@@ -148,6 +148,21 @@ const result=await readWindow(meta,['2026-10-04','2026-10-10']);console.log(JSON
                                     'valid': False, 'findings': [{'code': 'OPEN'}], 'coverage': [{'shift_id': 's0'}, {'shift_id': 's1'}]}}}
 
 
+@pytest.mark.parametrize(('code', 'status', 'expected'), [
+    ('WORKSPACE_READ_WINDOW', 422, None),  # longer than the server's limit: read whole instead (null)
+    ('WORKSPACE_READ_LIMIT', 422, 'WORKSPACE_READ_LIMIT'),
+    ('FORBIDDEN', 403, 'FORBIDDEN'),
+    ('INTERNAL_ERROR', 500, 'INTERNAL_ERROR'),
+])
+def test_only_a_refused_window_length_falls_back_to_the_whole_read(client_modules, code, status, expected):
+    got = node(f"const {{ApiError}}=await import({json.dumps((client_modules / 'api.js').as_uri())});" + r"""
+const meta={workspace:{id:'w',revision:3}},addDays=()=> '2026-10-11';
+""" + f"const get=async()=>{{throw new ApiError({json.dumps(code)},'refused',{status});}};" + app_function(client_modules, 'readWindow') + r"""
+const result=await readWindow(meta,['2026-10-04','2026-10-10']).then(r=>({read:r}),e=>({thrown:e.code}));
+console.log(JSON.stringify(result));""")
+    assert got == ({'read': None} if expected is None else {'thrown': expected})
+
+
 @pytest.mark.parametrize(('held', 'change', 'expected'), [
     (None, {'scope': 'workspace', 'id': 'w', 'workspace': {'revision': 3}}, False),
     ({'workspace': {'revision': 3}}, {'scope': 'workspace', 'id': 'w', 'workspace': {'revision': 3}}, True),

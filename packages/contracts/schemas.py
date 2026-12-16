@@ -2375,6 +2375,8 @@ CoverAlertLeadHours = Annotated[list[Annotated[int, Field(
     Field(min_length=1, max_length=COVER_ALERT_LEAD_TIMES['max_count'])]
 PRINT_MIN_SCALE_DEFAULT = 0.8
 PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0}
+OFFLINE_DUTIES_TTL_HOURS_DEFAULT = 24
+OFFLINE_DUTIES_TTL_HOURS_LIMITS = {"minimum": 0, "maximum": 168}
 
 
 class DepartmentSettingsInput(Schema):
@@ -2387,6 +2389,12 @@ class DepartmentSettingsInput(Schema):
         ge=PRINT_MIN_SCALE_LIMITS["minimum"],
         le=PRINT_MIN_SCALE_LIMITS["maximum"],
         allow_inf_nan=False,
+        strict=True,
+    )
+    offline_duties_ttl_hours: int | None = Field(
+        default=None,
+        ge=OFFLINE_DUTIES_TTL_HOURS_LIMITS["minimum"],
+        le=OFFLINE_DUTIES_TTL_HOURS_LIMITS["maximum"],
         strict=True,
     )
     bulk_settings: BulkSettings | None = None

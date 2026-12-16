@@ -12646,6 +12646,20 @@
         "default": null,
         "title": "Print Min Scale"
       },
+      "offline_duties_ttl_hours": {
+        "anyOf": [
+          {
+            "maximum": 168,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Offline Duties Ttl Hours"
+      },
       "bulk_settings": {
         "anyOf": [
           {

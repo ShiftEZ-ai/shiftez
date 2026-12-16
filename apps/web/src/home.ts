@@ -26,6 +26,7 @@ import {sessionPlace} from './schedule_item.js';
 import {unlinkedStaff} from './terms.js';
 import {openAmendment} from './published_amendment.js';
 import {offerRow,offerAlertsAfterReport} from './pwa.js';
+import {clearOfflineDuties,saveOfflineDuties,offlineDutiesGeneration} from './offline_duties.js';
 import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {lastIncludedDate} from './date_picker.js';
@@ -718,7 +719,16 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
   // Add to calendar sits on the hero when there is one, else beside All.
   const subscribe=calendarButton(hooks.subscription,true);
   const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async()=>{
-    const {duties,pairs}=await upcoming(ctx,DUTY_LIST_LIMIT+(staff?1:0),hooks.readDutyCalendar);
+    const account=ctx.me,generation=offlineDutiesGeneration();
+    const {duties,pairs}=await upcoming(ctx,DUTY_LIST_LIMIT+(staff?1:0),async path=>{
+      try{return await hooks.readDutyCalendar(path);}
+      catch(error){
+        // A later calendar window can be refused even when the first one has duties.
+        if(error instanceof ApiError&&[401,403].includes(error.status)&&ctx.me===account)clearOfflineDuties();
+        throw error;
+      }
+    });
+    if(hooks.phone&&ctx.me===account&&generation===offlineDutiesGeneration())saveOfflineDuties(account,duties);
     const next=duties[0];
     if(hero&&next){drawHero(ctx,hooks,hero,next,pairs,day(next.start),formatDutySpan(next.start,next.end,zone,{weekday:true,sameDaySep:' · '}),place(next));subscribe.hidden=true;}
     else if(!next)subscribe.hidden=true;  // L18: nothing to add to a calendar yet

@@ -210,7 +210,8 @@ def test_a_failed_read_of_swap_options_says_it_could_not_load_never_that_a_save_
         page.route('**/api/swaps/options*', lambda route: route.fulfill(status=503, json={'error': {'code': 'DATABASE_UNAVAILABLE',
             'message': 'The system is unavailable, so we could not confirm whether this change was saved. Try again.'}}))
         navigate(page, 'requests')
-        page.locator('.topbar .page-actions').get_by_role('button', name='New request', exact=True).click()
+        actions = page.locator('.topbar .page-actions' if width <= 720 else '#main .empty-state')
+        actions.get_by_role('button', name='New request', exact=True).click()
         dialog = page.get_by_role('dialog', name='New request')
         dialog.get_by_role('radio', name='Swap a duty').check()
         failed = dialog.locator('.notice').filter(has_text='Couldn’t load the swap options.')

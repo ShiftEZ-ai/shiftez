@@ -252,7 +252,8 @@ def test_every_role_desktop_and_phone_light_and_dark(browser, live_server, h, ro
             row = needs(page, 'Leave request')
             expect(row.locator('.home-count')).to_have_text('1')
             expect(row).to_contain_text('Staff 01(test)')
-            expect(needs(page, 'Rule change')).to_contain_text('Home proposed rule · proposed by Coordinator · Demo')
+            expect(needs(page, 'Rule change').locator('.home-need-text small')).to_have_text(
+                'Home proposed rule · Everyone · proposed by Coordinator · Demo')
         if role == 'coordinator':
             row = needs(page, 'Home draft rota')
             expect(row).to_contain_text('Must fix before submitting')  # D9: its Fix list's must-fix causes

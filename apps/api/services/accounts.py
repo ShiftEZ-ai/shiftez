@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from apps.api import models as m
-from apps.api.auth import (digest, live_session_clause, reconcile_session_limits, require_permission,
+from apps.api.auth import (digest, live_session_clause, password_work, reconcile_session_limits, require_permission,
                           require_role, session_event, session_limits)
 from apps.api.session_activity import POLICY_HISTORY
 from apps.api.errors import Problem, require, unique_violation
@@ -364,8 +364,11 @@ def change_password(db, actor, value, settings, correlation_id, *, account, pass
     require(account is not None and account.identity_id == actor.identity_id, "ACCOUNT_NOT_MANAGED",
             "Your sign-in is managed by your organisation's identity service; change your password there.", 409)
     users = store(settings)
-    require(written(lambda: users.verify(account.username, value.current_password)), "PASSWORD_INCORRECT",
-            "The current password is not correct", 403)
+    # Argon2 verification shares sign-in's password-work budget, and never rewrites the stored hash: a later failure
+    # here rolls the database back, and the users file must then still hold what it held.
+    with password_work():
+        verified = written(lambda: users.verify(account.username, value.current_password, rehash=False))
+    require(verified, "PASSWORD_INCORRECT", "The current password is not correct", 403)
     problems = password_problems(value.new_password, account)
     if value.new_password == value.current_password:
         problems.append("Choose a password different from the current one")

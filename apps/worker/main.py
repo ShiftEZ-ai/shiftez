@@ -43,7 +43,7 @@ from apps.api.services.generation_resume import (clear_clash_candidate_evidence,
                                                  GENERATION_RUN_ERROR_RESULTS, RESUMABLE_GENERATION_RESULTS,
                                                  generation_search_receipt, search_seconds)
 from apps.api.services.generation_scope import require_generation_sessions_in_scope
-from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, check_slot_limit, expired_lease,
+from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, check_slot_limit, expire_validation, expired_lease,
                                          queued_job_admission)
 from packages.domain.generation import generate
 from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, generation_outcome, unvalidated_checkpoint
@@ -1168,6 +1168,9 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         return None
     lease_started = time.monotonic()
     started_at = m.now()
+    if job.kind == 'validation' and expire_validation(db, m.Job.id == job.id, started_at):
+        live.signal(db, live.job_topic(job.department_id, job.id), scope='jobs', id=job.id)
+        return None
     attempt = db.scalar(update(m.Job).where(
         m.Job.id == job.id, m.Job.status == 'queued', m.Job.attempts == job.attempts,
         m.Job.worker_id.is_not_distinct_from(job.worker_id),

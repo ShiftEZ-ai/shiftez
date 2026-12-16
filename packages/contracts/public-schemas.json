@@ -9405,6 +9405,10 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -26274,6 +26278,10 @@
                   "failed",
                   "cancelled"
                 ],
+                "type": "string"
+              },
+              {
+                "const": "not_started",
                 "type": "string"
               },
               {
@@ -68837,6 +68845,10 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -80109,6 +80121,10 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -81003,6 +81019,10 @@
                   "failed",
                   "cancelled"
                 ],
+                "type": "string"
+              },
+              {
+                "const": "not_started",
                 "type": "string"
               },
               {

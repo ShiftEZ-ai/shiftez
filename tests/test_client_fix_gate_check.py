@@ -189,3 +189,47 @@ out.direct = inspect(directGate);
     assert out['panel']['spinners'] == 0
     assert out['panel']['warnState'] == 'stopped'
     assert out['panel']['hasRetry'] is True
+
+
+def test_server_timeout_survives_reload_without_worker_or_page_clock(client_modules):
+    out = run_node(client_modules, r"""
+const summary = {checking: false, check_status: 'not_started', check_queued_at: '2026-10-04T10:00:00Z'};
+out.reloaded = r.summaryGateCheck(summary, {current: false, live: {partial: true}});
+out.words = r.checkStoppedWords('CHECK_NOT_STARTED');
+out.newer = r.summaryGateCheck({...summary, checked_at: '2026-10-04T11:00:00Z'}, {current: true});
+""")
+    assert out['reloaded'] == {'kind': 'unstarted', 'words': "Check hasn't started"}
+    assert out['words'] == out['reloaded']['words']
+    assert out['newer'] == {'kind': 'idle', 'words': ''}
+
+
+def test_retry_follows_a_claim_and_never_announces_retained_findings_as_checked(client_modules):
+    from tests.test_client_app_fragments import cut, node
+
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    retry = cut(source, r'\n(async function runManualCheck\([^\n]*\{.*?\n\})\n')
+    got = node(r"""
+let manualCheckRota = '', autoCheckKey = 'w:1:pending', checkCancelled = '', checkStop = null, checkUnstarted = '';
+let autoChecking = true, checkJob = {id:'job', key:autoCheckKey, status:'queued'};
+const plannerRota = {id:'w', revision:1, validation_current:false, validation:{fingerprint:'old', scope:'command_changes'}};
+const scheduleCache = {drafts:new Map()}, fixCache = new Map(), rotaWorkers = new Map(), rotaWorkerReads = new Map();
+const saveCheckClock = new Map(), clearRotaWorkerTimer = () => {}, forgetWholeRead = () => {}, refresh = async () => {};
+const checkStalled = () => true, checkMissedStart = () => false, serverChecking = v => v.scope === 'command_changes';
+const checkOwed = new Map();
+const calls = [], takeOverJob = async id => ({cancelled:false, job:{id, status:'running'}});
+const checkSeen = job => calls.push(job.status), notify = text => calls.push(text), reportError = e => {throw e;};
+const validation = {fingerprint:'new', error_count:0, warning_count:0};
+const command = async kind => {calls.push(kind);return {validation};};
+globalThis.document = {querySelectorAll: () => []};
+""" + retry + r"""
+await runManualCheck(plannerRota);
+calls.push(autoChecking && checkJob.id === 'job');
+checkJob = null;
+autoChecking = false;
+await runManualCheck(plannerRota);
+plannerRota.validation = validation;
+plannerRota.validation_current = true;
+await runManualCheck(plannerRota);
+console.log(JSON.stringify(calls));
+""")
+    assert got == ['running', True, 'workspace.validate', 'workspace.validate', 'Checked: nothing must be fixed.']

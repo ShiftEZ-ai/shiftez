@@ -56,6 +56,7 @@ from .errors import Problem, integrity_problem, problem_payload, require, safe_m
 from .logging_setup import configure_logging
 from .serialization import record, job_record, json_value, projection_json_value
 from .services import agent_oauth
+from .services.job_slots import expired_validation, reported_job_status
 from .services.leave_disclosure import disclose_leave
 from .settings import Settings
 from .read_io import IndependentFileResponse, IndependentStaticFiles, background_io
@@ -3985,19 +3986,20 @@ def create_app(settings: Settings | None = None, engine=None):
                               m.Job.completed_at, m.Job.attempts, m.Job.heartbeat_at, m.Job.progress,
                               m.Job.id, m.Job.revision, m.Job.created_at, m.Job.department_id)
             from .services.generation_sequence import KIND as SEQUENCE_KIND
+            now = m.now()
             history_filters = [m.Job.department_id == actor.department_id, m.Job.kind != SEQUENCE_KIND,
                 or_(m.Job.kind.not_in(['merge_preview', 'merge_apply']), m.Job.requested_by == actor.identity_id),
                 *([m.Job.kind.not_in(['catalogue_proof', 'swap_audience'])] if workspace_id else []),
                 *([m.Job.kind.in_(['feasibility', 'catalogue_proof'])] if not actor.permits("coordinator", "operator") else []),
                 *([m.Job.workspace_id == workspace_id] if workspace_id else []),
                 # SW3-D-24: Operations opens the jobs in one state (its failed or cancelled count), newest first.
-                *([m.Job.status == status] if status else [])]
+                *([reported_job_status(db, now) == status] if status else [])]
             tag = revision_etag("jobs-list", actor.department_id, actor.identity_id, actor.person_id,
                                 sorted(actor.roles), workspace_id, status, limit, offset,
                                 (workspace.revision, workspace.status) if workspace else None,
                                 (department.revision, organisation.revision, organisation.input_revision,
                                  organisation.availability_revision, settings.generation_engine, build()["release"],
-                                 job_stamp(db, department_id=actor.department_id)))
+                                 job_stamp(db, department_id=actor.department_id, now=now)))
             toolbar = {}
             if undo_revision is not None:
                 from .services.workspace_access import require_edit
@@ -4015,12 +4017,13 @@ def create_app(settings: Settings | None = None, engine=None):
             if isinstance(cached, Response):
                 return cached
             response.headers.update(cached)
-            found = db.execute(select(m.Job, superseded_flag(db, m.Job))
+            found = db.execute(select(m.Job, superseded_flag(db, m.Job), expired_validation(db, now))
                 .options(load_only(*history_fields)).where(*history_filters)
                 .order_by(m.Job.created_at.desc(), m.Job.seq.desc()).offset(offset).limit(limit + 1)).all()
-            rows = [row for row, _ in found]
+            rows = [row for row, _, _ in found]
+            expired = {row.id for row, _, timed_out in found if timed_out}
             projections = projected_job_metadata(db, rows[:limit])
-            superseded = {row.id for row, flag in found if flag and row.kind == 'generation' and row.status == 'succeeded'}
+            superseded = {row.id for row, flag, _ in found if flag and row.kind == 'generation' and row.status == 'succeeded'}
             deferred = {row.id: True if row.read_metadata is None and row.status in {'queued', 'running'} else None
                         for row in rows}
             workspaces = {w.id: w for w in db.scalars(select(m.Workspace).where(
@@ -4038,7 +4041,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .workspace_baselines import workspace_generation_defaults
             return {**toolbar, **({"generation_defaults": workspace_generation_defaults(db, workspace, department)}
                        if workspace else {}),
-                    "jobs": [{**job_record(row, include_result=False, include_progress_solution=False,
+                    "jobs": [{**job_record(row, expired=row.id in expired, include_result=False, include_progress_solution=False,
                                              input_snapshot={key: value for key, value in projection['input_snapshot'].items()
                                                              if key in list_input_keys},
                                        result_metadata=projection['result'], input_fingerprint=effective),
@@ -4101,7 +4104,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .serialization import effective_input_fingerprint
             status_options = (defer(m.Job.input_snapshot), defer(m.Job.result), defer(m.Job.read_metadata))
             from .services.jobs import superseded_flag
-            found = db.execute(select(m.Job, superseded_flag(db, m.Job)).where(m.Job.id == job_id)
+            found = db.execute(select(m.Job, superseded_flag(db, m.Job), expired_validation(db)).where(m.Job.id == job_id)
                                .options(*status_options)).one_or_none()
             require(found is not None, 'NOT_FOUND', 'Record not found', 404)
             job = scoped(db, m.Job, job_id, actor, options=status_options)
@@ -4122,7 +4125,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                    or (job.progress or {}).get('precheck_issues')):
                 snapshot = {**snapshot, 'focus_ids': db.scalar(select(m.Job.input_snapshot['focus_ids']).where(
                     m.Job.id == job.id)) or []}
-            value = job_record(job, include_result=(job.kind == 'fill_options'), input_snapshot=snapshot,
+            value = job_record(job, expired=found[2], include_result=(job.kind == 'fill_options'), input_snapshot=snapshot,
                                result_metadata=projection['result'], include_events=include_events,
                                input_fingerprint=input_fingerprint, include_error_detail=True)
             if job.kind == 'generation':
@@ -4166,7 +4169,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                   m.Job.heartbeat_at, m.Job.progress, m.Job.id, m.Job.revision,
                                   m.Job.created_at, m.Job.department_id)
                 options = [load_only(*detail_fields)]
-            found = db.execute(select(m.Job, superseded_flag(db, m.Job))
+            found = db.execute(select(m.Job, superseded_flag(db, m.Job), expired_validation(db))
                                .where(m.Job.id == job_id).options(*options)).one_or_none()
             require(found is not None, 'NOT_FOUND', 'Record not found', 404)
             # Keep the loaded row alive so scoped reuses it while enforcing its access checks.
@@ -4198,7 +4201,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                    or (job.progress or {}).get('precheck_issues')):
                 snapshot = {**snapshot, 'focus_ids': db.scalar(select(m.Job.input_snapshot['focus_ids']).where(
                     m.Job.id == job.id)) or []}
-            value = job_record(job, input_snapshot=snapshot, result_summary=result, include_events=include_events,
+            value = job_record(job, expired=found[2], input_snapshot=snapshot, result_summary=result, include_events=include_events,
                                input_fingerprint=effective_input_fingerprint(job, projection=retained),
                                include_error_detail=True)
             if job.kind == 'generation':

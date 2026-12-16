@@ -1,6 +1,6 @@
 import {watchJob,watchedJobs,ownChange,serverNow} from './api.js';
 import {sameControl,type ControlKey} from './focus_key.js';
-import {checkingWords,waitingWord,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,CHECK_WAIT,CHECK_INCOMPLETE,checkSettledWords,checkBoundMs,summaryGateCheck,createSaveCheckClock} from './rule_check_api.js';
+import {checkingWords,waitingWord,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkMissedStart,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,CHECK_WAIT,CHECK_INCOMPLETE,checkSettledWords,checkBoundMs,summaryGateCheck,createSaveCheckClock} from './rule_check_api.js';
 import type {CheckWorker,FixGateCheck} from './rule_check_api.js';
 import {recordError} from './feedback_context.js';
 import {homePage,restoreHomeSubscription,seeNotices,dutyButtons,reviewAttention,type HomeData,type HomeSubscription} from './home.js';
@@ -2899,7 +2899,7 @@ const waitCheck=async(job:Row,key:string)=>{const id=String(job.id),last=checkGo
     await awaitJob(job,{seen:checkSeen,stop:()=>checkCancelled===key||checkGone===id});
   if(last&&DONE_JOB.includes(last.status))checkEndedSeen(last);
   // A status read can see this page's own take-over cancel before the cancel's reply: the take-over says what happened.
-  if(checkGone!==id&&checkOwn?.id===id&&last?.status==='cancelled')await checkOwn.done.catch(()=>{});
+  if(checkGone!==id&&checkOwn?.id===id&&(last?.status==='cancelled'||checkMissedStart(last?.error_code)))await checkOwn.done.catch(()=>{});
   if(checkGone!==id)return last;
   // A whole-rota read can change the key while the same queued job still owns the failed take-over.
   if(checkOwn?.id===id)await checkOwn.done.catch(e=>{if(autoCheckKey===key)checkUnstarted=key;throw e;});
@@ -2938,8 +2938,6 @@ const checkSeen=(j:Row)=>{if(checkJob?.id!==j.id||checkJob.status===j.status)ret
   if(j.status==='failed'&&j.error_code==='STALE_INPUTS')return;  // maybe replaced by a newer edit's check: checkEnded says
   const was=checkStalled();checkJob.status=String(j.status);
   if(was)void redraw(true);else sayCheck();};  // picked up after all: the pill gives way to the running check
-/** One rota check: a validation job (waited for, read each second) when workers serve jobs, else synchronous.
- *  shortcut: a worker lost after its probe leaves the job queued (Cancel still stops it). */
 /** A check JOB that failed: the line above the grid says the job's own words (rule_check_api.ts checkStoppedWords). */
 class CheckJobStopped extends ApiError{constructor(job:Row,details?:unknown){super(String(job.error_code||'CHECK_FAILED'),checkStoppedWords(job.error_code),409,details);}}
 async function runCheck(w:Row,key:string,existing?:Row):Promise<Row|null>{
@@ -2993,23 +2991,34 @@ async function runManualCheck(w:Row,buttonEl?:HTMLButtonElement):Promise<void>{
   const id=String(w.id);
   if(manualCheckRota===id)return;
   checkOwed.delete(id);  // this press is the check asked for
-  // A check that hasn't started is set aside as Cancel does (its queued job stopped, audited), then checked here and now.
-  if(checkJob&&(checkStalled()||!!checkUnstarted)){checkCancelled=autoCheckKey;autoChecking=false;void stopJob(checkJob.id);checkJob=null;}else{autoCheckKey='';checkCancelled='';}
-  checkStop=null;checkUnstarted='';manualCheckRota=id;
+  manualCheckRota=id;
   const labelEl=buttonEl?.classList.contains('health-pill')?buttonEl.lastElementChild:null;
   const prevLabel=labelEl?.textContent||'';
   if(buttonEl){buttonEl.disabled=true;buttonEl.setAttribute('aria-busy','true');if(labelEl)labelEl.textContent='Checking…';}
   const gateBtns=[...document.querySelectorAll<HTMLButtonElement>('.fix-gate .fix-check-again')];
   for(const b of gateBtns){b.disabled=true;b.setAttribute('aria-busy','true');}
   try{
+    // A worker may have won since the last poll. Keep following its check in that case.
+    const pending=checkJob;
+    if(pending?.key.startsWith(id+':')){
+      if(pending.status!=='queued'||!checkStalled())return;
+      const set=await takeOverJob(pending.id);
+      if(checkJob!==pending)return;
+      checkSeen(set.job);
+      if(!set.cancelled&&!checkMissedStart(set.job.error_code))return;
+      checkCancelled=autoCheckKey;autoChecking=false;checkJob=null;checkWake(pending.id);
+    }else{autoCheckKey='';checkCancelled='';}
+    checkStop=null;checkUnstarted='';
     const latest=scheduleCache.drafts.get(id)?.workspace||w;
     const reply=await command<{workspace?:Row;validation?:Row}>('workspace.validate',{reason:'Routine rota check'},latest.id,latest.revision);
     if(manualCheckRota===id)manualCheckRota='';
     saveCheckClock.clear(id);
     fixCache.delete(id);rotaWorkers.delete(id);rotaWorkerReads.delete(id);clearRotaWorkerTimer(id);forgetWholeRead(id);
     await refresh();
-    const v=(plannerRota?.id===id?plannerRota.validation:null)||reply?.validation||reply?.workspace?.validation||scheduleCache.drafts.get(id)?.workspace.validation||null;
-    notify(v?(v.error_count?`Checked: ${v.error_count} must fix, ${v.warning_count} could improve.`:'Checked: nothing must be fixed.'):'Checked.',v?.error_count?'warning':'success');
+    const current=plannerRota?.id===id?plannerRota:scheduleCache.drafts.get(id)?.workspace;
+    const v=reply.validation||reply.workspace?.validation;
+    if(!v?.fingerprint||serverChecking(v)||current&&(current.validation_current!==true||current.validation?.fingerprint!==v.fingerprint))return;
+    notify(v.error_count?`Checked: ${v.error_count} must fix, ${v.warning_count} could improve.`:'Checked: nothing must be fixed.',v.error_count?'warning':'success');
   }catch(e){
     reportError(e);
   }finally{
@@ -3136,8 +3145,9 @@ function autoCheck(data:WorkspaceData,existing?:Row){
   if(existing){checkStoppable(existing,key,w);void redraw(true);}  // the footer shows it now, not at the next draw
   void runCheck(w,key,existing).then(job=>{if(checkCancelled===key||superseded())return;autoChecking=false;checkExplicit=false;if(!ownSavingNow())saveCheckClock.clear(String(w.id));keepCheckRow(job);
     settle(job,fixCache.get(w.id)?.list.summary.since?.cleared||0);}).catch(e=>{if(checkCancelled===key||superseded())return;const wasExplicit=checkExplicit;autoChecking=false;checkExplicit=false;if(!ownSavingNow())saveCheckClock.clear(String(w.id));
-    // The page's own take-over failed too: the check hasn't started (the footer pill says so), with why.
-    if(checkUnstarted===key){if(!sessionChanged(e))reportError(e);}
+    // A reload can learn of a missed start without ever having run a page timer.
+    if(e instanceof CheckJobStopped&&checkMissedStart(e.code)){checkUnstarted=key;say(CHECK_NOT_STARTED+'. '+CHECK_AGAIN+'.');}
+    else if(checkUnstarted===key){if(!sessionChanged(e))reportError(e);}
     // It names what stopped it (maintenance's cause) above the grid with Check again, never a toast that goes away (B7).
     // A failed job with no named cause is its own words alone (checkStoppedWords); a refused
     // synchronous check keeps the server's words after the lead. A refusal before the check ran has no elapsed time.

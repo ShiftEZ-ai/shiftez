@@ -1,5 +1,6 @@
 """Read-only, current rota summaries and department date gaps."""
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
+from .job_slots import CHECK_NOT_STARTED, expired_validation
 from apps.api import models as m
 from apps.api.snapshots import cheap_fingerprints, domain_snapshot, fingerprints, workspace_shifts
 from apps.api.workspace_baselines import workspace_generation_context, workspace_generation_defaults
@@ -14,11 +15,16 @@ def coverage_gaps(db, department_id):
     return rota_coverage_gaps([dict(row._mapping) for row in rows])
 
 
+def _check_status(db):
+    missed = expired_validation(db) | ((m.Job.status == 'failed') & (m.Job.error_code == CHECK_NOT_STARTED))
+    return case((missed, 'not_started'), else_=m.Job.status)
+
+
 def validation_job_stamp(db, *, department_id=None, workspace_id=None):
     """Bounded validation-only stamp; the general job stamp is job_reads.job_stamp."""
     scope = m.Job.department_id == department_id if department_id is not None else m.Job.workspace_id == workspace_id
     in_flight = tuple((job_id, status) for job_id, status in db.execute(
-        select(m.Job.id, m.Job.status).where(
+        select(m.Job.id, _check_status(db)).where(
             scope, m.Job.kind == 'validation', m.Job.status.in_(('queued', 'running')))
         .order_by(m.Job.id)))
     newest = db.scalar(select(m.Job.id).where(
@@ -31,7 +37,7 @@ def checking_workspaces(db, workspace_ids):
     if not workspace_ids:
         return {}
     ranked = select(
-        m.Job.workspace_id, m.Job.status, m.Job.created_at,
+        m.Job.workspace_id, _check_status(db).label('status'), m.Job.created_at,
         func.row_number().over(partition_by=m.Job.workspace_id,
                                order_by=(m.Job.created_at.desc(), m.Job.seq.desc())).label('position')
     ).where(m.Job.workspace_id.in_(workspace_ids), m.Job.kind == 'validation').subquery()

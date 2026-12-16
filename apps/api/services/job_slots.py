@@ -1,8 +1,9 @@
 """Shared classification and live-lease counts for worker admission and Operations."""
 from datetime import timedelta
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, func, or_, select, update
 
+from apps.api import models as m
 from apps.api.models import Job
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
 
@@ -12,6 +13,30 @@ CHECK_KINDS = frozenset({'validation', 'feasibility', 'swap_audience'})
 SHORT_KINDS = INTERACTIVE_KINDS | CHECK_KINDS
 # Short checks that still share the heavy-job slot with catalogue proofs.
 PROOF_SLOT_KINDS = frozenset({'feasibility', 'swap_audience'})
+
+
+CHECK_NOT_STARTED = 'CHECK_NOT_STARTED'
+
+
+def expired_validation(db, now=None):
+    """The first claim must precede the heartbeat bound. A recovered lease has already started."""
+    from .operations import worker_heartbeat_cutoff
+    cutoff = worker_heartbeat_cutoff(db, now or m.now())
+    return and_(Job.kind == 'validation', Job.status == 'queued', Job.attempts == 0,
+                Job.started_at.is_(None), Job.worker_id.is_(None), Job.heartbeat_at.is_(None),
+                Job.created_at <= cutoff)
+
+
+def reported_job_status(db, now=None):
+    # Derive expiry on reads even when there is no worker or connected page to write it.
+    return case((expired_validation(db, now), 'failed'), else_=Job.status)
+
+
+def expire_validation(db, scope, now):
+    """Materialise the read state under the writer, guarded against a concurrent first claim."""
+    return db.scalar(update(Job).where(scope, expired_validation(db, now)).values(
+        status='failed', error_code=CHECK_NOT_STARTED, completed_at=now, revision=Job.revision + 1)
+        .returning(Job.id).execution_options(synchronize_session='fetch'))
 
 
 def expired_lease(now, *, seconds=JOB_LEASE_SECONDS):

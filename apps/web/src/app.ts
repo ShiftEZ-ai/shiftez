@@ -2225,7 +2225,7 @@ function revealConfigNav(scope:ParentNode|null,keepScroll=false){
     const target=nav.scrollLeft+(ar.left-left)-(nav.clientWidth-ar.width)/2;
     nav.scrollLeft=Math.max(0,Math.min(nav.scrollWidth-nav.clientWidth,target));
   }
-  const top=nr.top+nav.clientTop,bottom=top+nav.clientHeight,padY=nav.clientHeight>ar.height+16?Math.min(Math.floor((nav.clientHeight-ar.height)/3),Math.max(8,Math.round(ar.height*2))):0;
+  const top=nr.top+nav.clientTop,bottom=top+nav.clientHeight,padY=nav.clientHeight>ar.height+16?8:0;
   if(nav.scrollHeight>nav.clientHeight+1&&(ar.top<top+padY||ar.bottom>bottom-padY)){
     const target=nav.scrollTop+(ar.top-top)-(nav.clientHeight-ar.height)/2;
     nav.scrollTop=Math.max(0,Math.min(nav.scrollHeight-nav.clientHeight,target));

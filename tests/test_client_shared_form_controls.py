@@ -950,6 +950,25 @@ console.log(JSON.stringify({beforePick, breakdownAfter, afterPick}));
     assert 'personalCalendarExportRow(' in app_src
 
 
+def test_refused_insights_download_reaches_the_button_error_handler(client_modules):
+    out = run_node(client_modules, r"""
+const {exportDownloadRow} = await import(MODULE_URL + 'fairness.js');
+const {ApiError} = await import(MODULE_URL + 'api.js');
+const refusal = new ApiError('RATE_LIMITED', 'Too many reports or exports', 429);
+const row = exportDownloadRow('Workload CSV', '', 'workload.csv', () => '/api/reports/report',
+  async () => { throw refusal; });
+document.body.append(dom.el('div', {id:'toast-tray'}), row);
+const go = row.querySelector('button');
+const click = go.listeners.get('click')[0].fn();
+const pending = go.disabled;
+await click;
+console.log(JSON.stringify({pending, error: document.querySelector('.toast.error')?.textContent}));
+process.exit(0);
+""")
+    assert out['pending'] is True
+    assert 'Too many reports or exports' in out['error']
+
+
 def test_branding_name_and_logo_uses_house_file_picker_section_headings_and_button(client_modules):
     """Screen 4: Configuration Name and logo dialog uses house file pickers (no raw native file control),
     section headings without <fieldset>/<legend>, house secondary button for 'Use default', and zero inline styles."""
@@ -1015,7 +1034,10 @@ const inspectPick = sec => {
     inputTabIndex: nativeInput?.tabIndex,
     labelText: label?.textContent,
     triggerClass: trigger?.className,
-    triggerText: trigger?.textContent,
+    triggerText: trigger?.childNodes.filter(n => n.nodeType === 3).map(n => n.textContent).join(''),
+    triggerName: trigger?.textContent,
+    triggerSuffix: trigger?.querySelector('.sr-only')?.textContent,
+    triggerLabelledBy: trigger?.getAttribute('aria-labelledby'),
     triggerAriaLabel: trigger?.getAttribute('aria-label'),
     triggerHasUploadIcon: !!trigger?.querySelector('[data-icon=upload]'),
     initialFileName: nameReadout?.textContent,
@@ -1082,7 +1104,9 @@ console.log(JSON.stringify({
         assert pick['labelText'] == expected_label
         assert 'button' in pick['triggerClass'].split() and 'secondary' in pick['triggerClass'].split()
         assert pick['triggerText'] == 'Choose file'
-        assert pick['triggerAriaLabel'] == f'Choose file: {expected_label}'
+        assert pick['triggerName'] == f'Choose file: {expected_label}'
+        assert pick['triggerSuffix'] == f': {expected_label}'
+        assert pick['triggerAriaLabel'] is None and pick['triggerLabelledBy'] is None
         assert pick['triggerHasUploadIcon'] is True
         assert pick['initialFileName'] == 'No file chosen'
         assert pick['anyInlineStyle'] is False

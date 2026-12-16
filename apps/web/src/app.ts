@@ -240,7 +240,7 @@ window.addEventListener('rota-auto-schedule',e=>{const id=String((e as CustomEve
 /** The sessions the Schedule last drew, before and after its filters (Print or export reads them). */
 let exportSessions:PlannerSession[]=[],exportVisibleSessions:PlannerSession[]=[];
 let plannerMemo:{id:string;offset:number;page?:RotaList;views?:SavedView<PlannerSaved>[];window?:WorkspaceData;windowKey?:string}|null=null,reusePlanner=false,reuseFor=0;
-function redraw(){reusePlanner=view==='schedule';return renderPage();}
+function redraw(live=false){reusePlanner=view==='schedule';return renderPage(live);}
 /** The rota and revision your own Undo left (its reply): Redo is offered there until the rota changes again (H-11). */
 let redoAfter:{id:string;revision:number}|null=null;
 // Calendar renderers differ on phones. Reuse the loaded rota when the breakpoint changes; the renderer keeps an
@@ -2364,7 +2364,7 @@ async function drawPage(live=false,readsBefore?:number){
   // Pages that use deferred lists wait for them; Home and messages read their own bounded endpoints.
   const keepScheduleCatalogues=keep&&reuseFor===serial&&plannerMemo?.id===workspaceId&&plannerMemo.offset===workspaceListOffset;
   try{if(needsDeferredCatalogues()&&!keepHeldCatalogues(keepScheduleCatalogues))await ensureCatalogues();
-    if(serial===renderSerial){quietRenderSerial=frameShown?serial:0;deferredPlannerBar=null;}
+    if(serial===renderSerial){quietRenderSerial=frameShown||keep&&quiet?serial:0;deferredPlannerBar=null;}
     const content=el('div',{});buildingPage(content);const renderer:Record<string,(target:HTMLElement)=>Promise<void>>={
     home:t=>{const phone=phoneLite();return homePage(ctx(),t,{openCatalogue:k=>setupOpeners().catalogue(k),auditWords,selfApproved:selfApprovedPanel,subscription:calendarVisit(),readDutyCalendar,phone,fixList:id=>openIssues(id),reviewCount:setScheduleReviews,setupProgress:(rotas,counts)=>{if(rotas!==null)rotaTotal=rotas;syncSetupProgress(counts);},allowed:phone?id=>allowed(id)&&fitsPhone(id):allowed});},
     schedule:t=>schedulePage(t,serial),
@@ -2404,7 +2404,7 @@ async function drawPage(live=false,readsBefore?:number){
           :opts.lineId?`rules/${encodeURIComponent(entry.id)}/${encodeURIComponent(opts.lineId)}`
           :`rules/${encodeURIComponent(entry.id)}`);
       }
-      if(ruleCatalogueOn())await ruleCataloguePage(ctx(),t,{parts:routeParts,openTag,navigate,setLeave:dirty=>setLeaveCheck(serial,dirty),whichRule:canLookupRules()?id=>whichRuleDialog(id||''):undefined,exceptions:exceptionsPanel,
+      if(ruleCatalogueOn())await ruleCataloguePage(ctx(),t,{parts:routeParts,opening:waited,openTag,navigate,setLeave:dirty=>setLeaveCheck(serial,dirty),whichRule:canLookupRules()?id=>whichRuleDialog(id||''):undefined,exceptions:exceptionsPanel,
         staffing:permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?()=>dutyStaffingReviews(ctx()):undefined,openRule:p=>{void openRuleSource(p.id);},
         resolveSource:(id,opts)=>openRuleSource(id,{lineId:opts?.lineId,personId:opts?.personId,quiet:true}),
         openLine:openRuleRow,inDraft:draftHealth,ahead:rulesRead,
@@ -2436,10 +2436,11 @@ async function drawPage(live=false,readsBefore?:number){
   // So does a save of theirs that landed meanwhile: this update read before it, and the page already shows what it saved
   // (its reply, in place); drawn, the older answers would put the value before the save back on screen (#1772). The
   // update is read again at once, after the save (refresh joins the run on its way: it runs once more).
-  // A kept Schedule grid (keep) does not give way: it is drawn under an open menu, panel or key list, which moves to its
-  // new button (D-057).
+  // The kept grid can adopt a menu, but a dialog needs its original opener. A whole-rota check or
+  // pulse can have started drawing before the dialog opened. Explicit navigation and resize still win.
   const savedMeanwhile=ownSaveCount!==savesAtStart;
-  if(serial===renderSerial&&frameShown&&(readerBusy()||savedMeanwhile)){
+  const holdPlanner=keep&&quiet&&!!document.querySelector('dialog[open]');
+  if(serial===renderSerial&&(holdPlanner||frameShown&&(readerBusy()||savedMeanwhile))){
     if(quietRenderSerial===serial){quietRenderSerial=0;deferredPlannerBar=null;}
     if(savedMeanwhile)void refresh(true);
     restoreFrame();
@@ -3072,7 +3073,7 @@ function autoCheck(data:WorkspaceData,existing?:Row){
       // ME-21: focus left on the Auto-schedule panel (its Apply) is not work in progress: the panel survives a redraw (its
       // step is kept), so the grid and footer show the checked rota at once instead of when focus moves.
       if(checkBusy()){window.clearTimeout(checkSettleTimer);checkSettleTimer=window.setTimeout(show,1500);return;}
-      void redraw().then(()=>{
+      void redraw(true).then(()=>{
         if(renderedSerial>settled&&!refreshFailed)adoptCheckActivity(jobId);
         else if(renderedSerial<=settled&&transientRead(drawFailure?.cause))redrawOwed=true;
       });};
@@ -3082,7 +3083,7 @@ function autoCheck(data:WorkspaceData,existing?:Row){
     void loadNavBadges(true,['workspace.validate']);};
   // A refused check is said once for this version of the rota (SR-19), not left as a silent "Needs a check".
   // A cancelled check's late answer is left alone: the person chose to go on with the previous results.
-  if(existing){checkStoppable(existing,key,w);void redraw();}  // the footer shows it now, not at the next draw
+  if(existing){checkStoppable(existing,key,w);void redraw(true);}  // the footer shows it now, not at the next draw
   void runCheck(w,key,existing).then(job=>{if(checkCancelled===key||superseded())return;autoChecking=false;checkExplicit=false;if(!ownSavingNow())saveCheckClock.clear(String(w.id));keepCheckRow(job);
     settle(job,fixCache.get(w.id)?.list.summary.since?.cleared||0);}).catch(e=>{if(checkCancelled===key||superseded())return;const wasExplicit=checkExplicit;autoChecking=false;checkExplicit=false;if(!ownSavingNow())saveCheckClock.clear(String(w.id));
     // The page's own take-over failed too: the check hasn't started (the footer pill says so), with why.
@@ -11299,7 +11300,9 @@ function auditWords(action:string,n=1,e?:Row){
   const chip=noun?noun[1][0].toUpperCase()+noun[1].slice(1):'Other',colour:Tone=noun?.[2]||'neutral';
   // Account & invitation actions name a person rather than "an account": keep each sentence natural and grammatical.
   if(action==='account.invite_accepted'){
-    const what=n>1?`${n} times`:title&&title!==e?.actor_display_name?`for “${title}”`:'';
+    // Older events can lack account ids. Only those need the display-name fallback.
+    const self=e?.actor_id&&e.target_id?e.actor_id===e.target_id:title===e?.actor_display_name;
+    const what=n>1?`${n} times`:title&&!self?`for “${title}”`:'';
     return {noun,head,verb,what,chip,colour};
   }
   if(action==='account.invite'){

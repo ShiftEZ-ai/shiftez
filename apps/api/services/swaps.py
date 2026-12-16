@@ -626,6 +626,14 @@ class Eligibility:
                 shift = {**shift, "participants": replaced_participants(
                     original, replacements, redirect_supervision=qualified_link)}
             shifts.append(shift)
+        # Patch the department's reservation index for the exchanged duties only. The context holds every duty that
+        # overlaps a checked session, so the other reservations a supervisor check reads are the same.
+        from .staffing import _trial_supervision_commitments
+        commitments = self.data['_supervision_commitments']
+        for shift in shifts:
+            if shift['id'] in changed:
+                commitments = _trial_supervision_commitments({'_supervision_commitments': commitments},
+                                                             self.shifts[shift['id']], shift['participants'])
         neighbours = rule_neighbours(self.data, shifts, changed, people, self.index["fast"]["policies"]) & self.focus
         zone = ZoneInfo(self.data["organisation"]["timezone"])
         focus = touched | neighbours
@@ -638,20 +646,24 @@ class Eligibility:
         trial = {**self.data, "shifts": shifts, "focus_ids": sorted(focus),
             '_staffing_selection_source': self.index['fast'], '_participation_cache': {}, '_series_candidate_cache': {},
             '_categories_cache': {}, '_capabilities_cache': {},
-            "_partial": {"shifts": touched, "people": people, "include_resources": True,
+            '_supervision_commitments': commitments, '_reuse_supervision_commitments': True,
+            "_partial": {"shifts": touched, "people": people, "include_resources": True, 'reuse_sessions': True,
                          **({'coverage_focus': touched} if self.audience else {})}, "quota_subjects": people,
             **self.row_contexts[present],
             "quota_dates": (min(self.spans[s][0] for s in changed).astimezone(zone).date().isoformat(),
                             max(self.spans[s][1] for s in changed).astimezone(zone).date().isoformat())}
-        result = evaluate(trial, explain_findings=False)
+        # Colleagues' return duties often share one time, so every trial re-checks the same peers. A session's checks
+        # are reused only while its object, participants, supervisor commitments and concurrent leads match. The peer
+        # check below also reuses this trial's exchanged duties: their checks read focus only for their own duty, and
+        # for a capacity error, which stops the trial here.
+        peers = frozenset(adjacent | neighbours)
+        checks = self.peer_checks.setdefault((present, peers), {})
+        result = evaluate(trial, explain_findings=False, session_cache=checks)
         # Keep existing adjacent-session blockers, but only inspect those peers when the swap itself can pass.
         if adjacent - touched and not any(f['severity'] == 'error' for f in result['session_findings'] + result['person_findings']):
-            # Colleagues' return duties often share one time, so every trial re-checks the same peers. A peer's
-            # session checks are reused only while its object, participants and supervisor commitments match.
-            peers = frozenset(adjacent | neighbours)
             result = evaluate({**trial, 'focus_ids': sorted(peers),
                 '_partial': {'shifts': adjacent, 'people': people, 'include_resources': True, 'reuse_sessions': True}},
-                explain_findings=False, session_cache=self.peer_checks.setdefault((present, peers), {}))
+                explain_findings=False, session_cache=checks)
         # Staff receive the validator's messages, never private input rows or unrelated duty/person identifiers.
         errors = [f for f in result["session_findings"] + result["person_findings"] if f["severity"] == "error"]
         # The recipient cannot take the offered duty whatever they give back (see `recipient`).

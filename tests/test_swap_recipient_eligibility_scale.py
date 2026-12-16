@@ -23,16 +23,25 @@ def picker(h, monkeypatch):
         return real(data, shift, *args, **kwargs)
 
     monkeypatch.setattr(validation, 'validate_session_setup', counted)
+    resolved = []
+    resolve = validation.effective_type_definition
+
+    def resolved_definition(data, shift):
+        resolved.append(shift['id'])
+        return resolve(data, shift)
+
+    monkeypatch.setattr(validation, 'effective_type_definition', resolved_definition)
     h.get('staff', f"/api/swaps/options?assignment_id={fixture['duty2_id']}&kind=exchange")  # warm the app
     setups.clear()
+    resolved.clear()
     started = time.process_time()
     result = h.get('staff', f"/api/swaps/options?assignment_id={fixture['duty1_id']}&kind=exchange")
     elapsed = time.process_time() - started
-    return fixture, result, setups, elapsed
+    return fixture, result, setups, resolved, elapsed
 
 
 def test_colleague_eligibility_reuses_unchanged_peer_checks_with_the_same_answers(h, picker):
-    fixture, result, setups, _ = picker
+    fixture, result, setups, _, _ = picker
     names = {pid: name for name, pid in fixture['by_name'].items()}
     recipients = result['recipients']
     assert len(recipients) == 149
@@ -59,3 +68,17 @@ def test_colleague_eligibility_reuses_unchanged_peer_checks_with_the_same_answer
 def test_colleague_eligibility_cpu_budget(picker):
     *_, elapsed = picker
     assert elapsed < python_budget(3), elapsed
+
+
+def test_colleague_trials_resolve_duty_definitions_only_for_sessions_they_check(picker):
+    _, result, _, resolved, _ = picker
+    recipients = result['recipients']
+    # Each trial resolves its own exchanged duties; the 147 peers at the return time are not resolved per trial.
+    assert len(resolved) < 40 * len(recipients), len(resolved)
+
+
+@pytest.mark.cpu_budget
+def test_colleague_eligibility_stays_under_one_second_cpu_budget(picker):
+    *_, elapsed = picker
+    # Before peer setup and resource checks were shared across colleagues, this request took 1.1-1.8 s.
+    assert elapsed < python_budget(1), elapsed

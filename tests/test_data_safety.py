@@ -1471,6 +1471,7 @@ def test_installation_admin_migration_preserves_rows_and_seeds_once(session_limi
     from importlib import import_module
     from unittest.mock import patch
 
+    from alembic import util as alembic_util
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
     from sqlalchemy import select
@@ -1514,8 +1515,17 @@ def test_installation_admin_migration_preserves_rows_and_seeds_once(session_limi
                                                            'role': 'admin', 'starts_on': start, 'revoked': False, **values}))
             original = list(db.execute(binding.select().order_by(binding.c.id)))
 
-        # Alembic imports the migration's datetime during upgrade. Local time is already the next day.
-        with patch('datetime.datetime', MigrationClock):
+        load_python_file = alembic_util.load_python_file
+
+        def load_migration(dir_, filename):
+            module = load_python_file(dir_, filename)
+            if getattr(module, 'revision', None) == revision:
+                module.datetime = MigrationClock
+            return module
+
+        # Patch only the loaded migration module so SQLAlchemy's SQLite DateTime bind processor
+        # still sees ordinary datetime instances. Local time is already the next day.
+        with patch.object(alembic_util, 'load_python_file', side_effect=load_migration):
             command.upgrade(cfg, revision)
         role_check = next(c['sqltext'] for c in inspect(engine).get_check_constraints('role_bindings')
                           if re.match(r'^\(*"?role\b', c['sqltext'].strip()))

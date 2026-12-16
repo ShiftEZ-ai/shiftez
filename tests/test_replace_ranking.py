@@ -1,6 +1,7 @@
 """Resolve issues › Replace ranks the best person per place from indexes worked out once per preview (staffing.people_index)
 and checks each candidate against only the rules that can concern them. It must pick exactly the people, in the same
 order, with the same findings as the plain implementation it replaced (kept below as the reference), and stay fast."""
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import hashlib
 import json
@@ -660,12 +661,15 @@ source = value['source']
 targets = {(source['shifts'][0]['id'], value['old']): ['replace']}
 print(json.dumps(best_replacements(source, targets, set(source['people'])), sort_keys=True))
 """
-    results = []
-    for seed in (0, 1, 7):
+    def run(seed):
         result = subprocess.run([sys.executable, '-c', script], input=payload, capture_output=True,
                                 text=True, check=True, timeout=30, cwd=Path(__file__).resolve().parents[1],
                                 env={**os.environ, 'PYTHONHASHSEED': str(seed)})
-        results.append(json.loads(result.stdout))
+        return json.loads(result.stdout)
+
+    # Independent interpreters: start all three at once rather than paying each import in turn.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(run, (0, 1, 7)))
     assert results[0] == results[1] == results[2]
     session_id = source['shifts'][0]['id']
     assert results[0][0]['replacement_id'] == min(candidates, key=lambda pid: hashlib.sha256(f'{session_id}:{pid}'.encode()).hexdigest())
@@ -739,10 +743,34 @@ def ranking_rota(h):
     return data, dict(selected[::10]), people
 
 
-def test_replace_scale_workload_is_independent_of_person_ids(h, monkeypatch):
+@pytest.fixture(scope='module')
+def department_150(scale_harness):
+    """The 150-person department that department_rota builds, made once per module. Pure snapshot data: every
+    consumer gets its own deep copy, so no test sees another's edits."""
     from tests import scheduler_departments
 
-    data, _ = scheduler_departments.department(h, 11, people=150, days=28, rules='full', leave_rate=0.05, clinics=6)
+    data, _ = scheduler_departments.department(scale_harness('h'), 11, people=150, days=28, rules='full',
+                                               leave_rate=0.05, clinics=6)
+    return data
+
+
+def _reuse_department_150(monkeypatch, data):
+    from tests import scheduler_departments
+
+    real = scheduler_departments.department
+
+    def department(h, seed, **kwargs):
+        if (seed, kwargs) == (11, {'people': 150, 'days': 28, 'rules': 'full', 'leave_rate': 0.05, 'clinics': 6}):
+            return copy.deepcopy(data), None
+        return real(h, seed, **kwargs)
+
+    monkeypatch.setattr(scheduler_departments, 'department', department)
+
+
+def test_replace_scale_workload_is_independent_of_person_ids(h, monkeypatch, department_150):
+    from tests import scheduler_departments
+
+    data = copy.deepcopy(department_150)
     people = sorted(data['people'], key=lambda pid: data['people'][pid]['display_name'])
     assert len({p['display_name'].casefold() for p in data['people'].values()}) == len(people)
     signatures = []
@@ -790,8 +818,9 @@ def ranking_measurement(h, monkeypatch):
 
 
 @pytest.fixture(scope='module')
-def replace_ranking_measurement(scale_harness):
+def replace_ranking_measurement(scale_harness, department_150):
     with pytest.MonkeyPatch.context() as monkeypatch:
+        _reuse_department_150(monkeypatch, department_150)
         return ranking_measurement(scale_harness('h'), monkeypatch)
 
 

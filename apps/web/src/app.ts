@@ -321,6 +321,7 @@ let windowCuts=0;
 let scheduleEpoch=0,windowOnScreen=false;
 const wholeSeen=new Set<string>(),wholeReads=new Map<string,{epoch:number;read:Promise<WorkspaceData>;seen:boolean;stale:boolean}>();
 const forgetSchedule=()=>{plannerMemo=null;scheduleCache.drafts.clear();scheduleCache.windows.clear();publishedCache=null;
+  resetLiveCoverage();
   for(const entry of wholeReads.values())entry.stale=true;wholeReads.clear();scheduleEpoch++;};
 /** Invalidates any in-flight whole-rota read for `id` so a later reader never reuses a request begun before an edit
  *  or completed check landed, and its delayed reply never replaces the newer copy held. */
@@ -846,7 +847,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   auditFilter='';auditSearch='';auditFrom='';auditTo='';auditPerson='';auditOptions=undefined;auditViewId='';auditPreset='';auditConditions=null;auditOffset=0;auditGroup=AUDIT_GROUP_DEFAULT;auditSort=null;auditThenSort=[];auditHidden=[];auditWrap=[];
   plannerViewId='';plannerPreset='';
   retiredRules=null;retiredVisit++;ruleDetailView.clear();
-  renderSerial++;stream?.close();stream=null;me=null;catalogues={people:[]};hydrating=null;catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();workspaceId='';publicationId='';publicationPinned=false;insightsScopeSelect=null;insightsScopeRows=[];searchText='';schedSearch=undefined;schedFilters={};schedConditions=null;workspaceListOffset=0;operationsOffset=0;planMode='week';planRange='week';plannerRota=null;schedView='week';viewRange='';viewNames=null;viewDays={...DAYS_DEFAULT};gridColumns='day';gridCells='cards';gridRows='person';gridSubgroup='none';peopleCells='codes';planDay='';pickedDay='';layerMode=LAYER_DEFAULTS.mode;compareId='';mineOnly=LAYER_DEFAULTS.mine;staffAllDuties=false;draftNone=false;draftsShown=LAYER_DEFAULTS.draft;sourcePublication='';phoneReview='';phoneRota='';routeShifts=[];routeTime='';shortFocusScrolled=false;lastScheduleLayer=null;publishedLive=null;exportSessions=[];exportVisibleSessions=[];exportServerState={rota:null};selected.clear();clearSessionState();
+  renderSerial++;stream?.close();stream=null;me=null;catalogues={people:[]};hydrating=null;catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();workspaceId='';publicationId='';publicationPinned=false;insightsScopeSelect=null;insightsScopeRows=[];searchText='';schedSearch=undefined;schedFilters={};schedConditions=null;workspaceListOffset=0;operationsOffset=0;planMode='week';planRange='week';plannerRota=null;schedView='week';viewRange='';viewNames=null;viewDays={...DAYS_DEFAULT};gridColumns='day';gridCells='cards';gridRows='person';gridSubgroup='none';peopleCells='codes';planDay='';pickedDay='';layerMode=LAYER_DEFAULTS.mode;compareId='';mineOnly=LAYER_DEFAULTS.mine;staffAllDuties=false;draftNone=false;draftsShown=LAYER_DEFAULTS.draft;sourcePublication='';phoneReview='';phoneRota='';routeShifts=[];routeTime='';shortFocusScrolled=false;lastScheduleLayer=null;resetLiveCoverage();exportSessions=[];exportVisibleSessions=[];exportServerState={rota:null};selected.clear();clearSessionState();
   document.querySelectorAll('dialog,body>.asl-result').forEach(d=>d.remove());
   document.querySelectorAll('body>[aria-live]').forEach(n=>n.replaceChildren());}
 /** Signed out mid-work (maintenance): `resume` is the account that was signed in. The page stays as it is, hidden under a
@@ -3688,8 +3689,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // Staff have no catalogues: names come with the window (only what it shows).
   const sctx=():Context=>({...ctx(),catalogues:{...catalogues,people:merged(rows('people'),layer?.people) as PersonRow[],locations:merged(rows('locations'),layer?.locations),services:merged(rows('services'),layer?.services)}});
   // SX-04 (D38): the published grid counts the change list as staged (an absence's open place shows at once).
-  const liveCheck=!draftData&&!staffBrowsing&&publishedLive?.key===liveKey(layer)?publishedLive:null;
-  const shown=layered(draftData||null,layer,layerMode,period,zoneNow,liveCheck?stagedCoverage(liveCheck.evaluation as unknown as {coverage:Row[]}) as unknown as Evaluation:null);
+  const {evaluation:liveCheck,unavailable:liveUnavailable}=liveCoverageState(layer,!draftData&&!staffBrowsing&&!source);
+  const shown=layered(draftData||null,layer,layerMode,period,zoneNow,liveCheck?stagedCoverage(liveCheck as unknown as {coverage:Row[]}) as unknown as Evaluation:null);
   // Bounded self-heal when SPA navigation races a server/client SSE pulse and renders a newly created clinic, place,
   // duty type, or person before catalogues refresh. Only permitted catalogue readers refresh, and IDs still absent
   // afterwards are remembered for the session so deleted/inaccessible records never loop.
@@ -4104,13 +4105,14 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // same summary docked, with the session's actions when it is a draft one this person may change (S-09, S-22).
   const sessionDockSig=(s:Row,hasActs:boolean)=>{
     const stored=!draftData?(shown.workspace.validation as unknown as Row|undefined):null;
-    const live=liveCheck?liveCheck.evaluation as unknown as Row:null;
+    const live=liveCheck?liveCheck as unknown as Row:null;
     const validation=s.context?null:draftData?draftData.workspace.validation as Row|undefined:(live||stored);
     const findings=((validation?.findings||[]) as Row[]).filter(f=>f.shift_id===s.id);
     const pub=String(s.publication_id||source?.publication.id||'');
     return JSON.stringify({s,hasActs,checks:!!draftData||publishedChecks,fresh:draftData?fresh:true,kept:reading,
       hasValidation:!!validation,findings,pub,changes:pub?sessionChangesSignature(pub,String(s.id)):'',
-      held:hasActs?sessionsHeld(draftData):false,leaveUnavailable:!!(s.leave_status_unknown&&leaveUnavailable)});
+      held:hasActs?sessionsHeld(draftData):false,leaveUnavailable:!!(s.leave_status_unknown&&leaveUnavailable),
+      liveUnavailable:!!(!draftData&&!s.context&&publishedChecks&&liveUnavailable)});
   };
   const sessionDock=(s:Row,acts?:{edit?:()=>void;more:MenuEntry[]},isRefresh=false)=>dockPanel({key:'session-details',width:384,refresh:isRefresh,
     title:`${formatDutyDays(s.start,s.end,zone())} · ${s.type_snapshot.name}`,
@@ -4124,7 +4126,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       if(acts)body.dataset.sessionDockActs='1';
       // A published-only schedule's checks are the live check of what is published (publishedLive), current when read.
       const stored=!draftData?(shown.workspace.validation as unknown as Row|undefined):null;
-      const live=liveCheck?liveCheck.evaluation as unknown as Row:null;
+      const live=liveCheck?liveCheck as unknown as Row:null;
       const dutyPerson=(id:string):Row|undefined=>{
         const colleague=layer?.colleague_people?.[id];
         return people[id]??(colleague&&{...colleague,revision:0});
@@ -4133,6 +4135,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       const pub=String(s.publication_id||source?.publication.id||'');
       const published=!acts&&(s.context||!draftData)&&!!pub&&changeable(s);
       if(s.leave_status_unknown&&leaveUnavailable)body.append(unavailableNote('your leave status',leaveUnavailable,{retry:()=>{close();void redraw();},what:'your leave status',after:'Whether this duty overlaps approved leave is unknown.',compact:true,stale:true}));
+      if(!draftData&&!s.context&&publishedChecks&&liveUnavailable&&layer)body.append(liveCoverageBanner(layer,liveUnavailable,publishedChecks));
       if(pubHooks&&published)publishedSession(dock,s,pub,pubHooks,summary);else body.append(summary());
       // SW-05: the person's own published duty still ahead offers Offer swap and Can't make it, as Home does.
       const mine=published&&!pubHooks?(s.participants as Row[]).find(p=>p.person_id&&p.person_id===me!.person_id):null;
@@ -4194,6 +4197,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const viewKey=`${w?.id}|${plannerViewId}|${schedView}|${layerMode}`,viewPanel=el('div',{id:'schedule-view',class:'schedule-view',role:'region','data-view-key':viewKey,'data-redraw-key':`${viewKey}|${range}`,'aria-label':`${SCHED_VIEWS.find(v=>v.key===schedView)!.label} view`});
   // The live check lands after its read, in a later redraw (loadLiveCoverage): this says which page has it drawn.
   viewPanel.toggleAttribute('data-live-checked',!!liveCheck);
+  viewPanel.toggleAttribute('data-live-unavailable',!!liveUnavailable);
   target.append(viewPanel);
   if(windowDraft){plannerTargets=null;onWholeUse(viewPanel,'#schedule-view',WHOLE_USE,loadWhole);
     // The page is built off screen and shown when its render ends (a skeleton that showed stays its 400 ms): a run found
@@ -4297,6 +4301,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     scheduleView(sctx(),viewPanel,visibleData,filters,layout,range,0,p=>go(stepAnchor(rangeNow(),planDay,p,viewDays.days)),weekHooks,period,Object.values(schedFilters).some(v=>v.length)||!!schedConditions||!!schedSearch&&(!!searchText.trim()||!!schedSearch.reference));
     // The renderer's own period strip is replaced by the one navigator (with Today).
     const own=[...viewPanel.querySelectorAll<HTMLElement>('.wk-nav')].at(-1);if(own)own.replaceWith(nav);else viewPanel.prepend(nav);
+  }
+  if(liveUnavailable&&layer&&schedView!=='year'&&!(failed&&!draftData)&&(publishedChecks||!scope.hidePlanningBadges)){
+    const banner=liveCoverageBanner(layer,liveUnavailable,publishedChecks);
+    if(nav.parentElement===viewPanel)nav.after(banner);else viewPanel.prepend(banner);
   }
   if(leaveUnavailable){
     const banner=unavailableNote('your leave status',leaveUnavailable,{retry:()=>void redraw(),what:'your leave status',after:'Published duties are shown, but whether they overlap approved leave is unknown.',compact:true,stale:true});
@@ -4542,9 +4550,14 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const noDraft=footerIsPublished(w);
   const shownPublished=noDraft&&planner&&layer?.shifts.length&&schedView!=='year'?layered(null,layer,layerMode,period,zoneNow):null;
   const absent=layer?absentOnDuty(layer,{shifts:live}):[];
-  const publishedHealth=shownPublished&&layer?.summary?healthPills(shownPublished,true,layer.summary,absent)
+  const publishedHealth=shownPublished&&layer?.summary?(()=>{
+    const pills=healthPills(shownPublished,!liveUnavailable,layer.summary,absent);
+    return liveUnavailable?labelHistoricalHealth(pills):pills;
+  })()
     :noDraft&&absent.length&&(!scope.hidePlanningBadges||scope.ownOnly)?absencePill(absent,live,layer?.people,scope.ownOnly):null;
-  target.append(footerStatus(rotaHealth||publishedHealth,!scope.hidePlanningBadges&&attention>0?el('span',{class:'health-pill warn'},icon('alert'),el('span',{class:'num'},String(attention)),el('span',{class:'label'},` day${attention>1?'s':''} need${attention>1?'':'s'} attention`)):'',
+  const liveFooter=noDraft&&liveUnavailable&&!scope.hidePlanningBadges&&schedView!=='year'&&!(failed&&!draftData)
+    ?liveCoverageFooterPill(publishedChecks):'';
+  target.append(footerStatus(rotaHealth||publishedHealth,liveFooter,!scope.hidePlanningBadges&&attention>0?el('span',{class:'health-pill warn'},icon('alert'),el('span',{class:'num'},String(attention)),el('span',{class:'label'},` day${attention>1?'s':''} need${attention>1?'':'s'} attention`)):'',
     el('span',{class:'muted footer-total'},schedView==='year'||failed&&!draftData?'':(scope.footerUnit==='duty'?plural(live.length,'duty','duties'):plural(live.length,'session'))+' in view'),
     dayChanges?el('span',{class:'muted footer-total'},plural(dayChanges,'change')+' from published'):''));
   // Refresh an already-open session details dock in place when a live update or live coverage read redraws the Schedule.
@@ -4726,7 +4739,10 @@ async function academicBand(days:string[]):Promise<HTMLElement[]>{
     })))];
 }
 // Published days in view (planners): the stored check first, then the live coverage against today's availability.
-let publishedLive:{key:string;evaluation:Evaluation}|null=null;
+type PublishedLiveState={key:string;outcome:ReadOutcome<Evaluation>};
+let publishedLive:PublishedLiveState|null=null;
+let liveInFlight:{key:string;token:number;signal:AbortSignal;retrying:boolean}|null=null;
+let liveToken=0;
 const checkVersion=(layer:ScheduleLayer)=>[me?.identity_id,Math.max(me?.organisation.input_revision??0,layer.current_input_revision??0),
   Math.max(me?.organisation.availability_revision??0,layer.current_availability_revision??0)].join('|');
 const liveKey=(layer:ScheduleLayer|null)=>layer?[...layer.sources.map(s=>s.id),layer.starts_on,layer.ends_on,checkVersion(layer)].join('|'):'';
@@ -4734,33 +4750,102 @@ const liveKey=(layer:ScheduleLayer|null)=>layer?[...layer.sources.map(s=>s.id),l
 // Week and Month filters it again instead of asking again. Only the current check of the publications in view is held:
 // each is a whole publication's evaluation (megabytes for a published year) and every change elsewhere outdates it.
 type LiveDutyCheck=DutyRevisions&{evaluation:Evaluation};
-const liveChecks=new Map<string,{key:string;read:Promise<LiveDutyCheck>}>();
+const liveChecks=new Map<string,{key:string;signal:AbortSignal;read:Promise<LiveDutyCheck>}>();
+function resetLiveCoverage(){
+  publishedLive=null;
+  liveInFlight=null;
+  liveToken++;
+  liveChecks.clear();
+}
+function liveCoverageState(layer:ScheduleLayer|null,enabled:boolean):{evaluation:Evaluation|null;unavailable:unknown}{
+  if(!enabled||!layer)return {evaluation:null,unavailable:null};
+  const key=liveKey(layer);
+  if(!key||publishedLive?.key!==key)return {evaluation:null,unavailable:null};
+  return publishedLive.outcome.status==='unavailable'
+    ?{evaluation:null,unavailable:publishedLive.outcome.error}
+    :{evaluation:publishedLive.outcome.data,unavailable:null};
+}
+function liveCoverageBanner(layer:ScheduleLayer,error:unknown,publishedChecks:boolean):HTMLElement{
+  const banner=unavailableNote('live coverage',error,{
+    retry:()=>void loadLiveCoverage(layer,true),
+    what:'live coverage',
+    after:publishedChecks?'Showing the check from publication.':'Showing duties as published.',
+    compact:true,
+    stale:true,
+  });
+  banner.dataset.liveCoverageUnavailable='';
+  return banner;
+}
+function labelHistoricalHealth(pills:HTMLElement):HTMLElement{
+  pills.dataset.historicalCheck='';
+  pills.setAttribute('aria-label','Rota health · at publication');
+  for(const b of pills.querySelectorAll<HTMLElement>('.health-pill')){
+    if(b.dataset.currentOperational!==undefined)continue;
+    const current=b.getAttribute('aria-label')||b.dataset.ctip||b.textContent?.trim()||'';
+    if(!current)continue;
+    if(b.tagName==='BUTTON')b.setAttribute('aria-label',`${current} · at publication`);
+    if(b.dataset.ctip)b.dataset.ctip=`${b.dataset.ctip} · at publication`;
+    const sr=b.querySelector<HTMLElement>('.sr-only');
+    if(sr&&sr.textContent)sr.textContent=`${sr.textContent} · at publication`;
+  }
+  return pills;
+}
+function liveCoverageFooterPill(publishedChecks:boolean):HTMLElement{
+  const text=publishedChecks?'At publication · live coverage unavailable':'Live coverage unavailable';
+  const tip=publishedChecks?'Showing the check from publication; live coverage is unavailable':'Live coverage is unavailable';
+  return el('span',{class:'health-pill warn live-coverage-status',role:'status','data-ctip':tip},
+    icon('alert'),el('span',{class:'label'},text));
+}
 function liveOf(id:string,key:string,fresh:boolean){
   const held=liveChecks.get(id);
-  if(!fresh&&held?.key===key)return held.read;
+  if(!fresh&&held?.key===key&&!held.signal.aborted)return held.read;
+  const signal=pageReadSignal();
   const read=Promise.resolve(held?.read).catch(()=>{}).then(async()=>{
     if(liveChecks.get(id)!==mine)throw new ApiError('PAGE_LEFT','',0);
     const r=await request<{evaluation:Evaluation;input_revision:number;availability_revision:number}>(
-      '/api/publications/'+id+'/coverage',{signal:pageReadSignal()});
+      '/api/publications/'+id+'/coverage',{signal});
     return {evaluation:r.evaluation,current_input_revision:r.input_revision,current_availability_revision:r.availability_revision};
   });
-  const mine:{key:string;read:Promise<LiveDutyCheck>}={key,read};liveChecks.set(id,mine);
+  const mine:{key:string;signal:AbortSignal;read:Promise<LiveDutyCheck>}={key,signal,read};liveChecks.set(id,mine);
   read.catch(()=>{if(liveChecks.get(id)===mine)liveChecks.delete(id);});
   return read;
 }
-function loadLiveCoverage(layer:ScheduleLayer){
-  const key=liveKey(layer);if(publishedLive?.key===key||!layer.sources.length)return;
+function loadLiveCoverage(layer:ScheduleLayer,retry=false):Promise<void>{
+  const key=liveKey(layer);
+  if(!layer.sources.length)return Promise.resolve();
+  if(retry&&liveKey(lastScheduleLayer)!==key){if(view==='schedule'&&!workspaceId)void redraw();return Promise.resolve();}
+  if(!retry&&publishedLive?.key===key)return Promise.resolve();
+  if(liveInFlight?.key===key&&!liveInFlight.signal.aborted&&(!retry||liveInFlight.retrying))return Promise.resolve();
   for(const id of [...liveChecks.keys()])if(!layer.sources.some(s=>s.id===id))liveChecks.delete(id);
   const ids=new Set(layer.shifts.map(s=>s.id));
   const version=checkVersion(layer);
-  void currentDutyReads(layer.sources.map(p=>String(p.id)),(id,fresh)=>liveOf(id,version,fresh)).then(results=>{
+  const session=sessionKey();
+  const token=++liveToken;
+  const signal=pageReadSignal();
+  liveInFlight={key,token,signal,retrying:retry};
+  const current=()=>session===sessionKey()&&token===liveToken&&liveKey(lastScheduleLayer)===key;
+  return readOutcome(
+    ()=>currentDutyReads(layer.sources.map(p=>String(p.id)),(id,fresh)=>liveOf(id,version,fresh||retry)),
+    ()=>false,
+  ).then(outcome=>{
+    if(!current())return;
+    if(outcome.status==='unavailable'){
+      publishedLive={key,outcome:{status:'unavailable',error:outcome.error}};
+      if(view==='schedule'&&!workspaceId)void redraw();
+      return;
+    }
     if(layer.sources.some(p=>liveChecks.get(p.id)?.key!==version))return;
-    if(liveKey(lastScheduleLayer)!==key)return;
     if(olderDuties(layer,dutyRevisions)){if(view==='schedule'&&!workspaceId)void redraw();return;}
+    const results=outcome.data;
     const findings=results.flatMap(r=>r.evaluation.findings.filter(f=>!f.shift_id||ids.has(f.shift_id))),coverage=results.flatMap(r=>r.evaluation.coverage.filter((c:Row)=>ids.has(c.shift_id)));
-    publishedLive={key,evaluation:{valid:!findings.some(f=>f.severity==='error'),error_count:findings.filter(f=>f.severity==='error').length,warning_count:findings.filter(f=>f.severity!=='error').length,findings,coverage}};
+    const evaluation:Evaluation={valid:!findings.some(f=>f.severity==='error'),error_count:findings.filter(f=>f.severity==='error').length,warning_count:findings.filter(f=>f.severity!=='error').length,findings,coverage};
+    publishedLive={key,outcome:{status:'loaded',data:evaluation}};
     if(view==='schedule'&&!workspaceId)void redraw();
-  }).catch(()=>{/* the stored check stays on screen */});
+  }).catch(e=>{
+    if(!sessionChanged(e))throw e;
+  }).finally(()=>{
+    if(liveInFlight?.token===token)liveInFlight=null;
+  });
 }
 /** Print or export: the view on screen, or another saved view or range drawn behind the dialog (one draw per week or
  *  month when pages break so) and copied; closing the dialog puts the Schedule back as it was. */
@@ -6171,8 +6256,10 @@ function absencePill(absent:PublishedOperationalWarning[],shifts:Row[],people?:S
   const byId=new Map(shifts.map(s=>[s.id,s]));
   // SW3-C-01: a staff reader's own duty is information (cover is the coordinator's to arrange, D13), not an error to fix.
   const own=ownOnly||!permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
-  return healthPill(null,own?'info':'err',own?'leave':'alert',`${absent.length} unavailable on duty`,publishedAbsenceLabel(absent.length,own),
+  const pill=healthPill(null,own?'info':'err',own?'leave':'alert',`${absent.length} unavailable on duty`,publishedAbsenceLabel(absent.length,own),
     close=>absent.map(a=>absenceIssue(a,byId.get(a.shift_id),close,people?.[a.person_id]?.display_name)));
+  pill.dataset.currentOperational='';
+  return pill;
 }
 /** The rota's summary with its session records (GET /summary), read when a list of its open places opens. */
 const rotaSummary=(id:string)=>get<RotaCauseSummary>(`/api/workspaces/${encodeURIComponent(id)}/summary?view=causes`);
@@ -6567,7 +6654,7 @@ const discardSettings=()=>{leaveCheck=null;return renderPage();};
 let keptAccess:Row|null=null,accessRead:Promise<Row>|null=null;
 // Reads that belong to the signed-in account: a sign-out or account switch (clearSessionState) forgets them, so the next
 // account never sees the last one's Access, leave, checks or counts.
-onSessionReset(()=>{keptAccess=null;accessRead=null;configNavScroll=null;baselineDriftCache.clear();rankCodeClashes=null;plannerViewsLast=[];forgetNames();recheckWait=null;academicCache.clear();liveChecks.clear();
+onSessionReset(()=>{keptAccess=null;accessRead=null;configNavScroll=null;baselineDriftCache.clear();rankCodeClashes=null;plannerViewsLast=[];forgetNames();recheckWait=null;academicCache.clear();resetLiveCoverage();
   manualCheckRota='';saveCheckClock.clear();rotaWorkers.clear();rotaWorkerReads.clear();for(const t of rotaWorkerTimers.values())window.clearTimeout(t);rotaWorkerTimers.clear();
   pillCounts.clear();draftChoice=null;draftMaps.clear();catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();});
 async function settingsSaved(result:Row,access?:Row|null){

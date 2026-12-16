@@ -887,7 +887,7 @@ and a desktop window narrowed below it gets the same rule at once.
     waiting for someone else; text + icon + tone, they filter) with a sum line that always adds up; the shared table
     grouped by Problem (Status badge, Record, What changes in mono `.ba` before → after, Problem, Fix); group header:
     best fix as a split button (`.bulk-split`) + Skip all; a row's Fix menu; selected rows take one fix; Fixed rows have Undo
-    fix. Footer: "Apply ready rows (N) → Results"; destructive: the armed same-button confirm ("Confirm end 88?").
+    fix. Footer: "Apply ready rows (N) → Results"; destructive: the armed same-button confirm ("Confirm end 88?"), except undoable withdrawals (`commandConfirmation` in `bulk.ts`, derived from `BULK_COLLECTIONS`), which require a reason and preview impact before a one-press Apply with Undo, matching single-record Withdraw.
     Stale: "Things changed since the preview" + Preview again. Applying >1 s: one indeterminate bar
     (`.bulk-progress`), the panel may close; a toast says when done.
   - **Results**: count filters Changed (ok) · Skipped (neutral) · Refused (err) · Waiting for approval (warn) · No

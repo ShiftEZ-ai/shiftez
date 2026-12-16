@@ -12,7 +12,7 @@ from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS, GENERATION_WEIGHT_P
 from packages.domain.finding_causes import COVERAGE_CODES
 from .browser_seed import seeded
 from .test_browser import (
-    auto_result, auto_setup, browser, decide, live_server, minutes_words, navigate, open_rota,
+    open_add_session, auto_result, auto_setup, browser, decide, live_server, minutes_words, navigate, open_rota,
     open_scheduling, open_session, restart_app, route_fetch, save_dialog, sign_in, wait_run_created,
 )
 from .test_browser_cp_sat import cp_server, _process_and_poll, _review, _finish, _job, _still, _apply
@@ -310,7 +310,7 @@ def test_admin_creates_moves_schedules_and_publishes_rota(browser, cp_server, h)
         w = created.value.json()['workspace']
         assert (w['name'], w['starts_on'], w['status']) == (name, first, 'draft')
 
-        page.get_by_role('button', name='Add session', exact=True).click()
+        open_add_session(page)
         form = page.get_by_role('region', name='Add session', exact=True)
         form.get_by_label('Duty type', exact=True).select_option(duty_type)
         form.get_by_label('Location', exact=True).select_option(h.seed['locations'][0])

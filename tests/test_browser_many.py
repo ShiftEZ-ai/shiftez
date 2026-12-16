@@ -2,7 +2,7 @@
 import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import form_submit, browser, live_server, sign_in, navigate, pick  # noqa: F401
+from .test_browser import open_add_session, form_submit, browser, live_server, sign_in, navigate, pick  # noqa: F401
 from .test_browser import whole_list
 
 pytestmark = pytest.mark.browser
@@ -69,7 +69,7 @@ def test_recent_picks_come_first_and_group_chips_narrow_the_list(browser, live_s
     try:
         h.workspace('Picker draft')  # a draft: Add session opens the session form (a long single choice: Location)
         navigate(page, 'planner')
-        page.get_by_role('button', name='Add session', exact=True).click()
+        open_add_session(page)
         location = page.locator('.dock-panel').get_by_label('Location', exact=True)
         location.click()
         picker = page.locator('.picker')

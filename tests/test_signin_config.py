@@ -689,6 +689,164 @@ def test_access_api_preserves_final_managed_password_admin_before_file_change(h,
         assert users.path.read_bytes() == before
 
 
+
+
+def test_unreadable_store_still_disables_with_audit_and_denies_unknown_sign_in(h, tmp_path):
+    """While the users file cannot be read, no credential state is known: sign-in, enabling and settings changes are
+    refused, but disable and role revocation go ahead if a recovery admin remains, the disable audited as not yet
+    followed by the store. Once the store is back, repeating Disable finishes the store write."""
+    from tests.test_password_login import provision, client_for, USERNAME, PASSWORD
+    settings, users, recovery_id = provision(h, tmp_path)
+    target_id = h.seed["identities"]["coordinator"]
+    users.create("target.person", "Target Person (test)", "target@example.test")
+    users.set_password("target.person", PASSWORD)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.RoleBinding(identity_id=h.seed["identities"]["admin"], department_id=h.seed["department_id"],
+                             role=s.INSTALLATION_ADMIN_ROLE, starts_on=m.now().date()))
+        recovery_grant = m.RoleBinding(identity_id=recovery_id, department_id=h.seed["department_id"], role="admin",
+                                       starts_on=m.now().date())
+        db.add(recovery_grant)
+        db.add(m.Account(identity_id=target_id, username="target.person", email="target@example.test", accepted_at=m.now()))
+        db.get(m.Identity, target_id).password_hash = None
+        db.flush()
+        recovery_grant_id = recovery_grant.id
+        target_grant = db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == target_id,
+                                                              m.RoleBinding.revoked.is_(False))).first()
+        target_grant_id, target_grant_revision = target_grant.id, target_grant.revision
+
+    def command(client, kind, target, revision, key):
+        return client.post("/api/commands", headers={"idempotency-key": key}, json={
+            "kind": kind, "target_id": target, "expected_revision": revision,
+            "payload": {"reason": "Synthetic unreadable store check"}})
+
+    def refused(response, status, code):
+        assert response.status_code == status and response.json()["error"]["code"] == code, response.text
+
+    def store_synced(db):
+        return [event.detail.get("sign_in_store_synced") for event in db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.target_id == target_id).order_by(m.AuditEvent.created_at)) if event.detail.get("receipt_id")]
+
+    with client_for(h, settings) as admin:
+        assert admin.post("/auth/login", json={"username": "admin", "password": h.seed["credentials"]["admin"]}).status_code == 200
+        admin.headers["x-csrf-token"] = admin.cookies["rota_csrf"]
+        assert admin.put(PATH, json=provider(h, mode="both")).status_code == 200
+        with transaction(h.app.state.engine, write=True) as db:
+            # Only the managed account can recover now, and only the users file can prove its credential.
+            db.get(m.Identity, h.seed["identities"]["admin"]).password_hash = None
+            revision = db.get(m.Identity, target_id).revision
+        original = users.path.read_bytes()
+        users.path.write_text("synthetic unreadable users file", encoding="utf-8")
+        try:
+            with transaction(h.app.state.engine) as db:
+                recovery = db.get(m.Identity, recovery_id)
+                assert not config.local_password_admin(db, recovery, settings)
+                assert config.local_password_admin(db, recovery, settings, unknown_store_counts=True)
+            with client_for(h, settings) as person:
+                assert person.post("/auth/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 401
+                assert "rota_session" not in person.cookies
+
+            # Settings update, reset and Undo keep the strict recovery check.
+            refused(admin.put(PATH, json=provider(h, mode="both", expected_revision=1, remember_me_days=45)),
+                    409, "BREAK_GLASS_REQUIRED")
+            refused(admin.request("DELETE", PATH, json=payload(expected_revision=1)), 409, "BREAK_GLASS_REQUIRED")
+            refused(admin.post(PATH + "/undo", json=payload(expected_revision=1)), 409, "BREAK_GLASS_REQUIRED")
+            # Role revocation and disable go ahead while a recovery admin remains, never past the last one.
+            revoked = command(admin, "role.revoke", target_grant_id, target_grant_revision, "unreadable-store-revoke")
+            assert revoked.status_code == 200 and revoked.json()["record"]["revoked"] is True, revoked.text
+            refused(command(admin, "role.revoke", recovery_grant_id, 1, "unreadable-store-revoke-recovery"),
+                    409, "BREAK_GLASS_REQUIRED")
+            disabled = command(admin, "identity.disable", target_id, revision, "unreadable-store-disable")
+            assert disabled.status_code == 200 and disabled.json()["record"]["disabled"] is True, disabled.text
+            refused(command(admin, "identity.enable", target_id, revision + 1, "unreadable-store-enable"),
+                    503, "SIGN_IN_SERVICE_UNAVAILABLE")
+            refused(command(admin, "identity.disable", target_id, revision + 1, "unreadable-store-repeat"),
+                    409, "IDENTITY_STATE")
+            refused(command(admin, "identity.disable", recovery_id, 1, "unreadable-store-last-recovery"),
+                    409, "BREAK_GLASS_REQUIRED")
+            with transaction(h.app.state.engine) as db:
+                assert db.get(m.Identity, target_id).disabled and not db.get(m.Identity, recovery_id).disabled
+                assert db.get(m.AuthConfiguration, config.SINGLETON).revision == 1
+                assert not db.get(m.RoleBinding, recovery_grant_id).revoked
+                assert store_synced(db) == [False]
+        finally:
+            users.path.write_bytes(original)
+        # The store never heard of the disable, yet the app still refuses the sign-in.
+        assert users.get("target.person")["disabled"] is False
+        with client_for(h, settings) as person:
+            assert person.post("/auth/login", json={"username": "target.person", "password": PASSWORD}).status_code == 401
+        finished = command(admin, "identity.disable", target_id, revision + 1, "restored-store-finish")
+        assert finished.status_code == 200 and finished.json()["record"]["disabled"] is True, finished.text
+        assert finished.json()["record"]["revision"] == revision + 1
+        assert users.get("target.person")["disabled"] is True
+        # Finishing once is enough; a repeat is "already disabled" again, as for any sign-in the store follows.
+        refused(command(admin, "identity.disable", target_id, revision + 1, "restored-store-repeat"), 409, "IDENTITY_STATE")
+        with transaction(h.app.state.engine) as db:
+            assert db.get(m.Identity, target_id).disabled
+            assert store_synced(db) == [False, True]
+        enabled = command(admin, "identity.enable", target_id, revision + 1, "restored-store-enable")
+        assert enabled.status_code == 200, enabled.text
+        assert users.get("target.person")["disabled"] is False
+
+
+@pytest.mark.parametrize("revoked", ["other_role", "admin_kept_elsewhere"])
+@pytest.mark.parametrize("store,second_admin,allowed", [
+    ("unreadable", False, False), ("unreadable", True, True), ("readable", False, True)])
+def test_unreadable_store_revocation_needs_a_separate_recovery_admin(h, tmp_path, revoked, store, second_admin, allowed):
+    """While the users file cannot be read, a role revocation counts only another active administrator with an
+    accepted account as recovery, never the sign-in losing the role. A readable store keeps the usual check."""
+    from tests.test_password_login import provision, client_for
+    settings, users, recovery_id = provision(h, tmp_path)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.RoleBinding(identity_id=h.seed["identities"]["admin"], department_id=h.seed["department_id"],
+                             role=s.INSTALLATION_ADMIN_ROLE, starts_on=m.now().date()))
+        db.add(m.RoleBinding(identity_id=recovery_id, department_id=h.seed["department_id"], role="admin",
+                             starts_on=m.now().date()))
+        if revoked == "other_role":
+            target = m.RoleBinding(identity_id=recovery_id, department_id=h.seed["department_id"], role="coordinator",
+                                   starts_on=m.now().date())
+        else:
+            other = m.Department(organisation_id=h.seed["organisation_id"], name="Synthetic retained admin department")
+            db.add(other)
+            db.flush()
+            db.add(m.RoleBinding(identity_id=recovery_id, department_id=other.id, role="admin", starts_on=m.now().date()))
+            target = db.scalars(select(m.RoleBinding).where(
+                m.RoleBinding.identity_id == recovery_id, m.RoleBinding.department_id == h.seed["department_id"],
+                m.RoleBinding.role == "admin")).one()
+        db.add(target)
+        if second_admin:
+            second_id = h.seed["identities"]["coordinator"]
+            db.add(m.RoleBinding(identity_id=second_id, department_id=h.seed["department_id"], role="admin",
+                                 starts_on=m.now().date()))
+            db.add(m.Account(identity_id=second_id, username="second.admin", email="second@example.test",
+                             accepted_at=m.now()))
+            db.get(m.Identity, second_id).password_hash = None
+        db.flush()
+        target_id, target_revision = target.id, target.revision
+    if second_admin:
+        users.create("second.admin", "Second Admin (test)", "second@example.test")
+        users.set_password("second.admin", "synthetic second admin passphrase")
+    with client_for(h, settings) as admin:
+        assert admin.post("/auth/login", json={"username": "admin", "password": h.seed["credentials"]["admin"]}).status_code == 200
+        admin.headers["x-csrf-token"] = admin.cookies["rota_csrf"]
+        assert admin.put(PATH, json=provider(h, mode="both")).status_code == 200
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Identity, h.seed["identities"]["admin"]).password_hash = None
+        original = users.path.read_bytes()
+        if store == "unreadable":
+            users.path.write_text("synthetic unreadable users file", encoding="utf-8")
+        try:
+            response = admin.post("/api/commands", headers={"idempotency-key": f"separate-recovery-{revoked}"}, json={
+                "kind": "role.revoke", "target_id": target_id, "expected_revision": target_revision,
+                "payload": {"reason": "Synthetic separate recovery check"}})
+        finally:
+            users.path.write_bytes(original)
+    if allowed:
+        assert response.status_code == 200 and response.json()["record"]["revoked"] is True, response.text
+    else:
+        assert response.status_code == 409 and response.json()["error"]["code"] == "BREAK_GLASS_REQUIRED", response.text
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.RoleBinding, target_id).revoked is allowed
+
 def test_access_bind_and_pickers_follow_database_provider_and_preserve_old_managed_accounts(h, tmp_path):
     from tests.test_password_login import provision
     admin = h.client(s.INSTALLATION_ADMIN_ROLE)

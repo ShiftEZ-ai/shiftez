@@ -1409,6 +1409,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                           if command.kind == 'date_set.copy_next_year' else {}),
                                                        **({"leave_balance_overdrawn": True} if result.get("leave_balance_overdrawn") else {}),
                                                        **({"self_approved": used} if (used := db.info.pop("self_approved", None)) else {}),
+                                                       **({"sign_in_store_synced": synced}
+                                                          if (synced := db.info.pop("sign_in_store_synced", None)) is not None
+                                                          else {}),
                                                         **({"entered_on_behalf_by": sorted(enterers)}
                                                            if (enterers := db.info.pop("entered_on_behalf_by", None)) else {}),
                                                        **({'assignment_override_blockers': override_blockers}

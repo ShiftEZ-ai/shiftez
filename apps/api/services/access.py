@@ -1,3 +1,5 @@
+import logging
+
 from sqlalchemy import and_, or_, select
 from packages.contracts import schemas as s
 from apps.api import models as m
@@ -8,8 +10,29 @@ from .common import scoped, expected, history, range_overlaps, bump_inputs
 from .bulk_settings import limits as bulk_limits
 
 
+log = logging.getLogger(__name__)
 SWAP_AUTOMATION_ISSUER = "fmuc:swap-automation"
 ROLE_TARGET_IDENTITY_FIELDS = ("id", "display_name", "disabled")
+
+
+def finish_store_disable(db, row, account, settings):
+    """Repeating Disable on a disabled sign-in finishes a store write that an outage deferred. It writes only when the
+    store can be read and still has this managed sign-in enabled; every other repeat stays "already disabled"."""
+    from apps.api.identity_store import IdentityStoreError, store_for
+    users = store_for(settings)
+    if db.info.get("bulk") or account is None or users is None:
+        return False
+    try:
+        entry = users.get(account.username)
+    except IdentityStoreError:
+        return False
+    if entry is None or entry.get("disabled") is True:
+        return False
+    from .accounts import written
+    written(lambda: users.set_disabled(account.username, True))
+    db.info["sign_in_store_synced"] = True
+    log.info("identity_disable_store_finished", extra={"identity_id": row.id})
+    return True
 
 
 def require_sign_in(identity):
@@ -443,7 +466,7 @@ def access_command(db, actor, command, settings):
         row.revoked = True
         row.revision += 1
         from .auth_configuration import protect_break_glass
-        protect_break_glass(db, settings)
+        protect_break_glass(db, settings, outage_affected={row.identity_id})
         history(db, actor, "access", row, value.reason)
         return {"record": record(row)}
     if command.kind in {"identity.disable", "identity.enable"}:
@@ -454,8 +477,10 @@ def access_command(db, actor, command, settings):
             require(other_admins(db, actor.department_id, command.target_id), "LAST_ADMIN",
                     "Keep at least one admin: give someone else the Admin role first", 409)
         expected(row, command.expected_revision)
-        require(row.disabled == enable, "IDENTITY_STATE", "Sign-in is already " + ("enabled" if enable else "disabled"), 409)
         from .accounts import lock_link_account
+        if not enable and row.disabled and finish_store_disable(db, row, lock_link_account(db, row.id), settings):
+            return {"record": record(row, exclude=("password_hash",))}
+        require(row.disabled == enable, "IDENTITY_STATE", "Sign-in is already " + ("enabled" if enable else "disabled"), 409)
         account = lock_link_account(db, row.id)
         if not enable:
             keep_developer(db, {row.id})
@@ -464,7 +489,7 @@ def access_command(db, actor, command, settings):
         row.revision += 1
         if not enable:
             from .auth_configuration import protect_break_glass
-            protect_break_glass(db, settings)
+            protect_break_glass(db, settings, outage_affected={row.id})
         # A managed account follows in the sign-in service (an invitation not yet accepted stays disabled there).
         from apps.api.identity_store import store_for
         users = store_for(settings)
@@ -475,8 +500,11 @@ def access_command(db, actor, command, settings):
             try:
                 users.set_disabled(account.username, not enable)
             except IdentityStoreError as exc:
-                # Disabling always succeeds here: the app already refuses this identity on every request.
+                # Disabling always succeeds here: the app already refuses this identity on every request. The audit
+                # event records that the sign-in store still has to follow; enabling later writes it again.
                 require(not enable, "SIGN_IN_SERVICE_UNAVAILABLE", str(exc), 503)
+                db.info["sign_in_store_synced"] = False
+                log.warning("identity_disable_store_unsynced", extra={"identity_id": row.id, "error": str(exc)})
         return {"record": record(row, exclude=("password_hash",))}
     if command.kind == "identity.link_person":
         value = s.IdentityPersonLink.model_validate(command.payload)

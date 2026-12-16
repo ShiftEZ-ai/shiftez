@@ -615,6 +615,9 @@ def event_review(policy_repo, monkeypatch):
     repo, base = policy_repo
     event = repo.parent / "event.json"
     monkeypatch.setenv("GITHUB_REPOSITORY", "example/repo")
+    monkeypatch.delenv("GITHUB_SHA", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("TRUSTED_BOOTSTRAP", raising=False)
     monkeypatch.setenv("GITHUB_API_URL", "https://example.test/api/v3")
     monkeypatch.setenv("GITHUB_TOKEN", "synthetic-token")
     monkeypatch.delenv("GH_TOKEN", raising=False)
@@ -623,7 +626,7 @@ def event_review(policy_repo, monkeypatch):
     monkeypatch.setattr(verifier.GitHubAPI, "get", lambda api, *args, **kwargs: request(api, *args, **kwargs))
 
     def invoke(head, *args, **overrides):
-        payload = {"number": 42, "pull_request": {"base": {"sha": base}, "head": {"sha": head}},
+        payload = {"number": 42, "pull_request": {"base": {"sha": base, "ref": "main"}, "head": {"sha": head}},
                    "repository": {"default_branch": "main"}, **overrides}
         event.write_text(json.dumps(payload), encoding="utf-8")
         return verifier.main(["--fetch-event", str(event), "--repo", str(repo), *args])
@@ -865,3 +868,42 @@ def test_criss_cross_history_unions_every_merge_base(policy_repo):
 def test_affected_selector_assigns_review_verdict_tests():
     selected, _ = affected_tests.pr_select([SCRIPT])
     assert "tests/test_review_verdict.py" in selected["unit"]
+
+
+@pytest.mark.parametrize(("decision", "status"), [("GO", 0), ("NO_GO", 1), (None, 1)])
+def test_fetch_event_reports_verified_merge_parent_and_protected_policy(
+    event_review, monkeypatch, capsys, decision, status,
+):
+    repo, invoke, url, request = event_review
+    event_base = git(repo, "rev-parse", "HEAD")
+    protected = repo.parent / "protected"
+    git(repo, "init", "--quiet", "--template=", str(protected))
+    (protected / "policy.txt").touch()
+    live = save_commit(protected, "Protected policy")
+    monkeypatch.setattr(verifier, "TRUSTED", protected)
+    (repo / POLICY).write_text("updated", encoding="utf-8")
+    head = save_commit(repo, "Update policy")
+    git(repo, "checkout", "--quiet", "--detach", event_base)
+    (repo / "ordinary.txt").touch()
+    tested = save_commit(repo, "Advance main")
+    git(repo, "update-ref", "refs/remotes/origin/main", tested)
+    git(repo, "merge", "--quiet", "--no-ff", "-m", "Test merge", head)
+    monkeypatch.setenv("GITHUB_SHA", git(repo, "rev-parse", "HEAD"))
+    comment_pages(request, url, [comment(decision, sha=head)] if decision else [])
+    assert invoke(head) == status
+    out, err = capsys.readouterr()
+    assert [line for line in (out + err).splitlines() if "tested base" in line] == [
+        f"PR #42 tested base {tested}, live policy {live}"
+    ]
+
+
+def test_fetch_event_does_not_attest_an_unverified_merge(event_review, monkeypatch, capsys):
+    repo, invoke, _, request = event_review
+    (repo / "ordinary.txt").touch()
+    head = save_commit(repo, "Not a merge")
+    monkeypatch.setenv("GITHUB_SHA", head)
+    assert invoke(head) == 1
+    out, err = capsys.readouterr()
+    assert "tested base" not in out + err
+    assert "two parents" in err
+    request.assert_not_called()

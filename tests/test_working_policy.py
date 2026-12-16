@@ -1862,8 +1862,10 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             event_file = folder / "event.json"
             event_file.write_text(json.dumps(payload))
             step_summary = folder / "step-summary.md"
+            needs = {k: {"result": "success"} for k in ("checks", "static", "unit", "browser")}
+            needs["checks"]["outputs"] = {"artifact_attempt": "1"}
             env = {"GITHUB_STEP_SUMMARY": str(step_summary),
-                   "NEEDS_JSON": json.dumps({k: {"result": "success"} for k in ("checks", "static", "unit", "browser")}),
+                   "NEEDS_JSON": json.dumps(needs),
                    "CANDIDATE_SHA": candidate, "GITHUB_SHA": candidate, "GITHUB_EVENT_NAME": event, "GITHUB_EVENT_PATH": str(event_file),
                    "GITHUB_REF": "refs/pull/1/merge" if event == "pull_request" else "refs/heads/" + branch,
                    "TRUSTED_BOOTSTRAP": "false", "RUNNER_TEMP": str(folder),

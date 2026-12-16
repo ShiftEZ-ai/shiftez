@@ -832,11 +832,11 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertEqual(env["PW_TRACE_MODE"], "off")
         self.assertNotEqual(env["PW_TRACE_DIR"], env["PW_SCREENSHOT_DIR"])
         uploads = [step for step in job["steps"] if step.get("uses", "").startswith("actions/upload-artifact@")]
-        self.assertEqual(len(uploads), 2)
-        for upload in uploads:
-            paths = upload["with"]["path"].splitlines()
-            for key in ("PW_TRACE_DIR", "PW_SCREENSHOT_DIR"):
-                self.assertIn(f"candidate/{env[key]}/", paths)
+        self.assertEqual(len(uploads), 1)
+        self.assertNotIn("continue-on-error", uploads[0])
+        paths = uploads[0]["with"]["path"].splitlines()
+        for key in ("PW_TRACE_DIR", "PW_SCREENSHOT_DIR"):
+            self.assertIn(f"candidate/{env[key]}/", paths)
         checkout = next(step for step in job["steps"] if step.get("with", {}).get("path") == ".trusted-controls")
         pin = next(step for step in job["steps"] if step.get("name") == "Pin the protected Checks controls")
         self.assertEqual(checkout["with"]["ref"], "refs/heads/${{ github.event.repository.default_branch }}")

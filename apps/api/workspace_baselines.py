@@ -56,11 +56,26 @@ SOURCE_KEYS = {source: {key for key, spec in SNAPSHOT_INPUT_BASELINE.items() if 
                for source in SOURCE_NAMES}
 CAPTURED_GENERATION_STATES = frozenset({"draft", "submitted", "approved"})
 ALWAYS_KEYS = {"organisation", "departments", "department_ids"}
-# Payload keys holding every family a draft captures as configuration.
+# Payload keys holding every family a draft captures as configuration, projected through folded families.
 CONFIGURED_KEYS = frozenset(spec.payload_key or key for key, spec in SNAPSHOT_INPUT_BASELINE.items()
                             if spec.classification != "live" and (spec.groups or spec.fields))
-# Leave, requests and other window facts have no source group, so a full capture never stores a copy of them.
-_GROUPED_PAYLOAD_KEYS = frozenset(key for key, spec in SNAPSHOT_INPUT_BASELINE.items() if spec.groups) | ALWAYS_KEYS
+# Every payload key the registry can project. Leave, requests and other window facts have no source group,
+# and folded families (tag members, catalogue conversions) never arrive as keys of their own.
+PROJECTED_PAYLOAD_KEYS = frozenset(spec.payload_key or key for key, spec in SNAPSHOT_INPUT_BASELINE.items()
+                                   if spec.groups) | ALWAYS_KEYS
+# Schema 2 coverage contract. It is fixed for the format: a family the registry gains later is not in it,
+# is captured once it exists and otherwise follows the department, as uncaptured families do in schema 1.
+FULL_CAPTURE_V2_CONFIGURED = {
+    **dict.fromkeys(("capabilities", "categories", "cohorts", "date_sets", "departments", "location_types",
+                     "locations", "operating_calendars", "programmes", "resource_pools", "rotation_types",
+                     "services", "tags", "types"), dict),
+    **dict.fromkeys(("exceptions", "policies", "policy_seed_lines", "recurring_series", "source_bindings"), list),
+}
+FULL_CAPTURE_V2_STORED = {
+    **FULL_CAPTURE_V2_CONFIGURED, "organisation": dict, "department_ids": list, "people": dict,
+    **dict.fromkeys(("closures", "eligibilities", "grants", "memberships", "mentorships", "programme_memberships",
+                     "rotations", "scheduling_facts", "type_lead_ownership"), list),
+}
 LIVE_SAFETY_KINDS = frozenset(s.NEVER_OVERRIDDEN)
 ZERO_LIMIT_KINDS = frozenset({"max_duties", "max_hours", "max_consecutive_days", "max_consecutive_weekends", "block_quota"})
 LIVE_DRIFT_KEYS = frozenset(key for key, spec in SNAPSHOT_INPUT_BASELINE.items() if spec.classification == "live")
@@ -1470,12 +1485,20 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     return result
 
 
+def full_capture_problems(payload, required=FULL_CAPTURE_V2_STORED.keys()):
+    """Name what keeps a schema 2 payload from meeting its coverage contract; empty when it meets it."""
+    allowed = PROJECTED_PAYLOAD_KEYS | FULL_CAPTURE_V2_STORED.keys()
+    problems = {"missing": sorted(required - payload.keys()), "unknown": sorted(payload.keys() - allowed),
+                "malformed": sorted(key for key, kind in FULL_CAPTURE_V2_STORED.items()
+                                    if key in payload and not isinstance(payload[key], kind))}
+    return {name: keys for name, keys in problems.items() if keys}
+
+
 def _require_full_capture(payload):
     """Fail closed unless a full capture holds every configured family and no live window facts."""
-    missing, unknown = sorted(CONFIGURED_KEYS - payload.keys()), sorted(payload.keys() - _GROUPED_PAYLOAD_KEYS)
-    require(not missing and not unknown, "BASELINE_CAPTURE_FAILED",
-            "The draft baseline could not capture its configuration; scheduling is unavailable", 409,
-            {"missing": missing, "unknown": unknown})
+    problems = full_capture_problems(payload, FULL_CAPTURE_V2_STORED.keys() | CONFIGURED_KEYS)
+    require(not problems, "BASELINE_CAPTURE_FAILED",
+            "The draft baseline could not capture its configuration; scheduling is unavailable", 409, problems)
 
 
 def capture(db, workspace, actor_id, scope=None, *, payload=None, workspace_revision=None, reason=None,
@@ -1660,16 +1683,25 @@ def verify(row):
     if row is None:
         return None
     payload = json_value(row.canonical_payload)
-    require(row.schema_version in BASELINE_READ_SCHEMA_VERSIONS and isinstance(payload, dict), "BASELINE_INVALID",
+    require(type(row.schema_version) is int and row.schema_version in BASELINE_READ_SCHEMA_VERSIONS
+            and isinstance(payload, dict), "BASELINE_INVALID",
             "The saved draft baseline is incomplete; recreate the draft", 409)
     require(snapshot_hash(payload) == row.payload_hash, "BASELINE_INVALID",
             "The saved draft baseline failed its integrity check; recreate the draft", 409)
-    require(set(row.included_sources) <= set(SOURCE_NAMES), "BASELINE_INVALID",
-            "The saved draft baseline contains an unknown source", 409)
-    # A family added to the registry after capture follows the department, as in schema 1.
-    require(row.schema_version != FULL_CAPTURE_SCHEMA_VERSION
-            or list(row.included_sources) == list(SOURCE_NAMES) and not row.omitted_sources,
-            "BASELINE_INVALID", "The saved draft baseline is incomplete; recreate the draft", 409)
+    require(isinstance(row.included_sources, (list, tuple)) and set(row.included_sources) <= set(SOURCE_NAMES),
+            "BASELINE_INVALID", "The saved draft baseline contains an unknown source", 409)
+    if row.schema_version == FULL_CAPTURE_SCHEMA_VERSION:
+        # The hash proves integrity, not coverage: a rehashed partial or malformed payload must still fail.
+        # A family the registry gained after capture is absent here and follows the department, as in schema 1.
+        whole = (row.scope_mode == "department"
+                 and isinstance(row.omitted_sources, (list, tuple)) and not row.omitted_sources
+                 and isinstance(row.requested_sources, (list, tuple))
+                 and list(row.requested_sources) == list(row.included_sources) == list(SOURCE_NAMES))
+        require(whole and not full_capture_problems(payload)
+                and isinstance((payload.get("departments") or {}).get(row.department_id), dict)
+                and row.department_id in (payload.get("department_ids") or ())
+                and isinstance((payload.get("organisation") or {}).get("id"), str),
+                "BASELINE_INVALID", "The saved draft baseline is incomplete; recreate the draft", 409)
     return payload
 
 

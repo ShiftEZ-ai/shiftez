@@ -11,7 +11,7 @@ import pytest
 
 from ci.layer_parity import (
     BROWSER, HEAVY, INTEGRATION, PROTECTED_TEST_FILES, REQUIRED_PROOF, UNIT,
-    build_shadow_plan, classify_test_file_ast, is_protected, verify_layer_parity,
+    build_shadow_plan, classify_test_file_ast, is_protected, protected_body_nodes, verify_layer_parity,
 )
 
 
@@ -122,6 +122,8 @@ def test_reviewed_files_cover_hard_limits_and_critical_test_paths():
     "auditor_write_guards", "duty_rank_visibility", "contact_configuration", "leavers",
     "directory_endpoint", "self_profile", "identity_person_link", "account_onboarding", "person_history",
     "browser_person_card", "browser_session", "identity_store", "data_crypto", "person_record",
+    "bulk_staged", "generation_sequence", "view_defaults_print_api", "requests_decided_filter",
+    "read_io", "bulk_action_subject_binding", "live_scopes",
     "backup_job", "publish_test_people_guard", "publish_test_people_guard_r3",
     "publish_test_people_guard_r4", "deployment_preflight",
 ])
@@ -167,31 +169,69 @@ def test_repo_boundary_cases_require_pr_proof():
         "tests/test_account_onboarding.py::test_batch_refuses_other_department_and_non_admin",
         "tests/test_fairness_goals_single_flight.py::test_other_departments_and_organisations_never_reach_the_shared_body",
         "tests/test_browser_bulk.py::test_admin_removes_a_leavers_personal_details",
+        "tests/test_bulk_staged.py::test_staged_changes_are_owner_only_and_reopen_rechecks_without_saving",
+        "tests/test_bulk_staged.py::test_drop_requires_owner_and_current_revision_and_preserves_history",
+        "tests/test_generation_sequence.py::test_sequence_event_subscription_checks_owner_and_every_workspace",
+        "tests/test_view_defaults_print_api.py::test_privatizing_default_view_cannot_expose_it_to_other_people",
+        "tests/test_requests_decided_filter.py::test_decided_filter_keeps_existing_department_and_person_scope",
+        "tests/test_read_io.py::test_static_paths_cannot_escape_the_served_directory",
+        "tests/test_bulk_action_subject_binding.py::test_action_owner_and_target_aliases_cannot_redirect_a_selected_record",
+        "tests/test_live_scopes.py::test_sse_exposes_a_command_key_only_to_its_writer",
+        "tests/test_browser_rule_lines_db.py::test_history_names_a_scope_change_when_person_labels_are_withheld",
+        "tests/test_browser_rota_archive.py::test_direct_link_to_archived_draft_hides_restore_for_read_only_reader",
+        "tests/test_collection_condition_domain.py::test_table_metadata_cannot_make_a_viewer_token_valid_for_rules",
+        "tests/test_generation_queue_preparation.py::test_generation_scope_fields_refuse_outside_and_accept_owned_population",
+        "tests/test_autoscheduler_audit_precedence.py::test_optional_or_negated_person_cannot_override_group_cap",
+        "tests/test_fractional_quota_targets.py::test_fractional_targets_do_not_relax_count_bounds",
+        "tests/test_autoscheduler_audit_scoping.py::test_midnight_specific_line_does_not_relax_general_before_it_holds",
+        "tests/test_publication_type_baseline.py::test_effective_issued_definition_keeps_the_strictest_trainee_cap",
+        "tests/test_rule_proof_shortages_rc12.py::test_exact_objective_capture_keeps_staffing_shortages_hard",
     }
-    # Check every matching name. Parse the example files and any apparent
-    # misses to confirm real declarations without importing the test suite.
     boundary = re.compile(
-        rb"_(?:foreign|(?:an)?other_departments?|cannot_(?:read|download)|non_admins?|"
-        rb"admins?_only|only_admins?|staff_cannot|anonymous|leavers?)(?:_|$)"
+        r"_(?:foreign|(?:an)?other_departments?|cannot_(?:read|download)|non_admins?|"
+        r"admins?_only|only_admins?|staff_cannot|anonymous|leavers?)(?:_|$)"
     )
-    example_files = {node.partition("::")[0] for node in examples}
+    # Derive the expected IDs independently of the production detector.
+    signals = {401, 403, "401", "403", "Forbidden", "FORBIDDEN", "PermissionError", "ALWAYS_MANDATORY_KINDS"}
     nodes = set()
+    bodies = set()
+
+    def collect(statements, prefix, check_body):
+        for fn in statements:
+            if isinstance(fn, ast.ClassDef):
+                collect(fn.body, prefix + fn.name + "::", check_body)
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or not fn.name.startswith("test_"):
+                continue
+            node = prefix + fn.name
+            if node in examples or boundary.search(fn.name):
+                nodes.add(node)
+            if not check_body:
+                continue
+            for part in ast.walk(fn):
+                if (isinstance(part, ast.Constant) and part.value in signals
+                        or isinstance(part, ast.Name) and part.id in signals
+                        or isinstance(part, ast.Attribute) and part.attr in signals):
+                    bodies.add(node)
+                    break
+
+    example_files = {node.partition("::")[0] for node in examples}
+    signal = re.compile(rb"\b(?:401|403|Forbidden|FORBIDDEN|PermissionError|ALWAYS_MANDATORY_KINDS)\b")
     for path in (ROOT / "tests").rglob("test_*.py"):
-        source = path.read_bytes()
-        names = {name.decode() for name in re.findall(rb"def\s+(test_\w+)", source) if boundary.search(name)}
-        if not names:
-            continue
         file = path.relative_to(ROOT).as_posix()
-        candidates = {f"{file}::{name}" for name in names}
-        if file in example_files or not all(map(is_protected, candidates)):
-            tree = ast.parse(source, filename=file)
-            candidates = {f"{file}::{fn.name}" for fn in ast.walk(tree)
-                          if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name in names}
-        nodes.update(candidates)
+        source = path.read_bytes()
+        check_body = signal.search(source)
+        names = re.findall(rb"def\s+(test_\w+)", source)
+        if check_body or file in example_files or any(boundary.search(name.decode()) for name in names):
+            collect(ast.parse(source, filename=file).body, file + "::", check_body)
     assert examples <= nodes
     assert not {node for node in nodes if not is_protected(node)}
+    assert bodies and bodies <= protected_body_nodes(ROOT)
+    example = min(bodies)
+    with pytest.raises(ValueError, match="protected"):
+        verify_layer_parity([example], {example: UNIT}, enabled_layers=[UNIT])
+    nodes.update(bodies)
     report = build_shadow_plan(sorted(nodes), markers={node: ["integration"] for node in nodes},
-                               enabled_layers=[REQUIRED_PROOF])
+                               repo_root=ROOT, enabled_layers=[REQUIRED_PROOF])
     assert report["assignments"] == dict.fromkeys(nodes, REQUIRED_PROOF)
 
 
@@ -216,9 +256,69 @@ def test_unrelated_words_do_not_force_required_proof(word):
     "test_min_rest", "test_restriction", "test_supervision_limit", "test_maximum_participants", "test_team_lead",
     "test_delegation", "test_revoke", "test_revoked", "test_revokes", "test_revoking", "test_revocation",
     "test_signout", "test_sign_out", "test_logout", "test_trusts", "test_another_organization",
+    "test_owner_only", "test_requires_owner", "test_checks_owner", "test_privatizing", "test_withheld",
+    "test_read_only_reader", "test_read_only_viewers", "test_escape", "test_redirect", "test_not_relax",
+    "test_never_relaxes", "test_without_weakening", "test_strictest", "test_cannot_override",
+    "test_keeps_limits_hard", "test_viewer_token", "test_refuse_outside", "test_only_to_its_writer",
 ])
 def test_whole_protected_words_still_match(name):
     assert is_protected(FILE + "::" + name)
+
+
+def test_opaque_body_proof_survives_parameters_layer_overrides_and_skips(tmp_path):
+    path = tmp_path / FILE
+    path.parent.mkdir()
+    path.write_text("""
+raise AssertionError("must never execute")
+class TestCases:
+    async def test_value(self, h):
+        h.get(status=403)
+    def test_label(self):
+        # Forbidden, 401, other_org
+        assert "accessible_name"
+def test_first():
+    assert response.status_code == 401
+def test_second():
+    assert error.code == "FORBIDDEN"
+def test_third():
+    with pytest.raises(PermissionError): run()
+def test_fourth():
+    assert kinds <= rules.ALWAYS_MANDATORY_KINDS
+def test_fifth():
+    assert response.status == HTTPStatus.FORBIDDEN
+def test_sixth():
+    with pytest.raises(Forbidden): run()
+def test_seventh():
+    h.get(foreign_id, status=404)
+def test_eighth():
+    assert other_org not in rows
+def test_ninth():
+    assert not visible(other_dept)
+def test_tenth():
+    assert missing.status == 404
+@pytest.mark.parametrize("code", [200, 403])
+def test_eleventh(code):
+    assert result.status == code
+""", encoding="utf-8")
+    names = ("TestCases::test_value", "test_first", "test_second", "test_third", "test_fourth",
+             "test_fifth", "test_sixth", "test_seventh", "test_eighth", "test_ninth", "test_eleventh")
+    expected = {FILE + "::" + name for name in names}
+    assert protected_body_nodes(tmp_path) == expected
+    node = FILE + "::TestCases::test_value[one]"
+    assert not is_protected(node)
+    assert is_protected(node, repo_root=tmp_path)
+    for layer in (UNIT, INTEGRATION, BROWSER, HEAVY):
+        with pytest.raises(ValueError, match="protected"):
+            verify_layer_parity([node], {FILE: REQUIRED_PROOF, node: layer},
+                                enabled_layers=[REQUIRED_PROOF, layer], repo_root=tmp_path)
+    with pytest.raises(ValueError, match="cannot be skipped"):
+        verify_layer_parity([node], {FILE: REQUIRED_PROOF}, observed={REQUIRED_PROOF: []},
+                            enabled_layers=[REQUIRED_PROOF], allowed_skips=[node], repo_root=tmp_path)
+    for options in ({"root": tmp_path}, {"markers": {node: ["unit"]}, "repo_root": tmp_path}):
+        report = build_shadow_plan([node], enabled_layers=[REQUIRED_PROOF], **options)
+        assert report["assignments"] == {node: REQUIRED_PROOF}
+    path.write_text("def test_value(): pass", encoding="utf-8")
+    assert not protected_body_nodes(tmp_path)
 
 
 def test_extra_protection_applies_to_every_case_without_replacing_reviewed_files():
@@ -383,6 +483,9 @@ def test_isolated_cli_rejects_duplicate_keys_missing_and_filtered_observations(t
         return subprocess.run([sys.executable, "-I", ROOT / "ci/layer_parity.py", collection, *args],
                               cwd=tmp_path, capture_output=True, text=True, timeout=10)
 
+    (tmp_path / "tests").mkdir()
+    for file in {node.partition("::")[0] for node in IDS}:
+        (tmp_path / file).write_text("def test_value(): pass", encoding="utf-8")
     collection = write("nodes", IDS)
     plan = write("plan", PLAN)
     result = run("verify", plan, write("observed", OBSERVED))
@@ -397,3 +500,8 @@ def test_isolated_cli_rejects_duplicate_keys_missing_and_filtered_observations(t
                E: ["unit", "cpu_budget"], F: ["integration"]}
     result = run("shadow", "--markers", write("markers", markers))
     assert result.returncode == 0 and json.loads(result.stdout)["summary"]["parity"] == "PASS"
+    (tmp_path / FILE).write_text("def test_value(): assert code == 403", encoding="utf-8")
+    result = run("verify", write("plan", PLAN), write("observed", OBSERVED))
+    assert result.returncode == 1 and "protected ID" in result.stdout
+    (tmp_path / FILE).unlink()
+    assert run("shadow", "--markers", write("markers", markers)).returncode == 1

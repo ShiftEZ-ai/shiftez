@@ -5,7 +5,9 @@ Inputs are JSON. Collection and each observed layer are arrays of node IDs, with
 repetitions intact. Use the registry's anonymous IDs for shareable inventories.
 Use unfiltered pytest collection and item.iter_markers() after layer assignment.
 Supply --markers as a mapping from each ID to its marker names. Only use
---root for offline AST diagnostics without pytest's resolved markers.
+--root for offline AST diagnostics without pytest's resolved markers. For
+collected markers and verification, point --repo-root at the candidate checkout
+(defaults to the working directory). Candidate modules are never imported.
 Shadow predicts placement only. Verify requires independently observed,
 completed IDs per layer, excluding skips, cancellations and filtered tests.
 
@@ -16,6 +18,7 @@ import argparse
 import ast
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping
+from functools import lru_cache
 import json
 from pathlib import Path
 import re
@@ -48,6 +51,9 @@ PROTECTED_TEST_FILES = frozenset({
     "tests/test_browser_session.py", "tests/test_browser_session_shell.py", "tests/test_web_session_reset.py",
     "tests/test_audit_filters.py", "tests/test_conditional_reads.py", "tests/test_department_create.py",
     "tests/test_bulk_linked_people.py", "tests/test_bulk_planner_read_scope.py", "tests/test_bulk_swap_scope.py",
+    "tests/test_bulk_staged.py", "tests/test_bulk_action_subject_binding.py", "tests/test_generation_sequence.py",
+    "tests/test_view_defaults_print_api.py", "tests/test_requests_decided_filter.py",
+    "tests/test_read_io.py", "tests/test_live_scopes.py",
     "tests/test_calendar_feed.py", "tests/test_data_crypto.py", "tests/test_rate_limits.py",
     "tests/test_monitor_events.py", "tests/test_production_identity_guard.py", "tests/test_github_integrations.py",
     "tests/test_feedback_api.py", "tests/test_feedback_service.py", "tests/test_feedback_contracts.py",
@@ -70,6 +76,8 @@ _PROTECTED = re.compile(
     r"identity_disable|session_rotation|(?:gh|app|agent|api)_tokens?|tamper(?:ed|ing)?|"
     r"expired_sessions?|session_expiry|mailbox(?:es)?|onboarding|grants?|auditors?|authorit(?:y|ies)|"
     r"ownership|independen(?:ce|t)|actor_scoped|scoped_to_the_actor|linked_person|someone_elses?|"
+    r"owner_only|(?:requires|checks)_owner|only_to_its_writer|read_only_(?:reader|viewer)s?|"
+    r"privati[sz]\w*|withheld|escape|redirect|viewer_token|refuse_outside|"
     r"reader_scope|unreadable_fields?|only_(?:own|visible)|own_(?:duties|requests?|devices)|"
     r"programme_leads?|(?:non_?)?coordinators?|non_editor|requires?_(?:management|creator|a_session)|"
     r"(?:non_?)?admins?|administrators?|staff|unlinked|unaffiliated|(?:un)?permitted|"
@@ -91,6 +99,7 @@ _PROTECTED = re.compile(
     r"unsafe|restrict(?:ed|ions?)|rests?|consecutive|streaks?|supervis(?:ion|ors?|ed)|team_leads?|"
     r"(?:min(?:imum)?|maximum|required)_cover(?:age)?|max(?:imum)?_participants|(?:duty|hours|overtime)_caps?|"
     r"double_book(?:ed|ings?)|hard_(?:rules?|constraints?)|infeasible|"
+    r"(?:not|never|cannot)_relax(?:es)?|without_weakening|strictest|cannot_override|keeps_\w+_hard|"
     r"cp_sat_generation|golden_scenarios?|deny_?lists?|pii|"
     r"clinical_rules?|selfapproval|hosted_ci|layer_parity|layer_segregation|merge_queue|"
     r"queue_reuse|session_hardening|passwords?|oidc|"
@@ -100,11 +109,89 @@ _PROTECTED = re.compile(
 )
 
 
-def is_protected(node, *, extra_protected_files=()):
+_DENIAL = {"401", "403", "Forbidden", "FORBIDDEN", "PermissionError", "ALWAYS_MANDATORY_KINDS"}
+_TENANT = ("foreign_", "other_org", "other_dept", "other_department")
+_HINTS = tuple(word.encode() for word in (*_DENIAL, *_TENANT))
+
+
+def _source_path(root, file):
+    path = (root / file).resolve(strict=True)
+    if not path.is_relative_to(root):
+        raise ValueError("test file outside source tree")
+    return path
+
+
+def _protected_body(fn, lines):
+    # Include parametrized expected statuses and calls to helpers that check
+    # them. A bare 404 can also mean an ordinary missing resource.
+    start = fn.decorator_list[0].lineno if fn.decorator_list else fn.lineno
+    source = b"\n".join(lines[start - 1:fn.end_lineno])
+    if not any(hint in source for hint in _HINTS):
+        return False
+    for part in ast.walk(fn):
+        if isinstance(part, ast.Constant):
+            value = part.value
+            if value in (401, 403):
+                return True
+        elif isinstance(part, ast.Name):
+            value = part.id
+        elif isinstance(part, ast.Attribute):
+            value = part.attr
+        elif isinstance(part, ast.keyword):
+            value = part.arg
+        else:
+            continue
+        if isinstance(value, str) and (value in _DENIAL or value.startswith(_TENANT)):
+            return True
+    return False
+
+
+@lru_cache(maxsize=2048)
+def _body_names(file, source):
+    # Cache by contents, so edits between shadow and verification are visible.
+    # Ignore the common unused-import annotation when selecting files to parse.
+    candidates = source.replace(b"F401", b"")
+    if not any(hint in candidates for hint in _HINTS):
+        return frozenset()
+    lines = source.splitlines()
+
+    def declarations(body, prefix):
+        for stmt in body:
+            if isinstance(stmt, ast.ClassDef):
+                yield from declarations(stmt.body, prefix + stmt.name + "::")
+            elif (isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+                  and stmt.name.startswith("test_") and _protected_body(stmt, lines)):
+                yield prefix + stmt.name
+
+    return frozenset(declarations(ast.parse(source, filename=file).body, file + "::"))
+
+
+def protected_body_nodes(repo_root, files=None):
+    """Index candidate declarations without executing any candidate code."""
+    root = Path(repo_root).resolve(strict=True)
+    if files is None:
+        files = (path.relative_to(root).as_posix() for path in (root / "tests").rglob("test_*.py"))
+    result = set()
+    for file in files:
+        result.update(_body_names(file, _source_path(root, file).read_bytes()))
+    return result
+
+
+def _collected_bodies(repo_root, files):
+    if repo_root is None:
+        # Standalone callers may supply synthetic IDs. Explicit roots (including
+        # the CLI) always require every collected file to be readable.
+        repo_root = Path(__file__).resolve().parents[1]
+        files = {file for file in files if (repo_root / file).is_file()}
+    return protected_body_nodes(repo_root, files)
+
+
+def is_protected(node, *, extra_protected_files=(), repo_root=None):
     file = node.partition("::")[0]
     return (file in PROTECTED_TEST_FILES or file.startswith(PROTECTED_TEST_PREFIXES)
             or file in extra_protected_files
-            or bool(_PROTECTED.search(_CAMEL.sub("_", node.partition("[")[0]))))
+            or bool(_PROTECTED.search(_CAMEL.sub("_", node.partition("[")[0])))
+            or repo_root is not None and node.partition("[")[0] in protected_body_nodes(repo_root, [file]))
 
 
 def _reviewed(values, label):
@@ -131,7 +218,8 @@ def _collection(values):
 
 
 def verify_layer_parity(collected_ids, assignments, *, observed=None, enabled_layers=LAYERS,
-                        extra_protected_files: Collection[str] = (), allowed_skips: Collection[str] = ()):
+                        extra_protected_files: Collection[str] = (), allowed_skips: Collection[str] = (),
+                        repo_root=None):
     """Expand file defaults and exact-ID overrides. Return sorted buckets or raise.
 
     Each occurrence has one destination. Compare observations per bucket, so a
@@ -157,10 +245,13 @@ def verify_layer_parity(collected_ids, assignments, *, observed=None, enabled_la
         raise ValueError("orphan assignment")
     if any(layer not in enabled for layer in assignments.values()):
         raise ValueError("invalid or disabled layer assignment")
+    bodies = _collected_bodies(repo_root, files)
     for node in nodes:
         layer = assignments.get(node, assignments.get(node.partition("::")[0]))
         if layer is None:
             raise ValueError(f"unassigned ID in {node.partition('[')[0]}")
+        if layer != REQUIRED_PROOF and node.partition("[")[0] in bodies:
+            raise ValueError(f"protected ID requires {REQUIRED_PROOF}: {node.partition('[')[0]}")
         if layer not in REQUIRED_PR_LAYERS and is_protected(node, extra_protected_files=extra):
             raise ValueError(f"protected ID requires a PR layer: {node.partition('[')[0]}")
         buckets[layer].append(node)
@@ -175,7 +266,7 @@ def verify_layer_parity(collected_ids, assignments, *, observed=None, enabled_la
             planned = Counter(expected)
             missing, unexpected = planned - actual, actual - planned
             for node in skips.intersection(missing):
-                if is_protected(node, extra_protected_files=extra):
+                if node.partition("[")[0] in bodies or is_protected(node, extra_protected_files=extra):
                     raise ValueError(f"protected ID cannot be skipped: {node.partition('[')[0]}")
                 missing[node] -= 1
             if missing.total() or unexpected:
@@ -288,7 +379,7 @@ def classify_test_file_ast(path):
 
 
 def build_shadow_plan(collected_ids, *, markers=None, root=None, enabled_layers=LAYERS,
-                      extra_protected_files: Collection[str] = ()):
+                      extra_protected_files: Collection[str] = (), repo_root=None):
     """Plan from pytest markers, or explicitly supply root for offline diagnostics.
 
     Match the functional census by excluding non-browser budget cases from
@@ -300,7 +391,13 @@ def build_shadow_plan(collected_ids, *, markers=None, root=None, enabled_layers=
         raise ValueError("provide collected markers or an offline source root")
     if markers is not None and (not isinstance(markers, Mapping) or set(markers) != set(nodes)):
         raise ValueError("marker inventory differs from collection")
+    if root is not None:
+        if repo_root is not None:
+            raise ValueError("provide only one source root")
+        repo_root = root = Path(root).resolve(strict=True)
     extra = _reviewed(extra_protected_files, "extra protected file")
+    files = {node.partition("::")[0] for node in nodes}
+    bodies = _collected_bodies(repo_root, files)
     source = defaultdict(set)
     predictions = {}
     assignments = {}
@@ -309,10 +406,7 @@ def build_shadow_plan(collected_ids, *, markers=None, root=None, enabled_layers=
         file, _, name = node.partition("[")[0].partition("::")
         if markers is None:
             if file not in predictions:
-                path = (Path(root) / file).resolve(strict=True)
-                if not path.is_relative_to(Path(root).resolve()):
-                    raise ValueError("test file outside source tree")
-                predictions[file] = _ast_markers(path)
+                predictions[file] = _ast_markers(_source_path(root, file))
             if name not in predictions[file]:
                 raise ValueError(f"missing test declaration in {file}: {name}")
             marks = predictions[file][name]
@@ -324,14 +418,16 @@ def build_shadow_plan(collected_ids, *, markers=None, root=None, enabled_layers=
         kinds = source[file]
         if layer == BROWSER or not marks & _BUDGETS:
             kinds.add(INTEGRATION if layer == HEAVY else layer)
-        if is_protected(node, extra_protected_files=extra):
+        body_proof = node.partition("[")[0] in bodies
+        if body_proof or is_protected(node, extra_protected_files=extra):
             pins[layer] += 1
-            if layer != UNIT:
+            if body_proof or layer != UNIT:
                 layer = REQUIRED_PROOF
         assignments[node] = layer
 
     buckets = verify_layer_parity(nodes, assignments, enabled_layers=enabled_layers,
-                                  extra_protected_files=extra)
+                                  extra_protected_files=extra, repo_root=repo_root)
+    promoted = len(buckets.get(REQUIRED_PROOF, ()))
     categories = Counter()
     for kinds in source.values():
         if len(kinds) > 1:
@@ -345,8 +441,8 @@ def build_shadow_plan(collected_ids, *, markers=None, root=None, enabled_layers=
             "unit_only": categories[UNIT], "integration_only": categories[INTEGRATION],
             "mixed": categories["mixed"], "browser": categories[BROWSER],
             "budget_only": categories["budget_only"],
-            "protected_total": pins.total(), "protected_already_unit": pins[UNIT],
-            "protected_promoted_to_required_pr": pins.total() - pins[UNIT],
+            "protected_total": pins.total(), "protected_already_unit": pins.total() - promoted,
+            "protected_promoted_to_required_pr": promoted,
             "pinned_from": dict(pins),
             "layers": {key: len(ids) for key, ids in buckets.items()},
         },
@@ -367,10 +463,12 @@ def main():
     parser.add_argument("collection", type=Path)
     commands = parser.add_subparsers(dest="command", required=True)
     shadow = commands.add_parser("shadow")
+    shadow.add_argument("--repo-root", type=Path)
     source = shadow.add_mutually_exclusive_group(required=True)
     source.add_argument("--markers", type=Path, help="resolved pytest collection markers")
     source.add_argument("--root", type=Path, help="offline AST diagnostic only")
     verify = commands.add_parser("verify")
+    verify.add_argument("--repo-root", type=Path, default=Path.cwd())
     verify.add_argument("assignments", type=Path)
     verify.add_argument("observed", type=Path)
     args = parser.parse_args()
@@ -380,12 +478,14 @@ def main():
             marks = _read(args.markers) if args.markers else None
             if args.markers and marks is None:
                 raise ValueError("missing marker inventory")
-            report = build_shadow_plan(nodes, markers=marks, root=args.root)
+            repo_root = args.repo_root if args.root else args.repo_root or Path.cwd()
+            report = build_shadow_plan(nodes, markers=marks, root=args.root, repo_root=repo_root)
         else:
             observed = _read(args.observed)
             if observed is None:
                 raise ValueError("missing observations")
-            buckets = verify_layer_parity(nodes, _read(args.assignments), observed=observed)
+            buckets = verify_layer_parity(nodes, _read(args.assignments), observed=observed,
+                                          repo_root=args.repo_root)
             report = {"parity": "PASS", "layers": {key: len(ids) for key, ids in buckets.items()}}
     except (ValueError, OSError, SyntaxError) as exc:
         print(json.dumps({"parity": "FAIL", "error": str(exc)}))

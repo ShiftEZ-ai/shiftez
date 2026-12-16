@@ -91,7 +91,9 @@ def test_audit_account_and_invitation_sentences_read_grammatically(browser, live
     invitee_id = h.seed['identities']['staff']
     with transaction(h.app.state.engine, write=True) as db:
         inviter = db.get(m.Identity, inviter_id).display_name
-        invitee = db.get(m.Identity, invitee_id).display_name
+        account = db.get(m.Identity, invitee_id)
+        invitee = account.display_name
+        actor = db.get(m.Person, account.person_id).display_name
         db.add_all([
             m.AuditEvent(department_id=h.seed['department_id'], actor_id=inviter_id, action='account.invite',
                          target_id=invitee_id, created_at=datetime(2026, 10, 4, 10, 0, tzinfo=timezone.utc),
@@ -118,7 +120,7 @@ def test_audit_account_and_invitation_sentences_read_grammatically(browser, live
         expect(resent.locator('.audit-text > span')).to_have_text(f'{inviter} resent an invitation for “{invitee}”')
         accepted = page.locator('.audit-row').filter(has_text='Invitation accepted; password set')
         expect(accepted).to_have_count(1)
-        expect(accepted.locator('.audit-text > span')).to_have_text(f'{invitee} accepted their invitation')
+        expect(accepted.locator('.audit-text > span')).to_have_text(f'{actor} accepted their invitation')
     finally:
         context.close()
 

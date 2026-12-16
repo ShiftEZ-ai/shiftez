@@ -116,18 +116,20 @@ def test_staff_phone_schedule_focus_toolbar_and_home_loading(browser, live_serve
         # The main area takes focus after navigation, without a ring around the whole page.
         expect(main).to_be_focused()
         assert main.evaluate('m => getComputedStyle(m).outlineStyle') == 'none'
-        # No control is left alone on a row of the toolbar: the search and the period navigation have rows of their own
-        # (DL-047: row 1 the saved view and the icon tools, then the period, then Search).
-        rows = page.locator('.planner-toolbar').evaluate("""t => { const r = {};
-            for (const n of t.children) { if (!n.offsetParent || n.matches('.dt-search-wrap, .toolbar-search, .wk-nav')) continue;
-              const b = n.getBoundingClientRect(), y = Math.round((b.top + b.bottom) / 2 / 20); r[y] = (r[y] || 0) + 1; }
-            return Object.values(r); }""")
-        assert all(n > 1 for n in rows), page.locator('.planner-toolbar').evaluate("t => [...t.children].map(n => [n.className, n.offsetParent ? 1 : 0, Math.round(n.getBoundingClientRect().left), Math.round(n.getBoundingClientRect().top), Math.round(n.getBoundingClientRect().width)])")
-        # DL-047 at 390: row 1 holds the saved view and every icon tool.
-        first = page.locator('.planner-toolbar').evaluate("""t => { const mid = n => { const b = n.getBoundingClientRect(); return Math.round((b.top + b.bottom) / 2); };
-            const saved = t.querySelector(':scope > .dt-saved'), tools = [...t.querySelectorAll(':scope > .dt-tool:not(.dt-saved)')].filter(n => n.offsetParent);
-            return {saved: !!saved && !!saved.offsetParent, tools: tools.length, off: tools.filter(n => Math.abs(mid(n) - mid(saved)) > 4).map(n => n.getAttribute('aria-label') || n.textContent)}; }""")
-        assert first['saved'] and first['tools'] >= 1 and first['off'] == [], first
+        # Saved view, period and Search have their own rows before the List tools.
+        bar = main.locator('.planner-toolbar')
+        slots = bar.locator('> [data-toolbar-slot]:visible')
+        assert slots.evaluate_all("ns => ns.map(n => n.dataset.toolbarSlot)") == [
+            'saved', 'period', 'search', 'group', 'sort', 'view']
+        assert slots.evaluate_all("ns => ns.every(n => getComputedStyle(n).order === '0')")
+        saved, period, search, *tools = [slot.bounding_box() for slot in slots.all()]
+        assert period['y'] >= saved['y'] + saved['height'] - 2
+        assert search['y'] >= period['y'] + period['height'] - 2
+        for box in (period, search):
+            assert box['width'] >= bar.bounding_box()['width'] - 2, box
+        assert tools[0]['y'] >= search['y'] + search['height'] - 2
+        for left, right in zip(tools, tools[1:]):
+            assert abs(left['y'] - right['y']) < 4 and left['x'] + left['width'] <= right['x'] + 1, tools
         # Arabic-only names get a short code in their own script.
         assert page.evaluate(f"async () => (await window.importBundle('dom.js')).autoCode({ARABIC!r})") not in ('', '—', '–')
         # A fresh tab has no retained calendar reply to show before the held read finishes.

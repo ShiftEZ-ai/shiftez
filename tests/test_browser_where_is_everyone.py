@@ -432,8 +432,12 @@ def test_a_phone_opens_people_as_where_is_everyone(browser, live_server, h):
         board = page.get_by_role("region", name="People timeline")
         expect(board).to_be_visible()
         expect(page.locator("#main .desktop-only")).to_have_count(0)
-        expect(page.locator("#main button.dt-tool").filter(has_text="Where is everyone")).to_have_count(0)  # pinned: no Saved view menu
-        expect(page.locator("#main .dt-toolbar")).to_be_visible()
+        bar = page.locator("#main .dt-toolbar")
+        expect(bar).to_be_visible()
+        saved = bar.locator("> button.dt-saved:first-child")
+        expect(saved).to_be_visible()
+        expect(saved.locator(".dt-tool-label")).to_have_text("Where is everyone")
+        assert bar.locator("> [data-toolbar-slot]").evaluate_all("ns => ns.every(n => getComputedStyle(n).order === '0')")
         who = row(board, people[0]).locator(".tl-who")
         expect(row(board, people[0]).locator(".tl-lane>.tl-bar").first).to_be_visible()
         # The view's 12 months, wider than the screen: it opens near today and swipes; the names stay put.

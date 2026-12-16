@@ -693,8 +693,12 @@ function todayTable(ctx:Context,today:string,phone=false){
 }
 
 /** A person on duty: the department's label as a shared person link, with the full name and duty in its tip. */
-const personChip=(id:string,known:string,p:Row,key:Legend,tip:string,navigate:(path:string)=>unknown)=>el('span',{class:'home-person'},(n=>{n.dataset.tip=`${known||'Someone'} · ${tip}`;return n;})(personRef(id,known,navigate,{class:'rp person',missing:'Someone'})),
-  p.team_lead?key.tag('lead'):null,p.overtime?key.tag('ot'):null);
+function personChip(id:string,known:string,p:Row,key:Legend,tip:string,navigate:(path:string)=>unknown){
+  const link=personRef(id,known,navigate,{class:'rp person',missing:'Someone'});
+  link.replaceChildren(...nameText(id,known,{missing:'Someone'}).childNodes);
+  link.dataset.tip=`${known||'Someone'} · ${tip}`;
+  return el('span',{class:'home-person'},link,p.team_lead?key.tag('lead'):null,p.overtime?key.tag('ot'):null);
+}
 
 // ---- My next duties (Coming up) and the staff hero ----
 const DUTY_LIST_LIMIT=8;

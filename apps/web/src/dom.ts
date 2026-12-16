@@ -2673,8 +2673,9 @@ export function fileInput(input: HTMLInputElement, label: string): HTMLElement {
   const name = el('span', {class: 'file-input-name muted'}, 'No file chosen');
   const choose = withIcon(button('Choose file', () => { if (!input.disabled) input.click(); }, 'secondary small', {
     class: 'button secondary small file-input-trigger',
-    'aria-label': `Choose file: ${label}`,
   }), 'upload');
+  // Keep the field label on the input alone. Button contents still distinguish pickers by name.
+  choose.append(el('span', {class: 'sr-only'}, `: ${label}`));
   const sync = () => {
     const files = input.files;
     const text = !files || !files.length ? 'No file chosen'

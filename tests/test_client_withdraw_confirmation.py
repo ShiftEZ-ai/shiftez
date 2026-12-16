@@ -9,6 +9,26 @@ BULK_CHANGE_TS = (ROOT / 'apps/web/src/bulk_change.ts').read_text(encoding='utf-
 
 DOM_EXTRAS = r"""
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); };
+// Deterministic timers: zero-delay callbacks run via setImmediate, while positive-delay UI timers
+// (loading.ts 300/400 ms busy hold, 500 ms preview debounce, toast auto-dismiss, armed disarm) stay parked
+// so slow CI runners never race with real wall-clock timeouts.
+let _nextTimerId = 1;
+const _zeroTimers = new Map();
+const _detSetTimeout = (cb, ms = 0, ...args) => {
+  const id = _nextTimerId++;
+  if (Number(ms) <= 0) {
+    const h = setImmediate(() => { _zeroTimers.delete(id); cb(...args); });
+    _zeroTimers.set(id, h);
+  }
+  return id;
+};
+const _detClearTimeout = id => {
+  const h = _zeroTimers.get(id);
+  if (h) { clearImmediate(h); _zeroTimers.delete(id); }
+};
+globalThis.setTimeout = _detSetTimeout;
+globalThis.clearTimeout = _detClearTimeout;
+if (typeof window !== 'undefined') { window.setTimeout = _detSetTimeout; window.clearTimeout = _detClearTimeout; }
 document.getElementById = id => document.querySelector('#' + id);
 ResizeObserver.prototype.unobserve = () => {};
 globalThis.Element = N;

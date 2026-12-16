@@ -87,10 +87,12 @@ def test_loading_shots(browser, live_server, h, width, theme):
                 held = []
                 page.route(pattern, lambda route: held.append(route))
                 open_person(page, target)
-            expect(page.locator('#main .loading:not(.sk-wait), .dock-panel .loading:not(.sk-wait), [role=region] .loading:not(.sk-wait)').first).to_be_visible()
+            # Fairness replaces the page skeleton after saved views load. Time the held sections themselves.
+            surface = page.locator('#main .fx-section' if name == 'fairness' else '#main, .dock-panel, [role=region]')
+            expect(surface.locator('.loading:not(.sk-wait)').first).to_be_visible()
             shot(page, f'{name}-loading-{width}-{theme}')
             page.clock.fast_forward(15_500)
-            expect(page.get_by_text(re.compile(r'^Still loading · 0:1\d$')).first).to_be_visible()
+            expect(surface.get_by_text(re.compile(r'^Still loading · 0:1\d$')).first).to_be_visible()
             shot(page, f'{name}-long-wait-{width}-{theme}')
             release(page, pattern, held)
         finally:

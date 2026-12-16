@@ -412,7 +412,10 @@ def test_empty_requests_keep_wish_controls_and_load_calendar_only_when_opened(br
             tool = controls.locator(':scope > .dt-tool:not(.dt-saved)').first
             expect(tool).to_be_visible()
             assert abs(calendar.bounding_box()['y'] - tool.bounding_box()['y']) < 4
-            assert calendar.bounding_box()['y'] < controls.locator('.dt-search-wrap').bounding_box()['y']
+            search = controls.locator('.dt-search-wrap')
+            expect(search).to_be_visible()
+            box = search.bounding_box()
+            assert box['y'] + box['height'] <= calendar.bounding_box()['y']
         expect(calendar).to_have_attribute('aria-expanded', 'false')
         expect(calendar).to_have_attribute('aria-controls', 'request-wish-calendar')
         assert not reads, reads  # The calendar is read only when opened.

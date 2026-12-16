@@ -325,7 +325,11 @@ const afterSecondSave = snap();
 dom.notify('Desktop alerts are off.', 'info');
 const afterPlain = snap();
 
-console.log(JSON.stringify({{ afterSave, afterToolbarUndo, afterToolbarRedo, afterSecondSave, afterPlain }}));
+// 5. Completing a record Undo cannot consume another record's independent action.
+dom.notifyUndone([{{ kind: 'catalogue.update', result: {{}} }}], 'Undone. The previous values are back.');
+const afterRecordUndo = snap();
+
+console.log(JSON.stringify({{ afterSave, afterToolbarUndo, afterToolbarRedo, afterSecondSave, afterPlain, afterRecordUndo }}));
 process.exit(0);
 """
     got = _node(script)
@@ -337,3 +341,5 @@ process.exit(0);
         {'text': 'Redone.', 'actions': ['Undo'], 'withAction': True},
     ]
     assert [t['actions'] for t in got['afterPlain']] == [[], ['Undo'], ['Undo']]
+    assert got['afterRecordUndo'][0] == {'text': 'Undone. The previous values are back.', 'actions': [], 'withAction': False}
+    assert [t for t in got['afterRecordUndo'] if t['withAction']] == got['afterSecondSave']

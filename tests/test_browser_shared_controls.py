@@ -360,5 +360,19 @@ def test_panel_keeps_its_default_width_and_the_page_its_360px(browser, live_serv
         assert panel.bounding_box()['x'] >= page_box['x'] + page_box['width'] - 1
         assert page.evaluate(GUARD, {'allow': list(ALLOW), 'focus': False}) == []
         shot(page, 'panel-default-1024', 1024, scheme)
+        # Exercise both usable widths even when headless Chromium hides native scrollbar gutters.
+        for gutter in (0, 15):
+            page.evaluate("""gutter => {
+                const sheet = new CSSStyleSheet();
+                sheet.replaceSync(`.shell { width: calc(100vw - ${gutter}px) }`);
+                document.adoptedStyleSheets.push(sheet);
+            }""", gutter)
+            box = panel.bounding_box()
+            assert page.locator('.workspace-shell').bounding_box()['width'] >= 360
+            assert abs(box['x'] + box['width'] - (1024 - gutter)) <= 1, (gutter, box)
+            assert page.evaluate('document.documentElement.scrollWidth') <= 1024
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+        assert page.locator('.shell').evaluate("e => e.style.getPropertyValue('--panel-w')") == ''
     finally:
         context.close()

@@ -2,7 +2,7 @@ import {unavailableNote,el,icon,button,notify,armed,note,select,field,area,multi
 import {coverLines,type Impacts} from './configuration_impact.js';
 import {working} from './loading.js';
 import {readOutcome,request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionReset} from './api.js';
-import {dockPanel} from './side_panel.js';
+import {dockPanel,setPanelWidth} from './side_panel.js';
 import {dateInput,dateTimeInput,dateValue,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import {dataTable,openFiltered,tableFilters,tableSearch,type Column,type FilterState} from './table_view.js';
 import {conditionBuilder} from './conditions.js';
@@ -303,7 +303,7 @@ function openFlow(run:BulkRun,s:State){
     const verb=()=>run.verb||confirmOf().verb||'change';
     // A committed change leaves nothing unsaved: the panel's guard starts afresh (no "Not saved" on Esc or ×).
     const committed=()=>d.body.parentElement?.dispatchEvent(new Event('rota-form-saved',{bubbles:true}));
-    const width=()=>{d.panel.style.setProperty('--panel-w',s.step===1?'620px':'820px');d.panel.classList.toggle('bulk-wide',!!s.wide);};
+    const width=()=>setPanelWidth(d.panel,s.wide?'100%':s.step===1?'620px':'820px');
     function draw(){
       width();
       const next=stepper(['Change','Preview','Results'].map((t,i)=>{const k=(i+1) as 1|2|3;

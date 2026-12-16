@@ -4643,8 +4643,6 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
 .panel-grip::after{content:"";position:absolute;left:1px;top:50%;width:6px;height:28px;margin-top:calc(-1 * var(--space-3-5));box-sizing:border-box;border:1px solid var(--control-line);border-radius:var(--r-full);background:var(--surface);transition:border-color .12s}
 .panel-grip:hover::after,.panel-grip:focus-visible::after,.side-panel.resizing>.panel-grip::after{border-color:var(--accent);background:var(--accent-soft)}
 .panel-grip:focus-visible{outline:none}.panel-grip:focus-visible::after{outline:2px solid var(--accent);outline-offset:1px}
-/* The page beside a docked panel always keeps 360px (its default width, a resize or a narrower window), even when a document scrollbar gutter narrows .shell. */
-@media(min-width:901px){.shell>.dock-panel{max-width:100%}}
 .side-head{display:flex;align-items:flex-start;gap:var(--space-2-5);padding:var(--space-3) var(--space-3) var(--space-3) var(--space-4);border-bottom:1px solid var(--line)}
 .side-head-text{flex:1;min-width:0;display:flex;flex-direction:column}
 /* SX-09: a head with only its title centres it on the × (a phone's 44 px target otherwise sits lower than the title) */
@@ -4698,11 +4696,12 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
    keyboard and screen readers meanwhile). */
 .shell:has(>.dock-panel){grid-template-columns:var(--rail-w) minmax(0,1fr) auto}
 .shell[data-nav=pinned]:has(>.dock-panel){grid-template-columns:var(--nav-w) minmax(0,1fr) auto}
+/* Cap the track against the shell after scrollbar gutters. A fixed panel width can force fit-content past its limit. */
 @media(min-width:901px){
-  .shell:has(>.dock-panel){grid-template-columns:var(--rail-w) minmax(360px,1fr) fit-content(calc(100% - var(--rail-w) - 360px))}
-  .shell[data-nav=pinned]:has(>.dock-panel){grid-template-columns:var(--nav-w) minmax(360px,1fr) fit-content(calc(100% - var(--nav-w) - 360px))}
+  .shell:has(>.dock-panel){grid-template-columns:var(--rail-w) minmax(360px,1fr) min(var(--panel-w,560px),calc(100% - var(--rail-w) - 360px))}
+  .shell[data-nav=pinned]:has(>.dock-panel){grid-template-columns:var(--nav-w) minmax(360px,1fr) min(var(--panel-w,560px),calc(100% - var(--nav-w) - 360px))}
 }
-.shell>.dock-panel{grid-column:3;grid-row:1;position:sticky;top:0;height:100vh;height:100dvh;width:var(--panel-w,560px);display:flex;flex-direction:column;min-width:0;background:var(--surface);border-left:1px solid var(--line);z-index:750}
+.shell>.dock-panel{grid-column:3;grid-row:1;position:sticky;top:0;height:100vh;height:100dvh;width:100%;max-width:100%;display:flex;flex-direction:column;min-width:0;background:var(--surface);border-left:1px solid var(--line);z-index:750}
 .dock-inner{display:flex;flex-direction:column;flex:1;min-height:0}
 .dock-panel .side-head{min-height:var(--top-h)}
 .dock-panel .side-head h2{white-space:normal}
@@ -4714,7 +4713,7 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
 .dock-body:has(.form-footer,.request-actions.request-foot,.bulk-foot,.merge-foot){scroll-padding-bottom:88px}
 .dock-panel .form-grid{grid-template-columns:minmax(0,1fr)}
 .dock-panel .form-footer{position:sticky;bottom:0;background:var(--surface);padding-top:var(--space-2-5);margin-top:var(--space-1);border-top:1px solid var(--line);z-index:2}
-@media(min-width:901px) and (max-width:1180px){.shell>.dock-panel{width:var(--panel-w,560px)}.shell>.dock-panel>.panel-grip{display:block}.shell>.dock-panel .panel-resize-btn{display:inline-grid}}
+@media(min-width:901px) and (max-width:1180px){.shell>.dock-panel>.panel-grip{display:block}.shell>.dock-panel .panel-resize-btn{display:inline-grid}}
 @media print{.dock-panel,.panel-resize-btn{display:none!important}}
 @media(max-width:900px){
   .shell>.dock-panel{position:fixed;inset:0;width:auto;height:auto;border-left:0;z-index:850}
@@ -5960,7 +5959,6 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .bulk-condition-pop{width:min(780px,calc(100vw - 16px));max-width:min(780px,calc(100vw - 16px))}
 .bulk-condition-count{margin:var(--space-2-5) 0 var(--space-1-5);font-weight:500}
 /* The panel: stepper, result tiles that filter, before → after in mono, the footer with one primary. */
-@media (min-width:901px){.shell>.dock-panel.bulk-panel.bulk-wide{width:calc(100vw - 280px)}}
 .bulk-panel .dock-body{display:flex;flex-direction:column;gap:var(--space-3)}
 .bulk-panel .bulk-steps{flex:none}
 .bulk-stage{display:flex;flex-direction:column;gap:var(--space-3);min-height:0}
@@ -6908,8 +6906,9 @@ button[aria-busy=true]:disabled{cursor:progress}
 /* Column width grip: the right 24 px of its own heading (COL_MIN 64 leaves the sort button >= 40 px); its 2 px line
    (::after, right:3px) stays at the column edge. Later than the 20 px coarse-pointer rule, so 24 px there too. */
 .dt-resize{width:var(--target-min)}
-/* Narrow wrapped rule-line headings keep their sort button clear of the 24 px resize grip. */
-[data-table=rule-line-db] .dt-table th:has(>.dt-resize):has(>.dt-sort){padding-right:var(--target-min)}
+/* Reserve the grip inside the allocated column. Block flex keeps even right-aligned numeric headings clear. */
+[data-table=rule-line-db] .dt-table th:has(>.dt-resize):has(>.dt-sort){min-width:var(--space-16)}
+[data-table=rule-line-db] .dt-table th:has(>.dt-resize)>.dt-sort{display:flex;width:calc(100% - var(--target-min))}
 /* The first day can have both controls. Keep the action in the heading flow outside the resize target. */
 .wk-day:has(>.dt-resize):has(>.wk-more){padding-right:var(--target-min)}
 .wk-day:has(>.dt-resize)>.wk-more{position:static;align-self:flex-end;flex:none}
@@ -6937,7 +6936,9 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :root .checkbox{align-items:center}
   /* The native label activates the small selection box across its whole slot. */
   :root .dt-check-hit{display:inline-grid;width:var(--target);height:var(--target);place-items:center;vertical-align:middle;cursor:pointer}
-  :root .dt-table:has(.dt-check-head){--dt-check-w:calc(var(--target) * 2)}  /* select-all's 44 px label beside its 44 px menu */
+  /* Keep the menu farther from an edge tap than the checkbox, inset 10px inside its label. */
+  :root .dt-check-head{gap:var(--space-3)}
+  :root .dt-table:has(.dt-check-head){--dt-check-w:calc(var(--target) * 2 + var(--space-3))}
   :root input.switch::before{inset:min(0px,calc(50% - var(--target)/2))}
   /* The Rules list: selection, open and on/off each take a 44 px column, side by side. */
   :root .rt-row{grid-template-columns:repeat(3,var(--target)) minmax(0,1fr);column-gap:0}

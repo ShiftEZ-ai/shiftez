@@ -135,6 +135,32 @@ def test_history_pages_newest_first_past_one_hundred_versions_with_tied_times(h,
     assert h.get('admin', f'/api/admin/branding/history?before={uuid.uuid4()}', status=422)['error']['code'] == 'INVALID_CURSOR'
 
 
+@pytest.mark.parametrize('h', ['sqlite', 'postgresql'], indirect=True)
+@pytest.mark.usefixtures('branding_editor')
+def test_history_cursor_orders_tied_times_on_both_databases(h, monkeypatch):
+    # A short history paged two at a time runs the cursor's row-value filter on each database, with one saved time.
+    freeze_clock(monkeypatch, datetime(2026, 10, 3, 9, tzinfo=timezone.utc))
+    for revision in range(1, 5):
+        h.command('admin', 'branding.update', names(app_name=f'Name {revision}'), revision=revision)
+    url = '/api/admin/branding/history?limit=2'
+
+    def revisions(page):
+        return [v['object_revision'] for v in page['versions']]
+
+    first = h.get('admin', url)
+    assert revisions(first) == [5, 4] and first['has_more'] and first['next_cursor'] == first['versions'][-1]['id']
+    h.command('admin', 'branding.update', names(app_name='Saved meanwhile'), revision=5)
+    second = h.get('admin', f"{url}&before={first['next_cursor']}")
+    assert revisions(second) == [3, 2] and second['has_more'] and second['next_cursor'] == second['versions'][-1]['id']
+    last = h.get('admin', f"{url}&before={second['next_cursor']}")
+    assert revisions(last) == [1] and not last['has_more'] and last['next_cursor'] is None
+    oldest = last['versions'][0]['id']
+    assert h.get('admin', f'{url}&before={oldest}') == {'versions': [], 'has_more': False, 'next_cursor': None}
+    assert revisions(h.get('admin', url)) == [6, 5]
+    assert h.get('admin', f'{url}&before={uuid.uuid4()}', status=422)['error']['code'] == 'INVALID_CURSOR'
+    h.get('admin', f'{url}&before=not-a-version', status=422)
+
+
 @pytest.mark.usefixtures('branding_editor')
 def test_two_simultaneous_updates_have_one_winner(h):
     client = h.client('admin')

@@ -4185,11 +4185,11 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
    so the calendar icon stays beside the wish summary (never orphaned alone on its own row); without summary points,
    the Wish calendar icon sits beside View settings. */
 @media(max-width:720px){
-  .dt-toolbar>.request-wishes{flex:0 1 auto}
+  .dt-toolbar>.request-wishes{flex:0 1 auto;font-size:var(--text-xs)}
   .dt-toolbar>.request-wishes:has(>.request-wish-summary:not([hidden])){flex:1 1 100%;flex-wrap:nowrap}
-  .dt-toolbar>.request-wishes>.request-wish-summary:not([hidden]){display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);flex:1 1 0;min-width:0}
+  .dt-toolbar>.request-wishes>.request-wish-summary:not([hidden]){display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-1-5);flex:1 1 0;min-width:0}
   .dt-toolbar>.request-wishes>.dt-tool{flex:none}
-  .dt-toolbar>.request-wishes meter{flex:1 1 48px;min-width:48px;max-width:140px}
+  .dt-toolbar>.request-wishes meter{flex:1 1 36px;min-width:36px;max-width:140px}
   .dt-toolbar>.request-wishes .request-wish-words{flex:0 1 auto;text-wrap:balance}  /* balanced only when a row of its own is too narrow */
 }
 /* Equal tiles in even columns (C19): a kind never sits alone on a short row of uneven pills. */

@@ -975,7 +975,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/me")
     def me(request: Request, response: Response):
-        from .services import bulk_staged, training
+        from .services import access, bulk_staged, training
         with transaction(engine) as db:
             actor = actor_for(request, db)
             response.headers[session_header] = actor.session_id
@@ -983,6 +983,7 @@ def create_app(settings: Settings | None = None, engine=None):
             department = db.get(m.Department, actor.department_id)
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
                     "department": record(department), "organisation": record(org),
+                    "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
                     "catalogue_version": department_version(db, actor.department_id),
                     "roles": sorted(actor.roles), "person_id": actor.person_id,
                     "permissions": sorted(name for name in s.PERMISSION_NAMES if actor.permits(*s.PERMISSIONS[name])),

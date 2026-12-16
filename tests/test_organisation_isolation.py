@@ -22,7 +22,7 @@ from apps.api.services.event_defaults import seed_department
 from apps.api.services.leave_types import seed as seed_leave_types
 from apps.api.services.scoring_defaults import seed as seed_scoring_defaults
 from apps.api.settings import new_department_session_limits
-from packages.contracts.schemas import TypeDefinition
+from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE, TypeDefinition
 from .clock_support import freeze_clock
 from .conftest import TEST_PASSWORD
 from .test_department_create import name_test_administrators, payload, token
@@ -130,6 +130,37 @@ def tenants(request):
         other = second_organisation(db, password_hash)
     h.seed["identities"].update(other["identities"])
     return h, owner, other, create_sibling_department(h)
+
+
+def test_organisation_settings_require_a_grant_in_the_active_organisation(tenants):
+    h, owner, other, _ = tenants
+    with transaction(owner, write=True) as db:
+        # A synthetic identity with access in both tenants exercises the scope of the installation role.
+        db.add(m.RoleBinding(identity_id=h.seed['identities']['admin'], department_id=other['department_id'],
+                             role=INSTALLATION_ADMIN_ROLE, starts_on=EFFECTIVE['starts_on']))
+    me = h.get('admin', '/api/me')
+    organisation, department = me['organisation'], me['department']
+    assert INSTALLATION_ADMIN_ROLE in me['roles']
+    assert me['can_edit_organisation_settings'] is False
+    payload = {'department_name': department['name'], 'department_revision': department['revision'],
+        'organisation_name': 'Renamed test organisation', 'timezone': organisation['timezone'],
+        'week_start': organisation['week_start'], 'reason': 'Exercise the scope of organisation settings'}
+    denied = h.command('admin', 'department.settings', payload, department['id'], organisation['revision'], status=403)
+    assert denied['error']['code'] == 'ORGANISATION_ADMIN_REQUIRED'
+    assert h.get('admin', '/api/me')['organisation'] == organisation
+
+
+def test_another_organisations_grant_cannot_replace_the_last_scoped_holder(tenants):
+    h, owner, other, _ = tenants
+    with transaction(owner, write=True) as db:
+        db.add(m.RoleBinding(identity_id=other['identities'][OTHER + 'admin'], department_id=other['department_id'],
+                             role=INSTALLATION_ADMIN_ROLE, starts_on=EFFECTIVE['starts_on']))
+    reason = {'reason': 'Exercise the last organisation settings holder guard'}
+    grant = h.command('operator', 'role.grant', {'identity_id': h.seed['identities']['admin'],
+        'role': INSTALLATION_ADMIN_ROLE, 'starts_on': EFFECTIVE['starts_on'].isoformat(), **reason})['record']
+    denied = h.command('operator', 'role.revoke', reason, grant['id'], grant['revision'], status=409)
+    assert denied['error']['code'] == 'LAST_INSTALLATION_ADMIN'
+    assert h.get('admin', '/api/me')['can_edit_organisation_settings'] is True
 
 
 def test_home_expiring_credentials_is_bounded_and_department_scoped(tenants, monkeypatch):

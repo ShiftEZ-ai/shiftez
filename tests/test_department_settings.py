@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
+from .conftest import grant_branding_editor
 
 
 @pytest.mark.postgres
@@ -124,7 +125,7 @@ def test_swap_kind_setting_blocks_new_offers_and_keeps_existing_consent(pg, kind
 
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_settings_are_audited_stale_safe_and_preserve_publications(request, database):
-    h = request.getfixturevalue(database)
+    h = grant_branding_editor(request.getfixturevalue(database))
     publication = h.publish(h.shift(h.workspace())['workspace'])
     w = h.shift(h.workspace('Next week', start='2026-10-11', end='2026-10-18'),
         start='2026-10-11T08:00:00+02:00', end='2026-10-11T12:00:00+02:00')['workspace']

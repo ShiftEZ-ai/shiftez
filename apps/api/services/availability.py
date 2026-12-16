@@ -938,7 +938,7 @@ def undo_decision(db, actor, command, *, batch=False):
                     "STALE_REVISION", "The approved leave record has changed", 409)
             require_undo_balance(db, actor, absence)
             findings = rotation_leave_conflicts(db, actor, absence={**record(absence), "retracted": False})
-            require_rotation_leave(findings)
+            require_rotation_leave(findings, record_kind=absence.kind)
             absence.retracted = False
             absence.revision += 1
             affected += 1

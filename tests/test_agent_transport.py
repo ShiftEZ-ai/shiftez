@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from jsonschema import Draft202012Validator
 from pydantic import TypeAdapter
 import pytest
 from sqlalchemy import select
@@ -88,6 +89,19 @@ def call(h, name, arguments=None, **options):
     return rpc(h, "tools/call", {"name": name, "arguments": arguments or {}}, **options)
 
 
+def advertised(h, **options):
+    """Output schemas exactly as tools/list advertises them to the grant holder."""
+    return {tool["name"]: tool["outputSchema"] for tool in rpc(h, "tools/list", **options).json()["result"]["tools"]}
+
+
+def conforms(schema, result):
+    """Revision 2026-07-28 server/tools#output-schema: successful structured content conforms to the schema."""
+    assert "isError" not in result
+    Draft202012Validator.check_schema(schema)
+    Draft202012Validator(schema).validate(result["structuredContent"])
+    return result["structuredContent"]
+
+
 def failure(result):
     """A tool execution error carries the screen's error body as text only, never as structured content."""
     assert result["isError"] is True and "structuredContent" not in result
@@ -159,12 +173,12 @@ def test_protocol_refusals_precede_dispatch(h):
     for headers in ({"Mcp-Method": "ping"}, {"Mcp-Name": "my_schedule"}, {"Mcp-Name": "=?base64?!?="}):
         response = call(h, "find_colleague", headers=headers)
         assert (response.status_code, response.json()["error"]["code"]) == (400, -32020)
-    for version in (None, "2025-06-18"):
-        response = rpc(h, "ping", version=version)
-        assert (response.status_code, response.json()["error"]["code"]) == (400, -32022)
-        assert response.json()["error"]["data"]["supported"] == [PROTOCOL_VERSION, LEGACY_PROTOCOL_VERSION]
-    response = rpc(h, "ping", {"_meta": {"io.modelcontextprotocol/protocolVersion": LEGACY_PROTOCOL_VERSION}}, version=None)
+    response = rpc(h, "ping", version="2025-06-18")
     assert (response.status_code, response.json()["error"]["code"]) == (400, -32022)
+    assert response.json()["error"]["data"]["supported"] == [PROTOCOL_VERSION, LEGACY_PROTOCOL_VERSION]
+    for params in (None, {"_meta": {"io.modelcontextprotocol/protocolVersion": LEGACY_PROTOCOL_VERSION}}):
+        response = rpc(h, "ping", params, version=None)
+        assert (response.status_code, response.json()["error"]["code"]) == (400, -32020)
     assert call(h, "not_a_tool").json()["error"]["code"] == -32602
     assert audit == []
     for name, arguments in (("get_colleague", {"person_id": "invalid"}),
@@ -197,16 +211,39 @@ def test_request_metadata_follows_the_protocol_revision(h):
 
 
 def test_unsupported_versions_list_the_supported_revisions(h):
-    """Decision for issue 2423: an unknown or unsupported version, or no version header outside the legacy
-    initialize handshake, gets 400 with UnsupportedProtocolVersion (-32022) naming the requested version and both
-    supported revisions."""
+    """Decision for issue 2423, from revision 2026-07-28 transports/streamable-http#protocol-version-header:
+    a published revision the server does not support gets 400 with UnsupportedProtocolVersion (-32022), the
+    requested version and both supported revisions. A missing version header is HeaderMismatch (-32020), except
+    on the legacy initialize handshake, whose version is in its parameters."""
     install_grant(h)
-    for version, expected in ((None, "2025-03-26"), ("2025-06-18", "2025-06-18"), ("2099-01-01", "2099-01-01")):
+    supported = [PROTOCOL_VERSION, LEGACY_PROTOCOL_VERSION]
+    for version in ("2025-06-18", "2025-03-26", "2024-11-05"):
         response = rpc(h, "tools/list", version=version)
         assert response.status_code == 400
-        assert response.json()["error"] == {
-            "code": -32022, "message": "Unsupported protocol version",
-            "data": {"requested": expected, "supported": [PROTOCOL_VERSION, LEGACY_PROTOCOL_VERSION]}}
+        assert response.json()["error"] == {"code": -32022, "message": "Unsupported protocol version",
+                                            "data": {"requested": version, "supported": supported}}
+        response = rpc(h, "initialize", {"protocolVersion": version}, version=None)
+        assert response.status_code == 400
+        assert response.json()["error"]["data"] == {"requested": version, "supported": supported}
+    for method in ("tools/list", "ping", "notifications/initialized"):
+        response = rpc(h, method, version=None, request_id=None if method.startswith("notifications/") else 1)
+        assert response.status_code == 400
+        assert response.json()["error"] == {"code": -32020, "message": "The MCP-Protocol-Version header is required"}
+    legacy = rpc(h, "initialize", {"protocolVersion": LEGACY_PROTOCOL_VERSION}, version=None)
+    assert legacy.status_code == 200 and legacy.json()["result"]["protocolVersion"] == LEGACY_PROTOCOL_VERSION
+
+
+def test_modern_requests_need_named_parameters(h):
+    _, audit = install_grant(h)
+    client = TestClient(h.app, base_url=h.settings.public_origin)
+    for params in ([], "ping", 1, None):
+        for version, status in ((PROTOCOL_VERSION, 400), (LEGACY_PROTOCOL_VERSION, 200)):
+            response = client.post(AGENT_PATH, headers={
+                "Authorization": TOKEN, "Origin": h.settings.public_origin,
+                "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": version, "Mcp-Method": "ping",
+            }, json={"jsonrpc": "2.0", "id": 1, "method": "ping", "params": params})
+            assert (response.status_code, response.json()["error"]["code"]) == (status, -32602), (params, version)
+    assert audit == []
 
 
 def test_disabled_department_returns_no_discovery_listing_or_tool_result(h, tmp_path):
@@ -326,6 +363,8 @@ def test_each_tool_gets_the_same_screen_json_for_the_grant_holder(h, monkeypatch
         "my_notifications": ({}, {}),
         "my_leave_balances": ({}, {}),
     }
+    schemas = advertised(h)
+    assert schemas.keys() == inputs.keys() == compiled.keys()
     outcomes = []
     for name, (arguments, query) in inputs.items():
         tool = compiled[name]
@@ -342,7 +381,7 @@ def test_each_tool_gets_the_same_screen_json_for_the_grant_holder(h, monkeypatch
             if tool.wraps_list:
                 payload = {"items": payload}
             outcomes.append((name, "OK"))
-            assert "isError" not in got
+            conforms(schemas[name], got)
         else:
             payload = expected.json()["error"]
             outcomes.append((name, payload["code"]))
@@ -380,7 +419,7 @@ def test_my_requests_returns_the_holders_requests_and_swaps(h, monkeypatch, role
         identity(h, viewer, [role, "staff"] if role == "programme_lead" else [role], person)
     install_grant(h, viewer)
     expected = h.get(viewer, "/api/requests/all?person_id=" + person)
-    got = call(h, "my_requests").json()["result"]["structuredContent"]
+    got = conforms(advertised(h)["my_requests"], call(h, "my_requests").json()["result"])
     assert got == expected
     ids = {entry["id"] for entry in got["items"]}
     assert ids == {outbound["id"], inbound["id"], own["id"]}
@@ -433,7 +472,7 @@ def test_tool_limits_are_enforced_and_audited(h, monkeypatch, field):
 @pytest.mark.parametrize("method", ["server/discover", "ping", "tools/list", "unknown_tool"])
 def test_discovery_listing_ping_and_unknown_tools_share_the_call_limit(h, monkeypatch, method):
     """Decision for issue 2423: every authenticated request locks its grant, so each counts toward the same
-    person and department limits. Only known tool calls are audited."""
+    identity and department limits. Only known tool call requests are audited."""
     freeze_clock(monkeypatch)
     monkeypatch.setattr(h.app.state, "settings", replace(h.settings, rate_agent_person_per_minute=2))
     _, audit = install_grant(h)
@@ -446,6 +485,32 @@ def test_discovery_listing_ping_and_unknown_tools_share_the_call_limit(h, monkey
                                         "details": {"retry_after": int(refused.headers["retry-after"])}}}
     assert failure(call(h, "find_colleague").json()["result"])["code"] == "RATE_LIMITED"
     assert [row[1:3] for row in audit] == [("find_colleague", "RATE_LIMITED")]
+
+
+def test_known_tool_notifications_count_once_and_never_run(h, monkeypatch):
+    """A tools/call without an id is a notification: it is accepted with 202, charged once against the shared
+    limits, never dispatched and never audited. A tool call request is charged once, in the audited call."""
+    freeze_clock(monkeypatch)
+    monkeypatch.setattr(h.app.state, "settings", replace(h.settings, rate_agent_person_per_minute=3))
+    _, audit = install_grant(h)
+    route = tool_routes(h.app.routes)["find_colleague"].route
+    handler, dispatched = route.app, []
+
+    async def observe(scope, receive, send):
+        dispatched.append(scope["path"])
+        await handler(scope, receive, send)
+
+    monkeypatch.setattr(route, "app", observe)
+    assert call(h, "find_colleague", request_id=None).status_code == 202
+    assert (dispatched, audit) == ([], [])
+    assert call(h, "find_colleague").json()["result"]["structuredContent"]["people"]
+    assert [row[1:3] for row in audit] == [("find_colleague", "OK")] and dispatched == ["/api/directory"]
+    assert call(h, "find_colleague", request_id=None).status_code == 202
+    refused = call(h, "find_colleague", request_id=None)
+    assert refused.status_code == 429 and refused.json()["error"]["code"] == "RATE_LIMITED"
+    assert failure(call(h, "find_colleague").json()["result"])["code"] == "RATE_LIMITED"
+    assert [row[1:3] for row in audit] == [("find_colleague", "OK"), ("find_colleague", "RATE_LIMITED")]
+    assert dispatched == ["/api/directory"]
 
 
 def test_invalid_tool_arguments_still_count_toward_the_call_limit(h, monkeypatch):

@@ -13,9 +13,10 @@ from packages.contracts import schemas as s
 from .clock_support import freeze_clock
 from .governance_support import identity
 from .test_agent_oauth import browser_start, enable, set_agent_access, tokens_for
-from .test_agent_transport import call, failure
+from .test_agent_transport import advertised, call, conforms, failure
 from .test_announcement_receipts import notice
 from .test_home_team_payload import supervision_type
+from .test_leave_balances import configure as configure_allowances
 from .test_requests_unified import leave
 
 
@@ -65,6 +66,7 @@ def test_live_role_grant_reads_exactly_what_the_screen_shows(h, tmp_path, monkey
     hide_colleague_number(h, colleague)
     leave(h, day=NEXT_DAY)
     leave(h, "coordinator", other, NEXT_DAY)
+    configure_allowances(h, 10)
     notice(h, {"roles": ["coordinator"]}, name="Synthetic team notice")
     access = tokens_for(h, screen)["access_token"]
     headers = {"Authorization": "Bearer " + access}
@@ -85,7 +87,9 @@ def test_live_role_grant_reads_exactly_what_the_screen_shows(h, tmp_path, monkey
         "my_leave_balances": ({}, {}),
     }
     routes = tool_routes(h.app.routes)
-    assert cases.keys() == routes.keys()
+    schemas = advertised(h, headers=headers)
+    assert cases.keys() == routes.keys() == schemas.keys()
+    validated = set()
     for name, (arguments, query) in cases.items():
         tool = routes[name]
         response = screen.get(tool.spec.path.format(person_id=colleague), params=query)
@@ -98,8 +102,8 @@ def test_live_role_grant_reads_exactly_what_the_screen_shows(h, tmp_path, monkey
             continue
         TypeAdapter(tool.route.response_model).validate_json(response.content, strict=True)
         expected = {"items": response.json()} if tool.wraps_list else response.json()
-        assert not result.get("isError")
-        assert result["structuredContent"] == expected
+        assert conforms(schemas[name], result) == expected
+        validated.add(name)
         assert json.loads(result["content"][0]["text"]) == expected
         if role == "staff" and name == "get_duty":
             session, = expected["shifts"]
@@ -110,6 +114,12 @@ def test_live_role_grant_reads_exactly_what_the_screen_shows(h, tmp_path, monkey
         if role == "coordinator" and name == "find_colleague":
             # Positive control: the role the contact type names receives the number staff cannot see.
             assert HIDDEN_NUMBER in reply.text
+    if role == "staff":
+        # Every advertised schema, including the wrapped leave balance list and the request union, is exercised.
+        assert validated == set(schemas)
+        assert call(h, "my_leave_balances", headers=headers).json()["result"]["structuredContent"]["items"]
+        kinds = {row["kind"] for row in call(h, "my_requests", headers=headers).json()["result"]["structuredContent"]["items"]}
+        assert "leave" in kinds
 
 
 def test_disabled_department_returns_no_employee_schedule_for_a_live_grant(h, tmp_path, monkeypatch):

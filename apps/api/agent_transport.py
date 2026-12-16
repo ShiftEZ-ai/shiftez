@@ -128,8 +128,12 @@ def _transport_error(request, request_id, method, params):
                         ("mcp-protocol-version", "mcp-method", "mcp-name"))):
             return False, _error(request_id, -32020, "MCP headers do not match the request", status=400)
         return True, None
-    legacy_version = params.get("protocolVersion") if method == "initialize" else None
-    version = header_version or legacy_version or "2025-03-26"
+    # Revision 2026-07-28 transports/streamable-http#protocol-version-header: the header is required. Clients
+    # before 2025-06-18 are not supported, so a missing header is HeaderMismatch. Only the legacy initialize
+    # handshake carries its version in the body instead.
+    if header_version is None and method != "initialize":
+        return False, _error(request_id, -32020, "The MCP-Protocol-Version header is required", status=400)
+    version = header_version if header_version is not None else params.get("protocolVersion")
     if version != LEGACY_PROTOCOL_VERSION:
         return False, _error(request_id, -32022, "Unsupported protocol version", status=400,
                              data={"requested": version, "supported": PROTOCOL_VERSIONS})
@@ -262,14 +266,16 @@ def register(app):
         if "id" in value and type(request_id) not in (str, int):
             return _error(None, -32600, "Invalid request ID", status=400)
         if not isinstance(params, dict):
-            return _error(request_id, -32602, "Expected named parameters")
+            # A modern request always carries named parameters with its _meta, so their absence is malformed.
+            modern_header = request.headers.get("mcp-protocol-version") == PROTOCOL_VERSION
+            return _error(request_id, -32602, "Expected named parameters", status=400 if modern_header else 200)
         modern, error = _transport_error(request, request_id, method, params)
         if error is not None:
             return error
         name = params.get("name")
-        if method != "tools/call" or not (isinstance(name, str) and name in tools()):
-            # Each request locks and updates its grant, so discovery, listing, ping, notifications and unknown tools
-            # share the tool budget. Known tool calls count once in _call, where the refusal is also audited.
+        if method != "tools/call" or "id" not in value or not (isinstance(name, str) and name in tools()):
+            # Each request locks and updates its grant, so discovery, listing, ping, every notification and unknown
+            # tools share the tool budget. Known tool call requests count once in _call, where the refusal is audited.
             try:
                 await run_in_threadpool(_limits, request.app, grant.actor)
             except Problem as problem:

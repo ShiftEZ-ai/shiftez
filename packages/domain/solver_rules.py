@@ -29,7 +29,8 @@ from .rule_serialization import stored_definition
 # 53: bind cover citations, saved lead floors and diagnostic lead qualification to prepared results.
 # 54: reserve fixed fill credits and keep tiered trainee places neutral to cover surplus.
 # 56: score advisory staffing combinations within a session.
-COMPILER_VERSION = 'cp-sat-56'
+# 57: keep ordinary sessions within requested staffing in every run, not only with fair share goals.
+COMPILER_VERSION = 'cp-sat-57'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

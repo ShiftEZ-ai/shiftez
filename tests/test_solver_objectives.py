@@ -431,12 +431,34 @@ def test_fair_share_allows_extra_staffing_only_for_the_mandatory_quota(h):
 def test_result_omits_the_staffing_sentence_without_fair_share(h):
     data = h.snapshot(h.shift(h.workspace(), people=[])['workspace'])
     data['policies'] = []
+    # Every run now limits staffing (issue 1605); one candidate cannot exceed the need, so no limit applies.
+    data['people'] = {pid: person for pid, person in data['people'].items() if pid == h.seed['people'][0]}
     data['generation_options'] = {'shortlist_width': 0}
 
     result = generate(data, 5, deterministic=True)
     assert result['solver_status'] == 'OPTIMAL', result
     assert result['status'] == 'candidate_feasible', result
     assert 'Requested work and minimum staffing precede weighted quality.' not in result['optimality_boundary']
+
+
+@pytest.mark.parametrize('mode', ['fill_gaps', 'rebalance'])
+def test_staffing_limit_applies_without_a_fair_share_goal(h, mode):
+    from .scheduler_departments import apply
+
+    placed, wished, _ = h.seed['people']
+    # Placing the wished person anywhere raises the preference score, so only the limit keeps the duty at one.
+    wish = h.policy({'kind': 'allocation_preference', 'priority': 10}, {'person_id': wished}, severity='advisory')
+    data = h.snapshot(h.shift(h.workspace(), people=[placed])['workspace'])
+    data['policies'] = [wish]
+    data['generation_options'] = {'mode': mode, 'shortlist_width': 0,
+        'scoring': {'weights': {'coverage': 0, 'rules': 0, 'fairness': 0, 'preferences': 100, 'stability': 0}}}
+
+    result = generate(data, 5, deterministic=True)
+    assert result['solver_status'] == 'OPTIMAL', result
+    assert result['status'] == 'candidate_feasible', result
+    # Rebalance may swap who works the duty, but neither mode adds a second person.
+    assert len(apply(data, result)['shifts'][0]['participants']) == 1, result
+    assert 'Requested work and minimum staffing precede weighted quality.' in result['optimality_boundary']
 
 
 @pytest.mark.parametrize('seconds, expected', [(7, 7), (0, None)])

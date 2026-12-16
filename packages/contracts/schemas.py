@@ -9335,6 +9335,8 @@ class PushTestInput(Schema):
 
 class PwaStatus(Schema):
     enabled: bool
+    # The server-wide push switch: desktop alerts in a tab stay silent while it is off, whatever the department chose.
+    system_enabled: bool
     policy_revision: int = Field(ge=1)
     email_configured: bool
     email_available: bool

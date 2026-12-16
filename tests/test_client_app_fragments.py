@@ -2140,3 +2140,32 @@ console.log(JSON.stringify({
         assert 'role-chip' not in classes, chip
         assert not any(c.startswith('duty-') for c in classes), chip
         assert chip['text'] and chip['ctip'] == chip['text'], chip
+
+
+def test_desktop_alert_silence_names_each_off_switch_and_never_guesses_the_server_switch(client_modules):
+    """Account › Notifications: desktop alerts in a tab follow the pulse's push switch (server and department both on).
+    Each off switch is named; an older server's reply without `system_enabled` leaves the server switch unknown."""
+    got = node(
+        "globalThis.document={cookie:'',hidden:false};"
+        "globalThis.matchMedia=()=>({matches:false,addEventListener(){}});"
+        f"const n=await import({json.dumps((client_modules / 'notifications.js').as_uri())});"
+        r"""
+const say=s=>n.desktopSilence(s);
+console.log(JSON.stringify({
+  bothOn:say({enabled:true,system_enabled:true}),
+  serverOff:say({enabled:true,system_enabled:false}),
+  departmentOff:say({enabled:false,system_enabled:true}),
+  bothOff:say({enabled:false,system_enabled:false}),
+  olderServerReady:say({enabled:true}),
+  olderServerDepartmentOff:say({enabled:false}),
+  noStatus:say(null),
+  serverOffText:n.SYSTEM_PUSH_OFF}));""")
+    department = ('Your department hasn’t turned alerts on, so desktop alerts in an open tab stay silent. '
+                  'Updates still reach the inbox.')
+    assert got['bothOn'] == '' and got['noStatus'] == ''
+    assert got['serverOff'] == got['serverOffText']
+    assert 'desktop alerts in an open tab included' in got['serverOff']
+    assert got['departmentOff'] == department
+    assert got['bothOff'].startswith('Push delivery is off for this server and your department hasn’t turned alerts on')
+    assert got['olderServerReady'] == '', 'a reply without the server switch never claims it is off'
+    assert got['olderServerDepartmentOff'] == department

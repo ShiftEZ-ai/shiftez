@@ -4702,6 +4702,7 @@ export type PwaRollbackInput = {
 
 export type PwaStatus = {
   "enabled": boolean;
+  "system_enabled": boolean;
   "policy_revision": number;
   "email_configured": boolean;
   "email_available": boolean;

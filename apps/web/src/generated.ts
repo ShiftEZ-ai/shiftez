@@ -3802,7 +3802,7 @@ export type PersonContactInput = {
 export type PersonFairness = {
   "person_id": string;
   "peers_visible": boolean;
-  "workspace": PersonRecordWorkspace | null;
+  "workspace"?: PersonRecordWorkspace | null;
   "goals": Array<PersonFairnessGoal>;
 };
 
@@ -4096,7 +4096,7 @@ export type PersonWorkload = {
   "timezone": string;
   "basis": string;
   "rule_basis": string;
-  "workspace": PersonRecordWorkspace | null;
+  "workspace"?: PersonRecordWorkspace | null;
   "periods": Array<PersonWorkloadPeriod>;
   "unsupported_metrics": Array<string>;
 };
@@ -4113,8 +4113,8 @@ export type PersonWorkloadLimit = {
   "actual": number;
   "maximum": number;
   "group_by": "all" | "weekday" | "supervisor";
-  "group": string | number | null;
-  "line_id": string | null;
+  "group"?: string | number | null;
+  "line_id"?: string | null;
 };
 
 export type PersonWorkloadPeriod = {
@@ -4137,7 +4137,7 @@ export type PersonWorkloadTotals = {
   "overtime_hours": number;
   "overtime_offered_hours": number;
   "lead_turns": number;
-  "nights": null;
+  "nights"?: null;
 };
 
 export type PersonWorkloadWeekend = {

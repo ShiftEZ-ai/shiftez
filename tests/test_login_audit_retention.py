@@ -10,6 +10,8 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker import main as worker
 
+from .test_agent_oauth import enable, tokens_for
+
 
 @pytest.fixture(autouse=True)
 def database_wall_clock(monkeypatch):
@@ -102,13 +104,39 @@ def test_authentication_retention_is_configured_bounded_and_preserves_other_evid
 
 @pytest.mark.parametrize('days,batch', [(0, 1), (1, 1), (29, 1), (3651, 1), (30, 0), (30, 501)])
 def test_worker_retention_rejects_unsafe_bounds_before_mutation(h, days, batch):
-    settings = replace(h.settings, password_login_audit_retention_days=days)
     with transaction(h.app.state.engine, write=True) as db:
         event_id = add_event(db, 4000)
-    with pytest.raises(ValueError, match='retention bounds'):
-        worker.prune_security_state(h.app.state.engine, batch=batch, settings=settings)
+    for setting in ('password_login_audit_retention_days', 'agent_call_retention_days'):
+        settings = replace(h.settings, **{setting: days})
+        with pytest.raises(ValueError, match='retention bounds'):
+            worker.prune_security_state(h.app.state.engine, batch=batch, settings=settings)
     with transaction(h.app.state.engine) as db:
         assert db.get(m.AuthLoginEvent, event_id)
+
+
+def test_agent_call_retention_preserves_recent_calls_and_grant_evidence(audit_store, tmp_path):
+    h = audit_store
+    enable(h, tmp_path)
+    tokens_for(h)
+    settings = replace(h.app.state.settings, agent_call_retention_days=45)
+    engine = h.app.state.engine
+    with transaction(engine, write=True) as db:
+        grant = db.scalars(select(m.AgentGrant)).one()
+        rows = [m.AgentCall(organisation_id=grant.organisation_id, grant_id=grant.id, client_id=grant.client_id,
+                            tool="my_schedule", outcome="OK", correlation_id="synthetic-retention",
+                            created_at=m.now() - timedelta(days=age)) for age in (60, 50, 20)]
+        db.add_all(rows)
+        db.flush()
+        oldest, old, recent = [row.id for row in rows]
+        grant_id = grant.id
+        evidence = set(db.scalars(select(m.AuditEvent.id).where(m.AuditEvent.target_id == grant_id)))
+    assert evidence
+    worker.prune_security_state(engine, batch=1, settings=settings)
+    with transaction(engine) as db:
+        assert db.get(m.AgentCall, oldest) is None
+        assert set(db.scalars(select(m.AgentCall.id))) == {old, recent}
+        assert db.get(m.AgentGrant, grant_id)
+        assert set(db.scalars(select(m.AuditEvent.id).where(m.AuditEvent.target_id == grant_id))) == evidence
 
 
 def test_sqlite_retention_guard_always_blocks_updates_and_current_deletion(h):

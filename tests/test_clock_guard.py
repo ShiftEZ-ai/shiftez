@@ -7,6 +7,7 @@ import ast
 from collections import Counter
 import re
 from pathlib import Path
+from unicodedata import normalize
 
 import pytest
 
@@ -25,8 +26,14 @@ MODEL_CLOCK_EXCEPTIONS = {
 def model_now_patches(source):
     found = []
     tree = ast.parse(source)
-    functions = [node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    # Parse every file for syntax errors. Python normalizes identifiers before matching them.
+    if 'setattr' not in normalize('NFKC', source):
+        return found
+    functions = []
+    patches = []
     for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            functions.append(node)
         if not isinstance(node, ast.Call) or not node.args:
             continue
         if not ((isinstance(node.func, ast.Attribute) and node.func.attr == 'setattr')
@@ -36,10 +43,12 @@ def model_now_patches(source):
         field = node.args[1] if len(node.args) > 1 else None
         if ((target.split('.')[-1] in ('m', 'models') and isinstance(field, ast.Constant) and field.value == 'now')
                 or (isinstance(node.args[0], ast.Constant) and node.args[0].value == 'apps.api.models.now')):
-            parents = [function for function in functions if function.lineno <= node.lineno <= function.end_lineno]
-            tests = [function for function in parents if function.name.startswith('test_')]
-            function = min(tests or parents, key=lambda function: function.lineno).name if parents else '<module>'
-            found.append((function, node.lineno))
+            patches.append(node)
+    for node in patches:
+        parents = [function for function in functions if function.lineno <= node.lineno <= function.end_lineno]
+        tests = [function for function in parents if function.name.startswith('test_')]
+        function = min(tests or parents, key=lambda function: function.lineno).name if parents else '<module>'
+        found.append((function, node.lineno))
     return found
 
 
@@ -101,7 +110,10 @@ def test_everything_reads_the_one_clock():
     for path in paths:
         if path in (SEAM, Path(__file__).resolve()):
             continue
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        source = path.read_text(encoding="utf-8")
+        if 'datetime.' not in source and 'date.today(' not in source:
+            continue
+        for number, line in enumerate(source.splitlines(), 1):
             if MACHINE_CLOCK.search(line) and "real clock" not in line:
                 found.append(f"{path.relative_to(ROOT)}:{number}: {line.strip()}")
     assert not found, "Read packages.domain.time.now() (apps.api.models.now) instead of the machine clock:\n" + "\n".join(found)
@@ -115,7 +127,11 @@ PAGE_CLOCK_INSTANTS = {'pause_at', 'set_system_time', 'set_fixed_time', 'install
 def millisecond_clock_instants(source):
     """Lines that pass a number built from the page's Date.now() to a Playwright clock call that takes an instant."""
     found = []
-    for node in ast.walk(ast.parse(source)):
+    tree = ast.parse(source)
+    identifiers = normalize('NFKC', source)
+    if not any(method in identifiers for method in PAGE_CLOCK_INSTANTS):
+        return found
+    for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in PAGE_CLOCK_INSTANTS
                 and ast.unparse(node.func.value).split('.')[-1] == 'clock'):
             continue

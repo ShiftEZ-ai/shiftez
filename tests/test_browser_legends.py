@@ -196,6 +196,8 @@ def test_published_rota_and_team_calendar_keys_name_the_team_lead(browser, live_
         show_names(page, 'code')
         chip = page.locator('.wk-grid button.pchip').filter(has=page.locator('.pchip-name')).filter(
             has_text=re.compile(r'.')).and_(page.get_by_role('button', name=re.compile(r'^Staff 01\(test\),')))
+        # Move off the dismissed settings popover before entering the chip.
+        page.mouse.move(0, 0)
         chip.hover()
         expect(page.get_by_role('tooltip')).to_contain_text('Staff 01(test)')
         page.mouse.move(-1, -1)

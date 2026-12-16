@@ -672,21 +672,20 @@ def _api_callers(page):
 
 def test_apply_patches_the_draft_without_reading_the_whole_app(browser, cp_server, h):
     """G-45: Apply is one command whose reply patches the draft; the session, lists and leave types are not read again,
-    and the rota is not read before the command (the page holds its revision). The live pulse's fallback check (a
-    timer, never Apply) is held meanwhile: one landing before the stream names the check's change would see the state
-    move with no change list and read everything again (issue 3230)."""
+    and the rota is not read before the command (the page holds its revision). Hold both sources of live updates so
+    an unrelated onPulse refresh cannot be mistaken for a read by Apply (issue 3230)."""
     w = h.shift(h.shift(h.workspace('Apply in place'), people=[])['workspace'], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=f"planner/{w['id']}")
     try:
-        open_scheduling(page)
-        panel = page.locator('#auto-panel')
-        _proposal(page, h, panel)
-        reads, callers = [], _api_callers(page)
-        page.on('request', lambda r: reads.append((r.method, r.url.split('/api/')[-1].split('?')[0])) if '/api/' in r.url else None)
         with holding(page) as held:
-            # A held check keeps its onPulse waiting, so stream pulses that land meanwhile wait for it too (merged, then
-            # applied on release): rare, since it needs the minute's check to fall in this window. The start-up read
-            # counting as that check is test_client_app_fragments.py's start-up pulse test.
+            # Reload under interception so the initial event stream is held too.
+            held.hold('**/api/events*')
+            page.reload()
+            open_scheduling(page)
+            panel = page.locator('#auto-panel')
+            _proposal(page, h, panel)
+            reads, callers = [], _api_callers(page)
+            page.on('request', lambda r: reads.append((r.method, r.url.split('/api/')[-1].split('?')[0])) if '/api/' in r.url else None)
             held.hold('**/api/pulse')
             _apply(page, h, panel, 'Apply 2 changes')
             expect(page.locator('.toast').filter(has_text='Suggestions applied')).to_be_visible()

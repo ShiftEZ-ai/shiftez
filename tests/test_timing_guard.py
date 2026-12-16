@@ -27,8 +27,12 @@ FIXED_WAIT = re.compile(r"wait_for_timeout\(|\bsleep\(")
 
 
 def test_no_new_fixed_waits_in_tests():
-    found = {p.name: len(FIXED_WAIT.findall(p.read_text(encoding="utf-8"))) for p in Path(__file__).parent.glob("test_*.py")
-             if p.name != Path(__file__).name}
+    found = {}
+    for path in Path(__file__).parent.glob("test_*.py"):
+        if path.name != Path(__file__).name:
+            source = path.read_text(encoding="utf-8")
+            if "sleep(" in source or "wait_for_timeout(" in source:
+                found[path.name] = len(FIXED_WAIT.findall(source))
     over = {name: count for name, count in found.items() if count > ALLOWED.get(name, 0)}
     assert not over, f"New fixed waits (wait_for_timeout/sleep) in {over}; wait for a state with expect(...) instead"
 

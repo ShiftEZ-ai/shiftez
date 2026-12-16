@@ -385,6 +385,9 @@ def test_list_phone_card_wraps_large_supervision_team_and_preserves_day_bar(brow
         no_page_scroll(page)
 
         open_view(page, w, 'Day')
+        # Day uses cards on phones and a timeline on larger screens.
+        expect(page.locator('#schedule-view .wk-grid .team-box.card .tm-sup .pchip-name')).to_have_text(sup_name)
+        page.set_viewport_size({'width': 1440, 'height': 900})
         bar = page.locator('.sd-bar').filter(has=page.locator('.team-box.row'))
         expect(bar).to_have_count(1)
         bar_style = bar.evaluate('''b=>{

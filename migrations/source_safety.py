@@ -7,7 +7,7 @@ from pathlib import Path
 
 from migrations.sql_safety import (
     CURRENT_SCHEMA, analyze_sql, check_definition, check_replacement, clear_execution_proofs,
-    forget_checks, schema_template, sqlite_nullable_update_guard,
+    forget_checks, permissive_policies, schema_template, sqlite_nullable_update_guard,
 )
 
 
@@ -448,10 +448,22 @@ class Analyzer(ast.NodeVisitor):
         pure_fill_branches = (not baseline_unproved and not first_unproved and not second_unproved
                               and first_rank == second_rank == CLASSES.index('fill_only'))
         postgres_check_only = first_checks_only and dialect_name == 'postgresql' and not node.orelse
-        if ((not (appends or guards) and not (pure_fill_branches or postgres_check_only))
+        # SQLite cannot add a foreign key in place or store a row policy; neither changes a table or column.
+        postgres_only = (dialect_name == 'postgresql' and not node.orelse and not first_rank and not first_unproved
+                         and all(self.postgres_only(statement) for statement in node.body))
+        if ((not (appends or guards) and not (pure_fill_branches or postgres_check_only or postgres_only))
                 or appends != first.get('append_targets') or guards != first_guards):
             self.issue(node, 'dialect branches lack matching new-table observer or guard proofs')
         clear_execution_proofs(self.schema)
+
+    def postgres_only(self, statement):
+        call = statement.value if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call) else None
+        if call is None:
+            return False
+        if self.name(call.func) == 'alembic.op.create_foreign_key':
+            return True
+        sql = self.check_sql(statement)
+        return isinstance(sql, str) and permissive_policies(sql)
 
     def refusal(self, node):
         return isinstance(node.exc, ast.Call) and isinstance(node.exc.func, ast.Name) \

@@ -148,13 +148,24 @@ OWNER_KEY = "op.create_foreign_key('fk_items_group', 'items', 'groups', ['group_
     (postgres_upgrade("op.execute('ALTER TABLE items ENABLE ROW LEVEL SECURITY')\n"), 'destructive'),
     (postgres_upgrade(OWNER_KEY + "op.add_column('items', sa.Column('note', sa.Text(), nullable=True))\n"), 'destructive'),
     (postgres_upgrade(OWNER_KEY) + "else:\n    op.execute('SELECT 1')\n", 'destructive'),
+    (postgres_upgrade(f'op.execute({OWNER_POLICY.replace(" current_setting", " evil.current_setting")!r})\n'),
+     'destructive'),
+    (postgres_upgrade(f'op.execute({OWNER_POLICY.replace(" current_setting", " pg_catalog.current_setting")!r})\n'),
+     'destructive'),
 ], ids=['policy-and-key', 'policy-with-check', 'restrictive', 'unset-setting-raises', 'mutating-call',
-        'enables-row-security', 'branch-changes-columns', 'sqlite-branch'])
+        'enables-row-security', 'branch-changes-columns', 'sqlite-branch', 'schema-named-setting-reader',
+        'catalog-named-setting-reader'])
 def test_postgres_only_ownership_keys_and_permissive_policies_are_additive(tmp_path, body, expected):
     # Permissive policies only widen what row security admits; enabling or narrowing it stays a reviewed step.
     path = check_revision(tmp_path, 'current', None, CHECK_TABLE + body, kind=expected)
     assert safety.analyze(path)['class'] == expected
     assert not safety.declaration_errors(path)
+
+
+def test_postgres_only_ownership_keys_prove_nothing_outside_upgrade(tmp_path):
+    downgrade = 'def downgrade():\n' + indent(postgres_upgrade(OWNER_KEY), '    ')
+    path = check_revision(tmp_path, 'current', None, CHECK_TABLE, kind='destructive', before_upgrade=downgrade)
+    assert safety.analyze(path)['class'] == 'destructive'
 
 
 def test_a_sealed_review_stands_when_a_newer_proof_finds_its_revision_safer(tmp_path):

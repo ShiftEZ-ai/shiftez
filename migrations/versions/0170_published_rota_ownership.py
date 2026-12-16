@@ -32,7 +32,9 @@ def upgrade():
             USING (EXISTS (SELECT 1 FROM departments d WHERE d.id = workspaces.department_id
                            AND d.organisation_id = current_setting('rota.organisation_id', true)))
             WITH CHECK (EXISTS (SELECT 1 FROM departments d WHERE d.id = workspaces.department_id
-                                AND d.organisation_id = current_setting('rota.organisation_id', true)))
+                                AND d.organisation_id = current_setting('rota.organisation_id', true))
+                        AND (workspaces.replaces_publication_id IS NULL
+                             OR EXISTS (SELECT 1 FROM publications p WHERE p.id = workspaces.replaces_publication_id)))
         """)
         op.execute("""
             CREATE POLICY organisation_owner ON publications AS PERMISSIVE FOR ALL

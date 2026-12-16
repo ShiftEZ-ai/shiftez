@@ -191,6 +191,15 @@ def child_rows_cannot_point_at_another_organisations_parent(h, owner, first, sec
                {"id": str(uuid.uuid4()), "workspace": second["draft"], "shift": first["draft_shift"]})
         denied(db, "INSERT INTO publication_people (publication_id, person_id) VALUES (:publication, :person)",
                {"publication": first["publication"], "person": second["people"][1]})
+        # A supervisor of the other organisation on this organisation's duty.
+        denied(db, "INSERT INTO assignments (id, revision, created_at, shift_id, person_id, supervisor_person_id, start, "
+                   "\"end\", participation, overtime, fixed, team_lead, segments) VALUES (:id, 1, :start, :shift, :person, "
+                   ":supervisor, :start, :end, 'staff', false, false, false, '[]')",
+               {"id": str(uuid.uuid4()), "shift": first["draft_shift"], "person": first["people"][1],
+                "supervisor": second["people"][1], "start": START, "end": END})
+        # A draft replacing the other organisation's publication.
+        denied(db, "UPDATE workspaces SET replaces_publication_id = :publication WHERE id = :id",
+               {"publication": second["publication"], "id": first["draft"]})
     # Whatever the context, and even for the owner, a publication cannot name another department's workspace.
     with pytest.raises(DBAPIError) as error, owner.begin() as db:
         # The right context, so a migration owner without row-security bypass reaches the key check too.
@@ -236,13 +245,27 @@ def pooled_connections_never_carry_an_organisation_into_the_next_transaction(h, 
             assert state(db) == (pid, "", 0)
             bind_organisation(db, second["id"])
             assert state(db) == (pid, second["id"], 0)
-        # A context left on the session by anything else fails closed instead of being trusted or overwritten.
+        # A savepoint neither clears an outer context when it rolls back nor holds a first one it could lose.
+        with transaction(engine) as db:
+            bind_organisation(db, first["id"])
+            savepoint = db.begin_nested()
+            bind_organisation(db, first["id"])
+            savepoint.rollback()
+            assert state(db) == (pid, first["id"], 1)
+        with transaction(engine) as db, db.begin_nested():
+            with pytest.raises(OrganisationContextError):
+                bind_organisation(db, first["id"])
+            assert "rota_organisation_id" not in db.info and state(db) == (pid, "", 0)
+        # A context left on the session by anything else fails closed instead of being trusted or overwritten,
+        # and the refused unit of work stays unbound.
         with closing(engine.raw_connection()) as raw:
             with raw.cursor() as cursor:
                 cursor.execute("SELECT set_config('rota.organisation_id', %s, false)", (second["id"],))
             raw.commit()
-        with pytest.raises(OrganisationContextError), transaction(engine) as db:
-            bind_organisation(db, first["id"])
+        with transaction(engine) as db:
+            with pytest.raises(OrganisationContextError):
+                bind_organisation(db, first["id"])
+            assert "rota_organisation_id" not in db.info
     finally:
         engine.dispose()
 

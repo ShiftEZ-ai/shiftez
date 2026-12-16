@@ -449,7 +449,8 @@ class Analyzer(ast.NodeVisitor):
                               and first_rank == second_rank == CLASSES.index('fill_only'))
         postgres_check_only = first_checks_only and dialect_name == 'postgresql' and not node.orelse
         # SQLite cannot add a foreign key in place or store a row policy; neither changes a table or column.
-        postgres_only = (dialect_name == 'postgresql' and not node.orelse and not first_rank and not first_unproved
+        postgres_only = (self.function == 'upgrade' and dialect_name == 'postgresql' and not node.orelse
+                         and not first_rank and not first_unproved
                          and all(self.postgres_only(statement) for statement in node.body))
         if ((not (appends or guards) and not (pure_fill_branches or postgres_check_only or postgres_only))
                 or appends != first.get('append_targets') or guards != first_guards):

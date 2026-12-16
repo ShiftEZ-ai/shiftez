@@ -930,10 +930,12 @@ def _clause(tokens):
 
 
 def _policy_expression(tokens):
-    # A missing_ok current_setting call only reads the transaction's settings; any other call stays unproved.
+    # An unqualified missing_ok current_setting call only reads the transaction's settings; a schema-qualified
+    # call may name any function, so it and every other call stay unproved.
     expression, i = [], 0
     while i < len(tokens):
-        if tokens[i] == 'CURRENT_SETTING' and tokens[i + 1:i + 2] == ['('] and tokens[i + 3:i + 6] == [',', 'TRUE', ')'] \
+        if tokens[i] == 'CURRENT_SETTING' and (i == 0 or tokens[i - 1] != '.') \
+                and tokens[i + 1:i + 2] == ['('] and tokens[i + 3:i + 6] == [',', 'TRUE', ')'] \
                 and tokens[i + 2:i + 3] and tokens[i + 2].startswith("'"):
             expression.append(tokens[i + 2])
             i += 6

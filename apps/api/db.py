@@ -1186,10 +1186,15 @@ def bind_organisation(db, organisation_id):
         valid = False
     if not valid:
         raise OrganisationContextError("The organisation context must be one stored organisation id")
-    if db.info.get("rota_organisation_id") not in (None, organisation_id):
+    bound = db.info.get("rota_organisation_id")
+    if bound not in (None, organisation_id):
         raise OrganisationContextError("This unit of work is already bound to another organisation")
-    db.info["rota_organisation_id"] = organisation_id
+    if bound is None and db.in_nested_transaction():
+        # A savepoint rollback would clear the setting while the session still named the organisation.
+        raise OrganisationContextError("Bind the organisation before any savepoint")
+    # Set before recording, so a refused connection leaves the session unbound and a new transaction sets it once.
     _set_organisation(db.connection(), organisation_id)
+    db.info["rota_organisation_id"] = organisation_id
 
 
 @event.listens_for(Session, "after_begin")

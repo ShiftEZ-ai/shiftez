@@ -105,6 +105,7 @@ import {aiProviderPage} from './ai_provider.js';
 import {startWorker,updateWorker,installWay,install,setBadge,tabAlertsOn,signedOut,reconcile,forgetPushStatus,alertNotification} from './pwa.js';
 import {notificationsPanel,notificationPolicyPage,unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,takeInboxArrivals,failInboxRise} from './notifications.js';
 import {COVER_ALERT_EVENT_ID,COVER_ALERT_LEAD_TIMES,PWA_NOTIFICATION_EVENTS} from './generated.js';
+import type {RuleGroupProblem} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {autoSameSessions} from './scoreCheckApi.js';
 import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
@@ -8286,12 +8287,11 @@ function ruleChangeForm(c:Context,policy:Row,at?:number,prefill?:number){
  *  old rules back. Protected academic time is linked to the academic calendar at the same time. */
 async function groupRulesDialog(focus:string[]=[]){
   const preview=await get<{groups:Row[];changes:Row[];rules:number;active:number;after:number}>('/api/policies/groups');
-  const groups=preview.groups.filter(g=>g.payload),problems=preview.groups.filter(g=>!g.payload);
+  const groups=preview.groups.filter(g=>g.payload),problems=preview.groups.filter((g):g is Row&RuleGroupProblem=>typeof g.problem==='string');
   // Ended rules are never proposed: an approver retires them (with the ended reason). The rest are proposed changes.
   // Ended rules and exact copies of another rule are never proposed: an approver retires them. The rest are proposed changes.
   const ended:Row[]=(preview.changes||[]).filter(c=>c.retire),changes:Row[]=(preview.changes||[]).filter(c=>!c.retire);
-  const why=(g:Row)=>String(g.problem).replace(/^.*Value error, /s,'');
-  if(!groups.length&&!changes.length&&!ended.length){notify(problems.length?`Similar rules found, but they cannot become one rule yet: ${problems[0].name} (${why(problems[0])}).`:'No similar rules to group. Each rule already says something different.','info');return;}
+  if(!groups.length&&!changes.length&&!ended.length){notify(problems.length?`Similar rules found, but they cannot become one rule yet: ${problems[0].name} (${problems[0].problem}).`:'No similar rules to group. Each rule already says something different.','info');return;}
   const shapeWords:Record<string,string>={series:'back-to-back periods become one',places:'clinics become lines',protect:'protected time',
     range:'an at-least and an at-most become one range',supervision:'one table of supervisors',companions:'a line per person on duty',order:'joins the allocation order'};
   const changeTitles:Record<string,string>={goal:'Balance goal',overtime:'Switch overtime back on',companions:'Cover while someone is on duty',order:'Join the allocation order',ceiling:'Join the weekly ceiling'};
@@ -8375,7 +8375,7 @@ async function groupRulesDialog(focus:string[]=[]){
         el('div',{class:'group-list'},...changePicks.map(p=>p.row)))]:[]),
       ...retireSections(()=>reason.input.value.trim().length>=3?reason.input.value.trim():'Retired from Group similar rules'),
       ...(problems.length?[el('section',{class:'span-2 group-problems','aria-label':'Similar rules kept apart'},el('h3',{},`Kept apart · ${problems.length}`),
-        el('ul',{},...problems.map(g=>el('li',{},el('strong',{},g.name),`: ${plural(g.rule_ids.length,'rule')} · ${why(g)}`))))]:[]),reason.wrap);
+        el('ul',{},...problems.map(g=>el('li',{},el('strong',{},g.name),`: ${plural(g.rule_ids.length,'rule')} · ${g.problem}`))))]:[]),reason.wrap);
     count();
     return async()=>{
       const chosen=picks.filter(p=>p.c.input.checked),ticked=changePicks.filter(p=>p.c.input.checked);

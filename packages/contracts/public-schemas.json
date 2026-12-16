@@ -32811,6 +32811,45 @@
         "title": "Reason",
         "type": "string"
       },
+      "reason_code": {
+        "anyOf": [
+          {
+            "enum": [
+              "invalid_rule_settings",
+              "no_catalogue_slot",
+              "mixed_conditions",
+              "too_many_conditions",
+              "rota_only",
+              "replaces_rule",
+              "replaced_rule",
+              "person_exceptions",
+              "rota_adjustment",
+              "target_override",
+              "pending_replacement",
+              "overtime_limit_needed",
+              "safety_review",
+              "pending_catalogue_proposal",
+              "different_checks",
+              "fair_share_measure_missing",
+              "pending_proposals",
+              "selector_review",
+              "override_review",
+              "already_converted",
+              "source_default_needed",
+              "overtime_people_needed",
+              "inherited_default",
+              "invalid_converted_catalogue",
+              "invalid_converted_fact"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Reason Code"
+      },
       "proposal_ids": {
         "items": {
           "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -35988,6 +36027,54 @@
       "retry_after_seconds"
     ],
     "title": "CatalogueUpdating",
+    "type": "object"
+  },
+  "RuleGroupProblem": {
+    "additionalProperties": false,
+    "properties": {
+      "shape": {
+        "title": "Shape",
+        "type": "string"
+      },
+      "rule_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "title": "Rule Ids",
+        "type": "array"
+      },
+      "kind": {
+        "title": "Kind",
+        "type": "string"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "problem": {
+        "title": "Problem",
+        "type": "string"
+      },
+      "problem_code": {
+        "enum": [
+          "invalid_group_settings",
+          "too_many_group_members",
+          "different_group_checks"
+        ],
+        "title": "Problem Code",
+        "type": "string"
+      }
+    },
+    "required": [
+      "shape",
+      "rule_ids",
+      "kind",
+      "name",
+      "problem",
+      "problem_code"
+    ],
+    "title": "RuleGroupProblem",
     "type": "object"
   },
   "JobErrorDetail": {

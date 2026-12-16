@@ -26,7 +26,12 @@ from packages.domain.time import aware
 from packages.domain.validation import TYPE_LABEL_FIELDS, ancestor_ids
 
 
-BASELINE_SCHEMA_VERSION = 1
+# Rollback-safe stored format (Delivery ruling on issue 204): read schema 1 and 2, write schema 1.
+# A later release switches writing to 2 once its rollback target reads 2.
+BASELINE_WRITE_SCHEMA_VERSION = 1
+# Schema 2 captures every configured family for every source group; department values are only defaults.
+FULL_CAPTURE_SCHEMA_VERSION = 2
+BASELINE_READ_SCHEMA_VERSIONS = frozenset({1, FULL_CAPTURE_SCHEMA_VERSION})
 _OMITTED_DEFAULT_HASH_VERSION = 4
 _OMITTED_HASH_VERSION_BY_SOURCE = {"calendars": 2, "rules": 4, "duties": 3}
 SOURCE_NAMES = ("people", "duties", "calendars", "rules", "score", "auto", "receipts", "display")
@@ -51,6 +56,11 @@ SOURCE_KEYS = {source: {key for key, spec in SNAPSHOT_INPUT_BASELINE.items() if 
                for source in SOURCE_NAMES}
 CAPTURED_GENERATION_STATES = frozenset({"draft", "submitted", "approved"})
 ALWAYS_KEYS = {"organisation", "departments", "department_ids"}
+# Payload keys holding every family a draft captures as configuration.
+CONFIGURED_KEYS = frozenset(spec.payload_key or key for key, spec in SNAPSHOT_INPUT_BASELINE.items()
+                            if spec.classification != "live" and (spec.groups or spec.fields))
+# Leave, requests and other window facts have no source group, so a full capture never stores a copy of them.
+_GROUPED_PAYLOAD_KEYS = frozenset(key for key, spec in SNAPSHOT_INPUT_BASELINE.items() if spec.groups) | ALWAYS_KEYS
 LIVE_SAFETY_KINDS = frozenset(s.NEVER_OVERRIDDEN)
 ZERO_LIMIT_KINDS = frozenset({"max_duties", "max_hours", "max_consecutive_days", "max_consecutive_weekends", "block_quota"})
 LIVE_DRIFT_KEYS = frozenset(key for key, spec in SNAPSHOT_INPUT_BASELINE.items() if spec.classification == "live")
@@ -1460,11 +1470,26 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     return result
 
 
-def capture(db, workspace, actor_id, scope=None, *, payload=None, workspace_revision=None, reason=None):
-    mode, requested, included, omitted, closure = _scope(scope)
+def _require_full_capture(payload):
+    """Fail closed unless a full capture holds every configured family and no live window facts."""
+    missing, unknown = sorted(CONFIGURED_KEYS - payload.keys()), sorted(payload.keys() - _GROUPED_PAYLOAD_KEYS)
+    require(not missing and not unknown, "BASELINE_CAPTURE_FAILED",
+            "The draft baseline could not capture its configuration; scheduling is unavailable", 409,
+            {"missing": missing, "unknown": unknown})
+
+
+def capture(db, workspace, actor_id, scope=None, *, payload=None, workspace_revision=None, reason=None,
+            schema_version=BASELINE_WRITE_SCHEMA_VERSION):
+    require(schema_version in BASELINE_READ_SCHEMA_VERSIONS, "BASELINE_CAPTURE_FAILED",
+            "The draft baseline format is not supported", 409)
+    full = schema_version == FULL_CAPTURE_SCHEMA_VERSION
+    # A full capture takes every source group: department values are only defaults, never followed live.
+    mode, requested, included, omitted, closure = _scope(None if full else scope)
     current = payload if payload is not None else snapshot_inputs(
         db, db.get(m.Organisation, db.get(m.Department, workspace.department_id).organisation_id))
     payload = _canonical(current, included)
+    if full:
+        _require_full_capture(payload)
     provenance = _provenance(db, workspace, actor_id, payload, reason)
     if omitted:
         provenance["omitted_default_hashes"] = {
@@ -1479,7 +1504,7 @@ def capture(db, workspace, actor_id, scope=None, *, payload=None, workspace_revi
         department_id=workspace.department_id,
         workspace_id=workspace.id,
         workspace_revision=workspace.revision if workspace_revision is None else workspace_revision,
-        schema_version=BASELINE_SCHEMA_VERSION,
+        schema_version=schema_version,
         scope_mode=mode,
         requested_sources=requested,
         included_sources=included,
@@ -1502,10 +1527,11 @@ def capture(db, workspace, actor_id, scope=None, *, payload=None, workspace_revi
 
 
 def capture_draft_baseline(db, workspace, actor_id, scope=None, *, payload=None,
-                           workspace_revision=None, reason="Captured draft baseline"):
+                           workspace_revision=None, reason="Captured draft baseline",
+                           schema_version=BASELINE_WRITE_SCHEMA_VERSION):
     """Capture one immutable draft baseline and fail closed unless it is readable immediately."""
     row = capture(db, workspace, actor_id, scope, payload=payload,
-                  workspace_revision=workspace_revision, reason=reason)
+                  workspace_revision=workspace_revision, reason=reason, schema_version=schema_version)
     saved = latest(db, workspace.id)
     require(saved is not None and saved.id == row.id, "BASELINE_CAPTURE_FAILED",
             "The draft baseline could not be saved; scheduling is unavailable", 409)
@@ -1634,12 +1660,16 @@ def verify(row):
     if row is None:
         return None
     payload = json_value(row.canonical_payload)
-    require(row.schema_version == BASELINE_SCHEMA_VERSION and isinstance(payload, dict), "BASELINE_INVALID",
+    require(row.schema_version in BASELINE_READ_SCHEMA_VERSIONS and isinstance(payload, dict), "BASELINE_INVALID",
             "The saved draft baseline is incomplete; recreate the draft", 409)
     require(snapshot_hash(payload) == row.payload_hash, "BASELINE_INVALID",
             "The saved draft baseline failed its integrity check; recreate the draft", 409)
     require(set(row.included_sources) <= set(SOURCE_NAMES), "BASELINE_INVALID",
             "The saved draft baseline contains an unknown source", 409)
+    # A family added to the registry after capture follows the department, as in schema 1.
+    require(row.schema_version != FULL_CAPTURE_SCHEMA_VERSION
+            or list(row.included_sources) == list(SOURCE_NAMES) and not row.omitted_sources,
+            "BASELINE_INVALID", "The saved draft baseline is incomplete; recreate the draft", 409)
     return payload
 
 

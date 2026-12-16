@@ -5346,6 +5346,9 @@ class ProposalReconciliation(Schema):
 JobCurrency = Literal['current', 'revalidation_required', 'unknown', 'preparing', 'superseded']
 RUN_SUPERSEDED = 'RUN_SUPERSEDED'
 LIVE_RECHECK_BASIS = "today's availability and safety rules"
+CURRENT_ASSESSMENT_LABEL = "Current safety assessment"
+ISSUED_ASSESSMENT_LABEL = "Issued assessment"
+ISSUED_ASSESSMENT_BASIS = "As issued at publication, from the publication record. Not re-run."
 
 
 class JobPlanningContext(Schema):

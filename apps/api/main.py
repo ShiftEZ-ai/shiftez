@@ -3297,10 +3297,23 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .services.fairness import personal_goals
                 result['goals'] = personal_goals(result.get('goals', []), actor.person_id)
                 result["valid"] = result["error_count"] == 0
+            # The issued assessment is the publication's own stored evidence, never re-run or rewritten.
+            from packages.domain.rota_summary import normalized_check
+            issued_check = normalized_check(pub.validation) or {}
+            issued = {"label": s.ISSUED_ASSESSMENT_LABEL, "basis": s.ISSUED_ASSESSMENT_BASIS,
+                      "valid": issued_check.get("valid")}
+            input_changes = []
+            if not own_only:
+                from .serialization import CHECK_SUMMARY
+                issued.update({key: issued_check[key] for key in CHECK_SUMMARY if key in issued_check},
+                              findings=issued_check.get("findings", []))
+                from .services.published_inputs import publication_input_changes
+                input_changes = publication_input_changes(db, pub, actor.organisation_id)
             return {"evaluation": result, "publication_id": pub.id,
                     "input_revision": org.input_revision, "availability_revision": org.availability_revision,
-                    "as_of": m.now().isoformat(),
-                    "basis": f"As published, re-checked against {s.LIVE_RECHECK_BASIS}. Not attendance."}
+                    "as_of": m.now().isoformat(), "label": s.CURRENT_ASSESSMENT_LABEL,
+                    "basis": f"As published, re-checked against {s.LIVE_RECHECK_BASIS}. Not attendance.",
+                    "issued": issued, "input_changes": input_changes}
 
     @app.get("/api/reports/{publication_id}")
     def report(publication_id: str, request: Request, format: str = "json", person_id: str | None = None, grouping: str | None = None,

@@ -225,9 +225,26 @@ def test_open_first_row_fails_when_an_interactive_record_does_not_open(browser, 
         context.close()
 
 
+CHECKING = (
+    '.health-pill.checking, '
+    '.app-footer [data-check-line], '
+    '.app-footer .long-work, '
+    '.app-footer .fix-checking, '
+    '.wk-status .spinner, '
+    '.wk-pending, '
+    '#schedule-view[data-reading]'
+)
+
+
+def wait_for_checks(page):
+    """Wait until any active rota read or background check finishes and findings are drawn."""
+    expect(page.locator(CHECKING)).to_have_count(0, timeout=20000)
+
+
 def crawl(page, guard, address):
     """A page, each of its tabs (or Configuration sections), and the first item of each list."""
     navigate(page, address)
+    wait_for_checks(page)
     guard.check(address)
     open_first_row(page, guard, address)
     tabs = page.locator('#main [role=tablist]').first.get_by_role('tab')
@@ -238,6 +255,7 @@ def crawl(page, guard, address):
                 break
             state = f'{address} › {items.nth(k).inner_text().splitlines()[0]}'
             items.nth(k).click()
+            wait_for_checks(page)
             guard.check(state)
             open_first_row(page, guard, state)
 
@@ -273,12 +291,14 @@ def sweep(browser, live_server, h, role):
             crawl(page, guard, address)
         if role in ('admin', 'coordinator', 'approver', 'auditor'):
             navigate(page, f'planner/{w["id"]}')
+            wait_for_checks(page)
             guard.check('schedule draft')
         if role == 'coordinator':
             # L7: a docked panel narrows the page column; the Week's day heads and toolbar fit what is left.
             from .test_browser_sticky import open_fix_list
             page.set_viewport_size({'width': 1440, 'height': 900})  # the last check ended at 320: dock it on a desktop
             navigate(page, f'schedule/week?draft={w["id"]}')
+            wait_for_checks(page)
             open_fix_list(page)
             # Add session lives outside the collection toolbar in the Schedule header bar (never stranded in the toolbar).
             expect(page.locator('.planner-toolbar .add-session')).to_have_count(0)

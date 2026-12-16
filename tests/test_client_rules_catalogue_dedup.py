@@ -24,10 +24,11 @@ const settle=async(n=4)=>{for(let i=0;i<n;i++)await tick();};
 
 
 def _run_node(client_modules, body: str):
-    modules = {name: (client_modules / f'{name}.js').as_uri() for name in ('api', 'dom', 'rule_catalogue', 'generated')}
+    modules = {name: (client_modules / f'{name}.js').as_uri() for name in ('api', 'bulk', 'dom', 'rule_catalogue', 'generated')}
     script = (
         PREAMBLE
         + f"const api=await import({json.dumps(modules['api'])});\n"
+        + f"const bulk=await import({json.dumps(modules['bulk'])});\n"
         + f"const dom=await import({json.dumps(modules['dom'])});\n"
         + f"const rc=await import({json.dumps(modules['rule_catalogue'])});\n"
         + f"const gen=await import({json.dumps(modules['generated'])});\n"
@@ -569,4 +570,61 @@ def test_department_switch_and_sign_out_isolate_cached_rules_catalogue(client_mo
         ],
         'totalCatalogueReads': 6,
         'tags': [None, None, None],
+    }
+
+
+def test_opening_rule_page_while_bulk_proposal_is_in_flight_reads_fresh_catalogue(client_modules):
+    """Navigating to a rule while a bulk rule proposal is in flight bypasses the cached catalogue so the page waits for
+    a fresh read instead of rendering stale pre-proposal state."""
+    got = _run_node(
+        client_modules,
+        r"""
+        const sent=[];
+        const template=gen.RULE_CATALOGUE.find(e=>e.id==='duties_per_month');
+        globalThis.fetch=async(path)=>{
+          const p=String(path);
+          sent.push(p);
+          if(p==='/api/rules/catalogue'){
+            return new Response(JSON.stringify({
+              families:[{id:template.family,name:'Workload'}],
+              entries:[{...template,catalogue_version:1,rule:{id:'policy-1',revision:1,status:'active',definition:{rule:{kind:'catalogue',on:true,settings:{},lines:[]}}},proposed:null,reach:{},people:0,overlaps:0}],
+              day:'2026-10-03',catalogue_version:1,attention:[],
+            }),{status:200,headers:{'Content-Type':'application/json'}});
+          }
+          if(p.startsWith('/api/table-views'))return new Response(JSON.stringify({views:[]}),{status:200});
+          if(p.startsWith('/api/workspaces'))return new Response(JSON.stringify({workspaces:[]}),{status:200});
+          if(p.startsWith('/api/catalogues'))return new Response(JSON.stringify({services:[],locations:[],assignment_types:[]}),{status:200});
+          return new Response(JSON.stringify({}),{status:200});
+        };
+        const ctx={
+          me:{identity_id:'id-1',roles:['coordinator'],catalogue_version:1,
+            organisation:{id:'org-1',week_start:0,timezone:'UTC'},
+            department:{id:'dept-1',display_settings:{rule_catalogue:true}}},
+          catalogues:{people:[],policies:[],exceptions:[],services:[],locations:[],assignment_types:[],categories:[],tags:[],memberships:[]},
+          permits:(...k)=>k.some(x=>dom.hasAccess(['coordinator'],x)),
+          refresh:async()=>{},navigate(){},ready:async()=>{},
+        };
+        const count=()=>sent.filter(p=>p==='/api/rules/catalogue').length;
+        const open=async()=>{const t=document.createElement('div');body.replaceChildren(t);await rc.ruleCataloguePage(ctx,t,{parts:['duties_per_month'],opening:true,openTag(){},navigate(){}});};
+
+        await open();
+        const afterFirst=count();
+        await open();
+        const afterCachedReopen=count();
+        bulk.markProposing(['policy-1'],true);
+        const proposingNow=bulk.anyRuleProposing();
+        await open();
+        const afterProposingReopen=count();
+        bulk.markProposing(['policy-1'],false);
+        const proposingAfter=bulk.anyRuleProposing();
+
+        console.log(JSON.stringify({afterFirst,afterCachedReopen,proposingNow,afterProposingReopen,proposingAfter}));
+        """,
+    )
+    assert got == {
+        'afterFirst': 1,
+        'afterCachedReopen': 1,
+        'proposingNow': True,
+        'afterProposingReopen': 2,
+        'proposingAfter': False,
     }

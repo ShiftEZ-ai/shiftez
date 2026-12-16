@@ -11053,9 +11053,6 @@ async function inboxPage(target:HTMLElement){
 const ROLE_ORDER:readonly string[]=[roleForCapability(CAPABILITY.ADMIN),roleForCapability(CAPABILITY.COORDINATOR),roleForCapability(CAPABILITY.APPROVER),roleForCapability(CAPABILITY.CREDENTIALER),roleForCapability(CAPABILITY.PROGRAMME_LEAD),roleForCapability(CAPABILITY.STAFF),roleForCapability(CAPABILITY.AUDITOR),INSTALLATION_ADMIN_ROLE,roleForCapability(CAPABILITY.OPERATOR)];
 /** Access & approvals › People & roles (who signs in, their roles) or › Role history (every grant). */
 async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'history'){
-  // Read alongside /api/access. Only onboarding depends on the staff sign-in mode.
-  const modeRead=tab==='people'&&permits(CAPABILITY.ADMIN)?get<AuthConfig>('/auth/config')
-    .then(c=>({mode:c?.mode,error:undefined}),(error:unknown)=>({mode:undefined,error})):undefined;
   const access=await data;const identities:Row[]=access.identities;
   const accounts:Record<string,Row>=access.accounts||{};
   const admin=permits(CAPABILITY.ADMIN),fullAccess=admin||may('access.system_roles');
@@ -11069,10 +11066,14 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
   const openInvite=async()=>inviteDialog(peopleChoices(ctx(),await activePeople()),refresh,roleChoices(ROLE_NAMES));
   const emptySpec=accessPeopleEmptyState({admin,accountsEnabled:!!access.accounts_enabled});
   const invite=admin&&access.accounts_enabled?button('Invite person',openInvite,'primary'):null;
-  const signIn=admin&&access.accounts_enabled?await modeRead:undefined;
-  const staffPasswords=signIn?.mode==='password_only'||signIn?.mode==='both';
+  // A kept reply can predate a change to the mode checked by the onboarding preview.
+  const signIn=tab==='people'&&admin&&access.accounts_enabled
+    ?await readOutcome(()=>get<AuthConfig>('/auth/config',{fresh:true})):null;
+  const mode=signIn?.status==='loaded'?signIn.data.mode:undefined;
+  const staffPasswords=mode==='password_only'||mode==='both';
   const onboard=staffPasswords?button('Onboard staff',async()=>onboardingPanel(await activePeople(),new Set(identities.map(i=>i.person_id).filter(Boolean)),refresh),'secondary'):null;
-  const modeFailure=signIn&&!signIn.mode?readFailed('the sign-in mode for staff onboarding',signIn.error,retryRefresh):null;
+  const modeFailure=signIn&&!staffPasswords&&mode!=='institutional_only'
+    ?readFailed('the sign-in mode for staff onboarding',signIn.status==='unavailable'?signIn.error:undefined,retryRefresh):null;
   const addInstitutional=!admin?null:button('Add institutional sign-in',institutionalSignIn,access.accounts_enabled?'secondary':'primary',access.accounts_enabled?{}:{'data-tip':'Invitations are off on this server; institutional sign-in still works.'});
   async function institutionalSignIn(){
     const cfg=access.institutional_provider;

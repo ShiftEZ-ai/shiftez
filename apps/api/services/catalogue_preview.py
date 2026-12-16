@@ -96,9 +96,9 @@ def operational_day(db, actor, *, now=None):
     return (now or m.now()).astimezone(ZoneInfo(org.timezone)).date()
 
 
-def _candidate_query(actor, day):
-    current = select(m.Publication.workspace_id).where(m.Publication.department_id == actor.department_id,
-                                                      m.Publication.current.is_(True))
+def _candidate_query(db, actor, day):
+    current = current_publications(db, [actor.department_id], as_query=True).with_only_columns(
+        m.Publication.workspace_id).order_by(None)
     return select(m.Workspace).where(shared_clause(), m.Workspace.department_id == actor.department_id,
         m.Workspace.ends_on > day,
         or_(and_(m.Workspace.archived_at.is_(None), m.Workspace.status.in_(LIVE)), m.Workspace.id.in_(current)))
@@ -120,7 +120,7 @@ def scope(db, actor, *, day=None, cover_only=False):
     # shortcut: the evaluator still snapshots each candidate's whole period; scope it to upcoming sessions if
     # long-running current publications make a fitting preview slow.
     day = day or operational_day(db, actor)
-    candidate_query = _candidate_query(actor, day)
+    candidate_query = _candidate_query(db, actor, day)
     if cover_only:
         P = m.Publication
         team = actor.permits(*PERMISSIONS["schedule.read_team"])
@@ -149,7 +149,7 @@ def candidates(db, actor):
 
 
 def _fingerprint_rows(db, actor, day):
-    query = _candidate_query(actor, day).with_only_columns(
+    query = _candidate_query(db, actor, day).with_only_columns(
         m.Workspace.id, m.Workspace.revision, m.Workspace.content_revision,
         m.Workspace.status, m.Workspace.base_publication_id).order_by(m.Workspace.id)
     return [dict(row._mapping) for row in db.execute(query)]
@@ -313,7 +313,7 @@ def prepare_preview(db, actor, command, before, settings):
         **({"staffing_approval_required": True} if result.get("staffing_approval_required") else {}),
         **totals,
         "scope_starts_on": day.isoformat(),
-        "scope": "Ongoing/future workspaces and current publications in this department (period end after the organisation-local date). Completed periods, discarded drafts and other departments are outside this forward operational preview. Historical issued snapshots remain unchanged.",
+        "scope": "Ongoing/future workspaces and current publications in this department (period end after the organisation-local date). Completed periods, discarded drafts, archived rotas and other departments are outside this forward operational preview. Historical issued snapshots remain unchanged.",
         "inventory_only": payload is not None and payload.catalogue in {"cohorts", "recurring_series"},
         "message": "Contact details checked. Scheduling inputs are unchanged; no rota validation is needed. Nothing saved or approved." if metadata_only else
             ("Impact not calculated: the upcoming sessions are more than this check covers. Nothing saved or approved; saving still validates each rota."

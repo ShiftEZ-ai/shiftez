@@ -1036,7 +1036,7 @@ def test_pinned_image_pull_stops_on_success_or_third_failure(step_id, marker, fa
         *) exit 2 ;;
       esac
     }
-    sleep() { echo "sleep $1" >&2; }
+    function sleep { echo "sleep $1" >&2; }
     touch() { exit 0; }
     """
     result = subprocess.run(["bash", "-eu", "-c", stubs + body, "test", "state"],

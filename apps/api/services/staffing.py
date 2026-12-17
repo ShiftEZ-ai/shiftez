@@ -419,7 +419,7 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
                         p['person_id'] == row.get('person_id') for p in shift['participants'])):
                     return True
             return False
-        checked = current_validation or evaluate(source, explain_findings=False)
+        checked = current_validation or evaluate(source, explain_findings=False, _skip_rounds=True)
         finding = next((f for f in checked['findings']
                         if issue_key(f) == value.finding_key and reaches(f)), None)
         require(finding is not None, 'ISSUE_GONE',

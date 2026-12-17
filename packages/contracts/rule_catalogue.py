@@ -302,7 +302,7 @@ def _line_settings(entry):
         if kind == 'allocation_preference':
             taken.add('first_trainee_places')
         if kind == 'allocation_preference' and (entry['id'], entry.get('catalogue_version')) != ('allocation_order', 2):
-            taken.update(('trainee_place', 'count'))
+            taken.update(('trainee_place', 'count', 'strict_weekly_group'))
         out[kind] = [f for f in _MODELS[kind].model_fields if f != 'kind' and f not in taken]
         if kind == 'minimum_cover' and entry['id'] != 'companion_cover':
             out[kind] = [f for f in out[kind] if f not in {'when_conditions', 'companion_count'}]
@@ -361,19 +361,31 @@ _V2_ENTRIES['allocation_order'].update(
     levels=list(LEVELS))
 _V2_ENTRIES['allocation_order']['numbers']['session_priority'][0]['advisory'] = False
 _V2_ENTRIES['allocation_order']['setting_labels'] = {
+    'strict_weekly_group': 'Strict weekly round group',
     'trainee_place': 'Trainee place with each supervisor', 'count': 'Count trainee placements'}
 _V2_ENTRIES['allocation_order']['setting_help'] = {
+    'strict_weekly_group': 'Use a positive mandatory session priority and leave trainee place and supervisor filters blank. Lines with the same group share booked and requested places. Fill every feasible first place before seconds.',
     'trainee_place': 'Choose 1 for the first trainee place, 2 for the second, or leave it blank to rank the whole session.',
     'count': 'Count the selected places or count each trainee once per line in the configured week.'}
 _V2_ENTRIES['allocation_order']['setting_option_labels'] = {
     'count': {'places': 'Places', 'distinct_trainees': 'Distinct trainees each week'}}
+_V2_ENTRIES['handover_overlap'] = _entry(
+    'handover_overlap', 'staffing', 'Handover overlap',
+    'Match both scheduled starts at the same place and clinic. The incoming start sets the date and time. Two different people matching Who must overlap continuously.',
+    'minutes', {'min': [_slot('handover_overlap', 'minutes')]}, ('mandatory',))
+_V2_ENTRIES['handover_overlap'].update(
+    default_line=_line('min'),
+    needs={'handover_overlap': ['service_id', 'from_type_id', 'from_start', 'to_type_id', 'to_start']},
+    setting_labels={'service_id': 'Handover clinic', 'from_type_id': 'Outgoing duty type',
+                    'from_start': 'Outgoing start', 'from_days_before': 'Days before incoming duty',
+                    'to_type_id': 'Incoming duty type', 'to_start': 'Incoming start'})
 _V2_ENTRIES['spread_evenly'] = _entry(
     'spread_evenly', 'staffing', 'Spread evenly',
     'Distribute selected members evenly across supported holders within a bounded period.', None,
     {'max': [_slot('spread_evenly', 'maximum_gap')]})
 _V2_ENTRIES['spread_evenly'].update(
-    default_line=_line('max', 1, level='medium'),
-    default_settings={'spread_evenly': {'holder': 'supervisors', 'within': 'session', 'mode': 'levelled'}},
+    default_line=_line('max', _MODELS['spread_evenly'].model_fields['maximum_gap'].default, level='medium'),
+    default_settings={'spread_evenly': _MODELS['spread_evenly'](kind='spread_evenly').model_dump(exclude={'kind', 'maximum_gap'})},
     setting_labels={'holder': 'Across', 'within': 'Within', 'mode': 'How even', 'maximum_gap': 'Maximum gap'},
     setting_help={'maximum_gap': 'Levelled means a maximum gap of one; a supervision adjustment may only tighten the configured gap.'},
     setting_option_labels={'holder': {'supervisors': 'Supervisors in each session'},
@@ -407,7 +419,7 @@ QUESTION_GROUPS = {
 }
 QUESTION_GROUP_ORDER = tuple(QUESTION_GROUPS.values())
 _V2_QUESTION_GROUPS = {
-    'team_leads': 'staffing', 'people_per_session': 'staffing', 'supervision': 'supervision', 'spread_evenly': 'supervision',
+    'team_leads': 'staffing', 'handover_overlap': 'staffing', 'people_per_session': 'staffing', 'supervision': 'supervision', 'spread_evenly': 'supervision',
     'workload_limit': 'workload_person', 'days_in_a_row': 'workload_person',
     'days_off_together': 'workload_person', 'weekends_in_a_row': 'workload_person',
     'weekend_shape': 'workload_person', 'shift_order': 'workload_person',
@@ -449,7 +461,7 @@ for _id in ('workload_limit', 'days_in_a_row', 'days_off_together', 'weekends_in
         'group': QUESTION_GROUPS['workload_group'],
     }
 RULE_CATALOGUE_V2 = tuple(_V2_ENTRIES[id] for id in (
-    'team_leads', 'people_per_session', 'supervision', 'spread_evenly', 'workload_limit', 'days_in_a_row', 'days_off_together',
+    'team_leads', 'handover_overlap', 'people_per_session', 'supervision', 'spread_evenly', 'workload_limit', 'days_in_a_row', 'days_off_together',
     'weekends_in_a_row', 'weekend_shape', 'shift_order', 'duty_spacing', 'consecutive_duty_days', 'rest_after_duty_run',
     'rest_after_series',
     'travel_between_places', 'together_apart', 'companion_cover', 'allocation_order', 'preferences', 'fair_share'))
@@ -466,6 +478,7 @@ def catalogue_counts():
 
 # Presentation belongs to the catalogue, alongside each idea's numbers and source kinds.
 _FIX_SENTENCES = {
+    'handover_overlap': '{sessions_subject} need more time for a qualified handover.',
     'team_leads': '{sessions_subject} need qualified team leads.',
     'people_per_session': '{coverage_sentence}',
     'kind_per_session': '{coverage_sentence}',

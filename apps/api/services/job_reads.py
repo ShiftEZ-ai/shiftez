@@ -7,16 +7,18 @@ from apps.api.errors import require
 from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, JOB_RESULT_VISIBILITY, candidate_evidence_count,
                                     effective_input_fingerprint, job_read_metadata, job_reconciliation_columns,
                                     job_result_metadata, job_result_projection, job_result_with_reconciliation,
-                                    job_run_context, public_generation_result, public_job_reconciliation)
+                                    job_run_context, public_generation_result, public_job_reconciliation,
+                                    reconciliation_metadata, without_round_evidence)
 from packages.domain.generation_outcome import unvalidated_checkpoint
 
 
-def job_stamp(db, *, department_id=None, workspace_id=None):
+def job_stamp(db, *, department_id=None, workspace_id=None, now=None):
     """Bounded revision stamp shared by the jobs list and conditional workspace reads."""
+    from .job_slots import expired_validation
     scope = (m.Job.department_id == department_id if department_id is not None
              else m.Job.workspace_id == workspace_id)
     return tuple(db.execute(select(func.count(m.Job.id), func.coalesce(func.sum(m.Job.revision), 0),
-        func.max(m.Job.revision), func.max(m.Job.created_at)).where(scope)).one())
+        func.max(m.Job.revision), func.max(m.Job.created_at), func.count().filter(expired_validation(db, now))).where(scope)).one())
 
 
 def unvalidated_checkpoint_column(db):
@@ -84,6 +86,11 @@ def metadata(job, *, load_legacy=True, legacy_results=None):
         result = job_result_metadata(legacy_results[job.id])
         if manifest:
             result = {**(result or {}), 'generation_manifest': manifest}
+    if isinstance((result or {}).get('reconciliation'), dict):
+        receipt = public_job_reconciliation(result['reconciliation'])
+        result = {key: value for key, value in result.items() if key != 'reconciliation'}
+        if receipt is not None:
+            result['reconciliation'] = reconciliation_metadata(receipt)
     return {**projection, 'input_snapshot': {'run_context': None, **projection['input_snapshot']}, 'result': result}
 
 
@@ -241,13 +248,12 @@ def complete_validation_delta(db, job, workspace):
             summary = {**health(workspace, validation=stored), 'fresh': True}
     return {'kind': 'complete_check', 'workspace_id': workspace.id, 'revision': checked_revision,
             'current_fingerprint': watermark, 'partial': partial, 'stale': not current,
-            'validation': validation, 'health': summary}
+            'validation': without_round_evidence(validation), 'health': summary}
 
 
 def result_stale(job, projection, current_fingerprint, source_digest, *, input_fingerprint=...):
     """One currency classifier for history, Home and detail; absent evidence is unknown."""
-    from packages.domain.solver_rules import COMPILER_VERSION
-    from packages.domain.generation import ALGORITHM_VERSION
+    from packages.domain.generation import scheduler_version_stale
     from apps.api.snapshots import input_current
     if (isinstance(projection.get('input_snapshot'), dict)
             and projection['input_snapshot'].get('_deferred_generation')):
@@ -260,9 +266,7 @@ def result_stale(job, projection, current_fingerprint, source_digest, *, input_f
     engine = snapshot.get('generation_engine')
     if engine not in {'cp_sat', 'legacy'}:
         return None
-    version = COMPILER_VERSION if engine == 'cp_sat' else ALGORITHM_VERSION
-    version_stale = engine == 'cp_sat' and snapshot.get('compiler_version') != version or (
-        result.get('algorithm_version') and result['algorithm_version'] != version)
+    version_stale = scheduler_version_stale(snapshot, result)
     current = input_current(input_fingerprint, current_fingerprint)
     if current is None:
         return True if version_stale else None

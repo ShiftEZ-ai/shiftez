@@ -652,7 +652,7 @@ def test_apply_keeps_the_complete_proposal_guard(harness, monkeypatch, change_pr
     shift = h.detail(workspace)['shifts'][0]
     job = completed_proposal(h, workspace, [{'shift_id': shift['id'], 'participant': {
         'person_id': h.seed['people'][0], 'start': shift['start'], 'end': shift['end']}}])
-    original_prepare = generation_reconciliation.prepare
+    original_prepare = generation_reconciliation.solve_selection
     original_hash = generation_reconciliation.snapshot_hash
     original_copy = generation_reconciliation.deepcopy
     proposal_hashes = []
@@ -668,8 +668,8 @@ def test_apply_keeps_the_complete_proposal_guard(harness, monkeypatch, change_pr
             proposal_copies.append(1)
         return original_copy(value)
 
-    def prepared(db, actor, command):
-        plan = original_prepare(db, actor, command)
+    def prepared(**inputs):
+        plan = original_prepare(**inputs)
         if change_proposal:
             with transaction(h.app.state.engine, write=True) as write:
                 row = write.get(m.Job, job['id'])
@@ -677,7 +677,7 @@ def test_apply_keeps_the_complete_proposal_guard(harness, monkeypatch, change_pr
                 row.result = {**row.result, 'candidate_evidence': [{'shift_id': shift['id']}]}
         return plan
 
-    monkeypatch.setattr(generation_reconciliation, 'prepare', prepared)
+    monkeypatch.setattr(generation_reconciliation, 'solve_selection', prepared)
     monkeypatch.setattr(generation_reconciliation, 'snapshot_hash', track_hash)
     monkeypatch.setattr(generation_reconciliation, 'deepcopy', track_copy)
     monkeypatch.setattr(jobs, 'snapshot_hash', track_hash)
@@ -703,21 +703,21 @@ def test_apply_reacquires_stale_inputs_outside_writer_and_retains_proposal(harne
     shift = h.detail(workspace)['shifts'][0]
     job = completed_proposal(h, workspace, [{'shift_id': shift['id'], 'participant': {
         'person_id': h.seed['people'][0], 'start': shift['start'], 'end': shift['end']}}])
-    prepare = generation_reconciliation.prepare
+    prepare = generation_reconciliation.solve_selection
     acquired, original_snapshot = [], snapshots._domain_snapshot
 
     def snapshot(db, *args, **kwargs):
         acquired.append(bool(db.connection().info.get('rota_write')))
         return original_snapshot(db, *args, **kwargs)
 
-    def prepared(db, actor, command):
-        result = prepare(db, actor, command)
+    def prepared(**inputs):
+        result = prepare(**inputs)
         with transaction(h.app.state.engine, write=True) as current:
             current.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
         return result
 
     monkeypatch.setattr(snapshots, '_domain_snapshot', snapshot)
-    monkeypatch.setattr(generation_reconciliation, 'prepare', prepared)
+    monkeypatch.setattr(generation_reconciliation, 'solve_selection', prepared)
     result = post(h, 'generation.apply', {'workspace_id': workspace['id'], 'job_id': job['id'],
                   'reason': 'Retain stale proposal'}, revision=workspace['revision'])
     assert acquired and not any(acquired)
@@ -736,18 +736,18 @@ def test_repeated_apply_input_changes_keep_the_existing_retained_reply(harness, 
         'person_id': h.seed['people'][0], 'start': shift['start'], 'end': shift['end']}}])
     calls = []
     def changed_after(function):
-        def wrapped(db, actor, command, *args):
-            result = function(db, actor, command, *args)
+        def wrapped(*args, **kwargs):
+            result = function(*args, **kwargs)
             calls.append(function.__name__)
             with transaction(h.app.state.engine, write=True) as current:
                 current.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
             return result
         return wrapped
-    monkeypatch.setattr(generation_reconciliation, 'prepare', changed_after(generation_reconciliation.prepare))
+    monkeypatch.setattr(generation_reconciliation, 'solve_selection', changed_after(generation_reconciliation.solve_selection))
     monkeypatch.setattr(generation_reconciliation, 'refresh_inputs', changed_after(generation_reconciliation.refresh_inputs))
     result = post(h, 'generation.apply', {'workspace_id': workspace['id'], 'job_id': job['id'],
                   'reason': 'Retain a changing proposal'}, revision=workspace['revision'])
-    assert calls == ['prepare', 'refresh_inputs', 'refresh_inputs']
+    assert calls == ['solve_selection', 'refresh_inputs', 'refresh_inputs']
     assert result['proposal_retained'] and result['reconciliation']['status'] == 'revalidation_required'
     assert result['proposal_action'] == 'reconcile_and_apply' and result['proposal_reviewable']
     assert not h.detail(workspace)['shifts'][0]['participants']

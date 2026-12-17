@@ -680,6 +680,49 @@ def test_earlier_draft_for_checks_can_be_saved_and_cleared(browser, live_server,
         context.close()
 
 
+def test_earlier_draft_read_can_be_retried_without_losing_the_link(browser, live_server, h):
+    earlier = h.workspace('Earlier planning rota')
+    later = h.command('coordinator', 'workspace.create', {
+        'name': 'Later planning rota', 'starts_on': earlier['ends_on'], 'ends_on': '2026-10-18',
+        'context_draft_id': earlier['id']})['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        open_rota(page, later['id'])
+        page.route('**/api/workspaces?context_before=*', lambda route: route.fulfill(
+            status=500, json={'error': {'code': 'TEMPORARY_FAILURE', 'message': 'The list is unavailable.'}}), times=1)
+        planner_tool(page, 'Earlier draft for checks…')
+        dialog = page.get_by_role('dialog', name='Earlier draft for checks', exact=True)
+        field = dialog.get_by_label('Earlier draft for checks', exact=True)
+        failure = dialog.get_by_role('alert').filter(has_text='Couldn’t load earlier drafts.')
+        expect(failure).to_be_visible()
+        expect(field).to_be_disabled()
+        failure.get_by_role('button', name='Retry loading earlier drafts').click()
+        expect(field).to_be_enabled()
+        expect(field).to_have_value(earlier['id'])
+        expect(failure).to_have_count(0)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('role', ['coordinator', 'admin'])
+@pytest.mark.parametrize('view', ['week', 'year'])
+def test_earlier_draft_menu_respects_integrated_rota_permissions(browser, live_server, h, role, view):
+    from .test_planning_groups_drafts import integrated
+    rota, _, _ = integrated(h)
+    detail = h.get(role, f"/api/workspaces/{rota['id']}")
+    assert detail['can_change_fixed'] is (role == 'admin')
+    context, page = sign_in(browser, live_server, role)
+    try:
+        navigate(page, f"schedule/{view}/{rota['starts_on']}?edit={rota['id']}")
+        page.get_by_role('button', name='Rota tools', exact=True).click()
+        menu = page.get_by_role('menu', name='Rota tools', exact=True)
+        expect(menu.get_by_role('menuitem', name='Refresh draft baseline')).to_be_visible()
+        link = menu.get_by_role('menuitem', name='Earlier draft for checks…', exact=True)
+        expect(link).to_have_count(int(detail['can_change_fixed']))
+    finally:
+        context.close()
+
+
 def test_failed_baseline_drift_check_stays_visible_and_retry_sends_a_fresh_read(browser, live_server, h):
     policy = h.policy({'kind': 'max_duties', 'maximum': 2, 'window': 'week'})
     draft = h.shift(h.workspace('Drift retry draft'))['workspace']

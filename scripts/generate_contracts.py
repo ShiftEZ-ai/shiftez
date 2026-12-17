@@ -72,7 +72,7 @@ CLASSES += [s.ScoreImport, s.ImportCheck, s.ImportMatch, s.ImportMatches, s.Benc
             s.AiSettings, s.AiEnabledInput, s.ScoreProviderChoice, s.ScoreProviderChoices]
 CLASSES += [s.PublicationChangeInput, s.PublicationChangeUndo, s.PublicationChangesSubmit, s.AbsenceReportInput, s.AbsenceReportSettingsInput, s.OwnAbsenceReportSummary]
 CLASSES += [s.PublicationAudiencePreview, s.PublicationChangeReach]
-CLASSES += [s.ContinuationPreviewInput, s.ContinuationPreview]
+CLASSES += [s.SelectionPreview, s.ContinuationPreviewInput, s.ContinuationPreview]
 CLASSES += [s.CalendarResponse, s.ScheduleWindow, s.ScheduleExportInput, s.DepartmentContentPage, s.RequestListPage,
             s.RequestListDetail, s.DirectoryResponse]
 CLASSES += [s.AgentConsentDetails, s.AgentConsentDecision, s.AgentConsentResult, s.AgentGrantList]
@@ -183,6 +183,12 @@ def render():
                  'STAFFING_COMBINATION_KIND', 'STAFFING_COMBINATION_LIMITS'):
         content += "export const " + name + " = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const ROTATION_BLOCK_UNITS = " + json.dumps(list(s.ROTATION_BLOCK_UNITS)) + " as const;\n"
+    # A stored goal can omit its period. Resolve each measure with the same defaults as rule lines.
+    goal_windows = {}
+    for metric in typing.get_args(s.BalanceGoalMeasure):
+        defaults = s.BalanceGoal.measure_defaults({'metric': metric})
+        goal_windows[metric] = {key: defaults[key] for key in s.DEFAULT_FAIR_SHARE_WINDOW if key in defaults}
+    content += "export const GOAL_WINDOWS = " + json.dumps(goal_windows) + " as const;\n"
     # Auto-schedule animation settings: defaults, number bounds and choices read from the schema's own fields.
     def bounds(model):
         found = {}
@@ -193,6 +199,8 @@ def render():
                 found[field_name] = [low, high]
         return found
 
+    content += "export const SPREAD_GAP_LIMITS = " + json.dumps({
+        'bounds': bounds(s.SpreadEvenly)['maximum_gap'], 'levelled': s.LEVELLED_GAP}) + " as const;\n"
     animation = (s.AutoscheduleAnimationSettings, s.AutoscheduleBigMoveSettings)
     content += "export const AUTOSCHEDULE_ANIMATION_DEFAULTS = " + json.dumps(s.AutoscheduleAnimationSettings().model_dump(mode='json')) + " as const;\n"
     content += "export const AUTOSCHEDULE_ANIMATION_LIMITS = " + json.dumps({k: v for m in animation for k, v in bounds(m).items()}) + " as const;\n"

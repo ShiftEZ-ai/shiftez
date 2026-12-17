@@ -156,12 +156,40 @@ def history(db, actor, kind, row, reason, *, snapshot_extra=None):
         history_many(db, actor, [(kind, row, reason)], snapshot_extra=snapshot_extra)
 
 
+# DELIVERY § Rollback-safe stored formats, reader first: the code reads rule history and Undo payloads with and
+# without the fields below, and writes only the previous format (none of them) until a separate follow-up switches this
+# constant once every rollback target has the reader. Operators cannot change it.
+RULE_PROVENANCE_WRITER = False
+# The history fields the new format adds: an approval's place in the order of writes, the rule that retired a version
+# (None: retired by hand) and the retirement that brought one back.
+RULE_PROVENANCE_FIELDS = ("approval_order", "retired_by", "restored_by")
+
+
 def history_many(db, actor, entries, *, snapshot_extra=None, immediate=False, cohort_programmes=None):
-    """Capture one lifecycle state for a batch after a single defaults/update flush."""
+    """Capture one lifecycle state for a batch after a single defaults/update flush. An entry may carry a fourth item:
+    snapshot fields of its own, added to `snapshot_extra`."""
+    own = [entry[3] if len(entry) > 3 else None for entry in entries]
+    entries = [tuple(entry[:3]) for entry in entries]
     # Content has its own row revisions. Advancing the shared counter would invalidate saved rota checks.
+    written = None
     if not (entries and all(isinstance(row, m.DepartmentContent) for _, row, _ in entries)):
-        db.execute(update(m.Department).where(m.Department.id == actor.department_id)
+        advance = (update(m.Department).where(m.Department.id == actor.department_id)
                    .values(catalogue_revision=m.Department.catalogue_revision + 1).execution_options(autoflush=False))
+        if RULE_PROVENANCE_WRITER and (snapshot_extra or {}).get("approval_transition") is True:
+            written = db.execute(advance.returning(m.Department.catalogue_revision)).scalar_one()
+        else:
+            db.execute(advance)
+    if written is not None:
+        # An approval's place in the department's order of writes: the counter this write advanced (writes to a
+        # department take turns on it, whatever the clock says) and its position in the write (policies
+        # .superseded_versions orders approvals by it).
+        extras = [{**snapshot_extra, "approval_order": [written, position]} for position in range(len(entries))]
+    else:
+        extras = [snapshot_extra] * len(entries)
+    extras = [{**(extra or {}), **mine} if mine else extra for extra, mine in zip(extras, own)]
+    if not RULE_PROVENANCE_WRITER:
+        extras = [{key: value for key, value in extra.items() if key not in RULE_PROVENANCE_FIELDS} if extra else extra
+                  for extra in extras]
     bulk = db.info.get("bulk")
     if not bulk or immediate:
         db.flush()
@@ -172,7 +200,7 @@ def history_many(db, actor, entries, *, snapshot_extra=None, immediate=False, co
         programmes.update(db.execute(select(m.Cohort.id, m.Cohort.programme_id).where(
             m.Cohort.id.in_(missing_cohorts))).all())
     if bulk and not immediate:
-        for kind, row, reason in entries:
+        for (kind, row, reason), extra in zip(entries, extras):
             if inspect(row).pending:
                 materialise_defaults(row)
             if row.id is None:
@@ -180,12 +208,13 @@ def history_many(db, actor, entries, *, snapshot_extra=None, immediate=False, co
             if row.revision is None:
                 row.revision = 1
             bulk["history"].append((kind, row, reason, {**_history_snapshot(row),
-                **({"programme_id": programmes[row.cohort_id]} if kind == "rotations" else {}), **(snapshot_extra or {})}))
+                **({"programme_id": programmes[row.cohort_id]} if kind == "rotations" else {}), **(extra or {})}))
         return
     db.add_all([m.DefinitionHistory(department_id=actor.department_id, kind=kind,
         object_id=row.id, object_revision=row.revision, snapshot={**_history_snapshot(row),
-            **({"programme_id": programmes[row.cohort_id]} if kind == "rotations" else {}), **(snapshot_extra or {})},
-        actor_id=actor.identity_id, reason=reason, batch_id=(bulk or {}).get("batch_id")) for kind, row, reason in entries])
+            **({"programme_id": programmes[row.cohort_id]} if kind == "rotations" else {}), **(extra or {})},
+        actor_id=actor.identity_id, reason=reason, batch_id=(bulk or {}).get("batch_id"))
+        for (kind, row, reason), extra in zip(entries, extras)])
 
 
 def _history_snapshot(row):

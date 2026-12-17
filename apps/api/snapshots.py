@@ -1605,7 +1605,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                       shared_inputs=None, scope_interval_cache=None, rule_map_bindings=False,
                       current_goals=False, current_generation_defaults=False,
                       draft_inputs=None, draft_refs=None, reuse_catalogue=False, live_memberships=False,
-                      coverage_window=None):
+                      coverage_window=None, keep_override_adjustments=False):
     if current_goals:
         from .workspace_baselines import workspace_generation_context
         department, org, goal_defaults = workspace_generation_context(db, workspace, current_goals=True)
@@ -1926,8 +1926,10 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         if prospective_facts is None:
             result["scheduling_facts"] = _with_fact_overrides(result["scheduling_facts"], fact_overrides)
     from packages.domain.rule_lines import bound_policies
-    # This rota's adjustments over the department rules (switch off, or another number).
-    adjustments = [r for r in (workspace.rule_adjustments or []) if r['policy_id'] not in overridden_ids]
+    # This rota's adjustments over the department rules (switch off, or another number). An overridden rule's are
+    # dropped, unless the override is the same version coming back (a restore): its saved adjustments apply again.
+    adjustments = [r for r in (workspace.rule_adjustments or [])
+                   if keep_override_adjustments or r['policy_id'] not in overridden_ids]
     mixed_draft = policies_captured and workspace.status in CAPTURED_GENERATION_STATES
 
     def resolve(policies, quality, context=result):
@@ -2146,14 +2148,16 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
                     fairness_goals_out: list[dict] | None = None,
                     planned_publication_intervals_out: list[tuple[str, str]] | None = None,
                     _event_currency=None, _edit_sources=None,
-                    _event_now=None, live_memberships: bool = False, coverage_window=None) -> dict:
+                    _event_now=None, live_memberships: bool = False, coverage_window=None,
+                    keep_override_adjustments: bool = False) -> dict:
     current_scheduling = current_scheduling or current_goals
     options = dict(operational=operational, policy_overrides=policy_overrides, fact_overrides=fact_overrides,
                    current_scheduling=current_scheduling, mandatory_rules=mandatory_rules,
                    current_mandatory=current_mandatory, current_openings=current_openings, shared_inputs=shared_inputs,
                    scope_interval_cache=scope_interval_cache, rule_map_bindings=rule_map_bindings,
                    current_goals=current_goals, current_generation_defaults=current_generation_defaults,
-                   live_memberships=live_memberships, coverage_window=coverage_window)
+                   live_memberships=live_memberships, coverage_window=coverage_window,
+                   keep_override_adjustments=keep_override_adjustments)
     # A coverage read has its own catalogue references, rotations and availability bounds.
     # The edit memo describes the complete rota and cannot supply those windowed inputs.
     if coverage_window is not None:
@@ -2543,7 +2547,11 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
     if 'score_baseline' in data:
         result['score_baseline'] = json_value(data['score_baseline'])
     if 'staffing_role_bindings' in data:
-        result['staffing_role_bindings'] = json_value(data['staffing_role_bindings'])
+        # Keep only the role facts the input manifest binds for this rota's population.
+        from packages.domain.input_manifest import selected_population
+        people = selected_population(data)[3]
+        result['staffing_role_bindings'] = json_value({pid: rows for pid, rows in data['staffing_role_bindings'].items()
+                                                       if pid in people})
     from packages.domain.fairness import SEMANTICS as fairness_semantics
     result['fairness_semantics'] = data.get('fairness_semantics', fairness_semantics)
     from packages.contracts.schemas import DEFAULT_FAIR_SHARE_WINDOW

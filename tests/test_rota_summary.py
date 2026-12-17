@@ -1,5 +1,5 @@
 """Explicit units, current read-only API summaries and gaps across paginated rota lists."""
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 import copy
 import pytest
@@ -11,6 +11,8 @@ from packages.domain.rota_summary import rota_summary, rota_coverage_gaps, sugge
 from packages.domain.validation import evaluate
 from packages.domain.score import schedule_score
 from packages.contracts.schemas import ScheduleScore, ROLE_NAMES
+from packages.domain.time import aware
+from .clock_support import freeze_clock
 
 
 def test_places_count_once_per_session_across_segments_and_skill_gaps():
@@ -60,6 +62,78 @@ def test_gaps_use_union_instead_of_adjacent_overlapping_or_nested_rows():
 ])
 def test_suggested_rota_names_use_unpadded_days_with_exact_inclusive_end(start, end, name):
     assert suggested_rota_name(start, end) == name
+
+
+def timed_check(h, monkeypatch, status):
+    """Queue a real edit, then finish the worker's attempt 17 seconds after claim."""
+    from apps.api.services import planning
+    from apps.worker import main as worker
+    from .test_be18_command_latency import edit, worker_up
+
+    queued = freeze_clock(monkeypatch, datetime(2026, 10, 3, 7, tzinfo=UTC))
+    w = h.shift(h.workspace())['workspace']
+    worker_up(h)
+    w = edit(h, w, h.detail(w)['shifts'][0], [])['workspace']
+    job = h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'][0]
+    assert job['kind'] == 'validation' and job['status'] == 'queued'
+    started = freeze_clock(monkeypatch, queued + timedelta(seconds=30))
+    completed = started + timedelta(seconds=17)
+    revalidate = planning.revalidate
+
+    def check(*args, **kwargs):
+        result = revalidate(*args, **kwargs)
+        freeze_clock(monkeypatch, completed)
+        if status == 'failed':
+            raise TimeoutError('Synthetic check failure')
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(planning, 'revalidate', check)
+        assert worker.process_one(h.app.state.engine)
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Job, job['id'])
+        assert row.status == status
+        assert row.error_code == ('TimeoutError' if status == 'failed' else None)
+        assert (aware(row.created_at), aware(row.started_at), aware(row.completed_at)) == (queued, started, completed)
+    freeze_clock(monkeypatch, completed + timedelta(minutes=5))
+    return w, job['id'], started, completed
+
+
+@pytest.mark.parametrize('status', ['failed', 'succeeded'])
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_reloaded_check_timing_uses_the_persisted_attempt(h, monkeypatch, status):
+    w, job_id, started, completed = timed_check(h, monkeypatch, status)
+    for suffix in ('/status', ''):
+        job = h.get('coordinator', '/api/jobs/' + job_id + suffix)['job']
+        assert job['status'] == status
+        assert (aware(job['started_at']), aware(job['completed_at'])) == (started, completed)
+    path = '/api/workspaces/' + w['id']
+    for result in (h.get('coordinator', path + '/summary')['fix_list'],
+                   h.get('coordinator', path + '/fix-list'), h.get('coordinator', path + '/fix-list?view=lean')):
+        summary = result['summary']
+        assert summary['check_status'] == status and not summary['checking']
+        assert aware(summary['check_started_at']) == started
+        assert aware(summary['check_completed_at']) == completed
+
+
+def test_reloaded_check_does_not_borrow_times_from_a_previous_attempt(h, monkeypatch):
+    w, _, _, _ = timed_check(h, monkeypatch, 'succeeded')
+    path = '/api/workspaces/' + w['id'] + '/fix-list?view=lean'
+    # A refusal before claim has a real stop time but no start. Older records can lack both.
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.Job(department_id=h.seed['department_id'], workspace_id=w['id'], kind='validation',
+                     status='failed', error_code='ACCESS_REVOKED', completed_at=m.now(),
+                     requested_by=h.seed['identities']['coordinator'], input_fingerprint='', input_snapshot={}))
+    summary = h.get('coordinator', path)['summary']
+    assert summary['check_status'] == 'failed' and summary['check_started_at'] is None
+    assert aware(summary['check_completed_at']) == m.now()
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.Job(department_id=h.seed['department_id'], workspace_id=w['id'], kind='validation',
+                     status='succeeded', requested_by=h.seed['identities']['coordinator'],
+                     input_fingerprint='', input_snapshot={}))
+    summary = h.get('coordinator', path)['summary']
+    assert summary['check_status'] == 'succeeded'
+    assert summary['check_started_at'] is None and summary['check_completed_at'] is None
 
 
 def test_summary_api_is_current_scoped_and_read_only(h):

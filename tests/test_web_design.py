@@ -359,15 +359,43 @@ def test_phone_setup_guide_keeps_done_actions_in_flow_and_wraps_health_rows():
     """On phone viewports (<= 720px), Setup guide keeps completed-step Review actions in normal flex flow
     (never absolutely positioned over the step title) and lets Data health rows wrap cleanly."""
     css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
-    app = (SRC / 'app.ts').read_text(encoding='utf-8')
 
     assert '.setup-step.done .setup-body{flex-direction:row;align-items:center;justify-content:space-between;gap:var(--space-2)}' in css
     assert '--space-2:8px' in css
     assert '.setup-step.done .setup-body .actions{position:static;transform:none;flex:none;margin-left:auto}' in css
     assert '.health-list li{flex-wrap:wrap}' in css
     assert '.health-list li>div{min-width:0;flex:1 1 200px}' in css
-    assert 'const sections=shownConfigSections();' in app
-    assert 'configurationFitsPhone(configSections(),' in app
+
+
+def test_configuration_is_desktop_only_on_a_phone_in_one_place():
+    """Configuration (every section) is desktop-only on a phone (<= 720px): its route has no `phone` test, so the one
+    route table keeps it out of phone navigation, search and deep links; no per-section phone split remains."""
+    app = (SRC / 'app.ts').read_text(encoding='utf-8')
+    kinds = (SRC / 'config_kinds.ts').read_text(encoding='utf-8')
+    route = re.search(r"\n  configuration:\{title:'Configuration',[^\n]*", app).group(0)
+    assert 'phone:' not in route, route
+    assert "for(const kind of !inPalette('configuration')?[]:configSections()" in app
+    assert 'const sections=configSections();' in app
+    for gone in ('isPhoneConfigKind', 'configurationFitsPhone', 'shownConfigSections', 'desktopOnly:', 'desktopOnly?'):
+        assert gone not in kinds and gone not in app, gone
+
+
+def test_design_records_desktop_only_configuration_and_p75_page_budgets():
+    """DESIGN.md states the owner phone scope (all Configuration desktop-only) in both scope sections and the
+    engineering standard's p75 page budgets (LCP < 2.5 s, INP < 200 ms)."""
+    design = (SRC.parents[2] / 'DESIGN.md').read_text(encoding='utf-8')
+    agents = (SRC.parents[2] / 'AGENTS.md').read_text(encoding='utf-8')
+    flat = ' '.join(design.split())
+    scope = ' '.join(design.split('### Scope for the current phase', 1)[1].split('\n## ', 1)[0].split())
+    phone = ' '.join(design.split('### Phone scope', 1)[1].split('\n## ', 1)[0].split())
+    assert 'Configuration, rules authoring and auto-scheduling are desktop-only' in scope, scope
+    assert 'form and list Configuration' not in flat
+    assert 'Configuration › Auto-schedule & scoring' not in scope
+    assert 'Configuration › Auto-schedule & scoring' not in phone
+    assert 'all of Configuration' in phone
+    assert re.search(r'p75[^.]*LCP < 2\.5 s[^.]*INP < 200 ms', flat), 'DESIGN.md must record the p75 LCP/INP budgets'
+    assert ('Phone view covers daily essentials only (schedule, duties/colleagues, inbox/announcements, requests/swaps, '
+            'calendar sync); configuration, rules authoring and auto-scheduling are desktop-only.') in agents
 
 
 def _parse_css_rules(raw: str) -> list[tuple[str | None, str, dict[str, str]]]:

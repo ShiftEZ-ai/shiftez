@@ -67,6 +67,9 @@ def _store(db, audience, kind, values, stamps, seen):
     `seen` is each existing row's stamp as the reader found it: a row a writer changed since then holds newer
     work, so the reader's older value never replaces it. Missing rows use insert-only backfill.
     """
+    from apps.api.errors import incompatible_supervision
+    if incompatible_supervision(values):
+        return
     C = m.WorkspaceReadProjection
     bind = db.get_bind()
     engine = getattr(bind, 'engine', bind)
@@ -183,12 +186,18 @@ def cached_department(db, actor, kind, stamp, build, *, audience_values=(), anch
     return cached(db, [anchor], kind, {anchor: stamp}, lambda _anchor: build(), audience=audience)[anchor]
 
 
-def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audience=None):
-    """One batch read; misses compute without holding locks and are stored best-effort afterwards."""
+def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audience=None, reuse=False):
+    """One batch read; misses compute without holding locks and are stored best-effort afterwards.
+
+    With `reuse`, `build(wid, stale)` also gets this audience's outdated stored value (or None), to keep the parts it
+    proves still current."""
     if not workspaces:
         return {}
+    stale = {}
     def acquire(ids):
-        return build_many(ids) if build_many else {wid: build(wid) for wid in ids}
+        if build_many:
+            return build_many(ids)
+        return {wid: build(wid, stale.get(wid)) if reuse else build(wid) for wid in ids}
     # Activation preparation is a repeatable read.  Consume an already-warmed
     # canonical projection before rebuilding a full rota snapshot; the final
     # writer still rechecks its relational activation stamp.  Misses stay
@@ -223,6 +232,8 @@ def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audienc
     rows = {wid: (stamp, value) for wid, stamp, value in db.execute(select(C.workspace_id, C.stamp, C.value).where(
         C.workspace_id.in_(workspaces), C.audience == audience, C.kind == kind))}
     missing = sorted(wid for wid in workspaces if wid not in rows or rows[wid][0] != stamps[wid])
+    if reuse:
+        stale.update((wid, rows[wid][1]) for wid in missing if wid in rows)
     values = acquire(missing) if missing else {}
     if values:
         _store(db, audience, kind, values, stamps, {wid: rows[wid][0] for wid in values if wid in rows})

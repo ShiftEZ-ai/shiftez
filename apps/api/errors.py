@@ -71,6 +71,49 @@ def require(condition: bool, code: str, message: str, status: int = 422, details
         raise Problem(status, code, message, details)
 
 
+def require_supervision_writer():
+    from packages.contracts import schemas
+    require(schemas.SUPERVISION_WRITES, 'SUPERVISION_READ_ONLY',
+            'Weekly rounds and individual spread settings are read-only in this version. Keep the existing rule unchanged.', 409)
+
+
+def incompatible_supervision(value):
+    """Reject incompatible writes, including preserved decisions, trial saves and Undo.
+
+    A whole spread rule and nested catalogue settings were already supported.
+    Only bare per-person LineSettings have the narrower predecessor schema.
+    """
+    from packages.contracts import schemas
+    if schemas.SUPERVISION_WRITES:
+        return False
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            if ('strict_weekly_group' in item or 'strict_weekly_rounds' in item
+                    or 'weekly_rounds' in item or 'rejected_rounds' in item or '_rounds_pending' in item):
+                return True
+            if item.get('name') in ('requested_work_at_source', 'requested_cover_at_source', 'weekly_staffing') and 'proven_optimal' in item:
+                return True
+            settings = item.get('settings')
+            if isinstance(settings, dict) and ('holder' in settings or 'within' in settings
+                    or settings.get('mode') in ('levelled', 'maximum_gap')):
+                return True
+            catalogue_entry = 'family' in item and 'numbers' in item
+            stack.extend(v for k, v in item.items()
+                         if isinstance(v, (list, tuple, dict))
+                         and not (catalogue_entry and k in ('setting_labels', 'setting_help')
+                                  and isinstance(v, dict) and all(isinstance(text, str) for text in v.values())))
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+    return False
+
+
+def require_compatible_supervision(value):
+    if incompatible_supervision(value):
+        require_supervision_writer()
+
+
 def safe_message(text: str) -> str:
     """Our own messages are plain sentences; library errors quote the offending input (int('â€¦'), fromisoformat('â€¦'),
     a union tag), so anything quoted (not an apostrophe inside a word), bracketed or escaped becomes a generic message."""

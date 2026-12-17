@@ -23,6 +23,8 @@ from packages.contracts.schemas import (AGENT_GRANT_DEFAULTS, BulkSettings, Depl
 
 # The compose health check allows a two-minute file age; keep configurable worker waits at half that window.
 WORKER_IDLE_MAX_SECONDS = 60
+# A storage prefix the web client may still read beside its own (ROTA_LEGACY_CLIENT_PREFIX): a safe HTML attribute value.
+LEGACY_CLIENT_PREFIX = re.compile(r"[a-z][a-z0-9_-]{1,31}")
 
 
 def new_department_display_settings() -> dict[str, bool]:
@@ -395,6 +397,8 @@ class Settings:
     worker_email_budget_seconds: int = 5
     monitor_events_per_minute: int = 60
     status_directory: str = "/data/status"
+    # The storage prefix of the previous web bundle while a deployment's tabs move off it (issue 1269); empty after.
+    legacy_client_prefix: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -434,6 +438,7 @@ class Settings:
             worker_email_budget_seconds=int_env_alias("WORKER_EMAIL_BUDGET_SECONDS", 5),
             monitor_events_per_minute=int_env_alias("MONITOR_EVENTS_PER_MINUTE", 60),
             status_directory=env_alias("STATUS_DIRECTORY", "/data/status"),
+            legacy_client_prefix=os.getenv("ROTA_LEGACY_CLIENT_PREFIX", "").strip(),
             **{name: int(os.getenv("ROTA_" + name.upper(), getattr(cls, name)))
                for name in ("session_idle_minutes", "session_hours", "rate_commands_per_minute", "rate_exports_per_minute",
                             "agent_access_minutes", "agent_idle_days", "agent_max_days",
@@ -498,6 +503,10 @@ class Settings:
     def check(self, *, require_authentication: bool = True, require_proxy: bool = False) -> None:
         if self.database_url.startswith("sqlite"):
             self.check_sqlite_synchronous()
+        if self.legacy_client_prefix and (not LEGACY_CLIENT_PREFIX.fullmatch(self.legacy_client_prefix)
+                                          or self.legacy_client_prefix == "rota"):
+            raise RuntimeError("ROTA_LEGACY_CLIENT_PREFIX must be 2 to 32 lowercase letters, digits, _ or -, start with a "
+                               "letter and differ from rota")
         if not 1 <= self.feasibility_second_pass_seconds <= 600:
             raise RuntimeError('ROTA_FEASIBILITY_SECOND_PASS_SECONDS must be from 1 to 600')
         if not 1 <= self.proposal_subset_search_percent <= 99:

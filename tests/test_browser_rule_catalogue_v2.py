@@ -589,6 +589,43 @@ def reason(page, text, label):
         confirm.click()
 
 
+def test_strict_weekly_round_group_survives_proposal_approval_and_reopen(browser, live_server, h, monkeypatch):
+    from packages.contracts import schemas
+    monkeypatch.setattr(schemas, 'SUPERVISION_WRITES', True)
+    flag(h, legacy=False)
+    rule = v2_rule(h, 'allocation_order', [line({'session_priority': {'value': 10, 'level': 'mandatory'}})])
+    first = rule['definition']['rule']['lines'][0]['id']
+    context, page = themed(browser, live_server, 'coordinator')
+    approver, review = themed(browser, live_server, 'approver')
+    try:
+        navigate(page, f'rules/allocation_order/{first}')
+        panel = page.locator('.rc-line-panel')
+        panel.get_by_role('button', name='Edit…', exact=True).click()
+        settings = page.get_by_role('dialog', name='Allocation order settings', exact=True)
+        control = settings.locator('.rc-line-setting').filter(has_text='Strict weekly round group')
+        control.get_by_role('radio', name='Own value', exact=True).click()
+        number = control.get_by_role('spinbutton', name='Strict weekly round group', exact=True)
+        number.fill('2')
+        settings.get_by_role('button', name='Keep', exact=True).click()
+        expect(settings).to_be_hidden()
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        page.locator('.topbar').get_by_role('button', name='Propose 1 change', exact=True).click()
+        reason(page, 'Share first places across the week', 'Propose')
+        expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')
+        navigate(review, 'rules/allocation_order')
+        review.locator('.rc-waiting').get_by_role('button', name='Review and approve', exact=True).click()
+        review.get_by_role('button', name='Approve and activate', exact=True).click()
+        expect(review.locator('.rc-waiting')).to_have_count(0)
+        navigate(page, f'rules/allocation_order/{first}')
+        page.reload()
+        panel.get_by_role('button', name='Edit…', exact=True).click()
+        expect(number).to_have_value('2')
+    finally:
+        context.close()
+        approver.close()
+
+
 def test_allocation_order_line_saves_the_first_trainee_places_setting(browser, live_server, h):
     flag(h, legacy=False)
     rule = v2_rule(h, 'allocation_order', [line({'session_priority': {'value': 10, 'level': 'medium'}},
@@ -1812,3 +1849,59 @@ def test_old_rule_link_opens_its_v2_rule_and_unknown_id_says_so(browser, live_se
         expect(page.get_by_text('This rule is not available. Choose one from Rules.', exact=True)).to_be_visible()
     finally:
         context.close()
+
+
+def test_mixed_catalogue_reviews_native_spread_and_keeps_allocation_order(browser, live_server, h):
+    from .test_rule_catalogue_api import entry
+    flag(h, legacy=False)
+    order = v2_rule(h, 'allocation_order', [line({'session_priority': {'value': 10, 'level': 'medium'}},
+        settings={'allocation_preference': {'trainee_place': 2}})])
+    h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
+    assert h.get('coordinator', '/api/me')['catalogue_version'] == 1
+    earlier = entry(h, 'allocation_order')['rule']['definition']
+    context, page = themed(browser, live_server, 'coordinator')
+    approver, review = themed(browser, live_server, 'approver')
+    try:
+        navigate(page, 'rules')
+        page.get_by_role('button', name='Spread evenly', exact=True).click()
+        page.get_by_role('button', name='New line: a person, rank, clinic or #tag', exact=True).click()
+        page.get_by_role('option', name='Everyone', exact=True).click()
+        panel = page.locator('.rc-line-panel')
+        panel.get_by_label('Maximum', exact=True).fill('0')
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        page.locator('.topbar').get_by_role('button', name='Propose 2 changes', exact=True).click()
+        reason(page, 'Review the new distribution', 'Propose')
+        expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')
+        page.reload()
+        expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')
+        navigate(review, 'rules/spread_evenly')
+        review.locator('.rc-waiting').get_by_role('button', name='Review and approve', exact=True).click()
+        review.get_by_role('button', name='Approve and activate', exact=True).click()
+        expect(review.locator('.rc-waiting')).to_have_count(0)
+        [stored] = entry(h, 'spread_evenly')['rule']['definition']['rule']['lines']
+        assert stored['numbers']['max']['value'] == 0
+        navigate(page, f"rules/spread_evenly/{stored['id']}")
+        page.reload()
+        expect(panel.get_by_label('Maximum', exact=True)).to_have_value('0')
+        navigate(page, f"rules/allocation_order/{order['definition']['rule']['lines'][0]['id']}")
+        expect(panel.locator('.rc-lp-settings').get_by_role('listitem').filter(
+            has_text='Trainee place with each supervisor').locator('b')).to_have_text('2')
+        panel.get_by_role('button', name='Edit…', exact=True).click()
+        settings = page.get_by_role('dialog', name='Allocation order settings', exact=True)
+        settings.get_by_role('spinbutton', name='Trainee place with each supervisor', exact=True).fill('3')
+        settings.get_by_role('button', name='Keep', exact=True).click()
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        page.locator('.topbar').get_by_role('button', name='Propose 1 change', exact=True).click()
+        reason(page, 'Review the later place', 'Propose')
+        expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')
+        changed = approve(h, entry(h, 'allocation_order')['proposed'])
+        assert changed['definition']['rule']['lines'][0]['settings']['allocation_preference']['trainee_place'] == 3
+        result = h.command('approver', 'policy.retire', {'reason': 'Undo the edit'}, changed['id'], changed['revision'])
+        assert result['restored_ids'] == [order['id']]
+        assert entry(h, 'allocation_order')['rule']['definition'] == earlier
+        assert h.get('coordinator', '/api/me')['catalogue_version'] == 1
+    finally:
+        context.close()
+        approver.close()

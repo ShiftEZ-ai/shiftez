@@ -298,3 +298,14 @@ def test_only_recursive_browser_guards_read_nested_files():
         "tests/test_collection_markers.py", "tests/test_route_json.py"
     }
     assert not selector.browser_source_guards(["scripts/test_browser_example.py", "tests/test_browser.txt"])
+
+
+def test_browser_guard_does_not_claim_a_deleted_test(tmp_path):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    guard = "tests/test_wait_triggers.py"
+    (tmp_path / guard).write_text("def test_guard(): pass\n", encoding="utf-8")
+    for direct_only in (True, False):
+        assert selector.direct_test_owners(
+            ["tests/test_browser_deleted.py"], [guard], direct_only=direct_only, root=tmp_path
+        ) is None

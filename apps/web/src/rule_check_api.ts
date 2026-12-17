@@ -53,7 +53,7 @@ export const CHECK_AGAIN='Check again';
 export const CHECK_WAIT='Waits for the rota check',CHECK_INCOMPLETE='Needs a complete check';
 /** #3846: a save checked in full on the server whose results this page is still reading (its sessions are drawn
  *  provisionally from the save): no check is owed or offered, the gates stay held, and a failed read offers Retry. */
-export const CHECK_RESULTS_LOADING='Loading the check results…',CHECK_RESULTS_FAILED='Couldn’t load the check results',
+export const CHECK_RESULTS_LOADING='Check finished · awaiting results',CHECK_RESULTS_FAILED='Couldn’t load the check results',
   CHECK_RESULTS_WAIT='Waits for the check results';
 /** Keeps one continuous start timestamp across saving and checking so elapsed time never steps backwards when the
  *  server's `stale_since` arrives after the save's duration. */

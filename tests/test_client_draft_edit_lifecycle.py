@@ -780,7 +780,7 @@ wholeCalls[0].reject(new ApiError('READ_UNAVAILABLE','Connection lost.',0));awai
 out.late={marks:[...checkRefresh].map(([id,m])=>[id,m.revision,m.failed]),reads:wholeCalls.length};
 console.log(JSON.stringify(out));process.exit(0);
 """)
-    loading = 'Loading the check results…'
+    loading = 'Check finished · awaiting results'
     failed = 'Couldn’t load the check results'
     wait = {'kind': 'results', 'checkAgain': False, 'footer': {'tag': 'SPAN', 'role': 'status', 'text': loading},
             'gate': {'spinners': 1, 'checking': loading, 'warn': None, 'retry': None, 'ready': False},

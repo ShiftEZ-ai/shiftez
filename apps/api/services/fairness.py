@@ -7,6 +7,7 @@ writes; the preview belongs to the rule form, which they cannot use); staff see 
 
 from packages.domain.leadership import lead_turn_pairs
 from packages.domain.recurrence import inactive
+from packages.domain.weekends import participant_days
 from packages.domain.time import now as clock_now
 import json
 import itertools
@@ -358,8 +359,9 @@ def publication_facts(db, department_id, keys, start, end, people, snapshots=Non
                                                                        aware(shift['start']), aware(shift['end'])):
                             continue
                         totals[publication_id, pid, other, day] += 1
-                elif metric == 'days_worked':
-                    totals[publication_id, pid, None, day] = 1
+                elif metric == 'days_worked':  # every local day the presence touches, as the ledger stores it
+                    for worked in participant_days(participant, zone):
+                        totals[publication_id, pid, None, worked] = 1
                 else:
                     totals[publication_id, pid, None, day] += f.contribution(metric, shift, participant)
     return [(*key, round(value, 4)) for key, value in totals.items()]

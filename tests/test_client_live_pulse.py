@@ -257,3 +257,55 @@ def test_missing_catalogue_refs_finds_unseen_shift_ids_and_respects_checked_boun
         'stale': ['assignment_types:t2', 'locations:l2', 'people:p2', 'people:p3', 'services:s2'],
         'bounded': ['assignment_types:t2', 'locations:l2', 'people:p2'],
     }
+
+
+def test_receipts_stay_pending_until_the_reply_records_them_and_only_the_latest_send_decides(client_modules):
+    """The one acknowledgement step (sendReceipts) for opening a notification and Home's read marker: an item is
+    confirmed only when the reply names it; a refusal, or a reply that leaves it out, returns it as failed with the
+    error and never throws; an earlier send's late reply, success or refusal, decides nothing for an item sent since."""
+    script = (
+        "globalThis.document={cookie:''};"
+        "globalThis.matchMedia=()=>({matches:false,addEventListener(){}});"
+        f"const m=await import({json.dumps((client_modules / 'notifications.js').as_uri())});"
+        r"""
+const later = () => {let settle; const promise = new Promise((ok, no) => {settle = {ok, no};}); return {promise, settle};};
+const named = reply => reply.recorded;
+const brief = o => ({confirmed: o.confirmed, failed: o.failed, error: o.error ? o.error.message : null});
+
+const s = m.freshReceiptSends();
+const ok = brief(await m.sendReceipts(s, ['a', 'b'], async () => ({recorded: ['a', 'b']}), named));
+const partial = brief(await m.sendReceipts(s, ['a', 'b'], async () => ({recorded: ['b']}), named));
+const refused = brief(await m.sendReceipts(s, ['a'], async () => {throw new Error('Refused read');}, named));
+
+// A late success for an earlier send: the newer send's refusal decides 'a'; 'c' (only in the older send) is confirmed.
+const first = later(), second = later();
+const older = m.sendReceipts(s, ['a', 'c'], () => first.promise, named);
+const newer = m.sendReceipts(s, ['a'], () => second.promise, named);
+second.settle.no(new Error('Newer refused'));
+const newerOut = brief(await newer);
+first.settle.ok({recorded: ['a', 'c']});
+const olderOut = brief(await older);
+
+// A late refusal for an earlier send after the newer one was recorded says nothing.
+const third = later(), fourth = later();
+const stale = m.sendReceipts(s, ['d'], () => third.promise, named);
+const fresh = m.sendReceipts(s, ['d'], () => fourth.promise, named);
+fourth.settle.ok({recorded: ['d']});
+const freshOut = brief(await fresh);
+third.settle.no(new Error('Late refusal'));
+const staleOut = brief(await stale);
+
+console.log(JSON.stringify({ok, partial, refused, newerOut, olderOut, freshOut, staleOut, pending: [...s.latest.keys()]}));
+""")
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=15)
+    got = json.loads(out.stdout)
+    assert got == {
+        'ok': {'confirmed': ['a', 'b'], 'failed': [], 'error': None},
+        'partial': {'confirmed': ['b'], 'failed': ['a'], 'error': None},
+        'refused': {'confirmed': [], 'failed': ['a'], 'error': 'Refused read'},
+        'newerOut': {'confirmed': [], 'failed': ['a'], 'error': 'Newer refused'},
+        'olderOut': {'confirmed': ['c'], 'failed': [], 'error': None},
+        'freshOut': {'confirmed': ['d'], 'failed': [], 'error': None},
+        'staleOut': {'confirmed': [], 'failed': [], 'error': 'Late refusal'},
+        'pending': [],
+    }, got

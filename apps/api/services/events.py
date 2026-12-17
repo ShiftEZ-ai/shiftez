@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, or_, select
 
 from apps.api import models as m
-from apps.api.auth import require_role
+from apps.api.auth import department_person, require_role
 from apps.api.errors import require
 from apps.api.serialization import json_value, record
 from packages.contracts import schemas as s
@@ -232,9 +232,10 @@ def prepare(db, actor, value, *, saved=None):
         scoped(db, m.Location, value.location_id, actor)
     people = set(value.organiser_ids) | set(value.presenter_ids)
     if people:
-        found = set(db.scalars(select(m.Person.id).where(m.Person.organisation_id == actor.organisation_id, m.Person.id.in_(people))))
+        found = set(db.scalars(select(m.Person.id).where(department_person(actor.organisation_id, actor.department_id),
+            m.Person.id.in_(people))))
         found -= {row.id for row in db.deleted if isinstance(row, m.Person)}
-        require(found == people, 'EVENT_PERSON', 'Choose people in this organisation')
+        require(found == people, 'EVENT_PERSON', 'Choose people in this department')
     audience = value.audience or s.Audience.model_validate(type_data.get('default_audience', {'everyone': True}))
     check_audience(db, actor, audience)
     tag_ids = value.tag_ids if value.tag_ids is not None else list(type_data.get('default_tag_ids', []))

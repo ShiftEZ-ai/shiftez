@@ -5,7 +5,7 @@ import pytest
 from datetime import date
 from packages.contracts import schemas as s
 
-from .governance_support import add_department_people, identity
+from .governance_support import add_department_people, identity, other_department_person
 from .unit_seed import PgTemplatePool, SqliteScenarioPool, restore_scenario
 
 REASON = "Synthetic residency fixture"
@@ -670,6 +670,19 @@ def change(h, rotation, typ, role="staff", key=None, status=200):
         "starts_on": rotation["starts_on"], "ends_on": rotation["ends_on"], "private_reason": REASON}, key=key, status=status)
 
 
+def test_copy_refuses_people_linked_only_to_another_department_with_or_without_source_rotations(r):
+    h, p, c, types, people, blocks = r
+    elsewhere = other_department_person(h)
+    window = {"starts_on": "2026-10-01", "ends_on": "2026-11-01", "months": 1, "reason": REASON}
+    refused = h.command("coordinator", "rotation.copy", {**window, "person_ids": [elsewhere]}, status=404)
+    assert refused["error"]["code"] == "NOT_FOUND"
+    source = h.configure("rotations", rotation_value(people[0], c, types[0]))["record"]
+    refused = h.command("coordinator", "rotation.copy", {**window, "person_ids": [people[0], elsewhere]}, status=404)
+    assert refused["error"]["code"] == "NOT_FOUND"
+    copied = h.command("coordinator", "rotation.copy", {**window, "person_ids": [people[0]]})
+    assert [row["person_id"] for row in copied["created"]] == [people[0]] and source["person_id"] == people[0]
+
+
 def test_director_commands_reject_other_programme_and_own_authority_edits(r):
     h, p, c, types, people, blocks = r
     other, oc, membership = other_programme(h, people[0])
@@ -1035,16 +1048,16 @@ def test_external_rotators_use_canonical_rank_eligibility_protection_and_fairnes
     assert member_days(data, pid, date(2026, 10, 4), date(2026, 10, 5)) == []
 
 
-def test_plan_and_notes_batch_reads_at_department_scale(r):
-    check_plan_and_notes_batch_reads_at_department_scale(r)
+def test_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch):
+    check_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch)
 
 
 @pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
-def test_plan_and_notes_batch_reads_at_department_scale_on_postgresql(r):
-    check_plan_and_notes_batch_reads_at_department_scale(r)
+def test_plan_and_notes_batch_reads_at_department_scale_on_postgresql(r, monkeypatch):
+    check_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch)
 
 
-def check_plan_and_notes_batch_reads_at_department_scale(r):
+def check_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch):
     from datetime import date
     from sqlalchemy import event, select, func
     from apps.api import models as m
@@ -1061,7 +1074,9 @@ def check_plan_and_notes_batch_reads_at_department_scale(r):
         db.flush()
         db.add_all([m.TraineeNote(department_id=h.seed["department_id"], person_id=people[0], author_id=author.id, body="Synthetic note") for author in authors])
         before = db.get(m.Organisation, h.seed["organisation_id"]).input_revision
-    h.get("programme_lead", "/api/me")  # Refresh the template-restored session activity mark before counting plan() reads.
+    # Keep the restored session from crossing the activity refresh threshold between measured requests.
+    freeze_clock(monkeypatch)
+    h.get("programme_lead", "/api/me")
     selects = []
     def count_select(connection, cursor, statement, parameters, context, executemany):
         if statement.lstrip().upper().startswith("SELECT"):

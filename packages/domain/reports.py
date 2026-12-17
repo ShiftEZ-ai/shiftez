@@ -6,6 +6,7 @@ from .time import now as clock_now
 from collections import Counter, defaultdict
 import csv
 import io
+import math
 from uuid import NAMESPACE_URL, uuid5
 from datetime import date, timedelta
 from decimal import Decimal
@@ -264,23 +265,67 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
         + (''.join(rows) or '<tr><td colspan="5">No published duties match this selection.</td></tr>') + '</tbody></table></div></body></html>')
 
 
-def safe_cell(value) -> str:
+def safe_cell(value) -> str | int | float | Decimal:
+    """The kind check for every server CSV cell. Finite numbers stay numbers (negative ones too); text that a
+    spreadsheet could read as a formula, including its full-width forms, gets a leading apostrophe."""
     import json
-    text = json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else str(value)
-    if isinstance(value, (int, float, Decimal)):
-        return text
+    if isinstance(value, bool):
+        text = str(value)
+    elif isinstance(value, int):
+        return value
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("CSV numbers must be finite")
+        return value
+    elif isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError("CSV numbers must be finite")
+        return value
+    elif value is None:
+        return ""
+    elif isinstance(value, str):
+        text = value
+    elif isinstance(value, (dict, list, tuple)):
+        text = json.dumps(value, ensure_ascii=False)
+    else:
+        raise TypeError(f"CSV cells take text, numbers, booleans, lists, tuples or mappings, not {type(value).__name__}")
     normalized = normalize("NFKC", text).lstrip(" ")
     if normalized.startswith(("\t", "\r", "\n")) or normalized.lstrip().startswith(("=", "+", "-", "@")):
         text = "'" + text
     return text
 
 
+class CsvWriter:
+    """The one server CSV writer: a UTF-8 byte-order mark so spreadsheet apps read non-ASCII text, CRLF rows, kind-checked
+    cells, and numbers left unquoted so every reader keeps them numeric."""
+
+    def __init__(self):
+        self._out = io.StringIO(newline="")
+        self._out.write("\ufeff")
+        self._writer = csv.writer(self._out, quoting=csv.QUOTE_NONNUMERIC, lineterminator="\r\n")
+
+    def row(self, cells):
+        self._writer.writerow([safe_cell(cell) for cell in cells])
+
+    def take(self) -> str:
+        """Text written since the last take; the first take starts with the byte-order mark."""
+        text = self._out.getvalue()
+        self._out.seek(0)
+        self._out.truncate()
+        return text
+
+
+def csv_text(rows) -> str:
+    writer = CsvWriter()
+    for cells in rows:
+        writer.row(cells)
+    return writer.take()
+
+
 def report_csv(report: dict, publication_id: str, sequence: int) -> str:
-    output = io.StringIO(newline="")
-    writer = csv.writer(output, quoting=csv.QUOTE_ALL)
-    writer.writerow(["publication_id", publication_id, "sequence", sequence, "metric_version", report["metric_version"],
-                     "source_state", report["source_state"], "timezone", report["timezone"],
-                     *(["schedule_score", report["schedule_score"]] if report.get("schedule_score") is not None else [])])
+    rows = [["publication_id", publication_id, "sequence", sequence, "metric_version", report["metric_version"],
+             "source_state", report["source_state"], "timezone", report["timezone"],
+             *(["schedule_score", report["schedule_score"]] if report.get("schedule_score") is not None else [])]]
     columns = ["person_id", "person", "assignments", "scheduled_hours", "workload_credit", "training_credit",
                "planned_overtime_assignments", "planned_overtime_hours"]
     keys = ["person_id", "display_name", *columns[2:]]
@@ -293,10 +338,9 @@ def report_csv(report: dict, publication_id: str, sequence: int) -> str:
     if report.get('grouping'):
         columns = ['period_start', 'period_end_exclusive'] + columns
         keys = ['period_start', 'period_end'] + keys
-    writer.writerow(columns)
-    for r in report["rows"]:
-        writer.writerow([safe_cell(r[k]) for k in keys])
-    return output.getvalue()
+    rows.append(columns)
+    rows.extend([r[k] for k in keys] for r in report["rows"])
+    return csv_text(rows)
 
 
 def assignments_csv(snapshot, publication_id, sequence, person_id=None):
@@ -307,9 +351,8 @@ def assignments_csv(snapshot, publication_id, sequence, person_id=None):
     if segmented:
         columns += ["participation_id", "presence_segment", "reserved_start", "reserved_end"]
     columns += ['participation', 'team_lead', 'supervisor', 'team']
-    out = io.StringIO(newline="")
-    writer = csv.writer(out, quoting=csv.QUOTE_ALL)
-    writer.writerow(columns)
+    writer = CsvWriter()
+    writer.row(columns)
     for shift in snapshot["shifts"]:
         if inactive(shift):
             continue
@@ -329,8 +372,8 @@ def assignments_csv(snapshot, publication_id, sequence, person_id=None):
                 if segmented:
                     row += [p["id"], index, p["start"], p["end"]]
                 row += [p.get('participation', 'staff'), str(p.get('team_lead', False)).lower(), supervisor_label(snapshot, p), teams[p.get('id', p['person_id'])]]
-                writer.writerow([safe_cell(x) for x in row])
-    return out.getvalue()
+                writer.row(row)
+    return writer.take()
 
 
 def ics_escape(value: str) -> str:

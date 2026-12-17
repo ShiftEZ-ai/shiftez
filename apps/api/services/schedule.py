@@ -112,6 +112,16 @@ def current_publications(db, department_ids, start=None, end=None, light=False, 
     return query if as_query else list(db.scalars(query))
 
 
+def is_current(db, publication):
+    """One loaded publication passes the `current_publications` selection: current, and its rota not archived."""
+    return bool(publication.current) and db.get(m.Workspace, publication.workspace_id).archived_at is None
+
+
+def current_ids(db, department_id):
+    """The ids `current_publications` selects for one department, as a subquery."""
+    return current_publications(db, [department_id], as_query=True).with_only_columns(m.Publication.id).order_by(None)
+
+
 def window(db, workspace):
     """The days a rota would be in force: an amendment of a partly replaced rota ends where that one does."""
     base = db.get(m.Publication, workspace.base_publication_id) if workspace.base_publication_id else None

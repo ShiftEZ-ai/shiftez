@@ -34,7 +34,7 @@ jobs:
       MEASUREMENT: ${{ inputs.measurement }}
       CI_POSTGRES_NAME: ci-shard-postgres
       CI_POSTGRES_LABEL: ci.disposable-postgres=${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.suite }}-${{ inputs.shard }}-${{ inputs.replica }}
-      CI_POSTGRES_IMAGE: postgres@sha256:41687100ce9a867948d534c52252b4f3edaf3222fcbbc6b46b7bb5a3be4577bb
+      CI_POSTGRES_IMAGE: public.ecr.aws/docker/library/postgres@sha256:41687100ce9a867948d534c52252b4f3edaf3222fcbbc6b46b7bb5a3be4577bb
       CI_BROWSER_IMAGE: ghcr.io/shiftez-ai/shiftez-clinical-public@sha256:b076b2828e893230d5973469694995556203d6d8f295f66e9185a1f677667153
       CI_BROWSER_PULL_SECONDS: '240'
       CI_POSTGRES_STARTUP_SECONDS: '90'
@@ -728,9 +728,8 @@ jobs:
         fi
     - name: Retain first-attempt reports and failure evidence
       id: evidence
-      if: always()
-      # A transient artifact-service timeout must not discard a finished shard; the next step retries once.
-      continue-on-error: true
+      # The runner returns success for verified test outcomes, including failing tests.
+      if: success()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: ci-test-${{ github.run_attempt }}-${{ inputs.suite }}-${{ inputs.shard }}-${{ inputs.replica }}
@@ -743,21 +742,6 @@ jobs:
         include-hidden-files: true
         if-no-files-found: error
         retention-days: 7
-    - name: Retry the evidence upload once
-      if: always() && steps.evidence.outcome == 'failure'
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: ci-test-${{ github.run_attempt }}-${{ inputs.suite }}-${{ inputs.shard }}-${{ inputs.replica }}
-        path: |-
-          candidate/.run/reports/
-          candidate/.run/traces/
-          candidate/.run/failure-screenshots/
-          candidate/.run/api-logs/
-          ${{ inputs.suite == 'browser' && 'candidate/.run/captures/*.png' || '' }}
-        include-hidden-files: true
-        if-no-files-found: error
-        retention-days: 7
-        overwrite: true
     - name: Remove the disposable shard database
       if: always() && steps.postgres.outcome != '' && steps.postgres.outcome != 'skipped'
       working-directory: .

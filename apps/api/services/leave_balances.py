@@ -246,6 +246,8 @@ def _overdraws(db, actor, request, policy):
 
 
 def require_undo_balance(db, actor, absence):
+    if absence.kind not in BALANCE_LEAVE_KINDS:
+        return
     require(not _overdraws(db, actor, absence, _policy(db, actor.department_id)), 'LEAVE_BALANCE_UNDO',
             'Restoring this leave would leave a negative balance. Submit a new request for approval.', 409)
 

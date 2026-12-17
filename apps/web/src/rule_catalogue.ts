@@ -2114,12 +2114,20 @@ const OPTION_WORDS:Record<string,Record<string,string>>=Object.assign({},...RULE
 const choiceWords=(f:string,v:string)=>OPTION_WORDS[f]?.[v]||CHOICE_WORDS[f]?.[v]||words(v);
 const words=(s:string)=>s.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
 /** A Fair share line's share in words: "150% of a fair share", "2 more than a fair share". */
+const isSingleWeekdaySetting=(f:string)=>f==='weekend_start'||f==='weekday'||f.endsWith('_weekday');
+const singleWeekdayName=(x:unknown):string|null=>{
+  if(x===null||x===undefined||x===''||typeof x==='boolean')return null;
+  const n=Number(x);
+  return Number.isInteger(n)&&n>=0&&n<7?weekdayNames([n]):null;
+};
 /** A setting's value in words (a condition tree as its sentence, dates, ids as names, choices as their words). */
 export function settingValue(ctx:Context,names:Namer,f:string,x:unknown):string{
   const tree=(t:unknown)=>conditionsText(t as Conditions,names.label)||'—';
+  const day=isSingleWeekdaySetting(f)?singleWeekdayName(x):null;
   return Array.isArray(x)&&x.some(v=>v&&typeof v==='object')?x.map((t,i)=>`${i+1}. ${tree(t)}`).join(' '):
     f==='share_adjustment'&&x&&typeof x==='object'?shareWords(x as {mode?:string;value?:number}):
     f==='proration_weekdays'?(Array.isArray(x)&&x.length?weekdayNames(x.map(Number)):ALL_WHEN_EMPTY[f]||'Every working day'):
+    day!==null?day:
     typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)?formatDate(f==='ends_on'?lastIncludedDate(x):x):x&&typeof x==='object'&&!Array.isArray(x)?tree(x):Array.isArray(x)?idWords(ctx,f,x):x===null||x===undefined?'None':x===''?'—':typeof x==='boolean'?(x?'Yes':'No'):choiceWords(f,String(x));
 }
 /** A rule's settings change, one row per setting: what it was and what it becomes (RU-22: never just "Settings changed"). */
@@ -2219,15 +2227,16 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
         if(!editable)return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),el('b',{},lineFact??(value?formatDate(f==='ends_on'?lastIncludedDate(String(value)):String(value)):'Not set')),help?el('small',{class:'hint'},help):'')];
         const d=field(label,'date',value?String(value):'');if(f==='ends_on')lastDayIncluded(d.input);
         read.push(()=>[kind,f,dateValue(d.input)||cleared]);return withHelp(d.wrap);}
-      if(!(type==='boolean'||type==='integer'||type==='number'||enumOf||f==='weekend_start'||isWeekdayList||list&&(type==='array'||type==='string')))return [];
+      if(!(type==='boolean'||type==='integer'||type==='number'||enumOf||isSingleWeekdaySetting(f)||isWeekdayList||list&&(type==='array'||type==='string')))return [];
       // Read-only: the value as a fact, never a disabled control that looks editable.
       if(!editable){
         const shown=value??p.default;
-        const text=type==='boolean'?(shown?'Yes':'No'):f==='weekend_start'&&shown!=null?WEEKDAYS[Number(shown)]:isWeekdayList?(Array.isArray(shown)&&shown.length?weekdayNames(shown.map(Number)):ALL_WHEN_EMPTY[f]||'Every working day'):enumOf&&shown!=null?choiceWords(f,String(shown))
+        const singleDay=isSingleWeekdaySetting(f)?singleWeekdayName(shown):null;
+        const text=type==='boolean'?(shown?'Yes':'No'):singleDay!==null?singleDay:isWeekdayList?(Array.isArray(shown)&&shown.length?weekdayNames(shown.map(Number)):ALL_WHEN_EMPTY[f]||'Every working day'):enumOf&&shown!=null?choiceWords(f,String(shown))
           :type==='array'&&list?idWords(ctx,f,value):type==='string'&&list?(value?idWords(ctx,f,[value]):'Not set'):shown!=null&&shown!==''?String(shown):'Not set';
         return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),el('b',{},lineFact??text),help?el('small',{class:'hint'},help):'')];}
       if(type==='boolean'){const c=check(label,value??p.default??false,help);read.push(()=>[kind,f,!forLine&&c.input.checked===(p.default??false)&&value===undefined?undefined:c.input.checked]);return [own(c.wrap)];}
-      if(f==='weekend_start'){const s=select(label,weekOrder().map(d=>({value:String(d),label:WEEKDAYS[d]})),String(value??p.default??''),false);read.push(()=>[kind,f,s.input.value===''?cleared:Number(s.input.value)]);return withHelp(s.wrap);}
+      if(isSingleWeekdaySetting(f)){const s=select(label,weekOrder().map(d=>({value:String(d),label:WEEKDAYS[d]})),String(value??p.default??''),false);read.push(()=>[kind,f,s.input.value===''?cleared:Number(s.input.value)]);return withHelp(s.wrap);}
       if(isWeekdayList){
         const minItems=Number(arraySchema.minItems||0),minDay=Number(arraySchema.items?.minimum??0),maxDay=Number(arraySchema.items?.maximum??6);
         const on=new Set<number>(Array.isArray(value)?value.map(Number).filter(d=>Number.isInteger(d)&&d>=minDay&&d<=maxDay):[]);

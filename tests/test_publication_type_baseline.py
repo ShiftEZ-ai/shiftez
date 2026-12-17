@@ -382,8 +382,6 @@ def test_effective_definition_cache_normalizes_empty_sources_without_aliasing(so
     assert effective_type_definition(data, shift) == {'requirements': []}
 
 
-
-
 @BACKENDS
 def test_operational_type_validity_still_checks_the_issued_dates(request, backend):
     h = request.getfixturevalue(backend)
@@ -431,7 +429,6 @@ def test_effective_issued_definition_does_not_relax_safety():
     assert result["supervision"]["require_pairing"] is True
 
 
-
 @pytest.mark.parametrize('issued_cap,current_cap,expected', [(None, 2, 2), (2, None, 2), (None, None, None), (3, 1, 1)])
 def test_effective_issued_definition_keeps_the_strictest_trainee_cap(issued_cap, current_cap, expected):
     def definition(cap):
@@ -440,6 +437,42 @@ def test_effective_issued_definition_keeps_the_strictest_trainee_cap(issued_cap,
     # No cap stays only when neither the issued nor today's duty type has one.
     result = effective_issued_definition(definition(issued_cap), definition(current_cap))
     assert result["supervision"]["trainees_per_supervisor"] == expected
+
+
+@BACKENDS
+def test_published_recheck_flags_a_trainee_cap_added_to_an_uncapped_duty_type(request, backend):
+    h = request.getfixturevalue(backend)
+    first, supervisor, second = h.seed["people"][:3]
+    typ = h.configure("assignment_types", {"name": "Published uncapped training", "starts_on": "2020-01-01",
+        "definition": {"supervision": {"trainee_category_ids": [h.seed["trainee_category"]],
+            "capability_id": h.seed["supervisor_capability"], "trainees_per_supervisor": None,
+            "require_pairing": True}}})["record"]
+    start, end = "2026-10-04T08:00:00+02:00", "2026-10-04T12:00:00+02:00"
+    people = [{"person_id": pid, "start": start, "end": end, "participation": "trainee",
+               "supervisor_person_id": supervisor} for pid in (first, second)]
+    people.append({"person_id": supervisor, "start": start, "end": end, "participation": "supervisor"})
+    result = h.shift(h.workspace("Published uncapped supervision"), typ=typ["id"], people=people)
+    assert result["validation"]["valid"], result["validation"]
+    pub = h.publish(result["workspace"])["publication_id"]
+    path = f"/api/publications/{pub}/coverage"
+    assert not any(f["code"] == "SUPERVISOR_CAPACITY" for f in h.get("coordinator", path)["evaluation"]["findings"])
+    before = frozen(h, pub)
+    definition = deepcopy(typ["definition"])
+    definition["supervision"]["trainees_per_supervisor"] = 1
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.AssignmentType, typ["id"])
+        row.definition = definition
+        row.revision += 1
+        db.get(m.Organisation, h.seed["organisation_id"]).input_revision += 1
+    current = h.get("coordinator", path)["evaluation"]
+    # The issued session had no cap, so today's cap of one is a tightening, not an issued fault.
+    over = [f for f in current["findings"] if f["code"] == "SUPERVISOR_CAPACITY"]
+    assert [(f["severity"], f["person_id"], f["detail"]["maximum"], f["detail"]["scheduled"]) for f in over] == [
+        ("error", supervisor, 1, 2)]
+    assert over[0]["message"].startswith("Today's requirement:")
+    assert not current["valid"]
+    assert frozen(h, pub) == before
+
 
 def test_requirement_key_is_public_and_canonical():
     assert requirement_key({"from_minute": 0, "to_minute": 60,

@@ -464,6 +464,25 @@ def test_staffing_limit_applies_without_a_fair_share_goal(h, mode):
     assert 'Requested work and minimum staffing precede weighted quality.' in result['optimality_boundary']
 
 
+def test_optional_duty_keeps_its_person_without_a_fair_share_goal(h):
+    from .scheduler_departments import apply
+
+    person = h.seed['people'][0]
+    typ = h.configure('assignment_types', {'name': 'Optional kept duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 0, 'maximum': 1}]}})['record']['id']
+    data = h.snapshot(h.shift(h.workspace(), typ=typ, people=[person])['workspace'])
+    data['policies'] = []
+    data['generation_options'] = {'mode': 'rebalance', 'shortlist_width': 0,
+        'scoring': {'weights': {'coverage': 0, 'rules': 0, 'fairness': 0, 'preferences': 0, 'stability': 100}}}
+
+    result = generate(data, 5, deterministic=True)
+    assert result['solver_status'] == 'OPTIMAL', result
+    assert result['status'] == 'candidate_feasible', result
+    # It requests nobody, so there is no needed count to hold it at: only its maximum of one applies,
+    # and stability keeps the person already working it.
+    assert [p['person_id'] for p in apply(data, result)['shifts'][0]['participants']] == [person], result
+
+
 def test_feasibility_checks_add_no_staffing_limit(h):
     from packages.domain.rule_groups import canonical_model
 

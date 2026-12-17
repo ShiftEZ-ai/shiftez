@@ -591,6 +591,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         and p['definition']['rule'].get('aim', 'equal_share') in {'equal_share', 'max_min', 'least_used_lead'}
         and p['definition'].get('strength') != 'off'
         for p in data['policies'])
+    mode_balance = []
+    if not feasibility_only and options.scoring.weights.preferences > 0:
+        mode_balance = [p for p in data['policies']
+                        if p['definition']['rule']['kind'] == 'allocation_preference'
+                        and p['definition']['rule'].get('balance_by') == 'service_mode'
+                        and p['definition'].get('strength') != 'off']
     data['_candidate_evidence_cache'] = {}
     data['_candidate_evidence_policy_source'] = data['policies']
     data['_policy_name_static'] = {}
@@ -1523,7 +1529,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         can_cap = (whole_duty and not has_combinations and not fixed_goal_demand and not supervision and sid not in lead_demand
                    and not definition.get('lead')
                    and not is_open_extra_cover(definition) and all(not r['capabilities'] for r in definition['requirements']))
-        places_to_fill = 0
+        places_to_fill = requested_places = 0
         maximum_places = len(mutable_people)
         companion_pairing = supervision and any(
             p['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
@@ -1748,6 +1754,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 requested = max((max(r['minimum'], r['target'] or 0) for r in interval_requirements), default=0)
                 kept = sum((sid, pid) not in decisions for pid in available)
                 places_to_fill = max(places_to_fill, requested - kept)
+                requested_places = max(requested_places, requested)
             append_coverage_score_row(cover, interval_requirements, (b - a) // timedelta(microseconds=1))
             if sid in selected:
                 live_coverage.append((sid, cover, max((r['minimum'] for r in interval_requirements), default=0)))
@@ -1850,7 +1857,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     model.add(sum(lead_terms[sid, pid] for pid in present) <= min(local_maximums)).with_name('duty:' + sid)
         # Any advisory score (fair share, mode balance, wishes) can improve by adding work
         # to a filled duty, so every run caps ordinary duties at their requested staffing.
-        if can_cap and maximum_places > places_to_fill:
+        # A duty that requests nobody is optional work bounded only by its maximum; balancing
+        # goals would add work to it just to even out loads, so they still keep it unstaffed.
+        if can_cap and maximum_places > places_to_fill and (requested_places or relative_fair_share or any(
+                policy_applies(data, policy, pid, shift, start, end) for policy in mode_balance for pid in mutable_people)):
             # A mutable whole duty fills all its staffed intervals. Cover needed in
             # any interval may require a place even if another is already staffed.
             staffing_limits[sid] = ([choices[sid, pid] for pid in mutable_people], places_to_fill)

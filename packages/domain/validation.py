@@ -586,12 +586,13 @@ def qualification_failures(data, person_id, shift, definition, a, b):
     if not person_active_for_interval(data, person_id, a, b):
         return [{"code": "PERSON_INACTIVE", "person_id": person_id}]
     typ = data.get("types", {}).get(shift.get("assignment_type_id"))
-    if typ is None:
-        # A reduced/stale snapshot cannot prove qualification. Keep the candidate
-        # out of the eligible set instead of turning the missing lookup into a 500.
+    dept = typ.get("department_id") if typ else None
+    if not dept:
+        # A reduced/stale snapshot (no type, or a type without its department) cannot
+        # prove qualification. Keep the candidate out of the eligible set instead of
+        # guessing a department or turning the missing lookup into a 500.
         return [{"code": "ELIGIBILITY_MISSING", "person_id": person_id,
                  "service_id": None, "existing_record_ids": []}]
-    dept = typ["department_id"]
     memberships = department_memberships(data, person_id, dept, a, b)
     findings = []
     if not memberships:

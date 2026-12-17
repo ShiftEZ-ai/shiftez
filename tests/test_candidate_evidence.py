@@ -3,7 +3,7 @@ import pytest
 
 from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.time import aware
-from packages.domain.validation import qualified, restriction_blocks, rotation_blocks
+from packages.domain.validation import qualification_failures, qualified, restriction_blocks, rotation_blocks
 
 
 def test_candidate_evidence_uses_canonical_decisions_and_omits_private_data(h):
@@ -49,6 +49,42 @@ def test_missing_assignment_type_fails_closed_without_keyerror():
 
     assert not evidence['eligible_and_available']
     assert evidence['exclusions'][0]['code'] == 'ELIGIBILITY_MISSING'
+
+
+@pytest.mark.parametrize('duty_type', [{}, {'department_id': None}, {'department_id': ''}],
+                         ids=['absent', 'null', 'empty'])
+def test_missing_type_department_cannot_be_inferred_from_workspace_or_shift(duty_type):
+    from tests.test_schedule_score import data, shift
+
+    session = shift('missing-department', 5, [])
+    snapshot = data([session])
+    snapshot['policies'] = []
+    session['type_snapshot']['department_id'] = snapshot['workspace']['department_id']
+    snapshot['types'][session['assignment_type_id']] = duty_type
+    args = (snapshot, 'a', session, session['type_snapshot']['definition'],
+            aware(session['start']), aware(session['end']))
+
+    expected = [{'code': 'ELIGIBILITY_MISSING', 'person_id': 'a', 'service_id': None, 'existing_record_ids': []}]
+    assert qualification_failures(*args) == expected
+    assert not qualified(*args)
+    evidence = candidate_evidence(snapshot, 'a', session)
+    assert not evidence['eligible_and_available']
+    assert evidence['exclusions'] == expected
+
+
+def test_qualification_uses_the_duty_type_department_for_membership():
+    from tests.test_schedule_score import data, shift
+
+    session = shift('visiting', 5, [])
+    snapshot = data([session])
+    snapshot['policies'] = []
+    assert candidate_evidence(snapshot, 'a', session)['eligible_and_available']
+
+    snapshot['types'][session['assignment_type_id']]['department_id'] = 'other'
+    assert candidate_evidence(snapshot, 'a', session)['exclusions'] == [
+        {'code': 'MEMBERSHIP_MISSING', 'person_id': 'a', 'department_id': 'other'}]
+    snapshot['memberships'].append({**snapshot['memberships'][0], 'person_id': 'a', 'department_id': 'other'})
+    assert candidate_evidence(snapshot, 'a', session)['eligible_and_available']
 
 
 @pytest.mark.parametrize('feasibility_only', [False, True])

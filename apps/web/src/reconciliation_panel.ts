@@ -5,12 +5,12 @@ import {
   RECONCILIATION_PAGE_SIZE,type ReconciliationPage,type ReconciliationSection,
 } from './autoschedule_result.js';
 import {
-  badge,button,collator,departmentTimeZone,el,empty,formatDay,PAGE_WHY,plural,readFailed,table,
+  badge,button,collator,departmentTimeZone,el,empty,formatDay,plural,readFailed,table,
   type Child,type Tone,
 } from './dom.js';
 import {skeleton} from './loading.js';
 import {dockPanel} from './side_panel.js';
-import {collectionToolbar,conditionFilter,holds,joinFilter,type FilterState,type SortValue} from './table_view.js';
+import {collectionToolbar,conditionFilter,holds,joinFilter,renderPager,type FilterState,type SortValue} from './table_view.js';
 import type {Row} from './types.js';
 
 export type ReconciliationSource='reconciliation'|'input_changes';
@@ -157,11 +157,14 @@ export function openReconciliationPanel(o:ReconciliationPanelOptions){
     };
 
     const paintPager=(loading:boolean)=>{
-      if(!total||(!offset&&!hasMore)){pager.replaceChildren();return;}
       const from=offset+1,to=Math.min(offset+rows.length,total);
-      const prev=button('Previous',()=>void load(Math.max(0,offset-step),'prev'),'secondary small',{disabled:loading||offset===0,why:PAGE_WHY.first});
-      const next=button('Next',()=>void load(offset+step,'next'),'secondary small',{disabled:loading||!hasMore,why:PAGE_WHY.last});
-      pager.replaceChildren(el('span',{class:'muted',role:'status'},`${from}–${to} of ${total}`),prev,next);
+      renderPager(pager,{
+        show:!!total&&(offset>0||hasMore),style:'button',prevLabel:'Previous',nextLabel:'Next',
+        status:`${from}–${to} of ${total}`,statusRole:true,loading,
+        hasPrevious:offset>0,hasNext:hasMore,
+        onPrevious:()=>void load(Math.max(0,offset-step),'prev'),
+        onNext:()=>void load(offset+step,'next'),
+      });
     };
 
     const load=async(nextOffset:number,fromControl?:'prev'|'next'):Promise<void>=>{

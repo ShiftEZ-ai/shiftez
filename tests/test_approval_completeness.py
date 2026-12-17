@@ -199,20 +199,23 @@ def test_safety_cannot_acknowledge_missing_or_incomplete_receipt(backend, with_r
     workspace = h.shift(h.workspace(), people=[])['workspace']
     policy = propose(h, 'people_per_session', [line(numbers={'min': {'value': 1}})])['record']
     use_checked_activation(h)
-    ids = []
+    # Attach evidence in both cases. A receipt for a second overlapping draft cannot
+    # stand in for the missing receipt on the first draft.
+    checked = workspace if with_receipt else h.shift(h.workspace('Second draft'), people=[])['workspace']
+    job = h.command('approver', 'job.create', {'workspace_id': checked['id'], 'kind': 'feasibility',
+        'rule_changes': [{'policy_id': policy['id'], 'expected_revision': policy['revision']}]},
+        revision=checked['revision'])['job']
+    assert process_one(h.app.state.engine)
     if with_receipt:
-        job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',
-            'rule_changes': [{'policy_id': policy['id'], 'expected_revision': policy['revision']}]},
-            revision=workspace['revision'])['job']
-        assert process_one(h.app.state.engine)
         with transaction(h.app.state.engine, write=True) as db:
             row = db.get(m.Job, job['id'])
             row.result = {**deepcopy(full_job_result(db, row)), 'comparison_complete': False}
-        ids = [job['id']]
     review = h.get('approver', f"/api/policies/{policy['id']}/review")
     assert not review['can_decide']
     denied = h.command('approver', 'policy.activate', {'reason': 'Safety cannot accept uncertainty',
-        'acknowledge_unresolved': True, 'check_job_ids': ids}, policy['id'], policy['revision'], status=409)
+        'acknowledge_unresolved': True, 'check_job_ids': [job['id']]}, policy['id'], policy['revision'], status=409)
     assert denied['error']['code'] == 'RULE_CHECK_UNRESOLVED'
     if with_receipt:
-        assert denied['error']['details'] == {'workspace_id': workspace['id'], 'check_job_id': ids[0]}
+        assert denied['error']['details'] == {'workspace_id': workspace['id'], 'check_job_id': job['id']}
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Policy, policy['id']).status == 'proposed'

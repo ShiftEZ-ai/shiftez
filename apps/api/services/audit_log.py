@@ -3,7 +3,7 @@ import base64
 import re
 from copy import deepcopy
 import json
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
 from sqlalchemy import Date, and_, case, cast, func, literal, or_, select, true, tuple_
@@ -11,12 +11,19 @@ from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.orm import aliased
 
 from apps.api import models as m
-from apps.api.auth import SESSION_EVENT_REASONS, can_read_rules
+from apps.api.auth import SESSION_EVENT_REASONS, can_read_rules, department_person
 from apps.api.errors import require
 from apps.api.serialization import bulk_result_rows, json_array_rows, json_value, record
 from packages.contracts.audit import AUDIT_ACTION_CATALOGUE, SYSTEM_ROLE_GRANT_LABELS, audit_summary
 from packages.contracts import schemas as s
 from packages.domain.time import aware
+
+
+def validate_dates(start: date | None, end: date | None):
+    for day in (start, end):
+        require(day is None or date(2000, 1, 1) <= day <= date(2100, 12, 31),
+                "INVALID_DATE", "Choose dates between 2000 and 2100")
+    require(not (start and end) or start <= end, "INVALID_RANGE", "The start date must be on or before the end date")
 
 
 ABSENCE_WITHDRAWAL_REASON = 'Absence withdrawn'
@@ -586,8 +593,13 @@ def system_role_grant_source(event):
     return case((and_(event.action == 'role.grant', source.in_(SYSTEM_ROLE_GRANT_LABELS)), source))
 
 
-def actor_display_name(event):
-    return case(SYSTEM_ROLE_GRANT_LABELS, value=system_role_grant_source(event), else_=m.Identity.display_name)
+def actor_display_name(event, person=None):
+    actor_name = func.coalesce(person.display_name, m.Identity.display_name) if person is not None else m.Identity.display_name
+    return case(SYSTEM_ROLE_GRANT_LABELS, value=system_role_grant_source(event), else_=actor_name)
+
+
+def actor_person_id(event, person):
+    return case((system_role_grant_source(event).is_not(None), literal(None)), else_=person.id)
 
 
 def mask_balance_details(db, actor, events):
@@ -609,7 +621,7 @@ def mask_balance_details(db, actor, events):
             event['detail'] = detail
 
 
-def folded(db, query, zone, limit, cursor=None, *, reason=None):
+def folded(db, query, zone, limit, cursor=None, *, reason=None, actor=None):
     """Find consecutive islands in SQL, then hydrate only one representative per returned run."""
     e = m.AuditEvent
     if db.bind.dialect.name == 'sqlite':
@@ -635,18 +647,24 @@ def folded(db, query, zone, limit, cursor=None, *, reason=None):
         func.min(ranked.c.position).label('newest'), func.max(ranked.c.position).label('oldest'),
         func.min(ranked.c.created_at).label('first_at'), func.max(ranked.c.created_at).label('last_at')).group_by(*keys).subquery()
     newest, oldest = ranked.alias('newest'), ranked.alias('oldest')
-    page = (select(e, actor_display_name(e), groups.c.count, groups.c.first_at, groups.c.last_at, oldest.c.id, groups.c.reason)
+    actor_person = aliased(m.Person) if actor is not None else None
+    person_id_col = actor_person_id(e, actor_person) if actor_person is not None else literal(None)
+    page = (select(e, actor_display_name(e, actor_person), person_id_col, groups.c.count, groups.c.first_at, groups.c.last_at, oldest.c.id, groups.c.reason)
         .select_from(groups).join(newest, newest.c.position == groups.c.newest)
         .join(oldest, oldest.c.position == groups.c.oldest).join(e, e.id == newest.c.id)
-        .outerjoin(m.Identity, m.Identity.id == e.actor_id)
-        .order_by(e.created_at.desc(), e.seq.desc()))
+        .outerjoin(m.Identity, m.Identity.id == e.actor_id))
+    if actor_person is not None:
+        page = page.outerjoin(actor_person, and_(
+            actor_person.id == m.Identity.person_id,
+            department_person(actor.organisation_id, actor.department_id, person=actor_person)))
+    page = page.order_by(e.created_at.desc(), e.seq.desc())
     if cursor:
         page = page.where(_older(query, *_bounds(cursor, 2)))
     rows = list(db.execute(page.limit(limit + 1)))
     events = []
-    for event, name, count, first, last, oldest_id, visible_reason in rows[:limit]:
+    for event, name, person_id, count, first, last, oldest_id, visible_reason in rows[:limit]:
         events.append({**record(event), 'reason': visible_reason,
-            'kind': event.action.split('.', 1)[0], 'actor_display_name': name,
+            'kind': event.action.split('.', 1)[0], 'actor_display_name': name, 'actor_person_id': person_id,
             'count': count, 'first_at': aware(first).isoformat(), 'last_at': aware(last).isoformat(),
             'first_id': oldest_id, 'last_id': event.id,
             'run_id': _token([aware(last).isoformat(), event.id, aware(first).isoformat(), oldest_id])})
@@ -859,7 +877,13 @@ def subject_detail(db, kind, result, *, department_id=None):
         if department_id:
             query = query.where(m.RoleBinding.department_id == department_id)
         roles = sorted(db.scalars(query)) if identity_id else []
-        label = value.get("display_name") or value.get("username") or identity_id or "Account"
+        person_name = None
+        if department_id and value.get("person_id"):
+            dept = db.get(m.Department, department_id)
+            if dept is not None:
+                person_name = db.scalar(select(m.Person.display_name).where(
+                    m.Person.id == value["person_id"], department_person(dept.organisation_id, department_id)))
+        label = person_name or (value.get("display_name") or "").strip() or "Account"
         return {"target_label": f"{label} · {', '.join(s.ROLE_LABELS.get(role, role) for role in roles)}" if roles else label,
                 "roles": roles}
     if kind == "identity.link_person":

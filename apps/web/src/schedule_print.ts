@@ -2,7 +2,7 @@
  *  structured `PrintData` without cloning interactive screen DOM. Renders softly tinted service blocks with
  *  high-contrast pill headers, vertical start-time stacking separated by dashed rules, hierarchical `├`/`└`
  *  supervision trees, collision-aware `paperLabels`, and enforces `sessionsRendered === sessionsInView`. */
-import {colourOf,el,labelOf,legend,legendMark,markOf,markOrder,plural,rankColour,toLocal,WEEKEND_DAYS,type Legend,type LegendItem,type MarkKey,type MarkMode} from './dom.js';
+import {colourOf,el,labelOf,legend,LEGEND_ORDER,legendMark,markOf,markOrder,plural,rankColour,toLocal,WEEKEND_DAYS,type Legend,type LegendItem,type MarkKey,type MarkMode} from './dom.js';
 import type {Context} from './forms.js';
 import type {PersonLabel,ViewProperty} from './generated.js';
 import {fullNameOf,paperLabels} from './person_label.js';
@@ -11,7 +11,7 @@ import {absentFrom,addDays,isClosed} from './planner_logic.js';
 import {teamGroups} from './planner_teams.js';
 import {coverOf,dutyColour,drawnPeople,openBeside,roleGap,showPairs as pairsShown,teamLayout,weekView} from './planner_week.js';
 import {byValue,dutyTime,personTags,priorityTag,type Dim} from './schedule_dimensions.js';
-import {propertiesOf,sessionCode} from './schedule_item.js';
+import {propertiesOf,sessionCode,sessionPlace} from './schedule_item.js';
 import type {SortKey} from './table_view.js';
 import {BOX_CODES,statesShortfall,teamProblem,type TeamLayout} from './team_view.js';
 import {timeOfDayAt,timesOfDay} from './times_of_day.js';
@@ -177,26 +177,35 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
   const outside=(d:string)=>!!data.draft_bounds&&(d<data.draft_bounds[0]||d>=data.draft_bounds[1]);
   const inForce=(d:string)=>outside(d)&&(data.published_ranges||[]).some(([a,b])=>d>=a&&d<b);
 
-  // Collision-aware paperLabels across every person referenced in the exported data.
+  // Scope paperLabels strictly to people actually printed in `inView` (never unprinted catalogue rows).
   const personRows=new Map<string,Row>();
-  for(const [id,p] of Object.entries(data.people))personRows.set(id,asRow(p));
+  const printedRows=new Map<string,Row>();
+  const rowFor=(id:string)=>{
+    let row=personRows.get(id);
+    if(!row){
+      const p=data.people[id];
+      row=p?asRow(p):{id,revision:0,display_name:id};
+      personRows.set(id,row);
+    }
+    return row;
+  };
   for(const s of inView){
-    for(const p of s.participants)if(!personRows.has(p.person_id))personRows.set(p.person_id,{id:p.person_id,revision:0,display_name:p.person_id});
-    for(const a of s.proposed_additions||[])if(!personRows.has(a.person_id))personRows.set(a.person_id,{id:a.person_id,revision:0,display_name:a.person_id});
+    for(const p of s.participants)printedRows.set(p.person_id,rowFor(p.person_id));
+    for(const a of s.proposed_additions||[])printedRows.set(a.person_id,rowFor(a.person_id));
   }
-  const labelFor=paperLabels(personRows.values(),data.label);
-  const shownName=(id:string)=>labelFor(personRows.get(id));
+  const labelFor=paperLabels(printedRows.values(),data.label);
+  const shownName=(id:string)=>labelFor(rowFor(id));
   const fullName=(id:string)=>data.people[id]?.display_name||id;
 
   // Legend stamping helpers (every mark drawn registers itself for per-page filtering).
-  const stampWeekend=<T extends Element>(n:T)=>key.mark(n,'weekend','lg-weekend','Weekend',4);
-  const stampOutside=<T extends Element>(n:T)=>key.mark(n,'outside','lg-outside','Outside this rota',5);
-  const stampCtx=<T extends Element>(n:T)=>key.mark(n,'ctx',el('span',{class:'pchip sd-greychip lg-mark','aria-hidden':'true'},'Name'),'Published, read-only',4);
-  const stampOpen=<T extends Element>(n:T)=>key.mark(n,'open',el('span',{class:'pchip gap lg-mark','aria-hidden':'true'},prop('open').form==='count'?'+1':'+ 1 open place'),'Open place',3);
-  const stampTree=<T extends Element>(n:T)=>key.mark(n,'team',el('span',{class:'sp-branch lg-mark','aria-hidden':'true'},'└'),'Supervision team',2);
+  const stampWeekend=<T extends Element>(n:T)=>key.mark(n,'weekend','lg-weekend','Weekend',LEGEND_ORDER.day);
+  const stampOutside=<T extends Element>(n:T)=>key.mark(n,'outside','lg-outside','Outside this rota',LEGEND_ORDER.day);
+  const stampCtx=<T extends Element>(n:T)=>key.mark(n,'ctx',el('span',{class:'pchip sd-greychip lg-mark','aria-hidden':'true'},'Name'),'Published, read-only',LEGEND_ORDER.layer);
+  const stampOpen=<T extends Element>(n:T)=>key.mark(n,'open',el('span',{class:'pchip gap lg-mark','aria-hidden':'true'},prop('open').form==='count'?'+1':'+ 1 open place'),'Open place',LEGEND_ORDER.state);
+  const stampTree=<T extends Element>(n:T)=>key.mark(n,'team',el('span',{class:'sp-branch lg-mark','aria-hidden':'true'},'└'),'Supervision team',LEGEND_ORDER.code);
   const stampColour=<T extends Element>(n:T,ck?:PrintColourKey):T=>{
     if(!ck)return n;
-    return key.mark(n,ck.key,ck.swatch||'duty-'+ck.colour,ck.label,0);
+    return key.mark(n,ck.key,ck.swatch||'duty-'+ck.colour,ck.label,LEGEND_ORDER.colour);
   };
   const stampMark=(k:MarkKey|'ext',override?:LegendItem):HTMLElement|null=>{
     if(markMode==='off')return null;
@@ -274,7 +283,9 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
 
   function ownSummary(s:PrintSession):string{
     const named=new Set<string>([data.group_by,data.then_by]);
-    return [named.has('time')?'':s.time,named.has('location')?'':s.location_name].filter(Boolean).join(' · ')||'On duty';
+    const svc=s.service_ids.length?s.service_name:'';
+    const place=sessionPlace(named.has('service')?[]:[svc],named.has('location')?'':s.location_name);
+    return [named.has('time')?'':s.time,place].filter(Boolean).join(' · ')||'On duty';
   }
 
   /** Build all content nodes (teams, standalone pills, open places, closed pill) for one session. */

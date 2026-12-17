@@ -1,4 +1,4 @@
-import {type Legend,tagChip,rankColour,colourOf,legend,el,icon,popover,hoverCard,formatDate,formatTime,toLocal,labelOf,empty,button,plural,CAPABILITY,hostLegend,readFailed,overflowMore,note,departmentToday} from './dom.js';
+import {type Legend,tagChip,rankColour,colourOf,legend,LEGEND_ORDER,el,icon,popover,hoverCard,formatDate,formatTime,toLocal,labelOf,empty,button,plural,CAPABILITY,hostLegend,readFailed,overflowMore,note,departmentToday} from './dom.js';
 import {SEVERITY_WORDS,LEVEL_WORDS} from './issue_marker.js';
 import type {LiveHost} from './autoschedule_live.js';
 import {fullNameOf,distinctNames,paperLabels,withoutContact} from './person_label.js';
@@ -42,8 +42,10 @@ const WISH_TONE=(kind:string)=>['prefer_on','prefer_shift_type'].includes(kind)?
  *  Leave and wishes property). Leave comes from recorded availability, never a private reason, read once per availability
  *  revision; a cell drawn before it arrives is marked when it does (even while the page is still built off-screen; a page
  *  that was left had this read aborted, so nothing stale is marked). Wishes are the rota's own. `wish` before a cell's
- *  chips, `leave` after them (it adds the leave to their names). Auditors and programme leads may not read availability. */
-export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string,days:string[],on:boolean,hooks:Pick<WeekHooks,'leaveReady'>){
+ *  chips, `leave` after them (it adds the leave to their names). Auditors and programme leads may not read availability.
+ *  `ptDrawn`: the recorded protected time the Rotations layer draws as its PT chip (rotationLayer `ptDrawn`) is left to
+ *  it, so a protected morning never reads as a whole day away; protected time it does not draw is still shaded. */
+export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string,days:string[],on:boolean,hooks:Pick<WeekHooks,'leaveReady'>,ptDrawn?:Promise<Set<string>>){
   const mayRead=on&&!!days.length&&ctx.permits(CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);
   type DatedLeave={row:AvailabilityListItem;first:string;last:string};
   const leaveOf=new Map<string,DatedLeave[]>();
@@ -57,17 +59,18 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
     const words=block?'On leave or away'+(name?' · '+name:''):`${name||'Leave'} · does not block duties`;
     cell.classList.add(block?'leave':'leave-soft');cell.setAttribute('data-tip',words);
     cell.querySelector(':scope>.pg-rot')?.remove();  // a rotation is named only on a day with no leave (rotationLayer)
+    const pt=cell.querySelector<HTMLElement>(':scope>.pg-pt[data-own]');if(pt){pt.setAttribute('aria-label',pt.dataset.own!);pt.dataset.tip=pt.dataset.own!;}  // so PT no longer names it
     // The cell is the drawn mark (its pattern), stamped as its key entry (dom.ts legend `mark`).
     if(block)key.mark(cell,'leave',el('span',{class:'pg-leave-key','aria-hidden':'true'}),'Leave or away');else key.mark(cell,'leave-soft',el('span',{class:'pg-leave-key soft','aria-hidden':'true'}),'Leave that does not block duties');
-    const chips=cell.querySelectorAll('.pg-chip');chips.forEach(c=>c.setAttribute('aria-label',c.getAttribute('aria-label')+' · '+(block?'on leave'+(name?' ('+name+')':''):words)));
+    const chips=cell.querySelectorAll('.pg-chip,.pg-more');chips.forEach(c=>c.setAttribute('aria-label',c.getAttribute('aria-label')+' · '+(block?'on leave'+(name?' ('+name+')':''):words)));
     const label=cell.getAttribute('aria-label');
     if(label)cell.setAttribute('aria-label',label+' · '+words);
     else if(!chips.length)cell.prepend(el('span',{class:'sr-only'},words));};
   // A failed read says so beside the grid with Retry (unmarked cells would read as available); it is never cached. A
   // session change or a page left stays silent.
   const status=el('div',{class:'pg-leave-status','data-export-skip':''});
-  const apply=(r:AvailabilityList)=>{
-    for(const row of r.availability){if(row.retracted)continue;
+  const apply=(r:AvailabilityList,drawn?:Set<string>)=>{
+    for(const row of r.availability){if(row.retracted||drawn?.has(row.id))continue;
       let away=leaveOf.get(row.person_id);if(!away)leaveOf.set(row.person_id,away=[]);
       away.push({row,first:toLocal(row.start,zone).slice(0,10),last:toLocal(new Date(Date.parse(row.end)-1).toISOString(),zone).slice(0,10)});}
     if(r.availability_partial)status.replaceChildren(note(TERMS.leaveIncomplete,'warning'));
@@ -76,8 +79,8 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
     status.replaceChildren();
     try{
       const loaded=scheduleLeave(ctx.me,days[0],addDays(days.at(-1)!,1),data);
-      const r=loaded.data??await loaded.p;
-      apply(r);
+      const [r,drawn]=await Promise.all([loaded.data??loaded.p,ptDrawn]);
+      apply(r,drawn);
       return r.availability_partial;
     }catch(e){
       if(!sessionChanged(e))status.replaceChildren(readFailed('leave',e,read,'leave','People may show as available.'));
@@ -108,39 +111,62 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
  *  protected-time items (GET /api/timeline, scoped by the server to whom the reader may see). A day with no duty and no
  *  leave names the rotation (its type's short name, the full name read out); protected time is an outlined PT chip on any
  *  day, under the day's duties. A cell drawn before the read lands is marked when it does. `draw` after the cell's chips
- *  and leave. */
+ *  and leave. `ptDrawn`: the ids of the recorded protected time (availability) it draws, empty when off or failed; the
+ *  leave layer leaves those to it (leaveLayer `ptDrawn`). `oneLine` (Row height › Same for every row): the cell stays one
+ *  line, so its duty button (the chip, or the "+n" that folds the day) also says the protected time and carries the PT
+ *  corner, and the cell's `data-pt` gives its words to the chip's card and the "+n" list; with no duty, PT beside a
+ *  rotation names both (app.css shows which on wide and narrow cells). */
 export function rotationLayer(ctx:Context,key:Legend,days:string[],on:boolean){
   // The person timeline answers staff (themselves) and team readers; another role draws no rotations.
   const mayRead=on&&!!days.length&&ctx.permits(CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD);
   const o=ctx.me.organisation,start=days[0],end=mayRead?addDays(days.at(-1)!,1):'';
   const cacheKey=`${ctx.me.identity_id}|${start}|${end}|${o.input_revision}|${o.availability_revision}`;
-  const cells:[HTMLElement,string,string][]=[];
+  const cells:[HTMLElement,string,string,boolean][]=[];
   let items:Map<string,TimelineItem[]>|null=null;
   const shortOf=new Map((ctx.catalogues.rotation_types||[]).map(r=>[r.id,r.short_name as string|undefined]));
   const covers=(x:TimelineItem,d:string)=>x.starts_on<=d&&(!x.ends_on||d<x.ends_on);
-  const mark=(cell:HTMLElement,pid:string,d:string)=>{
+  const ptKey=()=>el('span',{class:'pg-pt','aria-hidden':'true'},'PT');
+  const mark=(cell:HTMLElement,pid:string,d:string,oneLine:boolean)=>{
     const mine=(items?.get(pid)||[]).filter(x=>covers(x,d));
-    const kept=mine.filter(x=>x.kind==='protected_time').map(x=>x.label).filter(x=>x&&x!=='Protected time');
-    if(mine.some(x=>x.kind==='protected_time')){const words=['Protected time',...new Set(kept)].join(' · ');
-      cell.append(key.mark(el('span',{class:'pg-pt',role:'img','aria-label':words,'data-tip':words},'PT'),'pt',el('span',{class:'pg-pt','aria-hidden':'true'},'PT'),'Protected time',2));}
     const r=mine.find(x=>x.kind==='rotation');
-    if(!r||cell.querySelector(':scope>.pg-chip')||cell.classList.contains('leave')||cell.classList.contains('leave-soft'))return;
-    const short=shortOf.get(String(r.details?.rotation_type_id))||r.label,words='Rotation · '+r.label;
-    cell.prepend(key.mark(el('span',{class:'pg-rot',role:'img','aria-label':words,'data-tip':words},short),'rot:'+short,el('span',{class:'pg-rot','aria-hidden':'true'},short),short===r.label?'Rotation':words,2));};
+    let rot:HTMLElement|null=null;
+    if(r&&!cell.querySelector(':scope>.pg-chip')&&!cell.classList.contains('leave')&&!cell.classList.contains('leave-soft')){
+      const short=shortOf.get(String(r.details?.rotation_type_id))||r.label,words='Rotation · '+r.label;
+      cell.prepend(rot=key.mark(el('span',{class:'pg-rot',role:'img','aria-label':words,'data-tip':words},short),'rot:'+short,el('span',{class:'pg-rot','aria-hidden':'true'},short),short===r.label?'Rotation':words,2));}
+    if(!mine.some(x=>x.kind==='protected_time'))return;
+    const kept=mine.filter(x=>x.kind==='protected_time').map(x=>x.label).filter(x=>x&&x!=='Protected time');
+    const words=['Protected time',...new Set(kept)].join(' · ');
+    const pt=key.mark(el('span',{class:'pg-pt',role:'img','aria-label':words,'data-tip':words},'PT'),'pt',ptKey(),'Protected time',2);
+    cell.append(pt);
+    if(!oneLine)return;
+    const duty=cell.querySelector<HTMLElement>(':scope>.pg-more')||cell.querySelector<HTMLElement>(':scope>.pg-chip');
+    if(duty){
+      // The duty button says it (a narrow cell hides the PT beside it); the PT beside it is not read twice.
+      pt.setAttribute('aria-hidden','true');cell.dataset.pt=words;
+      duty.setAttribute('aria-label',duty.getAttribute('aria-label')+' · '+words);
+      duty.append(key.mark(el('span',{class:'pg-pt-in','aria-hidden':'true'}),'pt',ptKey(),'Protected time',2));
+    }else if(rot){
+      // PT and the rotation: a narrow cell shows PT alone, so PT names both and the rotation is not read twice.
+      const both=words+' · '+rot.getAttribute('aria-label');
+      pt.dataset.own=words;pt.setAttribute('aria-label',both);pt.dataset.tip=both;rot.setAttribute('aria-hidden','true');
+    }};
   // Every page of people the reader may see (the server's pages hold up to 200).
   const page=(offset:number,into:Map<string,TimelineItem[]>):Promise<Map<string,TimelineItem[]>>=>get<TimelineResponse>(`/api/timeline?start=${start}&end=${end}&layers=rotation,protected_time&limit=200&offset=${offset}`)
     .then(r=>{for(const p of r.people)into.set(p.id,p.items);return r.has_more&&r.people.length?page(offset+r.people.length,into):into;});
   // A failed read says so beside the grid with Retry; it is never cached. A session change or a page left stays silent.
   const status=el('div',{class:'pg-rot-status'});
+  let landed:(ids:Set<string>)=>void=()=>{};
+  const ptDrawn=new Promise<Set<string>>(r=>{landed=r;});
   const read=()=>{status.replaceChildren();
     if(rotationCache?.key!==cacheKey)rotationCache={key:cacheKey,read:page(0,new Map())};
     const held=rotationCache;
-    void held.read.then(m=>{items=m;for(const [cell,pid,d] of cells)mark(cell,pid,d);},
-      e=>{if(rotationCache===held)rotationCache=null;if(!sessionChanged(e))status.replaceChildren(readFailed('rotations',e,read,'rotations','Rotations and protected time may be missing.'));});};
-  if(mayRead)read();
-  return {status,clear:()=>{cells.length=0;},
+    void held.read.then(m=>{items=m;
+      landed(new Set([...m.values()].flat().filter(x=>x.kind==='protected_time'&&x.source==='availability').map(x=>x.id)));for(const [cell,pid,d,one] of cells)mark(cell,pid,d,one);},
+      e=>{landed(new Set());if(rotationCache===held)rotationCache=null;if(!sessionChanged(e))status.replaceChildren(readFailed('rotations',e,read,'rotations','Rotations and protected time may be missing.'));});};
+  if(mayRead)read();else landed(new Set());
+  return {status,ptDrawn,clear:()=>{cells.length=0;},
     /** This person's rotation and protected time on this day, now and when the read lands. */
-    draw(cell:HTMLElement,pid:string,d:string){if(!mayRead)return;cells.push([cell,pid,d]);if(items)mark(cell,pid,d);}};
+    draw(cell:HTMLElement,pid:string,d:string,oneLine=false){if(!mayRead)return;cells.push([cell,pid,d,oneLine]);if(items)mark(cell,pid,d,oneLine);}};
 }
 
 /** People view: one row per person across the rota, grouped by rank, with leave, rule issues and the view's totals
@@ -179,9 +205,10 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
   const gridWrap=el('div',{class:'week-scroller',tabindex:0,'aria-label':'People timeline · scrollable'});
   root.append(gridWrap,key.root);
 
-  // Leave and wishes (the Layers switch here): one helper with the codes/counts grid (leaveLayer).
-  const layer=leaveLayer(ctx,data,key,zone,days,state.leave,hooks);gridWrap.before(layer.status);
-  const placed=rotationLayer(ctx,key,days,state.rotations);gridWrap.before(placed.status);
+  // Leave and wishes (the Layers switch here): one helper with the codes/counts grid (leaveLayer). Protected time the
+  // Rotations layer draws is its PT chip only, never leave shading.
+  const placed=rotationLayer(ctx,key,days,state.rotations);
+  const layer=leaveLayer(ctx,data,key,zone,days,state.leave,hooks,placed.ptDrawn);gridWrap.before(layer.status,placed.status);
 
   // Schedule: the days around the draft are the published layer (grey); an accent edge marks where the draft starts.
   const ctxCls=(d:string)=>data.context?((d<w.starts_on||d>=w.ends_on)?' sd-ctx':'')+(d===w.starts_on?' sd-edge':''):'';
@@ -236,7 +263,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     // A chip is its duty type's code and hue, and Colour by's entry (dom.ts legend): one stamp for this grid's own chips and
     // the live auto-schedule view's (LiveHost.stamp; null: an open place), so a live chip is keyed like a drawn one.
     const stampChip=(n:Element,shift:Row,pid:string)=>{const code=weekView.colourBy==='type'?dutyColour(shift):'slate';
-      key.mark(n,'t:'+shift.assignment_type_id,el('span',{class:`pg-chip duty-${code}`,'aria-hidden':'true'},sessionCode(ctx,shift)),shift.type_snapshot.name,0);
+      key.mark(n,'t:'+shift.assignment_type_id,el('span',{class:`pg-chip duty-${code}`,'aria-hidden':'true'},sessionCode(ctx,shift)),shift.type_snapshot.name,weekView.colourBy==='type'?LEGEND_ORDER.colour:LEGEND_ORDER.colour+0.5);
       colours.codeMark(shift,n);return weekView.colourBy==='type'?code:colours.seenChip(shift,pid,n);};
     const openKey=(n:Element)=>markOpen(key,n,el('span',{class:'pg-chip pg-open lg-mark','aria-hidden':'true'},el('b',{},'+1')));
     const shiftOf=new Map(data.shifts.map(x=>[x.id,x]));
@@ -262,7 +289,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
         const rank=groupRank.get(name)||'',hue=rank?rankColour(rank):'';
         const t=el('button',{type:'button',class:'wk-toggle','aria-expanded':String(!shut)},icon(shut?'chevronRight':'chevronDown'),hue?el('span',{class:`wk-swatch duty-${hue}`,'aria-hidden':'true'}):null,el('strong',{class:'truncate'},nameOfGroup(name)),el('span',{class:'wk-count'},`${plural(list.length,'person','people')}${withHours?` · ${Math.round(total)} h`:''}`));
         t.addEventListener('click',()=>{shut?state.collapsed.delete(name):state.collapsed.add(name);refocus=name;draw();});
-        const head=el('div',{class:'pg-row pg-group',role:'row'},hue?key.mark(el('div',{class:`pg-group-head wk-group-head duty-${hue}`,role:'rowheader'},t),'c:r:'+rank,'duty-'+hue,nameOfGroup(name),0):el('div',{class:'pg-group-head wk-group-head',role:'rowheader'},t));
+        const head=el('div',{class:'pg-row pg-group',role:'row'},hue?key.mark(el('div',{class:`pg-group-head wk-group-head duty-${hue}`,role:'rowheader'},t),'c:r:'+rank,'duty-'+hue,nameOfGroup(name),weekView.colourBy==='role'?LEGEND_ORDER.colour:LEGEND_ORDER.colour+0.75):el('div',{class:'pg-group-head wk-group-head',role:'rowheader'},t));
         jobs.push(()=>{grid.append(head);if(refocus===name){refocus='';want=t;}});
         if(shut)continue;
       }
@@ -297,28 +324,39 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
             // The shared issue marker (D78) at the chip's end, drawn inside it (the chip says the words); its key entry is
             // Must fix, and a click on the mark opens its popover.
             const mark=problem.length?issueMarker(problem,{title:fullNameOf(person),inside:true,key}):null;if(mark){chip.append(mark);openMarkerFrom(chip);}
-            if(shift.cancelled)key.mark(chip,'closed',el('span',{class:'pg-chip cancelled','aria-hidden':'true'},sessionCode(ctx,shift)),'Session closed');
-            if(shift.context)key.mark(chip,'ctx',el('span',{class:'pg-chip sd-greychip lg-mark','aria-hidden':'true'},sessionCode(ctx,shift)),'Published, read-only',4);
+            if(shift.cancelled)key.mark(chip,'closed',el('span',{class:'pg-chip cancelled','aria-hidden':'true'},sessionCode(ctx,shift)),'Session closed',LEGEND_ORDER.state);
+            if(shift.context)key.mark(chip,'ctx',el('span',{class:'pg-chip sd-greychip lg-mark','aria-hidden':'true'},sessionCode(ctx,shift)),'Published, read-only',LEGEND_ORDER.layer);
             if(trainee&&!lead)key.mark(chip,'alone',el('span',{class:'pg-chip alone','aria-hidden':'true'},'TR'),'Trainee without their supervisor',1);
             tag(chip,{kind:'assignment',person:person.id,shift:shift.id,day:d,label:fullNameOf(person),sub:shift.type_snapshot.name},{own:true});
             hoverCard(chip,()=>[el('div',{class:'hc-head'},el('span',{class:`hc-badge duty-${dutyColour(shift)}`},sessionCode(ctx,shift)),el('div',{},el('strong',{},shift.type_snapshot.name),el('small',{},`${formatDate(shift.start,zone)} · ${formatTime(p.start,zone)}–${formatTime(p.end,zone)} · ${labelOf(ctx.catalogues.locations.find(l=>l.id===shift.location_id))}${lead?' · with '+fullNameOf(lead):''}`))),
               problem.length?issueList(problem,{interactive:false}):el('ul',{class:'hc-lines'},el('li',{class:'hc-line ok'},el('span',{class:'hc-icon'},'✓'),el('span',{},el('strong',{},'No broken rules for this person here')))),
+              // One line per cell: the day's protected time, which a narrow cell shows only as the chip's PT corner.
+              ...(cell.dataset.pt?[el('p',{class:'hc-pt'},cell.dataset.pt)]:[]),
               ...ruleSummary({kind:'assignment',person:person.id,shift:shift.id,day:d,label:fullNameOf(person)})],400);
             chip.addEventListener('click',e=>openDuty(e,shift,p));
             cell.append(chip);
           }
-          // "+n" beside the first chip opens the day's duties, each one opening as its chip does. A must-fix on a duty it
-          // holds is marked on it, so no conflict hides behind it.
+          // "+n" beside the first chip opens the day's duties, each one opening as its chip does (and the day's protected
+          // time). A must-fix on a duty it holds is marked on it, so no conflict hides behind it. A narrow cell or a phone
+          // folds the first chip into it (app.css): its code before "+n", and its must-fix too, so the day is one button;
+          // its name says the first duty as the chip does.
           if(more){
             const m=overflowMore(items.length-1,['duty','duties'],{of:`for ${fullNameOf(person)} on ${formatDate(d,zone)}`,all:items.length,cls:'link-button pg-more',title:'Duties',
-              list:()=>items.map(({shift,p})=>{const b=el('button',{type:'button',class:'link-button'},`${shift.type_snapshot.name} · ${formatTime(p.start,zone)}–${formatTime(p.end,zone)}${shift.cancelled?' · cancelled':''}`);
-                b.addEventListener('click',e=>openDuty(e,shift,p));return b;})});
-            const held=items.slice(1).flatMap(({shift})=>issues.get(person.id+':'+shift.id)||[]).map(f=>findingIssue(f));
-            if(held.length){m.append(issueMarker(held,{title:fullNameOf(person),inside:true,key})!);m.setAttribute('aria-label',m.getAttribute('aria-label')+' · '+issueLabel(held));}
+              list:()=>[...items.map(({shift,p})=>{const b=el('button',{type:'button',class:'link-button'},`${shift.type_snapshot.name} · ${formatTime(p.start,zone)}–${formatTime(p.end,zone)}${shift.cancelled?' · cancelled':''}`);
+                b.addEventListener('click',e=>openDuty(e,shift,p));return b;}),...(cell.dataset.pt?[el('span',{class:'pg-pop-pt'},cell.dataset.pt)]:[])]});
+            const first=items[0].shift,chip=cell.querySelector(':scope>.pg-chip')!;
+            const fold=el('span',{class:'pg-fold','aria-hidden':'true'},sessionCode(ctx,first));fold.classList.add('duty-'+stampChip(fold,first,person.id));
+            m.prepend(fold);m.setAttribute('aria-label',m.getAttribute('aria-label')+' · '+chip.getAttribute('aria-label'));
+            const issuesOf=(s:Row)=>(issues.get(person.id+':'+s.id)||[]).map(f=>findingIssue(f));
+            const own=issuesOf(first),held=items.slice(1).flatMap(({shift})=>issuesOf(shift));
+            const rest=issueMarker(held,{title:fullNameOf(person),inside:true,key});
+            if(rest){m.append(rest);m.setAttribute('aria-label',m.getAttribute('aria-label')+' · '+issueLabel(held));}
+            // The first duty's must-fix is on its chip; folded, one mark stands for the whole day's (app.css).
+            if(own.length){const all=issueMarker([...own,...held],{title:fullNameOf(person),inside:true,key})!;all.classList.add('pg-fold-iss');rest?.classList.add('pg-held');m.append(all);}
             cell.append(key.mark(m,'more',el('b',{class:'pg-more lg-mark','aria-hidden':'true'},'+1'),'More duties',3));
           }
           layer.leave(cell,person.id,d);
-          placed.draw(cell,person.id,d);
+          placed.draw(cell,person.id,d,uniform);
           row.append(cell);
         }
         for(const t of totals){

@@ -342,8 +342,8 @@ def test_form_requires_fields_limits_dates_beside_the_field_and_saves_on_first_c
         shot(page, 'recurring-form-light')
         page.emulate_media(color_scheme='dark')
         shot(page, 'recurring-form-dark', animations='disabled')
-        # Saved on the first click once the check is current and changes nothing.
-        expect(form.get_by_text(re.compile(r'Configuration checked\.'))).to_be_visible(timeout=20000)
+        # Save directly without a catalogue preview.
+        expect(form.locator('.configuration-impact')).to_have_attribute('data-impact-state', 'idle')
         form_submit(form).click()
         expect(form).to_have_count(0)
         made = h.get('admin', '/api/catalogues')['recurring_series'][0]
@@ -354,8 +354,8 @@ def test_form_requires_fields_limits_dates_beside_the_field_and_saves_on_first_c
         context.close()
 
 
-def test_save_straight_after_typing_waits_for_the_check_and_saves_on_the_same_click(browser, live_server, h):
-    """A slow check still running when Save is pressed (the last keystroke a moment ago) does not refuse the save."""
+def test_save_straight_after_typing_needs_no_catalogue_preview(browser, live_server, h):
+    """The recurring session still validates its own fields and saves on the first click."""
     types = duty_types(h)
     context, page = sign_in(browser, live_server, 'admin')
     try:
@@ -365,10 +365,12 @@ def test_save_straight_after_typing_waits_for_the_check_and_saves_on_the_same_cl
         form.get_by_label('Duty type', exact=True).select_option(types['am']['id'])
         form.get_by_label('Location', exact=True).select_option(h.seed['locations'][0])
         form.get_by_role('checkbox', name='Monday', exact=True).check()
-        page.route('**/api/catalogue/preview', lambda route: (time.sleep(1.2), route.continue_()))
+        previews = []
+        page.on('request', lambda r: previews.append(r) if r.url.endswith('/api/catalogue/preview') else None)
         form.get_by_label('Change reason', exact=True).fill('Typed just before saving')
         form_submit(form).click()
         expect(form).to_have_count(0, timeout=15000)
+        assert previews == []
         assert h.get('admin', '/api/catalogues')['recurring_series'][0]['definition']['days'][0]['weekday'] == 0
     finally:
         context.close()

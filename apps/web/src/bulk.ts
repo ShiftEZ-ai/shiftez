@@ -5,6 +5,7 @@ import {setTriState,triStateOf} from './check_tree.js';
 import {conditionBuilder,isTyped,type ConditionField} from './conditions.js';
 import {BULK_COLLECTIONS} from './generated.js';
 import type {Conditions} from './generated.js';
+import type {ContactTypeLabelSource} from './contacts.js';
 
 /** One bulk action on the selected records. `run` gets the ids and a callback that clears the selection once done.
  *  `primary`, `more` and `danger` place it in the selection bar (selection_bar.ts). */
@@ -16,7 +17,7 @@ export interface BulkAction{label:string;icon:IconName;run:(ids:string[],done:()
 // ---- The bulk registry (contracts): what each collection is, its fields, actions, children and condition fields ----
 export type FieldSpec={label:string;kind:'scalar'|'date'|'multi'|string;how:string[];required?:boolean;nullable?:boolean;
   schema?:Record<string,any>;ref?:string;choices?:Choice[]|{value:string;label:string}[]};
-export type ActionSpec={kind:string;destructive:boolean;governed:boolean;roles:string[];label?:string;fields?:Record<string,FieldSpec>};
+export type ActionSpec={kind:string;destructive:boolean;governed:boolean;undoable?:boolean;roles:string[];label?:string;fields?:Record<string,FieldSpec>};
 export type CollectionSpec={label:string;catalogue?:string|null;fields:Record<string,FieldSpec>;actions:Record<string,ActionSpec>;
   children:string[];parent_of:Record<string,string>;conditions:{key:string;label:string}[];dated:boolean;
   columns?:Record<string,{label:string;read_only?:boolean}>;related_columns?:Record<string,{label:string;collection?:string;field?:string}>;
@@ -25,6 +26,73 @@ export type CollectionSpec={label:string;catalogue?:string|null;fields:Record<st
 /** Fields stored as the day after the last day (not included): shown and typed as the last day (lastDayIncluded). */
 export const LAST_DAY=new Set(['ends_on']);
 export const registry=(c:string):CollectionSpec|undefined=>(BULK_COLLECTIONS as unknown as Record<string,CollectionSpec>)[c];
+/** A declared action on a collection from BULK_COLLECTIONS (one source for single-record and bulk paths). */
+export const collectionAction=(collection:string,name:string):ActionSpec|undefined=>registry(collection)?.actions?.[name];
+/** Confirmation contract derived from a BULK_COLLECTIONS action (one source for single-card and bulk paths). */
+export type CommandConfirmation={
+  /** Preview impact before saving (never skips Preview on the bulk light path). */preview:boolean;
+  /** Require a typed reason (REASON_LIMITS min/max) before saving. */requireReason:boolean;
+  /** Two-press same-button armed() confirm on the final submit / Apply button. */armed:boolean;
+  /** Whether the contract provides a reverse Undo command. */undoable:boolean;
+  /** Reversible withdrawal of an upcoming or open record: reasoned, previewed, one-press + Undo. */withdrawal:boolean;
+  /** Short verb for armed prompts ("Confirm end 88?"), or the action label. */verb:string;
+  /** Plain-English note shown when the action has no extra inputs in Bulk Change. */hint:string;
+};
+const ROUTINE_CONFIRMATION:CommandConfirmation={preview:false,requireReason:false,armed:false,undoable:true,withdrawal:false,verb:'',hint:'No settings needed.'};
+export const SWITCH_OFF_CONFIRMATION:CommandConfirmation={preview:true,requireReason:true,armed:true,undoable:true,withdrawal:false,verb:'Switch off',hint:'Each record ends; Apply asks to confirm.'};
+/** Whether field changes switch records off (active → No): destructive, so Apply is the armed confirm (Change form and Sheet). */
+export const switchesOff=(changes:readonly {field?:string|null;value?:unknown}[])=>changes.some(c=>c.field==='active'&&c.value===false);
+/** Derive confirmation, reason, preview and Undo facts from one declared BULK_COLLECTIONS action. */
+export function commandConfirmation(action?:ActionSpec|null,fallbackLabel=''):CommandConfirmation{
+  if(!action)return ROUTINE_CONFIRMATION;
+  const undoable=action.undoable!==false;
+  const withdrawal=action.kind.endsWith('.withdraw')&&undoable;
+  const verb=action.label||fallbackLabel;
+  const armed=!!action.destructive&&!withdrawal;
+  return {
+    preview:!!action.destructive||!!action.governed,
+    requireReason:!!action.destructive,
+    armed,
+    undoable,
+    withdrawal,
+    verb,
+    hint:withdrawal?(action.kind==='wish.withdraw'?'Each wish is withdrawn; its points are free again.'
+      :"Each record is withdrawn: it won't apply. Published rotas keep it.")
+      :armed?'Each record ends; Apply asks to confirm.':'No settings needed.',
+  };
+}
+/** Combine confirmation facts across one or more bulk changes (strictest confirmation requirement wins). */
+export function combineConfirmations(items:readonly CommandConfirmation[]):CommandConfirmation{
+  if(!items.length)return ROUTINE_CONFIRMATION;
+  const armedItem=items.find(c=>c.armed),reasonItem=items.find(c=>c.requireReason);
+  return {
+    preview:items.some(c=>c.preview),
+    requireReason:items.some(c=>c.requireReason),
+    armed:!!armedItem,
+    undoable:items.every(c=>c.undoable),
+    withdrawal:items.some(c=>c.withdrawal)&&!armedItem,
+    verb:armedItem?.verb||reasonItem?.verb||'',
+    hint:armedItem?.hint||items[0].hint,
+  };
+}
+/** Confirmation facts for a list of bulk changes against a collection's declared BULK_COLLECTIONS actions. */
+export function bulkChangeConfirmation(collection:string,changes:readonly {field?:string|null;value?:unknown;item_kind?:string|null}[],itemKind?:string|null):CommandConfirmation{
+  const actions=Object.values(registry(collection)?.actions||{});
+  const byKind=(k?:string|null)=>k?actions.find(a=>a.kind===k):undefined;
+  const specs:CommandConfirmation[]=[];
+  if(itemKind){const a=byKind(itemKind);if(a)specs.push(commandConfirmation(a));}
+  for(const c of changes)if(c.item_kind){const a=byKind(c.item_kind);if(a)specs.push(commandConfirmation(a));}
+  if(switchesOff(changes))specs.push(SWITCH_OFF_CONFIRMATION);
+  return combineConfirmations(specs);
+}
+/** Confirmation facts for a whole bulk payload (top-level item_kind/changes and per-item overrides). */
+export function bulkBodyConfirmation(collection:string,body?:{item_kind?:string|null;changes?:readonly {field?:string|null;value?:unknown;item_kind?:string|null}[];
+  items?:readonly {item_kind?:string|null;changes?:readonly {field?:string|null;value?:unknown;item_kind?:string|null}[]}[]}|null):CommandConfirmation{
+  if(!body)return ROUTINE_CONFIRMATION;
+  const specs=[bulkChangeConfirmation(collection,body.changes||[],body.item_kind)];
+  for(const item of body.items||[])if(item.item_kind||item.changes?.length)specs.push(bulkChangeConfirmation(collection,item.changes||[],item.item_kind));
+  return combineConfirmations(specs);
+}
 /** The command a field edit of this type runs (the type's own update; a governed type proposes). */
 export const editAction=(key:string)=>{const a=registry(key)?.actions||{};return ['edit','update','update_dates','propose'].map(n=>a[n]).find(Boolean);};
 /** The roles that may change a record of this type: its edit command's own roles (the server's command_roles), the one
@@ -54,6 +122,7 @@ export async function selectionIds(sel:SelectionValue,r?:Resolved):Promise<strin
  *  set once by app.ts, so these modules depend on no page. */
 export type BulkContext={conditionFields:(keys:string[])=>ConditionField[];choices:(field:FieldSpec,key:string,collection:string)=>Choice[]|undefined;
   permits:(...roles:string[])=>boolean;labelOf:(collection:string,id:string)=>string;open?:(collection:string,id:string)=>void;
+  /** The department's configured contact types, so bulk diffs label legacy contact fields consistently. */contactTypes?:()=>readonly ContactTypeLabelSource[];
   /** How many kept (staged) changes this person has, from the signed-in summary. */stagedCount?:()=>number;
   /** How many changes sent for independent review this person may review (someone else's), from the signed-in summary. */reviewCount?:()=>number;
   /** The signed-in identity (a kept change of one's own is resolved, another's is reviewed). */identity?:()=>string};
@@ -86,6 +155,7 @@ export async function bulkWork<T>(task:()=>Promise<T>):Promise<T>{
 // A rule is named by its policy id once saved, and by `catalogue:<entry id>` (ruleKey) for a first version not saved yet.
 export const ruleKey=(e:{id:string;rule?:{id:string}|null})=>e.rule?e.rule.id:'catalogue:'+e.id;
 export const ruleProposing=(key:string)=>proposing.has(key);
+export const anyRuleProposing=()=>proposing.size>0;
 /** Pages drawn read only while a proposal was out: each asks to be drawn again once it settles, sent or failed. */
 const settledWaiters=new Set<()=>void>();
 export const whenProposalsSettle=(redraw:()=>void)=>{settledWaiters.add(redraw);};

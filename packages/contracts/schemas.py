@@ -6,7 +6,7 @@ import re
 from typing import Annotated, Any, ClassVar, Literal, Union, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from uuid import uuid4
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError, ValidationInfo, field_validator, model_validator
+from pydantic import AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError, ValidationInfo, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 from .condition_limits import MAX_COUNT_BUCKETS, check_count_bucket_budget
 from .media_limits import MEDIA_LIMITS
@@ -231,7 +231,7 @@ CAPABILITIES: dict[str, tuple[RoleName, ...]] = {
 }
 # Known pages, tabs, legacy page aliases and literal subroutes; never record IDs or query values.
 APP_ROUTE_PARTS: tuple[str, ...] = (
-    "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "data", "directory", "exports",
+    "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "data", "delivery", "directory", "exports",
     "fairness", "feedback", "governance", "history", "home", "imports", "inbox", "insights", "issues",
     "operations", "overview", "people", "planner", "programmes", "published", "related", "reports", "requests",
     "routes", "rules", "schedule", "setup", "swaps", "system", "timeline", "today", "workload",
@@ -421,16 +421,63 @@ class DraftEditDelta(Schema):
     current_availability_revision: int | None = Field(default=None, ge=0)
 
 
+class TimeResolveOption(Schema):
+    instant: str
+    utc_offset: str
+
+
+class TimeResolveReplacement(TimeResolveOption):
+    date: date
+    time: Clock
+
+
+class TimeResolveAmbiguous(Schema):
+    kind: Literal['ambiguous']
+    date: date
+    time: Clock
+    choices: list[TimeResolveOption] = Field(min_length=2, max_length=2)
+
+
+class TimeResolveNonexistent(Schema):
+    kind: Literal['nonexistent']
+    date: date
+    time: Clock
+    replacement: TimeResolveReplacement
+
+
+TimeResolveIssue = TimeResolveAmbiguous | TimeResolveNonexistent
+
+
+class TimeResolveResult(Schema):
+    timezone: str
+    instant: str | None = None
+    unresolved: TimeResolveIssue | None = None
+
+
 TIME_RESOLVE_BATCH_MAX = 1000
 
 
 class TimeResolveBatchInput(Schema):
     locals: list[Annotated[str, StringConstraints(min_length=16, max_length=16)]] = Field(min_length=1, max_length=TIME_RESOLVE_BATCH_MAX)
+    choices: list[AwareDatetime | None] | None = Field(default=None, max_length=TIME_RESOLVE_BATCH_MAX)
+    include_unresolved: bool = False
+
+    @model_validator(mode='after')
+    def aligned_choices(self):
+        if self.choices is not None and len(self.choices) != len(self.locals):
+            raise ValueError('Each local time needs one choice or none.')
+        return self
+
+
+class TimeResolveBatchIssue(Schema):
+    index: int = Field(ge=0)
+    time: TimeResolveIssue
 
 
 class TimeResolveBatchResult(Schema):
-    instants: list[str]
+    instants: list[str | None]
     timezone: str
+    unresolved: list[TimeResolveBatchIssue] | None = None
 
 
 class FairnessExposurePerson(Schema):
@@ -467,6 +514,7 @@ class Me(Schema):
     display_name: str
     department: dict[str, Any]
     organisation: dict[str, Any]
+    can_edit_organisation_settings: bool
     catalogue_version: Literal[1, 2]
     roles: list[RoleName]
     permissions: list[str]
@@ -711,6 +759,7 @@ class FeedbackRow(FeedbackContext):
     reporter_person_id: ID | None
     reporter_identity_id: ID
     reporter_name: str
+    reporter_display_name: str | None = None
     kind: FeedbackKind
     message: str
     expected: str | None
@@ -1987,6 +2036,7 @@ class AuditRow(Schema):
     correlation_id: str
     kind: str
     actor_display_name: str | None
+    actor_person_id: ID | None = None
     target_label: str | None = None
     # The sentence after the actor (packages/contracts/audit.py audit_summary): search and CSV use the same text.
     summary: str | None = None
@@ -2001,6 +2051,7 @@ class AuditRow(Schema):
 class AuditActor(Schema):
     id: ID
     display_name: str | None
+    person_id: ID | None = None
 
 
 class AuditCursor(Schema):
@@ -2372,6 +2423,8 @@ CoverAlertLeadHours = Annotated[list[Annotated[int, Field(
     Field(min_length=1, max_length=COVER_ALERT_LEAD_TIMES['max_count'])]
 PRINT_MIN_SCALE_DEFAULT = 0.8
 PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0}
+OFFLINE_DUTIES_TTL_HOURS_DEFAULT = 24
+OFFLINE_DUTIES_TTL_HOURS_LIMITS = {"minimum": 0, "maximum": 168}
 
 
 class DepartmentSettingsInput(Schema):
@@ -2384,6 +2437,12 @@ class DepartmentSettingsInput(Schema):
         ge=PRINT_MIN_SCALE_LIMITS["minimum"],
         le=PRINT_MIN_SCALE_LIMITS["maximum"],
         allow_inf_nan=False,
+        strict=True,
+    )
+    offline_duties_ttl_hours: int | None = Field(
+        default=None,
+        ge=OFFLINE_DUTIES_TTL_HOURS_LIMITS["minimum"],
+        le=OFFLINE_DUTIES_TTL_HOURS_LIMITS["maximum"],
         strict=True,
     )
     bulk_settings: BulkSettings | None = None
@@ -3378,6 +3437,30 @@ class MinimumCover(Schema):
         return values
 
 
+STAFFING_COMBINATION_KIND = 'staffing_combinations'
+STAFFING_COMBINATION_LIMITS = {'groups': 4, 'alternatives': 10, 'count_min': 0, 'count_max': 20}
+
+
+class StaffingCombinations(Schema):
+    kind: Literal[STAFFING_COMBINATION_KIND]
+    groups: list[Conditions] = Field(min_length=1, max_length=STAFFING_COMBINATION_LIMITS['groups'],
+        json_schema_extra={'x-condition-fields': sorted(LEAD_FIELDS)})
+    combinations: list[list[Annotated[int, Field(ge=STAFFING_COMBINATION_LIMITS['count_min'],
+        le=STAFFING_COMBINATION_LIMITS['count_max'], strict=True)]]] = Field(
+        min_length=1, max_length=STAFFING_COMBINATION_LIMITS['alternatives'])
+
+    @model_validator(mode='after')
+    def ordered_groups(self):
+        for group in self.groups:
+            only_fields(group, LEAD_FIELDS, 'Staffing group')
+            check_count_bucket_budget(group.model_dump(), 'Staffing group')
+        if any(len(row) != len(self.groups) or not any(row) for row in self.combinations):
+            raise ValueError('Every staffing combination needs one count per group and at least one person')
+        if len({tuple(row) for row in self.combinations}) != len(self.combinations):
+            raise ValueError('Each staffing combination must be different')
+        return self
+
+
 class AllocationPreference(Schema):
     kind: Literal["allocation_preference"]
     priority: int = Field(ge=-100, le=MAX_SCORE_INPUT, strict=True)
@@ -3748,7 +3831,7 @@ PRIMITIVE_MODELS = (Restriction, MaxHours, MaxDuties, MinRest, ForbiddenTransiti
                     ConsecutiveDutyDays, RestAfterDutyRun,
                     ConsecutiveWeekends, TravelBuffer, BlockQuota, MinimumCover, MaximumParticipants,
                     SupervisionLimit, SpreadEvenly, TeamLeadRequirement, AllocationPreference, AllocationOvertime, RunLength, DaysOffRun,
-                    WeekendShape, ShiftSuccession, TogetherApart, BalanceGoal)
+                    WeekendShape, ShiftSuccession, TogetherApart, BalanceGoal, StaffingCombinations)
 PrimitiveKind = Literal[tuple(get_args(model.model_fields['kind'].annotation)[0] for model in PRIMITIVE_MODELS)]
 
 
@@ -3981,6 +4064,8 @@ class CatalogueRule(Schema):
         kinds = set(entry_kinds(entry))
         if set(self.settings) - kinds:
             raise ValueError(f"{entry['name']} has no settings for {', '.join(sorted(set(self.settings) - kinds))}")
+        if STAFFING_COMBINATION_KIND in self.settings:
+            raise ValueError('Set staffing combinations on the line they apply to')
         if len({line.id for line in self.lines}) != len(self.lines):
             raise ValueError('Each line needs its own id')
         for n, line in enumerate(self.lines, 1):
@@ -4002,6 +4087,8 @@ class CatalogueRule(Schema):
                 raise ValueError('Measure and period belong to catalogue v2 Workload limit lines')
             if set(line.settings) - kinds:
                 raise ValueError(f"Line {n}: {entry['name']} has no settings for {', '.join(sorted(set(line.settings) - kinds))}")
+            if STAFFING_COMBINATION_KIND in line.settings and 'apply' not in line.numbers:
+                raise ValueError(f'Line {n}: turn on staffing combinations to set their groups and counts')
             measured_slots = []
             for key, number in line.numbers.items():
                 slots = entry['numbers'].get(key)
@@ -4032,6 +4119,15 @@ class CatalogueRule(Schema):
                     settings = line.settings.get(chosen['kind'], {})
                     if chosen['field'] in settings and settings[chosen['field']] != number.value:
                         raise ValueError(f"Line {n}: allocation priority settings conflict with the selected number")
+                if chosen['kind'] == STAFFING_COMBINATION_KIND:
+                    settings = line.settings.get(STAFFING_COMBINATION_KIND, {})
+                    try:
+                        preference = StaffingCombinations.model_validate({**settings, 'kind': STAFFING_COMBINATION_KIND})
+                    except ValidationError as error:
+                        _prefix_setting_error(error, ('lines', n - 1, 'settings', STAFFING_COMBINATION_KIND))
+                    maximum = line.numbers.get('max')
+                    if maximum and maximum.value is not None and any(sum(row) > maximum.value for row in preference.combinations):
+                        raise ValueError(f'Line {n}: a staffing combination needs more people than the maximum')
                 if self.catalogue_version == 2 and line.source_bindings.get(key) and line.source_bindings[key].exception_allowed and chosen['kind'] in NEVER_OVERRIDDEN:
                     raise ValueError('Safety source bindings cannot grant person exceptions')
             if line.apply_max_deficit is not None and (issue := apply_deficit_issue(entry, measured_slots)):
@@ -4379,6 +4475,10 @@ class PolicyDefinition(Schema):
             raise ValueError(SAFETY_MANDATORY_REASON)
         if isinstance(self.rule, SHAPE_RULES) and (self.severity != 'advisory' or self.exception_allowed):
             raise ValueError('Run, days-off, weekend, succession and together/apart rules are advisory preferences')
+        if isinstance(self.rule, StaffingCombinations) and (
+                self.severity != 'advisory' or self.exception_allowed
+                or not (context.get('resolved_catalogue_line') or context.get('historical'))):
+            raise ValueError('Set staffing combinations as an advisory slot on a staffing line')
         if isinstance(self.rule, (AllocationPreference, AllocationOvertime)):
             ordered_line = (isinstance(self.rule, AllocationPreference)
                             and context.get('resolved_catalogue_line') and self.rule.session_priority != 0)
@@ -4604,6 +4704,9 @@ class RuleAdjustmentInput(Schema):
     person_id: ID | None = None
     starts_on: date | None = None
     ends_on: date | None = None
+    expected_policy_revision: int | None = Field(default=None, ge=1, strict=True)
+    finding_key: str | None = Field(default=None, max_length=512)
+    evidence_hash: str | None = Field(default=None, max_length=128)
     reason: Reason
 
     @model_validator(mode="after")
@@ -4985,7 +5088,14 @@ class FixListLeanCause(Schema):
     person_ids: list[str]
     rule_id: str | None = None
     line_id: str | None = None
+    line: int | None = None
     slot: str | None = None
+    source_kind: Literal['policy', 'fact'] | None = None
+    policy_revision: int | None = None
+    comparison: str | None = None
+    catalogue_id: str | None = None
+    adjustable: bool | None = None
+    exception_allowed: bool | None = None
     acknowledgement: dict[str, Any] | None = None
     attribution: FixListLeanAttribution | None = None
 
@@ -5331,6 +5441,7 @@ class PublishedOperationalWarning(Schema):
     shift_id: ID
     assignment_id: ID
     person_id: ID
+    person: str | None = None
     start: datetime
     end: datetime
     action: PublishedOperationalAction | None = None
@@ -5988,7 +6099,8 @@ class ScoreSettingsRollback(Decision):
 class AuthorityRestoreInput(Decision):
     """review_delegation.restore / self_approval.restore payload; Command target/revision bind the revoked source.
 
-    The server copies original authority into a successor; callers cannot replace its provenance, scope or dates.
+    Restore preserves provenance, scope and dates. The server reactivates a self-approval permission
+    in place and records a successor for a review delegation.
     """
 
 
@@ -6047,15 +6159,65 @@ class PolicyGroupInput(Decision):
         return self
 
 
+RULE_MIGRATION_REPORT_PREFIX = 'Not in the catalogue yet: '
+RULE_MIGRATION_REASONS = {
+    'invalid_rule_settings': 'its settings do not fit a catalogue line',
+    'no_catalogue_slot': 'its settings have no matching line in the catalogue',
+    'mixed_conditions': 'its conditions mix people and sessions under "any"',
+    'too_many_conditions': 'more conditions than a line holds',
+    'rota_only': 'a rota-only rule',
+    'replaces_rule': 'it replaces another rule for some people',
+    'replaced_rule': 'another rule replaces it for some people',
+    'person_exceptions': 'it has person exceptions',
+    'rota_adjustment': 'a rota not archived changes it',
+    'target_override': 'a rota not archived changes its target',
+    'pending_replacement': 'a proposal waiting for approval takes it over',
+    'overtime_limit_needed': 'an overtime offer kept as it is needs this limit under an earlier name',
+    'safety_review': 'Review this safety rule and approve a mandatory version before conversion',
+    'pending_catalogue_proposal': 'a proposal for its catalogue entry is waiting for approval',
+    'different_checks': 'its lines would not check exactly what it checks today',
+    'fair_share_measure_missing': 'Fair-share target has no measure; open the rule',
+    'pending_proposals': 'Resolve pending policy proposals before the department conversion',
+    'selector_review': 'Rota-only rules and override chains require an exact reviewed selector mapping',
+    'override_review': 'Another rule overrides this source; resolve the override before conversion',
+    'already_converted': 'This department already contains catalogue v2; convert only once',
+    'source_default_needed': 'An unselected fallback needs an explicit source-default representation',
+    'overtime_people_needed': 'An overtime offer must name explicit people; dynamic groups cannot become frozen person offers',
+    'inherited_default': (RULE_MIGRATION_REPORT_PREFIX + 'its inherited default would be frozen inside a person/calendar fact; '
+                          'expose an editable catalogue default before conversion'),
+    'invalid_converted_catalogue': 'Review the converted catalogue rule settings before conversion',
+    'invalid_converted_fact': 'Review the converted person or calendar settings before conversion',
+}
+RuleMigrationReasonCode = Literal[*RULE_MIGRATION_REASONS]
+
+
 class RuleMigrationBlocker(Schema):
     """A conversion blocker with exact records the operator can open and resolve."""
     rule_id: str = ''
     name: str = ''
     kind: str
     reason: str
+    reason_code: RuleMigrationReasonCode | None = None
     proposal_ids: list[ID] = Field(default_factory=list, max_length=2000)
     person_ids: list[ID] = Field(default_factory=list, max_length=2000)
     line_ids: list[ID] = Field(default_factory=list, max_length=2000)
+
+
+RULE_GROUP_PROBLEMS = {
+    'invalid_group_settings': 'Review the rule settings before grouping these rules',
+    'too_many_group_members': 'This group would replace too many rules. Group fewer rules at a time',
+    'different_group_checks': 'Joined, these rules would check something differently; they stay separate',
+}
+RuleGroupProblemCode = Literal[*RULE_GROUP_PROBLEMS]
+
+
+class RuleGroupProblem(Schema):
+    shape: str
+    rule_ids: list[ID]
+    kind: str
+    name: str
+    problem: str
+    problem_code: RuleGroupProblemCode
 
 
 class RuleMigrationInput(Decision):
@@ -6402,6 +6564,7 @@ class SchedulingFactApproval(Schema):
     calendar_entry_name: str | None
     proposed_by: ID
     proposer_name: str
+    proposer_person_id: ID | None = None
     proposed_at: datetime
     decided_at: datetime | None = None
     starts_on: date | None = Field(description='Fact start date, inclusive.')
@@ -6581,6 +6744,34 @@ class SeriesDefinition(Schema):
         return self
 
 
+class SeriesTimeOverride(Schema):
+    start: AwareDatetime | None = None
+    end: AwareDatetime | None = None
+
+    @field_validator('start', 'end')
+    @classmethod
+    def utc_choice(cls, value):
+        return _utc_instant(value) if value is not None else None
+
+    @model_validator(mode='after')
+    def has_choice(self):
+        if self.start is None and self.end is None:
+            raise ValueError('Use an explicit dated instant')
+        return self
+
+
+class DutySeriesDefinition(SeriesDefinition):
+    time_overrides: dict[Annotated[str, StringConstraints(pattern=r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$')],
+                         SeriesTimeOverride] = Field(default_factory=dict, max_length=366, exclude_if=lambda value: not value)
+
+    @field_validator('time_overrides')
+    @classmethod
+    def valid_occurrence_dates(cls, value):
+        for day in value:
+            date.fromisoformat(day)
+        return value
+
+
 class EventInput(Schema):
     event_type_id: ID
     heading: Name
@@ -6712,7 +6903,7 @@ class ScheduleEventRow(Schema):
 class SeriesInput(NamedInput):
     assignment_type_id: ID = Field(json_schema_extra={"bulk": True})
     location_id: ID = Field(json_schema_extra={"bulk": True})
-    definition: SeriesDefinition = Field(json_schema_extra={"bulk": True})
+    definition: DutySeriesDefinition = Field(json_schema_extra={"bulk": True})
 
 
 class SeriesOverlapAcknowledgement(Schema):
@@ -6789,11 +6980,25 @@ class SeriesOverlapConflict(Schema):
     cancel_actions: list[OverlapCancelAction] = Field(default_factory=list)
 
 
+class SeriesTimeIssue(Schema):
+    occurrence_on: date
+    field: Literal['start', 'end']
+    time: TimeResolveIssue
+
+
+class SeriesPreviewOccurrence(InstantInterval):
+    occurrence_on: date
+
+
 class SeriesOverlapPreview(Schema):
-    occurrences: list[InstantInterval]
+    occurrences: list[SeriesPreviewOccurrence]
     timezone: str
     conflicts: list[SeriesOverlapConflict]
     conflict_token: str
+    # Clock-change fields appear only when set, so older clients keep the original preview contract.
+    unresolved_times: list[SeriesTimeIssue] = Field(default_factory=list, exclude_if=lambda value: not value)
+    invalid_duration_dates: list[date] = Field(default_factory=list, exclude_if=lambda value: not value)
+    conflict_check_incomplete: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 PublishedAbsenceReportStatus = Literal['submitted', 'approved']
@@ -6810,9 +7015,13 @@ class PublishedAbsenceReport(Schema):
 class SeriesOverlapPreviewItem(Schema):
     index: int = Field(ge=0)
     series_id: ID | None = None
-    occurrences: list[InstantInterval]
+    occurrences: list[SeriesPreviewOccurrence]
     timezone: str
     conflicts: list[SeriesOverlapConflict]
+    # Clock-change fields appear only when set, so older clients keep the original preview contract.
+    unresolved_times: list[SeriesTimeIssue] = Field(default_factory=list, exclude_if=lambda value: not value)
+    invalid_duration_dates: list[date] = Field(default_factory=list, exclude_if=lambda value: not value)
+    conflict_check_incomplete: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class SeriesOverlapBatchPreview(Schema):
@@ -8189,6 +8398,7 @@ class SolverConflictRequirement(Schema):
     name: str
     rule_id: str | None = None
     revision: int | None = None
+    source_kind: Literal['policy', 'fact'] | None = None
     line_id: str | None = None
     line: int | None = None
     slot: str | None = None
@@ -8228,6 +8438,8 @@ class SolverConflictDecision(Schema):
     kind: Literal['open_rule', 'review_eligibility', 'propose_cap_change', 'person_exception', 'leave_open']
     rule_id: str | None = None
     person_id: str | None = None
+    source_kind: Literal['policy', 'fact'] | None = None
+    policy_revision: int | None = None
     line_id: str | None = None
     line: int | None = None
     slot: str | None = None
@@ -9125,6 +9337,8 @@ class PushTestInput(Schema):
 
 class PwaStatus(Schema):
     enabled: bool
+    # The server-wide push switch: desktop alerts in a tab stay silent while it is off, whatever the department chose.
+    system_enabled: bool
     policy_revision: int = Field(ge=1)
     email_configured: bool
     email_available: bool
@@ -9989,7 +10203,7 @@ VIEW_ITEM_SHOWN_BY_DEFAULT = {
     "pill": ("label", "lead", "overtime", "supervisor", "open", "rule"),
     "chip": ("label", "code", "lead", "overtime", "supervisor", "open", "rule"),
     "bar": ("label", "time", "duty", "people", "lead", "supervisor", "open", "rule"),
-    "agenda": ("label", "time", "duty", "location", "people", "lead", "supervisor", "open", "rule"),
+    "agenda": ("label", "time", "duty", "service", "location", "people", "lead", "supervisor", "open", "rule"),
 }
 
 
@@ -10594,8 +10808,9 @@ _BULK_FIELD_LABELS = {
     'parent_id': 'Parent location', 'identity_id': 'Account', 'workspace_id': 'Draft rota',
     'mentor_id': 'Mentor', 'mentee_id': 'Person', 'resource_pool_id': 'Resource pool',
     'tag_id': 'Tag', 'tag_ids': 'Tags', 'date_set_id': 'Date set', 'date_set_ids': 'Date sets',
-    'short_code': 'Short code', 'private_reason': 'Private note', 'work_phone': 'Work phone',
-    'work_extension': 'Extension', 'staff_number': 'Staff number', 'directory_section': 'Directory section',
+    'short_code': 'Short code', 'private_reason': 'Private note',
+    **{entry['legacy_field']: entry['name'] for entry in DEFAULT_CONTACT_TYPES if entry.get('legacy_field')},
+    'staff_number': 'Staff number', 'directory_section': 'Directory section',
     'directory_order': 'Directory order', 'who': 'Who', 'where': 'Where', 'numbers': 'Numbers',
     'add_lines': 'New rule lines', 'lines': 'Rule lines', 'kind': 'Type', 'labels': 'Applies to',
     'definition': 'Details', 'acknowledged_overlaps': 'Accepted overlaps', 'replaces_ids': 'Rules replaced',
@@ -11474,6 +11689,8 @@ RULE_KINDS = (
     ('travel_buffer', 'Travel time', 'Leave time to move between two locations.', '30 minutes from Clinic A to UCC'),
     ('minimum_cover', 'Minimum cover', 'Require at least a number of eligible people matching a scope.', 'At least 1 consultant in UCC'),
     ('maximum_participants', 'Maximum people', 'Cap how many matching people are scheduled at once.', 'At most 3 residents per clinic'),
+    (STAFFING_COMBINATION_KIND, 'Staffing combinations', 'Prefer an ordered list of staffing mixes for a session.',
+     'Prefer 1 senior and 2 trainees, then 2 seniors and 1 trainee'),
     ('supervision_limit', 'Supervision', 'Limit which trainees a supervisor takes, or how many.', 'Up to 2 residents per consultant'),
     ('spread_evenly', 'Spread evenly', 'Distribute selected members evenly across supported session holders.', 'Level residents across the consultants in a session'),
     ('block_quota', 'Quota or commitment', 'A minimum, maximum and target amount over a period, each week or month.', 'Between 6 and 8 session units a week, aim for 7'),
@@ -11500,6 +11717,7 @@ RULE_HELP = {
     'travel_buffer': 'Leaves enough minutes between duties at two places for the person to get from one to the other.',
     'minimum_cover': 'Each matching session needs at least this many matching people who are eligible and available.',
     'maximum_participants': 'No more than this many matching people on a session, or in a clinic, at the same time.',
+    STAFFING_COMBINATION_KIND: 'On a staffing line, list how many people from each group should work together. The first matching combination is used for advisory scoring.',
     'supervision_limit': 'Limits which trainee ranks each supervisor in scope takes, or how many trainees at once.',
     'spread_evenly': 'Distributes selected members evenly across the supported holders in each session.',
     'block_quota': 'Counts duties, hours, session units or credits over a block, or each week or month, against a minimum, maximum or target. People with their own amount get a line in the per-person table.',
@@ -11522,7 +11740,8 @@ RULE_NUMBER_FIELD = {
     }.items()
 } | {'travel_buffer': ('minutes', 'Minutes'), 'team_lead_requirement': ('minimum', 'Minimum leaders')}
 RULE_TOPICS = (
-    {'name': 'Staffing & cover', 'kinds': ('team_lead_requirement', 'minimum_cover', 'maximum_participants', 'supervision_limit', 'spread_evenly'),
+    {'name': 'Staffing & cover', 'kinds': ('team_lead_requirement', 'minimum_cover', 'maximum_participants',
+                                           'supervision_limit', 'spread_evenly', STAFFING_COMBINATION_KIND),
      'icon': 'people', 'hint': 'How many people each session needs, and how selected members are distributed.', 'hue': 'teal'},
     {'name': 'Limits & rest', 'kinds': ('min_rest', 'rest_after_duty_run', 'max_hours', 'max_duties', 'max_consecutive_days',
                                     'max_consecutive_duty_days', 'max_consecutive_weekends', 'forbidden_transition', 'travel_buffer'),
@@ -11718,6 +11937,13 @@ class CalendarEvent(ReadProjection):
     state: str
 
 
+class DutyTurnaround(ReadProjection):
+    rest_before_hours: float | None = None
+    rest_after_hours: float | None = None
+    consecutive_duty_days: int
+    tight_turnaround: bool = False
+
+
 class CalendarDuty(CalendarEvent):
     kind: Literal['duty']
     colour: str
@@ -11736,6 +11962,7 @@ class CalendarDuty(CalendarEvent):
     team_lead: bool
     overtime: bool
     own_report_status: PublishedAbsenceReportStatus | None = None
+    turnaround: DutyTurnaround | None = None
 
 
 class CalendarRotation(CalendarEvent):
@@ -12200,6 +12427,7 @@ class SwapRequestItem(RequestListItem):
     no_eligible_recipients: bool | None = None
     no_eligible_recipients_reason: str | None = None
     delivery_status: str | None = None
+    viewer_turnaround: DutyTurnaround | None = None
 
 
 class SchedulingFactRequestItem(SchedulingFactApproval):
@@ -12250,6 +12478,7 @@ class RequestHistoryItem(ReadProjection):
     action: str
     at: str
     actor: str
+    actor_person_id: ID | None = None
     reason: str
     self_approved: bool = False
     leave_balance_overdrawn: bool = False

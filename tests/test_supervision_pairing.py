@@ -350,3 +350,38 @@ def test_duty_type_without_trainee_cap_saves_and_keeps_named_qualified_supervisi
         row['definition']['supervision']['trainees_per_supervisor'] = 1
     over = [f for f in evaluate(capped)['findings'] if f['code'] == 'SUPERVISOR_CAPACITY']
     assert over and over[0]['detail']['maximum'] == 1 and over[0]['detail']['scheduled'] == 2
+
+
+@pytest.mark.parametrize('trainee_count,with_rule,blocked', [(2, False, False), (2, True, True), (1, True, False)],
+                         ids=['type-uncapped', 'rule-caps-two', 'rule-allows-one'])
+def test_capacity_limit_binds_a_duty_type_without_trainee_cap_in_draft_check_and_solver(
+        h, trainee_count, with_rule, blocked):
+    first, supervisor, second = h.seed['people'][:3]
+    trainees = [first, second][:trainee_count]
+    for trainee in trainees:
+        h.command('coordinator', 'membership.create', {'person_id': trainee,
+            'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+    typ = h.configure('assignment_types', {'name': 'Uncapped limited training', 'starts_on': '2020-01-01',
+        'definition': {'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
+            'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': None,
+            'require_pairing': True}}})['record']
+    if with_rule:
+        h.policy({'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 1}, {'person_id': supervisor})
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    people = [{'person_id': pid, 'start': start, 'end': end, 'participation': 'trainee',
+               'supervisor_person_id': supervisor, 'fixed': True} for pid in trainees]
+    people.append({'person_id': supervisor, 'start': start, 'end': end, 'participation': 'supervisor', 'fixed': True})
+    data = h.snapshot(h.shift(h.workspace(), typ=typ['id'], people=people)['workspace'])
+    original = copy.deepcopy(data)
+    findings = evaluate(data)['findings']
+    # No type cap means every trainee present; the rule's maximum is the one that binds the shared session.
+    assert 'SUPERVISOR_CAPACITY' not in {f['code'] for f in findings}
+    scoped = [f for f in findings if f['code'] == 'SUPERVISOR_SCOPED_CAPACITY']
+    assert [(f['person_id'], f['detail']['maximum'], f['detail']['scheduled']) for f in scoped] == (
+        [(supervisor, 1, 2)] if blocked else [])
+    result = solve(data, 5, feasibility_only=True, deterministic=True)
+    if blocked:
+        assert result['status'] == 'requirements_conflict', result
+    else:
+        assert result['solver_status'] in {'FEASIBLE', 'OPTIMAL'}, result
+    assert data == original

@@ -23,6 +23,47 @@ from .test_backend_scale import measure
 from .test_catalogue_preview import apply, preview, state
 from .test_contact_preview_perf import change, person
 from .test_finding_causes import cause_data, cause_snapshot, quota, type_definition, uid
+from .unit_seed import PgTemplatePool, SqliteScenarioPool, fast_publish, fast_shift, fast_workspace, restore_scenario
+
+
+@pytest.fixture(scope='module')
+def _cat_perf_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(tmp_path_factory.mktemp('cat-preview-perf'), template_path, seed)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
+def _cat_perf_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(request):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        pool = request.getfixturevalue('_cat_perf_pg_pool')
+        with pool.test_harness() as harness:
+            yield harness
+        return
+    yield request.getfixturevalue('_cat_perf_sqlite_pool').prepare_test()
+
+
+def _build_phase_batched(h, published):
+    first = fast_shift(h, fast_workspace(h, 'First small rota'), people=None if published else [])['workspace']
+    fast_shift(h, fast_workspace(h, 'Second small rota'), people=[])
+    if published:
+        # Publish a normally staffed rota; the independent empty draft retains coverage explanations.
+        fast_publish(h, first)
+    h.client('admin')
+    return None
 
 
 def explained_oracle(prepared):
@@ -111,12 +152,7 @@ def test_comparisons_preserve_explained_contract_and_bound_explanation_work(caus
 @pytest.mark.parametrize('published', [False, True])
 @pytest.mark.parametrize('operation', ['create', 'archive'])
 def test_phase_batched_inputs_match_fresh_snapshots_and_reduce_catalogue_queries(h, monkeypatch, published, operation):
-    first = h.shift(h.workspace('First small rota'), people=None if published else [])['workspace']
-    h.shift(h.workspace('Second small rota'), people=[])
-    if published:
-        # Publish a normally staffed rota; the independent empty draft retains coverage explanations.
-        h.publish(first)
-    h.client('admin')
+    restore_scenario(h, ('phase_batched', bool(published)), lambda target: _build_phase_batched(target, published))
     row, unchanged = person(h), state(h)
     command = (change(row, active=False) if operation == 'archive' else
                {'kind': 'catalogue.create', 'payload': {'catalogue': 'people', 'value': {
@@ -264,11 +300,26 @@ def test_hours_reuse_keeps_counted_and_focal_intervals_distinct():
     assert [hours for _, _, hours in observations(data, rule, [early, late], [early], 'UTC', cache)] == [4]
 
 
-@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
-def test_create_impact_reuses_workload_calculations_at_department_scale(scale_harness, monkeypatch, backend):
+def _build_preview_department(h):
+    # Include the audience before the draft baseline is frozen for the link trial.
+    tag = h.configure('tags', {'name': 'Scale audience', 'labels': ['people']})['record']
+    source = read_department(h, quota=True)
+    return source['id'], tag
+
+
+scale_backends = pytest.mark.parametrize('h', [
+    pytest.param('sqlite', id='h'), pytest.param('postgresql', id='pg', marks=pytest.mark.postgres),
+], indirect=True)
+
+
+@pytest.fixture
+def preview_department(h, monkeypatch):
     freeze_clock(monkeypatch, datetime(2026, 10, 15, 12, tzinfo=timezone.utc))
-    h = scale_harness(backend)
-    read_department(h, quota=True)
+    return restore_scenario(h, 'preview_department', _build_preview_department)
+
+
+@scale_backends
+def test_create_impact_reuses_workload_calculations_at_department_scale(h, preview_department, monkeypatch):
     h.client('admin')
     evaluate_preview = preview_service.evaluate_preview
     workload_actual = validation.workload_actual
@@ -311,12 +362,11 @@ def test_create_impact_reuses_workload_calculations_at_department_scale(scale_ha
         assert committed['record']['id']
 
 
-def spread_department(h):
+def spread_department(h, source_id):
     """The standard department with its duty rows spread across forty forward rotas."""
     engine = h.app.state.engine
-    source = read_department(h, quota=True)
     with transaction(engine, write=True) as db:
-        first = db.get(m.Workspace, source['id'])
+        first = db.get(m.Workspace, source_id)
         workspaces = [m.Workspace(department_id=first.department_id, name=f'Impact rota {i:02}',
             starts_on=first.starts_on, ends_on=first.ends_on, created_by=first.created_by,
             last_edited_by=first.last_edited_by) for i in range(39)]
@@ -355,14 +405,12 @@ def _first_json_difference(expected, actual, path=()):
     return None
 
 
-@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
-def test_trial_source_snapshot_bytes_at_department_scale(scale_harness, monkeypatch, tmp_path, backend):
+@scale_backends
+def test_trial_source_snapshot_bytes_at_department_scale(h, preview_department, tmp_path):
     from apps.api.catalogue_snapshot_sources import capture_catalogue_sources, capture_issued_sources, catalogue_source_reader
 
-    freeze_clock(monkeypatch, datetime(2026, 10, 15, 12, tzinfo=timezone.utc))
-    h = scale_harness(backend)
-    tag = h.configure('tags', {'name': 'Scale audience', 'labels': ['people']})['record']
-    first = spread_department(h)
+    source_id, tag = preview_department
+    first = spread_department(h, source_id)
     engine = h.app.state.engine
     identity = h.seed['identities']['admin']
     actor = Actor(identity, h.seed['department_id'], h.seed['organisation_id'], 'Synthetic operator',

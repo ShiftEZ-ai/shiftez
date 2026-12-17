@@ -257,8 +257,8 @@ def test_coordinator_lead_approves_only_their_trainees_requests(browser, live_se
         whole_list(page)  # Waiting for you (maintenance) holds only their trainee's request
         rows = page.locator("#main tr.dt-open")
         expect(rows.filter(has_text=names[outsider])).to_have_count(1)
-        expect(rows.filter(has_text=names[outsider]).get_by_role("button", name="Approve", exact=True)).to_have_count(0)
-        expect(rows.filter(has_text=names[trainee]).get_by_role("button", name="Approve", exact=True)).to_be_visible()
+        expect(rows.filter(has_text=names[outsider]).get_by_role("button", name=re.compile(r"^Approve\b"))).to_have_count(0)
+        expect(rows.filter(has_text=names[trainee]).get_by_role("button", name=re.compile(r"^Approve "))).to_be_visible()
         for name in (names[trainee], names[outsider]):
             box = rows.filter(has_text=name).locator("input.bulk-check")
             if box.count():

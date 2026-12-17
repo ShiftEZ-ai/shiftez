@@ -10,7 +10,7 @@ import subprocess
 # :not(.class), [attr], ':scope>' children, comma lists; a descendant selector matches on its last part).
 FAKE_DOM = r"""
 class N extends EventTarget{constructor(tag='#text',text=''){super();this.tagName=tag.toUpperCase();this.kids=[];this.parentElement=null;
-  this.attrs={};this.dataset={};this._t=text;this.hidden=false;this.disabled=false;this.style={setProperty(){},removeProperty(){}};
+  this.attrs={};this.dataset={};this._t=text;this.hidden=false;this.disabled=false;const _sp=new Map();this.style={setProperty(k,v){_sp.set(k,String(v));},removeProperty(k){_sp.delete(k);},getPropertyValue(k){return _sp.get(k)||'';}};
   const self=this;this.classList={add:(...c)=>{for(const x of c)if(!self._cls().includes(x))self.attrs.class=[...self._cls(),x].join(' ');},
     remove:(...c)=>{self.attrs.class=self._cls().filter(x=>!c.includes(x)).join(' ');},contains:c=>self._cls().includes(c),
     toggle:(c,on)=>{(on??!self.classList.contains(c))?self.classList.add(c):self.classList.remove(c);}};}
@@ -27,6 +27,7 @@ class N extends EventTarget{constructor(tag='#text',text=''){super();this.tagNam
   after(...ns){const p=this.parentElement;if(!p)return;let previous=this;
     for(const n of ns){const a=p._adopt(n);p.kids.splice(p.kids.indexOf(previous)+1,0,a);previous=a;}}
   remove(){const p=this.parentElement;if(p){p.kids.splice(p.kids.indexOf(this),1);this.parentElement=null;}}
+  replaceWith(...ns){if(!this.parentElement)return;this.before(...ns);this.remove();}
   replaceChildren(...ns){this.textContent='';this.append(...ns);}
   get children(){return this.kids.filter(k=>k.tagName!=='#TEXT');}get childNodes(){return [...this.kids];}
   get firstChild(){return this.kids[0]||null;}get lastElementChild(){return this.children.at(-1)||null;}get childElementCount(){return this.children.length;}

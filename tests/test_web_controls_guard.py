@@ -71,19 +71,14 @@ RATCHET = {
     # audit-words, footer-health-click, legend-gaps and names-c19b, which change those lines.
     ('group toggle', 'planner_people.ts'): 1, ('group toggle', 'rules_tree.ts'): 2,
     ('disclosure arrow', 'planner_people.ts'): 1, ('disclosure arrow', 'rules_tree.ts'): 2,
-    # Menus still built by hand. app.ts: Account (721), Rota/Schedule tools (2154, 2178) wait for wave-1 names-c19b,
-    # approval-review and footer-health-click, which change those lines (Published versions and Discarded drafts are now docked lists, C26). planner_week.ts
-    # 1497/1556 and score.ts wait for wave-1 legend-gaps, names-c19b, words-badges and audit-words. schedule_export.ts:
-    # lane LABEL.
-    ('menu', 'app.ts'): 6, ('menu', 'planner_week.ts'): 2, ('menu', 'schedule_export.ts'): 2, ('menu', 'score.ts'): 2,
-    # Popup ARIA still written by hand (use popup()/opens()): the rest sit on lines unmerged wave-1 branches change
-    # (app.ts: names-c19b, approval-review, fixlist-live-fixes, footer-health-click, inbox-names; score_check.ts,
-    # bulk_change.ts, fairness.ts: audit-words; table_view.ts: safety-focus; planner_week.ts: legend-gaps, names-c19b;
-    # published_changes.ts: approval-review; rule_line_reach.ts: names-c19b; score.ts, issue_marker.ts:
-    # fixlist-live-fixes). fix_list.ts: lane FIXLIST; schedule_export.ts: lane LABEL.
-    ('popup aria', 'app.ts'): 8, ('popup aria', 'bulk_change.ts'): 1, ('popup aria', 'fairness.ts'): 1,
+    # Menus still built by hand. app.ts: Account (composite popover with avatar header + segmented Appearance radio group).
+    # planner_week.ts (inline panel shortcuts) and score.ts (ul.menu-list). Rota/Schedule tools and schedule_export.ts
+    # Presets now use dom.ts menu().
+    ('menu', 'app.ts'): 2, ('menu', 'planner_week.ts'): 2, ('menu', 'score.ts'): 2,
+    # Popup ARIA still written by hand (use popup()/opens()):
+    ('popup aria', 'app.ts'): 6, ('popup aria', 'bulk_change.ts'): 1, ('popup aria', 'fairness.ts'): 1,
     ('popup aria', 'fix_list.ts'): 1, ('popup aria', 'issue_marker.ts'): 1, ('popup aria', 'planner_week.ts'): 1,
-    ('popup aria', 'rule_line_reach.ts'): 1, ('popup aria', 'schedule_export.ts'): 1,
+    ('popup aria', 'rule_line_reach.ts'): 1,
     ('popup aria', 'score.ts'): 1, ('popup aria', 'score_check.ts'): 7, ('popup aria', 'table_view.ts'): 2,
 }
 

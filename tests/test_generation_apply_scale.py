@@ -312,12 +312,8 @@ def assert_apply_refuses_addition_absent_from_frozen_shifts(h, monkeypatch):
     assert retained() == before
 
 
-def test_batch_apply_retains_participant_fields_and_one_audited_undo(h, monkeypatch):
-    workspace = h.shift(h.workspace())['workspace']
-    before = h.snapshot(workspace)
-    shift = before['shifts'][0]
+def segmented_overtime_replacement(h, shift):
     old = shift['participants'][0]
-    assert old['source'] == 'manual'
     start, end = aware(shift['start']), aware(shift['end'])
     participant = {'person_id': old['person_id'], 'start': shift['start'], 'end': shift['end'],
         'participation': 'staff', 'overtime': True, 'fixed': True, 'team_lead': False,
@@ -328,6 +324,22 @@ def test_batch_apply_retains_participant_fields_and_one_audited_undo(h, monkeypa
                  {'shift_id': shift['id'], 'participant': {'person_id': h.seed['people'][1],
                     'start': shift['start'], 'end': shift['end']}}]
     removals = [{'shift_id': shift['id'], 'assignment_id': old['id'], 'person_id': old['person_id']}]
+    return additions, removals
+
+
+def test_batch_apply_retains_participant_fields_and_one_audited_undo(h, monkeypatch):
+    scope = {'person_id': h.seed['people'][0], 'assignment_type_id': h.seed['type'],
+             'start_time': '08:00', 'end_time': '12:00'}
+    cap = h.policy({'kind': 'block_quota', 'metric': 'scheduled_hours', 'comparison': 'maximum',
+                    'amount': 4, 'starts_on': '2026-10-04', 'ends_on': '2026-10-05'}, scope)
+    h.policy({'kind': 'allocation_overtime', 'required_policy_ids': [cap['id']]}, scope, severity='advisory')
+    workspace = h.shift(h.workspace())['workspace']
+    before = h.snapshot(workspace)
+    shift = before['shifts'][0]
+    old = shift['participants'][0]
+    assert old['source'] == 'manual'
+    additions, removals = segmented_overtime_replacement(h, shift)
+    participant = additions[0]['participant']
     job = completed_proposal(h, workspace, additions, removals)
     applied_at = m.now()
     freeze_clock(monkeypatch, lambda: applied_at)
@@ -354,6 +366,29 @@ def test_batch_apply_retains_participant_fields_and_one_audited_undo(h, monkeypa
         applied['workspace']['id'], applied['workspace']['revision'])['workspace']
     assert h.snapshot(undone)['shifts'] == before['shifts']
     assert h.get('coordinator', '/api/jobs/' + job['id'])['job']['status'] == 'succeeded'
+
+
+def test_batch_apply_refuses_unapproved_segmented_overtime_bundle(h):
+    workspace = h.shift(h.workspace())['workspace']
+    before = h.snapshot(workspace)
+    [shift] = before['shifts']
+    [old] = shift['participants']
+    assert old['source'] == 'manual' and not old['overtime']
+    additions, removals = segmented_overtime_replacement(h, shift)
+    job = completed_proposal(h, workspace, additions, removals)
+    reply = h.command('coordinator', 'generation.apply', {'workspace_id': workspace['id'],
+        'job_id': job['id'], 'reason': 'Apply synthetic replacement without an overtime offer'},
+        revision=workspace['revision'])
+    receipt = reply['reconciliation']
+    assert reply['proposal_retained']
+    assert receipt['job_id'] == job['id']
+    assert receipt['addition_indexes'] == receipt['removal_indexes'] == []
+    [conflict] = receipt['conflicting_placements']
+    assert conflict['code'] == 'OVERTIME_NOT_ALLOWED'
+    assert conflict['addition_indexes'] == [0, 1] and conflict['removal_indexes'] == [0]
+    reopened = h.get('approver', '/api/workspaces/' + workspace['id'])['workspace']
+    assert reopened['content_revision'] == before['workspace']['content_revision']
+    assert h.snapshot(reopened)['shifts'] == before['shifts']
 
 
 def test_batch_apply_foreign_session_rolls_back_removals_and_additions(h):

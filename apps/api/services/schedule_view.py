@@ -90,6 +90,39 @@ def sources(db, actor, start, end, drafts=True, exclude=(), *, include_colleague
     return zone, rows
 
 
+def _session_open_split(check, sessions):
+    """Split each session's canonical places_open into mandatory and advisory counts without mutating check data."""
+    from packages.domain.coverage import COVERAGE_PLACE_CODES
+    from packages.domain.validation import finding_observations
+
+    mandatory_deficit = {}
+    if any(session['has_gap'] and session.get('extra_cover_places_open', 0) for session in sessions):
+        for finding in finding_observations(check):
+            if finding.get('severity') != 'error' or finding.get('code') not in COVERAGE_PLACE_CODES:
+                continue
+            sid = finding.get('shift_id')
+            detail = finding.get('detail') or {}
+            if sid and detail.get('required') is not None and detail.get('available') is not None:
+                shortfall = max(0, detail['required'] - detail['available'])
+                mandatory_deficit[sid] = max(mandatory_deficit.get(sid, 0), shortfall)
+
+    split = []
+    for session in sessions:
+        total = session['places_open']
+        extra = session.get('extra_cover_places_open', 0)
+        if not total:
+            mandatory, advisory = 0, 0
+        elif not extra:
+            mandatory, advisory = total, 0
+        elif not session['has_gap']:
+            mandatory, advisory = 0, total
+        else:
+            mandatory = min(total, max(mandatory_deficit.get(session['shift_id'], 0), total - extra))
+            advisory = total - mandatory
+        split.append({**session, 'places_open_mandatory': mandatory, 'places_open_advisory': advisory})
+    return split
+
+
 def summary(db, kind, row, zone):
     """Read source facts once; viewer and collection filters are applied after the shared memo."""
     S, A = m.Shift, m.Assignment
@@ -118,7 +151,7 @@ def summary(db, kind, row, zone):
         if shift_id in ids:
             people.setdefault(person_id, set()).add(shift_id)
     return {'rows': found, 'day_of': {r.id: aware(r.start).astimezone(ZoneInfo(zone)).date().isoformat() for r in found},
-            'people': people, 'sessions': rota_summary(check)['sessions'],
+            'people': people, 'sessions': _session_open_split(check, rota_summary(check)['sessions']),
             'findings': [{key: finding.get(key) for key in ('shift_id', 'start', 'severity', 'message')}
                          for finding in check.get('findings', [])]}
 
@@ -143,7 +176,8 @@ def _day_summary(source, zone, person_id=None, allowed_ids=None, *, staff=False)
         if session['shift_id'] in day_of:
             entry = days[day_of[session['shift_id']]]
             entry['open'] += int(session['has_gap'])  # legacy gap-session field
-            for field in ('places_needed', 'places_filled', 'places_open'):
+            for field in ('places_needed', 'places_filled', 'places_open',
+                          'places_open_mandatory', 'places_open_advisory'):
                 entry[field] = entry.get(field, 0) + session[field]
     issues = {}
     for f in source['findings']:
@@ -154,7 +188,7 @@ def _day_summary(source, zone, person_id=None, allowed_ids=None, *, staff=False)
         if f.get("severity") == "error":
             days[d]["errors"] += 1
             issues.setdefault(d, Counter())[f.get("message")] += 1
-        else:
+        elif f.get("severity") == "warning":
             days[d]["warnings"] += 1
     for d, counts in issues.items():
         days[d]["issue"] = counts.most_common(1)[0][0]
@@ -280,7 +314,7 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
     markers = date_markers(db, actor.department_id, start, end)
     events = schedule_occurrences(db, actor, start, end)
     filtering = _collection_context(db, actor, collection_filter, zone)
-    tag = etag("days", start, end, actor.identity_id, actor.person_id, planner, zone, include_colleagues,
+    tag = etag("days-v2", start, end, actor.identity_id, actor.person_id, planner, zone, include_colleagues,
                [(s["id"], v, (s.get("operational") or {}).get("fingerprint")) for s, _, v in rows], events, markers, filtering['signature'])
     if if_none_match == tag:
         return tag, None

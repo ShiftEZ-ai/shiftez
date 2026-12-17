@@ -21,6 +21,32 @@ from .test_performance_budget import python_budget
 from .test_rule_templates import propose
 
 
+@pytest.mark.wall_benchmark
+def test_repeat_approvals_and_catalogue_saves_with_overlapping_drafts(h):
+    from .test_contextual_feasibility import use_checked_activation
+    from .test_rule_templates import activate
+    from .test_scheduling_facts_api import decide, workload
+
+    use_checked_activation(h)
+    for index in range(4):
+        h.shift(h.workspace(f'Synthetic draft {index}'))
+    h.client('approver')
+    for index in range(2):
+        policy = propose(h, {'kind': 'min_rest', 'hours': 10 + index})
+        payload = workload(h, person_id=h.seed['people'][index])
+        fact = h.command('coordinator', 'person.workload.propose', payload)['fact']
+        for name, operation in (
+            ('rule approval', lambda: activate(h, policy)),
+            ('fact approval', lambda: decide(h, fact)),
+            ('catalogue save', lambda: h.configure('tags', {'name': f'Synthetic tag {index}', 'labels': ['services']})),
+        ):
+            if index == 0:
+                operation()  # Warm the API and statement caches for each operation.
+            else:
+                _, metrics = measure(h, name, operation)
+                assert metrics['wall_seconds'] < python_budget(0.2), (name, metrics)
+
+
 @pytest.fixture(scope='module', params=['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def activation_measurement(request, scale_harness):
     h = scale_harness(request.param)
@@ -56,20 +82,24 @@ def activation_measurement(request, scale_harness):
         monkeypatch.setattr(quotas, 'scope_has_duty_witness', checked)
         activated, metrics = measure(h, '38-row activation', lambda: h.command('approver', 'policy.activate',
             {'reason': 'Independent synthetic scale review'}, proposal['id'], proposal['revision']))
-    return h, workspace, proposal, people, matched, activated, metrics
+        assert matched == [] and activated['impact'] == []
+        with transaction(h.app.state.engine) as db:
+            actor = authenticate(db, h.client('approver').cookies['rota_session'])
+            impact = policies.policy_impact(db, actor, db.get(m.Policy, proposal['id']), details=False)
+        assert sorted(matched) == sorted(people[:38])
+    return h, workspace, proposal, impact, activated, metrics
 
 
 def test_38_row_policy_activation_budget_and_history(activation_measurement):
-    h, workspace, proposal, people, matched, activated, metrics = activation_measurement
-    assert sorted(matched) == sorted(people[:38]), 'Each named line checks its own person, not all 144 people'
+    h, workspace, proposal, impact, activated, metrics = activation_measurement
     # 107-108 statements on SQLite/PostgreSQL; 120 rejects an extra query per named line or historical row.
     assert sum(metrics['sql'].values()) <= 120, metrics
     row = activated['record']
     assert row['status'] == 'active' and row['revision'] == proposal['revision'] + 1
     assert row['approved_by'] == h.seed['identities']['approver']
-    assert activated['impact'][0]['workspace_id'] == workspace['id']
-    assert 'quota_report' not in activated['impact'][0]['evaluation']
-    assert activated['impact'][0]['findings']
+    assert impact[0]['workspace_id'] == workspace['id']
+    assert 'quota_report' not in impact[0]['evaluation']
+    assert impact[0]['findings']
     with transaction(h.app.state.engine) as db:
         states = list(db.scalars(select(m.DefinitionHistory).where(m.DefinitionHistory.object_id == row['id'])
                                 .order_by(m.DefinitionHistory.object_revision)))
@@ -290,7 +320,7 @@ def test_mixed_rule_batch_and_detailed_quota_preview_keep_full_evaluation(h, mon
     assert modes == [False, False]
 
 
-def test_quota_activation_still_refuses_incomplete_unrelated_existing_quota(h, monkeypatch):
+def test_quota_preview_refuses_incomplete_unrelated_existing_quota(h, monkeypatch):
     older = h.policy({'kind': 'block_quota', 'starts_on': '2026-09-01', 'ends_on': '2026-11-01',
                       'metric': 'duties', 'comparison': 'maximum', 'amount': 100})
     h.shift(h.workspace())
@@ -302,8 +332,7 @@ def test_quota_activation_still_refuses_incomplete_unrelated_existing_quota(h, m
         data['quota_context']['start'] = '2026-10-01T00:00:00+02:00'
         return data
     monkeypatch.setattr(policies, 'domain_snapshot', snapshot)
-    reply = h.command('approver', 'policy.activate', {'reason': 'Independent synthetic review'},
-                      proposal['id'], proposal['revision'], status=409)
+    reply = h.get('approver', f"/api/policies/{proposal['id']}/impact", status=409)
     assert reply['error']['code'] == 'QUOTA_IMPACT_UNRESOLVED'
     assert {finding['rule_id'] for finding in reply['error']['details']['findings']
             if finding['code'] == 'QUOTA_CONTEXT_MISSING'} == {older['id']}

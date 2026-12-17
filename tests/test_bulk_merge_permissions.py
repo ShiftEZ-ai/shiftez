@@ -1,4 +1,6 @@
 """Bulk reverses preserve the shared Developer permission and credential-recovery boundary."""
+from dataclasses import replace
+
 import pytest
 from sqlalchemy import select
 
@@ -6,7 +8,8 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
 from .governance_support import identity
-from .test_accounts import PASSWORD, accepted, anonymous, invite, race_link_acceptance, token_of, with_users_file
+from .test_accounts import (BOTH_DATABASES, PASSWORD, accepted, anonymous, invite, outcome, race_link_acceptance, send,
+                            sign_in, token_of, users_file, with_users_file)
 
 
 REASON = {"reason": "Synthetic explicit-role restore after the dev merge"}
@@ -62,12 +65,15 @@ def revoked_binding(h, role, target=None):
     return h.command("operator", "role.revoke", REASON, row["id"], row["revision"])["record"]
 
 
-def restore(h, actor, row, bulk, status=200):
+def restore_command(row, bulk):
     if bulk:
-        return h.command(actor, "bulk.apply", {
-            "item_kind": "role.restore", "items": [{"target_id": row["id"],
-                "expected_revision": row["revision"], "payload": REASON}], **REASON}, status=status)
-    return h.command(actor, "role.restore", REASON, row["id"], row["revision"], status=status)
+        return "bulk.apply", {"item_kind": "role.restore", "items": [{"target_id": row["id"],
+            "expected_revision": row["revision"], "payload": REASON}], **REASON}, None, None
+    return "role.restore", REASON, row["id"], row["revision"]
+
+
+def restore(h, actor, row, bulk, status=200):
+    return h.command(actor, *restore_command(row, bulk), status=status)
 
 
 @pytest.mark.parametrize("role", sorted(s.EXPLICIT_ROLES - {s.INSTALLATION_ADMIN_ROLE}))
@@ -134,17 +140,19 @@ def test_link_acceptance_serializes_with_privileged_access_changes(pg, tmp_path,
 
     def mutate():
         if change == "grant":
-            return h.command("operator", "role.grant",
+            return send(h, "operator", "role.grant",
                 {"identity_id": target, "role": "operator", "starts_on": "2020-01-01", **REASON})
         if change == "bulk restore":
-            return restore(h, "operator", binding, True)
-        return h.command("admin", "identity.disable", REASON, target, 1)
+            return send(h, "operator", *restore_command(binding, True))
+        return send(h, "admin", "identity.disable", REASON, target, 1)
 
     with anonymous(h) as client:
         accepted_link, changed = race_link_acceptance(monkeypatch, acceptance_first=acceptance_first,
             accept=lambda: client.post(path, json={"password": PASSWORD + " replacement"}), write=mutate)
-        changed.result()
-        assert accepted_link.result().status_code == (200 if acceptance_first else 404)
+        acceptance, access_change = accepted_link.result(), changed.result()
+    order = ("second", "first") if acceptance_first else ("first", "second")
+    assert access_change.status_code == 200, outcome(change, order[0], access_change)
+    assert acceptance.status_code == (200 if acceptance_first else 404), outcome("link acceptance", order[1], acceptance)
     with transaction(h.app.state.engine) as db:
         stored = db.get(m.AccountLink, link["link"]["id"])
         assert (stored.used_at is not None) == acceptance_first
@@ -154,3 +162,58 @@ def test_link_acceptance_serializes_with_privileged_access_changes(pg, tmp_path,
             assert db.get(m.Identity, target).disabled
             account = db.scalar(select(m.Account).where(m.Account.identity_id == target))
             assert store_for(h.settings).get(account.username)["disabled"]
+
+
+@BOTH_DATABASES
+@pytest.mark.parametrize("change", ["grant", "bulk restore", "disable"])
+def test_access_change_during_the_own_password_hash_is_not_queued(h, tmp_path, monkeypatch, change):
+    """Issue 3226: changing your own password hashes the new one before taking the account lock, so an access change
+    for the same person made meanwhile gets that lock within one second instead of timing out behind the hash."""
+    from apps.api import identity_store
+    from apps.api.identity_store import HASHER
+    from apps.api.main import create_app
+
+    h = with_users_file(h, tmp_path)
+    h.app.state.engine.dispose()
+    h.settings = replace(h.settings, command_lock_timeout_ms=1_000)  # a write still waiting after 1 s gets the busy reply
+    h.app = create_app(h.settings)
+    target = accepted(h)
+    binding = revoked_binding(h, "operator", target) if change == "bulk restore" else None
+    with transaction(h.app.state.engine) as db:
+        revision = db.get(m.Identity, target).revision
+    client, status = sign_in(h, "new.person", PASSWORD)
+    assert status == 200
+    for role in ("operator", "admin"):  # sign in before the hook runs inside the password change request
+        h.client(role)
+    fresh, changes, real_hash = PASSWORD + " changed", [], identity_store.hash_password
+
+    def access_change():
+        if change == "grant":
+            return send(h, "operator", "role.grant",
+                {"identity_id": target, "role": "operator", "starts_on": "2020-01-01", **REASON})
+        if change == "bulk restore":
+            return send(h, "operator", *restore_command(binding, True))
+        return send(h, "admin", "identity.disable", REASON, target, revision)
+
+    def hash_during_access_change(password):
+        if password == fresh:
+            changes.append(access_change())
+        return real_hash(password)
+
+    monkeypatch.setattr(identity_store, "hash_password", hash_during_access_change)
+    changed = client.post("/api/account/password", json={"current_password": PASSWORD, "new_password": fresh})
+    assert len(changes) == 1, "the password change did not hash the new password"
+    assert changes[0].status_code == 200, outcome(change, "first", changes[0])
+    if change == "disable":  # the change then finds its session ended and leaves the password as it was
+        assert changed.status_code == 401 and changed.json()["error"]["code"] == "ACCESS_REVOKED", \
+            outcome("password change", "second", changed)
+    else:
+        assert changed.status_code == 200, outcome("password change", "second", changed)
+    with transaction(h.app.state.engine) as db:
+        audited = db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.action == "account.password_change",
+                                                          m.AuditEvent.target_id == target))
+        assert (audited is not None) == (change != "disable")
+        assert db.get(m.Identity, target).disabled == (change == "disable")
+    stored = users_file(h)["new.person"]
+    assert stored["disabled"] == (change == "disable")
+    assert HASHER.verify(stored["password"], PASSWORD if change == "disable" else fresh)

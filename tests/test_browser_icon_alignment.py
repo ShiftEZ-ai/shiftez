@@ -166,3 +166,129 @@ def test_phone_drawer_rows_and_search_fields_are_44px(browser, live_server, h):
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), f'#{key} horizontal overflow'
     finally:
         context.close()
+
+
+TOPBAR_GEOMETRY = r"""() => {
+  const rect = el => {
+    const r = el.getBoundingClientRect();
+    return {left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height};
+  };
+  const topbar = document.querySelector('.topbar');
+  const menu = topbar.querySelector('.mobile-menu');
+  const titleWrap = topbar.querySelector('.page-title');
+  const title = titleWrap.querySelector('h1');
+  const pageActions = topbar.querySelector('.page-actions');
+  const actionButtons = [...pageActions.querySelectorAll('button,a[href],[role=button]')].filter(el => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+  });
+  const bell = topbar.querySelector('.actions .bell');
+  const account = topbar.querySelector('.actions .mobile-account');
+  const controls = [
+    {role: 'menu', ...rect(menu)},
+    ...actionButtons.map((b, i) => ({
+      role: b.classList.contains('phone-primary') ? 'plus' : `page-action-${i}`,
+      label: b.getAttribute('aria-label') || b.textContent.trim(),
+      ...rect(b),
+    })),
+    {role: 'bell', ...rect(bell)},
+    {role: 'account', ...rect(account)},
+  ];
+  const paStyle = getComputedStyle(pageActions);
+  const titleStyle = getComputedStyle(title);
+  return {
+    innerWidth: window.innerWidth,
+    topbar: {...rect(topbar), scrollWidth: topbar.scrollWidth, clientWidth: topbar.clientWidth},
+    controls,
+    title: rect(title),
+    titleWrap: rect(titleWrap),
+    pageActions: {flexGrow: paStyle.flexGrow, flexShrink: paStyle.flexShrink, justifyContent: paStyle.justifyContent},
+    titleStyle: {
+      fontSize: parseFloat(titleStyle.fontSize),
+      overflow: titleStyle.overflow,
+      textOverflow: titleStyle.textOverflow,
+      whiteSpace: titleStyle.whiteSpace,
+      webkitLineClamp: titleStyle.webkitLineClamp,
+    },
+  };
+}"""
+
+
+def _boxes_overlap(a: dict, b: dict, tol: float = 0.5) -> bool:
+    return (
+        a['right'] > b['left'] + tol
+        and b['right'] > a['left'] + tol
+        and a['bottom'] > b['top'] + tol
+        and b['bottom'] > a['top'] + tol
+    )
+
+
+@pytest.mark.parametrize(
+    ('viewport', 'root_font_size'),
+    [
+        pytest.param({'width': 195, 'height': 422}, None, id='195px'),
+        pytest.param({'width': 390, 'height': 844}, None, id='390px'),
+        pytest.param({'width': 390, 'height': 844}, '200%', id='390px-200pct-text'),
+    ],
+)
+def test_phone_topbar_controls_never_overlap_at_195_and_390_with_200pct_text(
+    browser, live_server, viewport, root_font_size
+):
+    """Issue 313: at 195 CSS px (200% phone zoom) and 390 CSS px (default and 200% font size), top-bar controls
+    (Menu, '+' primary action, Inbox bell, Account) retain >= 44 px targets with zero bounding-box overlap and the
+    page title truncates cleanly inside its slot."""
+    context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
+    try:
+        if root_font_size:
+            page.evaluate("size => document.documentElement.style.setProperty('font-size', size)", root_font_size)
+        for route in ('home', 'requests'):
+            navigate(page, route)
+            expect(page.locator('.topbar .mobile-menu')).to_be_visible()
+            expect(page.locator('.topbar .page-actions .phone-primary')).to_be_visible()
+            expect(page.locator('.topbar .page-title h1')).to_be_visible()
+            page.evaluate(
+                '() => document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))'
+            )
+            data = page.evaluate(TOPBAR_GEOMETRY)
+            controls = data['controls']
+            by_role = {c['role']: c for c in controls}
+            assert 'menu' in by_role and 'plus' in by_role, (route, controls)
+
+            # Icon-only .page-actions stays non-flexible at phone width.
+            assert data['pageActions']['flexGrow'] == '0', (route, data['pageActions'])
+            assert data['pageActions']['flexShrink'] == '0', (route, data['pageActions'])
+
+            # Topbar fits within the viewport without horizontal clipping or overflow.
+            assert data['topbar']['scrollWidth'] <= data['topbar']['clientWidth'] + 1, (route, data['topbar'])
+            assert data['topbar']['right'] <= data['innerWidth'] + 1, (route, data['topbar'])
+
+            # Every top-bar control retains a >= 44 px touch target inside the viewport.
+            for ctrl in controls:
+                assert ctrl['width'] >= 43.5 and ctrl['height'] >= 43.5, (route, ctrl)
+                assert ctrl['left'] >= -0.5 and ctrl['right'] <= data['innerWidth'] + 1, (route, ctrl, data['innerWidth'])
+
+            # Zero bounding-box overlap between any pair of top-bar controls (especially Menu and '+').
+            for i, left_ctrl in enumerate(controls):
+                for right_ctrl in controls[i + 1:]:
+                    assert not _boxes_overlap(left_ctrl, right_ctrl), (route, left_ctrl, right_ctrl)
+
+            # Title remains visible, contained inside .page-title / viewport, and never overlaps any control.
+            title = data['title']
+            title_wrap = data['titleWrap']
+            title_style = data['titleStyle']
+            assert title_wrap['width'] >= (80 if viewport['width'] <= 300 else 100), (route, title_wrap)
+            assert title['width'] >= 40 and title['height'] > 0, (route, title)
+            assert title['right'] <= title_wrap['right'] + 1 <= data['innerWidth'] + 1, (route, title, title_wrap)
+            for ctrl in controls:
+                assert not _boxes_overlap(title, ctrl), (route, title, ctrl)
+
+            if viewport['width'] <= 300:
+                assert title_style['whiteSpace'] == 'nowrap', (route, title_style)
+                assert title_style['overflow'] == 'hidden', (route, title_style)
+                assert title_style['textOverflow'] == 'ellipsis', (route, title_style)
+            elif root_font_size == '200%':
+                assert title_style['fontSize'] >= 28, (route, title_style)
+                assert title_style['overflow'] == 'hidden', (route, title_style)
+                assert title_style['webkitLineClamp'] == '2', (route, title_style)
+    finally:
+        context.close()

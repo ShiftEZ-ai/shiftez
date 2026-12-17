@@ -133,9 +133,23 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
                     **teams[participant["id"]],
                     "team_lead": participant.get("team_lead", False),
                     "overtime": participant.get("overtime", False)})
-    # Only the reporter's own published duty carries its current report status.
+    # Only the viewer's own published duties carry report status and rest-gap / streak turnaround facts.
     own_duties = [e for e in events if e['kind'] == 'duty' and e['state'] == 'published'
                   and e['person_id'] == actor.person_id]
+    if own_duties:
+        from .person_workload import (
+            TURNAROUND_CONTEXT_DAYS, department_min_rest_hours, duty_turnarounds, own_published_duties,
+            tight_turnaround_threshold,
+        )
+        pad = timedelta(days=TURNAROUND_CONTEXT_DAYS)
+        ctx_start = start - pad if start > date.min + pad else date.min
+        ctx_end = end + pad if end < date.max - pad else date.max
+        context_duties = own_published_duties(db, actor.department_id, actor.person_id, ctx_start, ctx_end, org.timezone)
+        threshold = tight_turnaround_threshold(department_min_rest_hours(db, actor.department_id))
+        turnarounds = duty_turnarounds(context_duties, org.timezone, tight_threshold_hours=threshold)
+        for duty in own_duties:
+            if duty['id'] in turnarounds:
+                duty['turnaround'] = turnarounds[duty['id']]
     if own_duties and actor.permits('staff'):
         from .published_changes import reported_duties
         R = m.RequestRecord

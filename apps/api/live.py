@@ -138,7 +138,8 @@ def _workspace_edit_fields(result):
     if any(not isinstance(result.get(key), dict) for key in ('validation', 'health', 'fix_list_delta')):
         return {}
     return {'delta': delta.model_dump(mode='json'),
-            'workspace': {key: value for key, value in workspace.items() if key != 'undo_edit'},
+            'workspace': {key: value for key, value in workspace.items()
+                          if key not in ('undo_edit', 'undo_change_id', 'created_by', 'last_edited_by', 'archived_by')},
             'validation': result['validation'], 'health': result['health'], 'fix_list_delta': result['fix_list_delta']}
 
 

@@ -8,8 +8,8 @@ import pytest
 from playwright.sync_api import expect
 
 from .heap_paths import detached_paths, snapshot
-from .test_browser import browser, live_server, navigate, reconnect  # noqa: F401
-from .test_browser_people_scale_timeline import people_at_department_scale  # noqa: F401
+from .test_browser import browser, live_server, reconnect, sign_in  # noqa: F401
+from .test_browser_people_scale_timeline import seed_department_scale
 
 pytestmark = pytest.mark.browser
 
@@ -39,9 +39,10 @@ def grown_by(before, after):
     return {'in_document': after['all'] - before['all'], 'top': [(k, d) for d, k in diff[:15] if d]}
 
 
-def test_live_refreshes_after_changes_elsewhere_keep_the_heap_bounded(people_at_department_scale, h):  # noqa: F811
-    page, _, _ = people_at_department_scale
+def test_live_refreshes_after_changes_elsewhere_keep_the_heap_bounded(browser, live_server, h):
+    seed_department_scale(h)
     service = h.configure("services", {"name": "Changed elsewhere clinic", "starts_on": "2020-01-01"})["record"]
+    context, page = sign_in(browser, live_server, "coordinator", route="schedule/month/2026-11-10?edit=none")
     cdp = page.context.new_cdp_session(page)
     cdp.send("Performance.enable")
     main = page.locator("#main")
@@ -68,7 +69,7 @@ def test_live_refreshes_after_changes_elsewhere_keep_the_heap_bounded(people_at_
         coverage_read(seen)
 
     try:
-        coverage_read(lambda: navigate(page, "schedule/month/2026-11-10?edit=none"))
+        expect(page.locator("#schedule-view[data-live-checked]")).to_be_attached(timeout=120_000)
         pulse_after_change(0)
         heap, nodes = measured(page, cdp)
         dom = page.evaluate(DOM_COUNTS)
@@ -90,3 +91,4 @@ def test_live_refreshes_after_changes_elsewhere_keep_the_heap_bounded(people_at_
                         f'grew by selector {grew["top"]}; held by {detached_paths(snapshot(cdp))}')
     finally:
         cdp.detach()
+        context.close()

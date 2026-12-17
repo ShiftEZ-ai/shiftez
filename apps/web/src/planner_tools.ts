@@ -1,14 +1,14 @@
-import {legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconButton,withIcon,badge,popover,field,area,select,button,note,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,labelOf,formatDate,formatTime,toLocal,type Tone,hostLegend,PAGE_WHY} from './dom.js';
+import {legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconButton,withIcon,badge,popover,field,area,select,button,note,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,labelOf,formatDate,formatDay,formatTime,toLocal,plural,routineReason,type Choice,type Tone,hostLegend,PAGE_WHY} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get,command,request} from './api.js';
-import {calendarPeriod,filterShifts,touchesDay,isWeekend,absentFrom,staffingTally,staffingWords,type PlanRange} from './planner_logic.js';
-import {previewFindings} from './draft_impact.js';
+import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,staffingTally,staffingWords,type PlanRange} from './planner_logic.js';
+import {draftImpact,draftImpactSummary,previewFindings} from './draft_impact.js';
 import {shiftForm,type Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {Command,PlannerViewDefinition} from './generated.js';
 import {personPill} from './person_pill.js';
-import {plannerPanels,weekGrid,dayAgenda,sessionItems,weekLayoutNow,weekLayoutSwitch,weekView,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,dutyColour,coverOf,type WeekHooks,markWeekend} from './planner_week.js';
+import {plannerPanels,weekGrid,dayAgenda,sessionItems,weekLayoutNow,weekView,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,dutyColour,coverOf,openPlaces,type WeekHooks,markWeekend} from './planner_week.js';
 import {dataTable} from './table_view.js';
 import {teamParts,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -34,10 +34,104 @@ function impactTable(ctx:Context,changes:Row[]){
     change.kind,describe(ctx,change.before),describe(ctx,change.after),change.fields.join(', ')||'Whole session']));
 }
 
+function openForMove(data:WorkspaceData,cover:ReturnType<typeof coverOf>,shift:Row):number{
+  const c=cover.get(shift.id);
+  if(c)return openPlaces(c);
+  if(data.workspace.validation)return 0;
+  const reqs=(shift.type_snapshot?.definition?.requirements||[]) as Row[];
+  const min=reqs.reduce((n,r)=>Math.max(n,Number(r.minimum||0)),0);
+  return Math.max(0,min-(shift.participants||[]).length);
+}
+
+function moveSource(data:WorkspaceData,assignmentId:string){
+  const source=data.shifts.find(s=>!s.context&&(s.participants||[]).some(p=>p.id===assignmentId))||null;
+  const seat=source?(source.participants||[]).find(p=>p.id===assignmentId)||null:null;
+  return {source,seat};
+}
+
+function isMoveTargetEligible(data:WorkspaceData,cover:ReturnType<typeof coverOf>,source:Row,seat:{person_id:string},target:Row):boolean{
+  return !target.context&&target.id!==source.id&&!target.locked&&!isClosed(target)
+    &&!(target.participants||[]).some((p:{person_id:string})=>p.person_id===seat.person_id)
+    &&openForMove(data,cover,target)>0;
+}
+
+/** Whether a dragged draft assignment can drop onto an open-place session target (mirrors planning.move guards). */
+export function canDropMoveTarget(data:WorkspaceData,assignmentId:string,targetShiftId:string):boolean{
+  if(!assignmentId||!targetShiftId)return false;
+  const {source,seat}=moveSource(data,assignmentId);
+  if(!source||!seat||source.locked||isClosed(source))return false;
+  const target=data.shifts.find(s=>!s.context&&s.id===targetShiftId);
+  if(!target)return false;
+  return isMoveTargetEligible(data,coverOf(data),source,seat,target);
+}
+
+/** Eligible unlocked open destination sessions in the same draft, sorted chronologically and grouped by day. */
+export function moveTargetOptions(ctx:Context,data:WorkspaceData,assignmentId:string):{source:Row|null;seat:{id:string;person_id:string}|null;choices:Choice[]}{
+  const {source,seat}=moveSource(data,assignmentId);
+  if(!source||!seat)return {source:null,seat:null,choices:[]};
+  const cover=coverOf(data),zone=ctx.me.organisation.timezone;
+  const locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));
+  const choices=data.shifts
+    .filter(s=>isMoveTargetEligible(data,cover,source,seat,s))
+    .sort((a,b)=>String(a.start).localeCompare(String(b.start))||String(a.id).localeCompare(String(b.id)))
+    .map(s=>{
+      const place=labelOf(locations.get(s.location_id));
+      const open=openForMove(data,cover,s);
+      return {
+        value:String(s.id),
+        label:`${s.type_snapshot.name} · ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}${place?' · '+place:''}`,
+        group:formatDay(s.start,zone),
+        hint:open>0?plural(open,'open place'):undefined,
+      };
+    });
+  return {source,seat,choices};
+}
+
+/** Move one unlocked draft placement atomically (draft.move) with live preview, stale fingerprint guard and single Undo. */
+export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId:string,targetShiftId=''){
+  const {source,seat,choices}=moveTargetOptions(ctx,data,assignmentId);
+  if(!source||!seat){notify('This assignment is no longer in the draft.','warning');return;}
+  if(source.locked){notify('Unlock this session before moving someone from it.','warning');return;}
+  if(isClosed(source)){notify('Reopen this session before moving someone from it.','warning');return;}
+  if(!choices.length){notify('No unlocked session with an open place is available in this draft.','info');return;}
+  const personName=fullNameOf((ctx.catalogues.people||[]).find(p=>p.id===seat.person_id));
+  const zone=ctx.me.organisation.timezone;
+  const sourcePlace=labelOf((ctx.catalogues.locations||[]).find(l=>l.id===source.location_id));
+  const fromLine=`${personName} · ${formatDay(source.start,zone)} · ${source.type_snapshot.name} ${formatTime(source.start,zone)}–${formatTime(source.end,zone)}${sourcePlace?' · '+sourcePlace:''}`;
+  const preselected=choices.some(c=>c.value===targetShiftId)?targetShiftId:'';
+  formDialog(`Move ${personName}`,'',form=>{
+    const from=el('div',{class:'field span-2'},el('span',{class:'field-label'},'From'),el('strong',{},fromLine));
+    const target=select('Move to session',choices,preselected);
+    target.wrap.classList.add('span-2');
+    const reason=area('Change reason','',2);reason.input.maxLength=500;
+    form.append(from,target.wrap);
+    const save=draftImpact(
+      form,
+      ctx,
+      ()=>({
+        kind:'draft.move',
+        expected_revision:data.workspace.revision,
+        payload:{
+          workspace_id:data.workspace.id,
+          assignment_id:assignmentId,
+          target_shift_id:target.input.value,
+          reason:routineReason(reason.input.value),
+        },
+      }),
+      true,
+      ()=>[source.id,target.input.value].filter(Boolean),
+      undefined,
+      ()=>!!target.input.value,
+    );
+    form.append(reason.wrap);
+    return async()=>{await save();notify(`${personName} moved to the selected session.`);await ctx.refresh();};
+  },'Move');
+}
+
 export function bulkImpactDialog(ctx:Context,data:WorkspaceData,ids:string[],action:string,after:()=>void){
   const unique=[...new Set(ids)];
   const title=action==='cancel'?'Close sessions':action==='release_unavailable'?'Prepare automatic cover':'Preview '+action.replaceAll('_',' ');
-  const description=action==='release_unavailable'?'Remove only assignments affected by recorded absence or an external rotation. Sessions remain open; other fixed assignments stay protected. Then run auto-schedule to find eligible cover.':action==='cancel'?'Closed sessions stay visible with your reason and do not count as worked or filled duties. Do not include private leave details.':`Review the complete impact on ${unique.length} selected sessions before saving. This is a draft change, never publication.`;
+  const description=action==='release_unavailable'?'Remove only assignments affected by recorded absence or an external rotation. Sessions remain open; other fixed assignments stay protected. Then run auto-schedule to find eligible cover.':action==='cancel'?'Closed sessions stay visible with your reason and do not count as worked or filled duties. Do not include private leave details.':`Review the complete impact on ${plural(unique.length,'selected session')} before saving. This is a draft change, never publication.`;
   formDialog(title,description,form=>{
     const reason=area(action==='cancel'?'Closure reason':'Change reason','',3);reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
     const result=el('div',{class:'span-2','aria-live':'polite'});let preview:Row|null=null,previewBody='';
@@ -49,7 +143,7 @@ export function bulkImpactDialog(ctx:Context,data:WorkspaceData,ids:string[],act
       try{
         const value=await request<Row>('/api/planner/preview',{method:'POST',body:JSON.stringify({kind:'shift.action',payload:JSON.parse(body),expected_revision:data.workspace.revision})});
         preview=value;previewBody=body;
-        result.replaceChildren(note(`Not saved yet. ${value.impact.counts.added} added, ${value.impact.counts.removed} removed, ${value.impact.counts.changed} changed. ${value.validation.error_count} mandatory findings remain.`,value.validation.valid?'info':'warning'),impactTable(ctx,value.impact.changes));
+        result.replaceChildren(note(draftImpactSummary(value.impact.counts,value.validation.error_count,false),value.validation.valid?'info':'warning'),impactTable(ctx,value.impact.changes));
         if(value.validation.findings.length)result.append(previewFindings(ctx,value.validation.findings,unique));
       }catch(error){result.replaceChildren(note((error as Error).message,'error',error));throw error;}
     },'secondary');
@@ -121,10 +215,8 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     return plannerPanels(ctx,data,period,week,nav,panelLayout).root;
   };
   if(layout==='coverage'||layout==='week'){
-    // Phones read the calendar day by day (the published rota's list), with the planner's session sheet and open places;
-    // the same List/Grid switch as the published rota keeps the grid one tap away.
+    // Phones read the calendar day by day by default; Agenda / Grid is chosen inside View settings (never the toolbar).
     const phone=layout==='week'&&phoneQuery.matches;
-    if(phone)target.append(weekLayoutSwitch(()=>onPage(page)));
     target.append(layout==='coverage'?withPanels(coverageMatrix(ctx,data,visible,period,onPage,week.fill,week))
       :phone&&weekLayoutNow()==='agenda'?dayAgenda(ctx,visible,period,onPage,week!,{data,add:week?.editable?day=>shiftForm(ctx,data,undefined,{day}):undefined})
       :weekGrid(ctx,data,visible,period,onPage,week!));
@@ -175,9 +267,10 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
         rankOf:id=>rankOn(ctx.catalogues,id,day),problem,layout:teamLayout(),hue:dutyColour(s),
         member:e=>led(personPill({label:nameOf(e.p.person_id)+tl(e.p,s),full:fullOf(e.p.person_id)}),e.p)}),s)];});};
     // The planner's toolbar owns search, filters and saved views for every layout; this table offers Group and Sort.
+    const listFiltered=!!(filtered||filters.search||filters.location_id||filters.assignment_type_id||(filters.person_id&&!week?.mine)||weekView.onlyOpen||weekView.onlyIssues);
     const list=dataTable<Row>({id:'planner-list',noun:['session','sessions'],rows:visible,rowId:s=>s.id,toolbar:false,pageSize:weekView.forPrint?Math.max(visible.length,1):undefined,print:weekView.forPrint,
       // The same words as every Schedule view (schedule.ts scheduleEmpty, S-01); the table's card has no button.
-      empty:(e=>[e.title,e.kind==='create'?`Use ${week!.create} to add one.`:e.line] as [string,string])(scheduleEmptyWords(period.unit,{filtered:narrowed,hooks:week,published:data.workspace.status==='published'})),defaults:{sort:['when','asc']},
+      empty:(e=>[e.title,e.kind==='create'?e.line||`Use ${week!.create} to add one.`:e.line] as [string,string])(scheduleEmptyWords(period.unit,{filtered:listFiltered,hooks:week,published:data.workspace.status==='published'})),defaults:{sort:['when','asc']},
       selection:week?.editable?{set:week.selected,changed:week.onSelect}:undefined,
       columns:[
         {key:'when',label:'When',sort:s=>String(s.start),facet:s=>formatDate(s.start,zone),text:s=>formatDate(s.start,zone),cell:s=>el('div',{class:'swap-duty'},el('strong',{},formatDate(s.start,zone)),el('small',{class:'muted mono'},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`))},

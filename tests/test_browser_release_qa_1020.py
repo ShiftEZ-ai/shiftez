@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, sign_in, navigate, fonts_ready, no_opening_hours  # noqa: F401
-from .test_browser import wait_held, whole_list
+from .test_browser import wait_held, whole_list, choose
 from .test_browser_overflow import adversarial, ARABIC, LONG
 from .rules_support import rule_status
 
@@ -37,9 +37,11 @@ def test_coordinator_desktop_rules_requests_coverage_setup_and_people(browser, l
         expect(main.get_by_role('heading', name='Nothing waiting for approval', exact=True)).to_be_visible()
         expect(main.get_by_text('No matching rules')).to_have_count(0)
 
-        # Requests: a status pill stays on one line beside a very long name.
+        # Requests: grouped by Status omits the repeated Status column; ungrouped, each status pill stays on one line beside a very long name.
         navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
+        expect(main.locator('td[data-col=status]')).to_have_count(0)
+        choose(main, 'Group', 'Group by', 'No grouping')
         badges = main.locator('td[data-col=status] .badge')
         expect(badges).to_have_count(3)
         for k in range(3):
@@ -114,18 +116,20 @@ def test_staff_phone_schedule_focus_toolbar_and_home_loading(browser, live_serve
         # The main area takes focus after navigation, without a ring around the whole page.
         expect(main).to_be_focused()
         assert main.evaluate('m => getComputedStyle(m).outlineStyle') == 'none'
-        # No control is left alone on a row of the toolbar: the search and the period navigation have rows of their own
-        # (DL-047: row 1 the saved view and the icon tools, then the period, then Search).
-        rows = page.locator('.planner-toolbar').evaluate("""t => { const r = {};
-            for (const n of t.children) { if (!n.offsetParent || n.matches('.dt-search-wrap, .toolbar-search, .wk-nav')) continue;
-              const b = n.getBoundingClientRect(), y = Math.round((b.top + b.bottom) / 2 / 20); r[y] = (r[y] || 0) + 1; }
-            return Object.values(r); }""")
-        assert all(n > 1 for n in rows), page.locator('.planner-toolbar').evaluate("t => [...t.children].map(n => [n.className, n.offsetParent ? 1 : 0, Math.round(n.getBoundingClientRect().left), Math.round(n.getBoundingClientRect().top), Math.round(n.getBoundingClientRect().width)])")
-        # DL-047 at 390: row 1 holds the saved view and every icon tool.
-        first = page.locator('.planner-toolbar').evaluate("""t => { const mid = n => { const b = n.getBoundingClientRect(); return Math.round((b.top + b.bottom) / 2); };
-            const saved = t.querySelector(':scope > .dt-saved'), tools = [...t.querySelectorAll(':scope > .dt-tool:not(.dt-saved)')].filter(n => n.offsetParent);
-            return {saved: !!saved && !!saved.offsetParent, tools: tools.length, off: tools.filter(n => Math.abs(mid(n) - mid(saved)) > 4).map(n => n.getAttribute('aria-label') || n.textContent)}; }""")
-        assert first['saved'] and first['tools'] >= 1 and first['off'] == [], first
+        # Saved view, period and Search have their own rows before the List tools.
+        bar = main.locator('.planner-toolbar')
+        slots = bar.locator('> [data-toolbar-slot]:visible')
+        assert slots.evaluate_all("ns => ns.map(n => n.dataset.toolbarSlot)") == [
+            'saved', 'period', 'search', 'group', 'sort', 'view']
+        assert slots.evaluate_all("ns => ns.every(n => getComputedStyle(n).order === '0')")
+        saved, period, search, *tools = [slot.bounding_box() for slot in slots.all()]
+        assert period['y'] >= saved['y'] + saved['height'] - 2
+        assert search['y'] >= period['y'] + period['height'] - 2
+        for box in (period, search):
+            assert box['width'] >= bar.bounding_box()['width'] - 2, box
+        assert tools[0]['y'] >= search['y'] + search['height'] - 2
+        for left, right in zip(tools, tools[1:]):
+            assert abs(left['y'] - right['y']) < 4 and left['x'] + left['width'] <= right['x'] + 1, tools
         # Arabic-only names get a short code in their own script.
         assert page.evaluate(f"async () => (await window.importBundle('dom.js')).autoCode({ARABIC!r})") not in ('', '—', '–')
         # A fresh tab has no retained calendar reply to show before the held read finishes.
@@ -159,7 +163,7 @@ def test_auditor_requests_empty_state_and_audit_log_words(browser, live_server, 
         navigate(page, 'system/audit')
         main = page.locator('#main')
         expect(main.locator('.audit-text').filter(has_text='changed the members of a tag').first).to_be_visible()
-        expect(main.locator('.audit-row .role-chip').filter(has_text=re.compile(r'^Tags$')).first).to_be_visible()
+        expect(main.locator('.audit-row .audit-kind').filter(has_text=re.compile(r'^Tags$')).first).to_be_visible()
         expect(main.locator('.audit-text').filter(has_text=re.compile(r' members tag'))).to_have_count(0)
     finally:
         context.close()

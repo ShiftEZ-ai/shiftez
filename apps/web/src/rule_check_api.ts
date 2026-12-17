@@ -51,6 +51,38 @@ export const CHECK_AGAIN='Check again';
 /** Why a draft's Submit waits (one reason from the save's start to the current revision's complete check),
  *  and why they still wait once that check stopped. */
 export const CHECK_WAIT='Waits for the rota check',CHECK_INCOMPLETE='Needs a complete check';
+/** Keeps one continuous start timestamp across saving and checking so elapsed time never steps backwards when the
+ *  server's `stale_since` arrives after the save's duration. */
+export function checkClockStart(
+  localSaveStart:number|null|undefined,
+  serverStaleSince:string|number|null|undefined,
+  fallback=0,
+):number{
+  const local=typeof localSaveStart==='number'&&Number.isFinite(localSaveStart)&&localSaveStart>0?localSaveStart:0;
+  const parsed=typeof serverStaleSince==='number'?serverStaleSince:serverStaleSince?Date.parse(serverStaleSince):NaN;
+  const server=Number.isFinite(parsed)&&parsed>0?parsed:0;
+  if(local&&server)return Math.min(local,server);
+  return local||server||fallback;
+}
+/** Tracks a rota's active save-to-check start timestamp so state 1 (saving) hands off smoothly into state 2 (checking)
+ *  and resets once checks settle or a new unrelated save cycle begins. */
+export function createSaveCheckClock(){
+  let active:{rota:string;started:number}|null=null;
+  return {
+    start(rota:string,now=Date.now()):number{
+      if(!rota)return now;
+      if(active?.rota===rota){active.started=Math.min(active.started,now);return active.started;}
+      active={rota,started:now};return now;
+    },
+    since(rota:string,serverStaleSince?:string|number|null,fallback=0):number{
+      const local=active?.rota===rota?active.started:0;
+      const picked=checkClockStart(local,serverStaleSince,fallback);
+      if(local&&picked&&picked<local)active={rota,started:picked};
+      return picked;
+    },
+    clear(rota?:string){if(!rota||active?.rota===rota)active=null;},
+  };
+}
 /** DL-018 + Master 10 Nov 2026, the one automatic fallback: should the page take a check over (stop its queued job,
  *  then run the check itself)? Only a job still queued at the bound (at once when no worker answers), and once: never
  *  a check that is running (it is being served), never one that ended, never again for a job or rota version already
@@ -65,20 +97,16 @@ export const takeOverJob=(id:string)=>command<{cancelled:boolean;job:Row}>('job.
 /** A check refused for the person's own access (the command's 403, or a job the worker failed for it): the reason is
  *  said and no "Check again" is offered, since the person cannot run one (DL-018). */
 export const checkRefused=(code?:string,status?:number)=>status===403||code==='FORBIDDEN'||code==='ACCESS_REVOKED';
-/** The ONE map of a failed check job's error code to its words: what the rule review's row says, then why, and whether
- *  the banner above the grid says that why too. It does only when the why is a fact the banner's "Check again" does not
- *  already say (DL-018 Rule 1): "run it again" is that button, so the banner drops it. Every screen that words a job's
- *  code reads it here (a new code is added once). */
-const CHECK_CODE_WORDS=new Map<string,[said:string,why:string,banner:boolean]>([['ACCESS_REVOKED',['Check failed','your role cannot run it',true]],
-  ['WORKER_LEASE_EXPIRED',['Check interrupted','run it again',false]]]);
-/** The rule review's row for a failed check job whose code is known ("Check failed · your role cannot run it"), else ''. */
-export const checkCodeLabel=(code?:string)=>{const w=CHECK_CODE_WORDS.get(code||'');return w?`${w[0]} · ${w[1]}`:'';};
-/** The line above the grid for a check JOB that stopped (DL-018, one state one verb: the pill says "Check stopped"):
- *  "The check stopped · <the code's why>" when the why adds a fact the Check again beside it does not (every access
- *  refusal reads as ACCESS_REVOKED: no Check again then), else "The check stopped." alone. The synchronous check's
- *  refusal keeps the server's own words. */
-export const checkStoppedWords=(code?:string,status?:number)=>{const w=CHECK_CODE_WORDS.get(checkRefused(code,status)?'ACCESS_REVOKED':code||'');
-  return w?.[2]?`The check stopped · ${w[1]}`:'The check stopped.';};
+/** The ONE map of a stopped check job's error code to its reason when that reason adds a fact the "Check again"
+ *  beside it does not (DL-018 Rule 1: "run it again" is that button, so it is not repeated). Planner and Rules
+ *  review both read `checkStoppedWords` here (a new code is added once). */
+const CHECK_STOPPED_REASONS=new Map<string,string>([['ACCESS_REVOKED','your role cannot run it']]);
+/** The words for a check JOB that stopped (DL-018, D-064, one state one verb across Planner and Rules review):
+ *  "The check stopped · <reason>" when the reason adds a fact the Check again beside it does not (every access
+ *  refusal reads as ACCESS_REVOKED), else "The check stopped." alone. The synchronous check's refusal keeps the
+ *  server's own words. */
+export const checkStoppedWords=(code?:string,status?:number)=>{const why=CHECK_STOPPED_REASONS.get(checkRefused(code,status)?'ACCESS_REVOKED':code||'');
+  return why?`The check stopped · ${why}`:'The check stopped.';};
 /** The id of the line above the grid that says why a check stopped: a pill disabled for it points here (DL-007). */
 export const CHECK_STOPPED_WHY='check-stopped-why';
 /** DL-024: did a check JOB that ended stop the rota's check? Failed: yes. Cancelled by anyone but this person (their
@@ -103,6 +131,9 @@ export const checkingWords=(status?:string|null,waitedMs=0,worker?:CheckWorker|n
  *  claims a check (api.ts serverChecking decides); no workers are known there, so a queued one waits. */
 export const summaryCheckWords=(s?:{checking?:boolean;check_status?:string|null;check_queued_at?:string|null}|null)=>
   serverChecking(null,s)?checkingWords(s!.check_status,s!.check_queued_at?Date.now()-Date.parse(s!.check_queued_at):0):'';
+/** Whether a FixSummary describes a check actively in flight (not idle, stale, stopped, or terminal). */
+export const activeSummaryCheck=(s?:{checking?:boolean;check_stop?:unknown;stale?:boolean;check_status?:string|null}|null)=>
+  !!s?.checking&&!s.check_stop&&!s.stale&&(!s.check_status||s.check_status==='queued'||s.check_status==='running');
 /** A check that never started, said once: checkingWords past the bound, and a take-over that failed too. */
 export const CHECK_NOT_STARTED="Check hasn't started";
 /** What the Fix list gate says of a rota's check: the ONE model shared by `fixGate`, the Fix list page and the
@@ -170,8 +201,8 @@ export function effectWords(x:Effect):{text:string;tone:'ok'|'warn'|'err'|'neutr
   if(x.status==='failed')return {text:'Check failed',tone:'err'};
   if(x.status==='not_checked')return {text:'Not checked',tone:'neutral'};
   if(x.status==='unresolved')return {text:'Check incomplete',tone:'warn'};
-  // A stopped check established nothing (never "No change").
-  if(x.status==='cancelled')return {text:'Check stopped',tone:'warn'};
+  // A stopped or non-ready check established nothing (never "No change").
+  if(x.status&&x.status!=='ready')return {text:checkingWords('failed'),tone:'warn'};
   // A finished check that still refuses activation says why, never "No change" beside a disabled Approve.
   if(x.activation_blocker==='RULE_CHECK_FAILED')return {text:'Check failed',tone:'err'};
   if(x.activation_blocker)return {text:'Check incomplete',tone:'warn'};
@@ -180,7 +211,7 @@ export function effectWords(x:Effect):{text:string;tone:'ok'|'warn'|'err'|'neutr
   if(x.clears)return {text:`Clears ${x.clears} problem${x.clears===1?'':'s'}`,tone:'ok'};
   return {text:'No change',tone:'neutral'};
 }
-/** Activation may go once every overlapping draft's effect is known (D6: failed or unfinished checks never authorize it). */
+/** Whether every draft has a completed effect comparison. */
 export const effectReady=(rows:Effect[])=>rows.every(x=>!x.status||x.status==='ready');
 /** A draft whose check can be run again: not finished, or finished and still refused (a proven conflict stays until the rule changes). */
 export const effectRecheckable=(x:Effect)=>x.activation_blocker!=='RULE_INTRODUCES_CONFLICT'&&(x.status!=='ready'||!!x.activation_blocker);
@@ -263,10 +294,10 @@ export const activeChoices=(read:typeof get=get)=>active??=read<ActiveChoices>('
 export const forgetActiveChoices=()=>{active=null;};
 
 // ---- The approver's decision (B5) ----
+export const USE_CHECKS='Use completed checks for approval';
 /** A proposal's relation and effect, only for drafts whose dates overlap its changed lines (rule_effects.review). */
 export type Review={policy_id:string;relations:Record<string,Relation>;effect:Effect[];ready:boolean;weakens_safety?:boolean;pending_retirement_ids?:string[];
-  /** A decision may be made when no check is running and there is no hard blocker. Added problems or an uncertain
-   *  effect need the approver's explicit acknowledgement and reason. */can_decide?:boolean;requires_acknowledgement?:boolean;
+  /** Conditions for an approval bound to the checks shown. */can_decide?:boolean;requires_acknowledgement?:boolean;
   /** Why no check was needed (maintenance: lines only of people who left before them), said instead of an empty effect. */summary?:string|null};
 const proposalReviewPath=(policyId:string)=>`/api/policies/${encodeURIComponent(policyId)}/review`;
 export const proposalReview=(policyId:string)=>get<Review>(proposalReviewPath(policyId));
@@ -282,7 +313,7 @@ export const checkEffect=(policyId:string,revision:number,x:Effect)=>command('jo
 /** Approve and activate in one step (the existing policy.activate; its effect check jobs are the evidence). An
  *  independent approval sends no reason unless one is given (maintenance optional note); self-approval passes its reason. */
 export const approveAndActivate=(policyId:string,revision:number,reason:string|null,rows:Effect[],acknowledge=false)=>command('policy.activate',
-  {...(reason?{reason}:{}),check_job_ids:rows.map(x=>x.job_id).filter(Boolean),...(acknowledge?{acknowledge_unresolved:true}:{})},policyId,revision);
+  {...(reason?{reason}:{}),...(rows.length?{check_job_ids:rows.map(x=>x.job_id).filter(Boolean)}:{}),...(acknowledge?{acknowledge_unresolved:true}:{})},policyId,revision);
 /** What the Schedule footer says of a rota's check: the ONE decision (app.ts draws each kind). Only a check that is not
  *  current may say "Needs a check" (`stale` keeps the last counts beside Check now, `check-now` is that button alone,
  *  `needs-check` the read-only pill). A current check says its counts, or "Checked" while no Fix list summary is held
@@ -298,7 +329,8 @@ export function footerCheck(s:{stalled:boolean;checking:boolean;provisional:bool
   if(s.stalled)return 'stalled';
   if(s.checking)return 'checking';
   if(s.provisional)return 'provisional';
-  if(!s.checked)return 'not-checked';
+  // Never checked (a draft just reopened or returned): opening it starts no check (#432), so a draft offers Check now.
+  if(!s.checked)return s.draft?'check-now':'not-checked';
   if(s.partial&&!s.jobsRead&&!s.ended)return 'waiting';
   if(s.counts&&(s.current&&!s.partial||!s.whole))return 'counts';
   if(s.current&&!s.partial)return 'checked';

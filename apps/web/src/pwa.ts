@@ -3,7 +3,7 @@
  *  system question on page load. What this device can do is measured here (capability detection, never the user agent
  *  sent to the server); whether the department sends alerts comes from the server. Every push call lives in this file.
  *  Request and command shapes come from the generated contracts (generated.ts). */
-import {el,button,iconButton,icon,notify,showDialog,brandEmblem,type Child} from './dom.js';
+import {el,button,iconButton,icon,notify,reportError,showDialog,brandEmblem,type Child} from './dom.js';
 import {get,command,ApiError} from './api.js';
 import {brand} from './brand.js';
 import {PWA_DETAIL_LEVELS,type PwaEventChannels,type PwaInstallationSummary,type PwaStatus} from './generated.js';
@@ -90,15 +90,29 @@ export interface Policy {push_enabled:boolean;lock_screen_detail:Detail;event_de
   retry?:Record<string,number>;delivery?:Record<string,number>;revision:number;events:Record<string,PolicyEvent>}
 /** GET /api/me/push (PwaStatus): readiness, the public subscribing key, own installations, the department policy and
  *  this person's effective preferences (the two maps the generated type leaves open, typed here as the contract says). */
-export type PushStatus=Omit<PwaStatus,'policy'|'preferences'|'installations'>&{policy:Policy;preferences:Prefs;installations:Installation[]};
+export type PushStatus=Omit<PwaStatus,'policy'|'preferences'|'installations'|'system_enabled'>&{policy:Policy;preferences:Prefs;installations:Installation[];
+  /** The server-wide push switch. An older server's reply has none: unknown, never read as off. */
+  system_enabled?:boolean};
 let status:Promise<PushStatus|null>|null=null;
 /** null: this server has no push yet (an older backend): the browser-tab alerts stay as they were. */
 export const pushStatus=(fresh=false)=>{if(fresh||!status)status=get<PushStatus>('/api/me/push').catch(e=>{status=null;if(e instanceof ApiError&&e.status===404)return null;throw e;});return status;};
 export const forgetPushStatus=()=>{status=null;};
+export const pushInstallationPage=(offset:number)=>get<Pick<PushStatus,'installations'|'has_more'>>(`/api/me/push?offset=${offset}`);
 const registration=()=>navigator.serviceWorker.ready;
 const subscription=async()=>pushCapable()?(await registration()).pushManager.getSubscription():null;
 /** This device's own installation: the one the server gave this device when alerts were turned on here. */
-export const mine=(s:PushStatus)=>s.installations.find(i=>i.id===stored(BOUND));
+export const isThisInstallation=(i:Installation)=>i.id===stored(BOUND);
+async function mine(s:PushStatus){
+  const bound=stored(BOUND);
+  if(!bound)return;
+  let page:Pick<PushStatus,'installations'|'has_more'>=s,offset=0;
+  for(;;){
+    const own=page.installations.find(i=>i.id===bound);
+    if(own||!page.has_more)return own;
+    offset+=page.installations.length;
+    page=await pushInstallationPage(offset);
+  }
+}
 const keyBytes=(base64url:string)=>Uint8Array.from(atob(base64url.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
 /** Alerts are on for this device: the browser allows them and the server holds this device's subscription. */
 export const pushOnHere=()=>!!stored(BOUND)&&'Notification' in window&&Notification.permission==='granted';
@@ -110,7 +124,7 @@ export async function deviceState(s:PushStatus|null):Promise<DeviceState>{
   if(!('Notification' in window))return 'unsupported';
   if(Notification.permission==='denied')return 'blocked';
   if(!s||!pushCapable())return 'off';
-  const own=mine(s);
+  const own=await mine(s);
   if(own?.state==='enabled')return await subscription()?'on':'repair';
   return own?.state==='repair_required'?'repair':'off';
 }
@@ -134,7 +148,7 @@ export async function turnOn(s:PushStatus){
 }
 /** Turn off on this device: the server stops sending, then the browser forgets the subscription. */
 export async function turnOff(s:PushStatus){
-  const own=mine(s);
+  const own=await mine(s);
   if(own)await command('push.unsubscribe',{installation_id:own.id,expected_revision:own.revision,reason:'Turned off on this device'});
   await (await subscription())?.unsubscribe().catch(()=>false);
   store(BOUND,null);forgetPushStatus();
@@ -144,7 +158,7 @@ export async function removeDevice(i:Installation){
   await command('push.unsubscribe',{installation_id:i.id,expected_revision:i.revision,reason:'Removed from another device'});forgetPushStatus();}
 /** Send a test (P4): says what the server knows (queued, or accepted by the push service), never "delivered". */
 export async function sendTest(s:PushStatus){
-  const own=mine(s);if(!own)return;
+  const own=await mine(s);if(!own)return;
   const r=await command<{status?:string}>('push.test',{installation_id:own.id,reason:'Test from My notifications'});
   notify(r?.status==='accepted'?'The push service accepted the test. Check this device.':'Test sent. It should show on this device shortly.');
 }
@@ -153,7 +167,9 @@ export async function sendTest(s:PushStatus){
 export async function reconcile(){
   if(!stored(BOUND)||!pushCapable()||Notification.permission!=='granted')return;
   const s=await pushStatus().catch(()=>null);if(s?.readiness!=='ready'||!s.public_key)return;
-  const own=mine(s),sub=await subscription();
+  const found=await mine(s).then(own=>({own}),e=>{reportError(e);return null;});
+  if(!found)return;
+  const {own}=found,sub=await subscription();
   if(own?.state==='enabled'&&sub&&stored(KEY)===s.key_id)return;
   // Turned off or removed (here or from another device): stays off until turned on again.
   if(!own||own.state==='revoked'){store(BOUND,null);return;}
@@ -219,7 +235,8 @@ export async function offerAlertsAfterReport(){
   if(s?.readiness!=='ready'||await deviceState(s)!=='off')return;
   notify('Alert when it’s covered?','info',{label:'Turn on',run:async()=>{if(await turnOn(s))turnedOn();}});
 }
-/** Drawn on a phone's Home only (D31: nothing on a computer's Home or on sign-in). */
+/** Drawn on a phone's Home only (D31: nothing on a computer's Home or on sign-in).
+ *  Uses secondary actions so the dismissible offer never competes with Home's single primary action (D-041). */
 export function offerRow():HTMLElement{
   const slot=el('div',{class:'offer-slot'});
   const row=(name:string,title:string,line:string,lead:Node,action:HTMLButtonElement,offer:'install'|'alerts')=>el('section',{class:'panel app-offer','aria-label':title,'data-offer':name},
@@ -229,7 +246,7 @@ export function offerRow():HTMLElement{
     const way=installWay();
     if(way&&!dismissed('install')){
       const paint=(alerts:boolean)=>slot.replaceChildren(row('install',`Get the ${brand().short_name} app`,alerts?'Icon and duty alerts':'An icon on your Home Screen',brandEmblem(),
-        button(way==='prompt'?'Install':'How to add',()=>install(),'primary small'),'install'));
+        button(way==='prompt'?'Install':'How to add',()=>install(),'secondary small'),'install'));
       // SX-09: alerts are promised only where the department has them ready.
       paint(false);void pushStatus().then(s=>{if(s?.readiness==='ready'&&slot.querySelector('[data-offer=install]'))paint(true);},()=>{});return;}
     slot.replaceChildren();
@@ -237,7 +254,7 @@ export function offerRow():HTMLElement{
     const s=await pushStatus().catch(()=>null);
     if(s?.readiness!=='ready'||await deviceState(s)!=='off')return;
     slot.replaceChildren(row('alerts','Turn on alerts','Duty changes, swaps and requests',el('span',{class:'offer-icon','aria-hidden':'true'},icon('bell')),
-      button('Turn on',async()=>{if(await turnOn(s)){slot.replaceChildren();turnedOn();}},'primary small'),'alerts'));
+      button('Turn on',async()=>{if(await turnOn(s)){slot.replaceChildren();turnedOn();}},'secondary small'),'alerts'));
   };
   const stop=onInstallChange(()=>{if(!slot.isConnected){stop();return;}void draw();});
   void draw();

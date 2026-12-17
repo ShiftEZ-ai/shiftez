@@ -16,7 +16,7 @@ import working_policy as policy
 
 FIRST_ATTEMPT_GATE = datetime.fromisoformat("2026-11-28T10:20:10Z")
 RUN_EVENTS = {"pull_request", "merge_group", "push", "schedule", "workflow_dispatch"}
-PRODUCERS = (github.WORKFLOW, ".github/workflows/ci-tests.yml", ".github/actions/")
+PRODUCERS = (github.WORKFLOW, github.BRANCH_WORKFLOW, ".github/workflows/ci-tests.yml", ".github/actions/")
 
 
 def artifact(repository, run, artifacts, name):
@@ -112,9 +112,13 @@ def shard_outcomes(repository, run, artifacts, plan, shard, node, legacy):
 
 def read_run(repository, run_id, node):
     run = policy.decode(github.github_get(repository, f"runs/{run_id}"))
+    # Retained runs from before the caller split still have the direct CI path.
+    paths = {github.WORKFLOW}
+    if run["event"] in {"schedule", "push"}:
+        paths.add(github.BRANCH_WORKFLOW)
     if (type(run["id"]) is not int or str(run["id"]) != run_id or run["status"] != "completed"
             or run["repository"]["id"] != policy.REPOSITORY or run["head_repository"]["id"] != policy.REPOSITORY
-            or run["path"] != github.WORKFLOW or run["event"] not in RUN_EVENTS):
+            or run["path"] not in paths or run["event"] not in RUN_EVENTS):
         raise ValueError("expected a completed CI run from this repository and workflow")
     try:
         legacy = datetime.fromisoformat(run["created_at"]) < FIRST_ATTEMPT_GATE

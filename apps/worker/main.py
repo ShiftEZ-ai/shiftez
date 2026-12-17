@@ -30,7 +30,7 @@ from apps.api import live
 from apps.api.db import (DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle, is_transient_database_error,
                          make_engine, retry_write, transaction)
 from apps.api.logging_setup import configure_logging
-from apps.api.settings import Settings
+from apps.api.settings import Settings, env_alias
 from apps.api.schema import require_current_schema
 from apps.api.serialization import (GENERATION_RECOVERY_MARKER, JOB_GENERATION_CURRENCY, clear_generation_recovery_marker,
                                     generation_currency_inputs, job_progress_record, job_read_metadata)
@@ -1742,7 +1742,7 @@ def _touch_alive_file():
 
 def ping_app_heartbeat(engine):
     """Report a healthy worker pass to the configured monitor, at most once a minute."""
-    url = os.getenv("FMUC_HEARTBEAT_APP_URL", "")
+    url = env_alias("HEARTBEAT_APP_URL", "")
     if not url or time.monotonic() - _app_beat.get(id(engine), -60.0) < 60:
         return
     _app_beat[id(engine)] = time.monotonic()
@@ -1789,11 +1789,10 @@ _bulk_staged_pruned = WeakKeyDictionary()
 
 
 def prune_security_state(engine, batch=500, *, settings=None):
-    """Hard-delete one bounded batch of expired sessions and of login attempts older than the sign-in rate-limit
-    window (plus a day), at most every 10 minutes. Both are expired security state that authorises nothing, not
-    operational records or evidence. Authentication events have separate reviewed retention; other audit
-    evidence is never pruned. Expired mailbox consent flows are pruned before their sessions.
-    Expired agent consent requests are pruned in the same bounded pass."""
+    """Remove bounded batches of expired sessions, counters and stream leases, and old login attempts, at most
+    every 10 minutes. Login attempts are kept for the sign-in rate-limit window plus one day.
+    Authentication events have separate reviewed retention. Expired mailbox consent flows are pruned before their
+    sessions. Expired agent consent requests are pruned in the same bounded pass."""
     settings = settings or engine.get_execution_options().get("rota_write_settings") or Settings.from_env()
     retention_days = settings.password_login_audit_retention_days
     if not 30 <= retention_days <= 3650 or not 1 <= batch <= 500:
@@ -1802,6 +1801,7 @@ def prune_security_state(engine, batch=500, *, settings=None):
         return 0
     moment = m.now()
     with transaction(engine, write=True) as conn:
+        from apps.api import stream_leases
         from apps.api.auth import pending_activity_clause
         from apps.api.services import agent_oauth, mailboxes
         mailboxes.prune(conn, settings)
@@ -1816,7 +1816,8 @@ def prune_security_state(engine, batch=500, *, settings=None):
         removed = (conn.execute(delete(m.Session).where(m.Session.id.in_(sessions.scalar_subquery()))).rowcount
                    + conn.execute(delete(m.LoginAttempt).where(m.LoginAttempt.id.in_(attempts.scalar_subquery()))).rowcount
                    + conn.execute(delete(m.RateLimit).where(m.RateLimit.key_hash.in_(expired_limits.scalar_subquery()))).rowcount
-                   + agent_oauth.prune_expired_consents(conn, moment, batch))
+                   + agent_oauth.prune_expired_consents(conn, moment, batch)
+                   + stream_leases.prune_expired(conn, batch))
     # Commit disposable state even if separately privileged audit retention is unavailable.
     from apps.api.session_activity import prune_orphans
     with transaction(engine) as conn:
@@ -1961,6 +1962,25 @@ def prune_generation_state(engine, *, settings=None):
     return count
 
 
+def overtime_limits_unchanged(prior, current):
+    """With identical captured policies, only limits pinned by an offer or request affect reuse."""
+    from packages.domain.conditions import active_rules
+
+    if prior.get('_overtime_current_offers') != current.get('_overtime_current_offers'):
+        return False
+    if prior.get('_overtime_authority') == current.get('_overtime_authority'):
+        return True
+    pins = {pin for p in active_rules(prior, read_quality={}) if p['definition']['rule']['kind'] == 'allocation_overtime'
+            for pin in p['definition']['rule'].get('required_policy_ids', ())}
+
+    def required(snapshot):
+        if '_overtime_authority' not in snapshot:
+            return None
+        return [row for row in snapshot['_overtime_authority'] if pins.intersection(row['pins'])]
+
+    return not pins or required(prior) == required(current)
+
+
 def prepare_deferred_generation(engine, claim, settings):
     """Recheck generation authority on lease, then freeze or refresh the solver inputs."""
     if claim['kind'] != 'generation':
@@ -1973,7 +1993,7 @@ def prepare_deferred_generation(engine, claim, settings):
     from apps.api.workspace_baselines import (baseline_reference, frozen_department_settings, generation_manifest,
                                              verify, verify_generation_snapshot)
     from apps.api.services.planning_groups import guard_generation
-    from apps.api.snapshots import domain_snapshot, draft_policy_hint
+    from apps.api.snapshots import domain_snapshot, draft_policy_hint, has_overtime_offers
     from packages.contracts import schemas as s
     from packages.domain.generation_scope import has_population
     from packages.domain.solver_rules import COMPILER_VERSION
@@ -2016,9 +2036,10 @@ def prepare_deferred_generation(engine, claim, settings):
         if not deferred:
             organisation = db.get(m.Organisation, department.organisation_id)
             hint = (prior.get('input_manifest') or {}).get('dirty_hint') or {}
-            if not (prior.get('baseline') and 'policies' in prior) or (
-                    hint.get('input_revision') == organisation.input_revision and all(
-                        hint.get(key) == value for key, value in draft_policy_hint(workspace).items())):
+            hints_match = hint.get('input_revision') == organisation.input_revision and all(
+                hint.get(key) == value for key, value in draft_policy_hint(workspace).items())
+            # A prior-version job can have current revision hints but no live cap evidence.
+            if not has_overtime_offers(prior) and (not prior.get('baseline') or 'policies' not in prior or hints_match):
                 accept_frozen_scope(guard_generation(db, actor, workspace, None, value,
                                                      retained_population=retained_population))
                 return
@@ -2035,7 +2056,7 @@ def prepare_deferred_generation(engine, claim, settings):
         scope = guard_generation(db, actor, workspace, snapshot, value, require_population=not deferred,
                                  retained_population=retained_population)
         if not deferred:
-            if snapshot['policies'] == prior['policies']:
+            if snapshot['policies'] == prior['policies'] and overtime_limits_unchanged(prior, snapshot):
                 accept_frozen_scope(scope)
                 return
             require(snapshot['baseline']['id'] == baseline.id, 'STALE_INPUTS',

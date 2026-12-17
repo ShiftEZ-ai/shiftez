@@ -75,6 +75,14 @@ def test_a_finished_check_that_refuses_activation_says_why_and_only_a_proven_con
                    [False, True, True, False, False]]
 
 
+def test_stopped_cancelled_and_timed_out_effect_checks_never_read_as_no_change(client_modules):
+    """D-064: any non-ready stopped, cancelled, or timed-out effect check uses the shared Check stopped wording
+    (checkingWords('failed')), stays non-ready, and offers recheck rather than falling through to No change."""
+    rows = [{'workspace_id': s, 'name': s, 'status': s} for s in ('cancelled', 'stopped', 'timed_out')]
+    out = run(client_modules, '[i.map(m.effectWords),m.effectReady(i),i.map(m.effectRecheckable),m.checkingWords("failed")]', rows)
+    assert out == [[{'text': 'Check stopped', 'tone': 'warn'}] * 3, False, [True, True, True], 'Check stopped']
+
+
 def test_only_a_check_that_has_not_started_says_it_waits(client_modules):
     """One wording for both review panels: queued (a job in the queue, or a check just asked for) waits whatever its
     times say; running and every ended status give no waiting word."""
@@ -108,7 +116,9 @@ def test_only_a_check_that_is_not_current_says_needs_a_check(client_modules):
     assert footer(client_modules, current=False, counts=False, draft=False) == 'needs-check'
     # A window (whole rota still loading) keeps the counts it has.
     assert footer(client_modules, current=False, whole=False) == 'counts'
-    assert footer(client_modules, checked=False) == 'not-checked'
+    # Never checked: a draft offers Check now (opening it starts no check, #432); a reader sees "Not checked".
+    assert footer(client_modules, checked=False) == 'check-now'
+    assert footer(client_modules, checked=False, draft=False) == 'not-checked'
 
 
 def test_a_partial_check_waits_until_the_job_list_is_read_then_proves_nothing(client_modules):

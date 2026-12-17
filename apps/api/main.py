@@ -19,6 +19,7 @@ from collections import OrderedDict
 from threading import Event, Lock
 from urllib.parse import urlencode, urlparse
 from dateutil.relativedelta import relativedelta
+from anyio import CancelScope
 from anyio.to_thread import current_default_thread_limiter
 from fastapi.exceptions import RequestValidationError
 from fastapi import BackgroundTasks, Depends, FastAPI, Request, Query
@@ -76,6 +77,7 @@ from .services import auth_configuration
 from .services import home as home_service, read_projection_warming, workspace_detail
 from .services.catalogue_version import department_version
 from . import live as live_updates
+from . import stream_leases
 
 ROOT = Path(__file__).resolve().parents[2]
 AUDIT_EXPORT_MAX = 50_000  # rows per decision-history CSV
@@ -486,7 +488,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/health/live")
     async def live():
-        return {"status": "alive", "version": __version__, "release": build()["release"]}
+        return {"status": "alive", "version": __version__, "release": build(full_commit=True)["release"]}
 
     def readiness(service=False):
         if app.state.process_warmed is None:
@@ -505,10 +507,14 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/health/ready")
     async def ready():
+        if live_updates.is_draining():
+            return JSONResponse({"status": "draining"}, status_code=503)
         return await background_io(readiness)
 
     @app.get("/health/service")
     async def service_ready():
+        if live_updates.is_draining():
+            return JSONResponse({"status": "draining"}, status_code=503)
         return await background_io(readiness, True)
 
     @app.get("/auth/config", response_model=s.AuthConfig)
@@ -634,10 +640,10 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get('/api/admin/branding/history')
     def branding_history(request: Request, limit: int = Query(100, ge=1, le=100),
-                         offset: int = Query(0, ge=0, le=1_000_000)):
+                         offset: int = Query(0, ge=0, le=1_000_000), before: s.ID | None = None):
         from .services import branding
         with transaction(engine) as db:
-            return branding.versions(db, actor_for(request, db), limit, offset)
+            return branding.versions(db, actor_for(request, db), limit, offset, before)
 
     @app.post('/api/admin/branding/images', response_model=s.BrandingImage)
     async def upload_branding_image(request: Request):
@@ -788,8 +794,19 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, "account-link-address", [peer_key(request)], 1000, 900, "Too many attempts; wait a few minutes and try again")
         enforce(engine, "account-link-use", [digest(token)], 10, 900, "Too many attempts; wait a few minutes and try again")
         from .services import accounts
-        return liveness_write(engine, lambda db: accounts.accept_link(db, token, data.password, settings, request.state.correlation_id),
-                              context={"route": "auth.account_link"})
+        from .auth import hash_within_password_budget
+        with transaction(engine) as db:
+            accounts.check_link_password(db, token, data.password, settings)
+        # Hash outside the account lock (issue 3213): role grants and disables queue on that lock.
+        password_hash = hash_within_password_budget(data.password)
+        outcome = {}
+
+        def operation(db):
+            outcome.update(accounts.accept_link(db, token, data.password, settings, request.state.correlation_id,
+                                                password_hash=password_hash))
+
+        liveness_write(engine, operation, context={"route": "auth.account_link"})
+        return outcome
 
     @app.post("/api/account/password")
     def change_password(data: s.PasswordChange, request: Request):
@@ -798,7 +815,19 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, "password-change", [identity_id or peer_key(request)], 5, 900,
                 "Too many password attempts; wait a few minutes and try again")
         from .services import accounts
+        from .auth import hash_within_password_budget
         admit_before_writer(request, csrf=True)
+        # Hash outside the account lock (issue 3226): role grants and disables queue on that lock. Whether to hash uses
+        # only the session's identity read for the rate limit above and the rules that read nothing. Every check and the
+        # reply stay under the lock below, in the same order, so nothing seen before the lock decides them.
+        password_hash = hash_error = None
+        if identity_id and data.new_password != data.current_password and not accounts.password_problems(data.new_password, settings=settings):
+            try:
+                password_hash = hash_within_password_budget(data.new_password)
+            except Problem:
+                raise  # the shared password-work budget is full: refused like a busy sign-in, before the lock
+            except Exception as error:  # the checks under the lock answer first; this is the reply only if they pass
+                hash_error = error
 
         outcome = {}
         def operation(db):
@@ -806,7 +835,8 @@ def create_app(settings: Settings | None = None, engine=None):
             account = accounts.lock_link_account(db, identity_id) if identity_id else None
             actor = actor_for(request, db, write=True)
             # The scanner treats this response as a password and follows the shared return value to worker logs (issue 1642).
-            outcome.update(accounts.change_password(db, actor, data, settings, request.state.correlation_id, account=account))
+            outcome.update(accounts.change_password(db, actor, data, settings, request.state.correlation_id, account=account,
+                                                    password_hash=password_hash, hash_error=hash_error))
         liveness_write(engine, operation, context={"route": "auth.password_change"})
         return outcome
 
@@ -960,7 +990,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/me")
     def me(request: Request, response: Response):
-        from .services import bulk_staged, training
+        from .services import access, bulk_staged, training
         with transaction(engine) as db:
             actor = actor_for(request, db)
             response.headers[session_header] = actor.session_id
@@ -968,6 +998,7 @@ def create_app(settings: Settings | None = None, engine=None):
             department = db.get(m.Department, actor.department_id)
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
                     "department": record(department), "organisation": record(org),
+                    "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
                     "catalogue_version": department_version(db, actor.department_id),
                     "roles": sorted(actor.roles), "person_id": actor.person_id,
                     "permissions": sorted(name for name in s.PERMISSION_NAMES if actor.permits(*s.PERMISSIONS[name])),
@@ -1004,21 +1035,26 @@ def create_app(settings: Settings | None = None, engine=None):
                             "score": score.VERSION, "fairness": fairness.VERSION},
                 "worker": {"release": worker.release, "last_seen_at": worker.last_seen_at.isoformat()} if worker else None}
 
-    @app.get("/api/time/resolve")
-    def resolve_time(request: Request, local: str):
+    @app.get("/api/time/resolve", response_model=s.TimeResolveResult, response_model_exclude_none=True)
+    def resolve_time(request: Request, local: str, choice: s.AwareDatetime | None = None, include_unresolved: bool = False,
+                     series_id: str | None = None):
         from .services.time_resolution import resolve
         with transaction(engine) as db:
             actor = actor_for(request, db)
             zone = db.get(m.Organisation, actor.organisation_id).timezone
-            return {"instant": resolve(local, zone), "timezone": zone}
+            if series_id is not None:
+                require_role(actor, 'admin', 'coordinator', 'approver')
+                series = scoped(db, m.RecurringSeries, series_id, actor)
+                zone = stored_series_definition(series.definition).timezone
+            return {**resolve(local, zone, choice, include_unresolved=include_unresolved), "timezone": zone}
 
-    @app.post("/api/time/resolve", response_model=s.TimeResolveBatchResult)
+    @app.post("/api/time/resolve", response_model=s.TimeResolveBatchResult, response_model_exclude_none=True)
     def resolve_times(value: s.TimeResolveBatchInput, request: Request):
-        from .services.time_resolution import resolve
+        from .services.time_resolution import resolve_batch
         with transaction(engine) as db:
             actor = actor_for(request, db, write=True)
             zone = db.get(m.Organisation, actor.organisation_id).timezone
-            return {"instants": [resolve(local, zone) for local in value.locals], "timezone": zone}
+            return resolve_batch(value, zone)
 
     def authorize_live_scope(db, actor, workspace_id, job_ids):
         if workspace_id:
@@ -1071,9 +1107,6 @@ def create_app(settings: Settings | None = None, engine=None):
     def pulse(request: Request, workspace_id: s.ID | None = None):
         return pulse_state(request, workspace_id)
 
-    open_streams = {}  # identity id -> live event streams open in this process
-    STREAMS_PER_IDENTITY = 12
-
     @app.get("/api/events")
     async def events(request: Request, once: bool = False, workspace_id: s.ID | None = None,
                      job_id: list[s.ID] = Query(default=[])):
@@ -1081,8 +1114,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with a ping every 20 s so the page knows the stream is alive; the same 20 s also re-checks the session and picks
         up anything a NOTIFY could not announce. The stream ends after 30 minutes; the browser reconnects by itself."""
         import asyncio
-        from starlette.concurrency import run_in_threadpool
-        from .streaming import ClosingStreamingResponse as StreamingResponse
+        from .streaming import ClosingStreamingResponse
         job_ids = tuple(dict.fromkeys(job_id)) if isinstance(job_id, list) else ()
         initial_version = live_updates.sequence()
         # Authorise with bounded metadata off the event loop. The first byte must
@@ -1096,26 +1128,17 @@ def create_app(settings: Settings | None = None, engine=None):
         actor_state = await run_in_threadpool(authorize_stream)
         NL = chr(10)
         identity = request.state.identity_id
-        # shortcut: per-process cap; with several API processes one person can hold STREAMS_PER_IDENTITY in each.
-        require(open_streams.get(identity, 0) < STREAMS_PER_IDENTITY, "TOO_MANY_STREAMS",
+        topics = live_updates.subscription_topics(actor_state, workspace_id, job_ids)
+        seen = tuple(min(value, initial_version) for value in live_updates.version(topics))
+        renewed_at = time.monotonic()
+        with CancelScope(shield=True):
+            lease_id = await run_in_threadpool(stream_leases.acquire, engine, identity)
+        require(lease_id is not None, "TOO_MANY_STREAMS",
                 "Too many open pages for this sign-in; close some tabs and reload", 429)
         once = once or live_updates.is_draining()
 
-        topics = live_updates.subscription_topics(actor_state, workspace_id, job_ids)
-        seen = tuple(min(value, initial_version) for value in live_updates.version(topics))
-
-        async def stream():
-            open_streams[identity] = open_streams.get(identity, 0) + 1
-            try:
-                async for chunk in updates():
-                    yield chunk
-            finally:
-                open_streams[identity] -= 1
-                if not open_streams[identity]:
-                    del open_streams[identity]
-
         async def updates():
-            nonlocal seen, topics
+            nonlocal seen, topics, renewed_at
             # Flush a comment before the pulse transaction so proxies and the
             # browser receive a first byte even when a cold pulse read is slow.
             yield ": connected" + NL + NL
@@ -1127,16 +1150,26 @@ def create_app(settings: Settings | None = None, engine=None):
             while time.monotonic() - started < 1800 and not await request.is_disconnected():
                 if live_updates.is_draining() and not once:
                     return
+                if (check_at := time.monotonic()) - renewed_at >= stream_leases.PING_SECONDS:
+                    # Pulses can suppress ping frames, but must never suppress lease renewal.
+                    try:
+                        renewed = await run_in_threadpool(stream_leases.renew, engine, identity, lease_id)
+                    except (DatabaseWriteTimeout, SQLAlchemyError):
+                        renewed = False
+                    if not renewed:
+                        yield "event: error" + NL + "data: {\"retry\": true}" + NL + NL
+                        return
+                    renewed_at = check_at
                 key = {k: v for k, v in state.items() if k not in {"as_of", "changes"}}
                 if key != last or advanced:
                     last, sent = key, time.monotonic()
                     yield "event: pulse" + NL + "data: " + json.dumps(state) + NL + NL
                     if once:  # probes and tests: the current state, then end
                         return
-                elif time.monotonic() - sent > 20:
+                elif time.monotonic() - sent > stream_leases.PING_SECONDS:
                     sent = time.monotonic()
                     yield "event: ping" + NL + "data: {}" + NL + NL
-                await live_updates.wait(topics, seen, 20)
+                await live_updates.wait(topics, seen, stream_leases.PING_SECONDS)
                 if live_updates.is_draining() and not once:
                     return
                 await asyncio.sleep(0.3)  # let a burst of changes land, then recompute once
@@ -1161,7 +1194,9 @@ def create_app(settings: Settings | None = None, engine=None):
                     # A transient database or server failure must reconnect, never sign the person out.
                     yield "event: error" + NL + "data: {\"retry\": true}" + NL + NL
                     return
-        return StreamingResponse(stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+        return ClosingStreamingResponse(
+            stream_leases.LeasedStream(updates(), engine, lease_id),
+            media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
 
     # These read models describe the wire contract. Return the existing projections without model serialization.
     @app.get("/api/calendar", response_model=s.CalendarResponse)
@@ -1529,8 +1564,12 @@ def create_app(settings: Settings | None = None, engine=None):
             else:
                 query = query.where(cls.organisation_id == actor.organisation_id)
                 if people_scope == 'active':
-                    from .services.people import current_department_member
-                    query = query.where(current_department_member(actor.department_id, today))
+                    from .services.people import current_department_member, upcoming_department_member
+                    members = current_department_member(actor.department_id, today)
+                    if not manages and actor.permits('approver', 'auditor', 'credentialer', 'programme_lead'):
+                        # Reviewer pickers also offer starters whose membership begins later (issue 2323).
+                        members |= upcoming_department_member(actor.department_id, today)
+                    query = query.where(members)
         else:
             query = query.where(cls.department_id == actor.department_id)
         from .services.training import catalogue_scope
@@ -1668,7 +1707,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 content_stamp, receipt_stamp = announcements.catalogue_stamp(
                     db, actor.department_id, catalogue_list_limit('department_content'))
             from .services.conditional_reads import conditional_response, revision_etag
-            cheap_tag = revision_etag("catalogues-v3", actor.department_id, actor.identity_id, actor.person_id,
+            cheap_tag = revision_etag("catalogues-v4", actor.department_id, actor.identity_id, actor.person_id,
                                       sorted(actor.roles), settings.publish_test_people_only, actor.display_name,
                                       catalogue_access, reads_rules, boot, sorted(include), active_only, counts_only,
                                       people_scope, versions.get('people'),
@@ -2049,7 +2088,8 @@ def create_app(settings: Settings | None = None, engine=None):
             total = db.scalar(select(func.count()).select_from(query.subquery()))
             routes = list(db.scalars(query.order_by(m.ReviewRoute.starts_on.desc(), m.ReviewRoute.id).offset(offset).limit(limit)))
             return {"routes": [record(row) for row in routes], "total": total, "limit": limit, "offset": offset,
-                    "has_more": offset + len(routes) < total}
+                    "has_more": offset + len(routes) < total,
+                    "retire_impacts": reviews.retire_impacts(db, actor, routes)}
 
     @app.get("/api/review-delegations")
     def review_delegations(request: Request):
@@ -2080,7 +2120,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                    .order_by(m.SelfApprovalPermission.created_at.desc(), m.SelfApprovalPermission.seq.desc()).limit(500)))
             # SW3-B-20: an ended permission says when, by whom and why it ended (its revoking history entry).
             H = m.DefinitionHistory
-            # Each grant's latest entry that ended it (a later restore records its own entry on the grant it replaces).
+            # Use the latest revocation, skipping successor links recorded by legacy restores.
             ends = {h.object_id: h for h in db.scalars(select(H).where(H.department_id == actor.department_id, H.kind == "self_approval",
                     H.object_id.in_([r.id for r in rows if r.revoked] or [""])).order_by(H.object_revision))
                     if h.snapshot.get("revoked") and not h.snapshot.get("restored_to_id")}
@@ -2319,10 +2359,12 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.conditional_reads import conditional_response
             from .services.workspace_reads import workspace_list_etag
             archived_only = archived_only or archived
+            max_days = settings.workspace_read_max_days
             representation = [limit, offset, start, end, current_only, archived, include_archived, archived_only, q,
-                              copy_starts_on, context_before, search_options.model_dump(mode="json") if search_options else None]
+                              copy_starts_on, context_before, search_options.model_dump(mode="json") if search_options else None,
+                              max_days]
             db.info['_request_parents'] = {}
-            tag = workspace_list_etag(db, actor, representation)
+            tag, today = workspace_list_etag(db, actor, representation)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
@@ -2341,9 +2383,8 @@ def create_app(settings: Settings | None = None, engine=None):
             # Keep the first page useful when a department retains years of rotas: current and
             # upcoming periods sort ahead of historical/far-future rows, while explicit filters
             # still expose the complete bounded history through offset/limit.
-            today = m.now().date()
-            near_until = today + timedelta(days=settings.workspace_read_max_days)
-            near_since = today - timedelta(days=settings.workspace_read_max_days)
+            near_until = today + timedelta(days=max_days)
+            near_since = today - timedelta(days=max_days)
             query = select(m.Workspace).options(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)).where(
                 m.Workspace.department_id == actor.department_id)
             if archived_only:
@@ -2354,7 +2395,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 query = query.where(~m.Workspace.id.in_(select(m.PublicationChangeList.workspace_id)))
             if search_options is not None:
                 from .services.search import predicate
-                query = query.where(predicate(db, actor, 'workspaces', q, search_options))
+                query = query.where(predicate(db, actor, 'workspaces', q, search_options, as_of=today))
             elif q.strip():
                 term = q.strip()
                 escape = lambda value: value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -2387,21 +2428,36 @@ def create_app(settings: Settings | None = None, engine=None):
                 m.AuditEvent.department_id == actor.department_id, m.AuditEvent.target_id.in_([r.id for r in rows]),
                 m.AuditEvent.action.in_({'workspace.submit', 'workspace.publish'})))) if rows else set()
             # Only submitted and approved rotas need an authoritative answer on a cold read.
-            from .snapshots import cheap_fingerprints
+            from .snapshots import collection_fresh_checks
             from .services.workspace_reads import stored_checks
             checks = stored_checks(db, rows)
-            visible = [r for r in rows if r.ends_on > near_since and r.starts_on < near_until]
-            current_inputs = cheap_fingerprints(db, visible, checks=checks)
-            _, outdated = reviews.read_input_status(db, rows, checks=checks)
+            review_inputs, outdated = reviews.read_input_status(db, rows, checks=checks)
+            visible = [r for r in rows if r.id in review_inputs or (r.ends_on > near_since and r.starts_on < near_until)]
+            fresh = collection_fresh_checks(db, visible, checks, review_inputs=review_inputs)
             # Competing rotas for the same days, and published rotas overlapped without a decision (schedule.flags).
             overlap = schedule.flags(db, actor.department_id, rows)
             publications = {wid: pid for wid, pid in db.execute(select(m.Publication.workspace_id, m.Publication.id).where(
                 m.Publication.department_id == actor.department_id, m.Publication.workspace_id.in_([r.id for r in rows])))} if rows else {}
-            draft_ids = [r.id for r in rows if r.status == 'draft']
-            from .services.planning import delete_draft_refused_clause
-            delete_refused_ids = set(db.scalars(select(m.Workspace.id).where(
-                m.Workspace.id.in_(draft_ids),
-                delete_draft_refused_clause(m.Workspace.id)))) if draft_ids else set()
+            from .services.planning import delete_draft_refused_clause, has_baseline_clause
+            row_ids = [r.id for r in rows]
+            draft_flags = {
+                wid: (bool(refused), bool(has_base))
+                for wid, refused, has_base in db.execute(select(
+                    m.Workspace.id,
+                    case(
+                        (m.Workspace.status == 'draft', delete_draft_refused_clause(
+                            m.Workspace.id,
+                            archived=m.Workspace.archived_at.is_not(None),
+                            department_id=m.Workspace.department_id,
+                        )),
+                        else_=False,
+                    ),
+                    has_baseline_clause(m.Workspace.id, m.Workspace.department_id),
+                ).where(
+                    m.Workspace.department_id == actor.department_id,
+                    m.Workspace.id.in_(row_ids),
+                ))
+            } if row_ids else {}
             forks = {row.workspace_id: row for row in db.scalars(select(m.WorkspaceForkBase).options(load_only(
                 m.WorkspaceForkBase.id, m.WorkspaceForkBase.workspace_id, m.WorkspaceForkBase.source_workspace_id,
                 m.WorkspaceForkBase.source_revision, m.WorkspaceForkBase.source_content_revision)).where(
@@ -2417,9 +2473,10 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.common import rota_names
             names = rota_names(db, actor.roles, actor.person_id, {r.id: r.name for r in rows})
             return {"workspaces": [{**record(r, exclude=("validation", "review_snapshot")), "name": names[r.id],
+                                    "has_baseline": draft_flags.get(r.id, (False, False))[1],
                                     "allowed_actions": allowed_actions(db, actor, r, historical=r.id in historical_ids,
                                                                         published=r.id in publications,
-                                                                        delete_refused=r.id in delete_refused_ids),
+                                                                        delete_refused=draft_flags.get(r.id, (False, False))[0]),
                                     **({'fork_base': {'id': forks[r.id].id, 'source_workspace_id': forks[r.id].source_workspace_id,
                                                        'source_revision': forks[r.id].source_revision,
                                                        'source_content_revision': forks[r.id].source_content_revision,
@@ -2427,7 +2484,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                                                                                       forks[r.id].source_revision)
                                                                                      - forks[r.id].source_revision)}}
                                        if r.id in forks else {}),
-                                    "health": {**checks[r.id]['health'], 'fresh': bool(checks[r.id]['checked'] and checks[r.id]['fingerprint'] == current_inputs.get(r.id))}, "outdated": r.id in outdated,
+                                    "health": {**checks[r.id]['health'], 'fresh': r.id in fresh}, "outdated": r.id in outdated,
                                     "publication_id": publications.get(r.id), "overlap": overlap.get(r.id),
                                     "suggested_name": suggested_rota_name(r.starts_on, r.ends_on),
                                     "coverage_gaps": [g for g in gaps if r.id in (g['before_workspace_id'], g['after_workspace_id'])]}
@@ -2642,7 +2699,8 @@ def create_app(settings: Settings | None = None, engine=None):
             shift = next((s for s in data["shifts"] if s["id"] == shift_id), None)
             require(shift is not None, "NOT_FOUND", "Session not found in this rota", 404)
             validation = workspace.validation or {}
-            fresh = bool(validation) and validation.get("fingerprint") == data["fingerprint"]
+            from .services.rota_summary import saved_check_fresh
+            fresh = saved_check_fresh(db, workspace, data["fingerprint"])
             # A Balance goal's findings are per person over the period (no session): they count on each of that person's sessions.
             findings = [f for f in validation.get("findings", []) if f.get("rule_id") and (
                 f.get("shift_id") == shift_id or not f.get("shift_id") and f.get("code") in GOAL_FINDINGS)]
@@ -2685,7 +2743,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     if any(r["id"] == policy["id"] and (r["own_line"] or {}).get("id") == line for r in rows) or not applies(policy, person_id, start, end):
                         continue
                     hits = [f for f in findings if f["rule_id"] == policy["id"] and f.get("person_id") in (person_id, None)]
-                    status = ("broken" if any(f["severity"] == "error" for f in hits) else "warning" if hits
+                    status = ("unchecked" if workspace.base_publication_id and not fresh else
+                              "broken" if any(f["severity"] == "error" for f in hits) else "warning" if hits
                               else "passes" if fresh else "unchecked")
                     rows.append(row(policy, person_id, start, end, status, hits))
                 # Rules that would apply here but another rule replaces for this person.
@@ -2757,13 +2816,12 @@ def create_app(settings: Settings | None = None, engine=None):
                 return cached
             db.refresh(workspace, attribute_names=("validation",))
             validation = normalized_check(workspace.validation) or {}
-            # A stored check is compared with its dirty hint only.  Rebuilding a full
-            # scheduling snapshot just to label a cached map as fresh made the first
-            # rules read pay the whole rota cost before the map cache could help.
-            # The currency test reads only the stored check's scope and input manifest, as approval replies pass it;
-            # projecting the check first rebuilt its whole Fix list summary on every map read (issue 1227).
+            # The map omits scheduling inputs. Label it from a proven hint or the
+            # full warmed fingerprint without building a second snapshot or Fix list.
             from .snapshots import cheap_fingerprints
-            current = (cheap_fingerprints(db, [workspace], checks={workspace.id: workspace.validation}).get(workspace.id)
+            from .services.rota_summary import saved_check_fresh
+            checks = {workspace.id: workspace.validation}
+            current = (cheap_fingerprints(db, [workspace], checks=checks, stored_ids={workspace.id}).get(workspace.id)
                        if validation else None)
             began = time.perf_counter()
             adjusted = [r["policy_id"] for r in workspace.rule_adjustments or []]
@@ -2778,7 +2836,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 return rule_map(data, originals, masks=rule_masks(db, workspace))
             # One body per rota content for every planner who can open it; the viewer's names, proposals and
             # check status are added below on copies, so the shared value is never changed.
-            shared = cached_projection(db, [workspace.id], 'rule_map', {workspace.id: rule_map_content_stamp(db, workspace)},
+            stamps = {workspace.id: rule_map_content_stamp(db, actor, workspace)}
+            shared = cached_projection(db, [workspace.id], 'rule_map', stamps,
                                        build_map, audience=CANONICAL_AUDIENCE)[workspace.id]
             result = {**shared, 'markers': [dict(marker) for marker in shared['markers']],
                       'rules': [{**rule, 'adjusted': rule['adjusted'] and dict(rule['adjusted'])} for rule in shared['rules']]}
@@ -2786,7 +2845,7 @@ def create_app(settings: Settings | None = None, engine=None):
             # this avoids loading the full snapshot altogether.
             data = prepared.get('data') or {'workspace': {'starts_on': workspace.starts_on},
                                             'organisation': {'timezone': db.get(m.Organisation, actor.organisation_id).timezone}}
-            fresh = bool(validation) and validation.get("fingerprint") == current
+            fresh = saved_check_fresh(db, workspace, current)
             aliases = {source_id: rule['id'] for rule in result['rules']
                        for source_id in rule.pop('_display_source_ids', [])}
             findings = [{**finding, 'rule_id': aliases.get(finding.get('rule_id'), finding.get('rule_id'))}
@@ -3531,6 +3590,12 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return scheduling_facts.read_person_facts(db, actor_for(request, db), person_id, on=day)
 
+    @app.get("/api/scheduling-facts/{fact_id}")
+    def get_scheduling_fact(fact_id: s.ID, request: Request):
+        from .services import scheduling_facts
+        with transaction(engine) as db:
+            return scheduling_facts.read_fact(db, actor_for(request, db), fact_id)
+
     @app.get('/api/timeline', response_model=s.TimelineResponse, response_model_exclude_unset=True)
     def timeline(request: Request, start: s.date, end: s.date,
                  person_ids: list[s.ID] | None = Query(None, max_length=200),
@@ -3767,17 +3832,20 @@ def create_app(settings: Settings | None = None, engine=None):
             return {"impact": policy_impact(db, actor, policy)}
 
     @app.post('/api/series/preview', response_model=s.SeriesOverlapPreview | s.SeriesOverlapBatchPreview)
-    def recurrence_proposal_preview(value: s.SeriesPreviewInput, request: Request):
+    def recurrence_proposal_preview(value: s.SeriesPreviewInput, request: Request, clock_editor: bool = False):
         from .services.series_conflicts import preview, preview_many, validate_pending
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, 'admin', 'coordinator', 'approver')
+            inherited = set()
             items = validate_pending(db, actor, value.items if value.items is not None else [s.SeriesPreviewItem(
-                value=value.value, series_id=value.series_id, expected_revision=value.expected_revision)])
+                value=value.value, series_id=value.series_id, expected_revision=value.expected_revision)],
+                inherited_overrides=inherited)
             if value.items is not None:
-                return preview_many(db, actor, items)
+                return preview_many(db, actor, items, retained_ids=inherited)
             item, = items
-            return preview(db, actor, item.value, item.series_id)
+            return preview(db, actor, item.value, item.series_id, retained=item.series_id in inherited or clock_editor,
+                           include_checked_dates=clock_editor)
 
     @app.get("/api/series/{series_id}/preview", response_model=s.SeriesOverlapPreview)
     def recurrence_preview(series_id: str, request: Request):
@@ -3789,7 +3857,7 @@ def create_app(settings: Settings | None = None, engine=None):
             # Stored definitions predate the fixed-assignee default: read them as stored (maintenance).
             value = s.SeriesInput.model_validate({**{key: record(series)[key] for key in s.SeriesInput.model_fields},
                                                  "definition": stored_series_definition(series.definition)})
-            return preview(db, actor, value, series.id)
+            return preview(db, actor, value, series.id, retained=True)
 
     @app.get("/api/wishes")
     def wish_list(request: Request, start: date | None = None, end: date | None = None,
@@ -3839,10 +3907,13 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get('/api/people/{person_id}/auth-activity', response_model=s.PersonAuthActivity)
     def person_auth_activity(person_id: s.ID, request: Request, limit: int = Query(100, ge=1, le=100),
-                             offset: int = Query(0, ge=0, le=1_000_000)):
+                             offset: int = Query(0, ge=0, le=1_000_000),
+                             start: date | None = Query(None, alias="from", description="First local day, inclusive"),
+                             end: date | None = Query(None, alias="to", description="Last local day, inclusive")):
         from .services import person_accounts
         with transaction(engine) as db:
-            return person_accounts.auth_activity(db, actor_for(request, db), person_id, limit, offset)
+            return person_accounts.auth_activity(db, actor_for(request, db), person_id, limit, offset,
+                                                 start=start, end=end)
 
     @app.get("/api/availability-patterns")
     def availability_pattern_list(request: Request):
@@ -3872,8 +3943,14 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/jobs")
     def jobs_list(request: Request, response: Response, workspace_id: str | None = None, status: str | None = None,
-                  limit: int = Query(100, ge=1, le=100), offset: int = Query(0, ge=0, le=1_000_000)):
-        with transaction(engine) as db:
+                  limit: int = Query(100, ge=1, le=100), offset: int = Query(0, ge=0, le=1_000_000),
+                  undo_revision: int | None = Query(None, ge=1)):
+        # The toolbar's target and the draft revision must come from one snapshot.
+        postgres = engine.dialect.name == 'postgresql'
+        reader = engine.execution_options(isolation_level='REPEATABLE READ') if undo_revision is not None and postgres else engine
+        with transaction(reader) as db:
+            if undo_revision is not None and not postgres:
+                db.execute(text('BEGIN'))
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "operator", "approver")
             from packages.domain.worker_contract import JOB_STATES
@@ -3905,6 +3982,19 @@ def create_app(settings: Settings | None = None, engine=None):
                                 (department.revision, organisation.revision, organisation.input_revision,
                                  organisation.availability_revision, settings.generation_engine, build()["release"],
                                  job_stamp(db, department_id=actor.department_id)))
+            toolbar = {}
+            if undo_revision is not None:
+                from .services.workspace_access import require_edit
+                require_role(actor, 'coordinator')
+                require_permission(actor, 'planning.read')
+                require(workspace is not None, 'SCHEMA_INVALID', 'Choose a draft for Undo', 422)
+                require_edit(db, actor, workspace)
+                if workspace.revision == undo_revision and workspace.status == 'draft' and workspace.archived_at is None:
+                    undo, _ = edit_availability(db, actor, workspace)
+                    toolbar = {'workspace': {'id': workspace.id, 'revision': workspace.revision,
+                                             'content_revision': workspace.content_revision, **undo}}
+                # A name or its visibility can change independently of the jobs and draft.
+                tag = revision_etag('jobs-list-undo', tag, undo_revision, toolbar)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
@@ -3930,7 +4020,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                'planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context',
                                'proof_scope', 'completion', 'continuation', 'sequence_bound'}
             from .workspace_baselines import workspace_generation_defaults
-            return {**({"generation_defaults": workspace_generation_defaults(db, workspace, department)}
+            return {**toolbar, **({"generation_defaults": workspace_generation_defaults(db, workspace, department)}
                        if workspace else {}),
                     "jobs": [{**job_record(row, include_result=False, include_progress_solution=False,
                                              input_snapshot={key: value for key, value in projection['input_snapshot'].items()
@@ -4413,11 +4503,17 @@ def create_app(settings: Settings | None = None, engine=None):
                 return {"bindings": [record(r) for r in bindings], "identities": [
                     dict(row) for row in db.execute(identities_query.with_only_columns(*columns)).mappings()]}
             from .services import accounts
+            from .services.access import role_history_state
+            from .services.independence import today
             from .identity_store import store_for
-            identities = list(db.scalars(identities_query))
+            identities = {i.id: i for i in db.scalars(identities_query)}
+            account_details = accounts.account_rows(db, list(identities))
+            day = today(db, actor.department_id)
             provider = auth_configuration.current(db, settings)
-            return {"bindings": [record(r) for r in bindings], "identities": [record(i, exclude=("password_hash",)) for i in identities],
-                    "accounts": accounts.account_rows(db, [i.id for i in identities]),
+            return {"bindings": [{**record(r), "history_state": role_history_state(
+                        r, day, identities.get(r.identity_id), account_details.get(r.identity_id))} for r in bindings],
+                    "identities": [record(i, exclude=("password_hash",)) for i in identities.values()],
+                    "accounts": account_details,
                     "accounts_enabled": store_for(settings) is not None,
                     "institutional_provider": {"issuer": provider.issuer, "enabled": provider.institutional_enabled},
                     "sessions": accounts.session_view(db.get(m.Department, actor.department_id), settings)}
@@ -4484,9 +4580,8 @@ def create_app(settings: Settings | None = None, engine=None):
                       target_id: s.ID | None = None,
                       collection_filter: s.CollectionFilter = Depends(parse_collection_filter("audit"))):
         """Decision-history filters shared by the page and its CSV; dates are department-local and inclusive."""
-        for day in (start, end):
-            require(day is None or s.date(2000, 1, 1) <= day <= s.date(2100, 12, 31), "INVALID_DATE", "Choose dates between 2000 and 2100")
-        require(not (start and end) or start <= end, "INVALID_RANGE", "The start date must be on or before the end date")
+        from .services.audit_log import validate_dates
+        validate_dates(start, end)
         require(all(re.fullmatch(r"[a-z_]{1,40}", a) for a in action), "INVALID_ACTION", "Unknown kind of change")
         return {"start": start, "end": end, "actor_id": actor_id, "action": action, "self_approved": self_approved,
                 "q": (q or "").strip(), "person_id": person_id, "target_id": target_id, "collection_filter": collection_filter}
@@ -4494,12 +4589,18 @@ def create_app(settings: Settings | None = None, engine=None):
     def audit_query(db, actor, f):
         from datetime import datetime, time as clock, timedelta, timezone
         from zoneinfo import ZoneInfo
+        from sqlalchemy.orm import aliased
         from .services import audit_log
         zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
         e = m.AuditEvent
-        display_name = audit_log.actor_display_name(e)
+        actor_person = aliased(m.Person)
+        display_name = audit_log.actor_display_name(e, actor_person).label("actor_display_name")
+        actor_pid = audit_log.actor_person_id(e, actor_person).label("actor_person_id")
         person_acted = audit_log.system_role_grant_source(e).is_(None)
-        query = (select(e, display_name).outerjoin(m.Identity, m.Identity.id == e.actor_id)
+        query = (select(e, display_name, actor_pid).outerjoin(m.Identity, m.Identity.id == e.actor_id)
+                 .outerjoin(actor_person, and_(
+                     actor_person.id == m.Identity.person_id,
+                     department_person(actor.organisation_id, actor.department_id, person=actor_person)))
                  .where(e.department_id == actor.department_id).order_by(e.created_at.desc(), e.seq.desc()))
         query = query.where(audit_log.read_scope(actor))
         if f["person_id"]:
@@ -4566,32 +4667,39 @@ def create_app(settings: Settings | None = None, engine=None):
                 instant = aware(before_at).astimezone(timezone.utc)
                 query = query.where(audit_log._older(query, instant, before_id))
             if fold:
-                page = audit_log.folded(db, query, zone, limit, cursor, reason=reason)
+                page = audit_log.folded(db, query, zone, limit, cursor, reason=reason, actor=actor)
             else:
                 events = list(db.execute(query.add_columns(reason).offset(offset).limit(limit + 1)))
                 last = events[limit - 1][0] if len(events) > limit else None
                 page = {"events": [{**record(e), "reason": visible_reason, "kind": e.action.split('.', 1)[0],
-                                    "actor_display_name": display_name} for e, display_name, visible_reason in events[:limit]], "has_more": len(events) > limit,
+                                    "actor_display_name": display_name, "actor_person_id": actor_pid}
+                                   for e, display_name, actor_pid, visible_reason in events[:limit]], "has_more": len(events) > limit,
                         "next_cursor": {"before_at": json_value(last.created_at), "before_id": last.id} if last and ordered else None}
             # Probe the actor index once per identity instead of grouping years of event history.
-            actors = list(db.execute(select(m.Identity.id, m.Identity.display_name).where(
-                m.Identity.issuer != SWAP_AUTOMATION_ISSUER, select(m.AuditEvent.id).where(
-                    m.AuditEvent.department_id == actor.department_id,
-                    audit_log.system_role_grant_source(m.AuditEvent).is_(None),
-                    m.AuditEvent.actor_id == m.Identity.id, audit_log.authentication_read_scope(actor)).exists())
-                .order_by(m.Identity.display_name, m.Identity.id).limit(2001))) if people else []
+            from sqlalchemy.orm import aliased
+            actor_person = aliased(m.Person)
+            actor_name = func.coalesce(actor_person.display_name, m.Identity.display_name)
+            actors = list(db.execute(select(m.Identity.id, actor_name, actor_person.id)
+                .outerjoin(actor_person, and_(
+                    actor_person.id == m.Identity.person_id,
+                    department_person(actor.organisation_id, actor.department_id, person=actor_person)))
+                .where(
+                    m.Identity.issuer != SWAP_AUTOMATION_ISSUER, select(m.AuditEvent.id).where(
+                        m.AuditEvent.department_id == actor.department_id,
+                        audit_log.system_role_grant_source(m.AuditEvent).is_(None),
+                        m.AuditEvent.actor_id == m.Identity.id, audit_log.authentication_read_scope(actor)).exists())
+                .order_by(actor_name, m.Identity.id).limit(2001))) if people else []
             audit_log.mask_balance_details(db, actor, page['events'])
             return {**page, "events": audit_log.subjects(db, actor.department_id, page['events']),
                     "offset": offset, "limit": limit,
-                    "people": [{"id": i, "display_name": n} for i, n in actors[:2000]],
+                    "people": [{"id": i, "display_name": n, "person_id": pid} for i, n, pid in actors[:2000]],
                     "people_has_more": len(actors) > 2000, "person_id": f["person_id"], "target_id": f['target_id']}
 
     @app.get("/api/audit.csv")
     def audit_csv(request: Request, f: dict = Depends(audit_filters)):
         limit_exports(request)
-        import csv, io
         from .streaming import ClosingStreamingResponse as StreamingResponse
-        from packages.domain.reports import safe_cell
+        from packages.domain.reports import CsvWriter
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_permission(actor, "audit.read")
@@ -4602,13 +4710,10 @@ def create_app(settings: Settings | None = None, engine=None):
         filename = re.sub(r"[^A-Za-z0-9._-]+", "-", f"decision-history-{department}-{span}").strip("-") + ".csv"
 
         def rows():
-            out = io.StringIO(newline="")
-            writer = csv.writer(out, quoting=csv.QUOTE_ALL)
-            def flush():
-                chunk = out.getvalue(); out.seek(0); out.truncate(); return chunk
+            writer = CsvWriter()
             if total > cap:
-                writer.writerow([f"Note: only the newest {cap} matching changes are included. Narrow the dates or filters to export the rest."])
-            writer.writerow(["time", "person", "action", "what_changed", "reason", "self_approved", "reference"])
+                writer.row([f"Note: only the newest {cap} matching changes are included. Narrow the dates or filters to export the rest."])
+            writer.row(["time", "person", "action", "what_changed", "reason", "self_approved", "reference"])
             from .services.audit_log import subjects
             offset = 0
             while offset < cap:
@@ -4617,15 +4722,15 @@ def create_app(settings: Settings | None = None, engine=None):
                     query, zone, reason = audit_query(db, actor, f)
                     batch = list(db.execute(query.add_columns(reason).offset(offset).limit(min(1000, cap - offset))))
                     # what_changed is the on-screen sentence (packages/contracts/audit.py), subjects resolved per batch.
-                    for (e, name, visible_reason), event in zip(batch, subjects(db, actor.department_id, [
+                    for (e, name, _actor_pid, visible_reason), event in zip(batch, subjects(db, actor.department_id, [
                             {'id': e.id, 'actor_id': e.actor_id, 'kind': e.action.split('.', 1)[0],
                              'action': e.action, 'detail': e.detail, 'target_id': e.target_id}
-                            for e, _, _ in batch])):
-                        writer.writerow([safe_cell(v) for v in ((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), name or e.actor_id,
-                                         e.action, event['summary'], visible_reason, "yes" if (e.detail or {}).get("self_approved") else "no", e.correlation_id)])
+                            for e, _, _, _ in batch])):
+                        writer.row(((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), name or "Account not available",
+                                    e.action, event['summary'], visible_reason, "yes" if (e.detail or {}).get("self_approved") else "no", e.correlation_id))
                 # Release the snapshot before yielding so a slow client cannot
                 # leave an idle-in-transaction connection holding locks.
-                yield flush()
+                yield writer.take()
                 if len(batch) < min(1000, cap - offset):
                     break
                 offset += len(batch)

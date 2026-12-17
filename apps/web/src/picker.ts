@@ -55,6 +55,8 @@ export type PickerConfig = {
   onClear?: () => void;
   /** Said when there is nothing to list and nothing typed ("Type a value"). */
   emptyText?: string;
+  /** Shown instead of emptyText when there is nothing to list and nothing typed (e.g. a setup step link). */
+  emptyState?: () => Node | null;
 };
 
 /** Replacement host and callbacks when a redraw replaces an open picker's opener control (multiPick, toolbar pickers). */
@@ -383,7 +385,11 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     if (looked?.query === q && !cfg.lookupMore && rows[0]) rows[0].classList.add('best');
     // A lookup on its way or failed says so, never "Nothing matches" before the answer.
     const waiting = !!cfg.lookup && !!q && looked?.query !== q;
-    if (!shown.length && !typedText) list.append(el('p', {class: 'picker-empty'}, waiting && lookFailed === q ? 'Could not search. Type again to retry.' : waiting && (cfg.lookupOnly || cfg.lookupMore) ? 'Searching…' : q ? `Nothing matches “${q}”` : cfg.emptyText || 'Nothing to choose yet'));
+    if (!shown.length && !typedText) {
+      const customEmpty = !waiting && !q ? cfg.emptyState?.() : null;
+      if (customEmpty) list.append(customEmpty);
+      else list.append(el('p', {class: 'picker-empty'}, waiting && lookFailed === q ? 'Could not search. Type again to retry.' : waiting && (cfg.lookupOnly || cfg.lookupMore) ? 'Searching…' : q ? `Nothing matches “${q}”` : cfg.emptyText || 'Nothing to choose yet'));
+    }
     else if (waiting && lookFailed === q && cfg.lookupMore) list.append(el('p', {class: 'picker-more'}, 'Could not search other departments. Type again to retry.'));
     if (looked?.query === q && looked.more) list.append(el('p', {class: 'picker-more'}, 'More matches · type to narrow'));
     if (shown.length > LIMIT) list.append(el('p', {class: 'picker-more'}, `Showing ${LIMIT} of ${shown.length} · type to narrow`));
@@ -440,7 +446,12 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   // A tap on the sheet's dimmed backdrop reaches the panel itself, outside its box: that closes it too.
   const onBackdrop = (e: Event) => { const p = e as PointerEvent, r = panel.getBoundingClientRect();
     return e.target === panel && (p.clientY < r.top || p.clientY > r.bottom || p.clientX < r.left || p.clientX > r.right); };
-  const onDown = (e: Event) => { const t = e.target as Node; if (!panel.isConnected || (!panel.contains(t) && !anchor.contains(t)) || onBackdrop(e)) close(false); };
+  const inAnchorLabel = (t: Node) => {
+    if (!(anchor instanceof HTMLSelectElement)) return false;
+    const labels = anchor.labels ? [...anchor.labels] : anchor.id ? [...document.querySelectorAll(`label[for="${CSS.escape(anchor.id)}"]`)] : [];
+    return labels.some(l => l.contains(t));
+  };
+  const onDown = (e: Event) => { const t = e.target as Node; if (!panel.isConnected || (!panel.contains(t) && !anchor.contains(t) && !inAnchorLabel(t)) || onBackdrop(e)) close(false); };
   let dialog = host.closest('dialog');
   const keepDialog = (e: Event) => e.preventDefault();
   // The one placement engine (dom.ts placeNear): at least 300px or the field's width, 180–420px tall, below while 260px
@@ -589,18 +600,27 @@ const labelOf = (select: HTMLSelectElement) =>
   (select.id && document.querySelector(`label[for="${CSS.escape(select.id)}"]`)?.textContent?.trim()) || select.getAttribute('aria-label') || select.name || 'Choose';
 
 const selectLookups = new WeakMap<HTMLSelectElement, () => PickerConfig['lookup']>();
+const selectEmptyStates = new WeakMap<HTMLSelectElement, () => Node | null>();
 
 export function selectSearch(select: HTMLSelectElement, lookup: () => PickerConfig['lookup']) {
   selectLookups.set(select, lookup);
   return () => { if (current?.anchor === select) current.close(); };
 }
 
+/** Register the empty-list next step shown when a native <select> opens through the shared picker with no options. */
+export function selectEmptyState(select: HTMLSelectElement, emptyState: () => Node | null) {
+  selectEmptyStates.set(select, emptyState);
+}
+
+export const lookupFor = (select: HTMLSelectElement) => selectLookups.get(select)?.();
+
 function openFor(select: HTMLSelectElement, query = '') {
   if (select.disabled || select.multiple) return;
   const host = select.parentElement || document.body;
-  const choices = choicesOf(select), lookup = selectLookups.get(select)?.();
+  const choices = choicesOf(select), lookup = lookupFor(select), emptyState = selectEmptyStates.get(select);
   openPicker(select, host, {label: labelOf(select), choices, multiple: false, selected: new Set([select.value]), query,
     ...(select.dataset.pickerKey ? {key: select.dataset.pickerKey} : {}),
+    ...(emptyState ? {emptyState} : {}),
     lookup, lookupMore: Boolean(lookup), onPick: value => {
       if (select.value === value) return;
       if (selectLookups.has(select)) {
@@ -618,33 +638,44 @@ function openFor(select: HTMLSelectElement, query = '') {
     }});
 }
 
-// On a phone a short list is best in the system's own picker unless the field opts into the shared picker or searches
-// beyond its own options; everything else opens the searchable list.
-const nativeHere = (select: HTMLSelectElement) => select.dataset.native !== undefined
-  || (select.dataset.picker === undefined && !selectLookups.has(select) && matchMedia('(pointer: coarse)').matches && phoneQuery.matches && select.options.length <= LONG_LIST);
+// Every visible <select> opens the shared searchable picker (desktop and phone, short and long lists, signed-out pages
+// and dialogs alike); only hidden value holders (multiPick's data-native) stay out of it.
+const nativeHere = (select: HTMLSelectElement) => select.dataset.native !== undefined;
+
+function selectFor(target: EventTarget | null): HTMLSelectElement | null {
+  if (target instanceof HTMLSelectElement) return target;
+  const label = target instanceof Element ? target.closest('label') : null;
+  if (!label) return null;
+  const control = (label as HTMLLabelElement).control
+    || (label.getAttribute('for') ? document.getElementById(label.getAttribute('for')!) : label.querySelector('select'));
+  return control instanceof HTMLSelectElement ? control : null;
+}
 
 // A select too narrow for its choice ends in "…" (CSS); pointing at it or focusing it shows the whole choice as a
 // tooltip. The choice itself is already what a screen reader reads. Only a tooltip set here is ever removed.
 let ruler: CanvasRenderingContext2D | null = null;
 const NATIVE_ARROW = 24;
-function selectClipped(s: HTMLSelectElement): boolean {
-  const text = s.selectedOptions[0]?.textContent || '', cs = getComputedStyle(s);
-  ruler ??= document.createElement('canvas').getContext('2d');
-  if (!ruler || !text) return false;
+function selectClipped(s: HTMLSelectElement, text: string): boolean {
+  if (!text || typeof getComputedStyle !== 'function') return false;
+  ruler ??= document.createElement('canvas').getContext?.('2d') ?? null;
+  if (!ruler) return false;
+  const cs = getComputedStyle(s);
   ruler.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
   return ruler.measureText(text).width + parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + (cs.appearance === 'none' ? 0 : NATIVE_ARROW) > s.clientWidth;
 }
 function tipIfClipped(e: Event) {
   const s = e.target;
-  if (!(s instanceof HTMLSelectElement) || (s.title && s.dataset.autoTip === undefined)) return;
-  if (selectClipped(s)) { s.title = s.selectedOptions[0].textContent || ''; s.dataset.autoTip = ''; }
+  if (!(s instanceof HTMLSelectElement) || !s.dataset || (s.title && s.dataset.autoTip === undefined)) return;
+  const option = s.selectedOptions?.[0] ?? s.options?.[s.selectedIndex] ?? null;
+  const text = option?.textContent || '';
+  if (selectClipped(s, text)) { s.title = text; s.dataset.autoTip = ''; }
   else if (s.dataset.autoTip !== undefined) { s.removeAttribute('title'); delete s.dataset.autoTip; }
 }
 
 let installed = false;
 /** Route every <select> in the page (present and future) through the picker. Call once at start. */
 export function enhanceSelects() {
-  if (installed) return; installed = true;
+  if (installed || typeof document === 'undefined') return; installed = true;
   for (const type of ['pointerover', 'focusin', 'change']) document.addEventListener(type, tipIfClipped, true);
   // A select that opens the picker says so when it is reached, before it is used; one left to the system's list does not.
   document.addEventListener('focusin', e => {
@@ -654,6 +685,16 @@ export function enhanceSelects() {
     else if (s.getAttribute('aria-haspopup') === 'dialog') s.removeAttribute('aria-haspopup');
   }, true);
   let touchTap: {x: number; y: number; moved: boolean} | null = null;
+  let handledClick: HTMLSelectElement | null = null;
+  const releaseHandled = () => {
+    const s = handledClick;
+    if (s) setTimeout(() => { if (handledClick === s) handledClick = null; }, 0);
+  };
+  const toggleSelect = (s: HTMLSelectElement) => {
+    s.focus();
+    if (current?.anchor === s) { current.close(); return; }
+    openFor(s);
+  };
   document.addEventListener('touchstart', e => {
     const t = e.touches.length === 1 ? e.touches[0] : null;
     touchTap = t ? {x: t.clientX, y: t.clientY, moved: false} : null;
@@ -664,24 +705,35 @@ export function enhanceSelects() {
   }, {capture: true, passive: true});
   document.addEventListener('touchcancel', () => { touchTap = null; }, {capture: true, passive: true});
   document.addEventListener('mousedown', e => {
-    const s = e.target as HTMLElement;
-    if (!(s instanceof HTMLSelectElement) || s.disabled || e.button !== 0 || nativeHere(s)) return;
-    e.preventDefault(); s.focus();
-    if (current?.anchor === s) { current.close(); return; }
-    openFor(s);
+    const s = selectFor(e.target);
+    if (!s || s.disabled || s.multiple || e.button !== 0 || nativeHere(s)) return;
+    e.preventDefault();
+    handledClick = s;
+    toggleSelect(s);
   }, true);
+  document.addEventListener('mouseup', releaseHandled, true);
+  document.addEventListener('pointercancel', releaseHandled, true);
   // Touch: phones and tablets open their own list on tap, not on mousedown, so take the tap as well.
   document.addEventListener('touchend', e => {
     const tap = touchTap; touchTap = null;
-    const s = e.target as HTMLElement;
-    if (!(s instanceof HTMLSelectElement) || s.disabled || nativeHere(s) || tap?.moved || !e.cancelable) return;
-    e.preventDefault(); s.focus();
-    if (current?.anchor === s) { current.close(); return; }
-    openFor(s);
+    const s = selectFor(e.target);
+    if (!s || s.disabled || s.multiple || nativeHere(s) || tap?.moved || !e.cancelable) return;
+    e.preventDefault();
+    handledClick = s;
+    releaseHandled();
+    toggleSelect(s);
   }, {capture: true, passive: false});
+  // Synthetic or assistive-technology clicks without mousedown/touchend still open the shared picker.
+  document.addEventListener('click', e => {
+    const s = selectFor(e.target);
+    if (!s || s.disabled || s.multiple || nativeHere(s)) return;
+    if (handledClick === s) { e.preventDefault(); return; }
+    e.preventDefault();
+    toggleSelect(s);
+  }, true);
   document.addEventListener('keydown', e => {
     const s = e.target as HTMLElement;
-    if (!(s instanceof HTMLSelectElement) || s.disabled || nativeHere(s) || e.ctrlKey || e.metaKey) return;
+    if (!(s instanceof HTMLSelectElement) || s.disabled || s.multiple || nativeHere(s) || e.ctrlKey || e.metaKey) return;
     const printable = e.key.length === 1 && e.key !== ' ' && !e.altKey;
     if (['Enter', ' ', 'ArrowDown', 'ArrowUp', 'F4'].includes(e.key) || printable) { e.preventDefault(); openFor(s, printable ? e.key : ''); }
   }, true);

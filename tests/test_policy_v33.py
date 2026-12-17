@@ -125,8 +125,10 @@ class V33Tests(unittest.TestCase):
             ('ci.yml', 'checks', 'restore', 'public-ci-'), ('ci.yml', 'checks', 'save', 'public-ci-'),
             ('ci.yml', 'checks', 'restore', 'ci-core-bundle-v1-'), ('ci.yml', 'checks', 'save', 'ci-core-bundle-v1-'),
             ('ci-tests.yml', 'tests', 'restore', 'ci-core-bundle-v1-'),
-            ('ci.yml', 'static', 'restore', 'tsbuildinfo-v1-'), ('ci.yml', 'static', 'save', 'tsbuildinfo-v1-'),
+            *(('ci.yml', job, 'restore', 'ci-core-bundle-v1-') for job in ('fast-static', 'static')),
+            ('ci.yml', 'fast-static', 'restore', 'tsbuildinfo-v1-'), ('ci.yml', 'fast-static', 'save', 'tsbuildinfo-v1-'),
         })
+        self.assertFalse(any(family == 'ci-chromium-v1-' for _, _, _, family in caches))
         protected_save = ("(github.event_name == 'push' || github.event_name == 'schedule' "
                           "|| github.event_name == 'workflow_dispatch') && github.ref == "
                           "format('refs/heads/{0}', github.event.repository.default_branch)")
@@ -136,8 +138,13 @@ class V33Tests(unittest.TestCase):
                      "${{ hashFiles('candidate/requirements/*.lock', 'candidate/requirements/ci-runtimes.json', "
                      "'candidate/package-lock.json', '.trusted-controls/requirements/policy.lock') }}")
         self.assertEqual(wheel_restore['with']['key'], wheel_key)
+        self.assertEqual(wheel_restore['with']['path'].splitlines(), [
+            '${{ runner.temp }}/public-ci-wheels', '${{ runner.temp }}/public-ci-npm/_cacache',
+            '${{ runner.temp }}/runtime-archives',
+        ])
         self.assertEqual(wheel_save['with'], wheel_restore['with'])
         self.assertEqual(wheel_restore['if'], "steps.affected-scope.outputs.scope == ''"
+                         " && steps.release-reuse.outputs.run == ''"
                          " && !(github.event_name == 'pull_request'"
                          " && github.event.pull_request.base.ref == github.event.repository.default_branch"
                          " && steps.plan.outputs.browser_count == '0'"
@@ -147,6 +154,7 @@ class V33Tests(unittest.TestCase):
         core_restore = caches['ci.yml', 'checks', 'restore', 'ci-core-bundle-v1-']
         core_save = caches['ci.yml', 'checks', 'save', 'ci-core-bundle-v1-']
         shard_restore = caches['ci-tests.yml', 'tests', 'restore', 'ci-core-bundle-v1-']
+        self.assertEqual(shard_restore['if'], "inputs.suite == 'unit' && inputs.bootstrap != 'true'")
         lock_paths = ('requirements/build.lock', 'requirements/test.lock', 'requirements/postgres.lock',
                       'requirements/hosted-lint.lock', 'requirements/ci-runtimes.json', 'package-lock.json')
         for step, root in ((core_restore, '.trusted-controls'), (core_save, 'candidate'), (shard_restore, 'candidate')):
@@ -156,29 +164,40 @@ class V33Tests(unittest.TestCase):
                 'key': 'ci-core-bundle-v1-${{ runner.os }}-${{ runner.arch }}-' + lock_hash
                        + "-${{ hashFiles('.trusted-controls/requirements/policy.lock') }}",
             })
+        for job, root in (('fast-static', 'candidate'), ('static', '.trusted-controls')):
+            restore = caches['ci.yml', job, 'restore', 'ci-core-bundle-v1-']
+            self.assertEqual(restore['uses'], core_restore['uses'])
+            self.assertEqual(restore['with'], {k: v.replace('.trusted-controls', root)
+                                               for k, v in core_restore['with'].items()})
         self.assertEqual(core_save['if'], protected_save + " && steps.select.outputs.measurement != 'true'"
                          " && steps.core-bundle-cache.outputs.cache-hit != 'true'")
-        ts_restore = caches['ci.yml', 'static', 'restore', 'tsbuildinfo-v1-']
-        ts_save = caches['ci.yml', 'static', 'save', 'tsbuildinfo-v1-']
+        ts_restore = caches['ci.yml', 'fast-static', 'restore', 'tsbuildinfo-v1-']
+        ts_save = caches['ci.yml', 'fast-static', 'save', 'tsbuildinfo-v1-']
         ts_prefix = ("tsbuildinfo-v1-${{ runner.os }}-${{ runner.arch }}-"
                      "${{ hashFiles('candidate/package-lock.json', 'candidate/apps/web/tsconfig.json') }}-")
         self.assertEqual(ts_save['with'], {
             'path': '${{ runner.temp }}/tsbuildinfo/web.tsbuildinfo', 'key': ts_prefix + '${{ github.sha }}',
         })
         self.assertEqual(ts_restore['with'], {**ts_save['with'], 'restore-keys': ts_prefix})
-        self.assertEqual(ts_save['if'], protected_save + " && steps.select.outputs.measurement != 'true'"
-                         " && steps.tsbuildinfo-cache.outputs.cache-hit != 'true'")
+        self.assertEqual(ts_save['if'], protected_save + " && steps.tsbuildinfo-cache.outputs.cache-hit != 'true'")
         doc = yaml.load((workflows / 'ci.yml').read_text(), Loader=yaml.BaseLoader)
-        self.assertEqual(doc['on']['push']['branches'], ['release/*'])
-        ordinary = "always() && !cancelled() && needs.checks.result == 'success'"
+        self.assertNotIn('push', doc['on'])
+        caller = yaml.load((workflows / 'main-browser-sweep.yml').read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(caller['on']['push'], {'branches': ['release/*']})
+        self.assertNotIn('browser-bundle', doc['jobs'])
+        self.assertNotIn('needs', doc['jobs']['fast-static'])
+        self.assertEqual(doc['jobs']['fast-static']['if'], doc['jobs']['checks']['if'])
+        ordinary = "always() && !cancelled() && needs.checks.result == 'success' && needs.fast-static.result == 'success'"
         no_scope = " && needs.checks.outputs.quota_scope == ''"
+        no_reuse = " && needs.checks.outputs.release_reuse_run == ''"
         self.assertEqual(doc['jobs']['static']['if'], ordinary + no_scope)
-        shard_job = ordinary + no_scope
+        shard_job = ordinary + no_scope + no_reuse
         self.assertEqual(doc['jobs']['unit']['if'], shard_job
                          + " && (needs.checks.outputs.pr_unit_only != 'true' || needs.checks.outputs.unit_count != '1')"
                          + " && needs.checks.outputs.unit_count != '0'")
-        self.assertEqual(doc['jobs']['browser']['if'], shard_job
-                         + " && needs.checks.outputs.pr_unit_only != 'true' && needs.checks.outputs.browser_count != '0'")
+        self.assertEqual(doc['jobs']['browser']['if'], ordinary + no_scope + no_reuse
+                         + " && needs.checks.outputs.pr_unit_only != 'true' && needs.checks.outputs.browser_count != '0'"
+                         + " && (!inputs.browser_sweep || github.run_attempt == 1)")
         self.assertEqual(doc['jobs']['ci-gate']['if'], "always()")
 
     def test_duplicate_yaml_keys_refused(self):

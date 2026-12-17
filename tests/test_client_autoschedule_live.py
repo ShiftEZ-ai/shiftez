@@ -267,3 +267,112 @@ def test_done_leaves_the_footer_after_its_moment_or_at_the_first_panel_interacti
         "pressed,disposed,afterStop}));"))
     assert out == {'ms': 3000, 'before': 0, 'outside': 0, 'timed': 1, 'afterTime': 0, 'end': 1, 'atOnce': 1,
                    'afterPress': 0, 'pressed': 1, 'disposed': 0, 'afterStop': 0}
+
+
+def test_open_place_chip_has_adaptive_narrow_forms_and_updates_cleanly(client_modules):
+    """Open-place chips render full text plus container-selected short ('+N open') and count ('+N') forms via
+    data-label so narrow cells at 1440 with a side panel open never clip '+1 op…', while textContent stays the full
+    label and count-only mode renders strictly '+N'."""
+    options = json.dumps((client_modules/'generation_options.js').as_uri())
+    week = json.dumps((client_modules/'planner_week.js').as_uri())
+    out = node(client_modules, 'autoschedule_live.js', FAKE_DOM + (
+        f"const pw=await import({week});"
+        "const btn=document.createElement('button');btn.className='pchip gap';btn.dataset.open='fill';"
+        "pw.paintOpenGap(btn,1,false);"
+        "const fullSnap={text:btn.textContent,open:btn.dataset.open,count:btn.dataset.openCount,tip:btn.dataset.tip,"
+        "short:btn.querySelector('.gap-short')?.dataset.label,compact:btn.querySelector('.gap-count')?.dataset.label,"
+        "shortHidden:btn.querySelector('.gap-short')?.getAttribute('aria-hidden')};"
+        "const countBtn=document.createElement('button');countBtn.className='pchip gap';"
+        "pw.paintOpenGap(countBtn,1,true);"
+        "const countSnap={text:countBtn.textContent,form:countBtn.dataset.openForm,alts:countBtn.querySelectorAll('.pchip-alt').length};"
+        # Live weekView updates an existing adaptive open-place chip cleanly across leave/fill transitions.
+        "const ctx={shift:()=>undefined,day:()=>'1',duty:()=>({code:'C',hue:'teal',name:'Clinic',time:''}),name:p=>p,label:p=>p};"
+        f"const settings=(await import({options})).animationSettings(undefined),f={{add(o){{o.first?.();o.write();o.last?.();o.play?.();}}}};"
+        "const grid=document.createElement('div'),cell=document.createElement('div');cell.className='wk-cell';grid.append(cell);"
+        "const p1=document.createElement('span');p1.className='pchip duty-teal';p1.dataset.shift='s1';p1.dataset.person='a';p1.dataset.livePreview='';"
+        "btn.dataset.shift='s1';cell.append(p1,btn);"
+        "const view=m.weekView(grid,ctx);"
+        "m.play(view,[{t:'leave',s:'s1',p:'a'}],settings,f,true);"
+        "const afterLeave={text:btn.textContent,open:btn.dataset.open,count:btn.dataset.openCount,tip:btn.dataset.tip,"
+        "short:btn.querySelector('.gap-short')?.dataset.label,compact:btn.querySelector('.gap-count')?.dataset.label};"
+        "m.play(view,[{t:'fill',s:'s1',p:'b'}],settings,f,true);"
+        "const afterFill={text:btn.textContent,open:btn.dataset.open,count:btn.dataset.openCount,tip:btn.dataset.tip,"
+        "short:btn.querySelector('.gap-short')?.dataset.label,compact:btn.querySelector('.gap-count')?.dataset.label};"
+        "console.log(JSON.stringify({fullSnap,countSnap,afterLeave,afterFill}));"))
+    assert out == {
+        'fullSnap': {'text': '+ 1 open place', 'open': 'fill', 'count': '1', 'tip': '+ 1 open place',
+                     'short': '+1 open', 'compact': '+1', 'shortHidden': 'true'},
+        'countSnap': {'text': '+1', 'form': 'count', 'alts': 0},
+        'afterLeave': {'text': '+ 2 open places', 'open': 'fill', 'count': '2', 'tip': '+ 2 open places',
+                       'short': '+2 open', 'compact': '+2'},
+        'afterFill': {'text': '+ 1 open place', 'open': 'fill', 'count': '1', 'tip': '+ 1 open place',
+                      'short': '+1 open', 'compact': '+1'},
+    }
+    from pathlib import Path
+    css = (Path(__file__).resolve().parents[1] / 'apps/web/public/assets/app.css').read_text(encoding='utf-8')
+    assert '.wk-cell .pchip.gap{container:gap/inline-size}' in css
+    assert '.export-body .wk-cell .pchip.gap{container-type:normal}' in css
+    assert '@container gap (width < 112px){.pchip.gap>.gap-full{display:none}.pchip.gap>.gap-short{display:block}}' in css
+    assert '@container gap (width < 60px){.pchip.gap>.gap-full,.pchip.gap>.gap-short{display:none}.pchip.gap>.gap-count{display:block;text-align:center}}' in css
+
+
+# What peopleView's Hours cells need beyond FAKE_DOM: toggle, prepend, a bar's style, SVG icons, removing data-*
+# attributes, and selectors that name a tag or an attribute's presence.
+TOTALS_DOM = (
+    r"const cl=Object.getOwnPropertyDescriptor(N.prototype,'classList').get;"
+    r"Object.defineProperty(N.prototype,'classList',{get(){const o=cl.call(this);o.toggle=(c,on)=>on?o.add(c):o.remove(c);return o;}});"
+    r"Object.defineProperty(N.prototype,'style',{get(){return this._style??={setProperty:(k,v)=>{this.fill=v;}};}});"
+    r"N.prototype.prepend=function(n){if(this.kids.length)this.kids[0].before(n);else this.append(n);};"
+    r"N.prototype.hasAttribute=function(k){return this.getAttribute(k)!==null;};"
+    r"const rm=N.prototype.removeAttribute;N.prototype.removeAttribute=function(k){if(k.startsWith('data-'))delete this.dataset[k.slice(5)];else rm.call(this,k);};"
+    r"const mt=N.prototype.matches;N.prototype.matches=function(s){"
+    r"const tags=[...s.replace(/:not\([^)]*\)|\[[^\]]*\]|:scope/g,'').matchAll(/(?:^|[\s>])([a-z]+)/g)].map(x=>x[1]);"
+    r"const has=[...s.matchAll(/\[data-([\w-]+)\]/g)].map(x=>x[1].replace(/-(.)/g,(_,c)=>c.toUpperCase()));"
+    r"return mt.call(this,s)&&tags.every(t=>this.tag===t)&&has.every(k=>this.dataset[k]!==undefined);};"
+    r"document.createElementNS=(ns,t)=>new N(t);"
+)
+
+
+def test_live_hours_move_the_over_target_mark_icon_and_name_with_the_number(client_modules):
+    """Issue 2071: during a run the Hours number moved but its over-target mark, alert and accessible name waited for the
+    redraw. Now each change judges the hours against the quota the cell was drawn with (planner_totals quotaOver):
+    crossing a maximum up and down, a target down to equal, equal from below, and no target at all."""
+    options = json.dumps((client_modules/'generation_options.js').as_uri())
+    days = [f'2026-10-0{d}' for d in range(1, 8)]
+    quota = {'metric': 'scheduled_hours', 'starts_on': '2026-10-01', 'ends_on': '2026-10-08'}
+    rows = [{**quota, 'person_id': 'a', 'comparison': 'maximum', 'amount': 40, 'actual': 38, 'status': 'met'},
+            {**quota, 'person_id': 'b', 'comparison': 'target', 'amount': 10, 'actual': 12, 'status': 'above_target'}]
+    out = node(client_modules, 'autoschedule_live.js', FAKE_DOM + TOTALS_DOM + (
+        f"const days={json.dumps(days)},rows={json.dumps(rows)};"
+        "const S={s4:{start:'2026-10-01T08:00:00Z',end:'2026-10-01T12:00:00Z'},s2:{start:'2026-10-01T13:00:00Z',end:'2026-10-01T15:00:00Z'}};"
+        "const ctx={shift:s=>S[s],day:()=>days[0],duty:()=>({code:'C',hue:'teal',name:'Clinic',time:''}),name:p=>p,label:p=>p,quotas:()=>rows};"
+        f"const settings=(await import({options})).animationSettings(undefined),f={{add(o){{o.first?.();o.write();o.last?.();o.play?.();}}}};"
+        "const mk=(tag,cls,data={})=>{const n=document.createElement(tag);n.className=cls;Object.assign(n.dataset,data);return n;};"
+        "const grid=mk('div','people-grid'),hours={};"
+        # As planner_people draws them: b over its target at draw (alert, warning bar, the key's Over target entry).
+        "for(const [p,n,target,over] of [['a',38,40,false],['b',12,10,true],['c',0,'',false]]){"
+        "const r=mk('div','pg-row person-group',{rowPerson:p});for(const d of days)r.append(mk('div','pg-cell',{day:d}));"
+        "const h=hours[p]=mk('div','pg-hours'+(over?' over':''),{total:'hours',hours:String(n),of:String(target),target:String(target)});"
+        "if(over){h.dataset.lg='k1:over';h.append(mk('svg','icon'));}"
+        "const text=mk('span','');text.textContent=target?`${n} / ${target} h`:'—';h.append(text);if(target){const bar=mk('span','pg-bar'+(over?' over':''));bar.append(mk('span',''));h.append(bar);}"
+        "r.append(h);grid.append(r);}"
+        "const view=m.peopleView(grid,ctx),seen=p=>{const h=hours[p],bar=h.kids.find(k=>k.className.startsWith('pg-bar'));"
+        "return {over:h.className.includes('over'),bar:bar?bar.className.includes('over'):null,alert:h.kids.filter(k=>k.tag==='svg').length,"
+        "text:h.kids.find(k=>k.tag==='span'&&!k.className).textContent,label:h.getAttribute('aria-label'),key:h.dataset.lg??null};};"
+        "const step=ops=>{m.play(view,ops,settings,f,true);return {a:seen('a'),b:seen('b'),c:seen('c')};};"
+        "console.log(JSON.stringify([step([{t:'fill',s:'s4',p:'a'}]),step([{t:'leave',s:'s4',p:'a'}]),"
+        "step([{t:'leave',s:'s2',p:'b'}]),step([{t:'fill',s:'s4',p:'a'},{t:'fill',s:'s2',p:'c'}]),"
+        "step([{t:'leave',s:'s4',p:'a'},{t:'fill',s:'s2',p:'a'}])]));"))
+    a_over = {'over': True, 'bar': True, 'alert': 1, 'text': '42 / 40 h', 'label': 'Hours: 42 h of 40 · over target', 'key': 'k1:over'}
+    a_under = {'over': False, 'bar': False, 'alert': 0, 'text': '38 / 40 h', 'label': 'Hours: 38 h of 40', 'key': None}
+    b_over = {'over': True, 'bar': True, 'alert': 1, 'text': '12 / 10 h', 'label': None, 'key': 'k1:over'}  # untouched yet
+    b_met = {'over': False, 'bar': False, 'alert': 0, 'text': '10 / 10 h', 'label': 'Hours: 10 h of 10', 'key': None}
+    c_none = {'over': False, 'bar': None, 'alert': 0, 'text': '—', 'label': None, 'key': None}
+    c_two = {'over': False, 'bar': None, 'alert': 0, 'text': '2 h', 'label': 'Hours: 2 h', 'key': None}
+    assert out == [
+        {'a': a_over, 'b': b_over, 'c': c_none},  # a crosses its maximum: mark, alert, name and the key's entry
+        {'a': a_under, 'b': b_over, 'c': c_none},  # and back under it: all cleared
+        {'a': a_under, 'b': b_met, 'c': c_none},  # b falls to its target exactly: equal is not over
+        {'a': a_over, 'b': b_met, 'c': c_two},  # a over again keeps the key's entry though no cell had it; c has no target
+        {'a': {**a_under, 'text': '40 / 40 h', 'label': 'Hours: 40 h of 40'}, 'b': b_met, 'c': c_two},  # up to equal
+    ]

@@ -3,14 +3,16 @@ from uuid import NAMESPACE_URL, uuid5
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, delete, exists, func, insert, or_, select, tuple_, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 from packages.contracts import schemas as s
-from packages.domain.recurrence import expand, inactive, series_state, stored_series_definition, with_series_state
+from packages.domain.recurrence import expand_dated, inactive, series_state, stored_series_definition, with_series_state
 from packages.domain.generation import MANIFEST as GENERATION_LIMITS, assignment_fixed
-from packages.domain.time import aware, local_midnight, local_stamp, configured_duration_matches, overlaps
+from packages.domain.time import aware, local_midnight, local_stamp, configured_duration_matches, LocalTimeChoiceMismatch, overlaps
 from packages.domain.participation import shifted_segments
 from packages.domain.validation import (INTERNAL_CHECK_KEYS, evaluate, ancestor_ids, attached_to, qualified_supervisor, trainee_intervals,
-                                        rule_coverage_people, supervision_commitments, policy_applies)
+                                        rule_coverage_people, supervision_commitments, policy_applies,
+                                        maximum_duration_minutes)
 from packages.domain.resources import date_set_closes, resource_intervals
 from packages.domain.date_sets import DateSetRangeError, prepare_date_sets
 from packages.domain.rule_map import NUMBERS, adjustable, rule_number, weakens_safety
@@ -20,7 +22,7 @@ from packages.domain.assignment_override import assignment_reason_allowed, ZERO_
 
 from apps.api import models as m, snapshots
 from apps.api.auth import department_person, require_role, person_access, current_roles, require_catalogue_read
-from apps.api.errors import Problem, require
+from apps.api.errors import Problem, require, unique_violation
 from apps.api.serialization import record, job_progress_record
 from apps.api.serialization import job_reconciliation_columns, job_result_with_reconciliation, retain_job_reconciliation
 from apps.api.snapshots import (domain_snapshot, fingerprint, publication_snapshot,
@@ -34,6 +36,27 @@ from .wishes import SETTLED, require_no_override_overlap
 
 MANUAL_PLACEMENT_BLOCKERS = frozenset({'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RESTRICTION'})
 MAX_SHIFTS = GENERATION_LIMITS['max_sessions']
+ROTA_EDIT_VALIDATION_CONFLICT_MESSAGE = 'The rota changed while saving this edit; try the edit again'
+_VALIDATION_CONFLICT_MESSAGES = {
+    'workspace.create': 'The rota changed while creating this draft; try creating it again',
+    'workspace.undo': 'The rota changed while undoing this edit; try undoing again',
+    'workspace.redo': 'The rota changed while redoing this edit; try redoing again',
+}
+
+
+def _queue_edit_validation(db, actor, workspace, data=None, *, action=None):
+    """Queue a deferred check for a rota edit, mapping a bounded double race to the edit's own refusal."""
+    from .jobs import queue_validation, queue_current_validation
+    try:
+        if data is None:
+            return queue_current_validation(db, actor, workspace)
+        return queue_validation(db, actor, workspace, data)
+    except IntegrityError as error:
+        if unique_violation(error) == 'uq_jobs_live_validation':
+            message = _VALIDATION_CONFLICT_MESSAGES.get(
+                action or db.info.get('_draft_edit_action'), ROTA_EDIT_VALIDATION_CONFLICT_MESSAGE)
+            raise Problem(409, 'STALE_INPUTS', message) from None
+        raise
 
 
 def draft(db, actor, workspace_id, revision):
@@ -70,21 +93,45 @@ def _running_workspace_job(db, workspace_id):
         m.Job.status.in_({'queued', 'running'})).limit(1))
 
 
-def _context_dependents(workspace_id):
+def _context_dependents(workspace_id, department_id=None):
     # Dependents can include private targets. Return only whether deletion is possible.
     dependent = m.Workspace.__table__.alias()
-    return exists(select(1).where(dependent.c.context_draft_id == workspace_id))
+    clauses = [dependent.c.context_draft_id == workspace_id]
+    if department_id is not None:
+        clauses.append(dependent.c.department_id == department_id)
+    return exists(select(1).where(*clauses))
 
 
-def delete_draft_refused_clause(workspace_id):
-    return and_(
-        ~exists(select(1).where(m.WorkspaceBaseline.workspace_id == workspace_id)),
-        or_(exists(select(1).where(m.PublicationChangeList.workspace_id == workspace_id)),
-            _context_dependents(workspace_id)))
+def has_baseline_clause(workspace_id, department_id=None):
+    clauses = [m.WorkspaceBaseline.workspace_id == workspace_id]
+    if department_id is not None:
+        clauses.append(m.WorkspaceBaseline.department_id == department_id)
+    return exists(select(1).where(*clauses))
+
+
+def _has_baseline(db, workspace):
+    return bool(db.scalar(select(has_baseline_clause(workspace.id, workspace.department_id))))
+
+
+def delete_draft_refused_clause(workspace_id, *, archived, department_id=None):
+    change_list_clauses = [m.PublicationChangeList.workspace_id == workspace_id]
+    if department_id is not None:
+        change_list_clauses.append(m.PublicationChangeList.department_id == department_id)
+    return case(
+        (has_baseline_clause(workspace_id, department_id), archived),
+        else_=or_(
+            exists(select(1).where(*change_list_clauses)),
+            _context_dependents(workspace_id, department_id),
+        ),
+    )
 
 
 def _delete_draft_refused(db, workspace):
-    return bool(db.scalar(select(delete_draft_refused_clause(workspace.id))))
+    return bool(db.scalar(select(delete_draft_refused_clause(
+        workspace.id,
+        archived=workspace.archived_at is not None,
+        department_id=workspace.department_id,
+    ))))
 
 
 def allowed_actions(db, actor, workspace, *, historical=False, published=False, delete_refused=None):
@@ -190,18 +237,18 @@ def archive(db, actor, command):
                 'DRAFT_DELETE_FORBIDDEN', 'This rota was submitted or published before; archive it instead', 409)
         # Draft baselines are immutable evidence. Keep a baseline-backed draft recoverable
         # instead of attempting the destructive path, which the baseline FK/guard rejects.
-        has_baseline = db.scalar(select(m.WorkspaceBaseline.id).where(
-            m.WorkspaceBaseline.workspace_id == workspace.id).limit(1)) is not None
-        if has_baseline:
+        if _has_baseline(db, workspace):
             require(workspace.archived_at is None, 'WORKFLOW_STATE',
                     'This draft is already archived; restore it before editing', 409)
             command = command.model_copy(update={'kind': 'workspace.archive'})
         else:
-            require(not db.scalar(select(_context_dependents(workspace.id))), 'WORKSPACE_REFERENCED',
+            require(not db.scalar(select(_context_dependents(workspace.id, workspace.department_id))),
+                    'WORKSPACE_REFERENCED',
                     'Another draft uses this rota for checks; archive it instead', 409)
             require(not _delete_draft_refused(db, workspace), 'DRAFT_DELETE_FORBIDDEN',
                     'This draft holds published changes; archive it instead.', 409)
             referenced = db.scalar(select(m.WorkspaceForkBase.id).where(
+                m.WorkspaceForkBase.department_id == workspace.department_id,
                 m.WorkspaceForkBase.source_workspace_id == workspace.id,
                 m.WorkspaceForkBase.workspace_id != workspace.id).limit(1))
             require(referenced is None, 'WORKSPACE_REFERENCED',
@@ -238,10 +285,12 @@ def archive(db, actor, command):
                 capture_draft_baseline(db, workspace, actor.identity_id,
                                        reason="Captured draft baseline when restoring draft")
         return {'workspace': {**record(workspace, exclude=('validation',)),
+                              'has_baseline': _has_baseline(db, workspace),
                               'allowed_actions': allowed_actions(db, actor, workspace)}}
 
     archive_workspace(db, actor, workspace, access, command.payload['reason'])
     return {'workspace': {**record(workspace, exclude=('validation',)),
+                          'has_baseline': _has_baseline(db, workspace),
                           'allowed_actions': allowed_actions(db, actor, workspace)}}
 
 
@@ -266,6 +315,17 @@ def archive_workspace(db, actor, workspace, access, reason):
 
 def _check_manifest(manifest):
     return {key: manifest[key] for key in ('format', 'token', 'components', 'dirty_hint', 'review_token') if key in manifest}
+
+
+def _fix_list_context_stamp(data):
+    org = data['organisation']
+    departments = data.get('departments') or {}
+    dept = data.get('department') or {}
+    return (
+        org.get('revision'), org.get('input_revision'), org.get('availability_revision'),
+        tuple(sorted((ident, row.get('revision'), row.get('catalogue_revision')) for ident, row in departments.items()))
+        if departments else (dept.get('revision'), dept.get('catalogue_revision')),
+    )
 
 
 def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None, shared_inputs=None, store=True, include_internal=False,
@@ -337,6 +397,7 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
                 result.update(diagnostic_version=DIAGNOSTIC_VERSION, score_dependencies=score_dependencies(defaults),
                     input_manifest=_check_manifest(data['input_manifest']),
                     evaluated_at=evaluated_at, fix_list_context=fix_context)
+                preparation['inputs']['fix_list_context_stamp'] = _fix_list_context_stamp(data)
                 remember_fix_list(previous_check, result, accepted_issues=accepted_issues,
                                   summary_cache=preparation['summary_cache'])
         if _overlap_before is None:
@@ -393,7 +454,12 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
     result['input_manifest'] = _check_manifest(data['input_manifest'])
     result["evaluated_at"] = m.now().isoformat()
     from packages.domain.rota_summary import fix_list_context, remember_fix_list
-    if amendment_scope or not preparation or preparation.get('kind') != 'shift.update':
+    reuse_fix_context = (not amendment_scope and preparation is not None and preparation['replay']
+                         and 'fix_list_context' in result
+                         and (preparation.get('kind') == 'shift.update'
+                              or (preparation.get('kind') == 'workspace.create'
+                                  and preparation['inputs'].get('fix_list_context_stamp') == _fix_list_context_stamp(data))))
+    if not reuse_fix_context:
         result['fix_list_context'] = fix_context or fix_list_context(full_data if amendment_scope else data)
     remember_fix_list(workspace.validation, result, accepted_issues=workspace.accepted_issues or [],
                       summary_cache=(db.info.get('_planning_preparation') or db.info.get('_generation_plan') or {}).get('summary_cache'))
@@ -550,7 +616,6 @@ def assignment_check(db, workspace, before, *, shared_inputs=None):
 
 def defer_complete_check(db, actor, workspace, previous, result, data, change):
     """Keep historical whole-rota evidence visibly stale until the ordinary worker replaces it."""
-    from .jobs import queue_validation, queue_current_validation
     from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE
     from packages.domain.rota_summary import fix_list_context, remember_fix_list
     scope = result.pop('_command_scope')
@@ -559,9 +624,10 @@ def defer_complete_check(db, actor, workspace, previous, result, data, change):
     preparation = db.info.get('_planning_preparation')
     if preparation is None or preparation['replay']:
         if db.info.get('_assignment_reply'):
-            queue_current_validation(db, actor, workspace)
+            _queue_edit_validation(db, actor, workspace)
         else:
-            queue_validation(db, actor, workspace, {k: v for k, v in data.items() if k != '_command_overlap_flags'})
+            _queue_edit_validation(db, actor, workspace,
+                                   {k: v for k, v in data.items() if k != '_command_overlap_flags'})
     from .issues import issue_key
     fresh_keys = {issue_key(f) for f in result['findings']}
     findings = [f for f in previous.get('findings', []) if not checked_scope or (
@@ -866,14 +932,15 @@ def rota_fix_list(workspace, *, validation=None, summary=None):
     return projection(workspace, validation, summary=summary)
 
 
-def health(workspace, *, validation=None, summary=None):
+def health(workspace, *, validation=None, summary=None, summary_cache=None):
     """A short summary of the stored rota check, so lists can say what needs doing without loading the rota."""
     v = (workspace.validation if validation is None else validation) or None
     if not v:
         return {"checked": False}
     from packages.domain.rota_summary import rota_summary
     if summary is None:
-        summary = rota_summary(v, accepted_issues=getattr(workspace, 'accepted_issues', None) or [], compact=True)
+        summary = rota_summary(v, accepted_issues=getattr(workspace, 'accepted_issues', None) or [], compact=True,
+                               cache=summary_cache)
     return {"checked": True, "valid": summary['valid'], "errors": summary['issues']['blocking'],
             "warnings": summary['issues']['advisory'], "open_places": summary['places_open'],
             "staffed": len({r['shift_id'] for r in v.get('coverage', []) if r['status'] in ('covered', 'gap')}),
@@ -1099,6 +1166,10 @@ def zero_limit_trial_results(db, trials):
                            options=[[trial['focus_ids'][0], sorted(trial['quota_subjects'])] for trial in trials])
 
 
+def _within_duty_duration_limit(start, end, maximum_minutes):
+    return (aware(end) - aware(start)) <= timedelta(minutes=maximum_minutes)
+
+
 def write_shift(db, actor, workspace, value, existing=None, series_id=None, batch=None, *,
                 source: s.AssignmentSourceKind = 'manual', preserve_source=False, inputs=None, override_refusal=None,
                 source_people=()):
@@ -1155,7 +1226,7 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
     require(definition.session_unit_basis == 'fixed', 'FIXED_SESSION_UNITS_REQUIRED',
             'Update this duty type to count session units per complete assignment')
     s.validate_attributes(definition, value.attributes)
-    require((value.end - value.start).total_seconds() / 60 <= definition.maximum_duration_minutes,
+    require(_within_duty_duration_limit(value.start, value.end, definition.maximum_duration_minutes),
             "DURATION_LIMIT", "Duration exceeds the assignment type's maximum")
     require(len(value.service_ids) <= 1 or definition.allow_shared_services, "UNSUPPORTED_SHARED_DUTY", "Type does not support a reviewed common duty")
     require(definition.purpose != "staffed" or bool(value.service_ids), "SERVICE_REQUIRED", "A staffed duty needs at least one service")
@@ -1510,7 +1581,8 @@ def create_workspace(db, actor, command, settings):
     if value.series_ids:
         own_shifts = [] if not (base or value.source_workspace_id) else None
         template_data = domain_snapshot(db, workspace, edit_sources=edit_sources, own_shifts=own_shifts,
-                                        complete_own_shifts=own_shifts is not None)
+                                        complete_own_shifts=own_shifts is not None,
+                                        include_fairness=False, include_objectives=False, include_manifest=False)
     skipped_people = []
     series_rows = selected_series(db, actor, value.series_ids)
     prime_series_batch(db, actor, batch, series_rows)
@@ -1521,7 +1593,7 @@ def create_workspace(db, actor, command, settings):
         for occurrence in series_occurrences(template_data, series, definition, start, end):
             row = materialise_occurrence(db, actor, workspace, series, definition, occurrence, template_data, batch=batch)
             row.series_revision = series.revision
-            row.occurrence_on = occurrence['start'].astimezone(ZoneInfo(definition.timezone)).date()
+            row.occurrence_on = occurrence['occurrence_on']
             skipped_people.extend({'shift_id': row.id, **r} for r in row.template_skipped)
             setup['created'] += 1
     flush_shift_batch(db, batch)
@@ -1530,14 +1602,13 @@ def create_workspace(db, actor, command, settings):
         reviews.resolve_route(db, workspace)
     # Only this draft's sessions changed; catalogues and external context remain under the same write lock.
     if value.visibility == 'private' and fork_base_content is not None:
-        from .jobs import queue_validation
         data = domain_snapshot(db, workspace, shared_inputs=shared_inputs)
         preparation = db.info.get('_planning_preparation')
         if preparation is None or preparation['replay']:
-            queue_validation(db, actor, workspace, data)
+            _queue_edit_validation(db, actor, workspace, data, action='workspace.create')
         result = None
     else:
-        result = revalidate(db, workspace, external_snapshot=template_data, edit_sources=edit_sources,
+        result = revalidate(db, workspace, edit_sources=edit_sources,
                             final_compute=not value.generate_assignments)
     if value.generate_assignments:
         from .jobs import create_job
@@ -1577,6 +1648,7 @@ def set_context_draft(db, actor, command):
         workspace.revision += 1
         db.flush()
         return {'workspace': {**record(workspace, exclude=('validation',)),
+                              'has_baseline': _has_baseline(db, workspace),
                               'allowed_actions': allowed_actions(db, actor, workspace)}}
     require_open_draft(workspace)
     if value.context_draft_id:
@@ -1730,6 +1802,32 @@ def adjusted_rules(policy, entries):
 def rule_adjustment_rows(workspace, policy, value, identity_id, *, db=None):
     """One admission and scope replacement for the command and read-only candidate previews."""
     require(policy['status'] == "active", "RULE_NOT_ACTIVE", "Only active department rules can be adjusted for a rota", 409)
+    if value.expected_policy_revision is not None:
+        require(policy['revision'] == value.expected_policy_revision, 'STALE_FINDING',
+                'The department rule changed since this finding was checked; refresh the rota before allowing it.', 409)
+    if (value.finding_key or value.evidence_hash) and db is not None:
+        from packages.domain.rota_summary import issue_key, rota_summary, with_fix_list_context
+        snap = domain_snapshot(db, workspace)
+        current_check = evaluate(snap)
+        if value.finding_key:
+            active_keys = {issue_key(f) for f in current_check.get('findings', [])}
+            require(value.finding_key in active_keys, 'STALE_FINDING',
+                    'This violation is no longer active on the current draft; refresh the rota before allowing it.', 409)
+        if value.evidence_hash:
+            focus = set(snap.get('focus_ids') or ())
+            summary = rota_summary(with_fix_list_context(current_check, snap),
+                                   [row for row in snap['shifts'] if row['id'] in focus],
+                                   workspace.accepted_issues or [])
+            active_hashes = {cause.get('evidence_hash') for cause in summary['fix_list'].get('causes', [])}
+            require(value.evidence_hash in active_hashes, 'STALE_FINDING',
+                    'This violation changed or cleared on the current draft; refresh the rota before allowing it.', 409)
+    rule_def = policy['definition']
+    if (rule_def['rule']['kind'] != 'catalogue' and value.mode == 'set'
+            and (rule_def.get('listed_only')
+                 or (rule_def.get('per_person')
+                     and (rule_def['rule']['kind'] == 'block_quota' or value.person_id is not None)))):
+        require(False, 'RULE_NOT_ADJUSTABLE',
+                'Combined rules with per-person lines cannot be adjusted as a whole; propose a versioned rule change instead.', 409)
     scope = value.model_dump(mode='json', include={'line_id', 'number', 'person_id', 'starts_on', 'ends_on'})
     if value.line_id:
         rule = policy['definition']['rule']
@@ -1783,7 +1881,15 @@ def rule_adjust(db, actor, command):
     from .policies import effective_source
     value = s.RuleAdjustmentInput.model_validate(command.payload)
     workspace = draft(db, actor, command.target_id, command.expected_revision)
-    policy = effective_source(db, actor, scoped(db, m.Policy, value.policy_id, actor))
+    row = db.scalar(select(m.Policy).where(m.Policy.id == value.policy_id, m.Policy.department_id == actor.department_id))
+    if row is None:
+        from . import scheduling_facts
+        fact = db.scalar(scheduling_facts.scoped_query(db, actor).where(m.SchedulingFact.id == value.policy_id))
+        if fact is not None:
+            require(False, 'RULE_NOT_ADJUSTABLE',
+                    "Personal scheduling facts cannot be adjusted per rota; propose a versioned change on the person's record instead.", 409)
+        row = scoped(db, m.Policy, value.policy_id, actor)
+    policy = effective_source(db, actor, row)
     if value.person_id:
         person_access(db, actor, value.person_id)
     rows = rule_adjustment_rows(workspace, policy, value, actor.identity_id, db=db)
@@ -2636,8 +2742,9 @@ def fixed_series_participants(definition, occurrence, snapshot, existing_person_
     return participants, skipped
 
 
-def series_occurrences(snapshot, series, definition, start, end):
+def series_occurrences(snapshot, series, definition, start, end, *, time_issues=None, invalid_choice_dates=None):
     """Date-set openings filter templates through the same calendar evaluator as validation."""
+    from .time_resolution import require_series_times
     if start >= end:
         return []
     owners = [snapshot['services'][sid] for sid in definition.service_ids]
@@ -2660,11 +2767,44 @@ def series_occurrences(snapshot, series, definition, start, end):
         return any(date_set_closes(calendar, a, b, snapshot.get('date_sets'), data=snapshot)
                    for calendar, a, b in intervals)
 
+    timing = {'unresolved_times': [], 'invalid_duration_dates': []} if time_issues is None else time_issues
+    issues = timing['unresolved_times']
+    invalid_dates = timing['invalid_duration_dates']
     try:
+        occurrences = expand_dated(definition, start, end, issues, invalid_choice_dates=invalid_choice_dates)
+        zone = snapshot['organisation']['timezone'] if type_definition.get('default_timing') else definition.timezone
+        maximum = maximum_duration_minutes(type_definition)
+        series_zone = ZoneInfo(definition.timezone)
         snapshot = {**snapshot, '_date_set_cache': prepare_date_sets(snapshot)}
-        return [occurrence for occurrence in expand(definition, start, end) if not closed(occurrence)]
+        usable = []
+        for occurrence in occurrences:
+            if closed(occurrence):
+                continue
+            a, b = occurrence['start'], occurrence['end']
+            day = occurrence['occurrence_on']
+            corrected = isinstance(definition, s.DutySeriesDefinition) and day.isoformat() in definition.time_overrides
+            clock_change = a.astimezone(series_zone).utcoffset() != b.astimezone(series_zone).utcoffset()
+            fits = configured_duration_matches(type_definition, a, b, zone) and _within_duty_duration_limit(a, b, maximum)
+            # Only a clock change or a dated correction makes a date invalid here. An ordinary occurrence keeps
+            # the duty-type checks it always had when the duty is written (DURATION_LIMIT and validation findings).
+            if fits or not (corrected or clock_change):
+                usable.append(occurrence)
+                continue
+            prior_issues = len(issues)
+            if corrected:
+                # Keep endpoint choices available when a correction does not fit the duty.
+                original = definition.model_copy(update={'time_overrides': {}})
+                expand_dated(original, day, day + timedelta(days=1), issues)
+            if len(issues) == prior_issues:
+                invalid_dates.append(day.isoformat())
+        issues.sort(key=lambda issue: (issue['occurrence_on'], issue['field'] == 'end'))
+        if time_issues is None:
+            require_series_times(issues, invalid_dates)
+        return usable
     except DateSetRangeError as error:
         require(False, 'DATE_SET_RANGE', f'Cannot expand recurring template: {error}')
+    except LocalTimeChoiceMismatch as error:
+        require(False, 'SERIES_TIME_UNRESOLVED', str(error))
     except ValueError as error:
         require(False, 'SERIES_TIME_UNRESOLVED', f'Cannot expand recurring template: {error}')
 
@@ -2716,7 +2856,7 @@ def materialise_occurrence(db, actor, workspace, series, definition, occurrence,
                         'start': a.isoformat(), 'end': b.isoformat()})
     row = write_shift(db, actor, workspace, s.ShiftInput(assignment_type_id=series.assignment_type_id,
         location_id=series.location_id, service_ids=definition.service_ids, attributes=definition.attributes,
-        participants=participants, **occurrence), series_id=series.id, batch=batch, source='recurring',
+        participants=participants, start=a, end=b), series_id=series.id, batch=batch, source='recurring',
         source_people=definition.default_person_ids)
     row.template_skipped = skipped
     series_snapshots = batch.setdefault('series_snapshots', {}) if batch is not None else {}
@@ -2766,7 +2906,7 @@ def expand_series(db, actor, command):
         existing = {r.occurrence_on for r in previous}
         occurrences = series_occurrences(template_data, series, definition, start, end)
         for occurrence in occurrences:
-            day = occurrence["start"].astimezone(ZoneInfo(definition.timezone)).date()
+            day = occurrence['occurrence_on']
             if day in existing:
                 continue
             row = materialise_occurrence(db, actor, workspace, series, definition, occurrence, template_data, batch=batch)
@@ -2812,7 +2952,7 @@ def reconcile_series(db, actor, command):
     start, end = max(value.from_on, series.starts_on), min(workspace.ends_on, series.ends_on or workspace.ends_on)
     template_data = domain_snapshot(db, workspace)
     occurrences = series_occurrences(template_data, series, definition, start, end) if series.active else []
-    planned = {r["start"].astimezone(ZoneInfo(definition.timezone)).date(): r for r in occurrences}
+    planned = {row['occurrence_on']: row for row in occurrences}
     # Refuse ambiguity even if a future recurrence definition permits >1 per day.
     require(len(planned) == len(occurrences), "SERIES_AMBIGUOUS", "An occurrence date must have one unambiguous session", 409)
     created = updated = removed = 0
@@ -2851,7 +2991,8 @@ def reconcile_series(db, actor, command):
             forced, skipped = fixed_series_participants(definition, occurrence, template_data, present)
             participants.extend(forced)
         data = s.ShiftInput(assignment_type_id=series.assignment_type_id, location_id=series.location_id,
-            service_ids=definition.service_ids, attributes=definition.attributes, participants=participants, **occurrence)
+            service_ids=definition.service_ids, attributes=definition.attributes, participants=participants,
+            start=occurrence['start'], end=occurrence['end'])
         row = write_shift(db, actor, workspace, data, existing=row, series_id=series.id, preserve_source=True,
                           source_people=definition.default_person_ids)
         row.series_revision, row.occurrence_on = series.revision, day

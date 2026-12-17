@@ -1,6 +1,8 @@
 """Assignment-only evidence reuse preserves the old complete replacement calculation."""
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from copy import deepcopy
+from multiprocessing import get_context
 
 import pytest
 
@@ -9,12 +11,47 @@ from packages.domain import leadership, validation
 from packages.domain import quotas
 
 
-def test_500_replacements_equal_the_old_uncached_complete_checks(scale_harness, monkeypatch):
+def test_500_replacements_equal_the_old_uncached_complete_checks(scale_harness):
     from tests.test_resolve_issues import department_rota
 
     data, targets, people = department_rota(scale_harness('h'))
     original = deepcopy(data)
     actual = issues.best_replacements(data, targets, people)
+    assert len(actual) == len(targets) == 500
+    assert data == original
+
+    # Every prefix is checked by earlier batches. The first divergent row therefore
+    # always sees the same assignments as in a serial uncached run.
+    work = deepcopy(data)
+    shifts = {shift['id']: shift for shift in work['shifts']}
+    index = issues.people_index(work)
+    ordered = sorted(targets, key=lambda pair: (shifts[pair[0]]['start'], *pair))
+    batch_size = 50
+    batches = []
+    with ProcessPoolExecutor(max_workers=4, mp_context=get_context('spawn')) as pool:
+        for i in range(0, len(ordered), batch_size):
+            subset = {key: targets[key] for key in ordered[i:i + batch_size]}
+            # Freeze the starting assignments before advancing to the next batch.
+            batches.append(pool.submit(_reference_batch, deepcopy(work), subset, people))
+            for row in actual[i:i + batch_size]:
+                if row['replacement_id'] is not None:
+                    shift = shifts[row['shift_id']]
+                    seat = next(p for p in shift['participants'] if p['id'] == row['assignment_id'])
+                    issues.move_seat(index, shift, seat, row['replacement_id'], row.get('supervisor_person_id'))
+        expected = [row for batch in batches for row in batch.result()]
+    assert expected == actual
+    assert data == original
+
+
+def _reference_batch(data, targets, people):
+    original = deepcopy(data)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        rows = _uncached_replacements(data, targets, people, monkeypatch)
+    assert data == original
+    return rows
+
+
+def _uncached_replacements(data, targets, people, monkeypatch):
     canonical_evaluate, canonical_plan = staffing.evaluate, staffing.supervision_plan
     canonical_index, canonical_move = issues.people_index, issues.move_seat
     raw_sources = {}
@@ -48,9 +85,7 @@ def test_500_replacements_equal_the_old_uncached_complete_checks(scale_harness, 
     monkeypatch.setattr(issues, 'move_seat', legacy_move)
     monkeypatch.setattr(staffing, 'evaluate', legacy_evaluate)
     monkeypatch.setattr(staffing, 'supervision_plan', legacy_plan)
-    assert issues.best_replacements(data, targets, people) == actual
-    assert len(actual) == len(targets) == 500
-    assert data == original
+    return issues.best_replacements(data, targets, people)
 
 
 @pytest.mark.parametrize('edit', ['replace', 'overtime', 'supervisor', 'segments', 'focus', 'remove'])

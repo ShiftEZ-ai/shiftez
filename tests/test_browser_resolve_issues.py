@@ -4,12 +4,14 @@ each with one Undo; read-only for reviewers, closed to staff; desktop and phone 
 import re
 import pytest
 from playwright.sync_api import expect
+from .browser_seed import seeded
 from .test_browser import auto_setup, route_fetch, browser, live_server, sign_in, navigate, open_rota, open_scheduling, wait_held, press_escape, choose, wait_run_created  # noqa: F401
 from .test_browser_qa_planner_a2 import settled, cp_server  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
 
+@seeded
 def conflicted(h):
     """Alex works a morning and an afternoon on 4–6 Oct (three rest breaches) and is on annual leave 5–6 Oct (four leave
     issues): a run must keep this work, so it stops with "Resolve these first"."""
@@ -27,6 +29,23 @@ def conflicted(h):
         'start': '2026-10-05T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00', 'private_reason': 'Family medicine congress'})
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     return w, rule
+
+
+@seeded
+def conflicted_with_gap(h):
+    from .test_leave_disclosure import setting
+    w, rule = conflicted(h)
+    w = h.shift(w, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[])['workspace']
+    w = h.lifecycle(w, 'validate')['workspace']
+    setting(h, 'details')
+    return w, rule
+
+
+@seeded
+def no_eligible_replacement(h):
+    restriction = h.policy({'kind': 'restriction'})  # Applies to every candidate, so nobody may take the duty.
+    workspace = h.shift(h.workspace('No eligible replacement'), seed_restricted=True)['workspace']
+    return restriction, workspace
 
 
 def issues_page(page):
@@ -49,9 +68,8 @@ def test_kept_meeting_has_the_same_cause_and_actions_in_both_result_sections(bro
         'private_reason': 'Synthetic meeting'})['record']
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Approve synthetic meeting'},
               meeting['id'], meeting['revision'])
-    context, page = sign_in(browser, cp_server, 'coordinator')
+    context, page = sign_in(browser, cp_server, 'coordinator', route=f"planner/{rota['id']}")
     try:
-        open_rota(page, rota['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         auto_setup(panel)
@@ -81,9 +99,9 @@ def test_resolve_from_auto_schedule_replace_with_preview_undo_and_remove(browser
     from apps.api.db import transaction
     from apps.worker.main import process_one
     w, rule = conflicted(h)
-    context, page = sign_in(browser, cp_server, 'coordinator')
+    context, page = sign_in(browser, cp_server, 'coordinator', route='planner')
     try:
-        navigate(page, 'planner'); settled(page)
+        settled(page)
         open_scheduling(page)
         auto_setup(page.locator('#auto-panel'))
         page.get_by_label('Keep existing assignments', exact=True).check()  # keep every assignment
@@ -177,9 +195,9 @@ def test_undo_applies_in_place_with_one_request_keeping_scroll_selection_and_foc
     itself), the main pane keeps its scroll, the selection stays and focus stays on the checkbox it was on. Resolved rows
     cannot be selected: no checkbox, and select-all and group boxes leave them out."""
     w, rule = conflicted(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 600})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 600},
+                            route=f'schedule/issues?draft={w["id"]}&view=checks')
     try:
-        navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
         main = issues_page(page)
         counts = main.locator('.issues-counts')
         total = int(re.match(r'(\d+) open', counts.inner_text()).group(1))
@@ -242,14 +260,13 @@ def test_undo_of_a_batch_that_brought_new_issues_patches_the_page_to_what_a_relo
     h.policy({'kind': 'max_hours', 'hours': 2, 'window': 'week'}, severity='advisory')
     w = h.refresh_draft_baseline(h.detail(w)['workspace'])  # the rule is newer than the draft's baseline
     w = h.lifecycle(w, 'validate')['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f'schedule/issues?draft={w["id"]}&view=checks')
 
     def view(main):
         rows = main.locator('tbody tr[data-row]')
         return (main.locator('.issues-counts').inner_text(),
                 sorted(zip(rows.evaluate_all('rs => rs.map(r => r.dataset.row)'), rows.locator('td[data-col=fix]').all_inner_texts())))
     try:
-        navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
         main = issues_page(page)
         fresh = view(main)
         main.get_by_role('checkbox', name='Select all On leave or away', exact=True).check()
@@ -271,12 +288,11 @@ def test_the_last_batch_keeps_its_undo_after_the_message_goes(browser, live_serv
     """A batch's message waits while the pointer is on it (WCAG 2.2.1) and then goes; "Undo last batch" stays in the
     header until it is used (or the next batch, or leaving the page)."""
     w, rule = conflicted(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport)
+    phone = viewport['width'] < 720
+    context, page = sign_in(browser, live_server, 'coordinator', viewport,
+                            route=f'schedule/issues?draft={w["id"]}&view=checks',
+                            **({'color_scheme': 'dark'} if phone else {}))
     try:
-        phone = viewport['width'] < 720
-        if phone:
-            page.emulate_media(color_scheme='dark')
-        navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
         main = issues_page(page)
         counts = main.locator('.issues-counts')
         total = int(re.match(r'(\d+) open', counts.inner_text()).group(1))
@@ -310,9 +326,8 @@ def test_the_last_batch_keeps_its_undo_when_the_page_redraws(browser, live_serve
     """Issue 2204: a redraw of the same rota's page (here the reconnect's full refresh; in CI the 10 s live check after
     the batch) draws the header anew, and "Undo last batch" is drawn with it, still undoing that batch."""
     w, _ = conflicted(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f'schedule/issues?draft={w["id"]}&view=checks')
     try:
-        navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
         main = issues_page(page)
         counts = main.locator('.issues-counts')
         total = int(re.match(r'(\d+) open', counts.inner_text()).group(1))
@@ -341,10 +356,9 @@ def test_the_last_batch_keeps_its_undo_when_the_page_redraws(browser, live_serve
 
 def test_phone_dark_cards_select_a_group(browser, live_server, h):
     w, _ = conflicted(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844},
+                            color_scheme='dark', route=f'schedule/issues?draft={w["id"]}&view=checks')
     try:
-        page.emulate_media(color_scheme='dark')
-        navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
         main = issues_page(page)
         expect(main.locator('.dt-card').first).to_be_visible()  # cards on a phone
         main.get_by_role('checkbox', name='Select all On leave or away', exact=True).check()
@@ -364,20 +378,15 @@ def test_phone_dark_cards_select_a_group(browser, live_server, h):
 @pytest.mark.parametrize('width', [1440, 390], ids=['desktop', 'phone'])
 def test_reason_groups_and_session_cards_keep_the_reason_in_its_group(browser, live_server, h, width):
     from apps.api.services.issues import issue_key
-    from .test_leave_disclosure import setting
-    w, rule = conflicted(h)
-    w = h.shift(w, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[])['workspace']
-    w = h.lifecycle(w, 'validate')['workspace']
-    setting(h, 'details')
+    w, rule = conflicted_with_gap(h)
     gap = next(f for f in w['validation']['findings'] if f['code'] == 'COVERAGE_GAP' and f['start'].startswith('2026-10-07'))
     shift = next(s for s in h.detail(w)['shifts'] if s['id'] == gap['shift_id'])
     clinic = next(s['name'] for s in h.get('coordinator', '/api/catalogues')['services'] if s['id'] == shift['service_ids'][0])
     explanation = f'{clinic} places are free but not assigned: Needs 1; 3 possible, 0 assigned'
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 844})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 844},
+                            route=f'schedule/issues?draft={w["id"]}&view=checks',
+                            **({'color_scheme': 'dark'} if width == 390 else {}))
     try:
-        if width == 390:
-            page.emulate_media(color_scheme='dark')
-        navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
         main = issues_page(page)
         expect(main.get_by_role('heading', name='All checks · October', exact=True)).to_be_visible()
         # The reasons are the groups (no second row of reason pills above them, cut off on a phone).
@@ -471,9 +480,8 @@ def test_missing_rule_name_uses_the_rule_type_label_without_ids(browser, live_se
 @pytest.mark.parametrize('role', ['approver', 'auditor'])
 def test_reviewers_read_the_issues_without_changing_them(browser, live_server, h, role):
     w, _ = conflicted(h)
-    context, page = sign_in(browser, live_server, role)
+    context, page = sign_in(browser, live_server, role, route=f'schedule/issues?draft={w["id"]}&view=checks')
     try:
-        navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
         main = issues_page(page)
         expect(main.locator('.issues-counts')).to_contain_text('read only')
         expect(main.locator('tbody tr[data-row]').first).to_be_visible()
@@ -497,9 +505,9 @@ def test_the_issues_list_scrolls_with_the_window_on_a_desktop(browser, live_serv
     """The Schedule page is a fixed-height planner; Resolve issues is a list, so the window scrolls it (a mouse wheel
     reaches the last issue)."""
     w, _ = conflicted(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 520})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 520},
+                            route=f'schedule/issues?draft={w["id"]}&view=checks')
     try:
-        navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
         main = issues_page(page)
         last = main.locator('tbody tr[data-row]').last
         expect(last).not_to_be_in_viewport()
@@ -544,17 +552,16 @@ def test_issue_words_cards_and_actions_that_do_not_apply(browser, live_server, h
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     setting(h, 'details')
     # A phone card shows the leave's dates and note.
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844},
+                            route=f'schedule/issues?draft={w["id"]}&view=checks')
     try:
-        navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
         main = issues_page(page)
         card = main.locator('.dt-card').filter(has_text='Annual').first
         expect(card).to_contain_text('5–6 Oct · Family medicine congress')
     finally:
         context.close()
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f'schedule/issues?draft={w["id"]}&view=checks')
     try:
-        navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
         main = issues_page(page)
         rest = main.locator('tbody tr[data-row]').filter(has_text=rule['name'])
         reason = rest.first.locator('td[data-col=reason] .issue-reason')
@@ -606,18 +613,16 @@ def test_issue_words_cards_and_actions_that_do_not_apply(browser, live_server, h
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
 def test_zero_candidate_replace_focuses_cancel_and_escape_keeps_selection_without_writes(browser, live_server, h, width, scheme):
     from .test_browser_rule_catalogue import bar_action
-    restriction = h.policy({'kind': 'restriction'})  # Applies to every candidate, so nobody may take the duty.
-    workspace = h.shift(h.workspace('No eligible replacement'), seed_restricted=True)['workspace']
+    restriction, workspace = no_eligible_replacement(h)
     finding = next(f for f in workspace['validation']['findings'] if f['code'] == 'RESTRICTION' and f['rule_id'] == restriction['id'])
     key = '|'.join(str(finding.get(k) or '') for k in ('code', 'rule_id', 'shift_id', 'person_id', 'start'))
     before = h.snapshot(workspace)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900},
+                            color_scheme=scheme, route=f'schedule/issues?draft={workspace["id"]}&view=checks')
     commands = []
     page.on('request', lambda request: commands.append(request.post_data_json)
             if request.method == 'POST' and request.url.endswith('/api/commands') else None)
     try:
-        page.emulate_media(color_scheme=scheme)
-        navigate(page, f'schedule/issues?draft={workspace["id"]}&view=checks')
         main = issues_page(page)
         record = main.locator(f'[data-row="{key}"]')
         record.get_by_role('checkbox').check()
@@ -651,10 +656,8 @@ def test_accepted_advisory_issues_leave_the_footer_warnings(browser, live_server
     advisory = [issue_key(f) for f in issues(h, w) if f['severity'] != 'error']
     assert advisory
     resolve(h, w, 'accept', advisory)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}")
     try:
-        navigate(page, 'planner')
-        open_rota(page, w['id'])
         expect(page.locator('.app-footer .health-pill.err:not(.score-pill)')).to_be_visible()
         expect(page.locator('.app-footer .health-pill.info')).to_have_count(0)  # every warning was accepted
     finally:
@@ -704,9 +707,8 @@ def test_revealed_issues_clear_selection_and_undo_stay_clickable_beside_the_toas
 def test_mandatory_person_row_has_replace_on_the_row(browser, live_server, h):
     """SR-20: a person breaking a mandatory rule has Replace… on the row (previewed first), not only in the bulk bar."""
     w, rule = conflicted(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f'schedule/issues?draft={w["id"]}&view=checks')
     try:
-        navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
         main = issues_page(page)
         row = main.locator('tbody tr[data-row]').filter(has_text=rule['name']).first
         row.get_by_role('button', name='Replace…', exact=True).click()
@@ -721,9 +723,8 @@ def test_session_level_rows_name_their_session(browser, live_server, h):
     w, _ = conflicted(h)
     w = h.shift(h.detail(w)['workspace'], '2026-10-08T08:00:00+02:00', '2026-10-08T12:00:00+02:00', people=[])['workspace']
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f'schedule/issues?draft={w["id"]}&view=checks')
     try:
-        navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
         main = issues_page(page)
         rows = main.locator('tbody tr[data-row]').filter(has=page.get_by_role('button', name='Find someone…', exact=True))
         expect(rows.first).to_be_visible()
@@ -744,9 +745,8 @@ def test_all_checks_and_its_undo_say_a_queued_check_is_pending_until_it_runs(bro
     from apps.worker.main import process_one
     from .test_be18_command_latency import worker_up
     w, _ = conflicted(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f'schedule/issues?draft={w["id"]}&view=checks')
     try:
-        navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
         main = issues_page(page)
         counts = main.locator('.issues-counts')
         expect(counts).to_have_text(re.compile(r'^\d+ open · 0 resolved$'))

@@ -1,9 +1,15 @@
 /** Contact types' words and who sees one, in one place (D68). Labels are keyed by the contract's values, so a new kind
  *  or visibility mode fails the build here; the rows themselves (names, order, visibility) are configuration. */
-import {roleLabel,grants,CAPABILITY} from './dom.js';
-import type {ContactTypeInput,ContactVisibility,VisibleContact} from './generated.js';
+import {roleLabel,grants,CAPABILITY,departmentToday} from './dom.js';
+import {DEFAULT_CONTACT_TYPES,type ContactTypeInput,type ContactVisibility,type VisibleContact} from './generated.js';
 
 export const CONTACT_KINDS:Record<ContactTypeInput['kind'],string>={phone:'Phone',pager:'Pager',extension:'Extension',email:'Email'};
+/** Default labels for legacy contact fields, read from the contract's DEFAULT_CONTACT_TYPES (single source). */
+export const DEFAULT_LEGACY_CONTACT_LABELS:Readonly<Record<string,string>>=Object.fromEntries(
+  DEFAULT_CONTACT_TYPES.filter(t=>t.legacy_field).map(t=>[t.legacy_field,t.name]));
+export type ContactTypeLabelSource={legacy_field?:string|null;name?:string;active?:boolean;starts_on?:string|null;ends_on?:string|null};
+const contactTypeActive=(t:ContactTypeLabelSource,day:string)=>
+  t.active!==false&&(!t.starts_on||t.starts_on<=day)&&(!t.ends_on||t.ends_on>day);
 export type ContactAutocomplete='off'|'email'|'tel'|'tel-extension';
 /** WCAG 2.2 SC 1.3.5 (H98): HTML autofill tokens for a person's own contact values, keyed by the contract's kinds. */
 export const CONTACT_AUTOCOMPLETE:Record<ContactTypeInput['kind'],ContactAutocomplete>={phone:'tel',pager:'off',extension:'tel-extension',email:'email'};
@@ -15,11 +21,12 @@ export const contactAudience=(v:ContactVisibility|undefined)=>v?.mode==='roles'?
 /** One contact-type label everywhere (People list and person card): prefers the disclosed contact's configured name. */
 export const contactTypeLabel=(c:Pick<VisibleContact,'name'>|null|undefined,fallback='')=>c?.name?.trim()||fallback;
 /** Resolve the configured label for a legacy contact field (work_phone, work_extension, …) from disclosed contacts or
- *  contact-type rows, so the People/Directory list and the person card always label the same number identically. */
-export function legacyContactLabel(legacyField:string,contacts:Iterable<Pick<VisibleContact,'legacy_field'|'name'>>,
-    types:readonly {legacy_field?:string|null;name?:string}[]=[],fallback=''){
+ *  active contact-type rows, falling back to the contract's default contact-type name so People, the person form, bulk
+ *  diffs and the person card always label the same number identically. */
+export function legacyContactLabel(legacyField:string,contacts:Iterable<Pick<VisibleContact,'legacy_field'|'name'>>=[],
+    types:readonly ContactTypeLabelSource[]=[],fallback=DEFAULT_LEGACY_CONTACT_LABELS[legacyField]||'',day=departmentToday()){
   for(const c of contacts)if(c.legacy_field===legacyField&&c.name?.trim())return c.name.trim();
-  const configured=types.find(t=>t.legacy_field===legacyField&&t.name?.trim());
+  const configured=types.find(t=>t.legacy_field===legacyField&&contactTypeActive(t,day)&&t.name?.trim());
   return configured?.name?.trim()||fallback;
 }
 /** Whether a reader sees a type, as the server's disclosure filter reads its visibility (services/contacts.py

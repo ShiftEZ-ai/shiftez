@@ -7,6 +7,7 @@ writes; the preview belongs to the rule form, which they cannot use); staff see 
 
 from packages.domain.leadership import lead_turn_pairs
 from packages.domain.recurrence import inactive
+from packages.domain.weekends import participant_days
 from packages.domain.time import now as clock_now
 import json
 import itertools
@@ -31,7 +32,7 @@ from packages.domain.conditions import PERSON_SCOPE_KEYS, SESSION_FIELDS, condit
 from packages.domain.rota_summary import normalized_check
 from packages.domain.rule_lines import bound_policies
 from packages.domain.time import aware, local_midnight
-from apps.api.snapshots import (FAIRNESS_QUALIFICATION_KEYS, POLICY_ORDER, SCHEDULING_ORDER, DomainSnapshot,
+from apps.api.snapshots import (FAIRNESS_QUALIFICATION_KEYS, POLICY_ORDER, SCHEDULING_ORDER, UNPUBLISHED_ROTA_STATES, DomainSnapshot,
                                 _snapshot_policy_where, scheduling_inputs, scheduling_sources, tag_data)
 from .common import scoped
 from .date_sets import data as date_set_data
@@ -68,11 +69,25 @@ def _dashboard_inputs(db, actor, workspace_id, *, with_publications=False):
              .where(D.id == actor.department_id))
     if workspace_id:
         options = (defer(W.validation), defer(W.review_snapshot))
+        planner_goals = with_publications and sees_everyone(actor)
         # Keep the fetched workspace alive for scoped() to run its usual visibility checks.
-        revisions = db.execute(query.add_columns(W).outerjoin(
-            W, and_(W.id == workspace_id, W.department_id == D.id)).options(*options)).one()
+        query = query.add_columns(W).outerjoin(
+            W, and_(W.id == workspace_id, W.department_id == D.id)).options(*options)
+        if planner_goals:
+            from apps.api.workspace_baselines import latest_baseline_id
+            from .workspace_reads import check_stamp, stored_check_stamp
+            B = m.WorkspaceBaseline
+            query = query.outerjoin(B, B.id == latest_baseline_id()).add_columns(
+                stored_check_stamp(W.id).label('validation_stamp'), B.id.label('baseline_id'), B.payload_hash)
+        revisions = db.execute(query).one()
         workspace = scoped(db, W, workspace_id, actor, options=options)
         target = (workspace.id, workspace.revision, workspace.content_revision)
+        # Automatic checks replace the score without advancing either revision.
+        # Published rotas cannot be rechecked and share the unnamed planner body.
+        if planner_goals and workspace.status in UNPUBLISHED_ROTA_STATES:
+            from apps.api.snapshots import remember_baseline_hint
+            baseline = remember_baseline_hint(db, workspace, revisions.baseline_id, revisions.payload_hash)
+            target = (*target, revisions.validation_stamp or check_stamp(db, workspace), *baseline)
     else:
         workspace = None
         revisions = db.execute(query).one()
@@ -111,10 +126,16 @@ def _goals_inputs(db, actor, workspace_id):
     """The rota (or, unnamed, the organisation's local day that picks one), the dashboard revisions and the
     current publications, whose scores form the trend whichever rota is read."""
     inputs, workspace = _dashboard_inputs(db, actor, workspace_id, with_publications=True)
-    if workspace_id:
-        return inputs, workspace, None
-    today = _organisation_today(db, actor.department_id)
-    return (today.isoformat(), *inputs[1:], inputs[0]), None, today
+    today = None
+    if not workspace_id:
+        today = _organisation_today(db, actor.department_id)
+        inputs = (today.isoformat(), *inputs[1:], inputs[0])
+    if sees_everyone(actor):
+        # Planner responses include the saved score's current check status.
+        from .workspace_reads import fingerprint_environment
+        from .rota_summary import display_contract
+        inputs = (*inputs, fingerprint_environment(db, actor), display_contract())
+    return inputs, workspace, today
 
 
 def _goals_scope(actor):
@@ -275,6 +296,13 @@ def ledger_measure(keys):
     return keys, m.FairnessLedger.person_id
 
 
+def in_force(db, department_id, column):
+    """`column` names a current publication of a non-archived rota (schedule.current_publications): archived rotas'
+    retained rows stay out of every read until Restore. A Boolean test keeps the (department, key, day) index."""
+    ids = current_publications(db, [department_id], as_query=True).with_only_columns(m.Publication.id).order_by(None)
+    return column.in_(ids).is_(True)
+
+
 def sums(db, department_id, keys, start, end, people, pairs=False):
     """Ledger totals per person (or per person and other person) over [start, end)."""
     if not people or start >= end:
@@ -288,7 +316,8 @@ def sums(db, department_id, keys, start, end, people, pairs=False):
     keys, person = ledger_measure(keys)
     columns = (person, L.other_person_id) if pairs else (person,)
     query = (select(*columns, func.sum(L.value)).where(L.department_id == department_id, L.metric_key.in_(keys),
-             L.bucket >= start, L.bucket < end, person.in_(list(people))).group_by(*columns))
+             L.bucket >= start, L.bucket < end, person.in_(list(people)), in_force(db, department_id, L.publication_id))
+             .group_by(*columns))
     return {tuple(row[:-1]) if pairs else row[0]: float(row[-1]) for row in db.execute(query)}
 
 
@@ -338,8 +367,9 @@ def publication_facts(db, department_id, keys, start, end, people, snapshots=Non
                                                                        aware(shift['start']), aware(shift['end'])):
                             continue
                         totals[publication_id, pid, other, day] += 1
-                elif metric == 'days_worked':
-                    totals[publication_id, pid, None, day] = 1
+                elif metric == 'days_worked':  # every local day the presence touches, as the ledger stores it
+                    for worked in participant_days(participant, zone):
+                        totals[publication_id, pid, None, worked] = 1
                 else:
                     totals[publication_id, pid, None, day] += f.contribution(metric, shift, participant)
     return [(*key, round(value, 4)) for key, value in totals.items()]
@@ -362,7 +392,8 @@ def weekends(db, department_id, keys, start, end, people, rule, windows=None):
     L = m.FairnessLedger
     seen = defaultdict(set)
     for pid, day in db.execute(select(L.person_id, L.bucket).where(L.department_id == department_id, L.metric_key.in_(keys),
-                                                                   L.bucket >= start, L.bucket < end, L.person_id.in_(list(people)))):
+                                                                   L.bucket >= start, L.bucket < end, L.person_id.in_(list(people)),
+                                                                   in_force(db, department_id, L.publication_id))):
         if windows is not None and not any(a <= day < b for a, b in windows.get(pid, [])):
             continue
         weekend = f.weekend_of(day, rule)
@@ -489,12 +520,11 @@ def history(db, data, policies):
                     audience[pid].append((request, intervals, keys))
     L = m.FairnessLedger
     if audience:
-        publication_ids = current_publications(db, [department], as_query=True).with_only_columns(P.id).order_by(None)
         # Keep publication membership a Boolean filter so PostgreSQL can hash the IDs
         # once for the streamed ledger scan.
         query = select(L.metric_key, L.person_id, L.bucket, func.sum(L.value)).where(
             L.department_id == department, L.metric_key.in_(ledger_keys), L.bucket >= start, L.bucket < end,
-            L.person_id.in_(audience), L.publication_id.in_(publication_ids).is_(True),
+            L.person_id.in_(audience), in_force(db, department, L.publication_id),
         ).group_by(L.metric_key, L.person_id, L.bucket).execution_options(yield_per=1000)
         for key, pid, day, value in db.execute(query):
             for request, intervals, keys in audience[pid]:
@@ -573,12 +603,10 @@ def _legacy_history(db, data, policies):
         ledger_people = {pid for _, _, requested in requests for pid, intervals in requested.items() if intervals}
         if ledger_keys:
             L = m.FairnessLedger
-            publication_ids = (current_publications(db, [department], as_query=True)
-                               .with_only_columns(m.Publication.id).order_by(None))
             for key, pid, other, day, value in db.execute(select(L.metric_key, L.person_id, L.other_person_id, L.bucket, func.sum(L.value))
                     .where(L.department_id == department, L.metric_key.in_(ledger_keys), L.person_id.in_(ledger_people),
                            L.bucket >= min(start for start, _ in ledger_windows), L.bucket < max(end for _, end in ledger_windows),
-                           L.publication_id.in_(publication_ids))
+                           in_force(db, department, L.publication_id))
                     .group_by(L.metric_key, L.person_id, L.other_person_id, L.bucket)):
                 indexed[key, pid].append((day, other, float(value)))
     cache = {}
@@ -865,7 +893,8 @@ def _goals_uncached(db, actor, workspace, who, first, last):
     if reports:
         for key, bucket, value in db.execute(select(L.metric_key, L.bucket, L.value).where(
                 L.department_id == actor.department_id, L.metric_key.in_({'goal:' + r['goal_id'] for r in reports}),
-                L.person_id.is_(None), L.bucket >= first, L.bucket < last).order_by(L.bucket, L.id)):
+                L.person_id.is_(None), L.bucket >= first, L.bucket < last,
+                in_force(db, actor.department_id, L.publication_id)).order_by(L.bucket, L.id)):
             trends[key].append({'starts_on': bucket.isoformat(), 'score': value})
     for report in reports:
         trend = trends['goal:' + report['goal_id']]
@@ -976,7 +1005,7 @@ def schedule(db, workspace, *, focus_ids=None):
     """
     from apps.api.snapshots import cheap_fingerprints, domain_snapshot, fingerprints
     from apps.api.workspace_baselines import workspace_generation_defaults
-    from .rota_summary import reusable_check
+    from .rota_summary import live_amendment, reusable_check, saved_check_fresh
     score = (normalized_check(workspace.validation) or {}).get('score')
     if not score or score['score'] is None:
         return None
@@ -988,16 +1017,17 @@ def schedule(db, workspace, *, focus_ids=None):
         current = fingerprints(db, [workspace], checks=checks)[workspace.id]
     defaults = workspace_generation_defaults(db, workspace, db.get(m.Department, workspace.department_id))
     fresh = (reusable_check(workspace.validation, current, defaults)
-             and {row['shift_id'] for row in workspace.validation['coverage']} == set(focus_ids))
+             and {row['shift_id'] for row in workspace.validation['coverage']} == set(focus_ids)
+             and (not live_amendment(workspace) or saved_check_fresh(db, workspace, current)))
     return {**{k: score.get(k) for k in ('score', 'publishable', 'gate', 'components', 'why')}, 'fresh': fresh}
 
 
 def score_trend(db, department_id, first, last):
-    """Current publications starting in [first, last), with scores from whole-rota checks."""
+    """Current publications of non-archived rotas starting in [first, last), with scores from whole-rota checks."""
     P, W = m.Publication, m.Workspace
-    rows = db.execute(select(P.id, P.workspace_id, W.name, P.sequence, P.starts_on, P.ends_on, P.validation).join(W, W.id == P.workspace_id)
-                      .where(P.department_id == department_id, P.current.is_(True), P.starts_on >= first, P.starts_on < last)
-                      .order_by(P.starts_on, P.sequence))
+    rows = db.execute(current_publications(db, [department_id], as_query=True)
+                      .with_only_columns(P.id, P.workspace_id, W.name, P.sequence, P.starts_on, P.ends_on, P.validation)
+                      .where(P.starts_on >= first, P.starts_on < last))
     result = []
     for pid, wid, name, seq, a, b, validation in rows:
         score = (normalized_check(validation) or {}).get('score') or {}
@@ -1123,7 +1153,7 @@ def distribution(db, actor, metric='duties', who=None, type_ids=None, service_id
         W = m.WishLedger
         for pid, day, value in db.execute(select(W.person_id, W.period_start, W.value).where(
                 W.department_id == actor.department_id, W.metric == metric, W.period_start >= first, W.period_start < last,
-                W.person_id.in_(people))):
+                W.person_id.in_(people), in_force(db, actor.department_id, W.publication_id))):
             monthly[pid][day.strftime('%Y-%m')] += float(value)
     else:
         wanted = set(f.keys_for(rule))
@@ -1134,7 +1164,8 @@ def distribution(db, actor, metric='duties', who=None, type_ids=None, service_id
             # (department, key, day) index for a whole-department scan.
             parts = [select(*columns, literal(key).label('key')).where(
                 L.department_id == actor.department_id, L.metric_key == ledger_measure([key])[0][0], L.bucket >= first, L.bucket < last,
-                person.in_(people)).group_by(*group) for key in sorted(wanted | set(group_keys))]
+                person.in_(people), in_force(db, actor.department_id, L.publication_id)).group_by(*group)
+                for key in sorted(wanted | set(group_keys))]
             return db.execute(parts[0] if len(parts) == 1 else union_all(*parts))
 
         if metric == 'weekends':  # a weekend counts once per person (and group), however many duties or keys: read the days
@@ -1391,7 +1422,8 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
         from .wishes import outcome_reasons
         W = m.WishLedger
         for pid, v in db.execute(select(W.publication_id, W.value).where(W.department_id == actor.department_id, W.person_id == person_id,
-                                 W.metric == metric, W.period_start >= first, W.period_start < last)):
+                                 W.metric == metric, W.period_start >= first, W.period_start < last,
+                                 in_force(db, actor.department_id, W.publication_id))):
             value[pid] += float(v)
         from .schedule import in_force_snapshot
         legacy = []
@@ -1411,9 +1443,8 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
                                              'outcome_reasons': outcome_reasons(actor, w.outcome_reasons)})
     elif goal is not None:
         from .schedule import in_force_snapshot
-        snapshots = [(pub.id, in_force_snapshot(db, pub)) for pub in db.scalars(select(m.Publication).where(
-            m.Publication.department_id == actor.department_id, m.Publication.workspace_id == workspace_id,
-            m.Publication.current.is_(True)))]
+        snapshots = [(pub.id, in_force_snapshot(db, pub))
+                     for pub in current_publications(db, [actor.department_id], workspace_ids=[workspace_id])]
         for publication_id, _, _, day, amount in publication_facts(db, actor.department_id, f.keys_for(rule),
                 first, last, [person_id], snapshots=snapshots, policy=goal, data=goal_data):
             value[publication_id] += amount
@@ -1423,7 +1454,8 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
         keys = f.keys_for(rule)
         stored_keys, person_column = ledger_measure(keys)
         query = select(L.publication_id, L.bucket, L.value).where(L.department_id == actor.department_id, person_column == person_id,
-                                                                  L.metric_key.in_(stored_keys), L.bucket >= first, L.bucket < last)
+                                                                  L.metric_key.in_(stored_keys), L.bucket >= first, L.bucket < last,
+                                                                  in_force(db, actor.department_id, L.publication_id))
         if other:
             query = query.where(L.other_person_id == other.id)
         weekend_days = defaultdict(set)

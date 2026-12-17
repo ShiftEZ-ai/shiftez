@@ -13,7 +13,7 @@ jobs:
     name: Pushed commit privacy
     if: github.event.deleted == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
     - name: Require GitHub-hosted execution
       env:
@@ -71,7 +71,18 @@ jobs:
         evidence="${RUNNER_TEMP}/push-range.json"
         gh api --paginate --slurp -X GET "repos/{owner}/{repo}/compare/$range" \
           -F per_page=100 > "$evidence"
-        PRIVACY_ENTRY="$controls/scripts/privacy_check.py" PUSH_RANGE="$evidence" PUSH_TAG="$tag" \
+        trusted_evidence=
+        case "$GITHUB_REF" in
+          refs/heads/*)
+            if test "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" && test "$BEFORE" != "$trusted"; then
+              trusted_evidence="${RUNNER_TEMP}/trusted-range.json"
+              gh api --paginate --slurp -X GET "repos/{owner}/{repo}/compare/$trusted...$head" \
+                -F per_page=100 > "$trusted_evidence"
+            fi
+            ;;
+        esac
+        PRIVACY_ENTRY="$controls/scripts/privacy_check.py" PUSH_RANGE="$evidence" \
+          TRUSTED_RANGE="$trusted_evidence" PUSH_TAG="$tag" \
           env -u GH_TOKEN python3 -I - <<'PY'
         import json
         import os
@@ -80,15 +91,25 @@ jobs:
         import runpy
         import subprocess
 
+        def load_range(path, label):
+            with open(path, encoding="utf-8") as evidence:
+                pages = json.load(evidence)
+            if not isinstance(pages, list) or not pages:
+                raise SystemExit(f"Privacy check could not establish the complete {label} range")
+            commits = [row["sha"] for page in pages for row in page["commits"]]
+            if (len(commits) != pages[0]["total_commits"] or len(commits) != len(set(commits))
+                    or any(not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{40}", sha) for sha in commits)):
+                raise SystemExit(f"Privacy check could not establish the complete {label} range")
+            return commits
+
         entry = Path(os.environ["PRIVACY_ENTRY"])
         checker = runpy.run_path(str(entry))
         git = checker["git"]
-        with open(os.environ["PUSH_RANGE"], encoding="utf-8") as evidence:
-            pages = json.load(evidence)
-        commits = [row["sha"] for page in pages for row in page["commits"]]
-        if (not pages or len(commits) != pages[0]["total_commits"] or len(commits) != len(set(commits))
-                or any(not re.fullmatch("[0-9a-f]{40}", sha) for sha in commits)):
-            raise SystemExit("Privacy check could not establish the complete pushed range")
+        commits = load_range(os.environ["PUSH_RANGE"], "pushed")
+        trusted_range = os.environ.get("TRUSTED_RANGE")
+        if trusted_range:
+            branch_commits = set(load_range(trusted_range, "default-branch exclusion"))
+            commits = [sha for sha in commits if sha in branch_commits]
         if commits:
             # Fetch each new commit and its parents without fetching their history.
             subprocess.run(["git", "fetch", "--quiet", "--no-tags", "--depth=2", "--stdin", "origin"],

@@ -222,7 +222,13 @@ def test_contact_rows_on_a_phone_copy_and_call_where_configured(browser, live_se
             # The number sits left of its Call button on the same row.
             assert mobile.get_by_role('button', name=f'Copy Mobile {MOBILE}').bounding_box()['x'] < mobile.get_by_role('link').bounding_box()['x']
             # Safe-area aware: the card pads its end by the device's bottom inset.
-            assert 'safe-area-inset-bottom' in page.evaluate("[...document.styleSheets].flatMap(s => {try {return [...s.cssRules]} catch {return []}}).map(r => r.cssText).filter(t => t.startsWith('.pc {')).join(' ')")
+            assert 'safe-area-inset-bottom' in page.evaluate("""() => {
+                const styles = group => [...group.cssRules].flatMap(rule =>
+                    rule instanceof CSSLayerBlockRule ? styles(rule) : [rule]);
+                const rules = [...document.styleSheets].flatMap(styles);
+                return rules.filter(rule => rule.selectorText === '.pc')
+                    .map(rule => rule.style.paddingBottom).join(' ');
+            }""")
             copies(page, panel, 'Mobile', MOBILE)
             no_page_overflow(page)
             shoot(page, f'contacts-390-{theme}')
@@ -372,9 +378,10 @@ def test_contact_autofill_marks_only_own_contact_fields(browser, live_server, h,
             expect(edit.get_by_label(typ['name'], exact=True)).to_have_attribute('autocomplete', 'off')
             edit.get_by_role('button', name='Cancel', exact=True).click()
             expect(edit).to_have_count(0)
+        phone_label = types['work_phone']['name']
         panel.get_by_role('button', name=f'Edit {TRAINEE}', exact=True).click()
         other_form = page.get_by_role('dialog', name='Edit person', exact=True)
-        for label in ('Work phone', 'Office extension', 'Pager number'):
+        for label in (phone_label, 'Office extension', 'Pager number'):
             expect(other_form.get_by_label(label, exact=True)).to_have_attribute('autocomplete', 'off')
         other_form.get_by_role('button', name='Cancel', exact=True).click()
         expect(other_form).to_have_count(0)
@@ -384,7 +391,7 @@ def test_contact_autofill_marks_only_own_contact_fields(browser, live_server, h,
         own_panel = open_card(page, admin_person_name)
         own_panel.get_by_role('button', name=f'Edit {admin_person_name}', exact=True).click()
         own_form = page.get_by_role('dialog', name='Edit person', exact=True)
-        for label, token in (('Work phone', 'tel'), ('Office extension', 'tel-extension'), ('Pager number', 'off')):
+        for label, token in ((phone_label, 'tel'), ('Office extension', 'tel-extension'), ('Pager number', 'off')):
             expect(own_form.get_by_label(label, exact=True)).to_have_attribute('autocomplete', token)
         own_form.get_by_role('button', name='Cancel', exact=True).click()
         expect(own_form).to_have_count(0)

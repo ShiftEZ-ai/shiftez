@@ -293,3 +293,425 @@ def test_home_open_offer_rows_read_as_requests_and_never_print_null(client_modul
         'requestsGive': ['Open give-away', 'Waiting for a colleague'],
     }, got
     assert 'null' not in out.stdout
+
+
+def test_home_phone_primary_aligns_with_phone_query_and_away_person_link_avoids_clip_wrapper(client_modules):
+    """Compiled home.ts in Node:
+    1. Home renders .phone-primary when phoneQuery.matches is true even with hooks.phone=false (desktop-continue),
+       matching requests.ts, and renders the full text New request button on desktop.
+    2. Away today renders linked people as button.link-button.person-link.truncate directly in li (no span.truncate
+       wrapper clipping its focus ring), while Needs you keeps person-link inside small.truncate with tooltip fallback.
+    3. A draft's check time wraps as a separate fact on phones and stays inline on desktop."""
+    from .test_client_home_rota_strip import HOME_DOM
+
+    script = (
+        HOME_DOM
+        + r"""
+let phoneViewport = false;
+const mqlListeners = new Set();
+const mql = {
+  get matches() { return phoneViewport; },
+  addEventListener(_t, fn) { mqlListeners.add(fn); },
+  removeEventListener(_t, fn) { mqlListeners.delete(fn); },
+};
+globalThis.matchMedia = globalThis.window.matchMedia = q =>
+  (q.includes('720px') ? mql : { matches: false, addEventListener() {}, removeEventListener() {} });
+"""
+        + f"const domMod = await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
+        + f"const homeMod = await import({json.dumps((client_modules / 'home.js').as_uri())});\n"
+        + r"""
+const RealDate = Date;
+const fixedMs = RealDate.parse('2026-10-15T09:00:00Z');
+globalThis.Date = class extends RealDate {
+  constructor(...a) { super(...(a.length ? a : [fixedMs])); }
+  static now() { return fixedMs; }
+};
+
+globalThis.fetch = async url => {
+  const path = String(url);
+  const reply = body => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  if (path.startsWith('/api/home/rotas')) return reply({ workspaces: [], limit: 100, offset: 0, has_more: false });
+  if (path.startsWith('/api/home')) return reply({
+    attention: [{
+      key: 'blocking', count: 1, rota_id: 'r1', checked_at: '2026-10-15T08:55:00Z',
+    }, {
+      key: 'leave_conflicts', count: 2,
+      sample: [
+        { person_id: 'p1', person: 'Staff 01(test)', start: '2026-10-16T08:00:00Z', end: '2026-10-16T12:00:00Z', rota_id: 'r1', rota_name: 'October', shift_id: 's1', assignment_id: 'a1' },
+      ],
+    }],
+    rotas: 1, review_rotas: [], my_requests: [], recent_changes: [],
+  });
+  if (path.startsWith('/api/schedule/sessions')) return reply({ shifts: [], coverage: [], findings: [], people: {}, services: {}, locations: {} });
+  if (path.startsWith('/api/calendar')) return reply({
+    events: [
+      { person_id: 'p1', kind: 'leave', leave_type_name: 'Annual', start: '2026-10-15T00:00:00Z', end: '2026-10-16T00:00:00Z', counts_as_unavailable: true },
+      { person_id: null, kind: 'leave', leave_type_name: 'Annual', start: '2026-10-15T00:00:00Z', end: '2026-10-16T00:00:00Z', counts_as_unavailable: true },
+    ],
+    people: [{ id: 'p1', display_name: 'Staff 01(test)' }],
+    pair_names: {},
+  });
+  if (path.startsWith('/api/content')) return reply({ items: [] });
+  return reply({});
+};
+
+const runCase = async ({ roles, hooksPhone, matchesPhone }) => {
+  phoneViewport = matchesPhone;
+  const main = document.createElement('main');
+  main.id = 'main';
+  document.body.append(main);
+  domMod.setWeekStart(0, 'UTC');
+  const ctx = {
+    me: {
+      identity_id: 'id-1', person_id: 'p1', display_name: 'Role Tester', roles,
+      organisation: { id: 'org-1', name: 'Org', timezone: 'UTC', week_start: 0 },
+      department: { id: 'dept-1', name: 'Dept' },
+      staff_swap_access: true,
+    },
+    permits: (...keys) => keys.some(k => domMod.hasAccess(roles, k)),
+    catalogues: { assignment_types: [], locations: [], services: [], people: [{ id: 'p1', display_name: 'Staff 01(test)' }], categories: [] },
+    navigate: () => {},
+    setWorkspace: () => {},
+    refresh: async () => {},
+  };
+  await homeMod.homePage(ctx, main, {
+    openCatalogue: () => {},
+    auditWords: () => ({ chip: 'change', verb: 'updated', what: '', colour: 'slate' }),
+    selfApproved: () => {},
+    subscription: { current: () => true, open: () => {} },
+    readDutyCalendar: async () => ({ events: [], pair_names: {} }),
+    allowed: () => true,
+    phone: hooksPhone,
+    reviewCount: () => {},
+  });
+  for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+  const actionBtn = main.querySelector('.section-head .actions button');
+  const awayLis = main.querySelectorAll('.home-away-list li');
+  const linkedLi = awayLis.find(li => li.querySelector('.person-link')) || null;
+  const unlinkedLi = awayLis.find(li => !li.querySelector('.person-link')) || null;
+  const awayLink = linkedLi?.querySelector('.person-link') || null;
+  const needSubSmall = main.querySelector('.home-need-items small.truncate');
+  const draft = main.querySelector('[data-need="blocking"] small.truncate');
+  const result = {
+    btnClass: actionBtn?.className || '',
+    btnAria: actionBtn?.getAttribute('aria-label') || '',
+    btnText: actionBtn?.textContent?.trim() || '',
+    awayLinkDirectInLi: awayLink ? awayLink.parentElement === linkedLi : null,
+    awayLinkHasTruncate: awayLink ? awayLink.classList.contains('truncate') : null,
+    awayWrapSpans: linkedLi ? linkedLi.querySelectorAll('span.truncate').length : null,
+    awayUnlinkedTag: unlinkedLi?.kids?.[1]?.tag?.toLowerCase() || null,
+    awayUnlinkedHasTruncate: unlinkedLi?.kids?.[1]?.classList?.contains('truncate') ?? null,
+    draftText: draft.textContent,
+    draftFacts: draft.querySelectorAll('.fact-line .fact').map(f => f.textContent),
+    needHasLink: !!needSubSmall?.querySelector('.person-link'),
+    needHasTitle: Boolean(needSubSmall?.getAttribute('title')),
+  };
+  main.remove();
+  return result;
+};
+
+console.log(JSON.stringify({
+  phoneContinue: await runCase({ roles: ['staff'], hooksPhone: false, matchesPhone: true }),
+  phoneLite: await runCase({ roles: ['staff'], hooksPhone: true, matchesPhone: true }),
+  desktopStaff: await runCase({ roles: ['staff'], hooksPhone: false, matchesPhone: false }),
+  coordinatorHome: await runCase({ roles: ['coordinator'], hooksPhone: false, matchesPhone: false }),
+}));
+process.exit(0);
+"""
+    )
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=15)
+    got = json.loads(out.stdout)
+
+    # Desktop-continue at phone width must render .phone-primary icon button just like phoneLite.
+    for key in ('phoneContinue', 'phoneLite'):
+        assert 'phone-primary' in got[key]['btnClass'], (key, got[key])
+        assert 'icon-button' in got[key]['btnClass'], (key, got[key])
+        assert got[key]['btnAria'] == 'New request', (key, got[key])
+
+        # Wrap whole facts with CSS separators. A literal middot could start the next line.
+        assert got[key]['draftFacts'] == ['Must fix before submitting', 'checked 5 min ago']
+        assert got[key]['draftText'] == 'Must fix before submitting checked 5 min ago'
+    assert got['coordinatorHome']['draftText'] == 'Must fix before submitting · checked 5 min ago'
+
+    # Desktop staff keeps full text primary button without .phone-primary.
+    assert 'phone-primary' not in got['desktopStaff']['btnClass'], got['desktopStaff']
+    assert got['desktopStaff']['btnText'] == 'New request', got['desktopStaff']
+
+    # Away today places .truncate directly on the person-link button (no clipping span.truncate wrapper).
+    coord = got['coordinatorHome']
+    assert coord['awayLinkDirectInLi'] is True, coord
+    assert coord['awayLinkHasTruncate'] is True, coord
+    assert coord['awayWrapSpans'] == 0, coord
+    assert coord['awayUnlinkedTag'] == 'span' and coord['awayUnlinkedHasTruncate'] is True, coord
+    assert coord['needHasLink'] is True and coord['needHasTitle'] is True, coord
+
+
+def test_home_keeps_one_primary_action_when_pwa_offers_are_active_and_add_stays_phone_scoped(client_modules):
+    """Compiled home.ts + pwa.ts + requests.ts in Node:
+    1. Phone Home with an active alerts offer ('Turn on') renders strictly one visible .primary button
+       (the .phone-primary add control) and renders 'Turn on' as a non-primary secondary button.
+    2. Phone Home with an active install offer ('Install' or iOS 'How to add') likewise renders strictly
+       one visible .primary button and keeps the offer action secondary.
+    3. Desktop Home never renders the phone offer row or competing visible .primary buttons.
+    4. The phone Home add control has a usable accessible name ('New request') and navigates strictly
+       to phone-scoped request creation (no New rota or desktop-only authoring/config/auto-schedule choices)."""
+    from .test_client_home_rota_strip import HOME_DOM
+
+    script = (
+        HOME_DOM
+        + r"""
+const origClassListDesc = Object.getOwnPropertyDescriptor(N.prototype, 'classList');
+Object.defineProperty(N.prototype, 'classList', {
+  configurable: true,
+  get() {
+    const cl = origClassListDesc.get.call(this);
+    cl.toggle = (c, force) => {
+      const on = force === undefined ? !cl.contains(c) : !!force;
+      if (on) cl.add(c); else cl.remove(c);
+      return on;
+    };
+    return cl;
+  },
+});
+let phoneViewport = true;
+const mql = {
+  get matches() { return phoneViewport; },
+  addEventListener() {},
+  removeEventListener() {},
+};
+globalThis.matchMedia = globalThis.window.matchMedia = q =>
+  (q.includes('720px') ? mql : { matches: false, addEventListener() {}, removeEventListener() {} });
+
+let currentUa = 'Mozilla/5.0 (Linux; Android 15) Chrome/131.0.0.0 Mobile';
+Object.defineProperty(globalThis, 'navigator', {
+  configurable: true,
+  get: () => ({
+    userAgent: currentUa,
+    platform: 'Linux',
+    maxTouchPoints: 5,
+    serviceWorker: {
+      ready: Promise.resolve({ pushManager: { getSubscription: async () => null } }),
+    },
+  }),
+});
+globalThis.PushManager = function PushManager() {};
+globalThis.Notification = { permission: 'default' };
+"""
+        + f"const domMod = await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
+        + f"const homeMod = await import({json.dumps((client_modules / 'home.js').as_uri())});\n"
+        + f"const pwaMod = await import({json.dumps((client_modules / 'pwa.js').as_uri())});\n"
+        + f"const reqMod = await import({json.dumps((client_modules / 'requests.js').as_uri())});\n"
+        + r"""
+const RealDate = Date;
+const fixedMs = RealDate.parse('2026-10-15T09:00:00Z');
+globalThis.Date = class extends RealDate {
+  constructor(...a) { super(...(a.length ? a : [fixedMs])); }
+  static now() { return fixedMs; }
+};
+
+globalThis.fetch = async url => {
+  const path = String(url);
+  const reply = body => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  if (path.startsWith('/api/me/push')) return reply({
+    readiness: 'ready',
+    enabled: true,
+    public_key: 'BTestKey',
+    key_id: 'k1',
+    installations: [],
+    policy: { push_enabled: true, lock_screen_detail: 'event', event_defaults: {}, revision: 1, events: {} },
+    preferences: { revision: 1, events: [], event_channels: {}, detail: null, detail_cap: 'event', email_configured: false },
+  });
+  if (path.startsWith('/api/home/rotas')) return reply({ workspaces: [], limit: 100, offset: 0, has_more: false });
+  if (path.startsWith('/api/home')) return reply({ attention: [], rotas: 1, review_rotas: [], my_requests: [], recent_changes: [] });
+  if (path.startsWith('/api/schedule/sessions')) return reply({ shifts: [], coverage: [], findings: [], people: {}, services: {}, locations: {} });
+  if (path.startsWith('/api/calendar')) return reply({ events: [], people: [], pair_names: {} });
+  if (path.startsWith('/api/content')) return reply({ items: [] });
+  return reply({});
+};
+
+const isVisible = node => {
+  for (let p = node; p; p = p.parentElement) {
+    if (p.hidden) return false;
+  }
+  return true;
+};
+
+const runCase = async ({ roles, personId = 'p1', hooksPhone, matchesPhone, offerInstall = false }) => {
+  phoneViewport = matchesPhone;
+  localStorage.removeItem('rota.offer.dismissed');
+  pwaMod.forgetPushStatus();
+  if (offerInstall) {
+    const ev = new Event('beforeinstallprompt');
+    ev.prompt = async () => {};
+    ev.userChoice = Promise.resolve({ outcome: 'dismissed' });
+    window.dispatchEvent(ev);
+  } else {
+    window.dispatchEvent(new Event('appinstalled'));
+  }
+
+  const main = document.createElement('main');
+  main.id = 'main';
+  document.body.append(main);
+  domMod.setWeekStart(0, 'UTC');
+  const navigated = [];
+  const ctx = {
+    me: {
+      identity_id: 'id-1',
+      person_id: personId,
+      display_name: 'Role Tester',
+      roles,
+      organisation: { id: 'org-1', name: 'Org', timezone: 'UTC', week_start: 0 },
+      department: { id: 'dept-1', name: 'Dept' },
+      staff_swap_access: true,
+    },
+    permits: (...keys) => keys.some(k => domMod.hasAccess(roles, k)),
+    catalogues: {
+      assignment_types: [{ id: 'at1', name: 'Clinic', active: true }],
+      location_types: [{ id: 'lt1', name: 'Site', active: true }],
+      locations: [{ id: 'loc1', name: 'Ward', active: true }],
+      services: [{ id: 'svc1', name: 'Main', active: true }],
+      people: [{ id: 'p1', display_name: 'Staff 01(test)' }],
+      categories: [],
+    },
+    navigate: to => navigated.push(to),
+    setWorkspace: () => {},
+    refresh: async () => {},
+  };
+
+  await homeMod.homePage(ctx, main, {
+    openCatalogue: () => {},
+    auditWords: () => ({ chip: 'change', verb: 'updated', what: '', colour: 'slate' }),
+    selfApproved: () => {},
+    subscription: { current: () => true, open: () => {} },
+    readDutyCalendar: async () => ({ events: [], pair_names: {} }),
+    allowed: () => true,
+    phone: hooksPhone,
+    reviewCount: () => {},
+  });
+  for (let i = 0; i < 10; i++) await new Promise(r => setTimeout(r, 0));
+
+  const visibleButtons = main.querySelectorAll('button').filter(isVisible);
+  const primaries = visibleButtons.filter(b => b.classList.contains('primary'));
+  const offer = main.querySelector('.app-offer');
+  const offerAction = offer ? offer.querySelector('.actions button:not(.bare)') : null;
+  const headerAdd = main.querySelector('.section-head .actions button');
+  if (headerAdd && hooksPhone) headerAdd.click();
+
+  const requestChoices = reqMod.creatableRequestKinds(
+    ctx,
+    { wishes: { budget_points: 10, used: 0, period: 'month', start: '2026-10-01' } },
+    true,
+  ).map(([kind, label]) => ({ kind, label }));
+
+  const out = {
+    primaryCount: primaries.length,
+    primaries: primaries.map(b => ({
+      cls: b.className,
+      aria: b.getAttribute('aria-label') || '',
+      text: b.textContent.trim(),
+    })),
+    offerKind: offer ? offer.getAttribute('data-offer') : null,
+    offerBtn: offerAction ? { cls: offerAction.className, text: offerAction.textContent.trim() } : null,
+    headerAdd: headerAdd ? {
+      cls: headerAdd.className,
+      aria: headerAdd.getAttribute('aria-label') || '',
+      tip: headerAdd.getAttribute('data-tip') || '',
+      text: headerAdd.textContent.trim(),
+    } : null,
+    navigated,
+    requestChoices,
+  };
+  main.remove();
+  return out;
+};
+
+const results = {
+  phoneStaffAlerts: await runCase({ roles: ['staff'], hooksPhone: true, matchesPhone: true }),
+  phoneCoordinatorAlerts: await runCase({ roles: ['coordinator'], hooksPhone: true, matchesPhone: true }),
+  phoneCoordinatorStaffAlerts: await runCase({ roles: ['coordinator', 'staff'], hooksPhone: true, matchesPhone: true }),
+  phoneApproverAlerts: await runCase({ roles: ['approver'], personId: null, hooksPhone: true, matchesPhone: true }),
+  phoneStaffInstall: await runCase({ roles: ['staff'], hooksPhone: true, matchesPhone: true, offerInstall: true }),
+  desktopStaffAlerts: await runCase({ roles: ['staff'], hooksPhone: false, matchesPhone: false }),
+  desktopCoordinatorAlerts: await runCase({ roles: ['coordinator'], hooksPhone: false, matchesPhone: false }),
+  desktopCoordinatorInstall: await runCase({ roles: ['coordinator'], hooksPhone: false, matchesPhone: false, offerInstall: true }),
+  desktopApproverAlerts: await runCase({ roles: ['approver'], personId: null, hooksPhone: false, matchesPhone: false }),
+};
+
+// Also check the iOS 'How to add' install offer from pwa.ts directly.
+currentUa = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+const iosPwa = await import("""
+        + json.dumps((client_modules / 'pwa.js').as_uri() + '?ios=1')
+        + r""");
+const iosHost = document.createElement('div');
+document.body.append(iosHost);
+iosHost.append(iosPwa.offerRow());
+for (let i = 0; i < 6; i++) await new Promise(r => setTimeout(r, 0));
+const iosBtn = iosHost.querySelector('.app-offer .actions button:not(.bare)');
+results.iosInstallBtn = iosBtn ? { cls: iosBtn.className, text: iosBtn.textContent.trim() } : null;
+iosHost.remove();
+
+console.log(JSON.stringify(results));
+process.exit(0);
+"""
+    )
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=15)
+    got = json.loads(out.stdout)
+
+    allowed_phone_request_kinds = {'leave', 'record', 'weekly', 'overtime', 'wish', 'swap', 'other'}
+    forbidden_choice_terms = ('rota', 'rule', 'auto-schedule', 'config', 'role', 'setting', 'system')
+
+    # 1. Phone Home with active alerts offer: strictly one visible .primary (the phone add action),
+    #    and 'Turn on' is non-primary (secondary).
+    for key in ('phoneStaffAlerts', 'phoneCoordinatorAlerts', 'phoneCoordinatorStaffAlerts'):
+        case = got[key]
+        assert case['offerKind'] == 'alerts', (key, case)
+        assert case['offerBtn'] is not None and case['offerBtn']['text'] == 'Turn on', (key, case)
+        assert 'primary' not in case['offerBtn']['cls'].split(), (key, case)
+        assert 'secondary' in case['offerBtn']['cls'].split(), (key, case)
+        assert case['primaryCount'] == 1, (key, case)
+        assert 'phone-primary' in case['primaries'][0]['cls'].split(), (key, case)
+        assert case['headerAdd']['aria'] == 'New request', (key, case)
+        assert case['headerAdd']['tip'] == 'New request', (key, case)
+        assert case['navigated'] == ['requests?new=1'], (key, case)
+        kinds = {c['kind'] for c in case['requestChoices']}
+        assert kinds and kinds <= allowed_phone_request_kinds, (key, case['requestChoices'])
+        for choice in case['requestChoices']:
+            lower = choice['label'].lower()
+            assert not any(term in lower for term in forbidden_choice_terms), (key, choice)
+
+    # Role without a header add button still keeps the alerts offer secondary (never promotes it to primary).
+    approver_phone = got['phoneApproverAlerts']
+    assert approver_phone['offerKind'] == 'alerts', approver_phone
+    assert approver_phone['offerBtn']['text'] == 'Turn on', approver_phone
+    assert 'primary' not in approver_phone['offerBtn']['cls'].split(), approver_phone
+    assert 'secondary' in approver_phone['offerBtn']['cls'].split(), approver_phone
+    assert approver_phone['primaryCount'] == 0, approver_phone
+
+    # 2. Phone Home with active install offer ('Install' and iOS 'How to add'): strictly one primary, offer secondary.
+    install_case = got['phoneStaffInstall']
+    assert install_case['offerKind'] == 'install', install_case
+    assert install_case['offerBtn']['text'] == 'Install', install_case
+    assert 'primary' not in install_case['offerBtn']['cls'].split(), install_case
+    assert 'secondary' in install_case['offerBtn']['cls'].split(), install_case
+    assert install_case['primaryCount'] == 1, install_case
+    assert 'phone-primary' in install_case['primaries'][0]['cls'].split(), install_case
+
+    assert got['iosInstallBtn'] is not None and got['iosInstallBtn']['text'] == 'How to add', got['iosInstallBtn']
+    assert 'primary' not in got['iosInstallBtn']['cls'].split(), got['iosInstallBtn']
+    assert 'secondary' in got['iosInstallBtn']['cls'].split(), got['iosInstallBtn']
+
+    # 3. Desktop Home never renders .app-offer and never renders competing visible .primary buttons.
+    for key, expected_primary in (
+        ('desktopStaffAlerts', 'New request'),
+        ('desktopCoordinatorAlerts', 'New rota'),
+        ('desktopCoordinatorInstall', 'New rota'),
+        ('desktopApproverAlerts', None),
+    ):
+        case = got[key]
+        assert case['offerKind'] is None and case['offerBtn'] is None, (key, case)
+        if expected_primary is None:
+            assert case['primaryCount'] == 0, (key, case)
+        else:
+            assert case['primaryCount'] == 1, (key, case)
+            assert case['primaries'][0]['text'] == expected_primary, (key, case)
+

@@ -327,7 +327,7 @@ def test_approver_sees_the_effect_and_approves_and_activates_in_one_step(browser
             with page.expect_response(lambda response: response.url.endswith(f"/policies/{proposal['id']}/review")):
                 page.clock.run_for(3500)  # the next poll (the panel's 3 s timer, on the page clock); its redraw must retain the original queue time
             expect(panel.locator('.elapsed-time')).to_have_text(re.compile(r'(?:[2-9]|[1-9]\d+):[0-5]\d'))
-        expect(approve).to_be_disabled()
+        expect(approve).to_be_enabled()
         shot(page, 'b5-approve-rule-line', 'checking', width, theme)
         # The effect is read again until it is known; then Approve and activate is one step, with no checkbox.
         review['effect'] = [{**effect, 'status': 'ready', 'clears': 1, 'adds': 0, 'effect': 'clears'}]
@@ -338,21 +338,22 @@ def test_approver_sees_the_effect_and_approves_and_activates_in_one_step(browser
         shot(page, 'b5-approve-rule-line', 'checked', width, theme)
         approve.click()
         expect(main.locator('.rc-waiting')).to_have_count(0)
-        assert decisions[-1]['target_id'] == proposal['id'] and decisions[-1]['payload'] == {'check_job_ids': []}  # no invented reason (maintenance)
+        assert decisions[-1]['target_id'] == proposal['id'] and decisions[-1]['payload'] == {}  # no invented reason (maintenance)
         active = next(e['rule'] for e in h.get('approver', '/api/rules/catalogue?version=2&include_hidden=true')['entries'] if e['id'] == 'workload_limit')
         assert active['id'] == proposal['id'] and active['status'] == 'active'
     finally:
         context.close()
 
 
-@pytest.mark.skipif(not os.getenv('FEB_R_SHOTS'), reason='Review screenshots only (the behaviour is in test_browser_self_approval.py)')
 @pytest.mark.parametrize('width,theme', VIEWS, ids=IDS)
 def test_access_and_approvals_review_shots(browser, live_server, h, width, theme):
+    """Access and approvals' urgent route, its form and the self-approval grant open; FEB_R_SHOTS=<folder> keeps a
+    screenshot of each (the behaviour is in test_browser_self_approval.py)."""
     context, page = themed(browser, live_server, 'admin', width, theme)
     try:
         navigate(page, 'access/routes')
         urgent = page.locator('.urgent-route')
-        expect(urgent).to_contain_text('Urgent is not offered')
+        expect(urgent.locator('.urgent-route-state')).to_have_text('Off')
         urgent.scroll_into_view_if_needed()
         shot(page, 'access-approvals', 'urgent', width, theme)
         urgent.get_by_role('button', name='Set up…', exact=True).click()

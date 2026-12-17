@@ -4,7 +4,7 @@ import pytest
 from playwright.sync_api import expect
 from packages.contracts.schemas import ROLE_LABELS, ROLE_NAMES
 from .governance_support import second_department
-from .test_browser import browser, expect_loaded, holding, live_server, sign_in, navigate, route_fetch  # noqa: F401
+from .test_browser import open_add_session, browser, expect_loaded, holding, live_server, sign_in, navigate, route_fetch  # noqa: F401
 from .test_browser_accounts import users_file  # noqa: F401  (accounts on: Invite person is offered)
 
 pytestmark = pytest.mark.browser
@@ -88,7 +88,7 @@ def test_typing_on_a_dropdown_searches_ignoring_accents_and_enter_picks(browser,
     try:
         h.workspace('Picker draft')  # a draft: Add session opens the session form (a long single choice: Location)
         navigate(page, 'planner')
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        open_add_session(page)
         location = page.locator('.dock-panel').get_by_label('Location', exact=True)
         location.focus()
         page.keyboard.type("zur")
@@ -385,7 +385,7 @@ def test_the_participant_picker_lists_people_by_name_whatever_order_they_were_ad
     try:
         h.workspace('Picker draft')
         navigate(page, 'planner')
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        open_add_session(page)
         form = page.locator('.dock-panel')
         form.get_by_role('button', name='Add participant', exact=True).click()
         form.get_by_label('Participant', exact=True).last.click()
@@ -525,7 +525,7 @@ def test_a_multiple_choice_of_people_keeps_rank_sections_in_the_department_rank_
         navigate(page, 'requests')
         page.get_by_role('button', name='New request', exact=True).click()
         dialog = page.get_by_role('dialog', name='New request')
-        dialog.get_by_role('radio', name=re.compile('^Leave or absence')).check()
+        dialog.get_by_role('radio', name=re.compile('^Record leave or absence')).check()
         dialog.get_by_role('button', name=re.compile('^People:')).click()
         picker = page.locator('.picker')
         expect(picker.get_by_role('listbox')).to_have_attribute('aria-multiselectable', 'true')

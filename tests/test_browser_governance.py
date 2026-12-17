@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import expect
+from .browser_seed import seeded
 from .governance_support import identity, swap_automation
 from .test_browser import department_tab, browser, live_server, sign_in, navigate, save_dialog, decide, TEST_PASSWORD
 from .test_browser import whole_list, route_fetch, wait_held, reconnect
@@ -19,13 +20,18 @@ pytestmark = pytest.mark.browser
 AUTO_PUBLICATION_NOTICE = 'After the final independent review, this swap is published automatically.'
 
 
-@pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}], ids=['desktop', 'phone'])
-def test_inactive_staff_keeps_personal_pages_without_forbidden_swap_background_reads(browser, live_server, h, viewport):
+@seeded
+def _seed_inactive_staff(h):
     person = next(row for row in h.get('admin', '/api/catalogues')['people'] if row['id'] == h.seed['people'][0])
     h.command('admin', 'catalogue.bulk_update', {'catalogue': 'people',
         'items': [{'id': person['id'], 'revision': person['revision']}], 'active': False,
         'reason': 'Synthetic inactive staff profile'})
     assert h.get('staff', '/api/me')['staff_swap_access'] is False
+
+
+@pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}], ids=['desktop', 'phone'])
+def test_inactive_staff_keeps_personal_pages_without_forbidden_swap_background_reads(browser, live_server, h, viewport):
+    _seed_inactive_staff(h)
     errors, swap_reads = {'cold': [], 'authenticated': []}, []
     phase = 'cold'
     context = browser.new_context(viewport=viewport, locale='en-GB', timezone_id='Etc/GMT-2')
@@ -79,9 +85,8 @@ def test_configure_activate_and_complete_two_step_route_in_real_ui(browser, live
     contexts = []
     errors = []
     try:
-        ac, admin = sign_in(browser, live_server, "admin"); contexts.append(ac)
+        ac, admin = sign_in(browser, live_server, "admin", route="access/routes"); contexts.append(ac)
         admin.on("pageerror", lambda error: errors.append(str(error)))
-        navigate(admin,"access/routes")
         admin.get_by_role("button", name="Propose review route", exact=True).click()
         form = admin.get_by_role("dialog")
         expect(form.get_by_text("Rota review routes cannot overlap each other. Swap review routes may overlap.", exact=False)).to_be_visible()
@@ -96,18 +101,16 @@ def test_configure_activate_and_complete_two_step_route_in_real_ui(browser, live
         save_dialog(form, "Save route proposal")
         steps = next(r for r in h.get("admin", "/api/review-routes")["routes"] if r["name"] == "Browser two-step route")["definition"]["steps"]
         assert [s["key"] for s in steps] == ["routine_independent_programme_review", "routine_independent_clinical_review"]
-        rc, reviewer = sign_in(browser, live_server, "approver"); contexts.append(rc)
+        rc, reviewer = sign_in(browser, live_server, "approver", route="access/routes"); contexts.append(rc)
         reviewer.on("pageerror", lambda error: errors.append(str(error)))
-        navigate(reviewer,"access/routes")
         reviewer.get_by_role("button", name="Activate route", exact=True).click()
         form = reviewer.get_by_role("dialog")
         form.get_by_label("Reason", exact=True).fill("Independently activate synthetic route")
         save_dialog(form, "Confirm")
         w = h.shift(h.workspace("Browser route candidate"))["workspace"]
         w = h.lifecycle(w, "submit")["workspace"]
-        pc, programme = sign_in(browser, live_server, "programme"); contexts.append(pc)
+        pc, programme = sign_in(browser, live_server, "programme", route="planner"); contexts.append(pc)
         programme.on("pageerror", lambda error: errors.append(str(error)))
-        navigate(programme, "planner")
         programme.get_by_role("button", name="Approve rota", exact=True).click()
         form = programme.get_by_role("dialog", name="Approve rota", exact=True)
         expect(form).not_to_contain_text(AUTO_PUBLICATION_NOTICE)
@@ -121,8 +124,7 @@ def test_configure_activate_and_complete_two_step_route_in_real_ui(browser, live
         form.get_by_label("Note", exact=True).fill("Independent UI acceptance review")
         save_dialog(form, "Approve rota")
         assert h.detail(w)["workspace"]["status"] == "approved"
-        cc, coordinator = sign_in(browser, live_server, "coordinator"); contexts.append(cc)
-        navigate(coordinator, "planner")
+        cc, coordinator = sign_in(browser, live_server, "coordinator", route="planner"); contexts.append(cc)
         decide(coordinator, "Publish rota")
         assert h.detail(w)["workspace"]["status"] == "published"
         assert not errors
@@ -145,41 +147,37 @@ def test_staff_consent_to_independent_publication_in_real_ui(browser, live_serve
     contexts = []
     errors = []
     try:
-        sc, staff = sign_in(browser, live_server, "staff"); contexts.append(sc)
+        sc, staff = sign_in(browser, live_server, "staff", route="requests?type=swap"); contexts.append(sc)
         staff.on("pageerror", lambda error: errors.append(str(error)))
-        navigate(staff,"requests?type=swap")
         staff.get_by_role("button", name="New request", exact=True).click()
         form = staff.get_by_role("dialog")
         form.get_by_role("radio", name=re.compile("^Swap a duty")).check()
         form.get_by_label("Swap with", exact=True).select_option(h.seed["people"][1])
         form.get_by_label("Message to them", exact=True).fill("Fictional two-sided exchange")
         save_dialog(form, "Send offer")
-        tc, recipient = sign_in(browser, live_server, "staff_two"); contexts.append(tc)
+        tc, recipient = sign_in(browser, live_server, "staff_two", route="requests?type=swap"); contexts.append(tc)
         recipient.on("pageerror", lambda error: errors.append(str(error)))
-        navigate(recipient,"requests?type=swap")
-        recipient.get_by_role("button", name="Offer a duty in return", exact=True).click()
+        recipient.get_by_role("button", name=re.compile(r"^Offer a duty in return:")).click()
         form = recipient.get_by_role("dialog")
         form.get_by_label("Message to them", exact=True).fill("I offer exactly my displayed duty")
         save_dialog(form, "Offer a duty in return")
         # An already-open proposer tab must discover a counteroffer, not require a reload.
-        expect(staff.get_by_role("button", name="Confirm swap", exact=True)).to_be_visible(timeout=16000)
+        expect(staff.get_by_role("button", name=re.compile(r"^Confirm swap:"))).to_be_visible(timeout=16000)
         decide(staff, "Confirm swap")
         row = h.get("staff", "/api/swaps")["swaps"][0]
         assert row["status"] == "accepted"
         assert h.get("staff", "/api/publications/"+original)["publication"]["current"]
-        cc, coordinator = sign_in(browser, live_server, "coordinator"); contexts.append(cc)
+        cc, coordinator = sign_in(browser, live_server, "coordinator", route="requests?type=swap"); contexts.append(cc)
         coordinator.on("pageerror", lambda error: errors.append(str(error)))
-        navigate(coordinator,"requests?type=swap")
-        coordinator.get_by_role("button", name="Prepare amendment", exact=True).click()
+        coordinator.get_by_role("button", name=re.compile(r"^Prepare amendment:")).click()
         form = coordinator.get_by_role("dialog")
         expect(form).to_contain_text("After the final approval a coordinator publishes it.")
         form.get_by_label("Preparation reason", exact=True).fill("Prepare only the exact consented pair")
         save_dialog(form, "Prepare draft amendment")
         expect(coordinator.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
         decide(coordinator, "Submit for review")
-        rc, approver = sign_in(browser, live_server, "approver"); contexts.append(rc)
-        navigate(approver,"requests?type=swap")
-        approver.get_by_role("button", name="Open rota", exact=True).click()
+        rc, approver = sign_in(browser, live_server, "approver", route="requests?type=swap"); contexts.append(rc)
+        approver.get_by_role("button", name=re.compile(r"^Open rota:")).click()
         expect(approver.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
         approver.get_by_role("button", name="Approve changes", exact=True).click()
         form = approver.get_by_role("dialog", name="Approve changes", exact=True)
@@ -206,8 +204,8 @@ def test_staff_consent_to_independent_publication_in_real_ui(browser, live_serve
             context.close()
 
 
-def agreed_swap_pages(browser, live_server, h, contexts, errors, *, unrelated_gap=False):
-    """Prepare the offered pair on a fresh rota; return the proposer page and original publication."""
+@seeded
+def _seed_agreed_swap(h, *, unrelated_gap=False):
     day = clock_now().date() + timedelta(days=14)
     identity(h, "staff_two", ["staff"], h.seed["people"][1])
     w = h.workspace("Browser automatic swap source", start=day.isoformat(), end=(day+timedelta(days=7)).isoformat())
@@ -228,10 +226,15 @@ def agreed_swap_pages(browser, live_server, h, contexts, errors, *, unrelated_ga
                      "reason": "Automatic swap journey"})["swap"]
     second = h.get("staff_two", "/api/swaps/options?swap_id="+swap["id"])["assignments"][0]["assignment_id"]
     h.command("staff_two", "swap.counteroffer", {"assignment_id": second, "reason": "This one in return"}, swap["id"], swap["revision"])
-    sc, staff = sign_in(browser, live_server, "staff"); contexts.append(sc)
+    return swap["id"], original
+
+
+def agreed_swap_pages(browser, live_server, h, contexts, errors, *, unrelated_gap=False):
+    """Prepare the offered pair on a fresh rota; return the proposer page and original publication."""
+    swap_id, original = _seed_agreed_swap(h, unrelated_gap=unrelated_gap)
+    sc, staff = sign_in(browser, live_server, "staff", route="requests?type=swap"); contexts.append(sc)
     staff.on("pageerror", lambda error: errors.append(str(error)))
-    navigate(staff, "requests?type=swap")
-    return staff, swap["id"], original
+    return staff, swap_id, original
 
 
 def test_an_agreed_swap_prepares_and_publishes_itself_after_approval(browser, live_server, h):
@@ -244,10 +247,9 @@ def test_an_agreed_swap_prepares_and_publishes_itself_after_approval(browser, li
         assert row["status"] == "reviewing" and row["workspace_id"]
         # A prepared swap is withdrawn or declined, not undone: the toast offers no Undo.
         expect(staff.locator("#toast-tray").get_by_role("button", name="Undo")).to_have_count(0)
-        rc, approver = sign_in(browser, live_server, "approver"); contexts.append(rc)
+        rc, approver = sign_in(browser, live_server, "approver", route="requests?type=swap"); contexts.append(rc)
         approver.on("pageerror", lambda error: errors.append(str(error)))
-        navigate(approver, "requests?type=swap")
-        approver.get_by_role("button", name="Open rota", exact=True).click()
+        approver.get_by_role("button", name=re.compile(r"^Open rota:")).click()
         expect(approver.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
         decide(approver, "Approve changes")
         expect(approver.locator(".toast").filter(has_text="Approved · the swap is published")).to_be_visible()
@@ -285,11 +287,9 @@ def test_swap_approval_labels_scoped_checks_and_preserves_unrelated_publication_
         carried = [f for f in submitted["findings"] if f.get("shift_id") == unrelated]
         assert carried and all(f["code"] == "SCOPED_COVERAGE_GAP" and f["severity"] == "warning" for f in carried)
         assert not any(f["severity"] == "error" for f in submitted["findings"])
-        rc, approver = sign_in(browser, live_server, "approver", viewport=viewport); contexts.append(rc)
-        approver.emulate_media(color_scheme=scheme)
+        rc, approver = sign_in(browser, live_server, "approver", viewport=viewport, color_scheme=scheme, route="requests?type=swap"); contexts.append(rc)
         approver.on("pageerror", lambda error: errors.append(str(error)))
-        navigate(approver, "requests?type=swap")
-        approver.get_by_role("button", name="Open rota", exact=True).click()
+        approver.get_by_role("button", name=re.compile(r"^Open rota:")).click()
         expect(approver.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
         approver.get_by_role("button", name="Approve changes", exact=True).click()
         form = approver.get_by_role("dialog", name="Approve changes", exact=True)
@@ -340,10 +340,9 @@ def test_swap_publication_notice_waits_for_all_steps_and_quorum_in_real_ui(brows
                                         ("lead_two", "programme", 1, True)]:
             progress = h.detail(workspace_id)["review_progress"]
             assert progress["pending_step"]["key"] == step and progress["pending_step"]["approved_count"] == seats
-            rc, reviewer = sign_in(browser, live_server, who); contexts.append(rc)
+            rc, reviewer = sign_in(browser, live_server, who, route="planner/"+workspace_id); contexts.append(rc)
             reviewer.on("pageerror", lambda error: errors.append(str(error)))
             # Programme reviewers open the exact rota; they have no access to swap Requests.
-            navigate(reviewer, "planner/"+workspace_id)
             reviewer.get_by_role("button", name="Approve changes", exact=True).click()
             form = reviewer.get_by_role("dialog", name="Approve changes", exact=True)
             expect(form.get_by_text(AUTO_PUBLICATION_NOTICE, exact=True)).to_be_visible()
@@ -364,9 +363,8 @@ def test_swap_publication_notice_waits_for_all_steps_and_quorum_in_real_ui(brows
 
 
 def test_department_settings_save_the_swap_automation_and_reload_it(browser, live_server, h):
-    context, page = sign_in(browser, live_server, "admin")
+    context, page = sign_in(browser, live_server, "admin", route="configuration/department")
     try:
-        navigate(page, "configuration/department")
         department_tab(page, "Swaps")
         pane = page.locator(".config-pane")
         prepare = pane.get_by_role("checkbox", name="Prepare automatically when both agree", exact=True)
@@ -427,9 +425,8 @@ def test_a_retired_swap_route_stays_while_unrelated_settings_save(browser, live_
     # Preserve a historical retired selection; current commands refuse retiring the selected route.
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Department, h.seed["department_id"]).swap_review_route_id = dedicated["id"]
-    context, page = sign_in(browser, live_server, "admin")
+    context, page = sign_in(browser, live_server, "admin", route="configuration/department")
     try:
-        navigate(page, "configuration/department")
         department_tab(page, "Swaps")
         pane = page.locator(".config-pane")
         picker = pane.get_by_label("Who approves swaps", exact=True)
@@ -457,10 +454,9 @@ def test_a_manually_prepared_swap_publishes_itself_when_only_publication_is_auto
         decide(staff, "Confirm swap")
         expect(staff.get_by_text("A coordinator prepares the rota change next.", exact=False)).to_be_visible()
         assert h.get("staff", "/api/swaps/"+swap_id)["swap"]["status"] == "accepted"
-        cc, coordinator = sign_in(browser, live_server, "coordinator"); contexts.append(cc)
+        cc, coordinator = sign_in(browser, live_server, "coordinator", route="requests?type=swap"); contexts.append(cc)
         coordinator.on("pageerror", lambda error: errors.append(str(error)))
-        navigate(coordinator, "requests?type=swap")
-        coordinator.get_by_role("button", name="Prepare amendment", exact=True).click()
+        coordinator.get_by_role("button", name=re.compile(r"^Prepare amendment:")).click()
         form = coordinator.get_by_role("dialog")
         expect(form).to_contain_text("published duties stay as they are")
         expect(form).to_contain_text("After the final approval the swap is published automatically.")
@@ -468,9 +464,8 @@ def test_a_manually_prepared_swap_publishes_itself_when_only_publication_is_auto
         save_dialog(form, "Prepare draft amendment")
         expect(coordinator.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
         decide(coordinator, "Submit for review")
-        rc, approver = sign_in(browser, live_server, "approver"); contexts.append(rc)
-        navigate(approver, "requests?type=swap")
-        approver.get_by_role("button", name="Open rota", exact=True).click()
+        rc, approver = sign_in(browser, live_server, "approver", route="requests?type=swap"); contexts.append(rc)
+        approver.get_by_role("button", name=re.compile(r"^Open rota:")).click()
         main = approver.locator("#main")
         expect(main).to_have_attribute("data-loaded-view", "schedule")
         state = approver.locator(".planner-bar .rota-status")
@@ -515,9 +510,8 @@ def test_a_manually_prepared_swap_publishes_itself_when_only_publication_is_auto
 def test_review_routes_read_as_dates_and_roles_and_say_what_activation_did(browser, live_server, h, width, scheme):
     """F13 A-12/A-15/A-17/A-18: the built-in approval is "In use" (one status palette); a route shows dates and role
     names, not ISO dates, revisions or codes; activating it says what happens next; no permanent retire note."""
-    context, page = sign_in(browser, live_server, 'approver', viewport={'width': width, 'height': 900}, color_scheme=scheme)
+    context, page = sign_in(browser, live_server, 'approver', viewport={'width': width, 'height': 900}, color_scheme=scheme, route='access/routes')
     try:
-        navigate(page, 'access/routes')
         expect(page.locator('.route-default .badge')).to_have_text('In use')
         expect(page.locator('#main')).not_to_contain_text('Before retiring a review route')
         h.command('admin', 'review_route.create', {'name': 'Readable route', 'purpose': 'rota', 'starts_on': '2026-10-01',
@@ -543,9 +537,8 @@ def test_review_routes_read_as_dates_and_roles_and_say_what_activation_did(brows
 
 
 def test_a_route_keeps_at_least_one_review_step(browser, live_server, h):
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route='access/routes')
     try:
-        navigate(page, 'access/routes')
         page.get_by_role('button', name='Propose review route', exact=True).click()
         form = page.get_by_role('dialog')
         routine = form.locator('.form-section').filter(has=page.get_by_role('heading', name='Routine review steps'))
@@ -563,18 +556,23 @@ def test_a_route_keeps_at_least_one_review_step(browser, live_server, h):
         context.close()
 
 
-@pytest.mark.parametrize('scheme,viewport', [('light', {'width': 1440, 'height': 1000}),
-                                           ('dark', {'width': 390, 'height': 844})])
-def test_approve_dialog_names_rule_adjustments(browser, live_server, h, scheme, viewport):
-    """SR-18 / SR-32: a rule changed for this rota only is named where the approver decides (dialog and review strip)."""
+@seeded
+def _seed_adjusted_for_approval(h):
     rest = h.policy({'kind': 'max_hours', 'hours': 12, 'window_days': 7})
     w = h.shift(h.workspace('Adjusted for approval'))['workspace']
     w = h.command('coordinator', 'workspace.rule_adjust', {'policy_id': rest['id'], 'mode': 'set', 'amount': 20,
                   'reason': 'Workload agreed for this rota'}, w['id'], w['revision'])['workspace']
     w = h.lifecycle(w, 'submit')['workspace']
-    context, page = sign_in(browser, live_server, 'approver', viewport=viewport, color_scheme=scheme)
+    return rest, w
+
+
+@pytest.mark.parametrize('scheme,viewport', [('light', {'width': 1440, 'height': 1000}),
+                                           ('dark', {'width': 390, 'height': 844})])
+def test_approve_dialog_names_rule_adjustments(browser, live_server, h, scheme, viewport):
+    """SR-18 / SR-32: a rule changed for this rota only is named where the approver decides (dialog and review strip)."""
+    rest, w = _seed_adjusted_for_approval(h)
+    context, page = sign_in(browser, live_server, 'approver', viewport=viewport, color_scheme=scheme, route='planner/' + w['id'])
     try:
-        navigate(page, 'planner/' + w['id'])
         strip = page.locator('.review-strip')
         expect(strip).to_contain_text('1 rule change for this rota')
         expect(strip).to_contain_text(rest['name'] + ' · set to 20')
@@ -591,20 +589,24 @@ def test_approve_dialog_names_rule_adjustments(browser, live_server, h, scheme, 
         context.close()
 
 
+@seeded
+def _seed_solo_submitted_rota(h, name='Solo built rota', role='solo'):
+    identity(h, role, ['coordinator', 'approver'])
+    h.command('admin', 'self_approval.grant', {'identity_id': h.seed['identities'][role], 'actions': ['rota.approve'],
+              'starts_on': '2026-10-01', 'reason': 'Only one approver this quarter'})  # D4: in force, ends a year later
+    own = h.command(role, 'workspace.create', {'name': name, 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'})['workspace']
+    own = h.shift(own)['workspace']
+    return h.command(role, 'workspace.submit', {'reason': 'Ready'}, own['id'], own['revision'])['workspace']
+
+
 @pytest.mark.parametrize('scheme,viewport', [('light', {'width': 1440, 'height': 1000}),
                                            ('dark', {'width': 390, 'height': 844})])
 def test_self_approval_is_marked_in_review_strip(browser, live_server, h, scheme, viewport):
     """LIVE-26: approving your own rota under a self-approval permission is said in the dialog and on the review step,
     which then reads Self-approved in place of "Independent approval", never both."""
-    identity(h, 'solo', ['coordinator', 'approver'])
-    h.command('admin', 'self_approval.grant', {'identity_id': h.seed['identities']['solo'], 'actions': ['rota.approve'],
-              'starts_on': '2026-10-01', 'reason': 'Only one approver this quarter'})  # D4: in force, ends a year later
-    own = h.command('solo', 'workspace.create', {'name': 'Solo built rota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'})['workspace']
-    own = h.shift(own)['workspace']
-    own = h.command('solo', 'workspace.submit', {'reason': 'Ready'}, own['id'], own['revision'])['workspace']
-    context, page = sign_in(browser, live_server, 'solo', viewport=viewport, color_scheme=scheme)
+    own = _seed_solo_submitted_rota(h, 'Solo built rota', 'solo')
+    context, page = sign_in(browser, live_server, 'solo', viewport=viewport, color_scheme=scheme, route='planner/' + own['id'])
     try:
-        navigate(page, 'planner/' + own['id'])
         strip = page.locator('.review-strip')
         expect(strip).to_be_visible()
         expect(strip.get_by_text('Self-approved', exact=True)).to_have_count(0)
@@ -627,9 +629,8 @@ def test_submitter_needs_a_grant_and_a_named_reason_in_the_planner(browser, live
     submitter = identity(h, 'submitter', ['coordinator', 'approver'])
     w = h.shift(h.workspace())['workspace']
     w = h.lifecycle(w, 'submit', role='submitter')['workspace']
-    context, page = sign_in(browser, live_server, 'submitter')
+    context, page = sign_in(browser, live_server, 'submitter', route='schedule?approve=' + w['id'])
     try:
-        navigate(page, 'schedule?approve=' + w['id'])
         waiting = page.get_by_text('Waiting for another approver', exact=True)
         expect(waiting).to_be_visible()
         expect(waiting).to_have_attribute('data-tip', 'You were involved in this rota, so another approver must review it.')
@@ -643,9 +644,8 @@ def test_submitter_needs_a_grant_and_a_named_reason_in_the_planner(browser, live
         'identity_id': submitter, 'actions': ['rota.approve'], 'starts_on': '2026-10-01',
         'reason': 'Temporary review cover',
     })['permission']
-    context, page = sign_in(browser, live_server, 'submitter')
+    context, page = sign_in(browser, live_server, 'submitter', route='planner/' + w['id'])
     try:
-        navigate(page, 'planner/' + w['id'])
         page.get_by_role('button', name='Approve rota', exact=True).click()
         form = page.get_by_role('dialog', name='Approve rota', exact=True)
         expect(form.get_by_text('Self-approved', exact=True)).to_be_visible()
@@ -666,17 +666,11 @@ def test_approve_rota_is_never_silent_for_a_sole_approver(browser, live_server, 
     """A sole approver under a self-approval permission pressed Approve rota on their own submitted rota and nothing
     happened: a failure while the dialog was built was an unhandled rejection. Every press now ends in the dialog or a
     visible message, never a page error and never an orphaned closed dialog."""
-    identity(h, 'sole', ['coordinator', 'approver'])
-    h.command('admin', 'self_approval.grant', {'identity_id': h.seed['identities']['sole'], 'actions': ['rota.approve'],
-              'starts_on': '2026-10-01', 'reason': 'Only one approver this quarter'})
-    own = h.command('sole', 'workspace.create', {'name': 'Sole built rota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'})['workspace']
-    own = h.shift(own)['workspace']
-    own = h.command('sole', 'workspace.submit', {'reason': 'Ready'}, own['id'], own['revision'])['workspace']
-    context, page = sign_in(browser, live_server, 'sole')
+    own = _seed_solo_submitted_rota(h, 'Sole built rota', 'sole')
+    context, page = sign_in(browser, live_server, 'sole', route='planner/' + own['id'])
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     try:
-        navigate(page, 'planner/' + own['id'])
         approve = page.get_by_role('button', name='Approve rota', exact=True)
         expect(approve).to_be_enabled()
         expect(approve).not_to_have_attribute('aria-disabled', 'true')
@@ -747,9 +741,8 @@ def test_approve_rota_pressed_stays_held_when_the_page_redraws_during_its_review
     never a fresh enabled button that looks dead; the press still ends in one dialog."""
     w = h.lifecycle(h.shift(h.workspace('Redrawn review rota'))['workspace'], 'submit')['workspace']
     other = h.workspace('Another rota')
-    context, page = sign_in(browser, live_server, 'approver')
+    context, page = sign_in(browser, live_server, 'approver', route='planner/' + w['id'])
     try:
-        navigate(page, 'planner/' + w['id'])
         approve = page.get_by_role('button', name='Approve rota', exact=True)
         expect(approve).to_be_enabled()
         held, overlaps, errors = held_review(page)
@@ -772,18 +765,23 @@ def test_approve_rota_pressed_stays_held_when_the_page_redraws_during_its_review
         context.close()
 
 
+@seeded
+def _seed_same_summary_rota(h):
+    h.cover_target(2, {'assignment_type_id': h.seed['type']})
+    w = h.shift(h.workspace('Same summary rota'))['workspace']  # one of two wished-for people: a warning, not a block
+    h.lifecycle(w, 'validate')
+    return w
+
+
 @pytest.mark.parametrize('scheme,viewport', [('light', {'width': 1440, 'height': 1000}),
                                            ('dark', {'width': 390, 'height': 844})])
 def test_approve_dialog_shows_the_same_summary_as_submit(browser, live_server, h, scheme, viewport):
     """SR-32 / A5–A6: the approver decides on the summary the coordinator submitted with (one component): the same tiles
     and the Fix list's gate, without the coordinator's Open fix list."""
-    h.cover_target(2, {'assignment_type_id': h.seed['type']})
-    w = h.shift(h.workspace('Same summary rota'))['workspace']  # one of two wished-for people: a warning, not a block
-    h.lifecycle(w, 'validate')
+    w = _seed_same_summary_rota(h)
     contexts = []
     try:
-        cc, coordinator = sign_in(browser, live_server, 'coordinator'); contexts.append(cc)
-        navigate(coordinator, f"schedule/week/2026-10-04?edit={w['id']}")
+        cc, coordinator = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}"); contexts.append(cc)
         coordinator.get_by_role('button', name='Submit for review…', exact=True).click()
         submit = coordinator.get_by_role('dialog', name='Submit Same summary rota for review', exact=True)
         tiles = submit.locator('.publish-summary')
@@ -792,8 +790,7 @@ def test_approve_dialog_shows_the_same_summary_as_submit(browser, live_server, h
         coordinator.keyboard.press('Escape')
         expect(submit).to_have_count(0)
         h.lifecycle(h.detail(w)['workspace'], 'submit')
-        ac, approver = sign_in(browser, live_server, 'approver', viewport=viewport, color_scheme=scheme); contexts.append(ac)
-        navigate(approver, 'planner/' + w['id'])
+        ac, approver = sign_in(browser, live_server, 'approver', viewport=viewport, color_scheme=scheme, route='planner/' + w['id']); contexts.append(ac)
         approver.get_by_role('button', name='Approve rota', exact=True).click()
         form = approver.get_by_role('dialog', name='Approve rota', exact=True)
         expect(form.locator('.publish-summary')).to_have_text(submitted_tiles)
@@ -811,11 +808,11 @@ def test_no_internal_vocabulary(browser, live_server, h):
         'start': '2026-10-04T09:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00', 'private_reason': 'Fictional meeting'})['record']
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Meeting reviewed'}, request['id'], request['revision'])
     h.shift(h.workspace())
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='requests')
     try:
-        navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
-        page.get_by_role('button', name=re.compile('^More actions for Meeting')).first.click()
+        meeting = page.locator(f'[data-row="{request["id"]}"]')
+        meeting.get_by_role('button', name=re.compile('^More actions for .*Meeting')).click()
         page.get_by_role('menuitem', name='Link rota', exact=True).click()
         related = page.get_by_label('Related rota', exact=True)
         expect(related).to_be_visible()  # the dialog opens after its rota list is read; all_text_contents() does not wait

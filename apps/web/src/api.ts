@@ -1,8 +1,9 @@
 import type {WorkspaceData} from './types.js';
 import type {Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput} from './generated.js';
-import {WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS} from './generated.js';
+import {AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS} from './generated.js';
+import {CONFIG_KINDS} from './config_kinds.js';
 import {plainFindings,refusalText} from './findings.js';
-import {plural} from './dom.js';
+import {plural,pluralWord} from './dom.js';
 import {track,setRetryAfresh,readTimeout,timedOutWords} from './loading.js';
 import {recordError,recordRequest,clearFeedbackContext} from './feedback_context.js';
 
@@ -62,6 +63,8 @@ function csrf():string {
     return '';
   }
 }
+/** A missing session companion cookie rules out showing saved duties on a disconnected device. */
+export const hasSessionCookie=()=>!!csrf();
 const SESSION_HEADER='X-Session-Id',SESSION_LOCK='rota.session-renewal';
 /** This bundle's identity: its asset directory, the same name the server's pulse sends as `build` (stale_bundle.ts). */
 export const OWN_BUILD=new URL('.',import.meta.url).pathname.split('/').filter(Boolean).pop()||'';
@@ -119,6 +122,9 @@ const catalogueRetryDelay=(header:string|null,attempt:number)=>{
   return Math.max(server,Math.min(1000*2**attempt,30_000));
 };
 export const RULES_UPDATING='Rules are updating… Try again in a moment.';
+/** Sign-in requests save no rota or department data: an unreachable server says so plainly instead of warning about a committed save. */
+export const SIGNIN_UNAVAILABLE_MESSAGE='Can’t reach the server. Check your connection and try again.';
+const SIGNIN_PATHS=new Set(['/auth/identify','/auth/login','/auth/oidc/departments','/auth/oidc/department','/auth/oidc/cancel']);
 /** maintenance: a read whose projection is being rebuilt stays pending (the page keeps its loading state) until it is ready.
  *  No older answer stands in meanwhile: this read's kept reply, every kept reply as current (keptReads) and every kept
  *  answer a catalogue change can alter (keptRead) are dropped. With a job: its live jobs change, else its lean status
@@ -156,17 +162,23 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   catch {
     if(!options.signal?.aborted)answered(true);
     requireSession(generation);left();
-    // Failed requests go into a feedback report's recent errors (method, path and outcome; never the query or body).
-    recordError(`${options.method||'GET'} ${path.split('?')[0]} · no response`,'network');
+    const endpoint=path.split('?')[0];
+    // Failed requests go into a diagnostic report's recent errors (method, path and outcome; never the query or body).
+    recordError(`${options.method||'GET'} ${endpoint} · no response`,'network');
     const lost=(code:string,message:string)=>new ApiError(code,message,0);
-    if(path==='/api/policies/check')throw lost('CHECK_NOT_RECEIVED','Rule check unavailable. No changes were saved. Try again when connected.');
-    if(path==='/api/planner/preview'||path==='/api/catalogue/preview'||path==='/api/planner/staffing-suggestions')throw lost('PREVIEW_NOT_RECEIVED','The preview was not received. Previews never save changes; retry to recalculate.');
+    if(SIGNIN_PATHS.has(endpoint))throw lost('SIGNIN_UNAVAILABLE',SIGNIN_UNAVAILABLE_MESSAGE);
+    if(endpoint==='/api/policies/check')throw lost('CHECK_NOT_RECEIVED','Rule check unavailable. No changes were saved. Try again when connected.');
+    if(endpoint==='/api/planner/preview'||endpoint==='/api/catalogue/preview'||endpoint==='/api/planner/staffing-suggestions')throw lost('PREVIEW_NOT_RECEIVED','The preview was not received. Previews never save changes; retry to recalculate.');
     if(reading)throw lost('READ_UNAVAILABLE','Connection lost. The server could not be reached.');
     // A write with no response may have committed: navigator.onLine read after the failure cannot prove it was not sent.
     throw lost('NETWORK_UNCERTAIN','Connection lost. A save may have committed. Retry the same operation; do not re-enter it as a new action.');
   }
   // A read asked while this write was on its way may answer from before it: once the write settles, reads start anew.
-  finally{if(!reading)inflight.clear();}
+  finally{if(!reading){
+    inflight.clear();
+    // Sign-in save, reset and Undo bypass sendCommand but also change replies used on other pages.
+    if(path==='/api/admin/auth-config'||path==='/api/admin/auth-config/undo')keptEpoch++;
+  }}
   requireSession(generation);left();recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'));
   // maintenance: a projection being rebuilt (the rule catalogue after an approval) answers 202 {state:'updating'}: never data.
   if(response.status===202){const text=await response.text().catch(()=>'');let busy:CatalogueUpdating|null=null;
@@ -315,8 +327,8 @@ const CONFIRM_DELAYS=[1,2,4,8,15,30].map(s=>s*1000);  // then every 30 s
 // client; if that budget becomes configurable per deployment, serve it (e.g. on /api/me) and read it here.
 export const COMMAND_TIMEOUT_MS=150_000,REPLAY_TIMEOUT_MS=20_000,CONFIRM_WINDOW_MS=180_000;
 export const UNCONFIRMED_MESSAGE='Couldn’t confirm whether it saved. Check the rota before trying again.';
-/** The unconfirmed save's words name the record only when it is one: a command on a rota says "the rota" (as Undo's
- *  STALE_UNDO does, always a rota), any other "it" (Design Lead, D-061's rule). */
+/** The unconfirmed save's words name the record only when it is one: a command on a rota says "the rota" (just as
+ *  staleUndoWords names the rota only for a rota command), any other "it" (Design Lead, D-061's rule). */
 export const unconfirmedWords=(kind:string)=>/^(shift|workspace|draft|issues|publication|series)\./.test(kind)?UNCONFIRMED_MESSAGE
   :'Couldn’t confirm whether it saved. Check it before trying again.';
 let confirming=0;
@@ -366,7 +378,7 @@ let ownInFlight=0;
 export const ownSavingNow=()=>ownInFlight>0;
 /** Draft edits (each keeps the arrangement before it: `draftEdit` below) and bulk changes: the ones that change a draft's
  *  inputs, so an auto-schedule proposal made from them can no longer be applied. */
-const DRAFT_EDITS=new Set(['shift.create','shift.update','shift.action','shift.copy','issues.resolve','draft.swap','workspace.target_override',
+const DRAFT_EDITS=new Set(['shift.create','shift.update','shift.action','shift.copy','issues.resolve','draft.swap','draft.move','workspace.target_override',
   'workspace.rule_adjust','workspace.resolve_overlap','workspace.context','series.expand','series.reconcile','import.apply','bulk.apply']);
 // Asked before such an edit is sent (app.ts guardDraftEdits: a waiting proposal); false keeps the draft as it is.
 let draftGuard:((kind:string,payload:Record<string,unknown>,target_id?:string)=>Promise<boolean>)|null=null;
@@ -479,6 +491,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     if(checking){checking=false;if(own)confirming--;replayed=true;}release();rememberUndo(kind,payload,result);}
   catch(caught) {ownKeys.delete(key);  // a held pulse must be read if no reply could update the page
     if(changesPages(kind))keptEpoch++;  // an unknown outcome may have committed
+    if(!automatic(kind,payload)&&(checking||unknownOutcome(caught)))clearKeptEntries();
     if(checking&&own)confirming--;inFlight--;if(own)ownInFlight--;window.dispatchEvent(new CustomEvent('rota-save-settled'));let e=caught;
     // A real refusal releases the key; an unconfirmed outcome (or a server fault) keeps it for the same command again.
     if(e instanceof ApiError && e.status>0 && e.status<500)release();
@@ -502,6 +515,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
   inFlight--;if(own)ownInFlight--;
   // The automatic rota check too: a reply kept before this answer, even one read while it ran, is read again.
   if(changesPages(kind))keptEpoch++;
+  if(!automatic(kind,payload))clearKeptEntries();
   // `activity` is the pulse value this change leads to: the page already shows it, so that pulse is not a reason to refresh.
   // `replayed`: confirmed after an unknown outcome; the page reads the rota again so it shows what the server has.
   window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind,payload,result,activity:(result as {activity?:number})?.activity,replayed}}));return result;
@@ -546,7 +560,7 @@ export const APPLY_CONFIRMED={reconciliation:{status:'applied'},confirmed:true} 
 export const deleteWasRecoverable=(reply:unknown)=>reply!=null&&(reply as {deleted?:unknown}).deleted!==true;
 const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'shift.create':draftEdit('Session added'),'shift.update':draftEdit('Session saved'),'shift.action':(p,x)=>draftEdit(p?.action==='cancel'?plural(p.shift_ids.length,'session')+' closed':p?.action==='reopen'?plural(p.shift_ids.length,'session')+' reopened':'Sessions updated')(p,x),
-  'shift.copy':draftEdit('Sessions copied'),'issues.resolve':draftEdit('Issues resolved'),'draft.swap':draftEdit('Assignments exchanged'),
+  'shift.copy':draftEdit('Sessions copied'),'issues.resolve':draftEdit('Issues resolved'),'draft.swap':draftEdit('Assignments exchanged'),'draft.move':draftEdit('Assignment moved'),
   // A retained or refused proposal offers no Undo (it would undo the edit before).
   'generation.apply':(p,x)=>applyWrote(x)?draftEdit('Suggestions applied to the draft')(p,x):{said:'',undo:[]},
   'workspace.target_override':draftEdit('Target saved'),'workspace.rule_adjust':draftEdit('Rule changed for this rota'),
@@ -561,7 +575,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'workspace.archive':(_,x)=>({said:'Rota archived',undo:back('workspace.restore',{reason:'Undo archive'},x?.workspace)}),
   // A baseline-backed draft uses the delete command as a recoverable archive; legacy untouched drafts still have no reverse.
   'workspace.delete_draft':(_,x)=>deleteWasRecoverable(x)
-    ?{said:'Rota removed',undo:back('workspace.restore',{reason:'Undo removal'},x.workspace)}:{said:'Rota deleted',undo:[]},
+    ?{said:'Rota archived',undo:back('workspace.restore',{reason:'Undo archive'},x.workspace)}:{said:'Rota deleted',undo:[]},
   // Score check: a removed file and a discarded import keep their evidence; the server restores them.
   'score_import.remove_source':(p,x)=>({said:'File removed',undo:back('score_import.restore_source',{import_id:p.import_id,source_id:p.source_id},x)}),
   'score_import.discard':(p,x)=>({said:'Files discarded',undo:back('score_import.restore',{import_id:p.import_id},x)}),
@@ -713,7 +727,7 @@ let undoBatch:Undo[]=[],undoTimer=0,undoing=false,holding=0;
 const unclaimed=()=>{window.clearTimeout(undoTimer);if(holding||!undoBatch.length)return;
   undoTimer=window.setTimeout(()=>{if(undoBatch.length&&!holding)window.dispatchEvent(new CustomEvent('undo-unclaimed',{detail:undoBatch.at(-1)!.said}));},undoBatch.at(-1)!.now?0:1200);};
 function rememberUndo(kind:string,payload:Record<string,unknown>,result:unknown){
-  if(undoing||kind==='department_content.seen')return;
+  if(undoing||automatic(kind,payload))return;
   const u=UNDO[kind]?.(payload,result);
   // Anything that cannot be put back ends the batch: Undo never skips over a later change.
   if(!u?.undo.length){undoBatch=[];window.clearTimeout(undoTimer);return;}
@@ -754,9 +768,66 @@ export const redoable=(done:Undone):Row|null=>{const w=done.length===1&&done[0].
 /** Re-applies the rota's undone edit. The server refuses a stale one (the rota changed since) and re-checks the rest; the
  *  page patches the reply as it does an Undo's, and its "Redone." message offers Undo again. */
 export async function redoDraft(w:{id:string;revision:number}):Promise<Undone>{
-  const done=[{kind:'workspace.redo',result:await command('workspace.redo',{reason:'Redo'},w.id,w.revision).catch(e=>{throw undoRefused(e);})}];
+  const done=[{kind:'workspace.redo',result:await command('workspace.redo',{reason:'Redo'},w.id,w.revision).catch(e=>{throw undoRefused(e,'workspace.redo');})}];
   await applyUndone(done);return done;}
 export const STALE_UNDO='Already undone, or the rota changed since. Nothing was undone.';
+export type UndoTarget=string|{kind?:string;payload?:Record<string,unknown>}|null|undefined;
+const ROTA_UNDO=/^(shift|workspace|draft|issues|publication|series|generation)\./;
+const AUDIT_CATALOGUE=AUDIT_ACTION_CATALOGUE as Record<string,{noun:string;plural:string}>;
+const catalogueUndoSubject=(catalogue:unknown,many=false):string|null=>{
+  if(typeof catalogue!=='string'||!catalogue)return null;
+  const singular=CONFIG_KINDS[catalogue]?.singular;
+  if(!singular)return null;
+  if(singular==='opening hours')return 'these opening hours';
+  if(!many)return `this ${singular}`;
+  return `these ${singular==='person'?'people':pluralWord(singular)}`;
+};
+const auditEntryFor=(kind:string):{noun:string;plural:string}|undefined=>{
+  if(AUDIT_CATALOGUE[kind])return AUDIT_CATALOGUE[kind];
+  const parts=kind.split('.');
+  for(const prefix of parts.length>2?[`${parts[0]}.${parts[1]}.`,`${parts[0]}.`]:[`${parts[0]}.`]){
+    for(const [k,v] of Object.entries(AUDIT_CATALOGUE))if(k.startsWith(prefix))return v;
+  }
+  return undefined;
+};
+function staleUndoSubject(target?:UndoTarget,many=false):string{
+  const kind=typeof target==='string'?target:target?.kind||'';
+  const payload=typeof target==='object'&&target?target.payload:undefined;
+  if(!kind)return many?'these records':'this record';
+  if(kind==='bulk.apply'){
+    const items=Array.isArray(payload?.items)?payload.items as {kind?:string;item_kind?:string;payload?:Record<string,unknown>}[] : [];
+    const fallback=typeof payload?.item_kind==='string'?payload.item_kind:'';
+    if(!items.length)return fallback?staleUndoSubject({kind:fallback},true):'these records';
+    const parts=items.map(item=>({kind:item?.item_kind||item?.kind||fallback,payload:item?.payload}));
+    if(parts.every(p=>ROTA_UNDO.test(p.kind)))return 'the rota';
+    if(parts.length===1)return staleUndoSubject(parts[0],false);
+    const subjects=new Set(parts.map(p=>staleUndoSubject(p,true)));
+    return subjects.size===1?[...subjects][0]:'these records';
+  }
+  if(ROTA_UNDO.test(kind))return 'the rota';
+  const listMany=many||Array.isArray(payload?.items)&&payload.items.length>1;
+  if(kind.startsWith('catalogue.'))return catalogueUndoSubject(payload?.catalogue,listMany)||(listMany?'these records':'this record');
+  if(kind.startsWith('department_content.'))return catalogueUndoSubject('department_content',listMany)!;
+  if(kind.startsWith('person.'))return catalogueUndoSubject('people',listMany)!;
+  if(kind.startsWith('planning_group.'))return catalogueUndoSubject('scheduling_groups',listMany)!;
+  if(kind.startsWith('grant.'))return catalogueUndoSubject('capabilities',listMany)!;
+  if(kind.startsWith('calendar.protection.'))return 'this protected time';
+  if(kind.startsWith('notification.policy.')||kind.startsWith('notification.preferences.'))return 'these notification settings';
+  if(kind==='notification.unack'||kind==='notification.ack_all')return 'these notifications';
+  if(kind==='absence_report.settings')return 'these absence report settings';
+  if(kind.startsWith('branding.'))return `the ${CONFIG_KINDS.branding.label.toLowerCase()}`;
+  if(kind.startsWith('rule.catalogue.'))return 'these rules';
+  const isMany=listMany||kind.startsWith('request.')&&!!payload?.batch_id;
+  const entry=auditEntryFor(kind);
+  if(!entry)return isMany?'these records':'this record';
+  if(entry.noun.endsWith(' setting'))return `these ${entry.plural}`;
+  return isMany&&entry.plural!==entry.noun?`these ${entry.plural}`:`this ${entry.noun}`;
+}
+/** D-061: a stale Undo refusal names the affected record kind from shared terms, never "the rota" for other records. */
+export const staleUndoWords=(target?:UndoTarget)=>{
+  const subject=staleUndoSubject(target);
+  return subject==='the rota'?STALE_UNDO:`Already undone, or ${subject} changed since. Nothing was undone.`;
+};
 export type UndoEdit={id:string;revision:number;own:boolean;author:string|null;label:string;at:string};
 /** The toolbar's Undo follows this tab's queued edits. A confirmation always stays bound to the edit it named. */
 export function undoLatestDraft(id:string,edit:UndoEdit):Promise<{edit:UndoEdit;done:Undone}>{
@@ -769,7 +840,7 @@ export function undoLatestDraft(id:string,edit:UndoEdit):Promise<{edit:UndoEdit;
       target=latest.undo_edit;
     }
     const kind='workspace.undo',result=await writeDraft(writes,id,kind,{reason:'Undo',undo_of:target.id},id,target.revision)
-      .catch(error=>{throw undoRefused(error);});
+      .catch(error=>{throw undoRefused(error,kind);});
     return {edit:target,done:[{kind,result}]};
   });
 }
@@ -777,8 +848,8 @@ export function undoLatestDraft(id:string,edit:UndoEdit):Promise<{edit:UndoEdit;
 const isUndo=(kind:string,payload:Record<string,unknown>)=>undoing||kind==='workspace.undo'||kind==='workspace.redo'||/^(Undo|Redo)\b/.test(String(payload.reason||''));
 /** G-04: an Undo or Redo the server refused because the record moved on (STALE_*) is one plain outcome: nothing was undone. */
 //  One the server marks recoverable (a check ran at the same moment; nothing was applied) can simply be tried again.
-export const undoRefused=(e:unknown)=>!(e instanceof ApiError&&e.code.startsWith('STALE_'))?e:(e.details as {recoverable?:boolean}|undefined)?.recoverable
-  ?Object.assign(new Error('Not undone: the rota was being checked at the same moment. Nothing changed.'),{cause:e,retry:true}):Object.assign(new Error(STALE_UNDO),{cause:e});
+export const undoRefused=(e:unknown,target?:UndoTarget)=>!(e instanceof ApiError&&e.code.startsWith('STALE_'))?e:(e.details as {recoverable?:boolean}|undefined)?.recoverable
+  ?Object.assign(new Error('Not undone: the rota was being checked at the same moment. Nothing changed.'),{cause:e,retry:true}):Object.assign(new Error(staleUndoWords(target)),{cause:e});
 /** RUL-03: replies to a retire or restore that still waits for other approvers (nothing changed yet). */
 export const awaitingApproval=(replies:any[]):any[]=>replies.filter(r=>r?.approval&&!r.approval.complete&&r.record?.id);
 /** Withdraws the approvals those replies recorded: the whole Undo of a change that never applied. */
@@ -801,12 +872,13 @@ export function takeUndo():{said:string;done?:string;run:()=>Promise<Undone>}|nu
     // with the original edit ID. The server refuses if another edit is now next to undo.
     const sameEdit=first?.kind==='workspace.undo'&&first.edit!=null&&!!first.target_id&&contents.get(first.target_id)===first.edit;
     if(sameEdit&&known!==undefined)steps[0]={...first,expected_revision:known};
-    else if(known!==undefined&&first.expected_revision!=null&&known!==first.expected_revision)throw new Error(STALE_UNDO);
+    else if(known!==undefined&&first.expected_revision!=null&&known!==first.expected_revision)throw new Error(staleUndoWords(first));
     // The latest change is undone first, each change's steps in their order (an activation: retire, then restore).
     // Later steps may touch a record an earlier step just changed: carry its new revision forward.
     // A reply that kept records changed since (removed 0, kept 1) did not put the previous values back: say so.
-    const seen=new Map<string,number>(),done:Undone=[];let kept='';undoing=true;
+    const seen=new Map<string,number>(),done:Undone=[];let kept='',active:Step|undefined;undoing=true;
     try{for(const c of steps){
+      active=c;
       requireSession(generation);
       const r:any=await command(c.kind,c.payload,c.target_id??undefined,(c.target_id&&seen.get(c.target_id))||c.expected_revision||undefined);done.push({kind:c.kind,result:r});
       if(c.kind==='bulk.apply'&&c.payload?.undo_of){
@@ -816,7 +888,7 @@ export function takeUndo():{said:string;done?:string;run:()=>Promise<Undone>}|nu
       if(awaitingApproval([r]).length)break;
       if(Number(r?.kept)>0)kept=`${Number(r.removed??r.reverted??0)} undone; ${r.kept} changed since and kept.`;
       for(const row of [r?.record,r?.workspace,r?.department,r?.view,...(r?.records||[])])if(row?.id)seen.set(row.id,row.revision);}}
-    catch(e){if(sessionChanged(e))throw e;const why=undoRefused(e) as Error;throw done.length?new Error(`${done.length} of ${steps.length} undone. Stopped: ${why.message}`):why;}
+    catch(e){if(sessionChanged(e))throw e;const why=undoRefused(e,active) as Error;throw done.length?new Error(`${done.length} of ${steps.length} undone. Stopped: ${why.message}`):why;}
     // The page shows what was undone before Undo reports done, so nobody acts on a page that is about to change.
     finally{if(generation===sessionGeneration){undoing=false;if(done.length)await applyUndone(done);}}
     if(kept&&generation===sessionGeneration)throw new Error(`Not everything was undone: ${kept}`);
@@ -879,9 +951,13 @@ const rotaPath=(id:string,view:Exclude<WorkspaceDetailView,'full'>)=>'/api/works
 export const rotaMeta=(id:string,reader:typeof get=get)=>reader<RotaMeta>(rotaPath(id,'compact'));
 const wholePath=(id:string)=>rotaPath(id,'schedule');
 export const rotaWhole=(id:string,reader:(path:string)=>Promise<WorkspaceData>=get<WorkspaceData>)=>reader(wholePath(id));
+/** Drops any in-flight reads for `path` across scopes so the next reader asks the server anew. */
+export function forgetInflight(path:string){
+  inflight.delete('page|'+path);inflight.delete('app|'+path);
+}
 /** A complete check landed: a new detail reader must not join a request that started before it. */
 export function forgetRotaRead(id:string){
-  const path=wholePath(id);inflight.delete('page|'+path);inflight.delete('app|'+path);
+  forgetInflight(wholePath(id));
 }
 const jobWatches=new Map<string,number>();
 export const watchedJobs=()=>[...jobWatches.keys()];
@@ -958,7 +1034,7 @@ export function newest<A extends unknown[],T>(load:(...args:A)=>Promise<T>){
 export const background=<T=any>(path:string):Promise<T>=>read<T>(path,'app');
 /** A background read that never joins an earlier in-flight read for the same path (e.g. a new inbox rise). */
 export const freshBackground=<T=any>(path:string):Promise<T>=>{
-  inflight.delete('page|'+path);inflight.delete('app|'+path);
+  forgetInflight(path);
   return read<T>(path,'app');
 };
 export const readAfresh=()=>inflight.clear();
@@ -1027,17 +1103,18 @@ export function forgetReads(scopes:ReadonlySet<LiveScope>|null,changes:readonly 
       if(!ids?.length||ids.includes(null)){clear();break;}
       for(const [key,v] of [...g.entries])if((!answered||v.done)&&ids.some(id=>key.startsWith(id+'|')))g.entries.delete(key);}}
 }
+const clearKeptEntries=()=>{for(const g of keptGroups.values())g.entries.clear();};
 if(typeof window!=='undefined')window.addEventListener('rota-saved',e=>{const d=(e as CustomEvent).detail||{};
-  if(!automatic(String(d.kind||''),d.payload))for(const g of keptGroups.values())g.entries.clear();});
+  if(!automatic(String(d.kind||''),d.payload))clearKeptEntries();});
 const forgetKept=()=>{for(const g of keptGroups.values()){g.entries.clear();g.running.clear();g.queued.clear();}};
-/** Any change of the signed-in identity starts with no diagnostics: a sign-out that failed or timed out leaves the
- *  previous account's trace in the feedback context (its session did not end), so a sign-in clears it too. */
-const signedIn=<T>(reply:T):T=>{sessionGeneration++;sessionBinding=null;inflight.clear();clearFeedbackContext();rotatedNow();return reply;};
+/** Any change of the signed-in identity starts with no diagnostics or prior session caches: a sign-out that failed or
+ *  timed out leaves the previous account's trace in the feedback context and kept reads in memory, so sign-in clears both. */
+const signedIn=<T>(reply:T):T=>{sessionGeneration++;sessionBinding=null;inflight.clear();kept.clear();keptChars=0;forgetKept();clearFeedbackContext();rotatedNow();return reply;};
 const startSession=<T>(path:string,body:string)=>sessionDeadline(path,signal=>
   sessionLock(()=>request<T>(path,{method:'POST',body,signal}).then(signedIn),signal));
 export const login=(username:string,password:string,departmentId?:string,rememberMe=false)=>startSession('/auth/login',JSON.stringify({username,password,department_id:departmentId,remember_me:rememberMe}));
 /** Which way this username or email signs in. Unknown names answer "password" (no account-exists signal). */
-export const identify=(identifier:string)=>request<IdentifierResponse>('/auth/identify',{method:'POST',body:JSON.stringify({identifier})});
+export const identify=(identifier:string)=>request<IdentifierResponse>('/auth/identify',{method:'POST',question:true,body:JSON.stringify({identifier})});
 /** Institutional sign-in that needs a department (/auth/callback → ?signin_choice=…): the server holds the verified identity
  *  under the opaque continuation; these read its allowed departments, redeem one (cookies set then) or cancel it. */
 export const oidcDepartments=(continuation:string)=>request<OIDCDepartmentChoices>('/auth/oidc/departments?'+new URLSearchParams({continuation}));

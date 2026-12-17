@@ -8,6 +8,9 @@ from pathlib import Path
 
 import pytest
 
+from .test_client_menu_keep import SELECTORS
+from .test_client_toast_save import FAKE_DOM
+
 SRC = Path(__file__).resolve().parents[1] / 'apps/web/src'
 DOM = (SRC / 'dom.ts').read_text(encoding='utf-8')
 
@@ -89,6 +92,129 @@ def test_phone_feedback_empty_state_omits_desktop_footer_and_shortcut(client_mod
               "console.log(JSON.stringify({phone:f.myFeedbackEmptyCopy(true),desktop:f.myFeedbackEmptyCopy(false)}));")
     out = subprocess.run([node, '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=30)
     got = json.loads(out.stdout)
-    assert 'account menu' in got['phone']
-    assert 'footer' not in got['phone'].lower() and 'Ctrl' not in got['phone']
+    assert got['phone'] == ''
+    assert 'footer' not in got['phone'].lower() and 'Ctrl' not in got['phone'] and 'Shift' not in got['phone']
     assert 'account menu' in got['desktop'] and 'footer' in got['desktop'] and 'Ctrl Shift F' in got['desktop']
+
+
+def test_phone_my_feedback_page_empty_state_renders_heading_only_with_send_action(client_modules):
+    """Compiled client (Node, no browser): on phone width, empty My feedback renders only 'No feedback yet' (zero
+    keyboard-shortcut or footer guidance) while keeping the Send feedback button available and without a shortcut tip."""
+    node, feedback_url = shutil.which('node'), (client_modules / 'feedback.js').as_uri()
+    script = FAKE_DOM + SELECTORS + f"""
+globalThis.window = globalThis;
+globalThis.Element = N;
+const winEvents = new EventTarget();
+window.addEventListener = winEvents.addEventListener.bind(winEvents);
+window.removeEventListener = winEvents.removeEventListener.bind(winEvents);
+window.dispatchEvent = winEvents.dispatchEvent.bind(winEvents);
+for (const k of ['HTMLInputElement', 'HTMLSelectElement', 'HTMLTextAreaElement', 'HTMLFormElement', 'HTMLFieldSetElement']) {{
+  globalThis[k] ??= class {{ checkValidity() {{ return true; }} }};
+}}
+const store = new Map();
+globalThis.localStorage = {{
+  getItem: k => store.has(k) ? store.get(k) : null,
+  setItem: (k, v) => store.set(k, String(v)),
+  removeItem: k => store.delete(k),
+  clear: () => store.clear(),
+}};
+globalThis.CSS = {{ escape: s => String(s).replace(/([^a-zA-Z0-9_-])/g, '\\\\$1') }};
+globalThis.scrollX = 0;
+globalThis.scrollY = 0;
+globalThis.IntersectionObserver = class {{ observe() {{}} unobserve() {{}} disconnect() {{}} }};
+globalThis.ResizeObserver = class {{ observe() {{}} unobserve() {{}} disconnect() {{}} }};
+N.prototype.scrollIntoView = function() {{}};
+N.prototype.scrollTop = 0;
+N.prototype.offsetHeight = 40;
+N.prototype.clientHeight = 700;
+N.prototype.clientWidth = 390;
+N.prototype.offsetWidth = 390;
+globalThis.getComputedStyle = () => ({{ overflowX: 'visible', getPropertyValue: () => '' }});
+Object.defineProperty(N.prototype, 'placeholder', {{
+  get() {{ return this.getAttribute('placeholder') || ''; }},
+  set(v) {{ this.setAttribute('placeholder', String(v)); }},
+}});
+Object.defineProperty(N.prototype, 'value', {{
+  get() {{ return this._val ?? this.getAttribute('value') ?? ''; }},
+  set(v) {{ this._val = String(v); }},
+}});
+let phoneMode = true;
+globalThis.matchMedia = (q) => ({{
+  get matches() {{ return /max-width:\\s*720px/.test(q) ? phoneMode : false; }},
+  addEventListener() {{}},
+  removeEventListener() {{}},
+}});
+globalThis.fetch = async (url) => {{
+  const path = String(url);
+  if (path.startsWith('/api/feedback')) {{
+    return new Response(JSON.stringify({{ rows: [], total: 0, page: 1, page_size: 50 }}), {{
+      status: 200, headers: {{ 'Content-Type': 'application/json' }},
+    }});
+  }}
+  if (path.startsWith('/api/table-views')) {{
+    return new Response(JSON.stringify({{ views: [] }}), {{
+      status: 200, headers: {{ 'Content-Type': 'application/json' }},
+    }});
+  }}
+  return new Response(JSON.stringify({{}}), {{ status: 200, headers: {{ 'Content-Type': 'application/json' }} }});
+}};
+
+const fb = await import({json.dumps(feedback_url)});
+fb.installFeedback({{
+  me: () => ({{ identity_id: 'id-staff', roles: ['staff'], deployment: 'dev' }}),
+  navigate: () => {{}},
+  zone: () => 'UTC',
+  pageLabel: (r) => r || 'My feedback',
+}});
+
+async function mountView(isPhone) {{
+  phoneMode = isPhone;
+  globalThis.innerWidth = isPhone ? 390 : 1440;
+  globalThis.innerHeight = isPhone ? 844 : 900;
+  const host = document.createElement('div');
+  body.replaceChildren(host);
+  await fb.feedbackPage(host, {{ mine: true, query: new URLSearchParams(), triage: false, github: false }});
+  await new Promise(r => setTimeout(r, 0));
+  const emptyNode = host.querySelector('.empty-state');
+  const heading = emptyNode?.all().find(n => n.tagName === 'H2')?.textContent?.trim() || '';
+  const paragraphs = (emptyNode?.all() || []).filter(n => n.tagName === 'P').map(n => n.textContent.trim());
+  const sendBtn = host.querySelectorAll('button').find(b => b.textContent.trim() === 'Send feedback');
+  return {{
+    heading,
+    paragraphs,
+    emptyText: emptyNode?.textContent?.trim() || '',
+    hasSendButton: !!sendBtn,
+    sendButtonDisabled: !!sendBtn?.disabled,
+    sendButtonTip: sendBtn?.getAttribute('data-tip') ?? null,
+  }};
+}}
+
+const result = {{
+  phone: await mountView(true),
+  desktop: await mountView(false),
+}};
+console.log(JSON.stringify(result));
+process.exit(0);
+"""
+    proc = subprocess.run([node, '--input-type=module', '-e', script], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(proc.stdout)
+
+    phone = got['phone']
+    assert phone['heading'] == 'No feedback yet'
+    assert phone['paragraphs'] == []
+    assert phone['emptyText'] == 'No feedback yet'
+    for forbidden in ('Ctrl', 'Shift', 'F', 'footer', 'account menu'):
+        assert forbidden not in phone['emptyText'], (forbidden, phone)
+    assert phone['hasSendButton'] is True
+    assert phone['sendButtonDisabled'] is False
+    assert phone['sendButtonTip'] is None
+
+    desktop = got['desktop']
+    assert desktop['heading'] == 'No feedback yet'
+    assert len(desktop['paragraphs']) == 1
+    assert 'account menu' in desktop['paragraphs'][0]
+    assert 'footer' in desktop['paragraphs'][0]
+    assert 'Ctrl Shift F' in desktop['paragraphs'][0]
+    assert desktop['hasSendButton'] is True
+    assert desktop['sendButtonTip'] == 'Ctrl Shift F'

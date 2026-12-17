@@ -292,9 +292,9 @@ def test_the_approver_sees_what_an_amendment_changes(browser, live_server, h):
         context.close()
 
 
-def test_an_uncertain_rule_effect_is_approved_only_with_an_explicit_reasoned_acknowledgement(browser, live_server, h):
+def test_an_uncertain_rule_effect_can_be_attached_with_a_reasoned_acknowledgement(browser, live_server, h):
     """maintenance / D6: a check that could not finish keeps Approve off until the approver ticks that they approve without it
-    and says why; the decision carries acknowledge_unresolved and that reason (no invented receipt)."""
+    and says why when attaching its result to the approval."""
     from .test_browser_rule_line_relation import world, relation, themed
     from .test_browser_rule_catalogue_v2 import line
     from .test_rule_catalogue_api import propose as propose_rule
@@ -305,19 +305,23 @@ def test_an_uncertain_rule_effect_is_approved_only_with_an_explicit_reasoned_ack
     check = h.client('coordinator').post('/api/rules/catalogue/workload_limit/check', json={'catalogue_version': 2, 'lines': lines}).json()
     proposal = propose_rule(h, 'workload_limit', lines, catalogue_version=2, policy_id=rule['id'], revision=rule['revision'],
                             acknowledged=[o['line_id'] for o in check['overlaps']], reason=f'{name} is on induction')['record']
-    effect = {'workspace_id': 'w1', 'name': 'Rota 3–9 Jan', 'revision': 1, 'job_id': None, 'status': 'unresolved',
+    effect = {'workspace_id': 'w1', 'name': 'Rota 3–9 Jan', 'revision': 1, 'job_id': 'synthetic-check', 'status': 'unresolved',
               'summary': 'The check could not finish for this rota.', 'requires_acknowledgement': True}
     review = {'policy_id': proposal['id'], 'relations': {added['id']: relation(broad, True)}, 'effect': [effect], 'ready': False,
               'can_decide': True, 'requires_acknowledgement': True}
     context, page = themed(browser, live_server, 'approver', 1440, 'light')
     try:
         page.route(f"**/api/policies/{proposal['id']}/review", lambda route: route.fulfill(json=review))
+        page.route('**/api/commands', lambda route: route.fulfill(json={}) if
+                   route.request.post_data_json['kind'] == 'policy.activate' else route.continue_())
         navigate(page, 'rules/workload_limit')
         page.locator('#main .rc-waiting').get_by_role('button', name='Review and approve', exact=True).click()
         panel = page.get_by_role('region', name=f'Add a line for {name}')
         expect(panel.locator('.rc-effect')).to_contain_text('Check incomplete')
         expect(panel.locator('.rc-effect')).to_contain_text('The check could not finish for this rota.')
         approve = panel.get_by_role('button', name='Approve and activate', exact=True)
+        expect(approve).to_be_enabled()
+        panel.get_by_label('Use completed checks for approval', exact=True).check()
         expect(approve).to_be_disabled()
         panel.get_by_label('Approve without a complete check of these drafts', exact=True).check()
         expect(approve).to_be_disabled()  # the reason is still missing
@@ -328,6 +332,7 @@ def test_an_uncertain_rule_effect_is_approved_only_with_an_explicit_reasoned_ack
                                  and (r.post_data_json or {}).get('kind') == 'policy.activate') as sent:
             approve.click()
         payload = sent.value.post_data_json['payload']
+        assert payload['check_job_ids'] == [effect['job_id']]
         assert payload['acknowledge_unresolved'] is True and payload['reason'] == 'January draft is being rebuilt; recheck after'
     finally:
         context.close()

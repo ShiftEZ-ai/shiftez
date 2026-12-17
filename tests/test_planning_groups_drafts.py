@@ -297,6 +297,43 @@ def test_private_home_and_permanent_conversion_manifest_ignore_own_sandbox(h):
     assert not h.get('coordinator', '/api/home/rotas?start=2026-10-04&end=2026-10-11')['workspaces']
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_sharing_a_private_wish_override_invalidates_another_planners_check(h):
+    from apps.api.snapshots import domain_snapshot, fingerprints
+    from .test_standing_wishes import override, standing
+
+    owner = 'second-planner'
+    identity(h, owner, ['coordinator'])
+    wish = standing(h)['wish']
+    sandbox = private(h, role=owner)
+    override(h, wish, role=owner, workspace_id=sandbox['id'], skip=True)
+    reader = h.shift(h.workspace())['workspace']
+    h.lifecycle(reader, 'validate')
+    client = h.client('coordinator')
+
+    def inputs():
+        with transaction(h.app.state.engine) as db:
+            actor = authenticate(db, client.cookies.get('rota_session'), settings=h.settings)
+            revision = db.get(m.Organisation, actor.organisation_id).input_revision
+            row = db.get(m.Workspace, reader['id'])
+            cached = fingerprints(db, [row])[row.id]
+            fresh = domain_snapshot(db, row)
+            return revision, [w['standing_wish_id'] for w in fresh['wishes']], cached, fresh['fingerprint']
+
+    before, wishes, cached, original = inputs()
+    assert wishes == [wish['id']]
+    assert cached == original
+    assert h.detail(reader)['workspace']['validation_current'] is True
+
+    h.lifecycle(sandbox, 'share', owner)
+    after, wishes, cached, current = inputs()
+    assert wishes == []
+    assert current != original
+    assert cached == current
+    assert after == before + 1
+    assert h.detail(reader)['workspace']['validation_current'] is False
+
+
 def test_system_catalogue_proof_does_not_pick_up_private_drafts(h, monkeypatch):
     from apps.worker import catalogue_proof
     from apps.api.services import rule_catalogue_v2

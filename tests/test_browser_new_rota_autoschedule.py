@@ -53,7 +53,7 @@ def test_new_rota_creates_a_draft_without_starting_auto_schedule(browser, live_s
     if start_from == 'patterns':
         template(h, days=(0,), ends_on=None)
     else:
-        h.shift(h.workspace('Copy source'), people=[])
+        source = h.shift(h.workspace('Copy source'), people=[])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'schedule/week/2026-10-04' if start_from == 'patterns' else 'planner')
@@ -63,8 +63,10 @@ def test_new_rota_creates_a_draft_without_starting_auto_schedule(browser, live_s
         automate = dialog.get_by_label('Run auto-schedule after setup', exact=True)
         expect(automate).to_be_visible()
         expect(automate).not_to_be_checked()
-        # The name follows the dates from the server's suggestion; a person presses Create once it is there.
+        # The previous rota loads separately once the suggested dates are known.
         expect(dialog.get_by_label('Rota name', exact=True)).to_have_value(re.compile(r'^Rota '))
+        if start_from == 'previous':
+            expect(dialog.get_by_label('Previous rota', exact=True)).to_have_value(source['id'])
 
         with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'
                                   and r.request.post_data_json.get('kind') == 'workspace.create') as created:
@@ -169,14 +171,14 @@ def test_new_rota_from_schedule_starts_after_latest_rota_unless_viewing_future_e
         expect(dialog).to_have_count(0)
 
         show(page, f'schedule/week/{day.isoformat()}?edit=none')
-        page.locator('#main').get_by_role('button', name='New rota', exact=True).click()
+        page.get_by_role('button', name='New rota', exact=True).click()
         dialog = page.get_by_role('dialog', name='New rota', exact=True)
         assert dialog_span(dialog) == expected_next
         dialog.get_by_role('button', name='Cancel', exact=True).click()
         expect(dialog).to_have_count(0)
 
         show(page, f'schedule/month/{future_month.isoformat()}?edit=none')
-        page.locator('#main').get_by_role('button', name='New rota', exact=True).click()
+        page.get_by_role('button', name='New rota', exact=True).click()
         dialog = page.get_by_role('dialog', name='New rota', exact=True)
         assert dialog_span(dialog) == expected_future
     finally:

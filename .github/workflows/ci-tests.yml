@@ -10,7 +10,9 @@ jobs:
       actions: read
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.suite == 'unit' && 20 || 60 }}
+    timeout-minutes: >-
+      ${{ inputs.suite == 'unit' && ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      && 20 || 15) || 20 }}
     env:
       TRUSTED_BOOTSTRAP: ${{ inputs.bootstrap }}
       ROTA_ALLOW_DISPOSABLE_TEST_DB: 'yes'
@@ -31,12 +33,95 @@ jobs:
       CENSUS_BASE_SHA: ${{ inputs.census_base_sha }}
       MEASUREMENT: ${{ inputs.measurement }}
       CI_POSTGRES_NAME: ci-shard-postgres
+      CI_POSTGRES_LABEL: ci.disposable-postgres=${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.suite }}-${{ inputs.shard }}-${{ inputs.replica }}
+      CI_POSTGRES_IMAGE: public.ecr.aws/docker/library/postgres@sha256:41687100ce9a867948d534c52252b4f3edaf3222fcbbc6b46b7bb5a3be4577bb
+      CI_BROWSER_IMAGE: ghcr.io/shiftez-ai/shiftez-clinical-public@sha256:b076b2828e893230d5973469694995556203d6d8f295f66e9185a1f677667153
+      CI_BROWSER_PULL_SECONDS: '240'
+      CI_POSTGRES_STARTUP_SECONDS: '90'
+      # Keep timeout's monitored process alive after TERM so KILL reaches stalled clients in its group.
+      CI_POSTGRES_SUPERVISOR: |
+        trap "trap \"\" TERM; exec sleep infinity" TERM
+        bash -eu -s -- "$1" <&3 3<&- &
+        wait "$!"
+      CI_POSTGRES_JOIN: |
+        # The starter publishes its result after the timed Docker client exits.
+        timeout --kill-after=2s "$((CI_POSTGRES_STARTUP_SECONDS + 5))s" bash -eu <<'JOIN'
+        state="$RUNNER_TEMP/ci-postgres"
+        read -r starter < "$state/pid"
+        while test ! -f "$state/status" && kill -0 "$starter" 2>/dev/null; do sleep 0.2; done
+        test -f "$state/status"
+        JOIN
+      CI_POSTGRES_PULL: |
+        if ! docker image inspect "$CI_POSTGRES_IMAGE" > /dev/null 2>&1; then
+          for attempt in 1 2 3; do
+            docker pull --quiet "$CI_POSTGRES_IMAGE" >&2 && break
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep $((attempt * 2))
+          done
+        fi
+      # Deepen the exact checked-out commit, never a moving branch, before repeating ancestry checks.
+      CI_FULL_HISTORY: |
+        set -eu
+        if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+          git fetch --quiet --no-tags --unshallow origin "$(git rev-parse HEAD)"
+        fi
+      CI_SHALLOW_DEPTH: '16'
+      CI_FETCH_REVISION: |
+        set -eu
+        revision=$1
+        clone="$GITHUB_WORKSPACE/.trusted-controls"
+        if ! [[ "$revision" =~ ^[0-9a-f]{40}$ ]]; then
+          echo 'Revision is not a full commit SHA'
+          exit 1
+        fi
+        if ! git -C "$clone" cat-file -e "$revision^{commit}" 2>/dev/null; then
+          depth=()
+          if [ "$(git -C "$clone" rev-parse --is-shallow-repository)" = true ]; then depth=(--depth="$CI_SHALLOW_DEPTH"); fi
+          for attempt in 1 2 3; do
+            git -C "$clone" fetch --no-tags --quiet "${depth[@]}" origin "$revision" && break
+            if [ "$attempt" = 3 ]; then echo 'Revision fetch failed in 3 attempts'; exit 1; fi
+            sleep $((attempt * 2))
+          done
+        fi
+        git -C "$clone" cat-file -e "$revision^{commit}"
     steps:
     - name: Require GitHub-hosted execution
       env:
         HOSTED_KIND: ${{ runner.environment }}
       working-directory: .
       run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - name: Prefetch the pinned database image
+      if: inputs.suite == 'unit'
+      working-directory: .
+      run: |
+        state="$RUNNER_TEMP/ci-postgres-image"
+        mkdir "$state"
+        ( status=0
+          timeout --kill-after=2s "${CI_POSTGRES_STARTUP_SECONDS}s" bash -eu -c "$CI_POSTGRES_SUPERVISOR" \
+            prefetch "$state" 3<<< "$CI_POSTGRES_PULL" || status=$?
+          printf '%s\n' "$status" > "$state/status.tmp" && mv "$state/status.tmp" "$state/status"
+        ) < /dev/null > "$state/pull.log" 2>&1 &
+    - name: Pull the prebuilt browser toolchain image
+      id: browser-image
+      if: inputs.suite == 'browser'
+      working-directory: .
+      run: |
+        state="$RUNNER_TEMP/ci-browser-image"
+        mkdir -p "$state"
+        ( status=0
+          timeout --kill-after=2s "${CI_BROWSER_PULL_SECONDS}s" bash -eu -c "$CI_POSTGRES_SUPERVISOR" \
+            browser-pull "$state" 3<<'PULL' || status=$?
+          if ! docker image inspect "$CI_BROWSER_IMAGE" > /dev/null 2>&1; then
+            for attempt in 1 2 3; do
+              docker pull --quiet --platform linux/amd64 "$CI_BROWSER_IMAGE" >&2 && break
+              if [ "$attempt" = 3 ]; then exit 1; fi
+              sleep $((attempt * 2))
+            done
+          fi
+        PULL
+          printf '%s\n' "$status" > "$state/status.tmp" && mv "$state/status.tmp" "$state/status"
+        ) < /dev/null > "$state/pull.log" 2>&1 &
+        printf '%s\n' "$!" > "$state/pid"
     - name: Validate the Checks artifact attempt
       working-directory: .
       env:
@@ -49,7 +134,10 @@ jobs:
       with:
         ref: refs/heads/${{ github.event.repository.default_branch }}
         path: .trusted-controls
-        fetch-depth: 0
+        # Promotions and bootstrap still need the complete cross-branch history.
+        fetch-depth: >-
+          ${{ inputs.suite == 'unit' && inputs.bootstrap != 'true' && inputs.measurement != 'true'
+          && (github.base_ref || github.ref_name) == github.event.repository.default_branch && env.CI_SHALLOW_DEPTH || 0 }}
         persist-credentials: false
         submodules: false
         lfs: false
@@ -59,7 +147,12 @@ jobs:
       env:
         CHECKS_CONTROLS: ${{ inputs.trusted_sha }}
       run: |
-        if ! [[ "$CHECKS_CONTROLS" =~ ^[0-9a-f]{40}$ ]] || ! git merge-base --is-ancestor "$CHECKS_CONTROLS" HEAD; then
+        set -euo pipefail
+        [[ "$CHECKS_CONTROLS" =~ ^[0-9a-f]{40}$ ]] || exit 1
+        if ! git merge-base --is-ancestor "$CHECKS_CONTROLS" HEAD 2>/dev/null; then
+          bash -c "$CI_FULL_HISTORY"
+        fi
+        if ! git merge-base --is-ancestor "$CHECKS_CONTROLS" HEAD; then
           echo 'Checks controls are outside the protected branch history'
           exit 1
         fi
@@ -104,51 +197,24 @@ jobs:
           fi
         done
         sed -n 's/^candidate_sha=/candidate=/p' "$selection" >> "$GITHUB_OUTPUT"
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        ref: ${{ steps.event-candidate.outputs.candidate }}
-        path: candidate
-        fetch-depth: 0
-        persist-credentials: false
-        submodules: false
-        lfs: false
-    - name: Bind the census revision to the triggering event
-      id: event-census
+    - name: Add the candidate from the protected clone
+      working-directory: .
+      env:
+        CANDIDATE: ${{ steps.event-candidate.outputs.candidate }}
       run: |
-        context=$(mktemp)
-        GITHUB_OUTPUT="$context" python3 -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" context --measurement "$MEASUREMENT"
-        census=$(sed -n 's/^census_base_sha=//p' "$context")
-        if [ "$census" != "$CENSUS_BASE_SHA" ] || { [ "$MEASUREMENT" != true ] && [ -z "$census" ]; }; then
-          echo 'Checks census base differs from the event census base'
-          exit 1
-        fi
-        printf 'census=%s\n' "$census" >> "$GITHUB_OUTPUT"
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      if: github.event_name != 'pull_request' || inputs.bootstrap == 'true' || inputs.census_base_sha != inputs.trusted_sha
-      with:
-        ref: ${{ steps.event-census.outputs.census }}
-        path: .base-census
-        fetch-depth: 0
-        persist-credentials: false
-        submodules: false
-        lfs: false
-    - name: Reuse the verified commit for the PR base census
-      if: github.event_name == 'pull_request' && inputs.bootstrap != 'true' && inputs.census_base_sha == inputs.trusted_sha
-      working-directory: .trusted-controls
-      run: |
-        test "$(git rev-parse HEAD)" = "$CENSUS_BASE_SHA"
-        git worktree add --detach "$CENSUS_BASE_DIR" "$CENSUS_BASE_SHA"
+        bash -c "$CI_FETCH_REVISION" fetch_revision "$CANDIDATE"
+        git -C .trusted-controls worktree add --quiet --detach "$GITHUB_WORKSPACE/candidate" "$CANDIDATE"
+        test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE"
     - name: Load artifact transport from the workflow commit
-      if: env.SHARD_LOCAL_WEB != 'true' || inputs.suite == 'browser'
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        ref: ${{ github.workflow_sha }}
-        path: .artifact-transport
-        sparse-checkout: .github/scripts/ci_artifacts.py
-        sparse-checkout-cone-mode: false
-        persist-credentials: false
-        submodules: false
-        lfs: false
+      if: env.SHARD_LOCAL_WEB != 'true'
+      working-directory: .
+      env:
+        WORKFLOW_SHA: ${{ github.workflow_sha }}
+      run: |
+        bash -c "$CI_FETCH_REVISION" fetch_revision "$WORKFLOW_SHA"
+        mkdir -p .artifact-transport/.github/scripts
+        git -C .trusted-controls cat-file blob "$WORKFLOW_SHA:.github/scripts/ci_artifacts.py" \
+          > .artifact-transport/.github/scripts/ci_artifacts.py
     - name: Download the exact Checks inputs
       id: shard-inputs
       working-directory: .
@@ -162,9 +228,6 @@ jobs:
         inputs=()
         if [ "$SHARD_LOCAL_WEB" != true ]; then
           inputs+=(--artifact "ci-web-$ARTIFACT_ATTEMPT" candidate/apps/web/dist)
-        fi
-        if [ "$SUITE" = browser ]; then
-          inputs+=(--artifact "ci-browser-$ARTIFACT_ATTEMPT" "$RUNNER_TEMP/hosted-shared")
         fi
         if [ "$INCLUDE_PLAN" = true ]; then
           if [ "$SHARD_LOCAL_WEB" = true ]; then
@@ -205,47 +268,145 @@ jobs:
         POSTGRES_USER: rota_test
         POSTGRES_PASSWORD: ephemeral-ci-only-password
       run: |
-        # Manage teardown here so a stalled runner service hook cannot cancel a finished shard.
-        if ! timeout --kill-after=2s 90s bash -eu <<'POSTGRES'
-          container=$(docker run --detach --name "$CI_POSTGRES_NAME" \
+        # One deadline covers the image pull, container start and readiness while other setup runs.
+        state="$RUNNER_TEMP/ci-postgres"
+        mkdir -p "$state"
+        ( status=0
+          timeout --kill-after=2s "${CI_POSTGRES_STARTUP_SECONDS}s" bash -eu -c "$CI_POSTGRES_SUPERVISOR" \
+            startup "$state" 3<<'POSTGRES' > "$state/env" || status=$?
+          state=$1
+          # Keep a cold pull from leaving a container creation request in flight if the deadline expires.
+          if [ -d "$RUNNER_TEMP/ci-postgres-image" ]; then
+            image="$RUNNER_TEMP/ci-postgres-image"
+            until test -f "$image/status"; do sleep 0.2; done
+            if [ "$(cat "$image/status")" != 0 ]; then cat "$image/pull.log" >&2; exit 1; fi
+          else
+            bash -eu -c "$CI_POSTGRES_PULL"
+          fi
+          image_wait=$SECONDS
+          # A client-side deadline does not cancel creation in the engine.
+          touch "$state/create-in-flight"
+          container=$(docker run --detach --name "$CI_POSTGRES_NAME" --pull=never \
+            --label "$CI_POSTGRES_LABEL" \
             --env POSTGRES_DB --env POSTGRES_USER --env POSTGRES_PASSWORD \
-            --tmpfs /var/lib/postgresql/data --publish 127.0.0.1::5432/tcp \
-            postgres@sha256:41687100ce9a867948d534c52252b4f3edaf3222fcbbc6b46b7bb5a3be4577bb)
+            --env POSTGRES_INITDB_ARGS=--no-sync \
+            --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid --publish 127.0.0.1::5432/tcp \
+            "$CI_POSTGRES_IMAGE" \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+            -c random_page_cost=1.1 -c checkpoint_timeout=1h -c max_wal_size=1GB)
+          rm "$state/create-in-flight"
           binding=$(docker port "$container" 5432/tcp)
           [[ "$binding" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
           port=${BASH_REMATCH[1]}
           # The image runs its temporary initialization server on a Unix socket only.
           until docker exec "$container" pg_isready -q -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"; do
-            sleep 1
+            sleep 0.5
           done
+          printf 'Postgres image wait=%ss, container to ready=%ss\n' "$image_wait" "$((SECONDS - image_wait))" > "$state/timing"
           printf "CI_POSTGRES_CONTAINER=%s\nTEST_POSTGRES_URL=postgresql+psycopg://%s:%s@127.0.0.1:%s/%s\n" \
-            "$container" "$POSTGRES_USER" "$POSTGRES_PASSWORD" "$port" "$POSTGRES_DB" >> "$GITHUB_ENV"
+            "$container" "$POSTGRES_USER" "$POSTGRES_PASSWORD" "$port" "$POSTGRES_DB"
         POSTGRES
-        then
-          echo '::error::Disposable shard PostgreSQL failed to become ready'
+          printf '%s\n' "$status" > "$state/status.tmp" && mv "$state/status.tmp" "$state/status"
+        ) < /dev/null > "$state/start.log" 2>&1 &
+        printf '%s\n' "$!" > "$state/pid"
+    - name: Bind the census revision to the triggering event
+      id: event-census
+      env:
+        EVENT_BASE: ${{ github.event.pull_request.base.sha }}
+        TARGET: ${{ github.base_ref }}
+      run: |
+        set -euo pipefail
+        # pr_test_base checks both edges again, plus the exact event head and parent count.
+        if [ "${SHARD_LOCAL_WEB:-}" = true ] && [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+          [[ "$EVENT_BASE" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          if ! git merge-base --is-ancestor "$EVENT_BASE" HEAD^1 2>/dev/null ||
+             ! git merge-base --is-ancestor HEAD^1 "refs/remotes/origin/$TARGET"; then
+            bash -c "$CI_FULL_HISTORY"
+          fi
+        fi
+        context=$(mktemp)
+        GITHUB_OUTPUT="$context" python3 -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" context --measurement "$MEASUREMENT"
+        census=$(sed -n 's/^census_base_sha=//p' "$context")
+        if [ "$census" != "$CENSUS_BASE_SHA" ] || { [ "$MEASUREMENT" != true ] && [ -z "$census" ]; }; then
+          echo 'Checks census base differs from the event census base'
           exit 1
         fi
+        printf 'census=%s\n' "$census" >> "$GITHUB_OUTPUT"
+    - name: Add the census revision from the protected clone
+      working-directory: .
+      env:
+        CENSUS: ${{ steps.event-census.outputs.census }}
+        PLAN_FILE: ${{ steps.shard-inputs.outputs.plan }}
+      run: |
+        set -euo pipefail
+        state="$RUNNER_TEMP/ci-census"
+        mkdir "$state"
+        ( status=0
+          timeout --kill-after=2s 90s bash <<'CENSUS_WORKTREE' || status=$?
+        set -euo pipefail
+        # The historical verdict walks from the pinned commit to the true root.
+        if [ "$(git -C .trusted-controls rev-parse --is-shallow-repository)" = true ] &&
+           { [ -z "${PLAN_FILE:-}" ] || grep -Fq 'tests/test_known_failures.py' "$PLAN_FILE"; }; then
+          fixture=$(sed -nE 's/^PRE_QUARANTINE_DEV = "([0-9a-f]{40})"$/\1/p' .trusted-controls/tests/test_known_failures.py)
+          [[ "$fixture" =~ ^[0-9a-f]{40}$ ]]
+          git -C .trusted-controls fetch --no-tags --quiet origin "$fixture"
+        fi
+        # A root measurement has no census base; keep the event commit there, as the default checkout ref did.
+        census=${CENSUS:-$GITHUB_SHA}
+        bash -c "$CI_FETCH_REVISION" fetch_revision "$census"
+        git -C .trusted-controls worktree add --quiet --detach "$CENSUS_BASE_DIR" "$census"
+        CENSUS_WORKTREE
+          printf '%s\n' "$status" > "$state/status.tmp" && mv "$state/status.tmp" "$state/status"
+        ) < /dev/null > "$state/setup.log" 2>&1 &
+        printf '%s\n' "$!" > "$state/pid"
     - name: Restore the prebuilt core CI bundle
       id: core-bundle-cache
-      if: inputs.bootstrap != 'true'
+      if: inputs.suite == 'unit' && inputs.bootstrap != 'true'
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
         path: ${{ runner.temp }}/ci-core-bundle.tar.zst
         key: ci-core-bundle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/requirements/build.lock', 'candidate/requirements/test.lock', 'candidate/requirements/postgres.lock', 'candidate/requirements/hosted-lint.lock', 'candidate/requirements/ci-runtimes.json', 'candidate/package-lock.json') }}-${{ hashFiles('.trusted-controls/requirements/policy.lock') }}
-    - name: Unpack the prebuilt core CI bundle
-      if: steps.core-bundle-cache.outputs.cache-hit == 'true'
+    - name: Unpack the prebuilt core CI bundle in the background
+      if: inputs.suite == 'unit' && steps.core-bundle-cache.outputs.cache-hit == 'true'
+      working-directory: .
       run: |
-        tar --zstd -xf "$RUNNER_TEMP/ci-core-bundle.tar.zst" -C /tmp
-        bundle=/tmp/shiftez-ci-core
-        test -x "$bundle/public-ci-venv/bin/python3" && test -x "$bundle/node/bin/node" || exit 1
-        ln -sfnT "$bundle/node_modules" node_modules
-        printf '%s\n' "$bundle/public-ci-venv/bin" "$bundle/node/bin" >> "$GITHUB_PATH"
-        {
-          printf 'CI_PYTHON_TEMP=%s\n' "$bundle"
-          printf 'PLAYWRIGHT_BROWSERS_PATH=%s/public-ci-playwright\n' "$RUNNER_TEMP"
-        } >> "$GITHUB_ENV"
+        # Web download and census setup overlap the unpack. "Use the prebuilt core CI bundle" waits for it before first use.
+        ( status=0
+          tar --zstd -xf "$RUNNER_TEMP/ci-core-bundle.tar.zst" -C /tmp || status=$?
+          printf '%s\n' "$status" > "$RUNNER_TEMP/ci-core-bundle.status.tmp"
+          mv "$RUNNER_TEMP/ci-core-bundle.status.tmp" "$RUNNER_TEMP/ci-core-bundle.status"
+        ) < /dev/null > "$RUNNER_TEMP/ci-core-bundle.log" 2>&1 &
+    - name: Download PR web inputs
+      # Older protected scanners cannot prove a shard is web-free.
+      if: &pr_unit_web >-
+        env.SHARD_LOCAL_WEB == 'true' && inputs.suite == 'unit'
+        && (steps.shard-features.outputs.needs_web_build == 'true'
+        || steps.shard-features.outputs.web_scan_version != '2')
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: ci-pr-web-inputs-${{ inputs.artifact_attempt }}
+        path: ${{ runner.temp }}/pr-web
+    - name: Verify the census worktree
+      working-directory: .
+      run: |
+        set -euo pipefail
+        state="$RUNNER_TEMP/ci-census"
+        export state
+        timeout 95s bash -eu <<'JOIN'
+        read -r starter < "$state/pid"
+        while test ! -f "$state/status" && kill -0 "$starter" 2>/dev/null; do sleep 0.1; done
+        test -f "$state/status"
+        JOIN
+        read -r status < "$state/status"
+        if [ "$status" != 0 ]; then
+          cat "$state/setup.log" >&2
+          exit "$status"
+        fi
+        test "$(git -C "$CENSUS_BASE_DIR" rev-parse --show-toplevel)" = "$CENSUS_BASE_DIR"
+        test "$(git -C "$CENSUS_BASE_DIR" rev-parse --path-format=absolute --git-common-dir)" = "$GITHUB_WORKSPACE/.trusted-controls/.git"
+        test "$(git -C "$CENSUS_BASE_DIR" rev-parse HEAD)" = "${CENSUS_BASE_SHA:-$GITHUB_SHA}"
     - name: Install the committed runtime pins
-      if: steps.core-bundle-cache.outputs.cache-hit != 'true'
+      if: inputs.suite == 'unit' && steps.core-bundle-cache.outputs.cache-hit != 'true'
       run: |
         python_temp="$RUNNER_TEMP"
         if [ "$SUITE" = unit ]; then
@@ -255,9 +416,8 @@ jobs:
         RUNNER_TEMP="$python_temp" python3 .github/scripts/hosted_ci.py runtime --tool python
         python3 .github/scripts/hosted_ci.py runtime --tool node
         echo "CI_PYTHON_TEMP=$python_temp" >> "$GITHUB_ENV"
-        echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/public-ci-playwright" >> "$GITHUB_ENV"
     - name: Install hash-locked dependencies
-      if: steps.core-bundle-cache.outputs.cache-hit != 'true'
+      if: inputs.suite == 'unit' && steps.core-bundle-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
         retry_install() {
@@ -289,54 +449,165 @@ jobs:
         echo "$CI_PYTHON_TEMP/public-ci-venv/bin" >> "$GITHUB_PATH"
         retry_install 'npm ci' npm ci --ignore-scripts \
           --fetch-retries=3 --fetch-retry-mintimeout=5000 --fetch-retry-maxtimeout=20000
-    - name: Build web inputs on the shard
-      # A protected base with the older scanner still needs the web build.
-      if: >-
-        (github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch)
-        && (inputs.suite == 'browser' || steps.shard-features.outputs.needs_web_build == 'true'
-        || steps.shard-features.outputs.web_scan_version != '2')
+    - name: Use the prebuilt core CI bundle
+      if: inputs.suite == 'unit' && steps.core-bundle-cache.outputs.cache-hit == 'true'
       run: |
-        python scripts/build_web.py
-        python scripts/compiled_client.py stamp
-    - name: Restore the locked Chromium and install system dependencies
-      if: inputs.suite == 'browser'
-      run: |
-        tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/hosted-shared/ci-browser.tar"
-        apt_bundle="$RUNNER_TEMP/public-ci-apt"
-        recorded_image=$(cat "$apt_bundle/image-version" 2>/dev/null || true)
-        shopt -s nullglob
-        debs=("$apt_bundle"/*.deb)
-        shopt -u nullglob
-        if [ -z "${ImageVersion:-}" ] || [ "$recorded_image" != "$ImageVersion" ]; then
-          fallback_reason='image version mismatch'
-        elif [ "${#debs[@]}" -eq 0 ]; then
-          fallback_reason='empty set'
-        # APT plans the whole set before dpkg runs: it orders a paired upgrade (a data package that Breaks the
-        # installed runtime package) and refuses an unsatisfiable set untouched, so the online fallback starts clean.
-        # APT takes a named .deb as present only inside its archive directory; elsewhere --no-download drops it.
-        elif sudo apt-get install -y --no-download --no-remove --no-install-recommends \
-            -o "Dir::Cache::Archives=$apt_bundle/" "${debs[@]}"; then
-          printf '::notice::browser system packages: offline (%s debs, image %s)\n' "${#debs[@]}" "$ImageVersion"
-          exit 0
-        else
-          fallback_reason='offline install failed'
+        status="$RUNNER_TEMP/ci-core-bundle.status"
+        if ! timeout 120s bash -c 'until test -f "$1"; do sleep 0.2; done' wait "$status"; then
+          echo 'The core CI bundle unpack did not finish'
+          exit 1
         fi
-        printf '::warning::browser system packages: fallback (%s)\n' "$fallback_reason"
-        # A stalled package mirror once held this step to the 60-min job limit. Issue 1458 sample, 891 fallback
-        # installs in the week to 8 Dec: a successful attempt took up to 549 s while still downloading; 5 attempts
-        # stalled silently, were killed at 600 s and each recovered on attempt 2; none needed a third. Every attempt
-        # with its kill allowance plus a p95 shard fits the job limit (tests/test_ci_install_deps.py).
-        printf '%s\n' 'Acquire::Retries "3";' 'Acquire::http::Timeout "60";' 'Acquire::https::Timeout "60";' \
-          | sudo tee /etc/apt/apt.conf.d/80-ci-retries > /dev/null
-        attempts=2 attempt_seconds=600
-        for ((attempt = 1; attempt <= attempts; attempt++)); do
-          # A killed attempt can leave its apt-get child holding the apt lock and dpkg half-configured:
-          # stop the leftovers and repair dpkg, so the retry fails only on the mirror.
-          if [ "$attempt" != 1 ]; then sudo pkill -KILL -x apt-get || true; sudo pkill -KILL -x dpkg || true; sudo dpkg --configure -a || true; fi
-          timeout --kill-after=30 "$attempt_seconds" python -m playwright install-deps chromium && break
-          if [ "$attempt" = "$attempts" ]; then echo "Browser system dependencies did not install in $attempts attempts"; exit 1; fi
-          echo "::warning::Browser system dependency install attempt $attempt failed or stalled; retrying"
-        done
+        if [ "$(cat "$status")" != 0 ]; then
+          cat "$RUNNER_TEMP/ci-core-bundle.log"
+          exit 1
+        fi
+        bundle=/tmp/shiftez-ci-core
+        test -x "$bundle/public-ci-venv/bin/python3" && test -x "$bundle/node/bin/node" || exit 1
+        ln -sfnT "$bundle/node_modules" node_modules
+        printf '%s\n' "$bundle/public-ci-venv/bin" "$bundle/node/bin" >> "$GITHUB_PATH"
+        printf 'CI_PYTHON_TEMP=%s\n' "$bundle" >> "$GITHUB_ENV"
+    - name: Verify the prebuilt browser toolchain image
+      id: browser-toolchain
+      if: inputs.suite == 'browser'
+      working-directory: .
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+      run: |
+        set -euo pipefail
+        state="$RUNNER_TEMP/ci-browser-image"
+        started=$EPOCHSECONDS
+        if ! timeout --kill-after=2s "$((CI_BROWSER_PULL_SECONDS + 5))s" bash -eu -c 'read -r puller < "$1/pid"; while test ! -f "$1/status" && kill -0 "$puller" 2>/dev/null; do sleep 0.2; done; test -f "$1/status"' wait "$state" || [ "$(cat "$state/status")" != 0 ]; then
+          cat "$state/pull.log" 2>/dev/null || true
+          echo "::error::Prebuilt browser toolchain image pull failed or timed out ($CI_BROWSER_IMAGE); online fallback is retired"
+          exit 1
+        fi
+        pull_wait=$((EPOCHSECONDS - started))
+        recipe=infra/ci-toolchain.Dockerfile
+        build_files=(.github/scripts/ci_toolchain.sh .github/workflows/ci-toolchain.yml .github/ci-toolchain-trivy-ignore.yaml)
+        context_files=(package.json package-lock.json .github/scripts/hosted_ci.py .github/scripts/ci_toolchain_inputs.py)
+        locks=(ci-runtimes.json build.lock test.lock postgres.lock runtime.lock policy.lock hosted-lint.lock ci-toolchain.lock.json)
+        lock_inputs=("$recipe" "${build_files[@]}" "${context_files[@]}" "${locks[@]/#/requirements/}")
+        expected_lock=$(
+          for rel in "${lock_inputs[@]}"; do
+            source="candidate/$rel"
+            if [ "$rel" = "requirements/policy.lock" ]; then source=".trusted-controls/$rel"; fi
+            if [ ! -f "$source" ] || [ -L "$source" ]; then
+              echo "::error::Missing or linked toolchain lock input: $source" >&2
+              exit 1
+            fi
+            printf '%s  %s\n' "$(sha256sum -- "$source" | cut -d' ' -f1)" "$rel"
+          done | sha256sum | cut -d' ' -f1
+        )
+        [[ "$expected_lock" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Failed to compute expected ci.toolchain.lock digest"; exit 1; }
+        trusted_lock=$(
+          for rel in "${lock_inputs[@]}"; do
+            source=".trusted-controls/$rel"
+            if [ ! -f "$source" ] || [ -L "$source" ]; then
+              echo "::error::Missing or linked trusted toolchain lock input: $source" >&2
+              exit 1
+            fi
+            printf '%s  %s\n' "$(sha256sum -- "$source" | cut -d' ' -f1)" "$rel"
+          done | sha256sum | cut -d' ' -f1
+        )
+        [[ "$trusted_lock" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Failed to compute trusted ci.toolchain.lock digest"; exit 1; }
+        image_meta=$(docker image inspect --format '{{.Os}}/{{.Architecture}}|{{index .Config.Labels "ci.toolchain.lock"}}|{{range .RepoDigests}}{{.}} {{end}}' "$CI_BROWSER_IMAGE") || {
+          echo "::error::Prebuilt browser toolchain image is unavailable after pull: $CI_BROWSER_IMAGE"
+          exit 1
+        }
+        IFS='|' read -r actual_platform actual_lock actual_digests <<< "$image_meta"
+        if [ "$actual_platform" != "linux/amd64" ]; then
+          echo "::error::Prebuilt browser toolchain platform mismatch: got '$actual_platform', expected 'linux/amd64'"
+          exit 1
+        fi
+        if [[ " $actual_digests " != *" $CI_BROWSER_IMAGE "* ]]; then
+          echo "::error::Prebuilt browser toolchain RepoDigests do not contain pinned digest $CI_BROWSER_IMAGE"
+          exit 1
+        fi
+        if ! [[ "$actual_lock" =~ ^[0-9a-f]{64}$ ]]; then
+          echo "::error::Prebuilt browser toolchain lock label is missing or malformed: '${actual_lock:-<missing>}'"
+          exit 1
+        fi
+        if [ "$actual_lock" = "$expected_lock" ]; then
+          run_image="$CI_BROWSER_IMAGE"
+          toolchain_source="prebuilt"
+          printf '::notice::browser toolchain verified (%s, lock %s, pull wait %ss)\n' "$CI_BROWSER_IMAGE" "$expected_lock" "$pull_wait"
+        elif [ "$actual_lock" = "$trusted_lock" ] && [ "$expected_lock" != "$trusted_lock" ] && { [ "${EVENT_NAME:-}" = pull_request ] || [ "${EVENT_NAME:-}" = merge_group ]; }; then
+          build_dir=$(mktemp -d "$RUNNER_TEMP/ci-browser-build.XXXXXX")
+          mkdir -p "$build_dir/.github/scripts" "$build_dir/.github/workflows" "$build_dir/infra" "$build_dir/requirements"
+          for rel in "${lock_inputs[@]}"; do
+            source="candidate/$rel"
+            if [ "$rel" = "requirements/policy.lock" ]; then source=".trusted-controls/$rel"; fi
+            cp -- "$source" "$build_dir/$rel"
+          done
+          (
+            cd "$build_dir"
+            GITHUB_OUTPUT="$RUNNER_TEMP/ci-browser-build.out" bash .github/scripts/ci_toolchain.sh browser
+          )
+          rm -rf -- "$build_dir"
+          built_meta=$(docker image inspect --format '{{.Os}}/{{.Architecture}}|{{index .Config.Labels "ci.toolchain.lock"}}' ci-toolchain:verified) || {
+            echo "::error::Candidate browser toolchain image ci-toolchain:verified is unavailable after build"
+            exit 1
+          }
+          IFS='|' read -r built_platform built_lock <<< "$built_meta"
+          if [ "$built_platform" != "linux/amd64" ] || [ "$built_lock" != "$expected_lock" ]; then
+            echo "::error::Candidate browser toolchain verification mismatch: got '${built_platform:-<missing>}' lock '${built_lock:-<missing>}', expected 'linux/amd64' lock '$expected_lock'"
+            exit 1
+          fi
+          run_image="ci-toolchain:verified"
+          toolchain_source="candidate-build"
+          printf '::notice::browser toolchain built from candidate lock inputs (ci-toolchain:verified, lock %s, base lock %s)\n' "$expected_lock" "$trusted_lock"
+        else
+          echo "::error::Prebuilt browser toolchain lock mismatch: image ci.toolchain.lock='${actual_lock:-<missing>}' != expected '$expected_lock' (trusted '$trusted_lock'). Online fallback is retired; publish a matching browser image via ci-toolchain.yml and update CI_BROWSER_IMAGE."
+          exit 1
+        fi
+        mkdir -p "$RUNNER_TEMP/ci-browser-home/.cache" "$RUNNER_TEMP/ci-browser-home/.config" "$RUNNER_TEMP/ci-browser-tmp"
+        ln -sfnT /opt/ci/node_modules candidate/node_modules
+        {
+          printf 'CI_BROWSER_RUN_IMAGE=%s\n' "$run_image"
+          printf 'CI_BROWSER_TOOLCHAIN_SOURCE=%s\n' "$toolchain_source"
+          printf 'CI_BROWSER_LOCK_DIGEST=%s\n' "$expected_lock"
+          printf 'CI_BROWSER_PULL_WAIT_SECONDS=%s\n' "$pull_wait"
+        } >> "$GITHUB_ENV"
+    - name: Build web inputs on the shard
+      if: env.SHARD_LOCAL_WEB == 'true' && inputs.suite == 'browser'
+      run: |
+        docker run --rm --init --network host --ipc=host --user "$(id -u):$(id -g)" \
+          -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" \
+          -w "$GITHUB_WORKSPACE/candidate" \
+          -e HOME="$RUNNER_TEMP/ci-browser-home" -e TMPDIR="$RUNNER_TEMP/ci-browser-tmp" \
+          "$CI_BROWSER_RUN_IMAGE" sh -eu -c 'python scripts/build_web.py --skip-contracts && python scripts/compiled_client.py stamp'
+    - name: Verify and extract PR web inputs
+      if: *pr_unit_web
+      env:
+        CANDIDATE_SHA: ${{ steps.event-candidate.outputs.candidate }}
+        WEB_MANIFEST: ${{ inputs.web_manifest }}
+      run: |
+        python -I - <<'PYTHON'
+        import hashlib, os, pathlib, tarfile
+        archive = pathlib.Path(os.environ["RUNNER_TEMP"]) / "pr-web/web.tar"
+        with archive.open("rb") as data:
+            digest = hashlib.file_digest(data, "sha256").hexdigest()
+        if os.environ["WEB_MANIFEST"] != os.environ["CANDIDATE_SHA"] + ":" + digest:
+            raise SystemExit("PR web inputs differ from the candidate or Fast static build")
+        with tarfile.open(archive, "r:") as bundle:
+            if any(not (entry.isfile() or entry.isdir()) for entry in bundle):
+                raise SystemExit("Unexpected PR web archive member")
+            target = pathlib.Path("apps/web/dist")
+            target.mkdir(parents=True)
+            bundle.extractall(target, filter="data")
+        PYTHON
+    - name: Wait for the disposable shard database
+      if: steps.postgres.outcome == 'success'
+      working-directory: .
+      run: |
+        state="$RUNNER_TEMP/ci-postgres"
+        if ! bash -c "$CI_POSTGRES_JOIN" || [ "$(cat "$state/status")" != 0 ]; then
+          cat "$state/start.log"
+          echo '::error::Disposable shard PostgreSQL failed to become ready'
+          exit 1
+        fi
+        cat "$state/timing"
+        cat "$state/env" >> "$GITHUB_ENV"
     - name: Check Postgres and retain runner/setup evidence
       env:
         HOSTED_KIND: ${{ runner.environment }}
@@ -344,7 +615,7 @@ jobs:
         NEEDS_WEB_BUILD: ${{ inputs.suite == 'browser' || steps.shard-features.outputs.needs_web_build == 'true' || steps.shard-features.outputs.web_scan_version != '2' }}
       run: |
         mkdir -p .run/reports
-        python - <<'PY'
+        [ "${SUITE:-}" = browser ] || python - <<'PY'
         import json, os, platform, time
         from pathlib import Path
         evidence = {'runner_environment': os.environ['HOSTED_KIND'], 'cpu': os.cpu_count(),
@@ -359,6 +630,7 @@ jobs:
                     raise SystemExit('Postgres requires max_connections >= 100')
                 if not db.execute('SELECT rolcreatedb OR rolsuper FROM pg_roles WHERE rolname = current_user').fetchone()[0]:
                     raise SystemExit('Postgres must allow disposable worker databases')
+                evidence['postgres_fsync'] = db.execute('SHOW fsync').fetchone()[0]
             evidence['postgres_connect_seconds'] = time.monotonic() - started
             evidence['postgres_max_connections'] = int(connections)
         else:
@@ -367,9 +639,56 @@ jobs:
             evidence['postgres_skipped'] = True
         Path('.run/reports/setup.json').write_text(json.dumps(evidence, indent=2) + '\n')
         PY
+        if [ "${SUITE:-}" = browser ]; then
+          docker run --rm -i --init --network host --ipc=host --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" \
+            -w "$GITHUB_WORKSPACE/candidate" \
+            -e HOSTED_KIND -e NEEDS_POSTGRES -e TEST_POSTGRES_URL \
+            -e CI_BROWSER_RUN_IMAGE -e CI_BROWSER_IMAGE -e CI_BROWSER_TOOLCHAIN_SOURCE \
+            -e CI_BROWSER_LOCK_DIGEST -e CI_BROWSER_PULL_WAIT_SECONDS \
+            -e HOME="$RUNNER_TEMP/ci-browser-home" -e TMPDIR="$RUNNER_TEMP/ci-browser-tmp" \
+            "$CI_BROWSER_RUN_IMAGE" python - <<'PY'
+        import json, os, platform, time
+        from pathlib import Path
+        evidence = {'runner_environment': os.environ['HOSTED_KIND'], 'cpu': os.cpu_count(),
+                    'platform': platform.platform(), 'meminfo': Path('/proc/meminfo').read_text(),
+                    'browser_image': os.environ['CI_BROWSER_RUN_IMAGE'],
+                    'browser_pinned_image': os.environ['CI_BROWSER_IMAGE'],
+                    'browser_toolchain_source': os.environ['CI_BROWSER_TOOLCHAIN_SOURCE'],
+                    'browser_toolchain_lock': os.environ['CI_BROWSER_LOCK_DIGEST'],
+                    'browser_pull_wait_seconds': int(os.environ['CI_BROWSER_PULL_WAIT_SECONDS'])}
+        if os.environ.get('TEST_POSTGRES_URL'):
+            import psycopg
+            started = time.monotonic()
+            dsn = os.environ['TEST_POSTGRES_URL'].replace('postgresql+psycopg://', 'postgresql://', 1)
+            with psycopg.connect(dsn, connect_timeout=15) as db:
+                connections = db.execute('SHOW max_connections').fetchone()[0]
+                if int(connections) < 100:
+                    raise SystemExit('Postgres requires max_connections >= 100')
+                if not db.execute('SELECT rolcreatedb OR rolsuper FROM pg_roles WHERE rolname = current_user').fetchone()[0]:
+                    raise SystemExit('Postgres must allow disposable worker databases')
+                evidence['postgres_fsync'] = db.execute('SHOW fsync').fetchone()[0]
+            evidence['postgres_connect_seconds'] = time.monotonic() - started
+            evidence['postgres_max_connections'] = int(connections)
+        else:
+            if os.environ.get('NEEDS_POSTGRES') == 'true':
+                raise SystemExit('Postgres was required for this shard but TEST_POSTGRES_URL is unset')
+            evidence['postgres_skipped'] = True
+        Path('.run/reports/setup.json').write_text(json.dumps(evidence, indent=2) + '\n')
+        PY
+        fi
         ( while :; do date +%s; cat /proc/loadavg; head -1 /proc/stat; cat /proc/pressure/cpu /proc/pressure/io /proc/pressure/memory 2>/dev/null; sleep 15; done > .run/reports/cpu-samples.txt 2>&1 & )
         if [ "$NEEDS_WEB_BUILD" = true ]; then
-          python scripts/compiled_client.py
+          if [ "${SUITE:-}" = browser ]; then
+            docker run --rm --init --network host --ipc=host --user "$(id -u):$(id -g)" \
+              -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" \
+              -w "$GITHUB_WORKSPACE/candidate" \
+              -e RUNNER_TEMP -e GITHUB_ENV \
+              -e HOME="$RUNNER_TEMP/ci-browser-home" -e TMPDIR="$RUNNER_TEMP/ci-browser-tmp" \
+              "$CI_BROWSER_RUN_IMAGE" python scripts/compiled_client.py
+          else
+            python scripts/compiled_client.py
+          fi
         fi
     - name: Make the unit test runtime readable to synthetic identities
       if: inputs.suite == 'unit'
@@ -385,6 +704,7 @@ jobs:
         cp -R -- packages "$source/"
         chmod -R a+rX -- "$runtime" "$CI_PYTHON_TEMP/public-ci-venv" "$source"
         echo "CI_UNIT_APP_SOURCE=$source" >> "$GITHUB_ENV"
+    # trusted_ci.py sets --durations=10 for both suites and clears ambient pytest options.
     - name: Run the exact planned shard once
       env:
         CI_ALLOWANCE_DATE: ${{ inputs.allowance_date }}
@@ -392,19 +712,55 @@ jobs:
         CI_PR_UNIT_ONLY: ${{ inputs.pr_unit_only }}
         UI_COVERAGE_DIR: >-
           ${{ inputs.suite == 'browser' && (github.event_name == 'pull_request' && format('{0}/ui-coverage', runner.temp) ||
-              (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+              !inputs.browser_sweep && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
               github.ref == 'refs/heads/main' && '.run/reports/ui-coverage') || '' }}
         CI_RECORD_TEST_IMPACT: >-
           ${{ github.run_attempt == 1 && inputs.measurement == 'false'
           && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
           && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       run: |
-        python -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" run --suite "$SUITE" --shard "$SHARD_INDEX" --replica "$REPLICA" --base-sha "$BASE_SHA" --plan-sha256 "$PLAN_SHA256" --measurement "$MEASUREMENT"
+        if [ "$SUITE" = browser ]; then
+          event_mount=()
+          if [ -n "${GITHUB_EVENT_PATH:-}" ] && [ -f "$GITHUB_EVENT_PATH" ]; then
+            case "$GITHUB_EVENT_PATH" in
+              "$RUNNER_TEMP"/*|"$GITHUB_WORKSPACE"/*) ;;
+              *) event_mount=(-v "$GITHUB_EVENT_PATH:$GITHUB_EVENT_PATH:ro") ;;
+            esac
+          fi
+          docker run --rm --init --network host --ipc=host --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" \
+            "${event_mount[@]}" \
+            -w "$GITHUB_WORKSPACE/candidate" \
+            -e HOME="$RUNNER_TEMP/ci-browser-home" \
+            -e XDG_CACHE_HOME="$RUNNER_TEMP/ci-browser-home/.cache" \
+            -e XDG_CONFIG_HOME="$RUNNER_TEMP/ci-browser-home/.config" \
+            -e TMPDIR="$RUNNER_TEMP/ci-browser-tmp" \
+            -e GITHUB_WORKSPACE -e RUNNER_TEMP \
+            -e GITHUB_EVENT_NAME -e GITHUB_EVENT_PATH -e GITHUB_SHA -e GITHUB_REF \
+            -e GITHUB_WORKFLOW_REF -e GITHUB_RUN_ID -e GITHUB_RUN_ATTEMPT \
+            -e GITHUB_REPOSITORY -e GITHUB_SERVER_URL -e GITHUB_STEP_SUMMARY \
+            -e TRUSTED_BOOTSTRAP -e ROTA_ALLOW_DISPOSABLE_TEST_DB -e ROTA_ALLOW_TEST_ROLES \
+            -e TEST_POSTGRES_URL -e ROTA_CLIENT_MODULES \
+            -e PW_TRACE_DIR -e PW_SCREENSHOT_DIR -e PW_TRACE_MODE \
+            -e UI_COVERAGE_DIR -e CI_RECORD_TEST_IMPACT \
+            -e CI_ALLOWANCE_DATE -e CI_CHECKS_PLAN -e CI_PR_UNIT_ONLY \
+            -e CENSUS_BASE_DIR -e CENSUS_BASE_SHA \
+            -e SUITE -e SHARD_INDEX -e UNIT_COUNT -e BROWSER_COUNT \
+            -e PLAN_SHA256 -e REPLICA -e BASE_SHA -e MEASUREMENT \
+            -e PIP_DISABLE_PIP_VERSION_CHECK \
+            "$CI_BROWSER_RUN_IMAGE" \
+            python -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" run \
+              --suite "$SUITE" --shard "$SHARD_INDEX" --replica "$REPLICA" \
+              --base-sha "$BASE_SHA" --plan-sha256 "$PLAN_SHA256" --measurement "$MEASUREMENT"
+        else
+          python -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" run \
+            --suite "$SUITE" --shard "$SHARD_INDEX" --replica "$REPLICA" \
+            --base-sha "$BASE_SHA" --plan-sha256 "$PLAN_SHA256" --measurement "$MEASUREMENT"
+        fi
     - name: Retain first-attempt reports and failure evidence
       id: evidence
-      if: always()
-      # A transient artifact-service timeout must not discard a finished shard; the next step retries once.
-      continue-on-error: true
+      # The runner returns success for verified test outcomes, including failing tests.
+      if: success()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: ci-test-${{ github.run_attempt }}-${{ inputs.suite }}-${{ inputs.shard }}-${{ inputs.replica }}
@@ -417,27 +773,37 @@ jobs:
         include-hidden-files: true
         if-no-files-found: error
         retention-days: 7
-    - name: Retry the evidence upload once
-      if: always() && steps.evidence.outcome == 'failure'
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: ci-test-${{ github.run_attempt }}-${{ inputs.suite }}-${{ inputs.shard }}-${{ inputs.replica }}
-        path: |-
-          candidate/.run/reports/
-          candidate/.run/traces/
-          candidate/.run/failure-screenshots/
-          candidate/.run/api-logs/
-          ${{ inputs.suite == 'browser' && 'candidate/.run/captures/*.png' || '' }}
-        include-hidden-files: true
-        if-no-files-found: error
-        retention-days: 7
-        overwrite: true
     - name: Remove the disposable shard database
       if: always() && steps.postgres.outcome != '' && steps.postgres.outcome != 'skipped'
       working-directory: .
       run: |
-        if ! timeout --kill-after=2s 15s docker rm --force --volumes "$CI_POSTGRES_NAME"; then
-          echo '::warning::Disposable shard PostgreSQL cleanup failed or timed out. The hosted runner will discard the VM.'
+        state="$RUNNER_TEMP/ci-postgres"
+        if [ -s "$state/pid" ] && ! bash -c "$CI_POSTGRES_JOIN"; then
+          echo '::warning::Disposable shard PostgreSQL starter did not settle. The hosted runner will discard the VM.'
+          exit 0
+        fi
+        creation_settled=false
+        if [ -f "$state/status" ] && [ ! -e "$state/create-in-flight" ]; then creation_settled=true; fi
+        if ! timeout --kill-after=2s 15s bash -eu -c "$CI_POSTGRES_SUPERVISOR" cleanup "$creation_settled" 3<<'CLEANUP'
+        creation_settled=$1
+        # An empty lookup proves absence only after creation has settled.
+        attempts=5
+        for ((attempt = 1; attempt <= attempts; attempt++)); do
+          if container=$(docker container ls --all --quiet --no-trunc \
+              --filter "name=^/${CI_POSTGRES_NAME}$" --filter "label=$CI_POSTGRES_LABEL"); then
+            if [ -n "$container" ]; then
+              creation_settled=true
+              if docker rm --force --volumes "$container"; then exit 0; fi
+            elif [ "$creation_settled" = true ]; then
+              exit 0
+            fi
+          fi
+          if [ "$attempt" != "$attempts" ]; then sleep 2; fi
+        done
+        exit 1
+        CLEANUP
+        then
+          echo '::warning::Disposable shard PostgreSQL cleanup remains unresolved. The hosted runner will discard the VM.'
         fi
 'on':
   workflow_call:
@@ -445,6 +811,8 @@ jobs:
       bootstrap:
         type: string
         required: true
+      web_manifest:
+        type: string
       artifact_attempt:
         type: string
         required: true
@@ -452,6 +820,9 @@ jobs:
         type: string
         required: true
       pr_unit_only:
+        type: boolean
+        default: false
+      browser_sweep:
         type: boolean
         default: false
       shard:

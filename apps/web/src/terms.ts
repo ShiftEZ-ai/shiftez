@@ -1,4 +1,5 @@
 import {grants,CAPABILITY,plural} from './dom.js';
+import {ABSENCE_REPORT_LABEL,type REQUEST_KINDS} from './generated.js';
 /** A long wait's words (DL-045): kept in loading.ts, which imports nothing (api.ts loads it before any page module). */
 export {WAIT_WORDS,timedOutWords} from './loading.js';
 
@@ -77,6 +78,10 @@ export const UNLINKED_STAFF = {
 /** Only an account whose own work is personal (duties, requests) needs a profile: an admin holds every role but the explicit
  *  ones (EXPLICIT_ROLES; apps/api/auth.py), staff included, without being a staff member, so it never sees this (maintenance). */
 export const unlinkedStaff = (me: {roles: readonly string[]; person_id?: string | null}) => grants(me.roles,CAPABILITY.STAFF) && !grants(me.roles,CAPABILITY.ADMIN) && !me.person_id;
+/** Whether an unlinked staff sign-in has no team schedule or requests access and therefore cannot use Schedule or
+ *  Requests collections until linked (D-010/D-049): team readers keep full department collections even without a
+ *  linked staff profile. */
+export const unlinkedCollectionBlocked = (me: {roles: readonly string[]; person_id?: string | null}) => unlinkedStaff(me) && !grants(me.roles,'schedule.read_team');
 
 /** Requests: every kind (leave, unavailability, weekly patterns, wishes, swaps, other requests) shares one status flow.
  *  The server maps each record's own state to a stage (apps/api/services/availability.py REQUEST_STAGE and its
@@ -88,6 +93,33 @@ export const REQUEST_STAGES = {
 export type RequestStage = keyof typeof REQUEST_STAGES | 'waiting';
 export const REQUEST_TYPES = {leave: 'Leave', weekly: 'Unavailable', wish: 'Wish', swap: 'Swap', other: 'Other request'} as const;
 export type RequestType = keyof typeof REQUEST_TYPES;
+/** Keyed by the contract's REQUEST_KINDS, so a new kind fails the build here. A rotation change is asked for from the
+ *  rotation (rotation.request_change), not through the request form, so the contract's list does not carry it. */
+export const REQUEST_KIND_WORDS: Record<typeof REQUEST_KINDS[number] | 'rotation_change', string> = {
+  leave: 'Leave',
+  clinic_change: 'Clinic change',
+  meeting: 'Meeting',
+  administrative: 'Administrative',
+  overtime_availability: 'Available for overtime',
+  rotation_change: 'Rotation change',
+  absence_report: ABSENCE_REPORT_LABEL,
+};
+export type RequestKindWord = keyof typeof REQUEST_KIND_WORDS;
+export type RequestRowLike = {source?: string; kind?: string; type?: string; person_id?: string | null; [key: string]: unknown};
+/** Staff "Can't make it" on a published duty (D13). Matches full request rows (grouped under type='other' on the server)
+ *  and partial rows carrying kind/type='absence_report' without source, while excluding non-request sources. */
+export const isAbsenceReport = (r: RequestRowLike): boolean =>
+  (!r.source || r.source === 'request') && (r.kind === 'absence_report' || r.type === 'absence_report');
+/** Shared label lookup for a request bucket or specific request kind; absence_report always resolves to ABSENCE_REPORT_LABEL. */
+export const requestTypeWord = (t: string): string =>
+  REQUEST_TYPES[t as RequestType] || REQUEST_KIND_WORDS[t as RequestKindWord] || t;
+/** Display kind label for a request row: absence reports use the staff-facing action name (never 'Other request'), and
+ *  scheduling facts read as person or calendar facts while staying under the server's 'other' filter bucket. */
+export function requestKindWord(r: RequestRowLike): string {
+  if (isAbsenceReport(r)) return ABSENCE_REPORT_LABEL;
+  if (r.source === 'scheduling_fact') return r.person_id ? 'Person fact' : 'Calendar fact';
+  return requestTypeWord(String(r.type || r.kind || ''));
+}
 
 /** Two different "ending" windows on Rules, on purpose (RUL-03): a rule's list flag warns 30 days ahead (time to renew
  *  it before rotas are planned past it); a line's Valid filter groups lines ending within 60 days (two planning months). */

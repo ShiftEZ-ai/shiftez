@@ -47,13 +47,17 @@ def test_self_approval_permission_added_and_ended_are_undone(browser, live_serve
         expect(page.get_by_text('Permission restored.')).to_be_visible()
         rows = h.get('admin', '/api/self-approval')['permissions']
         restored = [p for p in rows if p['state'] == 'active']
-        assert len(restored) == 1 and restored[0]['id'] != kept['id']
+        assert len(restored) == 1 and restored[0]['id'] == kept['id']
+        assert {p['id'] for p in rows} == {first['id'], kept['id']}
         assert (restored[0]['identity_id'], restored[0]['actions'], restored[0]['starts_on'], restored[0]['ends_on']) == (kept['identity_id'], kept['actions'], kept['starts_on'], kept['ends_on'])
         assert h.get('both', '/api/me')['self_approval'] == ['rule.activate']
         assert (restored[0]['reason'], restored[0]['created_by']) == (kept['reason'], kept['created_by'])  # restored, not regranted
         reviewed = page.get_by_role('row').filter(has_text='Sole reviewer again')
-        expect(reviewed.filter(has_text='Ended')).to_have_count(1)
-        expect(reviewed.filter(has_text='Active')).to_have_count(1)
+        expect(reviewed).to_have_count(1)
+        expect(reviewed.filter(has_text='Ended')).to_have_count(0)
+        active = reviewed.and_(page.locator(f'[data-row="{restored[0]["id"]}"]'))
+        expect(active).to_have_count(1)
+        expect(active.locator('xpath=preceding-sibling::tr[contains(@class,"dt-group")][1]')).to_contain_text('Active')
     finally:
         context.close()
 

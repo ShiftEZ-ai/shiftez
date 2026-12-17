@@ -58,6 +58,9 @@ def test_overnight_duty_details_and_timezone_when_viewer_zone_differs(browser, l
     try:
         navigate(page, 'schedule/week/2026-10-04')
 
+        # Live coverage redraws the published week and replaces an open panel's heading.
+        expect(page.locator('#schedule-view[data-live-checked]')).to_be_visible()
+
         # Schedule navigator shows the department zone as visible text (not tooltip-only) and in its accessible name.
         nav = page.locator('.planner-toolbar .wk-nav')
         expect(nav).to_be_visible()
@@ -84,6 +87,8 @@ def test_overnight_duty_details_and_timezone_when_viewer_zone_differs(browser, l
         assert heading.get_attribute('title') is None
         assert sub.get_attribute('title') is None
         expect(panel).to_have_accessible_name(re.compile(r'Sun 4 Oct.*Mon 5 Oct.*' + re.escape(TEST_ZONE)))
+        expect(heading).to_be_visible()
+        expect(sub).to_be_visible()
         _assert_no_overflow_or_clip(page, heading)
         _assert_no_overflow_or_clip(page, sub)
         panel.get_by_role('button', name='Close panel', exact=True).click()

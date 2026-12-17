@@ -125,6 +125,83 @@ def test_session_horizon_uses_the_selected_proration_weekdays(working_data):
     assert row['proration']['working_days'] == row['proration']['full_working_days'] == 1
 
 
+@pytest.mark.parametrize('basis', ['eligible_duty_days', 'countable_session_days'])
+@pytest.mark.parametrize('comparison', ['minimum', 'target', 'maximum'])
+@pytest.mark.parametrize('case', ['present', 'closed', 'leave', 'partial-absent', 'partial-missing'])
+def test_selected_day_without_matching_sessions(working_data, basis, comparison, case):
+    from packages.domain.cp_sat import generate
+
+    data, pid = working_data
+    # The only duty is Thursday. Monday is open, Friday is closed.
+    weekdays = [4] if case == 'closed' else [0]
+    if case == 'leave':
+        data['availability'] = [{'id': uid('selected-monday-leave'), 'person_id': pid, 'kind': 'approved_leave',
+            'start': '2026-09-28T00:00:00+02:00', 'end': '2026-09-29T00:00:00+02:00'}]
+    if case == 'partial-absent':
+        data['workspace']['starts_on'] = '2026-10-01'
+    window = {'window_alignment': 'rolling', 'ends_on': '2026-10-18'} if case == 'partial-missing' else {}
+    quota = add_quota(data, pid, comparison=comparison, proration_basis=basis, proration_weekdays=weekdays,
+                      scope={'weekdays': weekdays}, **window)
+    checked = evaluate(data)
+    result = generate(data, 5, feasibility_only=True)
+    if case == 'partial-missing' and comparison != 'maximum':
+        assert not checked['quota_report']['complete'] and not checked['quota_report']['rows']
+        [finding] = [f for f in checked['findings'] if f['code'] == 'QUOTA_PRORATION_UNRESOLVED']
+        assert result['status'] == 'invalid_inputs'
+        [issue] = [i for i in result['issues'] if i['code'] == finding['code']]
+        assert issue['rule_id'] == finding['rule_id'] == quota['id']
+        assert issue['detail']['reason'] == finding['detail']['reason'] == 'unprojected_duty_type'
+        return
+
+    assert checked['quota_report']['complete']
+    [row] = checked['quota_report']['rows']
+    expected = 6 if comparison == 'maximum' or case == 'present' else 0
+    assert row['amount'] == expected
+    if comparison == 'maximum':
+        assert 'proration' not in row
+    else:
+        assert row['proration']['full_working_days'] == 0
+        assert ('configured amount retained' in row['display']) == (expected == 6)
+    if case == 'present' and comparison == 'minimum':
+        assert row['status'] == 'below_minimum'
+        assert any(f['code'] == 'QUOTA_BELOW_MINIMUM' for f in checked['findings'])
+        assert (result['status'], result['solver_status']) == ('requirements_conflict', 'INFEASIBLE')
+        return
+    assert result['status'] == 'candidate_feasible', result
+    [generated] = result['validation']['quota_report']['rows']
+    assert generated['amount'] == expected and generated.get('proration') == row.get('proration')
+    assert generated['status'] == row['status'] == ('below_target' if case == 'present' and comparison == 'target' else 'met')
+
+
+@pytest.mark.parametrize('basis', ['eligible_duty_days', 'countable_session_days'])
+@pytest.mark.parametrize('comparison', ['minimum', 'target'])
+@pytest.mark.parametrize('partial', [False, True])
+@pytest.mark.parametrize('context', ['missing', 'incomplete'])
+def test_incomplete_session_context_cannot_confirm_zero(working_data, basis, comparison, partial, context):
+    from packages.domain.cp_sat import generate
+    from packages.domain.quotas import ProrationUnresolvedError, window_proration
+
+    data, pid = working_data
+    if partial:
+        data['workspace']['starts_on'] = '2026-10-01'
+    quota = add_quota(data, pid, comparison=comparison, proration_basis=basis, proration_weekdays=[0])
+    if context == 'missing':
+        del data['quota_context']
+    else:
+        data['quota_context']['complete'] = False
+    with pytest.raises(ProrationUnresolvedError) as error:
+        window_proration(data, quota, pid, 6, {}, [100])
+    assert error.value.reason == 'incomplete_quota_context'
+
+    # Whole-report validation rejects the source before individual rows are calculated.
+    checked = evaluate(data)
+    assert not checked['quota_report']['complete'] and not checked['quota_report']['rows']
+    assert any(f['code'] == 'QUOTA_CONTEXT_MISSING' for f in checked['findings'])
+    result = generate(data, 5, feasibility_only=True)
+    assert result['status'] == 'invalid_inputs'
+    assert any(i['code'] == 'QUOTA_CONTEXT_MISSING' for i in result['issues'])
+
+
 def test_session_basis_counts_distinct_matching_days_and_the_effective_overlap(working_data):
     data, pid = working_data
     current = data['shifts'][0]
@@ -179,6 +256,109 @@ def test_session_day_person_cache_keeps_a_dated_participation_change(working_dat
     present = (date(2026, 10, 1), date(2026, 10, 2))
     first, last = date(2026, 9, 27), date(2026, 10, 4)
     assert countable_session_days(data, policy, pid, present, first, last, {}, [10]) == (1, 2)
+
+
+def test_session_day_matching_reuses_clinic_skill_checks_across_a_150_person_month(h):
+    from collections import Counter
+    from datetime import timedelta
+    from packages.domain.quotas import countable_session_days
+    from tests.scheduler_departments import START, clinic_skill_session_quota_department
+
+    data, policy_id, holders, away = clinic_skill_session_quota_department(h)
+    assert len(data['people']) == 150 and len(holders) == 9 and len(set(holders.values())) == 9
+    report = evaluate(data, quota_only=True, explain_findings=False)['quota_report']
+    assert report['complete'], report
+    amounts = {row['person_id']: row['amount'] for row in report['rows'] if row['policy_id'] == policy_id}
+    # Only skill holders have a coherent possible duty, so only they are quota subjects.
+    assert amounts == dict.fromkeys(holders, 1)
+
+    # Session-day reach still lets everyone through (a skill could be held at some clinic), so each person reaches the
+    # duty predicate. Its answer is reused across 28 days: one check per clinic, duty type and place, not per duty.
+    [policy] = [row for row in data['policies'] if row['id'] == policy_id]
+    contexts = {(duty['assignment_type_id'], tuple(duty['service_ids']), duty.get('location_id'))
+                for duty in data['shifts']}
+    present = tuple(START + timedelta(days=n) for n in range(28))
+    last, cache, budget = START + timedelta(days=28), {}, [10 ** 6]
+    countable_session_days(data, policy, next(iter(holders)), present, START, last, cache, budget)
+    checks, counts = Counter(), {}
+    for pid in sorted(set(data['people']) - {away}):
+        before = budget[0]
+        counts[pid] = countable_session_days(data, policy, pid, present, START, last, cache, budget)
+        checks[pid] = before - budget[0]
+    others = set(checks) - set(holders)
+    assert len(contexts) == 19 and len(data['shifts']) == 28 * 19
+    assert {checks[pid] for pid in others} == {len(contexts)}
+    assert {counts[pid] for pid in others} == {(0, 28)}
+    assert {counts[pid] for pid in holders} == {(28, 28)}
+    assert all(checks[pid] <= len(contexts) for pid in holders)
+
+
+def session_days(data, policy, pid, duties):
+    """Count session days for constructed duties and the checks spent: one per duty, then one per person match."""
+    from datetime import date
+    from packages.domain.quotas import countable_session_days
+    from packages.domain.validation import index_person_rows
+
+    template = data['shifts'][0]
+    data['shifts'] = [{**copy.deepcopy(template), 'id': uid(f'constructed-session-{start}'), 'start': start, 'end': end,
+                       **({'series_snapshot': {'definition': {'default_person_ids': usual}}} if usual else {})}
+                      for start, end, usual in duties]
+    data['_person_rows'] = index_person_rows(data)
+    present = tuple(date(2026, 9, 27 + n) if n < 4 else date(2026, 10, n - 3) for n in range(7))
+    budget = [100]
+    counted = countable_session_days(data, policy, pid, present, date(2026, 9, 27), date(2026, 10, 4), {}, budget)
+    return counted, 100 - budget[0]
+
+
+def local_offset(data):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    offset = datetime(2026, 10, 2, tzinfo=ZoneInfo(data['organisation']['timezone'])).strftime('%z')
+    return f'{offset[:3]}:{offset[3:]}'
+
+
+def rank_ends_on_october_second(data, pid):
+    """The person holds their first rank until local midnight starting 2 October, then a different one."""
+    [membership] = [row for row in data['memberships'] if row['person_id'] == pid]
+    later = next(rank for rank in data['categories'] if rank != membership['category_id'])
+    membership['ends_on'] = '2026-10-02'
+    data['memberships'].append({**membership, 'id': uid('rank-after-change-point'), 'starts_on': '2026-10-02',
+                                'ends_on': None, 'category_id': later})
+    return membership['category_id']
+
+
+@pytest.mark.parametrize('second_end,expected,checks', [
+    # Ends exactly at the change point: the first segment owns it, so the earlier day's answer is reused.
+    ('2026-10-02T00:00:00{zone}', (2, 2), 2 + 1),
+    # Spans the change point: the rank must hold throughout, so it is checked on its own and fails.
+    ('2026-10-02T06:00:00{zone}', (1, 2), 2 + 2),
+])
+def test_session_day_duty_at_a_person_change_point(working_data, second_end, expected, checks):
+    data, pid = working_data
+    rank = rank_ends_on_october_second(data, pid)
+    policy = add_quota(data, pid, scope={'category_ids': [rank]}, proration_basis='countable_session_days')
+    zone = local_offset(data)
+    duties = [('2026-09-30T08:00:00' + zone, '2026-09-30T12:00:00' + zone, None),
+              ('2026-10-01T20:00:00' + zone, second_end.format(zone=zone), None)]
+    assert session_days(data, policy, pid, duties) == (expected, checks)
+
+
+@pytest.mark.parametrize('reads_usual,checks', [
+    # No line reads usual assignees: two days that differ only in them share one person check.
+    (False, 2 + 1),
+    # A usual-assignee line keeps them apart, so each day gets its own person check.
+    (True, 2 + 2),
+])
+def test_session_day_matching_keys_usual_assignees_only_when_read(working_data, reads_usual, checks):
+    data, pid = working_data
+    other = next(person for person in data['people'] if person != pid)
+    scope = {'conditions': {'match': 'all', 'conditions': [
+        {'field': 'usual_assignee_ids', 'op': 'any', 'values': [pid, other]}]}} if reads_usual else None
+    policy = add_quota(data, pid, scope=scope, proration_basis='countable_session_days')
+    zone = local_offset(data)
+    duties = [('2026-09-30T08:00:00' + zone, '2026-09-30T12:00:00' + zone, [pid]),
+              ('2026-10-01T08:00:00' + zone, '2026-10-01T12:00:00' + zone, [other])]
+    assert session_days(data, policy, pid, duties) == ((2, 2), checks)
 
 
 @pytest.mark.parametrize('stored', [False, True])
@@ -241,11 +421,16 @@ def assert_unresolved_eligible_proration(data, quota, pid):
     assert checked['quota_report']['rows'] == []
     [finding] = [f for f in checked['findings'] if f['code'] == 'QUOTA_PRORATION_UNRESOLVED']
     assert (finding['rule_id'], finding['person_id']) == (quota['id'], pid)
-    assert finding['message'] == 'No eligible duty days are loaded in the planned part of this workload window'
+    assert finding['message'].startswith('No eligible duty days are loaded in the planned part of this workload window')
+    assert finding['start'] and finding['end']
+    assert finding['detail']['reason'] in {'missing_schedule_data', 'unprojected_duty_type', 'no_eligible_days_in_slice'}
     result = generate(data, 5, feasibility_only=True)
     assert result['status'] == 'invalid_inputs', result
     [issue] = [item for item in result['issues'] if item['code'] == finding['code']]
-    assert (issue['message'], issue['rule'], issue['person']) == (finding['message'], quota['id'], pid)
+    assert (issue['message'], issue['rule_id'], issue['person_id']) == (finding['message'], quota['id'], pid)
+    assert (issue['rule'], issue['person']) == (quota['id'], pid)
+    assert issue['start'] == finding['start'] and issue['end'] == finding['end']
+    assert issue['detail']['reason'] == finding['detail']['reason']
 
 
 def test_eligible_basis_is_unresolved_without_eligible_days_in_a_partly_planned_window(working_data):

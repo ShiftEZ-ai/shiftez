@@ -31,10 +31,10 @@ def store_level(h, source, index, key, level='medium'):
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
 
 
-def assert_refused(h, source, reason):
+def assert_refused(h, source, reason, reason_code='safety_review'):
     plan = preview(h, proof=False)
     assert plan['blocked'] == [{
-        'rule_id': source['id'], 'name': source['name'], 'kind': source['kind'], 'reason': reason,
+        'rule_id': source['id'], 'name': source['name'], 'kind': source['kind'], 'reason': reason, 'reason_code': reason_code,
         'proposal_ids': [], 'person_ids': [], 'line_ids': [],
     }]
     refused = h.command('coordinator', 'rule.migrate_to_catalogue', {
@@ -64,8 +64,10 @@ def test_advisory_safety_conversion(h, kind):
     source = (h.policy(rule, severity='advisory') if kind == 'spread_evenly'
               else h.stored_advisory_safety(rule))
     assert source['definition']['severity'] == 'advisory'
-    reason = "'spread_evenly'" if kind == 'spread_evenly' else SAFETY_REVIEW_REASON
-    assert_refused(h, source, reason)
+    if kind == 'spread_evenly':
+        assert_refused(h, source, 'its settings have no matching line in the catalogue', 'no_catalogue_slot')
+    else:
+        assert_refused(h, source, SAFETY_REVIEW_REASON)
 
 
 def test_legacy_advisory_cover_converts_per_person_rows_and_inherited_default():

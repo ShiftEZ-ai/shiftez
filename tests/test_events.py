@@ -11,7 +11,7 @@ from apps.api.db import transaction
 from tests.outbox_support import process_one_after_undo as process_one
 from packages.contracts import schemas as s
 from packages.domain.time import aware, local_midnight
-from .governance_support import identity
+from .governance_support import identity, other_department_person
 
 
 def event_type(h, **changes):
@@ -282,6 +282,20 @@ def test_references_are_scoped_and_tags_must_label_events(h):
         foreign_id = foreign.id
     h.configure('events', value({'id': foreign_id}), role='coordinator', status=404)
     assert foreign_id not in {row['id'] for row in h.get('staff', '/api/event-types')['event_types']}
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('field', ['organiser_ids', 'presenter_ids'])
+def test_organisers_and_presenters_must_be_linked_to_this_department(h, field):
+    elsewhere = other_department_person(h)
+    typ = event_type(h)
+    refused = h.configure('events', value(typ, **{field: [elsewhere]}), role='coordinator', status=422)
+    assert refused['error']['code'] == 'EVENT_PERSON'
+    row = event(h, typ, **{field: [h.seed['people'][0]]})
+    refused = h.configure('events', input_of(row, **{field: [h.seed['people'][0], elsewhere]}), row['id'], row['revision'],
+                          role='coordinator', status=422)
+    assert refused['error']['code'] == 'EVENT_PERSON'
+    assert definition(h, row)[field] == [h.seed['people'][0]]
 
 
 def test_shared_condition_tree_filters_staff_and_keeps_editor_counts_private(h):

@@ -1,19 +1,19 @@
 /** Print or export a Schedule view: one dialog with a live paged preview, presets (print_presets.ts) and every page
  *  setting. The view is copied (never moved), cleaned of controls and laid out in real pages here: column headers
- *  repeated, a row split only when it is taller than a page (between whole sessions, teams or trainees), a group header
- *  kept with its first row, page numbers counted. The preview is those pages,
- *  so it prints as it shows. PDF goes through the browser's print window (vector, searchable text), PNG through the
+ *  repeated, a row split only when no page holds it whole under those headers (between whole sessions, teams or
+ *  trainees), a group header kept with its first row, page numbers counted. The preview is those pages, so it prints as
+ *  it shows. PDF goes through the browser's print window (vector, searchable text), PNG through the
  *  feedback capture's renderer one page per image at the chosen image quality (never the screen's pixel density), CSV from
  *  the view's table (a view without one is drawn as the List). Always in the light theme. */
-import {el,button,withIcon,select,check,field,notify,showDialog,popover,download,fileName,icon,iconButton,multiPick,phoneQuery,plural,dayRange,formatDay,readFailed,WEEKDAYS,legend,emptyLine} from './dom.js';
+import {el,button,withIcon,select,check,field,notify,showDialog,popover,menu as openMenu,menuSource,opens,refreshMenu,download,fileName,icon,iconButton,multiPick,phoneQuery,plural,dayRange,formatDay,readFailed,WEEKDAYS,legend,emptyLine} from './dom.js';
 import {ApiError,downloadBlob,sessionChanged,type BinaryDownloadOptions,type BinaryDownloadResult} from './api.js';
 import {dateRange,dateValue,lastIncludedDate} from './date_picker.js';
 import {segment} from './view_settings.js';
 import {render} from './feedback_capture.js';
 import {zipStore} from './zip.js';
-import {savedViewItems,builtinViewItems,fetchViews,type SavedView} from './table_view.js';
+import {savedViewItems,builtinViewItems,fetchViewList,type SavedView} from './table_view.js';
 import {PRINT_IMAGE_DPI,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,PRINT_SETS_LIMIT,SCHEDULE_EXPORT_MAX_SHIFTS,SCHEDULE_EXPORT_PATH,type PrintSettings,type PublishedScheduleSource,type ScheduleExportDraft,type ScheduleExportInput,type ScheduleExportPublished,type ScheduleExportRange,type TableViewDefinition,type TableViewDefaults} from './generated.js';
-import {BUILT_INS,INCLUDES,normalise,samePrint,samePreset,applyPreset,startingPreset,listPresets,session,openingPrint,dpiOf,PRINT_KEY,type Print,type Include} from './print_presets.js';
+import {BUILT_INS,INCLUDES,normalise,samePrint,samePreset,applyPreset,startingPreset,session,openingPrint,dpiOf,PRINT_KEY,type Print,type Include} from './print_presets.js';
 import {TERMS} from './terms.js';
 import {renderSchedulePrint,type PrintData} from './schedule_print.js';
 
@@ -243,7 +243,7 @@ export const stamp=()=>new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'sho
 export const EXPORT_SKIP='input,select,textarea,.button,.icon-button,.empty-icon,.wk-lock,.wk-check-hit,[draggable=true],[data-export=skip],[data-export-skip]';
 /** A copy of the view without controls, side panels, menus and live accents; every person in a busy cell shown.
  *  `prune` (default off, dev's export unchanged): the slice-0 paper rules below (E1/E2/E5/E7). */
-function cleanCopy(view:HTMLElement,s:Print,prune=false):HTMLElement{
+export function cleanCopy(view:HTMLElement,s:Print,prune=false):HTMLElement{
   const copy=view.cloneNode(true) as HTMLElement;
   copy.removeAttribute('id');
   copy.querySelectorAll('.wk-more,.rc-panel,.side-panel,.selection-bar,.wk-check,.bulk-check,.dt-check-hit,.popover,.dt-actions-col,[data-export-skip],.wk-toggle svg,.wk-bar,.spinner,.dt-resize').forEach(n=>n.remove());
@@ -255,6 +255,12 @@ function cleanCopy(view:HTMLElement,s:Print,prune=false):HTMLElement{
   copy.querySelectorAll<HTMLElement>(':is(.pchip,.team-box)[hidden]').forEach(n=>{n.parentElement?.querySelector(':scope>.pchip.more')?.remove();n.hidden=false;});
   copy.querySelectorAll('td:last-child:empty,th.dt-actions-col').forEach(n=>n.remove());
   copy.querySelectorAll('.lg-settings').forEach(n=>n.remove());
+  // Printed month bands keep the single top weekday header row and drop repeated weekday names inside each week band.
+  copy.querySelectorAll('.wk-grid.mo').forEach(g=>{
+    if(g.querySelector(':scope>.wk-head')&&g.querySelector(':scope>.mo-wk')){
+      g.querySelectorAll(':scope>.mo-wk>.wk-day:not(.mo-out) .wk-day-top>strong').forEach(n=>n.remove());
+    }
+  });
   if(!s.include.includes('key'))copy.querySelectorAll('.view-legend').forEach(n=>n.remove());
   if(prune){
     // Paper has no controls (D-127 E2), in every view: fields, icon and text buttons, an empty state's icon go; what is
@@ -265,8 +271,6 @@ function cleanCopy(view:HTMLElement,s:Print,prune=false):HTMLElement{
     copy.querySelectorAll('[role=button]').forEach(n=>n.removeAttribute('role'));
     copy.querySelectorAll('[tabindex]').forEach(n=>n.removeAttribute('tabindex'));
     copy.querySelectorAll('.wk-grid').forEach(g=>{
-      // One header row (E5): a month's dated week bands stand for the weekday row above them (the planner repeats a band).
-      if(g.querySelector(':scope>.mo-wk'))g.querySelector(':scope>.wk-head')?.remove();
       // No empty space (E7): a week with no sessions goes with its band, a lane with nothing on any day goes, and a group
       // left with no lanes and nothing counted goes.
       g.querySelectorAll(':scope>.mo-none:not(:has(.empty-state))').forEach(n=>{if(n.previousElementSibling?.matches('.mo-wk'))n.previousElementSibling.remove();n.remove();});
@@ -333,33 +337,36 @@ function unitsOf(c:HTMLElement):Unit[]{
   return out;
 }
 /** A row's day cells as cut points (px from the row's top, as drawn): in each cell, what may move to a next page, top to
- *  bottom. A piece is a whole session, or, in a session taller than a page, one of its teams or people, or, in a team
- *  taller than a page, its supervisor's line and each trainee. `ok`: a page may end after it (never after a supervisor
- *  alone, never inside a line of people side by side); `carry`: the supervisor's line a page starting at it repeats.
- *  `pad`: a cell's padding; `min`: the row's own head, which every page of the row repeats. */
-export type Piece={top:number;bottom:number;ok:boolean;carry:number};
-export type Cut={pad:number;min:number;cells:Piece[][]};
+ *  bottom. A piece is a whole session, or, in a session taller than a page, one of its teams or people (inside the boxes
+ *  that hold them: a Month day's service block, a session of several in a day), or, in a team taller than a page, its
+ *  supervisor's line and each trainee. `ok`: a page may end after it (never after a supervisor alone, never inside a line
+ *  of people side by side); `carry`: what a page starting at it draws again above it (the day's top edge and number, the
+ *  box heads, the supervisor's line with " (continued)"); `end`: what a page ending at it draws below it (the bottom
+ *  edges of the boxes it is in and of the day). `min`: the row's own head, which every page of the row repeats. */
+export type Piece={top:number;bottom:number;ok:boolean;carry:number;end?:number};
+export type Cut={min:number;cells:Piece[][]};
 /** The next part of a row cut into `room`: in each cell, the pieces from `from` up to the last that ends in the room on a
  *  whole unit. Null when no cell has one that fits; `force` (an empty page) takes each cell's first whole unit anyway (a
- *  unit taller than a page; the summary counts it). */
-export function sliceRow(r:Cut,from:number[],room:number,force:boolean):{to:number[];height:number}|null{
+ *  unit taller than a page; the summary counts it); `short` leaves each cell's last unit to a next part. */
+export function sliceRow(r:Cut,from:number[],room:number,force:boolean,short=false):{to:number[];height:number}|null{
   let height=r.min,moved=false;
   const to=r.cells.map((ps,c)=>{
     const f=from[c];if(f>=ps.length)return f;
-    const need=(j:number)=>r.pad+ps[f].carry+ps[j].bottom-ps[f].top;
-    let j=-1;for(let k=f;k<ps.length;k++)if(ps[k].ok&&need(k)<=room)j=k;
+    const need=(j:number)=>ps[f].carry+ps[j].bottom+(ps[j].end??0)-ps[f].top;
+    let j=-1;for(let k=f;k<ps.length-(short?1:0);k++)if(ps[k].ok&&need(k)<=room)j=k;
     if(j<0&&force){j=f;while(j<ps.length-1&&!ps[j].ok)j++;}
     if(j<0)return f;
     moved=true;height=Math.max(height,need(j));return j+1;});
   return moved?{to,height}:null;
 }
 type Plan={rows:number[];carry:number;first:boolean;postOnly?:boolean;parts?:Record<number,{from:number[];to:number[]}>};
-type Measured={copy:HTMLElement;container:HTMLElement|null;units:Unit[];heads:number;pre:number;post:number;after:boolean;heights:number[];cuts:Record<number,Cut>};
+type Measured={copy:HTMLElement;container:HTMLElement|null;units:Unit[];heads:number;pre:number;post:number;after:boolean;heights:number[];cuts:Record<number,Cut>;over:number};
 /** Rows to pages: the column header on each page (or the first), a group header never last on a page and repeated
- *  ("continued") above its rows on the next, a new page at each group when asked. A row taller than a page (with `cuts`)
- *  fills what is left of the page to its last whole unit and continues on the next pages, each day in its column.
- *  What follows the rows (`post`) stays on the page with the last rows, which move to a next page to keep it; a page of
- *  its own only for what is drawn there (`after`) and fits under no row, so a page with no rows is never drawn empty. */
+ *  ("continued") above its rows on the next, a new page at each group when asked. A row no page holds whole under the
+ *  headers it repeats (with `cuts`, found by measure) fills what is left of the page to its last whole unit and continues
+ *  on the next pages, each day in its column. What follows the rows (`post`) stays on the page with the last rows, which
+ *  move to a next page to keep it when both fit there; a page of its own only for what is drawn there (`after`) and fits
+ *  under no row, so a page with no rows is never drawn empty. */
 export function plan(m:{units:{kind:Unit['kind']}[];heights:number[];pre:number;post:number;after?:boolean;cuts?:Record<number,Cut>},budget:{first:number;next:number},repeat:boolean,breakAt:(i:number)=>boolean):Plan[]{
   const heads=m.units.findIndex(u=>u.kind!=='head'),nHead=heads<0?m.units.length:heads;
   const headH=m.heights.slice(0,nHead).reduce((a,b)=>a+b,0);
@@ -367,20 +374,30 @@ export function plan(m:{units:{kind:Unit['kind']}[];heights:number[];pre:number;
   const open=(first:boolean)=>{cur={rows:[],carry:-1,first};pages.push(cur);used=(first?m.pre:0)+(first||repeat?headH:0);};
   const carry=()=>{if(group>=0){cur.carry=group;used+=m.heights[group];}};
   const room=()=>(cur.first?budget.first:budget.next)-used;
+  // What follows the last row, when the least of that row would fit with it on a next page; else moving the row gains nothing.
+  // The least of a cut row is its last part: in each day, from after the last unit a page may end at.
+  const leastOf=(r:Cut)=>Math.max(r.min,...r.cells.map(ps=>{const l=ps.length-1;let f=l;while(f>0&&!ps[f-1].ok)f--;return l<0?0:ps[f].carry+ps[l].bottom+(ps[l].end??0)-ps[f].top;}));
+  // ...and its first part: in each day, up to the first unit a page may end at.
+  const firstOf=(r:Cut)=>Math.max(r.min,...r.cells.map(ps=>{let l=0;while(l<ps.length-1&&!ps[l].ok)l++;return ps.length?ps[0].carry+ps[l].bottom+(ps[l].end??0)-ps[0].top:0;}));
+  // A page with a row on it (a page of group headers alone is never ended).
+  const rowsHere=()=>cur.rows.some(j=>m.units[j].kind!=='group');
+  const tailOf=(i:number,least:number,g=group)=>i===m.units.length-1&&least+m.post<=budget.next-(repeat?headH:0)-(g>=0?m.heights[g]:0)?m.post:0;
   open(true);
   for(let i=nHead;i<m.units.length;i++){
-    const u=m.units[i],h=m.heights[i],r=m.cuts?.[i],tail=i===m.units.length-1?m.post:0;
-    if(r&&h>budget.next){
-      if(cur.rows.length&&breakAt(i)){open(false);carry();}
+    const u=m.units[i],h=m.heights[i],r=m.cuts?.[i];
+    if(r){
+      const tail=tailOf(i,leastOf(r));
+      if(rowsHere()&&breakAt(i)){open(false);carry();}
       let from=r.cells.map(()=>0);
       const done=(to:number[])=>to.every((t,c)=>t>=r.cells[c].length);
       for(;;){
         // An empty page (or one of group headers alone) always takes a part; a header left alone moves with it.
         const fresh=cur.rows.every(j=>m.units[j].kind==='group');let s=sliceRow(r,from,room(),fresh);
         // The part that ends the view leaves room for what follows it, or stops a unit earlier (forced: it stays).
-        if(s&&tail&&done(s.to)&&s.height+tail>room())s=sliceRow(r,from,room()-tail,false)||(fresh?s:null);
-        if(!s){const g=cur.rows.pop()!;
-          if(m.units[g].kind==='group'){open(false);cur.rows.push(g);used+=m.heights[g];}else{cur.rows.push(g);open(false);carry();}
+        if(s&&tail&&done(s.to)&&s.height+tail>room())s=sliceRow(r,from,room(),false,true)||(fresh?s:null);
+        // Nothing moves here: the row opens the next page, with the group headers that would end this one alone.
+        if(!s){const gs:number[]=[];while(m.units[cur.rows.at(-1)!]?.kind==='group')gs.unshift(cur.rows.pop()!);
+          open(false);if(gs.length)gs.forEach(g=>{cur.rows.push(g);used+=m.heights[g];});else carry();
           continue;}
         cur.rows.push(i);(cur.parts??={})[i]={from,to:s.to};used+=s.height;
         if(done(s.to))break;
@@ -388,8 +405,12 @@ export function plan(m:{units:{kind:Unit['kind']}[];heights:number[];pre:number;
       }
       continue;
     }
-    const withNext=u.kind==='group'&&m.units[i+1]?.kind==='row'&&!(m.cuts?.[i+1]&&m.heights[i+1]>budget.next)?m.heights[i+1]:0;
-    if(cur.rows.length&&(breakAt(i)||h+withNext+tail>room())){
+    // A group header keeps the headers under it and their first row (a cut row's first part; with what follows the row
+    // when it is the last) on its page.
+    let k=i+1,under=0;if(u.kind==='group')while(m.units[k]?.kind==='group')under+=m.heights[k++];
+    const next=m.cuts?.[k],withNext=u.kind!=='group'||m.units[k]?.kind!=='row'?0:under+(next?firstOf(next):m.heights[k]+tailOf(k,m.heights[k],k-1));
+    const tail=tailOf(i,h);
+    if(rowsHere()&&(breakAt(i)||h+withNext+tail>room())){
       open(false);
       if(u.kind!=='group')carry();
     }
@@ -398,29 +419,67 @@ export function plan(m:{units:{kind:Unit['kind']}[];heights:number[];pre:number;
   if(m.after&&m.post>0&&used+m.post>(cur.first?budget.first:budget.next)&&cur.rows.length)pages.push({rows:[],carry:-1,first:false,postOnly:true});
   return pages;
 }
+/** A node's box as drawn; one with no box of its own (display: contents) is what it holds, text included. */
+function rectOf(n:Element):DOMRect{
+  if(getComputedStyle(n).display!=='contents')return n.getBoundingClientRect();
+  const r=document.createRange();r.selectNodeContents(n);return r.getBoundingClientRect();
+}
 /** Lays a copy out at the body's width and zoom (off screen, as print lays it out) and measures its rows as drawn on
  *  the paper: zoomed text wraps and rounds differently, so a height measured unzoomed times the zoom is not what is drawn. */
-function cutOf(u:Unit,room:number):Cut|null{
+function cutOf(u:Unit,room:number,zoom:number):Cut|null{
   const cells=u.owners.flatMap(o=>[...o.querySelectorAll<HTMLElement>(':scope>.wk-cell')]);if(!cells.length)return null;
-  const box=(n:Element)=>n.getBoundingClientRect(),y=(v:number)=>v-u.top;
-  const head=u.owners.map(o=>o.querySelector(':scope>.wk-rowhead')).find(Boolean),cs=getComputedStyle(cells[0]);
-  const cut:Cut={pad:parseFloat(cs.paddingTop)+parseFloat(cs.paddingBottom),min:head?box(head).height:0,cells:cells.map((cell,c)=>{
+  const box=rectOf,y=(v:number)=>v-u.top,fits=(h:number,carry:number)=>carry+h<=room;
+  // The row's head as tall as what it holds (a grid item stretches to its row), to its padding and bottom edge.
+  const own=(n:HTMLElement)=>{const r=document.createRange(),cs=getComputedStyle(n);r.selectNodeContents(n);
+    return Math.max(0,r.getBoundingClientRect().bottom-box(n).top+(parseFloat(cs.paddingBottom)+parseFloat(cs.borderBottomWidth))*zoom);};
+  // A row's later parts mark its head and a cut team's supervisor " (continued)" (pageCopy): measured with it, as it wraps.
+  const cont=(n:HTMLElement,put:(t:Node)=>void,size=(k:HTMLElement)=>box(k).height)=>{const t=el('span',{class:'export-cont'},' (continued)');put(t);const h=size(n);t.remove();return h;};
+  const head=u.owners.map(o=>o.querySelector<HTMLElement>(':scope>.wk-rowhead')).find(Boolean);
+  const min=head?Math.max(own(head),cont(head,t=>(head.querySelector('.clamp-2')||head).append(t),own)):0;
+  // A box's drawn children, and those that lead it before the first that holds a session (a Month day's number, a
+  // service's name, a session's time): drawn again above each part of the box, and with nothing of it, not at all.
+  const holds=(n:Element)=>n.matches('[data-shift]')||!!n.querySelector('[data-shift]');
+  const drawn=(n:HTMLElement)=>([...n.children] as HTMLElement[]).filter(k=>!k.matches('.export-break')&&box(k).height);
+  const leads=(ks:HTMLElement[])=>{const j=ks.findIndex(holds);return j>0?ks.slice(0,j):[];};
+  const cut:Cut={min,cells:cells.map((cell,c)=>{
     cell.dataset.xcell=String(c);
+    const out:Piece[]=[],add=(els:HTMLElement[],top:number,bottom:number,ok=true,carry=0,end=0)=>{els.forEach(n=>n.dataset.xp=String(out.length));out.push({top:y(top),bottom:y(bottom),ok,carry,end});};
+    const kids=drawn(cell),lead=leads(kids);lead.forEach(n=>n.dataset.xhead='');
+    // Above each part, the day's top edge and padding and its leading heads, as drawn (zoomed); below, its padding and
+    // bottom edge (computed styles are not zoomed).
+    const cs=getComputedStyle(cell),base=kids.length?box(kids[lead.length]).top-box(cell).top:0;
+    const foot=(parseFloat(cs.paddingBottom)+parseFloat(cs.borderBottomWidth))*zoom;
     // The cell's sessions in order: a session is its people, teams and open places (cleanCopy's breaks between them).
     const sessions:HTMLElement[][]=[];let last='';
-    for(const n of [...cell.children] as HTMLElement[]){if(n.matches('.export-break')||!box(n).height)continue;
+    for(const n of kids.slice(lead.length)){
       const id=n.dataset.shift||n.querySelector<HTMLElement>('[data-shift]')?.dataset.shift||last;
       if(!sessions.length||id!==last)sessions.push([]);sessions.at(-1)!.push(n);last=id;}
-    const out:Piece[]=[],add=(els:HTMLElement[],top:number,bottom:number,ok=true,carry=0)=>{els.forEach(n=>n.dataset.xp=String(out.length));out.push({top:y(top),bottom:y(bottom),ok,carry});};
+    // A box taller than a page in parts: a team, its supervisor's line then each trainee (the line repeats above the
+    // rest); a box of sessions, what it holds, under its leading heads. Each part closes the boxes it is in (`end`).
+    const split=(n:HTMLElement,carry:number,end:number)=>{
+      const b=box(n),sup=n.querySelector<HTMLElement>(':scope.team-box>.tm-sup'),team=[...n.querySelectorAll<HTMLElement>(':scope.team-box>.tm-kids>.tm-row')];
+      if(fits(b.height+end,carry)){add([n],b.top,b.bottom,true,carry,end);return;}
+      if(sup&&team.length){n.dataset.xbox='';const close=end+b.bottom-box(team[team.length-1]).bottom,name=sup.querySelector('.pchip-name');
+        const grown=cont(sup,t=>name?name.after(t):sup.append(t))-box(sup).height;
+        add([sup],b.top,box(sup).bottom,false,carry,close);
+        team.forEach(k=>add([k],box(k).top,box(k).bottom,true,carry+box(team[0]).top-b.top+grown,close));return;}
+      const ks=drawn(n),heads=leads(ks),parts=ks.slice(heads.length);
+      if(!parts.some(holds)){add([n],b.top,b.bottom,true,carry,end);return;}
+      n.dataset.xbox='';heads.forEach(k=>k.dataset.xhead='');
+      const under=carry+box(parts[0]).top-b.top,close=end+b.bottom-box(parts[parts.length-1]).bottom;
+      parts.forEach(k=>split(k,under,close));
+    };
     for(const ss of sessions){
       const top=Math.min(...ss.map(n=>box(n).top)),bottom=Math.max(...ss.map(n=>box(n).bottom));
-      if(bottom-top<=room){add(ss,top,bottom);continue;}
-      for(const n of ss){const b=box(n),sup=n.querySelector<HTMLElement>(':scope.team-box>.tm-sup'),kids=[...n.querySelectorAll<HTMLElement>(':scope.team-box>.tm-kids>.tm-row')];
-        if(b.height<=room||!sup||!kids.length){add([n],b.top,b.bottom);continue;}
-        // A team taller than a page: its supervisor's line, then each trainee (the line repeats above the rest).
-        n.dataset.xbox='';add([sup],b.top,box(sup).bottom,false);
-        kids.forEach((k,j)=>add([k],box(k).top,j===kids.length-1?b.bottom:box(k).bottom,true,box(kids[0]).top-b.top));}
+      if(fits(bottom-top+foot,base))add(ss,top,bottom,true,base,foot);else ss.forEach(n=>split(n,base,foot));
     }
+    // A child drawn with no height, in the day or in a box cut into parts, goes with the piece before it (or the first),
+    // never on every part of the row.
+    const tie=(p:HTMLElement,near:number):number=>{for(const n of [...p.children] as HTMLElement[]){
+      if(n.dataset.xp)near=Number(n.dataset.xp);else if(n.querySelector('[data-xp]'))near=tie(n,near);
+      else if(!n.matches('.export-break,[data-xhead]')&&!box(n).height)n.dataset.xp=String(near);}
+      return near;};
+    if(out.length)tie(cell,0);
     // People side by side end a page only at the end of their line.
     for(let j=1;j<out.length;j++)out[j].bottom=Math.max(out[j].bottom,out[j-1].bottom);
     out.forEach((p,j)=>{if(out[j+1]&&out[j+1].top<p.bottom-.5)p.ok=false;});
@@ -428,24 +487,35 @@ function cutOf(u:Unit,room:number):Cut|null{
   // A row tall only by its own head has nothing to move: it stays whole.
   return cut.cells.some(ps=>ps.length)?cut:null;
 }
-function measure(copy:HTMLElement,width:number,host:HTMLElement,zoom=1,room=0):Measured{
+function measure(copy:HTMLElement,width:number,host:HTMLElement,zoom=1,room=0,repeat=true,first=room):Measured{
   const body=el('div',{class:'export-body'},copy);body.style.setProperty('width',width+'px');body.style.setProperty('zoom',String(zoom));
   host.replaceChildren(el('section',{class:'export-page export-sheet'},body));
   const container=[...copy.querySelectorAll<HTMLElement>(PAGED)].filter(n=>!n.parentElement?.closest(PAGED)).sort((a,b)=>b.offsetHeight-a.offsetHeight)[0]||null;
   const top=copy.getBoundingClientRect().top,bottom=copy.getBoundingClientRect().bottom;
-  if(!container)return {copy,container,units:[],heads:0,pre:bottom-top,post:0,after:false,heights:[],cuts:{}};
-  // Drawn after the rows (not only padding): from the rows' container up to the copy, a later sibling with a height.
-  let after=false;for(let n:HTMLElement=container;n!==copy&&!after;n=n.parentElement!)for(let s=n.nextElementSibling;s&&!after;s=s.nextElementSibling)after=s.getBoundingClientRect().height>0;
+  if(!container)return {copy,container,units:[],heads:0,pre:bottom-top,post:0,after:false,heights:[],cuts:{},over:0};
+  // Drawn after the rows (not only padding): from the rows' container up to the copy, a later sibling with a height, or
+  // with drawn contents when it has no box of its own (display: contents).
+  let after=false;for(let n:HTMLElement=container;n!==copy&&!after;n=n.parentElement!)for(let s=n.nextElementSibling;s&&!after;s=s.nextElementSibling)after=rectOf(s).height>0;
   const units=unitsOf(container);
   const heights=units.map((u,i)=>(units[i+1]?.top??u.bottom)-u.top);
-  // A row taller than a page (`room`, less the column header it repeats under) is cut where it may continue.
-  const heads=units.findIndex(u=>u.kind!=='head'),fresh=room-heights.slice(0,heads<0?0:heads).reduce((a,b)=>a+b,0),cuts:Record<number,Cut>={};
-  if(room)units.forEach((u,i)=>{const c=u.kind==='row'&&heights[i]>fresh&&cutOf(u,fresh);if(c)cuts[i]=c;});
+  // A row no page holds whole is cut where it may continue: taller than a page (`room`) less the column header it repeats
+  // under and its group's header, which a page starting with it draws above it. The first row, which no earlier page can
+  // take, is cut when taller than what the first page (`first`) leaves under what comes before the rows, the column
+  // header and the group headers above it.
+  const heads=units.findIndex(u=>u.kind!=='head'),allH=heights.slice(0,heads<0?0:heads).reduce((a,b)=>a+b,0),headH=repeat?allH:0,cuts:Record<number,Cut>={};
+  const pre=units.length?units[0].top-top:0;
+  // A row right under group headers opens a page with all of them (plan keeps them together); a later row, with the
+  // innermost carried. A row taller than a page with nothing to cut it at (`over`) is drawn past its page.
+  let group=-1,stack=0,lead=first-pre-allH,over=0;
+  if(room)units.forEach((u,i)=>{if(u.kind==='group'){group=i;lead-=heights[i];stack+=heights[i];}if(u.kind!=='row')return;
+    const page=room-headH-(stack||(group>=0?heights[group]:0)),fresh=Math.min(page,lead);lead=Infinity;stack=0;
+    // A cut with one unit in all moves nothing to a next page: drawn whole, past its page.
+    const c=heights[i]>fresh&&cutOf(u,fresh,zoom);if(c&&c.cells.flat().length>1)cuts[i]=c;else if(heights[i]>fresh)over++;});
   // Every page keeps the same columns: the widths drawn for the whole view, fixed.
   if(container instanceof HTMLTableElement){container.querySelectorAll<HTMLElement>('thead th').forEach(th=>th.style.setProperty('width',th.getBoundingClientRect().width/zoom+'px'));container.classList.add('fixed-cols');}
   else{const cols=getComputedStyle(container).gridTemplateColumns;if(cols&&cols!=='none')container.style.setProperty('grid-template-columns',cols);}
   units.forEach((u,i)=>u.owners.forEach(o=>o.dataset.xi=String(i)));container.dataset.xc='';
-  return {copy,container,units,heads:heads<0?units.length:heads,pre:units.length?units[0].top-top:0,post:units.length?bottom-units.at(-1)!.bottom:0,after,heights,cuts};
+  return {copy,container,units,heads:heads<0?units.length:heads,pre,post:units.length?bottom-units.at(-1)!.bottom:0,after,heights,cuts,over};
 }
 /** One page's copy: the rows it holds, what comes before the rows on the first page, what comes after on the last. */
 function pageCopy(m:Measured,p:Plan,last:boolean,repeat:boolean):HTMLElement{
@@ -455,15 +525,17 @@ function pageCopy(m:Measured,p:Plan,last:boolean,repeat:boolean):HTMLElement{
   const keep=new Set<number>([...heads,...(p.carry>=0?[p.carry]:[]),...p.rows]);
   c.querySelectorAll<HTMLElement>('[data-xi]').forEach(o=>{if(!keep.has(Number(o.dataset.xi)))o.remove();});
   if(p.carry>=0)c.querySelector(`[data-xi="${p.carry}"]`)?.classList.add('export-continued');
-  // A row's part on this page: each day keeps the pieces from..to; a team keeps its supervisor's line above its trainees.
+  // A row's part on this page: each day keeps the pieces from..to. A box cut into parts (innermost first) goes with
+  // nothing of it here, else keeps its heads, and a team its supervisor's line above its trainees; a day with nothing
+  // here draws no heads.
   for(const [i,{from,to}] of Object.entries(p.parts||{}))c.querySelectorAll<HTMLElement>(`[data-xi="${i}"]`).forEach(o=>{
     o.querySelectorAll<HTMLElement>(':scope>[data-xcell]').forEach(cell=>{const k=Number(cell.dataset.xcell),out=(n:HTMLElement)=>Number(n.dataset.xp)<from[k]||Number(n.dataset.xp)>=to[k];
-      cell.querySelectorAll<HTMLElement>(':scope>[data-xbox]').forEach(b=>{const sup=b.querySelector<HTMLElement>(':scope>.tm-sup')!,kids=[...b.querySelectorAll<HTMLElement>(':scope>.tm-kids>[data-xp]')];
-        if(kids.every(out)){b.remove();return;}
-        kids.filter(out).forEach(n=>n.remove());
-        if(out(sup)){const n=sup.querySelector('.pchip-name'),t=el('span',{class:'export-cont'},' (continued)');if(n)n.after(t);else sup.append(t);}});
-      cell.querySelectorAll<HTMLElement>(':scope>[data-xp]').forEach(n=>{if(out(n))n.remove();});
-      cell.querySelectorAll(':scope>.export-break').forEach(n=>{if(!n.previousElementSibling||n.previousElementSibling.matches('.export-break'))n.remove();});});
+      [...cell.querySelectorAll<HTMLElement>('[data-xbox]')].reverse().forEach(b=>{if([...b.querySelectorAll<HTMLElement>('[data-xp]')].every(out))b.remove();});
+      cell.querySelectorAll<HTMLElement>('[data-xp]').forEach(n=>{if(!out(n))return;
+        if(!n.matches('.tm-sup')){n.remove();return;}
+        const name=n.querySelector('.pchip-name'),t=el('span',{class:'export-cont'},' (continued)');if(name)name.after(t);else n.append(t);});
+      if(!cell.querySelector('[data-xp]'))cell.querySelectorAll(':scope>[data-xhead]').forEach(n=>n.remove());
+      cell.querySelectorAll(':scope>.export-break').forEach(n=>{if(!n.previousElementSibling||n.previousElementSibling.matches('.export-break,[data-xhead]'))n.remove();});});
     if(from.some(f=>f>0)){const h=o.querySelector(':scope>.wk-rowhead');(h?.querySelector('.clamp-2')||h)?.append(' (continued)');}
   });
   // Before the rows on later pages, after them on all but the last: removed along the path from the rows to the copy.
@@ -540,18 +612,20 @@ function zoomOf(copy:HTMLElement,s:Print,box:ReturnType<typeof pageBox>,host:HTM
   const start=s.scale==='fit_page'?Math.max(t,floor):t;
   const z=fitW(start);
   if(s.scale!=='fit_page')return {zoom:z,hitFloor:false};
+  if(room<=0)return {zoom:floor,hitFloor:true};
   const h=fitZoom(z,room,k=>at(box.width/k,k).getBoundingClientRect().height);
   const raw=h<z?fitW(h):h;
   if(raw<floor-1e-6)return {zoom:floor,hitFloor:true};
   return {zoom:Math.max(floor,raw),hitFloor:false};
 }
-/** Summary notes for pages wider or taller than the paper, or split by the readability floor. */
-export function exportNotes(s:Pick<Print,'scale'|'orientation'>&{paper?:Paper},clipped:boolean,tall:number,floorPages=0):string{
+/** Summary notes for pages wider or taller than the paper, or split by the readability floor: `tall` rows cut to continue
+ *  on a next page, `over` rows taller than a page that are not cut (no whole unit to move). */
+export function exportNotes(s:Pick<Print,'scale'|'orientation'>&{paper?:Paper},clipped:boolean,tall:number,floorPages=0,over=0):string{
   const wide=!clipped?'':s.scale==='fit_width'||s.scale==='fit_page'
     ?(s.orientation==='portrait'?' · wider than the page: choose Landscape or wider paper':' · wider than the page: choose wider paper')
     :' · wider than the page: choose Fit width';
   const floor=floorPages>1?` · Doesn't fit on one page at a readable size: ${floorPages} pages${s.paper&&s.paper!=='a3'?' · Try A3 paper.':''}`:'';
-  return wide+floor+(tall?` · ${tall} ${tall===1?'row is':'rows are'} taller than a page and continue on the next`:'');
+  return wide+floor+(tall?` · ${tall} ${tall===1?'row continues':'rows continue'} on the next page`:'')+(over?` · ${over} ${over===1?'row is':'rows are'} taller than a page`:'');
 }
 /** The zoom, from `z` down, whose drawn height fits `room`: each try measures the height drawn at that zoom and shrinks by
  *  the overflow. A few tries settle it; anything still over goes on to a next page (the summary counts it). */
@@ -570,8 +644,16 @@ export interface PagesResult{
   count:number;
   clipped:boolean;
   tall:number;
+  over:number;
   floorLimited:boolean;
   owners:number[];
+}
+/** Rows cut over pages, each once: a row with a part on more than one page (column and group headers, and rows drawn
+ *  whole, are never parts). */
+export function continuedRows(plans:{parts?:Record<number,unknown>}[]):number{
+  const seen=new Map<string,number>();
+  for(const p of plans)for(const i of Object.keys(p.parts||{}))seen.set(i,(seen.get(i)||0)+1);
+  return [...seen.values()].filter(n=>n>1).length;
 }
 interface PreparedSlice{
   src:ExportSource;
@@ -678,7 +760,7 @@ function prepareSlices(src:ExportSource,owner:number,s:Print,box:ReturnType<type
 }
 
 function layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,printed:string,floor:number,doc:HTMLElement,
-  sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[],owners:number[]):{clipped:boolean;tall:number;floorLimited:boolean}{
+  sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[],owners:number[]):{clipped:boolean;tall:number;over:number;floorLimited:boolean}{
   const {src,copy,legends,dropDutyTypes,period,subtitle}=slice;
   const inc=(k:Print['include'][number])=>s.include.includes(k);
   const warning=src.leavePartial?TERMS.leaveIncomplete:'';
@@ -704,12 +786,12 @@ function layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTyp
   const rows=box.height-footH-signH-4;  // a little slack for rounding between screen and print
   const {zoom:z,hitFloor}=zoomOf(copy,s,box,host,rows-headH,floor);
   // Heights in paper px (measured zoomed); scrollWidth is unzoomed (CSS Viewport: only client rects are scaled).
-  const m=measure(copy,box.width/z,host,z,rows);
+  const m=measure(copy,box.width/z,host,z,rows,s.repeat_headers,rows-headH);
   const clipped=m.copy.scrollWidth*z>box.width+1;
-  const tall=m.heights.filter(h=>h>rows).length;  // a row taller than a page continues on the next sheet
   const plans=m.container?plan(m,{first:rows-headH,next:rows},s.repeat_headers,
     // Each group, or each week of a month (its week bands or calendar week rows; other views draw a week per chunk).
     i=>s.page_break==='group'?m.units[i].kind==='group':s.page_break==='week'&&m.units[i].owners.some(o=>o.matches('.mo-wk,.sp-mo-week'))):[{rows:[],carry:-1,first:true}];
+  const tall=continuedRows(plans);
   plans.forEach((p,i)=>{
     const last=i===plans.length-1,body=el('div',{class:'export-body'},m.container?pageCopy(m,p,last,s.repeat_headers):m.copy.cloneNode(true));
     body.style.setProperty('width',box.width/z+'px');body.style.setProperty('zoom',String(z));
@@ -720,31 +802,38 @@ function layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTyp
     sheets.push({page,foot:footer,right});owners.push(slice.owner);doc.append(page);
   });
   const floorLimited=s.scale==='fit_page'&&(sliceCount>1||(plans.length>1&&(hitFloor||s.page_break==='none')));
-  return {clipped,tall,floorLimited};
+  return {clipped,tall,over:m.over,floorLimited};
+}
+
+/** Apply paper dimensions and margins so off-screen layout and printed sheets share identical box metrics. */
+function setPageVars(node:HTMLElement,box:ReturnType<typeof pageBox>){
+  node.style.setProperty('--pw',box.pw+'mm');
+  node.style.setProperty('--ph',box.ph+'mm');
+  node.style.setProperty('--pm',box.m+'mm');
 }
 
 /** The document: pages of every chunk, each a sheet with its title block (first page of a chunk), the rows,
  *  the signature line (last page) and the compact footer baseline sharing the per-page key with `Page N of M`. */
 export function pagesOf(sources:ExportSource[],s:Print,opts?:PagesOptions):PagesResult{
-  const box=pageBox(s),host=el('div',{class:'export-offscreen export-png','aria-hidden':'true'});document.body.append(host);
+  const box=pageBox(s),host=el('div',{class:'export-offscreen export-png','aria-hidden':'true'});setPageVars(host,box);document.body.append(host);
   const printed=stamp(),inc=(k:Print['include'][number])=>s.include.includes(k),floor=floorOf(opts?.minScale),ws=opts?.weekStart??0;
   const doc=el('div',{class:'export-doc'+(s.colour==='greyscale'?' grey':'')});
-  doc.style.setProperty('--pw',box.pw+'mm');doc.style.setProperty('--ph',box.ph+'mm');doc.style.setProperty('--pm',box.m+'mm');
+  setPageVars(doc,box);
   const sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[]=[],owners:number[]=[];
-  let clipped=false,tall=0,floorLimited=false;
+  let clipped=false,tall=0,over=0,floorLimited=false;
   try{
     sources.forEach((src,owner)=>{
       const slices=prepareSlices(src,owner,s,box,host,floor,ws);
       for(const slice of slices){
         const r=layoutSlice(slice,slices.length,s,box,host,printed,floor,doc,sheets,owners);
         if(r.clipped)clipped=true;
-        tall+=r.tall;
+        tall+=r.tall;over+=r.over;
         if(r.floorLimited)floorLimited=true;
       }
     });
   }finally{host.remove();}
   sheets.forEach(({right},i)=>{if(inc('page_numbers'))right.append(el('span',{class:'export-page-num'},`Page ${i+1} of ${sheets.length}`));});
-  return {doc,count:sheets.length,clipped,tall,floorLimited,owners};
+  return {doc,count:sheets.length,clipped,tall,over,floorLimited,owners};
 }
 
 /** Cooperative async layout and pagination: yields in ~16 ms slices so Cancel/Escape and UI repaints remain responsive,
@@ -753,12 +842,12 @@ export async function pagesOfAsync(sources:ExportSource[],s:Print,opts?:PagesOpt
   const stop=opts?.stop||(()=>false);
   if(stop())return null;
   const step=timeSlicer(FRAME_BUDGET_MS,stop);
-  const box=pageBox(s),host=el('div',{class:'export-offscreen export-png','aria-hidden':'true'});document.body.append(host);
+  const box=pageBox(s),host=el('div',{class:'export-offscreen export-png','aria-hidden':'true'});setPageVars(host,box);document.body.append(host);
   const printed=stamp(),inc=(k:Print['include'][number])=>s.include.includes(k),floor=floorOf(opts?.minScale),ws=opts?.weekStart??0;
   const doc=el('div',{class:'export-doc'+(s.colour==='greyscale'?' grey':'')});
-  doc.style.setProperty('--pw',box.pw+'mm');doc.style.setProperty('--ph',box.ph+'mm');doc.style.setProperty('--pm',box.m+'mm');
+  setPageVars(doc,box);
   const sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[]=[],owners:number[]=[];
-  let clipped=false,tall=0,floorLimited=false;
+  let clipped=false,tall=0,over=0,floorLimited=false;
   try{
     for(let owner=0;owner<sources.length;owner++){
       if(!await step())return null;
@@ -767,14 +856,14 @@ export async function pagesOfAsync(sources:ExportSource[],s:Print,opts?:PagesOpt
         if(!await step())return null;
         const r=layoutSlice(slice,slices.length,s,box,host,printed,floor,doc,sheets,owners);
         if(r.clipped)clipped=true;
-        tall+=r.tall;
+        tall+=r.tall;over+=r.over;
         if(r.floorLimited)floorLimited=true;
       }
     }
   }finally{host.remove();}
   if(stop())return null;
   sheets.forEach(({right},i)=>{if(inc('page_numbers'))right.append(el('span',{class:'export-page-num'},`Page ${i+1} of ${sheets.length}`));});
-  return {doc,count:sheets.length,clipped,tall,floorLimited,owners};
+  return {doc,count:sheets.length,clipped,tall,over,floorLimited,owners};
 }
 
 // ---- Output ----
@@ -1094,15 +1183,14 @@ export function exportDialog(host:ExportHost){
     setList.addEventListener('click',e=>{const r=(e.target as HTMLElement).closest<HTMLElement>('[data-set]');if(r)pickSet(Number(r.dataset.set),true);});
     setList.addEventListener('keydown',e=>{const step:Record<string,number>={ArrowDown:at+1,ArrowUp:at-1,Home:0,End:sets.length-1,Enter:at};
       if(!(e.key in step))return;e.preventDefault();pickSet(Math.max(0,Math.min(sets.length-1,step[e.key])),true);});
-    const presetButton=el('button',{type:'button',class:'button secondary export-preset','aria-haspopup':'menu'});
-    // The open menu is kept so a reload (a preset saved, deleted or brought back by Undo meanwhile) redraws it in place.
-    let menu:{list:HTMLElement;close:()=>void}|null=null;
-    presetButton.addEventListener('click',()=>popover(presetButton,(panel,closeMenu)=>{
-      menu={list:el('div',{class:'menu-list',role:'menu','aria-label':'Presets'},...presetItems(closeMenu)),close:closeMenu};panel.append(menu.list);},{label:'Presets',placement:'below'}));
-    const redrawMenu=()=>{if(!menu?.list.isConnected)return;
-      const key=(document.activeElement as HTMLElement|null)?.closest<HTMLElement>('[data-view-key]')?.dataset.viewKey,had=menu.list.contains(document.activeElement);
-      menu.list.replaceChildren(...presetItems(menu.close));
-      if(had)(menu.list.querySelector<HTMLElement>(`[data-view-key="${CSS.escape(key||'')}"]`)||menu.list.querySelector<HTMLElement>('[role^=menuitem]'))?.focus();};
+    const presetButton=opens(el('button',{type:'button',class:'button secondary export-preset'}),'menu');
+    const PRESET_KEEP='.export-dialog .export-preset';
+    // D-057/D-172: the open menu uses the shared menu() with keep + menuSource so a background redraw keeps it open on
+    // its replacement opener and a reload (a preset saved, deleted or brought back by Undo meanwhile) refreshes it in place.
+    let closePresets=()=>{};
+    menuSource(body,(_a,closeMenu)=>presetItems(closeMenu));
+    presetButton.addEventListener('click',()=>{closePresets=openMenu(presetButton,'Presets',closeMenu=>presetItems(closeMenu),{placement:'below',keep:PRESET_KEEP});});
+    const redrawMenu=()=>{refreshMenu(body);};
 
     // One menu for presets, defaults included (savedViewItems: set as my / department default, follow the department's).
     const presetItems=(closeMenu:()=>void):HTMLElement[]=>paged?builtinViewItems(builtIns.map(b=>({label:b.name,on:presetId===b.id,apply:()=>use(b.id,b.print)})),closeMenu):savedViewItems<TableViewDefinition>({key:PRINT_KEY,noun:'print settings',thing:'preset',saved:presets,
@@ -1112,12 +1200,12 @@ export function exportDialog(host:ExportHost){
       builtins:BUILT_INS.map(b=>({label:b.name,on:presetId===b.id,apply:()=>use(b.id,b.print)}))});
     // A preset is how pages look: What (views/view_id), Range (range/dates) and Format (format/groups) are preserved.
     const use=(id:string,print:Print)=>{if(closed||saving)return;applyDefault=false;presetId=id;s=paged?{...print,view_id:s.view_id,range:s.range,format:s.format}:applyPreset(s,print);refresh();build();void draw();};
-    // shortcut: fetchViews (cached per session, cleared by any saved-view change) only fills the shared menu's default
-    // choices, beside listPresets' fresh read; one read once table_view.ts can return a list's defaults with its views.
+    // One shared read (fetchViewList: cached per session, cleared by any saved-view change) gives the presets and the
+    // defaults of the same snapshot, and fills the shared menu's default choices.
     // Reads answer in any order: only the latest one started is applied, so an older list never replaces a newer one.
     // A read that lands mid-save keeps the new list for when the save finishes, never rebuilding the form or mutating sets.
     let reads=0,applyDefault=fresh,pendingPresets=false;
-    const reload=(initial=false)=>{const mine=++reads;return Promise.all([listPresets(),fetchViews(PRINT_KEY)]).then(([r])=>{if(mine!==reads||closed)return;
+    const reload=(initial=false)=>{const mine=++reads;return fetchViewList<TableViewDefinition>(PRINT_KEY).then(r=>{if(mine!==reads||closed)return;
       presets=r.views as View[];defaults=r.defaults;
       if(saving){pendingPresets=true;return;}
       if(initial&&applyDefault){applyDefault=false;const start=startingPreset(presets,defaults);if(start.id!==presetId){use(start.id,start.print);redrawMenu();return;}}
@@ -1364,7 +1452,7 @@ export function exportDialog(host:ExportHost){
     let pages=0,notes='';  // the preview's page count and its warnings, for the summary
     // PNG of several pages: the page to save (1-based), or every page as one ZIP, chosen beside the image quality.
     let pick:number|'all'=1;const pageSlot=el('div',{class:'export-page-pick'});
-    const pickPage=()=>{if(pick!=='all')pick=Math.min(Math.max(1,pick),Math.max(1,pages));
+    const pickPage=()=>{if(saving)return;if(pick!=='all')pick=Math.min(Math.max(1,pick),Math.max(1,pages));
       if(pages<2){pageSlot.replaceChildren();return;}
       const f=select('Page to save',[...Array.from({length:pages},(_,i)=>({value:String(i+1),label:`Page ${i+1} of ${pages}`})),{value:'all',label:'All pages (.zip)'}],String(pick));
       f.input.addEventListener('change',()=>{pick=f.input.value==='all'?'all':Number(f.input.value);sync();});pageSlot.replaceChildren(f.wrap);};
@@ -1386,8 +1474,11 @@ export function exportDialog(host:ExportHost){
     const showGroupPage=()=>{const doc=groupDocs.get(at),page=doc?.children[groupPage1-1];
       if(!doc||!page){stage.replaceChildren(emptyLine(sets[at]?.group_name?`No one in ${sets[at].group_name} for these days.`:'Add a group or choose Everyone else.',null,'export-wait'));return;}
       const one=doc.cloneNode(false) as HTMLElement;one.append(page.cloneNode(true));show(one);};
+    // A group of the drawing with no one in it (Everyone else, say) is a choice too: picking it says so, never keeping
+    // another group's page on screen (issue 2185).
     const pickGroupPage=()=>{
-      const opts=[...groupDocs.entries()].flatMap(([j,d])=>Array.from({length:d.children.length},(_,k)=>({value:`${j}:${k+1}`,label:`${sets[j].group_name} · page ${k+1} of ${d.children.length}`})));
+      const opts=!groupDocs.size?[]:sets.flatMap((y,j)=>{if(!y.group||wantOf(y,s)!==drawn)return [];const d=groupDocs.get(j);
+        return d?Array.from({length:d.children.length},(_,k)=>({value:`${j}:${k+1}`,label:`${y.group_name} · page ${k+1} of ${d.children.length}`})):[{value:`${j}:1`,label:`${y.group_name} · no one`}];});
       if(!opts.length){groupSlot.replaceChildren();return;}
       const f=select('Group and page',opts,opts.some(o=>o.value===`${at}:${groupPage1}`)?`${at}:${groupPage1}`:opts[0].value);
       [at,groupPage1]=f.input.value.split(':').map(Number) as [number,number];
@@ -1396,12 +1487,24 @@ export function exportDialog(host:ExportHost){
     // A picture: its copied labels and buttons are not the dialog's.
     const show=(doc:HTMLElement)=>{doc.setAttribute('aria-hidden','true');doc.inert=true;stage.replaceChildren(doc);
       doc.style.setProperty('zoom',String(Math.min(1,(stage.clientWidth-32)/doc.offsetWidth)));};
+    // Settings are disabled while saving (the disabled tokens), so the file is of what the dialog shows; Cancel and Escape
+    // stay. The same controls come back after.
+    const lockControls=()=>{closePresets();
+      const locked=[...form.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select'),
+        ...groupSlot.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select')].filter(c=>!c.disabled);
+      for(const c of locked)c.disabled=true;return locked;};
     const daysIn=(from:ExportSource[])=>({asked:from.flatMap(x=>x.days?.asked||[]),shown:from.flatMap(x=>x.days?.shown||[])});
     // One draw on the export host at a time: previews and bundles share the host's Schedule state, so every
     // host.draw waits for any earlier draw to settle before starting; stale queued previews skip calling host.draw.
-    let hostQueue:Promise<unknown>=Promise.resolve();
-    const hostDraw=(o:Parameters<ExportHost['draw']>[0],active:()=>boolean):Promise<ExportSource[]|null>=>{
-      const next=hostQueue.then(()=>closed||!active()?null:host.draw({...o,stop:()=>closed||!active()}));
+    // `behind`: the set the Schedule behind the dialog shows, set only once a draw of `tag` ends whole and still asked for;
+    // any draw starting clears it, so a stopped, failed or skipped draw leaves it to be drawn again.
+    let hostQueue:Promise<unknown>=Promise.resolve(),behind='';
+    const hostDraw=(o:Parameters<ExportHost['draw']>[0],active:()=>boolean,tag=''):Promise<ExportSource[]|null>=>{
+      const next=hostQueue.then(async()=>{
+        if(closed||!active())return null;
+        behind='';const out=await host.draw({...o,stop:()=>closed||!active()});
+        if(tag&&out?.length&&!closed&&active())behind=tag;
+        return out;});
       hostQueue=next.then(()=>{},()=>{});
       return next;
     };
@@ -1429,11 +1532,16 @@ export function exportDialog(host:ExportHost){
       const want=wantOf(x,s),stale=()=>closed||bundling||mine!==serial;
       if(x.group===''){groupDocs=new Map();groupPages=null;nobody=false;pickGroupPage();showGroupPage();ready=false;paintGroups();sync();return;}
       try{
+        const ask={view_id:x.view_id,range:s.range,from:x.from,to:x.to,chunk,table,groups:x.group!==undefined},active=()=>!bundling&&mine===serial;
+        // The set drawn, picked back while another set's draw ran (stopped or not): its preview stays, and the Schedule
+        // behind is drawn again once that draw ends, or it shows the other set until the dialog closes (issue 2244).
+        if(want===drawn&&behind!==want)void hostDraw(ask,active,want).catch(()=>{});
         if(want!==drawn){
           stage.replaceChildren(el('p',{class:'muted export-wait'},'Drawing…'));ready=false;able();
-          const next=await hostDraw({view_id:x.view_id,range:s.range,from:x.from,to:x.to,chunk,table,groups:x.group!==undefined},()=>!bundling&&mine===serial);
+          const next=await hostDraw(ask,active,want);
           if(!next||!next.length||stale())return;sources=next;drawn=want;
-          if(info[i]?.state==='failed'){info[i]={...info[i],state:undefined,error:''};paintSets();}
+          if(sets.some((y,j)=>info[j]?.state==='failed'&&wantOf(y,s)===want)){
+            for(let j=0;j<sets.length;j++)if(info[j]?.state==='failed'&&wantOf(sets[j],s)===want)info[j]={...info[j],state:undefined,error:''};paintSets();}
         }
         if(x.group!==undefined){
           // Every group of this view and dates, paged cooperatively (the summary counts every page); the preview shows one page.
@@ -1457,17 +1565,21 @@ export function exportDialog(host:ExportHost){
         }
         const laid=await pagesOfAsync(sources,s,layoutOpts(stale));
         if(!laid||stale())return;
-        const {doc,count:n,clipped,tall,floorLimited}=laid;
+        const {doc,count:n,clipped,tall,over,floorLimited}=laid;
         show(doc);info[i]={...info[i],images:n,days:daysIn(sources)};paintSets();
-        notes=(sources.some(x=>x.leavePartial)?' · '+TERMS.leaveIncomplete:'')+exportNotes(s,clipped,tall,floorLimited?n:0);
+        notes=(sources.some(x=>x.leavePartial)?' · '+TERMS.leaveIncomplete:'')+exportNotes(s,clipped,tall,floorLimited?n:0,over);
         if(n!==pages){pages=n;pickPage();}
         if(!saving)summary.textContent=`${n} page${n===1?'':'s'} · ${s.paper.toUpperCase()} ${s.orientation}`+notes;sync();
         ready=true;able();
-      }catch(error){if(mine===serial&&!closed&&!bundling){stage.replaceChildren(el('p',{class:'muted export-wait'},(error as Error).message));ready=false;able();
-        info[i]={...info[i],state:'failed',error:(error as Error).message};paintSets();}}
+      }catch(error){if(mine===serial&&!closed&&!bundling){const why=(error as Error).message;stage.replaceChildren(el('p',{class:'muted export-wait'},why));ready=false;
+        // One drawing serves every set of this view and dates, so they all fail with it (issue 2185).
+        for(let j=0;j<sets.length;j++)if(wantOf(sets[j],s)===want)info[j]={...info[j],state:'failed',error:why};
+        paintSets();
+        // A group preview keeps no earlier group's pages, page count or sizes.
+        if(x.group!==undefined){groupDocs=new Map();groupPages=null;drawnGroups=undefined;nobody=false;pickGroupPage();paintGroups();sync();}else able();}}
     }
-    // One save at a time, of the settings and drawn view as they were when Save was chosen (later changes only redraw
-    // the preview). An image still drawing when the dialog closes is dropped, never downloaded afterwards.
+    // One save at a time, of the settings and drawn view as they were when Save was chosen (the settings are locked until it
+    // ends). An image still drawing when the dialog closes is dropped, never downloaded afterwards.
     // Several sets: each drawn in turn (the preview follows), every page of each, then one PDF or one ZIP with its
     // contents file first. A set that cannot be drawn saves nothing: its row says why and the others say where it stopped.
     const bundle=async()=>{
@@ -1479,12 +1591,7 @@ export function exportDialog(host:ExportHost){
       // One cancellable progress line ("Making images · i of N"), with elapsed clock for Each group.
       const clock=el('span',{'aria-hidden':'true'}),t0=Date.now();
       const tick=()=>{const sec=Math.floor((Date.now()-t0)/1000);clock.textContent=` · ${Math.floor(sec/60)}:${String(sec%60).padStart(2,'0')}`;};
-      const timer=each?setInterval(tick,1000):0;
-      // Settings are disabled while saving (the disabled tokens); the same controls come back after.
-      menu?.close();
-      const locked=[...form.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select'),
-        ...groupSlot.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select')].filter(c=>!c.disabled);
-      serial++;bundling=true;failed='';host.keep?.(print);for(const c of locked)c.disabled=true;info=runSets.map((_,k)=>({...info[k],state:'waiting' as const}));
+      const timer=each?setInterval(tick,1000):0;let locked:(HTMLButtonElement|HTMLInputElement|HTMLSelectElement)[]=[];
       const say=(current:number)=>{
         if(print.format==='png'){
           go.lastChild!.textContent=each?'Save images':'Saving…';
@@ -1494,8 +1601,9 @@ export function exportDialog(host:ExportHost){
         }
         go.lastChild!.textContent=short?'Saving…':`Saving set ${i+1} of ${n}…`;
         summary.textContent=short?`Set ${i+1} of ${n}`:`Saving set ${i+1} of ${n}`;};
-      paintSets();say(1);
       try{
+        locked=lockControls();serial++;bundling=true;failed='';info=runSets.map((_,k)=>({...info[k],state:'waiting' as const}));
+        host.keep?.(print);paintSets();say(1);
         // Wait for any in-flight preview draw on the host to settle before starting bundle draws.
         await hostQueue;
         if(closed)return;
@@ -1542,6 +1650,8 @@ export function exportDialog(host:ExportHost){
         close();
       }catch(error){
         if(closed)return;
+        // Every set drawn and the PDF or ZIP could not be made (too large): no set failed, the summary says why.
+        if(i>=n){failed=`Nothing saved · ${(error as Error).message}`;return;}
         info=info.map((p,k)=>({...p,state:k<i?'ready' as const:k===i?'failed' as const:'later' as const,error:k===i?(error as Error).message:''}));
         failed=each?`Nothing saved · ${runSets[i]?.group_name}: ${(error as Error).message}`:`Nothing saved · set ${i+1} of ${n} could not be drawn`;
       }finally{
@@ -1555,8 +1665,7 @@ export function exportDialog(host:ExportHost){
       if(!payload||!serverCtx?.rota)return;
       const rota=serverCtx.rota;
       serverError='';paintServerAlert();
-      const locked=[...form.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select')].filter(c=>!c.disabled);
-      for(const c of locked)c.disabled=true;
+      const locked=lockControls();
       const abort=new AbortController();serverAbort=abort;
       go.lastChild!.textContent='Saving…';
       summary.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),el('span',{},payload.format==='xlsx'?'Preparing Excel (.xlsx)…':'Preparing CSV…'));
@@ -1581,9 +1690,9 @@ export function exportDialog(host:ExportHost){
       if(serverMode()){await runServerExport();return;}
       // Each group always saves one ZIP, even of one group.
       if(sets.length>1||grouped()){await bundle();return;}
-      const print={...s},from=sources,page=pick,count=pages;
-      host.keep?.(print);
+      const print={...s},from=sources,page=pick,count=pages;let locked:(HTMLButtonElement|HTMLInputElement|HTMLSelectElement)[]=[];
       try{
+        locked=lockControls();host.keep?.(print);
         // A paged host draws afresh for the settings as chosen: the text saved as a file, the pages printed.
         if(paged){const out=await paged.pages(print);if(closed)return;
           if(out.text!==undefined)download(new Blob([out.text],{type:'text/plain;charset=utf-8'}),out.name);else if(out.doc)printPdf(out.doc,print);
@@ -1620,12 +1729,13 @@ export function exportDialog(host:ExportHost){
             const png=await pagePng(doc,at-1,dpiOf(print),()=>closed);if(!png||closed)return;
             download(png,name+(total>1?` page ${at}`:'')+'.png');
             // Several pages: the dialog stays for the next one.
-            if(total>1){notify(`Page ${at} of ${total} saved.`,'success');if(at===pick&&pick<pages){pick++;pickPage();}return;}
+            // The page after it is of the document saved (its count, not a preview's); offered once the save ends.
+            if(total>1){notify(`Page ${at} of ${total} saved.`,'success');if(at===pick&&at<total)pick=at+1;return;}
           }
         }
         close();
       }catch(error){if(!closed)notify((error as Error).message,'error',undefined,error);}
-      finally{saving=false;if(!closed){const syncMenu=pendingPresets;pendingPresets=false;able();sync();if(syncMenu)redrawMenu();}}
+      finally{saving=false;if(!closed){for(const c of locked)c.disabled=false;const syncMenu=pendingPresets;pendingPresets=false;pickPage();able();sync();if(syncMenu)redrawMenu();}}
     };
     body.append(el('div',{class:'export-split'},el('div',{class:'export-left'},serverAlert,setBox,groupSlot,stage),form),el('div',{class:'actions export-actions'},
       host.publishedSheet?button('Published sheet…',()=>{close();host.publishedSheet!();},'ghost'):'',summary,el('span',{class:'grow'}),button('Cancel',close,'secondary'),go));

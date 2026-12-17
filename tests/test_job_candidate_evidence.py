@@ -31,8 +31,112 @@ from scripts import manage
 from .conftest import postgres_database
 from .test_autosched_reuse_p0 import followup
 from .test_autoschedule_budget_worker import expire, generation_job, native_checkpoint
+from fastapi.testclient import TestClient
 from .test_solver_diagnostic_continuation import shortfall
 from .test_template_scheduler_audit import use_cp_sat
+from .unit_seed import (
+    PgTemplatePool,
+    SqliteScenarioPool,
+    _apply_cookies,
+    _snapshot_cookies,
+    fast_shift,
+    fast_workspace,
+    restore_scenario,
+)
+
+
+def _base_setup(h):
+    for role in ('coordinator', 'admin', 'approver', 'staff'):
+        h.client(role)
+
+
+@pytest.fixture(scope='module')
+def _evidence_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(tmp_path_factory.mktemp('job-candidate-evidence'), template_path, seed,
+                              base_setup=_base_setup)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
+def _evidence_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_base_setup)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def pg(_evidence_pg_pool):
+    with _evidence_pg_pool.test_harness() as harness:
+        yield harness
+
+
+@pytest.fixture
+def h(_evidence_sqlite_pool):
+    harness = _evidence_sqlite_pool.prepare_test()
+    orig_app, orig_settings = harness._app, harness._settings
+    try:
+        yield harness
+    finally:
+        if harness._app is not orig_app or harness._settings is not orig_settings:
+            for client in list(harness._clients.values()):
+                client.close()
+            harness._clients.clear()
+            harness._app = orig_app
+            harness._settings = orig_settings
+
+
+def _rebind_clients(h):
+    saved = {role: _snapshot_cookies(client) for role, client in h.clients.items()}
+    for client in list(h.clients.values()):
+        client.close()
+    h.clients.clear()
+    for role, saved_cookies in saved.items():
+        client = TestClient(h.app, base_url=h.settings.public_origin)
+        client.headers['origin'] = h.settings.public_origin
+        _apply_cookies(client, saved_cookies)
+        h.clients[role] = client
+
+
+def _use_cp_sat(h):
+    use_cp_sat(h)
+    _rebind_clients(h)
+
+
+@pytest.fixture
+def cp_sat_engine(request):
+    from apps.api.main import create_app
+    callspec = getattr(request.node, 'callspec', None)
+    harness_name = getattr(callspec, 'params', {}).get('backend', 'h')
+    if harness_name not in {'h', 'pg'}:
+        harness_name = 'h'
+    harness = request.getfixturevalue(harness_name)
+    harness.settings = replace(harness.settings, generation_engine='cp_sat')
+    harness.app = create_app(harness.settings, engine=harness.app.state.engine)
+    _rebind_clients(harness)
+    return harness
+
+
+def _build_generation_job(h):
+    from packages.domain.solver_rules import COMPILER_VERSION
+    workspace = fast_workspace(h)
+    job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                    revision=workspace['revision'], hydrate_validation=False)['job']
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Job, job['id'])
+        row.input_snapshot = {**row.input_snapshot, 'generation_engine': 'cp_sat', 'compiler_version': COMPILER_VERSION}
+        row.search_control = {'minutes': 5, 'stop': False}
+    return job['id']
+
+
+def _cached_generation_job(h):
+    return restore_scenario(h, 'generation_job', _build_generation_job)
 
 
 @pytest.fixture(params=['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)])
@@ -100,7 +204,7 @@ def attach_evidence(db, job, rows, *, stored=True):
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_evidence_formats_return_the_same_pages_and_permissions(request, backend):
     h = request.getfixturevalue(backend)
-    workspace = h.workspace()
+    workspace = fast_workspace(h)
     rows = [{'person_id': str(index), 'shift_id': 'clinic' if index % 2 else 'other',
              'exclusions': [{'code': 'RESTRICTION'}, {'code': 'RESTRICTION'}] if index % 3 else []}
             for index in range(11)]
@@ -152,7 +256,7 @@ def test_followup_reuses_exact_evidence_in_both_formats(followup):
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_worker_completion_binds_evidence_under_its_lease(request, backend):
     h = request.getfixturevalue(backend)
-    job_id = generation_job(h)
+    job_id = _cached_generation_job(h)
     engine = h.app.state.engine
     claim = retry_write(engine, claim_job)
     rows = [{'shift_id': 'clinic', 'person_id': 'selected', 'exclusions': []},
@@ -182,7 +286,7 @@ def test_worker_completion_binds_evidence_under_its_lease(request, backend):
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_worker_replaces_clash_evidence_on_second_finish(request, backend):
     h = request.getfixturevalue(backend)
-    job_id = generation_job(h)
+    job_id = _cached_generation_job(h)
     engine = h.app.state.engine
     first_claim = retry_write(engine, claim_job)
     first_rows = [{'shift_id': 'clinic', 'person_id': person, 'exclusions': []}
@@ -221,7 +325,7 @@ def test_worker_replaces_clash_evidence_on_second_finish(request, backend):
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_worker_replacing_clash_evidence_preserves_other_runs(request, backend):
     h = request.getfixturevalue(backend)
-    job_id = generation_job(h)
+    job_id = _cached_generation_job(h)
     engine = h.app.state.engine
     first_claim = retry_write(engine, claim_job)
     clash_rows = [{'shift_id': 'clinic', 'person_id': 'clash-candidate', 'exclusions': []}]
@@ -267,24 +371,13 @@ def test_worker_replacing_clash_evidence_preserves_other_runs(request, backend):
         assert db.execute(stored.where(evidence.job_id == job_id)).all() == [(0, 'clinic', replacement[0])]
 
 
-@pytest.mark.parametrize('exit_path, status, error', [
-    ('error', 'failed', 'RuntimeError'),
-    ('cancel_queued', 'cancelled', None),
-    ('cancel_running', 'cancelled', None),
-    ('cancel_referenced', 'cancelled', None),
-    ('revoke_queued', 'failed', 'ACCESS_REVOKED'),
-    ('revoke_running', 'failed', 'ACCESS_REVOKED'),
-    ('lease_exhausted', 'failed', 'WORKER_LEASE_EXPIRED'),
-])
-@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
-def test_abnormal_clash_continuation_preserves_only_referenced_evidence(request, backend, exit_path, status, error):
-    h = request.getfixturevalue(backend)
-    use_cp_sat(h)
+def _build_abnormal_clash_continuation(h):
+    _use_cp_sat(h)
     engine = h.app.state.engine
     workspace_id = shortfall(h, quota=True)['workspace']['id']
     workspace = h.detail(workspace_id)['workspace']
     job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace_id, 'kind': 'generation'},
-                       revision=workspace['revision'])['job']['id']
+                       revision=workspace['revision'], hydrate_validation=False)['job']['id']
     assert worker.process_one(engine, settings=h.settings)
     evidence = m.JobCandidateEvidence
     stored = select(evidence.payload).where(evidence.job_id == job_id).order_by(evidence.ordinal)
@@ -320,6 +413,27 @@ def test_abnormal_clash_continuation_preserves_only_referenced_evidence(request,
         foreign_id = foreign_job.id
         foreign_row = {'shift_id': 'other-duty', 'person_id': 'other-candidate', 'exclusions': []}
         db.add(evidence(job_id=foreign_id, ordinal=0, shift_id='other-duty', payload=foreign_row))
+    return job_id, clash_result, clash_rows, other_id, foreign_id, foreign_row
+
+
+@pytest.mark.parametrize('exit_path, status, error', [
+    ('error', 'failed', 'RuntimeError'),
+    ('cancel_queued', 'cancelled', None),
+    ('cancel_running', 'cancelled', None),
+    ('cancel_referenced', 'cancelled', None),
+    ('revoke_queued', 'failed', 'ACCESS_REVOKED'),
+    ('revoke_running', 'failed', 'ACCESS_REVOKED'),
+    ('lease_exhausted', 'failed', 'WORKER_LEASE_EXPIRED'),
+])
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_abnormal_clash_continuation_preserves_only_referenced_evidence(request, backend, exit_path, status, error):
+    h = request.getfixturevalue(backend)
+    job_id, clash_result, clash_rows, other_id, foreign_id, foreign_row = restore_scenario(
+        h, 'abnormal_clash_continuation', _build_abnormal_clash_continuation)
+    _use_cp_sat(h)
+    engine = h.app.state.engine
+    evidence = m.JobCandidateEvidence
+    stored = select(evidence.payload).where(evidence.job_id == job_id).order_by(evidence.ordinal)
 
     continued = h.command('coordinator', 'job.continue', {'reason': 'Continue with flagged requirements'}, job_id)['job']
     assert continued['id'] == job_id and continued['result'] is None
@@ -378,8 +492,8 @@ def test_abnormal_clash_continuation_preserves_only_referenced_evidence(request,
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_worker_evidence_matches_insert_and_rolls_back(request, backend):
     h = request.getfixturevalue(backend)
+    job_id = _cached_generation_job(h)
     engine = h.app.state.engine
-    job_id = generation_job(h)
     claim = retry_write(engine, claim_job)
     rows = [
         {'shift_id': 'clinic', 'person_id': 'first', 'exclusions': []},
@@ -406,7 +520,6 @@ def test_worker_evidence_matches_insert_and_rolls_back(request, backend):
 
     evidence_inserts = []
 
-    @event.listens_for(engine, 'before_cursor_execute')
     def observe_insert(_connection, _cursor, statement, _parameters, _context, _executemany):
         if statement.startswith('INSERT INTO job_candidate_evidence '):
             evidence_inserts.append(statement)
@@ -418,29 +531,33 @@ def test_worker_evidence_matches_insert_and_rolls_back(request, backend):
         assert db.execute(stored).all() == reference
         raise RuntimeError('forced completion failure')
 
-    with pytest.raises(RuntimeError, match='forced completion failure'):
-        retry_write(engine, fail_after_finish)
-    with transaction(engine) as db:
-        job = db.get(m.Job, job_id)
-        assert job.status == 'running' and job.completed_at is None
-        assert (job.result, job.input_snapshot) == before
-        assert db.execute(stored).all() == []
+    event.listen(engine, 'before_cursor_execute', observe_insert)
+    try:
+        with pytest.raises(RuntimeError, match='forced completion failure'):
+            retry_write(engine, fail_after_finish)
+        with transaction(engine) as db:
+            job = db.get(m.Job, job_id)
+            assert job.status == 'running' and job.completed_at is None
+            assert (job.result, job.input_snapshot) == before
+            assert db.execute(stored).all() == []
 
-    assert retry_write(engine, lambda db: finish_job(db, claim, proposal, None))
-    with transaction(engine) as db:
-        job = db.get(m.Job, job_id)
-        actual = db.execute(stored).all()
-        assert actual == reference
-        assert actual == [(index, row.get('shift_id'), row) for index, row in enumerate(rows)]
-        expected_digest = digest([row.payload for row in reference])
-        assert job.result[CANDIDATE_EVIDENCE_REF]['digest'] == expected_digest
-        assert job.input_snapshot['generation_manifest']['result'][CANDIDATE_EVIDENCE_REF]['digest'] == expected_digest
+        assert retry_write(engine, lambda db: finish_job(db, claim, proposal, None))
+        with transaction(engine) as db:
+            job = db.get(m.Job, job_id)
+            actual = db.execute(stored).all()
+            assert actual == reference
+            assert actual == [(index, row.get('shift_id'), row) for index, row in enumerate(rows)]
+            expected_digest = digest([row.payload for row in reference])
+            assert job.result[CANDIDATE_EVIDENCE_REF]['digest'] == expected_digest
+            assert job.input_snapshot['generation_manifest']['result'][CANDIDATE_EVIDENCE_REF]['digest'] == expected_digest
+    finally:
+        event.remove(engine, 'before_cursor_execute', observe_insert)
     assert len(evidence_inserts) == (2 if backend == 'h' else 0)
 
 
 def test_job_list_reports_stored_candidate_evidence_count(h):
+    job_id = _cached_generation_job(h)
     engine = h.app.state.engine
-    job_id = generation_job(h)
     claim = retry_write(engine, claim_job)
     rows = [{'shift_id': 'clinic', 'person_id': str(index), 'exclusions': []} for index in range(2)]
     proposal = {'status': 'candidate_feasible', 'input_fingerprint': claim['input']['fingerprint'],
@@ -693,11 +810,15 @@ def test_department_generation_writer_and_concurrent_save_budgets(department_gen
     assert max(seconds for _, shared, seconds in timings if shared) < 5
 
 
-def role_scoped_generation(h):
+def _build_role_scoped_generation(h):
     from .test_generation_population import create, scope
 
-    workspace = h.shift(h.workspace(), people=[])['workspace']
+    workspace = fast_shift(h, fast_workspace(h), people=[])['workspace']
     return create(h, workspace, scope('roles', 'staff'))['id']
+
+
+def role_scoped_generation(h):
+    return restore_scenario(h, 'role_scoped_generation', _build_role_scoped_generation)
 
 
 def scoped_proposal(snapshot):
@@ -753,9 +874,9 @@ def test_unscoped_candidate_writers_are_stamped_and_do_not_read_frozen_input(req
 
     # Every real request freezes an engine, so an unscoped job is stamped without scope or role bindings.
     h = request.getfixturevalue('cp_sat_engine' if engine_name == 'cp_sat' else backend)
-    workspace = h.shift(h.workspace(), people=[])['workspace']
+    workspace = fast_shift(h, fast_workspace(h), people=[])['workspace']
     job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
-                       revision=workspace['revision'])['job']['id']
+                       revision=workspace['revision'], hydrate_validation=False)['job']['id']
     engine = h.app.state.engine
     native = engine_name == 'cp_sat'
     reads = {'stage_candidate': [], **({'checkpoint': []} if native else {})}
@@ -959,7 +1080,7 @@ def test_generation_finish_rechecks_lease_and_authority(request, monkeypatch, ch
     from apps.api.snapshots import generation_role_bindings
 
     h = request.getfixturevalue(backend)
-    job_id = generation_job(h)
+    job_id = _cached_generation_job(h)
     engine = h.app.state.engine
     prepare = worker.prepare_generation_finish
     preparations = []
@@ -1005,7 +1126,7 @@ def test_generation_finish_rechecks_lease_and_authority(request, monkeypatch, ch
 
 
 def test_generation_finish_does_not_promote_a_bare_checkpoint(h, monkeypatch):
-    job_id = generation_job(h)
+    job_id = _cached_generation_job(h)
     engine = h.app.state.engine
     evaluated = []
     original_evaluate = worker.evaluate
@@ -1035,7 +1156,7 @@ def test_prepared_generation_finish_logs_a_baseline_refusal(h, monkeypatch, capl
     from apps.api import workspace_baselines
     from apps.api.errors import Problem
 
-    job_id = generation_job(h)
+    job_id = _cached_generation_job(h)
     engine = h.app.state.engine
     private_detail = 'synthetic detail excluded from worker logs'
 
@@ -1063,11 +1184,8 @@ def test_generation_finish_prepares_evidence_and_quality_outside_writer(request,
     from apps.worker import generation_evidence
 
     h = request.getfixturevalue(backend)
-    job_id = generation_job(h)
+    job_id = _cached_generation_job(h)
     engine = h.app.state.engine
-    with transaction(engine, write=True) as db:
-        job = db.get(m.Job, job_id)
-        job.input_snapshot = {**job.input_snapshot, 'generation_engine': 'cp_sat'}
 
     held = local()
     writer_work, prepared_work = [], {}
@@ -1117,11 +1235,8 @@ def test_generation_finish_prepares_evidence_and_quality_outside_writer(request,
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_repeated_stop_during_generation_finish_is_idempotent(request, backend, monkeypatch, pre_stopped):
     h = request.getfixturevalue(backend)
-    job_id = generation_job(h)
+    job_id = _cached_generation_job(h)
     engine = h.app.state.engine
-    with transaction(engine, write=True) as db:
-        job = db.get(m.Job, job_id)
-        job.input_snapshot = {**job.input_snapshot, 'generation_engine': 'cp_sat'}
     if pre_stopped:
         stopped = h.command('coordinator', 'job.stop_keep_best', {'reason': 'Initial stop before finish'}, job_id)['job']
         assert stopped['search_control']['stop'] is True
@@ -1174,11 +1289,8 @@ def test_repeated_stop_during_generation_finish_is_idempotent(request, backend, 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_stop_after_search_finished_does_not_reprepare_generation_finish(request, backend, monkeypatch, stage):
     h = request.getfixturevalue(backend)
-    job_id = generation_job(h)
+    job_id = _cached_generation_job(h)
     engine = h.app.state.engine
-    with transaction(engine, write=True) as db:
-        job = db.get(m.Job, job_id)
-        job.input_snapshot = {**job.input_snapshot, 'generation_engine': 'cp_sat'}
 
     prepare = worker.prepare_generation_finish
     preparations = 0
@@ -1214,12 +1326,10 @@ def test_stop_after_search_finished_does_not_reprepare_generation_finish(request
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_genuine_control_or_lease_change_during_generation_finish_still_rechecks(request, backend, monkeypatch, change):
     h = request.getfixturevalue(backend)
-    job_id = generation_job(h)
+    job_id = _cached_generation_job(h)
     engine = h.app.state.engine
-    with transaction(engine, write=True) as db:
-        job = db.get(m.Job, job_id)
-        job.input_snapshot = {**job.input_snapshot, 'generation_engine': 'cp_sat'}
-        before_minutes = job.search_control['minutes']
+    with transaction(engine) as db:
+        before_minutes = db.get(m.Job, job_id).search_control['minutes']
 
     prepare = worker.prepare_generation_finish
     preparations = 0
@@ -1259,7 +1369,7 @@ def test_generation_finish_stamps_completed_at_at_commit_time(request, backend, 
     from apps.worker import generation_evidence
 
     h = request.getfixturevalue(backend)
-    job_id = generation_job(h)
+    job_id = _cached_generation_job(h)
     engine = h.app.state.engine
     claim = retry_write(engine, claim_job)
     rows = [{'shift_id': 'clinic', 'person_id': 'first', 'exclusions': []}]
@@ -1342,14 +1452,15 @@ def test_generation_finish_stamps_completed_at_at_commit_time(request, backend, 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_recovered_checkpoint_cleared_on_stale_input_and_revoked_access(request, backend, case):
     h = request.getfixturevalue(backend)
-    use_cp_sat(h)
+    _use_cp_sat(h)
     engine = h.app.state.engine
+    workspace = fast_shift(h, fast_workspace(h), people=[])['workspace']
     if case == 'stale_role_binding':
-        job_id = role_scoped_generation(h)
+        from .test_generation_population import create, scope
+        job_id = create(h, workspace, scope('roles', 'staff'))['id']
     else:
-        workspace = h.shift(h.workspace(), people=[])['workspace']
         job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
-                           revision=workspace['revision'])['job']['id']
+                           revision=workspace['revision'], hydrate_validation=False)['job']['id']
 
     claim = retry_write(engine, claim_job)
     assert claim['id'] == job_id

@@ -58,7 +58,7 @@ def pending_query(db, actor, *, decidable=False):
     return query
 
 
-def approval_item(db, actor, row, names):
+def approval_item(db, actor, row, names, *, proposer_refs=None, calendar_entries=None):
     """Plain proposal metadata only; the detail read supplies the definition and audit history."""
     from pydantic import ValidationError
     from packages.contracts.rule_catalogue import workload_fields
@@ -114,8 +114,16 @@ def approval_item(db, actor, row, names):
                     pass
 
     starts_on, ends_on, weekdays = row.starts_on, row.ends_on, rule_line.weekdays
-    entry = db.get(m.ProgrammeCalendarEntry, row.calendar_entry_id) if row.calendar_entry_id else None
-    proposer = db.get(m.Identity, row.proposed_by)
+    if calendar_entries is not None:
+        calendar_entry_name = calendar_entries.get(row.calendar_entry_id) if row.calendar_entry_id else None
+    else:
+        entry = db.get(m.ProgrammeCalendarEntry, row.calendar_entry_id) if row.calendar_entry_id else None
+        calendar_entry_name = entry.name if entry else None
+    if proposer_refs is not None:
+        proposer_ref = proposer_refs.get(row.proposed_by) or {}
+    else:
+        from .people import visible_identity_references
+        proposer_ref = visible_identity_references(db, actor, [row.proposed_by], include_unaffiliated=True).get(row.proposed_by, {})
     can_decide = row.status == "proposed" and actor.permits("approver") and row.migration_proposal_id is None and (
         independence.subject_independent(db, actor, (row.person_id,), row.proposed_by)
         or independence.permission_for(db, actor, "rule.activate") is not None)
@@ -123,8 +131,9 @@ def approval_item(db, actor, row, names):
         title=row_title, catalogue_id=row.data["catalogue_id"],
         status=row.status, stage=FACT_STAGES[row.status],
         person_id=row.person_id, person_name=names(row.person_id) if row.person_id else None,
-        calendar_entry_id=row.calendar_entry_id, calendar_entry_name=entry.name if entry else None,
-        proposed_by=row.proposed_by, proposer_name=proposer.display_name, proposed_at=json_value(row.created_at),
+        calendar_entry_id=row.calendar_entry_id, calendar_entry_name=calendar_entry_name,
+        proposed_by=row.proposed_by, proposer_name=proposer_ref.get("display_name") or "",
+        proposer_person_id=proposer_ref.get("person_id"), proposed_at=json_value(row.created_at),
         starts_on=starts_on, ends_on=ends_on, start_time=rule_line.start_time, end_time=rule_line.end_time,
         weekdays=weekdays, numbers=rule_line.numbers, measure=rule_line.measure, period=rule_line.period,
         overtime_duty_cap=row.data.get("overtime_duty_cap"), goal_measure=goal_measure, goal_period=goal_period,
@@ -303,7 +312,7 @@ def _require_independent_protection(db, actor, proposal, before, after):
             record(before), record(after) if after is not None else None))
 
 
-def command(db, actor, command, require_checks=False):
+def command(db, actor, command):
     kinds, action = _family(command)
     if action == "propose":
         return propose(db, actor, command)
@@ -339,7 +348,7 @@ def command(db, actor, command, require_checks=False):
         _references(db, actor, s.SchedulingFactInput.model_validate({**{k: v for k, v in row.data.items() if k in s.SchedulingFactInput.model_fields}, "kind": row.kind,
             "person_id": row.person_id, "calendar_entry_id": row.calendar_entry_id, "on": row.on, "reason": row.reason}),
             exception_allowed=bool(row.data.get('exception_allowed')))
-        if require_checks:
+        if value.check_job_ids or (db.info.get("bulk") or {}).get("approval_context"):
             from .policies import require_context_receipts
             source = record(row)
             candidate = {**source, "status": "active"}
@@ -467,6 +476,30 @@ def _personal_projection(value, person_id):
         else:
             projected[key] = _personal_projection(item, person_id)
     return projected
+
+
+def read_fact(db, actor, fact_id):
+    """Read one scheduling fact by ID with strict department and role/person isolation."""
+    if actor.permits(*READERS):
+        row = db.scalar(scoped_query(db, actor).where(m.SchedulingFact.id == fact_id))
+        require(row is not None, "NOT_FOUND", "Record not found", 404)
+        out = record(row)
+    elif actor.person_id:
+        row = db.scalar(select(m.SchedulingFact).where(
+            m.SchedulingFact.department_id == actor.department_id,
+            m.SchedulingFact.person_id == actor.person_id,
+            m.SchedulingFact.id == fact_id,
+        ))
+        require(row is not None, "NOT_FOUND", "Record not found", 404)
+        out = _personal_projection(record(row), actor.person_id)
+    else:
+        require(False, "NOT_FOUND", "Record not found", 404)
+    if out.get("data", {}).get("catalogue_id") == "workload_limit":
+        from packages.contracts.rule_catalogue import workload_fields
+        line = out["data"]["line"]
+        out["data"] = {**out["data"], "line": {**line, **workload_fields(
+            {"id": "workload_limit", "catalogue_version": 2}, line)}}
+    return {"fact": out}
 
 
 def read_person_facts(db, actor, person_id, on=None):

@@ -2,10 +2,11 @@
 
 import copy
 from collections import Counter
+from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import aliased, defer
+from sqlalchemy.orm import aliased, defer, load_only
 from packages.contracts import schemas as s
 from packages.domain.duty_runs import CAP, CODES as DUTY_RUN_CODES, ONE_DAY, REST
 from packages.domain.participation import presence_intervals, replaced_participants
@@ -25,6 +26,7 @@ from .leave_disclosure import staff_overlap_labels
 from .common import scoped, expected, outbox, supersede_outbox, neutral_rota_name
 from .people import active_people_on
 from .person_record import require_person
+from .schedule import current_ids, current_publications, is_current
 
 OPEN_STATES = {"offered", "counteroffered", "accepted", "reviewing"}
 # Validator findings that depend only on the person and the duty they would take, never on other duties.
@@ -252,7 +254,7 @@ def effective_status(db, row, cache=None):
     if aware(row.expires_at) <= m.now():
         return "expired"
     pub = cache[m.Publication][row.publication_id] if cache is not None else db.get(m.Publication, row.publication_id)
-    if not pub.current:
+    if not is_current(db, pub):
         return "stale"
     if pub.effective_until and not all(in_force(db, pub, cache[m.Assignment].get(a) if cache is not None else db.get(m.Assignment, a),
                                               cache["zone"] if cache is not None else None)
@@ -354,6 +356,60 @@ def summary(publication, assignment_id, index=None):
             "publication_id": publication.id, "publication_sequence": publication.sequence}
 
 
+def _viewer_swap_target(actor, item):
+    """Return (received_duty, excluded_assignment_id) for the viewing staff member, never for colleagues."""
+    if actor is None or not actor.person_id or not actor.permits("staff"):
+        return None
+    if item.get("effective_status") not in OPEN_STATES:
+        return None
+    viewer_id = actor.person_id
+    proposer_id = item.get("proposer_person_id")
+    recipient_id = item.get("recipient_person_id")
+    if viewer_id != proposer_id and (
+        recipient_id == viewer_id
+        or (item.get("open_offer") and recipient_id is None and item.get("effective_status") == "offered")
+    ):
+        received = item.get("offered_assignment")
+        if received and received.get("start") and received.get("end"):
+            return received, item.get("second_assignment_id")
+        return None
+    if viewer_id == proposer_id:
+        received = item.get("counteroffered_assignment")
+        if received and received.get("start") and received.get("end"):
+            return received, item.get("first_assignment_id")
+    return None
+
+
+def attach_viewer_turnarounds(db, actor, items, *, zone=None):
+    """Compute exact rest gaps and resulting streak strictly from the viewing staff member's own duties."""
+    targets = []
+    for item in items:
+        target = _viewer_swap_target(actor, item)
+        if target is not None:
+            targets.append((item, target[0], target[1]))
+    if not targets:
+        return
+    from .person_workload import (
+        TURNAROUND_CONTEXT_DAYS, department_min_rest_hours, own_published_duties,
+        tight_turnaround_threshold, turnaround_for_candidate,
+    )
+    zone = zone or db.get(m.Organisation, actor.organisation_id).timezone
+    tz = ZoneInfo(zone)
+    starts = [aware(duty["start"]).astimezone(tz).date() for _, duty, _ in targets]
+    ends = [aware(duty["end"]).astimezone(tz).date() for _, duty, _ in targets]
+    pad = timedelta(days=TURNAROUND_CONTEXT_DAYS)
+    lo = min(starts) - pad if min(starts) > date.min + pad else date.min
+    hi = max(ends) + pad + timedelta(days=1) if max(ends) < date.max - pad - timedelta(days=1) else date.max
+    own_duties = own_published_duties(db, actor.department_id, actor.person_id, lo, hi, zone)
+    threshold = tight_turnaround_threshold(department_min_rest_hours(db, actor.department_id))
+    for item, received, excluded_id in targets:
+        exclude = (excluded_id,) if excluded_id else ()
+        item["viewer_turnaround"] = turnaround_for_candidate(
+            own_duties, zone, received["start"], received["end"],
+            exclude_ids=exclude, tight_threshold_hours=threshold,
+        )
+
+
 def projection(db, row, cache=None, actor=None):
     publication = cache[m.Publication][row.publication_id] if cache is not None else db.get(m.Publication, row.publication_id)
     person = lambda pid: cache[m.Person][pid] if cache is not None else db.get(m.Person, pid)
@@ -385,13 +441,18 @@ def projection(db, row, cache=None, actor=None):
     if actor is not None:
         result = read_swap_result(actor, result)
     if actor is not None and public_offer(actor, row):
-        return {**{key: result[key] for key in ("id", "revision", "kind", "open_offer", "status", "effective_status",
+        projected = {**{key: result[key] for key in ("id", "revision", "kind", "open_offer", "status", "effective_status",
             "expires_at", "created_at", "publication_id", "proposer_person_id", "proposer_name", "offered_assignment")},
             "audience_pending": result.get("audience_pending", False), "audience_count": result.get("audience_count"),
             "no_eligible_recipients": result.get("no_eligible_recipients", False),
             "no_eligible_recipients_reason": result.get("no_eligible_recipients_reason"),
             "delivery_status": result.get("delivery_status"),
             "recipient_person_id": None, "recipient_name": None, "second_assignment_id": None, "counteroffered_assignment": None}
+        if cache is None:
+            attach_viewer_turnarounds(db, actor, [projected])
+        return projected
+    if actor is not None and cache is None:
+        attach_viewer_turnarounds(db, actor, [result])
     return result
 
 
@@ -427,6 +488,9 @@ def list_cache(db, actor, rows, summaries=True):
     cache = {model: {row.id: row for row in db.scalars(select(model).where(model.id.in_(keys)).options(
                 *([defer(m.Publication.snapshot), defer(m.Publication.validation)] if model is m.Publication and not summaries else [])))}
              for model, keys in ids.items()}
+    # Loads the rotas' archive state once for is_current, instead of once per row.
+    cache[m.Workspace] = {row.id: row for row in db.scalars(select(m.Workspace).where(m.Workspace.id.in_(
+        {pub.workspace_id for pub in cache[m.Publication].values()})).options(load_only(m.Workspace.archived_at)))}
     department = db.get(m.Department, actor.department_id)
     cache[m.Department] = {department.id: department}
     cache["zone"] = db.get(m.Organisation, actor.organisation_id).timezone
@@ -764,11 +828,12 @@ def visible_open_ids(db, actor, swap_id=None):
         return set()
     query = select(m.SwapRequest).join(m.SwapOfferAudience, m.SwapOfferAudience.swap_id == m.SwapRequest.id)
     query = query.join(m.Assignment, m.Assignment.id == m.SwapRequest.first_assignment_id)
-    query = query.join(m.Shift, m.Shift.id == m.Assignment.shift_id).join(m.Publication, m.Publication.id == m.SwapRequest.publication_id)
+    query = query.join(m.Shift, m.Shift.id == m.Assignment.shift_id)
     query = query.where(m.SwapOfferAudience.person_id == actor.person_id,
                m.SwapRequest.department_id == actor.department_id, unclaimed_open(),
                m.SwapRequest.proposer_person_id != actor.person_id, m.Assignment.start > m.now(),
-               m.Shift.cancelled.is_(False), m.Shift.locked.is_(False), m.Publication.current.is_(True))
+               m.Shift.cancelled.is_(False), m.Shift.locked.is_(False),
+               m.SwapRequest.publication_id.in_(current_ids(db, actor.department_id)))
     if swap_id:
         query = query.where(m.SwapRequest.id == swap_id)
     rows = list(db.scalars(query))
@@ -800,7 +865,7 @@ def options(db, actor, assignment_id=None, swap_id=None, recipient_id=None, kind
     # Fetch each issued snapshot once, not once per offered assignment in the join.
     query = select(m.Assignment, m.Publication.id).join(m.Shift, m.Shift.id == m.Assignment.shift_id)
     query = query.join(m.Publication, m.Publication.workspace_id == m.Shift.workspace_id).where(
-                m.Publication.department_id == actor.department_id, m.Publication.current.is_(True),
+                m.Publication.id.in_(current_ids(db, actor.department_id)),
                 m.Assignment.person_id == person_id, m.Assignment.start > m.now(),
                 m.Shift.cancelled.is_(False), m.Shift.locked.is_(False))
     if row:
@@ -845,13 +910,40 @@ def options(db, actor, assignment_id=None, swap_id=None, recipient_id=None, kind
         assignments = ([{**summary(pub, a.id, indexes[pub.id]), **eligibility_for_reader(
                             actor, preview.pair(row.first_assignment_id, a.id, row.expires_at))}
                        for a, pub in entries[:200]] if kind == "exchange" else [])
+        offered_duty = summary(publication, row.first_assignment_id)
+        if offered_duty and offered_duty.get("start") and offered_duty.get("end"):
+            from .person_workload import (
+                TURNAROUND_CONTEXT_DAYS, department_min_rest_hours, own_published_duties,
+                tight_turnaround_threshold, turnaround_for_candidate,
+            )
+            zone = db.get(m.Organisation, actor.organisation_id).timezone
+            tz = ZoneInfo(zone)
+            pad = timedelta(days=TURNAROUND_CONTEXT_DAYS)
+            offered_start = aware(offered_duty["start"]).astimezone(tz).date()
+            offered_end = aware(offered_duty["end"]).astimezone(tz).date()
+            lo = offered_start - pad if offered_start > date.min + pad else date.min
+            hi = offered_end + pad + timedelta(days=1) if offered_end < date.max - pad - timedelta(days=1) else date.max
+            own_duties = own_published_duties(db, actor.department_id, person_id, lo, hi, zone)
+            threshold = tight_turnaround_threshold(department_min_rest_hours(db, actor.department_id))
+            for item in assignments:
+                item["viewer_turnaround"] = turnaround_for_candidate(
+                    own_duties, zone, offered_duty["start"], offered_duty["end"],
+                    exclude_ids=(item["assignment_id"],), tight_threshold_hours=threshold,
+                )
+            give_turnaround = turnaround_for_candidate(
+                own_duties, zone, offered_duty["start"], offered_duty["end"],
+                tight_threshold_hours=threshold,
+            ) if kind == "give" else None
+        else:
+            give_turnaround = None
         recipients = []
     else:
+        give_turnaround = None
         if assignment_id:
             participant = db.get(m.Assignment, assignment_id)
             shift = db.get(m.Shift, participant.shift_id) if participant else None
-            publication = db.scalar(select(m.Publication).where(m.Publication.workspace_id == shift.workspace_id,
-                m.Publication.department_id == actor.department_id, m.Publication.current.is_(True))) if shift else None
+            publication = db.scalar(current_publications(db, [actor.department_id], workspace_ids=[shift.workspace_id],
+                                                         as_query=True)) if shift else None
             require(publication is not None, "SWAP_ASSIGNMENT_NOT_FOUND", "Choose your own current published duty", 404)
             assignment(db, publication, assignment_id, person_id)
         elif entries:
@@ -869,6 +961,7 @@ def options(db, actor, assignment_id=None, swap_id=None, recipient_id=None, kind
             "recipient_id": recipient_id, "kind": kind, "allowed_kinds": department.swap_kinds_allowed,
             **(eligibility_for_reader(actor, preview.recipient(row.first_assignment_id, person_id, row.expires_at, kind))
                if row and kind == "give" else {}),
+            **({"viewer_turnaround": give_turnaround} if row and kind == "give" and give_turnaround is not None else {}),
             # Why nobody can take the chosen duty, from the checks above (never a second rule in the client).
             "no_eligible_recipients_reason": nobody_reason([f for r in recipients for f in staff_refusal(r["findings"])])
                 if assignment_id and not row and not any(r["eligible"] for r in recipients) else None,
@@ -892,9 +985,11 @@ def list_requests(db, actor, limit=50, offset=0, person_id=None):
     total = db.scalar(select(func.count()).select_from(query.subquery()))
     rows = list(db.scalars(query.order_by(m.SwapRequest.created_at.desc(), m.SwapRequest.seq.desc()).offset(offset).limit(limit)))
     cache = list_cache(db, actor, rows) if rows else None
-    return {"swaps": [{**projection(db, row, cache, actor),
-                       **({"direction": "offered" if row.proposer_person_id == person_id else "received"} if person_id else {})}
-                      for row in rows], "total": total, "limit": limit,
+    swaps_list = [{**projection(db, row, cache, actor),
+                   **({"direction": "offered" if row.proposer_person_id == person_id else "received"} if person_id else {})}
+                  for row in rows]
+    attach_viewer_turnarounds(db, actor, swaps_list, zone=cache["zone"] if cache else None)
+    return {"swaps": swaps_list, "total": total, "limit": limit,
             "offset": offset, "has_more": offset + len(rows) < total}
 
 
@@ -1121,7 +1216,7 @@ def swap_command(db, actor, command):
         require(value.recipient_person_id is not None or department.swap_open_offers,
                 "SWAP_OPEN_DISABLED", "Open swap offers are not allowed by the department", 409)
         publication = scoped(db, m.Publication, value.publication_id, actor, options=[defer(m.Publication.validation)])
-        require(publication.current, "SWAP_STALE", "Start from the current publication", 409)
+        require(is_current(db, publication), "SWAP_STALE", "Start from the current publication", 409)
         first, _ = assignment(db, publication, value.assignment_id, person_id)
         require(value.recipient_person_id != person_id, "INVALID_SWAP", "Choose another person")
         require(value.recipient_person_id is None or available_staff(db, value.recipient_person_id, actor.department_id),

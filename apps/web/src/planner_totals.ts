@@ -1,5 +1,6 @@
 import {PLANNER_TOTAL_MEASURES,type PlannerTotal,type TimeOfDay} from './generated.js';
-import {labelOf,toLocal,type Choice} from './dom.js';
+import {dayRange,labelOf,toLocal,type Choice} from './dom.js';
+import {lastIncludedDate} from './date_picker.js';
 import {addDays,isWeekend} from './planner_logic.js';
 import {timeOfDayAt} from './times_of_day.js';
 import type {QuotaRow} from './quotas.js';
@@ -35,15 +36,32 @@ const HOURS=new Set(['reserved_hours','scheduled_hours']);
 /** The total a quota row measures: Hours, Duties, or one duty type's duties ('' for any other quota). */
 export const quotaMeasure=(r:QuotaRow)=>{const ids=r.assignment_type_ids||[];
   return HOURS.has(r.metric)&&!ids.length?'hours':r.metric!=='duties'?'':!ids.length?'duties':ids.length===1?'type:'+ids[0]:'';};
-/** The person's quota in the rota's rules (the server's quota report) that this total measures over exactly the view's
- *  days; a maximum or target before a minimum. Times of day and weekend days have no quota measure. */
-export function quotaOf(key:string,rows:readonly QuotaRow[],pid:string,days:readonly string[]):QuotaRow|undefined{
-  if(!days.length)return undefined;
-  const until=addDays(days[days.length-1],1);
-  // shortcut: a quota whose scope narrows the counted duties (a place, a time) still matches its measure; its own count is
-  // shown with it, so the pair agrees. Upgrade when the report says which rows count every duty of the measure.
-  const found=rows.filter(r=>r.person_id===pid&&r.starts_on===days[0]&&r.ends_on===until&&quotaMeasure(r)===key);
-  return found.find(r=>r.comparison!=='minimum')||found[0];}
+/** Prefer the view's own quota, then the whole rota's if it contains the view. Within either window prefer a
+ *  maximum or target to a minimum. Keep the server's count paired with its amount, even for scoped quotas. */
+export function indexQuotas(rows:readonly QuotaRow[],days:readonly string[],rota:Row){
+  const byPerson=new Map<string,Map<string,{row:QuotaRow;period:string}>>();
+  const lookup=(pid:string,key:string)=>byPerson.get(pid)?.get(key);
+  if(!days.length)return lookup;
+  const first=days[0],until=addDays(days[days.length-1],1);
+  const inside=rota.starts_on<=first&&until<=rota.ends_on;
+  let rotaPeriod='';
+  for(const row of rows){
+    const exact=row.starts_on===first&&row.ends_on===until;
+    if(!exact&&!(inside&&row.starts_on===rota.starts_on&&row.ends_on===rota.ends_on))continue;
+    const key=quotaMeasure(row);if(!key)continue;
+    const pid=row.person_id;
+    if(!byPerson.has(pid))byPerson.set(pid,new Map());
+    const measures=byPerson.get(pid)!,previous=measures.get(key);
+    const period=exact?'':(rotaPeriod||=dayRange(row.starts_on,lastIncludedDate(row.ends_on)));
+    if(previous){
+      if(previous.period===period){
+        if(previous.row.comparison!=='minimum'||row.comparison==='minimum')continue;
+      }else if(!exact)continue;
+    }
+    measures.set(key,{row,period});
+  }
+  return lookup;
+}
 /** Over the quota's maximum or target, as the server's check says. `n`: a count the server has not checked (the live
  *  auto-schedule view's hours as duties move), judged as its check would (quotas.py: above the amount by more than
  *  1e-9, so equal is not over); an excepted or unresolved quota keeps its status. */
@@ -54,5 +72,5 @@ export const quotaOver=(r:QuotaRow|undefined,n?:number)=>!!r&&(n===undefined||r.
 export const totalText=(key:string,n:number,target?:number)=>
   `${key==='hours'?Math.round(n):Math.round(n*100)/100}${target===undefined?'':' / '+target}${key==='hours'?' h':''}`;
 /** A total's accessible name: "Hours: 13 h of 40 · over target" (`target`: the amount of the quota it shows against). */
-export const totalLabel=(name:string,key:string,n:number,target?:number,over=false)=>
-  `${name}: ${totalText(key,n)}${target===undefined?'':' of '+target}${over?' · over target':''}`;
+export const totalLabel=(name:string,key:string,n:number,target?:number,over=false,period='')=>
+  `${name}: ${totalText(key,n)}${target===undefined?'':' of '+target}${period?' · rota quota ('+period+')':''}${over?' · over target':''}`;

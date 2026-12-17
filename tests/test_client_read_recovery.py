@@ -324,7 +324,9 @@ globalThis.setTimeout=window.setTimeout;globalThis.clearTimeout=window.clearTime
 globalThis.fetch=async()=>new Response('{}',{headers:{'X-Session-Id':'session'}});
 await api.request('/api/me');
 const entry={id:'workload_limit',catalogue_version:2},line={id:'line',numbers:{max:{value:2}}};
-for(const preview of [()=>checkLines(entry,{on:true,lines:[line]}),()=>lineEffect(entry.id,{catalogue_version:2,line})]){
+const {previewBulk}=await mod('bulk_change.js');
+const quota=()=>previewBulk({item_kind:'person.workload.propose',items:[{payload:{line}}],reason:'Check personal quota settings'});
+for(const preview of [()=>checkLines(entry,{on:true,lines:[line]}),()=>lineEffect(entry.id,{catalogue_version:2,line}),quota]){
   const late=hold();
   let headers;
   globalThis.fetch=async(path,opts)=>{headers=opts.headers;return late.promise;};
@@ -335,6 +337,8 @@ for(const preview of [()=>checkLines(entry,{on:true,lines:[line]}),()=>lineEffec
   assert.equal(headers.get('X-Session-Id'),'session');
   assert.ok(headers.get('X-CSRF-Token'));
 }
+globalThis.fetch=async()=>{throw new TypeError('No response');};
+await assert.rejects(quota(),{code:'READ_UNAVAILABLE'});
 globalThis.fetch=async()=>new Response(JSON.stringify({error:{code:'RULE_CHECK_FAILED',message:'Review this line.'}}),{status:422});
 await assert.rejects(lineEffect(entry.id,{catalogue_version:2,line}),{code:'RULE_CHECK_FAILED',status:422});
 """)

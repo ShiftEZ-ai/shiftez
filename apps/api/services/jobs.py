@@ -372,14 +372,11 @@ def queue_validation(db, actor, workspace, data):
             return job
         job.status, job.error_code, job.completed_at = 'failed', 'STALE_INPUTS', m.now()
         job.revision += 1
+    if pending:
+        db.flush()
     values = dict(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
                   kind='validation', input_fingerprint=data['fingerprint'],
                   input_snapshot={**data, 'validation_request_key': request_key})
-    if db.get_bind().dialect.name != 'postgresql':
-        job = m.Job(**values)
-        db.add(job)
-        db.flush()
-        return job
     matching = validation_jobs.where(key_column == request_key).execution_options(populate_existing=True).limit(1)
     for attempt in range(2):
         job = m.Job(**values)

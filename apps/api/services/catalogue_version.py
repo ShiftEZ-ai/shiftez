@@ -9,6 +9,13 @@ from scripts.system_command import MAINTENANCE_ISSUER, MAINTENANCE_SUBJECT
 
 
 def department_version(db, department_id, policies=None):
+    return catalogue_state(db, department_id, policies)[0]
+
+
+def catalogue_state(db, department_id, policies=None):
+    """Department version and IDs of native entries that already preclude conversion."""
+    from packages.domain.rule_catalogue_migration import native_default
+
     default_actor_id = db.scalar(select(m.Identity.id).where(m.Identity.issuer == MAINTENANCE_ISSUER,
         m.Identity.subject == MAINTENANCE_SUBJECT, m.Identity.disabled.is_(True)))
     if policies is None:
@@ -38,4 +45,7 @@ def department_version(db, department_id, policies=None):
             lineage.append(previous)
             if previous['kind'] == policy['kind']:
                 pending.append(previous)
-    return department_catalogue_version(policies, default_actor_id=default_actor_id, lineage=lineage)
+    native = {rule['id'] for p in policies if p['status'] == 'active' and p['kind'] == 'catalogue'
+              and (rule := p['definition']['rule']).get('catalogue_version') == 2
+              and rule['id'] != 'team_leads' and not native_default(p, default_actor_id)}
+    return department_catalogue_version(policies, default_actor_id=default_actor_id, lineage=lineage), native

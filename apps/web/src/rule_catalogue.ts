@@ -2179,6 +2179,10 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
   const section=(kind:string)=>{
     const props=(defs.$defs[mapping[kind]?.split('/').pop()||'']?.properties||{}) as Settings,now=current[kind]||{},need=e.needs?.[kind]||[];
     const rows=settingFields(kind,e,forLine).flatMap(f=>{const reads=read.length,out=(():(HTMLElement|string)[]=>{
+      if(f==='strict_weekly_group'&&!ctx.me.supervision_writes){
+        if(now[f]!==undefined)read.push(()=>[kind,f,now[f]]);
+        return now[f]==null?[]:[note('Strict weekly round group '+now[f]+' is read-only in this version.')];
+      }
       const p=props[f];if(!p)return [];
       // A named trigger shows only where one is stored (kept readable); a new rule picks Who triggers cover instead.
       if(f==='when_person_ids'&&!need.includes(f)&&settingFields(kind,e,forLine).includes('when_conditions')&&!(now[f]||[]).length&&!(inherited[kind]?.[f]||[]).length)return [];

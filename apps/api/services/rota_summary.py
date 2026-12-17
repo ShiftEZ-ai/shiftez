@@ -55,7 +55,7 @@ def reusable_check(check, current_fingerprint, options):
                         and input_manifest.get('token') == (check or {}).get('fingerprint')
                         and all(isinstance(manifest_components.get(key), str)
                                 for key in ('content', 'mandatory_inputs', 'objective_inputs', 'toolchain')))
-    if (not check or not manifest_current or check.get('fingerprint') != current_fingerprint or check.get('engine_version') != ENGINE_VERSION
+    if (not check or check.get('_rounds_pending') or not manifest_current or check.get('fingerprint') != current_fingerprint or check.get('engine_version') != ENGINE_VERSION
             or 'sessions' not in (check.get('fix_list_context') or {})
             or check.get('diagnostic_version') != DIAGNOSTIC_VERSION or check.get('scope')
             or check.get('score_dependencies') != score_dependencies(options)
@@ -94,7 +94,7 @@ def amendment_contract():
 
 def amendment_evidence(check):
     """Keep the scope proof and covered IDs, without copying findings or duty details into lists."""
-    if not check or check.get('scope') != 'published_changes':
+    if not check or check.get('_rounds_pending') or check.get('scope') != 'published_changes':
         return None
     manifest = check.get('input_manifest') or {}
     components = manifest.get('components') or {}
@@ -320,12 +320,12 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
                 # The same amendment scope as the command gates, including current availability.
                 from .planning import revalidate
                 captured = []
-                check = revalidate(db, workspace, store=False, data_out=captured, acquired_data=data)
+                check = revalidate(db, workspace, store=False, data_out=captured, acquired_data=data, _skip_rounds=True)
                 data = captured[0]
             else:
                 if data is None:
                     data = domain_snapshot(db, workspace)
-                check = evaluate(data)
+                check = evaluate(data, _skip_rounds=True)
                 check['score'] = schedule_score(data, check, data['department'].get('generation_defaults'))
                 check['fix_list_context'] = fix_list_context(data)
                 check['evaluated_at'] = m.now().isoformat()
@@ -379,7 +379,7 @@ def workspace_validation(db, workspace, current_fingerprint=None):
         data = domain_snapshot(db, workspace)
     defaults = data['department'].get('generation_defaults')
     def build(_wid):
-        complete = evaluate(data)
+        complete = evaluate(data, _skip_rounds=True)
         return schedule_score(data, complete, defaults)
     # Summary checks own complete findings/shifts; stored checks own compact retained evidence.
     # This actor-independent score has one replaceable row per workspace, never one row per stamp/reader.

@@ -86,7 +86,7 @@ SCHEDULE_DETAIL_FIELDS = {
                 'template_skipped', 'closure_reason', 'created_at', 'workspace_id'),
     'participant': ('created_at', 'source', 'source_actor_id', 'source_run_id', 'source_at', 'shift_id', 'revision'),
     'coverage': ('availability_basis',),
-    'check': (*JOB_PRIVATE_CHECK_FIELDS, 'goals'),
+    'check': (*JOB_PRIVATE_CHECK_FIELDS, 'goals', 'weekly_rounds'),
 }
 WorkspacePart = Literal['shifts', 'validation']
 
@@ -507,8 +507,13 @@ class MeDutyType(Schema):
     colour: str
 
 
+# Enable only after every rollback target can read the new supervision formats.
+SUPERVISION_WRITES = False
+
+
 class Me(Schema):
     """The signed-in identity and current department returned by GET /api/me."""
+    supervision_writes: bool = False
 
     identity_id: ID
     display_name: str
@@ -3466,6 +3471,8 @@ class AllocationPreference(Schema):
     priority: int = Field(ge=-100, le=MAX_SCORE_INPUT, strict=True)
     session_priority: int = Field(default=0, ge=-100, le=MAX_SCORE_INPUT, strict=True)
     lead_priority: int = Field(default=0, ge=0, le=MAX_SCORE_INPUT, strict=True, exclude_if=lambda value: value == 0)
+    strict_weekly_group: int | None = Field(default=None, ge=1, le=MAX_SCORE_INPUT, strict=True,
+                                            exclude_if=lambda value: value is None)
     first_trainee_places: bool = Field(default=False, strict=True)
     trainee_place: int | None = Field(default=None, ge=1, le=MAX_SCORE_INPUT, strict=True, exclude_if=lambda value: value is None)
     count: Literal['places', 'distinct_trainees'] = Field(default='places', exclude_if=lambda value: value == 'places')
@@ -3484,6 +3491,8 @@ class AllocationPreference(Schema):
     @model_validator(mode='after')
     def selected_supervisor_group(self):
         has_place = self.first_trainee_places or self.trainee_place is not None
+        if self.strict_weekly_group is not None and (has_place or self.session_priority <= 0):
+            raise ValueError('Strict weekly rounds require a positive session priority and a blank trainee place')
         if has_place and not self.session_priority:
             raise ValueError('Trainee places require a session rank')
         if self.count == 'distinct_trainees' and not has_place:
@@ -3521,9 +3530,16 @@ class MaximumParticipants(Schema):
         return self
 
 
+SupervisionMode = Literal['allowed_ranks', 'capacity']
+SpreadHolder = Literal['supervisors']
+SpreadPeriod = Literal['session', 'calendar_week']
+SpreadMode = Literal['levelled', 'maximum_gap']
+LEVELLED_GAP = 1
+
+
 class SupervisionLimit(Schema):
     kind: Literal['supervision_limit']
-    mode: Literal['allowed_ranks', 'capacity']
+    mode: SupervisionMode
     trainee_category_ids: list[ID] = Field(default_factory=list, max_length=100)
     maximum: int | None = Field(default=None, ge=0, le=100, strict=True)
     overflow_maximum: int = Field(default=0, ge=0, le=100, strict=True)
@@ -3548,15 +3564,15 @@ class SupervisionLimit(Schema):
 class SpreadEvenly(Schema):
     """A bounded distribution rule; supervision is the first supported holder kind."""
     kind: Literal['spread_evenly']
-    holder: Literal['supervisors'] = 'supervisors'
-    within: Literal['session', 'calendar_week'] = 'session'
-    mode: Literal['levelled', 'maximum_gap'] = 'levelled'
-    maximum_gap: int = Field(default=1, ge=0, le=100, strict=True)
+    holder: SpreadHolder = 'supervisors'
+    within: SpreadPeriod = 'session'
+    mode: SpreadMode = 'levelled'
+    maximum_gap: int = Field(default=LEVELLED_GAP, ge=0, le=100, strict=True)
 
     @model_validator(mode='after')
     def supported_scope(self):
-        if self.mode == 'levelled' and self.maximum_gap > 1:
-            raise ValueError('Levelled spread uses a maximum gap of 1 or less')
+        if self.mode == 'levelled' and self.maximum_gap > LEVELLED_GAP:
+            raise ValueError(f'Levelled spread uses a maximum gap of {LEVELLED_GAP} or less')
         return self
 
 
@@ -4284,7 +4300,9 @@ class LineSettings(Schema):
     when_person_ids: list[ID] | None = Field(default=None, max_length=100)
     supervisor_ids: list[ID] | None = Field(default=None, max_length=100)
     supervisor_conditions: Conditions | None = Field(default=None, exclude_if=lambda value: value is None)
-    mode: Literal['allowed_ranks', 'capacity'] | None = None
+    mode: SupervisionMode | SpreadMode | None = None
+    holder: SpreadHolder | None = Field(default=None, exclude_if=lambda value: value is None)
+    within: SpreadPeriod | None = Field(default=None, exclude_if=lambda value: value is None)
     trainee_category_ids: list[ID] | None = Field(default=None, max_length=100)
     overflow_maximum: int | None = Field(default=None, ge=0, le=100, strict=True)
     overflow_category_ids: list[ID] | None = Field(default=None, max_length=100)
@@ -4482,6 +4500,9 @@ class PolicyDefinition(Schema):
         if isinstance(self.rule, (AllocationPreference, AllocationOvertime)):
             ordered_line = (isinstance(self.rule, AllocationPreference)
                             and context.get('resolved_catalogue_line') and self.rule.session_priority != 0)
+            strict_rounds = isinstance(self.rule, AllocationPreference) and self.rule.strict_weekly_group is not None
+            if strict_rounds and (not ordered_line or self.severity != 'mandatory'):
+                raise ValueError('Set strict weekly rounds on a mandatory Allocation order line')
             if self.exception_allowed or self.severity == 'mandatory' and not ordered_line:
                 raise ValueError('Only a ranked Allocation order line may be mandatory')
             if self.severity == 'mandatory' and (self.rule.supervisor_ids or self.rule.supervisor_conditions is not None
@@ -5314,21 +5335,69 @@ class AllocationQualityReceipt(Schema):
     decision: Literal['passed', 'over_limit', 'missing_measurement']
 
 
-class ProposalReconciliation(Schema):
-    id: str
+class WeeklyRoundLink(Schema):
+    shift_id: ID
+    person_id: ID
+    reason: Literal['required_attachment', 'fixed'] | None
+
+
+class WeeklyRoundPeer(Schema):
+    week: date
+    group: int
+    supervisor_person_id: ID
+
+
+class WeeklyRoundSupervisor(WeeklyRoundPeer):
+    baseline: int = Field(ge=0)
+    opportunities: int = Field(ge=0)
+    feasible: int = Field(ge=0)
+    unverified: int = Field(ge=0)
+    links: list[WeeklyRoundLink]
+
+
+class WeeklyRoundExcluded(WeeklyRoundPeer):
+    reasons: list[Literal['rank', 'capacity']]
+
+
+class WeeklyRoundRule(Schema):
+    rule_id: ID
+    revision: int | None
+    line_id: ID | None
+    line: int
+    group: int
+    priority: int
+    sessions: int
+    outside_selection: int
+
+
+class WeeklyRoundReport(Schema):
+    decision: Literal['proven', 'avoidable', 'unverified', 'not_applicable']
+    reason: str
+    supervisors: list[WeeklyRoundSupervisor]
+    excluded: list[WeeklyRoundExcluded]
+    rules: list[WeeklyRoundRule]
+
+
+class SelectionPreview(Schema):
     status: Literal['ready', 'partial', 'content_conflict', 'unresolved', 'applied', 'revalidation_required',
                     'undone', 'allocation_quality_held']
+    addition_indexes: list[int] = Field(default_factory=list)
+    removal_indexes: list[int] = Field(default_factory=list)
+    current_fingerprint: str | None = None
+    validation_current: bool = False
+    weekly_rounds: WeeklyRoundReport | None = Field(default=None, exclude_if=lambda value: value is None)
+    rejected_rounds: WeeklyRoundReport | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class ProposalReconciliation(SelectionPreview):
+    id: str
     allocation_quality: list[AllocationQualityReceipt] | None = Field(default=None, exclude_if=lambda value: value is None)
     format: int = 1
     job_id: ID | None = None
     source_fingerprint: str | None = None
-    current_fingerprint: str | None = None
     prepared_fingerprint: str | None = None
-    validation_current: bool = False
     content_revision: int | None = None
     current_revision: int | None = None
-    addition_indexes: list[int] = Field(default_factory=list)
-    removal_indexes: list[int] = Field(default_factory=list)
     changed_facts: list[ChangedInputFact] = Field(default_factory=list)
     changed_fact_count: int = 0
     conflicting_placements: list[ConflictingPlacement] = Field(default_factory=list)
@@ -8542,6 +8611,9 @@ GENERATION_STOP_REASONS = {'optimal': 'proven best for these priorities', 'time_
 # ('fill:<group>:<order>') takes its group's name; the engine's first tiers are those groups' own stages.
 GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota': 'Minimum quotas',
     'desired': 'Desired cover', 'staffing_targets': 'Staffing targets', 'staffing': 'Requested work',
+    'requested_cover_at_source': 'Cover targets on the source rota before weekly redistribution',
+    'requested_work_at_source': 'Workload targets on the source rota before weekly redistribution',
+    'weekly_staffing': 'Places needed for weekly allocation',
     'transition_protection': 'Protected duties',
     'lead_priority_groups': 'Team lead priority groups', 'least_used_leads': 'Fewer prior team lead turns',
     'weighted_prefix': 'Schedule score, largest losses', 'weighted': 'Schedule score'}

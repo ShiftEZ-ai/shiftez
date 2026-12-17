@@ -2,6 +2,7 @@
 from datetime import date
 
 import pytest
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.auth import Actor
@@ -9,6 +10,33 @@ from apps.api.db import transaction
 from apps.api.services.catalogue import write_catalogue
 from packages.contracts import schemas as s
 from tests.governance_support import identity, second_department
+
+
+def test_person_edit_validates_audits_and_preserves_explicit_test_status(h):
+    person = h.configure("people", {"display_name": "Synthetic profile (test)"})["record"]
+    assert person["is_test"] is False
+
+    def edit(row, value, role="coordinator", status=200):
+        return h.command(role, "catalogue.update", {"catalogue": "people", "value": value,
+            "reason": "Classify synthetic profile"}, row["id"], row["revision"], status=status)
+
+    flagged_value = {"display_name": person["display_name"], "is_test": True}
+    edit(person, flagged_value, role="staff", status=403)
+    edit(person, {**flagged_value, "is_test": "true"}, status=422)
+    marked = edit(person, flagged_value)["record"]
+    renamed = edit(marked, {"display_name": "Renamed synthetic profile"})["record"]
+    assert renamed["is_test"] is True
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.TestClassification.id).where(m.TestClassification.person_id == person['id'])) is not None
+    cleared = edit(renamed, {"display_name": renamed["display_name"], "is_test": False})["record"]
+    assert cleared["is_test"] is False
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.TestClassification.id).where(m.TestClassification.person_id == person['id'])) is None
+        versions = list(db.scalars(select(m.DefinitionHistory).where(m.DefinitionHistory.kind == "people",
+            m.DefinitionHistory.object_id == person["id"]).order_by(m.DefinitionHistory.object_revision)))
+        assert [row.snapshot["is_test"] for row in versions] == [False, True, True, False]
+        assert all(row.reason == "Classify synthetic profile" and row.actor_id == h.seed["identities"]["coordinator"]
+                   for row in versions[1:])
 
 
 def test_partial_people_update_preserves_omissions_and_undo_restores_preimage(pg):

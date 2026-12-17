@@ -30,7 +30,7 @@ from apps.api import live
 from apps.api.db import (DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle, is_transient_database_error,
                          make_engine, retry_write, transaction)
 from apps.api.logging_setup import configure_logging
-from apps.api.settings import Settings
+from apps.api.settings import Settings, env_alias
 from apps.api.schema import require_current_schema
 from apps.api.serialization import (GENERATION_RECOVERY_MARKER, JOB_GENERATION_CURRENCY, clear_generation_recovery_marker,
                                     generation_currency_inputs, job_progress_record, job_read_metadata)
@@ -1682,7 +1682,7 @@ def _touch_alive_file():
 
 def ping_app_heartbeat(engine):
     """Report a healthy worker pass to the configured monitor, at most once a minute."""
-    url = os.getenv("FMUC_HEARTBEAT_APP_URL", "")
+    url = env_alias("HEARTBEAT_APP_URL", "")
     if not url or time.monotonic() - _app_beat.get(id(engine), -60.0) < 60:
         return
     _app_beat[id(engine)] = time.monotonic()

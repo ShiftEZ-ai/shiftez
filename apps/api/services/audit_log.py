@@ -3,7 +3,7 @@ import base64
 import re
 from copy import deepcopy
 import json
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
 from sqlalchemy import Date, and_, case, cast, func, literal, or_, select, true, tuple_
@@ -17,6 +17,13 @@ from apps.api.serialization import bulk_result_rows, json_array_rows, json_value
 from packages.contracts.audit import AUDIT_ACTION_CATALOGUE, SYSTEM_ROLE_GRANT_LABELS, audit_summary
 from packages.contracts import schemas as s
 from packages.domain.time import aware
+
+
+def validate_dates(start: date | None, end: date | None):
+    for day in (start, end):
+        require(day is None or date(2000, 1, 1) <= day <= date(2100, 12, 31),
+                "INVALID_DATE", "Choose dates between 2000 and 2100")
+    require(not (start and end) or start <= end, "INVALID_RANGE", "The start date must be on or before the end date")
 
 
 ABSENCE_WITHDRAWAL_REASON = 'Absence withdrawn'

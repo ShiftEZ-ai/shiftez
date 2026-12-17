@@ -37,6 +37,8 @@ export interface Column<T>{
   sort?:false|((row:T)=>string|number);
   /** Values this row has for filtering and grouping (several for tags, services…). */
   facet?:(row:T)=>string|string[];
+  /** A stable group key and its label, when the facet's value is shared by distinct groups. */
+  group?:(row:T)=>{key:string;label:string};
   /** Filter values always offered, even when no loaded row has them (lists paged on the server). */
   options?:string[];
   /** The row's record ids behind its facet values (a Person column's person ids): the viewer's values (Me, People I
@@ -175,6 +177,8 @@ export interface TableSpec<T>{
     open?:()=>void}[];
   /** A card's title and its one compact line, instead of the first column and a labelled list (phones). */
   card?:(row:T,view:{group:string;then:string})=>{title:Child;line:Child};
+  /** false: omit the Group control while keeping faceted filters (e.g. a person's own Connected agents list). */
+  groupable?:false;
   /** Custom display text for a group heading while keeping `key` as the group identity. */
   groupLabel?:(key:string,rows:T[])=>string;
   /** Beside each group's name (e.g. "Open rule →"). */
@@ -403,7 +407,8 @@ const views=new Map<string,View>();
 export type SavedView<D>={id:string;revision:number;name:string;definition:D;scope?:'personal'|'department';can_edit?:boolean};
 // Saved views are read once per list and account: a page redraw (after any save) does not ask again; a saved-view
 // change (table_view.*) or another account reads afresh.
-const viewCache=new Map<string,{session:number;views:Promise<unknown[]>;got?:unknown[]}>();
+type ViewRead={session:number;list:Promise<SavedViewList<unknown>>;views:Promise<unknown[]>;got?:unknown[]};
+const viewCache=new Map<string,ViewRead>();
 /** Each list's default choices (personal → department → built-in), as last read or set (an Undo included). */
 const viewDefaults=new Map<string,TableViewDefaults>();
 // A read that started before a default was set must not bring the older choice back.
@@ -411,14 +416,20 @@ let defaultsSet=0;
 const putDefaults=(key:string,d:TableViewDefaults)=>{defaultsSet++;viewDefaults.set(key,d);};
 if(typeof window!=='undefined')window.addEventListener('rota-saved',e=>{const d=(e as CustomEvent).detail;if(!String(d?.kind).startsWith('table_view.'))return;
   viewCache.clear();if(d.kind==='table_view.set_default'&&d.result?.defaults)putDefaults(d.payload.table_key,d.result.defaults);});
-export const fetchViews=<D>(key:string):Promise<SavedView<D>[]>=>{
-  const hit=viewCache.get(key);if(hit&&hit.session===sessionKey())return hit.views as Promise<SavedView<D>[]>;
+/** A list's saved views with the default choices of the same read (one snapshot). */
+export type SavedViewList<D>={views:SavedView<D>[];defaults:TableViewDefaults};
+const readViewList=(key:string):ViewRead=>{
+  const hit=viewCache.get(key);if(hit&&hit.session===sessionKey())return hit;
   // An app-wide read (not the page's): leaving the page must not abort it, or the next visit asks again.
-  const turn=defaultsSet,account=tableAccount,views=background<{views:SavedView<D>[];defaults?:TableViewDefaults}>('/api/table-views?table='+encodeURIComponent(key)).then(r=>{if(turn===defaultsSet)viewDefaults.set(key,r.defaults||{});
+  const turn=defaultsSet,account=tableAccount,list=background<{views:SavedView<unknown>[];defaults?:TableViewDefaults}>('/api/table-views?table='+encodeURIComponent(key)).then(r=>{
+    const defaults=r.defaults||{};if(turn===defaultsSet)viewDefaults.set(key,defaults);
     if(account&&account===tableAccount)try{const k=datedKey(account,key);if((defaultView(key,r.views)?.definition as {as_of?:string}|undefined)?.as_of)localStorage.setItem(k,'1');else localStorage.removeItem(k);}catch{/* not persisted */}
-    return r.views;});
-  const entry:{session:number;views:Promise<unknown[]>;got?:unknown[]}={session:sessionKey(),views};viewCache.set(key,entry);
-  views.then(r=>{entry.got=r;missedViewErrors.delete(key);},e=>{viewCache.delete(key);if(!sessionChanged(e))missedViewErrors.set(key,e);});return views;};
+    return {views:r.views,defaults};}),views=list.then(r=>r.views);
+  const entry:ViewRead={session:sessionKey(),list,views};viewCache.set(key,entry);
+  views.then(r=>{entry.got=r;missedViewErrors.delete(key);},e=>{viewCache.delete(key);if(!sessionChanged(e))missedViewErrors.set(key,e);});return entry;};
+export const fetchViews=<D>(key:string):Promise<SavedView<D>[]>=>readViewList(key).views as Promise<SavedView<D>[]>;
+/** fetchViews' one read (cached per session, cleared by any saved-view change) with the defaults it brought. */
+export const fetchViewList=<D>(key:string):Promise<SavedViewList<D>>=>readViewList(key).list as Promise<SavedViewList<D>>;
 /** Explicit read outcome for a list's saved views: never collapses a failed read into an empty list. */
 export const readViews=<D>(key:string,last?:SavedView<D>[]):Promise<ReadOutcome<SavedView<D>[]>>=>
   readOutcome(()=>fetchViews<D>(key),r=>r.length===0,last);
@@ -1478,7 +1489,7 @@ export function dataTable<T>(spec:TableSpec<T>){
       extra:()=>({count:v.as_of?1:0,clear:()=>setAsOf(''),active:v.as_of?[{name:'As of',value:'as of '+showDay(v.as_of),remove:()=>{setAsOf('');v.page=0;drawLive();}}]:[]}),
       result:()=>count.textContent||'',watch:fn=>{resultChanged=fn;},baseline:ownFilter}):undefined,
     // Highlighted only when changed from this collection's defaults (a default sort or group is not "on").
-    group:facetCols.length?{options:facetCols.map(c=>({key:c.key,label:c.label})),value:()=>v.group,set:k=>{v.group=k;if(!k||v.then===k)v.then='';v.page=0;drawLive();},active:()=>v.group!==(spec.defaults?.group||'')||v.then!==(spec.defaults?.then||'')||groupOrder(v).length>0,
+    group:spec.groupable!==false&&facetCols.length?{options:facetCols.map(c=>({key:c.key,label:c.label})),value:()=>v.group,set:k=>{v.group=k;if(!k||v.then===k)v.then='';v.page=0;drawLive();},active:()=>v.group!==(spec.defaults?.group||'')||v.then!==(spec.defaults?.then||'')||groupOrder(v).length>0,
       defaultKey:spec.defaults?.group||'',then:{value:()=>v.then,set:k=>{v.then=k;v.page=0;drawLive();}},
       order:{value:()=>v.group_sort||[],set:k=>{v.group_sort=k;drawLive();}},
       levels:(keys,order)=>{v.group=keys[0]||'';v.then=keys[1]||'';v.group_sort=order;v.page=0;drawLive();},
@@ -1582,7 +1593,8 @@ export function dataTable<T>(spec:TableSpec<T>){
   const positionOf=(order:{r:T;page:number}[],i:number):PanelPosition=>({index:i,total:order.length,noun:spec.noun[0],
     ...(spec.panelNumber?{number:spec.panelNumber(order[i].r)}:{}),go:j=>{const x=drawnOrder()[j];if(!x)return;
     if(x.page!==v.page){v.page=x.page;draw();}
-    if(!body.querySelector(rowMark(spec.rowId(x.r)))){const {groupKey}=layoutNow(),then=v.then&&v.then!==groupKey?v.then:'',keys=(k:string)=>{const l=list(spec.columns.find(c=>c.key===k)?.facet?.(x.r));return l.length?l:['—'];};
+    if(!body.querySelector(rowMark(spec.rowId(x.r)))){const {groupKey}=layoutNow(),then=v.then&&v.then!==groupKey?v.then:'',keys=(k:string)=>{
+      const c=spec.columns.find(c=>c.key===k),group=c?.group?.(x.r),values=list(c?.facet?.(x.r));return group?[group.key]:values.length?values:['—'];};
       for(const k of keys(groupKey)){unlimited.add(k);if(then)for(const k2 of keys(then))unlimited.add(k+' › '+k2);}draw();}
     openRow(x.r);}});
   let pendingOpen:string|null=null,pendingRead:Promise<unknown>|null=null;
@@ -1620,7 +1632,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     if(editable&&c.edit)return false;
     const said=typeof value==='string'?value:value instanceof Node?value.textContent:null;
     if(said===null)return false;
-    const text=said.trim(),f=list(c.facet?.(r));
+    const text=said.trim(),f=list(c.group?.(r).label??c.facet?.(r));
     if(!f.length){
       if(typeof Element!=='undefined'&&value instanceof Element&&value.querySelector('svg,img,input,button,a,[class*=swatch],[class*=dot]'))return false;
       return text===''||text==='—';
@@ -1638,7 +1650,7 @@ export function dataTable<T>(spec:TableSpec<T>){
       ...(spec.rowActions||spec.rowButtons?[el('td',{class:'dt-actions-col'},...actionsOf(r))]:[])),r);
   };
   // Group headings carry a box that ticks the group (mixed when part of it is ticked; rolls up to select-all).
-  const headingRow=(k:string,rows:T[],closed:boolean,key:string,width:number,sub=false)=>el('tr',{class:'dt-group'+(sub?' dt-subgroup':'')},el('td',{colspan:String(width)},...groupHead(k,rows,closed,key)));
+  const headingRow=(k:string,rows:T[],name:string,closed:boolean,key:string,width:number,sub=false)=>el('tr',{class:'dt-group'+(sub?' dt-subgroup':'')},el('td',{colspan:String(width)},...groupHead(k,rows,name,closed,key)));
   const roving=new WeakMap<HTMLElement,()=>void>();
   // The table drawn last: Show more (more rows of the same list, the earlier ones unchanged) appends to it instead of
   // building every row again, so 300 rows cost what 100 new ones do (SH-02).
@@ -1655,9 +1667,9 @@ export function dataTable<T>(spec:TableSpec<T>){
     else{const headings=new Map<string,HTMLElement>();
       for(const tr of tbody.querySelectorAll<HTMLElement>(':scope>tr.dt-group'))headings.set(tr.querySelector<HTMLElement>('.dt-group-toggle')?.dataset.group||'',tr);
       const groups=grouped(items,groupKey);
-      groups.forEach(([k,rows],i)=>{const closed=v.collapsed.includes(k),next=groups.slice(i+1).map(([x])=>headings.get(x)).find(Boolean)||null;
+      groups.forEach(([k,rows,name],i)=>{const closed=v.collapsed.includes(k),next=groups.slice(i+1).map(([x])=>headings.get(x)).find(Boolean)||null;
         // A group's heading (its count and box) is drawn again; its rows stay.
-        const prior=headings.get(k),head=headingRow(k,rows,closed,k,width);
+        const prior=headings.get(k),head=headingRow(k,rows,name,closed,k,width);
         if(prior)tbody.replaceChild(head,prior);else tbody.insertBefore(head,next);
         if(!closed)for(const r of rows)if(!old.has(r))tbody.insertBefore(rowOf(r,cols,groupKey),next);});}
     roving.get(tbody)?.();
@@ -1705,10 +1717,10 @@ export function dataTable<T>(spec:TableSpec<T>){
       sized(th,v.widths?.[c.key]);if(i>0&&others.length>1)dragToOrder(th,c);return th;}),
       ...(spec.rowActions||spec.rowButtons?[el('th',{class:'dt-actions-col'},el('span',{class:'sr-only'},'Actions'))]:[]));
     const width=head.childElementCount,tbody=el('tbody',{});
-    const row=(r:T)=>rowOf(r,cols,groupKey,then),heading=(k:string,rows:T[],closed:boolean,key:string,sub=false)=>headingRow(k,rows,closed,key,width,sub);
-    if(groupKey){for(const [k,rows] of grouped(items,groupKey)){const closed=v.collapsed.includes(k);tbody.append(heading(k,rows,closed,k));if(closed)continue;
-      if(!then){const [few,more]=limited(k,rows);tbody.append(...few.map(row),...(more?[el('tr',{class:'dt-more-row'},el('td',{colspan:String(width)},more))]:[]));continue;}
-      for(const [k2,sub] of grouped(rows,then)){const key=k+' › '+k2,shut=v.collapsed.includes(key);tbody.append(heading(k2,sub,shut,key,true));if(!shut)tbody.append(...sub.map(row));}}}
+    const row=(r:T)=>rowOf(r,cols,groupKey,then),heading=(k:string,rows:T[],name:string,closed:boolean,key:string,sub=false)=>headingRow(k,rows,name,closed,key,width,sub);
+    if(groupKey){for(const [k,rows,name] of grouped(items,groupKey)){const closed=v.collapsed.includes(k);tbody.append(heading(k,rows,name,closed,k));if(closed)continue;
+      if(!then){const [few,more]=limited(k,rows,name);tbody.append(...few.map(row),...(more?[el('tr',{class:'dt-more-row'},el('td',{colspan:String(width)},more))]:[]));continue;}
+      for(const [k2,sub,subName] of grouped(rows,then)){const key=k+' › '+k2,shut=v.collapsed.includes(key);tbody.append(heading(k2,sub,subName,shut,key,true));if(!shut)tbody.append(...sub.map(row));}}}
     else tbody.append(...items.map(row));
     roving.set(tbody,roveRows(tbody));
     drawn={sig:'',items,tbody,groupKey,cols:cols.map(c=>c.key).join()};
@@ -1838,32 +1850,39 @@ export function dataTable<T>(spec:TableSpec<T>){
   let whole=new Map<string,T[]>();
   const wholeGroups=(rows:T[],groupKey:string,then:string)=>{const m=new Map<string,T[]>();if(!groupKey)return m;
     for(const [k,rs] of grouped(rows,groupKey)){m.set(k,rs);if(then)for(const [k2,s] of grouped(rs,then))m.set(k+' › '+k2,s);}return m;};
-  const groupHead=(k:string,rows:T[],closed:boolean,key:string)=>{const all=whole.get(key)||rows,ids=all.filter(pickable).map(spec.rowId);
-    const shownName=spec.groupLabel?.(k,all)??k;
-    const box=ids.length?bulk?.group?.(ids,k==='—'?'without a value':k):null;
+  const groupHead=(k:string,rows:T[],name:string,closed:boolean,key:string)=>{const all=whole.get(key)||rows,ids=all.filter(pickable).map(spec.rowId);
+    const shownName=spec.groupLabel?.(k,all)??name;
+    const box=ids.length?bulk?.group?.(ids,name==='—'?'without a value':name):null;
     return [box?checkTarget(box):null,groupToggle(key,groupCount(key,k,all.length),closed,shownName),spec.groupAction?.(k,all)];};
   // A list paged on the server knows how many a group holds beyond the rows read so far ("100 of 411").
   const groupCount=(key:string,k:string,loaded:number)=>{const total=key===k?spec.groupTotal?.(layoutNow().groupKey,k):undefined;return total&&total>loaded?`${loaded} of ${total}`:String(loaded);};
   // Groups opened past their limit this visit ("Show N more").
   const unlimited=new Set<string>();
-  const limited=(k:string,rows:T[]):[T[],HTMLElement|null]=>{const n=spec.groupLimit;if(!n||unlimited.has(k)||rows.length<=n+1)return [rows,null];
-    return [rows.slice(0,n),button(`Show ${rows.length-n} more`,()=>{unlimited.add(k);draw();},'link-button',{'aria-label':`Show ${rows.length-n} more in ${k==='—'?'None':k}`})];};
+  const limited=(k:string,rows:T[],name:string):[T[],HTMLElement|null]=>{const n=spec.groupLimit;if(!n||unlimited.has(k)||rows.length<=n+1)return [rows,null];
+    return [rows.slice(0,n),button(`Show ${rows.length-n} more`,()=>{unlimited.add(k);draw();},'link-button',{'aria-label':`Show ${rows.length-n} more in ${name==='—'?'None':name}`})];};
   // The redraw replaces the toggle: keep keyboard focus on the same group instead of dropping it to the page.
   const groupToggle=(k:string,n:string,closed:boolean,name=k)=>sharedGroupToggle(el('strong',name.length>56?{'data-tip':name}:{},name==='—'?'None':name),n,!closed,()=>{
     v.collapsed=closed?v.collapsed.filter(x=>x!==k):[...v.collapsed,k];draw();[...body.querySelectorAll<HTMLElement>('.dt-group-toggle')].find(x=>x.dataset.group===k)?.focus({preventScroll:true});},
     {cls:'dt-group-toggle',attrs:{'data-group':k}});
   function grouped(items:T[],key:string){
-    const c=spec.columns.find(x=>x.key===key),groups=new Map<string,T[]>();
+    const c=spec.columns.find(x=>x.key===key),groups=new Map<string,[string,T[],string]>();
     const first=(keys:string[])=>Array.isArray(c?.ordered)?[...keys].sort((a,b)=>((c.ordered as string[]).indexOf(a)+1||1e9)-((c.ordered as string[]).indexOf(b)+1||1e9)).slice(0,1):keys.slice(0,1);
-    for(const r of items){const all=list(c?.facet?.(r)),keys=c?.groupFirst?first(all):all;for(const k of keys.length?keys:['—']){const g=groups.get(k);if(g)g.push(r);else groups.set(k,[r]);}}
+    for(const r of items){
+      const group=c?.group?.(r),all=group?[group.key]:list(c?.facet?.(r)),keys=c?.groupFirst?first(all):all;
+      for(const k of keys.length?keys:['—']){
+        const g=groups.get(k);
+        if(g)g[1].push(r);else groups.set(k,[k,[r],group?.label??k]);
+      }
+    }
+    const entries=[...groups.values()];
     // Z → A turns the level's own order round (a dated or ranked order too); "None" stays last either way.
     const way=v.group_sort?.some(([k,d])=>k===key&&d==='desc')?-1:1;
     if(Array.isArray(c?.ordered)){const order=c.ordered,rank=(k:string)=>{const i=order.indexOf(k);return i<0?order.length:i;};
-      return [...groups.entries()].sort((a,b)=>way*(rank(a[0])-rank(b[0])));}
-    if(c?.ordered)return way<0?[...groups.entries()].reverse():[...groups.entries()];
+      return entries.sort((a,b)=>way*(rank(a[0])-rank(b[0])));}
+    if(c?.ordered)return way<0?entries.reverse():entries;
     // Status groups read in order of what needs doing: waiting first, then done, then ended; other groups A–Z.
     const rank=(k:string)=>key!=='status'?0:/^(Waiting|Ready|Needs|Open|Proposed|Pending|Invited)/i.test(k)?0:/^(Done|Approved|Active|Current|Published|Can sign in)/i.test(k)?1:2;
-    return [...groups.entries()].sort((a,b)=>a[0]==='—'?1:b[0]==='—'?-1:way*(rank(a[0])-rank(b[0])||a[0].localeCompare(b[0])));
+    return entries.sort((a,b)=>a[0]==='—'?1:b[0]==='—'?-1:way*(rank(a[2])-rank(b[2])||a[2].localeCompare(b[2])));
   }
   function layoutNow(){
     // On a phone a wide table is hard to read: cards by default, unless the person picked a layout.
@@ -1994,18 +2013,18 @@ export function dataTable<T>(spec:TableSpec<T>){
       onStatus:s=>{footStatus.textContent=s;},
       ...(groupKey?{rows:[...new Set(grouped(rows,groupKey).flatMap(([,x])=>x))]}:{})}));
     else if(layout==='cards'){const then=v.then&&v.then!==groupKey?v.then:'';
-      const cardGroup=(k:string,items:T[],key:string,sub:boolean):HTMLElement[]=>{const closed=v.collapsed.includes(key);
-        return [el('div',{class:'dt-card-group'+(sub?' dt-subgroup':'')},...groupHead(k,items,closed,key)),
-          ...(closed?[]:!sub&&then?grouped(items,then).flatMap(([k2,rows])=>cardGroup(k2,rows,key+' › '+k2,true)):((few,more)=>[el('div',{class:'dt-cards'},...few.map(cardOf)),...(more?[more]:[])])(...limited(key,items)))];};
-      body.replaceChildren(...(groupKey?grouped(shown,groupKey).flatMap(([k,items])=>cardGroup(k,items,k,false)):[el('div',{class:'dt-cards'},...shown.map(cardOf))]));}
+      const cardGroup=(k:string,items:T[],name:string,key:string,sub:boolean):HTMLElement[]=>{const closed=v.collapsed.includes(key);
+        return [el('div',{class:'dt-card-group'+(sub?' dt-subgroup':'')},...groupHead(k,items,name,closed,key)),
+          ...(closed?[]:!sub&&then?grouped(items,then).flatMap(([k2,rows,subName])=>cardGroup(k2,rows,subName,key+' › '+k2,true)):((few,more)=>[el('div',{class:'dt-cards'},...few.map(cardOf)),...(more?[more]:[])])(...limited(key,items,name)))];};
+      body.replaceChildren(...(groupKey?grouped(shown,groupKey).flatMap(([k,items,name])=>cardGroup(k,items,name,k,false)):[el('div',{class:'dt-cards'},...shown.map(cardOf))]));}
     else if(layout==='calendar'){const cal=spec.calendar!;
-      body.replaceChildren(...(groupKey?grouped(shown,groupKey).flatMap(([k,items])=>{const closed=v.collapsed.includes(k);
-        return [el('div',{class:'dt-card-group'},...groupHead(k,items,closed,k)),...(closed?[]:[cal(items)])];}):[cal(shown)]));}
+      body.replaceChildren(...(groupKey?grouped(shown,groupKey).flatMap(([k,items,name])=>{const closed=v.collapsed.includes(k);
+        return [el('div',{class:'dt-card-group'},...groupHead(k,items,name,closed,k)),...(closed?[]:[cal(items)])];}):[cal(shown)]));}
     else if(layout==='timeline'){const w=window_(),s=timelineNow();
-      body.replaceChildren(spec.timeline!.draw(groupKey?grouped(rows,groupKey).map(([k,items])=>({key:k,name:k==='—'?'None':k,rows:items})):[{key:'',name:'',rows}],
+      body.replaceChildren(spec.timeline!.draw(groupKey?grouped(rows,groupKey).map(([k,items,name])=>({key:k,name:name==='—'?'None':name,rows:items})):[{key:'',name:'',rows}],
         {start:w.start,end:w.end,zoom:zoomNow(),settings:s,collapsed:v.collapsed,toggle:k=>{v.collapsed=v.collapsed.includes(k)?v.collapsed.filter(x=>x!==k):[...v.collapsed,k];draw();},
           sub:r=>shownCols().slice(1,4).map(c=>c.text?.(r)||'').filter(Boolean).join(' · ')}));}
-    else body.replaceChildren(el('div',{class:'dt-board'},...grouped(shown,groupKey).map(([k,items])=>el('section',{class:'dt-lane'},el('header',{class:'dt-lane-head'},el('strong',{},k==='—'?'None':k),el('span',{class:'dt-group-count'},String((whole.get(k)||items).length))),...items.map(cardOf)))));
+    else body.replaceChildren(el('div',{class:'dt-board'},...grouped(shown,groupKey).map(([k,items,name])=>el('section',{class:'dt-lane'},el('header',{class:'dt-lane-head'},el('strong',{},name==='—'?'None':name),el('span',{class:'dt-group-count'},String((whole.get(k)||items).length))),...items.map(cardOf)))));
     }
     renderPager(pager,{
       show:pages>1&&layout!=='calendar'&&layout!=='timeline',

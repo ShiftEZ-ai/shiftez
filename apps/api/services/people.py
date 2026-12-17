@@ -33,6 +33,15 @@ def current_department_member(department_id, day):
     return active_people_on(day) & current_rank_memberships(department_id, day).exists()
 
 
+def upcoming_department_member(department_id, day):
+    """A person whose department membership starts after `day` and who is active when it starts."""
+    membership = m.Membership
+    return select(membership.id).where(
+        membership.person_id == m.Person.id, membership.department_id == department_id,
+        membership.withdrawn.is_(False), membership.starts_on > day,
+        active_people_on(membership.starts_on)).correlate(m.Person).exists()
+
+
 def department_people_on(actor, day):
     return m.Person.organisation_id == actor.organisation_id, current_department_member(actor.department_id, day)
 
@@ -135,6 +144,7 @@ def imported_aliases(db, actor, person_ids=None):
 
 
 def current_people(db, actor, day, *, person_ids=(), people=None):
+    # Callers passing `people` must already have filtered those rows to the actor's organisation.
     org = db.get(m.Organisation, actor.organisation_id)
     if people is None:
         people = {p.id: record(p) for p in db.scalars(select(m.Person).where(

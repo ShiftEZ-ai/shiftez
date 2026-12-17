@@ -83,6 +83,17 @@ def test_the_page_says_what_the_check_says_and_propose_asks_what_the_server_woul
         page.locator('.topbar').get_by_role('button', name=re.compile(r'^Propose \d+ changes?$')).click()
         expect(page.locator('.toast.error')).to_contain_text('is there twice')
         assert not [x for x in sent if 'rule.propose' in x]
+        # Clear the error toast and reset table scroll so row 0 is not behind sticky thead at 390px.
+        page.locator('.toast.error').get_by_role('button', name='Dismiss message', exact=True).click()
+        expect(page.locator('.toast.error')).to_have_count(0)
+        main.locator('.dt-body > .table-scroll').evaluate('s => { s.scrollTop = 0; s.scrollLeft = 0; }')
+        # Edit another line before removing the copy so the 4-line post-removal payload is distinct from the
+        # initial check cached for 1s in checkLines, guaranteeing a fresh check request to hold.
+        with page.expect_response('**/api/rules/catalogue/duties_per_week/check'):
+            row('Everyone line').get_by_label(re.compile('^Max: ')).click()
+            page.get_by_role('dialog', name='Edit Max').get_by_label('Max', exact=True).fill('6')
+            page.get_by_role('dialog', name='Edit Max').get_by_label('Max', exact=True).press('Enter')
+        expect(bar).to_contain_text('2 duplicate lines')
         # Remove the copy while its check is held: the answer about the duplicate never shows for the lines without it.
         held = []
         page.route('**/api/rules/catalogue/duties_per_week/check', lambda route: held.append(route))
@@ -97,9 +108,6 @@ def test_the_page_says_what_the_check_says_and_propose_asks_what_the_server_woul
         page.unroute('**/api/rules/catalogue/duties_per_week/check')
         # The ordered exceptions stay quiet after a fresh check.
         expect(bar).to_have_text(re.compile('^⚠ 1 both apply'))
-        row('Everyone line').get_by_label(re.compile('^Max: ')).click()
-        page.get_by_role('dialog', name='Edit Max').get_by_label('Max', exact=True).fill('6')
-        page.get_by_role('dialog', name='Edit Max').get_by_label('Max', exact=True).press('Enter')
         page.locator('.topbar').get_by_role('button', name='Propose 1 change').click()
         dialog = page.get_by_role('dialog', name=re.compile('^Propose'))
         expect(dialog.get_by_label('I have read which lines give way and that is intended')).to_have_count(0)

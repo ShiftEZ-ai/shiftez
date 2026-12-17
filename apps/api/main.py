@@ -19,6 +19,7 @@ from collections import OrderedDict
 from threading import Event, Lock
 from urllib.parse import urlencode, urlparse
 from dateutil.relativedelta import relativedelta
+from anyio import CancelScope
 from anyio.to_thread import current_default_thread_limiter
 from fastapi.exceptions import RequestValidationError
 from fastapi import BackgroundTasks, Depends, FastAPI, Request, Query
@@ -76,6 +77,7 @@ from .services import auth_configuration
 from .services import home as home_service, read_projection_warming, workspace_detail
 from .services.catalogue_version import department_version
 from . import live as live_updates
+from . import stream_leases
 
 ROOT = Path(__file__).resolve().parents[2]
 AUDIT_EXPORT_MAX = 50_000  # rows per decision-history CSV
@@ -638,10 +640,10 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get('/api/admin/branding/history')
     def branding_history(request: Request, limit: int = Query(100, ge=1, le=100),
-                         offset: int = Query(0, ge=0, le=1_000_000)):
+                         offset: int = Query(0, ge=0, le=1_000_000), before: s.ID | None = None):
         from .services import branding
         with transaction(engine) as db:
-            return branding.versions(db, actor_for(request, db), limit, offset)
+            return branding.versions(db, actor_for(request, db), limit, offset, before)
 
     @app.post('/api/admin/branding/images', response_model=s.BrandingImage)
     async def upload_branding_image(request: Request):
@@ -813,7 +815,19 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, "password-change", [identity_id or peer_key(request)], 5, 900,
                 "Too many password attempts; wait a few minutes and try again")
         from .services import accounts
+        from .auth import hash_within_password_budget
         admit_before_writer(request, csrf=True)
+        # Hash outside the account lock (issue 3226): role grants and disables queue on that lock. Whether to hash uses
+        # only the session's identity read for the rate limit above and the rules that read nothing. Every check and the
+        # reply stay under the lock below, in the same order, so nothing seen before the lock decides them.
+        password_hash = hash_error = None
+        if identity_id and data.new_password != data.current_password and not accounts.password_problems(data.new_password, settings=settings):
+            try:
+                password_hash = hash_within_password_budget(data.new_password)
+            except Problem:
+                raise  # the shared password-work budget is full: refused like a busy sign-in, before the lock
+            except Exception as error:  # the checks under the lock answer first; this is the reply only if they pass
+                hash_error = error
 
         outcome = {}
         def operation(db):
@@ -821,7 +835,8 @@ def create_app(settings: Settings | None = None, engine=None):
             account = accounts.lock_link_account(db, identity_id) if identity_id else None
             actor = actor_for(request, db, write=True)
             # The scanner treats this response as a password and follows the shared return value to worker logs (issue 1642).
-            outcome.update(accounts.change_password(db, actor, data, settings, request.state.correlation_id, account=account))
+            outcome.update(accounts.change_password(db, actor, data, settings, request.state.correlation_id, account=account,
+                                                    password_hash=password_hash, hash_error=hash_error))
         liveness_write(engine, operation, context={"route": "auth.password_change"})
         return outcome
 
@@ -975,7 +990,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/me")
     def me(request: Request, response: Response):
-        from .services import bulk_staged, training
+        from .services import access, bulk_staged, training
         with transaction(engine) as db:
             actor = actor_for(request, db)
             response.headers[session_header] = actor.session_id
@@ -983,6 +998,7 @@ def create_app(settings: Settings | None = None, engine=None):
             department = db.get(m.Department, actor.department_id)
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
                     "department": record(department), "organisation": record(org),
+                    "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
                     "catalogue_version": department_version(db, actor.department_id),
                     "roles": sorted(actor.roles), "person_id": actor.person_id,
                     "permissions": sorted(name for name in s.PERMISSION_NAMES if actor.permits(*s.PERMISSIONS[name])),
@@ -1091,9 +1107,6 @@ def create_app(settings: Settings | None = None, engine=None):
     def pulse(request: Request, workspace_id: s.ID | None = None):
         return pulse_state(request, workspace_id)
 
-    open_streams = {}  # identity id -> live event streams open in this process
-    STREAMS_PER_IDENTITY = 12
-
     @app.get("/api/events")
     async def events(request: Request, once: bool = False, workspace_id: s.ID | None = None,
                      job_id: list[s.ID] = Query(default=[])):
@@ -1101,8 +1114,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with a ping every 20 s so the page knows the stream is alive; the same 20 s also re-checks the session and picks
         up anything a NOTIFY could not announce. The stream ends after 30 minutes; the browser reconnects by itself."""
         import asyncio
-        from starlette.concurrency import run_in_threadpool
-        from .streaming import ClosingStreamingResponse as StreamingResponse
+        from .streaming import ClosingStreamingResponse
         job_ids = tuple(dict.fromkeys(job_id)) if isinstance(job_id, list) else ()
         initial_version = live_updates.sequence()
         # Authorise with bounded metadata off the event loop. The first byte must
@@ -1116,26 +1128,17 @@ def create_app(settings: Settings | None = None, engine=None):
         actor_state = await run_in_threadpool(authorize_stream)
         NL = chr(10)
         identity = request.state.identity_id
-        # shortcut: per-process cap; with several API processes one person can hold STREAMS_PER_IDENTITY in each.
-        require(open_streams.get(identity, 0) < STREAMS_PER_IDENTITY, "TOO_MANY_STREAMS",
+        topics = live_updates.subscription_topics(actor_state, workspace_id, job_ids)
+        seen = tuple(min(value, initial_version) for value in live_updates.version(topics))
+        renewed_at = time.monotonic()
+        with CancelScope(shield=True):
+            lease_id = await run_in_threadpool(stream_leases.acquire, engine, identity)
+        require(lease_id is not None, "TOO_MANY_STREAMS",
                 "Too many open pages for this sign-in; close some tabs and reload", 429)
         once = once or live_updates.is_draining()
 
-        topics = live_updates.subscription_topics(actor_state, workspace_id, job_ids)
-        seen = tuple(min(value, initial_version) for value in live_updates.version(topics))
-
-        async def stream():
-            open_streams[identity] = open_streams.get(identity, 0) + 1
-            try:
-                async for chunk in updates():
-                    yield chunk
-            finally:
-                open_streams[identity] -= 1
-                if not open_streams[identity]:
-                    del open_streams[identity]
-
         async def updates():
-            nonlocal seen, topics
+            nonlocal seen, topics, renewed_at
             # Flush a comment before the pulse transaction so proxies and the
             # browser receive a first byte even when a cold pulse read is slow.
             yield ": connected" + NL + NL
@@ -1147,16 +1150,26 @@ def create_app(settings: Settings | None = None, engine=None):
             while time.monotonic() - started < 1800 and not await request.is_disconnected():
                 if live_updates.is_draining() and not once:
                     return
+                if (check_at := time.monotonic()) - renewed_at >= stream_leases.PING_SECONDS:
+                    # Pulses can suppress ping frames, but must never suppress lease renewal.
+                    try:
+                        renewed = await run_in_threadpool(stream_leases.renew, engine, identity, lease_id)
+                    except (DatabaseWriteTimeout, SQLAlchemyError):
+                        renewed = False
+                    if not renewed:
+                        yield "event: error" + NL + "data: {\"retry\": true}" + NL + NL
+                        return
+                    renewed_at = check_at
                 key = {k: v for k, v in state.items() if k not in {"as_of", "changes"}}
                 if key != last or advanced:
                     last, sent = key, time.monotonic()
                     yield "event: pulse" + NL + "data: " + json.dumps(state) + NL + NL
                     if once:  # probes and tests: the current state, then end
                         return
-                elif time.monotonic() - sent > 20:
+                elif time.monotonic() - sent > stream_leases.PING_SECONDS:
                     sent = time.monotonic()
                     yield "event: ping" + NL + "data: {}" + NL + NL
-                await live_updates.wait(topics, seen, 20)
+                await live_updates.wait(topics, seen, stream_leases.PING_SECONDS)
                 if live_updates.is_draining() and not once:
                     return
                 await asyncio.sleep(0.3)  # let a burst of changes land, then recompute once
@@ -1181,7 +1194,9 @@ def create_app(settings: Settings | None = None, engine=None):
                     # A transient database or server failure must reconnect, never sign the person out.
                     yield "event: error" + NL + "data: {\"retry\": true}" + NL + NL
                     return
-        return StreamingResponse(stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+        return ClosingStreamingResponse(
+            stream_leases.LeasedStream(updates(), engine, lease_id),
+            media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
 
     # These read models describe the wire contract. Return the existing projections without model serialization.
     @app.get("/api/calendar", response_model=s.CalendarResponse)
@@ -1549,8 +1564,12 @@ def create_app(settings: Settings | None = None, engine=None):
             else:
                 query = query.where(cls.organisation_id == actor.organisation_id)
                 if people_scope == 'active':
-                    from .services.people import current_department_member
-                    query = query.where(current_department_member(actor.department_id, today))
+                    from .services.people import current_department_member, upcoming_department_member
+                    members = current_department_member(actor.department_id, today)
+                    if not manages and actor.permits('approver', 'auditor', 'credentialer', 'programme_lead'):
+                        # Reviewer pickers also offer starters whose membership begins later (issue 2323).
+                        members |= upcoming_department_member(actor.department_id, today)
+                    query = query.where(members)
         else:
             query = query.where(cls.department_id == actor.department_id)
         from .services.training import catalogue_scope
@@ -1688,7 +1707,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 content_stamp, receipt_stamp = announcements.catalogue_stamp(
                     db, actor.department_id, catalogue_list_limit('department_content'))
             from .services.conditional_reads import conditional_response, revision_etag
-            cheap_tag = revision_etag("catalogues-v3", actor.department_id, actor.identity_id, actor.person_id,
+            cheap_tag = revision_etag("catalogues-v4", actor.department_id, actor.identity_id, actor.person_id,
                                       sorted(actor.roles), settings.publish_test_people_only, actor.display_name,
                                       catalogue_access, reads_rules, boot, sorted(include), active_only, counts_only,
                                       people_scope, versions.get('people'),
@@ -2101,7 +2120,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                    .order_by(m.SelfApprovalPermission.created_at.desc(), m.SelfApprovalPermission.seq.desc()).limit(500)))
             # SW3-B-20: an ended permission says when, by whom and why it ended (its revoking history entry).
             H = m.DefinitionHistory
-            # Each grant's latest entry that ended it (a later restore records its own entry on the grant it replaces).
+            # Use the latest revocation, skipping successor links recorded by legacy restores.
             ends = {h.object_id: h for h in db.scalars(select(H).where(H.department_id == actor.department_id, H.kind == "self_approval",
                     H.object_id.in_([r.id for r in rows if r.revoked] or [""])).order_by(H.object_revision))
                     if h.snapshot.get("revoked") and not h.snapshot.get("restored_to_id")}
@@ -3888,10 +3907,13 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get('/api/people/{person_id}/auth-activity', response_model=s.PersonAuthActivity)
     def person_auth_activity(person_id: s.ID, request: Request, limit: int = Query(100, ge=1, le=100),
-                             offset: int = Query(0, ge=0, le=1_000_000)):
+                             offset: int = Query(0, ge=0, le=1_000_000),
+                             start: date | None = Query(None, alias="from", description="First local day, inclusive"),
+                             end: date | None = Query(None, alias="to", description="Last local day, inclusive")):
         from .services import person_accounts
         with transaction(engine) as db:
-            return person_accounts.auth_activity(db, actor_for(request, db), person_id, limit, offset)
+            return person_accounts.auth_activity(db, actor_for(request, db), person_id, limit, offset,
+                                                 start=start, end=end)
 
     @app.get("/api/availability-patterns")
     def availability_pattern_list(request: Request):
@@ -4481,11 +4503,17 @@ def create_app(settings: Settings | None = None, engine=None):
                 return {"bindings": [record(r) for r in bindings], "identities": [
                     dict(row) for row in db.execute(identities_query.with_only_columns(*columns)).mappings()]}
             from .services import accounts
+            from .services.access import role_history_state
+            from .services.independence import today
             from .identity_store import store_for
-            identities = list(db.scalars(identities_query))
+            identities = {i.id: i for i in db.scalars(identities_query)}
+            account_details = accounts.account_rows(db, list(identities))
+            day = today(db, actor.department_id)
             provider = auth_configuration.current(db, settings)
-            return {"bindings": [record(r) for r in bindings], "identities": [record(i, exclude=("password_hash",)) for i in identities],
-                    "accounts": accounts.account_rows(db, [i.id for i in identities]),
+            return {"bindings": [{**record(r), "history_state": role_history_state(
+                        r, day, identities.get(r.identity_id), account_details.get(r.identity_id))} for r in bindings],
+                    "identities": [record(i, exclude=("password_hash",)) for i in identities.values()],
+                    "accounts": account_details,
                     "accounts_enabled": store_for(settings) is not None,
                     "institutional_provider": {"issuer": provider.issuer, "enabled": provider.institutional_enabled},
                     "sessions": accounts.session_view(db.get(m.Department, actor.department_id), settings)}
@@ -4552,9 +4580,8 @@ def create_app(settings: Settings | None = None, engine=None):
                       target_id: s.ID | None = None,
                       collection_filter: s.CollectionFilter = Depends(parse_collection_filter("audit"))):
         """Decision-history filters shared by the page and its CSV; dates are department-local and inclusive."""
-        for day in (start, end):
-            require(day is None or s.date(2000, 1, 1) <= day <= s.date(2100, 12, 31), "INVALID_DATE", "Choose dates between 2000 and 2100")
-        require(not (start and end) or start <= end, "INVALID_RANGE", "The start date must be on or before the end date")
+        from .services.audit_log import validate_dates
+        validate_dates(start, end)
         require(all(re.fullmatch(r"[a-z_]{1,40}", a) for a in action), "INVALID_ACTION", "Unknown kind of change")
         return {"start": start, "end": end, "actor_id": actor_id, "action": action, "self_approved": self_approved,
                 "q": (q or "").strip(), "person_id": person_id, "target_id": target_id, "collection_filter": collection_filter}
@@ -4671,9 +4698,8 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/audit.csv")
     def audit_csv(request: Request, f: dict = Depends(audit_filters)):
         limit_exports(request)
-        import csv, io
         from .streaming import ClosingStreamingResponse as StreamingResponse
-        from packages.domain.reports import safe_cell
+        from packages.domain.reports import CsvWriter
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_permission(actor, "audit.read")
@@ -4684,13 +4710,10 @@ def create_app(settings: Settings | None = None, engine=None):
         filename = re.sub(r"[^A-Za-z0-9._-]+", "-", f"decision-history-{department}-{span}").strip("-") + ".csv"
 
         def rows():
-            out = io.StringIO(newline="")
-            writer = csv.writer(out, quoting=csv.QUOTE_ALL)
-            def flush():
-                chunk = out.getvalue(); out.seek(0); out.truncate(); return chunk
+            writer = CsvWriter()
             if total > cap:
-                writer.writerow([f"Note: only the newest {cap} matching changes are included. Narrow the dates or filters to export the rest."])
-            writer.writerow(["time", "person", "action", "what_changed", "reason", "self_approved", "reference"])
+                writer.row([f"Note: only the newest {cap} matching changes are included. Narrow the dates or filters to export the rest."])
+            writer.row(["time", "person", "action", "what_changed", "reason", "self_approved", "reference"])
             from .services.audit_log import subjects
             offset = 0
             while offset < cap:
@@ -4703,11 +4726,11 @@ def create_app(settings: Settings | None = None, engine=None):
                             {'id': e.id, 'actor_id': e.actor_id, 'kind': e.action.split('.', 1)[0],
                              'action': e.action, 'detail': e.detail, 'target_id': e.target_id}
                             for e, _, _, _ in batch])):
-                        writer.writerow([safe_cell(v) for v in ((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), name or "Account not available",
-                                         e.action, event['summary'], visible_reason, "yes" if (e.detail or {}).get("self_approved") else "no", e.correlation_id)])
+                        writer.row(((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), name or "Account not available",
+                                    e.action, event['summary'], visible_reason, "yes" if (e.detail or {}).get("self_approved") else "no", e.correlation_id))
                 # Release the snapshot before yielding so a slow client cannot
                 # leave an idle-in-transaction connection holding locks.
-                yield flush()
+                yield writer.take()
                 if len(batch) < min(1000, cap - offset):
                     break
                 offset += len(batch)

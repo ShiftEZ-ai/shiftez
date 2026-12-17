@@ -37,7 +37,8 @@ def read(db, actor, value):
                 W = m.WishLedger
                 totals = dict(db.execute(select(W.person_id, func.sum(W.value)).where(
                     W.department_id == actor.department_id, W.person_id.in_(allowed), W.metric == metric,
-                    W.period_start >= first, W.period_start < last).group_by(W.person_id)).all())
+                    W.period_start >= first, W.period_start < last,
+                    fairness.in_force(db, actor.department_id, W.publication_id)).group_by(W.person_id)).all())
             else:
                 rule = fairness.metric_rule(metric, [], [])
                 ledger_keys = fairness.f.keys_for(rule)

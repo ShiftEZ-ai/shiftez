@@ -815,3 +815,26 @@ console.log(JSON.stringify(out));
                  'forgotSchedule': 1},
         'refused': {'stopped': True, 'checking': False, 'said': ['The rota check stopped. Check again.'], 'forgotSchedule': 1},
     }
+
+
+def test_forgetting_the_schedule_drops_retry_and_ignores_a_late_check_read_failure(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    forget = cut(source, r'\n(const forgetSchedule = .*?\n\};)\n')
+    got = node(save_harness(client_modules) + forget + r"""
+let publishedCache=null,scheduleEpoch=0;
+const out=[];
+for(const late of [false,true]){
+  setup({rowRev:4,heldRev:4,knownRev:5});
+  patchDraft(receipt(CHECKED),'shift.update');
+  const fail=()=>wholeCalls[0].reject(new ApiError('READ_UNAVAILABLE','Connection lost.',0));
+  if(!late){fail();await tick();}
+  const failed=checkRefresh.get('w1').failed;
+  // Sign-out and account changes forget the schedule, including callbacks holding the old draft.
+  forgetSchedule();
+  if(late){fail();await tick();}
+  out.push({failed,retained:checkRefresh.size,redraws});
+}
+console.log(JSON.stringify(out));
+""")
+    assert got == [{'failed': True, 'retained': 0, 'redraws': 1},
+                   {'failed': False, 'retained': 0, 'redraws': 0}]

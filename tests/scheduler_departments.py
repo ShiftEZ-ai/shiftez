@@ -184,6 +184,21 @@ def clinic_skill_session_quota_department(h):
     return data, policy['id'], holders, info['away']
 
 
+def mandatory_allocation_order_department(h):
+    """Month of parallel clinics under one mandatory allocation order: each week's Sunday to Tuesday places rank first."""
+    from tests.test_rule_catalogue_api import propose
+
+    proposal = propose(h, 'allocation_order', [
+        {'id': _id('order-line', rank), 'weekdays': weekdays, 'starts_on': '2020-01-01',
+         'numbers': {'session_priority': {'value': rank, 'level': 'mandatory'}}}
+        for weekdays, rank in (([6, 0, 1], 20), ([2, 3, 4, 5], 10))
+    ], catalogue_version=2)['record']
+    h.command('approver', 'policy.activate', {'reason': 'Independent synthetic approval', 'acknowledge_unresolved': True},
+              proposal['id'], proposal['revision'])
+    data, info = department(h, 7, people=150, days=28, rules='none', leave_rate=0, clinics=9)
+    return data, proposal['id'], info
+
+
 def weekly_supervision_department(h):
     """Month of parallel clinics with shared trainees and supervisors across each clinic's week."""
     h.policy({'kind': 'spread_evenly', 'holder': 'supervisors', 'within': 'calendar_week',

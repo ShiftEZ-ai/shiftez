@@ -5,12 +5,12 @@
  *  maximum and a person may choose less (D27). Shapes: build/contracts/PWA-BE.md and generated.ts. */
 import {alive,el,select,button,iconButton,icon,badge,note,notify,armed,sectionHead,saveBar,confirmAction,historyDialog,table,formatDate,withIcon,brandEmblem,footerStatus,type Child,CAPABILITY,roleForCapability} from './dom.js';
 import {TERMS} from './terms.js';
-import {get,background,command,sessionChanged} from './api.js';
+import {get,background,command,newest,sessionChanged} from './api.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
 import {dockPanel} from './side_panel.js';
 import {brand} from './brand.js';
 import {kindLabel} from './config_kinds.js';
-import {pushStatus,forgetPushStatus,deviceState,turnOn,turnOff,turnedOn,sendTest,removeDevice,mine,thisDevice,install,installWay,
+import {pushStatus,pushInstallationPage,forgetPushStatus,deviceState,turnOn,turnOff,turnedOn,sendTest,removeDevice,isThisInstallation,thisDevice,install,installWay,
   tabAlertsWanted,toggleTabAlerts,ios,android,standalone,type PushStatus,type Installation,type DeviceState,type Detail,type Switch,
   type Channels,type Prefs,type PrefEvent} from './pwa.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
@@ -128,15 +128,55 @@ export function notificationsPanel(departmentId:string){
   dockPanel({key:'notifications',title:'Notifications',width:460,className:'np-panel',build:d=>{
     const device=el('section',{'aria-labelledby':'np-device'}),others=el('section',{'aria-labelledby':'np-others'}),prefs=el('div',{class:'np'});
     d.body.append(el('div',{class:'np'},device,others,prefs));
+    const list=el('ul',{class:'np-list'}),failure=el('div',{});
+    const more=button('Show more',async()=>{
+      const current=view;
+      if(!current)return;
+      const focused=document.activeElement===more,start=list.childElementCount;
+      wanted=Math.max(wanted,current.seen.size+current.first.installations.length);
+      await fill(current);
+      if(focused&&current===view&&(document.activeElement===more||document.activeElement===document.body))
+        list.children[start]?.querySelector('button')?.focus();
+    },'secondary small');
+    others.hidden=true;
+    others.append(el('h3',{id:'np-others'},'Other devices'),list,failure,more);
+    const firstPage=(first:PushStatus)=>({first,offset:0,hasMore:true,seen:new Set<string>()});
+    let view:ReturnType<typeof firstPage>|null=null,wanted=0;
+    async function fill(current:NonNullable<typeof view>){
+      failure.replaceChildren();
+      try{
+        do{
+          const page=current.offset?await pushInstallationPage(current.offset):current.first;
+          if(current!==view)return;
+          const items=page.installations.filter(i=>i.state!=='revoked'&&!isThisInstallation(i)&&!current.seen.has(i.id));
+          for(const i of items)current.seen.add(i.id);
+          list.append(...items.map(i=>otherRow(i,()=>void draw(true))));
+          current.offset+=page.installations.length;
+          current.hasMore=!!page.has_more;
+        }while(current.hasMore&&current.seen.size<wanted);
+      }catch(e){
+        if(current!==view||sessionChanged(e))return;
+        failure.append(note((e as Error).message,'error',e));
+      }
+      more.hidden=!current.hasMore;
+      others.hidden=!list.childElementCount&&more.hidden;
+    }
+    const read=newest(async(fresh:boolean)=>{const s=await pushStatus(fresh);return {s,state:await deviceState(s)};});
     const draw=async(fresh=false)=>{
-      let s:PushStatus|null;
-      try{s=await pushStatus(fresh);}catch(e){if(sessionChanged(e))return;device.replaceChildren(note((e as Error).message,'error',e));return;}
-      const state=await deviceState(s);
+      view=null;
+      more.hidden=true;
+      let result;
+      try{result=await read(fresh);}catch(e){if(sessionChanged(e))return;device.replaceChildren(note((e as Error).message,'error',e));return;}
+      if(!result)return;
+      const {s,state}=result;
       device.replaceChildren(el('h3',{id:'np-device'},'This device'),thisDeviceRow(s,state,()=>void draw(true)));
-      // shortcut: the first 100 of this person's devices (has_more); add paging if anyone ever has more.
-      const rest=(s?.installations||[]).filter(i=>i!==mine(s!)&&i.state!=='revoked');
-      others.replaceChildren(...(rest.length?[el('h3',{id:'np-others'},'Other devices'),el('ul',{class:'np-list'},...rest.map(i=>otherRow(i,()=>void draw(true))))]:[]));
       if(s?.enabled&&s.preferences)drawPrefs(prefs,s.preferences,departmentId,()=>void draw(true));else prefs.replaceChildren();
+      list.replaceChildren();
+      if(s){
+        view=firstPage(s);
+        wanted=Math.max(wanted,s.installations.length);
+        await fill(view);
+      }else others.hidden=true;
     };
     void draw();
   }});

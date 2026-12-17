@@ -793,8 +793,8 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
     data, _, _ = people_period(db, actor, day, day + timedelta(days=1))
     if capture is None:
         policies = seeded_rows(db, [record(row) for row in db.scalars(select(m.Policy).where(
-            m.Policy.department_id == actor.department_id))])
-        policies = [row for row in policies if row.get('status') == 'active' and row.get('active', True)
+            m.Policy.department_id == actor.department_id, m.Policy.status == 'active'))])
+        policies = [row for row in policies if row.get('active', True)
                     and not row.get('definition', {}).get('workspace_id')]
         exceptions = [record(row) for row in db.scalars(select(m.PolicyException).where(
             m.PolicyException.department_id == actor.department_id, m.PolicyException.status == 'approved'))]

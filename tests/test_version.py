@@ -59,3 +59,62 @@ def test_release_tag_reads_the_target_commit(tmp_path):
     for help_flag in ("-h", "--help"):
         assert check(help_flag, current).returncode != 0
         assert check(f"v{__version__}", help_flag).returncode != 0
+
+
+def test_release_tag_require_tag_enforces_immutable_annotated_tag(tmp_path):
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=test", "-c", "user.email=test", "-c", "commit.gpgSign=false", *args],
+            cwd=tmp_path, text=True,
+        ).strip()
+
+    git("init", "--quiet", "--template=")
+    version_file = tmp_path / "apps/api/version.py"
+    version_file.parent.mkdir(parents=True)
+    version_file.write_text(f'__version__ = "{__version__}"\n', encoding="utf-8")
+    git("add", "apps/api/version.py")
+    git("commit", "--quiet", "-m", "first commit")
+    previous = git("rev-parse", "HEAD")
+    (tmp_path / "note.txt").write_text("next\n", encoding="utf-8")
+    git("add", "note.txt")
+    git("commit", "--quiet", "-m", "second commit")
+    current = git("rev-parse", "HEAD")
+
+    def check(*cli_args):
+        return subprocess.run(
+            [sys.executable, str(ROOT / "scripts/check_release_version.py"), *cli_args],
+            cwd=tmp_path, capture_output=True, text=True,
+        )
+
+    untagged = f"v{__version__}-rc.4"
+    assert check(untagged, current).returncode == 0
+    missing = check("--require-tag", untagged, current)
+    assert missing.returncode != 0 and "does not exist" in missing.stderr
+
+    lightweight = f"v{__version__}-rc.1"
+    git("tag", lightweight, current)
+    light = check("--require-tag", lightweight, current)
+    assert light.returncode != 0 and "must be an annotated tag" in light.stderr
+
+    wrong_commit_tag = f"v{__version__}-rc.2"
+    git("tag", "-a", "-m", "wrong target", wrong_commit_tag, previous)
+    wrong = check("--require-tag", wrong_commit_tag, current)
+    assert wrong.returncode != 0 and "must point directly to commit" in wrong.stderr
+
+    annotated_rc = f"v{__version__}-rc.3"
+    git("tag", "-a", "-m", "candidate", annotated_rc, current)
+    assert check("--require-tag", annotated_rc, current).returncode == 0
+    assert check(annotated_rc, current, "--require-tag").returncode == 0
+    assert check("--require-tag", annotated_rc, "HEAD").returncode == 0
+
+    nested_tag = f"v{__version__}-rc.5"
+    git("tag", "-a", "-m", "nested", nested_tag, f"refs/tags/{annotated_rc}")
+    nested = check("--require-tag", nested_tag, current)
+    assert nested.returncode != 0 and "must point directly to commit" in nested.stderr
+
+    final_tag = f"v{__version__}"
+    git("tag", "-a", "-m", "release", final_tag, current)
+    assert check("--require-tag", final_tag, current).returncode == 0
+
+    abbrev = check("--req", annotated_rc, current)
+    assert abbrev.returncode != 0

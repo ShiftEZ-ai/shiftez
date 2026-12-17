@@ -1065,6 +1065,101 @@ def test_picking_another_set_while_one_draws_shows_the_set_picked(browser, live_
         context.close()
 
 
+def test_picking_back_the_set_drawn_while_another_draws_draws_it_again(browser, live_server, h):
+    # Issue 2244: picking back the set already drawn while another set draws leaves no Schedule of the other set behind.
+    _checked_rota_with_views(h)
+    held, hold = [], [True]
+
+    def release():
+        while held:
+            held.pop(0).continue_()
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
+    try:
+        settled(page)
+        dialog, preview = open_export(page)
+        dialog.get_by_role('button', name=re.compile('^What:')).click()
+        choices = page.locator('.picker')
+        choices.get_by_role('option', name='Every day', exact=True).check()
+        choices.get_by_role('option', name='Weekdays only', exact=True).check()
+        choices.get_by_role('option', name='Current view', exact=True).uncheck()
+        page.keyboard.press('Escape')
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dialog.get_by_label('Page break', exact=True).select_option(label='Each week')
+        dates(dialog, 'Dates', '2026-10-05', '2026-10-18')
+        expect(preview.locator('.export-page').first).to_be_visible()
+        dialog.get_by_role('button', name='Add dates', exact=True).click()
+        dates(dialog, 'Dates 2', '2026-10-19', '2026-10-25')
+        sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
+        expect(sets).to_have_count(4)
+        expect(preview.locator('.export-page').first).to_be_visible()
+        schedule = page.get_by_role('group', name='Schedule', exact=True)
+        # Every day, 5-18 Oct, is drawn: the Schedule behind ends on its last week, weekend included.
+        expect(schedule).to_contain_text(re.compile(r'Mon 12 Oct\W+Sun 18 Oct'))
+        # Weekdays only, 19-25 Oct, waits for its sessions while Every day, 5-18 Oct, is picked back.
+        page.route(re.compile(r'/api/schedule/sessions\?'), lambda route: held.append(route) if hold[0] else route.continue_())
+        with page.expect_request(re.compile(r'/api/schedule/sessions\?start=2026-10-19')):
+            sets.nth(3).click()
+        sets.nth(0).click()
+        expect(sets.nth(0)).to_have_attribute('aria-selected', 'true')
+        hold[0] = False
+        release()
+        # The picked set is drawn again behind the dialog, not left on the other set's week, and its page is previewed.
+        expect(schedule).to_contain_text(re.compile(r'Mon 12 Oct\W+Sun 18 Oct'))
+        expect(schedule).not_to_contain_text(re.compile(r'Mon 19 Oct\W+Fri 23 Oct'))
+        expect(preview.locator('.export-page').first).to_be_visible()
+        expect(preview.locator('.export-wait')).to_have_count(0)
+    finally:
+        hold[0] = False
+        release()
+        context.close()
+
+
+def test_a_group_draw_a_newer_pick_replaced_skips_its_leave_read(browser, live_server, h):
+    # Issue 2244: group images of a draw a newer pick replaced read no leave, so the newer pick does not wait for it.
+    a, b, _ = h.seed['people']
+    w = h.workspace('Group export', '2026-10-04', '2026-11-01')
+    for day in ('2026-10-06', '2026-10-20', '2026-10-27'):
+        w = h.shift(w, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00', people=[a, b])['workspace']
+    h.publish(w)
+    h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': 'Pair group', 'definition': {
+        'planner': {'mode': 'person', 'range': 'week', 'week_start': 0, 'filters': {'person_ids': [a, b]}}}})
+    held, hold, leave = [], [True], []
+
+    def release():
+        while held:
+            held.pop(0).continue_()
+    context, page, dialog, preview = people_export(browser, live_server, 'coordinator')
+    try:
+        dialog.get_by_role('radiogroup', name='Images for').get_by_role('radio', name='Each group', exact=True).click()
+        dialog.get_by_role('button', name=re.compile('^Add group')).click()
+        page.locator('.picker').get_by_role('option', name=re.compile('^Pair group')).check()
+        page.keyboard.press('Escape')
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dates(dialog, 'Dates', '2026-10-05', '2026-10-11')
+        for label, first, last in (('Dates 2', '2026-10-19', '2026-10-25'), ('Dates 3', '2026-10-26', '2026-11-01')):
+            dialog.get_by_role('button', name='Add dates', exact=True).click()
+            dates(dialog, label, first, last)
+        sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
+        expect(sets).to_have_count(3)
+        expect(preview.locator('.export-body .person-group')).to_have_count(2)
+        page.on('request', lambda r: leave.append(parse_qs(urlparse(r.url).query)['start'][0]) if '/api/availability?' in r.url else None)
+        # 19-25 Oct waits for its sessions while 26 Oct-1 Nov is picked; its read then answers.
+        page.route(re.compile(r'/api/schedule/sessions\?'), lambda route: held.append(route) if hold[0] else route.continue_())
+        with page.expect_request(re.compile(r'/api/schedule/sessions\?start=2026-10-19')):
+            sets.nth(1).click()
+        with page.expect_response(lambda r: '/api/availability?start=2026-10-26' in r.url and r.ok):
+            sets.nth(2).click()
+            hold[0] = False
+            release()
+        expect(preview.locator('.export-body .person-group')).to_have_count(2)
+        expect(preview.locator('.export-wait')).to_have_count(0)
+        assert '2026-10-19' not in leave and '2026-10-26' in leave
+    finally:
+        hold[0] = False
+        release()
+        context.close()
+
+
 def test_a_phone_export_names_everyone_on_my_duties(browser, live_server, h):
     trainee, supervisor, coordinator = h.seed['people']
     with transaction(h.app.state.engine, write=True) as db:

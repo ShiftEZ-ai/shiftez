@@ -1493,7 +1493,8 @@ export function exportDialog(host:ExportHost){
     const daysIn=(from:ExportSource[])=>({asked:from.flatMap(x=>x.days?.asked||[]),shown:from.flatMap(x=>x.days?.shown||[])});
     // One draw on the export host at a time: previews and bundles share the host's Schedule state, so every
     // host.draw waits for any earlier draw to settle before starting; stale queued previews skip calling host.draw.
-    let hostQueue:Promise<unknown>=Promise.resolve();
+    // `behind`: the set the Schedule behind the dialog was last asked to draw by a preview.
+    let hostQueue:Promise<unknown>=Promise.resolve(),behind='';
     const hostDraw=(o:Parameters<ExportHost['draw']>[0],active:()=>boolean):Promise<ExportSource[]|null>=>{
       const next=hostQueue.then(()=>closed||!active()?null:host.draw({...o,stop:()=>closed||!active()}));
       hostQueue=next.then(()=>{},()=>{});
@@ -1523,9 +1524,14 @@ export function exportDialog(host:ExportHost){
       const want=wantOf(x,s),stale=()=>closed||bundling||mine!==serial;
       if(x.group===''){groupDocs=new Map();groupPages=null;nobody=false;pickGroupPage();showGroupPage();ready=false;paintGroups();sync();return;}
       try{
+        const ask={view_id:x.view_id,range:s.range,from:x.from,to:x.to,chunk,table,groups:x.group!==undefined},active=()=>!bundling&&mine===serial;
+        // The set drawn, picked back while another set's draw ran (stopped or not): its preview stays, and the Schedule
+        // behind is drawn again once that draw ends, or it shows the other set until the dialog closes (issue 2244).
+        if(want===drawn&&behind!==want){behind=want;void hostDraw(ask,active).catch(()=>{});}
         if(want!==drawn){
           stage.replaceChildren(el('p',{class:'muted export-wait'},'Drawing…'));ready=false;able();
-          const next=await hostDraw({view_id:x.view_id,range:s.range,from:x.from,to:x.to,chunk,table,groups:x.group!==undefined},()=>!bundling&&mine===serial);
+          behind=want;
+          const next=await hostDraw(ask,active);
           if(!next||!next.length||stale())return;sources=next;drawn=want;
           if(info[i]?.state==='failed'){info[i]={...info[i],state:undefined,error:''};paintSets();}
         }

@@ -38,8 +38,7 @@ def quota(h, monkeypatch):
 
 
 @pytest.mark.parametrize('catalogue_id,numbers,maximum,message', [
-    ('allocation_order', {'session_priority': {'value': 0, 'level': 'medium'}}, 2, 'nonzero session rank'),
-    ('allocation_order', {'priority': {'value': 1, 'level': 'medium'}}, 2, 'nonzero session rank'),
+    ('allocation_order', {'session_priority': {'value': 0, 'level': 'medium'}}, 2, 'shared round count'),
     ('people_per_session', {'target': {'value': 1, 'level': 'medium'}}, 1, 'person and period count'),
     ('duties_per_period', {'min': {'value': 1, 'level': 'mandatory'}}, 1, 'must be advisory'),
     ('duties_per_period', {'target': {'level': 'medium'}}, 1, 'person and period count'),
@@ -51,6 +50,13 @@ def test_api_rejects_limits_without_an_advisory_shared_count(h, catalogue_id, nu
     rejected = propose(h, catalogue_id, [line(numbers=numbers, apply_max_deficit=maximum)], status=422)
     assert message in str(rejected['error'])
     assert entry(h, catalogue_id)['proposed'] is None
+
+
+def test_api_rejects_order_limits_without_a_session_rank(h):
+    rejected = propose(h, 'allocation_order', [line(numbers={'priority': {'value': 1, 'level': 'medium'}},
+                                                    apply_max_deficit=2)], status=422)
+    assert 'nonzero session rank' in str(rejected['error'])
+    assert entry(h, 'allocation_order')['proposed'] is None
 
 
 def test_api_adds_limit_to_an_approved_line_without_one(h, monkeypatch):

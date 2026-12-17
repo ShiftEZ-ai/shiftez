@@ -138,8 +138,9 @@ def test_b7_department_allocation_cpu_budget(b7_allocation, request):
 @pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def b7_api(request):
     h = request.getfixturevalue(request.param)
+    h.app.state.engine.dispose()
     h.settings = replace(h.settings, generation_engine='cp_sat')
-    h.app = create_app(h.settings, engine=h.app.state.engine)
+    h.app = create_app(h.settings)
     return h
 
 

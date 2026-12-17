@@ -86,8 +86,7 @@ class Audit:
         Path(sys.argv[1]).write_text(json.dumps({'dependent': len(dependent), 'dynamic': len(dynamic),
                                                'config_only': config_only, 'missing': missing, **core}))
 
-common = ['--collect-only', '-q', '--assert=plain', '-p', 'no:cacheprovider',
-          '-p', 'no:cov', '-p', 'no:timeout', '-p', 'no:xdist', '-p', 'no:playwright', '-p', 'no:hypothesis']
+common = ['--collect-only', '-q', '--assert=plain', '-p', 'no:cacheprovider', '-p', 'no:cov', '-p', 'no:xdist']
 code = pytest.main([*common, 'tests'], plugins=[Audit()])
 if code == 0 and len(sys.argv) > 2:
     probe = sys.argv[2]

@@ -27,7 +27,8 @@ def clean_env(monkeypatch):
     for key in (
         'DATABASE_URL', 'DATABASE_URL_FILE', 'ROTA_ENV', 'PUBLIC_ORIGIN', 'ROTA_IMAGE',
         'ROTA_ALLOW_DISPOSABLE_TEST_DB', 'ROTA_ALLOW_TEST_ROLES', 'FMUC_DATA_KEY', 'FMUC_DATA_KEY_FILE',
-        'ROTA_IDENTITY_USERS_FILE', 'ROTA_PASSWORD_LOGIN_ENABLED', 'ROTA_PASSWORD_LOGIN_PROGRESSIVE_DELAY',
+        'ROTA_IDENTITY_USERS_FILE', 'ROTA_COMMON_PASSWORDS_FILE', 'ROTA_PASSWORD_LOGIN_ENABLED',
+        'ROTA_PASSWORD_LOGIN_PROGRESSIVE_DELAY',
         'OIDC_ISSUER', 'OIDC_CLIENT_ID', 'OIDC_CLIENT_SECRET', 'OIDC_CLIENT_SECRET_FILE',
         'OIDC_REDIRECT_URI', 'OIDC_ALLOWED_HOSTS',
     ):
@@ -40,6 +41,20 @@ def production(**changes):
         oidc_client_secret='fictional-secret',oidc_redirect_uri='https://rota.invalid/auth/callback',oidc_allowed_hosts='rota.invalid'),**changes)
 
 
+def production_env(monkeypatch, users, *, database_url='postgresql+psycopg://synthetic@localhost/fixture',
+                   origin='https://rota.test', data_key='01' * 32, **extra):
+    clean_env(monkeypatch)
+    for name, value in {
+        'ROTA_ENV': 'production',
+        'PUBLIC_ORIGIN': origin,
+        'DATABASE_URL': database_url,
+        'ROTA_IDENTITY_USERS_FILE': str(users),
+        'FMUC_DATA_KEY': data_key,
+        **extra,
+    }.items():
+        monkeypatch.setenv(name, value)
+
+
 def test_worker_preflight_uses_worker_startup_contract_without_api_secrets(monkeypatch):
     clean_env(monkeypatch)
     settings = production(identity_users_file='', fmuc_data_key='', password_login_enabled=False)
@@ -50,6 +65,41 @@ def test_worker_preflight_uses_worker_startup_contract_without_api_secrets(monke
     assert api['runtime_role'] == 'api' and worker['runtime_role'] == 'worker'
     assert not worker['connection_requested'] and not worker['production_ready']
     assert not preflight.inspect(replace(settings, database_url='sqlite:///not-created.db'), worker=True)['passed']
+
+
+@pytest.mark.parametrize('kind', ['unset', 'missing', 'empty', 'directory', 'invalid', 'non-ascii', 'valid'])
+def test_production_preflight_checks_the_common_password_file(tmp_path, monkeypatch, common_passwords_file, kind):
+    users = tmp_path / 'users.yml'
+    users.write_text('{}', encoding='utf-8')
+    production_env(monkeypatch, users)
+    path = common_passwords_file
+    if kind == 'missing':
+        path = tmp_path / 'absent'
+    elif kind == 'empty':
+        path.write_bytes(b'')
+    elif kind == 'directory':
+        path = tmp_path
+    elif kind == 'invalid':
+        with path.open('a', encoding='ascii') as stream:
+            stream.write('malformed-hash\n')
+    elif kind == 'non-ascii':
+        path.write_bytes(b'\xff')
+    if kind != 'unset':
+        monkeypatch.setenv('ROTA_COMMON_PASSWORDS_FILE', str(path))
+
+    settings = Settings.from_env()
+    result = preflight.inspect(settings, require_production=True)
+    configuration = next(row for row in result['checks'] if row['check'] == 'configuration')
+    if kind == 'valid':
+        settings.check()
+        assert configuration['status'] == 'passed'
+    else:
+        with pytest.raises(RuntimeError, match='ROTA_COMMON_PASSWORDS_FILE') as refusal:
+            settings.check()
+        assert configuration['status'] == 'failed'
+        assert configuration['detail'] == str(refusal.value)
+        assert str(path) not in configuration['detail'] and 'malformed-hash' not in configuration['detail']
+        assert not result['passed']
 
 
 @pytest.mark.parametrize('ending',['','\n','\r\n'])
@@ -122,12 +172,14 @@ def test_oidc_trust_url_has_no_embedded_credentials_queries_or_fragments(issuer)
     with pytest.raises(ValueError):AuthSettings(issuer=issuer)
 
 
-def test_production_requires_managed_passwords_and_refuses_sqlite_secret_file_shortcut(tmp_path,monkeypatch):
+def test_production_requires_managed_passwords_and_refuses_sqlite_secret_file_shortcut(tmp_path, monkeypatch,
+                                                                                     common_passwords_file):
     monkeypatch.setenv('ROTA_IDENTITY_USERS_FILE', str(tmp_path / 'missing-users.yml'))
     monkeypatch.setenv('OIDC_ISSUER', 'https://id.invalid/realms/rota')
     clean_env(monkeypatch)
     users = tmp_path / 'users.json'; users.write_text('{"users": {}}', encoding='utf-8')
-    production(identity_users_file=str(users), fmuc_data_key='01' * 32).check()
+    production(identity_users_file=str(users), fmuc_data_key='01' * 32,
+               common_passwords_file=str(common_passwords_file)).check()
     path=tmp_path/'dburl';path.write_text('sqlite:///example.db');path.chmod(0o600)
     monkeypatch.setenv('DATABASE_URL_FILE',str(path));monkeypatch.setenv('ROTA_ENV','production')
     if os.name == 'nt':
@@ -188,11 +240,13 @@ def test_configuration_only_does_not_connect_and_is_not_acceptance(h,monkeypatch
 
 
 @pytest.mark.parametrize('key', ['', 'malformed-synthetic-key', 'ab' * 32], ids=['missing', 'invalid', 'valid'])
-def test_production_password_key_preflight_rejects_missing_or_invalid_keys_without_connecting(tmp_path, monkeypatch, key):
+def test_production_password_key_preflight_rejects_missing_or_invalid_keys_without_connecting(
+        tmp_path, monkeypatch, key, common_passwords_file):
     clean_env(monkeypatch)
     users = tmp_path / 'users.yml'
     users.write_text('{}', encoding='utf-8')
-    settings = production(password_login_enabled=True, identity_users_file=str(users), fmuc_data_key=key)
+    settings = production(password_login_enabled=True, identity_users_file=str(users), fmuc_data_key=key,
+                          common_passwords_file=str(common_passwords_file))
     connections = []
     def forbidden(*a, **kw):
         connections.append(True)
@@ -213,14 +267,14 @@ def test_production_password_key_preflight_rejects_missing_or_invalid_keys_witho
 
 
 @pytest.mark.parametrize('enabled', [False, True])
-def test_production_password_key_preflight_preserves_fixed_mode(tmp_path, monkeypatch, enabled):
+def test_production_password_key_preflight_preserves_fixed_mode(tmp_path, monkeypatch, enabled, common_passwords_file):
     # Fixed mode stays supported with a key; sign-in event and rate-limit keys are keyed hashes (#930), so a keyless
     # production cannot store them safely and is refused at startup, naming the setting only.
     clean_env(monkeypatch)
     users = tmp_path / 'users.yml'
     users.write_text('{}', encoding='utf-8')
     settings = production(password_login_enabled=enabled, password_login_progressive_delay=False,
-                          identity_users_file=str(users))
+                          identity_users_file=str(users), common_passwords_file=str(common_passwords_file))
     keyless = next(row for row in preflight.inspect(settings, require_production=True)['checks']
                    if row['check'] == 'configuration')
     assert keyless['status'] == 'failed' and keyless['detail'] == 'FMUC_DATA_KEY is required for sign-in in production'
@@ -654,7 +708,8 @@ def test_first_admin_recovery_replaces_and_consumes_link_on_sqlite(tmp_path, mon
 
 
 @pytest.mark.postgres
-def test_first_admin_can_set_a_password_and_sign_in_on_a_new_installation(postgres_worker_url, tmp_path, monkeypatch, capsys):
+def test_first_admin_can_set_a_password_and_sign_in_on_a_new_installation(
+        postgres_worker_url, tmp_path, monkeypatch, capsys, common_passwords_file):
     from apps.api.main import create_app
     from apps.api.services import accounts
     from scripts import manage
@@ -662,15 +717,11 @@ def test_first_admin_can_set_a_password_and_sign_in_on_a_new_installation(postgr
     from .test_accounts import race_account_writes, race_link_acceptance
 
     with postgres_database(postgres_worker_url, "rota_test_" + uuid4().hex) as url:
-        clean_env(monkeypatch)
         users = tmp_path / "users.yml"
         users.write_text('{"users": {}}', encoding="utf-8")
         origin = "https://rota.test"
-        env = {"DATABASE_URL": url, "ROTA_ENV": "production", "PUBLIC_ORIGIN": origin,
-               "ROTA_IDENTITY_USERS_FILE": str(users), "FMUC_DATA_KEY": secrets.token_hex(32),
-               "FORWARDED_ALLOW_IPS": "192.0.2.18"}
-        for name, val in env.items():
-            monkeypatch.setenv(name, val)
+        production_env(monkeypatch, users, database_url=url, origin=origin, data_key=secrets.token_hex(32),
+                       ROTA_COMMON_PASSWORDS_FILE=str(common_passwords_file), FORWARDED_ALLOW_IPS="192.0.2.18")
 
         def bootstrap(output=None):
             argv = ["manage.py", "init-institution",

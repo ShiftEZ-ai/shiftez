@@ -195,8 +195,8 @@ def browser_source_guards(changed):
     for path in changed:
         if not (path.startswith("tests/") and path.endswith(".py") and suite(path) == "browser"):
             continue
-        # Only the marker check collects nested browser files recursively.
-        guards.add("tests/test_collection_markers.py")
+        # Both readers walk nested test directories.
+        guards.update({"tests/test_collection_markers.py", "tests/test_route_json.py"})
         if Path(path).parent == Path("tests"):
             guards.update({"tests/test_wait_triggers.py", "tests/test_route_handlers.py",
                            "tests/test_web_preloads.py", "tests/test_web_ssot_guards.py"})

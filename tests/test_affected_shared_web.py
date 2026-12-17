@@ -273,7 +273,7 @@ def test_direct_pr_ownership_selects_indirect_targets_without_direct_import(tmp_
 def test_browser_test_edits_select_glob_readers_without_widening_unit_edits():
     tests = set(selector.test_files())
     guards = {"tests/test_wait_triggers.py", "tests/test_route_handlers.py", "tests/test_web_preloads.py",
-              "tests/test_web_ssot_guards.py", "tests/test_collection_markers.py"}
+              "tests/test_web_ssot_guards.py", "tests/test_collection_markers.py", "tests/test_route_json.py"}
     for path in ("tests/test_browser_schedule_export.py", "tests/test_browser_schedule_smoke.py"):
         for direct_only in (True, False):
             owners = selector.direct_test_owners([path], tests, direct_only=direct_only)
@@ -292,8 +292,8 @@ def test_browser_test_edits_select_glob_readers_without_widening_unit_edits():
     assert guards.intersection(selector.pr_smoke(["tests/test_data_safety.py"])["unit"]) == baseline
 
 
-def test_only_recursive_browser_guard_reads_nested_files():
+def test_only_recursive_browser_guards_read_nested_files():
     assert selector.browser_source_guards(["tests/nested/test_browser_example.py"]) == {
-        "tests/test_collection_markers.py"
+        "tests/test_collection_markers.py", "tests/test_route_json.py"
     }
     assert not selector.browser_source_guards(["scripts/test_browser_example.py", "tests/test_browser.txt"])

@@ -2,12 +2,12 @@
 from datetime import timedelta
 import hashlib
 import json
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from apps.api import models as m
 from apps.api.auth import require_permission
 from apps.api.errors import require
 from apps.api.serialization import record, json_value
-from apps.api.services.job_slots import active_slot_counts, expired_lease
+from apps.api.services.job_slots import CHECK_NOT_STARTED, active_slot_counts, expired_lease, reported_job_status
 from apps.api.settings import Settings
 from apps.api.version import build
 from packages.contracts.schemas import WorkerSlotUsage
@@ -44,7 +44,7 @@ def worker_heartbeat_max_age_seconds(db):
     return settings.worker_heartbeat_max_age_seconds
 
 
-def _worker_heartbeat_cutoff(db, now, max_age_seconds=None):
+def worker_heartbeat_cutoff(db, now, max_age_seconds=None):
     if max_age_seconds is None:
         max_age_seconds = worker_heartbeat_max_age_seconds(db)
     return now - timedelta(seconds=max_age_seconds)
@@ -52,7 +52,7 @@ def _worker_heartbeat_cutoff(db, now, max_age_seconds=None):
 
 def worker_state(db, now):
     """Report job-worker liveness and explicit diagnostic health using the configured heartbeat freshness window."""
-    cutoff = _worker_heartbeat_cutoff(db, now)
+    cutoff = worker_heartbeat_cutoff(db, now)
     last = db.scalar(select(func.max(m.WorkerHeartbeat.last_seen_at)))
     if last is None:
         return {
@@ -94,7 +94,7 @@ def worker_state(db, now):
 def latest_worker_heartbeat(db, now):
     """Return the latest fresh job-worker report, or None when no job worker is currently live."""
     return db.execute(select(m.WorkerHeartbeat.worker_id, m.WorkerHeartbeat.release, m.WorkerHeartbeat.last_seen_at)
-                      .where(m.WorkerHeartbeat.last_seen_at >= _worker_heartbeat_cutoff(db, now))
+                      .where(m.WorkerHeartbeat.last_seen_at >= worker_heartbeat_cutoff(db, now))
                       .order_by(m.WorkerHeartbeat.last_seen_at.desc(), m.WorkerHeartbeat.worker_id.asc()).limit(1)).first()
 
 
@@ -156,14 +156,19 @@ def _outbox_diagnostic(event):
     return row
 
 
-def _failed_job_diagnostics(db, dept, limit):
+def _diagnostic_status(job_status):
+    # An unclaimed check can expire on read before a worker records its failure.
+    error = case((job_status != m.Job.status, CHECK_NOT_STARTED), else_=m.Job.error_code)
+    return job_status.label("status"), error.label("error_code")
+
+
+def _failed_job_diagnostics(db, dept, limit, job_status):
     """Payload-free failed-job diagnostics for one department; never loads snapshots, results, or credentials."""
     rows = db.execute(
         select(
             m.Job.id,
             m.Job.kind,
-            m.Job.status,
-            m.Job.error_code,
+            *_diagnostic_status(job_status),
             m.Job.attempts,
             m.Job.worker_id,
             m.Job.read_metadata['worker_release'].as_string().label('worker_release'),
@@ -172,7 +177,7 @@ def _failed_job_diagnostics(db, dept, limit):
             m.Job.started_at,
             m.Job.completed_at,
         )
-        .where(m.Job.department_id == dept, m.Job.status == "failed")
+        .where(m.Job.department_id == dept, job_status == "failed")
         .order_by(func.coalesce(m.Job.completed_at, m.Job.started_at, m.Job.created_at).desc(), m.Job.seq.desc())
         .limit(limit)
     ).all()
@@ -196,7 +201,7 @@ def _failed_job_diagnostics(db, dept, limit):
     ]
 
 
-def operator_job_history(db, actor, *, workspace_id=None, status=None, offset=0, limit=100):
+def operator_job_history(db, actor, job_status, *, workspace_id=None, status=None, offset=0, limit=100):
     """Metadata-only job history for operators; never loads workspaces, requesters, snapshots, results, or payloads."""
     from .generation_sequence import KIND as SEQUENCE_KIND
 
@@ -205,14 +210,13 @@ def operator_job_history(db, actor, *, workspace_id=None, status=None, offset=0,
         m.Job.kind != SEQUENCE_KIND,
         or_(m.Job.kind.not_in(['merge_preview', 'merge_apply']), m.Job.requested_by == actor.identity_id),
         *([m.Job.kind.not_in(['catalogue_proof', 'swap_audience']), m.Job.workspace_id == workspace_id] if workspace_id else []),
-        *([m.Job.status == status] if status else []),
+        *([job_status == status] if status else []),
     ]
     rows = db.execute(
         select(
             m.Job.id,
             m.Job.kind,
-            m.Job.status,
-            m.Job.error_code,
+            *_diagnostic_status(job_status),
             m.Job.attempts,
             m.Job.worker_id,
             m.Job.read_metadata['worker_release'].as_string().label('worker_release'),
@@ -277,7 +281,8 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
 
     due = (m.Outbox.state.in_(("queued", "retry")), m.Outbox.next_attempt_at <= now)
     due_since = db.scalar(select(func.min(m.Outbox.next_attempt_at)).where(scoped(m.Outbox), *due))
-    queued_since = db.scalar(select(func.min(m.Job.created_at)).where(scoped(m.Job), m.Job.status == "queued"))
+    job_status = reported_job_status(db, now)
+    queued_since = db.scalar(select(func.min(m.Job.created_at)).where(scoped(m.Job), job_status == "queued"))
     last_import = db.scalar(select(func.max(m.ImportBatch.created_at)).where(scoped(m.ImportBatch)))
     from .condition_context import evaluation_context, required_tokens
     context = evaluation_context(db, actor, as_of=collection_filter.as_of, table_key="operations",
@@ -312,7 +317,7 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
                                   interactive_limit=settings.worker_interactive_slots,
                                   long_solve_limit=settings.worker_long_solve_slots, cpu_cap=settings.worker_cpu_cap)
     latest_worker = latest_worker_heartbeat(db, now)
-    failed_jobs = _failed_job_diagnostics(db, dept, limit)
+    failed_jobs = _failed_job_diagnostics(db, dept, limit, job_status)
     return {"outbox": [_outbox_diagnostic(event) for event in events],
             "failed_jobs": failed_jobs,
             "build": _build_info(),
@@ -327,7 +332,7 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
                 "outbox_states": states(m.Outbox, m.Outbox.state, OUTBOX_STATES),
                 "outbox_due_count": count(m.Outbox, *due),
                 "outbox_oldest_due_age_seconds": age(due_since),
-                "job_states": states(m.Job, m.Job.status, JOB_STATES),
+                "job_states": states(m.Job, job_status, JOB_STATES),
                 "oldest_queued_job_age_seconds": age(queued_since),
                 "expired_running_job_leases": count(m.Job, m.Job.status == "running", expired_lease(now)),
                 "running_jobs_without_lease_start": count(m.Job, m.Job.status == "running", m.Job.started_at.is_(None)),

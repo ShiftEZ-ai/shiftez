@@ -19,11 +19,11 @@ def session(h, workspace, day, people):
     return h.shift(workspace, start=start, end=end, people=people)['workspace']
 
 
-def ledger_rows(h, publication_id):
+def ledger_rows(h, publication_id, *, ids=False):
     with transaction(h.app.state.engine) as db:
         L = m.FairnessLedger
-        return sorted((tuple(row) for row in db.execute(select(L.metric_key, L.person_id, L.other_person_id, L.bucket, L.value)
-                                                        .where(L.publication_id == publication_id))), key=repr)
+        columns = (L.metric_key, L.person_id, L.other_person_id, L.bucket, L.value, L.expected) + ((L.id,) if ids else ())
+        return sorted((tuple(row) for row in db.execute(select(*columns).where(L.publication_id == publication_id))), key=repr)
 
 
 def who(person):
@@ -102,3 +102,65 @@ def test_archived_published_rota_leaves_fairness_reports_until_restore(h):
 
     h.lifecycle(archived, 'restore')
     assert reports(h, a, b) == before
+
+
+def goal_receipts(h, publication_id):
+    """Each goal receipt with its value and expected share."""
+    return [row for row in ledger_rows(h, publication_id) if row[0].startswith('goal:')]
+
+
+def other_facts(h, publication_id):
+    """Every non-goal fact with its value and row id."""
+    return [row for row in ledger_rows(h, publication_id, ids=True) if not row[0].startswith('goal:')]
+
+
+def test_restore_recomputes_goal_receipts_of_later_publications_rebuilt_while_archived(h):
+    a, b, _ = h.seed['people']
+    h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'equal_share', 'period': 'month'}, severity='advisory')
+    archived = session(h, session(h, h.workspace('Archived week'), 6, [a]), 7, [a])
+    h.publish(archived)
+    archived = h.detail(archived)['workspace']
+    later = session(h, h.workspace('Later week', '2026-10-11', '2026-10-18'), 12, [b])
+    later_id = h.publish(later)['publication_id']
+    before = goal_receipts(h, later_id)
+    assert before
+
+    h.command('coordinator', 'workspace.archive', {'reason': REASON}, archived['id'], archived['revision'])
+    # A later publication rebuilt while the rota is archived reads history without it.
+    with transaction(h.app.state.engine, write=True) as db:
+        fairness.backfill(db, h.seed['department_id'])
+    assert goal_receipts(h, later_id) != before
+    facts = other_facts(h, later_id)
+    assert facts
+
+    h.lifecycle(h.detail(archived)['workspace'], 'restore')
+    assert goal_receipts(h, later_id) == before
+    # Only goal receipts are replaced: the other facts keep their values and row ids.
+    assert other_facts(h, later_id) == facts
+
+
+def test_restore_keeps_later_facts_when_leave_changed_after_publication(h):
+    a, b, c = h.seed['people']
+    archived = session(h, h.workspace('Archived week'), 6, [a])
+    h.publish(archived)
+    archived = h.detail(archived)['workspace']
+    later = session(h, h.workspace('Later week', '2026-10-11', '2026-10-18'), 12, [b])
+    later_id = h.publish(later)['publication_id']
+    # Leave recorded after the later week was published; a rebuild would drop c's available day.
+    h.command('coordinator', 'availability.record', {'person_id': c, 'kind': 'recorded_leave', 'private_reason': 'Leave',
+              'start': '2026-10-13T00:00:00+02:00', 'end': '2026-10-14T00:00:00+02:00'})
+    later_period = 'starts_on=2026-10-11&ends_on=2026-10-18'
+
+    def available():
+        return {r['person_id']: r['available_days'] for r in h.get(
+            'coordinator', '/api/fairness/distribution?metric=duties&' + later_period)['people']}
+
+    facts, days = other_facts(h, later_id), available()
+    assert days[c] == 7 and sum(1 for row in facts if row[0] == 'available_days' and row[1] == c) == 7
+
+    archived = h.command('coordinator', 'workspace.archive', {'reason': REASON},
+                         archived['id'], archived['revision'])['workspace']
+    h.lifecycle(archived, 'restore')
+    # Restore may refresh the later week's goal receipts, never its other facts or availability totals.
+    assert other_facts(h, later_id) == facts and available() == days
+    assert goal_receipts(h, later_id)

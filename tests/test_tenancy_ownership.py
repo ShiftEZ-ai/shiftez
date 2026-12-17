@@ -67,6 +67,7 @@ def test_undeclared_registration(source, error):
     'localStorage.setItem("new_key", JSON.stringify(value))',
     'caches.open("new_key")',
     'const new_keyCache=new Map()',
+    'store(sessionStorage,new_key,JSON.stringify(value))',
 ])
 def test_undeclared_browser_storage(source):
     with pytest.raises(ValueError, match="new_key"):

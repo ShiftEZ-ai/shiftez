@@ -224,6 +224,13 @@ def test_policy_restore_refuses_active_predecessors_before_changing_state(reques
         baseline = active_policies(db, h)
     originals, current = generations(h, shape)
     retired = h.command("approver", "policy.retire", {"reason": REASON}, current["id"], current["revision"])["record"]
+    # The predecessors are in force by their own restore, not only because this retirement brought them back (restoring
+    # the retired rule then retires those again: that is the retirement's Undo).
+    for row in originals:
+        live = next(p for p in h.get("approver", "/api/policies?status=active")["policies"] if p["id"] == row["id"])
+        ended = h.command("approver", "policy.retire", {"reason": REASON}, live["id"], live["revision"])
+        assert ended["restored_ids"] == []
+        h.command("approver", "policy.restore", {"reason": REASON}, live["id"], ended["record"]["revision"])
     if bulk:
         refused = h.command("approver", "bulk.apply", {"items": [bulk_item("policy.restore", retired)], "reason": REASON}, status=409)
     else:

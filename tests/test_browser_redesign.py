@@ -50,7 +50,7 @@ def test_theme_account_menu_palette_and_sign_out(browser, live_server, h):
         page.get_by_role("menuitem", name="Sign out", exact=True).click()
         expect(page.get_by_label("Username or email", exact=True)).to_be_visible()
         # Only who signed in last (for the sign-in page) and when this device signed out (for its other tabs, maintenance).
-        assert sorted(page.evaluate("Object.keys(localStorage)")) == ["fmuc.signed-out-at", "rota.account"]
+        assert sorted(page.evaluate("Object.keys(localStorage)")) == ["rota.account", "rota.signed-out-at"]
         expect(page.locator("html")).not_to_have_attribute("data-theme", "dark")
     finally:
         context.close()

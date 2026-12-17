@@ -9,9 +9,11 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.worker.main import process_one
 from .test_be18_command_latency import edit
-from .test_browser import browser, holding, live_server, navigate, open_rota, sign_in, wait_held  # noqa: F401
+from .test_browser import auto_result, browser, holding, live_server, navigate, open_rota, open_scheduling, sign_in, wait_held  # noqa: F401
 from .test_browser_be18_check import COMMANDS, bound_ms, unserved_check, watch_takeover
+from .test_rota_summary import timed_check
 
 pytestmark = pytest.mark.browser
 DESKTOP = {'width': 1440, 'height': 900}
@@ -33,6 +35,55 @@ def open_both_gates(page, workspace_id, *, check_panel, check_page):
     check_panel(panel.locator('.fix-gate'))
     navigate(page, f'schedule/issues?draft={workspace_id}')
     check_page(page.locator('#main .fix-page .fix-gate'))
+
+
+@pytest.mark.parametrize('status,word', [('failed', 'Check stopped ·'), ('succeeded', 'Finished')])
+def test_check_time_survives_a_full_fix_list_reload(h, browser, live_server, monkeypatch, status, word):
+    w, _, _, _ = timed_check(h, monkeypatch, status)
+    # A coordinator following an incomplete edit may automatically queue its replacement.
+    role = 'approver' if status == 'failed' else 'coordinator'
+    context, page = sign_in(browser, live_server, role, viewport=DESKTOP)
+    try:
+        navigate(page, f'schedule/issues?draft={w["id"]}')
+        gate = page.locator('#main .fix-page .fix-gate')
+        timing = f'{word} 3 Oct 2026 09:00 · ran for 17 s'
+        expect(gate).to_contain_text(timing)
+        page.reload()
+        expect(gate).to_contain_text(timing)
+        expect(gate).not_to_contain_text('47 s')
+        expect(gate.locator('.spinner')).to_have_count(0)
+        if status == 'failed':
+            expect(gate.locator('.fix-check-warn')).to_contain_text('Check stopped')
+            expect(gate.get_by_role('button', name='Check again')).to_have_count(0)
+        else:
+            expect(gate.locator('.fix-check-warn')).to_have_count(0)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('status,word', [('failed', 'Failed'), ('succeeded', 'Finished')])
+def test_recent_check_and_run_details_exclude_the_queue_after_reload(h, browser, live_server, monkeypatch, status, word):
+    w, _, _, _ = timed_check(h, monkeypatch, status)
+    # A second completed check puts the earlier attempt in Recent runs.
+    h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'validation'}, revision=w['revision'])
+    assert process_one(h.app.state.engine)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        navigate(page, f'schedule/issues?draft={w["id"]}')
+        page.reload()
+        open_scheduling(page)
+        panel = page.locator('#auto-panel')
+        auto_result(panel)
+        earlier = panel.locator('.run-list li').last
+        timing = f'{word} 3 Oct 2026 09:00 · ran for 17 s'
+        expect(earlier).to_contain_text(timing)
+        earlier.get_by_role('button', name=re.compile('^Review Full rota check')).click()
+        title = 'Full rota check run details' if status == 'failed' else 'Full rota check results'
+        details = page.get_by_role('dialog', name=title)
+        details.locator('details.auto-run-details > summary').click()
+        expect(details.locator('.run-metrics')).to_have_text(timing)
+    finally:
+        context.close()
 
 
 def test_waiting_and_running_checks_show_spinner_on_both_panel_and_page(h, browser, live_server):

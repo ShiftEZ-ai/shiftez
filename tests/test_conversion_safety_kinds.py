@@ -51,7 +51,7 @@ def assert_refused(h, source, reason, reason_code='safety_review'):
 @pytest.mark.parametrize('kind', sorted(NEVER_OVERRIDDEN))
 def test_advisory_safety_conversion(h, kind):
     rule = {'kind': kind, **safety_settings(h)[kind]}
-    if kind in {'supervision_limit', 'team_lead_requirement'}:
+    if kind in {'supervision_limit', 'team_lead_requirement', 'handover_overlap'}:
         rejected = h.command('coordinator', 'policy.create', {
             'name': 'Synthetic safety rule', 'owner': 'Synthetic owner', 'source': 'Synthetic safety fixture',
             'starts_on': '2020-01-01', 'definition': {'rule': rule, 'severity': 'advisory'},

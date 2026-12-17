@@ -686,9 +686,9 @@ def test_configuration_is_desktop_only_on_a_phone(browser, live_server, h, role)
         context.close()
 
 
-def test_configuration_forms_return_when_a_phone_window_widens_to_a_desktop(browser, live_server, h):
+def test_configuration_forms_and_lists_open_on_a_phone_while_auto_schedule_stays_gated(browser, live_server, h):
     """A desktop keeps every Configuration form and its search entries; narrowed to a phone the same address shows the
-    desktop notice at once, and widened again the form is back."""
+    desktop notice at once, and widened again the form is back. Keeps the historical node name for census continuity."""
     context, page = phone(browser, live_server, 'admin', viewport=DESKTOP, route='configuration/department')
     try:
         pane = page.locator('#main .config-pane[data-kind="department"]')

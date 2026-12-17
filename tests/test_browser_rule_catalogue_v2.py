@@ -1885,12 +1885,15 @@ def test_mixed_catalogue_reviews_native_spread_and_keeps_allocation_order(browse
         page.reload()
         expect(panel.get_by_label('Maximum', exact=True)).to_have_value('0')
         navigate(page, f"rules/allocation_order/{order['definition']['rule']['lines'][0]['id']}")
-        expect(panel.locator('.rc-lp-settings').get_by_role('listitem').filter(
-            has_text='Trainee place with each supervisor').locator('b')).to_have_text('2')
+        summary = panel.locator('.rc-lp-settings').get_by_role('listitem').filter(
+            has_text='Trainee place with each supervisor').locator('b')
+        expect(summary).to_have_text('2')
         panel.get_by_role('button', name='Edit…', exact=True).click()
         settings = page.get_by_role('dialog', name='Allocation order settings', exact=True)
         settings.get_by_role('spinbutton', name='Trainee place with each supervisor', exact=True).fill('3')
         settings.get_by_role('button', name='Keep', exact=True).click()
+        expect(settings).to_be_hidden()
+        expect(summary).to_have_text('3')
         panel.get_by_role('button', name='Keep change', exact=True).click()
         panel.get_by_role('button', name='Close panel', exact=True).click()
         page.locator('.topbar').get_by_role('button', name='Propose 1 change', exact=True).click()

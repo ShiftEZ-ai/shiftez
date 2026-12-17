@@ -270,7 +270,8 @@ JOB_PAYLOADS = dict.fromkeys((
 FORMATS_BY_WRITER = {
     "api/serialization:CANDIDATE_EVIDENCE_VERSION": scoped("job_candidate_evidence"),
     "api/snapshots:COVER_EVIDENCE_FORMAT": scoped("publications"),
-    "api/workspace_baselines:BASELINE_SCHEMA_VERSION": scoped("workspace_baselines"),
+    "api/workspace_baselines:BASELINE_WRITE_SCHEMA_VERSION": scoped("workspace_baselines"),
+    "api/workspace_baselines:FULL_CAPTURE_SCHEMA_VERSION": scoped("workspace_baselines"),
     "api/workspace_baselines:GENERATION_MANIFEST_VERSION": scoped("workspaces"),
     "contracts/schemas:ROTATION_REFERENCE_FORMAT": scoped("reference_imports"),
     "contracts/schemas:BRANDING_IMAGE_FORMATS": platform("Installation artwork"),

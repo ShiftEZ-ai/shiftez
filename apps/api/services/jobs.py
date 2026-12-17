@@ -589,6 +589,8 @@ def control_generation(db, actor, command):
     options = s.GenerationOptions.model_validate(job.input_snapshot.get('generation_options') or {})
     control = {'minutes': options.search_minutes, 'stop': False, **(job.search_control or {})}
     if command.kind == 'job.stop_keep_best':
+        if control['stop'] or (job.progress or {}).get('stage') in s.GENERATION_SEARCH_FINISHED_STAGES:
+            return {'job': job_record(job)}
         control['stop'] = True
         control.setdefault('stop_requested_at', m.now().isoformat())
     else:

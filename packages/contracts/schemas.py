@@ -608,7 +608,6 @@ class MonitorIncident(Schema):
     source: str
     state: Literal["up", "down"]
     received_at: datetime
-    raw_payload: dict[str, Any]
 
 
 class MonitorEventList(Schema):

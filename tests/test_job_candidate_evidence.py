@@ -1434,10 +1434,40 @@ def test_generation_finish_stamps_completed_at_at_commit_time(request, backend, 
         job = db.get(m.Job, job_id)
         assert job.status == 'succeeded'
         assert aware(job.completed_at) == commit_time
+        attempt, = job.read_metadata['attempt_history']
+        assert (attempt['attempt'], attempt['status'], attempt['completed_at']) == (
+            claim['attempt'], 'succeeded', commit_time.isoformat())
         assert job.input_snapshot['generation_manifest']['job']['completed_at'] == commit_time.isoformat()
         assert job.read_metadata['result']['generation_manifest']['job']['completed_at'] == commit_time.isoformat()
         assert db.scalar(select(func.count()).select_from(m.JobCandidateEvidence).where(
             m.JobCandidateEvidence.job_id == job_id)) == len(rows)
+
+
+@pytest.mark.parametrize('path', ['prepared', 'direct'])
+def test_failed_generation_attempt_keeps_previous_finish_and_stamps_current_once(h, monkeypatch, path):
+    job_id = _cached_generation_job(h)
+    engine = h.app.state.engine
+    previous = {'attempt': 1, 'status': 'failed', 'completed_at': aware(m.now()).isoformat()}
+    with transaction(engine, write=True) as db:
+        job = db.get(m.Job, job_id)
+        job.attempts = 1
+        job.read_metadata = {**job.read_metadata, 'attempt_history': [previous]}
+    claim = retry_write(engine, claim_job)
+    assert claim['attempt'] == 2
+    if path == 'prepared':
+        prepared = worker.prepare_generation_finish(engine, claim, None, 'STALE_INPUTS', progress=None, error_detail=None)
+        assert prepared is not None
+        claim = {**claim, '_generation_finish': prepared}
+    commit_time = aware(m.now()) + timedelta(minutes=1)
+    freeze_clock(monkeypatch, commit_time)
+    assert retry_write(engine, lambda db: finish_job(db, claim, None, 'STALE_INPUTS'))
+    with transaction(engine) as db:
+        job = db.get(m.Job, job_id)
+        assert job.status == 'failed' and aware(job.completed_at) == commit_time
+        first, last = job.read_metadata['attempt_history']
+        assert first == previous
+        assert (last['attempt'], last['status'], last['error_code'], last['completed_at']) == (
+            2, 'failed', 'STALE_INPUTS', commit_time.isoformat())
 
 
 @pytest.mark.parametrize('case', [

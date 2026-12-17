@@ -6099,7 +6099,8 @@ class ScoreSettingsRollback(Decision):
 class AuthorityRestoreInput(Decision):
     """review_delegation.restore / self_approval.restore payload; Command target/revision bind the revoked source.
 
-    The server copies original authority into a successor; callers cannot replace its provenance, scope or dates.
+    Restore preserves provenance, scope and dates. The server reactivates a self-approval permission
+    in place and records a successor for a review delegation.
     """
 
 

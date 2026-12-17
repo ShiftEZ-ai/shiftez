@@ -4671,9 +4671,8 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/audit.csv")
     def audit_csv(request: Request, f: dict = Depends(audit_filters)):
         limit_exports(request)
-        import csv, io
         from .streaming import ClosingStreamingResponse as StreamingResponse
-        from packages.domain.reports import safe_cell
+        from packages.domain.reports import CsvWriter
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_permission(actor, "audit.read")
@@ -4684,13 +4683,10 @@ def create_app(settings: Settings | None = None, engine=None):
         filename = re.sub(r"[^A-Za-z0-9._-]+", "-", f"decision-history-{department}-{span}").strip("-") + ".csv"
 
         def rows():
-            out = io.StringIO(newline="")
-            writer = csv.writer(out, quoting=csv.QUOTE_ALL)
-            def flush():
-                chunk = out.getvalue(); out.seek(0); out.truncate(); return chunk
+            writer = CsvWriter()
             if total > cap:
-                writer.writerow([f"Note: only the newest {cap} matching changes are included. Narrow the dates or filters to export the rest."])
-            writer.writerow(["time", "person", "action", "what_changed", "reason", "self_approved", "reference"])
+                writer.row([f"Note: only the newest {cap} matching changes are included. Narrow the dates or filters to export the rest."])
+            writer.row(["time", "person", "action", "what_changed", "reason", "self_approved", "reference"])
             from .services.audit_log import subjects
             offset = 0
             while offset < cap:
@@ -4703,11 +4699,11 @@ def create_app(settings: Settings | None = None, engine=None):
                             {'id': e.id, 'actor_id': e.actor_id, 'kind': e.action.split('.', 1)[0],
                              'action': e.action, 'detail': e.detail, 'target_id': e.target_id}
                             for e, _, _, _ in batch])):
-                        writer.writerow([safe_cell(v) for v in ((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), name or "Account not available",
-                                         e.action, event['summary'], visible_reason, "yes" if (e.detail or {}).get("self_approved") else "no", e.correlation_id)])
+                        writer.row(((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), name or "Account not available",
+                                    e.action, event['summary'], visible_reason, "yes" if (e.detail or {}).get("self_approved") else "no", e.correlation_id))
                 # Release the snapshot before yielding so a slow client cannot
                 # leave an idle-in-transaction connection holding locks.
-                yield flush()
+                yield writer.take()
                 if len(batch) < min(1000, cap - offset):
                     break
                 offset += len(batch)

@@ -2949,7 +2949,18 @@ const waitCheck=async(job:Row,key:string)=>{const id=String(job.id),last=checkGo
   if(checkOwn?.id===id)await checkOwn.done.catch(e=>{if(autoCheckKey===key)checkUnstarted=key;throw e;});
   return null;};
 const stopJob=(id:string)=>command('job.cancel',{reason:'Cancelled the rota check'},id).catch(e=>{if(!sessionChanged(e))reportError(e);});
-const cancelCheck=()=>{checkCancelled=autoCheckKey;autoChecking=false;const rotaId=autoCheckKey.split(':')[0];checkOwed.delete(rotaId);if(rotaId&&fixCache.get(rotaId)?.list.summary.checking)fixCache.delete(rotaId);if(rotaId&&!ownSavingNow())saveCheckClock.clear(rotaId);if(checkJob?.key===autoCheckKey)void stopJob(checkJob.id);void redraw();};
+const cancelCheck=()=>{
+  checkCancelled=autoCheckKey;autoChecking=false;
+  const rotaId=autoCheckKey.split(':')[0];checkOwed.delete(rotaId);
+  if(rotaId&&fixCache.get(rotaId)?.list.summary.checking)fixCache.delete(rotaId);
+  if(rotaId&&!ownSavingNow())saveCheckClock.clear(rotaId);
+  // The footer offers Check now immediately. A late status read for the cancelled job must neither
+  // block that press in runManualCheck nor resume polling when the new check clears checkCancelled.
+  if(checkJob?.key===autoCheckKey){
+    const id=checkJob.id;checkGone=id;checkJob=null;checkWake(id);void stopJob(id);
+  }
+  void redraw();
+};
 const DONE_JOB=['succeeded','failed','cancelled','applied','discarded'];
 /** The footer's "Checking the rota · m:ss" (B7, D76), alone on a first check and beside the kept counts on a re-check.
  *  Its Cancel is there only while the check is a job the server can stop (rule_check_api.ts checkCancellable): hidden

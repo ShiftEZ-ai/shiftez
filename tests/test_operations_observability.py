@@ -97,3 +97,173 @@ def test_open_operator_session_loses_observability_after_revocation(h):
     with transaction(h.app.state.engine, write=True) as db:
         db.scalar(select(m.RoleBinding).where(m.RoleBinding.identity_id == h.seed["identities"]["operator"])).revoked = True
     h.get("operator", "/api/operations", status=403)
+
+
+def test_failed_job_diagnostics_trace_build_and_worker_without_exposing_payloads(h, monkeypatch):
+    from fastapi.testclient import TestClient
+    from apps.api.version import __version__
+    from apps.worker import main as worker
+
+    w = h.workspace()
+    h.client("operator")
+    monkeypatch.setenv("ROTA_BUILD_COMMIT", "0123456789abcdef")
+    monkeypatch.setenv("ROTA_BUILD_DATE", "2026-10-09T08:00:00Z")
+    monkeypatch.setenv("ROTA_IMAGE_DIGEST", "ghcr.io/example-org/rota@sha256:" + "ab" * 32)
+    worker._beat.clear()
+    worker.heartbeat(h.app.state.engine)
+
+    credential_marker = "DO NOT DISCLOSE CREDENTIAL MARKER"
+    assignment_marker = "DO NOT DISCLOSE WORK ASSIGNMENT"
+    raw_payload_marker = "DO NOT DISCLOSE RAW PAYLOAD"
+    with transaction(h.app.state.engine, write=True) as db:
+        dept = h.seed["department_id"]
+        other = m.Department(organisation_id=db.get(m.Department, dept).organisation_id, name="Other dept")
+        db.add(other); db.flush()
+        foreign_ws = m.Workspace(
+            department_id=other.id, name="Foreign rota",
+            starts_on=NOW.date(), ends_on=(NOW + timedelta(days=7)).date(),
+            created_by=h.seed["identities"]["coordinator"],
+            last_edited_by=h.seed["identities"]["coordinator"],
+        )
+        db.add(foreign_ws); db.flush()
+        db.add(m.Job(
+            department_id=other.id, kind="validation", workspace_id=foreign_ws.id,
+            requested_by=h.seed["identities"]["coordinator"], status="failed", error_code="FOREIGN_FAILURE",
+            worker_id="foreign-worker", input_fingerprint="a" * 64,
+            input_snapshot={"raw_payload": "DO NOT DISCLOSE FOREIGN"},
+        ))
+        queued = m.Job(
+            department_id=dept, kind="validation", workspace_id=w["id"],
+            requested_by=h.seed["identities"]["coordinator"], status="queued",
+            input_fingerprint="b" * 64,
+            input_snapshot={
+                "assignments": [{"person": assignment_marker, "shift": "night"}],
+                "credentials": {"bearer": credential_marker},
+                "payload": raw_payload_marker,
+            },
+        )
+        db.add(queued); db.flush()
+        job_id = queued.id
+
+    with transaction(h.app.state.engine, write=True) as db:
+        claim = worker.claim_job(db, kinds=("validation",))
+        assert claim is not None and claim["id"] == job_id
+    with transaction(h.app.state.engine, write=True) as db:
+        assert worker.finish_job(
+            db, claim,
+            {"assignments": [assignment_marker], "bearer": credential_marker},
+            "SYNTHETIC_FAILURE",
+            progress={"stage": "checking", "solution": {"pairs": [assignment_marker]}},
+        )
+
+    # Simulate a later worker rollout on the same worker_id; the failed job keeps the build that failed it.
+    monkeypatch.setenv("ROTA_BUILD_COMMIT", "fedcba9876543210")
+    worker._beat.clear()
+    worker.heartbeat(h.app.state.engine)
+
+    with transaction(h.app.state.engine) as db:
+        before = {cls.__tablename__: db.scalar(select(func.count()).select_from(cls))
+                  for cls in (m.AuditEvent, m.CommandReceipt, m.Outbox, m.Job)}
+
+    response = h.get("operator", "/api/operations")
+    assert response["build"] == {
+        "version": __version__,
+        "commit": "fedcba9",
+        "build_date": "2026-10-09T08:00:00Z",
+        "image_digest": "sha256:abababababab",
+        "release": __version__ + "+fedcba9",
+    }
+    assert response["metrics"]["worker_id"] == worker.WORKER_ID
+    assert response["metrics"]["worker_release"] == __version__ + "+fedcba9"
+    assert len(response["failed_jobs"]) == 1
+    entry = response["failed_jobs"][0]
+    assert set(entry) == {
+        "id", "kind", "status", "error_code", "attempts",
+        "worker_id", "release", "created_at", "started_at", "completed_at",
+    }
+    assert entry["id"] == job_id
+    assert entry["kind"] == "validation"
+    assert entry["status"] == "failed"
+    assert entry["error_code"] == "SYNTHETIC_FAILURE"
+    assert entry["attempts"] == 1
+    assert entry["worker_id"] == worker.WORKER_ID
+    assert entry["release"] == __version__ + "+0123456"
+
+    serialised = json.dumps(response)
+    for forbidden in (credential_marker, assignment_marker, raw_payload_marker, "FOREIGN_FAILURE", "DO NOT DISCLOSE FOREIGN"):
+        assert forbidden not in serialised
+    assert all(key not in entry for key in ("payload", "payload_json", "input_snapshot", "result", "workspace_id", "requested_by"))
+
+    with transaction(h.app.state.engine) as db:
+        after = {cls.__tablename__: db.scalar(select(func.count()).select_from(cls))
+                 for cls in (m.AuditEvent, m.CommandReceipt, m.Outbox, m.Job)}
+    assert before == after
+
+    with TestClient(h.app, base_url=h.settings.public_origin) as anonymous:
+        assert anonymous.get("/api/operations").status_code == 401
+    h.get("staff", "/api/operations", status=403)
+    h.get("coordinator", "/api/operations", status=403)
+
+
+def test_missing_worker_and_build_information_are_labelled_unknown(h, monkeypatch):
+    from apps.api.version import __version__
+
+    w = h.workspace()
+    h.client("operator")
+    monkeypatch.delenv("ROTA_BUILD_COMMIT", raising=False)
+    monkeypatch.delenv("ROTA_BUILD_DATE", raising=False)
+    monkeypatch.delenv("ROTA_IMAGE_DIGEST", raising=False)
+
+    with transaction(h.app.state.engine, write=True) as db:
+        dept = h.seed["department_id"]
+        no_worker = m.Job(
+            department_id=dept, kind="validation", workspace_id=w["id"],
+            requested_by=h.seed["identities"]["coordinator"], status="failed",
+            error_code=None, worker_id=None, input_fingerprint="c" * 64,
+            input_snapshot={"payload": "DO NOT DISCLOSE"},
+            completed_at=NOW,
+        )
+        worker_without_release = m.Job(
+            department_id=dept, kind="generation", workspace_id=w["id"],
+            requested_by=h.seed["identities"]["coordinator"], status="failed",
+            error_code="WORKER_LEASE_EXPIRED", worker_id="orphaned-worker",
+            input_fingerprint="d" * 64, input_snapshot={"payload": "DO NOT DISCLOSE"},
+            completed_at=NOW - timedelta(seconds=10),
+        )
+        worker_with_heartbeat = m.Job(
+            department_id=dept, kind="feasibility", workspace_id=w["id"],
+            requested_by=h.seed["identities"]["coordinator"], status="failed",
+            error_code="STALE_INPUTS", worker_id="hb-worker",
+            input_fingerprint="e" * 64, input_snapshot={"payload": "DO NOT DISCLOSE"},
+            completed_at=NOW - timedelta(seconds=20),
+        )
+        db.add_all([no_worker, worker_without_release, worker_with_heartbeat])
+        db.add(m.WorkerHeartbeat(
+            worker_id="hb-worker", started_at=NOW - timedelta(hours=2),
+            last_seen_at=NOW - timedelta(hours=1), passes=3, release=__version__ + "+1122334",
+        ))
+        db.flush()
+        no_worker_id, orphan_id, hb_id = no_worker.id, worker_without_release.id, worker_with_heartbeat.id
+
+    freeze_clock(monkeypatch, lambda: NOW)
+    response = h.get("operator", "/api/operations")
+    assert response["build"] == {
+        "version": __version__,
+        "commit": "unknown",
+        "build_date": "unknown",
+        "image_digest": "unknown",
+        "release": __version__,
+    }
+    assert response["metrics"]["worker_liveness"] == "not_responding"
+    assert response["metrics"]["worker_id"] == "unknown"
+    assert response["metrics"]["worker_release"] == "unknown"
+
+    by_id = {row["id"]: row for row in response["failed_jobs"]}
+    assert by_id[no_worker_id]["worker_id"] == "unknown"
+    assert by_id[no_worker_id]["release"] == "unknown"
+    assert by_id[no_worker_id]["error_code"] == "unknown"
+    assert by_id[orphan_id]["worker_id"] == "orphaned-worker"
+    assert by_id[orphan_id]["release"] == "unknown"
+    assert by_id[hb_id]["worker_id"] == "hb-worker"
+    assert by_id[hb_id]["release"] == __version__ + "+1122334"
+    assert "DO NOT DISCLOSE" not in json.dumps(response)

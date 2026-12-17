@@ -273,9 +273,10 @@ def test_overtime_proof_rejects_previous_engines_even_with_unchanged_inputs(h):
         actor = authenticate(db, client.cookies['rota_session'])
         snapshot = db.get(m.Job, job['id']).input_snapshot
         assert not jobs.catalogue_proof_stale(db, actor, snapshot)
-        versions = {'compiler': ['cp-sat-57', 'cp-sat-58', 'cp-sat-59'],
-                    'validator': ['manual-core-66', 'manual-core-67', 'manual-core-68'],
-                    'greedy': ['bounded-greedy-47', 'bounded-greedy-48'],
+        versions = {'compiler': ['cp-sat-57', 'cp-sat-58', 'cp-sat-59', 'cp-sat-60', 'cp-sat-61', 'cp-sat-62'],
+                    'validator': ['manual-core-66', 'manual-core-67', 'manual-core-68', 'manual-core-69',
+                                  'manual-core-70', 'manual-core-71'],
+                    'greedy': ['bounded-greedy-47', 'bounded-greedy-48', 'bounded-greedy-49'],
                     'fairness': ['fairness-v13'], 'score': ['score-v13']}
         for key, previous in versions.items():
             for version in previous:

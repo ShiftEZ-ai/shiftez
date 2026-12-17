@@ -117,7 +117,8 @@ def test_previous_compiler_receipt_is_rejected_on_unchanged_inputs(approval_rece
     assert refused['error']['code'] == 'RULE_CHECK_REQUIRED'
 
 
-@pytest.mark.parametrize("previous", ["cp-sat-56", "cp-sat-57", "cp-sat-58", "cp-sat-59"])
+@pytest.mark.parametrize("previous", ["cp-sat-56", "cp-sat-57", "cp-sat-58", "cp-sat-59",
+                                      "cp-sat-60", "cp-sat-61", "cp-sat-62"])
 def test_superseded_overtime_compiler_receipts_are_rejected_on_unchanged_inputs(approval_receipt, previous):
     h, workspace, policy, job = approval_receipt
     path = f"/api/policies/{policy['id']}/review"

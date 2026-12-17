@@ -129,15 +129,26 @@ def fixed_clock(monkeypatch):
     monkeypatch.setattr(m, 'clock_now', lambda: datetime(2026, 10, 2, 12, tzinfo=timezone.utc))
 
 
-@pytest.mark.parametrize('role,path,person_rows', [
-    *((role, path, rows) for role in ('coordinator', 'approver') for path, rows in (
-        ('/api/catalogues?include=people', True),
-        ('/api/directory', False),
-        ('/api/people/summary', False))),
-    # The department scope is coordinator and admin only.
-    ('coordinator', '/api/catalogues?include=people&people_scope=department', True),
-])
-def test_people_reads_use_one_person_query(read_department, fixed_clock, role, path, person_rows):
+PEOPLE_READS = [
+    ('/api/catalogues?include=people', True),
+    ('/api/catalogues?include=people&people_scope=department', True),
+    ('/api/directory', False),
+    ('/api/people/summary', False),
+]
+
+
+@pytest.mark.parametrize('path,person_rows', PEOPLE_READS)
+def test_people_reads_use_one_person_query(read_department, fixed_clock, path, person_rows):
+    assert_people_read_bound(read_department, 'coordinator', path, person_rows)
+
+
+# The department scope is coordinator and admin only.
+@pytest.mark.parametrize('path,person_rows', [read for read in PEOPLE_READS if 'people_scope=department' not in read[0]])
+def test_approver_people_reads_use_one_person_query(read_department, fixed_clock, path, person_rows):
+    assert_people_read_bound(read_department, 'approver', path, person_rows)
+
+
+def assert_people_read_bound(read_department, role, path, person_rows):
     h, _, ids, _ = read_department
     client = h.client(role)
     statements, loaded = [], []
@@ -154,7 +165,7 @@ def test_people_reads_use_one_person_query(read_department, fixed_clock, role, p
     event.listen(Session, 'loaded_as_persistent', row)
     try:
         label = path.rsplit('/', 1)[-1].split('?')[0]
-        response, _ = measure(h, f'{label} {role}', lambda: client.get(path))
+        response, _ = measure(h, label if role == 'coordinator' else f'{label} {role}', lambda: client.get(path))
     finally:
         event.remove(h.app.state.engine, 'before_cursor_execute', sql)
         event.remove(Session, 'loaded_as_persistent', row)
@@ -170,9 +181,12 @@ def test_people_reads_use_one_person_query(read_department, fixed_clock, role, p
     assert len(loaded) == (len(ids) if person_rows else 0)
 
 
-@pytest.mark.parametrize('role', ['coordinator', 'approver'])
-def test_rule_reach_reads_only_period_facts_and_live_rules(read_department, fixed_clock, role):
-    assert_rule_reach_bound(*read_department[:3], role)
+def test_rule_reach_reads_only_period_facts_and_live_rules(read_department, fixed_clock):
+    assert_rule_reach_bound(*read_department[:3], 'coordinator')
+
+
+def test_approver_rule_reach_reads_only_period_facts_and_live_rules(read_department, fixed_clock):
+    assert_rule_reach_bound(*read_department[:3], 'approver')
 
 
 @pytest.mark.postgres
@@ -209,7 +223,7 @@ def assert_rule_reach_bound(h, actor, ids, role):
     event.listen(h.app.state.engine, 'before_cursor_execute', sql)
     event.listen(Session, 'loaded_as_persistent', row)
     try:
-        response, _ = measure(h, f'rule reach {role}', lambda: client.get(f'/api/policies/reach?day={FIRST.isoformat()}'))
+        response, _ = measure(h, 'rule reach' if role == 'coordinator' else f'rule reach {role}', lambda: client.get(f'/api/policies/reach?day={FIRST.isoformat()}'))
     finally:
         event.remove(h.app.state.engine, 'before_cursor_execute', sql)
         event.remove(Session, 'loaded_as_persistent', row)

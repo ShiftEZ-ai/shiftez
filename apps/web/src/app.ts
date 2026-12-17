@@ -1,5 +1,5 @@
 import {watchJob,watchedJobs,ownChange,serverNow} from './api.js';
-import {SIGNED_OUT_KEYS,SESSION_CHANNELS,stored,store} from './storage_names.js';
+import {SIGNED_OUT_AT,LEGACY_SIGNED_OUT_AT,SIGNED_OUT_KEYS,SESSION_CHANNELS,stored,store} from './storage_names.js';
 import {sameControl,type ControlKey} from './focus_key.js';
 import {checkingWords,waitingWord,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,CHECK_WAIT,CHECK_INCOMPLETE,checkSettledWords,checkBoundMs,summaryGateCheck,createSaveCheckClock} from './rule_check_api.js';
 import type {CheckWorker,FixGateCheck} from './rule_check_api.js';
@@ -1205,7 +1205,8 @@ async function signOut(tellTabs=true){
   if(signingOutNow())return;  // a second click: the sign-out under way answers it
   clearAuthorizeRequest();forgetSession();void signedOut();clearOfflineDuties();clearPrefs();try{localStorage.removeItem(ROTATED);}catch{/* nothing kept */}forgetPhoneContinue();clearTableViews();forgetRecent();forgetPanelWidths();forgetDeviceMemory();
   // Each name on its own: a refusal of one still tells the tabs that read the other (a restored tab still asks the server).
-  ownSignOutAt=String(Date.now());for(const key of SIGNED_OUT_KEYS)try{localStorage.setItem(key,ownSignOutAt);}catch{/* not kept */}
+  ownSignOutAt=String(Date.now());try{localStorage.setItem(SIGNED_OUT_AT,ownSignOutAt);}catch{/* not kept */}
+  if(LEGACY_SIGNED_OUT_AT)try{localStorage.setItem(LEGACY_SIGNED_OUT_AT,ownSignOutAt);}catch{/* not kept */}
   writeAddress(location.pathname+location.search);
   const shell=el('main',{id:'main',class:'boot',tabindex:-1,'aria-busy':'true'},bootEmblem(),el('h1',{},'Signing out…'));
   root.replaceChildren(shell);shell.focus();documentTitle('Signing out');

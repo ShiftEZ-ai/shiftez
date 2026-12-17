@@ -74,7 +74,9 @@ def test_every_sign_out_control_takes_the_one_path_and_it_forgets_first():
     assert "SESSION_CHANNELS.map(name=>new BroadcastChannel(name))" in src
     assert "for(const channel of sessionChannels)channel.postMessage('signing-out')" in body
     # Each marker on its own, before the server is asked: a tab restored from the page cache, on either bundle, can tell.
-    assert body.index('for(const key of SIGNED_OUT_KEYS)try{localStorage.setItem(key,') < wait
+    neutral = body.index('try{localStorage.setItem(SIGNED_OUT_AT,ownSignOutAt);}catch{')
+    previous = body.index('if(LEGACY_SIGNED_OUT_AT)try{localStorage.setItem(LEGACY_SIGNED_OUT_AT,ownSignOutAt);}catch{')
+    assert neutral < previous < wait
     restore = src[src.index("window.addEventListener('pageshow'"):][:900]
     assert 'if(!me){location.reload();return;}' in restore and 'signedOutSince()' in restore and "fetch('/api/me'" in restore
 

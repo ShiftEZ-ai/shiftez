@@ -11,8 +11,8 @@ export const LEGACY_PREFIX:string|null=typeof document==='undefined'?null:
   document.querySelector<HTMLMetaElement>('meta[name="rota-legacy-client-prefix"]')?.content||null;
 /** When this device last signed out (localStorage), under every name in use: a tab restored from the page cache, on
  *  either bundle, can tell. It outlives the account's device memory (account_memory.ts), so those tabs can still read it. */
-export const SIGNED_OUT_AT='rota.signed-out-at';
-export const SIGNED_OUT_KEYS=[SIGNED_OUT_AT,...LEGACY_PREFIX?[`${LEGACY_PREFIX}.signed-out-at`]:[]];
+export const SIGNED_OUT_AT='rota.signed-out-at',LEGACY_SIGNED_OUT_AT=LEGACY_PREFIX&&`${LEGACY_PREFIX}.signed-out-at`;
+export const SIGNED_OUT_KEYS=[SIGNED_OUT_AT,...LEGACY_SIGNED_OUT_AT?[LEGACY_SIGNED_OUT_AT]:[]];
 /** The cross-tab sign-out channels, the neutral one first. */
 export const SESSION_CHANNELS=['rota-session',...LEGACY_PREFIX?[`${LEGACY_PREFIX}-session`]:[]];
 

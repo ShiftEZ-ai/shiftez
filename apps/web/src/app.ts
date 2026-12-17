@@ -2466,10 +2466,10 @@ async function drawPage(live=false,readsBefore?:number){
   // So does a save of theirs that landed meanwhile: this update read before it, and the page already shows what it saved
   // (its reply, in place); drawn, the older answers would put the value before the save back on screen (#1772). The
   // update is read again at once, after the save (refresh joins the run on its way: it runs once more).
-  // The kept grid can adopt a menu, but a dialog needs its original opener. A whole-rota check or
-  // pulse can have started drawing before the dialog opened. Explicit navigation and resize still win.
+  // The kept grid can adopt a menu, but a dialog needs its original opener and an active field or save
+  // must not be wiped by a background check or pulse that started reading earlier. Explicit navigation and resize still win.
   const savedMeanwhile=ownSaveCount!==savesAtStart;
-  const holdPlanner=keep&&quiet&&!!document.querySelector('dialog[open]');
+  const holdPlanner=keep&&quiet&&(!!document.querySelector('dialog[open]')||plannerEditingNow()||savedMeanwhile);
   if(serial===renderSerial&&(holdPlanner||frameShown&&(readerBusy()||savedMeanwhile))){
     if(quietRenderSerial===serial){quietRenderSerial=0;deferredPlannerBar=null;}
     if(savedMeanwhile)void refresh(true);
@@ -2874,7 +2874,7 @@ const checkBusy=()=>!!document.querySelector('dialog[open],.popover,.dock-panel:
  *  job it may not take over again stops saying it waits (drawn once nobody is mid-task). */
 const checkDue=(id:string)=>{const job=checkJob;if(!me||job?.id!==id||!autoChecking)return;
   if(checkTakeover(job.status,Date.now()-job.since,checkTaken.has(id)||checkTaken.has(job.key),jobWorkers.get(id))){takeOver(job);return;}
-  if(!checkStalled())return;if(checkBusy()){window.clearTimeout(checkDueTimer);checkDueTimer=window.setTimeout(()=>checkDue(id),1500);}else void redraw();};
+  if(!checkStalled())return;if(checkBusy()){window.clearTimeout(checkDueTimer);checkDueTimer=window.setTimeout(()=>checkDue(id),1500);}else void redraw(true);};
 /** The job's wait is told now (as the live stream tells it) that its job was set aside, not at its next status read. */
 const checkWake=(id:string)=>window.dispatchEvent(new CustomEvent('jobs-changed',{detail:[id]}));
 /** The take-over: the queued job is set aside exactly as Cancel does (job.cancel, audited; its fixed reason is what
@@ -2934,7 +2934,7 @@ const readWorkers=(id:string,w:Row,then:()=>void,fresh=false)=>{let read=fresh?u
 const checkSeen=(j:Row)=>{if(checkJob?.id!==j.id||checkJob.status===j.status)return;
   if(j.status==='failed'&&j.error_code==='STALE_INPUTS')return;  // maybe replaced by a newer edit's check: checkEnded says
   const was=checkStalled();checkJob.status=String(j.status);
-  if(was)void redraw();else sayCheck();};  // picked up after all: the pill gives way to the running check
+  if(was)void redraw(true);else sayCheck();};  // picked up after all: the pill gives way to the running check
 /** One rota check: a validation job (waited for, read each second) when workers serve jobs, else synchronous.
  *  shortcut: a worker lost after its probe leaves the job queued (Cancel still stops it). */
 /** A check JOB that failed: the line above the grid says the job's own words (rule_check_api.ts checkStoppedWords). */
@@ -3888,7 +3888,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const partialCheck=!checking&&!stalled&&serverChecking(w.validation);
     const heldJobs=confirmedJobs(w.id);
     const listed=partialCheck&&heldJobs?jobsOf(heldJobs).find(j=>j.kind==='validation'&&['queued','running'].includes(j.status)):undefined;
-    if(listed?.status==='queued'&&!jobWorkers.has(String(listed.id)))readWorkers(String(listed.id),w,()=>{if(!checkBusy())void redraw();});  // its bound, once
+    if(listed?.status==='queued'&&!jobWorkers.has(String(listed.id)))readWorkers(String(listed.id),w,()=>{if(!checkBusy())void redraw(true);});  // its bound, once
     const provisional=listed&&!checkUnfinished(listed.status,Date.now()-Date.parse(listed.created_at),jobWorkers.get(String(listed.id)))?listed:undefined,unproven=partialCheck&&!provisional;
     if(partialCheck&&!workersKnown())void reprobeWorkers(w.id+':'+w.revision);  // the stale "no worker" answer is asked again
     // A published rota has nothing to check in place (its changes are amendments): its footer is the published layer's.
@@ -12085,7 +12085,9 @@ async function inboxPulse(unread:number,pushEnabled:boolean){
 const runShown=(n:Row)=>n.kind==='generation_finished'&&document.getElementById('auto-panel')?.hidden===false&&n.link?.workspace_id===schedulingSettings.workspace;
 /** Someone is typing, or has changes not yet saved (a rule's draft lines): a live update is not drawn over them. */
 // A field that cannot be edited (readonly, disabled) is not editing: focus merely left on it never holds live updates.
-const editingNow=()=>!!document.activeElement?.matches('input:not([readonly]):not([disabled]),textarea:not([readonly]):not([disabled]),select:not([disabled]),[contenteditable="true"]')||!!leaveCheck?.()||dockDirty();
+const EDITABLE_INPUT='input:not([readonly]):not([disabled]),textarea:not([readonly]):not([disabled]),select:not([disabled]),[contenteditable="true"]';
+const editingNow=()=>!!document.activeElement?.matches(EDITABLE_INPUT)||!!leaveCheck?.()||dockDirty();
+const plannerEditingNow=()=>!!document.activeElement?.matches(EDITABLE_INPUT)&&!document.activeElement.closest('[data-rota-targets]')&&!document.activeElement.matches('.wk-panel input[type=search]')||!!leaveCheck?.()||dockDirty();
 /** …nor over an open dialog or popover (rota health, score, a filter). */
 // A timeline gesture (its ghost) is someone using the page too: a pulse never redraws the board under it.
 // A command on its way too: a redraw would replace the panel or dialog that waits for its reply (an approval closing

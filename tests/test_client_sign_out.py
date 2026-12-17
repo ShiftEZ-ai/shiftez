@@ -64,14 +64,17 @@ def test_every_sign_out_control_takes_the_one_path_and_it_forgets_first():
     assert src.count('logout()') == 1, 'app.ts calls logout() only from signOut'
     body = re.search(r'async function signOut\(tellTabs=true\)\{(.*?)\n\}\n', src, re.S).group(1)
     wait = body.index('logout()')
-    for forget in ('forgetSession()', 'signedOut()', 'clearPrefs()', 'forgetPhoneContinue()', 'clearTableViews()',
+    for forget in ('forgetSession()', 'signedOut()', 'clearOfflineDuties()', 'clearPrefs()', 'forgetPhoneContinue()', 'clearTableViews()',
                    'forgetRecent()', 'forgetPanelWidths()', 'forgetDeviceMemory()', 'writeAddress(', 'root.replaceChildren('):
         assert -1 < body.index(forget) < wait, f'{forget} runs before the server is asked'
     assert body.index('if(answer.ended){await showLogin()') > wait  # sign-in only after the server's word
     for control in re.findall(r"'Sign out'[^\n]{0,120}", src):
         assert 'signOut()' in control, control
-    assert "new BroadcastChannel('fmuc-session')" in src and "postMessage('signing-out')" in src
-    assert body.index('localStorage.setItem(SIGNED_OUT_AT') < wait  # a tab restored from the page cache can tell
+    # Every channel name in use (storage_names.ts), so tabs on the previous bundle sign out with this one and this one with them.
+    assert "SESSION_CHANNELS.map(name=>new BroadcastChannel(name))" in src
+    assert "for(const channel of sessionChannels)channel.postMessage('signing-out')" in body
+    # Each marker on its own, before the server is asked: a tab restored from the page cache, on either bundle, can tell.
+    assert body.index('for(const key of SIGNED_OUT_KEYS)try{localStorage.setItem(key,') < wait
     restore = src[src.index("window.addEventListener('pageshow'"):][:900]
     assert 'if(!me){location.reload();return;}' in restore and 'signedOutSince()' in restore and "fetch('/api/me'" in restore
 

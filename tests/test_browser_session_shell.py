@@ -9,6 +9,9 @@ from packages.domain.time import now
 from .conftest import TEST_PASSWORD
 from .test_browser import route_fetch, browser, live_server, sign_in, navigate, expect_loaded, wait_until  # noqa: F401
 
+# The once-per-bundle guard as the neutral copy's value, and every name kept (storage_names.ts): no previous prefix here.
+STALE_RELOAD = "[JSON.parse(sessionStorage.getItem('rota.stale-reload')).value, Object.keys(sessionStorage).filter(k => k.endsWith('.stale-reload'))]"
+
 pytestmark = pytest.mark.browser
 
 
@@ -210,7 +213,7 @@ def test_a_page_that_fails_in_an_outdated_tab_reloads_once(browser, live_server)
         failed = page.locator('#main').get_by_text('Couldn’t load Inbox.', exact=False)
         expect(failed).to_be_visible()  # after the one reload, the same failure is said, not reloaded again
         expect(page.locator('#main').get_by_role('button', name='Retry', exact=True)).to_be_visible()
-        assert page.evaluate("sessionStorage.getItem('fmuc.stale-reload')") == newer[0]
+        assert page.evaluate(STALE_RELOAD) == [newer[0], ['rota.stale-reload']]
         expect(page.get_by_text('Updated to the latest version.', exact=True)).to_have_count(0)  # it is still the old bundle
         assert len(loads) == 1
     finally:
@@ -241,7 +244,7 @@ def test_an_error_in_a_click_handler_of_an_outdated_tab_reloads_once(browser, li
                       "document.body.click();")
         wait_until(page, lambda: len(loads) == 1, lambda: f'the outdated tab reloaded {len(loads)} times, not once')
         expect_loaded(page, 'home')
-        assert page.evaluate("sessionStorage.getItem('fmuc.stale-reload')") == newer[0]  # the once-per-bundle guard
+        assert page.evaluate(STALE_RELOAD) == [newer[0], ['rota.stale-reload']]  # the once-per-bundle guard
         expect(page.locator('.update-bar')).to_have_count(0)
     finally:
         context.close()

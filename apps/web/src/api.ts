@@ -1,4 +1,5 @@
 import type {WorkspaceData} from './types.js';
+import {stored,store} from './storage_names.js';
 import type {Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput} from './generated.js';
 import {AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS} from './generated.js';
 import {CONFIG_KINDS} from './config_kinds.js';
@@ -347,9 +348,12 @@ const untilReconnected=(ms:number)=>new Promise<void>(done=>{
 /* One Idempotency-Key per command body until a real answer (success or a refusal) releases it, so a retry of the same
  * command is never a new one. Kept in this tab's sessionStorage too (cleared on sign-out), so a reload keeps it: a
  * retry after the reload is still the same command. Stored by the body's SHA-256, never the body (no rota data at rest). */
-const PENDING_STORE='fmuc.pending-commands';
-const pending=new Map<string,string>((()=>{try{const v=JSON.parse(globalThis.sessionStorage?.getItem(PENDING_STORE)||'[]');return Array.isArray(v)?v:[];}catch{return [];}})());
-function storePending(){try{if(pending.size)sessionStorage.setItem(PENDING_STORE,JSON.stringify([...pending].slice(-50)));else sessionStorage.removeItem(PENDING_STORE);}catch{/* storage blocked: memory only */}}
+// Under each storage name in use (storage_names.ts): during a prefix transition a tab reloaded onto the previous bundle
+// keeps the same keys, and a key that bundle released is never sent again from here.
+const PENDING_STORE='pending-commands';
+const pending=new Map<string,string>((()=>{try{const rows=JSON.parse(stored(sessionStorage,PENDING_STORE)??'[]');
+  return Array.isArray(rows)?rows.filter(row=>Array.isArray(row)&&typeof row[0]==='string'&&typeof row[1]==='string'):[];}catch{return [];}})());
+function storePending(){try{store(sessionStorage,PENDING_STORE,pending.size?JSON.stringify([...pending].slice(-50)):null);}catch{/* storage blocked: memory only */}}
 /** The server's receipt for an operation key, when it committed (this account's, apps/api main.py command_status);
  *  null when the server says none was committed (RECEIPT_NOT_FOUND); undefined when it cannot be read now (the outcome
  *  stays unknown). A change of account meanwhile is said as itself. */

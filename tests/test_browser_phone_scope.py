@@ -15,13 +15,24 @@ from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE, ROLE_NAMES
 from .browser_seed import authenticated, seeded
 from .conftest import TEST_PASSWORD
 from .governance_support import identity
-from .test_browser import browser, live_server, new_context, open_app, sign_in, navigate, expect_loaded, save_dialog  # noqa: F401
+from .test_browser import PRIOR_APP, browser, live_server, prior_app_server, new_context, open_app, sign_in, navigate, expect_loaded, save_dialog, fill_sign_in  # noqa: F401
 from .test_browser_requests import published, day, new_request
 
 pytestmark = pytest.mark.browser
 PHONE = {'width': 390, 'height': 844}
 DESKTOP = {'width': 1440, 'height': 1000}
 SHOTS = os.getenv('PHONE_SCOPE_SHOTS')
+# The phone choices under the neutral name, and under a previous bundle's (synthetic) name when the deployment names it.
+LEGACY_PHONE_CONTINUE = f'{PRIOR_APP}.phone-continue'
+PHONE_CONTINUE = 'rota.phone-continue'
+
+
+def choices(page):
+    """The phone choices under both names: the neutral copy's value, then the previous name's (storage_names.ts)."""
+    return page.evaluate('''keys => keys.map((key, i) => {
+        const raw = sessionStorage.getItem(key);
+        return raw === null ? null : JSON.parse(i ? raw : JSON.parse(raw).value);
+    })''', [PHONE_CONTINUE, LEGACY_PHONE_CONTINUE])
 # Desktop-only addresses and the page name the notice gives them. People opens on a phone as Where is everyone for
 # whoever reads the timeline .
 DESKTOP_ONLY = [('schedule/issues?view=checks', 'Fix list'), ('schedule/week?edit=00000000-0000-0000-0000-000000000000', 'Schedule planning'),
@@ -399,6 +410,8 @@ def test_continue_anyway_opens_the_page_with_a_banner_and_is_remembered_per_rout
         expect_loaded(page, 'rules')
         banner = page.locator('#main .phone-banner')
         expect(banner).to_contain_text('Not optimised for phones.')
+        # No previous prefix is served here: the neutral name only.
+        assert choices(page) == [['rules'], None]
         # The navigation still lists only the phone views (a coordinator's Schedule changes published sessions, D10).
         assert nav(page) == ['home', 'schedule', 'requests', 'people', 'configuration', 'access']  # Review routes is a phone tab (QA-113)
         banner.get_by_role('button', name='Dismiss', exact=True).click()
@@ -417,7 +430,62 @@ def test_continue_anyway_opens_the_page_with_a_banner_and_is_remembered_per_rout
         page.get_by_role('button', name=re.compile(r'^Account menu, ')).click()
         page.get_by_role('menuitem', name='Sign out', exact=True).click()
         expect(page.get_by_label('Username or email', exact=True)).to_be_visible()
-        assert page.evaluate("sessionStorage.getItem('fmuc.phone-continue')") is None
+        assert choices(page) == [None, None]
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('source', ['legacy', 'neutral', 'previous bundle since'])
+def test_phone_continuation_reads_the_current_choice_under_either_name(browser, prior_app_server, source):
+    # A deployment that names the previous bundle's prefix. 'legacy': that bundle's choice, read after the deploy.
+    # 'neutral': as this bundle writes it, under both names.
+    # 'previous bundle since': a tab reloaded onto the previous bundle changed the choice, so the neutral copy is stale.
+    context, page = phone(browser, prior_app_server, 'coordinator')
+    try:
+        neutral = {'value': '["programmes"]', 'legacy': '["programmes"]'} if source == 'previous bundle since' else \
+            {'value': '["rules"]', 'legacy': '["rules"]'}
+        page.evaluate('''([keys, neutral, withNeutral]) => {
+            sessionStorage.setItem(keys[1], '["rules"]');
+            if (withNeutral) sessionStorage.setItem(keys[0], JSON.stringify(neutral));
+            location.hash = 'rules';
+        }''', [[PHONE_CONTINUE, LEGACY_PHONE_CONTINUE], neutral, source != 'legacy'])
+        page.reload()
+        expect_loaded(page, 'rules')
+        expect(page.locator('#main .phone-banner')).to_have_count(1)
+        page.evaluate("location.hash = 'programmes'")
+        # Never continued in the current choice, so the notice shows even where the stale copy named the page.
+        notice(page, 'Programmes & rotations').get_by_role('button', name='Continue anyway', exact=True).click()
+        expect_loaded(page, 'programmes')
+        assert choices(page) == [['rules', 'programmes']] * 2
+
+        # A choice the previous bundle wrote since is cleared under both names at sign-out.
+        page.evaluate("key => sessionStorage.setItem(key, '[\"rules\"]')", LEGACY_PHONE_CONTINUE)
+        page.get_by_role('button', name=re.compile(r'^Account menu, ')).click()
+        page.get_by_role('menuitem', name='Sign out', exact=True).click()
+        expect(page.get_by_label('Username or email', exact=True)).to_be_visible()
+        assert choices(page) == [None, None]
+    finally:
+        context.close()
+
+
+def test_a_restored_tab_sent_to_sign_in_forgets_its_phone_choices(browser, prior_app_server):
+    # A tab on the previous bundle signed out while this one sat in the page cache. Restored, this tab forgets the
+    # choices it held in memory as well as in storage, so whoever signs in next sees the notice again.
+    context, page = phone(browser, prior_app_server, 'coordinator')
+    try:
+        page.evaluate("location.hash = 'rules'")
+        notice(page, 'Rules').get_by_role('button', name='Continue anyway', exact=True).click()
+        expect_loaded(page, 'rules')
+        expect(page.locator('#main .phone-banner')).to_have_count(1)
+        page.evaluate('key => localStorage.setItem(key, String(Date.now()))', f'{PRIOR_APP}.signed-out-at')
+        page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}))")
+        expect(page.get_by_label('Username or email', exact=True)).to_be_visible()
+        assert choices(page) == [None, None]
+        fill_sign_in(page, 'coordinator')
+        expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible()
+        page.evaluate("location.hash = 'rules'")
+        notice(page, 'Rules')
+        expect(page.locator('#main .phone-banner')).to_have_count(0)
     finally:
         context.close()
 

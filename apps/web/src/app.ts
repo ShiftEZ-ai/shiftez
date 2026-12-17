@@ -1,4 +1,5 @@
 import {watchJob,watchedJobs,ownChange,serverNow} from './api.js';
+import {SIGNED_OUT_KEYS,SESSION_CHANNELS,stored,store} from './storage_names.js';
 import {sameControl,type ControlKey} from './focus_key.js';
 import {checkingWords,waitingWord,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,CHECK_WAIT,CHECK_INCOMPLETE,checkSettledWords,checkBoundMs,summaryGateCheck,createSaveCheckClock} from './rule_check_api.js';
 import type {CheckWorker,FixGateCheck} from './rule_check_api.js';
@@ -262,11 +263,13 @@ phoneQuery.addEventListener('change',()=>{if(!me)return;
  *  a desktop for the rest of the browser session. ONE switch: false gives every page on phones exactly as before, with no
  *  other change. A '*' in the session list does the same (the browser tests' default, so phone layouts stay tested). */
 const PHONE_DESKTOP_NOTICE=true;
-const PHONE_CONTINUE='fmuc.phone-continue';
-const continued=new Set<string>((()=>{try{return JSON.parse(sessionStorage.getItem(PHONE_CONTINUE)||'[]') as string[];}catch{return [];}})());
-const continueOnPhone=(id:string)=>{continued.add(id);try{sessionStorage.setItem(PHONE_CONTINUE,JSON.stringify([...continued]));}catch{/* kept for this visit */}};
+// Under each storage name in use (storage_names.ts).
+const PHONE_CONTINUE='phone-continue';
+const continued=new Set<string>((()=>{try{const ids=JSON.parse(stored(sessionStorage,PHONE_CONTINUE)??'[]');
+  return Array.isArray(ids)?ids.filter(id=>typeof id==='string'):[];}catch{return [];}})());
+const continueOnPhone=(id:string)=>{continued.add(id);try{store(sessionStorage,PHONE_CONTINUE,JSON.stringify([...continued]));}catch{/* kept for this visit */}};
 /** Signing out leaves nothing in browser storage: the choices end with the session ('*', the tests' bypass, stays for this page). */
-const forgetPhoneContinue=()=>{for(const id of continued)if(id!=='*')continued.delete(id);try{sessionStorage.removeItem(PHONE_CONTINUE);}catch{/* nothing stored */}};
+const forgetPhoneContinue=()=>{for(const id of continued)if(id!=='*')continued.delete(id);try{store(sessionStorage,PHONE_CONTINUE,null);}catch{/* nothing stored */}};
 const phoneScope=()=>PHONE_DESKTOP_NOTICE&&!continued.has('*');
 /** This page is drawn for a phone now: its employee version (Home, Schedule), or the notice when it has none. */
 const phoneLite=(id=view)=>phoneScope()&&phoneQuery.matches&&!continued.has(id);
@@ -1189,20 +1192,24 @@ function accountMenu(anchor:HTMLElement){
 // account go at once, and the sign-in form shows only once the server says the session ended (its cookie is httpOnly:
 // only the server can end it). A refusal, or no answer within SIGN_OUT_TIMEOUT_MS, says so with Try again; nothing of
 // the account comes back. The address goes too (LIVE-50): it holds the Schedule's day, draft and filters, which the
-// next account must not inherit. Other open tabs of the app blank and sign out with it (channel fmuc-session).
-const SIGNED_OUT_AT='fmuc.signed-out-at',pageLoadedAt=Date.now();let ownSignOutAt='';
-/** Another tab of this device signed out after this page loaded (this page's own sign-out is followed by its own sign-in). */
-const signedOutSince=()=>{try{const at=localStorage.getItem(SIGNED_OUT_AT)||'';return at!==ownSignOutAt&&Number(at)>=pageLoadedAt;}catch{return false;}};
-const sessionChannel=typeof BroadcastChannel==='undefined'?null:new BroadcastChannel('fmuc-session');
-sessionChannel?.addEventListener('message',e=>{if(e.data==='signing-out'&&me)void signOut(false);});
+// next account must not inherit. Other open tabs of the app blank and sign out with it.
+const pageLoadedAt=Date.now();let ownSignOutAt='';
+/** Another tab of this device, on this bundle or the previous one, signed out after this page loaded (this page's own
+ *  sign-out, written under each name, is followed by its own sign-in). */
+const signedOutSince=()=>{try{return SIGNED_OUT_KEYS.some(key=>{
+  const at=localStorage.getItem(key)||'';return at!==ownSignOutAt&&Number(at)>=pageLoadedAt;});}catch{return false;}};
+// Tabs still on the previous bundle listen and post only on its channel until the transition ends.
+const sessionChannels=typeof BroadcastChannel==='undefined'?[]:SESSION_CHANNELS.map(name=>new BroadcastChannel(name));
+for(const channel of sessionChannels)channel.addEventListener('message',e=>{if(e.data==='signing-out'&&me)void signOut(false);});
 async function signOut(tellTabs=true){
   if(signingOutNow())return;  // a second click: the sign-out under way answers it
   clearAuthorizeRequest();forgetSession();void signedOut();clearOfflineDuties();clearPrefs();try{localStorage.removeItem(ROTATED);}catch{/* nothing kept */}forgetPhoneContinue();clearTableViews();forgetRecent();forgetPanelWidths();forgetDeviceMemory();
-  ownSignOutAt=String(Date.now());try{localStorage.setItem(SIGNED_OUT_AT,ownSignOutAt);}catch{/* a restored tab still asks the server */}
+  // Each name on its own: a refusal of one still tells the tabs that read the other (a restored tab still asks the server).
+  ownSignOutAt=String(Date.now());for(const key of SIGNED_OUT_KEYS)try{localStorage.setItem(key,ownSignOutAt);}catch{/* not kept */}
   writeAddress(location.pathname+location.search);
   const shell=el('main',{id:'main',class:'boot',tabindex:-1,'aria-busy':'true'},bootEmblem(),el('h1',{},'Signing out…'));
   root.replaceChildren(shell);shell.focus();documentTitle('Signing out');
-  const result=logout();if(tellTabs)sessionChannel?.postMessage('signing-out');
+  const result=logout();if(tellTabs)for(const channel of sessionChannels)channel.postMessage('signing-out');
   const answer=await result;
   if(answer.ended){await showLogin();if(answer.endSession)location.assign(answer.endSession);return;}
   const again=button('Try again',()=>void signOut(),'primary');
@@ -1214,7 +1221,10 @@ async function signOut(tellTabs=true){
 // in, it asks the server once (raw fetch: no resume dialog over the old page); a sign-out on this device since the page
 // loaded, an ended session or another account replaces the page with the sign-in screen. Still the same session: kept.
 window.addEventListener('pageshow',e=>{if(!e.persisted)return;if(!me){location.reload();return;}
-  const who=me.identity_id,toSignIn=()=>{clearOfflineDuties();writeAddress(location.pathname+location.search);void showLogin();};
+  // The account's page, offline copy and phone choices go at once, before the sign-in form waits on the server.
+  const who=me.identity_id,toSignIn=()=>{clearOfflineDuties();forgetPhoneContinue();
+    root.replaceChildren(el('main',{id:'main',class:'boot',tabindex:-1,'aria-busy':'true'},bootEmblem()));
+    writeAddress(location.pathname+location.search);void showLogin();};
   if(signedOutSince()){toSignIn();return;}
   void fetch('/api/me',{credentials:'same-origin',cache:'no-store',headers:clientHeaders({Accept:'application/json'})}).then(async r=>{
     if(me?.identity_id!==who)return;  // the page moved on meanwhile

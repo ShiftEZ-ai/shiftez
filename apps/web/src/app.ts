@@ -832,7 +832,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   window.clearTimeout(checkDueTimer);checkDueTimer=undefined;window.clearTimeout(checkSettleTimer);checkSettleTimer=undefined;
   window.clearTimeout(recheckTimer);recheckTimer=undefined;
   autoChecking=false;autoCheckKey='';checkJob=null;checkOwn=null;checkCancelled='';checkGone='';checkUnstarted='';checkStop=null;checkSync=false;checkExplicit=false;
-  quietRenderSerial=0;deferredPlannerBar=null;
+  quietRenderSerial=0;heldRenderSerial=0;deferredPlannerBar=null;
   checkRows.clear();checkSettled.clear();checksEnded.clear();checkTaken.clear();checkOwed.clear();checkActivities.clear();jobWorkers.clear();workerReads.clear();workerReadAt.clear();
   leaveCheck=null;
   plannerPutBack.end();
@@ -2225,7 +2225,7 @@ function swapPlannerBar(bar:HTMLElement,fallback:HTMLElement){
 }
 /** Quiet live-update renders that may still yield to an open popover/dialog/save defer top-bar swaps until commit and
  *  never replace the live planner body with a skeleton while reading. */
-let quietRenderSerial=0,deferredPlannerBar:{serial:number;apply:()=>void}|null=null;
+let quietRenderSerial=0,heldRenderSerial=0,deferredPlannerBar:{serial:number;apply:()=>void}|null=null;
 function commitPlannerBar(serial:number,apply:()=>void){
   if(quietRenderSerial===serial){deferredPlannerBar={serial,apply};return;}
   apply();
@@ -2478,7 +2478,7 @@ async function drawPage(live=false,readsBefore?:number){
     if(savedMeanwhile)void refresh(true);
     restoreFrame();
     drawnGuard(serial,false);
-    main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');buildingPage(null);waitToolbar();waitDrafts();redrawOwed=refreshSkipped=true;return;}
+    main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');buildingPage(null);waitToolbar();waitDrafts();heldRenderSerial=serial;redrawOwed=refreshSkipped=true;return;}
   if(serial===renderSerial){if(quietRenderSerial===serial)quietRenderSerial=0;renderedSerial=serial;drawnGuard(serial,true);pageFailed=false;keptFailed?.remove();renderedHash=location.hash;
       if(deferredPlannerBar?.serial===serial){const apply=deferredPlannerBar.apply;deferredPlannerBar=null;apply();}
       liftHeader(content);liftFooterStatus(content);
@@ -3121,9 +3121,11 @@ function autoCheck(data:WorkspaceData,existing?:Row){
       // ME-21: focus left on the Auto-schedule panel (its Apply) is not work in progress: the panel survives a redraw (its
       // step is kept), so the grid and footer show the checked rota at once instead of when focus moves.
       if(checkBusy()){window.clearTimeout(checkSettleTimer);checkSettleTimer=window.setTimeout(show,1500);return;}
+      const ours=renderSerial+1;
       void redraw(true).then(()=>{
         if(renderedSerial>settled&&!refreshFailed)adoptCheckActivity(jobId);
         else if(renderedSerial<=settled&&transientRead(drawFailure?.cause))redrawOwed=true;
+        else if(heldRenderSerial===ours){window.clearTimeout(checkSettleTimer);checkSettleTimer=window.setTimeout(show,1500);}
       });};
     // Redraw immediately instead of blocking the footer behind sayChecked's Fix list read (which can drop or stall).
     show();
@@ -10395,7 +10397,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     {expected_fingerprint:String(data.current_fingerprint),session_ids:t,...(g?{generation_scope:{conditions:g,protection:keeping()?'keep_existing' as const:'rebalance_selected' as const}}:{})};}}):null;
   // What changes what happens stays in sight above the setup's fields (D76: those open under Change): nothing to fill,
   // what the basic scheduler does not weigh, a group this scheduler cannot take, a choice kept on this device.
-  const setupNotes=[nothing,!cpSat&&notWeighed.length?el('p',{class:'muted auto-basic'},`Basic scheduler · not weighed: ${notWeighed.join(', ')}`):'',people?'':noGroups||'',keepSource].filter(Boolean);
+  const setupNotes=[nothing,!cpSat&&notWeighed.length?el('p',{class:'muted auto-basic'},`Basic scheduler · not weighed: ${notWeighed.join(', ')}`):'',people?'':noGroups||'',keepSource].filter((n):n is HTMLElement=>typeof n!=='string'&&!!n);
   // Stop when: one short line while every stop condition is the department's; the conditions open under it, and stay
   // open while one differs (a changed condition is never out of sight). Only CP-SAT has stop conditions.
   let stopOpen=stopsChanged();
@@ -10566,6 +10568,16 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     return said||(!editable?TERMS.cannotChangeRota:active||st().starting?TERMS.runGoing:live.length?'Every session is locked, so there is nothing to fill.':'This draft has no sessions, so there is nothing to fill.');};
   const syncRun=()=>{const w=editable&&!active?runScope():'',said=typeof w==='string'?w:st().scopeError;disabledWhy(run,runReason(),[],runWhy);if(!run.disabled)runWhy.textContent=said;};
   if(serial===renderSerial)autoRunSync=()=>{if(panel.isConnected)syncRun();else autoRunSync=null;};
+  // Keep persistent setup controls (Search time, fairness, dates, footer actions) connected in place across refreshes
+  // so a background load() never detaches and blurs an active field (issue 3781).
+  const syncChildren=(parent:HTMLElement,next:Node[])=>{
+    const keep=new Set(next);
+    for(const node of [...parent.childNodes])if(!keep.has(node))node.remove();
+    for(let i=0;i<next.length;i++)if(parent.childNodes[i]!==next[i])parent.insertBefore(next[i],parent.childNodes[i]||null);
+  };
+  const setupSummary=el('span',{class:'grow'}),setupToggle=el('button',{type:'button',class:'link-button'});
+  setupToggle.addEventListener('click',()=>{st().editing=!st().editing;drawStep();});
+  const setupLine=el('div',{class:'rl-done'},setupSummary,setupToggle);
   function drawStep(){
     // ME-18b: until the latest run is known, its step is not (a result may open on Review & apply): no Run to press.
     // A closed panel waits on nothing (its results are read when opened), so it holds no skeleton: one there kept saying
@@ -10580,9 +10592,13 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     const line=(parts:(string|Node)[],open:()=>void,label='Change')=>{const change=el('button',{type:'button',class:'link-button','aria-expanded':step===1?String(st().editing):null},label);
       change.addEventListener('click',open);return el('div',{class:'rl-done'},el('span',{class:'grow'},...parts),change);};
     const staleAction=()=>staleNote&&staleChanges&&staleChanges.total>0?el('p',{class:'hint auto-drift-changes'},button(staleChanges.total>1?`Show all ${staleChanges.total} changes`:'See what changed',()=>{const j=staleChanges!.job;openReconciliationPanel({jobId:String(j.id),section:'changed_facts',source:'input_changes',job:j,person:id=>name('people',id),session:id=>{const x=data.shifts.find(s=>s.id===id);return x?[dayName(x.start),x.type_snapshot?.name].filter(Boolean).join(' · '):'';}});},'link-button')):null;
-    if(step===1)body.replaceChildren(line(fillSummary(),()=>{st().editing=!st().editing;drawStep();},st().editing?'Done':'Change'),...(staleNote?[el('p',{class:'auto-stale',role:'status'},icon('alert'),staleNote)]:[]),...(staleAction()?[staleAction()!]:[]),
-        ...setupNotes,...(st().editing?[fill]:[]),priorities,...(active||st().starting?[el('p',{},button('Show run',showRun,'link-button'))]:review||feedback.querySelector('.auto-outcome')?[el('p',{},button('Back to the result',()=>{st().step=3;drawStep();},'link-button'))]:[]));
-    else{
+    if(step===1){
+      setupSummary.replaceChildren(...fillSummary());
+      setupToggle.setAttribute('aria-expanded',String(st().editing));
+      setupToggle.textContent=st().editing?'Done':'Change';
+      syncChildren(body,[setupLine,...(staleNote?[el('p',{class:'auto-stale',role:'status'},icon('alert'),staleNote)]:[]),...(staleAction()?[staleAction()!]:[]),
+        ...setupNotes,...(st().editing?[fill]:[]),...(priorities?[priorities]:[]),...(active||st().starting?[el('p',{},button('Show run',showRun,'link-button'))]:review||feedback.querySelector('.auto-outcome')?[el('p',{},button('Back to the result',()=>{st().step=3;drawStep();},'link-button'))]:[])]);
+    }else{
       const summary=line(review?reviewedSummary(review):[...fillSummary(),cpSat?` · ${presetName()}`:''],()=>{st().step=1;st().editing=true;drawStep();});
       if(feedback.parentNode===body)body.firstChild!.replaceWith(summary);
       else body.replaceChildren(summary,feedback,history);
@@ -10609,7 +10625,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     // A run going: the earlier steps lead back to it (its progress and Stop), never to a second run.
     // ME-03: on Review & apply its progress holds Stop and Cancel, so the footer offers no second Run or check.
     else if(active||st().starting)foot.replaceChildren();
-    else foot.replaceChildren(validate,runWhy,run);
+    else syncChildren(foot,[validate,runWhy,run]);
     syncRun();syncValidate();foot.hidden=!foot.childElementCount;
   }
   if(sk.parentNode===target)sk.replaceWith(panel);else target.append(panel);

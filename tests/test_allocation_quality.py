@@ -1732,9 +1732,15 @@ def test_round_new_candidates_need_the_recurring_pool_and_overtime_authority(h, 
     assert review['allocation_quality'] == receipts
 
 
-@pytest.mark.parametrize('case', ['recurring', 'overtime'])
-def test_round_removed_launch_booking_stays_an_opportunity_in_review_and_apply(h, monkeypatch, case):
+@pytest.mark.parametrize('case, protection, authorized', [
+    ('recurring', 'keep_existing', True), ('overtime', 'keep_existing', True),
+    ('recurring', 'rebalance_selected', True), ('overtime', 'rebalance_selected', True),
+    ('overtime', 'rebalance_selected', False),
+], ids=['recurring', 'overtime', 'movable_recurring', 'movable_overtime', 'movable_unauthorized_overtime'])
+def test_round_removed_launch_booking_stays_an_opportunity_in_review_and_apply(h, monkeypatch, case, protection,
+                                                                               authorized):
     from apps.worker.main import recover_checkpoint_candidate
+    from packages.domain.generation import kept_order_assignments
     from .test_overtime_extra_cover import extra_type
 
     outsider, usual, _ = h.seed['people']
@@ -1742,7 +1748,8 @@ def test_round_removed_launch_booking_stays_an_opportunity_in_review_and_apply(h
     typ = ranked_duty(h, monkeypatch, lines=ranked_people((outsider, 10)))
     if case == 'overtime':
         typ = extra_type(h, 'gap')['id']
-        h.policy({'kind': 'allocation_overtime'}, {}, severity='advisory')
+        # Without authority the solver cannot place the movable outsider again on extra cover.
+        h.policy({'kind': 'allocation_overtime'}, {} if authorized else {'person_id': usual}, severity='advisory')
     workspace = h.shift(h.workspace(), typ=typ, people=[outsider])['workspace']
     [duty] = h.snapshot(workspace)['shifts']
     if case == 'recurring':
@@ -1756,18 +1763,31 @@ def test_round_removed_launch_booking_stays_an_opportunity_in_review_and_apply(h
     offered = addition(duty, usual)
     offered['participant']['overtime'] = case == 'overtime'
     removals = [{'shift_id': duty['id'], 'assignment_id': booked['id'], 'person_id': outsider}]
-    options = {'generation_scope': scope('person_ids', outsider, usual), 'generation_options': {'mode': 'rebalance'}}
+    options = {'generation_scope': scope('person_ids', outsider, usual, protection=protection),
+               'generation_options': {'mode': 'rebalance'}}
     job = completed_proposal(h, workspace, [offered], removals, **options)
     with transaction(h.app.state.engine) as db:
         snapshot = db.get(m.Job, job['id']).input_snapshot
+    # Only keep_existing protects the launch booking; rebalance_selected leaves it movable.
+    assert ((duty['id'], outsider) in kept_order_assignments(snapshot)) == (protection == 'keep_existing')
     review = recover_checkpoint_candidate(snapshot, {'checkpointed': True, 'additions': [offered], 'removals': removals})
-    assert rank_counts(review['allocation_quality']) == {10: (1, 0)}
+    # An unauthorized outsider is a measured zero, not an opportunity.
+    counts = {10: (1, 0)} if authorized else {10: (0, 0)}
+    assert rank_counts(review['allocation_quality']) == counts
     reply = h.command('coordinator', 'generation.apply', {'workspace_id': workspace['id'], 'job_id': job['id'],
                       'addition_indexes': [0], 'removal_indexes': [0], 'reason': 'Check removed booking'},
                       revision=workspace['revision'])
     receipt = reply['reconciliation']
     [quality] = receipt['allocation_quality']
-    assert rank_counts([quality]) == {10: (1, 0)}
+    assert receipt['allocation_quality'] == review['allocation_quality']
+    assert rank_counts([quality]) == counts
+    if not authorized:
+        assert (quality['decision'], quality['worst_deficit']) == ('passed', 0)
+        assert receipt['status'] == 'applied'
+        assert receipt['addition_indexes'] == receipt['removal_indexes'] == [0]
+        [after] = h.snapshot(workspace)['shifts']
+        assert [p['person_id'] for p in after['participants']] == [usual]
+        return
     assert (quality['decision'], quality['worst_deficit'], quality['apply_max_deficit']) == ('over_limit', 1, 0)
     assert receipt['status'] == 'allocation_quality_held' and reply['proposal_retained']
     assert receipt['addition_indexes'] == receipt['removal_indexes'] == []

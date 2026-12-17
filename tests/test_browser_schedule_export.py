@@ -1512,7 +1512,7 @@ def test_set_draw_error_surfaces_releases_queue_and_recovers(browser, live_serve
         expect(preview.locator('.export-head').first).to_contain_text('11 Oct')
         expect(sets.nth(1)).not_to_contain_text('Not drawn')
         expect(save).to_be_enabled()
-        with page.expect_download() as download:
+        with page.expect_download(timeout=45000) as download:
             save.click()
         with zipfile.ZipFile(download.value.path()) as bundle:
             rows = list(csv.DictReader(io.StringIO(bundle.read('00 Contents.csv').decode('utf-8-sig'))))

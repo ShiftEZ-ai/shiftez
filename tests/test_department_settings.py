@@ -454,7 +454,7 @@ def test_swap_and_display_saves_keep_checked_rotas_current_in_list_and_home(requ
     scheduling change saved with a swap option still marks it out of date."""
     from sqlalchemy import delete
     from apps.api.services.read_projection_warming import warm_all
-    h = request.getfixturevalue(database)
+    h = grant_branding_editor(request.getfixturevalue(database))
     w = h.shift(h.workspace())['workspace']
     h.lifecycle(w, 'validate')
     w = h.detail(w)['workspace']

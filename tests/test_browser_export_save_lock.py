@@ -57,7 +57,7 @@ def mount(page, rows=1, keep_throws=0):
             draw: o => {
                 const period = o.from && o.to ? `${o.from} to ${o.to}` : 'This week', day = o.from || '2026-10-05';
                 return Promise.resolve([{title: 'People', period, department: 'Department', status: 'Published', draft: false,
-                    by: 'Coordinator', filters: [], view: list(period, rows), days: {asked: [day], shown: [day]}}]);
+                    by: 'Coordinator', filters: [], view: el('div', {}, list(period, rows)), days: {asked: [day], shown: [day]}}]);
             },
         });
     }''', {'rows': rows, 'keepThrows': keep_throws})

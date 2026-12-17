@@ -158,7 +158,13 @@ def resource_timeline(entries):
         yield start, end, total, live
 
 
-def evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, valid_dates):
+def evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, valid_dates, may_reserve=lambda shift: True,
+                       replay=None):
+    """`may_reserve` can rule a duty out without resolving its definition.
+
+    Without pools, each duty's checks read only its own envelope, definition and the fixed catalogue: `replay`, private
+    to trials on one immutable snapshot, keeps them by duty object so an unchanged duty repeats them without work."""
+    report = add
     preview = data.get("_preview_openings")
     current = preview if preview is not None else data.get("_current_openings")
     opening_sources = (data,)
@@ -168,13 +174,32 @@ def evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, vali
 
     def opening(source, kind, ident, start, end, sid, owner):
         if calendar_id := source[kind].get(ident, {}).get("calendar_id"):
-            check_calendar(source, calendar_id, start, end, sid, add, owner)
+            check_calendar(source, calendar_id, start, end, sid, report, owner)
 
     pools = data.get("resource_pools", {})
     reservations = defaultdict(list)
     for shift in shifts:
         sid = shift["id"]
-        if sid not in focus and not definitions[sid].get("resources"):
+        # Other duties only add pooled reservations, which matter only when a pool is configured.
+        if sid not in focus and not pools:
+            continue
+        if replay is not None and not pools:
+            # The same duty object, envelope and opening sources: an in-place edit or new openings check afresh.
+            envelope = (shift["start"], shift["end"], shift["location_id"], tuple(shift["service_ids"]))
+            kept = replay.get(sid)
+            if (kept is not None and kept[0] is shift and kept[1] == envelope
+                    and kept[2] is preview and kept[3] is current):
+                for args, kwargs in kept[4]:
+                    add(*args, **kwargs)
+                continue
+            calls = []
+            replay[sid] = (shift, envelope, preview, current, calls)
+
+            def report(*args, calls=calls, **kwargs):
+                calls.append((args, kwargs))
+                add(*args, **kwargs)
+        reserves = may_reserve(shift) and bool(definitions[sid].get("resources"))
+        if sid not in focus and not reserves:
             continue
         start, end = aware(shift["start"]), aware(shift["end"])
         if sid in focus:
@@ -185,11 +210,11 @@ def evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, vali
             for source in opening_sources:
                 for location_id in ancestor_ids(source, shift["location_id"]):
                     opening(source, "locations", location_id, start, end, sid, {"location_id": location_id})
-        for demand, a, requested_end, b in resource_intervals(shift, definitions[sid]):
+        for demand, a, requested_end, b in resource_intervals(shift, definitions[sid]) if reserves else ():
             pool_id = demand["resource_pool_id"]
             pool = pools.get(pool_id)
             if sid in focus and (a >= end or requested_end > end):
-                add("RESOURCE_INTERVAL_OUTSIDE_SHIFT", "A configured resource interval extends outside this session",
+                report("RESOURCE_INTERVAL_OUTSIDE_SHIFT", "A configured resource interval extends outside this session",
                     sid, extra={"resource_pool_id": pool_id})
             if a >= b:
                 continue
@@ -197,14 +222,14 @@ def evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, vali
             if sid not in focus:
                 continue
             if pool is None:
-                add("RESOURCE_UNKNOWN", "Required resource pool is unavailable; capacity is unresolved", sid,
+                report("RESOURCE_UNKNOWN", "Required resource pool is unavailable; capacity is unresolved", sid,
                     a=a, b=b, extra={"resource_pool_id": pool_id})
                 continue
             if not valid_dates(pool, a, b, data["organisation"]["timezone"]):
-                add("RESOURCE_INACTIVE", "Required resource pool is inactive or outside its effective interval", sid,
+                report("RESOURCE_INACTIVE", "Required resource pool is inactive or outside its effective interval", sid,
                     a=a, b=b, extra={"resource_pool_id": pool_id})
             if pool.get("location_id") and pool["location_id"] not in ancestor_ids(data, shift["location_id"]):
-                add("RESOURCE_LOCATION", "This pool is limited to a different location subtree", sid,
+                report("RESOURCE_LOCATION", "This pool is limited to a different location subtree", sid,
                     a=a, b=b, extra={"resource_pool_id": pool_id})
             for source in opening_sources:
                 opening(source, "resource_pools", pool_id, a, b, sid, {"resource_pool_id": pool_id})

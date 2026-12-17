@@ -975,6 +975,57 @@ def test_a_set_whose_read_fails_is_not_drawn_and_nothing_is_saved(browser, live_
         # The preview of that set says the same, and Save waits for a set that can be drawn.
         expect(dialog.get_by_role('img', name='Preview of the pages', exact=True)).to_contain_text('Couldn’t load the published sessions')
         expect(dialog.get_by_role('button', name=save, exact=True)).to_be_disabled()
+        # With a draft shown, the set says it: no toast behind the dialog (issue 2194).
+        expect(page.locator('.toast', has_text='Couldn’t load the published sessions')).to_have_count(0)
+        assert downloads == []
+    finally:
+        context.close()
+
+
+# The sessions of a published duty across a cut of the reads come once: one row in the CSV.
+def test_a_published_duty_across_a_cut_is_one_row(browser, live_server, h):
+    a, b, _ = h.seed['people']
+    typ = clinic(h)
+    cut = later('2026-10-05', s.SCHEDULE_SESSIONS_MAX_DAYS)
+    w = h.workspace('Winter rota', '2026-12-07', '2027-01-31')
+    w = h.shift(w, '2026-12-08T08:00:00+01:00', '2026-12-08T12:00:00+01:00', people=[a], typ=typ)['workspace']
+    w = h.shift(w, f'{later(cut, -1)}T20:00:00+01:00', f'{cut}T08:00:00+01:00', people=[b], typ=typ)['workspace']  # overnight, across the cut
+    h.publish(w)
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
+    reads = sessions_reads(page)
+    try:
+        expect(page.locator('#main[data-loaded-view=schedule] .planner-main')).to_be_visible()
+        dialog, _ = open_export(page)
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Data (CSV)', exact=True).click()
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dates(dialog, 'Dates', '2026-10-05', '2027-02-01')  # 120 days: two reads of the sessions, cut on the duty's night
+        expect(dialog.get_by_role('status')).to_contain_text(re.compile(r'\d+ rows? · columns as in the List'))
+        assert {('2026-10-05', cut), (cut, '2027-02-02')} <= set(reads)
+        with page.expect_download() as download:
+            dialog.get_by_role('button', name='Save CSV', exact=True).click()
+        rows = list(csv.reader(io.StringIO(open(download.value.path(), encoding='utf-8-sig').read())))[1:]
+        assert sum('Staff 02(test)' in ','.join(r) for r in rows) == 1
+        assert sum('Staff 01(test)' in ','.join(r) for r in rows) == 1
+    finally:
+        context.close()
+
+
+# A fault in the page while it draws a set (here a sessions reply without its sessions) fails the set as a fault, never
+# worded as a read that failed (issue 2194).
+def test_a_set_whose_draw_hits_a_fault_is_not_worded_as_a_failed_read(browser, live_server, h):
+    _checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week/2026-10-04')
+    downloads = []
+    page.on('download', lambda download: downloads.append(download))
+    try:
+        settled(page)
+        dialog, preview = open_export(page)
+        page.route(re.compile(r'/api/schedule/sessions\?start=2026-10-11&'), lambda route: route.fulfill(status=200, json={}))
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dates(dialog, 'Dates', '2026-10-11', '2026-10-17')
+        expect(preview).to_contain_text(re.compile(r'Couldn’t draw the (published sessions|schedule)\. Something went wrong in this page'))
+        expect(preview).not_to_contain_text('Couldn’t load')
         assert downloads == []
     finally:
         context.close()
@@ -994,17 +1045,61 @@ def test_a_group_set_whose_read_fails_is_not_drawn_and_nothing_is_saved(browser,
         dialog.get_by_role('checkbox', name='Everyone else', exact=True).check()
         dialog.get_by_label('Page break', exact=True).select_option('none')
         dialog.get_by_label('Range', exact=True).select_option('dates')
+        picker = dialog.get_by_label('Group and page', exact=True)
+        groups = dialog.get_by_role('list', name='Groups', exact=True).get_by_role('listitem')
+        status = dialog.get_by_role('status')
+        expect(picker).to_contain_text('Pair group · page 1 of')
+        expect(groups.first).to_contain_text('2 people')
+        expect(status).to_contain_text(re.compile(r'\d+ pages?\b'))
         # Every published sessions read from here on fails: the 120 days are a new read, so the group set cannot be drawn.
         page.route(re.compile(r'/api/schedule/sessions\?'), lambda route: route.abort())
         dates(dialog, 'Dates', '2026-10-05', '2027-02-01')  # 120 days: two reads of the sessions
         sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
         expect(sets).to_have_count(2)
-        expect(sets.nth(0)).to_contain_text('Not drawn')
-        expect(sets.nth(0)).to_contain_text('Couldn’t load the published sessions')
+        # The one failed draw is every group's of this view and dates: each set is Not drawn and says why.
+        for k in range(2):
+            expect(sets.nth(k)).to_contain_text('Not drawn')
+            expect(sets.nth(k)).to_contain_text('Couldn’t load the published sessions')
         expect(preview).to_contain_text('Couldn’t load the published sessions')
+        # The earlier drawing is gone: no group and page to pick, no page count and no group sizes.
+        expect(picker).to_have_count(0)
+        expect(status).not_to_contain_text(re.compile(r'\bpages?\b'))
+        expect(groups.first).not_to_contain_text('2 people')
         save = dialog.get_by_role('button', name='Save images', exact=True)
         expect(save).to_be_disabled()
         assert downloads == []
+    finally:
+        context.close()
+
+
+# Everyone else with no one in it (issue 2185): picking its set says so, never keeping another group's page on screen.
+def test_picking_an_empty_everyone_else_says_no_one_is_in_it(browser, live_server, h):
+    group_rota(h)
+    h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': 'Whole group', 'definition': {
+        'planner': {'mode': 'person', 'range': 'week', 'week_start': 0}}})
+    context, page, dialog, preview = people_export(browser, live_server, 'coordinator')
+    try:
+        dialog.get_by_role('radiogroup', name='Images for').get_by_role('radio', name='Each group', exact=True).click()
+        dialog.get_by_role('button', name=re.compile('^Add group')).click()
+        page.locator('.picker').get_by_role('option', name=re.compile('^Whole group')).check()
+        page.keyboard.press('Escape')
+        dialog.get_by_role('checkbox', name='Everyone else', exact=True).check()
+        sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
+        picker = dialog.get_by_label('Group and page', exact=True)
+        rows = preview.locator('.export-body .person-group')
+        expect(sets).to_have_count(2)
+        expect(sets.nth(1)).to_contain_text('0 images')
+        expect(picker).to_contain_text('Whole group · page 1 of')
+        expect(rows.first).to_be_visible()
+        sets.nth(1).click()
+        expect(sets.nth(1)).to_have_attribute('aria-selected', 'true')
+        expect(preview).to_contain_text('No one in Everyone else for these days.')
+        expect(preview.locator('.export-page')).to_have_count(0)
+        expect(picker.locator('option:checked')).to_have_text('Everyone else · no one')
+        # Back to the group with people in it: its page again.
+        sets.nth(0).click()
+        expect(rows.first).to_be_visible()
+        expect(picker.locator('option:checked')).to_have_text(re.compile('^Whole group · page 1 of'))
     finally:
         context.close()
 
@@ -1040,16 +1135,25 @@ def test_this_rota_is_its_own_days_read_in_pieces(browser, live_server, h):
 def test_a_draw_whose_rota_read_fails_says_why_and_cannot_be_saved(browser, live_server, h):
     _checked_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator', route='planner')
-    downloads = []
+    downloads, going, blocked = [], set(), []
+    whole = re.compile(r'/api/workspaces/[^/?]+\?view=schedule')
     page.on('download', lambda download: downloads.append(download))
+    # The whole rota's reads still going: one already going is shared by the export draw (app.ts wholeRota), so the
+    # connection is cut only once none is.
+    page.on('request', lambda request: going.add(request) if whole.search(request.url) else None)
+    page.on('requestfinished', lambda request: going.discard(request))
+    page.on('requestfailed', lambda request: going.discard(request))
     try:
         settled(page)
         dialog, preview = open_export(page)
-        page.route(re.compile(r'/api/workspaces/[^/?]+\?view=schedule'), lambda route: route.abort())
+        while going:
+            page.wait_for_event('requestfinished', predicate=lambda request: whole.search(request.url))
+        page.route(whole, lambda route: (blocked.append(route.request.url), route.abort()))
         # CSV draws the List, which reads the rota whole again.
         dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Data (CSV)', exact=True).click()
         expect(preview).to_contain_text('Couldn’t load the schedule')
         expect(dialog.get_by_role('button', name='Save CSV', exact=True)).to_be_disabled()
+        assert blocked, 'the set failed on the blocked read of the whole rota'
         assert downloads == []
     finally:
         context.close()

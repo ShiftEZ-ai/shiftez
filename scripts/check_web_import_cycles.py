@@ -18,7 +18,10 @@ sys.path.insert(0, str(ROOT))
 from packages.web_assets import WEB, bundle_directory  # noqa: E402
 
 # A top-level static import or re-export of a sibling module, possibly over several lines.
-STATIC_IMPORT = re.compile(r"^[ \t]*(?:import|export)\b(?:[^'\";]*?\bfrom)?[ \t\n]*'\./([\w-]+)\.js'", re.M)
+# Either quote, as tsc keeps the source's; the clause before `from` stops at `=`, `(`, `)` or a backtick, so a later
+# line in a declaration or call never reads as one.
+STATIC_IMPORT = re.compile(
+    r"^[ \t]*(?:import|export)\b(?:[^'\"`;=()]*?\bfrom)?[ \t\r\n]*(?P<q>['\"])\./(?P<target>[\w-]+)\.js(?P=q)", re.M)
 
 # ponytail: the cycles already on main when this check landed; shrink them as modules leave, never grow them.
 KNOWN: tuple[frozenset[str], ...] = (
@@ -40,7 +43,8 @@ KNOWN: tuple[frozenset[str], ...] = (
 
 def graph(assets: Path) -> dict[str, set[str]]:
     modules = {path.stem: path for path in assets.glob("*.js")}
-    return {name: {target for target in STATIC_IMPORT.findall(path.read_text(encoding="utf-8")) if target in modules}
+    return {name: {match["target"] for match in STATIC_IMPORT.finditer(path.read_text(encoding="utf-8"))
+                   if match["target"] in modules}
             for name, path in modules.items()}
 
 

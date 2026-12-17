@@ -29,6 +29,18 @@ def test_the_check_catches_a_new_cycle_and_ignores_type_and_dynamic_imports(tmp_
     assert len(found) == 1 and found[0].startswith("new import cycle: a, b, c")
 
 
+def test_double_quoted_imports_and_re_exports_count_as_edges(tmp_path):
+    folder = modules(tmp_path, {
+        "a": 'import { b } from "./b.js";\r\nexport const a = 1;\r\n',
+        "b": 'export * from "./c.js";\n',
+        "c": 'export {\n    a,\n} from "./a.js";\nimport "./d.js";\n',
+        "d": 'export const d = "./a.js";\nexport function f(from) {\n    return from;\n}\n"./a.js";\n',
+        "e": "import { a } from \"./a.js';\n",
+    })
+    assert graph(folder) == {"a": {"b"}, "b": {"c"}, "c": {"a", "d"}, "d": set(), "e": set()}
+    assert cycles(graph(folder)) == [frozenset("abc")]
+
+
 def test_a_pinned_cycle_that_changes_must_be_repinned(tmp_path):
     folder = modules(tmp_path, {"a": "import './b.js';\n", "b": "import './a.js';\n", "c": "export const c = 3;\n"})
     assert findings(folder, known=(frozenset("ab"),)) == []

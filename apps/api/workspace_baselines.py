@@ -22,7 +22,7 @@ from packages.domain.conditions import (FLAT_ONE, SAFETY_SCOPE_DEFINITIONS, acti
 from packages.domain.generation_scope import selected_session_ids
 from packages.domain.input_manifest import (bound_policy_ids, catalogue_overlay_input, draft_covered_slots,
                                             multiple_versions, policy_input, review_selectors)
-from packages.domain.rule_lines import (binding_strictness, bound_policies, fact_policy,
+from packages.domain.rule_lines import (binding_strictness, bound_policies, fact_policy, retired_pin,
                                         scope_revision as _scope_revision, seeded_policies)
 from packages.domain.time import aware
 from packages.domain.validation import TYPE_LABEL_FIELDS, ancestor_ids
@@ -525,10 +525,13 @@ def _catalogue_edit_bounds(captured, current, current_scopes, *, include_mandato
             if saved["id"] == row["id"] and policy_input(saved, live=True) == policy_input(row, live=True):
                 continue
             saved = before[key] = captured_maximum_selectors(saved, row)
+            saved_slots = dict(obligations(saved))
+            if not saved_slots and not live_slots:
+                # Nothing here is a comparable bound; the ordinary strictest-limit reader keeps both versions.
+                continue
             # Distinct scopes still need both revisions, even with no matching slots.
             saved_masks.setdefault(key, set())
             live_masks.setdefault(live_key, set())
-            saved_slots = dict(obligations(saved))
             mixed = not review and draft_covered_slots(saved, row, bound=False) is not None
             for scope, (live_slot, live_number) in live_slots:
                 if scope not in saved_slots:
@@ -1693,9 +1696,14 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     represented = {(policy.get("_source_policy_id", policy["id"]), _scope_revision(policy)[1]): policy
                    for policy in frozen_policies + live_policies}
     converted, retained_zeros = set(), set()
+    # A draft captured after the conversion holds the safety source at its retired revision; the
+    # conversion's lineage still names the revision it converted.
+    replaceable = {**{retired_pin(row): row for row in frozen_policies
+                      if retired_pin(row) is not None and s.safety_rule(row.get("definition") or {})
+                      and row.get("department_id") == workspace.department_id}, **captured}
     for policy in active_current_policies:
         key = _scope_revision(policy)
-        sources = _v1_conversion_sources(policy, lineage) & captured.keys()
+        sources = _v1_conversion_sources(policy, lineage) & replaceable.keys()
         if not sources or key in current_scopes:
             continue
         destination = represented.get(key)
@@ -1704,7 +1712,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
         if destination is None:
             continue
         for source_key in sources:
-            source = captured[source_key]
+            source = replaceable[source_key]
             if (source["id"] in retained_objectives
                     or not _catalogue_destination_at_least_as_strict(source, destination)
                     or _raised_captured_limits(source, policy) is not None):
@@ -1773,7 +1781,8 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                     retained = _raised_captured_limits(source, rebuilt)
                 if retained is not None:
                     frozen_policies.append(_distinct_live_policy(retained))
-    frozen_policies = [policy for policy in frozen_policies if _scope_revision(policy) not in converted]
+    frozen_policies = [policy for policy in frozen_policies
+                       if _scope_revision(policy) not in converted and retired_pin(policy) not in converted]
     if not current_mandatory and saved_masks:
         frozen_policies = [_exclude_draft_slots(row, saved_masks[key]) if (key := _scope_revision(row)) in saved_masks
                            else row for row in frozen_policies]

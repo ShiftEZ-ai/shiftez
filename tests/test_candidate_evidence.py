@@ -3,7 +3,8 @@ import pytest
 
 from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.time import aware
-from packages.domain.validation import qualification_failures, qualified, restriction_blocks, rotation_blocks
+from packages.domain.validation import (capabilities_for, qualification_failures, qualified, restriction_blocks,
+                                        rotation_blocks)
 
 
 def test_candidate_evidence_uses_canonical_decisions_and_omits_private_data(h):
@@ -51,8 +52,8 @@ def test_missing_assignment_type_fails_closed_without_keyerror():
     assert evidence['exclusions'][0]['code'] == 'ELIGIBILITY_MISSING'
 
 
-@pytest.mark.parametrize('duty_type', [{}, {'department_id': None}, {'department_id': ''}],
-                         ids=['absent', 'null', 'empty'])
+@pytest.mark.parametrize('duty_type', [{}, {'department_id': None}, {'department_id': ''}, {'department_id': '   '}],
+                         ids=['absent', 'null', 'empty', 'blank'])
 def test_missing_type_department_cannot_be_inferred_from_workspace_or_shift(duty_type):
     from tests.test_schedule_score import data, shift
 
@@ -70,6 +71,45 @@ def test_missing_type_department_cannot_be_inferred_from_workspace_or_shift(duty
     evidence = candidate_evidence(snapshot, 'a', session)
     assert not evidence['eligible_and_available']
     assert evidence['exclusions'] == expected
+
+
+@pytest.mark.parametrize('cached', [False, True], ids=['uncached', 'cached'])
+@pytest.mark.parametrize('duty_type', [None, {}, {'department_id': None}, {'department_id': '   '},
+                                       {'department_id': 7}, {'department_id': 'd'}],
+                         ids=['no-type', 'absent', 'null', 'blank', 'non-string', 'valid'])
+def test_missing_type_department_fails_closed_with_restrictions_and_capabilities(duty_type, cached):
+    from tests.test_schedule_score import data, shift
+
+    session = shift('restricted', 5, [])
+    snapshot = data([session])
+    snapshot['policies'] = [{
+        'id': 'restriction', 'revision': 1, 'name': 'Protected time', 'status': 'active', 'active': True,
+        'department_id': 'd', 'starts_on': '2020-01-01', 'ends_on': None,
+        'definition': {'severity': 'mandatory', 'scope': {},
+                       'rule': {'kind': 'restriction', 'weekdays': list(range(7)),
+                                'start_time': '00:00', 'end_time': '24:00'}}}]
+    snapshot.update(exceptions=[], capabilities={'cap': {}}, grants=[
+        {'id': 'grant', 'person_id': 'a', 'department_id': 'd', 'capability_id': 'cap', 'service_id': None,
+         'starts_on': '2020-01-01'}])
+    if cached:
+        snapshot['_restriction_index_cache'] = {}
+    if duty_type is None:
+        snapshot['types'].pop(session['assignment_type_id'])
+    else:
+        snapshot['types'][session['assignment_type_id']] = duty_type
+    a, b = aware(session['start']), aware(session['end'])
+
+    evidence = candidate_evidence(snapshot, 'a', session)
+    if duty_type == {'department_id': 'd'}:
+        # Control: the restriction and the grant really apply to a duty type with a department.
+        assert evidence['exclusions'] == [{'code': 'RESTRICTION', 'rule_id': 'restriction', 'rule_revision': 1}]
+        assert restriction_blocks(snapshot, 'a', session, a, b)
+        assert capabilities_for(snapshot, 'a', session, a, b) == {'cap'}
+    else:
+        assert evidence['exclusions'] == [
+            {'code': 'ELIGIBILITY_MISSING', 'person_id': 'a', 'service_id': None, 'existing_record_ids': []}]
+        assert not restriction_blocks(snapshot, 'a', session, a, b)
+        assert capabilities_for(snapshot, 'a', session, a, b) == set()
 
 
 def test_qualification_uses_the_duty_type_department_for_membership():

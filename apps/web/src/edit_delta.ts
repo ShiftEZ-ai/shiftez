@@ -130,16 +130,25 @@ export function applyCheckDelta(held:WorkspaceData|undefined,reply:Row|null|unde
   return {...held,workspace:{...held.workspace,validation,validation_current:true},health:d.health};
 }
 
+function patchSessions(held:WorkspaceData,rows:Row[],removed:string[]){
+  const gone=new Set(removed.map(String)),byId=new Map<string,ScheduleSession>();
+  for(const s of held.shifts)if(!gone.has(String(s.id)))byId.set(String(s.id),s);
+  for(const s of rows)byId.set(String(s.id),scheduleSession(s));
+  return byId;
+}
+// The server's order (snapshots.workspace_shifts): start, then id.
+const orderedSessions=(byId:Map<string,ScheduleSession>)=>[...byId.values()].sort((a,b)=>String(a.start).localeCompare(String(b.start))||String(a.id).localeCompare(String(b.id)));
+
 /** The draft as the server now has it, from the copy held and the reply's delta; null when it cannot be applied exactly
  *  (no delta, stale, a different revision, only a window held, no current fingerprint): the caller reads the rota whole. */
 export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undefined):WorkspaceData|null{
   const d=reply?.delta as EditDelta|undefined,w=reply?.workspace as Row|undefined;
   // An amendment's change list (change_diff) is the server's to recompute: read it whole.
-  if(!held||held.partial||held.workspace.base_publication_id||!d||d.stale||!w||!d.current_fingerprint)return null;
+  // A provisional draft patched only from committed shift rows (current_fingerprint === '') holds stale
+  // findings/coverage outside the last edit and must never be upgraded to an authoritative check by a delta.
+  if(!held||held.partial||held.current_fingerprint===''||held.workspace.base_publication_id||!d||d.stale||!w||!d.current_fingerprint)return null;
   if(Number(held.workspace.revision)!==Number(d.base_revision)||Number(w.revision)!==Number(d.revision))return null;
-  const gone=new Set(d.removed_shift_ids||[]),byId=new Map<string,ScheduleSession>();
-  for(const s of held.shifts)if(!gone.has(String(s.id)))byId.set(String(s.id),s);
-  for(const s of d.shifts||[])byId.set(String(s.id),scheduleSession(s));
+  const byId=patchSessions(held,d.shifts||[],d.removed_shift_ids||[]);
   // Assignments on their own: each lands in its session (by shift_id); a session not held means the copy is incomplete.
   const leaving=new Set(d.removed_assignment_ids||[]);
   const joining=new Map<string,ScheduleParticipant[]>();for(const a of d.assignments||[]){const k=String(a.shift_id);joining.set(k,[...(joining.get(k)||[]),scheduleParticipant(a)]);}
@@ -151,8 +160,7 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
     const ids=new Set((add||[]).map(a=>String(a.id)));
     byId.set(id,{...s,participants:[...(s.participants||[]).filter(p=>!leaving.has(String(p.id))&&!ids.has(String(p.id))),...(add||[])]});
   }
-  // The server's order (snapshots.workspace_shifts): start, then id.
-  const shifts=[...byId.values()].sort((a,b)=>String(a.start).localeCompare(String(b.start))||String(a.id).localeCompare(String(b.id)));
+  const shifts=orderedSessions(byId);
   const old=held.workspace.validation||{};
   const replaced=(held:Row[]|undefined,part:{shift_ids?:string[];person_ids?:string[];items:Row[]}|undefined,findings=false)=>{
     if(!part)return held;
@@ -182,21 +190,11 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
  *  and the follow-up server read replaces provisional check data while rejecting any older revision. */
 export function applyCommittedShiftRows(held:WorkspaceData|undefined,reply:Row|null|undefined):WorkspaceData|null{
   const w=reply?.workspace as Row|undefined;
-  if(!held||!w||String(held.workspace.id)!==String(w.id))return null;
-  if(!(Number(w.revision)>Number(held.workspace.revision)))return null;
-  const rows=Array.isArray(reply?.shifts)?reply!.shifts as Row[]:[];
-  const removed=Array.isArray(reply?.removed_shift_ids)?reply!.removed_shift_ids as string[]:[];
-  if(!rows.length&&!removed.length&&held.workspace.content_revision!==w.content_revision)return null;
-  const gone=new Set(removed.map(String)),byId=new Map<string,ScheduleSession>();
-  for(const s of held.shifts)if(!gone.has(String(s.id)))byId.set(String(s.id),s);
-  const windowStarts=held.partial?held.shifts.map(s=>String(s.start)).sort():[];
-  const minStart=windowStarts[0]||'',maxStart=windowStarts.at(-1)||'';
-  for(const s of rows){
-    const id=String(s.id),start=String(s.start||'');
-    if(held.partial&&!byId.has(id)&&minStart&&(start<minStart||start>maxStart))continue;
-    byId.set(id,scheduleSession(s));
-  }
-  const shifts=[...byId.values()].sort((a,b)=>String(a.start).localeCompare(String(b.start))||String(a.id).localeCompare(String(b.id)));
+  if(!held||!reply||!w||held.workspace.base_publication_id||w.base_publication_id||w.status!=='draft'||held.workspace.id!==w.id)return null;
+  if(Number(w.revision)!==Number(held.workspace.revision)+1)return null;
+  if(!Array.isArray(reply.shifts)||!Array.isArray(reply.removed_shift_ids))return null;
+  if(!reply.shifts.length&&!reply.removed_shift_ids.length)return null;
+  const shifts=orderedSessions(patchSessions(held,reply.shifts,reply.removed_shift_ids));
   const old=held.workspace.validation||{};
   const summary=(w.validation||reply?.validation||{}) as Row;
   const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,...base}=old;

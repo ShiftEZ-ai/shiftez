@@ -3,7 +3,7 @@ import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get,command,request} from './api.js';
 import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,staffingTally,staffingWords,type PlanRange} from './planner_logic.js';
-import {draftImpact,draftImpactSummary,previewFindings} from './draft_impact.js';
+import {draftImpact,draftImpactSummary,previewFindings,refreshAfterDraftSave} from './draft_impact.js';
 import {shiftForm,type Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {Command,PlannerViewDefinition} from './generated.js';
@@ -124,7 +124,7 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
       ()=>!!target.input.value,
     );
     form.append(reason.wrap);
-    return async()=>{await save();notify(`${personName} moved to the selected session.`);queueMicrotask(()=>{void Promise.resolve(ctx.refresh()).catch(()=>{});});};
+    return async()=>{await save();notify(`${personName} moved to the selected session.`);};
   },'Move');
 }
 
@@ -133,6 +133,7 @@ export function bulkImpactDialog(ctx:Context,data:WorkspaceData,ids:string[],act
   const title=action==='cancel'?'Close sessions':action==='release_unavailable'?'Prepare automatic cover':'Preview '+action.replaceAll('_',' ');
   const description=action==='release_unavailable'?'Remove only assignments affected by recorded absence or an external rotation. Sessions remain open; other fixed assignments stay protected. Then run auto-schedule to find eligible cover.':action==='cancel'?'Closed sessions stay visible with your reason and do not count as worked or filled duties. Do not include private leave details.':`Review the complete impact on ${plural(unique.length,'selected session')} before saving. This is a draft change, never publication.`;
   formDialog(title,description,form=>{
+    refreshAfterDraftSave(form,ctx);
     const reason=area(action==='cancel'?'Closure reason':'Change reason','',3);reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
     const result=el('div',{class:'span-2','aria-live':'polite'});let preview:Row|null=null,previewBody='';
     const payload=()=>({workspace_id:data.workspace.id,shift_ids:unique,action,reason:reason.input.value});
@@ -152,7 +153,7 @@ export function bulkImpactDialog(ctx:Context,data:WorkspaceData,ids:string[],act
     return async()=>{
       if(!preview||previewBody!==JSON.stringify(payload()))throw new Error('Calculate the current impact before applying this bulk change.');
       await command('shift.action',payload(),undefined,data.workspace.revision,preview.source_fingerprint);
-      notify('Draft changes saved and checked. Nothing published.');after();queueMicrotask(()=>{void Promise.resolve(ctx.refresh()).catch(()=>{});});
+      notify('Draft changes saved and checked. Nothing published.');after();
     };
   },'Apply previewed draft change');
 }

@@ -1,4 +1,4 @@
-import {probeValidity,validationSummary,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords} from './dom.js';
+import {reportError,probeValidity,validationSummary,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {request,command,ApiError} from './api.js';
@@ -38,9 +38,16 @@ export function previewUnavailableWords(message?:string):string{
   return 'Preview unavailable — nothing has been saved. You can still save directly or calculate the preview again.'+(detail?' '+detail:'');
 }
 
-const transientPreview=(error:unknown)=>!(error instanceof ApiError)||error.status===0||error.status>=500
-  ||[408,423,429].includes(error.status)||error.code==='DATABASE_READ_TIMEOUT'||error.code==='COMMAND_WRITE_TIMEOUT'
-  ||error.code==='PREVIEW_NOT_RECEIVED'||error.code==='RULES_UPDATING';
+const transientPreview=(error:unknown)=>error instanceof ApiError&&(error.status===0||error.status>=500
+  ||[408,429].includes(error.status)||error.code==='DATABASE_READ_TIMEOUT'||error.code==='COMMAND_WRITE_TIMEOUT'
+  ||error.code==='PREVIEW_NOT_RECEIVED'||error.code==='RULES_UPDATING');
+
+/** formInto closes the editor immediately after this event. A read failure cannot undo a confirmed write. */
+export function refreshAfterDraftSave(form:HTMLFormElement,ctx:Context){
+  form.addEventListener('rota-form-saved',()=>{
+    void Promise.resolve().then(()=>ctx.refresh()).catch(error=>reportError(error,'Draft saved. Could not refresh the rota. '));
+  },{once:true});
+}
 
 /** The server executes the same mutation inside a rolled-back savepoint.
  * Async local-time resolution and form changes must finish before a preview
@@ -49,10 +56,11 @@ const transientPreview=(error:unknown)=>!(error instanceof ApiError)||error.stat
 /** `focus`: the sessions this change touches, whose checks lead a refusal (H-03). `without`: the form takes these people
  *  out and saves (the session editor, after PERSON_UNAVAILABLE). */
 export function draftImpact(form:HTMLFormElement,ctx:Context,read:()=>Command|Promise<Command>,live=false,focus:()=>string[]=()=>[],without?:(people:string[])=>void,ready?:()=>boolean){
+  refreshAfterDraftSave(form,ctx);
   const output=el('div',{class:'span-2','aria-live':'polite'});
   let captured='',fingerprint='',epoch=0,running:Promise<void>|null=null,saving=false;
   let stopPreview:AbortController|null=null,cancelLive=()=>{};
-  let inFlightSave:Promise<any>|null=null,retryAttempt:{body:string;fingerprint:string|undefined}|null=null;
+  let inFlightSave:Promise<Row>|null=null,retryAttempt:{body:string;fingerprint:string|undefined}|null=null;
   const abortPreview=()=>{cancelLive();if(stopPreview){stopPreview.abort();stopPreview=null;}};
   // H-03: the values the server refused (a swap that would double-book someone). Asking again gives the same answer, so
   // Save sends nothing and brings the refusal already shown back into view, said again to a screen reader (the same alert,
@@ -82,13 +90,16 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:()=>Command|Pr
     if(!form.reportValidity()){const summary=validationSummary(form);if(summary)output.replaceChildren(note(summary,'error'));return;}
     captured='';fingerprint='';refused='';const started=epoch;let body='';
     const stop=new AbortController();stopPreview=stop;
+    const obsolete=()=>stop.signal.aborted||saving||!form.isConnected||started!==epoch;
     output.replaceChildren(note('Calculating from current server inputs. Nothing has been saved.'));
     try{
       const value=await read();body=JSON.stringify(value);
-      if(stop.signal.aborted||saving||!form.isConnected)return;
+      if(obsolete())return;
       const result=await request<Row>('/api/planner/preview',{method:'POST',question:true,body,signal:stop.signal});
-      if(stop.signal.aborted||saving||!form.isConnected)return;
-      if(started!==epoch||JSON.stringify(await read())!==body){output.replaceChildren(note('Values changed during calculation. Recalculate the draft impact.','warning'));return;}
+      if(obsolete())return;
+      const current=JSON.stringify(await read());
+      if(obsolete())return;
+      if(current!==body){output.replaceChildren(note('Values changed during calculation. Recalculate the draft impact.','warning'));return;}
       captured=body;fingerprint=result.source_fingerprint;
       form.dispatchEvent(new Event('impact-calculated'));
       // A preview is neutral (never success green): nothing is saved until Save.
@@ -97,7 +108,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:()=>Command|Pr
       if(result.validation.findings.length)output.append(previewFindings(ctx,result.validation.findings,result.impact.changes.flatMap((r:Row)=>[r.before_id,r.after_id].filter(Boolean))));
     }catch(error){
       // Discard aborted, superseded, or post-save preview errors so a late preview never overwrites newer state.
-      if(stop.signal.aborted||(error instanceof ApiError&&error.code==='PAGE_LEFT')||started!==epoch||saving||!form.isConnected)return;
+      if(obsolete()||(error instanceof ApiError&&error.code==='PAGE_LEFT'))return;
       // Busy, timeout, 5xx or network preview failures never block Save and never look like a failed save.
       if(transientPreview(error)){
         const warn=note(previewUnavailableWords((error as Error).message),'warning');
@@ -108,6 +119,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:()=>Command|Pr
       // A refusal (4xx) of these values: said with the checks on the sessions changed first, the first one in the lead.
       // For the values still in the form (a stray input event during the read is no change), as a preview's result is.
       const said=error instanceof ApiError&&error.status>=400&&error.status<500&&!!body&&JSON.stringify(await Promise.resolve(read()).catch(()=>null))===body;
+      if(obsolete())return;
       const findings:Row[]=said?((error.details as {findings?:Row[]}|undefined)?.findings||[]).filter(f=>f.severity==='error'):[];
       // A clash is kept on either of its two sessions: one on the other session counts too (detail.overlap).
       // D65: a refusal sends only the findings the change introduced (no detail.overlap): when none names a changed session
@@ -123,7 +135,13 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:()=>Command|Pr
   // this form has no reason, so it offers to save without them.
   const saveWithout=(error:unknown)=>{const ids=without&&error instanceof ApiError&&error.code==='PERSON_UNAVAILABLE'?((error.details as {people?:string[]}|undefined)?.people||[]):[];
     return ids.length?[button(`Save without ${namesWords(ids.map(id=>fullNameOf(ctx.catalogues.people.find(p=>p.id===id))))}`,()=>without!(ids),'secondary small')]:[];};
-  const invalidate=()=>{epoch++;refused='';retryAttempt=null;abortPreview();if(captured){captured='';fingerprint='';output.replaceChildren(note('Values changed. Recalculate draft impact.','warning'));}else if(output.querySelector('.notice.error,.preview-unavailable'))output.replaceChildren();};
+  const invalidate=()=>{
+    epoch++;refused='';
+    const wasCalculating=!!stopPreview;abortPreview();
+    if(captured){captured='';fingerprint='';output.replaceChildren(note('Values changed. Recalculate draft impact.','warning'));}
+    else if(wasCalculating)output.replaceChildren(note('Values changed during calculation. Recalculate the draft impact.','warning'));
+    else if(output.querySelector('.notice.error,.preview-unavailable'))output.replaceChildren();
+  };
   form.addEventListener('input',invalidate);form.addEventListener('change',invalidate);
   // Live mode: recalculate a moment after each change while the form is valid. Still nothing is saved.
   let soon=()=>{};
@@ -145,24 +163,23 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:()=>Command|Pr
     // sends its fingerprint (what you saw is what you save); otherwise none. Live recalculation does not start meanwhile.
     if(inFlightSave)return inFlightSave;
     saving=true;
-    const runSave=(async()=>{
-      try{
-        const started=epoch,value=await read(),now=JSON.stringify(value);stillRefused(now);
-        const sameRetry=retryAttempt?.body===now?retryAttempt:null;
-        const seen=!running&&started===epoch&&!!fingerprint&&now===captured;
-        const saveFingerprint=sameRetry?sameRetry.fingerprint:(seen?fingerprint:undefined);
-        abortPreview();
-        retryAttempt={body:now,fingerprint:saveFingerprint};
-        const reply=await command(value.kind,value.payload,value.target_id??undefined,value.expected_revision??undefined,saveFingerprint).catch(error=>{
-          if(error instanceof ApiError&&error.status>0&&error.status<500)retryAttempt=null;
-          // Said where a preview says it, with who to save without; an empty message: the form adds no second copy.
-          const who=saveWithout(error);if(!who.length)throw error;
-          output.replaceChildren(note((error as Error).message,'error',error),...who);refused=now;output.scrollIntoView({block:'nearest'});throw new Error('');});
-        retryAttempt=null;
-        return reply;
-      }finally{saving=false;inFlightSave=null;}
-    })();
-    inFlightSave=runSave;
-    return runSave;
+    if(stopPreview&&!captured)output.replaceChildren();
+    abortPreview();
+    const started=epoch;
+    inFlightSave=Promise.resolve().then(read).then(async value=>{
+      const now=JSON.stringify(value);stillRefused(now);
+      const sameRetry=retryAttempt?.body===now?retryAttempt:null;
+      const seen=!running&&started===epoch&&!!fingerprint&&now===captured;
+      const saveFingerprint=sameRetry?sameRetry.fingerprint:(seen?fingerprint:undefined);
+      retryAttempt={body:now,fingerprint:saveFingerprint};
+      const reply:Row=await command(value.kind,value.payload,value.target_id??undefined,value.expected_revision??undefined,saveFingerprint).catch(error=>{
+        if(error instanceof ApiError&&error.status>0&&error.status<500)retryAttempt=null;
+        // Said where a preview says it, with who to save without; an empty message: the form adds no second copy.
+        const who=saveWithout(error);if(!who.length)throw error;
+        output.replaceChildren(note((error as Error).message,'error',error),...who);refused=now;output.scrollIntoView({block:'nearest'});throw new Error('');});
+      retryAttempt=null;
+      return reply;
+    }).finally(()=>{saving=false;inFlightSave=null;});
+    return inFlightSave;
   };
 }

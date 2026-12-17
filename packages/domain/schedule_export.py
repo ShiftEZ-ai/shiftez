@@ -1,8 +1,7 @@
 """The same scheduled duties and presence intervals in each tabular view."""
-import csv
 from dataclasses import dataclass
 from datetime import datetime
-from io import BytesIO, TextIOWrapper
+from io import BytesIO
 from itertools import chain
 import re
 from string import ascii_uppercase
@@ -13,7 +12,7 @@ from zoneinfo import ZoneInfo
 from packages.contracts.schemas import ScheduleExportGrouping
 from .participation import presence_intervals
 from .recurrence import inactive
-from .reports import safe_cell
+from .reports import csv_text
 from .time import aware
 
 
@@ -84,13 +83,7 @@ def grouped_rows(rows, grouping: ScheduleExportGrouping):
 
 
 def schedule_csv(rows, grouping: ScheduleExportGrouping):
-    output = BytesIO()
-    with TextIOWrapper(output, encoding="utf-8-sig", newline="") as text:
-        writer = csv.writer(text, quoting=csv.QUOTE_ALL, lineterminator="\r\n")
-        for cells in grouped_rows(rows, grouping):
-            writer.writerow(safe_cell(cell) for cell in cells)
-        text.flush()
-        return output.getvalue()
+    return csv_text(grouped_rows(rows, grouping)).encode()
 
 
 def _cell(column, index, value):

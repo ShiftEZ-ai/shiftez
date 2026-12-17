@@ -282,22 +282,59 @@ console.log(JSON.stringify({sent,delays}));""")
 def test_planner_rechecks_for_a_dialog_at_the_background_swap(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     guard = cut(source, r'\n\s*(const savedMeanwhile = .*?\n\s*if \(serial === renderSerial && .*?\n\s*\})\n\s*if \(serial === renderSerial\) \{')
+    editing = cut(source, r'\n(const EDITABLE_INPUT = .*?\nconst plannerEditingNow = .*?;\n)')
+    read_workers_call = cut(source, r'\n\s*(if \(listed\?\.status === \'queued\' .*?readWorkers\(.*?;)')
+    check_due_call = cut(source, r'\n(const checkDue = .*?\n\};)')
+    check_seen_call = cut(source, r'\n\s*(if \(was\)\s*\n?\s*void redraw\(.*?;)')
+    assert 'redraw(true)' in read_workers_call, read_workers_call
+    assert 'redraw(true)' in check_due_call, check_due_call
+    assert 'redraw(true)' in check_seen_call, check_seen_call
     got = node(r"""
-const serial=4, renderSerial=4, keep=true, frameShown=null, ownSaveCount=0, savesAtStart=0, view='schedule', routeParts=[];
+const serial=4, renderSerial=4, keep=true, frameShown=null, view='schedule', routeParts=[];
 const main={setAttribute(){}}, restoreFrame=()=>{}, buildingPage=()=>{}, waitToolbar=()=>{}, waitDrafts=()=>{};
-function swap(quiet,open){
-  const document={querySelector:s=>open&&s==='dialog[open]'};
-  let quietRenderSerial=serial,deferredPlannerBar={},redrawOwed=false,refreshSkipped=false,shown=true;
+function swap({quiet, open=false, active=null, saved=false, dirty=false}){
+  const ownSaveCount=saved?1:0, savesAtStart=0;
+  const leaveCheck=null, dockDirty=()=>dirty;
+  const document={
+    activeElement:active,
+    querySelector:s=>open&&s==='dialog[open]',
+  };
+  let quietRenderSerial=serial,deferredPlannerBar={},redrawOwed=false,refreshSkipped=false,shown=true,refreshed=false;
+  const refresh=q=>{refreshed=q;};
   const drawnGuard=(_,commit)=>{shown=commit;};
+""" + editing + r"""
   function commit(){
 """ + guard + r"""
   }
   commit();
-  return [shown,redrawOwed,refreshSkipped,!!deferredPlannerBar];
+  return [shown,redrawOwed,refreshSkipped,!!deferredPlannerBar,refreshed];
 }
-console.log(JSON.stringify([swap(true,true),swap(true,false),swap(false,true)]));
+const autoInput={matches:s=>s.includes('input:not([readonly])'), closest:()=>null};
+const panelSearch={matches:s=>s.includes('input:not([readonly])')||s==='.wk-panel input[type=search]', closest:()=>null};
+const targetsInput={matches:s=>s.includes('input:not([readonly])'), closest:s=>s==='[data-rota-targets]'};
+console.log(JSON.stringify({
+  quietDialog: swap({quiet:true, open:true}),
+  quietIdle: swap({quiet:true}),
+  explicitDialogAndEdit: swap({quiet:false, open:true, active:autoInput, saved:true}),
+  quietAutoInput: swap({quiet:true, active:autoInput}),
+  quietSaved: swap({quiet:true, saved:true}),
+  quietPanelSearch: swap({quiet:true, active:panelSearch}),
+  quietTargetsInput: swap({quiet:true, active:targetsInput}),
+  quietPanelSearchDirtyDock: swap({quiet:true, active:panelSearch, dirty:true}),
+}));
 """)
-    assert got == [[False, True, True, False], [True, False, False, True], [True, False, False, True]]
+    held = [False, True, True, False, False]
+    swapped = [True, False, False, True, False]
+    assert got == {
+        'quietDialog': held,
+        'quietIdle': swapped,
+        'explicitDialogAndEdit': swapped,
+        'quietAutoInput': held,
+        'quietSaved': [False, True, True, False, True],
+        'quietPanelSearch': swapped,
+        'quietTargetsInput': swapped,
+        'quietPanelSearchDirtyDock': held,
+    }, got
 
 
 def test_a_live_update_waits_while_your_command_is_on_its_way_then_the_owed_redraw_runs(client_modules):

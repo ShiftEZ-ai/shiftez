@@ -6707,7 +6707,7 @@ async function departmentSettingsPage(target:HTMLElement,mySerial:number){
     about(organisationName.wrap,organisationName.input,why,true);
     const hint=organisationName.wrap.lastElementChild!.id;  // the reason just appended; the pickers beside it share it
     for(const f of [timezone,weekStart])f.input.setAttribute('aria-describedby',[f.input.getAttribute('aria-describedby'),hint].filter(Boolean).join(' '));
-    about(sharePeople.wrap,sharePeople.input,why,true);  // sits below the department fields, so it shows its own reason
+    about(sharePeople.wrap.querySelector<HTMLElement>('.check-text')||sharePeople.wrap,sharePeople.input,why,true);  // below the department fields, so its own reason, under its label text
   }
   // The weekend calendars shade (picker, Schedule, planner); rules keep their own weekend for counting.
   const weekend=multi('Weekend days',weekdayOptions(),((dept as Row).weekend_days||[4,5]).map(String),'No weekend');

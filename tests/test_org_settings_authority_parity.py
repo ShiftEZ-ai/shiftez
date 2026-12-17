@@ -31,9 +31,10 @@ def base_authority(db, identity_id, organisation_id):
     return all('admin' in current_roles(db, identity_id, ident) for ident in departments)
 
 
-def settings_authority(db, identity, department_id):
+def settings_authority(db, identity, department_id, agent_grant_id=None):
     actor = Actor(identity.id, department_id, db.get(m.Department, department_id).organisation_id,
-        identity.display_name, current_roles(db, identity.id, department_id), identity.person_id, m.uid())
+        identity.display_name, current_roles(db, identity.id, department_id), identity.person_id, m.uid(),
+        agent_grant_id=agent_grant_id)
     return access.can_edit_organisation_settings(db, actor)
 
 
@@ -111,6 +112,13 @@ def test_installation_grant_applies_in_another_administered_department_in_the_sa
         grant(db, identity.id, departments[:1], (s.INSTALLATION_ADMIN_ROLE,), 'active', today(db, departments[0]))
         assert settings_authority(db, identity, departments[1]) is True
         assert settings_authority(db, identity, departments[2]) is False
+
+
+def test_connected_agents_never_hold_the_organisation_settings_grant(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        identity, (department,) = subject(db, h, ('admin', s.INSTALLATION_ADMIN_ROLE), 'active', 1, False)
+        assert settings_authority(db, identity, department) is True
+        assert settings_authority(db, identity, department, agent_grant_id=m.uid()) is False
 
 
 @pytest.mark.parametrize('state', ['expired', 'future', 'revoked', 'pending'])

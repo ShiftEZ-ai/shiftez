@@ -448,8 +448,13 @@ const organisation = ['Organisation name', 'Scheduling timezone', 'First day of 
 out.locked = Object.fromEntries(organisation.map(label => [label, control(label).disabled]));
 out.explained = Object.fromEntries(organisation.map(label => [label, described(control(label)).includes(reason)]));
 out.departmentNameLocked = inputFor('Department name').disabled;
+// The switch label is a reversed flex row: the reason belongs under its text, not beside the switch.
+const sharing = control('Allow searches across departments').closest('label');
+out.sharingLayout = {children: sharing.children.map(n => n.tagName), textSecond: sharing.children[1]?.classList.contains('check-text'),
+  reasonInText: sharing.querySelector('.check-text').querySelectorAll('small.hint').some(n => n.textContent === reason)};
 out.shownReasons = target.querySelectorAll('small.hint').filter(n => n.textContent === reason).length;
 """, can_edit_organisation=False)
     organisation = ('Organisation name', 'Scheduling timezone', 'First day of week', 'Allow searches across departments')
     assert out == {'locked': dict.fromkeys(organisation, True), 'explained': dict.fromkeys(organisation, True),
-                   'departmentNameLocked': False, 'shownReasons': 2}
+                   'departmentNameLocked': False, 'shownReasons': 2,
+                   'sharingLayout': {'children': ['INPUT', 'SPAN'], 'textSecond': True, 'reasonInText': True}}

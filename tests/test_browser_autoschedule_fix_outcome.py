@@ -57,6 +57,78 @@ def _workspace(h, name):
     return h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
 
 
+def test_preview_chosen_separates_failed_and_retained_rounds_and_discards_late_reply(browser, live_server, h):
+    from packages.contracts.schemas import SelectionPreview
+    from packages.domain.solver_rules import COMPILER_VERSION
+
+    workspace = _workspace(h, 'Weekly review')
+    context, page, panel = _open(browser, live_server, h, workspace, DESKTOP, 'light')
+    try:
+        _inject(page, lambda job: job['result'].update(algorithm_version=COMPILER_VERSION))
+        _run(page, h, panel)
+        panel.get_by_role('button', name='Review latest result', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Auto-schedule results')
+        preview = dialog.get_by_role('button', name='Preview chosen')
+        expect(preview).to_be_enabled()
+        before = h.snapshot(workspace)
+        holder, peer, trainee = h.seed['people'][:3]
+        common = dict(week='2026-10-05', group=1, baseline=0, opportunities=1, feasible=1, unverified=0)
+        link = dict(shift_id=before['shifts'][0]['id'], person_id=trainee, reason='fixed')
+        report = dict(decision='proven', reason='OPTIMAL', rules=[], excluded=[], supervisors=[
+            dict(**common, supervisor_person_id=holder, links=[link]),
+            dict(**common, supervisor_person_id=peer, links=[])])
+        receipt = SelectionPreview(status='partial', current_fingerprint=h.detail(workspace)['current_fingerprint'],
+            validation_current=True, addition_indexes=[0], weekly_rounds=report,
+            rejected_rounds={**report, 'decision': 'avoidable'}).model_dump(mode='json')
+        pending, writes = [], []
+        page.on('request', lambda request: writes.append(request.url)
+                if request.method != 'GET' and '/selection-preview?' not in request.url else None)
+        page.route('**/api/planner/selection-preview?*', lambda route: pending.append(route))
+        region = dialog.get_by_role('region', name='Chosen changes preview')
+        with page.expect_request('**/api/planner/selection-preview?*'):
+            preview.click()
+        expect(dialog.get_by_text('Checking chosen changes…')).to_be_visible()
+        pending.pop().fulfill(json=receipt)
+        expect(region.get_by_role('heading')).to_have_text('1 of 2 chosen changes retained')
+        region.get_by_text('Retained weekly trainee rounds', exact=False).click()
+        region.get_by_text('Rejected selection', exact=False).click()
+        for title in ('Retained weekly trainee rounds', 'Rejected selection'):
+            details = region.locator('details').filter(has_text=title)
+            for pid in (holder, peer, trainee):
+                expect(details).to_contain_text(before['people'][pid]['display_name'])
+            expect(details).to_contain_text('0 placements')
+            expect(details).to_contain_text('Constraint scheduler')
+            expect(details).not_to_contain_text(COMPILER_VERSION)
+            expect(details).not_to_contain_text('2026-10-05')
+        expect(region).to_contain_text('Best proven')
+        expect(region).to_contain_text('Better allocation available')
+        region.get_by_text('Individual changes').click()
+        expect(region).to_contain_text('Retained · Addition')
+        expect(region).to_contain_text('Excluded · Addition')
+        for reason, message in [('changed_links', 'The proposed pairings changed'),
+                                ('missing_opportunity', 'Review eligibility'),
+                                ('invalid_inputs', 'Check the session settings')]:
+            with page.expect_request('**/api/planner/selection-preview?*'):
+                preview.click()
+            pending.pop().fulfill(json={**receipt, 'rejected_rounds': {
+                **report, 'decision': 'unverified', 'reason': reason}})
+            expect(region).to_contain_text(message)
+            expect(region).not_to_contain_text(reason.replace('_', ' '))
+        with page.expect_request('**/api/planner/selection-preview?*'):
+            preview.click()
+        expect(dialog.get_by_text('Checking chosen changes…')).to_be_visible()
+        dialog.locator('[data-table="schedule-additions"] tbody').get_by_role('checkbox').first.uncheck()
+        with page.expect_response('**/api/planner/selection-preview?*'):
+            pending.pop().fulfill(json=receipt)
+        page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+        expect(region).to_have_count(0)
+        assert not writes
+        assert h.snapshot(workspace)['shifts'] == before['shifts']
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
 def test_receipt_labels_the_incomplete_proposal_separately_from_the_solved_model(browser, live_server, h):
     w = _workspace(h, 'Proposal receipt')
     context, page, panel = _open(browser, live_server, h, w, DESKTOP, 'light')

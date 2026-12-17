@@ -5,10 +5,10 @@ import json
 import re
 
 import pytest
-from playwright.sync_api import expect
+from playwright.sync_api import Error as PlaywrightError, expect
 
 from apps.worker.main import process_one
-from .test_browser import wait_run_created, browser, holding, live_server, sign_in, navigate, open_config, open_rota, open_rule, open_scheduling, save_dialog  # noqa: F401
+from .test_browser import wait_run_created, browser, live_server, route_fetch, sign_in, navigate, open_config, open_rota, open_rule, open_scheduling, save_dialog  # noqa: F401
 from .test_browser_cp_sat import cp_server  # noqa: F401
 from .test_browser_autoschedule_budget import confirm
 from .test_bulk_reverse_transitions import proposal, transition
@@ -138,11 +138,25 @@ def test_several_people_on_leave_are_saved_without_then_assigned_in_the_fill_pan
         expect(editor.get_by_text('Save the session without this person, then use the planner fill panel', exact=False)).to_be_visible(timeout=20000)
         expect(editor.get_by_role('textbox', name=re.compile('^Reason to assign'))).to_have_count(0)
         assert not h.detail(w)['shifts'][0]['participants']
-        with holding(page) as held:
-            # The save's refresh is held: its message (and Assign) shows while the saved editor is still open, and a
-            # press then closes the editor and goes on at once, never lost to the editor closing later.
-            held.hold('**/api/me')
-            with page.expect_request(lambda r: r.url.endswith('/api/me')):
+        refresh_read = re.compile(rf'/api/workspaces/{re.escape(w["id"])}\?view=schedule$')
+        held_refresh = []
+
+        def stale_delta(route):
+            if (route.request.post_data_json or {}).get('kind') != 'shift.update':
+                return route.continue_()
+            response = route_fetch(route)
+            body = response.json()
+            if isinstance(body.get('delta'), dict):
+                body['delta'] = {**body['delta'], 'stale': True}
+            route.fulfill(response=response, body=json.dumps(body))
+
+        # A stale edit delta forces the save's in-place schedule refresh to re-read the whole draft. Holding that read
+        # keeps the saved editor open while its toast (and Assign) shows; pressing Assign closes the editor and goes on
+        # at once, never lost to the editor closing later.
+        page.route('**/api/commands', stale_delta)
+        page.route(refresh_read, lambda route: held_refresh.append(route) if not held_refresh else route.continue_())
+        try:
+            with page.expect_request(lambda r: bool(refresh_read.search(r.url))):
                 editor.get_by_role('button', name=f'Save without {order[0]} and {order[1]}', exact=True).click()
             toast = page.locator('.toast').filter(has_text='Session saved.')
             expect(toast.get_by_role('button', name='Undo', exact=True)).to_be_visible(timeout=20000)
@@ -151,7 +165,14 @@ def test_several_people_on_leave_are_saved_without_then_assigned_in_the_fill_pan
             toast.get_by_role('button', name=f'Assign {order[0]} in the fill panel', exact=True).click()
             expect(editor).to_have_count(0)
             expect(page.locator('.unsaved-bar')).to_have_count(0)
-            held.release('**/api/me')
+        finally:
+            page.unroute('**/api/commands', stale_delta)
+            page.unroute(refresh_read)
+            while held_refresh:
+                try:
+                    held_refresh.pop().continue_()
+                except PlaywrightError:
+                    pass
         panel = page.get_by_role('dialog').filter(has_text='Can work this session')
         expect(panel.get_by_role('searchbox', name='Find a person', exact=True)).to_have_value(order[0])
         expect(panel.get_by_role('searchbox', name='Find a person', exact=True)).to_have_attribute('placeholder', 'Search')  # fits (#2270)

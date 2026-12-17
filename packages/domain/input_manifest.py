@@ -279,26 +279,36 @@ def skill_dependencies(inputs, granted):
     return granted if any(uses_any(value) for value in inputs) else named & granted
 
 
-def manifest(data, *, content_revision=None, include_sources=True, include_review=False):
-    from .validation import effective_type_definition, inactive, location_authorities, place_capacity_inputs
+def _within(row, first, last):
+    return (not row.get('starts_on') or str(row['starts_on']) < last) and (not row.get('ends_on') or str(row['ends_on']) > first)
 
+
+def selected_population(data):
+    """The manifest's selection window, departments and people: members in the window and everyone on a duty."""
     period, zone = data['workspace'], data['organisation']['timezone']
-    focus = set(data['focus_ids'])
     lo = local_midnight(date.fromisoformat(str(period['starts_on'])), zone) - timedelta(days=32)
     hi = local_midnight(date.fromisoformat(str(period['ends_on'])), zone) + timedelta(days=32)
     if data.get('quota_context'):
         lo, hi = aware(data['quota_context']['start']), aware(data['quota_context']['end'])
     first, last = lo.date().isoformat(), hi.date().isoformat()
-    def dated(row):
-        return (not row.get('starts_on') or str(row['starts_on']) < last) and (
-            not row.get('ends_on') or str(row['ends_on']) > first)
     departments = {period['department_id']}
     departments.update(data['types'][s['assignment_type_id']]['department_id'] for s in data['shifts'])
-    people = {r['person_id'] for r in data['memberships'] if r['department_id'] in departments and dated(r)}
+    people = {r['person_id'] for r in data['memberships'] if r['department_id'] in departments and _within(r, first, last)}
     people.update(p['person_id'] for s in data['shifts'] for p in s['participants'])
+    return lo, hi, departments, people
+
+
+def manifest(data, *, content_revision=None, include_sources=True, include_review=False):
+    from .validation import effective_type_definition, inactive, location_authorities, place_capacity_inputs
+
+    period = data['workspace']
+    focus = set(data['focus_ids'])
+    lo, hi, departments, people = selected_population(data)
     # Fairness leave accounting can extend the objective horizon for the selected population.
     lo = min([lo, *[aware(r['start']) for r in data.get('rotation_leave_availability', []) if r['person_id'] in people]])
-    first = lo.date().isoformat()
+    first, last = lo.date().isoformat(), hi.date().isoformat()
+    def dated(row):
+        return _within(row, first, last)
     active_policies = active_rules(data['policies'], context=data)
     policies = [row for row in active_policies
                 if row['department_id'] in departments and dated(row)]

@@ -7,7 +7,7 @@ Every change is audited (command bus, or an audit event written here for the pub
 """
 import secrets
 from datetime import timedelta
-from sqlalchemy import case, or_, select, update
+from sqlalchemy import case, select, update
 from sqlalchemy.exc import IntegrityError
 from packages.contracts import schemas as s
 from packages.domain.time import aware
@@ -18,8 +18,8 @@ from apps.api.session_activity import POLICY_HISTORY
 from apps.api.errors import Problem, require, unique_violation
 from apps.api.identity_store import IdentityStoreError, store_for
 from apps.api.serialization import record
-from .access import (department_identities, organisation_identities, require_role_change, require_sign_in,
-                     require_unlinked_person)
+from .access import (department_identities, has_protected_explicit_role, organisation_identities,
+                     require_role_change, require_sign_in, require_unlinked_person)
 from .agent_grants import lock_agent_identity, revoke_identity_grants
 from .common import expected, history
 from .test_classification import write_classification
@@ -68,11 +68,7 @@ def issue_link(db, actor, identity_id, purpose, settings):
     db.info, so the command bus returns it to the admin once without storing it in the receipt."""
     from .independence import today
     # Future grants also protect credentials: a recovered account could wait for its access to start.
-    protected = db.scalar(select(m.RoleBinding.id).where(
-        m.RoleBinding.identity_id == identity_id, m.RoleBinding.role.in_(s.EXPLICIT_ROLES),
-        m.RoleBinding.revoked.is_(False),
-        or_(m.RoleBinding.ends_on.is_(None), m.RoleBinding.ends_on > today(db, actor.department_id))).limit(1))
-    if protected:
+    if has_protected_explicit_role(db, identity_id, today(db, actor.department_id)):
         require_permission(actor, "access.system_roles")
     account = lock_link_account(db, identity_id)
     require(account is not None, "ACCOUNT_NOT_MANAGED", "This sign-in is not managed by this app", 409)

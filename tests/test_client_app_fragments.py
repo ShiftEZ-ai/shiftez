@@ -299,7 +299,7 @@ function swap({quiet, open=false, active=null, saved=false, dirty=false}){
     activeElement:active,
     querySelector:s=>open&&s==='dialog[open]',
   };
-  let quietRenderSerial=serial,deferredPlannerBar={},redrawOwed=false,refreshSkipped=false,shown=true,refreshed=false;
+  let quietRenderSerial=serial,heldRenderSerial=0,deferredPlannerBar={},redrawOwed=false,refreshSkipped=false,shown=true,refreshed=false;
   const refresh=q=>{refreshed=q;};
   const drawnGuard=(_,commit)=>{shown=commit;};
 """ + editing + r"""
@@ -307,7 +307,7 @@ function swap({quiet, open=false, active=null, saved=false, dirty=false}){
 """ + guard + r"""
   }
   commit();
-  return [shown,redrawOwed,refreshSkipped,!!deferredPlannerBar,refreshed];
+  return [shown,redrawOwed,refreshSkipped,!!deferredPlannerBar,refreshed,heldRenderSerial];
 }
 const autoInput={matches:s=>s.includes('input:not([readonly])'), closest:()=>null};
 const panelSearch={matches:s=>s.includes('input:not([readonly])')||s==='.wk-panel input[type=search]', closest:()=>null};
@@ -323,14 +323,14 @@ console.log(JSON.stringify({
   quietPanelSearchDirtyDock: swap({quiet:true, active:panelSearch, dirty:true}),
 }));
 """)
-    held = [False, True, True, False, False]
-    swapped = [True, False, False, True, False]
+    held = [False, True, True, False, False, 4]
+    swapped = [True, False, False, True, False, 0]
     assert got == {
         'quietDialog': held,
         'quietIdle': swapped,
         'explicitDialogAndEdit': swapped,
         'quietAutoInput': held,
-        'quietSaved': [False, True, True, False, True],
+        'quietSaved': [False, True, True, False, True, 4],
         'quietPanelSearch': swapped,
         'quietTargetsInput': swapped,
         'quietPanelSearchDirtyDock': held,
@@ -2290,3 +2290,145 @@ console.log(JSON.stringify({
                                     'phoneBlocked': 'unavailable'}
     assert got['noStatus'] == {'desktop': 'unavailable', 'phone': 'unavailable', 'install': 'unavailable'}
     assert got['readyOlderReply'] == {'desktop': 'off', 'install': 'install', 'on': 'on', 'repair': 'repair'}
+
+
+def test_autoschedule_setup_redraw_keeps_priorities_and_search_time_connected_without_blurring(client_modules):
+    """Redrawing the Auto-schedule setup step (e.g. when opening the panel reloads /api/jobs) keeps persistent
+    setup controls (Search time in priorities, fill fields, footer buttons) connected in place rather than calling
+    body.replaceChildren(...), which detaches the focused input and drops focus to document.body."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    draw_block = cut(
+        source,
+        r"\n\s*((?:const syncChildren = .*?\n\s*)?function drawStep\(\) \{.*?\n\s*\})\n\s*if \(sk\.parentNode === target\)",
+    )
+    got = node(r"""
+class FakeNode {
+  constructor(tag) { this.tag = tag; this.parentNode = null; this.childNodes = []; this.dataset = {}; this.attrs = {}; this.textContent = ''; this.hidden = false; this.detaches = 0; }
+  get childElementCount() { return this.childNodes.length; }
+  get firstChild() { return this.childNodes[0] || null; }
+  contains(node) { if (node === this) return true; return this.childNodes.some(c => c instanceof FakeNode && c.contains(node)); }
+  remove() {
+    if (!this.parentNode) return;
+    const p = this.parentNode, i = p.childNodes.indexOf(this);
+    if (i >= 0) p.childNodes.splice(i, 1);
+    this.parentNode = null;
+    this.detaches++;
+    if (this.contains(document.activeElement)) document.activeElement = document.body;
+  }
+  insertBefore(node, ref) {
+    if (typeof node === 'string') return;
+    if (node.parentNode) node.remove();
+    const i = ref ? this.childNodes.indexOf(ref) : -1;
+    if (i >= 0) this.childNodes.splice(i, 0, node); else this.childNodes.push(node);
+    node.parentNode = this;
+  }
+  append(...nodes) { for (const n of nodes) this.insertBefore(n, null); }
+  replaceChildren(...nodes) {
+    const incoming = nodes.filter(n => n instanceof FakeNode);
+    for (const n of incoming) if (n.parentNode) n.remove();
+    for (const old of [...this.childNodes]) old.remove();
+    for (const n of incoming) this.insertBefore(n, null);
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  addEventListener() {}
+  querySelector() { return null; }
+}
+const document = { body: new FakeNode('body'), activeElement: null };
+document.activeElement = document.body;
+const el = (tag, _attrs, ...children) => { const n = new FakeNode(tag); n.append(...children); return n; };
+const button = (label) => el('button', {}, label);
+const icon = () => el('svg');
+const skeleton = () => el('div');
+const body = new FakeNode('div'), foot = new FakeNode('div'), feedback = new FakeNode('div'), history = new FakeNode('div');
+const fill = new FakeNode('div'), priorities = new FakeNode('div'), minutesInput = new FakeNode('input');
+priorities.append(minutesInput);
+const validate = new FakeNode('button'), runWhy = new FakeNode('span'), run = new FakeNode('button');
+const setupNotes = [new FakeNode('p')];
+const target = { hidden: false };
+const state = { step: 1, editing: false, pickGroup: false, scopeError: '', starting: '' };
+const st = () => state;
+let known = true, active = false, review = null, continuation = null, shortfall = null, editable = true, cpSat = true;
+let staleNote = '', staleChanges = null;
+const recorded = null, paintPresets = () => {}, fillSummary = () => ['4 - 10 Oct 2026'], presetName = () => 'Default';
+const showRun = () => {}, syncRun = () => {}, syncValidate = () => {}, changeCount = () => 0;
+""" + draw_block + r"""
+drawStep();
+document.activeElement = minutesInput;
+const beforeDetaches = priorities.detaches, beforeRunDetaches = run.detaches;
+drawStep();
+const afterIdle = { focused: document.activeElement === minutesInput, prioritiesDetaches: priorities.detaches - beforeDetaches, runDetaches: run.detaches - beforeRunDetaches };
+state.editing = true;
+drawStep();
+const afterOpenFill = { focused: document.activeElement === minutesInput, prioritiesDetaches: priorities.detaches - beforeDetaches, fillMounted: fill.parentNode === body };
+staleNote = 'Rota changed';
+drawStep();
+staleNote = '';
+drawStep();
+const afterStale = { focused: document.activeElement === minutesInput, prioritiesDetaches: priorities.detaches - beforeDetaches, fillDetaches: fill.detaches };
+console.log(JSON.stringify({ afterIdle, afterOpenFill, afterStale }));
+""")
+    assert got['afterIdle'] == {'focused': True, 'prioritiesDetaches': 0, 'runDetaches': 0}, got
+    assert got['afterOpenFill'] == {'focused': True, 'prioritiesDetaches': 0, 'fillMounted': True}, got
+    assert got['afterStale'] == {'focused': True, 'prioritiesDetaches': 0, 'fillDetaches': 0}, got
+
+
+def test_autocheck_settle_reschedules_only_when_its_own_redraw_was_held_and_never_loops_on_failure(client_modules):
+    """autoCheck settle() checks transientRead(drawFailure?.cause) first and only reschedules the 1.5s retry when
+    its own redraw serial was held; a failed draw after an earlier held draw (with stale refreshSkipped=true) must
+    set redrawOwed=true and never enter a 1.5s retry loop against a failing server."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    show_block = cut(
+        source,
+        r"\n\s*(const settled = renderSerial;\n\s*const show = \(\) => \{.*?\n\s*\};)\n\s*// Redraw immediately",
+    )
+    got = node(r"""
+async function run(mode) {
+  const me = true, w = { id: 'w1' }, jobId = 'j1';
+  const checkViewDraft = () => 'w1';
+  const document = { querySelector: () => null };
+  const checkBusy = () => false;
+  const timers = [];
+  let checkSettleTimer = 0;
+  const window = {
+    clearTimeout() {},
+    setTimeout(_fn, ms) { timers.push(ms); return timers.length; },
+  };
+  let renderSerial = 10, renderedSerial = 10, heldRenderSerial = 7;
+  let redrawOwed = false, refreshFailed = false, refreshSkipped = true, drawFailure = null;
+  const adopted = [];
+  const adoptCheckActivity = id => adopted.push(id);
+  const transientRead = c => c === 'transient';
+  const redraw = async () => {
+    const s = ++renderSerial;
+    if (mode === 'heldOwn') {
+      heldRenderSerial = s;
+    } else if (mode === 'failedAfterEarlierHold') {
+      refreshFailed = true;
+      drawFailure = { cause: 'transient' };
+    } else if (mode === 'fatalAfterEarlierHold') {
+      refreshFailed = true;
+      drawFailure = { cause: 'fatal' };
+    } else if (mode === 'settled') {
+      renderedSerial = s;
+      refreshFailed = false;
+    }
+  };
+""" + show_block + r"""
+  show();
+  await Promise.resolve();
+  await Promise.resolve();
+  return { timers, redrawOwed, adopted };
+}
+console.log(JSON.stringify({
+  heldOwn: await run('heldOwn'),
+  failedAfterEarlierHold: await run('failedAfterEarlierHold'),
+  fatalAfterEarlierHold: await run('fatalAfterEarlierHold'),
+  settled: await run('settled'),
+}));
+""")
+    assert got == {
+        'heldOwn': {'timers': [1500], 'redrawOwed': False, 'adopted': []},
+        'failedAfterEarlierHold': {'timers': [], 'redrawOwed': True, 'adopted': []},
+        'fatalAfterEarlierHold': {'timers': [], 'redrawOwed': False, 'adopted': []},
+        'settled': {'timers': [], 'redrawOwed': False, 'adopted': ['j1']},
+    }, got

@@ -186,7 +186,7 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
         def errors(extra):
             result = evaluate({**reduced, 'shifts': [dict(s, participants=s['participants'] + extra)
                                                      if s['id'] == shift['id'] else s for s in keep]},
-                              explain_findings=False)
+                              explain_findings=False, _skip_rounds=True)
             return {(f['code'], f['rule_id'], f.get('start'), f.get('end'), f.get('shift_id'),
                      (f.get('detail') or {}).get('line'), (f.get('detail') or {}).get('slot'),
                      counting_key(f.get('detail'))): f for f in finding_observations(result)

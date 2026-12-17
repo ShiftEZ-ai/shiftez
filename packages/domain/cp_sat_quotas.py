@@ -7,13 +7,30 @@ from fractions import Fraction
 from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS
 
 from .conditions import reported_rule_id
-from .quotas import (evaluate_quotas, membership_overlaps, period_bounds, quota_contribution, quota_loss_terms,
-                     quota_window_amount)
+from .quotas import (QUOTA_DEVIATION_CODES, evaluate_quotas, membership_overlaps, period_bounds, quota_contribution,
+                     quota_loss_terms, quota_window_amount)
 from .fairness import quota_target_key
 from .time import aware, overlaps
 from .validation import ancestor_ids, category_scope_ids, exception_for
 from .solver_provenance import policy_name
 from .generation_scope import selected_session_ids
+
+# Measured deviations, including an approved exception, never leave the quota report unresolved.
+QUOTA_REPORT_DEVIATIONS = frozenset({*QUOTA_DEVIATION_CODES.values(), 'RULE_EXCEPTION'})
+
+
+def blocking_unresolved(findings, selected_intervals):
+    """Return the unresolved quota findings that stop the search; an empty list lets it continue.
+
+    Any blocker other than QUOTA_PRORATION_UNRESOLVED (e.g., QUOTA_SCOPE_LIMIT early abort,
+    QUOTA_CONTEXT_MISSING, QUOTA_TIME_AMBIGUOUS) invalidates the whole report and always blocks.
+    An unresolved proration blocks only when it can overlap the selected sessions, whatever the rule.
+    """
+    unresolved = [f for f in findings if f['code'] not in QUOTA_REPORT_DEVIATIONS]
+    if not selected_intervals or any(f['code'] != 'QUOTA_PRORATION_UNRESOLVED' for f in unresolved):
+        return unresolved
+    return [f for f in unresolved if not f.get('start') or not f.get('end')
+            or any(overlaps(aware(f['start']), aware(f['end']), lo, hi) for lo, hi in selected_intervals)]
 
 
 def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, leads=None, score_items=None, score_strengths=None, target_group=None,
@@ -55,19 +72,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
     editable = set(data.get('_generation_editable', selected))
     selected_intervals = [(aware(s['start']), aware(s['end'])) for s in data['shifts'] if s['id'] in selected]
     if not report['complete']:
-        unresolved = [f for f in findings if f['code'] not in {'QUOTA_BELOW_MINIMUM', 'QUOTA_BELOW_TARGET'}]
-        # Any non-QUOTA_PRORATION_UNRESOLVED blocker (e.g., QUOTA_SCOPE_LIMIT early abort,
-        # QUOTA_CONTEXT_MISSING, QUOTA_TIME_AMBIGUOUS) invalidates the whole report and must always block.
-        if any(f['code'] != 'QUOTA_PRORATION_UNRESOLVED' for f in unresolved):
-            in_scope_unresolved = unresolved
-        elif selected_intervals:
-            in_scope_unresolved = [
-                f for f in unresolved
-                if not f.get('start') or not f.get('end')
-                or any(overlaps(aware(f['start']), aware(f['end']), lo, hi) for lo, hi in selected_intervals)
-            ]
-        else:
-            in_scope_unresolved = unresolved
+        in_scope_unresolved = blocking_unresolved(findings, selected_intervals)
         if in_scope_unresolved:
             if staffing_demand is not None:
                 staffing_demand.update(data.get('_generation_editable', selected_session_ids(data)))

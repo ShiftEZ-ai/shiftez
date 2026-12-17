@@ -3,13 +3,14 @@
  *  system question on page load. What this device can do is measured here (capability detection, never the user agent
  *  sent to the server); whether the department sends alerts comes from the server. Every push call lives in this file.
  *  Request and command shapes come from the generated contracts (generated.ts). */
-import {el,button,iconButton,icon,notify,reportError,showDialog,brandEmblem,type Child} from './dom.js';
-import {get,command,ApiError} from './api.js';
+import {el,button,iconButton,icon,notify,showDialog,brandEmblem,type Child} from './dom.js';
+import {get,command,ApiError,onSessionReset,sessionChanged,sessionKey,SESSION_CHANGED_MESSAGE} from './api.js';
 import {brand} from './brand.js';
 import {PWA_DETAIL_LEVELS,type PwaEventChannels,type PwaInstallationSummary,type PwaStatus} from './generated.js';
 
 // ---- Device-local memory: offers dismissed with Not now (D31: never repeated) and this device's installation hint.
 const DISMISSED='rota.offer.dismissed',HINT='rota.push.hint',BOUND='rota.push.bound',KEY='rota.push.key';
+const CHANGE='rota.push.change';
 const stored=(key:string)=>{try{return localStorage.getItem(key)||'';}catch{return '';}};
 const store=(key:string,value:string|null)=>{try{if(value===null)localStorage.removeItem(key);else localStorage.setItem(key,value);}catch{/* not kept: asked again */}};
 const dismissed=(offer:'install'|'alerts')=>stored(DISMISSED).split(' ').includes(offer);
@@ -34,11 +35,12 @@ export const thisDevice=()=>({title:`This ${ios||android?deviceName():'computer'
   label:`${deviceName()} · ${standalone()?(ios?'Home Screen app':'Installed app'):browserName()||'Browser'}`,mobile:ios||android});
 /** Web Push can work here. A normal iPhone browser tab never counts, whatever its version (BACKEND-DESIGN §2). */
 export const pushCapable=()=>hasNavigator&&typeof window!=='undefined'&&'serviceWorker' in navigator&&'PushManager' in window&&
-  'Notification' in window&&!(ios&&!standalone());
+  'Notification' in window&&!(ios&&!standalone())&&!workerFailed;
 
 // ---- Install (P1, P2). The browser's own install dialog is kept for the person's tap.
 interface InstallPrompt extends Event {prompt():Promise<void>;userChoice:Promise<{outcome:'accepted'|'dismissed'}>}
 let deferred:InstallPrompt|null=null;
+let workerRegistration:Promise<ServiceWorkerRegistration|null>|null=null,workerFailed=false;
 const listeners=new Set<()=>void>();
 const changed=()=>listeners.forEach(f=>f());
 /** Redraw when install becomes possible or done (the browser says so at any time). */
@@ -48,7 +50,7 @@ if(typeof window!=='undefined'){
   window.addEventListener('appinstalled',()=>{deferred=null;changed();});
 }
 /** How this browser installs: its own dialog, the iPhone guide, or "open in Safari" from another app's browser. */
-export const installWay=():'prompt'|'ios'|'in-app'|null=>standalone()?null:deferred?'prompt':inAppBrowser()?'in-app':ios?'ios':null;
+export const installWay=():'prompt'|'ios'|'in-app'|null=>workerFailed||standalone()?null:deferred?'prompt':inAppBrowser()?'in-app':ios?'ios':null;
 export async function install(){
   const way=installWay();
   if(way==='prompt'&&deferred){const prompt=deferred;await prompt.prompt();const {outcome}=await prompt.userChoice;deferred=null;if(outcome==='accepted')dismiss('install');changed();return;}
@@ -98,8 +100,11 @@ let status:Promise<PushStatus|null>|null=null;
 export const pushStatus=(fresh=false)=>{if(fresh||!status)status=get<PushStatus>('/api/me/push').catch(e=>{status=null;if(e instanceof ApiError&&e.status===404)return null;throw e;});return status;};
 export const forgetPushStatus=()=>{status=null;};
 export const pushInstallationPage=(offset:number)=>get<Pick<PushStatus,'installations'|'has_more'>>(`/api/me/push?offset=${offset}`);
-const registration=()=>navigator.serviceWorker.ready;
-const subscription=async()=>pushCapable()?(await registration()).pushManager.getSubscription():null;
+const unavailable='Couldn’t set up alerts or Add to Home Screen in this browser. Reload to try again.';
+const registration=async()=>{
+  if(!await workerRegistration)throw new Error(unavailable);
+  return navigator.serviceWorker.ready;
+};
 /** This device's own installation: the one the server gave this device when alerts were turned on here. */
 export const isThisInstallation=(i:Installation)=>i.id===stored(BOUND);
 async function mine(s:PushStatus){
@@ -118,40 +123,175 @@ const keyBytes=(base64url:string)=>Uint8Array.from(atob(base64url.replace(/-/g,'
 export const pushOnHere=()=>!!stored(BOUND)&&'Notification' in window&&Notification.permission==='granted';
 
 /** What "This device" shows (P3, P4). */
-export type DeviceState='unsupported'|'needs-install'|'blocked'|'off'|'on'|'repair';
+export type DeviceState='unsupported'|'unavailable'|'unavailable-on'|'needs-install'|'blocked'|'off'|'on'|'repair'|'stopping'|'stop-pending';
+const turnOnFailed='Couldn’t turn on alerts on this device.';
+const turnOffFailed='Couldn’t turn off alerts on this device.';
+const repairFailed='Couldn’t turn on alerts again on this device.';
+const saveChangeFailed=new Error('Couldn’t save the alert change in this browser. Try again.');
+// Once the server has revoked its record, only the browser step remains.
+type StopPhase='off'|'off-cleanup';
+let stopInMemory:StopPhase|null|undefined,turningOff=false;
+function pendingStop(){
+  if(stopInMemory!==undefined)return stopInMemory;
+  const change=stored(CHANGE);
+  return change==='off'||change==='off-cleanup'?change:null;
+}
+function storeStop(phase:StopPhase|null){
+  store(CHANGE,phase);
+  // Storage failure must never prevent the server from revoking delivery.
+  stopInMemory=stored(CHANGE)===(phase||'')?undefined:phase;
+}
+let deviceFailure='',transition:Promise<boolean>|null=null;
+export function deviceNotes(){
+  const issue=turningOff?'':deviceFailure||(pendingStop()?turnOffFailed:!transition&&stored(CHANGE)==='repair'?repairFailed:'');
+  return [workerFailed?unavailable:'',issue].filter(Boolean);
+}
+onSessionReset(()=>{deviceFailure='';stopInMemory=undefined;forgetPushStatus();});
+
+function deviceFailed(e:unknown,session:number,reason:string){
+  if(session!==sessionKey()||sessionChanged(e))return false;
+  deviceFailure=e===saveChangeFailed?saveChangeFailed.message:reason;
+  notify(deviceFailure,'error',undefined,e);
+  return false;
+}
+function changeDevice(run:(current:()=>void)=>Promise<boolean>,reason:string){
+  const session=sessionKey();
+  const current=()=>{if(session!==sessionKey())throw new ApiError('SESSION_CHANGED',SESSION_CHANGED_MESSAGE,0);};
+  const next=(transition||Promise.resolve(false)).then(async()=>{
+    try{
+      current();
+      const result=await run(current);
+      current();
+      if(result)deviceFailure='';
+      return result;
+    }catch(e){return deviceFailed(e,session,reason);}
+  });
+  transition=next;
+  void next.then(()=>{if(transition===next)transition=null;});
+  return next;
+}
+function usesKey(sub:PushSubscription|null,key:Uint8Array){
+  const actual=sub?.options.applicationServerKey;
+  return !!actual&&actual.byteLength===key.length&&new Uint8Array(actual).every((byte,index)=>byte===key[index]);
+}
+function synced(own:Installation|undefined,s:PushStatus,sub:PushSubscription|null){
+  return own?.state==='enabled'&&!!own.subscription_id&&own.key_id===s.key_id&&!!s.public_key&&usesKey(sub,keyBytes(s.public_key));
+}
 export async function deviceState(s:PushStatus|null):Promise<DeviceState>{
+  if(turningOff)return 'stopping';
+  if(pendingStop())return 'stop-pending';
+  await workerRegistration;
+  if(workerFailed)return s&&(await mine(s))?.state==='enabled'?'unavailable-on':'unavailable';
   if(ios&&!standalone())return 'needs-install';
   if(!('Notification' in window))return 'unsupported';
   if(Notification.permission==='denied')return 'blocked';
   if(!s||!pushCapable())return 'off';
   const own=await mine(s);
-  if(own?.state==='enabled')return await subscription()?'on':'repair';
-  return own?.state==='repair_required'?'repair':'off';
+  if(!own||own.state==='revoked')return 'off';
+  const sub=await (await registration()).pushManager.getSubscription();
+  const active=Notification.permission==='granted'&&synced(own,s,sub);
+  return active&&!stored(CHANGE)?'on':'repair';
 }
 /** Turn on (P3): called straight from the tap, so the system question is asked inside it (Apple requires that). The
  *  status, with its public key, is already loaded when the button is drawn. */
 export async function turnOn(s:PushStatus){
-  if(!s.public_key||s.readiness!=='ready')throw new Error('Alerts aren’t ready on this server yet.');
-  const permission=Notification.permission==='granted'?'granted':await Notification.requestPermission();
-  if(permission!=='granted'){notify('Alerts are blocked on this device. My notifications shows how to allow them.','warning');return false;}
-  const reg=await registration();
-  let sub=await reg.pushManager.getSubscription();
-  // A subscription made for another sender key cannot be relabelled (RFC 8292): replace it.
-  if(sub&&s.key_id&&stored(KEY)&&stored(KEY)!==s.key_id){await sub.unsubscribe().catch(()=>false);sub=null;}
-  sub||=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:keyBytes(s.public_key)});
+  const session=sessionKey();
+  try{
+    if(!s.public_key||s.readiness!=='ready')throw new Error('Alerts aren’t ready on this server yet.');
+    const permission=Notification.permission==='granted'?'granted':await Notification.requestPermission();
+    if(session!==sessionKey())return false;
+    if(permission!=='granted'){notify('Alerts are blocked on this device. My notifications shows how to allow them.','warning');return false;}
+    return changeDevice(current=>enableOnDevice(s,current),turnOnFailed);
+  }catch(e){return deviceFailed(e,session,turnOnFailed);}
+}
+async function unsubscribeBrowser(manager:PushManager,sub:PushSubscription|null){
+  if(!sub)return;
+  await sub.unsubscribe();
+  if(await manager.getSubscription())throw new Error(turnOffFailed);
+}
+async function enableOnDevice(s:PushStatus,current:()=>void,existing?:Installation){
+  const key=keyBytes(s.public_key!);
+  const manager=(await registration()).pushManager;
+  let sub=await manager.getSubscription();
+  current();
+  if(pendingStop())return false;
+  if(stored(BOUND)){
+    store(CHANGE,'repair');
+    if(stored(CHANGE)!=='repair')throw saveChangeFailed;
+  }
+  // A subscription made for another sender key cannot be relabelled (RFC 8292).
+  if(sub&&!usesKey(sub,key)){
+    await unsubscribeBrowser(manager,sub);
+    sub=null;
+  }
+  current();
+  if(!sub){
+    const created=await manager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+    sub=await manager.getSubscription();
+    if(!sub||sub.endpoint!==created.endpoint||!usesKey(sub,key))throw new Error(turnOnFailed);
+  }
+  current();
   const {endpoint,keys,expirationTime}=sub.toJSON();
-  const result=await command<{installation_id:string}>('push.subscribe',{endpoint,keys,
+  const payload={endpoint,keys,
     expiration_time:expirationTime?new Date(expirationTime).toISOString():null,installation_hint:hint(),
-    label:thisDevice().label,platform:deviceName(),explicit_consent:true,key_id:s.key_id});
-  store(BOUND,result.installation_id);store(KEY,s.key_id||'');forgetPushStatus();
+    label:thisDevice().label,platform:deviceName(),explicit_consent:true,key_id:s.key_id};
+  // An automatic repair must not undo a removal made from another device since the status read.
+  type Result={installation_id:string;revision:number};
+  const result=await (existing?command<Result>('push.rotate',{...payload,installation_id:existing.id,expected_revision:existing.revision})
+    :command<Result>('push.subscribe',payload));
+  current();
+  store(BOUND,result.installation_id);forgetPushStatus();
+  if(stored(BOUND)!==result.installation_id){
+    try{
+      await command('push.unsubscribe',{installation_id:result.installation_id,expected_revision:result.revision,
+        reason:'The browser could not keep the device binding'});
+      current();
+      storeStop('off-cleanup');
+    }finally{
+      await unsubscribeBrowser(manager,sub);
+    }
+    current();
+    storeStop(null);
+    throw saveChangeFailed;
+  }
+  store(KEY,s.key_id||'');store(CHANGE,null);
+  if(stored(CHANGE))throw saveChangeFailed;
   return true;
 }
-/** Turn off on this device: the server stops sending, then the browser forgets the subscription. */
-export async function turnOff(s:PushStatus){
-  const own=await mine(s);
-  if(own)await command('push.unsubscribe',{installation_id:own.id,expected_revision:own.revision,reason:'Turned off on this device'});
-  await (await subscription())?.unsubscribe().catch(()=>false);
-  store(BOUND,null);forgetPushStatus();
+/** Revoke delivery before asking the browser to drop its subscription. */
+export async function turnOff(s?:PushStatus|null){
+  const session=sessionKey();
+  const done=await changeDevice(async current=>{
+    turningOff=true;
+    changed();
+    try{
+      const phase=pendingStop();
+      if(phase!=='off-cleanup'){
+        storeStop('off');
+        if(stored(BOUND)){
+          const status=phase||!s?await pushStatus(true):s;
+          if(!status)throw new Error(turnOffFailed);
+          const own=await mine(status);
+          current();
+          if(own&&own.state!=='revoked')
+            await command('push.unsubscribe',{installation_id:own.id,expected_revision:own.revision,reason:'Turned off on this device'});
+        }
+        current();
+        storeStop('off-cleanup');
+        forgetPushStatus();
+      }
+      if(!('serviceWorker' in navigator))throw new Error(unavailable);
+      const manager=(await navigator.serviceWorker.getRegistration())?.pushManager;
+      const sub=manager?await manager.getSubscription():null;
+      current();
+      if(manager)await unsubscribeBrowser(manager,sub);
+      current();
+      store(BOUND,null);storeStop(null);
+      return true;
+    }finally{turningOff=false;}
+  },turnOffFailed);
+  if(session===sessionKey())changed();
+  return done;
 }
 /** Another of my devices (P4 Other devices › Remove). */
 export async function removeDevice(i:Installation){
@@ -164,21 +304,36 @@ export async function sendTest(s:PushStatus){
 }
 /** After signing in: a subscription this person turned on before is registered again if the server lost it (a
  *  replaced browser subscription, a new sender key). Nothing is asked and nothing new is turned on. */
-export async function reconcile(){
-  if(!stored(BOUND)||!pushCapable()||Notification.permission!=='granted')return;
-  const s=await pushStatus().catch(()=>null);if(s?.readiness!=='ready'||!s.public_key)return;
-  const found=await mine(s).then(own=>({own}),e=>{reportError(e);return null;});
-  if(!found)return;
-  const {own}=found,sub=await subscription();
-  if(own?.state==='enabled'&&sub&&stored(KEY)===s.key_id)return;
-  // Turned off or removed (here or from another device): stays off until turned on again.
-  if(!own||own.state==='revoked'){store(BOUND,null);return;}
-  await turnOn(s).catch(()=>{});
+async function checkDevice(browserChanged=false){
+  if(pendingStop()){
+    if(!turningOff)await turnOff();
+    return;
+  }
+  if(!stored(BOUND))return;
+  const session=sessionKey();
+  await workerRegistration;
+  if(session!==sessionKey()||!pushCapable()||Notification.permission!=='granted')return;
+  await changeDevice(async current=>{
+    if(pendingStop()||!stored(BOUND))return false;
+    const s=await pushStatus(true);if(!s)return false;
+    const own=await mine(s);
+    current();
+    if(pendingStop())return false;
+    // A revoked or missing installation stays off until the person turns it on.
+    if(!own||own.state==='revoked'){store(BOUND,null);store(CHANGE,null);return true;}
+    if(s.readiness!=='ready'||!s.public_key)return false;
+    const sub=await (await registration()).pushManager.getSubscription();
+    current();
+    if(!browserChanged&&!stored(CHANGE)&&synced(own,s,sub))return true;
+    return enableOnDevice(s,current,own);
+  },repairFailed);
+  if(session===sessionKey())changed();
 }
+export const reconcile=checkDevice;
 /** Signing out (BACKEND-DESIGN §5): the server stops this device's alerts with the session; here the icon number and
  *  this app's shown alerts go, and the binding is forgotten (the next account turns alerts on itself). */
 export async function signedOut(){
-  store(BOUND,null);forgetPushStatus();setBadge(0);
+  store(BOUND,null);storeStop(null);forgetPushStatus();setBadge(0);
   const reg=await navigator.serviceWorker?.getRegistration().catch(()=>undefined);
   (await reg?.getNotifications().catch(()=>[]))?.forEach(n=>n.close());
 }
@@ -215,13 +370,23 @@ export async function alertNotification(url:URL):Promise<Record<string,unknown>|
 export function startWorker(open:(url:string)=>void){
   if(!('serviceWorker' in navigator))return;
   // The worker script always revalidates (updateViaCache none; /sw.js is no-cache too).
-  window.addEventListener('load',()=>{navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).catch(()=>{});});
+  const register=async()=>{
+    try{return await navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'});}
+    catch{workerFailed=true;changed();return null;}
+  };
+  workerRegistration=document.readyState==='complete'?register():new Promise(resolve=>{
+    window.addEventListener('load',()=>resolve(register()),{once:true});
+  });
+  const reconcile=()=>checkDevice(true);
   navigator.serviceWorker.addEventListener('message',e=>{
     if(e.data?.type==='fmuc-open'&&typeof e.data.url==='string')open(e.data.url);
     else if(e.data?.type==='fmuc-resubscribe')void reconcile();});
 }
 /** A new build is deployed: fetch its worker now, so Reload starts the new shell. */
-export const updateWorker=()=>{void navigator.serviceWorker?.getRegistration().then(r=>r?.update()).catch(()=>{});};
+export async function updateWorker(){
+  const reg=await navigator.serviceWorker?.getRegistration();
+  await reg?.update();
+}
 
 // ---- The Home row (P1–P3): install first, then alerts; each offered until Not now, on this device only.
 /** P3's toast: alerts are on here, with a test one tap away. */

@@ -3032,7 +3032,9 @@ function takeOver(job:NonNullable<typeof checkJob>){checkTaken.add(job.id);check
   checkOwn={id:job.id,done};}
 /** The joined job's wait. Null: Cancel set it aside, or this page took it over and checked the rota itself. */
 const waitCheck=async(job:Row,key:string)=>{const id=String(job.id),last=checkGone===id?null:
-    await awaitJob(job,{seen:checkSeen,stop:()=>checkCancelled===key||checkGone===id});
+    await awaitJob(job,{seen:checkSeen,stop:()=>checkCancelled===key||checkGone===id})
+      // Exhausting the status read retries tells us nothing about the outcome of the running check.
+      .catch(e=>{if(transientRead(e))throw new CheckNotReached(e);throw e;});
   if(last&&DONE_JOB.includes(last.status))checkEndedSeen(last);
   // A status read can see this page's own take-over cancel before the cancel's reply: the take-over says what happened.
   if(checkGone!==id&&checkOwn?.id===id&&(last?.status==='cancelled'||checkMissedStart(last?.error_code)))await checkOwn.done.catch(()=>{});
@@ -3093,7 +3095,7 @@ class CheckJobStopped extends ApiError{
     this.runtime=checkRuntimeMs(job.started_at,job.completed_at);
   }
 }
-/** #3846: the check could not be asked for or joined because the connection was lost (no answer, a gateway, an outcome
+/** #3846: the check could not be requested, joined or followed because the connection was lost (no answer, a gateway, an outcome
  *  never confirmed): that says nothing about the check, which may well be running on the server. It is never said as a
  *  stopped check (no Check again): the rota is read again, and its footer says what the server has. */
 class CheckNotReached extends ApiError{

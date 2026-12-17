@@ -838,3 +838,19 @@ console.log(JSON.stringify(out));
 """)
     assert got == [{'failed': True, 'retained': 0, 'redraws': 1},
                    {'failed': False, 'retained': 0, 'redraws': 0}]
+
+
+def test_losing_status_after_joining_a_check_does_not_mean_the_job_stopped(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    wait = cut(source, r'\n(const waitCheck = .*?\n\};)\n')
+    not_reached = cut(source, r'\n(class CheckNotReached extends ApiError \{.*?\n\})\n')
+    got = node(modules(client_modules, ('api.js', 'ApiError,transientRead')) + not_reached + wait + r"""
+const checkGone='',checkSeen=()=>{},checkCancelled='',checkOwn=null;
+const awaitJob=async job=>{throw job.error;};
+const result=error=>waitCheck({id:'joined',error},'w1:5:pending').catch(e=>[e.code,e instanceof CheckNotReached]);
+console.log(JSON.stringify([
+  await result(new ApiError('READ_TIMEOUT','Timed out.',0)),
+  await result(new ApiError('FORBIDDEN','Not allowed.',403)),
+]));
+""")
+    assert got == [['CHECK_NOT_REACHED', True], ['FORBIDDEN', False]]

@@ -331,9 +331,9 @@ def test_slow_default_coupled_completion_preserves_stopped_incumbent(slow_defaul
         generation_scope=scope('person_ids', *data['people']),
         planning_population={s['id']: list(data['people']) for s in data['shifts']})
 
-    def timed_evaluate(snapshot):
+    def timed_evaluate(snapshot, **options):
         clock[0] += 1.5
-        return evaluate(snapshot)
+        return evaluate(snapshot, **options)
 
     monkeypatch.setattr(group_generation, 'evaluate', timed_evaluate)
     result = cp_sat.generate(data, 3, _control=control)

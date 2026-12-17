@@ -1,4 +1,4 @@
-import {el,button,icon,badge,plural,isolate,formatDate,formatDay,formatTime,departmentTimeZone,formDialog,field,area,type Child,needText,needCount,needRow,legend,disabledWhy,helpButton,unavailableNote,type Tone} from './dom.js';
+import {el,button,icon,badge,plural,bidi,formatDate,formatDay,formatTime,departmentTimeZone,formDialog,field,area,type Child,needText,needCount,needRow,legend,disabledWhy,helpButton,unavailableNote,type Tone} from './dom.js';
 import {fixRow,mustWords,type FixCause,type FixSummary,type FixHooks} from './fix_list.js';
 import {issueList,type Issue} from './issue_marker.js';
 import {issueKey} from './findings.js';
@@ -274,12 +274,13 @@ export const nothingApplied=(reply:Row|null|undefined)=>['content_conflict','unr
  * Revalidation keeps the proposal, so the review must stay visible until a later Apply says `applied`. */
 export const applyNeedsReview=(reply:Row|null|undefined)=>!applyWrote(reply);
 export const allocationQualityHeld=(receipt:Row|null|undefined)=>receipt?.status==='allocation_quality_held';
+/** Plain words (they also reach an Error); the review isolates each " · " part at render with bidi(). */
 function roundWords(row:AllocationQualityReceipt,location?:(id:string)=>string){
   const scope=row.worst_row;
-  const label=isolate(row.policy_name);
+  const label=row.policy_name;
   if(!scope||!('week_start' in scope)||row.worst_deficit==null)
     return `${label} could not be checked. No matching round was measured for the limit of ${row.apply_max_deficit}.`;
-  const where=scope.location_id&&location?isolate(location(scope.location_id)):
+  const where=scope.location_id&&location?location(scope.location_id):
     row.metric==='allocation_places'&&scope.location_id===null?'Shared locations':'';
   const place=scope.trainee_place?`trainee place ${scope.trainee_place}`:'';
   const what=row.metric==='distinct_trainees'?'distinct trainees':'places filled';
@@ -305,7 +306,7 @@ export function allocationReview(quality:AllocationQualityReceipt[]|undefined,lo
   const over=rounds.some(row=>row.decision==='over_limit');
   return outcome(over||missing?'warn':'ok',missing?'Allocation round could not be checked'
     :over?'Allocation round exceeds the Apply limit':'Allocation rounds within Apply limits',
-    ...rounds.map(row=>roundWords(row,location)));
+    ...rounds.map(row=>bidi(roundWords(row,location))));
 }
 export const APPLY_NOT_CONFIRMED=['Suggestions were not applied','The rota changed while this proposal was being reviewed. Review the updated proposal before trying again.'] as const;
 export const NOTHING_APPLIED=['Nothing was applied','None of its changes fit the rota as it is now. Run auto-schedule again for the current rota.'] as const;

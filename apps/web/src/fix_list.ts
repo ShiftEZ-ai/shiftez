@@ -3,7 +3,7 @@ import {issueGlyph,issueList,dayLabels,type Issue} from './issue_marker.js';
 import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,formatDate,departmentDateTime,departmentTimeZone,duration,type Child,needText,legend,type Legend,emptyLine,readFailed,alive} from './dom.js';
 import {get,keptRead,ApiError,sessionChanged,type KeptReadOptions} from './api.js';
 import {checkRuntimeMs} from './job_state_api.js';
-import {CHECK_AGAIN,activeSummaryCheck,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
+import {CHECK_AGAIN,activeSummaryCheck,summaryCheckEnd,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
 import {isClosed} from './planner_logic.js';
 import {skeleton,swap,clock} from './loading.js';
 import {collectionToolbar,builtinViewItems,savedViewItems,optionMenu,readViews,conditionFilter,joinFilter,mentions,type SavedView,type FilterState} from './table_view.js';
@@ -329,10 +329,8 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
       tryAgain?button(CHECK_AGAIN,tryAgain,'secondary small warn'):'');}
   const state=check??summaryGateCheck(s);
   const active=state.kind==='waiting'||state.kind==='running';
-  const laterCheck=s.checked_at&&s.check_completed_at&&Date.parse(s.checked_at)>Date.parse(s.check_completed_at);
-  const timing=state.kind==='stopped'&&s.check_status==='failed'
-    ?checkTiming(s.check_status,s.check_started_at,s.check_completed_at,'·')
-    :state.kind==='idle'&&s.check_status==='succeeded'&&!laterCheck?checkTiming(s.check_status,s.check_started_at,s.check_completed_at):'';
+  const end=summaryCheckEnd(s,state.kind);
+  const timing=end?checkTiming(end.failed?'failed':'succeeded',end.started,end.completed,end.failed?'·':undefined):'';
   const warning=state.kind==='unstarted'||state.kind==='stopped'||state.kind==='stale';
   const blocked=s.must>0||!!s.submission_issue,places=s.places_total&&!scoped?`${s.places_filled} of ${s.places_total} places filled`:'';
   // SW3-A-22: said in words ("Today: 2 cleared · 1 new"), not a bare "−2 +1".

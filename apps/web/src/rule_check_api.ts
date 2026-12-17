@@ -188,6 +188,18 @@ export function summaryGateCheck(
   if(opts?.current===false||s?.stale)return {kind:'stale',words:'Needs a check'};
   return {kind:'idle',words:''};
 }
+/** The recorded end a gate in this state shows: the failed check it reports stopped, or the succeeded check its counts
+ *  come from (never one a later check replaced). Null when the summary records no end. */
+export function summaryCheckEnd(
+  s:{check_status?:string|null;check_started_at?:string|null;check_completed_at?:string|null;checked_at?:string|null}|null|undefined,
+  kind:FixGateCheckKind,
+):{failed:boolean;started:string|null;completed:string}|null{
+  const status=s?.check_status,completed=s?.check_completed_at;
+  if(!s||!completed)return null;
+  const failed=kind==='stopped'&&status==='failed';
+  const succeeded=kind==='idle'&&status==='succeeded'&&!(s.checked_at&&Date.parse(s.checked_at)>Date.parse(completed));
+  return failed||succeeded?{failed,started:s.check_started_at??null,completed}:null;
+}
 /** The one polite line a settled check says ("Rota checked: 1 cleared. 2 must fix left."); `cleared`: must-fix causes
  *  this check cleared, `must`: those left. */
 export const checkSettledWords=(cleared:number,must:number)=>cleared

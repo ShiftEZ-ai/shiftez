@@ -605,7 +605,8 @@ def test_auth_history_is_self_or_admin_for_every_role(linked, role):
     assert data["events"] and "people" not in data and data["person_id"] == own
     assert all(row["action"].startswith("auth.") and row["detail"]["person_id"] == own for row in data["events"])
     assert all("actor_display_name" not in row for row in data["events"])
-    linked.get(role, f"/api/people/{peer}/auth-activity", status=200 if role == "admin" else 403)
+    for suffix in ("", "?from=2026-09-01&to=2026-09-01"):
+        linked.get(role, f"/api/people/{peer}/auth-activity{suffix}", status=200 if role == "admin" else 403)
     linked.get(role, "/api/audit", status=200 if role in {"operator", "auditor"} else 403)
     with transaction(linked.app.state.engine, write=True) as db:
         db.get(m.Identity, linked.seed["identities"][role]).person_id = None
@@ -626,6 +627,58 @@ def test_auth_activity_contract_pagination_bounds_and_authentication(linked):
         linked.get("staff", path + "?" + query, status=422)
     tail = linked.get("staff", path + "?limit=1&offset=1000000")
     assert tail["events"] == [] and tail["total"] == 1 and not tail["has_more"]
+
+    linked.get("staff", path + "?from=not-a-date", status=422)
+    for bounds, code in (
+        ("from=2026-09-02&to=2026-09-01", "INVALID_RANGE"),
+        ("from=2024-01-01&to=2025-01-01", "INVALID_RANGE"),
+        ("to=9999-12-31", "INVALID_DATE"),
+    ):
+        assert linked.get("staff", path + "?" + bounds, status=422)["error"]["code"] == code
+    linked.get("staff", path + "?from=2024-01-01&to=2024-12-31")
+
+
+@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+def test_auth_activity_filters_local_dates_before_counting_and_paging(linked):
+    linked.client("staff")
+    person_id, identity_id = linked.seed["people"][0], linked.seed["identities"]["staff"]
+    first = aware("2026-09-01T05:00:00Z")
+    end = first + timedelta(days=1)
+    instants = [first - timedelta(microseconds=1)]
+    instants += [first + timedelta(minutes=i) for i in range(100)]
+    instants += [end - timedelta(microseconds=1), end]
+    with transaction(linked.app.state.engine, write=True) as db:
+        db.get(m.Organisation, linked.seed["organisation_id"]).timezone = "Etc/GMT+5"
+        events = []
+        for instant in instants:
+            session_id = str(uuid.uuid4())
+            events.append(m.AuditEvent(department_id=linked.seed["department_id"], actor_id=identity_id,
+                created_at=instant, action="auth.sign_in", target_id=session_id, reason="Signed in",
+                detail={"person_id": person_id, "identity_id": identity_id, "session_id": session_id},
+                correlation_id="sign-in-range"))
+        db.add_all(events)
+        db.flush()
+        before, oldest, newest, after = (events[i].id for i in (0, 1, -2, -1))
+
+    path = f"/api/people/{person_id}/auth-activity"
+    period = path + "?from=2026-09-01&to=2026-09-01"
+    page = linked.get("staff", period)
+    assert page["total"] == 101 and page["has_more"]
+    assert len(page["events"]) == 100 and page["events"][0]["id"] == newest
+    assert {before, oldest, after}.isdisjoint(row["id"] for row in page["events"])
+
+    tail = linked.get("staff", period + "&offset=100")
+    assert tail["total"] == 101 and not tail["has_more"]
+    assert [row["id"] for row in tail["events"]] == [oldest]
+
+    empty = linked.get("admin", path + "?from=2026-08-30&to=2026-08-30")
+    assert empty["events"] == [] and empty["total"] == 0 and not empty["has_more"]
+
+    through = linked.get("staff", path + "?to=2026-09-01&offset=100")
+    assert [row["id"] for row in through["events"]] == [oldest, before]
+    since = linked.get("staff", path + "?from=2026-09-02")
+    assert after in {row["id"] for row in since["events"]}
+    assert {before, oldest, newest}.isdisjoint(row["id"] for row in since["events"])
 
 
 @pytest.mark.parametrize("role", s.ROLE_NAMES)

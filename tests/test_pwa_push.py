@@ -165,6 +165,28 @@ def test_disabled_defaults_no_legacy_consent_and_required_privacy(h):
         'event_overrides': {'swap': {'email': 'on'}}, 'reason': 'Try unconfigured email'}, revision=1, status=409)
 
 
+def test_installation_continuation_counts_revoked_rows(ready):
+    h = ready
+    live, _, payload = subscribe(h, hint='old-device')
+    revoked = []
+    for n in range(2):
+        device, _, _ = subscribe(h, endpoint=f"{payload['endpoint']}-{n}", hint=f'new-device-{n}')
+        h.command('staff', 'push.unsubscribe', {'installation_id': device['installation_id'],
+                  'expected_revision': device['revision'], 'reason': 'Remove disposable device'})
+        revoked.append(device['installation_id'])
+    # Pin the ordering independently of how quickly the commands are applied.
+    with transaction(h.app.state.engine, write=True) as db:
+        older = db.get(m.PushInstallation, live['installation_id'])
+        older.created_at -= timedelta(days=1)
+    first = h.get('staff', '/api/me/push?limit=2')
+    assert first['has_more']
+    assert {i['id'] for i in first['installations']} == set(revoked)
+    assert {i['state'] for i in first['installations']} == {'revoked'}
+    last = h.get('staff', f"/api/me/push?limit=2&offset={len(first['installations'])}")
+    assert not last['has_more']
+    assert [(i['id'], i['state']) for i in last['installations']] == [(live['installation_id'], 'enabled')]
+
+
 @pytest.mark.parametrize('role', s.ROLE_NAMES)
 def test_api_role_permissions_use_authoritative_catalogue(h, role):
     login = role if role in h.seed['identities'] else 'staff'

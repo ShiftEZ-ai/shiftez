@@ -313,7 +313,7 @@ def test_a_live_update_waits_while_your_command_is_on_its_way_then_the_owed_redr
     tick = cut(source, r'\n(window\.setInterval\(\(\) => \{\n\s*if \(!me \|\| document\.visibilityState.*?\}, 10_000\);)\n')
     got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
-let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,refreshFailed=false,drawFailure=null,
   deferredPulse=null,seenActivity=5,catalogues={},catalogueDirty=0,catalogueClean=0,inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=0,plannerMemo=null;
 const LIST_SCOPES=['catalogue','people','rules','access'],missingCatalogueIds=new Set();
 const ownChange=()=>false;  // someone else's change
@@ -356,7 +356,7 @@ def test_your_own_writes_live_changes_redraw_nothing_in_any_order_or_merge(clien
     own = cut(api, r'\n(const ownKeys = new Set\(\);)\n') + cut(api, r'\n(export const ownChange = .*?;)\n').replace('export ', '')
     got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
-let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,refreshFailed=false,drawFailure=null,
   deferredPulse=null,seenActivity=5,catalogues={},catalogueDirty=0,catalogueClean=0,inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=Date.now(),plannerMemo=null;
 const LIST_SCOPES=['catalogue','people','rules','access'],missingCatalogueIds=new Set();
 const view='rules',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,workspaceId='',
@@ -406,7 +406,7 @@ def test_off_page_list_pulse_dirties_catalogues_for_next_ensure_catalogues(clien
     ensure_fn = cut(source, r'\n(function ensureCatalogues\(\) \{.*?\n\})\n')
     got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
-let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,refreshFailed=false,drawFailure=null,
   deferredPulse=null,seenActivity=5,catalogues={_versions:{policies:'v1'}},catalogueDirty=0,catalogueClean=0,hydrating=null,
   inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=Date.now(),plannerMemo=null;
 const LIST_SCOPES=['catalogue','people','rules','access'],LIST_ROLES=['coordinator'],missingCatalogueIds=new Set();
@@ -459,7 +459,7 @@ def test_in_place_schedule_redraw_under_held_pulse_keeps_hydrated_catalogues_unt
     draw_gate = cut(source, r'\n\s*(const keepScheduleCatalogues = .*?;\n\s*try \{\n\s*if \(needsDeferredCatalogues\(\) && !keepHeldCatalogues\(keepScheduleCatalogues\)\)\n\s*await ensureCatalogues\(\);)')
     got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
-let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,refreshFailed=false,drawFailure=null,
   deferredPulse=null,seenActivity=5,catalogues={_versions:{policies:'v1'}},catalogueDirty=0,catalogueClean=0,hydrating=null,
   inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=Date.now();
 let view='schedule',routeParts=[],workspaceId='w1',workspaceListOffset=0,plannerMemo={id:'w1',offset:0};
@@ -538,7 +538,7 @@ def test_people_only_live_pulse_forgets_kept_replies_without_forgetting_own_or_h
     own = cut(api, r'\n(const ownKeys = new Set\(\);)\n') + cut(api, r'\n(export const ownChange = .*?;)\n').replace('export ', '')
     got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
-let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,refreshFailed=false,drawFailure=null,
   deferredPulse=null,seenActivity=5,catalogues={},catalogueDirty=0,catalogueClean=0,inboxPulseKey='',inboxPending=null,
   burst=null,burstTimer=0,lastPoll=Date.now(),plannerMemo=null;
 const LIST_SCOPES=['catalogue','people','rules','access'],missingCatalogueIds=new Set();
@@ -1028,7 +1028,7 @@ def test_worker_completion_pulse_does_not_advance_seen_activity_before_check_set
     on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
     got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
-let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,refreshFailed=false,drawFailure=null,
   deferredPulse=null,seenActivity=5,catalogues={},catalogueDirty=0,catalogueClean=0,inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=Date.now(),plannerMemo=null;
 const LIST_SCOPES=['catalogue','people','rules','access'],missingCatalogueIds=new Set();
 const view='schedule',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,workspaceId='w1',
@@ -1061,6 +1061,87 @@ console.log(JSON.stringify({afterInFlight,afterReconnect,afterSettled}));""")
     assert got['afterInFlight'] == {'seenActivity': 5, 'refreshes': 0, 'recorded': 6}, got
     assert got['afterReconnect'] == {'seenActivity': 6, 'refreshes': 1}, got
     assert got['afterSettled'] == {'seenActivity': 7, 'refreshes': 1}, got
+
+
+def reconnect_pulse(client_modules, body):
+    """onPulse, readerBusy, deferPulse/mergePulse and staleAfterOutage as compiled, on a Schedule page whose check
+    settle failed: `refresh` stands for refreshOnce + drawPage (it pays the owed redraw, then either fails on a dropped
+    read, as drawPage's 'stale' outcome does, or draws and takes the check footer away). `server` is the next
+    /api/pulse; calling onPulse() with no pulse is the periodic check, reconnectQueued=true the `online` event."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    merge = cut(source, r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n')
+    defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
+    busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
+    left = cut(source, r'\n(const staleAfterOutage = \(\) => .*?;)\n')
+    on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
+    return node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});"
+                f"const {{transientRead,ApiError}}=await import({json.dumps((client_modules / 'api.js').as_uri())});" + r"""
+let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=true,pulseOwed=false,
+  refreshFailed=true,drawFailure={what:'the rota',cause:new ApiError('READ_UNAVAILABLE','Connection lost.',0)},
+  deferredPulse=null,seenActivity=5,catalogues={},catalogueDirty=0,catalogueClean=0,inboxPulseKey='',inboxPending=null,
+  burst=null,burstTimer=0,lastPoll=Date.now(),plannerMemo=null,autoChecking=false;
+const LIST_SCOPES=['catalogue','people','rules','access'],missingCatalogueIds=new Set();
+const view='schedule',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,workspaceId='w1',
+  checkJob=null,autoCheckKey='',renderSerial=0,stream={},streamResume=0,streamSeen=Date.now(),
+  checkSettled=new Map(),BADGE_SOURCES={},paths={schedule:{live:['workspace']},home:{live:[]}};
+const savingNow=()=>false,editingNow=()=>false,checkViewDraft=()=>'w1',ownChange=()=>false;
+// The settle's failed redraw left "Checking the rota" in the footer (the check itself has finished).
+let footerLeft=true,dropping=true,server={activity:6,input_revision:1,availability_revision:1,roles:['coordinator'],changes:null};
+const document={visibilityState:'visible',querySelector:s=>s==='.app-footer [data-check-line]'&&footerLeft?{}:null,querySelectorAll:()=>[]};
+const refreshes=[],refresh=async()=>{refreshes.push(seenActivity);redrawOwed=false;
+  if(dropping){refreshFailed=true;drawFailure={what:'the rota',cause:new ApiError('READ_UNAVAILABLE','Connection lost.',0)};}
+  else{refreshFailed=false;footerLeft=false;}};
+const nothing=()=>{},sessionKey=()=>1,sessionChanged=()=>false,background=async()=>({...server});
+const noticeNewVersion=nothing,inboxPulse=nothing,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
+  forgetReads=nothing,loadNavBadges=nothing,boot=nothing,showConnection=nothing,flushPulse=nothing,redraw=nothing,
+  renderPage=nothing,applyDriftInputs=nothing,notifyChangedWhileEditing=nothing,noteDriftInputs=nothing,sayLiveChanges=nothing;
+const settle=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r));};
+const online=async()=>{reconnectQueued=true;await onPulse();await settle();};
+const state=()=>({seenActivity,redrawOwed,refreshes:refreshes.length,footerLeft});
+function liveNeeds(c){return paths[view].live.includes(c.scope);}
+""" + merge + defer + busy + left + on_pulse + body)
+
+
+def test_a_refresh_a_dropped_read_failed_leaves_its_pulse_owed_until_the_connection_returns(client_modules):
+    """Issue 3287: the live stream reopened after the check's wait and its opening pulse (changes null, a newer
+    activity) refreshed the page while /api/workspaces still dropped. The failed refresh had counted that activity as
+    seen and paid the owed redraw, so when the browser came back online nothing looked moved or owed and the footer
+    stayed on "Checking the rota" with Submit disabled. The failed refresh now pays nothing; the next pulse reads again,
+    once per pulse (never in a loop of its own), and the first one after the read answers settles the footer."""
+    got = reconnect_pulse(client_modules, r"""
+await onPulse({activity:6,input_revision:1,availability_revision:1,roles:['coordinator'],changes:null});await settle();
+const opened=state();
+await onPulse();await settle();const periodic=state();     // still dropping: one more read, and it is still owed
+dropping=false;await online();const back=state();         // the connection returns
+await onPulse();await settle();const after=state();       // the periodic check after it reads nothing
+console.log(JSON.stringify({opened,periodic,back,after}));""")
+    assert got['opened'] == {'seenActivity': 5, 'redrawOwed': True, 'refreshes': 1, 'footerLeft': True}, got
+    assert got['periodic'] == {'seenActivity': 5, 'redrawOwed': True, 'refreshes': 2, 'footerLeft': True}, got
+    assert got['back'] == {'seenActivity': 6, 'redrawOwed': False, 'refreshes': 3, 'footerLeft': False}, got
+    assert got['after'] == got['back'], got
+
+
+def test_coming_online_redraws_a_failed_refresh_or_a_check_footer_left_behind_and_nothing_else(client_modules):
+    """Issue 3287: the `online` event with no `offline` before it (connectionInterrupted false) was not a reconnect,
+    so a page whose activity was already seen kept its failed refresh and its "Checking the rota" footer. Coming online
+    now redraws the page when the last refresh failed or a check footer is left with no check running; the periodic
+    check still does not (no redraw every 10 s), and coming online with nothing stale reads nothing."""
+    got = reconnect_pulse(client_modules, r"""
+seenActivity=6;redrawOwed=false;dropping=false;           // the activity was already counted; nothing owed
+await onPulse();await settle();const periodic=state();
+await online();const online1=state();
+await onPulse();await settle();const after=state();
+await online();const online2=state();                     // nothing stale any more: no read
+// A failed refresh alone (no check footer) is redrawn too; a check that is still running is not "left behind".
+refreshFailed=true;await online();const failedOnly=state();
+footerLeft=true;autoChecking=true;await online();const checking=state();
+console.log(JSON.stringify({periodic,online1,after,online2,failedOnly,checking}));""")
+    assert got['periodic'] == {'seenActivity': 6, 'redrawOwed': False, 'refreshes': 0, 'footerLeft': True}, got
+    assert got['online1'] == {'seenActivity': 6, 'redrawOwed': False, 'refreshes': 1, 'footerLeft': False}, got
+    assert got['after'] == got['online1'] and got['online2'] == got['online1'], got
+    assert got['failedOnly']['refreshes'] == 2, got
+    assert got['checking']['refreshes'] == 2, got
 
 
 def test_fresh_background_starts_a_new_read_while_an_earlier_read_is_in_flight(client_modules):

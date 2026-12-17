@@ -51,6 +51,10 @@ export const CHECK_AGAIN='Check again';
 /** Why a draft's Submit waits (one reason from the save's start to the current revision's complete check),
  *  and why they still wait once that check stopped. */
 export const CHECK_WAIT='Waits for the rota check',CHECK_INCOMPLETE='Needs a complete check';
+/** #3846: a save checked in full on the server whose results this page is still reading (its sessions are drawn
+ *  provisionally from the save): no check is owed or offered, the gates stay held, and a failed read offers Retry. */
+export const CHECK_RESULTS_LOADING='Loading the check results…',CHECK_RESULTS_FAILED='Couldn’t load the check results',
+  CHECK_RESULTS_WAIT='Waits for the check results';
 /** Keeps one continuous start timestamp across saving and checking so elapsed time never steps backwards when the
  *  server's `stale_since` arrives after the save's duration. */
 export function checkClockStart(
@@ -339,12 +343,17 @@ export const approveAndActivate=(policyId:string,revision:number,reason:string|n
  *  check (D-062) and it is not current. `ended`: this page saw the rota's check end (stopped, refused, cancelled, or its
  *  take-over failed): no job is waited for, so the pill says that end (Check now's words), never "Waiting to check".
  *  `whole`: the whole rota is read (a window keeps its counts). */
-export type FooterCheck='stalled'|'checking'|'provisional'|'not-checked'|'counts'|'waiting'|'checked'|'stale'|'check-now'|'needs-check';
+export type FooterCheck='stalled'|'checking'|'provisional'|'not-checked'|'counts'|'waiting'|'checked'|'stale'|'check-now'|'needs-check'
+  |'refreshing'|'refresh-failed';
+/** `refreshing`: the save on screen was checked in full on the server and its results are being read (CHECK_RESULTS_LOADING);
+ *  `refreshFailed`: that read failed (Retry reads it again). Neither offers Check now: the check already ran. */
 export function footerCheck(s:{stalled:boolean;checking:boolean;provisional:boolean;checked:boolean;counts:boolean;
-  current:boolean;partial:boolean;jobsRead:boolean;ended:boolean;whole:boolean;draft:boolean}):FooterCheck{
+  current:boolean;partial:boolean;jobsRead:boolean;ended:boolean;whole:boolean;draft:boolean;refreshing?:boolean;refreshFailed?:boolean}):FooterCheck{
   if(s.stalled)return 'stalled';
   if(s.checking)return 'checking';
   if(s.provisional)return 'provisional';
+  if(!s.current&&s.draft&&s.refreshFailed)return 'refresh-failed';
+  if(!s.current&&s.draft&&s.refreshing)return 'refreshing';
   // Never checked (a draft just reopened or returned): opening it starts no check (#432), so a draft offers Check now.
   if(!s.checked)return s.draft?'check-now':'not-checked';
   if(s.partial&&!s.jobsRead&&!s.ended)return 'waiting';

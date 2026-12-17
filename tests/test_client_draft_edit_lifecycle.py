@@ -9,6 +9,10 @@ from tests.test_client_app_fragments import cut, node
 from tests.test_client_read_recovery import run
 
 
+def app_fn(source, name):
+    return cut(source, rf'\n((?:async )?function {name}\([^\n]*\{{.*?\n\}})\n') + '\n'
+
+
 def test_busy_preview_shows_warning_without_blocking_save_and_save_aborts_competing_preview(client_modules):
     run(client_modules, r"""
 const {draftImpact}=await mod('draft_impact.js');
@@ -377,10 +381,11 @@ def test_patch_draft_updates_current_window_cache_in_place_and_evicts_other_wind
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     patch_draft = cut(source, r'\n(function patchDraft\([^\n]*\{.*?\n\})\n')
     got = node(
-        f"const {{applyEditDelta,applyCommittedShiftRows}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});"
+        f"const {{applyEditDelta,applyCommittedShiftRows,exactEditDelta}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});"
         + r"""
 const ROTA_DECISIONS=new Set(['workspace.submit','workspace.approve','workspace.return','workspace.reopen','workspace.publish']);
 const READ_ONLY_COMMANDS=new Set();
+const wholeReads=new Map(),refreshDraft=()=>{},refreshWindow=()=>{},dropWindowsBehind=()=>{},savedChecked=()=>false;
 const s1={id:'s1',start:'2026-10-04T06:00:00Z',end:'2026-10-04T10:00:00Z',participants:[{id:'a1',person_id:'trainee',participation:'trainee',supervisor_person_id:'sup1'}]};
 const win={partial:true,workspace:{id:'w1',revision:4,content_revision:4,status:'draft',starts_on:'2026-10-01',ends_on:'2026-11-01',validation_current:true},shifts:[s1],health:{checked:true}};
 const keyNow='rota-window:w1:2026-10-04:2026-10-10',keyOther='rota-window:w1:2026-10-11:2026-10-17',keyPub='start=2026-10-04&end=2026-10-11';
@@ -388,6 +393,7 @@ const scheduleCache={drafts:new Map(),windows:new Map([[keyNow,Promise.resolve({
 const plannerMemo={id:'w1',page:{workspaces:[{id:'w1',revision:4,starts_on:'2026-10-01',ends_on:'2026-11-01',health:{checked:true}}],has_more:false},window:win,windowKey:keyNow};
 let lastJobs=null,windowCuts=0,workspaceListOffset=0,navBadges={};
 const forgetChanges=()=>{},forgetWholeRead=()=>{},scheduleBadge=()=>0,applyNavBadges=()=>{},outcomeData=()=>null,applyWrote=()=>false;
+const knownRevision=()=>5,serverChecking=v=>v?.scope==='command_changes';
 """ + patch_draft + r"""
 const updated={...s1,participants:[{...s1.participants[0],supervisor_person_id:'sup2'}]};
 const ok=patchDraft({
@@ -427,7 +433,7 @@ def test_pending_save_joins_only_its_own_validation_job_and_older_servers_still_
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     on_saved = cut(source, r"\n(const checkOwed = new Map\(\);\nwindow.addEventListener\('rota-saved',.*?\n\}\);)")
     run_check = cut(source, r'\n(async function runCheck\([^\n]*\{.*?\n\})\n')
-    got = node(r"""
+    got = node(app_fn(source, 'savedChecked') + r"""
 const window=new EventTarget(),knownRevision=()=>5,automatic=()=>false,serverChecking=v=>v?.scope==='command_changes';
 const workspace={id:'w',revision:5,status:'draft'},validation={scope:'command_changes'};
 const save=(delta,ws=workspace)=>window.dispatchEvent(new CustomEvent('rota-saved',{detail:{
@@ -462,4 +468,350 @@ console.log(JSON.stringify({reads,creates,joined}));
         'reads': ['/api/jobs/current/status', '/api/jobs/late/status'],
         'creates': [['job.create', 'w', 5], ['job.create', 'w', 5]],
         'joined': ['current', 'fallback', 'fallback'],
+    }
+
+
+# Issue 3846: delayed, abbreviated and fallback reads never draw an older revision or promote provisional results; a save
+# checked in full says its results are loading (never Check now); a lost connection is never a stopped check.
+
+def modules(client_modules, *names):
+    return ''.join(f"const {{{names_}}}=await import({json.dumps((client_modules / module).as_uri())});"
+                   for module, names_ in names)
+
+
+SAVE_HARNESS = r"""
+const ROTA_DECISIONS=new Set(['workspace.submit','workspace.approve','workspace.return','workspace.reopen','workspace.publish']);
+const READ_ONLY_COMMANDS=new Set(),ROTA_CHANGED_WORDS='The rota changed while it loaded. Try again.';
+const range={starts_on:'2026-10-01',ends_on:'2026-11-01'};
+const s1={id:'s1',start:'2026-10-04T06:00:00Z',end:'2026-10-04T10:00:00Z',type_snapshot:{name:'Clinic A'},participants:[]};
+// A fix action's receipt carries abbreviated top-level rows (a captured label, no overlap flags); the delta's are whole.
+const thin={...s1,type_snapshot:{name:'Captured'},participants:[{id:'a9',person_id:'p9'}]};
+const whole={...s1,type_snapshot:{name:'Current label'},participants:[{id:'a9',person_id:'p9'}],double_booking_conflicts:[{other_shift_id:'s7'}]};
+const copy=(revision,partial=false,session=s1)=>({...(partial?{partial:true}:{}),workspace:{id:'w1',revision,content_revision:revision,status:'draft',...range,
+  validation_current:true,validation:{valid:true,error_count:0,fingerprint:'fp'+revision,evaluated_at:'2026-10-04T08:00:00Z',findings:[],coverage:[]}},
+  shifts:[session],current_fingerprint:'fp'+revision,health:{checked:true}});
+const PENDING={scope:'command_changes'},CHECKED={valid:true,error_count:0,fingerprint:'fp5',evaluated_at:'2026-10-04T08:01:00Z'};
+const EXACT={base_revision:4,revision:5,shifts:[whole],removed_shift_ids:[]};
+const ASSIGNMENTS={base_revision:4,revision:5,shifts:[],removed_shift_ids:[],assignments:[{id:'a9',shift_id:'s1',person_id:'p9'}]};
+const receipt=(validation,delta=null)=>({workspace:{id:'w1',revision:5,content_revision:5,status:'draft',...range},validation,
+  shifts:[thin],removed_shift_ids:[],delta,health:{checked:false}});
+const keyNow='rota-window:w1:2026-10-04:2026-10-10',keyOther='rota-window:w1:2026-10-11:2026-10-17';
+let scheduleCache,plannerMemo,known,lastJobs=null,windowCuts=0,workspaceListOffset=0,navBadges={},view='schedule',workspaceId='w1',
+  redrawOwed=false,generationApplyEpoch=0,seenActivity=null,redraws=0,forgot=[],wholeCalls=[],metaReads=[],windowReads=[],reports=[],serverWindow;
+const wholeReads=new Map(),checkRefresh=new Map(),tick=()=>new Promise(done=>setImmediate(done));
+const knownRevision=()=>known,forgetWholeRead=id=>{forgot.push(id);wholeReads.delete(id);};
+const forgetChanges=()=>{},scheduleBadge=()=>0,applyNavBadges=()=>{},outcomeData=()=>null,applyWrote=()=>false,
+  schedSubPage=()=>false,checkBusy=()=>false,checkViewDraft=()=>'w1',reportError=(e,lead)=>reports.push(lead+e.message);
+const redraw=async()=>{redraws++;};
+// The whole read: each answer is held as wholeRota holds it, then answered.
+const wholeRota=(id,quiet,seen,fresh)=>new Promise((resolve,reject)=>wholeCalls.push({resolve:d=>{scheduleCache.drafts.set(id,d);resolve(d);},reject}));
+const get=async(path,options)=>{metaReads.push(options);return {workspace:serverWindow.workspace,health:serverWindow.health};};
+const rotaMeta=(id,reader)=>reader('/api/workspaces/'+id+'?view=compact');
+const readWindow=async(meta,days)=>{windowReads.push(days);if(serverWindow instanceof Error)throw serverWindow;return serverWindow;};
+const setup=({rowRev,heldRev,windowRev,knownRev,reading,other})=>{
+  known=knownRev;forgot=[];wholeCalls=[];metaReads=[];windowReads=[];reports=[];redraws=0;checkRefresh.clear();wholeReads.clear();
+  if(reading!==undefined)wholeReads.set('w1',{since:reading});
+  const win=windowRev?copy(windowRev,true):undefined;
+  scheduleCache={drafts:new Map(heldRev?[['w1',copy(heldRev)]]:[]),windows:new Map([
+    ...(win?[[keyNow,Promise.resolve({meta:{workspace:win.workspace},data:win})]]:[]),
+    ...(other?[[keyOther,Promise.resolve({data:copy(other,true)})]]:[])])};
+  plannerMemo={id:'w1',page:{workspaces:rowRev?[{id:'w1',revision:rowRev,...range,health:{checked:true}}]:[],has_more:false},
+    window:win,windowKey:win?keyNow:undefined};
+};
+const label=d=>d?{rev:d.workspace.revision,label:d.shifts[0].type_snapshot.name,flags:d.shifts[0].double_booking_conflicts?.length??0,
+  current:d.workspace.validation_current}:null;
+const state=async()=>{await tick();return {
+  held:label(scheduleCache.drafts.get('w1')),
+  window:label(plannerMemo.window),
+  windows:await Promise.all([...scheduleCache.windows].map(async([key,kept])=>[key.split(':')[2],label((await kept).data)])),
+  row:plannerMemo.page.workspaces[0]?.revision??null,
+  forgot:forgot.length,reading:wholeReads.has('w1'),wholeReads:wholeCalls.length,windowReads:windowReads.length,
+  marks:[...checkRefresh].map(([id,m])=>[id,m.revision,m.failed]),redraws,reports,
+};};
+"""
+
+SAVE_FUNCTIONS = ('patchDraft', 'savedChecked', 'resultsLoading', 'redrawSchedule', 'readingResults', 'refreshDraft',
+                  'refreshWindow', 'dropWindowsBehind', 'behindKnown')
+
+
+def save_harness(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    return (modules(client_modules, ('edit_delta.js', 'applyEditDelta,applyCommittedShiftRows,exactEditDelta'),
+                    ('api.js', 'ApiError,serverChecking,transientRead'), ('rule_check_api.js', 'footerCheck'))
+            + SAVE_HARNESS + ''.join(app_fn(source, name) for name in SAVE_FUNCTIONS))
+
+
+def test_a_replayed_receipt_drops_only_copies_behind_the_known_revision_and_never_a_newer_read(client_modules):
+    got = node(save_harness(client_modules) + r"""
+const out={};
+// The list (and a read) moved on to 6 while the held draft and drawn window are at 4: a replay of 5 drops those, keeps the
+// window already read at 6 and the read going since 6, and the newer list row.
+setup({rowRev:6,heldRev:4,windowRev:4,knownRev:6,reading:6,other:6});
+out.newerRow={ok:patchDraft(receipt(PENDING),'shift.update'),...await state()};
+// Nothing held at all (a rota past the list's first page): the replay cancels nothing.
+setup({knownRev:6,reading:6,other:6});
+out.nothingHeld={ok:patchDraft(receipt(PENDING),'shift.update'),...await state()};
+// This page's own save: a read begun before it is forgotten, one begun since is left to answer.
+setup({rowRev:4,heldRev:4,windowRev:4,knownRev:5,reading:4});
+out.readBefore={ok:patchDraft(receipt(PENDING),'shift.update'),...await state()};
+setup({rowRev:4,heldRev:4,windowRev:4,knownRev:5,reading:5});
+out.readSince={ok:patchDraft(receipt(PENDING),'shift.update'),...await state()};
+console.log(JSON.stringify(out));
+""")
+    behind = {'rev': 4, 'label': 'Clinic A', 'flags': 0, 'current': True}
+    six = {'rev': 6, 'label': 'Clinic A', 'flags': 0, 'current': True}
+    provisional = {'rev': 5, 'label': 'Captured', 'flags': 0, 'current': False}
+    assert got['newerRow'] == {'ok': True, 'held': None, 'window': None, 'windows': [['2026-10-11', six]], 'row': 6,
+                               'forgot': 0, 'reading': True, 'wholeReads': 0, 'windowReads': 0, 'marks': [],
+                               'redraws': 0, 'reports': []}
+    assert got['nothingHeld'] == {**got['newerRow'], 'row': None}
+    # The held copy goes provisional and is read again behind it (no mark: a check job follows); the window it hides waits.
+    assert got['readBefore'] == {'ok': True, 'held': provisional, 'window': provisional, 'windows': [['2026-10-04', provisional]],
+                                 'row': 5, 'forgot': 1, 'reading': False, 'wholeReads': 1, 'windowReads': 0, 'marks': [],
+                                 'redraws': 0, 'reports': []}
+    assert got['readSince'] == {**got['readBefore'], 'forgot': 0, 'reading': True}
+    assert behind not in [window for _, window in got['newerRow']['windows']]
+
+
+def test_abbreviated_rows_in_a_drawn_window_are_replaced_promptly_with_current_details(client_modules):
+    got = node(save_harness(client_modules) + r"""
+const out={};
+// A fix action with an assignments-only delta: drawn at once from the abbreviated rows, then the window is read again
+// now (fresh), not left thin until the check settles. Its flags are the server's, never copied from the held row.
+setup({rowRev:4,windowRev:4,knownRev:5});serverWindow=copy(5,true,whole);serverWindow.workspace.validation=PENDING;
+serverWindow.workspace.validation_current=false;
+patchDraft(receipt(PENDING,ASSIGNMENTS),'shift.update');
+out.drawn=label(plannerMemo.window);
+out.assignments={...await state(),metaFresh:metaReads.map(o=>o.fresh),days:windowReads};
+// No delta at all: the same.
+setup({rowRev:4,windowRev:4,knownRev:5});patchDraft(receipt(PENDING),'shift.update');
+out.noDelta=await state();
+// The edit's own whole rows (an exact delta) wait for the check's settle: no read now.
+setup({rowRev:4,windowRev:4,knownRev:5});patchDraft(receipt(PENDING,EXACT),'shift.update');
+out.exact=await state();
+// A reread still behind the known revision is never kept; the settle reads again.
+setup({rowRev:4,windowRev:4,knownRev:5});serverWindow=copy(5,true,whole);
+patchDraft(receipt(PENDING,ASSIGNMENTS),'shift.update');known=6;  // another tab saved 6 meanwhile
+out.behind=await state();
+console.log(JSON.stringify(out));
+""")
+    thin = {'rev': 5, 'label': 'Captured', 'flags': 0, 'current': False}
+    fresh = {'rev': 5, 'label': 'Current label', 'flags': 1, 'current': False}
+    assert got['drawn'] == thin
+    assert got['assignments'] == {'held': None, 'window': fresh, 'windows': [['2026-10-04', fresh]], 'row': 5, 'forgot': 1,
+                                  'reading': False, 'wholeReads': 0, 'windowReads': 1, 'marks': [], 'redraws': 1,
+                                  'reports': [], 'metaFresh': [True], 'days': [['2026-10-04', '2026-10-10']]}
+    assert got['noDelta'] == {**{k: v for k, v in got['assignments'].items() if k not in ('metaFresh', 'days')}}
+    assert got['exact'] == {**got['noDelta'], 'window': fresh, 'windows': [['2026-10-04', fresh]], 'windowReads': 0,
+                            'redraws': 0}
+    assert got['behind'] == {**got['noDelta'], 'window': thin, 'windows': [['2026-10-04', thin]], 'redraws': 0}
+
+
+def test_a_save_checked_in_full_says_its_results_load_never_check_now_and_offers_retry(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    on_saved = cut(source, r"\n(const checkOwed = new Map\(\);\nwindow.addEventListener\('rota-saved',.*?\n\}\);)")
+    got = node(save_harness(client_modules) + r"""
+const window=new EventTarget(),automatic=()=>false;
+""" + on_saved + r"""
+const save=(result)=>{const ok=patchDraft(result,'shift.update');
+  window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind:'shift.update',payload:{workspace_id:'w1'},result}}));return ok;};
+// The Schedule footer's decision for the draft as held now (app.ts: resultsLoading feeds footerCheck).
+const footer=()=>{const w=scheduleCache.drafts.get('w1')?.workspace||plannerMemo.window.workspace,fresh=w.validation_current===true,
+  r=resultsLoading(w,true,fresh);
+  return footerCheck({stalled:false,checking:false,provisional:false,checked:!!w.validation,counts:true,current:fresh,partial:false,
+    jobsRead:true,ended:false,whole:!!scheduleCache.drafts.get('w1'),draft:true,refreshing:!!r,refreshFailed:!!r?.failed});};
+const out={};
+// The whole draft held, a save checked in full with no delta: provisional sessions, no check owed, "loading", never
+// Check now, never current.
+setup({rowRev:4,heldRev:4,knownRev:5});checkOwed.set('w1',{revision:4});
+save(receipt(CHECKED));
+out.saved={footer:footer(),owed:checkOwed.has('w1'),...await state()};
+// The read fails: said on the footer with Retry (no toast, no Check now).
+wholeCalls[0].reject(new ApiError('READ_UNAVAILABLE','Connection lost.',0));
+const failed=await state();out.failed={footer:footer(),...failed};
+// Retry reads again and says loading; the read lands: its own check, current.
+checkRefresh.get('w1').retry();
+out.retry={footer:footer(),...await state()};
+wholeCalls[1].resolve(copy(5));
+const read=await state();out.read={footer:footer(),...read};
+// The same save on a drawn window only: kept (no synchronous read), loading, read again now.
+setup({rowRev:4,windowRev:4,knownRev:5});serverWindow=copy(5,true,whole);
+save(receipt(CHECKED,EXACT));
+out.windowSaved={footer:footer(),marks:[...checkRefresh].map(([id,m])=>[id,m.revision,m.failed])};
+await tick();const windowRead=await state();out.windowRead={footer:footer(),...windowRead};
+// A save whose check job follows is that job's to say: no loading mark.
+setup({rowRev:4,heldRev:4,knownRev:5});save(receipt(PENDING));
+out.pending={owed:checkOwed.get('w1'),...await state()};
+console.log(JSON.stringify(out));
+""")
+    provisional = {'rev': 5, 'label': 'Captured', 'flags': 0, 'current': False}
+    current = {'rev': 5, 'label': 'Clinic A', 'flags': 0, 'current': True}
+    assert got['saved'] == {'footer': 'refreshing', 'owed': False, 'held': provisional, 'window': None, 'windows': [],
+                            'row': 5, 'forgot': 1, 'reading': False, 'wholeReads': 1, 'windowReads': 0,
+                            'marks': [['w1', 5, False]], 'redraws': 0, 'reports': []}
+    assert got['failed'] == {**{k: v for k, v in got['saved'].items() if k != 'owed'},
+                             'footer': 'refresh-failed', 'marks': [['w1', 5, True]], 'redraws': 1}
+    assert got['retry'] == {**got['failed'], 'footer': 'refreshing', 'wholeReads': 2, 'marks': [['w1', 5, False]]}
+    assert got['read'] == {**got['retry'], 'footer': 'counts', 'held': current, 'marks': [], 'redraws': 2}
+    fresh = {'rev': 5, 'label': 'Current label', 'flags': 1, 'current': True}
+    assert got['windowSaved'] == {'footer': 'refreshing', 'marks': [['w1', 5, False]]}
+    assert got['windowRead'] == {'footer': 'counts', 'held': None, 'window': fresh, 'windows': [['2026-10-04', fresh]],
+                                 'row': 5, 'forgot': 1, 'reading': False, 'wholeReads': 0, 'windowReads': 1, 'marks': [],
+                                 'redraws': 1, 'reports': []}
+    assert got['pending'] == {'owed': {'revision': 5}, 'held': provisional, 'window': None, 'windows': [], 'row': 5,
+                              'forgot': 1, 'reading': False, 'wholeReads': 1, 'windowReads': 0, 'marks': [],
+                              'redraws': 0, 'reports': []}
+
+
+def test_matching_delta_supplies_whole_sessions_and_scoped_findings_while_staying_provisional(client_modules):
+    got = node(
+        f"const {{applyCommittedShiftRows,applyEditDelta}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});"
+        + r"""
+const s1={id:'s1',start:'2026-10-04T06:00:00Z',end:'2026-10-04T10:00:00Z',type_snapshot:{name:'Clinic A'},participants:[]};
+const s2={id:'s2',start:'2026-10-05T06:00:00Z',end:'2026-10-05T10:00:00Z',type_snapshot:{name:'Clinic B'},participants:[]};
+const held={workspace:{id:'w1',revision:5,status:'draft',validation_current:false,
+  validation:{scope:'command_changes',findings:[{code:'OLD',shift_id:'s1'},{code:'KEEP',shift_id:'s2'}],
+    coverage:[{shift_id:'s1',open:1},{shift_id:'s2',open:0}]}},
+  shifts:[s1,s2],current_fingerprint:''};
+// A fix action's top-level rows are abbreviated: captured label, no overlap flags.
+const abbreviated={...s1,type_snapshot:{name:'Captured'},participants:[{id:'a9',person_id:'p9'}]};
+const whole={...s1,type_snapshot:{name:'Current label'},participants:[{id:'a9',person_id:'p9'}],
+  double_booking_conflicts:[{other_shift_id:'s7'}]};
+const reply=delta=>({workspace:{id:'w1',revision:6,status:'draft'},validation:{scope:'command_changes'},
+  shifts:[abbreviated],removed_shift_ids:[],health:{checked:false},delta});
+const exact={base_revision:5,revision:6,current_fingerprint:'fp6',shifts:[whole],removed_shift_ids:[],
+  findings:{shift_ids:['s1'],person_ids:[],items:[{code:'NEW',shift_id:'s1'}]},
+  coverage:{shift_ids:['s1'],person_ids:[],items:[{shift_id:'s1',open:0,availability_basis:'x'}]}};
+const pick=d=>({label:d.shifts.find(s=>s.id==='s1').type_snapshot.name,flags:d.shifts.find(s=>s.id==='s1').double_booking_conflicts?.length??0,
+  findings:d.workspace.validation.findings.map(f=>f.code),coverage:d.workspace.validation.coverage,
+  current:d.workspace.validation_current,fp:d.current_fingerprint});
+console.log(JSON.stringify({
+  exact:pick(applyCommittedShiftRows(held,reply(exact))),
+  otherBase:pick(applyCommittedShiftRows(held,reply({...exact,base_revision:4}))),
+  stale:pick(applyCommittedShiftRows(held,reply({...exact,stale:true}))),
+  none:pick(applyCommittedShiftRows(held,reply(null))),
+  // A delta never promotes a provisional copy to a current check.
+  promoted:applyEditDelta(held,reply(exact)),
+}));
+""")
+    held_rows = {'label': 'Captured', 'flags': 0, 'findings': ['OLD', 'KEEP'],
+                 'coverage': [{'shift_id': 's1', 'open': 1}, {'shift_id': 's2', 'open': 0}], 'current': False, 'fp': ''}
+    assert got == {
+        'exact': {'label': 'Current label', 'flags': 1, 'findings': ['KEEP', 'NEW'],
+                  'coverage': [{'shift_id': 's2', 'open': 0}, {'shift_id': 's1', 'open': 0}], 'current': False, 'fp': ''},
+        'otherBase': held_rows,
+        'stale': held_rows,
+        'none': held_rows,
+        'promoted': None,
+    }
+
+
+def test_lost_connection_on_the_coalescing_check_is_never_a_stopped_check(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    on_saved = cut(source, r"\n(const checkOwed = new Map\(\);\nwindow.addEventListener\('rota-saved',.*?\n\}\);)")
+    not_reached = cut(source, r'\n(class CheckNotReached extends ApiError \{.*?\n\})\n')
+    got = node(modules(client_modules, ('api.js', 'ApiError,transientRead,serverChecking')) + app_fn(source, 'savedChecked')
+        + app_fn(source, 'checkNotReached') + not_reached + r"""
+const window=new EventTarget(),knownRevision=()=>5,automatic=()=>false;
+const ws={id:'w',revision:5,status:'draft'};
+const save=result=>window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind:'shift.update',payload:{workspace_id:'w'},result}}));
+const probeWorkers=async()=>{},workersKnown=()=>true,sayCheck=()=>{},noteCheckActivity=()=>{};
+let autoCheckKey='w:5:pending',checkCancelled='',checkSync=false,checkJob=null,onCreate=()=>{},createFails=null;
+const reads=[],creates=[],joined=[],stopped=[];
+const get=async path=>{reads.push(path);const id=path.split('/')[3];
+  if(id==='flaky')throw new ApiError('READ_UNAVAILABLE','Connection lost.',0);
+  if(id==='gateway')throw new ApiError('UNEXPECTED_RESPONSE','Bad gateway.',502);
+  if(id==='denied')throw new ApiError('FORBIDDEN','Not allowed.',403);
+  return {job:{id,workspace_id:'w',kind:'validation',status:'running'}};};
+const command=async(kind,payload,target,revision)=>{creates.push([kind,revision]);onCreate();if(createFails)throw createFails;
+  return {job:{id:'shared',status:'running'}};};
+const stopJob=id=>stopped.push(id);
+const checkStoppable=job=>joined.push(job.id),waitCheck=async job=>job,checkEnded=job=>job;
+""" + on_saved + "\n" + app_fn(source, 'runCheck') + r"""
+const out={};
+const outcome=p=>p.then(job=>job?.id??null,e=>[e.code,e instanceof CheckNotReached]);
+// A draft edit checked in full while it saved carries this revision's check: none is owed, and an older ask is dropped.
+checkOwed.set('w',{revision:4});
+save({workspace:ws,validation:{valid:true,error_count:0,fingerprint:'fp5',evaluated_at:'2026-10-04T08:01:00Z'},shifts:[{id:'s1'}],removed_shift_ids:[],delta:null});
+out.checkedOwed=checkOwed.has('w');
+// A large pending reply without a delta still owes its check; with no job named it coalesces through job.create.
+save({workspace:ws,validation:{scope:'command_changes'},shifts:[{id:'s1'}],removed_shift_ids:[],delta:null});
+out.largeOwed=checkOwed.get('w');
+const w={...ws,validation:{scope:'command_changes'}};
+// The named job's status cannot be read (connection, gateway): joined through job.create, which coalesces onto it.
+out.flaky=await outcome(runCheck(w,autoCheckKey,undefined,'flaky'));
+out.gateway=await outcome(runCheck(w,autoCheckKey,undefined,'gateway'));
+// Older servers name no job: job.create as before.
+out.legacy=await outcome(runCheck(w,autoCheckKey));
+// The connection is lost again on that fallback: not a stopped check (CheckNotReached), whatever the write's outcome.
+for(const [name,error] of [['unconfirmed',new ApiError('SAVE_UNCONFIRMED','Couldn’t confirm whether it saved.',0)],
+  ['uncertain',new ApiError('NETWORK_UNCERTAIN','Connection lost.',0)],['gatewayWrite',new ApiError('UNEXPECTED_RESPONSE','Bad gateway.',502)]]){
+  createFails=error;out[name]=await outcome(runCheck(w,autoCheckKey,undefined,'flaky'));}
+// A refusal is said as before.
+createFails=new ApiError('FORBIDDEN','Not allowed.',403);out.refusedCreate=await outcome(runCheck(w,autoCheckKey,undefined,'flaky'));
+createFails=null;
+out.denied=await outcome(runCheck(w,autoCheckKey,undefined,'denied'));
+// Superseded while job.create is on its way: the shared job is left running, neither joined nor cancelled.
+const joinedBefore=joined.length;
+onCreate=()=>{autoCheckKey='w:6:pending';};
+out.superseded=await outcome(runCheck(w,'w:5:pending'));
+out.joinedAfterSupersede=joined.length-joinedBefore;
+out.stopped=stopped;out.reads=reads.length;out.creates=creates.length;
+console.log(JSON.stringify(out));
+""")
+    assert got == {
+        'checkedOwed': False,
+        'largeOwed': {'revision': 5},
+        'flaky': 'shared',
+        'gateway': 'shared',
+        'legacy': 'shared',
+        'unconfirmed': ['CHECK_NOT_REACHED', True],
+        'uncertain': ['CHECK_NOT_REACHED', True],
+        'gatewayWrite': ['CHECK_NOT_REACHED', True],
+        'refusedCreate': ['FORBIDDEN', False],
+        'denied': ['FORBIDDEN', False],
+        'superseded': None,
+        'joinedAfterSupersede': 0,
+        'stopped': [],
+        'reads': 7,
+        'creates': 8,
+    }
+
+
+def test_auto_check_settles_a_check_not_reached_without_saying_it_stopped(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    auto_check = app_fn(source, 'autoCheck')
+    not_reached = cut(source, r'\n(class CheckNotReached extends ApiError \{.*?\n\})\n')
+    got = node(modules(client_modules, ('api.js', 'ApiError')) + not_reached + r"""
+const w={id:'w1',revision:5,status:'draft',validation:{scope:'command_changes'}};
+const scheduleCache={drafts:new Map([['w1',{workspace:{...w},shifts:[]}]])};
+let plannerMemo=null,forgotSchedule=0,redraws=0,me={id:'u1'},autoCheckKey='',autoChecking=false,checkExplicit=false,
+  checkStarted=0,checkStop=null,checkCancelled='',checkUnstarted='',checkSync=false,checkJob=null,
+  checkDueTimer=0,checkSettleTimer=0,renderSerial=1,renderedSerial=1,redrawOwed=false,refreshFailed=false,
+  heldRenderSerial=0,drawFailure=null,failure=null;
+const said=[],checksEnded=new Set(),checkGone='',checkTaken=new Set(),checkOwed=new Map(),checkSettled=new Map(),
+  fixCache=new Map(),saveCheckClock={since:()=>0,clear:()=>{}},
+  serverChecking=()=>true,workersKnown=()=>true,probeWorkers=()=>{},reprobeWorkers=()=>Promise.resolve(),
+  ownSavingNow=()=>false,keepCheckRow=()=>{},forgetReads=()=>{},applyCheckDelta=()=>null,
+  forgetWholeRead=()=>{},checkViewDraft=()=>'w1',readAfresh=()=>{},adoptCheckActivity=()=>{},
+  checkBusy=()=>false,sayChecked=()=>{said.push('checked');return Promise.resolve();},loadNavBadges=()=>Promise.resolve(),
+  checkStoppable=()=>{},say=words=>said.push(words),reportError=()=>{},sessionChanged=()=>false,transientRead=()=>false,
+  stoppedWords=()=>({lead:'The rota check stopped.',cause:''}),checkRefused=()=>false,CHECK_AGAIN='Check again',checkMissedStart=()=>false,
+  CHECK_NOT_STARTED='Check hasn’t started',CheckJobStopped=class extends Error {};
+const forgetSchedule=()=>{forgotSchedule++;};
+const redraw=()=>{redraws++;return Promise.resolve();};
+const runCheck=()=>Promise.reject(failure);
+""" + auto_check + r"""
+const out={};
+for(const [name,error] of [['lost',new CheckNotReached(new ApiError('SAVE_UNCONFIRMED','x',0))],['refused',new ApiError('FORBIDDEN','Not allowed.',403)]]){
+  failure=error;autoCheckKey='';checkStop=null;said.length=0;forgotSchedule=0;
+  autoCheck({workspace:w,current_fingerprint:''});await new Promise(r=>setImmediate(r));
+  out[name]={stopped:!!checkStop,checking:autoChecking,said:[...said],forgotSchedule};
+}
+console.log(JSON.stringify(out));
+""")
+    assert got == {
+        'lost': {'stopped': False, 'checking': False, 'said': ['Connection lost. The rota check shows when the rota is read again.'],
+                 'forgotSchedule': 1},
+        'refused': {'stopped': True, 'checking': False, 'said': ['The rota check stopped. Check again.'], 'forgotSchedule': 1},
     }

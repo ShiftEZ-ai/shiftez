@@ -138,6 +138,14 @@ function patchSessions(held:WorkspaceData,rows:Row[],removed:string[]){
 }
 // The server's order (snapshots.workspace_shifts): start, then id.
 const orderedSessions=(byId:Map<string,ScheduleSession>)=>[...byId.values()].sort((a,b)=>String(a.start).localeCompare(String(b.start))||String(a.id).localeCompare(String(b.id)));
+/** The held check rows with those inside a delta's scope replaced by the delta's own (never merged by guess). */
+function replaceScoped(held:Row[]|undefined,part:{shift_ids?:string[];person_ids?:string[];items?:Row[]}|null|undefined,findings=false){
+  if(!part||!Array.isArray(part.items))return held;
+  const shifts=new Set(part.shift_ids||[]),people=new Set(part.person_ids||[]);
+  const inScope=(row:Row)=>shifts.has(String(row.shift_id))||!!row.person_id&&people.has(String(row.person_id))
+    ||findings&&Array.isArray(row.detail?.affected_shift_ids)&&row.detail.affected_shift_ids.some((id:unknown)=>shifts.has(String(id)));
+  return [...(held||[]).filter(row=>!inScope(row)),...part.items];
+}
 
 /** The draft as the server now has it, from the copy held and the reply's delta; null when it cannot be applied exactly
  *  (no delta, stale, a different revision, only a window held, no current fingerprint): the caller reads the rota whole. */
@@ -162,14 +170,7 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
   }
   const shifts=orderedSessions(byId);
   const old=held.workspace.validation||{};
-  const replaced=(held:Row[]|undefined,part:{shift_ids?:string[];person_ids?:string[];items:Row[]}|undefined,findings=false)=>{
-    if(!part)return held;
-    const shifts=new Set(part.shift_ids||[]),people=new Set(part.person_ids||[]);
-    const inScope=(row:Row)=>shifts.has(String(row.shift_id))||!!row.person_id&&people.has(String(row.person_id))
-      ||findings&&Array.isArray(row.detail?.affected_shift_ids)&&row.detail.affected_shift_ids.some((id:unknown)=>shifts.has(String(id)));
-    return [...(held||[]).filter(row=>!inScope(row)),...part.items];
-  };
-  const findings=replaced(old.findings,d.findings,true),coverage=replaced(old.coverage,d.coverage&&{...d.coverage,items:scheduleCoverage(d.coverage.items)});
+  const findings=replaceScoped(old.findings,d.findings,true),coverage=replaceScoped(old.coverage,d.coverage&&{...d.coverage,items:scheduleCoverage(d.coverage.items)});
   // The reply's workspace carries the check as a summary (counts, fingerprint); the held findings and coverage, patched, stay.
   // (serialization.compact_reply puts it on the workspace, or beside it as `validation`).
   // Provisional check fields belong only to the reply that carries them, never inherited from an earlier provisional check.
@@ -184,6 +185,15 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
     current_input_revision:d.current_input_revision??held.current_input_revision,current_availability_revision:d.current_availability_revision??held.current_availability_revision};
 }
 
+/** #3846: the reply's delta when it is the edit's own account of exactly this copy's revision: its sessions are whole (a
+ *  fix action's top-level rows are abbreviated: captured labels, no overlap flags), and its findings and coverage match
+ *  the sessions it names. Null for no delta, a stale one, another base, or one about assignments (its sessions are not
+ *  the ones changed): those rows lack the sessions' current details until the rota is read again. */
+export function exactEditDelta(held:WorkspaceData|undefined,reply:Row|null|undefined):EditDelta|null{
+  const d=reply?.delta as EditDelta|null|undefined,w=reply?.workspace as Row|undefined;
+  return !!held&&!!w&&!!d&&d.stale!==true&&Number(d.base_revision)===Number(held.workspace.revision)&&Number(d.revision)===Number(w.revision)
+    &&Array.isArray(d.shifts)&&!d.assignments?.length&&!d.removed_assignment_ids?.length?d:null;
+}
 /** Applies committed shift rows from a draft-edit receipt when `applyEditDelta` cannot patch findings/coverage
  *  authoritatively (e.g. bounded delta omitted on a large rota, or a windowed draft). Always marks validation
  *  non-current and clears `current_fingerprint` so review stays blocked until authoritative validation finishes
@@ -192,13 +202,19 @@ export function applyCommittedShiftRows(held:WorkspaceData|undefined,reply:Row|n
   const w=reply?.workspace as Row|undefined;
   if(!held||!reply||!w||held.workspace.base_publication_id||w.base_publication_id||w.status!=='draft'||held.workspace.id!==w.id)return null;
   if(Number(w.revision)!==Number(held.workspace.revision)+1)return null;
-  if(!Array.isArray(reply.shifts)||!Array.isArray(reply.removed_shift_ids))return null;
-  if(!reply.shifts.length&&!reply.removed_shift_ids.length)return null;
-  const shifts=orderedSessions(patchSessions(held,reply.shifts,reply.removed_shift_ids));
+  // #3846: a delta from exactly this copy's revision is the edit's own account (exactEditDelta). The rest stays the held,
+  // older check: provisional.
+  const d=exactEditDelta(held,reply),exact=!!d;
+  const rows=exact?d!.shifts!:reply.shifts,removed=exact?d!.removed_shift_ids||[]:reply.removed_shift_ids;
+  if(!Array.isArray(rows)||!Array.isArray(removed))return null;
+  if(!rows.length&&!removed.length)return null;
+  const shifts=orderedSessions(patchSessions(held,rows,removed));
   const old=held.workspace.validation||{};
   const summary=(w.validation||reply?.validation||{}) as Row;
   const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,...base}=old;
-  const validation={...base,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings:old.findings||[],coverage:old.coverage||[]};
+  const findings=exact?replaceScoped(old.findings,d!.findings,true):old.findings;
+  const coverage=exact?replaceScoped(old.coverage,d!.coverage&&{...d!.coverage,items:scheduleCoverage(d!.coverage.items||[])}):old.coverage;
+  const validation={...base,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings:findings||[],coverage:coverage||[]};
   return {
     ...held,
     workspace:{...held.workspace,...w,validation,validation_current:false},

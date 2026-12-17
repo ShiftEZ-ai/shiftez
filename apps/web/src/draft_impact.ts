@@ -168,6 +168,12 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:()=>Command|Pr
     const started=epoch;
     inFlightSave=Promise.resolve().then(read).then(async value=>{
       const now=JSON.stringify(value);stillRefused(now);
+      // An unchanged retry after an unanswered or failed (5xx, network) attempt sends that attempt's fingerprint, even
+      // when the preview since then is gone or newer: the fingerprint is part of the command, so the same values give
+      // the same command and api.ts reuses its Idempotency-Key. If the first attempt was in fact saved, the server then
+      // answers with that save's receipt instead of refusing a changed reuse of the key (IDEMPOTENCY_CONFLICT) or
+      // saving twice. A refusal (4xx) or a change of values ends the attempt, and the next save sends the preview now
+      // on screen (#3846).
       const sameRetry=retryAttempt?.body===now?retryAttempt:null;
       const seen=!running&&started===epoch&&!!fingerprint&&now===captured;
       const saveFingerprint=sameRetry?sameRetry.fingerprint:(seen?fingerprint:undefined);

@@ -4494,11 +4494,17 @@ def create_app(settings: Settings | None = None, engine=None):
                 return {"bindings": [record(r) for r in bindings], "identities": [
                     dict(row) for row in db.execute(identities_query.with_only_columns(*columns)).mappings()]}
             from .services import accounts
+            from .services.access import role_history_state
+            from .services.independence import today
             from .identity_store import store_for
-            identities = list(db.scalars(identities_query))
+            identities = {i.id: i for i in db.scalars(identities_query)}
+            account_details = accounts.account_rows(db, list(identities))
+            day = today(db, actor.department_id)
             provider = auth_configuration.current(db, settings)
-            return {"bindings": [record(r) for r in bindings], "identities": [record(i, exclude=("password_hash",)) for i in identities],
-                    "accounts": accounts.account_rows(db, [i.id for i in identities]),
+            return {"bindings": [{**record(r), "history_state": role_history_state(
+                        r, day, identities.get(r.identity_id), account_details.get(r.identity_id))} for r in bindings],
+                    "identities": [record(i, exclude=("password_hash",)) for i in identities.values()],
+                    "accounts": account_details,
                     "accounts_enabled": store_for(settings) is not None,
                     "institutional_provider": {"issuer": provider.issuer, "enabled": provider.institutional_enabled},
                     "sessions": accounts.session_view(db.get(m.Department, actor.department_id), settings)}

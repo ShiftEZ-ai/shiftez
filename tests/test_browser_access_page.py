@@ -18,6 +18,56 @@ def staff_identity(h):
     return next(i for i in h.get('admin', '/api/access')['identities'] if i['id'] == staff_id)
 
 
+def test_role_history_groups_sign_ins_with_the_same_name_and_shows_disabled_grants(browser, live_server, h):
+    name = 'Shared sign-in label'
+    enabled_name, disabled_name = 'role.history.staff', 'role.history.approver'
+    enabled = identity(h, enabled_name, ['staff', 'auditor'])
+    disabled = identity(h, disabled_name, ['approver'])
+    pending = identity(h, 'role.history.pending', ['credentialer'])
+    with transaction(h.app.state.engine, write=True) as db:
+        for identity_id, username in ((enabled, enabled_name), (disabled, disabled_name)):
+            sign_in_identity = db.get(m.Identity, identity_id)
+            sign_in_identity.display_name = name
+            sign_in_identity.disabled = identity_id == disabled
+            db.add(m.Account(identity_id=identity_id, username=username,
+                             email=f'{username}@example.test', accepted_at=sign_in_identity.created_at))
+        # An account never accepted and with no open invitation reads as People & roles says it.
+        db.get(m.Identity, pending).display_name = 'Pending sign-in label'
+        db.add(m.Account(identity_id=pending, username='role.history.pending',
+                         email='role.history.pending@example.test', accepted_at=None))
+
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'access/history')
+        main = page.locator('#main')
+        main.get_by_role('searchbox', name='Search access history').fill(name)
+        table = main.get_by_role('table', name='Grants')
+        groups = table.locator('tr.dt-group')
+        expect(groups).to_have_count(2)
+        enabled_group = groups.locator(f'button[data-group="{enabled}"]')
+        expect(enabled_group.get_by_text(f'{name} · {enabled_name}', exact=True)).to_be_visible()
+        expect(enabled_group.locator('.gt-count')).to_have_text('2')
+        expect(groups.locator(f'button[data-group="{disabled}"]').get_by_text(
+            f'{name} · {disabled_name}', exact=True)).to_be_visible()
+        expect(table.get_by_role('columnheader', name='Person')).to_have_count(0)
+
+        enabled_row = table.get_by_role('row').filter(has=page.get_by_role('cell', name='Staff', exact=True))
+        disabled_row = table.get_by_role('row').filter(has=page.get_by_role('cell', name='Approver', exact=True))
+        expect(enabled_row.locator('.badge.ok')).to_have_text('Current')
+        expect(disabled_row.locator('.badge.neutral')).to_have_text('Disabled')
+        expect(disabled_row.locator('.badge.ok')).to_have_count(0)
+        enabled_group.click()
+        expect(enabled_row).to_have_count(0)
+        expect(disabled_row).to_be_visible()
+
+        main.get_by_role('searchbox', name='Search access history').fill('Pending sign-in label')
+        pending_row = table.get_by_role('row').filter(has=page.get_by_role('cell', name='Credentialer', exact=True))
+        expect(pending_row.locator('.badge.neutral')).to_have_text('No active invitation')
+        expect(table.get_by_text('Pending', exact=True)).to_have_count(0)
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('role', ['operator', 'admin'])
 def test_access_people_shows_only_the_sign_in_details_the_role_reads(browser, live_server, h, role):
     target = staff_identity(h)

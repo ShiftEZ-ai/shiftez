@@ -510,3 +510,161 @@ def test_unreadable_control_ranges_fail_closed(control_ranges, monkeypatch, revi
         monkeypatch.setattr(policy, "read_file", read_file)
     with pytest.raises(ValueError, match="could not be read"):
         verdict.require_current_base(BASE, PR, "main")
+
+
+@pytest.mark.parametrize(("changed", "landed"), [
+    pytest.param({"scripts/build_web.py"}, {"scripts/manage.py"}, id="web-build-vs-db-manage"),
+    pytest.param({"scripts/generate_contracts.py"}, {"scripts/manage.py"}, id="contracts-vs-db-manage"),
+    pytest.param({"scripts/build_web.py"}, {"ci/agent-context-budget.json"}, id="web-build-vs-agent-context-budget"),
+    pytest.param({"ci/agent-context-budget.json"}, {"scripts/manage.py"}, id="agent-context-budget-vs-db-manage"),
+    pytest.param({"scripts/check_agent_context_budget.py"}, {"scripts/preflight.py"}, id="agent-context-script-vs-preflight"),
+    pytest.param({"scripts/check_tenancy.py"}, {"scripts/build_web.py"}, id="tenancy-check-vs-web-build"),
+    pytest.param({"scripts/check_web_permission_literals.py"}, {"scripts/build_web.py"}, id="web-permission-guard-vs-web-build"),
+    pytest.param({"scripts/backup.py"}, {"scripts/manage.py"}, id="backup-restore-vs-db-manage"),
+    pytest.param({".github/workflows/push-privacy.yml"}, {"scripts/build_web.py"}, id="push-privacy-vs-web-build"),
+    pytest.param({".github/workflows/conflict-cancel.yml"}, {"scripts/manage.py"}, id="conflict-cancel-vs-db-manage"),
+    pytest.param({".github/workflows/dependency-graph.yml"}, {DEPENDENCIES}, id="dependency-graph-vs-dependency-review"),
+    pytest.param({".github/workflows/weighted-scheduler-benchmark.yml"}, {"scripts/build_web.py"}, id="scheduler-benchmark-vs-web-build"),
+    pytest.param({"scripts/ui_coverage_map.py"}, {"scripts/manage.py"}, id="ui-coverage-vs-db-manage"),
+    pytest.param({"scripts/scan_public_image.py"}, {"scripts/build_web.py"}, id="image-scan-vs-web-build"),
+    pytest.param({".github/scripts/red_sweep_bug.py"}, {"scripts/check_tenancy.py"}, id="red-sweep-bug-vs-tenancy-check"),
+    pytest.param(
+        {"scripts/build_web.py", "ci/agent-context-budget.json", "ordinary.txt"},
+        {"scripts/manage.py", "scripts/backup.py", ".github/workflows/push-privacy.yml"},
+        id="multi-domain-disjoint-batch",
+    ),
+])
+def test_expanded_disjoint_control_domains_remain_current(control_ranges, changed, landed):
+    control_ranges.update({PR: changed, DEV: landed})
+    verdict.require_current_base(BASE, PR, "main")
+
+
+@pytest.mark.parametrize(("changed", "landed"), [
+    pytest.param({".github/workflows/ci.yml"}, {"scripts/build_web.py"}, id="ci-yml-vs-build-web"),
+    pytest.param({"scripts/build_web.py"}, {".github/workflows/ci.yml"}, id="build-web-vs-ci-yml"),
+    pytest.param({".github/workflows/ci.yml"}, {"scripts/manage.py"}, id="ci-yml-vs-manage"),
+    pytest.param({"scripts/manage.py"}, {".github/workflows/ci.yml"}, id="manage-vs-ci-yml"),
+    pytest.param({"tests/conftest.py"}, {"scripts/manage.py"}, id="conftest-vs-manage"),
+    pytest.param({"tests/conftest.py"}, {"scripts/compiled_client.py"}, id="conftest-vs-compiled-client"),
+    pytest.param({"scripts/build_web.py"}, {"scripts/generate_contracts.py"}, id="build-web-vs-generate-contracts"),
+    pytest.param({"scripts/build_web.py"}, {"scripts/compiled_client.py"}, id="build-web-vs-compiled-client"),
+    pytest.param({"scripts/build_web.py"}, {"scripts/preload_web.py"}, id="build-web-vs-preload-web"),
+    pytest.param({"scripts/manage.py"}, {"scripts/initial_seed.py"}, id="manage-vs-initial-seed"),
+    pytest.param({"scripts/manage.py"}, {"scripts/preflight.py"}, id="manage-vs-preflight"),
+    pytest.param({"scripts/manage.py"}, {"scripts/system_command.py"}, id="manage-vs-global-system-command"),
+    pytest.param({"scripts/backup.py"}, {"scripts/restore_drill.py"}, id="backup-vs-restore-drill"),
+    pytest.param({"scripts/backup.py"}, {"scripts/backup_job.py"}, id="backup-vs-backup-job"),
+    pytest.param({"ci/agent-context-budget.json"}, {"scripts/check_agent_context_budget.py"}, id="agent-context-budget-vs-script"),
+    pytest.param({".github/workflows/ci-toolchain.yml"}, {"scripts/manage.py"}, id="global-ci-toolchain-yml-vs-db-manage"),
+    pytest.param({".github/scripts/ci_toolchain.sh"}, {"scripts/build_web.py"}, id="global-ci-toolchain-script-vs-web-build"),
+    pytest.param({".github/scripts/ci_toolchain_inputs.py"}, {"scripts/build_web.py"}, id="global-ci-toolchain-inputs-vs-web-build"),
+    pytest.param({".github/ci-toolchain-trivy-ignore.yaml"}, {"scripts/manage.py"}, id="global-ci-toolchain-ignore-vs-db-manage"),
+    pytest.param({".github/workflows/ci-toolchain.yml"}, {".github/scripts/ci_toolchain.sh"}, id="ci-toolchain-yml-vs-script"),
+    pytest.param({".github/scripts/ci_toolchain.sh"}, {".github/scripts/ci_toolchain_inputs.py"}, id="ci-toolchain-script-vs-inputs"),
+    pytest.param({".github/workflows/ci-tests.yml"}, {".github/scripts/ci_toolchain.sh"}, id="ci-tests-vs-ci-toolchain"),
+    pytest.param({".github/scripts/hosted_ci.py"}, {".github/workflows/ci-toolchain.yml"}, id="hosted-ci-vs-ci-toolchain"),
+    pytest.param({".github/privacy-identities.json"}, {"scripts/build_web.py"}, id="global-privacy-identities-vs-web-build"),
+    pytest.param({".github/privacy-pr-openers.json"}, {"scripts/manage.py"}, id="global-privacy-pr-openers-vs-db-manage"),
+    pytest.param({".github/workflows/push-privacy.yml"}, {".github/privacy-identities.json"}, id="push-privacy-vs-identities"),
+    pytest.param({".github/workflows/push-privacy.yml"}, {"scripts/privacy_check.py"}, id="push-privacy-vs-global-privacy-check"),
+    pytest.param({"scripts/scan_public_image.py"}, {"scripts/privacy_check.py"}, id="image-scan-vs-global-privacy-check"),
+    pytest.param({"scripts/scan_public_image.py"}, {IMAGE}, id="image-scan-vs-image-yml"),
+    pytest.param({".github/scripts/red_sweep_bug.py"}, {SWEEP}, id="red-sweep-bug-vs-sweep-yml"),
+    pytest.param({".github/scripts/workflow_privacy.py"}, {"scripts/build_web.py"}, id="global-workflow-privacy-vs-web-build"),
+    pytest.param({".github/scripts/quarantine_evidence.py"}, {"scripts/build_web.py"}, id="global-quarantine-evidence-vs-web-build"),
+    pytest.param({".github/scripts/shard_features.py"}, {"scripts/build_web.py"}, id="global-shard-features-vs-web-build"),
+    pytest.param({".github/workflows/conflict-cancel.yml"}, {".github/scripts/conflict_cancel.py"}, id="conflict-cancel-yml-vs-script"),
+    pytest.param({".github/workflows/dependency-graph.yml"}, {".github/scripts/dependency_snapshot.py"}, id="dependency-graph-yml-vs-script"),
+    pytest.param({".github/workflows/weighted-scheduler-benchmark.yml"}, {"scripts/benchmark_scheduler_build.py"}, id="benchmark-yml-vs-script"),
+    pytest.param({".github/scripts/trusted_verdict.py"}, {"scripts/manage.py"}, id="global-trusted-verdict-vs-manage"),
+    pytest.param({".github/scripts/unknown_new_control.py"}, {"scripts/build_web.py"}, id="unknown-control-fails-closed-global"),
+])
+def test_expanded_coupled_control_domains_require_retest(control_ranges, monkeypatch, changed, landed):
+    monkeypatch.setattr(policy, "control_inventory", lambda base: {
+        "helpers": {"scripts/privacy_check.py", "scripts/system_command.py"},
+        "product_imports": set(),
+    })
+    control_ranges.update({PR: changed, DEV: landed})
+    with pytest.raises(ValueError, match="merge main and push"):
+        verdict.require_current_base(BASE, PR, "main")
+
+
+def test_control_domains_guard_core_global_modules_and_tracked_paths():
+    import ast
+
+    core_global = (
+        ".github/workflows/ci.yml",
+        ".github/workflows/ci-tests.yml",
+        ".github/workflows/working-policy.yml",
+        ".github/workflows/main-guard.yml",
+        ".github/workflows/ci-toolchain.yml",
+        ".github/workflows/ci-toolchain-proof.yml",
+        ".github/scripts/ci_toolchain.sh",
+        ".github/scripts/ci_toolchain_inputs.py",
+        ".github/ci-toolchain-trivy-ignore.yaml",
+        ".github/privacy-identities.json",
+        ".github/privacy-pr-openers.json",
+        ".github/scripts/trusted_verdict.py",
+        ".github/scripts/trusted_ci.py",
+        ".github/scripts/hosted_ci.py",
+        ".github/scripts/working_policy.py",
+        ".github/scripts/node_census.py",
+        ".github/scripts/canary_evidence.py",
+        ".github/scripts/ci_artifacts.py",
+        ".github/scripts/latest_reports.py",
+        ".github/scripts/hardening.py",
+        ".github/scripts/shard_features.py",
+        ".github/scripts/quarantine_evidence.py",
+        ".github/scripts/workflow_privacy.py",
+        ".github/scripts/release_reuse.py",
+        ".github/scripts/stale_evidence.py",
+        ".github/scripts/ci_toolchain_checks.py",
+        ".github/scripts/pytest_ci.py",
+        "scripts/affected_tests.py",
+        "scripts/privacy_check.py",
+        "scripts/system_command.py",
+        "tests/conftest.py",
+        "tests/quarantine.py",
+        "tests/test_readme_empty.py",
+        "ci/make_known_failures.py",
+        "ci/quarantine_registry.py",
+        "ci/known-skips.json",
+        "ci/removed-tests.json",
+        "ci/hosted-durations.json",
+        "ci/bootstrap-settings.json",
+        ".github/ci-timings.json",
+        ".github/ci-settings.json",
+    )
+    for path in core_global:
+        assert verdict.CONTROL_DOMAINS.get(path, "global") == "global", f"{path} must stay global"
+
+    for path, domain in verdict.CONTROL_DOMAINS.items():
+        target = ROOT / path
+        assert target.is_file() and not target.is_symlink(), f"CONTROL_DOMAINS entry missing or symlink: {path}"
+        assert isinstance(domain, str) and domain and domain != "global", f"Invalid domain for {path}: {domain!r}"
+
+    # Prove zero executable/import/path cross-references between distinct non-global domains.
+    # ci/review_required_paths.txt is a declarative path-glob review list read from main, not an executor.
+    for src, src_domain in verdict.CONTROL_DOMAINS.items():
+        if src == "ci/review_required_paths.txt":
+            continue
+        text = (ROOT / src).read_text(encoding="utf-8")
+        tree = ast.parse(text) if src.endswith(".py") else None
+        for dst, dst_domain in verdict.CONTROL_DOMAINS.items():
+            if src_domain == dst_domain:
+                continue
+            assert dst not in text, f"{src} ({src_domain}) references {dst} ({dst_domain})"
+            assert Path(dst).name not in text, f"{src} ({src_domain}) names {Path(dst).name} ({dst_domain})"
+            if tree is not None and dst.endswith(".py"):
+                stem = Path(dst).stem
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import):
+                        assert not any(a.name == stem or a.name.endswith("." + stem) for a in node.names), (
+                            f"{src} ({src_domain}) imports {dst} ({dst_domain})"
+                        )
+                    elif isinstance(node, ast.ImportFrom):
+                        mod = node.module or ""
+                        assert not (mod == stem or mod.endswith("." + stem)
+                                    or any(a.name == stem for a in node.names)), (
+                            f"{src} ({src_domain}) imports {dst} ({dst_domain})"
+                        )

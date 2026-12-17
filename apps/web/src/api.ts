@@ -671,10 +671,13 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'policy.group':(_,x)=>({said:'Rules proposed',done:(x?.records||[]).length===1?'Proposal withdrawn.':`${(x?.records||[]).length} proposals withdrawn.`,undo:x?.calendar_entries?[]:(x?.records||[]).flatMap((r:Row)=>back('policy.decline',{reason:WITHDRAWN},r))}),
   'policy.activate':(_,x)=>x?.staffing_decision?{said:'Staffing change approved',undo:served(x)}
     :activationUndo(x?.record?[x.record]:[],x?.replaced,served(x)),
-  // SW3-B-16 (D42): a retirement is undone by retiring what it brought back, then restoring the rule (the server refuses
-  // a restore while a rule it replaced is in force). One still waiting for other approvers changed nothing: no Undo.
-  'policy.retire':(_,x)=>({said:'Rule retired',done:'Retirement undone: the rule applies again.',
-    undo:x?.approval&&!x.approval.complete?[]:x?.undo?served(x):[...(x?.restored||[]).flatMap((r:Row)=>back('policy.retire',{reason:'Undo retirement'},r)),...back('policy.restore',{reason:'Undo retirement'},x?.record)]}),
+  // SW3-B-16 (D42): a retirement is undone in one server step: restoring the rule also retires what its retirement
+  // brought back, or changes nothing (never a retire first, which would bring back what that version replaced in turn).
+  // One that brought versions back is undone by the server's step (x.undo), bound to exactly those versions at the
+  // revisions it left: once any changed, it is refused and changes nothing. One still waiting for approvers: no Undo.
+  // Restored as approved before its retirement: in force, or inactive when it was inactive then (never claimed to apply).
+  'policy.retire':(_,x)=>({said:'Rule retired',done:'Retirement undone: the rule is back as it was approved.',
+    undo:x?.approval&&!x.approval.complete?[]:x?.undo?served(x):back('policy.restore',{reason:'Undo retirement'},x?.record)}),
   // A catalogue rule's proposal is withdrawn by Undo (as a legacy policy.create is); a declined or withdrawn proposal
   // comes back waiting for approval (policy.restore_proposal keeps its independent approval).
   'rule.propose':(_,x)=>x?.staffing_proposal?staffingProposalUndo(x)

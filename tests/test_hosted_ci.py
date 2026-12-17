@@ -471,6 +471,7 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
     assert plan["suites"]["unit"]["shards"] == []
     shards = plan["suites"]["browser"]["shards"]
     # The sweep cap (36) exceeds the full-suite Browser count (29), so one sweep wave runs 29 shards.
+    assert trusted_ci.MAIN_BROWSER_SWEEP_SHARDS == 36
     assert len(shards) == min(trusted_ci.MAIN_BROWSER_SWEEP_SHARDS, trusted_ci.settings()["browser_shards"]) == 29
     assert shards == hosted_ci.balance(browser, seconds, 29)
     assert trusted_ci.census_files(plan, files) == set(browser)

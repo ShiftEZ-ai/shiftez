@@ -7,9 +7,11 @@ from typing import get_args
 import pytest
 
 from packages.contracts.schemas import QuotaMetric
-from packages.domain import finding_causes
+from packages.domain import finding_causes, quotas
+from packages.domain.cp_sat import generate
 from packages.domain.finding_causes import METRIC_CREDIT, SessionWindows, metric_credit, quota_shortfalls
 from packages.domain.time import overlaps
+from packages.domain.validation import evaluate
 from .test_finding_causes import cause_data, cause_snapshot, type_definition, uid  # noqa: F401 - pytest fixtures
 from .test_quota_working_day_proration import add_quota, working_data  # noqa: F401 - pytest fixture
 
@@ -95,3 +97,71 @@ def test_precheck_scope_check_sees_the_full_policy_list(working_data):
     # The solver's quota report stops at its policy limit over every rule, not only the minima; so does the precheck.
     data['quota_policy_limit'] = 1
     assert quota_shortfalls(data) == []
+
+
+def _unresolvable(monkeypatch, rule):
+    """Leave one rule's proration unresolved, as missing schedule data would."""
+    real = quotas.window_proration
+
+    def window_proration(data, policy, *args, **kwargs):
+        if policy['id'] == rule['id']:
+            raise quotas.ProrationUnresolvedError('Synthetic unresolved proration', reason='missing_schedule_data')
+        return real(data, policy, *args, **kwargs)
+    monkeypatch.setattr(quotas, 'window_proration', window_proration)
+
+
+def _extra_rule(data, pid, name, **changes):
+    return {**add_quota(data, pid, **changes), 'id': uid(name)}
+
+
+def _stops(data):
+    """Whether the precheck and the search each stop on the quota report, from the same snapshot."""
+    precheck = quota_shortfalls(copy.deepcopy(data))
+    result = generate(copy.deepcopy(data), 5, feasibility_only=True)
+    return precheck, result
+
+
+def test_precheck_stops_on_an_in_scope_unresolved_target_like_the_search(working_data, monkeypatch):
+    data, pid = working_data
+    short = _short(data, pid)
+    target = _extra_rule(data, pid, 'unresolved-target', comparison='target', amount=2)
+    data['policies'] = [short, target]
+    _unresolvable(monkeypatch, target)
+    precheck, result = _stops(data)
+    assert result['status'] == 'invalid_inputs'
+    assert {i['code'] for i in result['issues']} == {'QUOTA_PRORATION_UNRESOLVED'}
+    assert precheck == []
+
+
+def test_precheck_continues_past_an_out_of_scope_unresolved_minimum_like_the_search(working_data, monkeypatch):
+    data, pid = working_data
+    short = _short(data, pid)
+    data['workspace']['ends_on'] = '2026-10-11'
+    later = _extra_rule(data, pid, 'unresolved-later-minimum', amount=2, starts_on='2026-10-07', ends_on='2026-10-11')
+    data['policies'] = [short, later]
+    _unresolvable(monkeypatch, later)
+    precheck, result = _stops(data)
+    assert result['status'] != 'invalid_inputs', result
+    assert [i['code'] for i in result['outside_scope_issues']] == ['QUOTA_PRORATION_UNRESOLVED']
+    assert [(r['code'], r['rule_ids'], r['required'], r['possible']) for r in precheck] == [
+        ('PERSON_MINIMUM_SHORTFALL', [short['id']], 3, 2)]
+
+
+def test_an_approved_exception_does_not_stop_the_precheck_or_the_search(working_data, monkeypatch):
+    data, pid = working_data
+    short = _short(data, pid)
+    data['workspace']['ends_on'] = '2026-10-11'
+    later = _extra_rule(data, pid, 'unresolved-later-minimum', amount=2, starts_on='2026-10-07', ends_on='2026-10-11')
+    excepted = _extra_rule(data, pid, 'excepted-minimum', amount=5)
+    excepted['definition']['exception_allowed'] = True
+    data['policies'] = [short, later, excepted]
+    data['exceptions'].append({'id': uid('approved-minimum-exception'), 'status': 'approved', 'person_id': pid,
+                               'policy_id': excepted['id'], 'policy_revision': excepted['revision'],
+                               'starts_on': '2026-09-27', 'ends_on': '2026-10-04'})
+    _unresolvable(monkeypatch, later)
+    assert 'RULE_EXCEPTION' in {f['code'] for f in evaluate(copy.deepcopy(data))['findings']}
+    precheck, result = _stops(data)
+    assert result['status'] != 'invalid_inputs', result
+    assert [i['code'] for i in result['outside_scope_issues']] == ['QUOTA_PRORATION_UNRESOLVED']
+    assert [(r['code'], r['rule_ids'], r['required'], r['possible']) for r in precheck] == [
+        ('PERSON_MINIMUM_SHORTFALL', [short['id']], 3, 2)]

@@ -69,6 +69,7 @@ class SessionWindows:
 def quota_shortfalls(data):
     """Check mandatory minima against optimistic credit and supervised-place bounds."""
     from .candidate_evidence import candidate_evidence
+    from .cp_sat_quotas import blocking_unresolved
     from .generation_scope import population_allows, selected_session_ids
     from .quotas import applicable_policies, evaluate_quotas, quota_contribution
     from .validation import (ancestor_ids, authority_intervals, effective_type_definition, exception_for,
@@ -245,17 +246,15 @@ def quota_shortfalls(data):
     # The whole catalogue goes in, as the solver's quota report reads it, so its scope limit and unresolved
     # rules bind the precheck too; only minima are assessed.
     empty = {**data, '_quota_policies': catalogue, 'shifts': [{**s, 'participants': []} for s in data['shifts']]}
-    unresolved = []
+    findings = []
 
-    def note(code, _message, rule=None, **_):
-        if code not in {'QUOTA_BELOW_MINIMUM', 'QUOTA_BELOW_TARGET'}:
-            unresolved.append((code, rule))
+    def note(code, _message, a=None, b=None, **_):
+        findings.append({'code': code, 'start': a, 'end': b})
 
     report = evaluate_quotas(empty, note, ancestor_ids, exception_for, explain=assess)
-    # The search continues past an unresolved proration of a rule that is not a minimum; anything else stops it.
-    if not report or not report['complete'] and any(
-            code != 'QUOTA_PRORATION_UNRESOLVED' or not isinstance(rule, dict) or minimum(rule)
-            for code, rule in unresolved):
+    # Stop exactly where the search stops: on the same unresolved findings over the same selected sessions.
+    if not report or not report['complete'] and blocking_unresolved(findings, [
+            (aware(s['start']), aware(s['end'])) for s in data['shifts'] if s['id'] in selected]):
         return []
     for (_, _, metric), group in trainees.items():
         size = len if metric == 'weekends' else (lambda value: value)

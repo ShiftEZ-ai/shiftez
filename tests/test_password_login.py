@@ -127,11 +127,12 @@ def failure_counts(h, settings, *, username=USERNAME, peer="testclient"):
                 for scope, subject in (("login-account", keys[0]), ("login-pair", keys[2]))]
 
 
-def production(settings, monkeypatch):
+def production(settings, monkeypatch, common_passwords_file=None):
     # pg creates its disposable schema before the production app refuses these flags.
     for flag in TEST_ONLY_FLAGS:
         monkeypatch.delenv(flag, raising=False)
     return replace(settings, environment="production", public_origin="https://rota.test", deployment="production",
+                   common_passwords_file=str(common_passwords_file) if common_passwords_file else "",
                    forwarded_allow_ips="192.0.2.18", fmuc_data_key="01" * 32)
 
 
@@ -186,9 +187,9 @@ def test_password_login_reuses_existing_identity_and_department_session_limits(h
 
 @pytest.mark.postgres
 @pytest.mark.parametrize("provider", [False, True])
-def test_managed_password_login_and_logout_in_production(pg, tmp_path, monkeypatch, provider):
+def test_managed_password_login_and_logout_in_production(pg, tmp_path, monkeypatch, provider, common_passwords_file):
     settings, _, identity_id = provision(pg, tmp_path, subject=str(uuid.uuid4()) if provider else "pending:" + USERNAME)
-    settings = production(settings, monkeypatch)
+    settings = production(settings, monkeypatch, common_passwords_file)
     if provider:
         settings = institutional(pg, settings)
     monkeypatch.setattr(oidc, "document", lambda settings: pytest.fail("Password authentication must not contact an OIDC provider"))
@@ -230,10 +231,12 @@ def test_managed_password_login_and_logout_in_production(pg, tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("layout", ["renamed-only", "both"])
-def test_secure_legacy_refresh_reissues_proof_and_expires_host_cookie(h, tmp_path, monkeypatch, layout):
+def test_secure_legacy_refresh_reissues_proof_and_expires_host_cookie(h, tmp_path, monkeypatch, layout,
+                                                                     common_passwords_file):
     from apps.api import live
     settings, _, identity_id = provision(h, tmp_path)
-    settings = production(replace(settings, database_url="postgresql+psycopg://fixture@localhost/fixture"), monkeypatch)
+    settings = production(replace(settings, database_url="postgresql+psycopg://fixture@localhost/fixture"),
+                          monkeypatch, common_passwords_file)
     monkeypatch.setattr(live, "listen", lambda _url: None)
     department_id = h.seed["department_id"]
     with transaction(h.app.state.engine, write=True) as db:
@@ -299,11 +302,13 @@ def test_secure_legacy_refresh_reissues_proof_and_expires_host_cookie(h, tmp_pat
     "legacy-only-left-by-stage-a-or-rollback", "both-names", "host-only",
 ])
 @pytest.mark.parametrize("reader", [pre_stage_a_proof, stage_a_proof], ids=["pre-stage-a-tab", "stage-a-tab"])
-def test_open_tab_saves_pending_edit_once_after_secure_renewal(h, tmp_path, monkeypatch, reader, jar):
+def test_open_tab_saves_pending_edit_once_after_secure_renewal(h, tmp_path, monkeypatch, reader, jar,
+                                                             common_passwords_file):
     """A tab opened before the switch, on either bundle, keeps its pending edit after another tab renews the session."""
     from apps.api import live
     settings, _, identity_id = provision(h, tmp_path)
-    settings = production(replace(settings, database_url="postgresql+psycopg://fixture@localhost/fixture"), monkeypatch)
+    settings = production(replace(settings, database_url="postgresql+psycopg://fixture@localhost/fixture"),
+                          monkeypatch, common_passwords_file)
     monkeypatch.setattr(live, "listen", lambda _url: None)
     department_id = h.seed["department_id"]
     with transaction(h.app.state.engine, write=True) as db:
@@ -470,11 +475,13 @@ def test_password_login_requires_same_origin_and_does_not_log_credentials(h, man
     assert USERNAME not in recorded and PASSWORD not in recorded
 
 
-def test_production_passwords_require_store_and_legacy_oidc_values_do_not_configure_provider(tmp_path, monkeypatch):
+def test_production_passwords_require_store_and_legacy_oidc_values_do_not_configure_provider(
+        tmp_path, monkeypatch, common_passwords_file):
     path = tmp_path / "users.yml"
     path.write_text('{"users": {}}', encoding="utf-8")
     settings = production(Settings(database_url="postgresql+psycopg://synthetic@localhost/disposable",
-                                   identity_users_file=str(path), password_login_enabled=True), monkeypatch)
+                                   identity_users_file=str(path), password_login_enabled=True),
+                          monkeypatch, common_passwords_file)
     settings = replace(settings, oidc_issuer=settings.public_origin + "/authelia")
     settings.check()  # Managed-password-only production is valid.
     with pytest.raises(RuntimeError):
@@ -491,9 +498,10 @@ def test_authentication_method_migration_is_additive(h):
 
 
 @pytest.mark.postgres
-def test_production_managed_password_login_is_available_without_legacy_opt_in(pg, tmp_path, monkeypatch):
+def test_production_managed_password_login_is_available_without_legacy_opt_in(pg, tmp_path, monkeypatch,
+                                                                             common_passwords_file):
     settings, _, identity_id = provision(pg, tmp_path)
-    settings = production(replace(settings, password_login_enabled=False), monkeypatch)
+    settings = production(replace(settings, password_login_enabled=False), monkeypatch, common_passwords_file)
     with client_for(pg, settings) as client:
         assert client.get("/auth/config").json()["password_login"] is True
         assert post_login(client).status_code == 200
@@ -607,7 +615,8 @@ def test_password_login_preserves_unlimited_session_policy(h, managed):
 
 
 @pytest.mark.postgres
-def test_password_only_production_invitation_acceptance_and_login_keep_identity_and_roles(pg, tmp_path, monkeypatch):
+def test_password_only_production_invitation_acceptance_and_login_keep_identity_and_roles(
+        pg, tmp_path, monkeypatch, common_passwords_file):
     from apps.api.auth import authenticate
     from apps.api.services import accounts
     from packages.contracts.schemas import AccountInvite
@@ -615,7 +624,7 @@ def test_password_only_production_invitation_acceptance_and_login_keep_identity_
     path = tmp_path / "users.yml"
     path.write_text(json.dumps({"users": {}}), encoding="utf-8")
     settings = production(replace(pg.settings, identity_users_file=str(path), password_login_enabled=True,
-                                  password_login_progressive_delay=True), monkeypatch)
+                                  password_login_progressive_delay=True), monkeypatch, common_passwords_file)
     username, password = "invited." + secrets.token_hex(6), secrets.token_urlsafe(30)
     with transaction(pg.app.state.engine, write=True) as db:
         actor = authenticate(db, token, settings=pg.settings)

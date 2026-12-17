@@ -54,6 +54,7 @@ def write_shard(reports, plan, shard, attempt, *, replica=1, red=False, error=Fa
                "base_census_sha256": hashlib.sha256(census.read_bytes()).hexdigest(),
                "reports": [report]}
     (folder / "shard-receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+    (folder / "shard-plan.json").write_text(json.dumps(plan), encoding="utf-8")
     return folder
 
 

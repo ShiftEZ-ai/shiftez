@@ -31,9 +31,12 @@ def test_series_preview_finds_overnight_peer_across_the_date_line(h):
     assert conflict['start'] == '2026-10-04T11:00:00Z' and conflict['end'] == '2026-10-04T12:00:00Z'
 
 
-def test_series_archived_occurrences_do_not_block_future_template_cancellation(h):
+def test_series_archived_occurrences_do_not_block_future_template_cancellation(h, published=False):
     peer = reviewed(h, candidate(h, 'Synthetic archived peer'))
     workspace = materialise(h, peer)
+    if published:
+        # An archived rota's publication stays current but leaves the canonical current selection.
+        workspace = h.detail(h.publish(workspace)['workspace'])['workspace']
     h.command('coordinator', 'workspace.archive', {'reason': 'Archive the synthetic alternative draft'},
               workspace['id'], workspace['revision'])
     conflicts = preview(h, candidate(h))['conflicts']
@@ -43,6 +46,10 @@ def test_series_archived_occurrences_do_not_block_future_template_cancellation(h
     result = apply_action(h, action)
     assert result['cancelled_occurrence_on'] == '2026-10-05'
     assert not any(row['date'] == '2026-10-05' for row in preview(h, candidate(h))['conflicts'])
+
+
+def test_series_archived_published_occurrences_do_not_block_future_template_cancellation(h):
+    test_series_archived_occurrences_do_not_block_future_template_cancellation(h, published=True)
 
 
 def test_series_replaced_publication_days_offer_executable_template_cancellation(h):
@@ -81,6 +88,11 @@ def test_series_preview_preserves_explicit_issued_closure_when_current_absence_c
     conflicts = preview(h, candidate(h))['conflicts']
     issued_overlap = [row for row in conflicts if row['other_shift_id'] == shift_id]
     assert bool(issued_overlap) is not initially_absent
+    # Archived, the rota supplies neither an issued duty nor frozen closure evidence.
+    workspace = h.detail(workspace)['workspace']
+    h.command('coordinator', 'workspace.archive', {'reason': 'Archive the synthetic issued clinic'},
+              workspace['id'], workspace['revision'])
+    assert not [row for row in preview(h, candidate(h))['conflicts'] if row['other_shift_id'] == shift_id]
 
 
 @pytest.fixture
@@ -166,3 +178,8 @@ def test_series_preview_preserves_issued_closure_when_current_absence_changes(h,
     conflicts = preview(h, candidate(h))['conflicts']
     issued_overlap = [row for row in conflicts if row['other_shift_id'] == shift_id]
     assert bool(issued_overlap) is not initially_absent
+    # Archived, the rota supplies neither an issued duty nor frozen closure evidence.
+    workspace = h.detail(workspace)['workspace']
+    h.command('coordinator', 'workspace.archive', {'reason': 'Archive the synthetic issued clinic'},
+              workspace['id'], workspace['revision'])
+    assert not [row for row in preview(h, candidate(h))['conflicts'] if row['other_shift_id'] == shift_id]

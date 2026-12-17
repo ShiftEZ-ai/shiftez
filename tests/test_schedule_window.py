@@ -469,6 +469,7 @@ def test_unchanged_windows_answer_304_and_a_new_publication_changes_the_tag(h):
         "/api/schedule/days?start=2026-10-01&end=2026-11-01").headers["etag"]
 
 
+@pytest.mark.usefixtures('branding_editor')
 def test_window_tags_change_when_the_organisation_timezone_changes(h):
     published_rota(h)
     client = h.client('coordinator')

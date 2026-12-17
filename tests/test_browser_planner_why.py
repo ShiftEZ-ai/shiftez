@@ -136,6 +136,58 @@ def test_why_tab_explains_everyone_and_acts_with_undo(browser, live_server, h):
         context.close()
 
 
+# The "Open in panel" label's room beside the cell's corner icons, each word's and the whole label's width in its own font.
+OPEN_LABEL = """async n => {
+  await document.fonts.ready;
+  const s = getComputedStyle(n, '::before'), c = getComputedStyle(n);
+  const marks = [...n.querySelectorAll(':scope>:is(.wk-check-hit,.wk-cell-mark)')].map(m => m.getBoundingClientRect().left);
+  const ctx = document.createElement('canvas').getContext('2d');
+  ctx.font = `${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
+  const words = s.content.slice(1, -1).split(' '), box = n.getBoundingClientRect();
+  const end = box.right - parseFloat(c.borderRightWidth) - parseFloat(c.paddingRight) - parseFloat(s.marginInlineEnd);
+  return {room: end - box.left - parseFloat(c.borderLeftWidth) - parseFloat(c.paddingLeft), end,
+          icons: marks.length ? Math.min(...marks) : null,
+          whole: ctx.measureText(words.join(' ')).width, widest: Math.max(...words.map(w => ctx.measureText(w).width)),
+          content: s.content, whiteSpace: s.whiteSpace, textOverflow: s.textOverflow, outline: c.outlineStyle + ' ' + c.outlineWidth}
+}"""
+
+
+def test_open_in_panel_label_never_clips_mid_word_beside_the_cell_icons(browser, live_server, h):
+    """At 1440 px the session panel narrows the week's day columns, and a cell with a selection box and a session issue
+    marker gives the label's line less room (--wk-clear) than "Open in panel" needs: it wraps between words instead of
+    clipping to "Open in p…", stays clear of both icons, and the ring and label still say which cell is open in light,
+    dark and forced colours."""
+    person, other = h.seed['people'][:2]
+    h.policy({'kind': 'minimum_cover', 'minimum': 2})
+    h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave', 'start': '2026-10-04T00:00:00+02:00',
+                                                     'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Synthetic leave'})
+    created = h.shift(h.workspace('Open in panel label', '2026-10-04', '2026-10-11'),
+                      '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00', people=[person, other])
+    w = h.lifecycle(created['workspace'], 'validate')['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'planner')
+        open_rota(page, w['id'])
+        expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+        pick_view(page, 'Week')
+        cell = page.locator(f'.wk-grid .wk-cell[data-session~="{created["shift_id"]}"]')
+        expect(cell.locator(':scope>.wk-check-hit')).to_have_count(1)
+        expect(cell.locator(':scope>.wk-cell-mark')).to_have_count(1)  # the cover gap a leave leaves: the cell's own marker
+        cell.locator('button.pchip').first.click()
+        expect(page.locator('.wk-panel')).to_be_visible()
+        expect(cell).to_have_class(re.compile(r'\bis-explained\b'))
+        for media in ({'color_scheme': 'light'}, {'color_scheme': 'dark'}, {'forced_colors': 'active'}):
+            page.emulate_media(**media)
+            label = cell.evaluate(OPEN_LABEL)
+            assert label['content'] == '"Open in panel"', (media, label)
+            assert label['end'] <= label['icons'] + 0.5, (media, label)  # the label's line ends before the icons begin
+            assert label['widest'] <= label['room'], (media, label)  # every word fits whole beside the icons
+            # Too narrow for one line (the case the panel makes): it wraps between words, never clips with an ellipsis.
+            assert label['whole'] <= label['room'] or (label['whiteSpace'] != 'nowrap' and label['textOverflow'] != 'ellipsis'), (media, label)
+            assert label['outline'] == 'solid 2px', (media, label)
+    finally:
+        context.close()
+
 
 def test_a_highlighted_person_is_ringed_on_their_published_chips_too(browser, live_server, h):
     """One person reads the same everywhere: the published read-only chips around a draft (.sd-greychip) carry the

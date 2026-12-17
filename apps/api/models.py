@@ -369,6 +369,15 @@ class RateLimit(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, nullable=False)
 
 
+class EventStreamLease(Base):
+    """Disposable sign-in scoped admission for one open stream."""
+    __tablename__ = "event_stream_leases"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    identity_id: Mapped[str] = mapped_column(ForeignKey("identities.id", ondelete="CASCADE"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    __table_args__ = (Index("ix_event_stream_leases_identity_expiry", "identity_id", "expires_at"),)
+
+
 class OIDCFlow(Record, Base):
     __tablename__ = "oidc_flows"
     state_hash: Mapped[str] = mapped_column(String(64), unique=True)
@@ -1960,7 +1969,14 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
     __table_args__ = (Index("ix_jobs_workspace_kind_status", "workspace_id", "kind", "status"),
                      Index("ix_jobs_status_created", "status", "created_at"),
                      Index("ix_jobs_worker_lease", "worker_id", "status"),
-                     Index("ix_jobs_status_lease", "status", text("coalesce(heartbeat_at, started_at)")))
+                     Index("ix_jobs_status_lease", "status", text("coalesce(heartbeat_at, started_at)")),
+                     Index("uq_jobs_live_validation", "workspace_id", text("(input_snapshot ->> 'validation_request_key')"),
+                           unique=True,
+                           sqlite_where=text("kind = 'validation' AND status IN ('queued', 'running')"),
+                           postgresql_where=text("kind = 'validation' AND status IN ('queued', 'running')")),
+                     Index("uq_jobs_live_generation", "workspace_id", unique=True,
+                           sqlite_where=text("kind = 'generation' AND status IN ('queued', 'running')"),
+                           postgresql_where=text("kind = 'generation' AND status IN ('queued', 'running')")))
 
     @classmethod
     def __declare_last__(cls):
@@ -2190,6 +2206,8 @@ class CalendarFeed(Record, DepartmentRecord, Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     hidden_event_type_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     detail: Mapped[str] = mapped_column(String(16), default="generic", server_default="generic")
+    __table_args__ = (Index("uq_calendar_feeds_active", "identity_id", "department_id", unique=True,
+                            sqlite_where=text("revoked IS FALSE"), postgresql_where=text("revoked IS FALSE")),)
 
 
 class TableView(Record, DepartmentRecord, Base):

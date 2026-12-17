@@ -370,10 +370,12 @@ def override_checks(db, actor, definition):
 
 
 def reads_retired_policies(data):
-    """Catalogue bindings and fact source references can need retired versions; nothing else reads them."""
+    """Catalogue bindings and live fact source references can need retired versions; nothing else reads them.
+    Without bindings, materialisation skips facts that are not active and on, so their history reads nothing."""
     return bool(data.get('source_bindings') or any(
         fact['data'].get('goal_ref') or (fact['data'].get('line') or {}).get('source_bindings')
-        for fact in data.get('scheduling_facts') or ()))
+        for fact in data.get('scheduling_facts') or ()
+        if fact.get('status', 'active') == 'active' and fact.get('on', True)))
 
 
 def people_data(db, actor, day, *, last=None):
@@ -611,6 +613,10 @@ def require_policy_version(db, actor, *definitions, retained=()):
 def create_policy(db, actor, command, catalogue=False):
     require_role(actor, "coordinator", "admin")
     value = s.PolicyInput.model_validate(command.payload)
+    from apps.api.errors import require_compatible_supervision
+    require_compatible_supervision(command.payload)
+    if value.definition.replaces_id:
+        require_compatible_supervision(scoped(db, m.Policy, value.definition.replaces_id, actor).definition)
     require(value.definition.rule.kind != 'team_lead_requirement' and value.definition.legacy_lead_conversion is None,
             'USE_RULE_CATALOGUE', 'Change team leads in Rules', 422)
     require(value.definition.seeded_line_ids is None, 'SOURCE_BINDING_IMMUTABLE',
@@ -686,7 +692,7 @@ def policy_impact(db, actor, policy, *, details=True, acknowledge_unresolved=Fal
             data = domain_snapshot(db, workspace, operational=workspace.status == "published", policy_overrides=candidates,
                                    shared_inputs=shared, scope_interval_cache={}, include_fairness=not quota_only)
             # Matching facts stay immutable for this check; never share its answers across rotas or commands.
-            data.update(_policy_applies_cache={}, _policy_applies_people=True, _workload_matches_cache={})
+            data.update(_policy_applies_cache={}, _policy_applies_people=True, _workload_matches_cache={}, _skip_rounds=True)
             result = evaluate(data, quota_only=True) if quota_only else evaluate(data)
             from packages.domain.conditions import active_rules
             if any(p['id'] in policy_ids and p['kind'] == 'block_quota' for p in active_rules(data)) and result.get("quota_report") is not None:
@@ -889,6 +895,54 @@ def _activation_commands(command):
             for index, item in enumerate(value.items)]
 
 
+def _require_catalogue_predecessors(db, actor, pending, decisions):
+    """Check the entire batch against one active set, again inside the serialized writer."""
+    from .catalogue_version import catalogue_state
+    from .rule_catalogue import NATIVE_LINE_ENTRIES
+    from apps.api.errors import require_compatible_supervision
+
+    proposals = [(policy, decision) for (policy, _), decision in zip(pending, decisions, strict=True)
+                 if policy.kind == 'catalogue']
+    if not proposals:
+        return
+    active = policies_with_status(db, actor, 'active')
+    department, native = catalogue_state(db, actor.department_id, active)
+    by_entry = {}
+    for policy in active:
+        if policy.kind == 'catalogue':
+            by_entry.setdefault(policy.definition['rule']['id'], {})[policy.id] = policy
+    seen = set()
+    message = 'The original rule changed. Reload and propose the change again'
+    for proposal, decision in proposals:
+        definition = proposal.definition
+        require_compatible_supervision(definition)
+        rule = definition['rule']
+        entry, version = rule['id'], rule.get('catalogue_version', 1)
+        require(entry not in seen, 'STALE_REVISION', message, 409)
+        seen.add(entry)
+        if entry == 'team_leads':
+            continue  # Its reviewed leadership conversion owns the source list.
+        current = by_entry.get(entry, {})
+        merged = set(definition.get('merged_ids') or ())
+        if predecessor := definition.get('replaces_id'):
+            merged.add(predecessor)
+        if version == 2:
+            require(department != 1 or native and (entry in native or entry in NATIVE_LINE_ENTRIES),
+                    'STALE_REVISION', message, 409)
+            require(not decision.replaces_ids, 'REPLACEMENT_KIND', 'Review other rule retirements separately', 409)
+            require(merged == current.keys() and len(current) <= 1 and all(
+                row.definition['rule'].get('catalogue_version') == 2 for row in current.values()),
+                'STALE_REVISION', message, 409)
+        else:
+            # A legacy grouping can also retire primitives. Only authenticated
+            # seeded defaults can cross versions during an ordinary legacy edit.
+            require(entry not in native and current.keys() <= merged and len(current) <= 1,
+                    'STALE_REVISION', message, 409)
+            require(all((old := scoped(db, m.Policy, ident, actor)).status == 'active'
+                        and (old.kind != 'catalogue' or ident in current) for ident in merged),
+                    'STALE_REVISION', message, 409)
+
+
 def _activation_inputs(db, actor, commands):
     """Read and validate activation candidates without changing lifecycle state."""
     pending, decisions = [], []
@@ -919,6 +973,7 @@ def _activation_inputs(db, actor, commands):
         require(checked['compatible'], "SOLVER_RULE_INCOMPATIBLE",
                 "Adjust the rule settings before activation", 422, checked['issues'])
         pending.append((policy, value.reason))
+    _require_catalogue_predecessors(db, actor, pending, decisions)
     require_policy_version(db, actor, *(policy.definition for policy, _ in pending),
                            retained=[policy for policy, _ in pending])
     entries, predecessors = set(), set()
@@ -1097,6 +1152,7 @@ def activate_policies(db, actor, commands, require_checks=False):
             require(policy.status == 'proposed', 'WORKFLOW_STATE', 'Only a proposed policy can be activated', 409)
             pending.append((policy, value.reason))
             decisions.append(value)
+        _require_catalogue_predecessors(db, actor, pending, decisions)
     check_ids = sorted({ident for decision in decisions for ident in decision.check_job_ids})
     if prepared is not None:
         require([p.id for p, _ in pending] == prepared['policy_ids'], 'STALE_INPUTS',
@@ -1728,7 +1784,7 @@ def grouping_proof(db, actor, groups, model=False, score_may_move=False):
         before_data = domain_snapshot(db, w, operational=w.status == "published", mandatory_rules=False)
         after_data = domain_snapshot(db, w, operational=w.status == "published", policy_overrides=retire + made,
                                      mandatory_rules=False)
-        a, b = evaluate(before_data), evaluate(after_data)
+        a, b = evaluate({**before_data, '_skip_rounds': True}), evaluate({**after_data, '_skip_rounds': True})
         diff = same_checks(a, b, id_map)
         score = lambda data, validation: schedule_score(data, validation, data["department"].get("generation_defaults"))["score"]
         result["rotas"].append({"workspace_id": w.id, "name": w.name, "status": w.status, **diff,

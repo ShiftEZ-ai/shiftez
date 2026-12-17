@@ -7,7 +7,8 @@ are kept as they are.
 
 The file is written as JSON, which is valid YAML: Authelia reads it unchanged and no YAML library is needed here. A file
 that is not in that form (hand-edited YAML) is refused with a clear message instead of being guessed at; convert it
-once with scripts/local-deploy/identity_volume.py.
+once with scripts/local-deploy/identity_volume.py. A file that cannot be read, updated or validated raises
+IdentityStoreUnavailable: no account's state in it is known, so callers deny sign-in rather than guess.
 
 Passwords are hashed with argon2id using Authelia's default parameters (the parameters travel in the hash, so Authelia
 verifies them as written). Plain passwords never leave the calling function and are never logged.
@@ -36,7 +37,11 @@ _DUMMY = HASHER.hash(secrets.token_urlsafe(16))  # unknown names cost the same a
 
 
 class IdentityStoreError(RuntimeError):
-    """The users file could not be read or written; the message is safe to show (no secrets)."""
+    """A refused sign-in store operation; the message is safe to show (no secrets)."""
+
+
+class IdentityStoreUnavailable(IdentityStoreError):
+    """The users file as a whole could not be read or updated, so no account's state in it is known."""
 
 
 class IdentityStore(Protocol):
@@ -47,8 +52,8 @@ class IdentityStore(Protocol):
     def set_password(self, username: str, password: str) -> None: ...
     def set_password_hash(self, username: str, digest: str) -> None: ...
     def set_disabled(self, username: str, disabled: bool) -> None: ...
-    def verify(self, username: str, password: str) -> bool: ...
-    def verify_credential(self, username: str, password: str) -> str | None: ...
+    def verify(self, username: str, password: str, *, rehash: bool = True) -> bool: ...
+    def verify_credential(self, username: str, password: str, *, rehash: bool = True) -> str | None: ...
     def credential_matches(self, username: str, credential: str) -> bool: ...
     def remove(self, username: str) -> None: ...
 
@@ -84,12 +89,13 @@ def _locked(path: Path):
 def validate(data) -> dict:
     """The shape Authelia's file backend accepts (as far as this module relies on it)."""
     if not isinstance(data, dict) or not isinstance(data.get("users"), dict):
-        raise IdentityStoreError("The users file must contain a 'users' mapping")
-    for name, user in data["users"].items():
+        raise IdentityStoreUnavailable("The sign-in users file must contain a 'users' mapping")
+    # Messages name no sign-in: they can reach an admin of another department.
+    for user in data["users"].values():
         if not isinstance(user, dict) or not isinstance(user.get("password"), str) or not isinstance(user.get("displayname"), str):
-            raise IdentityStoreError(f"Sign-in user {name!r} lacks a display name or password hash")
+            raise IdentityStoreUnavailable("A sign-in user entry lacks a display name or password hash")
         if "disabled" in user and not isinstance(user["disabled"], bool):
-            raise IdentityStoreError(f"Sign-in user {name!r} has an invalid 'disabled' value")
+            raise IdentityStoreUnavailable("A sign-in user entry has an invalid 'disabled' value")
     return data
 
 
@@ -126,13 +132,13 @@ class AutheliaUsersFile:
         try:
             raw = self.path.read_bytes()
         except OSError:
-            raise IdentityStoreError("The sign-in users file cannot be read; check ROTA_IDENTITY_USERS_FILE and its mount") from None
+            raise IdentityStoreUnavailable("The sign-in users file cannot be read; check ROTA_IDENTITY_USERS_FILE and its mount") from None
         if len(raw) > MAX_FILE_BYTES:
-            raise IdentityStoreError("The sign-in users file is unexpectedly large")
+            raise IdentityStoreUnavailable("The sign-in users file is unexpectedly large")
         try:
             data = json.loads(raw.decode("utf-8-sig"))
-        except (UnicodeError, ValueError):
-            raise IdentityStoreError("The sign-in users file is not in the form Rota writes (JSON-style YAML); convert it with "
+        except (UnicodeError, ValueError, RecursionError):
+            raise IdentityStoreUnavailable("The sign-in users file is not in the form Rota writes (JSON-style YAML); convert it with "
                                      "scripts/local-deploy/identity_volume.py") from None
         return validate(data)
 
@@ -156,10 +162,14 @@ class AutheliaUsersFile:
             raise
 
     def _change(self, apply) -> None:
-        with _locked(self.path):
-            data = self._read()
-            apply(data["users"])
-            self._write(data)
+        try:
+            with _locked(self.path):
+                data = self._read()
+                apply(data["users"])
+                self._write(data)
+        except OSError:
+            # The lock file, the temporary file or the replace failed (for example a read-only mount).
+            raise IdentityStoreUnavailable("The sign-in users file cannot be updated; check its writable mount") from None
 
     def get(self, username: str) -> dict | None:
         user = self._read()["users"].get(username)
@@ -176,8 +186,8 @@ class AutheliaUsersFile:
     def onboarding_users(self) -> dict[str, dict]:
         try:
             users = self._read()["users"]
-        except IdentityStoreError:
-            raise IdentityStoreError("The sign-in store could not be read. Ask the operator.") from None
+        except IdentityStoreUnavailable:
+            raise IdentityStoreUnavailable("The sign-in store could not be read. Ask the operator.") from None
         return {name: {"displayname": user["displayname"], "email": user.get("email"),
                        "disabled": user.get("disabled", False), "pending_marker": pending_marker(user)}
                 for name, user in users.items()}
@@ -230,15 +240,16 @@ class AutheliaUsersFile:
         """Delete the sign-in entry (password hash included); a missing one is already gone."""
         self._change(lambda users: users.pop(username, None))
 
-    def verify(self, username: str, password: str) -> bool:
-        return self.verify_credential(username, password) is not None
+    def verify(self, username: str, password: str, *, rehash: bool = True) -> bool:
+        return self.verify_credential(username, password, rehash=rehash) is not None
 
     def credential_matches(self, username: str, credential: str) -> bool:
         user = self._read()["users"].get(username)
         return bool(user and user["password"] == credential and not user.get("disabled", False))
 
-    def verify_credential(self, username: str, password: str) -> str | None:
-        """Verify outside the database lock; return the exact credential to recheck before issuing a session."""
+    def verify_credential(self, username: str, password: str, *, rehash: bool = True) -> str | None:
+        """Verify outside the database lock; return the exact credential to recheck before issuing a session.
+        rehash=False never rewrites the users file, for a caller whose later failure must leave it as it was."""
         for attempt in range(2):
             user = self._read()["users"].get(username)
             stored = user["password"] if user else _DUMMY
@@ -264,7 +275,7 @@ class AutheliaUsersFile:
             target = extract_parameters(_DUMMY)
             upgrade = usable and all(getattr(target, field) >= getattr(parameters, field) for field in
                                      ("version", "time_cost", "memory_cost", "parallelism", "hash_len", "salt_len"))
-            if valid and upgrade and HASHER.check_needs_rehash(stored):
+            if valid and rehash and upgrade and HASHER.check_needs_rehash(stored):
                 digest = hash_password(password)
 
                 def apply(users):
@@ -274,15 +285,16 @@ class AutheliaUsersFile:
                     valid = bool(current and current["password"] == stored and not current.get("disabled", False))
                     if valid:
                         current["password"] = digest
-                try:
-                    self._change(apply)
-                except OSError:
-                    raise IdentityStoreError("The sign-in users file cannot be updated; check its writable mount") from None
+                self._change(apply)
                 # A competing login may have upgraded the same password; verify its new hash once outside the lock.
                 if not valid and attempt == 0:
                     continue
                 stored = digest
-            return stored if valid and self.credential_matches(username, stored) else None
+            current = valid and self.credential_matches(username, stored)
+            # Without rehash, a sign-in may have upgraded the same password after the read: verify its new hash once.
+            if valid and not current and not rehash and attempt == 0:
+                continue
+            return stored if current else None
 
 
 def store_for(settings) -> IdentityStore | None:

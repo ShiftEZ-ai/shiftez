@@ -762,7 +762,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     return [...found.issues.filter(x=>lineOfIssue(x)===n).map(x=>({kind:'refused',title:'This line is refused',message:x.message,other:''})),
       ...found.duplicates.filter(d=>d.line_ids.includes(id)).map(d=>({kind:'same',title:'The same line twice',message:words.same(d),other:(d.line_ids as string[]).find(x=>x!==id)||''})),
       ...actionableWarnings().filter(w=>w.line_id===id||w.kind==='both'&&w.other_id===id).map(w=>({kind:String(w.kind),
-        title:WARNING_TITLES[w.kind]||'Narrower but weaker',message:words.warn(w),other:String(w.line_id===id?w.other_id:w.line_id)}))];};
+        title:WARNING_TITLES[w.kind]||'Narrower but weaker',message:words.warn(w),other:otherLineOf(w,id)}))];};
   /** One compact bar above the table: how many lines have each issue, and a way to show only those lines. */
   function summary(){
     if(!found){issues.replaceChildren(...(checkOutcome?.status==='unavailable'?[unavailableNote('the rule check',checkOutcome.error,{retry:recheck,what:'rule check',after:'Lines are checked again by the server when you propose.',compact:true,stale:true})]:[]));return;}
@@ -771,10 +771,11 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     const refused=ids(id=>issuesOf(id).some(x=>x.kind==='refused')),general=found.issues.filter(x=>lineOfIssue(x)<0);
     const warnings=actionableWarnings();
     const count=(kind:string)=>warnings.filter(w=>w.kind===kind).length,weaker=count('weaker'),both=count('both'),inherits=count('inherits'),short=count('pool_shortfall');
+    const idle=new Set(warnings.filter(w=>String(w.kind).startsWith('companion_')).map(w=>w.line_id)).size;
     // SW3-B-22: why a line is refused is said where it is counted (it was only behind the ⚠'s click).
     const why=[...new Set(draft.lines.flatMap(l=>issuesOf(l.id).filter(x=>x.kind==='refused').map(x=>x.message)))];
     const parts=[refused?plural(refused,'line')+' refused'+(why.length===1?`: ${why[0]}`:''):'',same?plural(same,'duplicate line'):'',inherits?`${inherits} inherit${inherits===1?'s':''} a conflict`:'',
-      weaker?`${weaker} weaker`:'',both?`${both} both apply`:'',short?`${short} cannot be met with the eligible pool`:'',general.length?plural(general.length,'other problem'):''].filter(Boolean);
+      weaker?`${weaker} weaker`:'',both?`${both} both apply`:'',short?`${short} cannot be met with the eligible pool`:'',idle?`${plural(idle,'line')} add${idle===1?'s':''} no cover yet`:'',general.length?plural(general.length,'other problem'):''].filter(Boolean);
     if(!parts.length){issues.replaceChildren();if(onlyAffected){onlyAffected=false;table.refresh(true);}return;}
     const toggle=button(onlyAffected?'Show all lines':'Show these lines',()=>{onlyAffected=!onlyAffected;table.refresh(true);summary();},'',{class:'link-button'});
     const more:HTMLButtonElement|null=general.length?button('Details',()=>popover(more!,(panel)=>panel.append(el('ul',{class:'rc-diff rc-twin'},...general.map(x=>el('li',{},x.message)))),{label:'Other problems'}),'',{class:'link-button'}):null;
@@ -873,8 +874,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   /** R6c: a line that gives way, or wins, shows ⚠; its popover says who is covered twice, which line wins and the fixes. */
   function checkCell(line:RuleLine):Child{
     const own=issuesOf(line.id);
-    if(own.length){const x=own[0],b=badge(x.kind==='refused'?'⚠ Refused':x.kind==='same'?'⚠ Same line':x.kind==='both'?'⚠ Both apply':x.kind==='inherits'?'⚠ Inherits a conflict':'⚠ Weaker',
-        x.kind==='weaker'||x.kind==='both'?'warn':'err','rc-overlap',{as:'button',...popup('dialog'),tip:x.message,'data-rule-mark':x.kind});
+    if(own.length){const x=own[0],mark=issueMark(x.kind),b=badge(mark.text,mark.tone,'rc-overlap',{as:'button',...popup('dialog'),tip:x.message,'data-rule-mark':x.kind});
       b.addEventListener('click',ev=>{ev.stopPropagation();popover(b,(pop,close)=>pop.append(el('div',{class:'rc-twin'},
         ...own.flatMap(i=>[el('strong',{},i.title),el('p',{},i.message+'.')]),
         el('div',{class:'actions'},...(x.other?[button('Show the other line',()=>{close();show(x.other);},'secondary small')]:[])),
@@ -1872,7 +1872,7 @@ export function checkWords(e:RuleCatalogueEntry,lines:()=>RuleLine[],names:Namer
     over:(x:Row)=>`${said(x.line_id)} gives way to ${(x.winner_ids as string[]).map(said).join(' and ')}${(x.numbers as string[]|undefined)?.length?` on its ${(x.numbers as string[]).join(' and ')}`:''} for ${plural(x.people,'person','people')} today`,
     /** "Everyone ≤ 5 gives way to Senior grade ≤ 6 for 11 people": an overlap in one short line, as information. */
     gives:(x:Row)=>`${short(x.line_id)} gives way to ${(x.winner_ids as string[]).map(short).join(' and ')} for ${plural(x.people,'person','people')}`,
-    warn:(w:Row)=>w.kind==='pool_shortfall'?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} today: neither is more specific, so each of their numbers holds`
+    warn:(w:Row)=>w.kind==='pool_shortfall'||String(w.kind).startsWith('companion_')?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} today: neither is more specific, so each of their numbers holds`
       :w.kind==='inherits'?`${said(w.line_id)} inherits ${Object.entries(w.inherited as Record<string,number>).map(([k,v])=>`${k} ${v}`).join(' and ')} from ${said(w.other_id)}, which contradicts its own numbers: give it None`
       :`${said(w.line_id)} is narrower but weaker than ${said(w.other_id)}: safety lines all apply, so the broader one still binds`};
 }
@@ -1953,8 +1953,15 @@ export function lineGivesWay(
     el('p',{class:'rc-gives-way-summary'},...sentences),
     el('details',{class:'rc-gives-way-details'},el('summary',{},'Details'),...detailsBody));
 }
+/** A line's first check finding as its row mark: words and tone. A line that adds no cover yet is a warning, never refused. */
+export const issueMark=(kind:string):{text:string;tone:'warn'|'err'}=>kind.startsWith('companion_')?{text:'⚠ No cover yet',tone:'warn'}
+  :{text:kind==='refused'?'⚠ Refused':kind==='same'?'⚠ Same line':kind==='both'?'⚠ Both apply':kind==='inherits'?'⚠ Inherits a conflict':'⚠ Weaker',
+    tone:kind==='weaker'||kind==='both'?'warn':'err'};
+/** The other line a warning names for line `id`, or '' when it names none (no "Show the other line"). */
+export const otherLineOf=(w:Row,id:string):string=>String((w.line_id===id?w.other_id:w.line_id)||'');
 /** The check's warnings by kind, as a line's issue title. */
-const WARNING_TITLES:Record<string,string>={both:'Both apply',weaker:'Narrower but weaker',inherits:'Inherits a conflict',pool_shortfall:'Rule cannot be met'};
+const WARNING_TITLES:Record<string,string>={both:'Both apply',weaker:'Narrower but weaker',inherits:'Inherits a conflict',pool_shortfall:'Rule cannot be met',
+  companion_no_supervised_duty:'No supervised duty type',companion_no_qualified_supervisor:'No qualified supervisor'};
 /** The line an issue names ("definition.rule.lines.3…", "Line 4: …"), or -1 for the rule as a whole. */
 const lineOfIssue=(x:Row)=>{const m=/lines\.(\d+)/.exec(String(x.field||''))||/^Line (\d+):/.exec(String(x.message||''));return m?Number(m[1])-(m[0].startsWith('Line')?1:0):-1;};
 /** What the server says about these lines before anything is saved (duplicates, overlaps, warnings, issues). */
@@ -2118,12 +2125,20 @@ const OPTION_WORDS:Record<string,Record<string,string>>=Object.assign({},...RULE
 const choiceWords=(f:string,v:string)=>OPTION_WORDS[f]?.[v]||CHOICE_WORDS[f]?.[v]||words(v);
 const words=(s:string)=>s.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
 /** A Fair share line's share in words: "150% of a fair share", "2 more than a fair share". */
+const isSingleWeekdaySetting=(f:string)=>f==='weekend_start'||f==='weekday'||f.endsWith('_weekday');
+const singleWeekdayName=(x:unknown):string|null=>{
+  if(x===null||x===undefined||x===''||typeof x==='boolean')return null;
+  const n=Number(x);
+  return Number.isInteger(n)&&n>=0&&n<7?weekdayNames([n]):null;
+};
 /** A setting's value in words (a condition tree as its sentence, dates, ids as names, choices as their words). */
 export function settingValue(ctx:Context,names:Namer,f:string,x:unknown):string{
   const tree=(t:unknown)=>conditionsText(t as Conditions,names.label)||'—';
+  const day=isSingleWeekdaySetting(f)?singleWeekdayName(x):null;
   return Array.isArray(x)&&x.some(v=>v&&typeof v==='object')?x.map((t,i)=>`${i+1}. ${tree(t)}`).join(' '):
     f==='share_adjustment'&&x&&typeof x==='object'?shareWords(x as {mode?:string;value?:number}):
     f==='proration_weekdays'?(Array.isArray(x)&&x.length?weekdayNames(x.map(Number)):ALL_WHEN_EMPTY[f]||'Every working day'):
+    day!==null?day:
     typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)?formatDate(f==='ends_on'?lastIncludedDate(x):x):x&&typeof x==='object'&&!Array.isArray(x)?tree(x):Array.isArray(x)?idWords(ctx,f,x):x===null||x===undefined?'None':x===''?'—':typeof x==='boolean'?(x?'Yes':'No'):choiceWords(f,String(x));
 }
 /** A rule's settings change, one row per setting: what it was and what it becomes (RU-22: never just "Settings changed"). */
@@ -2168,6 +2183,10 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
   const section=(kind:string)=>{
     const props=(defs.$defs[mapping[kind]?.split('/').pop()||'']?.properties||{}) as Settings,now=current[kind]||{},need=e.needs?.[kind]||[];
     const rows=settingFields(kind,e,forLine).flatMap(f=>{const reads=read.length,out=(():(HTMLElement|string)[]=>{
+      if(f==='strict_weekly_group'&&!ctx.me.supervision_writes){
+        if(now[f]!==undefined)read.push(()=>[kind,f,now[f]]);
+        return now[f]==null?[]:[note('Strict weekly round group '+now[f]+' is read-only in this version.')];
+      }
       const p=props[f];if(!p)return [];
       // A named trigger shows only where one is stored (kept readable); a new rule picks Who triggers cover instead.
       if(f==='when_person_ids'&&!need.includes(f)&&settingFields(kind,e,forLine).includes('when_conditions')&&!(now[f]||[]).length&&!(inherited[kind]?.[f]||[]).length)return [];
@@ -2223,15 +2242,16 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
         if(!editable)return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),el('b',{},lineFact??(value?formatDate(f==='ends_on'?lastIncludedDate(String(value)):String(value)):'Not set')),help?el('small',{class:'hint'},help):'')];
         const d=field(label,'date',value?String(value):'');if(f==='ends_on')lastDayIncluded(d.input);
         read.push(()=>[kind,f,dateValue(d.input)||cleared]);return withHelp(d.wrap);}
-      if(!(type==='boolean'||type==='integer'||type==='number'||enumOf||f==='weekend_start'||isWeekdayList||list&&(type==='array'||type==='string')))return [];
+      if(!(type==='boolean'||type==='integer'||type==='number'||enumOf||isSingleWeekdaySetting(f)||isWeekdayList||list&&(type==='array'||type==='string')))return [];
       // Read-only: the value as a fact, never a disabled control that looks editable.
       if(!editable){
         const shown=value??p.default;
-        const text=type==='boolean'?(shown?'Yes':'No'):f==='weekend_start'&&shown!=null?WEEKDAYS[Number(shown)]:isWeekdayList?(Array.isArray(shown)&&shown.length?weekdayNames(shown.map(Number)):ALL_WHEN_EMPTY[f]||'Every working day'):enumOf&&shown!=null?choiceWords(f,String(shown))
+        const singleDay=isSingleWeekdaySetting(f)?singleWeekdayName(shown):null;
+        const text=type==='boolean'?(shown?'Yes':'No'):singleDay!==null?singleDay:isWeekdayList?(Array.isArray(shown)&&shown.length?weekdayNames(shown.map(Number)):ALL_WHEN_EMPTY[f]||'Every working day'):enumOf&&shown!=null?choiceWords(f,String(shown))
           :type==='array'&&list?idWords(ctx,f,value):type==='string'&&list?(value?idWords(ctx,f,[value]):'Not set'):shown!=null&&shown!==''?String(shown):'Not set';
         return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),el('b',{},lineFact??text),help?el('small',{class:'hint'},help):'')];}
       if(type==='boolean'){const c=check(label,value??p.default??false,help);read.push(()=>[kind,f,!forLine&&c.input.checked===(p.default??false)&&value===undefined?undefined:c.input.checked]);return [own(c.wrap)];}
-      if(f==='weekend_start'){const s=select(label,weekOrder().map(d=>({value:String(d),label:WEEKDAYS[d]})),String(value??p.default??''),false);read.push(()=>[kind,f,s.input.value===''?cleared:Number(s.input.value)]);return withHelp(s.wrap);}
+      if(isSingleWeekdaySetting(f)){const s=select(label,weekOrder().map(d=>({value:String(d),label:WEEKDAYS[d]})),String(value??p.default??''),false);read.push(()=>[kind,f,s.input.value===''?cleared:Number(s.input.value)]);return withHelp(s.wrap);}
       if(isWeekdayList){
         const minItems=Number(arraySchema.minItems||0),minDay=Number(arraySchema.items?.minimum??0),maxDay=Number(arraySchema.items?.maximum??6);
         const on=new Set<number>(Array.isArray(value)?value.map(Number).filter(d=>Number.isInteger(d)&&d>=minDay&&d<=maxDay):[]);

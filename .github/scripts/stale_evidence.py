@@ -6,16 +6,17 @@ from urllib.parse import urlencode
 from zipfile import BadZipFile, ZipFile
 from zlib import error as ZipDataError
 
+from ci_settings import BRANCH_WORKFLOW, CI_WORKFLOW as WORKFLOW, NIGHTLY_TITLE
 from ci_artifacts import GitHubAPI, ID, LIST_MAX_BYTES, list_rows, pages
 import working_policy as policy
 from make_known_failures import SAFE_NODE
 
-WORKFLOW = ".github/workflows/ci.yml"
+DEV_WORKFLOWS = {"merge_group": WORKFLOW, "schedule": BRANCH_WORKFLOW}
 REQUEST_SECONDS = 60
 LOG_MAX_BYTES = 32_000_000
 ARTIFACT_MAX_BYTES = 128_000_000
 STALE_REPORT_MAX_BYTES = 8_000_000
-RESOURCE = re.compile(rf"workflows/ci\.yml/runs|runs/{ID.pattern}(?:/artifacts|/attempts/{ID.pattern}/jobs)?"
+RESOURCE = re.compile(rf"workflows/(?:ci|main-browser-sweep)\.yml/runs|runs/{ID.pattern}(?:/artifacts|/attempts/{ID.pattern}/jobs)?"
                       rf"|artifacts/{ID.pattern}/zip|jobs/{ID.pattern}/logs")
 
 
@@ -37,7 +38,8 @@ def workflow_runs(repository, event, default):
     if event == "schedule":
         filters["branch"] = default
     query = urlencode({**filters, "per_page": 100, "page": 1})
-    for page in pages(f"workflows/ci.yml/runs?{query}", lambda url: github_get(repository, url)):
+    workflow = DEV_WORKFLOWS[event].removeprefix(".github/")
+    for page in pages(f"{workflow}/runs?{query}", lambda url: github_get(repository, url)):
         yield list_rows(page, "workflow_runs", policy.decode)
 
 
@@ -53,7 +55,7 @@ def ancestor(git, older, newer):
 
 def dev_run(run, event, git, tip, base, default):
     branch = run["head_branch"]
-    if (run["event"] != event or run["path"] != WORKFLOW or run["status"] != "completed"
+    if (run["event"] != event or run["path"] != DEV_WORKFLOWS[event] or run["status"] != "completed"
             or run["repository"]["id"] != policy.REPOSITORY or run["head_repository"]["id"] != policy.REPOSITORY
             or type(run["id"]) is not int or run["id"] < 1
             or type(run["run_attempt"]) is not int or run["run_attempt"] < 1
@@ -61,7 +63,7 @@ def dev_run(run, event, git, tip, base, default):
         raise ValueError("Invalid dev CI run identity")
     if event == "merge_group" and not branch.startswith("gh-readonly-queue/" + default + "/"):
         return False
-    if event == "schedule" and branch != default:
+    if event == "schedule" and (branch != default or run.get("display_title") != NIGHTLY_TITLE):
         return False
     sha = policy.commit(run["head_sha"])
     return ancestor(git, sha, tip) and (base is None or ancestor(git, base, sha))
@@ -116,7 +118,7 @@ def confirmed_nodes(repository, git, tip, base, nodes, default):
         if not ancestor(git, base, tip):
             return {}
         runs = []
-        for event in ("merge_group", "schedule"):
+        for event in DEV_WORKFLOWS:
             # GitHub returns runs newest first. Read more pages only when the newer page has no bound evidence.
             for page in workflow_runs(repository, event, default):
                 runs = [run for run in page if dev_run(run, event, git, tip, base, default)

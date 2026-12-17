@@ -17,6 +17,7 @@ class _CurrencyDB:
         self.organisation = organisation
         self.gets = []
         self.revision_reads = 0
+        self.revision = 1
         self.catalogue_revision = 1
         self.info = {}
         self.event_reads = 0
@@ -40,7 +41,7 @@ class _CurrencyDB:
     def execute(self, _query):
         # One joined column read per organisation: current department and organisation revisions.
         self.revision_reads += 1
-        row = Row(self.department.id, 1, self.catalogue_revision, self.organisation.input_revision,
+        row = Row(self.department.id, self.revision, self.catalogue_revision, self.organisation.input_revision,
                   self.organisation.availability_revision)
         return SimpleNamespace(all=lambda: [row])
 
@@ -58,32 +59,29 @@ def test_cheap_fingerprints_never_infers_currency_from_a_stale_hint(monkeypatch)
         'draft_policy_basis': snapshots.DRAFT_POLICY_BASIS},
         'components': {'toolchain': toolchain}}}
     db = _CurrencyDB(department, organisation)
-    assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching}) == {workspace_id: token}
-    hint = matching['input_manifest']['dirty_hint']
-    db.catalogue_revision += 1
-    assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching}) == {}
 
-    confirmed = []
-    changed_token = 'b' * 64
-
-    def full_fingerprint(_db, drafts, *, checks):
-        confirmed.extend(draft.id for draft in drafts)
-        return {workspace_id: changed_token}
+    def full_fingerprint(*_args, **_kwargs):
+        raise AssertionError('a collection read never rebuilds a full fingerprint')
 
     monkeypatch.setattr(snapshots, 'fingerprints', full_fingerprint)
-    assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching},
-                                       confirm_catalogue_changes=True) == {workspace_id: changed_token}
-
-    workspace.base_publication_id = str(uuid4())
-    assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching},
-                                       confirm_catalogue_changes=True) == {}
-    del workspace.base_publication_id
-
+    current = {workspace_id: token}
+    assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching}) == current
+    # Swap, display, access and other audited saves move the department and catalogue revisions only;
+    # every scheduling input moves the input or availability revision.
+    db.revision += 1
+    db.catalogue_revision += 1
+    assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching}) == current
+    hint = matching['input_manifest']['dirty_hint']
+    for name in ('input_revision', 'availability_revision'):
+        setattr(organisation, name, getattr(organisation, name) + 1)
+        assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching}) == {}, name
+        setattr(organisation, name, getattr(organisation, name) - 1)
+    for rows in ([[str(uuid4()), 1, 1]], [[department_id, 1]], [department_id], None):
+        stored = {**matching, 'input_manifest': {**matching['input_manifest'], 'dirty_hint': {
+            **hint, 'department_revisions': rows}}}
+        assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: stored}) == {}, rows
     hint['content_revision'] = 11
     assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching}) == {}
-    assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching},
-                                       confirm_catalogue_changes=True) == {}
-    assert confirmed == [workspace_id]
 
 
 def test_cheap_fingerprints_reuses_shared_currency_rows():

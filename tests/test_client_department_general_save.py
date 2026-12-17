@@ -103,7 +103,7 @@ globalThis.window = Object.assign(new EventTarget(), {
 """
 
 
-def _run_department_page(client_modules, body):
+def _run_department_page(client_modules, body, *, can_edit_organisation=True):
     app_src = (client_modules / 'app.js').read_text(encoding='utf-8')
     dept_fn = cut(app_src, r'\n(async function departmentSettingsPage\(target, mySerial\) \{.*?\n\})\n')
     rules_fn = cut(app_src, r'\n(function ruleCataloguePanel\(saved\) \{.*?\n\})\n')
@@ -134,11 +134,12 @@ const {{SWAP_KIND_WORDS}} = await import(GOV_URL);
 const {{SAFETY_RETIREMENT_NOTICE}} = await import(RC_URL);
 const {{
   el, field, select, multi, check, tabs, button, saveBar, sectionHead,
-  helpButton, attachHelp, inlineCheck, note, readFailed, weekdayOptions,
+  helpButton, attachHelp, inlineCheck, note, readFailed, weekdayOptions, roleLabel,
   footerStatus, markSettingsSaved, settingsSavedAt, paintSettingsFooter,
+  CAPABILITY, onlyHolders,
 }} = dom;
 const {{
-  BULK_SETTING_FIELDS, COVER_ALERT_LEAD_TIMES, EVENT_HORIZON_MAX_DAYS,
+  BULK_SETTING_FIELDS, COVER_ALERT_LEAD_TIMES, EVENT_HORIZON_MAX_DAYS, INSTALLATION_ADMIN_ROLE,
   MAX_APPROVALS_REQUIRED, OFFLINE_DUTIES_TTL_HOURS_DEFAULT, OFFLINE_DUTIES_TTL_HOURS_LIMITS,
   PRINT_MIN_SCALE_DEFAULT, PRINT_MIN_SCALE_LIMITS,
   SWAP_KINDS, SWAP_LIMITS, WHEREABOUTS_DEFAULTS, WHEREABOUTS_LIMITS,
@@ -146,6 +147,7 @@ const {{
 
 let renderSerial = 1, departmentTab = 'general', keptAccess = null, leaveCheck = null;
 let me = {{
+  can_edit_organisation_settings: {json.dumps(can_edit_organisation)},
   organisation: {{id: 'org-1', name: 'Synthetic Health', revision: 4, timezone: 'UTC', week_start: 6, share_people_between_departments: false}},
   department: {{
     id: 'dept-1', name: 'Clinical Unit', revision: 7,
@@ -188,7 +190,7 @@ const applyDisplay = () => {{}};
 const ensureCatalogues = async () => {{}};
 const rows = () => [];
 const choices = () => [];
-const may = () => true;
+let may = () => true;
 const kindLabel = () => 'Department settings';
 const couldntLoad = what => 'Could not load ' + what + '.';
 const sessionChanged = () => false;
@@ -431,3 +433,29 @@ await confirmations.at(-1).onConfirm('Disable offline copies');
 out.saved = commands.at(-1).payload.offline_duties_ttl_hours;
 """)
     assert out == {'initial': 24, 'saved': 0}
+
+
+def test_organisation_fields_explain_why_they_are_locked_without_the_grant(client_modules):
+    out = _run_department_page(client_modules, r"""
+const reason = 'Ask an Installation admin to change organisation-wide settings.';
+const described = node => (node.getAttribute('aria-describedby') || '').split(' ').filter(Boolean)
+  .map(id => target.querySelector('#' + id)?.textContent);
+// A checkbox sits inside its label (dom.check), so it has no `for` target.
+const control = text => {
+  const label = target.querySelectorAll('label').find(l => l.textContent.trim().startsWith(text));
+  return label.getAttribute('for') ? inputFor(text) : label.querySelector('input');
+};
+const organisation = ['Organisation name', 'Scheduling timezone', 'First day of week', 'Allow searches across departments'];
+out.locked = Object.fromEntries(organisation.map(label => [label, control(label).disabled]));
+out.explained = Object.fromEntries(organisation.map(label => [label, described(control(label)).includes(reason)]));
+out.departmentNameLocked = inputFor('Department name').disabled;
+// The switch label is a reversed flex row: the reason belongs under its text, not beside the switch.
+const sharing = control('Allow searches across departments').closest('label');
+out.sharingLayout = {children: sharing.children.map(n => n.tagName), textSecond: sharing.children[1]?.classList.contains('check-text'),
+  reasonInText: sharing.querySelector('.check-text').querySelectorAll('small.hint').some(n => n.textContent === reason)};
+out.shownReasons = target.querySelectorAll('small.hint').filter(n => n.textContent === reason).length;
+""", can_edit_organisation=False)
+    organisation = ('Organisation name', 'Scheduling timezone', 'First day of week', 'Allow searches across departments')
+    assert out == {'locked': dict.fromkeys(organisation, True), 'explained': dict.fromkeys(organisation, True),
+                   'departmentNameLocked': False, 'shownReasons': 2,
+                   'sharingLayout': {'children': ['INPUT', 'SPAN'], 'textSecond': True, 'reasonInText': True}}

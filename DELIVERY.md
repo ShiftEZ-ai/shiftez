@@ -1,6 +1,6 @@
 # Delivery
 
-Follows engineering standard r64. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
+Follows engineering standard r65. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
 The QA Lead owns the Test policy section, nightly-test triage, `tests/quarantine.json`, known failures, known skips, the
 frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.md and the design contract is in DESIGN.md.
 
@@ -157,19 +157,22 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   `context-increase` for context growth.
   Static runs the affected pipeline tests using the bounded `affected_unit_files` output. It runs all pipeline
   tests when the full Unit inventory is selected or the output is too large.
-- Default-branch PRs on this route use one Unit replica and zero Browser shards. The affected-unit pilot remains
-  available to qualifying default-branch PRs while the protected planner lacks the new route. Release pull requests
-  retain their protected target plans.
-- `main-browser-sweep.yml` runs hourly on `main`. Its workflow concurrency group keeps sweeps from
-  overlapping. Each sweep runs all browser files in at most 36 shards, skips Unit and uses one
+- Default-branch PRs on this route use one Unit replica and zero Browser shards. The affected-unit pilot alone
+  cannot qualify a PR. Release pull requests retain their protected target plans.
+- `main-browser-sweep.yml` calls `ci.yml` for nightly full CI and hourly browser sweeps on `main`,
+  and every `release/*` push. Only hourly sweeps share a concurrency group and report sweep
+  failures. Each sweep runs all browser files in at most 36 shards, skips Unit and uses one
   replica with the first-attempt verdict. The reporter files one issue per UTC day and records each failed
   run attempt once, including when the issue has closed.
   Release-branch pushes, the nightly schedule and manual dispatches run both full suites. Nightly and manually
   dispatched runs on `main` collect browser coverage for the candidate selected by Checks. Checks seals one UTC
   allowance date into the shard plan. Consumers accept only today or yesterday in UTC, including when a rerun
   retains the original Checks output.
-- The required check is `ci-gate`. It checks producer results on every CI event and verifies the selected test
-  reports from the current run.
+- Only pull requests report the bare required `ci-gate`. It requires protected policy, successful producers, the
+  trusted technical verdict and the independent review scope check. Missing or skipped verdicts fail admission.
+  Promotion requires `ci-gate-branch` on manual CI runs and `Release CI / ci-gate-branch` on release pushes.
+  Scheduled runs report `Main browser sweep / ci-gate`. Only `Nightly full CI` can qualify a scheduled commit.
+  Hourly browser sweeps cannot qualify a release. Both schedules pin the event commit in protected history.
 - `ci.yml` plans and checks each run, calls `ci-tests.yml` for unit and browser shards, and reports the verdict.
   Only `main-browser-sweep.yml` may call `ci.yml`.
   Each shard manages its disposable PostgreSQL container with bounded startup and teardown. A teardown failure
@@ -249,7 +252,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - The Static checks job typechecks the web project, including `generated.ts`, with the locked TypeScript compiler.
   `python scripts/generate_contracts.py` must leave no diff.
 - The standard-client agent check runs on every pull request whose diff can affect it and in the Tier 3 full
-  suite under the existing `ci-gate`. A pre-registered test client signs in as a test role, approves access through
+  suite under the corresponding branch gate. A pre-registered test client signs in as a test role, approves access through
   the consent API, lists tools and reads a schedule. With the deployment switch off (the default), check that
   every agent, authorize, consent, token and metadata endpoint returns 404.
 - Delivery tooling retries every GitHub read and fetch on a transport error, a 5xx or an HTTP 499 with back-off (15 s,
@@ -344,6 +347,8 @@ For a bug fix, show the same reproduction failing before the fix and passing aft
   identity volume with the managed users file before starting the API. Run account setup through the API service
   so it uses the same identity store as sign-in. Preserve the existing users file when moving an installed service.
 - Provision the private password-policy file for the API and its first-administrator commands on each install.
+  The API loads it at startup, and production preflight requires a nonempty file with one SHA-256 hash of a
+  case-folded password per line.
 - Configuration and secrets are per environment. Secrets live only on the servers, never in the repository, its
   variables or its environments.
 - Never copy one environment's data (database, backups, exports, files) into another, and never copy test
@@ -470,6 +475,10 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
   non-production migration rule. Hold the deploy
   lock through startup, health checks and any rollback. Apply the department history rule below for that crossing.
   The audit records the commit, digest and check results.
+- **Failed candidate publication.** If publication fails after uploading `handoff.json`, verify that the GitHub
+  Release for the candidate tag and release ID is still an unpublished draft (`draft: true`). Only then delete
+  that draft, preserve the annotated tag and rerun all jobs. If already published, hold deployment for receipt
+  verification. Never overwrite an existing handoff.
 - Establish each non-production gate once. A critical gate requires an independent review and the Master Lead's
   recorded decision. Thereafter, each passing deploy records an audit row.
 - **Production deploy gate.** Deploy the exact digest qualified in the candidate session for the same commit.
@@ -646,7 +655,7 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
   publication stays held. Get the owner's yes before deploying to production.
 - **Identical-tree `release/*` post-merge qualification reuse.** On a non-forced `push` to `refs/heads/release/*`,
   `ci.yml` (`release_reuse.py`) may skip the redundant post-merge Unit and Browser shard matrix and emit an auditable
-  reuse receipt in `ci-gate` (`RELEASE_REUSE_RECEIPT_V1`, verified independently by `image_promotion.verify_ci_gate`
+  reuse receipt in `Release CI / ci-gate-branch` (`RELEASE_REUSE_RECEIPT_V1`, verified independently by `image_promotion.verify_ci_gate`
   during candidate promotion) only when every fail-closed check holds: same repository, exact Git tree SHA and base
   commit match against a passing first-attempt (`run_attempt == 1`) full-suite `pull_request` `CI` run targeting that
   exact `release/*` branch, passing PR `ci-gate` (both trusted technical verdict and independent critical review on
@@ -697,8 +706,8 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
   private leave reasons from availability history, and authentication events age out as described below.
   Publications, audit records and definition history can retain personal references indefinitely.
 - Worker cleanup deletes expired sessions after `EXPIRED_SESSION_DAYS`, sign-in attempts after the sign-in rate
-  window plus one day, rate-limit rows at their expiry and authentication events after
-  `password_login_audit_retention_days`. Mailbox consent expires at `oauth_flow_minutes`. Cleanup removes the flow
+  window plus one day, and rate-limit rows and event stream leases after expiry. Authentication events are removed
+  after `password_login_audit_retention_days`. Mailbox consent expires at `oauth_flow_minutes`. Cleanup removes the flow
   after use, expiry or loss of an active session or eligible access. It removes mailbox connections when access ends.
 - Admitted foreground activity stores one timestamp and deadline per session plus its policy context. The worker
   removes these records in bounded batches once their sessions are gone. PostgreSQL stores them in the same database

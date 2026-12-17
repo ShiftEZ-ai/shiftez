@@ -288,10 +288,15 @@ def test_identical_tree_release_push_reuses_first_attempt_pr_and_emits_receipt(m
     ("run", "conclusion", "cancelled", "No passing first-attempt PR CI run"),
     ("run", "status", "in_progress", "No passing first-attempt PR CI run"),
     ("run", "event", "push", "No passing first-attempt PR CI run"),
+    ("run", "event", "schedule", "No passing first-attempt PR CI run"),
+    ("run", "event", "workflow_dispatch", "No passing first-attempt PR CI run"),
     ("run", "path", ".github/workflows/other.yml", "No passing first-attempt PR CI run"),
     ("run", "head_repository", {"id": 999, "full_name": "fork/repo"}, "No passing first-attempt PR CI run"),
     ("run", "pull_requests", [{"number": 77, "base": {"ref": "main"}, "head": {"sha": PR_HEAD_SHA}}],
      "No passing first-attempt PR CI run"),
+    ("gate", "name", "Main browser sweep / ci-gate", "PR ci-gate did not complete successfully"),
+    ("gate", "name", "ci-gate-branch", "PR ci-gate did not complete successfully"),
+    ("gate", "name", "Release CI / ci-gate-branch", "PR ci-gate did not complete successfully"),
     ("gate", "conclusion", "failure", "PR ci-gate did not complete successfully"),
     ("gate", "run_attempt", 2, "PR ci-gate did not complete successfully"),
     ("gate", "started_at", "2020-01-01T00:00:00Z", "PR verdict predates today's allowance evaluation"),
@@ -322,9 +327,14 @@ def test_identical_tree_release_push_reuses_first_attempt_pr_and_emits_receipt(m
     "cancelled-pr-run",
     "in-progress-pr-run",
     "wrong-event",
+    "scheduled-run",
+    "manual-run",
     "wrong-workflow",
     "foreign-repo",
     "wrong-target-branch-in-pr-list",
+    "scheduled-gate",
+    "branch-gate",
+    "release-push-gate",
     "failed-gate",
     "non-first-attempt-gate",
     "stale-gate-date",
@@ -356,6 +366,7 @@ def test_fail_closed_forces_full_suite_on_any_mismatch(monkeypatch, tmp_path, pa
 
 
 def test_changed_controls_on_push_commit_forces_full_suite(monkeypatch, tmp_path, packet, capsys):
+    assert ".github/workflows/main-browser-sweep.yml" in reuse.CONTROLS
     packet["controls"][PUSH_SHA] = "modified-release-controls"
     invoke(monkeypatch, packet)
     assert not (tmp_path / "output").exists()

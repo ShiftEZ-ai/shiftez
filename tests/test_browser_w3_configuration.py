@@ -7,11 +7,13 @@ import time
 import pytest
 from playwright.sync_api import expect
 
+from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE
 from .governance_support import identity
-from .test_browser import auto_setup, browser, live_server, sign_in, navigate, open_config, open_scheduling  # noqa: F401
+from .test_browser import auto_setup, browser, live_server, sign_in, navigate, open_config, open_scheduling, save_dialog  # noqa: F401
 from .test_browser_configuration_shell import expect_coordinator_sections
 from .test_browser_audit_date_units import stored_theme
 from .test_browser_cp_sat import cp_server  # noqa: F401 (one fixture: server and in-test worker both on CP-SAT)
+from .test_department_create import name_test_administrators, payload, token
 
 pytestmark = pytest.mark.browser
 
@@ -23,6 +25,45 @@ GROUPS = {'Scheduling': ['Duty types', 'Recurring sessions', 'Opening hours', 'T
 
 def no_overflow(page):
     assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1')
+
+
+def test_organisation_fields_follow_the_grant_after_department_creation(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        open_config(page, 'Department settings')
+        for field in ('Organisation name', 'Scheduling timezone', 'First day of week', 'Allow searches across departments'):
+            expect(page.get_by_label(field, exact=True)).to_be_disabled()
+        expect(page.get_by_label('Department name', exact=True)).to_be_editable()
+    finally:
+        context.close()
+
+    h.command('operator', 'role.grant', {'identity_id': h.seed['identities']['admin'], 'role': INSTALLATION_ADMIN_ROLE,
+        'starts_on': '2020-01-01', 'reason': 'Approve test organisation settings access'})
+    name_test_administrators(h)
+    value = payload(h, first_admin_identity_id=h.seed['identities']['coordinator'])
+    assert h.command('operator', 'department.create', value, expected_fingerprint=token(h, value))['created']
+
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        open_config(page, 'Department settings')
+        name = page.get_by_label('Organisation name', exact=True)
+        expect(page.get_by_label('Scheduling timezone', exact=True)).to_be_enabled()
+        expect(page.get_by_label('First day of week', exact=True)).to_be_enabled()
+        expect(page.get_by_label('Allow searches across departments', exact=True)).to_be_enabled()
+        chosen = 'Renamed test organisation'
+        name.fill(chosen)
+        changes = page.get_by_role('region', name='Unsaved changes')
+        changes.get_by_role('button', name='Save settings', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Save department settings')
+        dialog.get_by_label('Reason', exact=True).fill('Verify organisation settings after creating a department')
+        save_dialog(dialog, 'Save settings')
+        expect(changes).to_be_hidden()
+        assert h.get('admin', '/api/me')['organisation']['name'] == chosen
+        page.reload()
+        open_config(page, 'Department settings')
+        expect(name).to_have_value(chosen)
+    finally:
+        context.close()
 
 
 @pytest.fixture

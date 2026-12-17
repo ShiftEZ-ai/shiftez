@@ -150,6 +150,7 @@ def required_producers(raw, plan=None, *, sweep=False):
                 expected[suite] = "skipped"
     if not isinstance(needs, dict) or {job: row.get("result") for job, row in needs.items()} != expected:
         raise ValueError("Every selected producer must run and succeed")
+    return needs["checks"].get("outputs", {})
 
 
 def verify_canaries(reports, *, allow_product_errors, **options):
@@ -218,7 +219,7 @@ CONTROL_DOMAINS = {
     ".github/review-verdict-reviewers.json": "review-verdict",
     "ci/review_required_paths.txt": "review-verdict",
     "ci/quarantine_report.py": "quarantine",
-    ".github/workflows/main-browser-sweep.yml": "browser-sweep",
+    ".github/workflows/main-browser-sweep.yml": "image",  # Release push caller supplies promotion evidence.
     "scripts/check_release_version.py": "release-gates",
     "scripts/deploy_smoke.py": "release-gates",
     "scripts/deployment_records.py": "release-gates",
@@ -367,7 +368,9 @@ def main():
     data = policy.event()
     kind = os.environ["GITHUB_EVENT_NAME"]
     sweep = main_browser_sweep(data, kind)
-    required_producers(os.environ["NEEDS_JSON"], plan, sweep=sweep)
+    checks = required_producers(os.environ["NEEDS_JSON"], plan, sweep=sweep)
+    if not checks.get("artifact_attempt"):
+        raise ValueError("Missing Checks artifact attempt")
     branch, base = policy_context(data, kind, candidate)
     census_base = base
     policy.fetch(census_base,census_base)
@@ -483,8 +486,8 @@ def main():
             validate_selected_reports(plan, reports)
             evidence = maker.ReportEvidence()
             runs = maker.collect_reports(plan, reports, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"],
-                                         output, listed=failure_nodes | quarantine.keys(),
-                                         evidence=evidence, quarantine_nodes=quarantine_registry.keys(),
+                                         output, plan_attempt=checks["artifact_attempt"], evidence=evidence,
+                                         listed=failure_nodes | quarantine.keys(), quarantine_nodes=quarantine_registry.keys(),
                                          sweep_root=TRUSTED if sweep else None, sweep_skips=allowed_skips,
                                          budget_active=budget_active)
             budget_problem = None

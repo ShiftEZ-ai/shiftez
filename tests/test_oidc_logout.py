@@ -386,7 +386,7 @@ def test_sign_out_other_devices_preserves_current_institutional_session(h, insti
 
 
 @contextmanager
-def production_client(h, settings, monkeypatch, tmp_path):
+def production_client(h, settings, monkeypatch, tmp_path, common_passwords_file):
     """A production-mode app on the synthetic test database. Cookie policy probe only: no real provider or data."""
     from apps.api import live
     origin = "https://rota.test"
@@ -394,7 +394,8 @@ def production_client(h, settings, monkeypatch, tmp_path):
     users.write_text('{"users": {}}', encoding="utf-8")
     settings = replace(settings, environment="production", public_origin=origin, oidc_issuer=origin + "/authelia",
                        oidc_redirect_uri=origin + "/auth/callback", database_url="postgresql+psycopg://fixture@localhost/fixture",
-                       forwarded_allow_ips="192.0.2.18", identity_users_file=str(users), fmuc_data_key="01" * 32)
+                       forwarded_allow_ips="192.0.2.18", identity_users_file=str(users), fmuc_data_key="01" * 32,
+                       common_passwords_file=str(common_passwords_file))
     monkeypatch.setattr(live, "listen", lambda database_url: None)
     for flag in TEST_ONLY_FLAGS:
         monkeypatch.delenv(flag, raising=False)
@@ -424,13 +425,13 @@ def assert_return_cookies(response, route=None):
 
 
 @pytest.mark.parametrize("unlimited", [False, True])
-def test_production_oidc_cookies_are_host_bound(h, institutional, monkeypatch, unlimited, tmp_path):
+def test_production_oidc_cookies_are_host_bound(h, institutional, monkeypatch, unlimited, tmp_path, common_passwords_file):
     from apps.api.auth import SESSION_COOKIE_MAX_AGE_SECONDS
     _, config, settings = institutional
     department = h.get("admin", "/api/me")["department"]
     h.command("admin", "department.sessions", {"idle_minutes": 5, "max_hours": 1,
               "idle_unlimited": unlimited, "max_unlimited": unlimited}, department["id"], department["revision"])
-    with production_client(h, settings, monkeypatch, tmp_path) as client:
+    with production_client(h, settings, monkeypatch, tmp_path, common_passwords_file) as client:
         client.cookies.set("rota_oidc_browser", "untrusted-legacy-binding", domain="rota.test", path="/auth")
         client.cookies.set("__Host-rota_csrf", "stale-proof", domain="rota.test", path="/")
         started = client.get("/auth/start", params={"next": "#schedule/week"}, follow_redirects=False)
@@ -473,7 +474,8 @@ RECOVERY_ROUTE = "#signin-recovery/0e6f1b52-7a3c-4d1e-9b8a-2c5d4e6f7a80"
 
 @pytest.mark.parametrize("departments", [1, 2], ids=["one-department", "department-choice"])
 @pytest.mark.parametrize("layout", ["started-before-switch", "started-after-switch", "planted-legacy", "invalid-host"])
-def test_production_oidc_return_survives_the_cookie_switch(h, institutional, monkeypatch, tmp_path, layout, departments):
+def test_production_oidc_return_survives_the_cookie_switch(h, institutional, monkeypatch, tmp_path, layout, departments,
+                                                          common_passwords_file):
     """A sign-in started under Stage A (legacy return cookie only) or Stage B returns to its route; a host cookie wins."""
     _, _, settings = institutional
     expected = "" if layout == "invalid-host" else RECOVERY_ROUTE
@@ -486,7 +488,7 @@ def test_production_oidc_return_survives_the_cookie_switch(h, institutional, mon
             db.add(m.RoleBinding(identity_id=identity.id, department_id=department.id, role="staff",
                                  starts_on=m.now().date() - timedelta(days=1)))
             chosen = department.id
-    with production_client(h, settings, monkeypatch, tmp_path) as client:
+    with production_client(h, settings, monkeypatch, tmp_path, common_passwords_file) as client:
         if layout == "started-before-switch":
             started = client.get("/auth/start", follow_redirects=False)
             assert_return_cookies(started)

@@ -16,7 +16,8 @@ def evaluated_view(snapshot):
 
 def uncached_evidence(context, pid, session):
     return candidates.candidate_evidence({k: v for k, v in context.items()
-                                         if k != '_qualification_evidence_cache'}, pid, session)
+                                         if k not in ('_qualification_evidence_cache', '_qualification_failures_cache')},
+                                         pid, session)
 
 
 def count_qualification(monkeypatch):
@@ -118,6 +119,18 @@ def test_negative_qualification_keeps_full_fresh_independent_explanations(monkey
     actual['exclusions'].append({'code': 'do-not-retain'})
     assert candidates.candidate_evidence(view, 'a', session) == expected
 
+    # With _qualification_failures_cache enabled, reuse avoids recomputing while keeping negative evidence detached.
+    cached_view = {**evaluated_view(snapshot), '_qualification_failures_cache': {}}
+    calls.clear()
+    assert not validation.qualified(cached_view, 'a', session, session['type_snapshot']['definition'],
+                                    aware(session['start']), aware(session['end']))
+    assert len(calls) == 1
+    cached_actual = candidates.candidate_evidence(cached_view, 'a', session)
+    assert cached_actual == expected and len(calls) == 1
+    cached_actual['exclusions'][1]['existing_record_ids'].append('do-not-retain')
+    cached_actual['exclusions'].append({'code': 'do-not-retain'})
+    assert candidates.candidate_evidence(cached_view, 'a', session) == expected and len(calls) == 1
+
 
 @pytest.mark.parametrize('malformed', ['type', 'services', 'ranks'])
 def test_cache_probe_keeps_canonical_malformed_input_results_and_errors(malformed):
@@ -157,7 +170,8 @@ def test_twenty_immutable_candidate_trials_keep_full_validation_score_and_report
         return failures(*args)
 
     def reference(context, *args):
-        return canonical({k: v for k, v in context.items() if k != '_qualification_evidence_cache'}, *args)
+        return canonical({k: v for k, v in context.items()
+                          if k not in ('_qualification_evidence_cache', '_qualification_failures_cache')}, *args)
 
     monkeypatch.setattr(candidates, 'qualification_failures', counted)
     trials = [source]
@@ -176,7 +190,8 @@ def test_twenty_immutable_candidate_trials_keep_full_validation_score_and_report
         assert actual == expected
         assert score.schedule_score(view, actual) == expected_score
     assert calls['actual'] < calls['reference']
-    assert source == original and '_qualification_evidence_cache' not in source
+    assert source == original
+    assert '_qualification_evidence_cache' not in source and '_qualification_failures_cache' not in source
 
 
 @pytest.mark.parametrize('edit', ['active', 'membership', 'rank', 'eligibility', 'leave', 'rotation', 'grant'])
@@ -208,10 +223,11 @@ def test_each_evaluation_refreshes_qualification_and_complete_reports_after_fact
     canonical = candidates.candidate_evidence
 
     def reference(context, *args):
-        return canonical({k: v for k, v in context.items() if k != '_qualification_evidence_cache'}, *args)
+        return canonical({k: v for k, v in context.items()
+                          if k not in ('_qualification_evidence_cache', '_qualification_failures_cache')}, *args)
 
     public = {k: v for k, v in source.items()
-              if k not in ('_qualification_cache', '_qualification_evidence_cache')}
+              if k not in ('_qualification_cache', '_qualification_evidence_cache', '_qualification_failures_cache')}
     actual = validation.evaluate(source)
     with monkeypatch.context() as patch:
         patch.setattr(candidates, 'candidate_evidence', reference)

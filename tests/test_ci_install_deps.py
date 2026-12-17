@@ -919,19 +919,22 @@ def test_browser_shard_container_invocation_binds_workspace_user_and_env(tmp_pat
 
 
 def test_the_shard_evidence_upload_is_retried_once():
-    steps = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]["tests"]["steps"]
-    names = [step.get("name") for step in steps]
-    first = steps[names.index("Retain first-attempt reports and failure evidence")]
-    retry = steps[names.index("Retry the evidence upload once")]
-    assert names.index("Retry the evidence upload once") == names.index("Retain first-attempt reports and failure evidence") + 1
-    evidence = "always()"
-    assert first["id"] == "evidence" and first["continue-on-error"] == "true" and first["if"] == evidence
-    assert retry["if"] == evidence + " && steps.evidence.outcome == 'failure'" and "continue-on-error" not in retry
-    assert retry["uses"] == first["uses"]
-    assert {**first["with"], "overwrite": "true"} == retry["with"]
-
-    paths = set(first["with"]["path"].splitlines())
-    assert {"candidate/.run/reports/", "candidate/.run/traces/", "candidate/.run/api-logs/"} <= paths
+    """Keep the original node ID while enforcing a single, mandatory publication."""
+    job = shard_job()
+    steps = job["steps"]
+    upload, = [step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")]
+    assert "continue-on-error" not in job and "continue-on-error" not in upload
+    assert upload["id"] == "evidence" and upload["if"] == "success()"
+    run = steps[steps.index(upload) - 1]
+    assert run["name"] == "Run the exact planned shard once" and "continue-on-error" not in run
+    assert not any("steps.evidence.outcome" in step.get("if", "") for step in steps)
+    config = upload["with"]
+    assert "overwrite" not in config and config["if-no-files-found"] == "error"
+    assert config["retention-days"] == "7" and config["include-hidden-files"] == "true"
+    assert config["name"] == "ci-test-${{ github.run_attempt }}-${{ inputs.suite }}-${{ inputs.shard }}-${{ inputs.replica }}"
+    paths = set(config["path"].splitlines())
+    assert {"candidate/.run/reports/", "candidate/.run/traces/", "candidate/.run/api-logs/",
+            "candidate/.run/failure-screenshots/"} <= paths
     assert "${{ inputs.suite == 'browser' && 'candidate/.run/captures/*.png' || '' }}" in paths
 
 
@@ -1063,7 +1066,10 @@ def test_shard_pulls_the_database_image_early_without_blocking():
     script = start["run"]
     assert script.index('timeout --kill-after=2s') < script.index("CI_POSTGRES_PULL") < script.index("docker run")
     assert ') < /dev/null > "$state/start.log" 2>&1 &' in script
-    assert re.fullmatch(r"postgres@sha256:[0-9a-f]{64}", job["env"]["CI_POSTGRES_IMAGE"])
+    image = job["env"]["CI_POSTGRES_IMAGE"]
+    assert re.fullmatch(r"public\.ecr\.aws/docker/library/postgres@sha256:[0-9a-f]{64}", image)
+    workflow_text = (ROOT / ".github/workflows/ci-tests.yml").read_text(encoding="utf-8")
+    assert not re.search(r"(?<![/\w.-])postgres@sha256:", workflow_text)
 
 
 def shard_postgres_harness(tmp_path, docker_script):
@@ -1113,7 +1119,8 @@ esac
     image_index = args.index(env["CI_POSTGRES_IMAGE"])
     assert args[:4] == ["run", "--detach", "--name", env["CI_POSTGRES_NAME"]]
     assert args[image_index + 1:] == expected_pg_flags
-    assert args[args.index("--tmpfs") + 1] == "/var/lib/postgresql/data"
+    assert args[args.index("--tmpfs") + 1] == "/var/lib/postgresql/data:rw,noexec,nosuid"
+    assert args[args.index("POSTGRES_INITDB_ARGS=--no-sync") - 1] == "--env"
     assert "--pull=never" in args
     assert args[args.index("--label") + 1] == env["CI_POSTGRES_LABEL"]
     assert "127.0.0.1::5432/tcp" in args
@@ -1124,6 +1131,7 @@ esac
         assert not (tmp_path / "env").exists()
     else:
         assert result.returncode == 0, result.stdout + result.stderr
+        assert re.search(r"Postgres image wait=\d+s, container to ready=\d+s", result.stdout)
         credentials = f"{env['POSTGRES_USER']}:{env['POSTGRES_PASSWORD']}"
         assert (tmp_path / "env").read_text().splitlines() == [
             "CI_POSTGRES_CONTAINER=synthetic-container",
@@ -1279,9 +1287,11 @@ def test_the_core_bundle_unpacks_in_the_background_and_is_checked_before_first_u
     assert unpack["if"] == use["if"] == hit
     # Steps between the unpack and its use keep the runner's own Python: the bundle joins PATH only once it is whole.
     assert "GITHUB_PATH" not in unpack["run"] and "GITHUB_ENV" not in unpack["run"]
-    assert (names.index(unpack["name"]) < names.index("Download PR web inputs")
+    assert (names.index("Detect shard feature requirements")
             < names.index("Bind the census revision to the triggering event")
             < names.index("Add the census revision from the protected clone")
+            < names.index(restore["name"]) < names.index(unpack["name"]) < names.index("Download PR web inputs")
+            < names.index("Verify the census worktree") < names.index("Install the committed runtime pins")
             < names.index(use["name"]) < names.index("Verify and extract PR web inputs"))
     assert names.index("Install hash-locked dependencies") < names.index(use["name"])
     assert names.index(use["name"]) < names.index("Build web inputs on the shard")
@@ -1339,7 +1349,7 @@ def test_shard_postgres_cleanup_is_bounded_and_preserves_the_result(tmp_path, mo
     cleanup = steps[-1]
     assert cleanup["name"] == "Remove the disposable shard database"
     assert cleanup["if"] == "always() && steps.postgres.outcome != '' && steps.postgres.outcome != 'skipped'"
-    assert steps[-2]["name"] == "Retry the evidence upload once"
+    assert steps[-2]["name"] == "Retain first-attempt reports and failure evidence"
 
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setenv("CI_POSTGRES_NAME", job["env"]["CI_POSTGRES_NAME"])
@@ -1529,7 +1539,7 @@ def git_fixture(tmp_path, *, shallow=False, ancestors=0):
     stubs.mkdir()
     (stubs / "sleep").write_text("#!/bin/sh\n", encoding="utf-8")
     (stubs / "sleep").chmod(0o755)
-    env.update({"GITHUB_WORKSPACE": str(workspace), "CI_FETCH_REVISION": shard_job()["env"]["CI_FETCH_REVISION"],
+    env.update({"GITHUB_WORKSPACE": str(workspace), "RUNNER_TEMP": str(tmp_path), "CI_FETCH_REVISION": shard_job()["env"]["CI_FETCH_REVISION"],
                 "CI_SHALLOW_DEPTH": shard_job()["env"]["CI_SHALLOW_DEPTH"],
                 "CENSUS_BASE_DIR": str(workspace / ".base-census"), "GITHUB_SHA": commits[1],
                 "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}"})
@@ -1547,9 +1557,9 @@ def run_shard_step(name, workspace, env):
 def test_shard_revisions_are_exact_worktrees_of_the_protected_clone(tmp_path, census_kind):
     workspace, env, git, (base, head), merge = git_fixture(tmp_path)
     census = {"base": base, "head": head, "merge": merge, "measurement": ""}[census_kind]
-    env.update({"CANDIDATE": merge, "CENSUS": census, "WORKFLOW_SHA": merge})
+    env.update({"CANDIDATE": merge, "CENSUS": census, "CENSUS_BASE_SHA": census, "WORKFLOW_SHA": merge})
     for name in ("Add the candidate from the protected clone", "Add the census revision from the protected clone",
-                 "Load artifact transport from the workflow commit"):
+                 "Verify the census worktree", "Load artifact transport from the workflow commit"):
         result = run_shard_step(name, workspace, env)
         assert result.returncode == 0, result.stdout + result.stderr
     assert git("rev-parse", "HEAD", cwd=workspace / "candidate") == merge
@@ -1567,8 +1577,10 @@ def test_an_identical_pr_census_base_reuses_the_verified_checkout(tmp_path):
     git("switch", "-q", "--detach", base, cwd=clone)
     # Without a reachable origin, any fetch fails: the verified clone alone must provide the census base.
     git("remote", "set-url", "origin", str(tmp_path / "missing-origin"), cwd=clone)
-    env["CENSUS"] = git("rev-parse", "HEAD", cwd=clone)
+    env["CENSUS"] = env["CENSUS_BASE_SHA"] = git("rev-parse", "HEAD", cwd=clone)
     result = run_shard_step("Add the census revision from the protected clone", workspace, env)
+    assert result.returncode == 0, result.stderr
+    result = run_shard_step("Verify the census worktree", workspace, env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert git("rev-parse", "HEAD", cwd=workspace / ".base-census") == base
     common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=workspace / ".base-census")
@@ -1664,6 +1676,30 @@ def test_shallow_controls_deepen_only_for_missing_ancestry(tmp_path, pin):
         "true" if pin in ("current", "invalid") else "false")
 
 
+@pytest.mark.parametrize("failure", ["fetch", "wrong_revision", "unrelated_clone"])
+def test_census_join_rejects_failed_or_incorrect_background_setup(tmp_path, failure):
+    workspace, env, git, (base, head), _ = git_fixture(tmp_path)
+    env.update(CENSUS=head, CENSUS_BASE_SHA=base if failure == "wrong_revision" else head)
+    gate = tmp_path / "fetch-release"
+    os.mkfifo(gate)
+    env["CI_FETCH_REVISION"] = 'read -r signal < "$RUNNER_TEMP/fetch-release" || exit 1\n' + (
+        "echo 'fetch failed' >&2; exit 23" if failure == "fetch" else env["CI_FETCH_REVISION"]
+    )
+    with os.fdopen(os.open(gate, os.O_RDWR), "w") as release:
+        launch = run_shard_step("Add the census revision from the protected clone", workspace, env)
+        assert launch.returncode == 0, launch.stderr
+        assert not (tmp_path / "ci-census/status").exists()
+        if failure == "unrelated_clone":
+            git("clone", "-q", str(tmp_path / "origin"), "other", cwd=workspace)
+            env["CENSUS_BASE_DIR"] = str(workspace / "other")
+        release.write("continue\n")
+        release.flush()
+        result = run_shard_step("Verify the census worktree", workspace, env)
+    assert result.returncode != 0
+    if failure == "fetch":
+        assert result.returncode == 23 and "fetch failed" in result.stderr
+
+
 def test_shallow_census_fetches_the_historical_verdict_fixture(tmp_path):
     workspace, env, git, (base, head), _ = git_fixture(
         tmp_path, shallow=True, ancestors=int(shard_job()["env"]["CI_SHALLOW_DEPTH"])
@@ -1672,8 +1708,10 @@ def test_shallow_census_fetches_the_historical_verdict_fixture(tmp_path):
     tests = workspace / ".trusted-controls/tests"
     tests.mkdir(parents=True)
     (tests / "test_known_failures.py").write_text(f'PRE_QUARANTINE_DEV = "{base}"\nraise AssertionError\n')
-    env["CENSUS"] = head
+    env["CENSUS"] = env["CENSUS_BASE_SHA"] = head
     result = run_shard_step("Add the census revision from the protected clone", workspace, env)
+    assert result.returncode == 0, result.stderr
+    result = run_shard_step("Verify the census worktree", workspace, env)
     assert result.returncode == 0, result.stderr
     clone = workspace / ".trusted-controls"
     assert git("rev-list", "--max-parents=0", base, cwd=clone) == root

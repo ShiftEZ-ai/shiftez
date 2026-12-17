@@ -18,11 +18,14 @@ export interface Me {
   /** Current active staff binding for personal swap consent, checked by the server. */
   staff_swap_access: boolean;
   organisation: Row & {name: string; timezone: string; week_start: number};
+  can_edit_organisation_settings: boolean;
   department: Row & {name: string; offline_duties_ttl_hours?: number}; environment: string; deployment: string; production_qualified: boolean;
   /** The running server version, and release (version+commit: apps/api/version.py build()); the bundle's own is WEB_RELEASE. */
   version: string; release: string;
   /** The department's rule catalogue: 1 until its rules are converted to one rule per idea, then 2 (server-resolved). */
   catalogue_version: 1 | 2;
+  /** Whether new supervision formats may be written in this release (reader-first stage sets false). */
+  supervision_writes?: boolean;
   /** Actions this person may currently decide for themselves (a self-approval permission covers them). */
   self_approval?: string[];
   /** In a training programme of this department: Programmes shows them My training. */

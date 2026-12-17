@@ -13,7 +13,7 @@ from apps.api import models as m
 from apps.api.auth import SESSION_EVENT_REASONS
 from apps.api.db import transaction
 from packages.domain.quotas import METRIC_VERSION
-from .governance_support import add_department_people, identity, swap_automation, transition
+from .governance_support import add_department_people, identity, other_department_person, swap_automation, transition
 from .test_staff_swaps import source_pair
 
 # What each role may be told about (the union for a person holding several roles).
@@ -154,6 +154,31 @@ def test_home_keeps_a_checked_draft_current_after_role_grant_and_revoke(h):
     assert checked_fingerprint() == before
 
 
+def test_home_marks_a_checked_draft_stale_after_a_role_change_that_a_cover_trigger_reads(h):
+    # No duty-blocking events: only the cover trigger reads roles.
+    h.policy({'kind': 'minimum_cover', 'minimum': 1, 'when_conditions': {
+        'conditions': [{'field': 'roles', 'values': ['coordinator']}]}})
+    workspace = h.shift(h.workspace())['workspace']
+    path = f"/api/home/rotas?start={workspace['starts_on']}&end={workspace['ends_on']}"
+
+    def checked():
+        attention = {row['checked'] for row in h.get('coordinator', '/api/home')['attention'] if row.get('rota_id') == workspace['id']}
+        [fresh] = [row['health']['fresh'] for row in h.get('coordinator', path)['workspaces'] if row['id'] == workspace['id']]
+        current = h.detail(workspace)['workspace']['validation_current']
+        assert attention == {current} and fresh is current
+        return current
+
+    h.lifecycle(h.detail(workspace)['workspace'], 'validate')
+    assert checked() is True
+    binding = h.command('admin', 'role.grant', {'identity_id': h.seed['identities']['staff'], 'role': 'coordinator',
+        'starts_on': '2020-01-01', 'reason': 'Synthetic temporary access'})['record']
+    assert checked() is False
+    h.lifecycle(h.detail(workspace)['workspace'], 'validate')
+    assert checked() is True
+    h.command('admin', 'role.revoke', {'reason': 'End synthetic temporary access'}, binding['id'], binding['revision'])
+    assert checked() is False
+
+
 def test_home_lists_each_unchecked_draft_as_its_own_attention_row(h):
     drafts = [h.workspace(f'Unchecked draft {index}') for index in range(3)]
     # New drafts are checked on creation. A live safety-rule change makes those checks stale.
@@ -251,6 +276,22 @@ def test_people_attention_counts_only_active_people_with_the_relevant_gap(h):
         counts = {item['key']: item['count'] for item in h.get(role, '/api/home')['attention']
                   if item['key'] in {'no_eligibility', 'no_rank'}}
         assert counts == dict.fromkeys(expected, 1)
+
+
+def test_no_eligibility_ignores_people_linked_only_to_another_department(h):
+    before = {role: counts(h.get(role, '/api/home')).get('no_eligibility', 0) for role in ('admin', 'credentialer')}
+    other_department_person(h)
+    other_department_person(h, eligible=True)
+    assert {role: counts(h.get(role, '/api/home')).get('no_eligibility', 0) for role in ('admin', 'credentialer')} == before
+    # The same direct write into this department is counted, so the unchanged total is not a cached read.
+    with transaction(h.app.state.engine, write=True) as db:
+        person = m.Person(organisation_id=h.seed['organisation_id'], display_name='Fictional local eligibility gap')
+        db.add(person)
+        db.flush()
+        db.add(m.Membership(department_id=h.seed['department_id'], person_id=person.id,
+                            category_id=h.seed['category'], starts_on=date(2020, 1, 1)))
+    assert {role: counts(h.get(role, '/api/home')).get('no_eligibility', 0) for role in ('admin', 'credentialer')} == {
+        role: count + 1 for role, count in before.items()}
 
 
 def test_decided_and_offered_work_moves_between_people(h):

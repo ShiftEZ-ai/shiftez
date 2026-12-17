@@ -6,7 +6,7 @@ import {readFailed,alive,unavailableNote,reportError} from './dom.js';  // a fai
  * every change is an existing command, so rules, audit and Undo are unchanged. */
 import {skeleton} from './loading.js';
 import {statusLabel,footerStatus,el,icon,button,armed,badge,note,notify,plural,field,area,select,multi,check,withIcon,iconButton,sectionHead,formDialog,confirmAction,
-  dateUnits,formatDate,formatTime,formatDay,toLocal,statusBadge,weekdayOptions,labelOf,phoneQuery,showDialog,grants,type IconName,emptyLine,unlinkedEmpty,disabledWhy} from './dom.js';
+  dateUnits,formatDate,formatTime,formatDay,toLocal,statusBadge,weekdayOptions,labelOf,phoneQuery,showDialog,grants,type IconName,emptyLine,unlinkedEmpty,disabledWhy,FOCUS_CONTROLS,keepFocus} from './dom.js';
 import {readOutcome,get,background,command,newest,sessionKey,sessionChanged,holdUndo,onSessionReset,rotaMeta,pageReadSignal} from './api.js';
 import {dateRange,dateList,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {dataTable,renderMorePager,openFiltered,tableFilters,tableFiltered,tableAsOf,tableSearch,tableSearchOptions,tableSort,tableServerConditions,type RowAction} from './table_view.js';
@@ -45,6 +45,7 @@ const STAGES:Record<string,string>={waiting:statusLabel('submitted'),...REQUEST_
 const stageWord=(s:string)=>STAGES[s]||s;
 // Session-scoped cache of colleague decliners discovered when opening a swap's detail history (cleared at sign-out).
 const swapDecliners=new Map<string,string|null>();
+onSessionReset(()=>swapDecliners.clear());
 function declinedSwapBy(r:Row,history?:readonly SwapHistoryEvent[]):string|null{
   if(r.source!=='swap')return null;
   const direct=swapDeclinedBy(r,history);
@@ -576,24 +577,12 @@ function weeklyFields(ctx:Context,form:HTMLElement,chosen=''){
 type Choice={id:string;name:string};
 /** choices: what the person's lines allow, from the server's resolver; null allows any (staff have no catalogues). */
 type Eligibility={eligible:boolean;offers:{starts_on:string;where:Row|null}[];choices:{services:Choice[]|null;assignment_types:Choice[]|null}};
-/** Names of the clinics and duty types staff may choose, for their own offers' summaries (staff have no catalogues).
- *  shortcut: covers what their lines allow now; an offer naming one no longer allowed shows without it. Upgrade: the
- *  requests API returns each offer's clinic and duty type names. */
-const choiceNames=new Map<string,string>();
-onSessionReset(()=>{choiceNames.clear();swapDecliners.clear();});
 function overtimeEligibility(){
   const today=departmentToday(),session=sessionKey();
   // A visit owns the answer shared with its dialogs. A new visit or Retry always asks afresh.
   return readOutcome(()=>background<Eligibility>(
     `/api/requests/overtime-eligibility?starts_on=${today}&ends_on=${addDays(today,92)}`),e=>!e.eligible)
-    .then(result=>{
-      if(session!==sessionKey())return;
-      if(result.status!=='unavailable'){
-        const choices=result.data.choices;
-        for(const r of [...choices?.services||[],...choices?.assignment_types||[]])choiceNames.set(r.id,r.name);
-      }
-      return result;
-    }).catch(e=>{if(!sessionChanged(e))throw e;});
+    .then(result=>session===sessionKey()?result:undefined).catch(e=>{if(!sessionChanged(e))throw e;});
 }
 /** Available for overtime: chosen dates or every week in a period, optionally only some hours, one clinic or duty type. */
 function overtimeFields(ctx:Context,form:HTMLElement,chosen:string,allowed?:Eligibility['choices']){
@@ -669,11 +658,12 @@ function overtimeFields(ctx:Context,form:HTMLElement,chosen:string,allowed?:Elig
 /** Each day from `start` up to (not including) `end`. */
 function dateRangeDays(start:string,end:string){const out:string[]=[];for(let d=start;d&&end&&d<end&&out.length<400;d=addDays(d,1))out.push(d);return out;}
 /** An offer's days, hours and scope in words ("Tue, Thu · 16:00–22:00 · Urgent Care"). */
-function overtimeWords(ctx:Context,r:Row){
-  const o=r.overtime||{},name=(list:string,id:string|null)=>{if(!id)return '';const r=ctx.catalogues[list]?.find(x=>x.id===id);return r?labelOf(r):choiceNames.get(id)||labelOf(undefined);};
+function overtimeWords(r:Row){
+  // The requests API names the clinic and duty type each offer references, even one the person's lines no longer allow.
+  const o=r.overtime||{},name=(id:string|null,label:string|null)=>id?label||labelOf(undefined):'';
   const days=o.weekdays?.length?'Every '+weekdayNames(o.weekdays,true):plural((o.dates||[]).length,'date');
   const hours=o.start_time&&!(o.start_time==='00:00'&&o.end_time==='24:00')?`${o.start_time}–${o.end_time}`:'all day';
-  return [days,hours,name('services',o.service_id),name('assignment_types',o.assignment_type_id)].filter(Boolean).join(' · ');
+  return [days,hours,name(o.service_id,o.service_name),name(o.assignment_type_id,o.assignment_type_name)].filter(Boolean).join(' · ');
 }
 
 // ---- Words for a row ----
@@ -755,7 +745,7 @@ export {title as requestTitle,panelSub as requestPanelSub,when as requestWhen,fi
 const proposedAt=(r:Row)=>String(r.proposed_at||r.created_at||'');
 const sortKey=(r:Row)=>String(r.start||r.first_day||r.starts_on||r.offered_assignment?.start||'');
 function detail(r:Row,zone:string,ctx?:Context){
-  if(isOvertime(r))return ctx?overtimeWords(ctx,r):'';
+  if(isOvertime(r))return overtimeWords(r);
   if(r.source==='scheduling_fact'){
     const proposer=r.proposer_person_id?fullName(r.proposer_person_id,r.proposer_name):String(r.proposer_name||'');
     return [...factWords(r),...(proposer?['proposed by '+proposer]:[])].join(' · ');
@@ -1016,7 +1006,7 @@ const EVENTS:Record<string,string>={'request.link_rota':'Rota linked','request.c
   'swap.offered':'Offered','swap.accept':'Accepted','swap.counteroffer':'Offered a duty in return','swap.confirm':'Confirmed','swap.prepare':'Rota change prepared',
   'swap.prepare_refused':'Not prepared automatically · needs a coordinator','swap.publish_refused':'Not published automatically · needs a coordinator','swap.published':'Published',
   'swap.withdraw':'Withdrawn','swap.withdrawn':'Withdrawn','swap.reject':'Declined','swap.rejected':'Declined',
-  'request.undo':'Decision undone','availability_pattern.undo':'Decision undone','swap.undo':'Step undone','swap.reopened':'Open again'};
+  'request.undo':'Decision undone','request.restore':'Restored','availability_pattern.undo':'Decision undone','swap.undo':'Step undone','swap.reopened':'Open again'};
 /** A decision's own word comes from where the request now stands; once a decision was undone, that is no longer known. */
 const FACT_EVENTS:Record<string,string>={propose:'Proposed',activate:'Approved',decline:'Declined',undo:'Undone',retire:'Retired'};
 export function eventWord(r:Row,action:string,undone=false,event?:SwapHistoryEvent,history?:readonly SwapHistoryEvent[]){
@@ -1050,6 +1040,12 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
   setQuery(q=>q.set('open',id));
   // The leave balances are read once per panel: the detail's redraw keeps them unless the stage they project from changed.
   let balances:{waiting:boolean;node:HTMLElement}|null=null;
+  let drawnSnapshot:string|null=null,statusSlot:HTMLElement|null=null,historySlot:HTMLElement|null=null;
+  const markControls=(node:Element,prefix:string)=>{
+    node.querySelectorAll<HTMLElement>(FOCUS_CONTROLS).forEach((control,i)=>{
+      if(!control.hasAttribute('data-focus-key'))control.setAttribute('data-focus-key',`${prefix}:${i}:${(control.getAttribute('aria-label')||control.textContent||control.tagName).trim()}`);
+    });
+  };
   // A save made in this panel redraws it wherever it was opened (issue 2743): the Requests list's reload already reads it
   // again, a person's Leave & requests does not, and a stale draw would send the pre-save revision with the next action.
   let reads=0;
@@ -1071,16 +1067,7 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
     draw(item,data.history);
   };
   const draw=(r:Row,history?:RequestListDetail['history'])=>{
-    const {buttons,menu}=actions(here,r,hooks),own=ownRequest(ctx,r);
-    d.setHead(title(r),panelSub(r,own));
-    // Your own request does not name you again; a reviewer sees whose it is.
-    const detailContent=detailNode(r,zone,ctx,true);
-    const hasDetail=Array.isArray(detailContent)?detailContent.length>0:Boolean(detailContent);
-    const swapTurnaround=r.source==='swap'?turnaroundNode(r.viewer_turnaround,'request-turnaround',{includeIsolated:true}):null;
-    const facts:[string,Node|string|(Node|string)[]][]=[...(own?[]:[[requestSubjectLabel(r),requestPeople(ctx,r)] as [string,Node|string]]),['Dates',requestWhenNode(r,zone)],...(nonBlocking(r)?[['Duties',NOT_BLOCKING] as [string,string]]:[]),...(hasDetail?[['Details',detailContent] as [string,string|(Node|string)[]]]:[]),
-      ...(swapTurnaround?[['Your turnaround',swapTurnaround] as [string,Node]]:[]),
-      ...(r.private_reason&&r.source!=='availability'?[['Reason (visible to approvers)',r.private_reason] as [string,string]]:[]),...(r.decision_reason?[['Decision reason',r.decision_reason] as [string,string]]:[])
-    ];  // a swap's message is in its Details
+    const own=ownRequest(ctx,r);
     // "An approver decides" says nothing to the person who decides: their decision buttons are below.
     // Decision reason already sits in the facts list below; don't echo it a second time beside the status badge.
     const decisionReason=typeof r.decision_reason==='string'?r.decision_reason.trim():'';
@@ -1097,6 +1084,42 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
         if(!e.action.endsWith('.undo')&&typeof e.reason==='string'&&e.reason.trim()===decisionReason){latestDecisionIdx=i;break;}
       }
     }
+    const statusNode=el('div',{class:'request-status'},statusBadge(requestStage(r,history),requestStageWord(r,ctx,history)),r.self_approved?selfApprovedBadge():null,why?el('span',{class:'muted'},why):null);
+    const historyNode=el('section',{class:'request-section'},el('h3',{},'History'),!shownHistory?el('div',{class:'request-history-wait'},skeleton('lines','Loading the history…')):el('ol',{class:'request-history'},...shownHistory.map((e,i)=>{
+      const actorNode=requestHistoryActorNode(e,ctx);
+      const showWhy=!!e.reason&&!(e.action.endsWith('.undo')&&/^Undo\b/.test(e.reason))&&i!==latestDecisionIdx;
+      return el('li',{},
+      el('span',{class:'request-history-what'},el('strong',{},eventWord(r,e.action,shownHistory.some(x=>x.action.endsWith('.undo')),e,shownHistory)),...(actorNode?[' · ',actorNode]:[]),e.self_approved?selfApprovedBadge():'',
+        e.leave_balance_overdrawn?badge('Approved below zero','warn'):null),
+      // An undo's reason is the generic "Undo": "Decision undone" says it all.
+      el('small',{class:'muted'},`${formatDate(e.at,zone)} ${formatTime(e.at,zone)}`),showWhy?el('p',{class:'request-history-why'},e.reason):null);})));
+    markControls(historyNode,`request-panel:${id}:history`);
+    const snapshot=JSON.stringify(r);
+    // When the detail read returns the same item already drawn from the list row, update only the status and history
+    // sections in place so focused controls in Facts, Schedule or Actions are never torn down mid-interaction.
+    if(snapshot===drawnSnapshot&&statusSlot?.isConnected&&historySlot?.isConnected){
+      if(!history)return;
+      const oldStatus=statusSlot,oldHistory=historySlot;
+      keepFocus(oldStatus,()=>oldStatus.replaceWith(statusNode));
+      keepFocus(oldHistory,()=>oldHistory.replaceWith(historyNode));
+      statusSlot=statusNode;historySlot=historyNode;
+      return;
+    }
+    const {buttons,menu}=actions(here,r,hooks);
+    d.setHead(title(r),panelSub(r,own));
+    // Your own request does not name you again; a reviewer sees whose it is.
+    const detailContent=detailNode(r,zone,ctx,true);
+    const hasDetail=Array.isArray(detailContent)?detailContent.length>0:Boolean(detailContent);
+    const swapTurnaround=r.source==='swap'?turnaroundNode(r.viewer_turnaround,'request-turnaround',{includeIsolated:true}):null;
+    const facts:[string,Node|string|(Node|string)[]][]=[...(own?[]:[[requestSubjectLabel(r),requestPeople(ctx,r)] as [string,Node|string]]),['Dates',requestWhenNode(r,zone)],...(nonBlocking(r)?[['Duties',NOT_BLOCKING] as [string,string]]:[]),...(hasDetail?[['Details',detailContent] as [string,string|(Node|string)[]]]:[]),
+      ...(swapTurnaround?[['Your turnaround',swapTurnaround] as [string,Node]]:[]),
+      ...(r.private_reason&&r.source!=='availability'?[['Reason (visible to approvers)',r.private_reason] as [string,string]]:[]),...(r.decision_reason?[['Decision reason',r.decision_reason] as [string,string]]:[])
+    ];  // a swap's message is in its Details
+    const factsNode=el('dl',{class:'request-facts'},...facts.flatMap(([k,v])=>{
+      const dd=el('dd',/^(Details|Reason|Decision)/.test(k)?{'data-private':''}:{},...(Array.isArray(v)?v:[v]));
+      markControls(dd,`request-panel:${id}:fact:${k}`);
+      return [el('dt',{},k),dd];
+    }));
     // schedule_impact (published and draft duties) when the server sends it; otherwise the publication-only impact.
     const s:Row|undefined=r.schedule_impact,duties:Row[]=s?s.duties:r.impact||[],impact:number|undefined=s?s.count:r.impact_count;
     const waiting=r.stage==='waiting';
@@ -1104,26 +1127,26 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
     else if(balances?.waiting!==waiting)balances={waiting,node:loadLeaveBalances(`/api/requests/${encodeURIComponent(r.id)}/leave-balances`,waiting)};
     const balance=balances?.node;
     const cover=decidable(r)?publishedCover(r):'';
-    d.body.replaceChildren(
-      el('div',{class:'request-status'},statusBadge(requestStage(r,history),requestStageWord(r,ctx,history)),r.self_approved?selfApprovedBadge():null,why?el('span',{class:'muted'},why):null),
-      el('dl',{class:'request-facts'},...facts.flatMap(([k,v])=>[el('dt',{},k),el('dd',/^(Details|Reason|Decision)/.test(k)?{'data-private':''}:{},...(Array.isArray(v)?v:[v]))])),
+    const impactNode=impact!==undefined?el('section',{class:'request-section'},el('h3',{},'Schedule'),el('p',{},own&&ownDuty(r)?ownDuty(r):s?scheduleWords(s):impactWords(r,own)),
+      duties.length?el('ul',{class:'request-impact-list'},...duties.map(i=>el('li',{},el('span',{},[shortDay(i.day),i.start?`${formatTime(i.start,zone)}–${formatTime(i.end,zone)}`:'',i.type,i.rota_name].filter(Boolean).join(' · '),
+          i.publication_id||i.status?statusBadge(i.publication_id?'published':i.status):null),
+        button('Show in Schedule',()=>{d.close();hooks.showDay(i.day,r.person_id);},'ghost small',{'aria-label':`Show ${shortDay(i.day)} in Schedule`})))):null,
+      impact>duties.length?el('p',{class:'muted'},`and ${impact-duties.length} more`):null,
+      cover?el('p',{},cover):null):null;
+    if(impactNode)markControls(impactNode,`request-panel:${id}:impact`);
+    const actionsNode=buttons.length||menu.length?el('div',{class:'request-actions request-foot'},...buttons,...menu.filter(a=>a.label!=='Show in Schedule').map(a=>{
+      const b=button(a.label,()=>a.run(),a.danger?'danger small':'secondary small');return a.armed?armed(b):b;})):null;
+    if(actionsNode)actionsNode.querySelectorAll<HTMLElement>(FOCUS_CONTROLS).forEach(control=>{
+      if(!control.hasAttribute('data-focus-key'))control.setAttribute('data-focus-key',`request-panel:${id}:action:${(control.getAttribute('aria-label')||control.textContent||control.tagName).trim()}`);
+    });
+    keepFocus(d.body,()=>d.body.replaceChildren(
+      statusNode,
+      factsNode,
       ...(balance?[balance]:[]),
-      ...(impact!==undefined?[el('section',{class:'request-section'},el('h3',{},'Schedule'),el('p',{},own&&ownDuty(r)?ownDuty(r):s?scheduleWords(s):impactWords(r,own)),
-        duties.length?el('ul',{class:'request-impact-list'},...duties.map(i=>el('li',{},el('span',{},[shortDay(i.day),i.start?`${formatTime(i.start,zone)}–${formatTime(i.end,zone)}`:'',i.type,i.rota_name].filter(Boolean).join(' · '),
-            i.publication_id||i.status?statusBadge(i.publication_id?'published':i.status):null),
-          button('Show in Schedule',()=>{d.close();hooks.showDay(i.day,r.person_id);},'ghost small',{'aria-label':`Show ${shortDay(i.day)} in Schedule`})))):null,
-        impact>duties.length?el('p',{class:'muted'},`and ${impact-duties.length} more`):null,
-        cover?el('p',{},cover):null)]:[]),
-      el('section',{class:'request-section'},el('h3',{},'History'),!shownHistory?el('div',{class:'request-history-wait'},skeleton('lines','Loading the history…')):el('ol',{class:'request-history'},...shownHistory.map((e,i)=>{
-        const actorNode=requestHistoryActorNode(e,ctx);
-        const showWhy=!!e.reason&&!(e.action.endsWith('.undo')&&/^Undo\b/.test(e.reason))&&i!==latestDecisionIdx;
-        return el('li',{},
-        el('span',{class:'request-history-what'},el('strong',{},eventWord(r,e.action,shownHistory.some(x=>x.action.endsWith('.undo')),e,shownHistory)),...(actorNode?[' · ',actorNode]:[]),e.self_approved?selfApprovedBadge():'',
-          e.leave_balance_overdrawn?badge('Approved below zero','warn'):null),
-        // An undo's reason is the generic "Undo": "Decision undone" says it all.
-        el('small',{class:'muted'},`${formatDate(e.at,zone)} ${formatTime(e.at,zone)}`),showWhy?el('p',{class:'request-history-why'},e.reason):null);}))),
-      ...(buttons.length||menu.length?[el('div',{class:'request-actions request-foot'},...buttons,...menu.filter(a=>a.label!=='Show in Schedule').map(a=>{
-        const b=button(a.label,()=>a.run(),a.danger?'danger small':'secondary small');return a.armed?armed(b):b;}))]:[]));
+      ...(impactNode?[impactNode]:[]),
+      historyNode,
+      ...(actionsNode?[actionsNode]:[])));
+    drawnSnapshot=snapshot;statusSlot=statusNode;historySlot=historyNode;
   };
   if(row)draw(row);
   void fill();

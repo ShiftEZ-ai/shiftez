@@ -27,7 +27,7 @@ from apps.api.auth import can_read_rules, require_catalogue_read, require_permis
 from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from .policies import create_policy, grouping_proof, policies_with_status
-from .catalogue_version import department_version
+from .catalogue_version import catalogue_state
 from apps.api.settings import Settings
 from . import independence
 
@@ -117,7 +117,7 @@ def _solve_proof(db, actor, groups, proof):
         greedy = [generation.generate(copy.deepcopy(d), 90, deterministic=True) for d in (before, after)]
         r["greedy_status"], r["greedy_assignments"] = greedy[0].get("status"), len(_result(greedy[0])[1])
         r["greedy_equal"] = _greedy_same(greedy)
-        r["greedy_not_applied"] = greedy[0]['not_applied']
+        r["greedy_not_applied"] = greedy[0].get('not_applied')
         # The rota scheduled again from empty (what is not locked): a whole schedule decided under each set of rules.
         empty = [_emptied(d) for d in (before, after)]
         refilled = [solve(d, diagnostic_proposal=True) for d in empty]
@@ -126,7 +126,7 @@ def _solve_proof(db, actor, groups, proof):
         greedy = [generation.generate(copy.deepcopy(d), 90, deterministic=True) for d in empty]
         r["refill_greedy_status"], r["refill_greedy_assignments"] = greedy[0].get("status"), len(_result(greedy[0])[1])
         r["refill_greedy_equal"] = _greedy_same(greedy)
-        r["refill_greedy_not_applied"] = greedy[0]['not_applied']
+        r["refill_greedy_not_applied"] = greedy[0].get('not_applied')
     proof["identical"] = proof["identical"] and all(r[k] is not False for r in proof["rotas"]
                                                     for k in ("cp_sat_equal", "greedy_equal", "refill_equal", "refill_greedy_equal"))
 
@@ -155,6 +155,25 @@ def _result(run):
     def people(items):
         return sorted((x["shift_id"], (x.get("participant") or x).get("person_id"), str((x.get("participant") or x).get("start"))) for x in items or [])
     return run.get("status"), people(run.get("additions")) + [("removed", *p) for p in people(run.get("removals"))]
+
+
+# These native entries have independent lines. They never translate a legacy entry or take over its identity.
+NATIVE_LINE_ENTRIES = frozenset({'spread_evenly', 'allocation_order'})
+
+
+def _mixed_registry(legacy, native, rows, native_ids):
+    # An active or pending legacy entry retains its own editor and approval diff.
+    occupied = {rule['id'] for row in rows if row['status'] in ('active', 'proposed')
+                and (rule := row['definition']['rule'])['kind'] == 'catalogue'
+                and rule.get('catalogue_version', 1) == 1}
+    # If the last native rule retired mid-review, keep the pending proposal visible for withdrawal.
+    waiting = {rule['id'] for row in rows if row['status'] == 'proposed'
+               and (rule := row['definition']['rule']).get('catalogue_version') == 2}
+    entries = {entry['id']: entry for entry in legacy}
+    entries.update((entry['id'], entry) for entry in native
+                   if entry['id'] not in occupied and (entry['id'] in native_ids and entry['id'] in entries
+                       or entry['id'] in NATIVE_LINE_ENTRIES and (native_ids or entry['id'] in waiting)))
+    return entries.values()
 
 
 def catalogue_version(db, actor, catalogue_id, status):
@@ -793,8 +812,8 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
     data, _, _ = people_period(db, actor, day, day + timedelta(days=1))
     if capture is None:
         policies = seeded_rows(db, [record(row) for row in db.scalars(select(m.Policy).where(
-            m.Policy.department_id == actor.department_id))])
-        policies = [row for row in policies if row.get('status') == 'active' and row.get('active', True)
+            m.Policy.department_id == actor.department_id, m.Policy.status == 'active'))])
+        policies = [row for row in policies if row.get('active', True)
                     and not row.get('definition', {}).get('workspace_id')]
         exceptions = [record(row) for row in db.scalars(select(m.PolicyException).where(
             m.PolicyException.department_id == actor.department_id, m.PolicyException.status == 'approved'))]
@@ -1122,6 +1141,11 @@ def _source_options(db, actor, live):
         baseline.provenance.label('provenance'),
         baseline.created_at.label('created_at'),
         baseline.included_sources.label('included_sources'),
+        # verify() reads the scope and department of a schema 2 row.
+        baseline.department_id.label('department_id'),
+        baseline.scope_mode.label('scope_mode'),
+        baseline.requested_sources.label('requested_sources'),
+        baseline.omitted_sources.label('omitted_sources'),
         m.Workspace.name.label('workspace_name'),
         miss.label('cache_miss'),
         func.row_number().over(order_by=(miss_order, m.Workspace.name, m.Workspace.id)).label('miss_position'),
@@ -1149,6 +1173,8 @@ def _source_options(db, actor, live):
                 id=row['id'], workspace_id=row['workspace_id'], schema_version=row['schema_version'],
                 payload_hash=row['payload_hash'], provenance=row['provenance'], created_at=row['created_at'],
                 included_sources=included_sources, canonical_payload=row['canonical_payload'],
+                department_id=row['department_id'], scope_mode=row['scope_mode'],
+                requested_sources=row['requested_sources'], omitted_sources=row['omitted_sources'],
             )
             try:
                 payload = _captured_payload(baseline_row)
@@ -1199,6 +1225,10 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
     active = [p for p in rows if p['status'] == 'active' and p['definition']['rule']['kind'] == 'catalogue'
               and not p['definition'].get('workspace_id')]
     registry = RULE_CATALOGUE_V2 if version == 2 else RULE_CATALOGUE
+    if version == 1 and capture is None and catalogue_id is None:
+        department, native = catalogue_state(db, actor.department_id, rows)
+        if department == 1:
+            registry = _mixed_registry(RULE_CATALOGUE, RULE_CATALOGUE_V2, rows, native)
     entry_ids = {entry['id'] for entry in registry}
     by_entry, not_on_catalogue, projected = {}, [], []
     # Lossless legacy line projection is display-only; failed conversion never hides a binding policy.
@@ -1429,7 +1459,7 @@ def _catalogue_stamp(db, actor):
             m.RuleAcknowledgement.department_id == actor.department_id)).one()
     # SQLAlchemy returns aggregate rows as Row objects; convert the workspace
     # row to primitives before using the stamp in the canonical digest.
-    return ('rules-in-force-v8', department.revision, department.catalogue_revision, organisation.revision,
+    return ('rules-in-force-v9', department.revision, department.catalogue_revision, organisation.revision,
             organisation.input_revision, organisation.availability_revision, tuple(workspaces), tuple(policies),
             tuple(acknowledgements))
 
@@ -1732,6 +1762,50 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False):
     return result
 
 
+COMPANION_NO_SUPERVISED_DUTY = ('Adds no cover yet: none of the duty types this line covers has supervision set up. '
+                                'Set up supervision on a duty type it covers')
+COMPANION_NO_QUALIFIED_SUPERVISOR = ('Adds no cover yet: nobody who triggers this line can supervise on the duty types '
+                                     'it covers. Give a trigger person the supervising skill, or change who triggers cover')
+
+
+def _companion_supervision_warnings(db, actor, data, row, lines, a, b):
+    """Per-supervisor Companion cover lines that would add no cover: they never block a proposal, so supervision
+    or skills can follow the rule (issue 2197). The validator and schedulers stay as they are. As on a duty, anyone
+    in the department may trigger cover (a line's who picks the companions it counts), on that line's own dates."""
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+    from apps.api.snapshots import generation_role_bindings
+    from packages.domain.conditions import companion_supervision_preview, has_session_lines
+    from packages.domain.rule_lines import expand
+    from packages.domain.time import local_midnight
+    zone = data['organisation']['timezone']
+    position = {line['id']: n for n, line in enumerate(lines)}
+    found, seen = [], set()
+    for copy in expand(row, outrank=False):
+        rule, line_id = copy['definition']['rule'], copy['template_line'].get('id')
+        if rule.get('kind') != 'minimum_cover' or rule.get('companion_count') != 'supervisor' or line_id in seen:
+            continue
+        seen.add(line_id)
+        # The line's own dates, clipped to the checked period, as the reach preview reads them.
+        lo = max(a, local_midnight(date.fromisoformat(str(copy['starts_on'])), zone)) if copy.get('starts_on') else a
+        hi = min(b, local_midnight(date.fromisoformat(str(copy['ends_on'])), zone)) if copy.get('ends_on') else b
+        if not copy.get('active', True) or lo >= hi:
+            continue
+        inputs = data
+        if has_session_lines(rule.get('when_conditions'), {'roles'}):
+            local = ZoneInfo(zone)
+            period = SimpleNamespace(department_id=actor.department_id, starts_on=lo.astimezone(local).date(),
+                                     ends_on=hi.astimezone(local).date())
+            inputs = {**data, 'staffing_role_bindings': generation_role_bindings(db, period)}
+        supervised, qualified = companion_supervision_preview(inputs, rule, copy['definition']['scope'], actor.department_id,
+                                                              data['people'], lo, hi)
+        for kind, message, applies in (('companion_no_supervised_duty', COMPANION_NO_SUPERVISED_DUTY, not supervised),
+                                       ('companion_no_qualified_supervisor', COMPANION_NO_QUALIFIED_SUPERVISOR, not qualified)):
+            if applies:
+                found.append({'kind': kind, 'line': position[line_id], 'line_id': line_id, 'message': message})
+    return found
+
+
 def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_ends_on=None, stored=False,
            strength_context=None):
     from pydantic import ValidationError
@@ -1871,6 +1945,8 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                 warnings.append({'kind': 'pool_shortfall', 'line': n, 'line_id': line['id'],
                     'required': minimum['value'], 'eligible_people': pool,
                     'message': staffing_pool_message(entry['name'], minimum['value'], pool)})
+        if catalogue_id == 'companion_cover':
+            warnings.extend(_companion_supervision_warnings(db, actor, data, row, lines, a, b))
         by_number = outranking_by_number(row)
         outranked, both = outranking(row, by_number=by_number), _both(row, would, same=duplicate_pairs if rule == definition['rule'] else None)
         line_overlaps = _line_overlaps(row, would, outranked=outranked, both=both)
@@ -1959,11 +2035,19 @@ def propose(db, actor, command):
         **current_rule, 'balance_between_people': current_definition.get('balance_between_people', True),
     }) if current else {}
     version = inherited.get('catalogue_version', value.catalogue_version)
-    if version == 2 and value.catalogue_id != 'team_leads' and department_version(db, actor.department_id) != 2:
-        # A stored v2 default can coexist with legacy rules. Keep the legacy entry for callers omitting the version.
-        require('catalogue_version' in inherited and catalogue_entry(value.catalogue_id, value.catalogue_version) is not None,
-                'DEPARTMENT_CONVERSION_REQUIRED', 'Convert the department through one reviewed proposal before authoring v2 rules', 409)
-        inherited.pop('catalogue_version')
+    if value.catalogue_id in NATIVE_LINE_ENTRIES:
+        require(not current or current_rule.get('catalogue_version', 1) == version,
+                'DEPARTMENT_CONVERSION_REQUIRED', 'Keep the current rule version or use reviewed department conversion', 409)
+    if value.catalogue_id != 'team_leads' and (version == 2 or current_rule.get('catalogue_version') == 2):
+        department, native = catalogue_state(db, actor.department_id)
+        if value.catalogue_id in native:
+            require(version == 2, 'DEPARTMENT_CONVERSION_REQUIRED',
+                    'Keep the current rule version or use reviewed department conversion', 409)
+        elif version == 2 and department == 1 and not (native and value.catalogue_id in NATIVE_LINE_ENTRIES):
+            # A stored v2 default can coexist with legacy rules. Keep the legacy entry for callers omitting the version.
+            require('catalogue_version' in inherited and catalogue_entry(value.catalogue_id, value.catalogue_version) is not None,
+                    'DEPARTMENT_CONVERSION_REQUIRED', 'Convert the department through one reviewed proposal before authoring v2 rules', 409)
+            inherited.pop('catalogue_version')
     if inherited:
         value = s.RuleProposalInput.model_validate({**inherited, **command.payload})
     require(waiting_proposal(db, actor, value.catalogue_id) is None, "PROPOSAL_WAITING",
@@ -2023,6 +2107,8 @@ def propose(db, actor, command):
             line['settings'] = checked_line['settings']
     require(not found["issues"], "SOLVER_RULE_INCOMPATIBLE", "Adjust the highlighted lines before proposing", 422, found["issues"])
     require(not found["duplicates"], "DUPLICATE_LINES", "Two lines are the same line; remove one or change its dates or days", 422, found["duplicates"])
+    from apps.api.errors import require_compatible_supervision
+    require_compatible_supervision((current_definition, command.payload, body))
     validated = s.PolicyDefinition.model_validate({"legacy_lead_conversion": conversion, "rule": {"kind": "catalogue", "id": value.catalogue_id, **body},
                                                     'balance_between_people': balance,
                                                     "merged_ids": [current.id] if current else [],

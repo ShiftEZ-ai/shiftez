@@ -7,10 +7,32 @@ from apps.api.errors import require
 from apps.api.serialization import record, json_value
 from apps.api.services.job_slots import active_slot_counts, expired_lease
 from apps.api.settings import Settings
+from apps.api.version import build
 from packages.contracts.schemas import WorkerSlotUsage
 from packages.domain.time import aware
 from packages.domain.worker_contract import JOB_LEASE_SECONDS, OUTBOX_STATES, JOB_STATES
 from . import collection_filters
+
+UNKNOWN = "unknown"
+
+
+def _label(value):
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if cleaned:
+            return cleaned
+    return UNKNOWN
+
+
+def _build_info():
+    info = build()
+    return {
+        "version": _label(info.get("version")),
+        "commit": _label(info.get("commit")),
+        "build_date": _label(info.get("build_date")),
+        "image_digest": _label(info.get("image_digest")),
+        "release": _label(info.get("release")),
+    }
 
 
 
@@ -39,9 +61,55 @@ def worker_state(db, now):
 
 def latest_worker_heartbeat(db, now):
     """Return the latest fresh job-worker report, or None when no job worker is currently live."""
-    return db.execute(select(m.WorkerHeartbeat.release, m.WorkerHeartbeat.last_seen_at)
+    return db.execute(select(m.WorkerHeartbeat.worker_id, m.WorkerHeartbeat.release, m.WorkerHeartbeat.last_seen_at)
                       .where(m.WorkerHeartbeat.last_seen_at >= _worker_heartbeat_cutoff(db, now))
-                      .order_by(m.WorkerHeartbeat.last_seen_at.desc()).limit(1)).first()
+                      .order_by(m.WorkerHeartbeat.last_seen_at.desc(), m.WorkerHeartbeat.worker_id.asc()).limit(1)).first()
+
+
+def _failed_job_diagnostics(db, dept, limit):
+    """Payload-free failed-job diagnostics for one department; never loads snapshots, results, or credentials."""
+    rows = db.execute(
+        select(
+            m.Job.id,
+            m.Job.kind,
+            m.Job.status,
+            m.Job.error_code,
+            m.Job.attempts,
+            m.Job.worker_id,
+            m.Job.read_metadata['worker_release'].as_string().label('worker_release'),
+            m.Job.created_at,
+            m.Job.started_at,
+            m.Job.completed_at,
+        )
+        .where(m.Job.department_id == dept, m.Job.status == "failed")
+        .order_by(func.coalesce(m.Job.completed_at, m.Job.started_at, m.Job.created_at).desc(), m.Job.seq.desc())
+        .limit(limit)
+    ).all()
+    missing_release_workers = {
+        row.worker_id for row in rows
+        if row.worker_id and not (isinstance(row.worker_release, str) and row.worker_release.strip())
+    }
+    heartbeat_releases = {}
+    if missing_release_workers:
+        heartbeat_releases = dict(db.execute(
+            select(m.WorkerHeartbeat.worker_id, m.WorkerHeartbeat.release)
+            .where(m.WorkerHeartbeat.worker_id.in_(missing_release_workers))
+        ).all())
+    return [
+        {
+            "id": row.id,
+            "kind": row.kind,
+            "status": row.status,
+            "error_code": _label(row.error_code),
+            "attempts": row.attempts or 0,
+            "worker_id": _label(row.worker_id),
+            "release": _label(row.worker_release or heartbeat_releases.get(row.worker_id)),
+            "created_at": json_value(row.created_at),
+            "started_at": json_value(row.started_at),
+            "completed_at": json_value(row.completed_at),
+        }
+        for row in rows
+    ]
 
 
 def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=None, *, collection_filter=None):
@@ -103,7 +171,11 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
                                   department_long_solve_in_use=slots.long_solve,
                                   interactive_limit=settings.worker_interactive_slots,
                                   long_solve_limit=settings.worker_long_solve_slots, cpu_cap=settings.worker_cpu_cap)
+    latest_worker = latest_worker_heartbeat(db, now)
+    failed_jobs = _failed_job_diagnostics(db, dept, limit)
     return {"outbox": [record(event, exclude=("payload",)) for event in events],
+            "failed_jobs": failed_jobs,
+            "build": _build_info(),
             "offset": offset, "limit": limit, "total": total, "state": state,
             "kinds": list(db.scalars(select(m.Outbox.kind).where(scoped(m.Outbox)).distinct().order_by(m.Outbox.kind))),
             "has_more": offset + len(events) < total,
@@ -124,6 +196,9 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
                 "import_states": states(m.ImportBatch, m.ImportBatch.status, ("preview", "saved_draft")),
                 "latest_import_received_at": json_value(last_import),
                 "latest_import_received_age_seconds": age(last_import),
-                **worker_state(db, now), "source_completeness": "unqualified",
+                **worker_state(db, now),
+                "worker_id": _label(latest_worker.worker_id) if latest_worker else UNKNOWN,
+                "worker_release": _label(latest_worker.release) if latest_worker else UNKNOWN,
+                "source_completeness": "unqualified",
                 "basis": "Best-effort multi-query observation; queues can change between reads and pages. Worker liveness comes from each job worker's heartbeat and the configured freshness window. Import receipt does not establish source completeness. No service-level threshold is assumed."
             }}

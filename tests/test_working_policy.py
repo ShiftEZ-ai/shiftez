@@ -261,6 +261,15 @@ class QuarantineEvidenceTests(unittest.TestCase):
         self.add_run("124", "failed")
         history.require_recovery(self.REPO, self.NODE, ["123", "124"])
 
+    def test_branch_caller_can_supply_shard_citations_only_for_push_and_schedule(self):
+        for event in ("push", "schedule"):
+            self.add_run("123", "passed", event=event, head=self.SHA, workflow=history.github.BRANCH_WORKFLOW)
+            self.assertEqual(history.read_run(self.REPO, "123", self.NODE)[2], {"passed"})
+        for event in ("pull_request", "merge_group", "workflow_dispatch"):
+            self.add_run("123", "passed", event=event, workflow=history.github.BRANCH_WORKFLOW)
+            with self.assertRaisesRegex(ValueError, "this repository and workflow"):
+                history.read_run(self.REPO, "123", self.NODE)
+
     def test_distinct_queue_heads_may_share_one_merge_group_base(self):
         self.add_run("123", "failed", event="merge_group", head=self.SHA)
         self.add_run("124", "passed", event="merge_group", head="e" * 40, sha="e" * 40, tree="f" * 40)
@@ -1862,8 +1871,10 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             event_file = folder / "event.json"
             event_file.write_text(json.dumps(payload))
             step_summary = folder / "step-summary.md"
+            needs = {k: {"result": "success"} for k in ("checks", "static", "unit", "browser")}
+            needs["checks"]["outputs"] = {"artifact_attempt": "1"}
             env = {"GITHUB_STEP_SUMMARY": str(step_summary),
-                   "NEEDS_JSON": json.dumps({k: {"result": "success"} for k in ("checks", "static", "unit", "browser")}),
+                   "NEEDS_JSON": json.dumps(needs),
                    "CANDIDATE_SHA": candidate, "GITHUB_SHA": candidate, "GITHUB_EVENT_NAME": event, "GITHUB_EVENT_PATH": str(event_file),
                    "GITHUB_REF": "refs/pull/1/merge" if event == "pull_request" else "refs/heads/" + branch,
                    "TRUSTED_BOOTSTRAP": "false", "RUNNER_TEMP": str(folder),

@@ -280,6 +280,9 @@ def test_an_overnight_occurrence_ending_after_the_window_end_follows_the_clock_l
     job = check(h, workspace)
     # Move the clock only after every API call: the check reads at Monday 01:00, the first local day past the window.
     clock['value'] = datetime.fromisoformat('2026-10-12T01:00:00+02:00')
+    with transaction(h.app.state.engine, write=True) as db:
+        # A worker claims it promptly: a check left unclaimed for days reports that it never started.
+        db.get(m.Job, job['id']).created_at = clock['value']
     with transaction(h.app.state.engine) as db:
         # The compact hint has no local date here; only the projection sees the clock.
         assert 'event_local_date' not in snapshots.currency_hint(db, db.get(m.Workspace, workspace['id']))

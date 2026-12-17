@@ -10,6 +10,9 @@ from pathlib import Path
 
 import pytest
 
+# A synthetic previous storage prefix, as a deployment in the prefix transition serves it (storage_names.ts).
+PRIOR = 'prior_app'
+
 SRC = Path(__file__).resolve().parents[1] / 'apps/web/src'
 STORE = ("const store=new Map(),reloads=[];globalThis.sessionStorage={getItem:k=>store.has(k)?store.get(k):null,"
          "setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)};globalThis.location={reload:()=>reloads.push(1)};")
@@ -20,8 +23,12 @@ def run(client_modules):
     module = (client_modules / 'stale_bundle.js').as_uri()
     api = (client_modules / 'api.js').as_uri()
 
-    def go(body, payload=None):
-        script = f"{STORE}const m=await import({json.dumps(module)}),a=await import({json.dumps(api)});const input=JSON.parse(process.argv[1]);console.log(JSON.stringify((()=>{{{body}}})()));"
+    def go(body, payload=None, prefix=PRIOR):
+        page = (f"const prefix={json.dumps(prefix)};globalThis.document={{querySelector:q=>"
+                "q==='meta[name=\"rota-legacy-client-prefix\"]'&&prefix?{content:prefix}:null};")
+        script = (f"{STORE}{page}const m=await import({json.dumps(module)}),a=await import({json.dumps(api)});"
+                  "const input=JSON.parse(process.argv[1]),legacy=prefix&&prefix+'.stale-reload',"
+                  f"neutral='rota.stale-reload';console.log(JSON.stringify((()=>{{{body}}})()));")
         out = subprocess.run([shutil.which('node'), '--input-type=module', '-e', script, json.dumps(payload)],
                              capture_output=True, text=True, check=True, timeout=30)
         return json.loads(out.stdout)
@@ -60,8 +67,61 @@ def test_without_storage_it_never_reloads(run):
 
 
 def test_updated_is_said_once_after_landing_on_the_bundle(run):
-    assert run("sessionStorage.setItem('fmuc.stale-reload',m.OWN_BUILD);return [m.justUpdated(),m.justUpdated(),m.reloadedFor()===m.OWN_BUILD];") == [True, False, True]
-    assert run("sessionStorage.setItem('fmuc.stale-reload','another');return m.justUpdated();") is False
+    assert run("sessionStorage.setItem(legacy,m.OWN_BUILD);return [m.justUpdated(),m.justUpdated(),m.reloadedFor()===m.OWN_BUILD];") == [True, False, True]
+    assert run("sessionStorage.setItem(legacy,'another');return m.justUpdated();") is False
+
+
+def test_the_guard_holds_under_either_storage_name(run):
+    # As this bundle writes it: under both names (the neutral copy records the previous-name value), and read back.
+    assert run("m.reloadFor('next');const copy=JSON.parse(store.get(neutral));"
+               "return [store.get(legacy),copy.value,copy.legacy,m.reloadedFor()];") == ['next'] * 4
+    # The previous bundle's guard, read after the deploy.
+    assert run("store.set(legacy,'old said');return m.reloadedFor();") == 'old'
+    # A tab reloaded onto the previous bundle wrote since: the stale neutral copy is never read.
+    assert run("m.reloadFor('first');store.set(legacy,'second');return m.reloadedFor();") == 'second'
+    # A later bundle that stops writing the previous name records it unchanged: a rollback still reads its value.
+    assert run("store.set(legacy,'old');store.set(neutral,JSON.stringify({value:'later',legacy:'old'}));"
+               "return m.reloadedFor();") == 'later'
+    # "Updated" is said once, and marked under both names.
+    assert run("m.reloadFor(m.OWN_BUILD);return [m.justUpdated(),m.justUpdated(),store.get(legacy),"
+               "JSON.parse(store.get(neutral)).value].map(v=>v===m.OWN_BUILD+' said'||v);") == [True, False, True, True]
+
+
+# A storage that refuses writes of one name (a full quota): the guard must still reload exactly once, or never.
+REFUSE = ("const refused=new Set(),put=sessionStorage.setItem;"
+          "sessionStorage.setItem=(k,v)=>{if(refused.has(k))throw new Error('quota');put(k,v);};"
+          "const fail={failed:true,dirty:false,own:'old',seen:'next'};"
+          "const again=()=>m.staleChoice({...fail,reloadedFor:m.reloadedFor()});")
+
+
+def test_with_no_previous_prefix_the_guard_is_kept_under_the_neutral_name_only(run):
+    assert run("const did=m.reloadFor('next');return [did,reloads.length,[...store.keys()],m.reloadedFor(),m.justUpdated()];",
+               prefix=None) == [True, 1, ['rota.stale-reload'], 'next', False]
+    assert run("m.reloadFor(m.OWN_BUILD);return [m.justUpdated(),m.justUpdated(),[...store.keys()]];",
+               prefix=None) == [True, False, ['rota.stale-reload']]
+
+
+def test_a_partly_written_guard_reloads_exactly_once(run):
+    # Only the previous name took the guard: it reads back as recorded, so this reload is the one and only.
+    assert run(REFUSE + "refused.add(neutral);const did=m.reloadFor('next');"
+               "return [did,reloads.length,m.reloadedFor(),again()];") == [True, 1, 'next', 'none']
+
+
+def test_an_unrecorded_guard_never_reloads_until_storage_takes_it(run):
+    # Refused before anything was written: no guard, so no reload; once storage takes it, exactly one reload.
+    assert run(REFUSE + "refused.add(legacy);const first=[m.reloadFor('next'),reloads.length,m.reloadedFor()];"
+               "refused.clear();const second=[m.reloadFor('next'),reloads.length,again()];return [first,second];") \
+        == [[False, 0, ''], [True, 1, 'none']]
+
+
+def test_updated_is_said_once_when_only_one_name_takes_it(run):
+    assert run(REFUSE + "store.set(legacy,m.OWN_BUILD);refused.add(neutral);"
+               "return [m.justUpdated(),m.justUpdated(),store.get(legacy)===m.OWN_BUILD+' said'];") == [True, False, True]
+
+
+def test_the_guard_after_a_partial_write_holds_for_the_previous_bundle_too(run):
+    # The previous bundle reads only the previous name: it holds the guard, so that bundle does not reload again either.
+    assert run(REFUSE + "refused.add(neutral);m.reloadFor('next');return store.get(legacy);") == 'next'
 
 
 # maintenance follow-up: an error message, an error notice or an uncaught error in an outdated tab takes the same step.
@@ -102,7 +162,7 @@ def test_every_error_path_reaches_the_one_step():
     for path in SRC.glob('*.ts'):
         if path.name != 'stale_bundle.ts':
             text = path.read_text(encoding='utf-8')
-            assert 'staleChoice(' not in text and 'fmuc.stale-reload' not in text, path.name
+            assert 'staleChoice(' not in text and 'stale-reload' not in text, path.name
 
 
 def test_the_failed_page_is_where_the_rule_runs():

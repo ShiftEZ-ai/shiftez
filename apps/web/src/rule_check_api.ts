@@ -101,11 +101,14 @@ export const checkRefused=(code?:string,status?:number)=>status===403||code==='F
  *  beside it does not (DL-018 Rule 1: "run it again" is that button, so it is not repeated). Planner and Rules
  *  review both read `checkStoppedWords` here (a new code is added once). */
 const CHECK_STOPPED_REASONS=new Map<string,string>([['ACCESS_REVOKED','your role cannot run it']]);
+export const checkMissedStart=(code?:string)=>code==='CHECK_NOT_STARTED';
 /** The words for a check JOB that stopped (DL-018, D-064, one state one verb across Planner and Rules review):
  *  "The check stopped · <reason>" when the reason adds a fact the Check again beside it does not (every access
  *  refusal reads as ACCESS_REVOKED), else "The check stopped." alone. The synchronous check's refusal keeps the
  *  server's own words. */
-export const checkStoppedWords=(code?:string,status?:number)=>{const why=CHECK_STOPPED_REASONS.get(checkRefused(code,status)?'ACCESS_REVOKED':code||'');
+export const checkStoppedWords=(code?:string,status?:number)=>{
+  if(checkMissedStart(code))return CHECK_NOT_STARTED;
+  const why=CHECK_STOPPED_REASONS.get(checkRefused(code,status)?'ACCESS_REVOKED':code||'');
   return why?`The check stopped · ${why}`:'The check stopped.';};
 /** The id of the line above the grid that says why a check stopped: a pill disabled for it points here (DL-007). */
 export const CHECK_STOPPED_WHY='check-stopped-why';
@@ -127,9 +130,9 @@ export const rotaCheckCurrent=(id:string)=>rotaWhole(id)
  *  `waitedMs`: time in the queue. */
 export const checkingWords=(status?:string|null,waitedMs=0,worker?:CheckWorker|null)=>status==='failed'?'Check stopped'
   :status==='queued'?(checkUnfinished(status,waitedMs,worker)?CHECK_NOT_STARTED:waitingWord(status)):status==='running'?'Checking the rota':'';
-/** A summary's check (the Fix list's, Home's: check_status and check_queued_at) in the same words. Only when the summary
- *  claims a check (api.ts serverChecking decides); no workers are known there, so a queued one waits. */
-export const summaryCheckWords=(s?:{checking?:boolean;check_status?:string|null;check_queued_at?:string|null}|null)=>
+/** A missed start is terminal even when this reader has no worker probe or timer. */
+export const summaryCheckWords=(s?:{checking?:boolean;check_status?:string|null;check_queued_at?:string|null;checked_at?:string|null}|null)=>
+  s?.check_status==='not_started'&&!(s.checked_at&&s.check_queued_at&&Date.parse(s.checked_at)>Date.parse(s.check_queued_at))?CHECK_NOT_STARTED:
   serverChecking(null,s)?checkingWords(s!.check_status,s!.check_queued_at?Date.now()-Date.parse(s!.check_queued_at):0):'';
 /** Whether a FixSummary describes a check actively in flight (not idle, stale, stopped, or terminal). */
 export const activeSummaryCheck=(s?:{checking?:boolean;check_stop?:unknown;stale?:boolean;check_status?:string|null}|null)=>
@@ -160,6 +163,8 @@ export function summaryGateCheck(
   if(live?.cancelled)return {kind:'stale',words:'Not checked'};
   if(live?.provisionalStatus==='queued')return {kind:'waiting',words:waitingWord('queued')};
   if(live?.provisionalStatus==='running')return {kind:'running',words:checkingWords('running')};
+  const superseded=opts?.current===true&&!s?.checking&&(!s?.check_queued_at||!!s?.checked_at&&Date.parse(s.checked_at)>Date.parse(s.check_queued_at));
+  if(status==='not_started'&&!superseded)return {kind:'unstarted',words:CHECK_NOT_STARTED};
   if(live?.partial){
     if(status==='running'&&s?.checking!==false)return {kind:'running',words:s?.checking_words||checkingWords('running')};
     if(status==='queued'&&s?.checking!==false){
@@ -169,7 +174,6 @@ export function summaryGateCheck(
     if(!live.jobsRead)return {kind:'waiting',words:waitingWord('queued')};
     return s?.checking?{kind:'unstarted',words:CHECK_NOT_STARTED}:{kind:'stale',words:'Needs a check'};
   }
-  const superseded=opts?.current===true&&!s?.checking&&(!s?.check_queued_at||!!s?.checked_at&&Date.parse(s.checked_at)>Date.parse(s.check_queued_at));
   if(status==='running'&&s?.checking!==false)return {kind:'running',words:s?.checking_words||checkingWords('running')};
   if(status==='queued'&&s?.checking!==false){
     return checkUnfinished('queued',waited,opts?.worker)?{kind:'unstarted',words:CHECK_NOT_STARTED}:{kind:'waiting',words:s?.checking_words||waitingWord('queued')};
@@ -187,6 +191,18 @@ export function summaryGateCheck(
   if(opts?.checked===false)return {kind:'stale',words:'Not checked'};
   if(opts?.current===false||s?.stale)return {kind:'stale',words:'Needs a check'};
   return {kind:'idle',words:''};
+}
+/** The recorded end a gate in this state shows: the failed check it reports stopped, or the succeeded check its counts
+ *  come from (never one a later check replaced). Null when the summary records no end. */
+export function summaryCheckEnd(
+  s:{check_status?:string|null;check_started_at?:string|null;check_completed_at?:string|null;checked_at?:string|null}|null|undefined,
+  kind:FixGateCheckKind,
+):{failed:boolean;started:string|null;completed:string}|null{
+  const status=s?.check_status,completed=s?.check_completed_at;
+  if(!s||!completed)return null;
+  const failed=kind==='stopped'&&status==='failed';
+  const succeeded=kind==='idle'&&status==='succeeded'&&!(s.checked_at&&Date.parse(s.checked_at)>Date.parse(completed));
+  return failed||succeeded?{failed,started:s.check_started_at??null,completed}:null;
 }
 /** The one polite line a settled check says ("Rota checked: 1 cleared. 2 must fix left."); `cleared`: must-fix causes
  *  this check cleared, `must`: those left. */

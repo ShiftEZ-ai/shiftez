@@ -306,7 +306,11 @@ export function mergeCauseGroups(groups:FindingCauseGroup[],tasks:RotaRepairTask
 }
 /** The issue's key, as the server names it (apps/api/services/issues.py issue_key). */
 export const issueKey=(f:Row)=>[...['code','rule_id','shift_id','person_id','start'].map(k=>f[k]||''),
-  ...(f.code==='CATALOGUE_VALIDITY_CHANGED'?['catalogue','record_id'].map(k=>f.detail?.[k]||''):[])].join('|');
+  ...(f.code==='CATALOGUE_VALIDITY_CHANGED'?['catalogue','record_id'].map(k=>f.detail?.[k]||''):[]),
+  ...(f.detail?.transfer_id?[f.detail.transfer_id]:[])].join('|');
+// A shared session can carry independent transfers. Keep other run cards grouped by person and session.
+export const runIssueKey=(f:Row)=>f.detail?.transfer_id?issueKey(f):f.shift_id||f.person_id?
+  `${f.shift_id}|${f.person_id}`:`${f.code}|${f.start}|${f.message}`;
 /** Whether a proposal's problem is already in the draft: 'draft' (the same issue with the same numbers), 'changed' (the
  *  same issue, other numbers: worse or better) or 'new'. */
 export type Since='draft'|'changed'|'new';

@@ -274,6 +274,9 @@ def check_web(path, source):
             continue
         inventory = t.CACHES if call.startswith("caches") else t.FORMATS_BY_WRITER
         registered(inventory, module_name(path) + ":" + name.strip("'\""), found)
+    # The shared writer that keeps a value under each storage name in use (storage_names.ts): its caller owns the key.
+    for name in re.findall(r"\bstore\s*\(\s*(?:localStorage|sessionStorage)\s*,\s*([^\s,(+)]+)", source):
+        registered(t.FORMATS_BY_WRITER, module_name(path) + ":" + name.strip("'\""), found)
     return found
 
 

@@ -829,7 +829,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   window.clearTimeout(recheckTimer);recheckTimer=undefined;
   autoChecking=false;autoCheckKey='';checkJob=null;checkOwn=null;checkCancelled='';checkGone='';checkUnstarted='';checkStop=null;checkSync=false;checkExplicit=false;
   quietRenderSerial=0;deferredPlannerBar=null;
-  checkRows.clear();checkSettled.clear();checksEnded.clear();checkTaken.clear();checkActivities.clear();jobWorkers.clear();workerReads.clear();workerReadAt.clear();
+  checkRows.clear();checkSettled.clear();checksEnded.clear();checkTaken.clear();checkOwed.clear();checkActivities.clear();jobWorkers.clear();workerReads.clear();workerReadAt.clear();
   leaveCheck=null;
   plannerPutBack.end();
   trackStatusFooter(null);
@@ -2760,6 +2760,16 @@ function applyPlannerView(p:Partial<PlannerSettings>|undefined,conditions?:Condi
 }
 // Drafts are re-checked automatically after any change (once per content version); no button needed.
 let autoCheckKey='',autoChecking=false;
+/** #432: the draft revisions this page asked to check (rota id → revision): left by the person's own save here (an
+ *  edit, Reopen) or their Check again. Only that revision starts a check by itself; a draft that is only opened, out of
+ *  date through rules, people or someone else's change (a newer revision, an approver's return), writes nothing (no
+ *  check, no job): it joins a check the server already has, or says "Needs a check" until the person asks. Taken by the
+ *  check it starts, and dropped by a current check, the person's Cancel or own check, or the rota leaving draft. */
+const checkOwed=new Map<string,number>();
+window.addEventListener('rota-saved',e=>{const {kind,payload,result}=(e as CustomEvent).detail||{};const ws=result?.workspace;
+  if(!ws?.id)return;const id=String(ws.id);
+  if(ws.status!=='draft'||ws.archived_at)checkOwed.delete(id);
+  else if(kind&&!automatic(kind,payload))checkOwed.set(id,Number(ws.revision));});
 /** The rota checks this page just waited for (their lean status row with the complete-check delta, by job id): the
  *  Auto-schedule panel shows a finished check from it instead of reading the whole job again (142 KB, P0 capture). */
 const checkRows=new Map<string,Row>();
@@ -2801,6 +2811,7 @@ let checkJob:{id:string;key:string;status:string;since:number;w:Row;activity?:nu
 let checkSync=false,checkExplicit=false;
 /** Reconciles client check state when a fresh read already carries a current, complete server check for this draft. */
 function clearSettledCheck(id:string,revision:number){
+  checkOwed.delete(id);
   const prefix=id+':',revPrefix=`${id}:${revision}:`;
   if(checkExplicit&&checkJob?.key.startsWith(revPrefix)&&!checksEnded.has(checkJob.id))return;
   if(autoCheckKey.startsWith(prefix)){autoChecking=false;autoCheckKey='';checkSync=false;checkExplicit=false;}
@@ -2879,7 +2890,7 @@ const waitCheck=async(job:Row,key:string)=>{const id=String(job.id),last=checkGo
   if(checkOwn?.id===id)await checkOwn.done.catch(e=>{if(autoCheckKey===key)checkUnstarted=key;throw e;});
   return null;};
 const stopJob=(id:string)=>command('job.cancel',{reason:'Cancelled the rota check'},id).catch(e=>{if(!sessionChanged(e))reportError(e);});
-const cancelCheck=()=>{checkCancelled=autoCheckKey;autoChecking=false;const rotaId=autoCheckKey.split(':')[0];if(rotaId&&fixCache.get(rotaId)?.list.summary.checking)fixCache.delete(rotaId);if(rotaId&&!ownSavingNow())saveCheckClock.clear(rotaId);if(checkJob?.key===autoCheckKey)void stopJob(checkJob.id);void redraw();};
+const cancelCheck=()=>{checkCancelled=autoCheckKey;autoChecking=false;const rotaId=autoCheckKey.split(':')[0];checkOwed.delete(rotaId);if(rotaId&&fixCache.get(rotaId)?.list.summary.checking)fixCache.delete(rotaId);if(rotaId&&!ownSavingNow())saveCheckClock.clear(rotaId);if(checkJob?.key===autoCheckKey)void stopJob(checkJob.id);void redraw();};
 const DONE_JOB=['succeeded','failed','cancelled','applied','discarded'];
 /** The footer's "Checking the rota · m:ss" (B7, D76), alone on a first check and beside the kept counts on a re-check.
  *  Its Cancel is there only while the check is a job the server can stop (rule_check_api.ts checkCancellable): hidden
@@ -2946,7 +2957,9 @@ async function checkEnded(last:Row,w:Row,key:string):Promise<Row|null>{
   const details=last.error_code==='STALE_INPUTS'?await get<Row>(`/api/jobs/${last.id}/input-changes?offset=0&limit=1`).then(r=>({changed_facts:r.changes}),()=>undefined):undefined;
   throw new CheckJobStopped(last,details);
 }
-const checkAgain=()=>{checkStop=null;checkCancelled='';checkUnstarted='';autoCheckKey='';void refresh();};
+const checkAgain=()=>{const [keyRota,keyRevision]=autoCheckKey.split(':'),rota=checkStop?.rota||keyRota,revision=checkStop?.revision??Number(keyRevision);
+  if(rota&&Number.isFinite(revision))checkOwed.set(rota,revision);
+  checkStop=null;checkCancelled='';checkUnstarted='';autoCheckKey='';void refresh();};
 /** The rota whose manual "Check again" (`workspace.validate`) is running right now (shared by the Schedule footer,
  *  the docked Fix panel and the Fix list page so every surface disables Check again while it runs). */
 let manualCheckRota='';
@@ -2964,6 +2977,7 @@ function clearRotaWorkerTimer(id:string){const t=rotaWorkerTimers.get(id);if(t!=
 async function runManualCheck(w:Row,buttonEl?:HTMLButtonElement):Promise<void>{
   const id=String(w.id);
   if(manualCheckRota===id)return;
+  checkOwed.delete(id);  // this press is the check asked for
   // A check that hasn't started is set aside as Cancel does (its queued job stopped, audited), then checked here and now.
   if(checkJob&&(checkStalled()||!!checkUnstarted)){checkCancelled=autoCheckKey;autoChecking=false;void stopJob(checkJob.id);checkJob=null;}else{autoCheckKey='';checkCancelled='';}
   checkStop=null;checkUnstarted='';manualCheckRota=id;
@@ -3051,6 +3065,7 @@ function autoCheck(data:WorkspaceData,existing?:Row){
   // A job the server already has is new proof about the workers; without one the remembered probe stands.
   if(existing)void reprobeWorkers(String(existing.id));else probeWorkers();
   if(existing?(autoChecking||checkJob?.id===existing.id):autoCheckKey===key)return;
+  checkOwed.delete(String(w.id));  // the check asked for (checkOwed) is this one
   // One clock across saving and pending checking: keep the earlier of this page's save start and server stale_since.
   if(!existing&&checkJob&&checkJob.key!==key){window.clearTimeout(checkDueTimer);checkJob=null;}
   autoCheckKey=key;autoChecking=true;checkExplicit=!!existing&&!pending&&w.validation_current===true;
@@ -3631,10 +3646,11 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const fresh=checkCurrent||!!w?.base_publication_id&&draftData?.health?.fresh===true;
   if(w)requestBaselineDrift(w);
   // The server says a check job exists (a provisional check): join it, so the status shown is that job's own. A window
-  // is checked too: a check needs the rota's revision and inputs (runCheck), never its sessions.
+  // is checked too: a check needs the rota's revision and inputs (runCheck), never its sessions. An out-of-date draft
+  // starts its own check only when this page asked for one (checkOwed, #432): opening it writes nothing.
   if(draft&&draftData){
-    if(!checkCurrent||serverChecking(w!.validation))autoCheck(draftData);
-    else{clearSettledCheck(w!.id,Number(w!.revision));if(!ownSavingNow())saveCheckClock.clear(String(w!.id));}
+    if(serverChecking(w!.validation)||!checkCurrent&&checkOwed.get(w!.id)===Number(w!.revision))autoCheck(draftData);
+    else if(checkCurrent){clearSettledCheck(w!.id,Number(w!.revision));if(!ownSavingNow())saveCheckClock.clear(String(w!.id));}
   }
   plannerRota=w;
   const period=periodNow(planDay,ws) as Period&ReturnType<typeof calendarPeriod>;

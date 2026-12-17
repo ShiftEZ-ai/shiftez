@@ -67,19 +67,22 @@ def test_quota_proposal_activation_publication_and_personal_report(browser, live
         # Load the other browser's activation before testing a check arriving while the rules sheet has focus.
         page.reload()
         navigate(page, "rules")
-        # The automatic check finishes only after the targets dock is open (CI's order): the targets still arrive.
+        # Refreshed elsewhere (not by this page), the draft is checked when the coordinator asks: opening it writes
+        # nothing (#432). The check finishes only after the targets dock is open (CI's order): the targets still arrive.
         held = []
         if mode == "prorated":
-            page.route("**/api/commands", lambda route: held.append(route) if "Automatic rota check" in (route.request.post_data or "") else route.continue_())
+            page.route("**/api/commands", lambda route: held.append(route) if "Routine rota check" in (route.request.post_data or "") else route.continue_())
         navigate(page, "planner")
+        check = page.locator(".app-footer").get_by_role("button", name="Needs a check")
         if mode == "prorated":
             page.get_by_role("button", name="Rota tools").click()  # workload targets have their own dock
             page.get_by_role("menuitem", name="Workload targets for this rota").click()
             expect(page.get_by_role("region", name="Workload targets for this rota")).to_be_visible()
+            check.click()
             wait_held(page, held)
             assert len(held) == 1
             held.pop().continue_()
-            # The planner checks the changed draft automatically; targets become adjustable once it has.
+            # Targets become adjustable once the changed draft is checked.
             expect(page.get_by_role("button", name="Adjust workload target", exact=True)).to_be_visible(timeout=20000)
             page.get_by_role("button", name="Adjust workload target", exact=True).click()
             adjustment = page.get_by_role("dialog", name="Adjust workload target")
@@ -101,6 +104,9 @@ def test_quota_proposal_activation_publication_and_personal_report(browser, live
             expect(sheet.get_by_role("heading", name="Saved target adjustments", exact=True)).to_be_visible()
             sheet.get_by_role("button", name="Close panel").click()
             expect(sheet).to_have_count(0)
+        else:
+            check.click()
+        expect(page.locator('.planner-bar [aria-label="Submit for review…"]')).not_to_have_attribute("aria-disabled", "true", timeout=20000)
         decide(page, "Submit for review")
         navigate(reviewer, "planner")
         if mode == 'prorated':

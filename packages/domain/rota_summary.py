@@ -20,6 +20,8 @@ def issue_key(finding):
     values = [str(finding.get(k) or '') for k in ('code', 'rule_id', 'shift_id', 'person_id', 'start')]
     if finding.get('code') == 'CATALOGUE_VALIDITY_CHANGED':
         values.extend(str((finding.get('detail') or {}).get(k) or '') for k in ('catalogue', 'record_id'))
+    if transfer := (finding.get('detail') or {}).get('transfer_id'):
+        values.append(transfer)
     return '|'.join(values)
 
 
@@ -231,7 +233,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         elif finding['code'].startswith('QUOTA_') and finding.get('person_id'):
             identity = ('quota', level, finding['person_id'], safety[i])
         else:
-            identity = ('issue', level, finding.get('person_id'), finding.get('rule_id'), finding['code'], safety[i])
+            identity = ('issue', level, finding.get('person_id'), finding.get('rule_id'), finding['code'], safety[i],
+                        (finding.get('detail') or {}).get('transfer_id'))
         groups.setdefault(identity, []).append(i)
     # One decision can repair colleagues sharing a connected rule set; unrelated rules stay separate.
     candidates = list(groups.items())
@@ -290,7 +293,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         signature = (family if family in {'coverage', 'fairness', 'leave_conflict'} else 'rules', level,
                      identity[2] if family in {'coverage', 'leave_conflict'} else None, action, safe,
                      identity[4] if family == 'coverage' else None,
-                     identity[5] if family == 'coverage' else None)
+                     identity[5] if family == 'coverage' else identity[6] if family == 'issue' else None)
         rules = {row['rule_id'] for i in indices for row in observations[i] if row.get('rule_id')}
         tokens = rules or {findings[i]['code'] for i in indices}
         if family == 'leave_conflict':
@@ -547,7 +550,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             people_subject=people_subject, need=need, have=have, quota_phrase=quota_phrase,
             sessions_subject=sessions_subject, coverage_sentence=coverage_sentence)
         cause_sentence = contract_cause_sentence(codes, family, fallback_sentence)
-        if codes == {'LEAD_COUNT_CONFLICT'}:
+        if codes in ({'LEAD_COUNT_CONFLICT'}, {'HANDOVER_AMBIGUOUS'}):
             cause_sentence = evidence[0]['message']
         if late_rules:
             quoted_rules = ', '.join(f'“{rule}”' for rule in sorted(late_rules))
@@ -926,7 +929,7 @@ def repair_counts(findings):
     from .validation import finding_observations
     blocking, advisory, observations = set(), set(), 0
     for finding in findings:
-        key = '|'.join(str(finding.get(k) or '') for k in ('code', 'rule_id', 'shift_id', 'person_id', 'start'))
+        key = issue_key(finding)
         for observation in finding_observations({'findings': [finding]}):
             observations += 1
             if observation['severity'] in {'error', 'warning'}:
@@ -942,7 +945,7 @@ def requirement_references(findings, accepted_issues):
     accepted_issues = {a['key'] if isinstance(a, dict) else a for a in accepted_issues}
     issues, observations, tasks = [], [], {}
     for finding in findings:
-        key = '|'.join(str(finding.get(k) or '') for k in ('code', 'rule_id', 'shift_id', 'person_id', 'start'))
+        key = issue_key(finding)
         issues.append({**{k: finding.get(k) for k in ('code', 'severity', 'shift_id', 'person_id', 'rule_id')},
                        **{k: finding[k] for k in ('cause', 'fix_hints') if k in finding},
                        'key': key, 'accepted': key in accepted_issues})

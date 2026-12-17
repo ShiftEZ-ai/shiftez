@@ -367,3 +367,17 @@ def test_objective_capture_cancels_between_bound_probes(h, monkeypatch):
     with pytest.raises(Cancelled):
         rule_migration_proof.canonical_full_model(data, cancelled=stopped.is_set)
     assert len(calls) == 1
+
+
+def test_handover_proof_rejects_each_prior_engine_on_identical_inputs(h):
+    fixture(h)
+    job = queue(h)
+    client = h.client('coordinator')
+    with transaction(h.app.state.engine) as db:
+        actor = authenticate(db, client.cookies['rota_session'])
+        snapshot = db.get(m.Job, job['id']).input_snapshot
+        assert not jobs.catalogue_proof_stale(db, actor, snapshot)
+        for field, version in (('greedy', 'bounded-greedy-48'), ('greedy', 'bounded-greedy-49'), ('compiler', 'cp-sat-60'), ('validator', 'manual-core-69'),
+                               ('greedy', 'bounded-greedy-50'), ('compiler', 'cp-sat-61'), ('validator', 'manual-core-70')):
+            old = {**snapshot, 'toolchain': {**snapshot['toolchain'], field: version}}
+            assert jobs.catalogue_proof_stale(db, actor, old), version

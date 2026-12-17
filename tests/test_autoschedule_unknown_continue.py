@@ -42,6 +42,28 @@ def test_unknown_time_limit_keeps_preparation_through_finish_prune_continue_and_
         snapshot, saved = deepcopy(previous.input_snapshot), deepcopy(previous.resume_state)
         checkpoint = deepcopy(previous.resume_checkpoint)
         assert saved is not None and checkpoint is not None
+    # The same preparation belongs to a different model under the previous compiler.
+    from packages.domain import solver_resume
+    for previous_version in ('cp-sat-60', 'cp-sat-61'):
+        old_snapshot = {**snapshot, 'compiler_version': previous_version}
+        with monkeypatch.context() as old:
+            old.setattr(solver_resume, 'COMPILER_VERSION', previous_version)
+            old_key = worker.generation_preparation_key(old_snapshot)
+        assert old_key != worker.generation_preparation_key(old_snapshot)
+        assert saved['key'] == checkpoint['key'] == worker.generation_preparation_key(snapshot)
+        with transaction(engine, write=True) as db:
+            previous = db.get(m.Job, job['id'])
+            previous.input_snapshot = old_snapshot
+            previous.result = {**result, 'algorithm_version': previous_version}
+            previous.resume_state = {**saved, 'key': old_key}
+            previous.resume_checkpoint = {**checkpoint, 'key': old_key}
+        refused = h.command('coordinator', 'job.continue', {'reason': 'Review pre-handover checkpoint'},
+                            job['id'], status=409)
+        assert refused['error']['code'] == 'STALE_SCHEDULER'
+        with transaction(engine, write=True) as db:
+            previous = db.get(m.Job, job['id'])
+            previous.input_snapshot, previous.result = snapshot, result
+            previous.resume_state, previous.resume_checkpoint = saved, checkpoint
     continued = h.command('coordinator', 'job.continue',
         {'minutes': 10, 'reason': 'Double the limit after an inconclusive run'}, job['id'])['job']
     assert continued['id'] != job['id'] and continued['status'] == 'queued'

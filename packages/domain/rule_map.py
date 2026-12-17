@@ -14,7 +14,7 @@ from .recurrence import inactive, usual_assignee_ids
 from .validation import ALL_DAYS, NOT_PERSON_RULES, ancestor_ids, category_scope_ids, every_day_all_day, index_person_rows, named_people, person_active_end, person_scope_ids, policy_applies, restricted_intervals, scope_intervals, session_scope, within_dates
 
 # The one number each rule kind has: (field, unit, which way is stricter). A rota may change these numbers.
-NUMBERS = {'min_rest': ('hours', 'hours', None), 'max_hours': ('hours', 'hours', 'lower'),
+NUMBERS = {'handover_overlap': ('minutes', 'minutes', None), 'min_rest': ('hours', 'hours', None), 'max_hours': ('hours', 'hours', 'lower'),
            'max_duties': ('maximum', 'duties', 'lower'), 'max_consecutive_days': ('maximum', 'days', 'lower'),
            'max_consecutive_duty_days': ('maximum', 'days', None), 'rest_after_duty_run': ('hours', 'hours', None),
            'max_consecutive_weekends': ('maximum', 'weekends', 'lower'), 'minimum_cover': ('minimum', 'people', None),
@@ -270,7 +270,7 @@ def person_side(definition):
 
 def session_side(definition):
     scope, rule = definition['scope'], definition['rule']
-    return bool(rule['kind'] in COVERAGE | {'team_lead_requirement'} or any(scope.get(k) for k in SESSION_KEYS) or has_session_lines(scope_tree(scope))
+    return bool(rule['kind'] in COVERAGE | {'team_lead_requirement', 'handover_overlap'} or any(scope.get(k) for k in SESSION_KEYS) or has_session_lines(scope_tree(scope))
                 or not every_day_all_day({k: scope[k] for k in CLOCK_KEYS if k in scope})
                 or rule['kind'] == 'restriction' and not every_day_all_day({k: rule[k] for k in CLOCK_KEYS if k in rule}))
 
@@ -591,6 +591,11 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
 
     def session_hits(copy):
         definition = copy['definition']
+        if definition['rule']['kind'] == 'handover_overlap':
+            from .handover import handover_groups
+            active = [s for s in data['shifts'] if not inactive(s)]
+            paired = {duty['id'] for duties, _, _ in handover_groups(data, active, copy) for duty in duties}
+            return [i for i, duty in enumerate(shifts) if duty['id'] in paired]
         selector = session_scope(definition['scope'])
         plain = {k: v for k, v in selector.items() if k not in CLOCK_KEYS}
         clocks = {k: selector[k] for k in CLOCK_KEYS if k in selector}

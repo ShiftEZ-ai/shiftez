@@ -135,8 +135,14 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
         # Swap workflows, retirement approvals and presentation controls do not change scheduling inputs.
         'swap_offer_window_days', 'swap_open_offer_cap', 'swap_kinds_allowed', 'swap_open_offers',
         'swap_review_route_id', 'swap_auto_prepare', 'swap_auto_publish',
-        'policy_retire_approvals_required', 'display_settings',
+        'policy_retire_approvals_required',
         *(f'generation_defaults.{key}' for key in GENERATION_RUNTIME_OPTIONS),
+        # Display keys are named one by one, so a key added to the column later is a scheduling input until
+        # it is listed here. A run reads its animation from the frozen draft baseline, only to pace previews.
+        *(f'display_settings.{key}' for key in (
+            'names_default', 'person_label', 'properties', 'person_labels_enabled', 'honorifics', 'name_particles',
+            'ignore_al_prefix', 'avoid_duplicate_codes', 'tags', 'rule_catalogue', 'whereabouts', 'times_of_day',
+            'generation_controls', 'autoschedule_animation', 'print_min_scale', 'offline_duties_ttl_hours')),
     }),
         SnapshotInputBaseline('captured', fields={
             'generation_defaults': ('score', 'auto'), 'wish_settings': ('score',), 'display_settings': ('display',),

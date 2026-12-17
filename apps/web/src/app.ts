@@ -212,7 +212,10 @@ const lastView={key:'',day:''};
 // Workload targets of the open rota (shown in 'Change rules & targets for this rota').
 let plannerTargets:(()=>HTMLElement|null)|null=null;
 /** What Export copies: the Schedule view on screen, its name and period (set by each Schedule render). */
-let scheduleExport:(()=>ExportSource&DutyRevisions)|null=null,scheduleSettings:((close:()=>void)=>ViewSettingsSpec)|null=null,exportRota:{starts_on:string;ends_on:string}|null=null;
+/** A render's page for export and the sessions it drew (whole, before search and filters): Each group reads its members
+ *  from the same render as the page, never from module state a later render may have replaced. */
+type DrawnExport=ExportSource&DutyRevisions&{sessions:PlannerSession[]};
+let scheduleExport:(()=>DrawnExport)|null=null,scheduleSettings:((close:()=>void)=>ViewSettingsSpec)|null=null,exportRota:{starts_on:string;ends_on:string}|null=null;
 let exportServerState:{rota:ServerExportRota|null;unavailableReason?:string}={rota:null};
 // The auto-schedule panel's per-rota state: its step, what to fill and the run's priorities.
 const freshScheduling=(workspace='',open=false)=>({workspace,open,scope:'period',keep:undefined as boolean|undefined,leaveRoom:undefined as boolean|undefined,
@@ -3404,7 +3407,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     scheduleSettings=null;scheduleSync=null;drawFailure=null;
     exportServerState={rota:null,unavailableReason:'Your account is not linked to a staff record.'};
     const day=planDay||today,period=periodNow(day,ws);
-    scheduleExport=()=>({leavePartial:false,current_input_revision:0,current_availability_revision:0,title:'Schedule',
+    scheduleExport=()=>({sessions:[],leavePartial:false,current_input_revision:0,current_availability_revision:0,title:'Schedule',
       period:periodLabel(rangeNow(),period),department:me!.department.name,status:'Published',draft:false,by:me!.display_name,
       filters:[],view:document.getElementById('schedule-view')!,data:undefined});
     const list=publishedTools((label,glyph,run)=>menuItem(label,glyph,run));
@@ -4086,8 +4089,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // Print › Range › This rota: the draft in view, else the published rota on the day in view.
   exportRota=(w||work.find(r=>r.status==='published'&&r.starts_on<=planDay&&planDay<r.ends_on)||(exportServerState.rota?{starts_on:exportServerState.rota.starts_on,ends_on:exportServerState.rota.ends_on}:null)) as typeof exportRota;
   let leavePartial=false;
-  let exportPrintData:ExportSource['data'];
-  scheduleExport=()=>({leavePartial,current_input_revision:shown.current_input_revision,current_availability_revision:shown.current_availability_revision,
+  let exportPrintData:ExportSource['data'],drawnSessions:PlannerSession[]=[];
+  scheduleExport=()=>({sessions:drawnSessions,leavePartial,current_input_revision:shown.current_input_revision,current_availability_revision:shown.current_availability_revision,
     title:activeView()?.name||SCHED_VIEWS.find(v=>v.key===schedView)!.label,period:periodLabel(exportSpan?period.days.length===1?'day':'custom':rangeNow(),period),department:me!.department.name,
     status:w?`${w.name} · ${stageName(w.status)}`:source?`Published version ${source.publication.sequence}${source.publication.current?'':' · superseded'}`:'Published',draft:!!w,by:me!.display_name,
     filters:filter?.active?.().map(f=>f.name?`${f.name}: ${f.value}`:f.value)||[],view:document.getElementById('schedule-view')!,data:exportPrintData});
@@ -4257,7 +4260,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // shortcut: the List view with a draft lists the draft's sessions only (rows are selectable for bulk draft actions).
   const {rota,unfiltered}=plannerSessions(shown.shifts,scope.ownOnly&&me!.person_id||null,schedView==='list'&&!!draftData);
   const scheduleCatalogues=sctx().catalogues;
-  const visibleData:WorkspaceData={...shown,shifts:searchSessions(filterSessions(unfiltered),scheduleCatalogues)};exportSessions=unfiltered;exportVisibleSessions=visibleData.shifts;
+  const visibleData:WorkspaceData={...shown,shifts:searchSessions(filterSessions(unfiltered),scheduleCatalogues)};exportSessions=drawnSessions=unfiltered;exportVisibleSessions=visibleData.shifts;
   // Search › Show narrows only which people the renderers draw (weekView.personView); every shift keeps its whole
   // roster, so panels, checks, proposals and every command (remove, edit, assign, lead) read and write all of it.
   const about=pickedPeople(schedSearch,schedFilters,schedConditions);
@@ -4657,21 +4660,22 @@ const leavesOf=(n:Conditions|Condition):Condition[]=>'conditions' in n?n.conditi
 /** Print or export › Each group: a saved Schedule view is a group of people over the published sessions of the range
  *  (schedule_export.ts groupPage draws it). A person is in it when its filter holds for them alone on one of their
  *  duties; a filter about people only also takes the active people it holds for on a day of the range. Nothing
- *  published: every group is empty. */
-function exportGroups(list:PlannerSession[],days:string[]):ExportGroups{
+ *  published: every group is empty. `rows`: the people the pages draw a row for (null: no People grid, which groupPage
+ *  refuses), so a group's size in the picker is the rows its images draw. */
+function exportGroups(list:PlannerSession[],days:string[],rows:Set<string>|null):ExportGroups{
   const live=list.filter(s=>!s.cancelled),memo=new Map<string,ReturnType<ExportGroups['of']>>();
   // The saved views as drawn: a save stores its print settings on the view, and the refresh that follows clears plannerMemo
   // before the later groups are read.
   const views=plannerMemo?.views||[];
-  const active=catalogues.people.filter(p=>p.active!==false).map(p=>p.id);
-  const everyone=new Set(live.length?[...active,...live.flatMap(s=>s.participants.map(p=>p.person_id))]:[]);
+  const active=new Set(catalogues.people.filter(p=>p.active!==false).map(p=>p.id));
+  const everyone=new Set(live.length?[...active,...live.flatMap(s=>s.participants.map(p=>p.person_id))].filter(p=>!rows||rows.has(p)):[]);
   return {everyone,of:id=>{
     if(!memo.has(id)){const v=views.find(x=>x.id===id),tree=v?joinFilter(filtersOf(v.definition.planner),v.definition.conditions):null;
       const members=new Set<string>(),kept=new Set<string>();
       if(v&&live.length&&!tree)for(const p of everyone)members.add(p);
       else if(v&&tree){const t=sessionTest(tree);
-        for(const s of live)for(const p of s.participants)if(t.keepsFor(s,p.person_id)){members.add(p.person_id);kept.add(s.id+'|'+p.person_id);}
-        if(live.length&&leavesOf(tree).every(c=>PEOPLE_ONLY.has(c.field)))for(const p of active)if(!members.has(p)&&days.some(d=>t.holdsOn(p,d)))members.add(p);}
+        for(const s of live)for(const p of s.participants)if(everyone.has(p.person_id)&&t.keepsFor(s,p.person_id)){members.add(p.person_id);kept.add(s.id+'|'+p.person_id);}
+        if(live.length&&leavesOf(tree).every(c=>PEOPLE_ONLY.has(c.field)))for(const p of everyone)if(!members.has(p)&&active.has(p)&&days.some(d=>t.holdsOn(p,d)))members.add(p);}
       memo.set(id,{members,keeps:(s,p)=>!tree||kept.has(s+'|'+p)});}
     return memo.get(id)!;}};
 }
@@ -4891,7 +4895,8 @@ function exportView(){
   const list=holdTableState('planner-list');
   // The days asked for (the range, within the chosen dates) and those drawn (without the weekdays the view hides).
   const asked=()=>clipDays(periodFor(rangeNow(),planDay,viewDays.week_start??ws,viewDays.days).days,exportSpan);
-  const copy=()=>({...scheduleExport!(),view:document.getElementById('schedule-view')!.cloneNode(true) as HTMLElement,days:{asked:asked(),shown:periodNow(planDay,ws).days},weekStart:viewDays.week_start??ws});
+  const copy=()=>{const {sessions,...page}=scheduleExport!();
+    return {sessions,page:{...page,view:document.getElementById('schedule-view')!.cloneNode(true) as HTMLElement,days:{asked:asked(),shown:periodNow(planDay,ws).days},weekStart:viewDays.week_start??ws}};};
   // Drawn for paper: every person in a month's cells, every row of the List.
   // A draw that could not read its days fails (the dialog says the set was not drawn): its note is never the schedule.
   // redraw() sets drawFailure; TypeScript keeps the null assigned before the await, so it is read through its declared type.
@@ -5007,9 +5012,9 @@ function exportView(){
       const take=async(start:string)=>{
         if(stopped())return null;
         if(chunk){planDay=start;setLayoutRange(layout,chunk);}
-        const page=await paper(stopped);
-        if(!page||stopped())return null;
-        return {page,sessions:groups?exportSessions:[]};
+        const drawn=await paper(stopped);
+        if(!drawn||stopped())return null;
+        return {page:drawn.page,sessions:groups?drawn.sessions:[]};
       };
       const pages:NonNullable<Awaited<ReturnType<typeof take>>>[]=[];
       for(const start of starts){
@@ -5028,7 +5033,10 @@ function exportView(){
       if(groups&&!stopped()){
         const seen=new Map<string,PlannerSession>();
         for(const x of pages)for(const s of x.sessions)seen.set(s.id,s);
-        const group=exportGroups([...seen.values()],out.flatMap(x=>x.days.asked));
+        // The people each page draws a row for (groupPage keeps a member's row only when the grid has one).
+        const grids=out.flatMap(x=>[...x.view.querySelectorAll('.people-grid')]);
+        const rows=grids.length?new Set(grids.flatMap(g=>[...g.querySelectorAll<HTMLElement>(':scope>.person-group')].map(r=>r.dataset.rowPerson||''))):null;
+        const group=exportGroups([...seen.values()],out.flatMap(x=>x.days.asked),rows);
         const leave=may('schedule.read_team')&&readsTeamLeave()?await exportAway(out.flatMap(x=>x.days.shown),revision):undefined;
         if(stopped())return [];
         for(const x of out)Object.assign(x,{group},leave);

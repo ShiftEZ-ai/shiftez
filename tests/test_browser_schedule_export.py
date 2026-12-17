@@ -441,8 +441,9 @@ def test_each_group_is_for_team_readers_and_says_when_leave_is_not_drawn(browser
         context.close()
 
 
-# Whatever the department shows planners of leave, a group image says Away alone: never the type or the reason.
-@pytest.mark.parametrize('mode', ['type', 'details'])
+# Whatever the department shows planners of leave (none included: issue 2185), a group image says Away alone: never the
+# type or the reason.
+@pytest.mark.parametrize('mode', ['type', 'details', 'none'])
 def test_group_images_draw_leave_as_away_alone_whatever_the_leave_display(browser, live_server, h, mode):
     group_rota(h)
     setting(h, mode)
@@ -463,6 +464,75 @@ def test_group_images_draw_leave_as_away_alone_whatever_the_leave_display(browse
         for word in (kind['name'], reason):
             expect(preview).not_to_contain_text(word)
             assert not [x for x in labels if word in x]
+    finally:
+        context.close()
+
+
+@seeded
+def _group_sizes_rota(h):
+    """A published day: two people on a duty at the first clinic, one of them also at the second clinic, the third on no
+    duty; a group by the first clinic and a people-only group naming the third. The tagged member's tag is never drawn."""
+    a, b, c = h.seed['people']
+    tag = h.configure('tags', {'name': 'Synthetic off-image tag', 'labels': ['people']})['record']
+    h.command('admin', 'tag.members', {'add': [{'kind': 'people', 'id': a}], 'reason': 'Tag a group member'},
+              tag['id'], tag['revision'])
+    w = h.shift(h.workspace('Group sizes'), people=[a, b])['workspace']
+    w = h.shift(w, '2026-10-04T13:00:00+02:00', '2026-10-04T15:00:00+02:00', people=[a], service=1)['workspace']
+    h.publish(w)
+    for name, filters in (('Clinic group', {'service_ids': [h.seed['services'][0]]}), ('Named group', {'person_ids': [c]})):
+        h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': name, 'definition': {
+            'planner': {'mode': 'person', 'range': 'week', 'week_start': 0, 'filters': filters}}})
+    return tag['name']
+
+
+def test_group_sizes_are_the_rows_drawn_for_duty_people_only_and_everyone_else_groups(browser, live_server, h):
+    # Issue 2185: each size the picker shows is the rows its image draws; a filter about people alone takes a person
+    # without a duty; a member's duty outside the group is drawn dashed; no image carries a tag or a way to reach someone.
+    tag = _group_sizes_rota(h)
+    context, page, dialog, preview = people_export(browser, live_server, 'coordinator')
+    try:
+        dialog.get_by_role('radiogroup', name='Images for').get_by_role('radio', name='Each group', exact=True).click()
+        dialog.get_by_role('button', name=re.compile('^Add group')).click()
+        for name in ('Clinic group', 'Named group'):
+            page.locator('.picker').get_by_role('option', name=re.compile('^' + name)).check()
+        page.keyboard.press('Escape')
+        others = dialog.get_by_role('checkbox', name='Everyone else', exact=True)
+        others.check()
+        sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
+        expect(sets).to_have_count(3)
+        groups = dialog.get_by_role('list', name='Groups', exact=True).get_by_role('listitem')
+        expect(groups.nth(0)).to_contain_text('2 people')
+        expect(groups.nth(1)).to_contain_text('1 person')
+        rest = dialog.locator('label.checkbox').filter(has=page.get_by_role('checkbox', name='Everyone else', exact=True)).locator('.hint')
+        expect(rest).to_have_text(re.compile(r'^(\d+ (person|people)|No one)$'))
+        rows = preview.locator('.export-body .person-group')
+        # Clinic group: both people on its clinic's duty; the member's duty at the other clinic is drawn dashed, outside.
+        expect(rows).to_have_count(2)
+        outside = preview.locator('.export-body .pg-chip.outside')
+        expect(outside).to_have_count(1)
+        expect(outside).to_have_attribute('aria-label', re.compile('outside this group$'))
+        assert outside.evaluate('n => getComputedStyle(n).borderTopStyle') == 'dashed'
+        expect(preview.locator('.export-body .pg-chip:not(.outside)')).to_have_count(2)
+        # Named group: its person has no duty and is drawn, the one row counted.
+        sets.nth(1).click()
+        expect(dialog.get_by_label('Group and page', exact=True)).to_contain_text('Named group')
+        expect(rows).to_have_count(1)
+        expect(preview.locator('.export-body .pg-chip')).to_have_count(0)
+        # Everyone else: the count shown is the rows drawn.
+        size = rest.inner_text().strip()
+        if size == 'No one':
+            expect(sets.nth(2)).to_contain_text('0 images')
+        else:
+            sets.nth(2).click()
+            expect(dialog.get_by_label('Group and page', exact=True)).to_contain_text('Everyone else')
+            expect(rows).to_have_count(int(size.split()[0]))
+        for i in range(2):
+            sets.nth(i).click()
+            expect(rows.first).to_be_visible()
+            body = preview.locator('.export-body').first
+            expect(body).not_to_contain_text(tag)
+            expect(body.locator('a[href], [data-session], [data-person], [data-row-person], .pg-bar')).to_have_count(0)
+            assert '@' not in body.inner_text()
     finally:
         context.close()
 
@@ -905,6 +975,35 @@ def test_a_set_whose_read_fails_is_not_drawn_and_nothing_is_saved(browser, live_
         # The preview of that set says the same, and Save waits for a set that can be drawn.
         expect(dialog.get_by_role('img', name='Preview of the pages', exact=True)).to_contain_text('Couldn’t load the published sessions')
         expect(dialog.get_by_role('button', name=save, exact=True)).to_be_disabled()
+        assert downloads == []
+    finally:
+        context.close()
+
+
+# Each group over a read that fails (issue 2185): the group set drawn is Not drawn and says why, and nothing is saved.
+def test_a_group_set_whose_read_fails_is_not_drawn_and_nothing_is_saved(browser, live_server, h):
+    group_rota(h)
+    context, page, dialog, preview = people_export(browser, live_server, 'coordinator')
+    downloads = []
+    page.on('download', lambda download: downloads.append(download))
+    try:
+        dialog.get_by_role('radiogroup', name='Images for').get_by_role('radio', name='Each group', exact=True).click()
+        dialog.get_by_role('button', name=re.compile('^Add group')).click()
+        page.locator('.picker').get_by_role('option', name=re.compile('^Pair group')).check()
+        page.keyboard.press('Escape')
+        dialog.get_by_role('checkbox', name='Everyone else', exact=True).check()
+        dialog.get_by_label('Page break', exact=True).select_option('none')
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        # Every published sessions read from here on fails: the 120 days are a new read, so the group set cannot be drawn.
+        page.route(re.compile(r'/api/schedule/sessions\?'), lambda route: route.abort())
+        dates(dialog, 'Dates', '2026-10-05', '2027-02-01')  # 120 days: two reads of the sessions
+        sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
+        expect(sets).to_have_count(2)
+        expect(sets.nth(0)).to_contain_text('Not drawn')
+        expect(sets.nth(0)).to_contain_text('Couldn’t load the published sessions')
+        expect(preview).to_contain_text('Couldn’t load the published sessions')
+        save = dialog.get_by_role('button', name='Save images', exact=True)
+        expect(save).to_be_disabled()
         assert downloads == []
     finally:
         context.close()

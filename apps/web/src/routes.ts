@@ -71,6 +71,9 @@ export const PAGE_TABS:Record<string,{key:string;label:string;roles:string[];pho
     // The Bulk editor: any record type as a Sheet (the same collection, selection, preview and Undo as every list).
     {key:'bulk',label:'Bulk editor',roles:[CAPABILITY.CATALOGUE_READ]},
     {key:'operations',label:'Operations',roles:[CAPABILITY.SYSTEM_OPERATIONS]},
+    // Server-wide push delivery and the calendar feed pause: the installation operator alone (never system.operations,
+    // which auditors hold too); desktop-only operator editing.
+    {key:'delivery',label:'Delivery',roles:[CAPABILITY.OPERATOR]},
     {key:'audit',label:'Audit log',roles:[CAPABILITY.AUDIT_READ]},
     {key:'feedback',label:'Feedback',roles:[CAPABILITY.FEEDBACK_READ_ALL]},
   ],

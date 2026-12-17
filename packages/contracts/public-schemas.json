@@ -86456,6 +86456,10 @@
         "title": "Enabled",
         "type": "boolean"
       },
+      "system_enabled": {
+        "title": "System Enabled",
+        "type": "boolean"
+      },
       "policy_revision": {
         "minimum": 1,
         "title": "Policy Revision",
@@ -86531,6 +86535,7 @@
     },
     "required": [
       "enabled",
+      "system_enabled",
       "policy_revision",
       "email_configured",
       "email_available",

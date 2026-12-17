@@ -90,7 +90,9 @@ export interface Policy {push_enabled:boolean;lock_screen_detail:Detail;event_de
   retry?:Record<string,number>;delivery?:Record<string,number>;revision:number;events:Record<string,PolicyEvent>}
 /** GET /api/me/push (PwaStatus): readiness, the public subscribing key, own installations, the department policy and
  *  this person's effective preferences (the two maps the generated type leaves open, typed here as the contract says). */
-export type PushStatus=Omit<PwaStatus,'policy'|'preferences'|'installations'>&{policy:Policy;preferences:Prefs;installations:Installation[]};
+export type PushStatus=Omit<PwaStatus,'policy'|'preferences'|'installations'|'system_enabled'>&{policy:Policy;preferences:Prefs;installations:Installation[];
+  /** The server-wide push switch. An older server's reply has none: unknown, never read as off. */
+  system_enabled?:boolean};
 let status:Promise<PushStatus|null>|null=null;
 /** null: this server has no push yet (an older backend): the browser-tab alerts stay as they were. */
 export const pushStatus=(fresh=false)=>{if(fresh||!status)status=get<PushStatus>('/api/me/push').catch(e=>{status=null;if(e instanceof ApiError&&e.status===404)return null;throw e;});return status;};

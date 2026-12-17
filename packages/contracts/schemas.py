@@ -231,7 +231,7 @@ CAPABILITIES: dict[str, tuple[RoleName, ...]] = {
 }
 # Known pages, tabs, legacy page aliases and literal subroutes; never record IDs or query values.
 APP_ROUTE_PARTS: tuple[str, ...] = (
-    "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "data", "directory", "exports",
+    "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "data", "delivery", "directory", "exports",
     "fairness", "feedback", "governance", "history", "home", "imports", "inbox", "insights", "issues",
     "operations", "overview", "people", "planner", "programmes", "published", "related", "reports", "requests",
     "routes", "rules", "schedule", "setup", "swaps", "system", "timeline", "today", "workload",
@@ -9335,6 +9335,8 @@ class PushTestInput(Schema):
 
 class PwaStatus(Schema):
     enabled: bool
+    # The server-wide push switch: desktop alerts in a tab stay silent while it is off, whatever the department chose.
+    system_enabled: bool
     policy_revision: int = Field(ge=1)
     email_configured: bool
     email_available: bool

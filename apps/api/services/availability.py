@@ -797,13 +797,13 @@ def decide_request(db, actor, command, *, batch=False, overtime_cache=None, appr
                             "previous_decided_at": json_value(row.decided_at)}
             inputs_changed = bool(retired)
         if withdraw_approved_leave:
-            from .leave_balances import BALANCE_LEAVE_KINDS
             _require_leave_has_not_started(row)
             require(row.workspace_id is None, "REQUEST_UNDO_LINKED",
                     "Remove the linked rota before withdrawing approved leave", 409)
+            # Every live linked record, whatever its kind: an edit may have changed the kind and kept the link.
             absences = list(db.scalars(select(m.Availability).where(
                 m.Availability.department_id == actor.department_id, m.Availability.request_id == row.id,
-                m.Availability.kind.in_(BALANCE_LEAVE_KINDS), m.Availability.retracted.is_(False))))
+                m.Availability.retracted.is_(False))))
             for absence in absences:
                 absence.retracted = True
                 absence.revision += 1
@@ -1016,7 +1016,7 @@ def undo_decision(db, actor, command, *, batch=False):
                     "STALE_REVISION", "The approved leave record has changed", 409)
             require_undo_balance(db, actor, absence)
             findings = rotation_leave_conflicts(db, actor, absence={**record(absence), "retracted": False})
-            require_rotation_leave(findings)
+            require_rotation_leave(findings, record_kind=absence.kind)
             absence.retracted = False
             absence.revision += 1
             affected += 1

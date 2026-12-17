@@ -270,20 +270,28 @@ def test_direct_pr_ownership_selects_indirect_targets_without_direct_import(tmp_
     assert "FULL (opaque product import: apps/api/services/dynamic.py)" in capsys.readouterr().out
 
 
-def test_browser_test_edits_select_wait_triggers_guard_without_widening_unit_edits():
+def test_browser_test_edits_select_glob_readers_without_widening_unit_edits():
     tests = set(selector.test_files())
-    guard = selector.WAIT_TRIGGERS_GUARD
+    guards = {"tests/test_wait_triggers.py", "tests/test_route_handlers.py", "tests/test_web_preloads.py",
+              "tests/test_web_ssot_guards.py", "tests/test_collection_markers.py"}
     for path in ("tests/test_browser_schedule_export.py", "tests/test_browser_schedule_smoke.py"):
         for direct_only in (True, False):
             owners = selector.direct_test_owners([path], tests, direct_only=direct_only)
-            assert owners is not None and guard in owners, (path, direct_only)
+            assert owners is not None and guards <= owners, (path, direct_only)
         pr_picked, _ = selector.pr_select([path])
-        assert guard in pr_picked["unit"], path
-        assert guard in selector.pr_smoke([path])["unit"], path
+        assert guards <= pr_picked["unit"], path
+        assert guards <= selector.pr_smoke([path])["unit"], path
 
     for direct_only in (True, False):
         unit_owners = selector.direct_test_owners(["tests/test_data_safety.py"], tests, direct_only=direct_only)
-        assert unit_owners is not None and guard not in unit_owners, direct_only
+        assert unit_owners is not None and guards.isdisjoint(unit_owners), direct_only
     pr_unit, _ = selector.pr_select(["tests/test_data_safety.py"])
-    assert guard not in pr_unit["unit"]
-    assert guard not in selector.pr_smoke(["tests/test_data_safety.py"])["unit"]
+    assert guards.isdisjoint(pr_unit["unit"])
+    assert guards.isdisjoint(selector.pr_smoke(["tests/test_data_safety.py"])["unit"])
+
+
+def test_only_recursive_browser_guard_reads_nested_files():
+    assert selector.browser_source_guards(["tests/nested/test_browser_example.py"]) == {
+        "tests/test_collection_markers.py"
+    }
+    assert not selector.browser_source_guards(["scripts/test_browser_example.py", "tests/test_browser.txt"])

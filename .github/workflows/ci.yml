@@ -1159,6 +1159,7 @@ jobs:
         import json
         import os
         import re
+        import tokenize
 
         affected = os.environ["AFFECTED_UNIT_FILES"]
         paths = json.loads(affected) if affected else glob.glob("tests/test_*.py")
@@ -1167,7 +1168,12 @@ jobs:
         for path in sorted(paths):
             if not os.path.basename(path).startswith("test_browser"):
                 with open(path, "rb") as source:
-                    if readers.search(source.read()):
+                    if not readers.search(source.read()):
+                        continue
+                    # Keep references in strings (including paths with '#'), but ignore Python comments.
+                    source.seek(0)
+                    tokens = tokenize.tokenize(source.readline)
+                    if any(t.type != tokenize.COMMENT and readers.search(t.string.encode()) for t in tokens):
                         files.append(path)
         if files:
             workers = min(4, len(files)) if len(files) > 1 else 0

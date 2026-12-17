@@ -245,9 +245,20 @@ def categories_for(data, person_id, a, b, *, for_duty=False):
     return result
 
 
+def type_department(data, shift):
+    """The duty type's department, or None when the snapshot lacks the type or a usable department.
+
+    Callers fail closed on None; the department is never guessed from the workspace or session.
+    """
+    department = (data.get('types', {}).get(shift.get('assignment_type_id')) or {}).get('department_id')
+    return department if isinstance(department, str) and department.strip() else None
+
+
 def capabilities_for(data, person_id, shift, a, b, *, for_scope=False):
     cache = data.get('_capabilities_cache')
-    department = data['types'][shift['assignment_type_id']]['department_id']
+    department = type_department(data, shift)
+    if department is None:
+        return set()
     key = person_id, department, tuple(shift['service_ids']), a, b, for_scope
     if cache is not None and key in cache:
         return cache[key]
@@ -612,13 +623,13 @@ def qualification_failures(data, person_id, shift, definition, a, b):
     """
     if not person_active_for_interval(data, person_id, a, b):
         return [{"code": "PERSON_INACTIVE", "person_id": person_id}]
-    typ = data.get("types", {}).get(shift.get("assignment_type_id"))
-    if typ is None:
-        # A reduced/stale snapshot cannot prove qualification. Keep the candidate
-        # out of the eligible set instead of turning the missing lookup into a 500.
+    dept = type_department(data, shift)
+    if dept is None:
+        # A reduced/stale snapshot (no type, or a type without a usable department) cannot
+        # prove qualification. Keep the candidate out of the eligible set instead of
+        # guessing a department or turning the missing lookup into a 500.
         return [{"code": "ELIGIBILITY_MISSING", "person_id": person_id,
                  "service_id": None, "existing_record_ids": []}]
-    dept = typ["department_id"]
     memberships = department_memberships(data, person_id, dept, a, b)
     findings = []
     if not memberships:
@@ -639,8 +650,7 @@ def qualification_failures(data, person_id, shift, definition, a, b):
 
 
 def _qualification_key(data, person_id, shift, definition, a, b):
-    typ = data.get('types', {}).get(shift.get('assignment_type_id'))
-    return (person_id, typ.get('department_id') if typ else None,
+    return (person_id, type_department(data, shift),
             tuple(shift['service_ids']), tuple(definition.get('allowed_category_ids', [])), a, b)
 
 
@@ -752,7 +762,8 @@ def _policy_applies(data, policy, person_id, shift, a, b):
             return False
     if not within_dates(policy, a, b, data["organisation"]["timezone"]):
         return False
-    if policy["department_id"] != data["types"][shift["assignment_type_id"]]["department_id"]:
+    department = type_department(data, shift)
+    if department is None or policy["department_id"] != department:
         return False
     scope = policy["definition"]["scope"]
     a = max(a, _midnight(policy['starts_on'], data['organisation']['timezone'])) if policy.get('starts_on') else a
@@ -1112,10 +1123,10 @@ def blocking_restrictions(data, pid, shift, a, b, *, policies=None):
             key = (id(shift), a, b)
             selected = entry[6].get(key)
             if selected is None or selected[0] is not shift:
-                department = data['types'][shift['assignment_type_id']]['department_id']
+                department = type_department(data, shift)
                 zone = data['organisation']['timezone']
                 selected = (shift, {id(policy) for policy in entry[5]
-                                   if policy['department_id'] == department and within_dates(policy, a, b, zone)
+                                   if department is not None and policy['department_id'] == department and within_dates(policy, a, b, zone)
                                    and session_matches(data, policy['definition']['scope'], shift)})
                 if len(entry[6]) < 65_536:
                     entry[6][key] = selected

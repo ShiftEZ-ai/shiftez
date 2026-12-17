@@ -81,6 +81,7 @@ from . import stream_leases
 
 ROOT = Path(__file__).resolve().parents[2]
 AUDIT_EXPORT_MAX = 50_000  # rows per decision-history CSV
+AUDIT_EXPORT_BATCH = 1_000  # rows read per short decision-history CSV transaction
 log = logging.getLogger("rota.api")
 INTERNAL_ERROR_MESSAGE = "Something went wrong. Quote the reference if you contact support."
 
@@ -4825,7 +4826,10 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             require_permission(actor, "audit.read")
             cap = AUDIT_EXPORT_MAX
-            total = db.scalar(select(func.count()).select_from(audit_query(db, actor, f)[0].limit(cap + 1).subquery()))
+            # Fix the bounded row set and its order up front: later batches read these ids in short transactions,
+            # so changes arriving mid-download can neither shift a page (duplicate/drop) nor alter the truncation note.
+            selected = list(db.scalars(audit_query(db, actor, f)[0].with_only_columns(m.AuditEvent.id).limit(cap + 1)))
+            total, selected = len(selected), selected[:cap]
             department = db.get(m.Department, actor.department_id).name
         span = f"{f['start'] or 'start'}-to-{f['end'] or 'now'}"
         filename = re.sub(r"[^A-Za-z0-9._-]+", "-", f"decision-history-{department}-{span}").strip("-") + ".csv"
@@ -4836,12 +4840,14 @@ def create_app(settings: Settings | None = None, engine=None):
                 writer.row([f"Note: only the newest {cap} matching changes are included. Narrow the dates or filters to export the rest."])
             writer.row(["time", "person", "action", "what_changed", "reason", "self_approved", "reference"])
             from .services.audit_log import subjects
-            offset = 0
-            while offset < cap:
+            for start in range(0, len(selected), AUDIT_EXPORT_BATCH):
+                ids = selected[start:start + AUDIT_EXPORT_BATCH]
+                position = {ident: index for index, ident in enumerate(ids)}
                 with transaction(engine) as db:
                     allow_long_idle(db, 30)
                     query, zone, reason = audit_query(db, actor, f)
-                    batch = list(db.execute(query.add_columns(reason).offset(offset).limit(min(1000, cap - offset))))
+                    batch = sorted(db.execute(query.add_columns(reason).where(m.AuditEvent.id.in_(ids))),
+                                   key=lambda row: position[row[0].id])
                     # what_changed is the on-screen sentence (packages/contracts/audit.py), subjects resolved per batch.
                     for (e, name, _actor_pid, visible_reason), event in zip(batch, subjects(db, actor.department_id, [
                             {'id': e.id, 'actor_id': e.actor_id, 'kind': e.action.split('.', 1)[0],
@@ -4852,9 +4858,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 # Release the snapshot before yielding so a slow client cannot
                 # leave an idle-in-transaction connection holding locks.
                 yield writer.take()
-                if len(batch) < min(1000, cap - offset):
-                    break
-                offset += len(batch)
+            if not selected:
+                yield writer.take()
         return StreamingResponse(rows(), media_type="text/csv; charset=utf-8", headers={
             "Content-Disposition": f'attachment; filename="{filename}"', **({"X-Export-Truncated": str(cap)} if total > cap else {})})
 

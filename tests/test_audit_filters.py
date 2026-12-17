@@ -1009,6 +1009,40 @@ def test_csv_columns_escaping_filename_and_truncation(h, monkeypatch):
     assert rows[0][0].startswith('Note: only the newest 1') and rows[1][0] == 'time' and len(rows) == 3
 
 
+@pytest.mark.parametrize('cap', [2, 3])
+def test_csv_rows_stay_exactly_once_when_a_newer_change_arrives_between_batches(h, monkeypatch, cap):
+    from packages.domain.reports import CsvWriter
+    engine, target, stamp = h.app.state.engine, str(uuid4()), datetime(2026, 10, 3, 7, tzinfo=timezone.utc)
+
+    def add(minute):
+        ident = str(uuid4())
+        with transaction(engine, write=True) as db:
+            db.add(m.AuditEvent(id=ident, department_id=h.seed['department_id'], actor_id=h.seed['identities']['coordinator'],
+                action='account.invite', target_id=target, reason='Synthetic access change', detail={},
+                correlation_id=ident, created_at=stamp + timedelta(minutes=minute)))
+        return ident
+
+    selected = [add(minute) for minute in range(3)][::-1]
+    monkeypatch.setattr(main, 'AUDIT_EXPORT_MAX', cap)
+    monkeypatch.setattr(main, 'AUDIT_EXPORT_BATCH', 1)
+    take, arrived = CsvWriter.take, []
+
+    def take_then_insert(writer):
+        # Each batch's transaction has closed before its text is taken; a newer matching change lands here.
+        arrived.append(add(10 + len(arrived)))
+        return take(writer)
+
+    monkeypatch.setattr(CsvWriter, 'take', take_then_insert)
+    response = export(h, f'target_id={target}')
+    rows = csv_rows(response)
+    truncated = cap < len(selected)
+    assert ('x-export-truncated' in response.headers) == truncated
+    assert rows[0][0].startswith(f'Note: only the newest {cap}') == truncated
+    assert rows[int(truncated)][0] == 'time'
+    assert [row[6] for row in rows[1 + truncated:]] == selected[:cap]
+    assert len(arrived) > 1 and not set(arrived) & {row[6] for row in rows[1 + truncated:]}
+
+
 def csv_rows(response):
     assert response.headers['content-type'] == 'text/csv; charset=utf-8'
     assert response.content.startswith(b'\xef\xbb\xbf"') and response.content.endswith(b'\r\n')

@@ -308,7 +308,7 @@ def test_a_team_near_a_page_tall_stays_on_its_paper_with_or_without_repeated_hea
     with the team's first part, wherever the team falls."""
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, route='schedule/week')
     try:
-        page.wait_for_function('typeof window.importBundle === "function"')
+        page.wait_for_function('() => typeof window.importBundle === "function"')
         for repeat in (True, False):
             for layout in ('tree', 'box'):
                 got = page.evaluate(SWEEP, {'mode': mode, 'repeat': repeat, 'layout': layout, 'sizes': list(range(6, 46))})
@@ -393,7 +393,7 @@ def test_a_copied_grid_keeps_every_part_on_its_paper_and_each_child_once(browser
     the last."""
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, route='schedule/week')
     try:
-        page.wait_for_function('typeof window.importBundle === "function"')
+        page.wait_for_function('() => typeof window.importBundle === "function"')
         got = page.evaluate(GRID, {'sizes': list(range(14, 41, 2)), 'n': 24, 'notes': False})
         assert [r['size'] for r in got if r['over'] > 1] == [], [r for r in got if r['over'] > 1]
         assert all(r['pages'] > 1 and r['trainees'] == 24 for r in got), got

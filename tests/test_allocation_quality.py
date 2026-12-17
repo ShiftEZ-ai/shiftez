@@ -951,6 +951,13 @@ def reviewed_apply(h, workspace, additions, **options):
     return receipt['allocation_quality']
 
 
+def joint_search(h, monkeypatch):
+    # A redundant per-duty target gives every assignment a second demand. Keep
+    # both demands so these cases still exercise the joint search.
+    monkeypatch.setattr('packages.domain.fill_priority._equivalent_demands', list)
+    h.cover_target(1)
+
+
 def addition(duty, pid):
     return {'shift_id': duty['id'], 'participant': {
         'person_id': pid, 'start': duty['start'], 'end': duty['end']}}
@@ -1145,7 +1152,7 @@ def assert_concurrent_places_at_scale(monkeypatch, expected, *, everyone=False, 
         requirement = duty['type_snapshot']['definition']['requirements'][0]
         requirement['minimum'] = 1
         if target:
-            requirement.pop('maximum', None)
+            requirement['maximum'] = None
     [quality] = measured_orders(data)
     assert quality['decision'] == 'passed' and rank_counts([quality]) == expected
     monkeypatch.setattr('packages.domain.fill_priority.ROUND_CREDIT_WORK', 0)
@@ -1234,7 +1241,7 @@ def test_round_equal_windows_share_only_the_tied_credit(h, monkeypatch, joint):
     high, left, right = h.seed['people']
     typ = ranked_duty(h, monkeypatch, lines=[order_line(1, who=person(high))])
     if joint:
-        h.cover_target(1)
+        joint_search(h, monkeypatch)
     workspace = h.shift(h.workspace(), typ=typ, people=[])['workspace']
     workspace = h.shift(workspace, typ=typ, location=1, people=[])['workspace']
     workspace = h.shift(workspace, at('14:00'), at('18:00'), typ=typ, people=[])['workspace']
@@ -1270,7 +1277,7 @@ def test_round_equal_rank_different_lines_hold_without_attribution(h, monkeypatc
     lines = [order_line(0, who=person(first)), order_line(1, who=person(second))]
     typ = ranked_duty(h, monkeypatch, lines=lines)
     if joint:
-        h.cover_target(1)
+        joint_search(h, monkeypatch)
     workspace = h.shift(h.workspace(), typ=typ, people=[])['workspace']
     data = h.snapshot(workspace)
     [duty] = data['shifts']
@@ -1373,7 +1380,7 @@ def test_round_proven_location_totals_survive_duty_ties(h, monkeypatch, joint):
     typ = h.configure('assignment_types', {'name': 'Local places', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 0, 'target': 1}]}})['record']['id']
     if joint:
-        h.cover_target(1)
+        joint_search(h, monkeypatch)
     workspace = h.workspace()
     for location in (0, 1, 0, 1):
         workspace = h.shift(workspace, typ=typ, people=[], service=location, location=location)['workspace']

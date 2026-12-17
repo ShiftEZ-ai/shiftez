@@ -1,14 +1,22 @@
 """Proposal change counts, preview/apply parity and shared fixed-block anchors at a mid-block appointment start.
 
-A proposal has three counts, each with its own unit. One row of additions or removals is one person in one session.
-- Operations, shown in run history (apps/api/serialization.py job_result_metadata change_count): additions + removals.
-- Edits, shown in the Review panel, its change breakdown and the Apply button (packages/domain/rota_summary.py
-  _proposal_changes behind generation_fix_lists changes_by_cause; apps/web/src/app.ts changeCount): a removal whose
-  person is added back to the same session with changed details is one edit, not two. A swap to a different person
-  is still two edits (one removal, one addition). Edits = operations - same-person same-session pairs.
-- "Replaced N" (packages/domain/generation.py replacement_summary): every removal, including a pure removal.
-So 274 removals + 269 additions = 543 operations would show as 427 edits only if 116 removals put the same person
-back on the same session; that overlap cannot be read from the two totals alone.
+The same proposal has three counts. Each addition or removal affects one person in one session.
+- The jobs history API returns the number of operations as change_count (apps/api/serialization.py).
+  Three additions plus three removals give 6 operations. Recent runs uses zero for "Nothing to apply"
+  and does not display the count.
+- The Review breakdown and its ordinary footer Apply button count edits (_proposal_changes in
+  packages/domain/rota_summary.py and changeCount in apps/web/src/app.ts). Removing and adding back the
+  same person in the same session to change details counts as one edit. A swap to another person counts
+  as two edits. Here the single detail change reduces 6 operations to 5 edits.
+- "Replaced N" counts all 3 removals, including the pure removal (packages/domain/generation.py replacement_summary).
+
+The details dialog counts operations for "Apply all 6 changes" and "Apply chosen". With all rows selected,
+"Preview chosen" reports 6 of 6 operations retained, or 5 of 6 if the pure removal is held. The Review footer
+also counts retained operations (6 or 5) when the job carries a ready or partial reconciliation receipt.
+The read-only preview does not attach that receipt to the job.
+
+Likewise, 274 removals + 269 additions = 543 operations would yield 427 edits only with 116 same-person,
+same-session pairs. The two totals alone cannot establish that overlap.
 
 Apply re-checks the proposal (packages/domain/proposal_reconciliation.py reconcile): a bundle that adds a new
 mandatory finding is held back and named. Selection preview runs the same reconciliation before Apply.
@@ -86,10 +94,10 @@ def test_change_units_preview_and_apply_keep_every_retained_assignment(h, drop_n
     job = completed_proposal(h, workspace, additions, removals)
     result = {'status': 'candidate_with_gaps', 'additions': additions, 'removals': removals}
 
-    # Operations in run history, read from the jobs API.
+    # The jobs history API counts each addition and removal as one operation.
     history = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
     assert next(j for j in history if j['id'] == job['id'])['result']['change_count'] == 6
-    # Edits in Review and Apply: the same projection the worker stores (claim input = the job's frozen snapshot).
+    # The worker's breakdown from the frozen input should match the ordinary Review footer's edit count.
     with transaction(h.app.state.engine) as db:
         frozen = deepcopy(db.get(m.Job, job['id']).input_snapshot)
     projection = generation_fix_lists(frozen, result)
@@ -102,7 +110,7 @@ def test_change_units_preview_and_apply_keep_every_retained_assignment(h, drop_n
     # "Replaced N" counts every removal, including the pure removal with no addition in its session.
     assert replacement_summary({'people': {}}, removals)['replaced_count'] == 3
 
-    # Selection preview at the same revision, before Apply: the writer's reconciliation on a read, then discarded.
+    # Selection preview returns retained operation indexes at the same revision used for Apply.
     payload = {'workspace_id': workspace['id'], 'job_id': job['id'], 'reason': 'Apply the synthetic previewed proposal'}
     response = h.client('coordinator').post(
         '/api/planner/selection-preview?revision=' + str(workspace['revision']), json=payload)
@@ -112,6 +120,7 @@ def test_change_units_preview_and_apply_keep_every_retained_assignment(h, drop_n
     assert (preview['status'], preview['validation_current']) == ('partial' if drop_needs_cover else 'ready', True)
     assert (preview['addition_indexes'], preview['removal_indexes']) == ([0, 1, 2], kept)
     retained = {**result, 'removals': [removals[i] for i in kept]}
+    # Compute edits locally. The 6 or 5 retained operations correspond to 5 or 4 edits respectively.
     assert len(additions) + len(kept) - len(same_person_same_session) == (4 if drop_needs_cover else 5)
     assert h.snapshot(workspace)['shifts'] == before['shifts']  # preview wrote nothing
 

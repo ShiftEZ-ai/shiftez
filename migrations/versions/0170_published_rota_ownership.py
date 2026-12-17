@@ -1,14 +1,16 @@
-"""Expand published rotas with database ownership: a department-composite key and inert organisation policies.
+"""Expand published rotas with database ownership: inert organisation row policies.
 
-A publication must name a workspace of its own department, so no publication can point into another department or
-organisation. Each table in the slice gets one permissive row policy, keyed to the transaction's organisation setting
-(apps/api/db.py bind_organisation). Workspaces and publications compare their department's organisation; shifts,
+Each table in the slice gets one permissive row policy, keyed to the transaction's organisation setting
+(apps/api/db.py bind_organisation). Workspaces and publications compare their department's organisation; a new
+publication must name a workspace of its own department, and a draft may replace only a visible publication. Shifts,
 assignments and publication people are visible only through their visible parent, and new assignment and
-publication-person rows must name a person of the same organisation.
+publication-person rows must name people of the same organisation.
 
 The policies change nothing until a later activation migration enables and forces row security on all five tables
-together. Enabling it here would hide every row from the previous release, which binds no organisation.
-SQLite is the single-organisation local analogue: it has no row security and cannot add a constraint in place.
+together. Enabling it here would hide every row from the previous release, which binds no organisation. A
+department-composite publication key also belongs to that reviewed step: it validates every stored row and
+refuses a unit of work that inserts a publication before moving its workspace.
+SQLite is the single-organisation local analogue, without row security.
 """
 from alembic import op
 
@@ -23,10 +25,7 @@ TABLES = ("workspaces", "publications", "shifts", "assignments", "publication_pe
 
 
 def upgrade():
-    op.create_index("uq_workspaces_department_id_id", "workspaces", ["department_id", "id"], unique=True)
     if op.get_bind().dialect.name == "postgresql":
-        op.create_foreign_key("fk_publications_department_workspace", "publications", "workspaces",
-                              ["department_id", "workspace_id"], ["department_id", "id"])
         op.execute("""
             CREATE POLICY organisation_owner ON workspaces AS PERMISSIVE FOR ALL
             USING (EXISTS (SELECT 1 FROM departments d WHERE d.id = workspaces.department_id
@@ -41,7 +40,9 @@ def upgrade():
             USING (EXISTS (SELECT 1 FROM departments d WHERE d.id = publications.department_id
                            AND d.organisation_id = current_setting('rota.organisation_id', true)))
             WITH CHECK (EXISTS (SELECT 1 FROM departments d WHERE d.id = publications.department_id
-                                AND d.organisation_id = current_setting('rota.organisation_id', true)))
+                                AND d.organisation_id = current_setting('rota.organisation_id', true))
+                        AND EXISTS (SELECT 1 FROM workspaces w WHERE w.id = publications.workspace_id
+                                    AND w.department_id = publications.department_id))
         """)
         op.execute("""
             CREATE POLICY organisation_owner ON shifts AS PERMISSIVE FOR ALL
@@ -68,4 +69,4 @@ def upgrade():
 
 
 def downgrade():
-    raise RuntimeError("Forward-only migration: ownership keys and policies are removed only by a reviewed forward repair")
+    raise RuntimeError("Forward-only migration: ownership policies are removed only by a reviewed forward repair")

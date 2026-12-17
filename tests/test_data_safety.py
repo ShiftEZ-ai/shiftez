@@ -136,47 +136,40 @@ def test_check_widening_needs_a_postgres_upgrade_block(tmp_path, case):
 
 OWNER_POLICY = ("CREATE POLICY owner ON items AS PERMISSIVE FOR ALL USING (EXISTS (SELECT 1 FROM groups g "
                 "WHERE g.id = items.group_id AND g.organisation_id = current_setting('rota.organisation_id', true)))")
+OWNER_POLICY_SQL = f'op.execute({OWNER_POLICY!r})\n'
 OWNER_KEY = "op.create_foreign_key('fk_items_group', 'items', 'groups', ['group_id', 'kind'], ['id', 'kind'])\n"
 
 
 @pytest.mark.parametrize(('body', 'expected'), [
-    (postgres_upgrade(f'op.execute({OWNER_POLICY!r})\n' + OWNER_KEY), 'additive'),
+    (postgres_upgrade(OWNER_POLICY_SQL), 'additive'),
     (postgres_upgrade(f'op.execute({OWNER_POLICY + " WITH CHECK (items.kind = 1)"!r})\n'), 'additive'),
+    (postgres_upgrade(OWNER_POLICY_SQL + OWNER_KEY), 'destructive'),
     (postgres_upgrade(f'op.execute({OWNER_POLICY.replace("PERMISSIVE", "RESTRICTIVE")!r})\n'), 'destructive'),
     (postgres_upgrade(f'op.execute({OWNER_POLICY.replace(", true)", ")")!r})\n'), 'destructive'),
     (postgres_upgrade(f'op.execute({OWNER_POLICY.replace("SELECT 1", "SELECT nextval(1)")!r})\n'), 'destructive'),
     (postgres_upgrade("op.execute('ALTER TABLE items ENABLE ROW LEVEL SECURITY')\n"), 'destructive'),
-    (postgres_upgrade(OWNER_KEY + "op.add_column('items', sa.Column('note', sa.Text(), nullable=True))\n"), 'destructive'),
-    (postgres_upgrade(OWNER_KEY) + "else:\n    op.execute('SELECT 1')\n", 'destructive'),
+    (postgres_upgrade(OWNER_POLICY_SQL + "op.add_column('items', sa.Column('note', sa.Text(), nullable=True))\n"),
+     'destructive'),
+    (postgres_upgrade(OWNER_POLICY_SQL) + "else:\n    op.execute('SELECT 1')\n", 'destructive'),
     (postgres_upgrade(f'op.execute({OWNER_POLICY.replace(" current_setting", " evil.current_setting")!r})\n'),
      'destructive'),
     (postgres_upgrade(f'op.execute({OWNER_POLICY.replace(" current_setting", " pg_catalog.current_setting")!r})\n'),
      'destructive'),
-], ids=['policy-and-key', 'policy-with-check', 'restrictive', 'unset-setting-raises', 'mutating-call',
+], ids=['policy', 'policy-with-check', 'policy-and-key', 'restrictive', 'unset-setting-raises', 'mutating-call',
         'enables-row-security', 'branch-changes-columns', 'sqlite-branch', 'schema-named-setting-reader',
         'catalog-named-setting-reader'])
-def test_postgres_only_ownership_keys_and_permissive_policies_are_additive(tmp_path, body, expected):
-    # Permissive policies only widen what row security admits; enabling or narrowing it stays a reviewed step.
+def test_postgres_only_permissive_policies_alone_are_additive(tmp_path, body, expected):
+    # Permissive policies only widen what row security admits; enabling or narrowing it, or a key that validates
+    # stored rows, stays a reviewed step.
     path = check_revision(tmp_path, 'current', None, CHECK_TABLE + body, kind=expected)
     assert safety.analyze(path)['class'] == expected
     assert not safety.declaration_errors(path)
 
 
-def test_postgres_only_ownership_keys_prove_nothing_outside_upgrade(tmp_path):
-    downgrade = 'def downgrade():\n' + indent(postgres_upgrade(OWNER_KEY), '    ')
+def test_postgres_only_permissive_policies_prove_nothing_outside_upgrade(tmp_path):
+    downgrade = 'def downgrade():\n' + indent(postgres_upgrade(OWNER_POLICY_SQL), '    ')
     path = check_revision(tmp_path, 'current', None, CHECK_TABLE, kind='destructive', before_upgrade=downgrade)
     assert safety.analyze(path)['class'] == 'destructive'
-
-
-def test_a_sealed_review_stands_when_a_newer_proof_finds_its_revision_safer(tmp_path):
-    # 0070 adds PostgreSQL-only foreign keys, which the ownership proof now shows additive; its delivered review stays.
-    delivered = ROOT / 'migrations/versions/0070_assignment_source.py'
-    assert safety.analyze(delivered)['class'] == 'additive'
-    assert not safety.declaration_errors(delivered)
-    assert safety.classification(delivered) == 'destructive' and safety.needs_confirmation(delivered)
-    # A new revision's own declaration still has to match its proof exactly, in either direction.
-    path = check_revision(tmp_path, 'current', None, CHECK_TABLE + postgres_upgrade(OWNER_KEY), kind='destructive')
-    assert safety.declaration_errors(path) and safety.needs_confirmation(path)
 
 
 @pytest.mark.parametrize(('prior_body', 'prior_class'), [

@@ -1,4 +1,4 @@
-"""Database ownership of published rotas: organisation context, row policies and the department-composite key.
+"""Database ownership of published rotas: organisation context and row policies.
 
 The PostgreSQL checks run under the production-shaped application and worker roles of a disposable database. They
 enable and force row security on the slice themselves, as the later activation migration will.
@@ -90,6 +90,14 @@ def owned(pg, runtime):  # noqa: F811
     second = _rota(runtime, OTHER, other["service"], other["location"], other["type"], other["people"],
                    "Second organisation")
     first["id"], second["id"] = seed["organisation_id"], other["organisation_id"]
+    # A draft of another department in the first organisation, for the publication's department match.
+    first["sibling"] = runtime.command("coordinator", "workspace.create", {
+        "name": "Sibling department draft", "starts_on": "2026-10-04", "ends_on": "2026-10-11"})["workspace"]["id"]
+    with transaction(owner, write=True) as db:
+        sibling = m.Department(organisation_id=first["id"], name="Sibling clinical department")
+        db.add(sibling)
+        db.flush()
+        db.get(m.Workspace, first["sibling"]).department_id = sibling.id
     with owner.begin() as db:
         first.update(_rows(db, first))
         second.update(_rows(db, second))
@@ -97,7 +105,7 @@ def owned(pg, runtime):  # noqa: F811
             db.exec_driver_sql(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
             db.exec_driver_sql(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
     assert all(first[table] and second[table] for table in KEYS)
-    return runtime, owner, first, second
+    return runtime, first, second
 
 
 def visible(db, organisation):
@@ -174,7 +182,7 @@ def denies_no_and_wrong_organisation_and_allows_the_right_one(engine, first, sec
         assert visible(db, second)["publications"] == 1
 
 
-def child_rows_cannot_point_at_another_organisations_parent(h, owner, first, second):
+def child_rows_cannot_point_at_another_organisations_parent(h, first, second):
     with transaction(h.app.state.engine) as db:
         bind_organisation(db, first["id"])
         # A person of the other organisation on this organisation's duty.
@@ -200,19 +208,14 @@ def child_rows_cannot_point_at_another_organisations_parent(h, owner, first, sec
         # A draft replacing the other organisation's publication.
         denied(db, "UPDATE workspaces SET replaces_publication_id = :publication WHERE id = :id",
                {"publication": second["publication"], "id": first["draft"]})
-    # Whatever the context, and even for the owner, a publication cannot name another department's workspace.
-    with pytest.raises(DBAPIError) as error, owner.begin() as db:
-        # The right context, so a migration owner without row-security bypass reaches the key check too.
-        db.execute(text("SELECT set_config('rota.organisation_id', :id, true)"), {"id": first["id"]})
-        db.execute(text(
-            "INSERT INTO publications (id, revision, created_at, department_id, workspace_id, sequence, starts_on, ends_on, "
-            "current, supersedes_id, calendar_lineage, published_by, snapshot, validation, fingerprint, effective_until) "
-            "SELECT :id, revision, created_at, department_id, :workspace, sequence + 1000, starts_on, ends_on, false, "
-            "supersedes_id, calendar_lineage, published_by, snapshot, validation, fingerprint, effective_until "
-            "FROM publications WHERE id = :source"),
-            {"id": str(uuid.uuid4()), "workspace": second["draft"], "source": first["publication"]})
-    assert error.value.orig.sqlstate == "23503"
-    assert error.value.orig.diag.constraint_name == "fk_publications_department_workspace"
+        # A publication naming a workspace of another department, in this organisation or the other one.
+        for workspace in (first["sibling"], second["draft"]):
+            denied(db, "INSERT INTO publications (id, revision, created_at, department_id, workspace_id, sequence, "
+                       "starts_on, ends_on, current, supersedes_id, calendar_lineage, published_by, snapshot, validation, "
+                       "fingerprint, effective_until) SELECT :id, revision, created_at, department_id, :workspace, "
+                       "sequence + 1000, starts_on, ends_on, false, supersedes_id, calendar_lineage, published_by, "
+                       "snapshot, validation, fingerprint, effective_until FROM publications WHERE id = :source",
+                   {"id": str(uuid.uuid4()), "workspace": workspace, "source": first["publication"]})
 
 
 def pooled_connections_never_carry_an_organisation_into_the_next_transaction(h, first, second):
@@ -291,9 +294,9 @@ def calendar_feed_reads_its_own_organisations_published_rota(h, first, second):
 @pytest.mark.postgres
 def test_published_rotas_under_row_security_with_production_shaped_roles(owned):
     # One two-organisation setup serves every check; each check names what it proves.
-    h, owner, first, second = owned
+    h, first, second = owned
     for engine in (h.app.state.engine, h.worker_engine):
         denies_no_and_wrong_organisation_and_allows_the_right_one(engine, first, second)
-    child_rows_cannot_point_at_another_organisations_parent(h, owner, first, second)
+    child_rows_cannot_point_at_another_organisations_parent(h, first, second)
     pooled_connections_never_carry_an_organisation_into_the_next_transaction(h, first, second)
     calendar_feed_reads_its_own_organisations_published_rota(h, first, second)

@@ -1117,7 +1117,6 @@ class Workspace(InsertionOrdered, Record, DepartmentRecord, Base):
     # in force only until then (Publication.effective_until).
     replaces_publication_id: Mapped[str | None] = mapped_column(ForeignKey("publications.id", use_alter=True))
     __table_args__ = (Index("ix_workspaces_archived_id", "archived_at", "id"),
-                     Index("uq_workspaces_department_id_id", "department_id", "id", unique=True),
                      CheckConstraint("ends_on > starts_on"),
                      CheckConstraint("origin IN ('planner','auto','import')", name="ck_workspaces_origin"),
                      CheckConstraint("status IN ('draft','submitted','approved','published','superseded')"))
@@ -1405,8 +1404,6 @@ class Publication(Record, DepartmentRecord, Base):
     # First day this publication is no longer in force because a later rota replaced it from that day (None: in force
     # through ends_on). The only field besides `current` that may change; it only ever moves earlier (database guard).
     effective_until: Mapped[date | None] = mapped_column(Date)
-    # PostgreSQL also refuses a workspace of another department (fk_publications_department_workspace, 0170). It is
-    # not mapped here, so joins between the two tables keep one foreign-key path.
     __table_args__ = (UniqueConstraint("department_id", "sequence"),
                      Index("ix_publication_current_period", "department_id", "current", "starts_on", "ends_on"))
 

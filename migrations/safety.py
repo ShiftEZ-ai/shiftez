@@ -72,22 +72,18 @@ def declaration(path):
 
 
 def declaration_errors(path):
-    declared, record = declaration(path)
+    declared, _ = declaration(path)
     inferred = analyze(path)['class']
     if declared not in CLASSES:
         return ['Missing or invalid SAFETY_CLASS declaration (delivered source may have changed)']
-    # A sealed review of delivered source stands when a newer proof finds that revision safer; it never loosens.
-    sealed = record and _assigned(_module(path), 'SAFETY_CLASS') is None
-    if declared != inferred and not (sealed and CLASSES.index(declared) > CLASSES.index(inferred)):
+    if declared != inferred:
         return [f'SAFETY_CLASS {declared!r} contradicts source classification {inferred!r}']
     return []
 
 
 def classification(path):
     """Invalid or contradictory declarations never turn unproved operations into automatic ones."""
-    if declaration_errors(path):
-        return 'destructive'
-    return max(declaration(path)[0], analyze(path)['class'], key=CLASSES.index)
+    return 'destructive' if declaration_errors(path) else analyze(path)['class']
 
 
 def findings(path):

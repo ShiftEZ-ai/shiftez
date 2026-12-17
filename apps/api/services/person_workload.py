@@ -13,11 +13,12 @@ from apps.api.serialization import record
 from apps.api.snapshots import domain_snapshot, inactive_series_shift_ids, project_series_shifts, workspace_shifts
 from packages.contracts.schemas import ConsecutiveWeekends
 from packages.domain.conditions import active_rules, change_points, scope_tree, selector_sources, with_tags, scope_matches_throughout
-from packages.domain.fairness import local_day, offered_amounts, weekend_of
+from packages.domain.fairness import local_day, offered_amounts
 from packages.domain.overlap import overlap_dates
 from packages.domain.quotas import applicable_policies, evaluate_quotas, project_report, quota_context_bounds, quota_contribution
 from packages.domain.reports import workload
 from packages.domain.time import aware, duration_hours, local_midnight, now, overlaps, union_hours
+from packages.domain.weekends import participant_weekends
 from packages.domain.validation import (
     _policy_scope_key, ancestor_ids, evaluate, exception_for, index_person_rows, person_scope_ids,
     within_dates, workload_day_runs, workload_predecessors, workload_selected, workload_windows,
@@ -216,11 +217,11 @@ def _weekends(data, person_id, first, last):
                 _applies_during(data, policy, person_id, a, b)):
             definitions.add((rule.get('weekend_start', defaults.weekend_start), rule.get('weekend_days', defaults.weekend_days)))
     definitions = definitions or {(defaults.weekend_start, defaults.weekend_days)}
-    days = {local_day(p['start'], zone) for shift in data['shifts'] if not inactive(shift)
-            for p in shift['participants'] if p['person_id'] == person_id and first <= local_day(p['start'], zone) < last}
+    worked = [p for shift in data['shifts'] if not inactive(shift)
+              for p in shift['participants'] if p['person_id'] == person_id and first <= local_day(p['start'], zone) < last]
     return [{'weekend_start': start, 'weekend_days': length,
-             'value': len({weekend_of(day, {'weekend_start': start, 'weekend_days': length}) for day in days
-                           if weekend_of(day, {'weekend_start': start, 'weekend_days': length}) is not None})}
+             'value': len(set().union(*(participant_weekends(p, zone, {'weekend_start': start, 'weekend_days': length})
+                                        for p in worked)))}
             for start, length in sorted(definitions)]
 
 

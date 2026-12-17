@@ -23,7 +23,8 @@ from .conditions import (PERSON_SCOPE_KEYS, SESSION_FIELDS, active_rules, change
                          has_dated_person_lines, has_session_lines, necessary_person_values, scope_tree, selector_sources,
                          counting_key, counting_views, cover_trigger_ids, reported_rule_id, safety_scope_inputs, scope_applies,
                          scope_matches_throughout)
-from .patterns import SHAPE_KINDS, presence_weekends
+from .patterns import SHAPE_KINDS
+from .weekends import presence_weekends
 from .recurrence import inactive, series_definition, usual_assignee_ids, with_series_state
 from .overlap import evaluate_overlaps
 from .supervision_levelling import levelled_finding, session_spread_groups, session_spread_policies, spread_gap, spread_policy_key

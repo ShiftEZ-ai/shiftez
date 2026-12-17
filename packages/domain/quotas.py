@@ -18,10 +18,10 @@ from typing import get_args
 from zoneinfo import ZoneInfo
 from packages.contracts.schemas import (DEFAULT_QUOTA_PRORATION_BASIS, ParticipationKind, TypeDefinition,
                                         WEEKEND_START_DEFAULT, WEEKEND_DAYS_DEFAULT, _canonical_tree, line_rule)
-from .patterns import presence_weekends
 from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import inactive
 from .participation import presence_intervals
+from .weekends import presence_weekends
 from .conditions import (absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
                          has_session_lines, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
                          quota_target_scope, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
@@ -966,8 +966,7 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
     credits = (union_hours(windows) * definition.get(
         rule['metric'] + '_per_hour', TypeDefinition.model_fields[rule['metric'] + '_per_hour'].default)
                if rule['metric'] in {'workload_credit', 'training_credit'} else 0)
-    weekends = (presence_weekends(windows, data['organisation']['timezone'],
-                                  {'weekend_start': WEEKEND_START_DEFAULT, 'weekend_days': WEEKEND_DAYS_DEFAULT, **rule})
+    weekends = (presence_weekends(windows, data['organisation']['timezone'], rule)
                 if rule['metric'] == 'weekends' else ())
     return {'duty': duty, 'session_units': units, 'intervals': intervals,
             'presence': windows, 'credits': credits, 'weekends': weekends}

@@ -166,14 +166,26 @@ console.log(JSON.stringify({beforeInitial,afterDateChange,initialSuggested,after
 def test_earlier_draft_picker_reports_a_failed_read(client_modules):
     got = run(client_modules, r"""
 globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout,innerHeight:900,innerWidth:1440,scrollY:0});
-globalThis.fetch=async()=>new Response(JSON.stringify({error:{code:'EARLIER_DRAFTS_UNAVAILABLE',
-  message:'Could not load earlier drafts.'}}),{status:400,headers:{'Content-Type':'application/json'}});
+const earlier={id:'earlier',name:'Earlier rota',starts_on:'2026-09-27',ends_on:'2026-10-04'};
+let reads=0;
+globalThis.fetch=async()=>++reads===1?new Response(JSON.stringify({error:{code:'EARLIER_DRAFTS_UNAVAILABLE',
+  message:'Could not load earlier drafts.'}}),{status:400,headers:{'Content-Type':'application/json'}})
+  :json({workspaces:[earlier],has_more:false});
 const f=await import(FORMS);
-f.draftContextForm({starts_on:'2026-10-04'},()=>{});
+f.draftContextForm({starts_on:'2026-10-04',context_draft_id:earlier.id},()=>{});
 await settle();
-const notified=document.querySelector('#toast-tray')?.textContent.includes('Could not load earlier drafts.')??false;
-console.log(JSON.stringify({notified,failures}));process.exit(0);""")
-    assert got == {'notified': True, 'failures': []}, got
+const field=document.querySelector('dialog').querySelector('select'),wrap=field.parentElement;
+const inlineAlert=()=>wrap.querySelectorAll('[role]').find(n=>n.getAttribute('role')==='alert');
+const alert=inlineAlert();
+const retry=alert.querySelectorAll('button').find(b=>b.textContent==='Retry');
+const failed={disabled:field.disabled,inline:alert.textContent.includes('Couldn’t load earlier drafts.'),
+  detail:alert.textContent.includes('Could not load earlier drafts.'),retry:retry.getAttribute('aria-label')};
+retry.click();await settle();
+const recovered={disabled:field.disabled,linked:field.value,cleared:!inlineAlert()};
+console.log(JSON.stringify({failed,recovered,reads,failures}));process.exit(0);""")
+    assert got['failed'] == {'disabled': True, 'inline': True, 'detail': True, 'retry': 'Retry loading earlier drafts'}, got
+    assert got['recovered'] == {'disabled': False, 'linked': 'earlier', 'cleared': True}, got
+    assert got['reads'] == 2 and got['failures'] == [], got
 
 
 def test_check_against_rotas_keeps_its_answer_over_a_pending_debounced_check(client_modules):

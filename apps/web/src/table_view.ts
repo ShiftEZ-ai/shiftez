@@ -403,7 +403,8 @@ const views=new Map<string,View>();
 export type SavedView<D>={id:string;revision:number;name:string;definition:D;scope?:'personal'|'department';can_edit?:boolean};
 // Saved views are read once per list and account: a page redraw (after any save) does not ask again; a saved-view
 // change (table_view.*) or another account reads afresh.
-const viewCache=new Map<string,{session:number;views:Promise<unknown[]>;got?:unknown[]}>();
+type ViewRead={session:number;list:Promise<SavedViewList<unknown>>;views:Promise<unknown[]>;got?:unknown[]};
+const viewCache=new Map<string,ViewRead>();
 /** Each list's default choices (personal → department → built-in), as last read or set (an Undo included). */
 const viewDefaults=new Map<string,TableViewDefaults>();
 // A read that started before a default was set must not bring the older choice back.
@@ -411,14 +412,20 @@ let defaultsSet=0;
 const putDefaults=(key:string,d:TableViewDefaults)=>{defaultsSet++;viewDefaults.set(key,d);};
 if(typeof window!=='undefined')window.addEventListener('rota-saved',e=>{const d=(e as CustomEvent).detail;if(!String(d?.kind).startsWith('table_view.'))return;
   viewCache.clear();if(d.kind==='table_view.set_default'&&d.result?.defaults)putDefaults(d.payload.table_key,d.result.defaults);});
-export const fetchViews=<D>(key:string):Promise<SavedView<D>[]>=>{
-  const hit=viewCache.get(key);if(hit&&hit.session===sessionKey())return hit.views as Promise<SavedView<D>[]>;
+/** A list's saved views with the default choices of the same read (one snapshot). */
+export type SavedViewList<D>={views:SavedView<D>[];defaults:TableViewDefaults};
+const readViewList=(key:string):ViewRead=>{
+  const hit=viewCache.get(key);if(hit&&hit.session===sessionKey())return hit;
   // An app-wide read (not the page's): leaving the page must not abort it, or the next visit asks again.
-  const turn=defaultsSet,account=tableAccount,views=background<{views:SavedView<D>[];defaults?:TableViewDefaults}>('/api/table-views?table='+encodeURIComponent(key)).then(r=>{if(turn===defaultsSet)viewDefaults.set(key,r.defaults||{});
+  const turn=defaultsSet,account=tableAccount,list=background<{views:SavedView<unknown>[];defaults?:TableViewDefaults}>('/api/table-views?table='+encodeURIComponent(key)).then(r=>{
+    const defaults=r.defaults||{};if(turn===defaultsSet)viewDefaults.set(key,defaults);
     if(account&&account===tableAccount)try{const k=datedKey(account,key);if((defaultView(key,r.views)?.definition as {as_of?:string}|undefined)?.as_of)localStorage.setItem(k,'1');else localStorage.removeItem(k);}catch{/* not persisted */}
-    return r.views;});
-  const entry:{session:number;views:Promise<unknown[]>;got?:unknown[]}={session:sessionKey(),views};viewCache.set(key,entry);
-  views.then(r=>{entry.got=r;missedViewErrors.delete(key);},e=>{viewCache.delete(key);if(!sessionChanged(e))missedViewErrors.set(key,e);});return views;};
+    return {views:r.views,defaults};}),views=list.then(r=>r.views);
+  const entry:ViewRead={session:sessionKey(),list,views};viewCache.set(key,entry);
+  views.then(r=>{entry.got=r;missedViewErrors.delete(key);},e=>{viewCache.delete(key);if(!sessionChanged(e))missedViewErrors.set(key,e);});return entry;};
+export const fetchViews=<D>(key:string):Promise<SavedView<D>[]>=>readViewList(key).views as Promise<SavedView<D>[]>;
+/** fetchViews' one read (cached per session, cleared by any saved-view change) with the defaults it brought. */
+export const fetchViewList=<D>(key:string):Promise<SavedViewList<D>>=>readViewList(key).list as Promise<SavedViewList<D>>;
 /** Explicit read outcome for a list's saved views: never collapses a failed read into an empty list. */
 export const readViews=<D>(key:string,last?:SavedView<D>[]):Promise<ReadOutcome<SavedView<D>[]>>=>
   readOutcome(()=>fetchViews<D>(key),r=>r.length===0,last);
@@ -906,11 +913,13 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTML
     return b;};
   const paintStrip=()=>{
     const act=spec.filter?.active?.()||[];
+    // As of is already shown on the Filter button ("Filter: as of …") and does not hide rows on its own.
+    const chips=act.filter(a=>a.name!=='As of');
     const words=drawn&&filteredWords({searching:searching(),filters:spec.filter?.count()||0,count:drawn[0],of:drawn[1],noun:drawn[2],options:searchWords(spec.search?.options?.value())})||'';
-    const show=!!words||act.length>0;
-    const sig=words+'\n'+act.map(a=>`${a.name}\0${a.value}`).join('\n');
+    const show=!!words||chips.length>0;
+    const sig=words+'\n'+chips.map(a=>`${a.name}\0${a.value}`).join('\n');
     strip.hidden=!show;if(sig===said)return;said=sig;  // a status region: said again only when it changes
-    strip.replaceChildren(...(show?[icon('filter'),...(words?[el('span',{},words)]:[]),...act.map(chipOf),button('Show all',showAll,'',{class:'link-button'})]:[]));};
+    strip.replaceChildren(...(show?[icon('filter'),...(words?[el('span',{},words)]:[]),...chips.map(chipOf),button('Show all',showAll,'',{class:'link-button'})]:[]));};
   const sync=()=>{
     syncSearch?.();
     // Active filters show inside the Filter control: its label lists the values (cut with an ellipsis), the tooltip

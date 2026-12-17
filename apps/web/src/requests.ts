@@ -1,13 +1,13 @@
 import {hasAccess,CAPABILITY,capabilityForRole,roleForCapability,departmentToday} from './dom.js';
-import {readFailed,alive} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
+import {readFailed,alive,unavailableNote,reportError} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 /** Requests: leave, unavailability, weekly availability, wishes, swaps and other requests in one list with one status flow
  *. Staff see their own; coordinators and approvers review everyone's, waiting
  * first. The list reads GET /api/requests/all (paged and filtered on the server, with each request's schedule impact);
  * every change is an existing command, so rules, audit and Undo are unchanged. */
 import {skeleton} from './loading.js';
 import {statusLabel,footerStatus,el,icon,button,armed,badge,note,notify,plural,field,area,select,multi,check,withIcon,iconButton,sectionHead,formDialog,confirmAction,
-  dateUnits,formatDate,formatTime,formatDay,toLocal,statusBadge,weekdayOptions,labelOf,phoneQuery,showDialog,grants,type IconName,emptyLine,unlinkedEmpty,disabledWhy} from './dom.js';
-import {get,background,command,newest,sessionKey,sessionChanged,holdUndo,onSessionReset,rotaMeta,pageReadSignal} from './api.js';
+  dateUnits,formatDate,formatTime,formatDay,toLocal,statusBadge,weekdayOptions,labelOf,phoneQuery,showDialog,grants,type IconName,emptyLine,unlinkedEmpty,disabledWhy,FOCUS_CONTROLS,keepFocus} from './dom.js';
+import {readOutcome,get,background,command,newest,sessionKey,sessionChanged,holdUndo,onSessionReset,rotaMeta,pageReadSignal} from './api.js';
 import {dateRange,dateList,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {dataTable,renderMorePager,openFiltered,tableFilters,tableFiltered,tableAsOf,tableSearch,tableSearchOptions,tableSort,tableServerConditions,type RowAction} from './table_view.js';
 import {dockPanel,rowMark,type Dock,type PanelPosition} from './side_panel.js';
@@ -214,7 +214,12 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   if(firstQuery!==state.loaded||state.loadedSession!==sessionKey())state.shown=SIZE;
   state.loaded=firstQuery;state.loadedSession=sessionKey();
   // The page draws from its list; whether this person may offer overtime (a slow read) adds that kind when it lands.
-  const offered=person?Promise.resolve(false):overtimeOffered(ctx);
+  const checkOvertime=!person&&!ctx.permits(CAPABILITY.COORDINATOR)&&canCreateRequest(ctx);
+  let offered=checkOvertime?overtimeEligibility():null;
+  const eligibility=(retry=false)=>{
+    if(retry)offered=overtimeEligibility();
+    return offered;
+  };
   // A page left meanwhile (api.ts leavePage) aborted that read: this visit never shares it.
   const readKey=JSON.stringify([visit,key,firstQuery,state.shown]),shared=firstRead?.key===readKey&&firstRead.signal===pageReadSignal()?firstRead:null;
   const first=shared||{key:readKey,signal:pageReadSignal(),read:load(state.shown,firstQuery)};
@@ -224,10 +229,8 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   // too, else this draw would drop it. The page left discards its own answer once replaced.
   const end=page.offset+page.limit;
   if(page.has_more&&end<state.shown){const rest=await load(state.shown-end,firstQuery,end);page={...rest,items:[...page.items,...rest.items]};}
-  let kinds=person?[]:creatableRequestKinds(ctx,page,false);
-  // A New request opened before that answer is handed the kinds it leads to (newRequest adds them in place).
-  const landed=person?null:offered.then(yes=>yes?kinds=creatableRequestKinds(ctx,page,true):kinds);
-  const open=(preset?:string,duty?:string)=>newRequest(ctx,kinds,preset,duty,landed);
+  const kinds=person?[]:creatableRequestKinds(ctx,page,ctx.permits(CAPABILITY.COORDINATOR));
+  const open=(preset?:string,duty?:string)=>newRequest(ctx,kinds,preset,duty,eligibility,page);
   // A phone: the primary is one icon in the title row (as on Home), not a row of its own.
   const headerNew=!person&&kinds.length?(phoneQuery.matches?iconButton(TERMS.newRequest,'plus',()=>open(),{class:'primary phone-primary'})
     :withIcon(button(TERMS.newRequest,()=>open(),'primary'),'plus')):null;
@@ -395,9 +398,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   const id=query.get('open');
   if(id)showPanel(ctx,page.items.find(r=>r.id===id)||null,hooks,setQuery,id,undefined,()=>table.refresh(false));
   // #requests?new=1&type=swap&duty=<assignment>: Home's Offer swap opens the offer on that duty.
-  // A link to an overtime offer waits for that answer, so the kind is there to be chosen.
   const want=person?null:wantedNow();
-  if(want?.type==='overtime')await offered;
   // Consumed by the first render to get here: an overlapping redraw of this page never opens a second sheet (SW3-C-04).
   if(want&&wanted===want){wanted=null;if(kinds.length)open(want.type||undefined,want.duty);}
 }
@@ -457,7 +458,7 @@ export function requestSubmitLabel(kind:Kind,coordinator:boolean):string{
 }
 
 /** New request: choose the kind first; its own fields (the same forms used everywhere) appear below. */
-function newRequest(base:Context,kinds:KindChoice[],preset?:string,duty?:string,landed?:Promise<KindChoice[]>|null){
+function newRequest(base:Context,kinds:KindChoice[],preset:string|undefined,duty:string|undefined,eligibility:(retry?:boolean)=>ReturnType<typeof overtimeEligibility>|null,page:Page){
   // A send waits for its command only: the dialog closes, then the page refreshes (never inside the save).
   const ctx:Context=Object.assign(Object.create(base),{refresh:()=>{window.setTimeout(()=>void base.refresh());return Promise.resolve();}});
   const coordinator=ctx.permits(CAPABILITY.COORDINATOR);
@@ -472,7 +473,28 @@ function newRequest(base:Context,kinds:KindChoice[],preset?:string,duty?:string,
     const group=el('fieldset',{class:'request-kinds'},el('legend',{},'What do you need?'),...kinds.map(option),change);
     // A kind whose answer lands after the dialog opened (overtime eligibility) joins in its place; a choice made stays.
     const shown=(k:Kind)=>group.querySelector(`input[value="${k}"]`)?.closest('.request-kind');
-    void landed?.then(all=>all.forEach((choice,i)=>{if(!shown(choice[0]))(all.slice(i+1).map(c=>shown(c[0])).find(Boolean)||change).before(option(choice));}),()=>{});
+    const overtime=el('div',{class:'span-2',hidden:true});
+    let allowed:Eligibility['choices']|undefined;
+    const loadOvertime=(retry=false)=>{
+      const pending=eligibility(retry);
+      void pending?.then(result=>{
+        if(!result||pending!==eligibility()||!alive(form))return;
+        overtime.replaceChildren();overtime.hidden=true;
+        if(result.status==='unavailable'){
+          overtime.hidden=false;
+          overtime.append(unavailableNote('overtime eligibility',result.error,{retry:()=>loadOvertime(true),what:'overtime eligibility',compact:true}));
+          return;
+        }
+        if(!result.data.eligible)return;
+        allowed=result.data.choices;
+        const all=creatableRequestKinds(ctx,page,true);
+        all.forEach((choice,i)=>{if(!shown(choice[0]))(all.slice(i+1).map(c=>shown(c[0])).find(Boolean)||change).before(option(choice));});
+        if(preset==='overtime'&&!serial){
+          group.querySelector<HTMLInputElement>('input[value="overtime"]')!.checked=true;
+          void pick('overtime');
+        }
+      }).catch(reportError);
+    };
     void swaps?.then(o=>{if(o.assignments.length)return;
       const input=group.querySelector<HTMLInputElement>('input[value=swap]'),why=el('small',{class:'muted',id:'request-kind-swap-why'},'No upcoming published duty to offer');
       if(!input||input.checked)return;input.disabled=true;input.setAttribute('aria-describedby',why.id);input.closest('.request-kind')!.classList.add('disabled');input.closest('.request-kind')!.querySelector('.request-kind-text')!.append(why);},()=>{});
@@ -495,7 +517,7 @@ function newRequest(base:Context,kinds:KindChoice[],preset?:string,duty?:string,
         const today=departmentToday();
         const who=held?{person_id:held}:{};
         const build=k==='leave'?availabilityFields(ctx,box,true,{kinds:['leave'],...who}):k==='other'?availabilityFields(ctx,box,true,{kinds:['clinic_change','meeting','administrative'],...who})
-          :k==='record'?availabilityFields(ctx,box,false,who):k==='weekly'?weeklyFields(ctx,box,held):k==='overtime'?await overtimeFields(ctx,box,held)
+          :k==='record'?availabilityFields(ctx,box,false,who):k==='weekly'?weeklyFields(ctx,box,held):k==='overtime'?overtimeFields(ctx,box,held,allowed)
           :k==='wish'?await (async()=>{const data=await wishData(today,ctx.me.person_id||'');
             if(!data.budget_points){box.append(note('Wishes are switched off for this department.'));return async()=>{throw new Error('Wishes are switched off.');};}
             return wishFields(ctx,box,data,ctx.me.person_id||'',coordinator,today,undefined,ctx.refresh);})()
@@ -512,7 +534,7 @@ function newRequest(base:Context,kinds:KindChoice[],preset?:string,duty?:string,
         details.replaceChildren(readFailed(k==='swap'?'the swap options':'the request form',e,()=>void pick(k)));relabel();}}
     };
     group.addEventListener('change',e=>{const k=(e.target as HTMLInputElement).value as Kind;group.classList.remove('choosing');void pick(k);});
-    form.append(group,details);
+    form.append(group,overtime,details);loadOvertime();
     const first=kinds.find(k=>k[0]===preset)||(kinds.length===1?kinds[0]:null);
     if(first){group.querySelector<HTMLInputElement>(`input[value="${first[0]}"]`)!.checked=true;void pick(first[0]);}
     queueMicrotask(relabel);
@@ -551,31 +573,30 @@ function weeklyFields(ctx:Context,form:HTMLElement,chosen=''){
 type Choice={id:string;name:string};
 /** choices: what the person's lines allow, from the server's resolver; null allows any (staff have no catalogues). */
 type Eligibility={eligible:boolean;offers:{starts_on:string;where:Row|null}[];choices:{services:Choice[]|null;assignment_types:Choice[]|null}};
-let eligibility:{key:number;value:Promise<Eligibility|null>}|null=null;
 /** Names of the clinics and duty types staff may choose, for their own offers' summaries (staff have no catalogues).
  *  shortcut: covers what their lines allow now; an offer naming one no longer allowed shows without it. Upgrade: the
  *  requests API returns each offer's clinic and duty type names. */
 const choiceNames=new Map<string,string>();
 onSessionReset(()=>{choiceNames.clear();swapDecliners.clear();});
-function overtimeEligibility(ctx:Context,fresh=false){
-  if(!ctx.me.person_id||!ctx.permits(CAPABILITY.STAFF))return Promise.resolve(null);
-  if(!fresh&&eligibility?.key===sessionKey())return eligibility.value;
-  const today=departmentToday();
-  // A background read: never a kept page reply from the last visit (api.ts keptReads), which may predate a new line.
-  const mine:{key:number;value:Promise<Eligibility|null>}={key:sessionKey(),value:background<Eligibility>(
-    `/api/requests/overtime-eligibility?starts_on=${today}&ends_on=${addDays(today,92)}`).then(e=>{
-      for(const r of [...e.choices?.services||[],...e.choices?.assignment_types||[]])choiceNames.set(r.id,r.name);return e;})
-    .catch(()=>{if(eligibility===mine)eligibility=null;return null;})};
-  eligibility=mine;return mine.value;
+function overtimeEligibility(){
+  const today=departmentToday(),session=sessionKey();
+  // A visit owns the answer shared with its dialogs. A new visit or Retry always asks afresh.
+  return readOutcome(()=>background<Eligibility>(
+    `/api/requests/overtime-eligibility?starts_on=${today}&ends_on=${addDays(today,92)}`),e=>!e.eligible)
+    .then(result=>{
+      if(session!==sessionKey())return;
+      if(result.status!=='unavailable'){
+        const choices=result.data.choices;
+        for(const r of [...choices?.services||[],...choices?.assignment_types||[]])choiceNames.set(r.id,r.name);
+      }
+      return result;
+    }).catch(e=>{if(!sessionChanged(e))throw e;});
 }
-const overtimeOffered=async(ctx:Context)=>ctx.permits(CAPABILITY.COORDINATOR)||!!(await overtimeEligibility(ctx,true))?.eligible;
 /** Available for overtime: chosen dates or every week in a period, optionally only some hours, one clinic or duty type. */
-async function overtimeFields(ctx:Context,form:HTMLElement,chosen=''){
+function overtimeFields(ctx:Context,form:HTMLElement,chosen:string,allowed?:Eligibility['choices']){
   const coordinator=ctx.permits(CAPABILITY.COORDINATOR);
   const today=departmentToday();
-  // Staff choose among what their own overtime lines allow (the server's answer); coordinators record for anyone from the
-  // department's lists, and the server checks the person when the offer is sent.
-  const allowed=coordinator?null:(await overtimeEligibility(ctx))?.choices;
+  // Staff use the choices returned with their eligibility. Coordinators record for anyone.
   const choices=(list:'services'|'assignment_types')=>{const own=allowed?.[list];
     return own?own.map(r=>({value:r.id,label:r.name})):(ctx.catalogues[list]||[]).filter(r=>r.active!==false).map(r=>({value:r.id,label:labelOf(r)}));};
   const person=coordinator?select('Person',peopleChoices(ctx),chosen,true,'Choose a person'):null;
@@ -593,19 +614,49 @@ async function overtimeFields(ctx:Context,form:HTMLElement,chosen=''){
     start.input.required=end.input.required=weekly;
     from.wrap.hidden=until.wrap.hidden=allDay.input.checked;from.input.required=until.input.required=!allDay.input.checked;};
   mode.input.addEventListener('change',show);allDay.input.addEventListener('change',show);show();
-  form.append(...(person?[person.wrap]:[]),mode.wrap,dates,days.wrap,period,allDay.wrap,from.wrap,until.wrap,clinic.wrap,duty.wrap,text.wrap);
+  const status=el('div',{class:'span-2',role:'status',hidden:true});
+  form.append(...(person?[person.wrap]:[]),mode.wrap,dates,days.wrap,period,status,allDay.wrap,from.wrap,until.wrap,clinic.wrap,duty.wrap,text.wrap);
+  const selection=()=>{
+    const weekly=mode.input.value==='weekly',chosen=picked.values(),weekdays=days.values().map(Number);
+    const person_id=person?person.input.value:ctx.me.person_id!;
+    const asked=weekly?dateRangeDays(dateValue(start.input),dateValue(end.input)).filter(d=>weekdays.includes((new Date(d+'T12:00:00Z').getUTCDay()+6)%7)):chosen;
+    return {person_id,weekly,chosen,weekdays,asked};
+  };
+  // A date check never submits an offer. Only Send may do that, after checking the same person and dates.
+  let version=0;
+  const preview=()=>void checkDates(selection()).catch(reportError);
+  async function checkDates({person_id,asked}:ReturnType<typeof selection>){
+    const mine=++version;
+    status.replaceChildren();status.hidden=true;
+    if(!person_id||!asked.length)return false;
+    const result=await readOutcome(()=>get<Eligibility>(`/api/requests/overtime-eligibility?starts_on=${asked[0]}&ends_on=${addDays(asked[asked.length-1],1)}${person?'&person_id='+encodeURIComponent(person_id):''}`),
+      e=>!e.offers.length);
+    if(mine!==version||!alive(form))return false;
+    status.hidden=false;
+    if(result.status==='unavailable'){
+      status.append(unavailableNote('overtime eligibility for these dates',result.error,{retry:preview,what:'overtime eligibility for these dates',compact:true}));
+      return false;
+    }
+    const missing=asked.filter(d=>!result.data.offers.some(o=>o.starts_on===d));
+    if(missing.length){
+      status.append(note(`${person_id===ctx.me.person_id?'You':fullNameOf(ctx.catalogues.people?.find(p=>p.id===person_id))} can’t be offered overtime on ${missing.slice(0,3).map(d=>formatDate(d)).join(', ')}${missing.length>3?` and ${missing.length-3} more days`:''}: no overtime rule covers ${missing.length>1?'these days':'that day'}.`,'warning'));
+      return false;
+    }
+    status.textContent='Overtime rules cover the selected dates.';
+    return true;
+  }
+  for(const control of [person?.input,mode.input,dates,days.wrap,start.input,end.input])control?.addEventListener('change',preview);
+  for(const control of [start.input,end.input])control.addEventListener('input',()=>{
+    if(!dateValue(control)){++version;status.hidden=true;status.replaceChildren();}
+  });
+  preview();
   return async()=>{
-    const weekly=mode.input.value==='weekly';
-    const chosen=picked.values();
-    const weekdays=days.values().map(Number);
+    const input=selection(),{weekly,chosen,weekdays,person_id}=input;
     if(weekly&&!weekdays.length)throw new Error('Choose at least one day.');
     if(!weekly&&!chosen.length)throw new Error('Choose at least one date.');
-    const person_id=person?person.input.value:ctx.me.person_id!;if(!person_id)throw new Error('Choose a person.');
-    // Days no overtime line covers are named before sending (LIVE-45): the server would refuse the whole offer.
-    const asked=weekly?dateRangeDays(dateValue(start.input),dateValue(end.input)).filter(d=>weekdays.includes((new Date(d+'T12:00:00Z').getUTCDay()+6)%7)):chosen;
-    const can=asked.length?await get<Eligibility>(`/api/requests/overtime-eligibility?starts_on=${asked[0]}&ends_on=${addDays(asked[asked.length-1],1)}${person?'&person_id='+encodeURIComponent(person_id):''}`).catch(()=>null):null;
-    const missing=can?asked.filter(d=>!can.offers.some(o=>o.starts_on===d)):[];
-    if(missing.length)throw new Error(`${person_id===ctx.me.person_id?'You':fullNameOf(ctx.catalogues.people?.find(p=>p.id===person_id))} can’t be offered overtime on ${missing.slice(0,3).map(d=>formatDate(d)).join(', ')}${missing.length>3?` and ${missing.length-3} more days`:''}: no overtime rule covers ${missing.length>1?'these days':'that day'}.`);
+    if(!person_id)throw new Error('Choose a person.');
+    if(!input.asked.length)throw new Error('Choose a period that includes the selected days.');
+    if(!await checkDates(input))throw new Error('');  // the form already shows the result next to the dates
     const r=await command<{message:string}>('request.create',{kind:'overtime_availability',person_id,
       starts_on:weekly?dateValue(start.input):chosen[0],ends_on:weekly?dateValue(end.input):addDays(chosen[chosen.length-1],1),
       ...(weekly?{weekdays}:{dates:chosen}),...(allDay.input.checked?{}:{start_time:from.input.value,end_time:until.input.value}),
@@ -962,7 +1013,7 @@ const EVENTS:Record<string,string>={'request.link_rota':'Rota linked','request.c
   'swap.offered':'Offered','swap.accept':'Accepted','swap.counteroffer':'Offered a duty in return','swap.confirm':'Confirmed','swap.prepare':'Rota change prepared',
   'swap.prepare_refused':'Not prepared automatically · needs a coordinator','swap.publish_refused':'Not published automatically · needs a coordinator','swap.published':'Published',
   'swap.withdraw':'Withdrawn','swap.withdrawn':'Withdrawn','swap.reject':'Declined','swap.rejected':'Declined',
-  'request.undo':'Decision undone','availability_pattern.undo':'Decision undone','swap.undo':'Step undone','swap.reopened':'Open again'};
+  'request.undo':'Decision undone','request.restore':'Restored','availability_pattern.undo':'Decision undone','swap.undo':'Step undone','swap.reopened':'Open again'};
 /** A decision's own word comes from where the request now stands; once a decision was undone, that is no longer known. */
 const FACT_EVENTS:Record<string,string>={propose:'Proposed',activate:'Approved',decline:'Declined',undo:'Undone',retire:'Retired'};
 export function eventWord(r:Row,action:string,undone=false,event?:SwapHistoryEvent,history?:readonly SwapHistoryEvent[]){
@@ -996,6 +1047,12 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
   setQuery(q=>q.set('open',id));
   // The leave balances are read once per panel: the detail's redraw keeps them unless the stage they project from changed.
   let balances:{waiting:boolean;node:HTMLElement}|null=null;
+  let drawnSnapshot:string|null=null,statusSlot:HTMLElement|null=null,historySlot:HTMLElement|null=null;
+  const markControls=(node:Element,prefix:string)=>{
+    node.querySelectorAll<HTMLElement>(FOCUS_CONTROLS).forEach((control,i)=>{
+      if(!control.hasAttribute('data-focus-key'))control.setAttribute('data-focus-key',`${prefix}:${i}:${(control.getAttribute('aria-label')||control.textContent||control.tagName).trim()}`);
+    });
+  };
   // A save made in this panel redraws it wherever it was opened (issue 2743): the Requests list's reload already reads it
   // again, a person's Leave & requests does not, and a stale draw would send the pre-save revision with the next action.
   let reads=0;
@@ -1017,16 +1074,7 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
     draw(item,data.history);
   };
   const draw=(r:Row,history?:RequestListDetail['history'])=>{
-    const {buttons,menu}=actions(here,r,hooks),own=ownRequest(ctx,r);
-    d.setHead(title(r),panelSub(r,own));
-    // Your own request does not name you again; a reviewer sees whose it is.
-    const detailContent=detailNode(r,zone,ctx,true);
-    const hasDetail=Array.isArray(detailContent)?detailContent.length>0:Boolean(detailContent);
-    const swapTurnaround=r.source==='swap'?turnaroundNode(r.viewer_turnaround,'request-turnaround',{includeIsolated:true}):null;
-    const facts:[string,Node|string|(Node|string)[]][]=[...(own?[]:[[requestSubjectLabel(r),requestPeople(ctx,r)] as [string,Node|string]]),['Dates',requestWhenNode(r,zone)],...(nonBlocking(r)?[['Duties',NOT_BLOCKING] as [string,string]]:[]),...(hasDetail?[['Details',detailContent] as [string,string|(Node|string)[]]]:[]),
-      ...(swapTurnaround?[['Your turnaround',swapTurnaround] as [string,Node]]:[]),
-      ...(r.private_reason&&r.source!=='availability'?[['Reason (visible to approvers)',r.private_reason] as [string,string]]:[]),...(r.decision_reason?[['Decision reason',r.decision_reason] as [string,string]]:[])
-    ];  // a swap's message is in its Details
+    const own=ownRequest(ctx,r);
     // "An approver decides" says nothing to the person who decides: their decision buttons are below.
     // Decision reason already sits in the facts list below; don't echo it a second time beside the status badge.
     const decisionReason=typeof r.decision_reason==='string'?r.decision_reason.trim():'';
@@ -1043,6 +1091,42 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
         if(!e.action.endsWith('.undo')&&typeof e.reason==='string'&&e.reason.trim()===decisionReason){latestDecisionIdx=i;break;}
       }
     }
+    const statusNode=el('div',{class:'request-status'},statusBadge(requestStage(r,history),requestStageWord(r,ctx,history)),r.self_approved?selfApprovedBadge():null,why?el('span',{class:'muted'},why):null);
+    const historyNode=el('section',{class:'request-section'},el('h3',{},'History'),!shownHistory?el('div',{class:'request-history-wait'},skeleton('lines','Loading the history…')):el('ol',{class:'request-history'},...shownHistory.map((e,i)=>{
+      const actorNode=requestHistoryActorNode(e,ctx);
+      const showWhy=!!e.reason&&!(e.action.endsWith('.undo')&&/^Undo\b/.test(e.reason))&&i!==latestDecisionIdx;
+      return el('li',{},
+      el('span',{class:'request-history-what'},el('strong',{},eventWord(r,e.action,shownHistory.some(x=>x.action.endsWith('.undo')),e,shownHistory)),...(actorNode?[' · ',actorNode]:[]),e.self_approved?selfApprovedBadge():'',
+        e.leave_balance_overdrawn?badge('Approved below zero','warn'):null),
+      // An undo's reason is the generic "Undo": "Decision undone" says it all.
+      el('small',{class:'muted'},`${formatDate(e.at,zone)} ${formatTime(e.at,zone)}`),showWhy?el('p',{class:'request-history-why'},e.reason):null);})));
+    markControls(historyNode,`request-panel:${id}:history`);
+    const snapshot=JSON.stringify(r);
+    // When the detail read returns the same item already drawn from the list row, update only the status and history
+    // sections in place so focused controls in Facts, Schedule or Actions are never torn down mid-interaction.
+    if(snapshot===drawnSnapshot&&statusSlot?.isConnected&&historySlot?.isConnected){
+      if(!history)return;
+      const oldStatus=statusSlot,oldHistory=historySlot;
+      keepFocus(oldStatus,()=>oldStatus.replaceWith(statusNode));
+      keepFocus(oldHistory,()=>oldHistory.replaceWith(historyNode));
+      statusSlot=statusNode;historySlot=historyNode;
+      return;
+    }
+    const {buttons,menu}=actions(here,r,hooks);
+    d.setHead(title(r),panelSub(r,own));
+    // Your own request does not name you again; a reviewer sees whose it is.
+    const detailContent=detailNode(r,zone,ctx,true);
+    const hasDetail=Array.isArray(detailContent)?detailContent.length>0:Boolean(detailContent);
+    const swapTurnaround=r.source==='swap'?turnaroundNode(r.viewer_turnaround,'request-turnaround',{includeIsolated:true}):null;
+    const facts:[string,Node|string|(Node|string)[]][]=[...(own?[]:[[requestSubjectLabel(r),requestPeople(ctx,r)] as [string,Node|string]]),['Dates',requestWhenNode(r,zone)],...(nonBlocking(r)?[['Duties',NOT_BLOCKING] as [string,string]]:[]),...(hasDetail?[['Details',detailContent] as [string,string|(Node|string)[]]]:[]),
+      ...(swapTurnaround?[['Your turnaround',swapTurnaround] as [string,Node]]:[]),
+      ...(r.private_reason&&r.source!=='availability'?[['Reason (visible to approvers)',r.private_reason] as [string,string]]:[]),...(r.decision_reason?[['Decision reason',r.decision_reason] as [string,string]]:[])
+    ];  // a swap's message is in its Details
+    const factsNode=el('dl',{class:'request-facts'},...facts.flatMap(([k,v])=>{
+      const dd=el('dd',/^(Details|Reason|Decision)/.test(k)?{'data-private':''}:{},...(Array.isArray(v)?v:[v]));
+      markControls(dd,`request-panel:${id}:fact:${k}`);
+      return [el('dt',{},k),dd];
+    }));
     // schedule_impact (published and draft duties) when the server sends it; otherwise the publication-only impact.
     const s:Row|undefined=r.schedule_impact,duties:Row[]=s?s.duties:r.impact||[],impact:number|undefined=s?s.count:r.impact_count;
     const waiting=r.stage==='waiting';
@@ -1050,26 +1134,26 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
     else if(balances?.waiting!==waiting)balances={waiting,node:loadLeaveBalances(`/api/requests/${encodeURIComponent(r.id)}/leave-balances`,waiting)};
     const balance=balances?.node;
     const cover=decidable(r)?publishedCover(r):'';
-    d.body.replaceChildren(
-      el('div',{class:'request-status'},statusBadge(requestStage(r,history),requestStageWord(r,ctx,history)),r.self_approved?selfApprovedBadge():null,why?el('span',{class:'muted'},why):null),
-      el('dl',{class:'request-facts'},...facts.flatMap(([k,v])=>[el('dt',{},k),el('dd',/^(Details|Reason|Decision)/.test(k)?{'data-private':''}:{},...(Array.isArray(v)?v:[v]))])),
+    const impactNode=impact!==undefined?el('section',{class:'request-section'},el('h3',{},'Schedule'),el('p',{},own&&ownDuty(r)?ownDuty(r):s?scheduleWords(s):impactWords(r,own)),
+      duties.length?el('ul',{class:'request-impact-list'},...duties.map(i=>el('li',{},el('span',{},[shortDay(i.day),i.start?`${formatTime(i.start,zone)}–${formatTime(i.end,zone)}`:'',i.type,i.rota_name].filter(Boolean).join(' · '),
+          i.publication_id||i.status?statusBadge(i.publication_id?'published':i.status):null),
+        button('Show in Schedule',()=>{d.close();hooks.showDay(i.day,r.person_id);},'ghost small',{'aria-label':`Show ${shortDay(i.day)} in Schedule`})))):null,
+      impact>duties.length?el('p',{class:'muted'},`and ${impact-duties.length} more`):null,
+      cover?el('p',{},cover):null):null;
+    if(impactNode)markControls(impactNode,`request-panel:${id}:impact`);
+    const actionsNode=buttons.length||menu.length?el('div',{class:'request-actions request-foot'},...buttons,...menu.filter(a=>a.label!=='Show in Schedule').map(a=>{
+      const b=button(a.label,()=>a.run(),a.danger?'danger small':'secondary small');return a.armed?armed(b):b;})):null;
+    if(actionsNode)actionsNode.querySelectorAll<HTMLElement>(FOCUS_CONTROLS).forEach(control=>{
+      if(!control.hasAttribute('data-focus-key'))control.setAttribute('data-focus-key',`request-panel:${id}:action:${(control.getAttribute('aria-label')||control.textContent||control.tagName).trim()}`);
+    });
+    keepFocus(d.body,()=>d.body.replaceChildren(
+      statusNode,
+      factsNode,
       ...(balance?[balance]:[]),
-      ...(impact!==undefined?[el('section',{class:'request-section'},el('h3',{},'Schedule'),el('p',{},own&&ownDuty(r)?ownDuty(r):s?scheduleWords(s):impactWords(r,own)),
-        duties.length?el('ul',{class:'request-impact-list'},...duties.map(i=>el('li',{},el('span',{},[shortDay(i.day),i.start?`${formatTime(i.start,zone)}–${formatTime(i.end,zone)}`:'',i.type,i.rota_name].filter(Boolean).join(' · '),
-            i.publication_id||i.status?statusBadge(i.publication_id?'published':i.status):null),
-          button('Show in Schedule',()=>{d.close();hooks.showDay(i.day,r.person_id);},'ghost small',{'aria-label':`Show ${shortDay(i.day)} in Schedule`})))):null,
-        impact>duties.length?el('p',{class:'muted'},`and ${impact-duties.length} more`):null,
-        cover?el('p',{},cover):null)]:[]),
-      el('section',{class:'request-section'},el('h3',{},'History'),!shownHistory?el('div',{class:'request-history-wait'},skeleton('lines','Loading the history…')):el('ol',{class:'request-history'},...shownHistory.map((e,i)=>{
-        const actorNode=requestHistoryActorNode(e,ctx);
-        const showWhy=!!e.reason&&!(e.action.endsWith('.undo')&&/^Undo\b/.test(e.reason))&&i!==latestDecisionIdx;
-        return el('li',{},
-        el('span',{class:'request-history-what'},el('strong',{},eventWord(r,e.action,shownHistory.some(x=>x.action.endsWith('.undo')),e,shownHistory)),...(actorNode?[' · ',actorNode]:[]),e.self_approved?selfApprovedBadge():'',
-          e.leave_balance_overdrawn?badge('Approved below zero','warn'):null),
-        // An undo's reason is the generic "Undo": "Decision undone" says it all.
-        el('small',{class:'muted'},`${formatDate(e.at,zone)} ${formatTime(e.at,zone)}`),showWhy?el('p',{class:'request-history-why'},e.reason):null);}))),
-      ...(buttons.length||menu.length?[el('div',{class:'request-actions request-foot'},...buttons,...menu.filter(a=>a.label!=='Show in Schedule').map(a=>{
-        const b=button(a.label,()=>a.run(),a.danger?'danger small':'secondary small');return a.armed?armed(b):b;}))]:[]));
+      ...(impactNode?[impactNode]:[]),
+      historyNode,
+      ...(actionsNode?[actionsNode]:[])));
+    drawnSnapshot=snapshot;statusSlot=statusNode;historySlot=historyNode;
   };
   if(row)draw(row);
   void fill();

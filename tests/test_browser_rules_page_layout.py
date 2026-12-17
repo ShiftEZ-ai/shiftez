@@ -500,6 +500,15 @@ def test_rule_page_lines_table_fits_long_values_and_check_column_without_manual_
                 expect(shell).to_have_attribute('data-nav', nav)
                 size = table_scroll.evaluate('e => ({width: e.clientWidth, scroll: e.scrollWidth})')
                 assert size['scroll'] <= size['width'] + 1, (width, nav, size)
+                # Both controls must remain usable even in numeric columns with right-aligned text.
+                targets = table_scroll.locator('thead th:has(>.dt-resize)>.dt-sort').evaluate_all("""buttons => buttons.map(b => {
+                    const sort = b.getBoundingClientRect(), grip = b.parentElement.querySelector('.dt-resize').getBoundingClientRect();
+                    return {column: b.parentElement.dataset.col, gap: grip.left - sort.right,
+                            size: Math.min(sort.width, sort.height, grip.width, grip.height), overflow: b.scrollWidth - b.clientWidth};
+                })""")
+                assert targets, (width, nav)
+                for target in targets:
+                    assert target['gap'] >= 0 and target['size'] >= 24 and target['overflow'] <= 1, (width, nav, target)
                 root_overflow = page.evaluate('document.documentElement.scrollWidth - window.innerWidth')
                 assert root_overflow <= 1, (width, nav, root_overflow)
                 outer = table_scroll.bounding_box()

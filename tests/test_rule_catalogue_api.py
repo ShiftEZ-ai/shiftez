@@ -407,6 +407,27 @@ def test_the_migration_preview_route(h):
     h.get('staff', '/api/rules/catalogue/migration', status=403)
 
 
+def test_migration_preview_reports_fixed_reasons_for_invalid_rule_settings(h, caplog):
+    source = h.policy({'kind': 'max_duties', 'maximum': 3})
+    invalid_maximum = 'synthetic invalid maximum'
+    with transaction(h.app.state.engine, write=True) as db:
+        policy = db.get(m.Policy, source['id'])
+        policy.definition = {**policy.definition, 'rule': {**policy.definition['rule'], 'maximum': invalid_maximum}}
+
+    v1 = h.get('coordinator', '/api/rules/catalogue/migration')
+    v2 = h.get('coordinator', '/api/rules/catalogue/migration?version=2&details=true')
+    [reported] = [row for row in v1['report'] if row['rule_id'] == source['id']]
+    [blocked] = [row for row in v2['blocked'] if row['rule_id'] == source['id']]
+    [census] = [row for row in v2['census']['sources'] if row['source_policy_id'] == source['id']]
+
+    assert reported['reason'] == 'Not in the catalogue yet: its settings do not fit a catalogue line'
+    for row in (blocked, census):
+        assert row['reason'] == 'its settings do not fit a catalogue line'
+    assert {row['reason_code'] for row in (reported, blocked, census)} == {'invalid_rule_settings'}
+    assert invalid_maximum not in str(v1) and invalid_maximum not in str(v2)
+    assert invalid_maximum in caplog.text
+
+
 @pytest.fixture(scope='module')
 def catalogue_check_measurement(scale_harness):
     h = scale_harness('h')

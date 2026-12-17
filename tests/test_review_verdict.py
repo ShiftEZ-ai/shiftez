@@ -36,7 +36,7 @@ WORKFLOW = ".github/workflows/checks.yml"
     # Exposure
     "apps/api/auth.py", "apps/api/services/calendar_feeds.py", "apps/api/services/notifications.py",
     "apps/api/services/feedback.py", "apps/api/services/github_integrations.py", "apps/api/services/person_record.py",
-    "apps/web/src/schedule_export.ts", "requirements/build.lock", "requirements/new.txt", "package-lock.json",
+    "apps/web/src/schedule_export.ts", "packages/contracts/tenancy.py", "apps/api/data_crypto.py",
     # Approval separation
     "apps/api/services/independence.py", "apps/api/services/reviews.py",
     # Clinical safety
@@ -45,16 +45,35 @@ WORKFLOW = ".github/workflows/checks.yml"
     # Merge gates
     SCRIPT, WORKFLOW, ".github/review-verdict-reviewers.json", ".githooks/pre-push",
     "scripts/privacy_check.py", "scripts/scan_public_image.py",
-    "tests/conftest.py", "DESIGN.md",
+    "tests/conftest.py", "AGENTS.md", "DELIVERY.md", ".github/CODEOWNERS", ".github/actions/check/action.yml",
+    ".github/ci-settings.json", ".github/privacy-identities.json", "ci/removed-tests.json",
+    "scripts/check_agent_context_budget.py", "tests/public_denylist.json", "tests/test_public_denylist.py",
+    "requirements/ci-runtimes.json", "requirements/ci-toolchain.lock.json", "infra/ci-toolchain.Dockerfile",
+    "requirements/policy.lock", "requirements/hosted-lint.lock",
     # Production
-    "infra/Dockerfile", ".dockerignore", "apps/api/settings.py",
+    "infra/Dockerfile", "infra/compose.yml", "infra/database-roles.sql", ".dockerignore", "apps/api/settings.py",
 ])
 def test_critical_paths_require_review(path):
     assert verifier.review_required([path]), path
+    passed, reason = verifier.evaluate_review_verdict([ORDINARY, path], HEAD, [], {REVIEWER_ID})
+    assert not passed and path in reason
 
 
 def test_ordinary_paths_do_not_require_review():
     assert not verifier.review_required([ORDINARY, "apps/web/src/brand.ts", "tests/test_example.py"])
+
+
+@pytest.mark.parametrize("path", [
+    "DESIGN.md", "CLAUDE.md", "SECURITY.md", "NOTES.md", "docs/guide.md", ".github/pull_request_template.md",
+    ".github/release.yml", ".github/ISSUE_TEMPLATE/task.yml", ".github/dependabot.yml",
+    "requirements/build.lock", "requirements/test.lock", "requirements/postgres.lock",
+    "requirements/runtime.lock", "requirements/audit-tool.lock", "requirements/uv-tool.lock",
+    "requirements/new.txt", "package-lock.json", "scripts/install_browser.py",
+])
+def test_noncritical_paths_pass_without_review(path):
+    paths = [ORDINARY, "apps/web/src/brand.ts", "tests/test_example.py", path]
+    assert not verifier.review_required(paths)
+    assert verifier.evaluate_review_verdict(paths, HEAD, [], {REVIEWER_ID})[0]
 
 
 @pytest.mark.parametrize(("body", "decision"), [
@@ -615,6 +634,9 @@ def event_review(policy_repo, monkeypatch):
     repo, base = policy_repo
     event = repo.parent / "event.json"
     monkeypatch.setenv("GITHUB_REPOSITORY", "example/repo")
+    monkeypatch.delenv("GITHUB_SHA", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("TRUSTED_BOOTSTRAP", raising=False)
     monkeypatch.setenv("GITHUB_API_URL", "https://example.test/api/v3")
     monkeypatch.setenv("GITHUB_TOKEN", "synthetic-token")
     monkeypatch.delenv("GH_TOKEN", raising=False)
@@ -623,7 +645,7 @@ def event_review(policy_repo, monkeypatch):
     monkeypatch.setattr(verifier.GitHubAPI, "get", lambda api, *args, **kwargs: request(api, *args, **kwargs))
 
     def invoke(head, *args, **overrides):
-        payload = {"number": 42, "pull_request": {"base": {"sha": base}, "head": {"sha": head}},
+        payload = {"number": 42, "pull_request": {"base": {"sha": base, "ref": "main"}, "head": {"sha": head}},
                    "repository": {"default_branch": "main"}, **overrides}
         event.write_text(json.dumps(payload), encoding="utf-8")
         return verifier.main(["--fetch-event", str(event), "--repo", str(repo), *args])
@@ -656,6 +678,34 @@ def test_fetch_event_passes_noncritical_pr_without_requesting_comments(event_rev
     assert invoke(save_commit(repo, "Add ordinary file")) == 0
     assert "No critical paths changed" in capsys.readouterr().out
     request.assert_not_called()
+
+
+@pytest.mark.parametrize(("path", "original", "dependency", "control"), [
+    ("package.json", '{"scripts":{"test":"pytest"},"devDependencies":{"x":"1"}}',
+     '{"scripts":{"test":"pytest"},"devDependencies":{"x":"2"}}',
+     '{"scripts":{"test":"true"},"devDependencies":{"x":"2"}}'),
+    ("pyproject.toml", '[project]\ndependencies=["x==1"]', '[project]\ndependencies=["x==2"]',
+     '[project]\ndependencies=["x==2"]\n[tool.pytest.ini_options]\naddopts="-k subset"'),
+], ids=["package-scripts", "pytest-settings"])
+def test_manifest_dependency_edits_preserve_review_for_controls(event_review, capsys, path, original,
+                                                               dependency, control):
+    repo, invoke, url, request = event_review
+    manifest = repo / path
+    manifest.write_text(original, encoding="utf-8")
+    base = save_commit(repo, "Original controls")
+    manifest.write_text(dependency, encoding="utf-8")
+    head = save_commit(repo, "Update dependency")
+    manifest.write_text(control, encoding="utf-8")
+    changed = save_commit(repo, "Change controls")
+
+    def check(sha):
+        return invoke(sha, pull_request={"base": {"sha": base}, "head": {"sha": sha}})
+
+    assert check(head) == 0
+    request.assert_not_called()
+    comment_pages(request, url, [])
+    assert check(changed) == 1
+    assert path in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("number", [None, 0, "42", True])
@@ -865,3 +915,42 @@ def test_criss_cross_history_unions_every_merge_base(policy_repo):
 def test_affected_selector_assigns_review_verdict_tests():
     selected, _ = affected_tests.pr_select([SCRIPT])
     assert "tests/test_review_verdict.py" in selected["unit"]
+
+
+@pytest.mark.parametrize(("decision", "status"), [("GO", 0), ("NO_GO", 1), (None, 1)])
+def test_fetch_event_reports_verified_merge_parent_and_protected_policy(
+    event_review, monkeypatch, capsys, decision, status,
+):
+    repo, invoke, url, request = event_review
+    event_base = git(repo, "rev-parse", "HEAD")
+    protected = repo.parent / "protected"
+    git(repo, "init", "--quiet", "--template=", str(protected))
+    (protected / "policy.txt").touch()
+    live = save_commit(protected, "Protected policy")
+    monkeypatch.setattr(verifier, "TRUSTED", protected)
+    (repo / POLICY).write_text("updated", encoding="utf-8")
+    head = save_commit(repo, "Update policy")
+    git(repo, "checkout", "--quiet", "--detach", event_base)
+    (repo / "ordinary.txt").touch()
+    tested = save_commit(repo, "Advance main")
+    git(repo, "update-ref", "refs/remotes/origin/main", tested)
+    git(repo, "merge", "--quiet", "--no-ff", "-m", "Test merge", head)
+    monkeypatch.setenv("GITHUB_SHA", git(repo, "rev-parse", "HEAD"))
+    comment_pages(request, url, [comment(decision, sha=head)] if decision else [])
+    assert invoke(head) == status
+    out, err = capsys.readouterr()
+    assert [line for line in (out + err).splitlines() if "tested base" in line] == [
+        f"PR #42 tested base {tested}, live policy {live}"
+    ]
+
+
+def test_fetch_event_does_not_attest_an_unverified_merge(event_review, monkeypatch, capsys):
+    repo, invoke, _, request = event_review
+    (repo / "ordinary.txt").touch()
+    head = save_commit(repo, "Not a merge")
+    monkeypatch.setenv("GITHUB_SHA", head)
+    assert invoke(head) == 1
+    out, err = capsys.readouterr()
+    assert "tested base" not in out + err
+    assert "two parents" in err
+    request.assert_not_called()

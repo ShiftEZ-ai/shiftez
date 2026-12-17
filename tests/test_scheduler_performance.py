@@ -19,33 +19,44 @@ from packages.domain.validation import evaluate
 from tests.scheduler_departments import apply, assert_no_mandatory_single_addition, department, weekly_supervision_department
 
 
-@pytest.fixture
-def stable_department_harness(tmp_path, monkeypatch):
-    """Seed fresh IDs in a fixed order: the solver's canonical model order includes database-generated IDs."""
+@pytest.fixture(scope='module')
+def stable_department_month(tmp_path_factory):
+    """Seed fresh IDs in a fixed order: the solver's canonical model order includes database-generated IDs.
+
+    Build the 150-person, 532-session month once; each test takes its own deep copy of the snapshot."""
     from apps.api.db import make_engine, transaction
     from packages.contracts.schemas import ROLE_NAMES
     from scripts.manage import migrate
     from tests.conftest import Harness, TEST_PASSWORD, seed_demo
 
     identifiers = count(1)
-    monkeypatch.setattr(uuid, 'uuid4', lambda: uuid.UUID(int=next(identifiers), version=4))
-    url = 'sqlite:///' + str(tmp_path / 'stable-department.db')
-    migrate(url)
-    engine = make_engine(url)
-    with transaction(engine, write=True) as db:
-        seed = seed_demo(db, {role: TEST_PASSWORD for role in ROLE_NAMES})
-    engine.dispose()
-    harness = Harness(url, seed)
-    yield harness
-    for client in harness.clients.values():
-        client.close()
-    harness.app.state.engine.dispose()
+    url = 'sqlite:///' + str(tmp_path_factory.mktemp('stable-department') / 'stable-department.db')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(uuid, 'uuid4', lambda: uuid.UUID(int=next(identifiers), version=4))
+        migrate(url)
+        engine = make_engine(url)
+        with transaction(engine, write=True) as db:
+            seed = seed_demo(db, {role: TEST_PASSWORD for role in ROLE_NAMES})
+        engine.dispose()
+        harness = Harness(url, seed)
+        try:
+            data, _ = department(harness, 7, people=150, days=28, rules='full', leave_rate=0.05, clinics=9)
+        finally:
+            for client in harness.clients.values():
+                client.close()
+            harness.app.state.engine.dispose()
+    return data
 
 
 @pytest.fixture(scope='module')
-def eighty_people_month(scale_harness):
-    h = scale_harness('h')
-    data, _ = department(h, 7, people=80, days=28, rules='full', leave_rate=0.05)
+def eighty_people_department(scale_harness):
+    """One 80-person month for the plain and balance-goal measurements; each takes its own deep copy."""
+    return department(scale_harness('h'), 7, people=80, days=28, rules='full', leave_rate=0.05)
+
+
+@pytest.fixture(scope='module')
+def eighty_people_month(eighty_people_department):
+    data, _ = copy.deepcopy(eighty_people_department)
     preparation = []
     started = time.process_time()
 
@@ -308,16 +319,14 @@ def test_parallel_clinic_week_priorities_cpu_budget(parallel_clinic_week_priorit
     assert parallel_clinic_week_priorities[1] < _budget(90)
 
 
-@pytest.fixture
-def weighted_department_measurement(stable_department_harness, request, tmp_path):
+@pytest.fixture(scope='module')
+def weighted_department_solve(stable_department_month):
     """Optimize a full-rule department month; feasibility-only misses objective construction and search costs."""
     from apps.api.snapshots import snapshot_hash
 
-    data, _ = department(stable_department_harness, 7, people=150, days=28, rules='full', leave_rate=0.05, clinics=9)
+    data = copy.deepcopy(stable_department_month)
     assert len(data['people']) >= 150 and len(data['shifts']) >= 500
     fingerprint = snapshot_hash(data)
-    (tmp_path / 'department-150-532.json').write_text(json.dumps(data, sort_keys=True, separators=(',', ':')), encoding='utf-8')
-    (tmp_path / 'department-150-532.sha256').write_text(fingerprint + '\n', encoding='utf-8')
     began, cpu = time.perf_counter(), time.process_time()
     result = generate(data, 300, workers=2)
     timings = {'wall_seconds': time.perf_counter() - began, 'cpu_seconds': time.process_time() - cpu,
@@ -329,8 +338,17 @@ def weighted_department_measurement(stable_department_harness, request, tmp_path
                 'objectives': result['objectives'], 'weighted_status': result.get('weighted_status'),
                 'objective_components': result.get('objective_components'),
                 'compiled_component_values': result.get('compiled_component_values')}
-    request.node.user_properties.append(('weighted_department_performance', json.dumps(evidence)))
     print('weighted department performance', evidence)
+    return data, result, evidence
+
+
+@pytest.fixture
+def weighted_department_measurement(weighted_department_solve, request, tmp_path):
+    """One shared solve; every requesting test keeps its own snapshot files and JUnit evidence."""
+    data, result, evidence = weighted_department_solve
+    (tmp_path / 'department-150-532.json').write_text(json.dumps(data, sort_keys=True, separators=(',', ':')), encoding='utf-8')
+    (tmp_path / 'department-150-532.sha256').write_text(evidence['snapshot_sha256'] + '\n', encoding='utf-8')
+    request.node.user_properties.append(('weighted_department_performance', json.dumps(evidence)))
     return result, evidence
 
 
@@ -347,7 +365,7 @@ def test_weighted_objective_is_bounded_for_150_people_and_532_sessions(weighted_
     assert result['model_size']['constraints'] < 300_000, evidence
 
 
-def test_department_checkpoint_packing_preserves_the_encoded_preparation(stable_department_harness, request):
+def test_department_checkpoint_packing_preserves_the_encoded_preparation(stable_department_month, request):
     from ortools.sat.python import cp_model
     from packages.contracts.schemas import GenerationOptions
     from packages.domain import cp_sat, solver_resume
@@ -376,7 +394,7 @@ def test_department_checkpoint_packing_preserves_the_encoded_preparation(stable_
             return value
         raise TypeError(f'Unsupported prepared-model data: {type(value).__name__}')
 
-    data, _ = department(stable_department_harness, 7, people=150, days=28, rules='full', leave_rate=.05, clinics=9)
+    data = copy.deepcopy(stable_department_month)
     options = GenerationOptions.model_validate(data.get('generation_options', {}))
     prepared = cp_sat._prepare(data, 60, 1, SolverControl(), options, False, False)
     assert 'model' in prepared, prepared.get('status')
@@ -560,10 +578,9 @@ def test_overtime_only_zero_maximum_binds_extra_cover_for_a_department_month(h, 
 
 
 @pytest.fixture(scope='module')
-def eighty_people_balance_goals(scale_harness):
+def eighty_people_balance_goals(eighty_people_department):
     """Goals (equal duties, fair weekends, trainee x consultant minimum) stay a small fraction of the model."""
-    h = scale_harness('h')
-    data, info = department(h, 7, people=80, days=28, rules='full', leave_rate=0.05)
+    data, info = copy.deepcopy(eighty_people_department)
     consultants = [p for p in data['people'] if p not in info['trainees']][:10]
     people = lambda ids: {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': sorted(ids)}]}
     goals = [{'kind': 'balance_goal', 'metric': 'duties', 'period': 'month', 'aim': 'equal_share'},

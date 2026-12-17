@@ -125,6 +125,83 @@ def test_session_horizon_uses_the_selected_proration_weekdays(working_data):
     assert row['proration']['working_days'] == row['proration']['full_working_days'] == 1
 
 
+@pytest.mark.parametrize('basis', ['eligible_duty_days', 'countable_session_days'])
+@pytest.mark.parametrize('comparison', ['minimum', 'target', 'maximum'])
+@pytest.mark.parametrize('case', ['present', 'closed', 'leave', 'partial-absent', 'partial-missing'])
+def test_selected_day_without_matching_sessions(working_data, basis, comparison, case):
+    from packages.domain.cp_sat import generate
+
+    data, pid = working_data
+    # The only duty is Thursday. Monday is open, Friday is closed.
+    weekdays = [4] if case == 'closed' else [0]
+    if case == 'leave':
+        data['availability'] = [{'id': uid('selected-monday-leave'), 'person_id': pid, 'kind': 'approved_leave',
+            'start': '2026-09-28T00:00:00+02:00', 'end': '2026-09-29T00:00:00+02:00'}]
+    if case == 'partial-absent':
+        data['workspace']['starts_on'] = '2026-10-01'
+    window = {'window_alignment': 'rolling', 'ends_on': '2026-10-18'} if case == 'partial-missing' else {}
+    quota = add_quota(data, pid, comparison=comparison, proration_basis=basis, proration_weekdays=weekdays,
+                      scope={'weekdays': weekdays}, **window)
+    checked = evaluate(data)
+    result = generate(data, 5, feasibility_only=True)
+    if case == 'partial-missing' and comparison != 'maximum':
+        assert not checked['quota_report']['complete'] and not checked['quota_report']['rows']
+        [finding] = [f for f in checked['findings'] if f['code'] == 'QUOTA_PRORATION_UNRESOLVED']
+        assert result['status'] == 'invalid_inputs'
+        [issue] = [i for i in result['issues'] if i['code'] == finding['code']]
+        assert issue['rule_id'] == finding['rule_id'] == quota['id']
+        assert issue['detail']['reason'] == finding['detail']['reason'] == 'unprojected_duty_type'
+        return
+
+    assert checked['quota_report']['complete']
+    [row] = checked['quota_report']['rows']
+    expected = 6 if comparison == 'maximum' or case == 'present' else 0
+    assert row['amount'] == expected
+    if comparison == 'maximum':
+        assert 'proration' not in row
+    else:
+        assert row['proration']['full_working_days'] == 0
+        assert ('configured amount retained' in row['display']) == (expected == 6)
+    if case == 'present' and comparison == 'minimum':
+        assert row['status'] == 'below_minimum'
+        assert any(f['code'] == 'QUOTA_BELOW_MINIMUM' for f in checked['findings'])
+        assert (result['status'], result['solver_status']) == ('requirements_conflict', 'INFEASIBLE')
+        return
+    assert result['status'] == 'candidate_feasible', result
+    [generated] = result['validation']['quota_report']['rows']
+    assert generated['amount'] == expected and generated.get('proration') == row.get('proration')
+    assert generated['status'] == row['status'] == ('below_target' if case == 'present' and comparison == 'target' else 'met')
+
+
+@pytest.mark.parametrize('basis', ['eligible_duty_days', 'countable_session_days'])
+@pytest.mark.parametrize('comparison', ['minimum', 'target'])
+@pytest.mark.parametrize('partial', [False, True])
+@pytest.mark.parametrize('context', ['missing', 'incomplete'])
+def test_incomplete_session_context_cannot_confirm_zero(working_data, basis, comparison, partial, context):
+    from packages.domain.cp_sat import generate
+    from packages.domain.quotas import ProrationUnresolvedError, window_proration
+
+    data, pid = working_data
+    if partial:
+        data['workspace']['starts_on'] = '2026-10-01'
+    quota = add_quota(data, pid, comparison=comparison, proration_basis=basis, proration_weekdays=[0])
+    if context == 'missing':
+        del data['quota_context']
+    else:
+        data['quota_context']['complete'] = False
+    with pytest.raises(ProrationUnresolvedError) as error:
+        window_proration(data, quota, pid, 6, {}, [100])
+    assert error.value.reason == 'incomplete_quota_context'
+
+    # Whole-report validation rejects the source before individual rows are calculated.
+    checked = evaluate(data)
+    assert not checked['quota_report']['complete'] and not checked['quota_report']['rows']
+    assert any(f['code'] == 'QUOTA_CONTEXT_MISSING' for f in checked['findings'])
+    result = generate(data, 5, feasibility_only=True)
+    assert result['status'] == 'invalid_inputs'
+    assert any(i['code'] == 'QUOTA_CONTEXT_MISSING' for i in result['issues'])
+
+
 def test_session_basis_counts_distinct_matching_days_and_the_effective_overlap(working_data):
     data, pid = working_data
     current = data['shifts'][0]

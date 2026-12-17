@@ -319,7 +319,7 @@ export const rankColour=(id:string):string=>!id?'slate':liveRankColours.get(id)
   ||RANK_PALETTE[[...id].reduce((h,ch)=>(h*31+ch.charCodeAt(0))>>>0,0)%RANK_PALETTE.length];
 /** A small coloured tag chip, Notion style: the same tag always gets the same colour. */
 // A tag chip names itself (its words are its meaning): exempt from the legend guard.
-export const tagChip=(text:string)=>el('span',{class:`tag-chip duty-${colourOf(undefined,text.toLowerCase())}`,'data-lg-self':''},bidi(text));
+export const tagChip=(text:string)=>el('span',{class:`tag-chip duty-${colourOf(undefined,text.toLowerCase())}`,'data-lg-self':'','data-ctip':text},el('span',{class:'chip-text'},bidi(text)));
 /** One legend registry entry (shared contract for marks, services, duties, days and status).
  *  `short`: a service's pill label, a duty code, or a mark's short code. `colour`: a palette token name. */
 export type LegendKind='service'|'duty'|'mark'|'day'|'status';
@@ -1902,8 +1902,9 @@ export function notify(message: string, tone = 'success', action?: {label:string
   // A next step beside the Undo (e.g. "Assign A in the fill panel" after saving without A): it closes the message.
   if(next){const b=button(next.label,()=>{done();return next.run();},'toast-action');b.classList.remove('button');item.append(b);}
   item.append(iconButton('Dismiss message','close',()=>done(),{class:'bare toast-close'}));
-  // When an Undo/Redo sequence advances (Undo completed, Redo completed, or a new undoable save lands), older toasts
-  // offering Undo/Redo are superseded so only the current message offers an action.
+  // When draft history advances (supersedesUndo), dismiss older Undo/Redo toasts so only the current message offers an
+  // action. When a new undoable save lands, dismiss any stale Redo toast without stripping Undo from earlier
+  // independent committed changes (D42).
   if (isUndoRedoAction(action?.label) || options?.supersedesUndo) {
     for (const t of [...tray.querySelectorAll<HTMLElement>(':scope>.toast:not(.working)')]) {
       const buttons = [...t.querySelectorAll<HTMLElement>('.toast-action')];
@@ -1912,11 +1913,6 @@ export function notify(message: string, tone = 'success', action?: {label:string
       if (options?.supersedesUndo || labels.includes('Redo')) {
         const close = toastDismiss.get(t);
         if (close) close(false); else t.remove();
-      } else {
-        const had = t.contains(document.activeElement);
-        for (const oldBtn of buttons) oldBtn.remove();
-        t.classList.remove('with-action');
-        if (had) backFromTray();
       }
     }
   }
@@ -1939,7 +1935,7 @@ export function notifyUndone(done:Undone,message:string|[before:string,name:stri
     notify('Staffing changes from Undo are waiting for independent approval.','info',undefined,undefined,undefined,{supersedesUndo:true});return;}
   const w=redoable(done);
   notify(typeof message==='string'?message:message[0]+isolate(message[1])+message[2],
-    'success',w?{label:'Redo',run:()=>redoDraft(w).catch(e=>reportError(e))}:undefined,undefined,undefined,{supersedesUndo:true});}
+    'success',w?{label:'Redo',run:()=>redoDraft(w).catch(e=>reportError(e))}:undefined,undefined,undefined,{supersedesUndo:Boolean(w)});}
 /** Toasts live in the top-most open modal dialog (a modal makes the rest of the page inert, so an Undo behind it could
  *  not be pressed, e.g. a change made from the People side panel), else in the page. Dialogs open in document order. */
 function trayHost():HTMLElement{const open=[...document.querySelectorAll('dialog')].filter(d=>d.open&&d.matches(':modal'));return open[open.length-1]||document.body;}
@@ -2673,8 +2669,9 @@ export function fileInput(input: HTMLInputElement, label: string): HTMLElement {
   const name = el('span', {class: 'file-input-name muted'}, 'No file chosen');
   const choose = withIcon(button('Choose file', () => { if (!input.disabled) input.click(); }, 'secondary small', {
     class: 'button secondary small file-input-trigger',
-    'aria-label': `Choose file: ${label}`,
   }), 'upload');
+  // Keep the field label on the input alone. Button contents still distinguish pickers by name.
+  choose.append(el('span', {class: 'sr-only'}, `: ${label}`));
   const sync = () => {
     const files = input.files;
     const text = !files || !files.length ? 'No file chosen'
@@ -3254,6 +3251,7 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
           if(action)said.append(' ',action);
           error.replaceChildren(said); error.scrollIntoView({block:'nearest'});
           if(action&&hadFocus)action.focus({preventScroll:true});}} /* an empty message: the form already shows why */ finally {await done();
+        if(form.dataset.submitReason)disabledWhy(submit,form.dataset.submitReason);
         if(hadFocus&&submit.isConnected&&(!document.activeElement||document.activeElement===document.body))submit.focus({preventScroll:true});}
     });body.append(form);
 }

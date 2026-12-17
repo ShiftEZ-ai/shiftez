@@ -10,7 +10,7 @@ import {LINE_ENDING_DAYS,TERMS} from './terms.js';
 import {openPicker,withoutPickerMarks} from './picker.js';
 import {skeleton,busy,elapsed,working} from './loading.js';
 import {relationOf,lineEffect,effectRunning,waitingWord,CHECK_AGAIN,USE_CHECKS,proposalProtection,effectWords,effectRecheckable,relationText,broaderStrength,relaxSeed,promoteSeed,adjustmentEffect,proposalReview,checkEffect,approveAndActivate,type Relation,type Effect,type RelaxTarget,type Checked,type Adjustment,type ActiveChoices,activeChoices,forgetActiveChoices,applyAdjustment,workspaceRevision,type Review} from './rule_check_api.js';
-import {setRuleDraftCheck,ruleProposing,ruleKey,redrawWhenSettled,lineSelection,type BulkAction} from './bulk.js';
+import {setRuleDraftCheck,ruleProposing,anyRuleProposing,ruleKey,redrawWhenSettled,lineSelection,type BulkAction} from './bulk.js';
 import {openChange,runBulk} from './bulk_change.js';
 import {get,background,command,request,readAfresh,keptRead,keptAnswers,forgetRead,forgetInflight,newest,sessionChanged,sessionKey,onSessionReset,ApiError,readOutcome,type KeptReadOptions,type ReadOutcome,type Undone} from './api.js';
 import {dataTable,optionMenu,type Column,type EditSpec} from './table_view.js';
@@ -63,7 +63,7 @@ export type Catalogue={families:{id:string;name:string}[];entries:Entry[];day:st
   /** Unique rules and lines with an unacknowledged issue (rule_catalogue.attention_counts), hidden lines included. */attention_counts?:RuleAttentionCounts};
 /** A line with the rule it belongs to (the rule page). */
 export type LineRow={entry:Entry;line:RuleLine;n:number};
-export type Options={parts:string[];openTag:(tag:Row)=>void;navigate:(view:string)=>void;
+export type Options={parts:string[];opening?:boolean;openTag:(tag:Row)=>void;navigate:(view:string)=>void;
   /** The dirty-close guard: leaving asks first while this says there are changes not yet proposed. */setLeave?:(dirty:(()=>boolean|string)|null)=>void;
   /** Rules › Which rule applies? (app.ts), for one person when given. */whichRule?:(personId?:string)=>void;
   /** Existing dated exception requests and their independent approval. */exceptions?:()=>void;
@@ -581,7 +581,9 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
       rulePage(ctx,target,{families:RULE_FAMILIES.map(([id,name])=>({id,name})),entries:[d.entry],day:d.day,attention:[],catalogue_version:2},d.entry,o,canEdit,redraw,{check:d.check,reach:d.reach,period:forWeek&&week?week.name:'today'});return;}
   }
   const learnLive=(data:Catalogue)=>{for(const e of data.entries){settle(e);learn(linesOf(e),e.line_specificity);learnValidity(e,data.day);if(e.proposed)learn(e.proposed.definition.rule.lines||[],e.proposed.line_specificity);}};
-  let data=await (o.ahead||readRuleCatalogue(ctx,{version}));
+  // Unsent changes or in-flight proposals hold back or mutate the live catalogue. Revalidate on navigation even if the
+  // activation pulse has not arrived yet. In-place draws still share the catalogue.
+  let data=await (o.ahead||readRuleCatalogue(ctx,{version,fresh:o.opening&&(drafts.size>0||anyRuleProposing())}));
   learnLive(data);
   const entry=o.parts[0]&&data.entries.find(e=>e.id===o.parts[0]);
   if(entry){rulePage(ctx,target,data,entry,o,canEdit,redraw);return;}
@@ -2829,13 +2831,28 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
   const period=select('Period',e.periods.map(v=>({value:v,label:words(v)})),w.period?.kind||'',true);
   const days=field('Period days','number',w.period?.days??'',{min:1,max:366,step:1});
   const {block,anchor,repeat}=countingWindowEditor({starts_on:w.period?.starts_on,ends_on:w.period?.ends_on,anchor_on:was.anchor_on,repeat:was.repeat});
-  const warn=el('p',{class:'warn-text rc-count-end',role:'status'});
+  const warn=el('div',{class:'warn-text rc-count-end',role:'status'});
   warn.hidden=true;
   // Asked 300 ms after the last change; an older answer never paints over a newer one.
+  const session=sessionKey();
   let timer=0,asked=0;
   const show=(a:CountingEnd|null)=>{warn.textContent=a?'⚠ '+countingEndText(a)+'. Move or clear the counting end.':'';warn.hidden=!a;};
-  const paintWarn=()=>{if(!counting)return;clearTimeout(timer);timer=window.setTimeout(()=>{const n=++asked;
-    counting().then(a=>{if(n===asked)show(a);}).catch(()=>undefined);},300);};
+  const paintWarn=()=>{
+    if(!counting)return;
+    const n=++asked;
+    show(null);
+    window.clearTimeout(timer);
+    timer=window.setTimeout(()=>{
+      if(session!==sessionKey()||!warn.isConnected)return;
+      void readOutcome(counting).then(result=>{
+        if(n!==asked||session!==sessionKey()||!warn.isConnected)return;
+        if(result.status!=='unavailable'){show(result.data);return;}
+        warn.hidden=false;
+        warn.replaceChildren(unavailableNote('the counting window check',result.error,{
+          retry:paintWarn,what:'the counting window check',compact:true}));
+      }).catch(err=>{if(!sessionChanged(err))throw err;});
+    },300);
+  };
   const sync=()=>{const k=period.input.value;days.wrap.hidden=!PERIOD_DAYS.includes(k);days.input.required=!days.wrap.hidden;block.node.hidden=k==='day'||!k;
     anchor.wrap.hidden=k!=='fixed';repeat.wrap.hidden=!REPEATS.includes(k);};
   period.input.addEventListener('change',()=>{sync();paintWarn();});sync();
@@ -2844,7 +2861,7 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
   const grid=el('div',{class:'rc-lp-grid rc-counts'},measure.wrap,period.wrap,days.wrap,block.node,anchor.wrap,repeat.wrap,warn);
   for(const x of grid.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select'))x.disabled=!editable;
   // After the line's fields are read (its Valid dates decide the warning too).
-  read.push(()=>{queueMicrotask(paintWarn);if(!editable||'apply' in (w.numbers||{})||!measure.input.value||!period.input.value)return;
+  read.push(()=>{paintWarn();if(!editable||'apply' in (w.numbers||{})||!measure.input.value||!period.input.value)return;
     const kind=period.input.value as WorkloadPeriod['kind'],b=block.read(),n=Number(days.input.value),fixed=kind==='fixed';
     // In the server's key order (packages/contracts/rule_catalogue.py workload_fields), so an untouched period compares
     // equal. A value is sent when set and allowed for the kind; an empty one only when the period had it (cleared).

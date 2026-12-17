@@ -571,9 +571,8 @@ def test_three_digit_line_numbers_stay_whole_in_rules_and_issue_views(browser, l
 
 @pytest.mark.parametrize('width', [390, 320])
 def test_phone_collection_toolbar_is_two_rows_with_named_icon_tools(browser, live_server, h, width):
-    """DL-047: on a phone every collection toolbar is two rows. Row 1: the saved view (its name shrinks, never wraps)
-    and Filter, Group, Sort and View settings as named icons; row 2: Search alone, full width. A tool in use shows it by
-    shape (Filter's count, a dot for the others), never by colour alone. Nothing overflows sideways at 320."""
+    """Saved view precedes full-width Search, then one row of named icons. Active tools show a count
+    or dot, and the toolbar fits even at 320 px."""
     populated_catalogue(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 844})
     try:
@@ -582,18 +581,25 @@ def test_phone_collection_toolbar_is_two_rows_with_named_icon_tools(browser, liv
         expect(bar).to_be_visible()
         saved, search = bar.locator('.dt-saved'), bar.locator('.dt-search-wrap')
         tools = bar.locator(':scope > .dt-tool:not(.dt-saved)')
-        assert tools.count() >= 3
-        middle = lambda box: box['y'] + box['height'] / 2
-        row1 = middle(saved.bounding_box())
+        slots = bar.locator('> [data-toolbar-slot]:visible')
+        assert slots.evaluate_all("ns => ns.map(n => n.dataset.toolbarSlot)") == [
+            'saved', 'search', 'filter', 'group', 'sort', 'view']
+        assert slots.evaluate_all("ns => ns.every(n => getComputedStyle(n).order === '0')")
+        first, found, row = saved.bounding_box(), search.bounding_box(), bar.bounding_box()
+        assert found['y'] >= first['y'] + first['height'] - 2
+        assert found['width'] >= row['width'] - 2, 'Search takes the whole second row'
+        tool_y = tools.first.bounding_box()['y']
+        assert tool_y >= found['y'] + found['height'] - 2
+        right = row['x']
         for i in range(tools.count()):
             tool = tools.nth(i)
-            assert abs(middle(tool.bounding_box()) - row1) < 4, ('tools share the saved view row', i)
+            box = tool.bounding_box()
+            assert abs(box['y'] - tool_y) < 4 and box['x'] >= right - 1, box
+            assert box['width'] >= 44 and box['height'] >= 44, box
+            right = box['x'] + box['width']
             assert tool.get_attribute('aria-label') and tool.get_attribute('data-tip')
             label = tool.locator('.dt-tool-label')  # View settings is an icon with no label element
             assert not label.count() or label.evaluate('e=>e.getBoundingClientRect().width<=1')  # an icon; words for screen readers
-        found, row = search.bounding_box(), bar.bounding_box()
-        assert found['y'] > row1, 'Search is on the second row'
-        assert found['width'] >= row['width'] - 2, 'Search takes the whole second row'
         label = saved.locator('.dt-tool-label')
         assert label.evaluate("e=>getComputedStyle(e).whiteSpace==='nowrap'&&getComputedStyle(e).textOverflow==='ellipsis'")
         group = bar.get_by_role('button', name=re.compile('^Group'))

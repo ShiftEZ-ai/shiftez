@@ -94,14 +94,15 @@ export async function brandingPanel():Promise<HTMLElement>{
       notify('Name and logo saved.');},'Save');};
   const undo=(status:BrandingStatus)=>confirmAction('Undo the last name and logo change','Every department shows the name and logos from before that change.',async reason=>{
     await saved(await command<BrandingStatus>('branding.undo',{reason},undefined,status.branding.revision));notify('Name and logo restored.');},'Undo change');
-  // SW3-D-07: the shared history (newest first, who). Restore of an older version needs a server command (branding.undo
-  // only reverses the last change, offered as Undo last change beside History).
-  const history=()=>historyDialog('Name and logo history','App name',async offset=>{
-    const {versions}=await get<{versions:{object_revision:number;created_at:string;reason:string;actor_id:string;snapshot:{data?:{app_name?:string}}}[]}>(`/api/admin/branding/history?limit=100&offset=${offset}`);
-    // shortcut: the server lists oldest first (pinned by tests/test_branding_configuration.py); each page is turned
-    // newest first here, which is the whole history below 100 versions. A desc order on the server lifts the limit.
-    return {more:versions.length===100,versions:[...versions].reverse().map(v=>({version:v.object_revision,saved:formatDate(v.created_at),actor_id:v.actor_id,reason:v.reason,
-      value:v.snapshot?.data?.app_name||BRANDING_DEFAULTS.app_name}))};});
+  // SW3-D-07: the shared history (newest first, who), in the server's order: each Show more continues after the last
+  // version listed (next_cursor). Restore of an older version needs a server command (branding.undo only reverses the
+  // last change, offered as Undo last change beside History).
+  type Version={object_revision:number;created_at:string;reason:string;actor_id:string;snapshot:{data?:{app_name?:string}}};
+  const history=()=>{let cursor='';historyDialog('Name and logo history','App name',async offset=>{
+    const page=await get<{versions:Version[];has_more:boolean;next_cursor:string|null}>(`/api/admin/branding/history?limit=100${offset&&cursor?`&before=${encodeURIComponent(cursor)}`:''}`);
+    cursor=page.next_cursor||'';
+    return {more:page.has_more,versions:page.versions.map(v=>({version:v.object_revision,saved:formatDate(v.created_at),actor_id:v.actor_id,reason:v.reason,
+      value:v.snapshot?.data?.app_name||BRANDING_DEFAULTS.app_name}))};});};
   const edit=(status:BrandingStatus)=>{
     const s=status.settings,b=status.branding;
     const app=field('App name','text',s.app_name??b.app_name,{required:true,maxLength:160});

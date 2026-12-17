@@ -401,27 +401,49 @@ export function personLines(rows:Row[],months:string[],unit:string,label:string,
   // drawing a flat zero for them (I-07): the axis starts at the first counted month.
   const counted=(m:string)=>rows.some(p=>p.months?.[m]!==undefined);
   let start=0,end=months.length;while(start<end-1&&!counted(months[start]))start++;while(end>start+1&&!counted(months[end-1]))end--;months=months.slice(start,end);
+  const month=months.length===1?monthYear(months[0]):null;
+  const value=(p:Row)=>month?(p.months?.[months[0]]??0):p.value;
+  if(month&&rows.length===1){
+    const p=rows[0];
+    return el('p',{class:'fx-one'},button(String(p.name),()=>open(p),'link-button',{'aria-label':`${p.name}. Show sessions`}),
+      ` · ${month} · `,el('strong',{},countUnit(value(p),unit)));
+  }
   const max=Math.max(1,...rows.flatMap(p=>months.map(m=>p.months?.[m]??0)));
-  const summary=rows.map(p=>`${p.name} ${num(p.value)}`).join(', ');
+  const summary=rows.map(p=>`${p.name} ${num(value(p))}`).join(', ');
+  const description=`${label} per month for ${plural(rows.length,'person','people')}`;
   let current:SVGSVGElement|null=null;
   // The shared key's entries highlight a line in whichever drawing is on screen (the chart redraws when its box resizes).
   const key=legend('People');
   const focusOn=(k:number|null)=>{if(!current)return;current.classList.toggle('fx-focus',k!==null);current.querySelectorAll('.fx-series').forEach((g,i)=>g.classList.toggle('on',i===k));};
+  const series=(p:Row,k:number)=>key.mark(svg('g',{class:`fx-series fx-s${k}`,'data-person':p.person_id}),'p:'+p.person_id,
+    el('span',{class:'lg-line','aria-hidden':'true'},svg('svg',{viewBox:'0 0 24 8',class:`fx-key fx-s${k}`,focusable:'false'},svg('line',{x1:1,x2:23,y1:4,y2:4,class:'fx-pline'}))),
+    String(p.name),1,{hover:on=>focusOn(on?k:null),act:()=>open(p),note:num(value(p)),aria:`${p.name}: ${countUnit(value(p),unit)} in ${month??'the period'}. Show sessions`});
+  if(month){
+    // One common scale, with the names and values above their lines even when the legend folds into +N.
+    const rowHeight=34;
+    const chart=svg('svg',{width:'100%',height:rowHeight*rows.length,class:'fx-comparison',role:'img','aria-label':`${description}, ${month}: ${summary}.`});
+    rows.forEach((p,k)=>{
+      const g=series(p,k),top=k*rowHeight,y=top+24,x=`${100*value(p)/max}%`;
+      g.append(svg('foreignObject',{y:top,width:'100%',height:20},el('div',{class:'fx-month-label'},
+        el('span',{class:'truncate'},p.name),el('span',{class:'fx-val'},num(value(p))))),
+        svg('line',{x1:0,x2:x,y1:y,y2:y,class:'fx-pline'}),svg('circle',{cx:x,cy:y,r:4,class:'fx-pdot'}));
+      chart.append(g);
+    });
+    current=chart;
+    return el('div',{class:'fx-chart'},el('strong',{class:'fx-month'},month),chart,key.root);
+  }
   const draw=(w:number)=>{
   const h=180,l=34,r=10,t=10,b=24;
-  const x=(i:number)=>months.length<2?(l+w-r)/2:l+i*(w-l-r)/(months.length-1),y=(v:number)=>t+(1-v/max)*(h-t-b);
-  const chart=svg('svg',{viewBox:`0 0 ${w} ${h}`,class:'fx-trend fx-people-chart',role:'img','aria-label':`${label} per month for ${plural(rows.length,'person','people')} (totals: ${summary}). The table below has every month.`});
+  const x=(i:number)=>l+i*(w-l-r)/(months.length-1),y=(v:number)=>t+(1-v/max)*(h-t-b);
+  const chart=svg('svg',{viewBox:`0 0 ${w} ${h}`,class:'fx-trend fx-people-chart',role:'img','aria-label':`${description} (totals: ${summary}). The table below has every month.`});
   const step=max<=5?1:Math.ceil(max/4);
   for(let v=0;v<=max;v+=step)chart.append(svg('line',{x1:l,x2:w-r,y1:y(v),y2:y(v),class:v?'fx-gridline':'fx-axis'}),svg('text',{x:l-6,y:y(v)+4,class:'fx-tick','text-anchor':'end'},document.createTextNode(num(v))));
   const every=Math.max(1,Math.ceil(months.length/Math.max(2,Math.floor((w-l-r)/56))));
   months.forEach((m,i)=>{if(i%every===0)chart.append(svg('text',{x:x(i),y:h-6,class:'fx-tick','text-anchor':'middle'},document.createTextNode(monthName(m))));});
   rows.forEach((p,k)=>{
-    // The line is drawn as its person's key entry (every mark has one); a redraw on resize stamps its new line too.
-    const g=key.mark(svg('g',{class:`fx-series fx-s${k}`,'data-person':p.person_id}),'p:'+p.person_id,
-      el('span',{class:'lg-line','aria-hidden':'true'},svg('svg',{viewBox:'0 0 24 8',class:`fx-key fx-s${k}`,focusable:'false'},svg('line',{x1:1,x2:23,y1:4,y2:4,class:'fx-pline'}))),
-      String(p.name),1,{hover:on=>focusOn(on?k:null),act:()=>open(p),note:num(p.value),aria:`${p.name}: ${countUnit(p.value,unit)} in the period. Show sessions`});
+    const g=series(p,k);
     const pts=months.map((m,i)=>[x(i),y(p.months?.[m]??0)]);
-    if(pts.length>1)g.append(svg('polyline',{points:pts.map(q=>q.join(',')).join(' '),class:'fx-pline'}));
+    g.append(svg('polyline',{points:pts.map(q=>q.join(',')).join(' '),class:'fx-pline'}));
     months.forEach((m,i)=>g.append(svg('circle',{cx:pts[i][0],cy:pts[i][1],r:3,class:'fx-pdot'},svg('title',{},document.createTextNode(`${p.name}, ${monthYear(m)}: ${countUnit(p.months?.[m]??0,unit)}`)))));
     chart.append(g);});
   return chart;};
@@ -491,7 +513,7 @@ export function exportDownloadRow(
   available=true,
 ):HTMLElement{
   const missing=()=>!available||!!control&&control.input.required&&!control.input.value;
-  const go=withIcon(button('Download',()=>{if(!missing())onDownload(url(),file);},'secondary',{'aria-label':'Download '+title}),'download');
+  const go=withIcon(button('Download',()=>{if(!missing())return onDownload(url(),file);},'secondary',{'aria-label':'Download '+title}),'download');
   // A picker with nothing chosen yet: Download waits for it, never the browser's own message (I-30). Nothing is red
   // before anything is chosen (B7 exports): the picker's placeholder says what is needed, and the disabled Download
   // gives the reason to screen readers.

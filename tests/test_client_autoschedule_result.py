@@ -55,6 +55,30 @@ def test_solver_receipt_distinguishes_unfinished_score_from_no_candidate(client_
     assert text[1].endswith(' · no score: nothing placed')
 
 
+def test_recent_runs_distinguishes_a_manual_stop_from_a_timeout(client_modules):
+    from packages.contracts.schemas import GENERATION_STOP_REASONS
+
+    empty = {'solver_status': 'UNKNOWN', 'change_count': 0}
+    cases = [
+        {**empty, 'status': 'needs_more_time', 'search_stop': {'reason': 'operator_stop'}, 'stop_reason': 'time_limit'},
+        {**empty, 'status': 'unknown_time_limit', 'stop_reason': 'operator_stop'},
+        {**empty, 'status': 'needs_more_time', 'search_stop': {'reason': 'time_limit'}, 'stop_reason': 'operator_stop'},
+        {**empty, 'status': 'unknown_time_limit'},
+    ]
+    rows = run(client_modules, """
+        console.log(JSON.stringify(a.map(result => [m.solverReceipt({result}).textContent, m.nothingWhy(result)])));
+    """, cases)
+    for header, why in rows:
+        assert 'Solver status: UNKNOWN' in header
+    for header, why in rows[:2]:
+        assert GENERATION_STOP_REASONS['operator_stop'] in header and GENERATION_STOP_REASONS['operator_stop'] in why
+        assert 'usable rota' in why and 'Continue' in why
+        assert 'ran out' not in why and 'Run again' not in why
+    for _, why in rows[2:]:
+        assert 'search time ran out' in why and 'more search time' in why
+        assert 'Stop and keep best' not in why
+
+
 def test_solver_receipt_says_only_what_the_run_row_knows(client_modules):
     """A run that placed something but whose row carries no score or stop reason drops those clauses (#2270): never
     "no score: nothing placed" for a run that changed the rota, never "Stop reason: unknown"."""

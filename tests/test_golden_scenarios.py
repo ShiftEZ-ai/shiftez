@@ -161,6 +161,15 @@ def test_golden_pack_registers_every_scenario_and_check():
     assert {spec['check'] for spec in loaded} == scenario_checks().keys()
 
 
+def test_golden_recurring_series_zone():
+    for scenario_id, spec in SCENARIOS.items():
+        for command in spec['commands']:
+            payload = command.get('payload', {})
+            if payload.get('catalogue') == 'recurring_series':
+                zone = payload['value']['definition'].get('timezone')
+                assert isinstance(zone, str) and zone.strip(), (scenario_id, command['key'])
+
+
 @pytest.mark.parametrize('registration', [{}, {'check': 'unknown'}, {'check': []}])
 def test_golden_dispatch_rejects_invalid_registration(registration):
     with pytest.raises(ValueError, match='Golden scenario .* needs a registered check'):

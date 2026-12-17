@@ -297,6 +297,7 @@ FORMATS_BY_WRITER = {
     "web/src/pwa:HINT": platform("Browser installation hint"),
     "web/src/pwa:KEY": platform("Push key identifier"),
     "web/src/pwa:BOUND": scoped("push_installations"),
+    "web/src/pwa:CHANGE": scoped("push_installations"),
     "web/src/pwa:TAB_ALERTS": platform("Device notification preference"),
     "web/src/rotation_board:KEY": scoped("departments"),
     "web/src/rules_tree:key": scoped("departments"),

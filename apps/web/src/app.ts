@@ -11880,10 +11880,14 @@ window.addEventListener('hashchange',()=>{if(location.hash==='#main'||location.h
   if(at===null)writeAddress(undefined,{state:{step:++shownStep}});else shownStep=at;readRoute('home');void openPage();}});
 // A new frontend was deployed while this tab stayed open: offer a reload (never forced, forms stay intact).
 let seenBuild='';
+const checkWorkerUpdate=newest(async()=>updateWorker().then(()=>true,()=>false));
 function noticeNewVersion(build:string|null|undefined){
   if(!build)return;noticeServerBuild(build);if(!seenBuild){seenBuild=build;return;}
   if(build===seenBuild)return;
-  updateWorker();newVersion(()=>{seenBuild=build;});
+  const detail=newVersion(()=>{seenBuild=build;});
+  void checkWorkerUpdate().then(updated=>{
+    if(updated!==undefined)detail.textContent=updated?'':' Couldn’t download it in the background. Reload to get it.';
+  });
 }
 /** The one "new version" notice (N-18), from a deploy seen by the live pulse or a page older than the server at start:
  *  plain words, Reload or Later; the loss of unsaved entries is mentioned only when there are some. Release numbers
@@ -11893,11 +11897,14 @@ const unsavedNow=()=>!!leaveCheck?.()||dockDirty()||sheetStagedCount()>0;
 // maintenance: any failure in an outdated tab (stale_bundle.ts updateAfter) keeps the dirty-close rule: unsaved or a dialog open, the update bar.
 staleHooks({unsaved:()=>unsavedNow()||!!document.querySelector('dialog[open]'),ask:()=>newVersion()});
 function newVersion(later=()=>{}){
-  if(document.querySelector('.update-bar'))return;
+  const shown=document.querySelector<HTMLElement>('.update-bar .update-detail');
+  if(shown)return shown;
   const unsaved=unsavedNow();
+  const detail=el('span',{class:'update-detail'});
   const reload=button('Reload',reloadToUpdate,'primary small'),dismiss=button('Later',()=>{later();bar.remove();},'ghost small');
-  const bar=el('div',{class:'update-bar',role:'status'},icon('sparkle'),el('span',{},el('strong',{},`A new version of ${brand().short_name} is ready.`),unsaved?' Reloading loses the entries not yet saved.':''),reload,dismiss);
+  const bar=el('div',{class:'update-bar',role:'status'},icon('sparkle'),el('span',{},el('strong',{},`A new version of ${brand().short_name} is ready.`),unsaved?' Reloading loses the entries not yet saved.':'',detail),reload,dismiss);
   document.body.append(bar);
+  return detail;
 }
 window.addEventListener('online',()=>{if(me){reconnectQueued=true;void onPulse();}});
 // Offline: the live stream stops too (a late message must not say Connected); the 10-second check reopens it.

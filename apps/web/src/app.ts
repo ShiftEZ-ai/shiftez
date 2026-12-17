@@ -129,7 +129,7 @@ import {schedulingGroupsPage,NO_ROTA_COORDINATORS} from './scheduling_groups.js'
 import {planningOf,groupRow,type PlanningContext,type GroupState} from './groups_view.js';
 import {DRAFT_GROUPS,draftGroup,draftGlyph,draftHint,editableDraft,sandboxPill,rotaFor,newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel} from './drafts.js';
 import {lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,restoreRota} from './rota_lifecycle.js';
-import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,aboutOf,effectOf,createLabel,addressOf,kindAt,isSettings,configSectionShape,isPhoneConfigKind,configurationFitsPhone} from './config_kinds.js';
+import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,aboutOf,effectOf,createLabel,addressOf,kindAt,isSettings,configSectionShape} from './config_kinds.js';
 import {TERMS,PARTICIPATION,onlyRotaCoordinator,unlinkedCollectionBlocked} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {tagsPage,tagEditor,tagLabel,tagRefs,tagsFor} from './tags.js';
@@ -663,8 +663,7 @@ const paths:Record<string,{title:string;/** Help that changes what someone does 
   insights:{title:'Insights',phone:parts=>!may('fairness.read_team')&&tabsFor('insights').some(t=>t.phone&&(!parts[0]||t.key===parts[0])),roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD],live:['publication','workspace','people','rules','settings','availability','requests','access']},
   rules:{title:'Rules',roles:[CAPABILITY.RULES_PAGE],live:['rules','catalogue','people','workspace']},
   // Admins and coordinators, plus whoever holds a section's own permission (an operator's GitHub/AI provider): AO-001.
-  // Form and list sections open on a phone; desktop-only builders (Auto-schedule & scoring) keep the desktop notice (config_kinds.ts).
-  configuration:{title:'Configuration',phone:parts=>configurationFitsPhone(configSections(),parts[0]||''),roles:[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,...Object.values(SECTION_PERMISSION)],live:['catalogue','settings','people','rules','access']},
+  configuration:{title:'Configuration',roles:[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,...Object.values(SECTION_PERMISSION)],live:['catalogue','settings','people','rules','access']},
   // Review routes (deciding proposals) on a phone; People & roles and Role history stay on the desktop (PAGE_TABS `phone`).
   access:{title:'Access & approvals',phone:parts=>tabsFor('access').some(t=>t.phone&&(!parts[0]||t.key===parts[0])),roles:[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR,CAPABILITY.ACCESS_SYSTEM_ROLES,CAPABILITY.ACCESS_INSTALLATION_ADMIN],live:['access','people','rules','requests']},
   system:{title:'System',roles:[CAPABILITY.CATALOGUE_READ,CAPABILITY.SYSTEM_OPERATIONS,CAPABILITY.AUDIT_READ,CAPABILITY.FEEDBACK_READ_ALL],
@@ -1316,10 +1315,9 @@ function commandItems(rotas:Row[]=[],people:Row[]=holdsLists(catalogues)?rows('p
   // Each tab of a merged page by its own name ("Audit log", "Review routes"); old page names find their new home.
   // A page with one tab for this person is that tab: listing both would name the same place twice.
   for(const [id] of Object.entries(PAGE_TABS))if(inPalette(id)&&paletteTabs(id).length>1)for(const t of paletteTabs(id))items.push({group:'Pages',label:t.label,hint:navLabel(id),icon:navIcons[id]||'grid',keywords:`${t.label} ${OLD_NAMES[`${id}/${t.key}`]||''}`,run:()=>navigate(`${id}/${t.key}`)});
-  const paletteConfig=desktopNow()?configSections():configSections().filter(isPhoneConfigKind);
-  if(inPalette('configuration')&&paletteConfig.includes('setup'))items.push({group:'Pages',label:'Setup guide',hint:'Configuration',icon:'star',keywords:'setup getting started checklist',run:()=>navigate('configuration/setup')});
+  if(inPalette('configuration')&&configSections().includes('setup'))items.push({group:'Pages',label:'Setup guide',hint:'Configuration',icon:'star',keywords:'setup getting started checklist',run:()=>navigate('configuration/setup')});
   // Each Configuration section is reachable by name (e.g. "duty types", "auto-schedule", "timezone").
-  for(const kind of !inPalette('configuration')?[]:paletteConfig.filter(k=>k!=='setup'))items.push({group:'Pages',label:kindLabel(kind),hint:'Configuration',icon:'settings',
+  for(const kind of !inPalette('configuration')?[]:configSections().filter(k=>k!=='setup'))items.push({group:'Pages',label:kindLabel(kind),hint:'Configuration',icon:'settings',
     keywords:'configuration settings '+purposeOf(kind)+(kind==='department'?' timezone week start name sign-in session':kind==='sign_in'?' login password institutional oidc sso provider':kind==='auto_schedule'?' scoring weights priorities tolerance wishes search':''),run:()=>navigate('configuration/'+kind)});
   // On a phone (phone scope) search offers only what phone pages do: no planning, setup or People results.
   const desk=desktopNow();
@@ -6637,8 +6635,6 @@ const configKinds=()=>ALL_CONFIG_KINDS.filter(k=>(!SECTION_PERMISSION[k]||may(SE
 /** The sections this person's Configuration holds: an admin's all, a coordinator's guide and tags, and any section its own
  *  permission grants. Admins reach branding from Department settings. */
 const configSections=()=>permits(CAPABILITY.ADMIN)?['setup',...configKinds().filter(k=>k!=='branding')]:[...new Set([...(permits(CAPABILITY.COORDINATOR)?COORDINATOR_KINDS:[]),...configKinds().filter(k=>SECTION_PERMISSION[k]||catalogueSection(k))])];
-/** Configuration sections offered on this visit: on a phone (phone scope) only phone-capable sections, so no menu item leads into the desktop notice. */
-const shownConfigSections=()=>{const all=configSections(),phone=phoneLite('configuration')?all.filter(isPhoneConfigKind):[];return phone.length?phone:all;};
 /** Whether a Configuration section address is known, permitted for this role, or unavailable because a feature is off. */
 function configSectionState(asked:string){
   const kind=sectionOf(asked),known=['setup',...ALL_CONFIG_KINDS].includes(kind);
@@ -6692,7 +6688,7 @@ async function configurationPage(target:HTMLElement,mySerial:number){
     await probeAdminAgentGrants();
     if(mySerial!==renderSerial)return;
   }
-  const sections=shownConfigSections();
+  const sections=configSections();
   const visibleSections=permits(CAPABILITY.ADMIN)&&sectionOf(routeParts[0]||'')==='connected_agents'&&!sections.includes('connected_agents')?[...sections,'connected_agents']:sections;
   if(visibleSections.includes('setup'))await ensureRotaTotal();
   if(!routeParts.length&&!configPicked&&visibleSections.includes('setup')&&!setupComplete()){routeParts=['setup'];writeAddress(routeHash(view,routeParts));}

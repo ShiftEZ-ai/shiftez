@@ -33,7 +33,7 @@ from apps.api.logging_setup import configure_logging
 from apps.api.settings import Settings, env_alias
 from apps.api.schema import require_current_schema
 from apps.api.serialization import (GENERATION_RECOVERY_MARKER, JOB_GENERATION_CURRENCY, clear_generation_recovery_marker,
-                                    generation_currency_inputs, job_progress_record, job_read_metadata)
+                                    generation_currency_inputs, job_progress_record, job_read_metadata, json_value)
 from apps.api.snapshots import currency_hint, fingerprint
 from apps.api.version import build
 from apps.api.errors import Problem
@@ -996,13 +996,34 @@ def claim_pending(engine, *, recovering_worker=None, kinds=None):
     return retry_write(engine, lambda db: claim_job(db, recovering_worker=recovering_worker, kinds=kinds))
 
 
-def _record_worker_release(job):
-    release = build()["release"]
+MAX_ATTEMPT_HISTORY = 10
+
+
+def _record_attempt(job, *, worker_id=None, release=..., started_at=..., completed_at=..., status=None, error_code=...):
+    resolved_worker = job.worker_id if worker_id is None else worker_id
+    resolved_release = build()["release"] if release is ... else release
+    resolved_started = job.started_at if started_at is ... else started_at
+    resolved_completed = job.completed_at if completed_at is ... else completed_at
+    resolved_status = job.status if status is None else status
+    resolved_error = job.error_code if error_code is ... else error_code
+    entry = {
+        "attempt": int(job.attempts or 0),
+        "worker_id": resolved_worker,
+        "release": resolved_release,
+        "started_at": json_value(resolved_started),
+        "completed_at": json_value(resolved_completed),
+        "status": resolved_status,
+        "error_code": resolved_error,
+    }
     metadata = job.read_metadata
     if metadata is None:
         metadata = job_read_metadata(job.input_snapshot or {}, job.result)
-    if metadata.get("worker_release") != release:
-        job.read_metadata = {**metadata, "worker_release": release}
+    existing = metadata.get("attempt_history")
+    history = [item for item in existing if isinstance(item, dict)] if isinstance(existing, list) else []
+    updated = {**metadata, "attempt_history": [*history, entry][-MAX_ATTEMPT_HISTORY:]}
+    if isinstance(resolved_release, str) and resolved_release.strip():
+        updated["worker_release"] = resolved_release
+    job.read_metadata = updated
 
 
 def claim_job(db, *, recovering_worker=None, kinds=None):
@@ -1020,14 +1041,27 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
     expired = list(db.scalars(select(m.Job).where(wanted, m.Job.status == "running", lost).order_by(m.Job.created_at, m.Job.id)
         .limit(settings.worker_batch_size)
         .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
+    expired_worker_ids = {old.worker_id for old in expired if old.worker_id}
+    expired_releases = (
+        dict(db.execute(
+            select(m.WorkerHeartbeat.worker_id, m.WorkerHeartbeat.release)
+            .where(m.WorkerHeartbeat.worker_id.in_(expired_worker_ids))
+        ).all())
+        if expired_worker_ids else {}
+    )
     for old in expired:
+        expired_release = expired_releases.get(old.worker_id)
         if old.kind == generation_sequence.KIND:
             if old.attempts - old.result['attempt_base'] < 3:
                 old.status = 'queued'
+                _record_attempt(old, release=expired_release, completed_at=now,
+                                status='lease_expired', error_code='WORKER_LEASE_EXPIRED')
                 generation_sequence.signal(db, old)
             else:
                 generation_sequence.stop(db, old, 'failed', 'WORKER_LEASE_EXPIRED',
                                          'The worker lost its lease before applying the step')
+                _record_attempt(old, release=expired_release, completed_at=old.completed_at or now,
+                                status='failed', error_code='WORKER_LEASE_EXPIRED')
             continue
         if old.kind == 'planner_preview':
             from apps.api.services import planner_tools
@@ -1041,6 +1075,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
             if current != old.input_snapshot.get('planner_source_fingerprint'):
                 old.status, old.error_code, old.completed_at = 'failed', 'STALE_INPUTS', m.now()
                 old.progress = job_progress_record(old.progress)
+                _record_attempt(old, release=expired_release)
                 old.revision += 1
                 continue
         prior_attempts = (old.search_control or {}).get('attempts_before_requeue', 0)
@@ -1052,6 +1087,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
             old.status, old.error_code, old.completed_at = 'failed', 'STALE_SCHEDULER', m.now()
             old.result = None
             old.progress = job_progress_record(old.progress)
+            _record_attempt(old, release=expired_release)
             clear_generation_resume(db, job_id=old.id)
             retain_terminal_generation_manifest(old)
             clear_clash_candidate_evidence(db, old)
@@ -1120,6 +1156,12 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         if old.kind == 'generation' and old.status == 'failed':
             retain_terminal_generation_manifest(old)
             clear_clash_candidate_evidence(db, old)
+        _record_attempt(
+            old,
+            release=expired_release,
+            completed_at=old.completed_at or now,
+            status='lease_expired' if old.status == 'queued' else old.status,
+        )
         old.revision += 1
         queue_generation_outcome(db, old)
     # Recheck deployment-wide capacity under the writer lock after recovering lost jobs.
@@ -1134,7 +1176,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
     if job.kind == 'generation' and not resume_current(db, job):
         job.status, job.error_code, job.completed_at = 'failed', 'STALE_INPUTS', m.now()
         job.worker_id = WORKER_ID
-        _record_worker_release(job)
+        _record_attempt(job)
         job.progress = job_progress_record(job.progress)
         if not generation_resume_available(db, job, days=resume_days(db), error=job.error_code):
             clear_generation_resume(db, job_id=job.id)
@@ -1146,13 +1188,14 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
     identity = db.get(m.Identity, job.requested_by)
     if identity.disabled or not may_run(db, identity, job):
         job.worker_id = WORKER_ID
-        _record_worker_release(job)
         if job.kind == generation_sequence.KIND:
             generation_sequence.stop(db, job, 'failed', 'ACCESS_REVOKED', 'The requester no longer has access')
+            _record_attempt(job, status='failed', error_code='ACCESS_REVOKED', completed_at=job.completed_at or m.now())
             return None
         job.status, job.error_code = "failed", "ACCESS_REVOKED"
         job.progress = job_progress_record(job.progress)
         job.completed_at = m.now()
+        _record_attempt(job)
         job.revision += 1
         if not generation_resume_available(db, job, days=resume_days(db), error=job.error_code):
             clear_generation_resume(db, job_id=job.id)
@@ -1363,7 +1406,7 @@ def prepare_generation_result(db, job, claim, result, error, context, *, progres
     if progress is not None:
         progress = _preserve_generation_stage(job.progress, progress)
     job.progress = job_progress_record(progress if progress is not None else job.progress)
-    _record_worker_release(job)
+    _record_attempt(job)
     job.prepare_read_projections()
     values = {key: getattr(job, key) for key in ('status', 'completed_at', 'result', 'error_code',
               'search_control', 'progress', 'read_metadata', 'result_summary')}
@@ -1549,7 +1592,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
     else:
         job.result = result
     job.error_code = error
-    _record_worker_release(job)
+    _record_attempt(job)
     job.progress = job_progress_record(progress if progress is not None else job.progress)
     job.revision += 1
     live.signal(db, live.job_topic(job.department_id, job.id), scope="jobs", id=job.id)

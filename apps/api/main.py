@@ -1028,12 +1028,16 @@ def create_app(settings: Settings | None = None, engine=None):
         from packages.domain.validation import ENGINE_VERSION
         with transaction(engine) as db:
             actor_for(request, db)
-            from .services.operations import latest_worker_heartbeat
-            worker = latest_worker_heartbeat(db, m.now())
+            from .services.operations import latest_worker_heartbeat, worker_state
+            now = m.now()
+            state = worker_state(db, now)
+            worker = latest_worker_heartbeat(db, now)
         return {**build(), "deployment": settings.deployment, "migration": schema_revision,
                 "engines": {"compiler": COMPILER_VERSION, "validator": ENGINE_VERSION, "greedy": ALGORITHM_VERSION,
                             "score": score.VERSION, "fairness": fairness.VERSION},
-                "worker": {"release": worker.release, "last_seen_at": worker.last_seen_at.isoformat()} if worker else None}
+                "worker": {"release": worker.release, "last_seen_at": worker.last_seen_at.isoformat()} if worker else None,
+                "worker_health": state["worker_health"],
+                "worker_health_reason": state["worker_health_reason"]}
 
     @app.get("/api/time/resolve", response_model=s.TimeResolveResult, response_model_exclude_none=True)
     def resolve_time(request: Request, local: str, choice: s.AwareDatetime | None = None, include_unresolved: bool = False,
@@ -3971,6 +3975,9 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, "coordinator", "operator", "approver")
             from packages.domain.worker_contract import JOB_STATES
             require(status is None or status in JOB_STATES, "SCHEMA_INVALID", "Unknown job status", 422)
+            operator_only = not actor.permits("coordinator", "approver")
+            if operator_only and workspace_id is not None:
+                require_role(actor, "coordinator", "approver")
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
                 defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))) if workspace_id else None
             from .services.conditional_reads import conditional_response, revision_etag
@@ -4015,6 +4022,11 @@ def create_app(settings: Settings | None = None, engine=None):
             if isinstance(cached, Response):
                 return cached
             response.headers.update(cached)
+            if operator_only:
+                jobs, has_more = service_operations.operator_job_history(
+                    db, actor, status=status, offset=offset, limit=limit)
+                return {"jobs": jobs, "limit": limit, "offset": offset, "has_more": has_more,
+                        "generation_capability": generation_manifest() if settings.generation_engine == "cp_sat" else MANIFEST}
             found = db.execute(select(m.Job, superseded_flag(db, m.Job))
                 .options(load_only(*history_fields)).where(*history_filters)
                 .order_by(m.Job.created_at.desc(), m.Job.seq.desc()).offset(offset).limit(limit + 1)).all()

@@ -42971,19 +42971,13 @@
         "format": "date-time",
         "title": "Received At",
         "type": "string"
-      },
-      "raw_payload": {
-        "additionalProperties": true,
-        "title": "Raw Payload",
-        "type": "object"
       }
     },
     "required": [
       "id",
       "source",
       "state",
-      "received_at",
-      "raw_payload"
+      "received_at"
     ],
     "title": "MonitorIncident",
     "type": "object"
@@ -43014,19 +43008,13 @@
             "format": "date-time",
             "title": "Received At",
             "type": "string"
-          },
-          "raw_payload": {
-            "additionalProperties": true,
-            "title": "Raw Payload",
-            "type": "object"
           }
         },
         "required": [
           "id",
           "source",
           "state",
-          "received_at",
-          "raw_payload"
+          "received_at"
         ],
         "title": "MonitorIncident",
         "type": "object"

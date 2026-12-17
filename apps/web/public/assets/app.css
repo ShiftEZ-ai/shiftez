@@ -173,8 +173,9 @@ button:disabled,button.is-disabled,button[aria-disabled=true],:is(select,input)[
 #main[tabindex="-1"]:focus,.config-pane[tabindex="-1"]:focus{outline:none}
 .popover[tabindex="-1"]:focus{outline:none}  /* a panel holding the focus only so Escape returns it (dom.ts popover) */
 /* Controls that fill a strip which clips or scrolls (tabs/panels, section lists, the sidebar, table headers, calendar days and row heads, the
-   footer): the ring is drawn inside, so the strip never cuts it (tests/test_browser_overflow.py measures every ring). */
-:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.pg-chip,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome,.truncate .link-button,.ov-change-text .link-button):focus-visible{outline-offset:-2px}
+   footer, the Account menu's scrolling rows): the ring is drawn inside, so the strip never cuts it (tests/test_browser_overflow.py
+   measures every ring). Each selector stays at most two classes or attributes: :is() takes its most specific one. */
+:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.pg-chip,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome,.truncate .link-button,.ov-change-text .link-button,[aria-label=Account]>.menu-item):focus-visible{outline-offset:-2px}
 /* The one control look (.field's) for every field, also those built outside field() (search boxes, inline editors,
    steppers): zero specificity, so a component's own class still sets its size; nothing is left in the browser's look. */
 :where(input:not([type=checkbox],[type=radio],[type=range],[type=file],[type=color],[type=hidden],[type=submit],[type=button],[type=reset]),select,textarea){padding:calc(var(--space-1-5) - var(--space-px)) var(--space-2-5);border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface);color:var(--ink)}
@@ -1187,6 +1188,9 @@ button.cov-cell:hover{filter:brightness(.97)}
   .mobile-menu{display:inline-grid}
   .mobile-account{display:flex}
   .sidebar .sidebar-bottom .account-button{display:none}
+  /* The Account menu opened from that button before the window narrowed: its hidden button gives placeNear nothing to
+     follow, so the menu sits at the bottom-left edge within the screen, Sign out included. */
+  body:has(.sidebar-bottom .account-button[aria-expanded=true])>.popover[aria-label=Account]{top:auto!important;left:8px!important;bottom:calc(var(--status-footer-height,0px) + 8px);max-height:calc(100dvh - var(--status-footer-height,0px) - 16px)!important}
   .topbar{height:auto;min-height:var(--top-h);padding:var(--space-1) var(--space-3);gap:var(--space-2)}
   .page{--pt:16px;--pb:28px;--px:16px;padding:var(--space-4) var(--space-4) var(--space-7)}
   .page-head{flex-direction:column;align-items:flex-start;gap:var(--space-2-5);margin-bottom:var(--space-4)}

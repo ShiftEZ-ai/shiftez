@@ -662,7 +662,7 @@ def _test_owners(changed, candidate_tests, reverse, texts, *, direct_only, optio
             owners = reverse.get(path, set()) & files.keys()
         owners |= doc_tests([path], files)
         owners |= {test for test, text in files.items() if mentions(path, test, text, names=False)}
-        owners |= browser_source_guards([path]) & files.keys() & candidate_tests
+        owners.update(guard for guard in browser_source_guards([path]) if guard in files and guard in candidate_tests)
         if direct_only and path.startswith("apps/web/") and path.endswith(".ts"):
             compiled = Path(path).with_suffix(".js").name
             owners |= {test for test, text in files.items() if f'"{compiled}"' in text or f"'{compiled}'" in text}

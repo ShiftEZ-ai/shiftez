@@ -271,12 +271,13 @@ def test_direct_pr_ownership_selects_indirect_targets_without_direct_import(tmp_
 
 
 def test_browser_test_edits_select_glob_readers_without_widening_unit_edits():
-    tests = set(selector.test_files())
+    tests = selector.test_files()
     guards = {"tests/test_wait_triggers.py", "tests/test_route_handlers.py", "tests/test_web_preloads.py",
               "tests/test_web_ssot_guards.py", "tests/test_collection_markers.py", "tests/test_route_json.py"}
     for path in ("tests/test_browser_schedule_export.py", "tests/test_browser_schedule_smoke.py"):
         for direct_only in (True, False):
-            owners = selector.direct_test_owners([path], tests, direct_only=direct_only)
+            inventory = tests if direct_only else set(tests)
+            owners = selector.direct_test_owners([path], inventory, direct_only=direct_only)
             assert owners is not None and guards <= owners, (path, direct_only)
         pr_picked, _ = selector.pr_select([path])
         assert guards <= pr_picked["unit"], path

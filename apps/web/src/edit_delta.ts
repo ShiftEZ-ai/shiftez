@@ -176,6 +176,40 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
     current_input_revision:d.current_input_revision??held.current_input_revision,current_availability_revision:d.current_availability_revision??held.current_availability_revision};
 }
 
+/** Applies committed shift rows from a draft-edit receipt when `applyEditDelta` cannot patch findings/coverage
+ *  authoritatively (e.g. bounded delta omitted on a large rota, or a windowed draft). Always marks validation
+ *  non-current and clears `current_fingerprint` so review stays blocked until authoritative validation finishes
+ *  and the follow-up server read replaces provisional check data while rejecting any older revision. */
+export function applyCommittedShiftRows(held:WorkspaceData|undefined,reply:Row|null|undefined):WorkspaceData|null{
+  const w=reply?.workspace as Row|undefined;
+  if(!held||!w||String(held.workspace.id)!==String(w.id))return null;
+  if(!(Number(w.revision)>Number(held.workspace.revision)))return null;
+  const rows=Array.isArray(reply?.shifts)?reply!.shifts as Row[]:[];
+  const removed=Array.isArray(reply?.removed_shift_ids)?reply!.removed_shift_ids as string[]:[];
+  if(!rows.length&&!removed.length&&held.workspace.content_revision!==w.content_revision)return null;
+  const gone=new Set(removed.map(String)),byId=new Map<string,ScheduleSession>();
+  for(const s of held.shifts)if(!gone.has(String(s.id)))byId.set(String(s.id),s);
+  const windowStarts=held.partial?held.shifts.map(s=>String(s.start)).sort():[];
+  const minStart=windowStarts[0]||'',maxStart=windowStarts.at(-1)||'';
+  for(const s of rows){
+    const id=String(s.id),start=String(s.start||'');
+    if(held.partial&&!byId.has(id)&&minStart&&(start<minStart||start>maxStart))continue;
+    byId.set(id,scheduleSession(s));
+  }
+  const shifts=[...byId.values()].sort((a,b)=>String(a.start).localeCompare(String(b.start))||String(a.id).localeCompare(String(b.id)));
+  const old=held.workspace.validation||{};
+  const summary=(w.validation||reply?.validation||{}) as Row;
+  const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,...base}=old;
+  const validation={...base,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings:old.findings||[],coverage:old.coverage||[]};
+  return {
+    ...held,
+    workspace:{...held.workspace,...w,validation,validation_current:false},
+    health:reply?.health??held.health,
+    shifts,
+    current_fingerprint:'',
+  };
+}
+
 /** A decision advances only the copies at its base revision. Missing detail or a missed edit needs a fresh read. */
 export function applyDecision(held:WorkspaceData|undefined,row:Row|undefined,window:WorkspaceData|undefined,reply:Row,known=0){
   const w=reply.workspace, detail=reply.approval_detail, progress=reply.review_progress;

@@ -76,7 +76,7 @@ import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,
 import {recurringSessions,seriesGroups} from './recurring_sessions.js';
 import type {Me,Row,PersonRow,Catalogues,WorkspaceData,Evaluation,Finding,PublicData,PlannerSession,DutyRevisions} from './types.js';
 import {fillOptions} from './candidates.js';
-import {applyEditDelta,applyDecision,applyCheckDelta,keepNewerDraft,withoutOwnCheck,remoteEdit,hasListChange,missingCatalogueRefs} from './edit_delta.js';
+import {applyEditDelta,applyCommittedShiftRows,applyDecision,applyCheckDelta,keepNewerDraft,withoutOwnCheck,remoteEdit,hasListChange,missingCatalogueRefs} from './edit_delta.js';
 import {baselineDriftKey,noteDriftInputs,applyDriftInputs} from './baseline_drift.js';
 import {laterDrafts,continuationInput,continuationKey,touchesDrafts,continuationOutcome,type Chosen,type ContinuationOutcome} from './continuation.js';
 import {drawnBase} from './settings_base.js';
@@ -551,19 +551,34 @@ function patchDraft(r:Row,kind:string):boolean{
   }
   // P0 edit latency (live capture, 7 Nov 2026): a rota past the list's first page has no row in it; its held draft is
   // patched all the same (the dates it is checked against are the draft's), not dropped and read whole after every edit.
-  const was=row||held?.workspace;
+  const was=row||held?.workspace||drawn?.workspace;
   if(!r?.health&&!lifecycle||!was||was.starts_on!==r.workspace.starts_on||was.ends_on!==r.workspace.ends_on)return false;
   // A new row, not the old one changed: the draft on screen shares it until the draft is read again.
-  // RESP-REVIEW: a reply with its delta (edit, Undo, Redo) patches the draft held, so the redraw reads nothing; any
-  // other reply, a stale delta or a revision that does not follow on drops it and the draft is read whole (edit_delta.ts).
+  // RESP-REVIEW: a reply with its delta (edit, Undo, Redo) patches the draft held, so the redraw reads nothing; when
+  // a bounded delta is omitted on a large rota, patch the committed shift rows for immediate grid display while marking
+  // validation non-current and reading the authoritative full draft in the background (edit_delta.ts).
   const patched=applyEditDelta(held,r);
-  if(patched)scheduleCache.drafts.set(id,patched);else scheduleCache.drafts.delete(id);
+  const provisional=!patched&&!lifecycle&&!!kind?applyCommittedShiftRows(held,r):null;
   forgetWholeRead(id);
+  if(patched)scheduleCache.drafts.set(id,patched);
+  else if(provisional){
+    scheduleCache.drafts.set(id,provisional);
+    const targetRev=Number(r.workspace.revision);
+    void wholeRota(id,true,false).then(fresh=>{
+      if(scheduleCache.drafts.get(id)===fresh&&Number(fresh.workspace.revision)===targetRev&&view==='schedule'&&workspaceId===id&&!schedSubPage()&&!checkBusy())void redraw(true);
+    },()=>{});
+  }else scheduleCache.drafts.delete(id);
   if(row&&plannerMemo?.page){const list=plannerMemo.page.workspaces;list[list.indexOf(row)]={...row,...r.workspace,health:r.health??row.health};}
   // Advance the drawn window only from this page's save receipt, not from a background read of a newer rota.
+  let keptWindowKey='';
   if(plannerMemo?.window?.workspace.id===id){const window=plannerMemo.window;
-    plannerMemo.window={...window,workspace:{...window.workspace,revision:r.workspace.revision}};}
-  for(const path of [...scheduleCache.windows.keys()])if(path.includes(id))scheduleCache.windows.delete(path);
+    const nextWindow=!lifecycle&&!!kind?applyCommittedShiftRows(window,r):null;
+    plannerMemo.window=nextWindow||{...window,workspace:{...window.workspace,revision:r.workspace.revision}};
+    if(nextWindow&&plannerMemo.windowKey){
+      keptWindowKey=plannerMemo.windowKey;
+      scheduleCache.windows.set(keptWindowKey,Promise.resolve({meta:{workspace:nextWindow.workspace,health:nextWindow.health},data:nextWindow}));
+    }}
+  for(const path of [...scheduleCache.windows.keys()])if(path.includes(id)&&path!==keptWindowKey)scheduleCache.windows.delete(path);
   windowCuts++;
   if(kind.startsWith('job.'))lastJobs=null;
   if(plannerMemo?.page&&!workspaceListOffset&&!plannerMemo.page.has_more){const b=scheduleBadge(plannerMemo.page.workspaces);if(b)navBadges.schedule=b;else delete navBadges.schedule;applyNavBadges();}
@@ -3095,10 +3110,15 @@ function autoCheck(data:WorkspaceData,existing?:Row){
     // The check landed: replies kept for opening pages predate it, so the next opening (the Fix list) reads them again
     // (api.ts keptEpoch). Its pulse never says so: it is skipped as this page's own and moves no revision.
     if(job||clearedBefore!==undefined)forgetReads(new Set());
+    // Never let an obsolete check for an earlier revision wipe or redraw over a newer committed edit.
+    const settledRev=Number(job?.delta?.revision??w.revision);
+    const heldNow=scheduleCache.drafts.get(w.id);
+    const winNow=plannerMemo?.window?.workspace.id===w.id?plannerMemo.window:undefined;
+    if(heldNow&&Number(heldNow.workspace.revision)>settledRev||winNow&&Number(winNow.workspace.revision)>settledRev)return;
     // A complete-check delta replaces the held validation in place. This is the
     // same authority boundary as an edit delta; missing/stale/partial deltas
     // fall back to the authoritative workspace read.
-    const patched=job&&applyCheckDelta(scheduleCache.drafts.get(w.id),job);
+    const patched=job&&applyCheckDelta(heldNow,job);
     const jobId=job?.id?String(job.id):undefined;
     if(jobId)checkSettled.set(jobId,Date.now());
     // The check changed only this rota's results: read the rota and its row again (a refresh after a job command would
@@ -3648,6 +3668,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     draftData||=await readDraft(meta.workspace.id);
     if(!reuse&&partial(draftData)&&epoch===scheduleEpoch&&cuts===windowCuts){if(scheduleCache.windows.size>=24)scheduleCache.windows.delete(scheduleCache.windows.keys().next().value!);
       scheduleCache.windows.set(key,Promise.resolve({meta,data:draftData}));}
+    if(partial(draftData)&&(knownRevision(meta.workspace.id)??0)>Number(draftData.workspace.revision)){
+      draftData=scheduleCache.drafts.get(meta.workspace.id)||await readDraft(meta.workspace.id);
+    }
     if(!partial(draftData))w=draftData.workspace;}  // read whole instead (it changed meanwhile, or its window was refused): its own facts, not meta's
   const whole=draftData&&!partial(draftData)?draftData:null;
   // Year has no session detail, but a submitted rota still needs its own decision permission.
@@ -6565,7 +6588,7 @@ function copySelected(data:WorkspaceData){
     const reason=routineNote();
     form.append(target.wrap,presets,reason.wrap);
     const save=draftImpact(form,ctx(),()=>({kind:'shift.copy',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,shift_ids:ids,offset_days:days(first,dateValue(target.input)),reason:routineReason(reason.input.value)}}));
-    return async()=>{await save();selected.clear();await refresh();};
+    return async()=>{await save();selected.clear();queueMicrotask(()=>{void Promise.resolve(refresh()).catch(()=>{});});};
   },'Copy into draft');
 }
 function swapDialog(data:WorkspaceData,firstId='',secondId=''){
@@ -6584,7 +6607,7 @@ function swapDialog(data:WorkspaceData,firstId='',secondId=''){
     const save=draftImpact(form,ctx(),()=>({kind:'draft.swap',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,first_assignment_id:a.input.value,second_assignment_id:b.input.value,reason:routineReason(reason.input.value)}}),true,
       ()=>[shiftOf(a.input.value),shiftOf(b.input.value)].filter(Boolean) as string[]);
     form.append(reason.wrap);
-    return async()=>{await save();notify('Both sides of the exchange were saved together.');await refresh();};
+    return async()=>{await save();notify('Both sides of the exchange were saved together.');queueMicrotask(()=>{void Promise.resolve(refresh()).catch(()=>{});});};
   },'Exchange');
 }
 /** `chosen`: the recurring session to start from (a breach's fix, or one just created for it). */
@@ -6605,7 +6628,7 @@ function seriesMaterialise(data:WorkspaceData,chosen=''){
       if(!patterns.values().length)throw new Error('Choose at least one recurring session.');
       return {kind:'series.expand',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,series_ids:patterns.values()}};
     });
-    return async()=>{const result=await save();notify(plural(result.created_count,'session')+' added to the draft.');await refresh();};  // the message takes the Undo
+    return async()=>{const result=await save();notify(plural(result.created_count,'session')+' added to the draft.');queueMicrotask(()=>{void Promise.resolve(refresh()).catch(()=>{});});};  // the message takes the Undo
   },'Add sessions');
 }
 function seriesFollowing(data:WorkspaceData){
@@ -6618,7 +6641,7 @@ function seriesFollowing(data:WorkspaceData){
     attachHelp(from.wrap.querySelector('label'),helpButton('How dates carry over','Dates follow the recurring session’s own time zone. People are never cut short to fit a shorter session.','field-help'));
     form.append(series.wrap,from.wrap,people.wrap,replace.wrap,reason.wrap);
     const save=draftImpact(form,ctx(),()=>({kind:'series.reconcile',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,series_id:series.input.value,expected_series_revision:find('recurring_series',series.input.value)?.revision,from_on:dateValue(from.input),replace_modified:replace.input.checked,participant_policy:people.input.value,reason:reason.input.value}}));
-    return async()=>{const result=await save();notify(`${result.updated_count} updated, ${result.created_count} added, ${result.removed_count} removed; ${result.preserved_count} earlier sessions kept. Draft only.`);await refresh();};
+    return async()=>{const result=await save();notify(`${result.updated_count} updated, ${result.created_count} added, ${result.removed_count} removed; ${result.preserved_count} earlier sessions kept. Draft only.`);queueMicrotask(()=>{void Promise.resolve(refresh()).catch(()=>{});});};
   },'Update sessions');
 }
 

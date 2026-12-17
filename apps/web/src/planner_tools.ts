@@ -124,7 +124,7 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
       ()=>!!target.input.value,
     );
     form.append(reason.wrap);
-    return async()=>{await save();notify(`${personName} moved to the selected session.`);await ctx.refresh();};
+    return async()=>{await save();notify(`${personName} moved to the selected session.`);queueMicrotask(()=>{void Promise.resolve(ctx.refresh()).catch(()=>{});});};
   },'Move');
 }
 
@@ -141,7 +141,7 @@ export function bulkImpactDialog(ctx:Context,data:WorkspaceData,ids:string[],act
       preview=null;result.replaceChildren(note('Checking the latest rota and rules. Nothing saved yet.'));
       const body=JSON.stringify(payload());
       try{
-        const value=await request<Row>('/api/planner/preview',{method:'POST',body:JSON.stringify({kind:'shift.action',payload:JSON.parse(body),expected_revision:data.workspace.revision})});
+        const value=await request<Row>('/api/planner/preview',{method:'POST',question:true,body:JSON.stringify({kind:'shift.action',payload:JSON.parse(body),expected_revision:data.workspace.revision})});
         preview=value;previewBody=body;
         result.replaceChildren(note(draftImpactSummary(value.impact.counts,value.validation.error_count,false),value.validation.valid?'info':'warning'),impactTable(ctx,value.impact.changes));
         if(value.validation.findings.length)result.append(previewFindings(ctx,value.validation.findings,unique));
@@ -152,7 +152,7 @@ export function bulkImpactDialog(ctx:Context,data:WorkspaceData,ids:string[],act
     return async()=>{
       if(!preview||previewBody!==JSON.stringify(payload()))throw new Error('Calculate the current impact before applying this bulk change.');
       await command('shift.action',payload(),undefined,data.workspace.revision,preview.source_fingerprint);
-      notify('Draft changes saved and checked. Nothing published.');after();await ctx.refresh();
+      notify('Draft changes saved and checked. Nothing published.');after();queueMicrotask(()=>{void Promise.resolve(ctx.refresh()).catch(()=>{});});
     };
   },'Apply previewed draft change');
 }

@@ -1247,12 +1247,12 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     return async()=>{if(needsClinic(lookup(ctx,'assignment_types',typ.input.value))&&!services.values().length)
         throw new Error(serviceChoices.length?'Choose at least one clinic.':'A staffed duty needs at least one service. Add services in Configuration first.');
       const next=assignNext;assignNext='';const result=await save();
-      // Saved: the panel holds nothing unsaved while the refresh runs, so the message's Assign (or any other way out)
-      // closes it and goes on at once instead of asking about changes the save already kept.
+      // Saved: the panel holds nothing unsaved and closes immediately on write acknowledgement so the button never
+      // stays on "Saving…" while follow-up reads run; the refresh starts on the next microtask after close().
       d.clean();
       const name=next&&fullNameOf(ctx.catalogues.people.find(p=>p.id===next)),saved=(result.shifts as Row[]|undefined)?.find(s=>s.id===result.shift_id);
       if(name&&saved&&ctx.fill)notify(shift?'Session saved.':'Session added.','success',undefined,undefined,{label:`Assign ${name} in the fill panel`,run:()=>ctx.fill!(ws.id,saved,name)});
-      await ctx.refresh();};
+      queueMicrotask(()=>{void Promise.resolve(ctx.refresh()).catch(()=>{});});};
   },'Save draft session')});
 }
 

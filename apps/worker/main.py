@@ -1178,7 +1178,6 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
     if attempt is None:
         log.warning("job_claim_guard_mismatch", extra={"job_id": job.id, "job_kind": job.kind, "attempts": job.attempts})
         return None
-    _record_worker_release(job)
     # Deferred generation first freezes its rota on the worker.  Expose that
     # phase immediately so the client does not label a long snapshot as a
     # stalled solver.

@@ -1,0 +1,653 @@
+"""Independent QA verification of payload-free failed job diagnostics and privacy boundaries."""
+from datetime import date, datetime, timedelta, timezone
+import json
+import uuid
+
+from fastapi.testclient import TestClient
+import pytest
+from sqlalchemy import func, select
+
+from apps.api import models as m
+from apps.api.auth import PASSWORDS
+from apps.api.db import transaction
+from apps.api.settings import new_department_session_limits
+from apps.api.version import __version__
+from apps.worker import main as worker
+from .clock_support import freeze_clock
+from .conftest import TEST_PASSWORD
+
+NOW = datetime(2026, 11, 15, 10, 0, tzinfo=timezone.utc)
+
+ALLOWLISTED_FAILED_JOB_KEYS = {
+    "id",
+    "kind",
+    "status",
+    "error_code",
+    "attempts",
+    "worker_id",
+    "release",
+    "created_at",
+    "started_at",
+    "completed_at",
+}
+
+FORBIDDEN_PAYLOAD_KEYS = {
+    "payload",
+    "payload_json",
+    "input_snapshot",
+    "result",
+    "result_summary",
+    "progress",
+    "error_detail",
+    "read_metadata",
+    "workspace_id",
+    "requested_by",
+}
+
+
+def _walk_strings(value):
+    """Yield every string key and value inside a JSON-compatible structure."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from _walk_strings(key)
+            yield from _walk_strings(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _walk_strings(item)
+
+
+def _assert_no_sentinels(payload, sentinels):
+    serialised = json.dumps(payload, sort_keys=True)
+    strings = list(_walk_strings(payload))
+    for marker in sentinels:
+        assert marker not in serialised, f"Sentinel {marker!r} leaked in serialised response"
+        assert all(marker not in text for text in strings), f"Sentinel {marker!r} leaked in structured field"
+
+
+def _create_department_with_actors(db, organisation_id, dept_name, prefix, roles=("operator", "auditor")):
+    dept = m.Department(
+        organisation_id=organisation_id,
+        name=dept_name,
+        **new_department_session_limits(),
+    )
+    db.add(dept)
+    db.flush()
+    password_hash = PASSWORDS.hash(TEST_PASSWORD)
+    subjects = {}
+    for role in roles:
+        subject = f"{prefix}_{role}"
+        identity = m.Identity(
+            issuer="local-development",
+            subject=subject,
+            display_name=f"Synthetic {subject}",
+            password_hash=password_hash,
+        )
+        db.add(identity)
+        db.flush()
+        db.add(m.RoleBinding(
+            identity_id=identity.id,
+            department_id=dept.id,
+            role=role,
+            starts_on=date(2020, 1, 1),
+        ))
+        subjects[role] = (subject, identity.id)
+    db.flush()
+    return dept, subjects
+
+
+def _create_workspace(db, dept_id, actor_id, name="Synthetic rota"):
+    ws = m.Workspace(
+        department_id=dept_id,
+        name=name,
+        starts_on=NOW.date(),
+        ends_on=(NOW + timedelta(days=7)).date(),
+        created_by=actor_id,
+        last_edited_by=actor_id,
+    )
+    db.add(ws)
+    db.flush()
+    return ws
+
+
+def test_synthetic_worker_failure_traces_job_state_and_preserves_attempt_build(h, monkeypatch):
+    """A job failing through worker.process_one traces to job state and preserves the build that failed it."""
+    w = h.workspace()
+    h.client("operator")
+    h.client("auditor")
+
+    # Build A processes the failing jobs.
+    commit_a = "1122334455667788"
+    digest_a = "ghcr.io/example-org/rota@sha256:" + "1a" * 32
+    monkeypatch.setenv("ROTA_BUILD_COMMIT", commit_a)
+    monkeypatch.setenv("ROTA_BUILD_DATE", "2026-11-01T09:30:00Z")
+    monkeypatch.setenv("ROTA_IMAGE_DIGEST", digest_a)
+    worker._beat.clear()
+    worker.heartbeat(h.app.state.engine)
+
+    exception_sentinel = "SYNTH_EXCEPTION_SECRET_MARKER_ALPHA"
+    assignment_sentinel = "SYNTH_ASSIGNMENT_WORKER_MARKER_BETA"
+
+    with transaction(h.app.state.engine, write=True) as db:
+        dept = h.seed["department_id"]
+        stale_job = m.Job(
+            department_id=dept,
+            kind="validation",
+            workspace_id=w["id"],
+            requested_by=h.seed["identities"]["coordinator"],
+            status="queued",
+            input_fingerprint="1" * 64,
+            input_snapshot={
+                "validation_basis": "current",
+                "workspace": {"id": w["id"], "content_revision": -1},
+                "assignments": [{"person": assignment_sentinel, "shift": "night"}],
+            },
+        )
+        db.add(stale_job)
+        db.flush()
+        stale_job_id = stale_job.id
+
+    # Execute through the real worker pass; stale content_revision causes STALE_INPUTS failure.
+    worker.process_one(h.app.state.engine, kinds=("validation",))
+
+    # Second synthetic failure: an unhandled runtime error whose message contains a sentinel.
+    with transaction(h.app.state.engine, write=True) as db:
+        crash_job = m.Job(
+            department_id=h.seed["department_id"],
+            kind="validation",
+            workspace_id=w["id"],
+            requested_by=h.seed["identities"]["coordinator"],
+            status="queued",
+            input_fingerprint="2" * 64,
+            input_snapshot={
+                "validation_basis": "current",
+                "workspace": {"id": w["id"], "content_revision": w["content_revision"]},
+                "assignments": [{"person": assignment_sentinel}],
+            },
+        )
+        db.add(crash_job)
+        db.flush()
+        crash_job_id = crash_job.id
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError(f"synthetic crash carrying {exception_sentinel}")
+
+    monkeypatch.setattr("apps.api.services.planning.revalidate", _boom)
+    worker.process_one(h.app.state.engine, kinds=("validation",))
+
+    # Simulate a later rollout to Build B on the same API and worker.
+    commit_b = "8877665544332211"
+    digest_b = "ghcr.io/example-org/rota@sha256:" + "2b" * 32
+    monkeypatch.setenv("ROTA_BUILD_COMMIT", commit_b)
+    monkeypatch.setenv("ROTA_BUILD_DATE", "2026-11-02T14:00:00Z")
+    monkeypatch.setenv("ROTA_IMAGE_DIGEST", digest_b)
+    worker._beat.clear()
+    worker.heartbeat(h.app.state.engine)
+
+    expected_release_a = f"{__version__}+{commit_a[:7]}"
+    expected_release_b = f"{__version__}+{commit_b[:7]}"
+
+    for role in ("operator", "auditor"):
+        response = h.get(role, "/api/operations")
+        assert response["build"] == {
+            "version": __version__,
+            "commit": commit_b[:7],
+            "build_date": "2026-11-02T14:00:00Z",
+            "image_digest": "sha256:" + "2b" * 6,
+            "release": expected_release_b,
+        }
+        assert response["metrics"]["worker_liveness"] == "running"
+        assert response["metrics"]["worker_id"] == worker.WORKER_ID
+        assert response["metrics"]["worker_release"] == expected_release_b
+        assert response["metrics"]["job_states"]["failed"] == 2
+
+        by_id = {row["id"]: row for row in response["failed_jobs"]}
+        assert set(by_id) == {stale_job_id, crash_job_id}
+        for job_id, expected_code in ((stale_job_id, "STALE_INPUTS"), (crash_job_id, "RuntimeError")):
+            entry = by_id[job_id]
+            assert set(entry) == ALLOWLISTED_FAILED_JOB_KEYS
+            assert entry["kind"] == "validation"
+            assert entry["status"] == "failed"
+            assert entry["error_code"] == expected_code
+            assert entry["attempts"] == 1
+            assert entry["worker_id"] == worker.WORKER_ID
+            assert entry["release"] == expected_release_a
+            assert entry["created_at"] is not None
+            assert entry["started_at"] is not None
+            assert entry["completed_at"] is not None
+
+        _assert_no_sentinels(response, (exception_sentinel, assignment_sentinel))
+
+    # Existing read-only health and about endpoints stay consistent with Build B and leak nothing.
+    with TestClient(h.app, base_url=h.settings.public_origin) as public:
+        live = public.get("/health/live")
+        assert live.status_code == 200
+        live_body = live.json()
+        assert live_body["status"] == "alive"
+        assert live_body["version"] == __version__
+        assert live_body["release"] == expected_release_b
+        _assert_no_sentinels(live_body, (exception_sentinel, assignment_sentinel))
+
+        ready = public.get("/health/ready")
+        assert ready.status_code == 200
+        assert ready.json()["status"] == "ready"
+
+        service_ready = public.get("/health/service")
+        assert service_ready.status_code == 200
+        assert service_ready.json()["status"] == "ready"
+
+    about = h.get("operator", "/api/about")
+    assert about["release"] == expected_release_b
+    assert about["worker"]["release"] == expected_release_b
+    _assert_no_sentinels(about, (exception_sentinel, assignment_sentinel))
+
+
+def test_missing_or_blank_worker_and_build_fields_are_labelled_unknown(h, monkeypatch):
+    """Missing, stale, or whitespace-only worker/build/error fields are explicitly labelled 'unknown'."""
+    freeze_clock(monkeypatch, lambda: NOW)
+    w = h.workspace()
+    h.client("operator")
+
+    # Case 1: unset build env vars and no worker heartbeat at all.
+    monkeypatch.delenv("ROTA_BUILD_COMMIT", raising=False)
+    monkeypatch.delenv("ROTA_BUILD_DATE", raising=False)
+    monkeypatch.delenv("ROTA_IMAGE_DIGEST", raising=False)
+
+    with transaction(h.app.state.engine, write=True) as db:
+        dept = h.seed["department_id"]
+        none_fields = m.Job(
+            department_id=dept,
+            kind="validation",
+            workspace_id=w["id"],
+            requested_by=h.seed["identities"]["coordinator"],
+            status="failed",
+            error_code=None,
+            worker_id=None,
+            input_fingerprint="3" * 64,
+            input_snapshot={"payload": "SYNTH_BLANK_CASE_PAYLOAD"},
+            completed_at=NOW,
+        )
+        blank_fields = m.Job(
+            department_id=dept,
+            kind="generation",
+            workspace_id=w["id"],
+            requested_by=h.seed["identities"]["coordinator"],
+            status="failed",
+            error_code="   ",
+            worker_id="   ",
+            read_metadata={"worker_release": "   "},
+            input_fingerprint="4" * 64,
+            input_snapshot={"payload": "SYNTH_BLANK_CASE_PAYLOAD"},
+            completed_at=NOW - timedelta(seconds=5),
+        )
+        no_heartbeat_worker = m.Job(
+            department_id=dept,
+            kind="feasibility",
+            workspace_id=w["id"],
+            requested_by=h.seed["identities"]["coordinator"],
+            status="failed",
+            error_code="WORKER_LEASE_EXPIRED",
+            worker_id="ephemeral-worker-node",
+            input_fingerprint="5" * 64,
+            input_snapshot={"payload": "SYNTH_BLANK_CASE_PAYLOAD"},
+            completed_at=NOW - timedelta(seconds=10),
+        )
+        db.add_all([none_fields, blank_fields, no_heartbeat_worker])
+        db.flush()
+        none_id, blank_id, no_hb_id = none_fields.id, blank_fields.id, no_heartbeat_worker.id
+
+    response = h.get("operator", "/api/operations")
+    assert response["build"] == {
+        "version": __version__,
+        "commit": "unknown",
+        "build_date": "unknown",
+        "image_digest": "unknown",
+        "release": __version__,
+    }
+    assert response["metrics"]["worker_liveness"] == "never_seen"
+    assert response["metrics"]["worker_id"] == "unknown"
+    assert response["metrics"]["worker_release"] == "unknown"
+
+    by_id = {row["id"]: row for row in response["failed_jobs"]}
+    for job_id in (none_id, blank_id):
+        assert by_id[job_id]["worker_id"] == "unknown"
+        assert by_id[job_id]["release"] == "unknown"
+        assert by_id[job_id]["error_code"] == "unknown"
+    assert by_id[no_hb_id]["worker_id"] == "ephemeral-worker-node"
+    assert by_id[no_hb_id]["release"] == "unknown"
+    assert by_id[no_hb_id]["error_code"] == "WORKER_LEASE_EXPIRED"
+
+    # Case 2: whitespace-only build env vars and a stale heartbeat.
+    monkeypatch.setenv("ROTA_BUILD_COMMIT", "   ")
+    monkeypatch.setenv("ROTA_BUILD_DATE", "   ")
+    monkeypatch.setenv("ROTA_IMAGE_DIGEST", "   ")
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.WorkerHeartbeat(
+            worker_id="stale-worker-node",
+            started_at=NOW - timedelta(hours=3),
+            last_seen_at=NOW - timedelta(hours=2),
+            passes=1,
+            release=f"{__version__}+abcdef0",
+        ))
+    stale_response = h.get("operator", "/api/operations")
+    assert stale_response["build"]["commit"] == "unknown"
+    assert stale_response["build"]["build_date"] == "unknown"
+    assert stale_response["build"]["image_digest"] == "unknown"
+    assert stale_response["metrics"]["worker_liveness"] == "not_responding"
+    assert stale_response["metrics"]["worker_id"] == "unknown"
+    assert stale_response["metrics"]["worker_release"] == "unknown"
+
+    # Case 3: fresh heartbeat with blank release string must still report 'unknown'.
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.WorkerHeartbeat(
+            worker_id="blank-release-worker",
+            started_at=NOW - timedelta(seconds=10),
+            last_seen_at=NOW,
+            passes=1,
+            release="   ",
+        ))
+    blank_hb_response = h.get("operator", "/api/operations")
+    assert blank_hb_response["metrics"]["worker_liveness"] == "running"
+    assert blank_hb_response["metrics"]["worker_id"] == "blank-release-worker"
+    assert blank_hb_response["metrics"]["worker_release"] == "unknown"
+
+    for payload in (response, stale_response, blank_hb_response):
+        for field in ("version", "commit", "build_date", "image_digest", "release"):
+            assert payload["build"][field] not in (None, "")
+        assert payload["metrics"]["worker_id"] not in (None, "")
+        assert payload["metrics"]["worker_release"] not in (None, "")
+        for entry in payload["failed_jobs"]:
+            for field in ("worker_id", "release", "error_code"):
+                assert entry[field] not in (None, "")
+
+
+@pytest.mark.parametrize("role", ["staff", "coordinator", "approver", "admin", "credentialer"])
+def test_non_operations_roles_cannot_read_failed_job_diagnostics(h, role):
+    h.get(role, "/api/operations", status=403)
+
+
+def test_unauthenticated_and_cross_tenant_callers_cannot_access_foreign_failed_jobs(h):
+    """Unauthenticated callers get 401; sibling-department and cross-org operators never see foreign failed jobs."""
+    w = h.workspace()
+
+    with TestClient(h.app, base_url=h.settings.public_origin) as anonymous:
+        assert anonymous.get("/api/operations").status_code == 401
+
+    primary_err = "PRIMARY_DEPT_SYNTH_ERR"
+    sibling_err = "SIBLING_DEPT_SYNTH_ERR"
+    other_org_err = "OTHER_ORG_SYNTH_ERR"
+
+    with transaction(h.app.state.engine, write=True) as db:
+        primary_dept_id = h.seed["department_id"]
+        primary_org_id = db.get(m.Department, primary_dept_id).organisation_id
+
+        # Seed a failed job in the primary department.
+        primary_job = m.Job(
+            department_id=primary_dept_id,
+            kind="validation",
+            workspace_id=w["id"],
+            requested_by=h.seed["identities"]["coordinator"],
+            status="failed",
+            error_code=primary_err,
+            worker_id="primary-worker-tag",
+            input_fingerprint="6" * 64,
+            input_snapshot={"secret": "SYNTH_PRIMARY_SECRET"},
+            completed_at=NOW,
+        )
+        db.add(primary_job)
+
+        # Sibling department inside the same organisation.
+        sibling_dept, sibling_actors = _create_department_with_actors(
+            db, primary_org_id, "Synthetic sibling department", "sibling"
+        )
+        sibling_ws = _create_workspace(db, sibling_dept.id, sibling_actors["operator"][1], "Sibling rota")
+        sibling_job = m.Job(
+            department_id=sibling_dept.id,
+            kind="generation",
+            workspace_id=sibling_ws.id,
+            requested_by=sibling_actors["operator"][1],
+            status="failed",
+            error_code=sibling_err,
+            worker_id="sibling-worker-tag",
+            input_fingerprint="7" * 64,
+            input_snapshot={"secret": "SYNTH_SIBLING_SECRET"},
+            completed_at=NOW,
+        )
+        db.add(sibling_job)
+
+        # Separate organisation with its own department and actors.
+        other_org = m.Organisation(name="Synthetic second organisation", timezone="UTC", week_start=1)
+        db.add(other_org)
+        db.flush()
+        other_dept, other_actors = _create_department_with_actors(
+            db, other_org.id, "Synthetic second org department", "otherorg"
+        )
+        other_ws = _create_workspace(db, other_dept.id, other_actors["operator"][1], "Other org rota")
+        other_job = m.Job(
+            department_id=other_dept.id,
+            kind="feasibility",
+            workspace_id=other_ws.id,
+            requested_by=other_actors["operator"][1],
+            status="failed",
+            error_code=other_org_err,
+            worker_id="otherorg-worker-tag",
+            input_fingerprint="8" * 64,
+            input_snapshot={"secret": "SYNTH_OTHER_ORG_SECRET"},
+            completed_at=NOW,
+        )
+        db.add(other_job)
+        db.flush()
+        primary_job_id, sibling_job_id, other_job_id = primary_job.id, sibling_job.id, other_job.id
+
+    # Primary department operator/auditor see only primary_job.
+    for role in ("operator", "auditor"):
+        body = h.get(role, "/api/operations")
+        assert [row["id"] for row in body["failed_jobs"]] == [primary_job_id]
+        assert body["metrics"]["job_states"]["failed"] == 1
+        _assert_no_sentinels(body, (
+            sibling_job_id, sibling_err, "sibling-worker-tag", "SYNTH_SIBLING_SECRET",
+            other_job_id, other_org_err, "otherorg-worker-tag", "SYNTH_OTHER_ORG_SECRET",
+            "SYNTH_PRIMARY_SECRET",
+        ))
+
+    # Sibling department operator/auditor see only sibling_job.
+    for role in ("operator", "auditor"):
+        body = h.get(sibling_actors[role][0], "/api/operations")
+        assert [row["id"] for row in body["failed_jobs"]] == [sibling_job_id]
+        assert body["metrics"]["job_states"]["failed"] == 1
+        _assert_no_sentinels(body, (
+            primary_job_id, primary_err, "primary-worker-tag", "SYNTH_PRIMARY_SECRET",
+            other_job_id, other_org_err, "otherorg-worker-tag", "SYNTH_OTHER_ORG_SECRET",
+            "SYNTH_SIBLING_SECRET",
+        ))
+
+    # Second organisation operator/auditor see only other_job.
+    for role in ("operator", "auditor"):
+        body = h.get(other_actors[role][0], "/api/operations")
+        assert [row["id"] for row in body["failed_jobs"]] == [other_job_id]
+        assert body["metrics"]["job_states"]["failed"] == 1
+        _assert_no_sentinels(body, (
+            primary_job_id, primary_err, "primary-worker-tag", "SYNTH_PRIMARY_SECRET",
+            sibling_job_id, sibling_err, "sibling-worker-tag", "SYNTH_SIBLING_SECRET",
+            "SYNTH_OTHER_ORG_SECRET",
+        ))
+
+
+def test_failed_job_diagnostics_strip_assignments_credentials_and_raw_payloads(h, monkeypatch):
+    """Distinctive synthetic sentinels in snapshots, results, error details, progress, and outbox payloads never leak."""
+    w = h.workspace()
+    h.client("operator")
+    h.client("auditor")
+
+    sentinels = (
+        "SYNTH_ASSIGNMENT_PERSON_ALPHA",
+        "SYNTH_ASSIGNMENT_SHIFT_BETA",
+        "SYNTH_CREDENTIAL_BEARER_GAMMA",
+        "SYNTH_CREDENTIAL_APIKEY_DELTA",
+        "SYNTH_RAW_SNAPSHOT_EPSILON",
+        "SYNTH_RESULT_PAYLOAD_ZETA",
+        "SYNTH_ERROR_DETAIL_ETA",
+        "SYNTH_PROGRESS_SOLUTION_THETA",
+        "SYNTH_OUTBOX_PAYLOAD_IOTA",
+        "SYNTH_IMPORT_FILENAME_KAPPA",
+        "SYNTH_IMPORT_ROW_LAMBDA",
+    )
+
+    with transaction(h.app.state.engine, write=True) as db:
+        dept = h.seed["department_id"]
+        queued = m.Job(
+            department_id=dept,
+            kind="validation",
+            workspace_id=w["id"],
+            requested_by=h.seed["identities"]["coordinator"],
+            status="queued",
+            input_fingerprint="9" * 64,
+            input_snapshot={
+                "assignments": [{"person": sentinels[0], "shift": sentinels[1]}],
+                "credentials": {"authorization": f"Bearer {sentinels[2]}", "api_key": sentinels[3]},
+                "raw_payload": sentinels[4],
+            },
+        )
+        db.add(queued)
+        db.add(m.Outbox(
+            department_id=dept,
+            event_key=str(uuid.uuid4()),
+            kind="request",
+            state="failed",
+            last_error="SyntheticOutboxError",
+            payload={"private_payload": sentinels[8], "bearer": sentinels[2]},
+            created_at=NOW,
+            next_attempt_at=NOW,
+        ))
+        db.add(m.ImportBatch(
+            department_id=dept,
+            workspace_id=w["id"],
+            source_name=sentinels[9],
+            source_hash="a" * 64,
+            rows=[{"person": sentinels[0], "secret": sentinels[10]}],
+            created_by=h.seed["identities"]["coordinator"],
+            workspace_revision=w["revision"],
+            created_at=NOW,
+        ))
+        db.flush()
+        job_id = queued.id
+
+    with transaction(h.app.state.engine, write=True) as db:
+        claim = worker.claim_job(db, kinds=("validation",))
+        assert claim is not None and claim["id"] == job_id
+    with transaction(h.app.state.engine, write=True) as db:
+        assert worker.finish_job(
+            db,
+            claim,
+            {"result_data": sentinels[5], "assignments": [sentinels[0]]},
+            "SYNTHETIC_PRIVACY_CHECK",
+            progress={"stage": "checking", "solution": {"pairs": [sentinels[7]]}},
+            error_detail={"message": sentinels[6], "token": sentinels[2]},
+        )
+
+    for role in ("operator", "auditor"):
+        ops = h.get(role, "/api/operations")
+        _assert_no_sentinels(ops, sentinels)
+        assert len(ops["failed_jobs"]) == 1
+        entry = ops["failed_jobs"][0]
+        assert entry["id"] == job_id
+        assert set(entry) == ALLOWLISTED_FAILED_JOB_KEYS
+        assert FORBIDDEN_PAYLOAD_KEYS.isdisjoint(entry.keys())
+        for event in ops["outbox"]:
+            assert "payload" not in event
+            assert "payload_json" not in event
+
+    about = h.get("operator", "/api/about")
+    _assert_no_sentinels(about, sentinels)
+    with TestClient(h.app, base_url=h.settings.public_origin) as public:
+        for path in ("/health/live", "/health/ready"):
+            res = public.get(path)
+            assert res.status_code == 200
+            _assert_no_sentinels(res.json(), sentinels)
+
+
+def test_operations_and_health_checks_are_strictly_read_only(h, monkeypatch):
+    """Reading /api/operations and health endpoints does not mutate job, outbox, audit, or heartbeat state."""
+    w = h.workspace()
+    h.client("operator")
+    h.client("auditor")
+
+    worker._beat.clear()
+    worker.heartbeat(h.app.state.engine)
+
+    with transaction(h.app.state.engine, write=True) as db:
+        dept = h.seed["department_id"]
+        failed_job = m.Job(
+            department_id=dept,
+            kind="validation",
+            workspace_id=w["id"],
+            requested_by=h.seed["identities"]["coordinator"],
+            status="failed",
+            error_code="SYNTH_RO_CHECK",
+            attempts=2,
+            worker_id=worker.WORKER_ID,
+            read_metadata={"worker_release": f"{__version__}+1234567"},
+            input_fingerprint="b" * 64,
+            input_snapshot={"raw": "SYNTH_RO_SNAPSHOT"},
+            result={"status": "failed"},
+            created_at=NOW - timedelta(minutes=2),
+            started_at=NOW - timedelta(minutes=1),
+            completed_at=NOW,
+        )
+        failed_outbox = m.Outbox(
+            department_id=dept,
+            event_key=str(uuid.uuid4()),
+            kind="request",
+            state="failed",
+            attempts=5,
+            last_error="SyntheticError",
+            payload={"raw": "SYNTH_RO_OUTBOX"},
+            created_at=NOW - timedelta(minutes=1),
+            next_attempt_at=NOW,
+        )
+        db.add_all([failed_job, failed_outbox])
+        db.flush()
+        job_id, outbox_id = failed_job.id, failed_outbox.id
+
+    def _snapshot():
+        with transaction(h.app.state.engine) as db:
+            counts = {
+                cls.__tablename__: db.scalar(select(func.count()).select_from(cls))
+                for cls in (m.AuditEvent, m.CommandReceipt, m.Outbox, m.Job, m.WorkerHeartbeat)
+            }
+            job = db.get(m.Job, job_id)
+            outbox_row = db.get(m.Outbox, outbox_id)
+            job_state = (
+                job.status,
+                job.revision,
+                job.attempts,
+                job.error_code,
+                job.worker_id,
+                job.read_metadata,
+                job.result,
+                job.input_snapshot,
+                job.completed_at,
+            )
+            outbox_state = (
+                outbox_row.state,
+                outbox_row.revision,
+                outbox_row.attempts,
+                outbox_row.last_error,
+                outbox_row.payload,
+            )
+            return counts, job_state, outbox_state
+
+    before = _snapshot()
+
+    h.get("operator", "/api/operations")
+    h.get("operator", "/api/operations?state=failed")
+    h.get("auditor", "/api/operations")
+    h.get("operator", "/api/about")
+    with TestClient(h.app, base_url=h.settings.public_origin) as public:
+        assert public.get("/health/live").status_code == 200
+        assert public.get("/health/ready").status_code == 200
+        assert public.get("/health/service").status_code == 200
+
+    after = _snapshot()
+    assert before == after

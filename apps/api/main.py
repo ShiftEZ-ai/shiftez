@@ -19,6 +19,7 @@ from collections import OrderedDict
 from threading import Event, Lock
 from urllib.parse import urlencode, urlparse
 from dateutil.relativedelta import relativedelta
+from anyio import CancelScope
 from anyio.to_thread import current_default_thread_limiter
 from fastapi.exceptions import RequestValidationError
 from fastapi import BackgroundTasks, Depends, FastAPI, Request, Query
@@ -76,6 +77,7 @@ from .services import auth_configuration
 from .services import home as home_service, read_projection_warming, workspace_detail
 from .services.catalogue_version import department_version
 from . import live as live_updates
+from . import stream_leases
 
 ROOT = Path(__file__).resolve().parents[2]
 AUDIT_EXPORT_MAX = 50_000  # rows per decision-history CSV
@@ -1105,9 +1107,6 @@ def create_app(settings: Settings | None = None, engine=None):
     def pulse(request: Request, workspace_id: s.ID | None = None):
         return pulse_state(request, workspace_id)
 
-    open_streams = {}  # identity id -> live event streams open in this process
-    STREAMS_PER_IDENTITY = 12
-
     @app.get("/api/events")
     async def events(request: Request, once: bool = False, workspace_id: s.ID | None = None,
                      job_id: list[s.ID] = Query(default=[])):
@@ -1115,8 +1114,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with a ping every 20 s so the page knows the stream is alive; the same 20 s also re-checks the session and picks
         up anything a NOTIFY could not announce. The stream ends after 30 minutes; the browser reconnects by itself."""
         import asyncio
-        from starlette.concurrency import run_in_threadpool
-        from .streaming import ClosingStreamingResponse as StreamingResponse
+        from .streaming import ClosingStreamingResponse
         job_ids = tuple(dict.fromkeys(job_id)) if isinstance(job_id, list) else ()
         initial_version = live_updates.sequence()
         # Authorise with bounded metadata off the event loop. The first byte must
@@ -1130,26 +1128,17 @@ def create_app(settings: Settings | None = None, engine=None):
         actor_state = await run_in_threadpool(authorize_stream)
         NL = chr(10)
         identity = request.state.identity_id
-        # shortcut: per-process cap; with several API processes one person can hold STREAMS_PER_IDENTITY in each.
-        require(open_streams.get(identity, 0) < STREAMS_PER_IDENTITY, "TOO_MANY_STREAMS",
+        topics = live_updates.subscription_topics(actor_state, workspace_id, job_ids)
+        seen = tuple(min(value, initial_version) for value in live_updates.version(topics))
+        renewed_at = time.monotonic()
+        with CancelScope(shield=True):
+            lease_id = await run_in_threadpool(stream_leases.acquire, engine, identity)
+        require(lease_id is not None, "TOO_MANY_STREAMS",
                 "Too many open pages for this sign-in; close some tabs and reload", 429)
         once = once or live_updates.is_draining()
 
-        topics = live_updates.subscription_topics(actor_state, workspace_id, job_ids)
-        seen = tuple(min(value, initial_version) for value in live_updates.version(topics))
-
-        async def stream():
-            open_streams[identity] = open_streams.get(identity, 0) + 1
-            try:
-                async for chunk in updates():
-                    yield chunk
-            finally:
-                open_streams[identity] -= 1
-                if not open_streams[identity]:
-                    del open_streams[identity]
-
         async def updates():
-            nonlocal seen, topics
+            nonlocal seen, topics, renewed_at
             # Flush a comment before the pulse transaction so proxies and the
             # browser receive a first byte even when a cold pulse read is slow.
             yield ": connected" + NL + NL
@@ -1161,16 +1150,26 @@ def create_app(settings: Settings | None = None, engine=None):
             while time.monotonic() - started < 1800 and not await request.is_disconnected():
                 if live_updates.is_draining() and not once:
                     return
+                if (check_at := time.monotonic()) - renewed_at >= stream_leases.PING_SECONDS:
+                    # Pulses can suppress ping frames, but must never suppress lease renewal.
+                    try:
+                        renewed = await run_in_threadpool(stream_leases.renew, engine, identity, lease_id)
+                    except (DatabaseWriteTimeout, SQLAlchemyError):
+                        renewed = False
+                    if not renewed:
+                        yield "event: error" + NL + "data: {\"retry\": true}" + NL + NL
+                        return
+                    renewed_at = check_at
                 key = {k: v for k, v in state.items() if k not in {"as_of", "changes"}}
                 if key != last or advanced:
                     last, sent = key, time.monotonic()
                     yield "event: pulse" + NL + "data: " + json.dumps(state) + NL + NL
                     if once:  # probes and tests: the current state, then end
                         return
-                elif time.monotonic() - sent > 20:
+                elif time.monotonic() - sent > stream_leases.PING_SECONDS:
                     sent = time.monotonic()
                     yield "event: ping" + NL + "data: {}" + NL + NL
-                await live_updates.wait(topics, seen, 20)
+                await live_updates.wait(topics, seen, stream_leases.PING_SECONDS)
                 if live_updates.is_draining() and not once:
                     return
                 await asyncio.sleep(0.3)  # let a burst of changes land, then recompute once
@@ -1195,7 +1194,9 @@ def create_app(settings: Settings | None = None, engine=None):
                     # A transient database or server failure must reconnect, never sign the person out.
                     yield "event: error" + NL + "data: {\"retry\": true}" + NL + NL
                     return
-        return StreamingResponse(stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+        return ClosingStreamingResponse(
+            stream_leases.LeasedStream(updates(), engine, lease_id),
+            media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
 
     # These read models describe the wire contract. Return the existing projections without model serialization.
     @app.get("/api/calendar", response_model=s.CalendarResponse)

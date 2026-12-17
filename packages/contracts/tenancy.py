@@ -141,6 +141,7 @@ TABLES = {
     "eligibilities": Table(DEPARTMENT),
     "email_deliveries": Table(DEPARTMENT),
     "event_occurrences": Table(DEPARTMENT, "data"),
+    "event_stream_leases": Table(platform("Short-lived per-identity SSE stream leases")),
     "event_types": Table(DEPARTMENT, "default_audience default_tag_ids"),
     "events": Table(DEPARTMENT, "organiser_ids presenter_ids audience repeat occurrence_data"),
     "fairness_ledger": Table(DEPARTMENT),

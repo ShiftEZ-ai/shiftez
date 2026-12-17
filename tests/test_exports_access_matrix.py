@@ -22,7 +22,7 @@ console.log(JSON.stringify(Object.fromEntries(Object.entries(readers).map(([name
 def test_exports_rows_match_the_server_publication_read_for_every_role(h, client_modules):
     staff_person = h.get('staff', '/api/me')['person_id']
     workspace = h.workspace()
-    h.shift(workspace, people=[staff_person])
+    workspace = h.shift(workspace, people=[staff_person])['workspace']
     publication = h.publish(workspace)['publication_id']
     # One binding per role in the role list, each linked to a person; and a staff sign-in linked to no one.
     for role in ROLE_NAMES:

@@ -782,7 +782,7 @@ function calendarFileDialog(ctx:Context){
   showDialog('Calendar file','Your duties in one published rota. The file is a copy: it does not change when the rota is amended.',body=>{
     const list=el('ul',{class:'export-list'},el('li',{},skeleton('lines','Loading published rotas…')));
     const load=()=>get<{publications:Row[]}>('/api/publications').then(({publications})=>{
-      if(!list.isConnected)return;
+      if(!alive(list))return;
       const current=publications.filter(p=>p.current);
       list.replaceChildren(...current.length?current.map(p=>{
         const dates=`${formatDate(p.starts_on,zone)} – ${formatDate(lastIncludedDate(p.ends_on),zone)}`;
@@ -790,7 +790,7 @@ function calendarFileDialog(ctx:Context){
           withIcon(button('Download',()=>download(`/api/reports/${encodeURIComponent(p.id)}?format=ics&person_id=${encodeURIComponent(person)}`,'personal-rota.ics'),
             'secondary',{'aria-label':`Download ${p.name}, ${dates}`}),'download'));
       }):[el('li',{},emptyLine('Nothing published yet.'))]);
-    },e=>{if(list.isConnected&&!sessionChanged(e))list.replaceChildren(el('li',{},readFailed('the published rotas',e,()=>{list.replaceChildren(el('li',{},skeleton('lines','Loading published rotas…')));void load();})));});
+    },e=>{if(alive(list)&&!sessionChanged(e))list.replaceChildren(el('li',{},readFailed('the published rotas',e,()=>{list.replaceChildren(el('li',{},skeleton('lines','Loading published rotas…')));void load();})));});
     body.append(list);void load();
   });
 }

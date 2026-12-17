@@ -1465,7 +1465,7 @@ def test_draw_fix_panel_loads_draft_when_cache_cleared_and_drops_stale_draw(clie
     fixListFor() so quick-fill chips stay populated, and abandons the draw if overtaken or if loading fails."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     draw_fix = cut(source, r'\n(async function drawFixPanel\(force = false\) \{.*?\n\})\n')
-    got = node(r"""
+    got = node(f"const {{gateBusy}} = await import({json.dumps((client_modules / 'rule_check_api.js').as_uri())});" + r"""
 let fixPanelRota = 'r1', workspaceId = 'r1', fixDraws = 0, fixRefreshing = false, fixFocus = null, autoChecking = false;
 const scheduleCache = {drafts: new Map()}, fixCache = new Map(), footerFrom = new Map(), footerRedrawn = new WeakSet();
 const calls = [];

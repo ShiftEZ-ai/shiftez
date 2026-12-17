@@ -1,7 +1,7 @@
 import {watchJob,watchedJobs,ownChange,serverNow} from './api.js';
 import {SIGNED_OUT_AT,LEGACY_SIGNED_OUT_AT,SIGNED_OUT_KEYS,SESSION_CHANNELS,stored,store} from './storage_names.js';
 import {sameControl,type ControlKey} from './focus_key.js';
-import {checkingWords,waitingWord,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,CHECK_WAIT,CHECK_INCOMPLETE,checkSettledWords,checkBoundMs,summaryGateCheck,createSaveCheckClock} from './rule_check_api.js';
+import {checkingWords,waitingWord,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkMissedStart,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,CHECK_WAIT,CHECK_INCOMPLETE,checkSettledWords,checkBoundMs,summaryGateCheck,createSaveCheckClock} from './rule_check_api.js';
 import type {CheckWorker,FixGateCheck} from './rule_check_api.js';
 import {recordError} from './feedback_context.js';
 import {homePage,restoreHomeSubscription,seeNotices,dutyButtons,reviewAttention,type HomeData,type HomeSubscription} from './home.js';
@@ -77,7 +77,7 @@ import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,
 import {recurringSessions,seriesGroups} from './recurring_sessions.js';
 import type {Me,Row,PersonRow,Catalogues,WorkspaceData,Evaluation,Finding,PublicData,PlannerSession,DutyRevisions} from './types.js';
 import {fillOptions} from './candidates.js';
-import {applyEditDelta,applyDecision,applyCheckDelta,keepNewerDraft,withoutOwnCheck,remoteEdit,hasListChange,missingCatalogueRefs} from './edit_delta.js';
+import {applyEditDelta,applyCommittedShiftRows,applyDecision,applyCheckDelta,keepNewerDraft,withoutOwnCheck,remoteEdit,hasListChange,missingCatalogueRefs} from './edit_delta.js';
 import {baselineDriftKey,noteDriftInputs,applyDriftInputs} from './baseline_drift.js';
 import {laterDrafts,continuationInput,continuationKey,touchesDrafts,continuationOutcome,type Chosen,type ContinuationOutcome} from './continuation.js';
 import {drawnBase} from './settings_base.js';
@@ -554,19 +554,43 @@ function patchDraft(r:Row,kind:string):boolean{
   }
   // P0 edit latency (live capture, 7 Nov 2026): a rota past the list's first page has no row in it; its held draft is
   // patched all the same (the dates it is checked against are the draft's), not dropped and read whole after every edit.
-  const was=row||held?.workspace;
+  // A replayed receipt can arrive after a newer edit. It must not evict that edit or rewind the list.
+  if(!lifecycle&&[row,held?.workspace,drawn?.workspace].some(w=>w&&Number(w.revision)>Number(r?.workspace?.revision)))return true;
+  const was=row||held?.workspace||drawn?.workspace;
   if(!r?.health&&!lifecycle||!was||was.starts_on!==r.workspace.starts_on||was.ends_on!==r.workspace.ends_on)return false;
   // A new row, not the old one changed: the draft on screen shares it until the draft is read again.
-  // RESP-REVIEW: a reply with its delta (edit, Undo, Redo) patches the draft held, so the redraw reads nothing; any
-  // other reply, a stale delta or a revision that does not follow on drops it and the draft is read whole (edit_delta.ts).
+  // RESP-REVIEW: a reply with its delta (edit, Undo, Redo) patches the draft held, so the redraw reads nothing; when
+  // a bounded delta is omitted on a large rota, patch the committed shift rows for immediate grid display while marking
+  // validation non-current and reading the authoritative full draft in the background (edit_delta.ts).
   const patched=applyEditDelta(held,r);
-  if(patched)scheduleCache.drafts.set(id,patched);else scheduleCache.drafts.delete(id);
+  const provisional=!patched&&!lifecycle&&!!kind?applyCommittedShiftRows(held,r):null;
   forgetWholeRead(id);
+  if(patched)scheduleCache.drafts.set(id,patched);
+  else if(provisional){
+    scheduleCache.drafts.set(id,provisional);
+    const targetRev=Number(r.workspace.revision);
+    void wholeRota(id,true,false).then(fresh=>{
+      if(scheduleCache.drafts.get(id)===fresh&&Number(fresh.workspace.revision)===targetRev&&view==='schedule'&&workspaceId===id&&!schedSubPage()){
+        if(!checkBusy())void redraw(true);
+        else redrawOwed=true;
+      }
+    },error=>{
+      if(scheduleCache.drafts.get(id)===provisional&&checkViewDraft()===id)
+        reportError(error,'Draft saved. Could not refresh the rota check. ');
+    });
+  }else scheduleCache.drafts.delete(id);
   if(row&&plannerMemo?.page){const list=plannerMemo.page.workspaces;list[list.indexOf(row)]={...row,...r.workspace,health:r.health??row.health};}
   // Advance the drawn window only from this page's save receipt, not from a background read of a newer rota.
+  let keptWindowKey='';
   if(plannerMemo?.window?.workspace.id===id){const window=plannerMemo.window;
-    plannerMemo.window={...window,workspace:{...window.workspace,revision:r.workspace.revision}};}
-  for(const path of [...scheduleCache.windows.keys()])if(path.includes(id))scheduleCache.windows.delete(path);
+    const nextWindow=!lifecycle&&!!kind?applyCommittedShiftRows(window,r):null;
+    // Never label an unpatched window with a newer revision: another edit could otherwise build on missing rows.
+    plannerMemo.window=nextWindow||undefined;
+    if(nextWindow&&plannerMemo.windowKey){
+      keptWindowKey=plannerMemo.windowKey;
+      scheduleCache.windows.set(keptWindowKey,Promise.resolve({meta:{workspace:nextWindow.workspace,health:nextWindow.health},data:nextWindow}));
+    }}
+  for(const path of [...scheduleCache.windows.keys()])if(path.includes(id)&&path!==keptWindowKey)scheduleCache.windows.delete(path);
   windowCuts++;
   if(kind.startsWith('job.'))lastJobs=null;
   if(plannerMemo?.page&&!workspaceListOffset&&!plannerMemo.page.has_more){const b=scheduleBadge(plannerMemo.page.workspaces);if(b)navBadges.schedule=b;else delete navBadges.schedule;applyNavBadges();}
@@ -2793,11 +2817,18 @@ let autoCheckKey='',autoChecking=false;
  *  date through rules, people or someone else's change (a newer revision, an approver's return), writes nothing (no
  *  check, no job): it joins a check the server already has, or says "Needs a check" until the person asks. Taken by the
  *  check it starts, and dropped by a current check, the person's Cancel or own check, or the rota leaving draft. */
-const checkOwed=new Map<string,number>();
+const checkOwed=new Map<string,{revision:number;jobId?:string}>();
 window.addEventListener('rota-saved',e=>{const {kind,payload,result}=(e as CustomEvent).detail||{};const ws=result?.workspace;
   if(!ws?.id)return;const id=String(ws.id);
+  const revision=Number(ws.revision);
+  if(revision<(knownRevision(id)??0))return;
   if(ws.status!=='draft'||ws.archived_at)checkOwed.delete(id);
-  else if(kind&&!automatic(kind,payload))checkOwed.set(id,Number(ws.revision));});
+  else if(kind&&!automatic(kind,payload)){
+    // Only a pending edit receipt can name its own job. Older servers coalesce through job.create.
+    const delta=result.delta,jobId=delta?.validation_job_id;
+    checkOwed.set(id,{revision,jobId:typeof jobId==='string'&&delta.revision===revision&&payload?.workspace_id===id
+      &&serverChecking(ws.validation||result.validation)?jobId:undefined});
+  }});
 /** The rota checks this page just waited for (their lean status row with the complete-check delta, by job id): the
  *  Auto-schedule panel shows a finished check from it instead of reading the whole job again (142 KB, P0 capture). */
 const checkRows=new Map<string,Row>();
@@ -2912,13 +2943,24 @@ const waitCheck=async(job:Row,key:string)=>{const id=String(job.id),last=checkGo
     await awaitJob(job,{seen:checkSeen,stop:()=>checkCancelled===key||checkGone===id});
   if(last&&DONE_JOB.includes(last.status))checkEndedSeen(last);
   // A status read can see this page's own take-over cancel before the cancel's reply: the take-over says what happened.
-  if(checkGone!==id&&checkOwn?.id===id&&last?.status==='cancelled')await checkOwn.done.catch(()=>{});
+  if(checkGone!==id&&checkOwn?.id===id&&(last?.status==='cancelled'||checkMissedStart(last?.error_code)))await checkOwn.done.catch(()=>{});
   if(checkGone!==id)return last;
   // A whole-rota read can change the key while the same queued job still owns the failed take-over.
   if(checkOwn?.id===id)await checkOwn.done.catch(e=>{if(autoCheckKey===key)checkUnstarted=key;throw e;});
   return null;};
 const stopJob=(id:string)=>command('job.cancel',{reason:'Cancelled the rota check'},id).catch(e=>{if(!sessionChanged(e))reportError(e);});
-const cancelCheck=()=>{checkCancelled=autoCheckKey;autoChecking=false;const rotaId=autoCheckKey.split(':')[0];checkOwed.delete(rotaId);if(rotaId&&fixCache.get(rotaId)?.list.summary.checking)fixCache.delete(rotaId);if(rotaId&&!ownSavingNow())saveCheckClock.clear(rotaId);if(checkJob?.key===autoCheckKey)void stopJob(checkJob.id);void redraw();};
+const cancelCheck=()=>{
+  checkCancelled=autoCheckKey;autoChecking=false;
+  const rotaId=autoCheckKey.split(':')[0];checkOwed.delete(rotaId);
+  if(rotaId&&fixCache.get(rotaId)?.list.summary.checking)fixCache.delete(rotaId);
+  if(rotaId&&!ownSavingNow())saveCheckClock.clear(rotaId);
+  // The footer offers Check now immediately. A late status read for the cancelled job must neither
+  // block that press in runManualCheck nor resume polling when the new check clears checkCancelled.
+  if(checkJob?.key===autoCheckKey){
+    const id=checkJob.id;checkGone=id;checkJob=null;checkWake(id);void stopJob(id);
+  }
+  void redraw();
+};
 const DONE_JOB=['succeeded','failed','cancelled','applied','discarded'];
 /** The footer's "Checking the rota · m:ss" (B7, D76), alone on a first check and beside the kept counts on a re-check.
  *  Its Cancel is there only while the check is a job the server can stop (rule_check_api.ts checkCancellable): hidden
@@ -2951,8 +2993,6 @@ const checkSeen=(j:Row)=>{if(checkJob?.id!==j.id||checkJob.status===j.status)ret
   if(j.status==='failed'&&j.error_code==='STALE_INPUTS')return;  // maybe replaced by a newer edit's check: checkEnded says
   const was=checkStalled();checkJob.status=String(j.status);
   if(was)void redraw(true);else sayCheck();};  // picked up after all: the pill gives way to the running check
-/** One rota check: a validation job (waited for, read each second) when workers serve jobs, else synchronous.
- *  shortcut: a worker lost after its probe leaves the job queued (Cancel still stops it). */
 /** A check JOB that failed: the line above the grid says the job's own words (rule_check_api.ts checkStoppedWords). */
 class CheckJobStopped extends ApiError{
   readonly runtime:number|null;
@@ -2961,8 +3001,17 @@ class CheckJobStopped extends ApiError{
     this.runtime=checkRuntimeMs(job.started_at,job.completed_at);
   }
 }
-async function runCheck(w:Row,key:string,existing?:Row):Promise<Row|null>{
+async function runCheck(w:Row,key:string,existing?:Row,jobId?:string):Promise<Row|null>{
   await probeWorkers();
+  if(autoCheckKey!==key)return null;
+  if(!existing&&jobId){
+    // Read actual status before offering Cancel or takeover. The handle alone never establishes validation.
+    const answer=await get<{job:Row}>('/api/jobs/'+encodeURIComponent(jobId)+'/status',{fresh:true})
+      .catch(error=>{if(error instanceof ApiError&&error.status===404)return null;throw error;});
+    if(autoCheckKey!==key||checkCancelled===key)return null;
+    const job=answer?.job;
+    if(job?.id===jobId&&job.workspace_id===w.id&&job.kind==='validation')existing=job;
+  }
   if(existing){checkStoppable(existing,key,w);
     try{const last=await waitCheck(existing,key);return last&&checkEnded(last,w,key);}
     finally{if(checkJob?.id===existing.id){noteCheckActivity(checkJob.id,checkJob.activity);checkJob=null;}}}
@@ -2973,7 +3022,7 @@ async function runCheck(w:Row,key:string,existing?:Row):Promise<Row|null>{
   // Superseded (the rota changed again before it started): the newer version's own check runs instead.
   const job=(await command<{job:Row|null}>('job.create',{workspace_id:w.id,kind:'validation',automatic:true},undefined,w.revision)
     .catch(e=>{if(e instanceof ApiError&&e.code==='STALE_REVISION')return {job:null};throw e;})).job;
-  if(!job)return null;
+  if(!job||autoCheckKey!==key)return null;
   checkStoppable(job,key,w);if(checkCancelled===key){void stopJob(job.id);return null;}
   try{const last=await waitCheck(job,key);if(!last)return null;return checkEnded(last,w,key);}
   finally{if(checkJob?.id===job.id){noteCheckActivity(checkJob.id,checkJob.activity);checkJob=null;}}
@@ -2992,7 +3041,7 @@ async function checkEnded(last:Row,w:Row,key:string):Promise<Row|null>{
   throw new CheckJobStopped(last,details);
 }
 const checkAgain=()=>{const [keyRota,keyRevision]=autoCheckKey.split(':'),rota=checkStop?.rota||keyRota,revision=checkStop?.revision??Number(keyRevision);
-  if(rota&&Number.isFinite(revision))checkOwed.set(rota,revision);
+  if(rota&&Number.isFinite(revision))checkOwed.set(rota,{revision});
   checkStop=null;checkCancelled='';checkUnstarted='';autoCheckKey='';void refresh();};
 /** The rota whose manual "Check again" (`workspace.validate`) is running right now (shared by the Schedule footer,
  *  the docked Fix panel and the Fix list page so every surface disables Check again while it runs). */
@@ -3012,23 +3061,34 @@ async function runManualCheck(w:Row,buttonEl?:HTMLButtonElement):Promise<void>{
   const id=String(w.id);
   if(manualCheckRota===id)return;
   checkOwed.delete(id);  // this press is the check asked for
-  // A check that hasn't started is set aside as Cancel does (its queued job stopped, audited), then checked here and now.
-  if(checkJob&&(checkStalled()||!!checkUnstarted)){checkCancelled=autoCheckKey;autoChecking=false;void stopJob(checkJob.id);checkJob=null;}else{autoCheckKey='';checkCancelled='';}
-  checkStop=null;checkUnstarted='';manualCheckRota=id;
+  manualCheckRota=id;
   const labelEl=buttonEl?.classList.contains('health-pill')?buttonEl.lastElementChild:null;
   const prevLabel=labelEl?.textContent||'';
   if(buttonEl){buttonEl.disabled=true;buttonEl.setAttribute('aria-busy','true');if(labelEl)labelEl.textContent='Checking…';}
   const gateBtns=[...document.querySelectorAll<HTMLButtonElement>('.fix-gate .fix-check-again')];
   for(const b of gateBtns){b.disabled=true;b.setAttribute('aria-busy','true');}
   try{
+    // A worker may have won since the last poll. Keep following its check in that case.
+    const pending=checkJob;
+    if(pending?.key.startsWith(id+':')){
+      if(pending.status!=='queued'||!checkStalled())return;
+      const set=await takeOverJob(pending.id);
+      if(checkJob!==pending)return;
+      checkSeen(set.job);
+      if(!set.cancelled&&!checkMissedStart(set.job.error_code))return;
+      checkCancelled=autoCheckKey;autoChecking=false;checkJob=null;checkWake(pending.id);
+    }else{autoCheckKey='';checkCancelled='';}
+    checkStop=null;checkUnstarted='';
     const latest=scheduleCache.drafts.get(id)?.workspace||w;
     const reply=await command<{workspace?:Row;validation?:Row}>('workspace.validate',{reason:'Routine rota check'},latest.id,latest.revision);
     if(manualCheckRota===id)manualCheckRota='';
     saveCheckClock.clear(id);
     fixCache.delete(id);rotaWorkers.delete(id);rotaWorkerReads.delete(id);clearRotaWorkerTimer(id);forgetWholeRead(id);
     await refresh();
-    const v=(plannerRota?.id===id?plannerRota.validation:null)||reply?.validation||reply?.workspace?.validation||scheduleCache.drafts.get(id)?.workspace.validation||null;
-    notify(v?(v.error_count?`Checked: ${v.error_count} must fix, ${v.warning_count} could improve.`:'Checked: nothing must be fixed.'):'Checked.',v?.error_count?'warning':'success');
+    const current=plannerRota?.id===id?plannerRota:scheduleCache.drafts.get(id)?.workspace;
+    const v=reply.validation||reply.workspace?.validation;
+    if(!v?.fingerprint||serverChecking(v)||current&&(current.validation_current!==true||current.validation?.fingerprint!==v.fingerprint))return;
+    notify(v.error_count?`Checked: ${v.error_count} must fix, ${v.warning_count} could improve.`:'Checked: nothing must be fixed.',v.error_count?'warning':'success');
   }catch(e){
     reportError(e);
   }finally{
@@ -3099,6 +3159,8 @@ function autoCheck(data:WorkspaceData,existing?:Row){
   // A job the server already has is new proof about the workers; without one the remembered probe stands.
   if(existing)void reprobeWorkers(String(existing.id));else probeWorkers();
   if(existing?(autoChecking||checkJob?.id===existing.id):autoCheckKey===key)return;
+  const owed=checkOwed.get(String(w.id));
+  const jobId=pending&&owed?.revision===w.revision?owed.jobId:undefined;
   checkOwed.delete(String(w.id));  // the check asked for (checkOwed) is this one
   // One clock across saving and pending checking: keep the earlier of this page's save start and server stale_since.
   if(!existing&&checkJob&&checkJob.key!==key){window.clearTimeout(checkDueTimer);checkJob=null;}
@@ -3114,10 +3176,15 @@ function autoCheck(data:WorkspaceData,existing?:Row){
     // The check landed: replies kept for opening pages predate it, so the next opening (the Fix list) reads them again
     // (api.ts keptEpoch). Its pulse never says so: it is skipped as this page's own and moves no revision.
     if(job||clearedBefore!==undefined)forgetReads(new Set());
+    // Never let an obsolete check for an earlier revision wipe or redraw over a newer committed edit.
+    const settledRev=Number(job?.delta?.revision??w.revision);
+    const heldNow=scheduleCache.drafts.get(w.id);
+    const winNow=plannerMemo?.window?.workspace.id===w.id?plannerMemo.window:undefined;
+    if(heldNow&&Number(heldNow.workspace.revision)>settledRev||winNow&&Number(winNow.workspace.revision)>settledRev)return;
     // A complete-check delta replaces the held validation in place. This is the
     // same authority boundary as an edit delta; missing/stale/partial deltas
     // fall back to the authoritative workspace read.
-    const patched=job&&applyCheckDelta(scheduleCache.drafts.get(w.id),job);
+    const patched=job&&applyCheckDelta(heldNow,job);
     const jobId=job?.id?String(job.id):undefined;
     if(jobId)checkSettled.set(jobId,Date.now());
     // The check changed only this rota's results: read the rota and its row again (a refresh after a job command would
@@ -3153,10 +3220,11 @@ function autoCheck(data:WorkspaceData,existing?:Row){
   // A refused check is said once for this version of the rota (SR-19), not left as a silent "Needs a check".
   // A cancelled check's late answer is left alone: the person chose to go on with the previous results.
   if(existing){checkStoppable(existing,key,w);void redraw(true);}  // the footer shows it now, not at the next draw
-  void runCheck(w,key,existing).then(job=>{if(checkCancelled===key||superseded())return;autoChecking=false;checkExplicit=false;if(!ownSavingNow())saveCheckClock.clear(String(w.id));keepCheckRow(job);
+  void runCheck(w,key,existing,jobId).then(job=>{if(checkCancelled===key||superseded())return;autoChecking=false;checkExplicit=false;if(!ownSavingNow())saveCheckClock.clear(String(w.id));keepCheckRow(job);
     settle(job,fixCache.get(w.id)?.list.summary.since?.cleared||0);}).catch(e=>{if(checkCancelled===key||superseded())return;const wasExplicit=checkExplicit;autoChecking=false;checkExplicit=false;if(!ownSavingNow())saveCheckClock.clear(String(w.id));
-    // The page's own take-over failed too: the check hasn't started (the footer pill says so), with why.
-    if(checkUnstarted===key){if(!sessionChanged(e))reportError(e);}
+    // A reload can learn of a missed start without ever having run a page timer.
+    if(e instanceof CheckJobStopped&&checkMissedStart(e.code)){checkUnstarted=key;say(CHECK_NOT_STARTED+'. '+CHECK_AGAIN+'.');}
+    else if(checkUnstarted===key){if(!sessionChanged(e))reportError(e);}
     // It names what stopped it (maintenance's cause) above the grid with Check again, never a toast that goes away (B7).
     // A failed job with no named cause is its own words alone (checkStoppedWords); a refused
     // synchronous check keeps the server's words after the lead. A refusal before the check ran has no elapsed time.
@@ -3667,6 +3735,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     draftData||=await readDraft(meta.workspace.id);
     if(!reuse&&partial(draftData)&&epoch===scheduleEpoch&&cuts===windowCuts){if(scheduleCache.windows.size>=24)scheduleCache.windows.delete(scheduleCache.windows.keys().next().value!);
       scheduleCache.windows.set(key,Promise.resolve({meta,data:draftData}));}
+    if(partial(draftData)&&(knownRevision(meta.workspace.id)??0)>Number(draftData.workspace.revision)){
+      draftData=scheduleCache.drafts.get(meta.workspace.id)||await readDraft(meta.workspace.id);
+    }
     if(!partial(draftData))w=draftData.workspace;}  // read whole instead (it changed meanwhile, or its window was refused): its own facts, not meta's
   const whole=draftData&&!partial(draftData)?draftData:null;
   // A shared sandbox someone else owns is view only (D18): copy it to change it.
@@ -3686,7 +3757,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // is checked too: a check needs the rota's revision and inputs (runCheck), never its sessions. An out-of-date draft
   // starts its own check only when this page asked for one (checkOwed, #432): opening it writes nothing.
   if(draft&&draftData){
-    if(serverChecking(w!.validation)||!checkCurrent&&checkOwed.get(w!.id)===Number(w!.revision))autoCheck(draftData);
+    if(serverChecking(w!.validation)||!checkCurrent&&checkOwed.get(w!.id)?.revision===Number(w!.revision))autoCheck(draftData);
     else if(checkCurrent){clearSettledCheck(w!.id,Number(w!.revision));if(!ownSavingNow())saveCheckClock.clear(String(w!.id));}
   }
   plannerRota=w;
@@ -6587,7 +6658,7 @@ function copySelected(data:WorkspaceData){
     const reason=routineNote();
     form.append(target.wrap,presets,reason.wrap);
     const save=draftImpact(form,ctx(),()=>({kind:'shift.copy',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,shift_ids:ids,offset_days:days(first,dateValue(target.input)),reason:routineReason(reason.input.value)}}));
-    return async()=>{await save();selected.clear();await refresh();};
+    return async()=>{await save();selected.clear();};
   },'Copy into draft');
 }
 function swapDialog(data:WorkspaceData,firstId='',secondId=''){
@@ -6606,7 +6677,7 @@ function swapDialog(data:WorkspaceData,firstId='',secondId=''){
     const save=draftImpact(form,ctx(),()=>({kind:'draft.swap',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,first_assignment_id:a.input.value,second_assignment_id:b.input.value,reason:routineReason(reason.input.value)}}),true,
       ()=>[shiftOf(a.input.value),shiftOf(b.input.value)].filter(Boolean) as string[]);
     form.append(reason.wrap);
-    return async()=>{await save();notify('Both sides of the exchange were saved together.');await refresh();};
+    return async()=>{await save();notify('Both sides of the exchange were saved together.');};
   },'Exchange');
 }
 /** `chosen`: the recurring session to start from (a breach's fix, or one just created for it). */
@@ -6627,7 +6698,7 @@ function seriesMaterialise(data:WorkspaceData,chosen=''){
       if(!patterns.values().length)throw new Error('Choose at least one recurring session.');
       return {kind:'series.expand',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,series_ids:patterns.values()}};
     });
-    return async()=>{const result=await save();notify(plural(result.created_count,'session')+' added to the draft.');await refresh();};  // the message takes the Undo
+    return async()=>{const result=await save();notify(plural(result.created_count,'session')+' added to the draft.');};  // the message takes the Undo
   },'Add sessions');
 }
 function seriesFollowing(data:WorkspaceData){
@@ -6640,7 +6711,7 @@ function seriesFollowing(data:WorkspaceData){
     attachHelp(from.wrap.querySelector('label'),helpButton('How dates carry over','Dates follow the recurring session’s own time zone. People are never cut short to fit a shorter session.','field-help'));
     form.append(series.wrap,from.wrap,people.wrap,replace.wrap,reason.wrap);
     const save=draftImpact(form,ctx(),()=>({kind:'series.reconcile',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,series_id:series.input.value,expected_series_revision:find('recurring_series',series.input.value)?.revision,from_on:dateValue(from.input),replace_modified:replace.input.checked,participant_policy:people.input.value,reason:reason.input.value}}));
-    return async()=>{const result=await save();notify(`${result.updated_count} updated, ${result.created_count} added, ${result.removed_count} removed; ${result.preserved_count} earlier sessions kept. Draft only.`);await refresh();};
+    return async()=>{const result=await save();notify(`${result.updated_count} updated, ${result.created_count} added, ${result.removed_count} removed; ${result.preserved_count} earlier sessions kept. Draft only.`);};
   },'Update sessions');
 }
 

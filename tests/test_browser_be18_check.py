@@ -536,3 +536,28 @@ def test_undo_check_settles_when_fresh_rota_read_arrives_while_status_poll_is_st
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()
+
+
+def test_reopen_after_unclaimed_check_offers_an_explicit_retry(h, browser, live_server):
+    w, job = unserved_check(h)
+    age = timedelta(milliseconds=bound_ms(h, w) + 1)
+    # The live server has its own clock. Age the durable queue row while no page is connected.
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Job, job['id']).created_at = m.now() - age
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'schedule/week/2026-10-04?edit=' + w['id'])
+        footer = page.locator('.app-footer')
+        retry = footer.get_by_role('button', name="Check hasn't started · Check again")
+        expect(retry).to_be_visible()
+        page.reload()
+        expect(retry).to_be_visible()
+        expect(footer.locator('[data-check-line]')).to_have_count(0)
+        assert not h.detail(w)['workspace']['validation_current']
+        assert [row['id'] for row in h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs']] == [job['id']]
+        retry.click()
+        expect(page.locator('.toast').filter(has_text='Checked')).to_be_visible()
+        expect(retry).to_have_count(0)
+        assert h.detail(w)['workspace']['validation_current']
+    finally:
+        context.close()

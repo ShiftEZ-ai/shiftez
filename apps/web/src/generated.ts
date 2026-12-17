@@ -2592,7 +2592,7 @@ export type FixListLeanSummary = {
   "must": number;
   "could": number;
   "checking"?: boolean;
-  "check_status"?: "queued" | "running" | "succeeded" | "failed" | "cancelled" | null;
+  "check_status"?: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "not_started" | null;
   "check_queued_at"?: string | null;
   "check_started_at"?: string | null;
   "check_completed_at"?: string | null;
@@ -2624,7 +2624,7 @@ export type FixListSummary = {
   "must": number;
   "could": number;
   "checking"?: boolean;
-  "check_status"?: "queued" | "running" | "succeeded" | "failed" | "cancelled" | null;
+  "check_status"?: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "not_started" | null;
   "check_queued_at"?: string | null;
   "check_started_at"?: string | null;
   "check_completed_at"?: string | null;

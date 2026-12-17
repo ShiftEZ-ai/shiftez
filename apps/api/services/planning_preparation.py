@@ -56,18 +56,61 @@ def restore_replay(plan):
                                for index, (_, result) in enumerate(plan['checks'])}
 
 
-def prepare_then_replay(kind, attempt, *, restarts=3):
+def write_deadline(engine):
+    """One request's monotonic deadline, shared by its preparation passes, checks and final write."""
+    from apps.api import db as database
+    from apps.api.settings import Settings
+    settings = engine.get_execution_options().get('rota_write_settings') or Settings()
+    return database.time.monotonic() + settings.command_write_budget_ms / 1000
+
+
+def preview_pass(engine, operation, *, deadline, context=None):
+    """Run one rolled-back preview pass under the request's ``deadline``; shared by synchronous and queued previews.
+
+    PostgreSQL reads one snapshot per pass and takes row locks only, never the instance writer. Each statement keeps
+    the configured lock limit. When a same-rota writer holds a row past it, the pass, which saved nothing, starts
+    again in a new transaction on a fresh snapshot, until ``deadline``. Its checks are keyed by their inputs, so a
+    pass that sees a changed rota refuses as stale instead of reusing them. Other errors are not retried.
+    SQLite takes its single writer for each short pass, waiting for it within ``deadline``."""
+    from apps.api.db import _remaining, retry_write
+    if engine.dialect.name != 'postgresql':
+        return retry_write(engine, operation, attempts=1, deadline=deadline, context=context)
+    from sqlalchemy.exc import OperationalError
+    trial = engine.execution_options(isolation_level='REPEATABLE READ')
+
+    def bounded(db):
+        try:
+            return operation(db)
+        except OperationalError as error:
+            if getattr(error.orig, 'sqlstate', None) == '55P03':
+                raise TrialLockBusy() from error
+            raise
+
+    while True:
+        try:
+            return retry_write(trial, bounded, attempts=1, deadline=deadline, serialize=False, context=context)
+        except TrialLockBusy:
+            _remaining(deadline)
+
+
+def prepare_then_replay(kind, attempt, *, deadline=None, restarts=3):
     """Compute each check between rolled-back attempts, then replay the checks in one short attempt.
 
     ``attempt(plan, replay)`` runs one transaction that rolls back its trial writes. It ends before any
-    check computes, so no row or writer lock waits on a check. A database conflict restarts with fresh
-    evidence, as command preparation does."""
-    from apps.api.db import is_transient_database_error
+    check computes, so no row or writer lock waits on a check. A serialization failure or deadlock restarts
+    with fresh evidence; once ``restarts`` are used, or ``deadline`` passes, the request times out."""
+    from apps.api.db import DatabaseWriteTimeout, _remaining
     from sqlalchemy.exc import OperationalError
+
+    def within_deadline():
+        if deadline is not None:
+            _remaining(deadline)
+
     for restart in range(restarts):
         plan = {'seed': m.uid(), 'at': m.now(), 'checks': [], 'kind': kind}
         try:
             while True:
+                within_deadline()
                 try:
                     attempt(plan, False)
                     break
@@ -76,14 +119,20 @@ def prepare_then_replay(kind, attempt, *, restarts=3):
                         computed = compute()
                         plan['checks'].append((key, pickle.dumps(computed, protocol=pickle.HIGHEST_PROTOCOL)
                                                if kind in RESTORED_REPLAY_KINDS else computed))
+                        within_deadline()
                     if pending.final:
                         break
+                except RollbackPreparation:
+                    break
             if kind in RESTORED_REPLAY_KINDS:
                 restore_replay(plan)
+            within_deadline()
             return attempt(plan, True)
         except OperationalError as error:
-            if not is_transient_database_error(error) or restart + 1 == restarts:
+            if getattr(error.orig, 'sqlstate', None) not in {'40001', '40P01'}:
                 raise
+            if restart + 1 == restarts:
+                raise DatabaseWriteTimeout() from None
 
 
 def command_compute(db, kind, data, compute, *, options=None, final=False, input_token=None, defer=False,
@@ -132,3 +181,7 @@ class ComputePreparation(Exception):
 
 class RollbackPreparation(Exception):
     planned_rollback = True
+
+
+class TrialLockBusy(Exception):
+    """A rolled-back preview pass reached its lock limit; it wrote nothing, so a fresh pass may follow."""

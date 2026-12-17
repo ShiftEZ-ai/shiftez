@@ -311,7 +311,9 @@ def preview(db, actor, command, plan=None, *, replay=False):
     require(command.kind in PREVIEW_KINDS, "PREVIEW_UNSUPPORTED", "Only supported draft mutations can be previewed")
     assert_precondition(db, actor, command)
     workspace = scoped(db, m.Workspace, workspace_id(command), actor)
-    before = workspace_content(db, workspace)
+    # A preparation pass only collects checks; its reply and impact would be discarded.
+    preparing = plan is not None and not replay
+    before = None if preparing else workspace_content(db, workspace)
     # A session edit binds to its cheap assignment stamp where one is issued; the save then checks it in the writer.
     source_fingerprint = (command.kind == 'shift.update' and assignment_stamp(db, workspace, command.payload.get('shift_id'))
                           or preview_fingerprint(db, actor, workspace, command))
@@ -329,7 +331,9 @@ def preview(db, actor, command, plan=None, *, replay=False):
         if plan is not None:
             planning_preparation.bind(db, plan, replay=replay)
         result = methods[command.kind](db, actor, command)
-        if plan is not None and replay:
+        if preparing:
+            return None
+        if plan is not None:
             require(db.info['_planning_preparation']['next_check'] == len(plan['checks']), 'STALE_INPUTS',
                     'The rota or its scheduling inputs changed during the preview; preview again', 409,
                     {'recoverable': True})

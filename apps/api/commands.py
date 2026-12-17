@@ -2,7 +2,6 @@
 from . import input_changes
 import json
 import logging
-import pickle
 import re
 import time
 from copy import deepcopy
@@ -1135,63 +1134,46 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
               and (command.kind in planning_preparation.KINDS or command.kind == 'workspace.approve' and workspace_check is not None
               and (command.payload.get('rejected_review_item_ids') or
                    any(item.get('accept') is False for item in command.payload.get('decisions', []) if isinstance(item, dict)))))
+    preparation_deadline = None
     if staged:
         reader = engine.execution_options(isolation_level='REPEATABLE READ') if engine.dialect.name == 'postgresql' else engine
-        planning_plan = {'seed': m.uid(), 'at': m.now(), 'checks': [], 'kind': command.kind}
         from . import db as database
         preparation_settings = reader.get_execution_options().get('rota_write_settings') or settings
-        preparation_deadline = database.time.monotonic() + preparation_settings.command_write_budget_ms / 1000
-        while True:
-            try:
-                with transaction(reader, deadline=preparation_deadline) as db:
-                    if engine.dialect.name == 'sqlite':
-                        # Preparation flushes (then rolls back) writes. A deferred SQLite read cannot upgrade while another
-                        # writer holds the lock (instant "database is locked" → 503), so wait for that writer within the
-                        # command budget, as PostgreSQL's REPEATABLE READ preparation does.
-                        db.info.pop('_restart_auth_read', None)
-                        db.execute(text(f'PRAGMA busy_timeout={database._remaining(preparation_deadline)}'))
-                        try:
-                            db.execute(text('BEGIN IMMEDIATE'))
-                        finally:
-                            db.execute(text(f'PRAGMA busy_timeout={preparation_settings.command_lock_timeout_ms}'))
-                    require_current_schema(db)
-                    actor = authenticate(db, token, csrf, write=True, settings=settings)
-                    require_role(actor, *command_roles(command))
-                    if not existing_receipt(db, actor):
-                        planning_preparation.bind(db, planning_plan)
-                        db.info['_assignment_reply'] = assignment_reply
-                        planner_tools.assert_precondition(db, actor, command)
-                        if command.kind == 'workspace.approve':
-                            planning.lifecycle(db, actor, command, validation=(workspace_check[1], workspace_check[2]))
-                        else:
-                            dispatch(db, actor, command, settings)
-                    # Never commit preparation writes, even when a handler returns without a check.
-                    raise planning_preparation.RollbackPreparation()
-            except planning_preparation.ComputePreparation as pending:
-                # Rollback released row locks too: a check of this same rota cannot convoy other writers.
-                for key, compute in [*pending.pending, (pending.key, pending.compute)]:
-                    database._remaining(preparation_deadline)
-                    computed = compute()
-                    if command.kind in planning_preparation.RESTORED_REPLAY_KINDS:
-                        computed = pickle.dumps(computed, protocol=pickle.HIGHEST_PROTOCOL)
-                    planning_plan['checks'].append((key, computed))
-                    database._remaining(preparation_deadline)
-                if pending.final:
-                    break
-            except planning_preparation.RollbackPreparation:
-                break
-            except OperationalError as error:
-                if getattr(error.orig, 'sqlstate', None) in {'40001', '40P01'}:
-                    # A stored background check also updates the workspace row. Reacquire all
-                    # evidence; the original command's revision and fingerprint still gate every pass.
-                    database._remaining(preparation_deadline)
-                    planning_plan = {key: planning_plan[key] for key in ('seed', 'at', 'kind')}
-                    planning_plan['checks'] = []
-                    continue
-                raise
+        # The final write shares this deadline, so preparation and the save fit one command budget.
+        preparation_deadline = planning_preparation.write_deadline(reader)
 
-    if planning_plan is not None and command.kind in planning_preparation.RESTORED_REPLAY_KINDS:
-        planning_preparation.restore_replay(planning_plan)
+        def prepare(plan, replay):
+            if replay:
+                return plan
+            with transaction(reader, deadline=preparation_deadline) as db:
+                if engine.dialect.name == 'sqlite':
+                    # Preparation flushes (then rolls back) writes. A deferred SQLite read cannot upgrade while another
+                    # writer holds the lock (instant "database is locked" → 503), so wait for that writer within the
+                    # command budget, as PostgreSQL's REPEATABLE READ preparation does.
+                    db.info.pop('_restart_auth_read', None)
+                    db.execute(text(f'PRAGMA busy_timeout={database._remaining(preparation_deadline)}'))
+                    try:
+                        db.execute(text('BEGIN IMMEDIATE'))
+                    finally:
+                        db.execute(text(f'PRAGMA busy_timeout={preparation_settings.command_lock_timeout_ms}'))
+                require_current_schema(db)
+                actor = authenticate(db, token, csrf, write=True, settings=settings)
+                require_role(actor, *command_roles(command))
+                if not existing_receipt(db, actor):
+                    planning_preparation.bind(db, plan)
+                    db.info['_assignment_reply'] = assignment_reply
+                    planner_tools.assert_precondition(db, actor, command)
+                    if command.kind == 'workspace.approve':
+                        planning.lifecycle(db, actor, command, validation=(workspace_check[1], workspace_check[2]))
+                    else:
+                        dispatch(db, actor, command, settings)
+                # Never commit preparation writes, even when a handler returns without a check.
+                raise planning_preparation.RollbackPreparation()
+
+        # Rollback releases row locks before each check, so a check of this same rota cannot convoy other writers.
+        # A stored background check also updates the workspace row; a conflict restarts with fresh evidence,
+        # and the original command's revision and fingerprint still gate every pass.
+        planning_plan = planning_preparation.prepare_then_replay(command.kind, prepare, deadline=preparation_deadline)
 
     changed_department = []
 
@@ -1475,7 +1457,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             try:
                 result = retry_write(engine, operation, attempts=1 if external_export or command.kind.startswith("integration.github.") else 3,
                                      context={"correlation_id": correlation_id, "command_kind": logged_command_kind(command.kind)},
-                                     serialize=command.kind not in NON_SERIALIZED_COMMANDS)
+                                     deadline=preparation_deadline, serialize=command.kind not in NON_SERIALIZED_COMMANDS)
                 break
             except planning_groups.GenerationAdmissionChanged:
                 require(attempt < 2, 'STALE_INPUTS',

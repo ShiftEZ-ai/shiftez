@@ -3,14 +3,16 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import logging
 from threading import Event
-from time import monotonic
+from time import monotonic, sleep
+from types import SimpleNamespace
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, func, select, text, update
+from sqlalchemy.exc import OperationalError
 
-from apps.api import commands, models as m
+from apps.api import commands, db as database, models as m
 from apps.api.services import planner_tools, planning, planning_preparation
 from tests.clock_support import freeze_clock
 from tests.test_backend_scale import scale_department
@@ -273,7 +275,7 @@ def test_prepared_preview_matches_the_single_trial_preview(h, monkeypatch):
     monkeypatch.setattr(planning, 'command_id', numbered_id)
     prepared = [client.post('/api/planner/preview', headers=headers, json=value) for value in previews]
     # The earlier route: one trial whose checks compute inside the rolled-back savepoint.
-    monkeypatch.setattr(planning_preparation, 'prepare_then_replay', lambda _kind, attempt: attempt(None, True))
+    monkeypatch.setattr(planning_preparation, 'prepare_then_replay', lambda _kind, attempt, **_: attempt(None, True))
     single = [client.post('/api/planner/preview', headers=headers, json=value) for value in previews]
     for value, new, old in zip(previews, prepared, single):
         assert (new.status_code, old.status_code) == (200, 200), (value['kind'], new.text, old.text)
@@ -326,3 +328,259 @@ def test_preview_returns_a_retriable_response_when_serialization_retries_are_exh
         assert response.status_code == 503, response.text
         assert response.json()['error']['code'] == 'DATABASE_READ_TIMEOUT'
     assert pg.detail(workspace) == before
+
+
+@pytest.mark.parametrize('sqlstates, passes, outcome', [
+    (['40001'], 2, 'replayed'),
+    (['40P01', '40001', '40001'], 3, 'timeout'),
+    (['08006'], 1, 'raised'),
+], ids=['conflict-restarts', 'conflicts-exhausted', 'other-error-raises'])
+def test_preparation_restarts_only_on_serialization_conflicts(sqlstates, passes, outcome):
+    attempts = []
+
+    def attempt(plan, replay):
+        attempts.append(replay)
+        if len(attempts) <= len(sqlstates):
+            raise OperationalError('synthetic', {}, SimpleNamespace(sqlstate=sqlstates[len(attempts) - 1]))
+        return 'replayed' if replay else None
+
+    if outcome == 'replayed':
+        assert planning_preparation.prepare_then_replay('shift.action', attempt) == 'replayed'
+    else:
+        with pytest.raises(database.DatabaseWriteTimeout if outcome == 'timeout' else OperationalError):
+            planning_preparation.prepare_then_replay('shift.action', attempt)
+    # Each restart begins a fresh preparation pass; a non-conflict error is never retried.
+    assert attempts.count(False) == passes
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_preview_checks_share_one_deadline(h, monkeypatch):
+    workspace, source, target = pair(h)
+    before = h.detail(workspace)
+    client = h.client('coordinator')
+    budget_ms = h.app.state.engine.get_execution_options()['rota_write_settings'].command_write_budget_ms
+    clock = [0.0]
+    evaluate = planning.evaluate
+    completed = []
+
+    def spend_check_time(*args, **kwargs):
+        result = evaluate(*args, **kwargs)
+        completed.append(True)
+        # Each check alone fits a budget; together they do not.
+        clock[0] += budget_ms * 0.6 / 1000
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(database, 'time', SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
+        patch.setattr(planning, 'evaluate', spend_check_time)
+        response = client.post('/api/planner/preview', json=move_command(workspace, source, target))
+
+    assert len(completed) == 2
+    assert response.status_code == 503, response.text
+    assert response.json()['error']['code'] == 'DATABASE_READ_TIMEOUT'
+    assert h.detail(workspace) == before
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_command_write_shares_the_preparation_deadline(h, monkeypatch):
+    workspace, source, target = pair(h)
+    before = h.detail(workspace)
+    client = h.client('coordinator')
+    budget_ms = h.app.state.engine.get_execution_options()['rota_write_settings'].command_write_budget_ms
+    clock = [0.0]
+    retry_write = commands.retry_write
+    writes = []
+
+    def start_final_write(*args, **kwargs):
+        # Preparation used the whole budget, so the save has none left.
+        writes.append(kwargs.get('deadline'))
+        clock[0] += budget_ms / 1000
+        return retry_write(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(database, 'time', SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
+        patch.setattr(commands, 'retry_write', start_final_write)
+        response = client.post('/api/commands', json=move_command(workspace, source, target),
+                               headers={'idempotency-key': str(uuid4())})
+
+    assert writes == [budget_ms / 1000]
+    assert response.status_code == 503, response.text
+    assert response.json()['error']['code'] == 'COMMAND_WRITE_TIMEOUT'
+    assert h.detail(workspace) == before
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_preview_only_builds_impact_on_replay(h, monkeypatch):
+    workspace, source, target = pair(h)
+    before = h.detail(workspace)
+    run_preview, difference, content = planner_tools.preview, planner_tools.difference, planner_tools.workspace_content
+    passes, comparisons, reads = [], [], []
+
+    def remember_pass(db, actor, command, plan=None, *, replay=False):
+        passes.append(replay)
+        result = run_preview(db, actor, command, plan, replay=replay)
+        if not replay:
+            assert result is None, 'Preparation has no reply to return'
+        return result
+
+    def compare(*args):
+        comparisons.append(passes[-1])
+        return difference(*args)
+
+    def read_content(*args):
+        reads.append(passes[-1])
+        return content(*args)
+
+    monkeypatch.setattr(planner_tools, 'preview', remember_pass)
+    monkeypatch.setattr(planner_tools, 'difference', compare)
+    monkeypatch.setattr(planner_tools, 'workspace_content', read_content)
+    response = h.client('coordinator').post('/api/planner/preview', json=move_command(workspace, source, target))
+
+    assert response.status_code == 200, response.text
+    assert passes.count(False) >= 2 and passes[-1] is True
+    assert comparisons == reads == [True]
+    assert response.json()['impact']['counts']['changed'] == 2
+    assert h.detail(workspace) == before
+
+
+def _hold_the_rota(h, workspace_id, holder, start, *, until_done=False):
+    """Hold the rota as a same-rota writer does, past a 100 ms lock limit, while `start()` previews it.
+
+    Returns the pending preview and whether it was still waiting when the holder let go."""
+    engine = h.app.state.engine
+    postgres = engine.dialect.name == 'postgresql'
+    with engine.begin() as other:
+        # A lock only, or a committed write, as a finished check stores.
+        if postgres:
+            other.execute(text('SELECT id FROM workspaces WHERE id = :id FOR UPDATE'), {'id': workspace_id})
+        else:
+            other.exec_driver_sql('BEGIN IMMEDIATE')
+        if holder == 'write':
+            other.execute(text('UPDATE workspaces SET validation = validation WHERE id = :id'), {'id': workspace_id})
+        pending = start()
+        released_at = monotonic() + (10 if until_done else 0.5)  # 0.5 s is five lock limits
+        while monotonic() < released_at and not pending.done():
+            sleep(0.02)
+        held = not pending.done()
+    return pending, held
+
+
+def _short_limits(h, monkeypatch, **limits):
+    engine = h.app.state.engine
+    settings = engine.get_execution_options()['rota_write_settings']
+    # Engine options are immutable; restore the original set when the test ends.
+    monkeypatch.setattr(engine, '_execution_options',
+                        engine._execution_options.union({'rota_write_settings': replace(settings, **limits)}))
+
+
+def _count_lock_refusals(engine):
+    refusals = []
+
+    def remember(context):
+        if getattr(context.original_exception, 'sqlstate', None) == '55P03':
+            refusals.append(True)
+
+    event.listen(engine, 'handle_error', remember)
+    return refusals, lambda: event.remove(engine, 'handle_error', remember)
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('holder', ['lock', 'write'])
+def test_preview_waits_out_a_same_rota_writer_past_the_lock_limit(h, monkeypatch, holder):
+    freeze_clock(monkeypatch)
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    trial_shift, = h.detail(workspace)['shifts']
+    command = {'kind': 'shift.action', 'expected_revision': workspace['revision'], 'payload': {
+        'workspace_id': workspace['id'], 'shift_ids': [trial_shift['id']], 'action': 'cancel',
+        'reason': 'Trial change'}}
+    client = h.client('coordinator')
+    headers = {'accept-encoding': 'identity'}
+    reference = client.post('/api/planner/preview', headers=headers, json=command)
+    assert reference.status_code == 200, reference.text
+    before = h.detail(workspace)
+    engine = h.app.state.engine
+    postgres = engine.dialect.name == 'postgresql'
+    # Test-local: an ordinary statement gives up on a row lock after 100 ms.
+    _short_limits(h, monkeypatch, command_lock_timeout_ms=100)
+    lock_limits = []
+    preview = planner_tools.preview
+
+    def observe_limit(db, *args, **kwargs):
+        if postgres:
+            lock_limits.append(db.scalar(text('SHOW lock_timeout')))
+        return preview(db, *args, **kwargs)
+
+    monkeypatch.setattr(planner_tools, 'preview', observe_limit)
+    refusals, stop_counting = _count_lock_refusals(engine)
+    try:
+        with TestClient(h.app, base_url=h.settings.public_origin, cookies=client.cookies,
+                        headers={**client.headers, **headers}) as preview_client, ThreadPoolExecutor(1) as pool:
+            pending, held = _hold_the_rota(
+                h, workspace['id'], holder, lambda: pool.submit(preview_client.post, '/api/planner/preview', json=command))
+            response = pending.result(timeout=60)
+    finally:
+        stop_counting()
+
+    assert held, 'The preview finished while the rota was still held'
+    assert response.status_code == 200, response.text
+    shown = lambda reply: (reply['source_fingerprint'], reply['impact'], reply['counts'], reply['committed'])
+    assert shown(response.json()) == shown(reference.json())
+    if postgres:
+        # Each pass kept the configured lock limit; a refused pass began again on a fresh snapshot.
+        assert set(lock_limits) == {'100ms'}, lock_limits
+        assert refusals and len(lock_limits) > len(refusals), (lock_limits, refusals)
+    assert h.detail(workspace) == before
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_preview_lock_wait_ends_at_the_request_deadline(h, monkeypatch):
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    trial_shift, = h.detail(workspace)['shifts']
+    command = {'kind': 'shift.action', 'expected_revision': workspace['revision'], 'payload': {
+        'workspace_id': workspace['id'], 'shift_ids': [trial_shift['id']], 'action': 'cancel',
+        'reason': 'Trial change'}}
+    client = h.client('coordinator')
+    assert client.post('/api/planner/preview', json=command).status_code == 200
+    before = h.detail(workspace)
+    engine = h.app.state.engine
+    _short_limits(h, monkeypatch, command_lock_timeout_ms=100, command_write_budget_ms=700)
+    refusals, stop_counting = _count_lock_refusals(engine)
+    try:
+        with TestClient(h.app, base_url=h.settings.public_origin, cookies=client.cookies,
+                        headers=client.headers) as preview_client, ThreadPoolExecutor(1) as pool:
+            pending, held = _hold_the_rota(
+                h, workspace['id'], 'lock', lambda: pool.submit(preview_client.post, '/api/planner/preview', json=command),
+                until_done=True)
+            response = pending.result(timeout=60)
+    finally:
+        stop_counting()
+
+    # Ordering, not a wall clock: the request gave up while the rota was still held.
+    assert not held
+    assert response.status_code == 503, response.text
+    assert response.json()['error']['code'] == 'DATABASE_READ_TIMEOUT'
+    if engine.dialect.name == 'postgresql':
+        # Several fresh passes ran within one deadline, not one pass per budget.
+        assert 2 <= len(refusals) <= 8, refusals
+    assert h.detail(workspace) == before
+
+
+@pytest.mark.postgres
+def test_a_real_write_keeps_its_lock_refusal(pg, monkeypatch):
+    from apps.api import db as database
+
+    workspace = pg.workspace()
+    engine = pg.app.state.engine
+    _short_limits(pg, monkeypatch, command_lock_timeout_ms=100)
+    calls = []
+
+    def write(db):
+        calls.append(True)
+        db.execute(update(m.Workspace).where(m.Workspace.id == workspace['id']).values(validation=m.Workspace.validation))
+
+    with engine.begin() as other:
+        other.execute(text('SELECT id FROM workspaces WHERE id = :id FOR UPDATE'), {'id': workspace['id']})
+        with pytest.raises(database.DatabaseWriteTimeout):
+            database.retry_write(engine, write, serialize=False)
+    # Only rolled-back preview passes start again; a write that could commit is refused once.
+    assert calls == [True]

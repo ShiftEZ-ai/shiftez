@@ -364,6 +364,8 @@ def test_department_interactive_paths(interactive_paths_measurement, request):
     request.node.user_properties.append(('backend_scale', json.dumps(metrics)))
     # Each snapshot-input load reads rule lineage metadata once before loading reachable rules (a fixed
     # extra statement, not one per rule); add loads inputs twice, so it carries two more than before.
+    # The department-scale preview measured 105 statements on SQLite and 107 on PostgreSQL (17 Dec 2026):
+    # three of its 110 are spare, so a change that adds statements to it must recheck this budget.
     sql_budgets = dict(apply=90, publish=160, create=115, copy=100, preview=110, add=127, first_page=180, proposal=20)
     for name, measured in metrics.items():
         assert sum(measured['sql'].values()) <= sql_budgets[name], (name, measured)

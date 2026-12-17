@@ -1004,9 +1004,13 @@ function convertLeads(e:Entry,names:Namer,refresh:()=>Promise<void>){
   let plan:LeadPlan|null=null,asked=0,error='';
   const load=async()=>{const n=++asked,day=dateValue(on.input);plan=null;error='';shown.replaceChildren(working('Checking…'));
     if(!day){shown.replaceChildren();return;}
-    try{const r=await request<LeadPlan>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',body:JSON.stringify({catalogue_version:e.catalogue_version,on:true,settings:{},lines:[],legacy_effective_on:day})});
+    try{const r=await request<LeadPlan>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',question:true,body:JSON.stringify({catalogue_version:e.catalogue_version,on:true,settings:{},lines:[],legacy_effective_on:day})});
       if(n!==asked)return;plan=r;}
-    catch(err){if(n!==asked||sessionChanged(err))return;error=(err as Error).message;shown.replaceChildren(note(error,'error',err));return;}
+    catch(err){if(n!==asked||sessionChanged(err))return;
+      error=(err as Error).message;
+      const preview='the conversion preview';
+      shown.replaceChildren(err instanceof ApiError&&err.status===0
+        ?readFailed(preview,err,()=>void load(),preview):note(error,'error',err));return;}
     const stop=[...plan.duplicates.map(d=>checkWords(e,()=>plan!.lines,names).same(d)+'.'),...plan.issues.map(x=>String(x.message)),...(plan.differences||[])];
     shown.replaceChildren(...(!plan.legacy_lead_conversion?[note('No duty type sets its own lead now. Add lines to this rule instead.','info')]:[
       el('p',{class:'dt-pop-label'},`${plural(plan.lines.length,'line')} from ${formatDate(day)}`),
@@ -1986,7 +1990,7 @@ export const checkLines=(e:Entry,body:Body,_signal?:AbortSignal,fresh=false)=>{
   for(const [k,v] of checked)if(v.settled&&now-v.settled>1000)checked.delete(k);
   // `fresh`: a check that gates a proposal never takes a settled answer (another rule may have changed meanwhile).
   let hit=checked.get(key);if(fresh&&hit?.settled)hit=undefined;
-  if(!hit){const mine:{settled:number;answer:Promise<Check>}={settled:0,answer:request<Check>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',body:sent})};
+  if(!hit){const mine:{settled:number;answer:Promise<Check>}={settled:0,answer:request<Check>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',question:true,body:sent})};
     checked.set(key,mine);hit=mine;
     mine.answer.then(()=>{mine.settled=Date.now();},()=>{if(checked.get(key)===mine)checked.delete(key);});}
   return hit.answer.then(r=>{learn(body.lines,r.line_specificity);return r;});

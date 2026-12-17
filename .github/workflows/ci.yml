@@ -615,6 +615,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      packages: read
     if: >-
       always() && !cancelled() && needs.checks.result == 'success'
       && needs.fast-static.result == 'success'
@@ -656,6 +657,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      packages: read
     if: >-
       always() && !cancelled() && needs.checks.result == 'success'
       && needs.fast-static.result == 'success'
@@ -688,6 +690,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      packages: read
     if: >-
       always() && !cancelled() && needs.checks.result == 'success'
       && needs.fast-static.result == 'success'

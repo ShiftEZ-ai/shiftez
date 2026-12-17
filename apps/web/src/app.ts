@@ -72,7 +72,7 @@ import {selectionBar} from './selection_bar.js';
 import {sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {dataTable,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
 import {peopleView,refreshPeople,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
-import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,SETTING_LABELS,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
+import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,settingLabel,settingOptions,spreadFields,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
 import {recurringSessions,seriesGroups} from './recurring_sessions.js';
 import type {Me,Row,PersonRow,Catalogues,WorkspaceData,Evaluation,Finding,PublicData,PlannerSession,DutyRevisions} from './types.js';
 import {fillOptions} from './candidates.js';
@@ -116,7 +116,7 @@ import {wishesPanel,wishTypeSettingsFields,wishKindLabel} from './wishes.js';
 import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
-import type {CalendarFeedChangeInput,CalendarFeedSettingsInput,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
+import type {CalendarFeedChangeInput,CalendarFeedSettingsInput,SelectionPreview,WeeklyRoundReport,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
 import {personLabel,personLink,personRef,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf,groupExportLabel} from './person_label.js';
 import {personCard} from './person_card.js';
 import {CONTACT_KINDS,contactAudience,contactTypeLabel,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
@@ -3704,7 +3704,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const got=windowed?await currentDutyReads(sessionPieces(first,end,SCHEDULE_SESSIONS_MAX_DAYS)
     .map(([a,b])=>rangeKey(a,b)),readPublishedWindow).then(parts=>parts.length===1?parts[0]:joinWindows(parts)).catch(e=>{
       if(sessionChanged(e))throw e;
-      if(draftData)notify(couldntLoad('the published sessions',e),'error',undefined,e);
+      // An export draw says it on its set (drawFailure), never in a toast behind the dialog, nor does a redraw of the
+      // export's days while the dialog is open (issue 2194).
+      if(draftData&&!weekView.forPrint&&!document.querySelector('.export-dialog'))notify(couldntLoad('the published sessions',e),'error',undefined,e);
       return {failed:(e as Error).message,cause:e as unknown};
     }):null;
   const failed=got&&'failed' in got?got.failed:'',cause=got&&'failed' in got?got.cause:undefined,win=failed?null:got as ScheduleWindow|null;
@@ -4226,7 +4228,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       create:planner&&permits(CAPABILITY.COORDINATOR)?'New rota':undefined,onCreate:planner&&permits(CAPABILITY.COORDINATOR)?()=>workspaceForm(ctx(),undefined,inView()):undefined,onShowAll:()=>showAllSessions(),unlinked:unlinkedCollectionBlocked(me!),...mine};
   let listParts:Parameters<NonNullable<WeekHooks['onTable']>>[0]={};
   // Motion: a new view fades in; paging slides the way you moved. Plain re-renders (live updates) do not animate.
-  const viewKey=`${w?.id}|${plannerViewId}|${schedView}|${layerMode}`,viewPanel=el('div',{id:'schedule-view',class:'schedule-view',role:'region','data-view-key':viewKey,'data-redraw-key':`${viewKey}|${range}`,'aria-label':`${SCHED_VIEWS.find(v=>v.key===schedView)!.label} view`});
+  const viewKey=`${w?.id}|${plannerViewId}|${schedView}|${layerMode}`,viewPanel=el('div',{id:'schedule-view',class:'schedule-view',role:'region','data-view-key':viewKey,'data-redraw-key':`${viewKey}|${range}`,'data-days':period.days.join(' '),'aria-label':`${SCHED_VIEWS.find(v=>v.key===schedView)!.label} view`});
   // The live check lands after its read, in a later redraw (loadLiveCoverage): this says which page has it drawn.
   viewPanel.toggleAttribute('data-live-checked',!!liveCheck);
   viewPanel.toggleAttribute('data-live-unavailable',!!liveUnavailable);
@@ -4907,8 +4909,14 @@ function exportView(){
     // draws nothing: copy once the newest has drawn, or the copy is the page before (an earlier week's days).
     for(let s=renderSerial;s!==ours&&!stopped();){await latestRender;if(s===renderSerial)break;s=renderSerial;}
     if(stopped())return null;
-    const failed=drawFailure as {what:string;cause:unknown}|null;
-    if(failed)throw new Error(couldntLoad(failed.what,failed.cause));return copy();}finally{if(open)weekView.forPrint=false;}};
+    // A read that failed (an ApiError, or one rotaFailed carries as its cause) says so in its own words; any other
+    // failure is a fault in the page, never worded as a read.
+    const failed=drawFailure as {what:string;cause:unknown}|null,read=(e:unknown)=>e instanceof ApiError||e instanceof Error&&e.cause instanceof ApiError;
+    if(failed)throw new Error(read(failed.cause)?couldntLoad(failed.what,failed.cause):`Couldn’t draw ${failed.what}. Something went wrong in this page: reload it and try again.`);
+    // The page on screen is this set's days, or the set fails: never another draw's days copied as this set's.
+    const drawn=document.getElementById('schedule-view')?.dataset.days;
+    if(drawn!==undefined&&drawn!==periodNow(planDay,ws).days.join(' '))throw new Error('Couldn’t draw these days: the schedule changed while they were drawn. Try again.');
+    return copy();}finally{if(open)weekView.forPrint=false;}};
   // Changes made inside the dialog (View settings in display mode, People) for this export alone: laid over the chosen
   // view on every draw, dropped when the dialog closes. Saving them is the Schedule's own Save as view.
   // `axes`: Rows, Columns and Cells show (and the layout they make), applied through the saved-view reader so a repeated
@@ -8267,10 +8275,11 @@ function linesTable(policy:Row):HTMLElement{
   const anyone=who==='Who counts'?'Anyone it matches':who==='Supervisor'?'Any supervisor':d.listed_only?'Anyone':'Everyone it matches';
   // A line's own settings, for the settings some line sets (a quota's maximum and target also when the rule has one).
   const own=(d.listed_only||ANY_LINE_SETTINGS.includes(d.rule.kind)?(LINE_SETTINGS[d.rule.kind]||[]):[]).filter(k=>used(l=>l.settings?.[k]??null)||d.rule.kind==='block_quota'&&d.rule[k]!=null)
-    .map(k=>[SETTING_LABELS[k]||k,(l:Row)=>{
+    .map(k=>[settingLabel(d.rule.kind,k),(l:Row)=>{
       const v=l.settings?.[k],set=v!=null&&!(Array.isArray(v)&&!v.length);
       if(k==='supervisor_conditions')return conditionsText(set?v:d.rule[k],namer(ctx()).label)||'—';
-      const text=settingWords(k,set?v:d.rule[k],Number(l.amount??d.rule.maximum));return set||text==='—'?text:`${text} (rule)`;},k] as [string,(l:Row)=>string,string]);
+      const value=set?v:d.rule[k];
+      const text=settingOptions(d.rule.kind,k)?.[value]??settingWords(k,value,Number(l.amount??d.rule.maximum));return set||text==='—'?text:`${text} (rule)`;},k] as [string,(l:Row)=>string,string]);
   const quotaNumbers=own.filter(c=>['maximum_amount','target_amount'].includes(c[2])).map(([label,f]):LineCol=>[label,f]),settings=own.filter(c=>!['maximum_amount','target_amount'].includes(c[2])).map(([label,f]):LineCol=>[label,f]);
   const cols:LineCol[]=[
     ...(order?[['#',(l:Row)=>String(l._i+1),(l:Row)=>l._i] as LineCol]:[]),
@@ -8484,17 +8493,19 @@ function ruleChangeForm(c:Context,policy:Row,at?:number,prefill?:number){
     const who=conditionBuilder(ruleConditionFields(c),scopeAsConditions(d.scope||{}),{context:'rule'});
     // A quota's minimum, maximum and target in one place; other rules have one number.
     const limits=quota?quotaLimits(rule):null;
-    const value=key&&!quota?field(VALUE_LABEL[rule.kind]||'Value','number',prefill??rule[key],{required:true,step:'any',min:rule.kind==='allocation_preference'?-100:0}):null;
+    const spread=rule.kind==='spread_evenly'?spreadFields({...rule,maximum_gap:prefill??rule.maximum_gap}):null;
+    const value=key&&!quota&&!spread?field(VALUE_LABEL[rule.kind]||'Value','number',prefill??rule[key],{required:true,step:'any',min:rule.kind==='allocation_preference'?-100:0}):null;
     const from=field('From','date',policy.starts_on,{required:true}),until=field('Until (included)','date',policy.ends_on||'',{required:quota});lastDayIncluded(until.input);
-    const ruleNow=()=>limits?{...rule,...limits.read()}:value?{...rule,[key!]:Number(value.input.value)}:rule;
+    const ruleNow=()=>spread?{...rule,...spread.read()}:limits?{...rule,...limits.read()}:value?{...rule,[key!]:Number(value.input.value)}:rule;
     const plain=LINE_KINDS.includes(rule.kind)&&plainLines(d);
     const lines=!LINE_KINDS.includes(rule.kind)?null:plain?exceptionsEditor(ruleNow,d.per_person||[],{people:peopleChoices(c),programmes:rows('programmes').map(p=>({value:p.id,label:labelOf(p)}))},name,zone(),!!d.listed_only)
       :perPersonEditor(c,rule.kind,d.per_person||[],{listed:!!d.listed_only,base:key?rule[key]:null,lineNumber:d.line_number,rule:ruleNow});
+    if(spread&&lines&&'redraw' in lines)spread.wrap.addEventListener('change',()=>lines.redraw());
     if(limits&&lines&&'redraw' in lines)limits.wrap.addEventListener('input',()=>lines.redraw());
     const step=(name:string,node:HTMLElement)=>{node.dataset.step=name;return node;};
     form.append(step('Who & when',el('div',{class:'span-2 audience-conditions'},el('p',{class:'hint'},'Who and which sessions. People are checked at the time of each duty.'),who.root)),
       step('Who & when',dateRange('Dates',from,until)),
-      ...(limits?[step('Numbers',limits.wrap)]:value?[step('Numbers',value.wrap)]:[]),...(lines?[step('Lines',lines.wrap)]:[]),
+      ...(spread?[step('Settings',spread.wrap)]:limits?[step('Numbers',limits.wrap)]:value?[step('Numbers',value.wrap)]:[]),...(lines?[step('Lines',lines.wrap)]:[]),
       step('Review',el('p',{class:'hint span-2'},'Proposed as a new version: an approver (a different person) activates it, and until then the current rule applies. The message after proposing offers Undo.')));
     if(at!==undefined&&lines&&'edit' in lines)at<0?lines.add():lines.edit(at);
     return async()=>{
@@ -8502,6 +8513,7 @@ function ruleChangeForm(c:Context,policy:Row,at?:number,prefill?:number){
       await proposeWithUndo(policy,def=>{
         // The older flat fields are read into the conditions above and saved there.
         def.scope={weekdays:def.scope?.weekdays,start_time:def.scope?.start_time,end_time:def.scope?.end_time,conditions:who.read()};
+        if(spread)Object.assign(def.rule,spread.read());
         if(key&&value)def.rule[key]=Number(value.input.value);
         if(limits){Object.assign(def.rule,limits.read());if(def.rule.comparison==='target'){def.severity='advisory';def.exception_allowed=false;}}
         if(quota){def.rule.starts_on=dateValue(from.input);def.rule.ends_on=dateValue(until.input);}
@@ -9665,6 +9677,54 @@ function mainReasons(s:Row,limit=3):HTMLElement|string{
   return el('div',{class:'auto-reasons'},reasons.length?el('ul',{class:'shortfall-reasons','aria-label':'Main reasons'},...reasons.slice(0,limit).map(x=>el('li',{},reasonLine(x),
     x.session_count>1?el('span',{class:'muted'},` · ${plural(x.session_count,'session')}`):''))):'',excludedLine(s));
 }
+function weeklyRoundProblem(reason:string):string{
+  switch(reason){
+    case 'trainee_volume_reduced':return 'These changes would remove weekly trainee places.';
+    case 'supervisor_volume_reduced':return 'These changes would reduce supervisor cover.';
+    case 'missing_link':return 'Name an eligible supervisor for each trainee before checking again.';
+    case 'changed_links':return 'The proposed pairings changed. Generate a fresh proposal and review the named supervisors.';
+    case 'missing_opportunity':return 'A pairing could not be checked. Review eligibility and supervisor availability.';
+    case 'invalid_inputs':return 'Check the session settings and protected assignments before trying again.';
+    case 'INFEASIBLE':return 'No legal comparison was possible. Review the mandatory findings and fixed assignments.';
+    case 'FEASIBLE':return 'The scheduler found an allocation but could not prove it was best. Allow more search time.';
+    case 'UNKNOWN':return 'The check ended before the scheduler could prove the weekly allocation. Try again with more time.';
+    case 'unsupported_size':return 'Select a shorter scheduling period and check again.';
+    default:return 'The scheduler could not verify weekly trainee places. Review the rota and run a new check.';
+  }
+}
+function weeklyRoundDetails(data:WorkspaceData,rounds:WeeklyRoundReport,title:string,run:Row){
+  const baseline=run.generation_manifest?.baseline,omitted=run.generation_manifest?.sources?.omitted;
+  const build=/^(cp-sat|bounded-greedy)-(\d+)$/.exec(run.algorithm_version||'');
+  const scheduler=build?(build[1]==='cp-sat'?'Constraint scheduler':'Basic scheduler')+' · Build '+build[2]
+    :run.algorithm_version?'Scheduler build '+run.algorithm_version:'Scheduler version missing';
+  const byId=new Map(data.shifts.map(x=>[x.id,x]));
+  return el('details',{class:'auto-how'},
+    el('summary',{},title,' · ',rounds.decision==='proven'?'Best proven':
+      rounds.decision==='avoidable'?'Better allocation available':rounds.decision==='not_applicable'?'No matching trainees':'Unverified'),
+    el('p',{},scheduler,' · ',
+      baseline?.created_at?'Run baseline from '+formatDate(baseline.created_at,zone())+' '+formatTime(baseline.created_at,zone()):'Run baseline missing',
+      ' · ',omitted?omitted.length?'Omitted sources include '+omitted.map(baselineSourceLabel).join(', '):'All baseline sources included':'Source coverage missing'),
+    rounds.decision==='unverified'?el('p',{},weeklyRoundProblem(rounds.reason)):'',
+    rounds.decision==='proven'&&rounds.supervisors.some(row=>row.unverified)
+      ?el('p',{},'Preview chosen changes to check the remaining possible pairings against the whole rota.'):'',
+    el('ul',{},...(rounds.rules||[]).map(rule=>el('li',{},
+      name('policies',rule.rule_id),` · Line ${rule.line} · Version ${rule.revision??'unknown'} · Group ${rule.group} · Priority ${rule.priority} · `,
+      rule.sessions?plural(rule.sessions,'matched session'):'No matching trainee sessions',
+      rule.outside_selection?` · ${rule.outside_selection} outside selection`:''))),
+    el('ul',{},...(rounds.excluded||[]).map(row=>el('li',{},bidi(name('people',row.supervisor_person_id)),
+      ` · Week of ${formatDate(row.week,'UTC')} · Group ${row.group} · `,row.reasons.includes('rank')?'Rank excluded':'No capacity'))),
+    el('ul',{},...rounds.supervisors.map(row=>el('li',{},
+      bidi(name('people',row.supervisor_person_id)),` · Week of ${formatDate(row.week,'UTC')} · Group ${row.group} · `,
+      `${row.baseline??'Unknown'} before · `,plural(row.links.length,'placement'),' · ',plural(row.opportunities,'locally eligible pairing'),
+      ` · ${row.feasible} proven feasible · ${row.unverified} unverified`,
+        row.opportunities>row.feasible+row.unverified?` · ${row.opportunities-row.feasible-row.unverified} blocked by rota constraints`:'',
+      row.links.length?el('ul',{},...row.links.map(link=>{
+        const duty=byId.get(link.shift_id);
+        return el('li',{},bidi(name('people',link.person_id)),duty?` · ${dayName(duty.start)} · ${hours(duty.start,duty.end)}`:' · Context session',
+          link.reason==='fixed'?' · Fixed':link.reason==='required_attachment'?' · Required attachment':'');
+      })):''))));
+}
+
 /** A finished proposal, said the same way in the panel and the Results dialog: what happened and what is needed from you,
  *  three numbers, what changes (the panel; the dialog lists every change), then one card per place that needs you with its
  *  one main reason and one fix, and advisory notes as one line. Nothing changes until Apply (undoable). */
@@ -9803,6 +9863,14 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   const quotaHold=allocationQualityHeld(facts.reconciliation)
     ?outcome('warn','Last Apply was held by a quota limit',allocationQualityWords(facts.reconciliation?.allocation_quality)):'';
 
+  const review=facts.reconciliation;
+  const reviewed=review?.validation_current&&review.current_fingerprint===data?.current_fingerprint?review:null;
+  const rounds=review?reviewed?.weekly_rounds:o.strict?r.validation?.weekly_rounds:null;
+  const rejected=reviewed?.rejected_rounds;
+  const supervision=data&&(rounds||rejected)?el('div',{},
+    rounds?weeklyRoundDetails(data,rounds,review?'Retained weekly trainee rounds at last review':'Weekly trainee rounds for the full proposal',r):'',
+    rejected?weeklyRoundDetails(data,rejected,'Rejected weekly trainee selection',r):''):
+    r.validation?.weekly_rounds?note('Recheck your selection for current weekly trainee evidence.'):'';
   // AGENTS §2: the fact that changes what the proposal means stays in sight (one line after the numbers); the plain
   // explanation is one closed "How this was made", last, after the next step.
   const basicFact=notApplied.length?el('p',{class:'hint auto-basic-fact',role:'note'},'Basic scheduler · wishes and most advisory goals are not weighed'):'';
@@ -9814,14 +9882,14 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   // dialog); a run continued past a rule conflict says its breaks are must-fixes.
   const breaks=breaksNote(r);
   // The outcome leads (A3); the breaks, like the basic scheduler's fact, are the line after the numbers.
-  if(fixed)return el('section',{class:'auto-review','aria-label':'Review'},drift,driftMore,quotaHold,...(changed?changed.nodes:[fixed.nodes[0]]),...fixed.nodes.slice(1),breaks,basicFact,clash,
+  if(fixed)return el('section',{class:'auto-review','aria-label':'Review'},drift,driftMore,quotaHold,...(changed?changed.nodes:[fixed.nodes[0]]),...fixed.nodes.slice(1),breaks,basicFact,clash,supervision,
     data?stillToFix(facts,fixHooks(data.workspace.id,data),()=>{close();openIssues(data.workspace.id);},retained):'',completionLine(job),
     o.panel?changesByCause(facts,changes)||changesSection(changeGroups(r,(data?.workspace.validation?.findings||[]) as Row[])):'',basicHow);
   // #1160: a stopped run's score is unfinished (the solver receipt says so): no Score of its own beside it.
   const reviewStatus=facts.fixListMissing
     ?outcome('warn',facts.fixListMissing,'Run auto-schedule again to get the detailed Fix list.')
     :status;
-  return el('section',{class:'auto-review','aria-label':'Review'},drift,driftMore,quotaHold,...(changed?.nodes||[reviewStatus]),breaks,clash,
+  return el('section',{class:'auto-review','aria-label':'Review'},drift,driftMore,quotaHold,...(changed?.nodes||[reviewStatus]),breaks,clash,supervision,
     basicFact,resultMetrics(r.score_completed===false?{...s,score_saved:null,score:null}:s,changes,Number(r.validation?.error_count??findings.filter(f=>f.severity==='error').length),data?.workspace.validation?.score,o.strict!==false),
     o.panel?changesSection(changeGroups(r,(data?.workspace.validation?.findings||[]) as Row[])):'',
     needs?el('section',{class:'auto-needs'},el('h3',{},`Needs you · ${head}`),
@@ -9962,6 +10030,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
     const pickAdd=new Set<string>(additions.map((_:Row,i:number)=>String(i))),pickRemove=new Set<string>(removals.map((_:Row,i:number)=>'r'+i));
     const actions=el('div',{class:'actions'}),applyStatus=el('div');
     const applyJob=async(additionIndexes?:number[],removalIndexes?:number[])=>{
+      selectionVersion++;
       applyStatus.replaceChildren();
       const reply=await sendGenerationApply(result,additionIndexes?{addition_indexes:additionIndexes,removal_indexes:removalIndexes||[]}:undefined,()=>{
         selectionHint.hidden=true;proposal=null;
@@ -9980,11 +10049,51 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
     // The later draft check sends what Apply would: nothing chosen or a half replacement cannot be checked; all is absent.
     const chosen=():Chosen|null=>{const n=pickAdd.size+pickRemove.size;if(!n||incompleteNow())return null;
       return n===total?undefined:{addition_indexes:[...pickAdd].map(Number),removal_indexes:[...pickRemove].map(k=>Number(k.slice(1)))};};
+    let selectionVersion=0;
+    onClose(()=>{selectionVersion++;});
+    const preview=button('Preview chosen',async()=>{
+      const pick=chosen();if(pick===null||!rota)return;
+      const version=++selectionVersion;
+      applyStatus.replaceChildren(working('Checking chosen changes…'));
+      try{
+        const input={workspace_id:result.workspace_id,job_id:result.id,reason:'Preview chosen suggestions',...pick};
+        const receipt=await request<SelectionPreview>('/api/planner/selection-preview?revision='+rota.workspace.revision,
+          {method:'POST',body:JSON.stringify(input)});
+        if(version!==selectionVersion)return;
+        if(!receipt.validation_current||receipt.current_fingerprint!==rota.current_fingerprint){
+          applyStatus.replaceChildren(note('The rota or its rules changed. Reopen the proposal to check again.','warning'));return;
+        }
+        const retained=new Set<string>([...(receipt.addition_indexes||[]).map(String),...(receipt.removal_indexes||[]).map((i:number)=>'r'+i)]);
+        const {weekly_rounds:rounds,rejected_rounds:rejected}=receipt;
+        const replacements=new Map(removals.map((row,i)=>[row.shift_id+':'+row.person_id,'r'+i]));
+        const changes=(row:Row,key:string,description:string)=>{
+          const state=!(pickAdd.has(key)||pickRemove.has(key))?'Left out':retained.has(key)?'Retained':'Excluded';
+          const person=row.participant??row;
+          return el('li',{},state,' · ',description,' · ',bidi(name('people',person.person_id)),
+            ' · ',dayName(person.start),' · ',hours(person.start,person.end),' · ',row.session_label||'Duty',
+            person.supervisor_person_id?' · Supervised by ':'',person.supervisor_person_id?bidi(name('people',person.supervisor_person_id)):'');
+        };
+        const entries=additions.map((row,i)=>{
+          const replacement=replacements.get(row.shift_id+':'+row.participant.person_id);
+          return changes(row,String(i),replacement?'Replacement for removal '+(Number(replacement.slice(1))+1):'Addition');
+        });
+        const summary=el('section',{'aria-label':'Chosen changes preview'},
+          el('h3',{},`${retained.size} of ${pickAdd.size+pickRemove.size} chosen changes retained`),
+          el('p',{},plural(total-pickAdd.size-pickRemove.size,'change')+' left out of this check.'),
+          el('details',{},el('summary',{},'Individual changes'),el('ul',{},
+            ...removals.map((row,i)=>changes(row,'r'+i,'Removal '+(i+1))),...entries)),
+          rounds?weeklyRoundDetails(rota,rounds,'Retained weekly trainee rounds',r):'',
+          rejected?weeklyRoundDetails(rota,rejected,'Rejected selection',r):'',
+          !rounds&&!rejected?note('No weekly trainee evidence for these changes.'):'');
+        applyStatus.replaceChildren(summary);
+      }catch(e){if(version===selectionVersion&&!sessionChanged(e))applyStatus.replaceChildren(note(errorWords(e),'error'));}
+    },'secondary');
     let laterCheck:{root:HTMLElement;clear:()=>void}|null=null;
     const syncChosen=()=>{const n=pickAdd.size+pickRemove.size;
       const incomplete=incompleteNow();
       applyChosen.textContent=`Apply chosen (${n} of ${total})`;applyChosen.disabled=!n||n===total||incomplete;
       selectionHint.textContent=incomplete?'Select the matching replacement removal too, or deselect its new assignment.':'';selectionHint.hidden=!incomplete;
+      selectionVersion++;preview.disabled=!n||incomplete;
       applyStatus.replaceChildren();laterCheck?.clear();};
     const dayOf=(iso:string)=>formatDate(iso,zone()),draftFindings=(rota?.workspace.validation?.findings||[]) as Row[];
     body.append(el('h3',{},'All changes'));
@@ -10009,9 +10118,11 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
         {key:'location',label:'Location',text:a=>a.location_name||'',facet:a=>a.location_name||'Not recorded',cell:a=>a.location_name||'Not recorded'},
         {key:'time',label:'Time',sort:a=>String(a.participant.start),cell:a=>hours(a.participant.start,a.participant.end)},
         {key:'participation',label:'Role',facet:a=>PARTICIPATION[a.participant.participation]||String(a.participant.participation),cell:a=>PARTICIPATION[a.participant.participation]||a.participant.participation},
+        ...(additions.some(a=>a.participant.supervisor_person_id)?[{key:'supervisor',label:'Supervisor',cell:(a:Row)=>a.participant.supervisor_person_id?bidi(name('people',a.participant.supervisor_person_id)):'—'}]:[]),
         {key:'overtime',label:'Overtime',facet:a=>a.participant.overtime?'Yes':'No',cell:a=>a.participant.overtime?'Yes':'No'},
       ]}).root);
     if(editable){syncChosen();actions.append(button(rechecked(result)?'Check again and apply':total===1?'Apply the change':`Apply all ${total} changes`,()=>applyJob(),'primary'),...(total>1?[applyChosen]:[]));
+      actions.prepend(preview);
       laterCheck=laterDraftCheck(result,rota!,chosen,close,details,onClose);body.append(selectionHint,actions,applyStatus,laterCheck.root);}
   }
   if(r.optimality_boundary)details.append(el('p',{},r.optimality_boundary),

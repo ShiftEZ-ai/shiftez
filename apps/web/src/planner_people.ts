@@ -16,7 +16,7 @@ import {TERMS} from './terms.js';
 import {tag,ruleSummary,dayTitle,addsToSelection,selectSession} from './planner_rules.js';
 import {leaveTypeName,causeText} from './findings.js';
 import {issueMarker,issueLabel,issueList,findingIssue,openMarkerFrom} from './issue_marker.js';
-import {totalsOf,totalName,totalCount,quotaOf,quotaOver,totalText} from './planner_totals.js';
+import {totalsOf,totalName,totalCount,indexQuotas,quotaOver,totalText,totalLabel} from './planner_totals.js';
 import {timesOfDay} from './times_of_day.js';
 
 type Group='rank'|'tag'|'team'|'none';type Sort='hours-desc'|'hours-asc'|'name'|'name-desc';
@@ -192,7 +192,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
   // The view's totals after the days, in its order; one whose time of day or duty type is gone is not drawn.
   const src={times:timesOfDay(ctx.me.department),types:ctx.catalogues.assignment_types||[]};
   const totals=totalsOf(weekView.totals).filter(t=>t.on&&totalName(t.key,src)),withHours=totals.some(t=>t.key==='hours');
-  const quotas=w.validation?.quota_report?.rows||[];
+  const quotaOf=indexQuotas(w.validation?.quota_report?.rows||[],days,w);
   const current=(r:Row)=>(!r.starts_on||r.starts_on<=days.at(-1)!)&&(!r.ends_on||r.ends_on>days[0]);
   const roleRow=(pid:string)=>{const m=(ctx.catalogues.memberships||[]).find(r=>r.person_id===pid&&current(r));return m?(ctx.catalogues.categories||[]).find(c=>c.id===m.category_id):undefined;};
   const rankOf=(pid:string)=>roleRow(pid)?labelOf(roleRow(pid)):'No rank';
@@ -270,6 +270,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     const placeOf=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));  // each chip names its place (QA-127a)
     hostLegend(grid,key);  // the rule map's exception marks in this grid are this key's entries
     (grid as LiveHost).stamp=(n,s,p)=>{if(s===null){openKey(n);return;}const x=shiftOf.get(s);if(x)stampChip(n,x,p);};
+    (grid as LiveHost).quotaOf=quotaOf;
     grid.append(el('div',{class:'pg-row pg-head',role:'row'},el('div',{class:'pg-name',role:'columnheader'},plural(people.length,'person','people')),
       ...days.map(d=>{const we=isWeekend(d);return tag((n=>(we&&markWeekend(key,n),d===today&&markToday(key,n),n))(el('div',{class:'pg-day'+(we?' weekend':'')+(d===today?' today':'')+ctxCls(d),role:'columnheader','aria-label':formatDate(d,zone)},el('small',{},new Intl.DateTimeFormat('en-GB',{weekday:days.length>10?'narrow':'short',timeZone:'UTC'}).format(new Date(d+'T12:00:00Z'))),el('span',{},String(Number(d.slice(8)))))),{kind:'day',label:dayTitle(d),day:d,days:[d],shifts:visible.filter(s=>toLocal(s.start,zone).slice(0,10)===d).map(s=>s.id)},{pin:true});}),
       ...totals.map(t=>el('div',{class:totalClass(t.key),role:'columnheader'},totalName(t.key,src)))));
@@ -362,15 +363,17 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
         for(const t of totals){
           // A total the person has a quota for over these days shows the quota's own count against its amount, with a bar;
           // over its maximum or target, the warning colour and an alert. Otherwise the view's count alone.
-          const q=part?undefined:quotaOf(t.key,quotas,person.id,days),over=quotaOver(q),name=totalName(t.key,src);
+          const match=part?undefined:quotaOf(person.id,t.key),q=match?.row,over=quotaOver(q),name=totalName(t.key,src);
           const n=q?q.actual:t.key==='hours'?hoursIn(person.id):totalCount(t.key,mine,zone,src.times);
+          const label=totalLabel(name,t.key,n,q?.amount,over,match?.period);
           const bar=q?el('span',{class:'pg-bar'+(over?' over':''),'aria-hidden':'true'},el('span',{})):null;
           (bar?.firstChild as HTMLElement|undefined)?.style.setProperty('--fill',String(Math.min(1,n/Math.max(1e-9,q!.amount))));
           // data-*: the auto-schedule live view moves the hours as duties move (autoschedule_live.ts).
           const cell=el('div',{class:totalClass(t.key)+(over?' over':''),role:'gridcell','data-total':t.key,
             ...(t.key==='hours'?{'data-hours':n,'data-of':q?Math.max(1e-9,q.amount):'','data-target':q?q.amount:''}:{}),
-            'aria-label':`${name}: ${totalText(t.key,n)}${q?` of ${q.amount}`:''}${over?' · over target':''}`},
-            over?icon('alert'):null,el('span',{},mine.length||q?totalText(t.key,n,q?.amount):'—'),bar);
+            'aria-label':label,title:q?label:undefined},
+            over?icon('alert'):null,match?.period?el('small',{},'Rota quota '):null,
+            el('span',{},mine.length||q?totalText(t.key,n,q?.amount):'—'),bar);
           if(over)key.mark(cell,'over',el('span',{class:'pg-tot-key','aria-hidden':'true'},icon('alert'),el('span',{class:'pg-bar over lg-bar'},el('span',{}))),'Over target');
           row.append(cell);
         }

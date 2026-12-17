@@ -23,6 +23,34 @@ def test_spread_evenly_is_a_catalogue_line_with_a_configurable_gap():
         SpreadEvenly(kind='spread_evenly', mode='levelled', maximum_gap=2)
 
 
+@pytest.mark.parametrize('eligible', [False, True])
+def test_advisory_spread_counts_only_rank_eligible_overflow(golden_case, eligible):
+    from copy import deepcopy
+    from packages.contracts.schemas import PolicyDefinition
+    from packages.domain.validation import evaluate
+    from tests.golden_checks import place, shift
+    from tests.golden_safety import policy
+
+    data, ids = deepcopy(golden_case('A-SPREAD-01', lambda data, ids, spec: (data, ids)))
+    spread = policy(data, ids['spread'])
+    spread['definition']['severity'] = 'advisory'
+    duty = shift(data, ids['one'])
+    data['shifts'], data['focus_ids'] = [duty], [duty['id']]
+    rank = ids['trainee_rank'] if eligible else str(uuid4())
+    data['categories'][rank] = {**data['categories'][ids['trainee_rank']], 'id': rank}
+    limit = PolicyDefinition.model_validate({'severity': 'mandatory', 'scope': {}, 'rule': {
+        'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 1,
+        'overflow_maximum': 1, 'overflow_category_ids': [rank]}})
+    data['policies'] = [spread, {**spread, 'kind': 'supervision_limit', 'id': str(uuid4()),
+                                 'definition': limit.model_dump(mode='json')}]
+    place(data, duty['id'], [{'person_id': ids[key], 'participation': 'supervisor'} for key in ('p0', 'p1')] +
+          [{'person_id': ids[key], 'participation': 'trainee', 'supervisor_person_id': ids['p0']}
+           for key in ('p2', 'p3', 'p4')])
+    [warning] = [f for f in evaluate(data)['findings'] if f['code'] == 'SUPERVISION_LEVEL']
+    assert warning['severity'] == 'warning'
+    assert warning['detail']['reason'] == ('imbalance' if eligible else 'capacity')
+
+
 def test_five_trainees_and_three_supervisors_level_to_two_two_one():
     result = levelled_pairing(['t1', 't2', 't3', 't4', 't5'], ['s1', 's2', 's3'])
     assert sorted(result['counts'].values()) == [1, 2, 2]
@@ -235,3 +263,26 @@ def test_department_scale_pairing_helper_stays_bounded():
     # rota-wide scans while remaining independent of CP-SAT search time.
     from tests.test_performance_budget import python_budget
     assert elapsed < python_budget(2)
+
+
+def test_rotas_can_override_spread_settings_per_line_without_changing_supervision_modes():
+    from packages.contracts.schemas import PolicyDefinition
+
+    def policy(**line):
+        return PolicyDefinition.model_validate({'rule': {'kind': 'spread_evenly', 'maximum_gap': 0},
+            'listed_only': True, 'per_person': [line]})
+
+    settings = {'holder': 'supervisors', 'within': 'calendar_week', 'mode': 'maximum_gap'}
+    saved = policy(settings=settings, amount=2)
+    assert saved.per_person[0].settings.chosen() == settings
+    assert saved.rule.maximum_gap == 0
+    for invalid in (-1, .5, 101):
+        with pytest.raises(ValueError):
+            policy(settings=settings, amount=invalid)
+    with pytest.raises(ValueError, match='maximum gap of 1 or less'):
+        policy(settings={'mode': 'levelled'}, amount=2)
+    with pytest.raises(ValueError):
+        policy(settings={'mode': 'capacity'})
+    with pytest.raises(ValueError):
+        PolicyDefinition.model_validate({'rule': {'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 2},
+            'listed_only': True, 'per_person': [{'settings': {'mode': 'levelled'}}]})

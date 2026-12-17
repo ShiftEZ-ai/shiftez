@@ -2543,7 +2543,11 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
     if 'score_baseline' in data:
         result['score_baseline'] = json_value(data['score_baseline'])
     if 'staffing_role_bindings' in data:
-        result['staffing_role_bindings'] = json_value(data['staffing_role_bindings'])
+        # Keep only the role facts the input manifest binds for this rota's population.
+        from packages.domain.input_manifest import selected_population
+        people = selected_population(data)[3]
+        result['staffing_role_bindings'] = json_value({pid: rows for pid, rows in data['staffing_role_bindings'].items()
+                                                       if pid in people})
     from packages.domain.fairness import SEMANTICS as fairness_semantics
     result['fairness_semantics'] = data.get('fairness_semantics', fairness_semantics)
     from packages.contracts.schemas import DEFAULT_FAIR_SHARE_WINDOW

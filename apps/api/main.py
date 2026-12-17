@@ -54,7 +54,7 @@ from .version import __version__, build
 from .rate_limit import enforce, session_identity
 from .errors import Problem, integrity_problem, problem_payload, require, safe_message, validation_issues
 from .logging_setup import configure_logging
-from .serialization import record, job_record, json_value, projection_json_value
+from .serialization import record, job_record, json_value, projection_json_value, without_round_evidence
 from .services import agent_oauth
 from .services.leave_disclosure import disclose_leave
 from .settings import Settings
@@ -1000,6 +1000,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     "department": record(department), "organisation": record(org),
                     "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
                     "catalogue_version": department_version(db, actor.department_id),
+                    "supervision_writes": s.SUPERVISION_WRITES,
                     "roles": sorted(actor.roles), "person_id": actor.person_id,
                     "permissions": sorted(name for name in s.PERMISSION_NAMES if actor.permits(*s.PERMISSIONS[name])),
                     "bulk_staged_count": db.scalar(select(func.count()).select_from(m.BulkStaged).where(
@@ -2204,10 +2205,10 @@ def create_app(settings: Settings | None = None, engine=None):
 
     continuation_slot = Lock()
 
-    @app.post('/api/planner/continuation-preview', response_model=s.ContinuationPreview)
-    def continuation_preview(value: s.ContinuationPreviewInput, request: Request):
-        from .services.generation_reconciliation import (prepare_continuation, require_current_continuation,
-                                                          solve_continuation)
+    @app.post('/api/planner/selection-preview', response_model=s.SelectionPreview)
+    def selection_preview(value: s.GenerationApply, request: Request, revision: int = Query(ge=1)):
+        """Run the writer's reconciliation on a consistent read, then discard the plan."""
+        from .services.generation_reconciliation import read_selection, require_current_selection, solve_selection
         postgres = engine.dialect.name == 'postgresql'
         reader = engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True) if postgres else engine
         with ExitStack() as slot:
@@ -2216,17 +2217,57 @@ def create_app(settings: Settings | None = None, engine=None):
                     db.execute(text('BEGIN'))
                 actor = actor_for(request, db, write=True)
                 require_role(actor, 'coordinator')
-                require(settings.generation_engine == 'cp_sat', 'SOLVER_UNAVAILABLE',
-                        'Continuation checks require the constraint scheduler', 409)
+                require(continuation_slot.acquire(blocking=False), 'CHECK_BUSY',
+                        'Another scheduling check is running. Try again when it finishes.', 429)
+                slot.callback(continuation_slot.release)
+                command = s.Command(kind='generation.apply', expected_revision=revision,
+                                    payload=value.model_dump(mode='json'))
+                inputs = read_selection(db, actor, command, full_check=True)
+            plan = solve_selection(**inputs)
+            with transaction(reader) as db:
+                if not postgres:
+                    db.execute(text('BEGIN'))
+                current = actor_for(request, db, write=True)
+                require_role(current, 'coordinator')
+                require_current_selection(db, current, value, revision, plan)
+        receipt = plan['receipt']
+        return {key: receipt[key] for key in s.SelectionPreview.model_fields if key in receipt}
+
+    @app.post('/api/planner/continuation-preview', response_model=s.ContinuationPreview)
+    def continuation_preview(value: s.ContinuationPreviewInput, request: Request):
+        from .services.generation_reconciliation import (prepare_continuation, read_selection,
+                                                          require_current_continuation, solve_continuation,
+                                                          solve_selection)
+        postgres = engine.dialect.name == 'postgresql'
+        reader = engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True) if postgres else engine
+        with ExitStack() as slot:
+            with transaction(reader) as db:
+                if not postgres:
+                    db.execute(text('BEGIN'))
+                actor = actor_for(request, db, write=True)
+                require_role(actor, 'coordinator')
                 require(continuation_slot.acquire(blocking=False), 'CHECK_BUSY',
                         'Another continuation check is running; try again when it finishes', 429)
                 slot.callback(continuation_slot.release)
-                data, currency = prepare_continuation(db, actor, value)
+                command = s.Command(kind='generation.apply', expected_revision=value.earlier_revision,
+                                    payload=value.proposal.model_dump(mode='json'))
+                inputs = read_selection(db, actor, command, full_check=False)
+                from packages.domain.generation import effective_engine
+                require(effective_engine(inputs['frozen'], settings.generation_engine) == 'cp_sat',
+                        'SOLVER_UNAVAILABLE', 'Continuation checks require the constraint scheduler', 409)
+            plan = solve_selection(**inputs)
+            with transaction(reader) as db:
+                if not postgres:
+                    db.execute(text('BEGIN'))
+                actor = actor_for(request, db, write=True)
+                require_role(actor, 'coordinator')
+                data, currency = prepare_continuation(db, actor, value, plan=plan)
             status, solver_status = solve_continuation(data)
             with transaction(reader) as db:
                 if not postgres:
                     db.execute(text('BEGIN'))
                 current_actor = actor_for(request, db, write=True)
+                require_role(current_actor, 'coordinator')
                 require((current_actor.identity_id, current_actor.department_id) == (actor.identity_id, actor.department_id),
                         'PLANNER_CONTEXT_CHANGED', 'The signed-in department changed; check again', 409)
                 require_current_continuation(db, current_actor, value, currency)
@@ -3118,6 +3159,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     publications, query = external_schedule(db, workspace, department_ids, lo, hi, org.timezone)
                     external = shift_records(db, db.scalars(query)) if publications else []
             planner_effects(data, org.timezone, external_shifts=external)
+            data['workspace']['validation'] = without_round_evidence(data['workspace'].get('validation'))
             disclose_leave(db, actor, data["workspace"].get("validation"))
         if view == "schedule":
             from .serialization import schedule_projection
@@ -3155,6 +3197,10 @@ def create_app(settings: Settings | None = None, engine=None):
         data = copy.deepcopy({key: value for key, value in in_force_snapshot(db, publication).items()
                               if key not in {'fairness_qualification', 'staffing_role_bindings'}})
         from .auth import can_read_rules
+        for container in (data, data.get('workspace') or {}):
+            for key in ('validation', 'original_validation'):
+                if key in container:
+                    container[key] = without_round_evidence(container[key])
         if not can_read_rules(actor) and 'leadership' in data:
             data['leadership']['policies'] = []
         from .services.people import visible_person
@@ -3227,7 +3273,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     "operational": operational, "publication": record(pub, exclude=("snapshot", "validation")), "snapshot": data,
                     **({'summary': rota_summary(pub.validation)['issued_counts']}
                        if actor.permits(*s.PERMISSIONS['publications.read_team']) else {}),
-                    "original_validation": pub.validation if actor.permits(*s.PERMISSIONS['publications.read_team']) else {"valid_at_publication": pub.validation["valid"]}}
+                    "original_validation": without_round_evidence(pub.validation) if actor.permits(*s.PERMISSIONS['publications.read_team']) else {"valid_at_publication": pub.validation["valid"]}}
             # as_of is a read timestamp; all meaningful operational changes are fingerprinted.
             tag = 'W/"' + hashlib.sha256(json.dumps(
                 {**body, 'operational': {key: value for key, value in operational.items() if key != 'as_of'}},
@@ -3309,11 +3355,12 @@ def create_app(settings: Settings | None = None, engine=None):
             from packages.domain.input_manifest import digest
             stamp = digest([input_stamp(db, workspace), tag])
             def build(_):
-                evaluation = evaluate(domain_snapshot(db, workspace, operational=True))
+                evaluation = without_round_evidence(evaluate(
+                    domain_snapshot(db, workspace, operational=True), _skip_rounds=True))
                 changes = [] if own_only else publication_input_changes(db, pub, actor.organisation_id)
                 return {"evaluation": evaluation, "input_changes": changes}
             entry = cached(db, [workspace.id], 'publication_coverage', {workspace.id: stamp}, build)[workspace.id]
-            result = dict(entry["evaluation"])
+            result = without_round_evidence(dict(entry["evaluation"]))
             if own_only:
                 result["coverage"] = [r for r in result["coverage"] if r["shift_id"] in visible]
                 # Rule findings are operator information, including on the staff member's own published duties.
@@ -4205,6 +4252,8 @@ def create_app(settings: Settings | None = None, engine=None):
             if job.id not in legacy and retained.get(JOB_RESULT_VISIBILITY) is not False:
                 result = job_result_with_reconciliation(job, result)
             result = public_generation_result(result)
+            if job.kind != 'generation' and isinstance(result, dict):
+                result = without_round_evidence(result)
             include_events = job.kind == 'generation' and job.status == 'running'
             if include_events and ((job.progress or {}).get('events') or (job.progress or {}).get('solution')
                                    or (job.progress or {}).get('precheck_issues')):

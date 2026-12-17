@@ -14,6 +14,8 @@ import {liveProgress,liveSolution,generationLiveness,LIVE_STEPS,type AnimationSe
 import type {Row,WorkspaceData} from './types.js';
 import {isClosed,staffingTally,staffingWords} from './planner_logic.js';
 import {applyWrote} from './api.js';
+import {quotaOf,quotaOver,totalLabel,totalName,totalText} from './planner_totals.js';
+import type {QuotaRow} from './quotas.js';
 
 const EASE='cubic-bezier(.4,0,.2,1)';
 const reducedMotion=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -83,7 +85,8 @@ export function frozen(x:HTMLElement|null){
   x.replaceWith(y);return y;
 }
 type Duty={code:string;hue:string;name:string;time:string};
-type Ctx={shift:(id:string)=>Row|undefined;day:(id:string)=>string;duty:(id:string)=>Duty;name:(person:string)=>string;label:(person:string)=>string};
+type Ctx={shift:(id:string)=>Row|undefined;day:(id:string)=>string;duty:(id:string)=>Duty;name:(person:string)=>string;label:(person:string)=>string;
+  /** The quota report rows the People grid draws against (planner_people.ts; none in the Configuration preview). */quotas?:()=>readonly QuotaRow[]};
 /** `apply` returns the flights it started (play releases the rest of what it reserved). */
 type View={kind:'people'|'week';grid:HTMLElement;rows:(op:Op)=>number;apply:(op:Op,style:Style,f:Batch,m:Motion)=>number;
   /** The cells a change of the result is in (ringed at Done). */ring:(op:Op)=>(HTMLElement|null|undefined)[]};
@@ -91,15 +94,34 @@ type View={kind:'people'|'week';grid:HTMLElement;rows:(op:Op)=>number;apply:(op:
 const hoursOf=(s:Row|undefined,person=''):number=>{if(!s)return 0;const p=person?((s.participants||[]) as Row[]).find(x=>x.person_id===person):undefined;
   return (Date.parse(p?.end||s.end)-Date.parse(p?.start||s.start))/36e5;};
 
+const OVER_ENTRY=/^k\d+:over$/,overEntry=new WeakMap<HTMLElement,string>(),HOURS=totalName('hours',{times:[],types:[]});
+/** A person's Hours total as the People grid draws it (planner_people.ts) at a live count: its words, bar and name and,
+ *  against its quota (`q`), over the quota's maximum or target the warning colour, alert and "over target", set and
+ *  cleared as the count crosses the amount. The Over target key entry is the grid's own: an over cell carries it while
+ *  the key lists it (the redraw at Done keys every mark). */
+export function paintHours(grid:HTMLElement,h:HTMLElement,now:number,q:QuotaRow|undefined){
+  const amount=h.dataset.target?Number(h.dataset.target):undefined,of=Number(h.dataset.of)||1,over=q?quotaOver(q,now):h.classList.contains('over');
+  const text=h.querySelector(':scope>span:not(.pg-bar)');if(text)text.textContent=totalText('hours',now,amount);
+  h.querySelector<HTMLElement>('.pg-bar>span')?.style.setProperty('--fill',String(Math.min(1,Math.max(0,now/of))));
+  h.setAttribute('aria-label',totalLabel(HOURS,'hours',now,amount,over));
+  if(!q)return;
+  h.classList.toggle('over',over);h.querySelector('.pg-bar')?.classList.toggle('over',over);
+  const alert=h.querySelector(':scope>.icon');if(over&&!alert)h.prepend(icon('alert'));else if(!over)alert?.remove();
+  const own=(h.getAttribute('data-lg')||'').split(' ').filter(t=>t&&!OVER_ENTRY.test(t));
+  const entry=overEntry.get(grid)||[...grid.querySelectorAll('[data-lg]')].flatMap(n=>(n.getAttribute('data-lg')||'').split(' ')).find(t=>OVER_ENTRY.test(t));
+  if(entry)overEntry.set(grid,entry);
+  const lg=[...own,...over&&entry?[entry]:[]].join(' ');if(lg)h.setAttribute('data-lg',lg);else h.removeAttribute('data-lg');
+}
+
 /** Stamps a chip the live view draws through its grid's own key (LiveHost.stamp: that grid's colour rule and entries;
  *  `s` null: an open place), so a live chip is keyed exactly as the grid would key it (every mark has one). */
 const stampAs=(grid:HTMLElement,chip:Element,s:string|null,p='')=>{chip.removeAttribute('data-lg');(grid as LiveHost).stamp?.(chip,s,p);};
 
 /** People: a row per person, a chip per duty; places come from and go back to the Open places row. */
 export function peopleView(grid:HTMLElement,c:Ctx):View{
-  const rows=new Map<string,number>(),cells=new Map<string,HTMLElement>(),open=new Map<string,HTMLElement>(),hours=new Map<string,HTMLElement>();
+  const rows=new Map<string,number>(),cells=new Map<string,HTMLElement>(),open=new Map<string,HTMLElement>(),hours=new Map<string,HTMLElement>(),days:string[]=[];
   grid.querySelectorAll<HTMLElement>('.pg-row.person-group[data-row-person]').forEach((r,i)=>{const p=r.dataset.rowPerson!;rows.set(p,i);
-    for(const cell of r.querySelectorAll<HTMLElement>('.pg-cell[data-day]'))cells.set(p+'|'+cell.dataset.day,cell);
+    for(const cell of r.querySelectorAll<HTMLElement>('.pg-cell[data-day]')){cells.set(p+'|'+cell.dataset.day,cell);if(!i)days.push(cell.dataset.day!);}
     const h=r.querySelector<HTMLElement>('.pg-hours[data-hours]');if(h)hours.set(p,h);});
   for(const cell of grid.querySelectorAll<HTMLElement>('.pg-open-row .pg-cell[data-day]'))open.set(cell.dataset.day!,cell);
   const cellOf=(p:string,s:string)=>cells.get(p+'|'+c.day(s));
@@ -117,9 +139,9 @@ export function peopleView(grid:HTMLElement,c:Ctx):View{
     if(!chip){chip=el('span',{class:'pg-chip pg-open'},el('b',{}));stampAs(grid,chip,null);cell.prepend(chip);}
     chip.dataset.open=String(n);chip.firstElementChild!.textContent='+'+n;nudge(chip,m);};
   const work=(p:string,s:string,sign:number)=>{const h=hours.get(p);if(!h||!cellOf(p,s))return;
-    const now=Number(h.dataset.hours)+sign*hoursOf(c.shift(s)),of=Number(h.dataset.of)||1,target=h.dataset.target;h.dataset.hours=String(now);
-    const text=h.querySelector('span:not(.pg-bar)');if(text)text.textContent=`${Math.round(now)}${target?' / '+target:''} h`;
-    h.querySelector<HTMLElement>('.pg-bar>span')?.style.setProperty('--fill',String(Math.min(1,Math.max(0,now/of))));};
+    const now=Number(h.dataset.hours)+sign*hoursOf(c.shift(s)),target=h.dataset.target;h.dataset.hours=String(now);
+    // The quota the cell was drawn against (planner_people.ts: the same lookup), so its mark follows the moving hours.
+    paintHours(grid,h,now,target?quotaOf('hours',c.quotas?.()||[],p,days):undefined);};
   // FLIP: read where each chip is, move it, read where it landed, then play it from the old place.
   const fly=(f:Batch,m:Motion,moves:{chip:HTMLElement;from?:HTMLElement;to:HTMLElement;bow:number}[],write:()=>void)=>{
     const firsts:DOMRect[]=[],lasts:DOMRect[]=[];
@@ -394,7 +416,8 @@ function start(id:string,first:LiveHooks):Run{
   const shifts=new Map(first.data.shifts.map(s=>[String(s.id),s]));
   const day=(s:string)=>{const x=shifts.get(s);return x?run.hooks.day(x):'';};
   const base=new Set<string>();for(const s of first.data.shifts)if(!s.context)for(const p of s.participants||[])base.add(key(String(s.id),String(p.person_id)));
-  const ctx:Ctx={shift:s=>shifts.get(s),day,duty:s=>{const x=shifts.get(s);return x?run.hooks.duty(x):{code:'?',hue:'slate',name:'',time:''};},name:p=>run.hooks.name(p),label:p=>run.hooks.label(p)};
+  const ctx:Ctx={shift:s=>shifts.get(s),day,duty:s=>{const x=shifts.get(s);return x?run.hooks.duty(x):{code:'?',hue:'slate',name:'',time:''};},name:p=>run.hooks.name(p),label:p=>run.hooks.label(p),
+    quotas:()=>run.hooks.data.workspace.validation?.quota_report?.rows||[]};
   let shown=new Set(base);
   const model=liveModel(base,s=>!!shifts.get(s)&&!shifts.get(s)!.context&&!isClosed(shifts.get(s)!)),{target,queue}=model;
   let held=false,catching=false,progress:LiveProgress|null=null,lastJob:Row|null=null,lastWorker:GenerationWorker|null|undefined=null,livenessCheckedAt=0,readAt=0,lastUpdate=performance.now(),done=false,view:View|null=null,pendingGrid:HTMLElement|null=null;

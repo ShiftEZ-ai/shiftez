@@ -415,3 +415,144 @@ console.log(JSON.stringify({
     assert got['swapStage'] == 'Waiting for Dr Keiko Cooper'
     assert got['calSubjectLabel'] == 'Calendar'
     assert got['personSubjectLabel'] == 'Person'
+
+
+def test_request_panel_preserves_focused_person_link_across_detail_redraw(client_modules):
+    got = run(client_modules, r"""
+const dom = await import(DOM_URL);
+const tv = await mod('table_view.js');
+const sp = await mod('side_panel.js');
+const pl = await mod('person_label.js');
+const req = await mod('requests.js');
+
+// Mirror real browser behaviour: detaching document.activeElement drops focus to document.body,
+// and FOCUS_CONTROLS matches buttons/links/form inputs cleanly in the Node shim.
+const syncBlur = () => {
+  if (document.activeElement && document.activeElement !== document.body && !document.activeElement.isConnected) {
+    document.activeElement = document.body;
+  }
+};
+const _rc = N.prototype.replaceChildren;
+N.prototype.replaceChildren = function (...items) { _rc.call(this, ...items); syncBlur(); };
+const _rw = N.prototype.replaceWith;
+N.prototype.replaceWith = function (...items) { _rw.call(this, ...items); syncBlur(); };
+const _m = N.prototype.matches;
+N.prototype.matches = function (sel) {
+  if (sel === dom.FOCUS_CONTROLS) {
+    return ['BUTTON', 'SELECT', 'TEXTAREA'].includes(this.tagName)
+      || (this.tagName === 'A' && 'href' in this.attrs)
+      || (this.tagName === 'INPUT' && this.attrs.type !== 'hidden');
+  }
+  return _m.call(this, sel);
+};
+
+const people = [
+  { id: 'p1', revision: 1, display_name: 'Dr Leila Haddad' },
+  { id: 'p2', revision: 1, display_name: 'Dr Keiko Cooper' },
+];
+pl.useNames({
+  rows: kind => kind === 'people' ? people : [],
+  person: id => people.find(p => p.id === id),
+  label: () => ({ parts: ['full'] }),
+});
+
+const swapRow = {
+  id: 'sw-1', revision: 1, source: 'swap', type: 'swap', kind: 'give',
+  stage: 'reply', status: 'offered', effective_status: 'offered',
+  proposer_person_id: 'p1', proposer_name: 'Dr Leila Haddad',
+  recipient_person_id: 'p2', recipient_name: 'Dr Keiko Cooper',
+  offered_assignment: { id: 'a1', type: 'Night', start: '2026-10-08T19:00:00Z', end: '2026-10-09T07:00:00Z' },
+  counteroffered_assignment: null, reason: 'Family commitment', can_decide: false,
+};
+
+let detailResolvers = [];
+globalThis.fetch = url => {
+  const u = String(url);
+  if (u.includes('/api/requests/all?id=sw-1')) {
+    return new Promise(resolve => detailResolvers.push(payload => resolve({
+      ok: true, status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => payload,
+      text: async () => JSON.stringify(payload),
+    })));
+  }
+  const body = u.includes('/api/requests/all')
+    ? { items: [swapRow], total: 1, limit: 100, offset: 0, has_more: false,
+        counts: { to_decide: 0, stages: { reply: 1 } }, wishes: null }
+    : u.includes('/api/table-views') ? { views: [], defaults: {} }
+    : { balances: [] };
+  return Promise.resolve({
+    ok: true, status: 200,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  });
+};
+
+const runScenario = async (detailItem) => {
+  sp.closeDock();
+  detailResolvers = [];
+  const navigated = [];
+  tv.clearTableViews();
+  setPhoneMode(false);
+  tv.openTableState('requests', { filters: {}, group: '', layout: 'table' });
+  document.body.replaceChildren();
+  const main = dom.el('main', { id: 'main' });
+  document.body.append(main);
+  const c = {
+    ...ctx,
+    me: { roles: ['coordinator'], person_id: null, identity_id: 'id-coord', staff_swap_access: false, organisation: { timezone: 'Etc/GMT-2', week_start: 0 } },
+    permits: (...ks) => ks.some(k => dom.hasAccess(['coordinator'], k)),
+    catalogues: { people, leave_types: [], duty_types: [], assignment_types: [], locations: [], categories: [], tags: [] },
+    refresh: async () => {},
+    navigate: path => navigated.push(path),
+  };
+  await req.requestsPage(c, main, { query: new URLSearchParams('open=sw-1'), setQuery: () => {}, showDay: () => {} });
+  await settle();
+
+  const panel = document.body.querySelector('.request-panel');
+  const tableDuplicate = main.querySelectorAll('button').filter(b => b.textContent.trim() === 'Dr Keiko Cooper');
+  const targetBefore = panel.querySelector('.request-facts').querySelectorAll('button').find(b => b.textContent.trim() === 'Dr Keiko Cooper');
+  const keyBefore = targetBefore.getAttribute('data-focus-key');
+  targetBefore.focus();
+
+  detailResolvers[0]({
+    item: detailItem,
+    history: [
+      { action: 'swap.offered', at: '2026-10-01T09:00:00Z', actor: 'Dr Leila Haddad', actor_person_id: 'p1', reason: '' },
+      { action: 'swap.accept', at: '2026-10-01T10:00:00Z', actor: 'Dr Keiko Cooper', actor_person_id: 'p2', reason: '' },
+    ],
+  });
+  await settle();
+
+  const active = document.activeElement;
+  active.click();
+  return {
+    tableDuplicateCount: tableDuplicate.length,
+    historyLoaded: !!panel.querySelector('.request-history') && !panel.querySelector('.request-history-wait'),
+    sameNode: active === targetBefore,
+    inFacts: !!panel.querySelector('.request-facts')?.contains(active),
+    connected: !!active?.isConnected,
+    activeName: active?.textContent?.trim() || '',
+    keyPreserved: !!keyBefore && active?.getAttribute('data-focus-key') === keyBefore,
+    navigated,
+  };
+};
+
+const unchanged = await runScenario({ ...swapRow });
+const updated = await runScenario({ ...swapRow, revision: 2, reason: 'Updated family commitment' });
+sp.closeDock();
+console.log(JSON.stringify({ unchanged, updated, failures }));
+process.exit(0);
+""")
+
+    assert got['failures'] == [], got
+    for label, res in [('unchanged', got['unchanged']), ('updated', got['updated'])]:
+        assert res['tableDuplicateCount'] >= 1, (label, res)
+        assert res['historyLoaded'], (label, res)
+        assert res['inFacts'] and res['connected'], (label, res)
+        assert res['activeName'] == 'Dr Keiko Cooper', (label, res)
+        assert res['keyPreserved'], (label, res)
+        assert res['navigated'] == ['people?open=p2'], (label, res)
+    assert got['unchanged']['sameNode'] is True, got['unchanged']
+    assert got['updated']['sameNode'] is False, got['updated']

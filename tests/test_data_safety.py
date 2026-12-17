@@ -1469,12 +1469,22 @@ def test_installation_admin_migration_is_independent_of_runtime_code():
 @pytest.mark.parametrize('populated', [False, True])
 def test_installation_admin_migration_preserves_rows_and_seeds_once(session_limits_database, populated):
     from importlib import import_module
+    from unittest.mock import patch
 
+    from alembic import util as alembic_util
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
     from sqlalchemy import select
 
+    from packages.domain.time import aware
     from .migration_support import historical_seed
+
+    moment = datetime(2026, 1, 10, 23, 30, tzinfo=timezone.utc)
+
+    class MigrationClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return moment.astimezone(tz)
 
     url = session_limits_database
     cfg = manage.alembic_config(url)
@@ -1487,6 +1497,8 @@ def test_installation_admin_migration_preserves_rows_and_seeds_once(session_limi
         with engine.begin() as db:
             if populated:
                 seed = historical_seed(db)
+                db.execute(text("UPDATE organisations SET timezone = 'Etc/GMT-2' WHERE id = :id"),
+                           {'id': seed['organisation_id']})
                 departments = Table('departments', MetaData(), autoload_with=db)
                 later_id = m.uid()
                 db.execute(departments.insert().values(id=later_id, revision=1, created_at=m.now(),
@@ -1503,7 +1515,18 @@ def test_installation_admin_migration_preserves_rows_and_seeds_once(session_limi
                                                            'role': 'admin', 'starts_on': start, 'revoked': False, **values}))
             original = list(db.execute(binding.select().order_by(binding.c.id)))
 
-        command.upgrade(cfg, revision)
+        load_python_file = alembic_util.load_python_file
+
+        def load_migration(dir_, filename):
+            module = load_python_file(dir_, filename)
+            if getattr(module, 'revision', None) == revision:
+                module.datetime = MigrationClock
+            return module
+
+        # Patch only the loaded migration module so SQLAlchemy's SQLite DateTime bind processor
+        # still sees ordinary datetime instances. Local time is already the next day.
+        with patch.object(alembic_util, 'load_python_file', side_effect=load_migration):
+            command.upgrade(cfg, revision)
         role_check = next(c['sqltext'] for c in inspect(engine).get_check_constraints('role_bindings')
                           if re.match(r'^\(*"?role\b', c['sqltext'].strip()))
         assert set(re.findall(r"'([a-z_]+)'", role_check)) == {
@@ -1521,6 +1544,9 @@ def test_installation_admin_migration_preserves_rows_and_seeds_once(session_limi
             if populated:
                 grant, = grants
                 event, = audit
+                assert grant.revision == 1
+                assert aware(grant.created_at) == aware(event.created_at) == moment
+                assert grant.starts_on == date(2026, 1, 11)
                 assert (grant.identity_id, grant.department_id) == (seed['identities']['admin'], seed['department_id'])
                 assert (event.action, event.target_id, event.actor_id) == ('role.grant', grant.id, grant.identity_id)
                 assert event.reason == 'Installation admin granted to the first administrator'

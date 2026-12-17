@@ -1113,8 +1113,20 @@ def main():
             sweep=candidate.get("selection") == MAIN_BROWSER_SWEEP,
             nightly_nodes=nightly_nodes if name == "junit.xml" else (),
             node_bucket=node_bucket if name == "junit.xml" else None))
-    if hardening.load()['node_census']:receipt["base_census_sha256"]=canaries.sha(reports/"base-census.json")
-    (reports / "shard-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    flags = hardening.load()
+    if flags["node_census"]:
+        receipt["base_census_sha256"] = canaries.sha(reports / "base-census.json")
+    path = reports / "shard-receipt.json"
+    path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+
+    # Only a complete bundle may reach the upload step. Recheck earlier invocations after the last one finishes.
+    maker.verify_shard_plan(reports, seal)
+    if path.is_symlink() or policy.decode(path.read_bytes()) != receipt:
+        raise ValueError("Shard receipt differs from the planned execution")
+    for row in receipt["reports"]:
+        canaries.report_cases(reports / row["file"], row, selected_scope=selected if "selection" in candidate else ())
+    if flags["canaries"]:
+        canaries.verify_directory(reports, allow_product_errors=True, partial="selection" in candidate)
 
 
 if __name__ == "__main__":

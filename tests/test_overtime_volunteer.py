@@ -794,6 +794,46 @@ def test_approval_rechecks_the_current_overtime_line(h):
     assert facts(h) == []
 
 
+def test_offers_keep_their_clinic_and_duty_type_names_after_eligibility_and_records_end(h):
+    rule, _ = offer_rule(h)
+    clinic, duty = h.seed["services"][0], h.seed["type"]
+    row = offer(h, service_id=clinic, assignment_type_id=duty)["record"]
+    with transaction(h.app.state.engine) as db:
+        names = {"service_name": db.get(m.Service, clinic).name, "assignment_type_name": db.get(m.AssignmentType, duty).name}
+
+    def labels(role):
+        listed = next(r for r in h.get(role, "/api/requests")["requests"] if r["id"] == row["id"])
+        item = h.get(role, "/api/requests/all?id=" + row["id"])["item"]
+        paged = next(r for r in h.get(role, "/api/requests/all")["items"] if r["id"] == row["id"])
+        return [{key: shown["overtime"][key] for key in names} for shown in (listed, item, paged)]
+
+    assert labels("staff") == labels("coordinator") == [names] * 3
+    # The person's lines no longer allow it, and the clinic and duty type have since ended: the offer still names them.
+    h.command("approver", "policy.retire", {"reason": "Synthetic eligibility ended"}, rule["id"], rule["revision"])
+    with transaction(h.app.state.engine, write=True) as db:
+        for record in (db.get(m.Service, clinic), db.get(m.AssignmentType, duty)):
+            record.active, record.ends_on = False, date(2026, 10, 1)
+            db.get(m.Department, record.department_id).catalogue_revision += 1  # as a catalogue edit records it
+    assert eligibility(h)["choices"] == {"services": [], "assignment_types": []}
+    assert labels("staff") == [names] * 3
+    with transaction(h.app.state.engine) as db:
+        stored = db.get(m.RequestRecord, row["id"]).overtime
+        assert "service_name" not in stored and "assignment_type_name" not in stored  # named on read, never stored
+        organisation = db.get(m.Person, h.seed["people"][0]).organisation_id
+    # Another department's clinic is never named, even when an offer's stored payload points at it.
+    with transaction(h.app.state.engine, write=True) as db:
+        department = m.Department(organisation_id=organisation, name="Other synthetic department")
+        db.add(department)
+        db.flush()
+        foreign = m.Service(department_id=department.id, name="Synthetic foreign clinic", starts_on=date(2020, 1, 1))
+        db.add(foreign)
+        db.flush()
+        request = db.get(m.RequestRecord, row["id"])
+        request.overtime = {**request.overtime, "service_id": foreign.id, "assignment_type_id": None}
+        request.revision += 1
+    assert labels("staff") == [{"service_name": None, "assignment_type_name": None}] * 3
+
+
 @pytest.mark.parametrize("decision", ["approve", "reject"])
 def test_bulk_decide_and_undo_keep_all_overtime_fact_effects_atomic(database, decision):
     h = database

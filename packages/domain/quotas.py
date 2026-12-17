@@ -10,8 +10,6 @@ from collections import defaultdict
 from datetime import date, timedelta
 from fractions import Fraction
 import copy
-import csv
-import io
 import json
 import math
 from typing import get_args
@@ -1349,18 +1347,16 @@ def project_report(report, person_id=None):
 
 
 def quota_csv(report, publication_id, sequence):
-    from .reports import safe_cell
-    out = io.StringIO(newline="")
-    writer = csv.writer(out, quoting=csv.QUOTE_ALL)
+    from .reports import CsvWriter
+    writer = CsvWriter()
     columns = ["policy_id", "policy_revision", "policy_name", "person_id", "display_name", "starts_on", "ends_on",
                "metric", "comparison", "amount", "actual", "difference", "status", "severity", "overtime",
                "assignment_type_ids", "participation", "scope", "exception_id"]
     if any('count_bucket' in row for row in report['rows']):
         columns.append('count_bucket')
     calculation_columns = ['default_amount', 'reference_days', 'department_days', 'calculated_amount', 'rounding', 'override_amount', 'override_reason']
-    writer.writerow(["publication_id", "publication_sequence", "metric_version", "timezone", "basis", "complete", *columns, *calculation_columns])
+    writer.row(["publication_id", "publication_sequence", "metric_version", "timezone", "basis", "complete", *columns, *calculation_columns])
     for row in report["rows"]:
-        writer.writerow([safe_cell(x) for x in [publication_id, sequence, report["metric_version"], report["timezone"],
-                                               report["basis"], report["complete"], *[row.get(k, '') for k in columns],
-                                               *[row.get('target_calculation', {}).get(k, '') for k in calculation_columns]]])
-    return out.getvalue()
+        writer.row([publication_id, sequence, report["metric_version"], report["timezone"], report["basis"], report["complete"],
+                    *[row.get(k, '') for k in columns], *[row.get('target_calculation', {}).get(k, '') for k in calculation_columns]])
+    return writer.take()

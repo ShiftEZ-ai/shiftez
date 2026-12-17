@@ -90,7 +90,8 @@ def test_person_contact_visibility_across_readers(pg, role):
         assert not any(value in response.text for value in CONTACT.values())
         reports[query.split('&', 1)[0]] = response.text
     if can_read_publication:
-        row, = csv.DictReader(io.StringIO(reports['assignments']))
+        assert reports['assignments'].startswith('\ufeff') and not reports['assignments'].startswith('\ufeff\ufeff')
+        row, = csv.DictReader(io.StringIO(reports['assignments'].removeprefix('\ufeff')))
         assert (row['publication_id'], row['shift_id'], row['person']) == (pub, duty['id'], person['display_name'])
         assert f"{person['display_name']} (" in reports['print']
         calendar = reports['ics'].replace('\r\n ', '')

@@ -15,7 +15,7 @@ import pytest
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, expect
 
 from .test_browser import browser, live_server, sign_in, navigate, open_app, open_rota, pick_view, pick_calendar_layout, new_context, planner_tool, retained_grid_scroll_listeners, SCHEDULE_VIEWS  # noqa: F401
-from .test_browser_overflow import adversarial, crawl, surfaces, settle
+from .test_browser_overflow import adversarial, crawl, surfaces, settle, wait_for_checks
 
 pytestmark = pytest.mark.browser
 GUARD = Path(__file__).with_name('sticky_guard.js').read_text(encoding='utf-8')
@@ -1008,32 +1008,37 @@ def test_fit_clamp_during_smooth_scroll_keeps_unnamed_axis(browser, live_server,
 
 @pytest.mark.parametrize('role', ['approver', 'auditor'])
 def test_the_week_grid_is_no_wider_than_its_columns_on_a_phone(browser, live_server, h, role):
-    """A phone's 44 px tap area around an issue marker at the end of the last day's cell stays inside the cell: the week
-    grid scrolls exactly its columns, with its widest content (a day head's marker and coverage, the last day's open
-    place and its marker) and no selection box holding the marker in (issue 975)."""
+    """A phone's 44 px tap area around an issue marker at the end of the last day's cell stays inside the cell: the Week
+    and Month grids scroll exactly their columns, with their widest content (a day head's marker and coverage, the last
+    day's open place and its marker) and no selection box holding the marker in (issue 975)."""
     w = _adversarial_draft(h)
     context, page = sign_in(browser, live_server, role, viewport={'width': 390, 'height': 844}, route=f"planner/{w['id']}")
     try:
-        expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
-        # A phone opens the week as the day list; the grid is the layout switch's other choice.
+        wait_for_checks(page)
+        # A phone opens the calendar as the day list; the grid is the layout switch's other choice (shared by Week and Month).
         pick_calendar_layout(page, 'Grid')
-        grid = page.locator('.planner-main .wk-grid')
-        expect(grid).to_be_visible()
-        # The check's findings are drawn (a state, waited for): a day head with a marker and its coverage, and a marker
-        # ending the last day's cell in some row.
-        page.wait_for_function("""() => {
-          const g = document.querySelector('.planner-main .wk-grid');
-          return !!g?.querySelector('.wk-day:has(button.iss-mark):has(.wk-cov)')
-            && [...g.querySelectorAll(':scope > .wk-row:not(.wk-head)')]
-              .some(r => r.lastElementChild?.querySelector(':scope > :is(.wk-open-row, .wk-cell-mark) > button.iss-mark'));
-        }""")
-        for width in (390, 320):
-            page.set_viewport_size({'width': width, 'height': 844})
-            settle(page)
-            fit = grid.evaluate("""g => ({grid: [g.scrollWidth, g.clientWidth],
-              scroller: [g.closest('.wk-scroller').scrollWidth, g.offsetWidth]})""")
-            assert fit['grid'][0] <= fit['grid'][1], (width, fit)
-            assert fit['scroller'][0] <= fit['scroller'][1], (width, fit)
+        for view, selector in (('Week', '.planner-main .wk-grid:not(.mo)'), ('Month', '.planner-main .wk-grid.mo')):
+            if view != 'Week':
+                page.set_viewport_size({'width': 390, 'height': 844})
+                pick_view(page, view)
+                wait_for_checks(page)
+            grid = page.locator(selector)
+            expect(grid).to_be_visible()
+            # The check's findings are drawn (a state, waited for): a day head with a marker and its coverage, and a marker
+            # ending the last day's cell in some row.
+            page.wait_for_function("""sel => {
+              const g = document.querySelector(sel);
+              return !!g?.querySelector('.wk-day:has(button.iss-mark):has(.wk-cov)')
+                && [...g.querySelectorAll(':scope > .wk-row:not(.wk-head, .mo-wk, .mo-none)')]
+                  .some(r => r.lastElementChild?.querySelector(':scope > :is(.wk-open-row, .wk-cell-mark) > button.iss-mark'));
+            }""", arg=selector)
+            for width in (390, 320):
+                page.set_viewport_size({'width': width, 'height': 844})
+                settle(page)
+                fit = grid.evaluate("""g => ({grid: [g.scrollWidth, g.clientWidth],
+                  scroller: [g.closest('.wk-scroller').scrollWidth, g.offsetWidth]})""")
+                assert fit['grid'][0] <= fit['grid'][1], (view, width, fit)
+                assert fit['scroller'][0] <= fit['scroller'][1], (view, width, fit)
     finally:
         context.close()
 

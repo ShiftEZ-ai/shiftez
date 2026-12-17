@@ -16,7 +16,7 @@ CACHES = {
     "planner_week.ts": ["ruleCache"],  # held fill asks: asks.reset(), guarded in test_web_ssot_guards.py
     "planner_why.ts": ["cache"],
     "person_timeline.ts": ["available"],
-    "requests.ts": ["choiceNames"],
+    "requests.ts": ["swapDecliners"],
     "rule_catalogue.ts": ["proposedDrafts", "pendingLines", "schema", "drafts", "checked"],
 }
 

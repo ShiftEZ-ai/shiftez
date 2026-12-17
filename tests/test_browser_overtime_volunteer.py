@@ -165,7 +165,7 @@ def test_a_new_request_opened_before_eligibility_lands_gains_the_overtime_kind(b
 
 def test_staff_offer_overtime_for_a_clinic_their_line_allows(browser, live_server, h):
     """Staff have no department lists: the clinics and duty types they may choose come from their own overtime lines."""
-    offer_rule(h)
+    rule, _ = offer_rule(h)
     with transaction(h.app.state.engine) as db:
         clinic = db.get(m.Service, h.seed['services'][0]).name
         others = [db.get(m.Service, sid).name for sid in h.seed['services'][1:]]
@@ -188,6 +188,8 @@ def test_staff_offer_overtime_for_a_clinic_their_line_allows(browser, live_serve
         assert item['overtime']['dates'] == [COVERED_DATE]
         assert item['overtime']['service_id'] == h.seed['services'][0]
         assert item['overtime']['assignment_type_id'] == h.seed['type']
+        # Their line then ends, so their choices no longer list the clinic: the offer is named by the requests API.
+        h.command('approver', 'policy.retire', {'reason': 'Synthetic eligibility ended'}, rule['id'], rule['revision'])
         navigate(page, 'home')
         navigate(page, f"requests?open={item['id']}")
         panel = page.get_by_role('region', name='Available for overtime')

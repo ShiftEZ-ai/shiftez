@@ -290,11 +290,14 @@ BOOTSTRAP_AUDIT_ACTION = "installation.bootstrap"
 UNVERIFIED_BOOTSTRAP = ("No unique pending first administrator with verifiable setup evidence. "
                         "Use the original setup link if it still works. Otherwise ask the installation "
                         "owner for verified recovery before upgrading.")
+OTHER_ADMIN_RECOVERY = ("This department already has another accepted, enabled administrator who can resend this invitation. "
+                        "Ask that administrator to resend the invitation in the app on the Access page.")
 
 
 def first_admin_invitation(db):
     """Find the original pending bootstrap invitation from its receipt, audit and stored link."""
     from apps.api.auth import held_roles
+    from apps.api.services.access import other_invite_resenders
     from apps.api.services.accounts import LOCAL_ISSUER, lock_link_account
     from scripts.system_command import MAINTENANCE_ISSUER, MAINTENANCE_SUBJECT
 
@@ -329,6 +332,8 @@ def first_admin_invitation(db):
     department = db.get(m.Department, event.department_id)
     if pending is None or department is None or "admin" not in held_roles(db, target_id, department.id):
         raise RuntimeError(UNVERIFIED_BOOTSTRAP)
+    if other_invite_resenders(db, department.id, target_id, lock_accounts=True):
+        raise RuntimeError(OTHER_ADMIN_RECOVERY)
     return maintenance, department, pending
 
 

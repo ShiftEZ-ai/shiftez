@@ -163,7 +163,7 @@ def test_step_refusals_never_queue_the_next_draft(cp_sat_engine, monkeypatch, ou
                 return status, proof
             monkeypatch.setattr(generation_reconciliation, 'solve_continuation', change_next)
         elif outcome == 'held':
-            prepare = generation_reconciliation.prepare
+            prepare = generation_reconciliation.solve_selection
 
             def with_quality_hold(*args, **kwargs):
                 # Supply the producer's plan shape and exercise the ordinary reconciliation writer.
@@ -171,14 +171,14 @@ def test_step_refusals_never_queue_the_next_draft(cp_sat_engine, monkeypatch, ou
                 plan['receipt'].update(status='allocation_quality_held', addition_indexes=[], removal_indexes=[],
                                        allocation_quality=[{'worst_deficit': 2, 'decision': 'over_limit'}])
                 return plan
-            monkeypatch.setattr(generation_reconciliation, 'prepare', with_quality_hold)
+            monkeypatch.setattr(generation_reconciliation, 'solve_selection', with_quality_hold)
         elif outcome == 'coverage':
-            prepare = generation_reconciliation.prepare
+            prepare = generation_reconciliation.solve_selection
 
             def uncovered(*args, **kwargs):
                 result = prepare(*args, **kwargs)
                 return {**result, 'validation': {**result['validation'], 'valid': False}}
-            monkeypatch.setattr(generation_reconciliation, 'prepare', uncovered)
+            monkeypatch.setattr(generation_reconciliation, 'solve_selection', uncovered)
         elif outcome in {'access', 'revoked-during-conflict'}:
             def revoke(*_args, **_kw):
                 with transaction(h.app.state.engine, write=True) as db:

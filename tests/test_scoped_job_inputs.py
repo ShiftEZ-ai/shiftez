@@ -228,10 +228,10 @@ def test_apply_compare_boundary_retains_proposal_without_writes(pg,monkeypatch,c
     w=pg.shift(pg.workspace(),people=[])['workspace']
     job,_,original=proposal(pg,w)
     entered,release=Event(),Event()
-    real=generation_reconciliation.prepare
+    real=generation_reconciliation.solve_selection
     def paused(*args,**kwargs):
         plan=real(*args,**kwargs); entered.set(); assert release.wait(600); return plan
-    monkeypatch.setattr(generation_reconciliation,'prepare',paused)
+    monkeypatch.setattr(generation_reconciliation,'solve_selection',paused)
     with ThreadPoolExecutor(max_workers=1) as pool:
         future=pool.submit(apply,pg,w,job)
         try:

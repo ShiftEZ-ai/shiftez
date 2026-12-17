@@ -14,7 +14,7 @@ from apps.api.auth import SessionExpired, current_roles, digest, require_live_se
 from apps.api.data_crypto import decrypt_secret, encrypt_secret
 from apps.api.db import DatabaseWriteTimeout
 from apps.api.errors import Problem, require
-from apps.api.settings import secret_from_env
+from apps.api.settings import secret_from_env_alias
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 
@@ -60,7 +60,7 @@ def _unavailable():
 
 def _client_secret():
     try:
-        value = secret_from_env("FMUC_M365_CLIENT_SECRET")
+        value = secret_from_env_alias("M365_CLIENT_SECRET")
     except RuntimeError:
         raise _unavailable() from None
     if not value:

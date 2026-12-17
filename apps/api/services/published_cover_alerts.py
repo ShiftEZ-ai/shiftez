@@ -75,7 +75,7 @@ def short_duties(db, workspace, duties):
     hi = max(aware(shift.end) for shift in duties)
     data = domain_snapshot(db, workspace, operational=True, coverage_window=(lo, hi),
                            include_objectives=False, include_fairness=False, include_manifest=False)
-    result = evaluate({**data, '_skip_staffing_quota': True}, explain_findings=False)
+    result = evaluate({**data, '_skip_staffing_quota': True}, explain_findings=False, _skip_rounds=True)
     short = set()
     for finding in finding_observations(result):
         if finding['severity'] == 'error' and finding['code'] in MINIMUM_FINDINGS:

@@ -87,14 +87,20 @@ def test_restore_keeps_replacement_conflicts_atomic(h, vehicle, replacement_stat
 @pytest.mark.parametrize("prior_state", [None, {"status": "proposed", "active": False}, {"status": "active", "active": None}])
 def test_restore_refuses_unavailable_or_invalid_approved_history(h, monkeypatch, vehicle, prior_state):
     approved, retired, undo = retire(h, False, vehicle)
-    original = policies.history_version
+    original = policies._history_at
 
-    def retained(db, actor, kind, ident, revision=None):
-        if kind == "policy" and ident == approved["id"] and revision == approved["revision"]:
-            return SimpleNamespace(snapshot=prior_state) if prior_state is not None else None
-        return original(db, actor, kind, ident, revision)
+    def retained(db, actor, wanted):
+        # The state in force before the retirement (one history read for all versions) is missing, or not approved.
+        found = original(db, actor, wanted)
+        key = (approved["id"], approved["revision"])
+        if key in found:
+            if prior_state is None:
+                del found[key]
+            else:
+                found[key] = SimpleNamespace(snapshot=prior_state)
+        return found
 
-    monkeypatch.setattr(policies, "history_version", retained)
+    monkeypatch.setattr(policies, "_history_at", retained)
     error = restore(h, vehicle, retired, undo, status=409)["error"]
     assert error["code"] == ("BULK_UNDO_UNAVAILABLE" if vehicle == "undo" else "WORKFLOW_STATE")
     assert "previous approved rule state is unavailable" in error["message"]
@@ -143,14 +149,15 @@ def test_group_retirement_without_approved_history_is_atomic(h, monkeypatch, veh
     group = proposal(h, name="Grouped rule", definition={**approved["definition"], "merged_ids": [approved["id"]]})
     group = transition(h, "approver", "policy.activate", group)["record"]
     retirement_vote(h, group, REASON["reason"])
-    original = policies.history_version
+    original = policies._history_at
 
-    def retained(db, actor, kind, ident, revision=None):
-        if kind == "policy" and ident == approved["id"] and revision == approved["revision"]:
-            return None
-        return original(db, actor, kind, ident, revision)
+    def retained(db, actor, wanted):
+        # The predecessor's state before its retirement (one history read for all versions) is missing.
+        found = original(db, actor, wanted)
+        found.pop((approved["id"], approved["revision"]), None)
+        return found
 
-    monkeypatch.setattr(policies, "history_version", retained)
+    monkeypatch.setattr(policies, "_history_at", retained)
     if vehicle == "bulk":
         reply = h.command("approver", "bulk.apply", {"item_kind": "policy.retire", "items": [
             {"target_id": group["id"], "expected_revision": group["revision"], "payload": REASON}], **REASON}, status=409)

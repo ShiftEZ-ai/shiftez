@@ -46,6 +46,20 @@ def check_policy_references(db, actor, definition):
                    active=True, op=condition.get('op', 'any'))
 
 
+def check_policy_references_many(db, actor, definitions):
+    """check_policy_references for each definition, reading every date set they name in one read first (the checks,
+    including the department's and withdrawn sets', are unchanged)."""
+    ids = {set_id for definition in definitions for condition in date_conditions(definition)
+           for set_id in absolute_values(condition) or []}
+    # Held until the checks finish: the session keeps loaded rows only while something refers to them, so the checks'
+    # lookups find these instead of reading each set again.
+    held = db.scalars(select(m.DateSet).where(m.DateSet.department_id == actor.department_id,
+                                              m.DateSet.id.in_(sorted(ids)))).all() if ids else []
+    for definition in definitions:
+        check_policy_references(db, actor, definition)
+    return held
+
+
 def check_write(db, actor, value, row):
     """Preserve recurrence metadata for older clients and keep named references intact."""
     from .scheduling_facts import FACT_LABELS

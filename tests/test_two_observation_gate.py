@@ -590,9 +590,10 @@ class TwoObservationGateTests(unittest.TestCase):
 
         data = {"repository": {"id": policy.REPOSITORY, "full_name": "ShiftEZ-ai/shiftez-clinical",
                                "default_branch": "main"}}
+        data["schedule"] = "47 * * * *"
         event_path = self.folder / "sweep-event.json"
         event_path.write_text(json.dumps(data), encoding="utf-8")
-        caller = "ShiftEZ-ai/shiftez-clinical/" + trusted_ci.MAIN_BROWSER_SWEEP_WORKFLOW + "@refs/heads/main"
+        caller = "ShiftEZ-ai/shiftez-clinical/" + trusted_ci.BRANCH_WORKFLOW + "@refs/heads/main"
         browser_file = "tests/test_browser_product.py"
         browser = browser_file + "::test_a"
         plan = {"replicas": [1], "smoke": False, "selection": trusted_ci.MAIN_BROWSER_SWEEP,
@@ -660,7 +661,10 @@ class TwoObservationGateTests(unittest.TestCase):
         import yaml
 
         config = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
-        (schedule,) = config["on"]["schedule"]
+        caller = yaml.load((ROOT / trusted_ci.BRANCH_WORKFLOW).read_text(), Loader=yaml.BaseLoader)
+        self.assertNotIn("schedule", config["on"])
+        schedule, hourly = caller["on"]["schedule"]
+        self.assertEqual(hourly, {"cron": "47 * * * *"})
         self.assertEqual(set(schedule), {"cron"}, "Nightly CI uses the default UTC time zone")
         self.assertTrue(is_early_daily_off_peak_cron(schedule["cron"]), schedule)
         for cron in ("0 2 * * *", "15 2 * * *", "30 2 * * *", "45 2 * * *",
@@ -684,11 +688,12 @@ class TwoObservationGateTests(unittest.TestCase):
         for default in ("dev", "main"):
             ref = "refs/heads/" + default
             event = self.folder / f"{default}.json"
-            data = {"repository": {"id": trusted_ci.policy.REPOSITORY, "full_name": repo, "default_branch": default}}
+            data = {"repository": {"id": trusted_ci.policy.REPOSITORY, "full_name": repo, "default_branch": default},
+                    "schedule": schedule["cron"]}
             event.write_text(json.dumps(data), encoding="utf-8")
             output = self.folder / f"{default}.out"
             nightly = {"GITHUB_EVENT_NAME": "schedule", "GITHUB_EVENT_PATH": str(event),
-                       "GITHUB_WORKFLOW_REF": f"{repo}/.github/workflows/ci.yml@{ref}",
+                       "GITHUB_WORKFLOW_REF": f"{repo}/{trusted_ci.BRANCH_WORKFLOW}@{ref}",
                        "GITHUB_REF": ref, "GITHUB_SHA": default_sha, "GITHUB_OUTPUT": str(output)}
             with self.subTest(default=default), patch.dict(os.environ, nightly):
                 with patch.object(trusted_ci.subprocess, "check_output", return_value=pin + "\n"), \

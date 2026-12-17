@@ -871,8 +871,18 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
     from .services import bulk_staged
     result = (bulk_staged.receipt_reply(db, actor, result, receipt=receipt) if db is not None else
               bulk_staged.receipt_result(result))
+    if kind == "policy.restore":
+        if db is not None:
+            result = policies.restore_receipt_reply(db, actor, result)
+        else:
+            from .services import common
+            if not common.RULE_PROVENANCE_WRITER:
+                result = {key: value for key, value in result.items() if key != "retired"}
     if db is not None:
         from .services.leave_disclosure import overlap_labels
+        if kind in {"policy.retire", "policy.restore"}:
+            from .services.bulk import policy_undo_reply
+            result = policy_undo_reply(kind, result)
         if kind == "bulk.apply":
             from .services.bulk import read_reply
             result = read_reply(db, actor, result, receipt=receipt)
@@ -1259,9 +1269,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     'The prepared edit changed; refresh before applying it again', 409, {'recoverable': True})
         # The reply is no longer mutated below its root; retain ready branches instead of copying them again.
         result = {**json_value(compact_reply(reply), copy_containers=False)}
-        if activation_command or command.kind == 'policy.retire':
+        if activation_command or command.kind in {'policy.retire', 'policy.restore'}:
             from .services.bulk import governed_policy_undo
-            if undo := governed_policy_undo(db, actor, command, result, receipt_id):
+            if undo := governed_policy_undo(db, actor, command, result, receipt_id, settings):
                 result['undo'] = undo
         from .services.workspace_access import audit_envelope, private_operation
         private_operation(db, command, result)
@@ -1435,6 +1445,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         if command.kind.startswith(('person.contact.', 'catalogue.', 'bulk.', 'staff_import.')):
             from .services.contacts import redact_reply
             result = redact_reply(db, actor, result)
+        if command.kind in {"policy.retire", "policy.restore"}:
+            from .services.bulk import policy_undo_reply
+            result = policy_undo_reply(command.kind, result)
         return {**result, "one_time_link": link} if link else result
     # An uncertain final commit is recovered using the durable reservation and GitHub marker on the next request.
     try:

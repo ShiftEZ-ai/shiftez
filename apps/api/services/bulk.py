@@ -8,7 +8,7 @@ import json
 import logging
 from time import monotonic
 from types import SimpleNamespace
-from typing import get_args
+from typing import Annotated, get_args
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -19,6 +19,7 @@ from apps.api.auth import department_person, require_role
 from apps.api.errors import VALUE_INVALID_MESSAGE, Problem, integrity_problem, require, safe_message, validation_issues
 from apps.api.serialization import json_value, record
 from apps.api.snapshots import snapshot_hash
+from . import common
 from .common import CATALOGUES, PROGRAMME_CATALOGUES, is_department_content_write, scoped
 from .audit_log import NO_BULK_CHANGES_REASON, event_action, subject_detail, withdrawal_inverse
 from .workspace_access import audit_envelope
@@ -193,9 +194,16 @@ def _limits(db, actor, settings):
     return limits(db, actor, settings)
 
 
+BULK_PAYLOAD_BYTES = 1_048_576
+
+
+def _payload_fits(payload):
+    return len(json.dumps(json_value(payload), separators=(",", ":")).encode()) <= BULK_PAYLOAD_BYTES
+
+
 def prepare(db, actor, payload, settings, *, fingerprint=None):
     """Resolve a selection once and preserve its exact record revisions for staging and execution."""
-    require(len(json.dumps(json_value(payload), separators=(",", ":")).encode()) <= 1_048_576,
+    require(_payload_fits(payload),
             "BULK_PAYLOAD_LIMIT", "Bulk changes must fit within 1 MB", 413)
     validated = s.BulkApply.model_validate(payload)
     value = validated.model_dump(mode="json", exclude_none=True)
@@ -663,6 +671,12 @@ def _preload(db, actor, items, value):
             if model and target:
                 ids[model].add(target)
         try:
+            refs = _policy_version_refs(kind, payload)
+        except ValidationError:
+            refs = []  # Dispatch refuses the row with the validation error.
+        if refs:
+            ids[m.Policy].update(ref["id"] for ref in refs)
+        try:
             intended = _intended_commands(item, value)
         except Problem:
             intended = []  # Row diagnostics retain ownership of malformed actions.
@@ -720,6 +734,10 @@ def _preload(db, actor, items, value):
             continue
         if row is not None:
             revisions[type(row), row.id] = row.revision
+    # The versions a retire or restore names are rebased past the batch's own earlier changes like its target (_item).
+    for row in loaded:
+        if type(row) is m.Policy:
+            revisions.setdefault((m.Policy, row.id), row.revision)
     db.info["bulk_source_revisions"] = revisions
     return loaded
 
@@ -783,12 +801,19 @@ def _authorize_undo(db, actor, value):
 def _policy_undo_requirements(db, actor, items):
     from .policies import transition_approvals_required
 
-    if not items or any(item.get("item_kind") not in {"policy.retire", "policy.restore"} for item in items):
+    transitions = [item for item in items if item.get("item_kind") in {"policy.retire", "policy.restore"}]
+    if not transitions:
         return [], 1
-    targets = [scoped(db, m.Policy, item["target_id"], actor) for item in items]
+    targets = [scoped(db, m.Policy, item["target_id"], actor) for item in transitions]
     configured = db.get(m.Department, actor.department_id).policy_retire_approvals_required
     required = max(transition_approvals_required(configured, record(policy), item["item_kind"].split(".")[1])
-                   for policy, item in zip(targets, items))
+                   for policy, item in zip(targets, transitions))
+    if len(transitions) != len(items):
+        # An unrelated operation cannot share the rule decision. A restore may itself retire a safety rule.
+        require(required == 1 and not any(item["item_kind"] == "policy.restore" and policy.definition.get("merged_ids")
+                                          for policy, item in zip(targets, transitions)),
+                "BULK_UNDO_UNAVAILABLE", "This Undo mixes rule approvals with other changes. Review them individually.", 409)
+        return [], 1
     return targets, required
 
 
@@ -796,9 +821,9 @@ def _undoes_retirement_votes(items):
     return any(item.get("payload", {}).get("retirement_votes") for item in items)
 
 
-def _policy_undo_approval(db, actor, source_id):
+def _policy_undo_approval(db, actor, source_id, settings):
     """Dependent lifecycle inverses are one recorded Undo decision, before any inverse changes its prerequisites."""
-    from . import independence, policies
+    from . import policies
 
     source = db.get(m.CommandReceipt, source_id)
     value = source.result["undo"]["payload"]
@@ -812,9 +837,25 @@ def _policy_undo_approval(db, actor, source_id):
     for policy, item in zip(targets, items):
         require(policy.revision == item["expected_revision"], "STALE_REVISION",
                 "Another session changed this record; reload and reconcile", 409)
+    # Later steps depend on earlier ones (retire H before restoring G). Run the same handlers, including
+    # their revision, permission, reference and personal-target checks, against that exact sequence before
+    # accepting even the first vote. Discard both the writes and the bulk queue before recording the decision.
+    state = db.info["bulk"]
+    trial = {"required": required, "excluded": set(), "effects": []}
+    previous = _copy_preview_metadata(db.info)
+    savepoint = db.begin_nested()
+    try:
+        state["policy_undo_trial"] = trial
+        with db.no_autoflush:
+            for item in items:
+                _run_item(db, actor, item, value, settings, state["batch_id"])
+        db.flush()
+    finally:
+        savepoint.rollback()
+        _restore_preview_metadata(db, previous, state)
     return policies.transition_approval(db, actor, targets[0], items[0]["item_kind"].split(".")[1],
-        value["reason"], {"undo_source": source_id, "items": items}, minimum=required,
-        excluded={independence.person_key(db, policy.created_by) for policy in targets if policy.created_by})
+        value["reason"], {"undo_source": source_id, "items": items, "effects": trial["effects"]},
+        minimum=trial["required"], excluded=trial["excluded"])
 
 
 def _apply_value(current, change):
@@ -993,7 +1034,7 @@ def _expand(db, actor, item, value):
 
 
 @contextmanager
-def _batch(db, actor, batch_id, undo_source=None, *, session_creation=False):
+def _batch(db, actor, batch_id, undo_source=None, *, settings=None, session_creation=False):
     previous = db.info.get("bulk")
     state = {"batch_id": batch_id, "history": [], "inputs_changed": False, "availability_changed": False,
              "started": monotonic(), "authorization_commands": [], "authorized_commands": {}, "undo_source": undo_source,
@@ -1010,7 +1051,7 @@ def _batch(db, actor, batch_id, undo_source=None, *, session_creation=False):
         state['session_creation'] = {}
     try:
         if undo_source:
-            state["policy_undo_approval"] = _policy_undo_approval(db, actor, undo_source)
+            state["policy_undo_approval"] = _policy_undo_approval(db, actor, undo_source, settings)
         with db.no_autoflush:
             yield state
             if session_creation:
@@ -1282,8 +1323,17 @@ def _reverse(command, before, reply, reason):
                 for row in reply.get("restored", [])] + [
             {"item_kind": "policy.restore", **base, "payload": data}]
     elif kind == "policy.restore":
+        # One step: retired again as before, it brings back exactly the versions the restore retired (at the revisions
+        # it left them, so their history names this rule as what brought them back), or changes nothing.
         reverse = "policy.retire"
         data["retirement_reason"] = reply["retirement_reason"]
+        if reply.get("retired"):
+            if not common.RULE_PROVENANCE_WRITER:
+                # The old format can bind these revisions only as separate items in the same atomic Undo.
+                return [{"item_kind": reverse, **base, "payload": data}] + [
+                    {"item_kind": "policy.restore", "target_id": row["id"], "expected_revision": row["revision"],
+                     "payload": {"reason": reason}} for row in reply["retired"]]
+            data["brings_back"] = version_refs(reply["retired"])
     elif kind == "availability_pattern.propose":
         reverse = "availability_pattern.end"
     elif kind == "availability_pattern.decide":
@@ -1349,24 +1399,139 @@ def _reverse(command, before, reply, reason):
     return [{"item_kind": reverse, **base, "payload": data}]
 
 
-def governed_policy_undo(db, actor, command, result, receipt_id):
-    from .policies import transition_approvals_required
+_VERSION_REFS = TypeAdapter(Annotated[list[s.RevisionRef], s.Field(max_length=s.MAX_MERGED_RULES)] | None)
 
-    if command.kind not in {"policy.activate", "policy.activate_many", "policy.retire"}:
+
+def _policy_version_refs(kind, payload):
+    """The versions (id and revision) a retire brings back or a restore retires again, as its command names them: the
+    whole list validated first as the command validates it (ValidationError, nothing taken from a partly valid list)."""
+    field = {"policy.retire": "brings_back", "policy.restore": "retiring"}.get(kind)
+    if not field or not isinstance(payload, dict):
+        return []
+    return [ref.model_dump(mode="json") for ref in _VERSION_REFS.validate_python(payload.get(field)) or []]
+
+
+def version_refs(rows):
+    """The versions a retire or restore changed, as its Undo names them (id and revision)."""
+    return [{"id": row["id"], "revision": row["revision"]} for row in rows]
+
+
+def direct_policy_undo(kind, result):
+    """Bind a single transition to the exact revisions in the server's result, including on receipt replay."""
+    retiring = kind == "policy.retire"
+    changed = result.get("restored" if retiring else "retired")
+    if not changed:
+        return None
+    return {"kind": "policy.restore" if retiring else "policy.retire",
+            "target_id": result["record"]["id"], "expected_revision": result["record"]["revision"],
+            "payload": {"reason": "Undo retirement", "retiring": version_refs(changed)} if retiring else
+                       {"reason": "Restored by mistake (Undo)", "brings_back": version_refs(changed)}}
+
+
+def policy_undo_reply(kind, result):
+    # A legacy receipt may have no representable Undo (a restore, or more members than fit in bulk). Project the
+    # direct command only for the current client. Never put new payload fields in a rollback reader's stored receipt.
+    if not result.get("undo") and (undo := direct_policy_undo(kind, result)):
+        return {**result, "undo": undo}
+    return result
+
+
+def _undo_reason(reason):
+    """An Undo's reason as submission validates it: a cut can end in a space, which validation strips."""
+    return ("Undo: " + reason[:490]).rstrip()
+
+
+# Undo kinds whose own inverse carries only the reason (_reverse), so its size is known in advance.
+REASON_ONLY_POLICY_INVERSES = {"policy.decline": "policy.restore_proposal", "policy.restore_proposal": "policy.decline"}
+
+
+def _redo_items(db, actor, items, reason):
+    """`reason`: the Undo's own reason, which dispatch writes on each item of its inverse. An upper bound, in the previous format, of the inverse that applying Undo `items` must itself serve, when
+    those items retire rules whose grouping retired versions in this change: each comes back with those versions,
+    at the retirement reason their history now records. None when no Undo item brings such versions back."""
+    from .policies import _history_rows, _members
+    targets = {item["target_id"]: item["item_kind"] for item in items
+               if item.get("item_kind") in {"policy.retire", "policy.restore"} and item.get("target_id")}
+    if "policy.retire" not in targets.values():
+        return None
+    changed = {ident for kind, ident in db.info.get("_input_changes", {}) if kind == "policies"}
+    rows = _members(db, actor, targets)
+    # Versions an Undo item names are already in its inverse; only those it brings back implicitly add to it.
+    grouped = {row.id: [old_id for old_id in dict.fromkeys(row.definition.get("merged_ids") or [])
+                        if old_id in changed and old_id not in targets]
+               for row in rows.values() if targets[row.id] == "policy.retire"}
+    members = {ident: row for ident, row in _members(db, actor, {i for ids in grouped.values() for i in ids}).items()
+               if row.status == "retired"} if any(grouped.values()) else {}
+    if not members:
+        return None
+    history = _history_rows(db, actor, [*members.values(), *rows.values()])
+    redo = []
+    for item in items:
+        kind, target = item.get("item_kind"), item.get("target_id")
+        revision = (item.get("expected_revision") or 0) + 1
+        if kind == "policy.retire" and target in rows:
+            redo.extend({"item_kind": "policy.retire", "target_id": old_id, "expected_revision": members[old_id].revision + 1,
+                         "payload": {"reason": reason, "retirement_reason": history[old_id].reason}}
+                        for old_id in grouped.get(target, []) if old_id in members and old_id in history)
+            redo.append({"item_kind": "policy.restore", "target_id": target, "expected_revision": revision,
+                         "payload": {"reason": reason}})
+        elif kind == "policy.restore" and target in rows:
+            redo.append({"item_kind": "policy.retire", "target_id": target, "expected_revision": revision,
+                         "payload": {"reason": reason, "retirement_reason": getattr(history.get(target), "reason", "")}})
+        elif kind in REASON_ONLY_POLICY_INVERSES:
+            redo.append({"item_kind": REASON_ONLY_POLICY_INVERSES[kind], "target_id": target,
+                         "expected_revision": revision, "payload": {"reason": reason}})
+        else:
+            # The inverse of another kind is known only once it runs, so its size cannot be bounded here.
+            raise Problem(422, "BULK_UNDO_MIXED", "Approving a grouped rule brings its versions back on Undo, so its "
+                          "Undo must stay within the bulk limits. Make the other changes separately. Nothing was changed.")
+    return redo
+
+
+def _bulk_undo(payload, maximum, *, affected=0, direct_fallback=False, redo=None):
+    """Check the final inverse in the same wire format and against the same limits as prepare().
+    Refuse the transaction if its Undo cannot be submitted whole, or (`redo`) when applying it could not
+    serve its own inverse. A direct retirement can instead serve its revision-bound restore without
+    putting new fields in the legacy receipt."""
+    checks = [(payload, affected)]
+    if redo is not None:
+        checks.append(({"items": redo, "resolutions": {}, "undo_of": payload["undo_of"],
+                        "reason": _undo_reason(payload["reason"])}, 0))
+    for value, count in checks:
+        items = value["items"]
+        if max(count, len(items), sum(_footprint(item, value) for item in items)) > maximum:
+            if direct_fallback:
+                return None
+            raise Problem(422, "BULK_ITEM_LIMIT", f"Undo would exceed the limit of {maximum} records. Nothing was changed.")
+        if not _payload_fits(value):
+            if direct_fallback:
+                return None
+            raise Problem(413, "BULK_PAYLOAD_LIMIT", "Undo would exceed the bulk size limit. Nothing was changed.")
+    return {"kind": "bulk.apply", "payload": payload}
+
+
+def governed_policy_undo(db, actor, command, result, receipt_id, settings):
+    if command.kind not in {"policy.activate", "policy.activate_many", "policy.retire", "policy.restore"}:
         return None
     if result.get("approval") and not result["approval"]["complete"]:
         return None
+    if command.kind in {"policy.retire", "policy.restore"}:
+        if common.RULE_PROVENANCE_WRITER:
+            return direct_policy_undo(command.kind, result)
+        if command.kind == "policy.restore":
+            return None
     items = _reverse(command, {}, result, "Undo rule decision")
-    if not _undoes_retirement_votes(items):
-        if len(items) < 2:
-            return None
-        retiring = (result.get("restored", []) if command.kind == "policy.retire"
-                    else result.get("records") or [result["record"]])
-        configured = db.get(m.Department, actor.department_id).policy_retire_approvals_required
-        if not any(transition_approvals_required(configured, row, "retire") > 1 for row in retiring):
-            return None
-    return {"kind": "bulk.apply", "payload": {
-        "items": items, "undo_of": receipt_id, "reason": "Undo rule decision"}}
+    # An Undo of more than one step (retire the new version, restore the one it replaced; or the versions a retire
+    # brought back) is one bulk change: all of it, with the approvals each step needs, or none of it.
+    if len(items) < 2 and not _undoes_retirement_votes(items):
+        return None
+    payload = {"items": items, "undo_of": receipt_id, "reason": "Undo rule decision"}
+    # A grouped activation can also retire members its inverse returns implicitly. Count the versions
+    # actually changed, as bulk dispatch does, without counting already retired members of the group.
+    affected = sum(kind == "policies" for kind, _ in db.info.get("_input_changes", {}))
+    return _bulk_undo(payload, _limits(db, actor, settings)["bulk_max_items"], affected=affected,
+                      direct_fallback=command.kind == "policy.retire",
+                      redo=_redo_items(db, actor, items, payload["reason"]))
 
 
 def _registered_reverse(kind, command, before, reply, reason):
@@ -1449,6 +1614,15 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
             require(prior["revision"] == command.expected_revision, "STALE_REVISION",
                     f"{prior.get('name') or prior.get('id')}: Another session changed this record; reload and reconcile", 409,
                     {"current_revision": prior["revision"], "id": command.target_id})
+        if refs := _policy_version_refs(command.kind, command.payload):
+            # Each version is bound at the batch boundary (as an Undo binds them) and advanced only past this batch's own
+            # changes; one another session changed keeps its revision, so the step refuses and the batch changes nothing.
+            field = "brings_back" if command.kind == "policy.retire" else "retiring"
+            started = state.setdefault("advanced", {})
+            command = command.model_copy(update={"payload": {**command.payload, field: [
+                {**ref, "revision": version.revision}
+                if ref["revision"] == started.get((m.Policy, ref["id"]))
+                and (version := db.get(m.Policy, ref["id"])) is not None else ref for ref in refs]}})
         if command.kind in {'rotation.remove', 'rotation.restore'} and prior:
             ref = command.payload['items'][0]
             require(ref['revision'] in {state['advanced'][(cls, source_id)], prior['revision']},
@@ -1548,6 +1722,9 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
             current = after or current
         elif after:
             related.setdefault(command.kind, after)
+        # Both result aliases go into the receipt. The legacy inverse above already binds every member.
+        if command.kind == "policy.restore" and not common.RULE_PROVENANCE_WRITER:
+            reply.pop("retired", None)
         result.append(reply)
     if removed:
         current = {}
@@ -2412,7 +2589,7 @@ def _preview_rows(db, actor, value, items, settings, only=None, undo_source=None
     if all(key.isdigit() and choice in {"shorten_anyway", "skip", "keep"} for key, choice in resolutions.items()):
         try:
             rows = []
-            with _preview_savepoint(db), _batch(db, actor, db.info.get("receipt_id"), undo_source,
+            with _preview_savepoint(db), _batch(db, actor, db.info.get("receipt_id"), undo_source, settings=settings,
                                               session_creation=_session_creation(value, items)):
                 _prepare_series_context(db, actor, value, _planned_items(value, items, only=only), preview_only=True)
                 _prepare_approval_context(db, actor, value, _planned_items(value, items, only=only), settings)
@@ -2434,7 +2611,7 @@ def _preview_rows(db, actor, value, items, settings, only=None, undo_source=None
 
 def _preview_diagnostics(db, actor, value, items, settings, only=None, undo_source=None):
     rows = []
-    with _batch(db, actor, db.info.get("receipt_id"), undo_source,
+    with _batch(db, actor, db.info.get("receipt_id"), undo_source, settings=settings,
                 session_creation=_session_creation(value, items)) as state:
         plan = _planned_items(value, items, only=only)
         _prepare_series_context(db, actor, value, plan, preview_only=True)
@@ -2653,7 +2830,7 @@ def apply(db, actor, command, settings):
     rows, undo, kept, waiting = [], [], [], defaultdict(list)
     batch_id = db.info.get("receipt_id") or m.uid()
     sources = _impact_sources(db, actor, value, items) if check_after_write else None
-    with _batch(db, actor, batch_id, undo_source, session_creation=creation_only) as batch:
+    with _batch(db, actor, batch_id, undo_source, settings=settings, session_creation=creation_only) as batch:
         _prepare_series_context(db, actor, value, plan)
         _prepare_approval_context(db, actor, value, plan, settings)
         for index, original in enumerate(deferred["items"]):
@@ -2746,6 +2923,10 @@ def apply(db, actor, command, settings):
         coalesced.append(item)
     undo = coalesced
     undo = _retained_inverses(undo, anonymised)
+    named = {ref["id"] for item in undo for ref in _policy_version_refs(item.get("item_kind") or item.get("kind"),
+                                                                         item.get("payload"))}
+    versions = {row.id: row for row in db.scalars(select(m.Policy).where(
+        m.Policy.department_id == actor.department_id, m.Policy.id.in_(sorted(named))))} if named else {}
     for item in undo:
         kind = item.get("item_kind") or item.get("kind")
         cls = _model(kind, item.get("payload", {}))
@@ -2755,6 +2936,11 @@ def apply(db, actor, command, settings):
             if key not in revisions:
                 revisions[key] = getattr(row, "revision", item.get("expected_revision"))
             item["expected_revision"] = revisions[key]
+            if refs := _policy_version_refs(kind, item.get("payload")):
+                # The versions the Undo brings back or retires again, bound at the batch boundary like its target.
+                field = "brings_back" if kind == "policy.retire" else "retiring"
+                item["payload"][field] = [{**ref, "revision": versions[ref["id"]].revision} if ref["id"] in versions
+                                          else ref for ref in refs]
             if refs := item.get("payload", {}).get("items"):
                 for ref in refs:
                     if ref.get("id") == item["target_id"]:
@@ -2777,7 +2963,7 @@ def apply(db, actor, command, settings):
     item_kinds.update(kind for pending in waiting.values() for _, item in pending
                       if (kind := item.get("item_kind") or item.get("kind") or value.get("item_kind")))
     undo_payload = {'items': undo, 'resolutions': undo_resolutions, 'undo_of': batch_id,
-                    'reason': 'Undo: ' + value['reason'][:490]}
+                    'reason': _undo_reason(value['reason'])}
     if undo:
         undo_payload.update(_series_undo_acknowledgement(db, actor, undo_payload))
     delta = _merge_edit_deltas(rows)
@@ -2788,7 +2974,8 @@ def apply(db, actor, command, settings):
     return project_result(db, actor, value, {"batch_id": batch_id, "count": applied_count, "item_kinds": sorted(item_kinds),
             "items": rows, "rows": [] if creation_only else rows, "counts": counts, "groups": groups, **undo_summary,
             "warnings": warnings, "impacts": impacts,
-            "undo": {"kind": "bulk.apply", "payload": undo_payload} if undo else None,
+            "undo": _bulk_undo(undo_payload, batch["max_items"], redo=_redo_items(
+                db, actor, undo, undo_payload["reason"])) if undo else None,
             "staged": staged, "reviews": reviews, "staged_count": len(kept),
             "authorization_commands": executed,
             **({"delta": delta, "workspace": workspace_reply['workspace'],

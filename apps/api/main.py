@@ -3801,11 +3801,67 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/policies/{policy_id}/impact")
     def impact(policy_id: str, request: Request):
+        """What this rule changes in the rotas being planned. For a retired rule: as restoring it would leave them (in
+        force or not, as approved before its retirement, and without the versions the restore retires again)."""
+        from .services.policies import restoration
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_catalogue_read(actor, 'policies')
             policy = scoped(db, m.Policy, policy_id, actor)
-            return {"impact": policy_impact(db, actor, policy)}
+            if policy.status != 'retired' or policy.approved_by is None:
+                return {"impact": policy_impact(db, actor, policy)}
+            from .services.rule_effects import affected_workspaces
+            active, returning = restoration(db, actor, policy)
+            leaving = [old.id for old, _ in returning]
+            # Each rota the restore changes (the rule's, and those of the versions it retires again), before and after:
+            # what it adds and what it clears, whether or not the rule itself applies.
+            workspaces = affected_workspaces(db, actor, [policy, *(old for old, _ in returning)])
+            return {"impact": policy_impact(db, actor, policy, retired_ids=leaving, active=active, compare=True,
+                                            workspaces=workspaces),
+                    "restoration": {"active": active, "retiring": leaving}}
+
+    def policy_version_rows(db, actor, rows, active):
+        """Each version as its history names it: when it was made, who approved it and what it asks; and `active`, whether
+        it applies to rotas once the change is made (`active`, by id: a returning version as approved before its
+        retirement, a version retired again as it is now)."""
+        from .services.policies import policy_versions
+        from .services.scoring_defaults import seeded_rows
+        return [{**{key: row.get(key) for key in ("id", "revision", "name", "created_at", "starts_on", "approved_by",
+                                                  "approved_by_name", "definition")}, "active": active[row["id"]]}
+                for row in policy_versions(db, actor, seeded_rows(db, [record(old) for old in rows]))]
+
+    @app.get("/api/policies/{policy_id}/retirement")
+    def retirement(policy_id: str, request: Request):
+        """What an ordinary retire of this rule brings back, as the retire itself decides (its confirmation reads this
+        and sends the versions back: the retire refuses to do otherwise)."""
+        from .services.policies import retirement_plan
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, 'approver')
+            policy = scoped(db, m.Policy, policy_id, actor)
+            require(policy.status == 'active', 'WORKFLOW_STATE', 'Only an active policy can be retired', 409)
+            # The retire's own plan: what it brings back and every check it makes before a vote (personal targets,
+            # catalogue conversion, the state each had before its retirement, date sets).
+            restoring, before = retirement_plan(db, actor, policy, None)
+            back = [old for old, _ in restoring]
+            # Each comes back as approved before its retirement: in force, or inactive (as the retire sets it).
+            return {"brings_back": policy_version_rows(db, actor, back,
+                                                       {old.id: before[old.id].snapshot["active"] for old in back})}
+
+    @app.get("/api/policies/{policy_id}/restoration")
+    def restoration_read(policy_id: str, request: Request):
+        """What restoring this rule does, as the restore itself decides: whether it applies to rotas again and the
+        versions it retires again (its confirmation reads this and sends them back: the restore refuses otherwise)."""
+        from .services.policies import restoration
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, 'approver')
+            policy = scoped(db, m.Policy, policy_id, actor)
+            require(policy.status == 'retired' and policy.approved_by is not None, 'WORKFLOW_STATE',
+                    'Only a rule that was in force can be restored', 409)
+            active, returning = restoration(db, actor, policy)
+            return {"active": active, "retiring": policy_version_rows(db, actor, [old for old, _ in returning],
+                                                                      {old.id: old.active for old, _ in returning})}
 
     @app.post('/api/series/preview', response_model=s.SeriesOverlapPreview | s.SeriesOverlapBatchPreview)
     def recurrence_proposal_preview(value: s.SeriesPreviewInput, request: Request):

@@ -34,6 +34,13 @@ def person_key(db, identity_id):
     return "person:" + identity.person_id if identity and identity.person_id else "identity:" + identity_id
 
 
+def person_keys(db, identity_ids):
+    """person_key of each identity, as a set, in one read."""
+    ids = set(identity_ids)
+    people = dict(db.execute(select(m.Identity.id, m.Identity.person_id).where(m.Identity.id.in_(sorted(ids) or [""]))).all())
+    return {"person:" + people[i] if people.get(i) else "identity:" + i for i in ids}
+
+
 def subject_independent(db, actor, subjects, entered_by, *, sql=False):
     """Subjects own personal matters; without a subject the enterer's person owns the proposal."""
     if sql:

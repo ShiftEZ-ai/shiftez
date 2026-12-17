@@ -43,6 +43,24 @@ def second_department(h):
     return department_id
 
 
+def other_department_person(h, *, eligible=False):
+    """A synthetic person linked only to a second department in the same organisation."""
+    with transaction(h.app.state.engine, write=True) as db:
+        department = m.Department(organisation_id=h.seed["organisation_id"], name="Synthetic linked-elsewhere department")
+        person = m.Person(organisation_id=h.seed["organisation_id"], display_name="Fictional linked-elsewhere person")
+        db.add_all([department, person])
+        db.flush()
+        rank = m.Category(department_id=department.id, name="Synthetic elsewhere rank", starts_on=date(2020, 1, 1))
+        service = m.Service(department_id=department.id, name="Synthetic elsewhere service", starts_on=date(2020, 1, 1))
+        db.add_all([rank, service])
+        db.flush()
+        db.add(m.Membership(department_id=department.id, person_id=person.id, category_id=rank.id, starts_on=date(2020, 1, 1)))
+        if eligible:
+            db.add(m.Eligibility(department_id=department.id, person_id=person.id, service_id=service.id,
+                                 starts_on=date(2020, 1, 1)))
+        return person.id
+
+
 def add_department_people(h, db, people):
     """Insert synthetic people with the same affiliation as a catalogue create."""
     rows = list(people)

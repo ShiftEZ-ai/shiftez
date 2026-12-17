@@ -1283,6 +1283,54 @@ def cover_trigger_ids(data, rule, shift, person_ids):
     return triggers
 
 
+COMPANION_PREVIEW_DAYS = 31
+
+
+def companion_supervision_preview(data, rule, scope, department_id, people, a, b):
+    """Authoring preview of one per-supervisor Companion cover line on its own dates [a, b), before any duty exists:
+    (whether a duty type its where can reach has supervision set up, whether one of `people`, active that day, whom the
+    trigger selects is a qualified supervisor on one in force that day). With no supervised duty type in reach,
+    qualification is judged on the department's supervised duty types, so setting up supervision is reported apart
+    from people who could not supervise anyway. Unknown session fields count as met, so a where naming only clinics,
+    places or times reaches every duty type. Reads `data` and never changes it.
+    ponytail: one possible duty per local day for at most COMPANION_PREVIEW_DAYS days of [a, b), and one per clinic a
+    supervising grant names; a longer dated line is judged on its first month. Upgrade: walk the people's change points."""
+    from .validation import (authority_intervals, person_active_for_interval, qualified_supervisor, session_scope,
+                             valid_dates, within_dates)
+    zone = data['organisation']['timezone']
+    where = _requirements(session_scope(scope))
+    department = [typ for typ in data['types'].values()
+                  if typ['department_id'] == department_id and (typ.get('definition') or {}).get('supervision')
+                  and within_dates(typ, a, b, zone)]
+
+    def reaches(type_id):
+        return not where or evaluate({'conditions': where},
+                                     lambda field, values=(): {type_id} if field == 'assignment_type_ids' else None)
+
+    reached = [typ for typ in department if reaches(typ['id'])]
+    view = {**data, '_supervision_commitments': {}, '_cover_trigger_cache': None,
+            '_capabilities_cache': None, '_categories_cache': None}
+    candidates = [(typ, sorted({g['service_id'] for g in data.get('grants', ()) if g.get('service_id')
+                                and g['capability_id'] == typ['definition']['supervision']['capability_id']}))
+                  for typ in reached or department]
+    for lo, hi in authority_intervals(data, a, b)[:COMPANION_PREVIEW_DAYS]:
+        triggers = None
+        for typ, clinics in candidates:
+            if not valid_dates(typ, lo, hi, zone):
+                continue
+            for services in ([], *([clinic] for clinic in clinics)):
+                duty = {'id': '', 'assignment_type_id': typ['id'], 'service_ids': services,
+                        'start': lo.isoformat(), 'end': hi.isoformat()}
+                if triggers is None:
+                    # Trigger fields are person facts (COMPANION_TRIGGER_FIELDS): one answer per day for every duty.
+                    here = [pid for pid in people if person_active_for_interval(view, pid, lo, hi)]
+                    triggers = sorted(cover_trigger_ids(view, rule, duty, here))
+                if any(qualified_supervisor(view, duty, {'person_id': pid, 'participation': 'supervisor'}, lo, hi,
+                                            definition=typ['definition']) for pid in triggers):
+                    return bool(reached), True
+    return bool(reached), False
+
+
 def supervisor_condition(rule):
     """Read stored names and authored supervisor conditions as the same person selector."""
     tree = rule.get('supervisor_conditions')

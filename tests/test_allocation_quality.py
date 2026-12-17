@@ -664,9 +664,9 @@ def ranked_duty(h, monkeypatch, *, lines=None, minimum=1):
         'definition': {'requirements': [{'minimum': minimum}]}})['record']['id']
 
 
-def measured_orders(data):
+def measured_orders(data, source=None):
     original = deepcopy(data)
-    check = evaluate(data)
+    check = evaluate(data, allocation_round_source=source)
     assert data == original
     # Evaluation omits the key when no round was measured.
     return allocation_quality_receipt(allocation_quality_limits(data), None, rounds=check.get('allocation_rounds', ()))
@@ -1112,23 +1112,42 @@ def test_round_fixed_context_reserves_time_even_with_no_ranked_demand(h, monkeyp
 
 
 def test_round_concurrent_places_at_scale_and_exhausted_measurement(monkeypatch):
+    assert_concurrent_places_at_scale(monkeypatch, {10: (1, 1)})
+
+
+def test_round_redundant_cover_target_at_scale_keeps_the_polynomial_matcher(monkeypatch):
+    # A per-duty advisory target equal to the duty minimum adds a second
+    # demand on every assignment. Under the same budget it must not hide
+    # the ordinary measurement of 20 duties x 150 interchangeable people.
+    assert_concurrent_places_at_scale(monkeypatch, {10: (20, 20)}, everyone=True, target=True)
+
+
+def assert_concurrent_places_at_scale(monkeypatch, expected, *, everyone=False, target=False):
     from .test_rule_catalogue_guard import catalogue
     from .test_schedule_score_scale import department
 
     data = department()
+    assert len(data['people']) == 150
     high, *others = data['people']
-    policy = catalogue('allocation_order', order_line(0, who=person(high)))
-    policy['department_id'] = data['workspace']['department_id']
+    policy = catalogue('allocation_order', order_line(0) if everyone else order_line(0, who=person(high)))
+    policies = [policy]
+    if target:
+        policies.append(catalogue('people_per_session', line(numbers={'target': {'value': 1, 'level': 'medium'}})))
+    for row in policies:
+        row['department_id'] = data['workspace']['department_id']
     policy['definition']['rule']['catalogue_version'] = 2
     template = data['shifts'][0]
-    data.update(policies=[policy], availability=[], shifts=data['shifts'][:20])
+    data.update(policies=policies, availability=[], shifts=data['shifts'][:20])
     data['focus_ids'] = [s['id'] for s in data['shifts']]
     for duty, pid in zip(data['shifts'], [high, *others]):
         participant = {**template['participants'][0], 'id': pid, 'person_id': pid, 'overtime': False}
         duty.update(start=template['start'], end=template['end'], participants=[participant], locked=False)
-        duty['type_snapshot']['definition']['requirements'][0]['minimum'] = 1
+        requirement = duty['type_snapshot']['definition']['requirements'][0]
+        requirement['minimum'] = 1
+        if target:
+            requirement.pop('maximum', None)
     [quality] = measured_orders(data)
-    assert quality['decision'] == 'passed' and rank_counts([quality]) == {10: (1, 1)}
+    assert quality['decision'] == 'passed' and rank_counts([quality]) == expected
     monkeypatch.setattr('packages.domain.fill_priority.ROUND_CREDIT_WORK', 0)
     checked = evaluate(data)
     [missing] = allocation_quality_receipt(allocation_quality_limits(data), None,
@@ -1614,3 +1633,146 @@ def test_round_flow_cost_range_holds_no_filled_staggered_roster(monkeypatch):
     receipts = measured_orders(data)
     assert [r['decision'] for r in receipts] == ['passed'] * 5
     assert rank_counts(receipts) == {50: (1, 1), 40: (1, 1), 30: (1, 1), 20: (1, 1), 10: (0, 0)}
+
+
+def later_duty(data, duty, people, ident='added-after-launch'):
+    """The same duty one day later, created after the run was launched."""
+    from datetime import timedelta
+
+    def later(value):
+        return (datetime.fromisoformat(value) + timedelta(days=1)).isoformat()
+
+    copy = deepcopy(duty)
+    copy.update(id=ident, start=later(duty['start']), end=later(duty['end']))
+    copy['participants'] = [{**p, 'id': f'{ident}-{n}', 'start': later(p['start']), 'end': later(p['end'])}
+                            for n, p in enumerate(people)]
+    data['shifts'].append(copy)
+    data['focus_ids'].append(ident)
+    return copy
+
+
+@pytest.mark.parametrize('explicit', [False, True], ids=['implicit', 'explicit'])
+@pytest.mark.parametrize('trainee', [False, True], ids=['ordinary', 'trainee'])
+@pytest.mark.parametrize('added', ['filled', 'empty'])
+def test_round_selection_is_frozen_at_launch(h, monkeypatch, explicit, trainee, added):
+    from apps.worker.main import recover_checkpoint_candidate
+
+    # A Monday-only line has no round in a Sunday launch, so a filled duty added
+    # later must not supply one. An empty added duty must not hold a full line.
+    weekdays = {'weekdays': [0]} if added == 'filled' else {}
+    if trainee:
+        settings = {'allocation_preference': {'trainee_place': 1, 'count': 'places'}}
+        typ, _ = supervised_round(h, 0, lines=[order_line(0, settings=settings, **weekdays)])
+        learner, supervisor, _ = h.seed['people']
+        start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+        people = [{'person_id': supervisor, 'start': start, 'end': end, 'participation': 'supervisor'},
+                  {'person_id': learner, 'start': start, 'end': end, 'participation': 'trainee',
+                   'supervisor_person_id': supervisor}]
+    else:
+        typ = ranked_duty(h, monkeypatch, lines=[order_line(0, **weekdays)])
+        people = h.seed['people'][:1]
+    launch = h.snapshot(h.shift(h.workspace(), typ=typ, people=people)['workspace'])
+    [sunday] = launch['shifts']
+    if explicit:
+        launch['generation_session_ids'] = [sunday['id']]
+    current = deepcopy(launch)
+    current.pop('generation_session_ids', None)
+    later_duty(current, sunday, sunday['participants'] if added == 'filled' else
+               [p for p in sunday['participants'] if p.get('participation') == 'supervisor'])
+    # Without the launch, the added duty is a round of its own.
+    [unfrozen] = measured_orders(current)
+    assert unfrozen['decision'] == ('passed' if added == 'filled' else 'over_limit')
+    [frozen] = measured_orders(current, source=launch)
+    if added == 'filled':
+        assert frozen['decision'] == 'missing_measurement' and frozen['worst_row'] is None
+    else:
+        assert frozen['decision'] == 'passed' and frozen['worst_deficit'] == 0
+        assert (frozen['worst_row']['available'], frozen['worst_row']['filled']) == (1, 1)
+    # The checkpoint review measures the same frozen selection.
+    review = recover_checkpoint_candidate(launch, {'checkpointed': True, 'additions': []})
+    assert review['allocation_quality'] == [frozen]
+
+
+@pytest.mark.parametrize('case', ['recurring', 'overtime'])
+def test_round_new_candidates_need_the_recurring_pool_and_overtime_authority(h, monkeypatch, case):
+    from apps.worker.main import recover_checkpoint_candidate
+    from .test_overtime_extra_cover import extra_type
+
+    outsider, usual, _ = h.seed['people']
+    # The outsider ranks higher but cannot be placed on this duty.
+    lines = ranked_people((outsider, 10), (usual, 5))
+    typ = ranked_duty(h, monkeypatch, lines=lines, minimum=2)
+    if case == 'overtime':
+        typ = extra_type(h, 'gap')['id']
+        h.policy({'kind': 'allocation_overtime'}, {'person_id': usual}, severity='advisory')
+        workspace = h.shift(h.workspace(), typ=typ, people=[])['workspace']
+        [duty] = h.snapshot(workspace)['shifts']
+        offered = addition(duty, usual)
+        offered['participant']['overtime'] = True
+        receipts = reviewed_apply(h, workspace, [offered])
+        assert rank_counts(receipts) == {10: (0, 0), 5: (1, 1)}
+        assert {r['decision'] for r in receipts} == {'passed'}
+        return
+    workspace = h.shift(h.workspace(), typ=typ, people=[usual])['workspace']
+    data = h.snapshot(workspace)
+    [duty] = data['shifts']
+    assert rank_counts(measured_orders(data)) == {10: (1, 0), 5: (1, 1)}
+    duty['series_snapshot'] = {'definition': {'usual_assignees_fixed': True, 'default_person_ids': [usual]}}
+    receipts = measured_orders(data)
+    assert rank_counts(receipts) == {10: (0, 0), 5: (1, 1)}
+    assert {r['decision'] for r in receipts} == {'passed'}
+    review = recover_checkpoint_candidate(data, {'checkpointed': True, 'additions': []})
+    assert review['allocation_quality'] == receipts
+
+
+@pytest.mark.parametrize('shortcut', [True, False], ids=['shortcut', 'joint'])
+@pytest.mark.parametrize('distinct', [True, False])
+def test_round_skill_seats_give_a_padding_rank_no_place(h, monkeypatch, distinct, shortcut):
+    left_skill, right_skill, ranked = h.seed['people']
+    typ = ranked_duty(h, monkeypatch, lines=ranked_people((ranked, 10)), minimum=2)
+    data = h.snapshot(h.shift(h.workspace(), typ=typ, people=[left_skill, right_skill])['workspace'])
+    [duty] = data['shifts']
+    for participant in duty['participants']:
+        participant['fixed'] = False
+    [requirement] = duty['type_snapshot']['definition']['requirements']
+    left, right = h.seed['capability'], h.seed['supervisor_capability']
+    requirement.update(maximum=3, distinct_capability_seats=distinct,
+                       capabilities=[{'capability_id': cap, 'minimum': 1} for cap in (left, right)])
+    data['grants'] = [{**data['grants'][0], 'person_id': pid, 'capability_id': cap, 'service_id': None}
+                      for pid, cap in [(left_skill, left), (right_skill, right)]]
+    assert evaluate(data)['valid']
+    if not shortcut:
+        monkeypatch.setattr('packages.domain.fill_priority._distinct_credits', lambda *args: None)
+    # The two skill holders are the only minimal cover. A third person would
+    # pad the duty, so the ranked line has no place to miss.
+    [quality] = measured_orders(data)
+    assert quality['decision'] == 'passed' and rank_counts([quality]) == {10: (0, 0)}
+
+    # When the skills alone cannot meet the headcount, the ranked person does have a place.
+    requirement['minimum'] = 3
+    [quality] = measured_orders(data)
+    assert quality['decision'] == 'over_limit' and rank_counts([quality]) == {10: (1, 0)}
+
+
+@pytest.mark.parametrize('shared', [False, True], ids=['local', 'shared'])
+def test_round_tied_local_rounds_name_a_location_and_shared_stays_shared(h, monkeypatch, shared):
+    from .test_participation_segments import at
+
+    if shared:
+        typ = pooled_round(h, monkeypatch)
+        later = {}
+    else:
+        typ = ranked_duty(h, monkeypatch)
+        later = {'start': at('14:00'), 'end': at('18:00')}
+    workspace = h.shift(h.workspace(), typ=typ, people=[])['workspace']
+    workspace = h.shift(workspace, **later, typ=typ, people=[], service=1, location=1)['workspace']
+    data = h.snapshot(workspace)
+    first, second = data['shifts']
+    for first['id'], second['id'] in [('a', 'z'), ('z', 'a')]:
+        for first['location_id'], second['location_id'] in (h.seed['locations'][:2], h.seed['locations'][1::-1]):
+            for duties in (data['shifts'], data['shifts'][::-1]):
+                [quality] = measured_orders({**data, 'shifts': duties, 'focus_ids': [s['id'] for s in duties]})
+                row = quality['worst_row']
+                assert (quality['worst_deficit'], row['available'], row['filled']) == (1, 1, 0)
+                # Each independent location misses one of one: name a real one, in any order.
+                assert row['location_id'] == (None if shared else min(h.seed['locations'][:2]))

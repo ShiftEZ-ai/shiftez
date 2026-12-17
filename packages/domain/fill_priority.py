@@ -643,11 +643,14 @@ def allocation_round_measurements(data, shifts, presence, coverage, staffing, co
         deficit = max(0, available - filled)
         if key in worst and worst[key]['worst_deficit'] >= deficit:
             row = worst[key]['worst_row']
-            # Identical worst counts at several locations have no unique
-            # location label. The limits themselves remain per location.
+            # Independent local rounds with identical worst counts each
+            # reach the limit: name a real one, the same in any order. Only
+            # a place attributed to several locations is shared (None), and
+            # the caller measures that shared round before local ones.
             if (worst[key]['worst_deficit'] == deficit and row['week_start'] == week.isoformat()
-                    and row['available'] == available and row['location_id'] != location):
-                row['location_id'] = None
+                    and row['available'] == available and None not in (location, row['location_id'])
+                    and location < row['location_id']):
+                row['location_id'] = location
             return
         rule = policy['definition']['rule']
         worst[key] = {**source, 'metric': round_metric(policy), 'worst_deficit': deficit,
@@ -660,10 +663,11 @@ def allocation_round_measurements(data, shifts, presence, coverage, staffing, co
     if not limited:
         return []
     if original is not None:
-        # The launch audience belongs only to round measurement. Never overlay frozen safety facts.
-        data = {**data, **{key: original[key] for key in ('generation_scope', 'planning_population',
-                                                          'generation_session_ids') if key in original}}
-    selected = shifts.keys() & selected_session_ids(data)
+        # The launch audience and selection belong only to round measurement. Never overlay frozen safety facts.
+        # An implicit selection is the launch focus: a duty added later is context, never a round.
+        data = {**data, **{key: original[key] for key in ('generation_scope', 'planning_population') if key in original},
+                'generation_session_ids': list(selected_session_ids(original))}
+    selected = shifts.keys() & set(selected_session_ids(data))
     if any(trainee_place_ordinal(p['definition']['rule']) for p in limited):
         weeks = defaultdict(dict)
         unreliable = set()
@@ -693,23 +697,33 @@ def allocation_round_measurements(data, shifts, presence, coverage, staffing, co
     return list(worst.values())
 
 
-def _round_members(data, shift, rules):
-    """Resolve winners once per duty. A rank without a limit still competes for the same seats."""
+def _round_members(data, shift, rules, blocked):
+    """Resolve winners once per duty. A rank without a limit still competes for the same seats.
+
+    Booked people keep their place. A new person must be in the run audience,
+    and like the solver's admission needs the recurring pool and overtime
+    authority on extra cover. Like a person busy elsewhere, one without them
+    is `blocked`: a measured zero, never a missing round or a place to miss.
+    """
+    from .candidate_evidence import placement_exclusions
     from .generation_scope import population_allows
-    from .validation import person_active_for_interval, session_matches
+    from .validation import effective_type_definition, person_active_for_interval, session_matches
 
     matching = [p for p in rules if session_matches(data, p['definition']['scope'], shift)]
     roster = {p['person_id']: p for p in shift['participants']}
     start, end = aware(shift['start']), aware(shift['end'])
+    definition = effective_type_definition(data, shift)
     members = {}
     check = data.get('_check_budget', lambda: None)
     for pid in data['people']:
         check()
         if not person_active_for_interval(data, pid, start, end):
             continue
-        participant = roster.get(pid)
-        if participant is None and not population_allows(data, shift, pid):
-            continue
+        if pid not in roster:
+            if not population_allows(data, shift, pid):
+                continue
+            if placement_exclusions(data, pid, shift, definition, existing_people=roster):
+                blocked.add((shift['id'], pid))
         rank, winners = _ranked_orders(data, shift, pid, None, matching)
         limited = [p for p in winners if p.get('_apply_quality') and not trainee_place_ordinal(p['definition']['rule'])]
         members[pid] = rank, limited
@@ -1039,7 +1053,13 @@ def _joint_credits(demands, members, capacity, reserved, windows, locations, spe
         except _FlowCostRange:
             pass
 
-    states = {(need, room): (((), 0, 0, ()), {})}
+    # A need of -1 marks a row with more supply than it needs. Each movable
+    # person keeps the rows of their seats that are not yet oversupplied.
+    # A person whose rows are all oversupplied is surplus: removing them
+    # leaves every minimum met, and like the solver's excess it earns no
+    # place. Only covers without surplus people compete, so a higher rank
+    # cannot pad a duty that the needed people already fill.
+    states = {(need, room, frozenset()): (((), 0, 0, ()), {})}
 
     def candidate_order(pid):
         return sorted((movable, rank, windows[key[0]], -len(indices),
@@ -1054,19 +1074,23 @@ def _joint_credits(demands, members, capacity, reserved, windows, locations, spe
             for seats in _seat_options(indices, demands):
                 if not spend(len(before) * (len(need) + len(room))):
                     return None
-                for (needs, free), ((priorities, gaps, count, ties), credits) in before:
+                for (needs, free, essential), ((priorities, gaps, count, ties), credits) in before:
                     if slot is not None and not free[slot]:
                         continue
-                    served = [i for i in seats if needs[i]]
+                    served = [i for i in seats if needs[i] > 0]
                     if not served:
                         continue
                     remaining = list(needs)
-                    for i in served:
-                        remaining[i] -= 1
+                    for i in seats:
+                        remaining[i] = max(-1, remaining[i] - 1)
                     left = list(free)
                     if slot is not None:
                         left[slot] -= 1
-                    state = tuple(remaining), tuple(left)
+                    rows = (*essential, frozenset(seats)) if movable else essential
+                    rows = {frozenset(i for i in row if remaining[i] >= 0) for row in rows}
+                    if frozenset() in rows:
+                        continue
+                    state = tuple(remaining), tuple(left), frozenset(row for row in rows if not any(other < row for other in rows))
                     missing = any(key not in demands[i].present for i in served)
                     # Credit the duty's own place when it also meets a shared minimum.
                     anchor = next((demands[i].anchor for i in served if demands[i].anchor == (key[0],)),
@@ -1078,8 +1102,8 @@ def _joint_credits(demands, members, capacity, reserved, windows, locations, spe
                     proposal = score, _credit(credits, sources[key], places[anchor], anchor, missing, locations)
                     states[state] = _best_cover(states.get(state), proposal)
     best = None
-    for (needs, _), (score, credits) in states.items():
-        best = _best_cover(best, ((sum(needs), score), credits))
+    for (needs, _, _), (score, credits) in states.items():
+        best = _best_cover(best, ((sum(max(0, n) for n in needs), score), credits))
     return best[1]
 
 
@@ -1099,7 +1123,26 @@ def _attributions(row, locations):
         yield frozenset(a for loc in row.local_most - row.local_least for a in tied[loc]), shared
 
 
-def _round_credits(demands, members, limits, reserved, busy, windows, shifts, spend, check, unreliable):
+def _equivalent_demands(demands):
+    """Shared minima over the same place, people and attendance are one demand of the larger size.
+
+    Every cover of the larger minimum meets the smaller, so the covers, and
+    their order, are unchanged. A redundant target then leaves the flow
+    matcher a single demand per duty.
+    """
+    merged = {}
+    for index, row in enumerate(demands):
+        if row.distinct is not None:
+            merged[index] = row
+            continue
+        # Attendance outside the pool never decides a cover.
+        key = row.anchor, frozenset(row.pool), frozenset(row.present & row.pool)
+        if (earlier := merged.get(key)) is None or earlier.amount < row.amount:
+            merged[key] = row
+    return list(merged.values())
+
+
+def _round_credits(demands, members, limits, reserved, busy, blocked, windows, shifts, spend, check, unreliable):
     sources, available, filled = {}, Counter(), Counter()
     locations = {}
     capacity = Counter(limits)
@@ -1115,8 +1158,8 @@ def _round_credits(demands, members, limits, reserved, busy, windows, shifts, sp
                 sources[source] = policy
                 if limits[sid] or (sid, pid) in reserved:
                     available.setdefault((frozenset([demand.anchor]), source), 0)
-    feasible = [row._replace(pool={key for key in row.pool if not busy[key[1]] or key in reserved})
-                for row in demands]
+    feasible = _equivalent_demands(row._replace(pool={key for key in row.pool if key in reserved or not (
+        busy[key[1]] or key in blocked)}) for row in demands)
     for group in _connected_demands(feasible):
         if not any(members[sid][pid][1] for demand in group for sid, pid in demand.pool):
             continue
@@ -1221,7 +1264,7 @@ def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, co
     minimum_cover = [p for p in staffing if p['definition']['rule']['kind'] == 'minimum_cover']
     pooled = any(p['definition']['rule'].get('aggregation') == 'service_group' for p in minimum_cover)
 
-    members, sessions, windows = {}, {}, {}
+    members, sessions, windows, blocked = {}, {}, {}, set()
     peak_need, peak_gap = Counter(), Counter()
     unreliable = set()
     # An incomplete matching or joint search must never issue a pass.
@@ -1241,7 +1284,7 @@ def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, co
             sid = shift['id']
             if sid not in candidates:
                 if sid not in members:
-                    members[sid] = _round_members(data, shift, rules)
+                    members[sid] = _round_members(data, shift, rules, blocked)
                     windows[sid] = aware(shift['start']), aware(shift['end'])
                 definition = effective_type_definition(data, shift)
                 distinct = []
@@ -1302,7 +1345,8 @@ def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, co
                     demands.append(_Demand(anchor, possible[anchor] | possible[None], supplied[anchor] | supplied[None],
                                            observations[0]['required'], group))
 
-        credits = _round_credits(demands, members, limits, reserved, busy, windows, shifts, spend, check, unreliable)
+        credits = _round_credits(demands, members, limits, reserved, busy, blocked, windows, shifts, spend, check,
+                                 unreliable)
         if credits is None:
             # No partial totals: the receipt reports missing measurement for ordinary order lines.
             return

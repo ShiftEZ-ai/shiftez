@@ -179,6 +179,18 @@ def _absence_exclusions(data, person_id, a, b):
     return reasons
 
 
+def placement_exclusions(data, person_id, shift, definition, *, existing_people=None):
+    """The recurring pool and overtime authority a new placement needs, as in candidate admission."""
+    reasons = []
+    if not series_placement_allowed(data, shift, person_id, existing_people=existing_people):
+        reasons.append({'code': 'USUAL_ASSIGNEES_FIXED', 'series_id': shift.get('series_id')})
+    if definition.get('extra_cover', False):
+        from .generation import allocation_overtime_allowed
+        if not allocation_overtime_allowed(data, shift, person_id):
+            reasons.append({'code': 'OVERTIME_NOT_ALLOWED', 'assignment_type_id': shift['assignment_type_id']})
+    return reasons
+
+
 def candidate_evidence(data, person_id, shift):
     a, b = aware(shift['start']), aware(shift['end'])
     definition = _effective_type_definition_view(data, shift)
@@ -209,12 +221,7 @@ def candidate_evidence(data, person_id, shift):
         reasons = [deepcopy(row) for row in cached]
     else:
         reasons = qualification_failures(data, person_id, shift, definition, a, b)
-    if not series_placement_allowed(data, shift, person_id):
-        reasons.append({'code': 'USUAL_ASSIGNEES_FIXED', 'series_id': shift.get('series_id')})
-    if definition.get('extra_cover', False):
-        from .generation import allocation_overtime_allowed
-        if not allocation_overtime_allowed(data, shift, person_id):
-            reasons.append({'code': 'OVERTIME_NOT_ALLOWED', 'assignment_type_id': shift['assignment_type_id']})
+    reasons.extend(placement_exclusions(data, person_id, shift, definition))
     reasons.extend(_absence_exclusions(data, person_id, a, b))
     for policy in blocking_restrictions(data, person_id, shift, a, b):
         reasons.append({'code': 'RESTRICTION', 'rule_id': policy['id'],

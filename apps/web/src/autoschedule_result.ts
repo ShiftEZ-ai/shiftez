@@ -1,4 +1,4 @@
-import {el,button,icon,badge,plural,bidi,formatDate,formatDay,formatTime,departmentTimeZone,formDialog,field,area,type Child,needText,needCount,needRow,legend,disabledWhy,helpButton,unavailableNote,type Tone} from './dom.js';
+import {el,button,icon,badge,plural,bidi,isolate,formatDate,formatDay,formatTime,departmentTimeZone,formDialog,field,area,type Child,needText,needCount,needRow,legend,disabledWhy,helpButton,unavailableNote,type Tone} from './dom.js';
 import {fixRow,mustWords,type FixCause,type FixSummary,type FixHooks} from './fix_list.js';
 import {issueList,type Issue} from './issue_marker.js';
 import {issueKey} from './findings.js';
@@ -274,13 +274,15 @@ export const nothingApplied=(reply:Row|null|undefined)=>['content_conflict','unr
  * Revalidation keeps the proposal, so the review must stay visible until a later Apply says `applied`. */
 export const applyNeedsReview=(reply:Row|null|undefined)=>!applyWrote(reply);
 export const allocationQualityHeld=(receipt:Row|null|undefined)=>receipt?.status==='allocation_quality_held';
-/** Plain words (they also reach an Error); the review isolates each " · " part at render with bidi(). */
+/** The rule and location names are isolate()d wherever they sit, the missing sentence included: el(), bidi() and the
+ *  toast draw each as its own <bdi>, and recordError strips the marks from what leaves the screen. bidi() also isolates
+ *  each " · " part of the review. */
 function roundWords(row:AllocationQualityReceipt,location?:(id:string)=>string){
   const scope=row.worst_row;
-  const label=row.policy_name;
+  const label=isolate(row.policy_name);
   if(!scope||!('week_start' in scope)||row.worst_deficit==null)
     return `${label} could not be checked. No matching round was measured for the limit of ${row.apply_max_deficit}.`;
-  const where=scope.location_id&&location?location(scope.location_id):
+  const where=scope.location_id&&location?isolate(location(scope.location_id)):
     row.metric==='allocation_places'&&scope.location_id===null?'Shared locations':'';
   const place=scope.trainee_place?`trainee place ${scope.trainee_place}`:'';
   const what=row.metric==='distinct_trainees'?'distinct trainees':'places filled';

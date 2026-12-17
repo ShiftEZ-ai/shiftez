@@ -646,10 +646,20 @@ def recover_checkpoint_candidate(snapshot, result):
                     if diagnostic else 'Best schedule found before the run stopped. Review it before applying.')})
 
 
+def _encoded_json_literal(dialect, payload):
+    value = literal(payload, Text)
+    return cast(value, m.Job.result.type) if dialect.name == 'postgresql' else value
+
+
 def encoded_job_json(dialect, value):
     # Bind encoded JSON as text so the writer never walks the payload to bind a statement.
-    payload = literal(json.dumps(value), Text)
-    return cast(payload, m.Job.result.type) if dialect.name == 'postgresql' else payload
+    return _encoded_json_literal(dialect, json.dumps(value))
+
+
+def _with_manifest_completed_at(manifest, completed_at):
+    if not isinstance(manifest, dict) or not isinstance(manifest.get('job'), dict):
+        return manifest
+    return {**manifest, 'job': {**manifest['job'], 'completed_at': completed_at}}
 
 
 def prepare_candidate_write(dialect, result):
@@ -1180,7 +1190,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
     if job is None:
         return None
     if job.kind == 'generation' and not resume_current(db, job):
-        job.status, job.error_code, job.completed_at = 'failed', 'STALE_INPUTS', m.now()
+        job.status, job.error_code, job.result, job.completed_at = 'failed', 'STALE_INPUTS', None, m.now()
         job.worker_id = WORKER_ID
         _record_attempt(job)
         job.progress = job_progress_record(job.progress)
@@ -1206,6 +1216,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         if not generation_resume_available(db, job, days=resume_days(db), error=job.error_code):
             clear_generation_resume(db, job_id=job.id)
         if job.kind == 'generation':
+            job.result = None
             retain_terminal_generation_manifest(job)
             clear_clash_candidate_evidence(db, job)
         if job.kind == "swap_audience":
@@ -1384,10 +1395,11 @@ def prepare_generation_result(db, job, claim, result, error, context, *, progres
             result = retain_checkpoint_strict_conflict(job, result)
         search_spent(job, progress)
         result = with_generation_continuation(job.input_snapshot, result, (job.search_control or {}).get('spent_seconds'))
+    else:
+        result = None
 
     evidence, baseline, finish_exception = [], None, None
     job.status = 'failed' if error else 'succeeded'
-    job.completed_at = m.now()
     if not error:
         try:
             workspace = db.get(m.Workspace, job.workspace_id)
@@ -1417,7 +1429,7 @@ def prepare_generation_result(db, job, claim, result, error, context, *, progres
     job.progress = job_progress_record(progress if progress is not None else job.progress)
     _record_attempt(job)
     job.prepare_read_projections()
-    values = {key: getattr(job, key) for key in ('status', 'completed_at', 'result', 'error_code',
+    values = {key: getattr(job, key) for key in ('status', 'result', 'error_code',
               'search_control', 'progress', 'read_metadata', 'result_summary')}
     if inspect(job).attrs.input_snapshot.history.has_changes():
         values['input_snapshot'] = job.input_snapshot
@@ -1442,11 +1454,36 @@ def prepare_generation_finish(engine, claim, result, error, *, progress, error_d
         prepared = prepare_generation_result(db, job, claim, result, error, context,
                                              progress=progress, error_detail=error_detail, recover_checkpoint=True)
         values = prepared[0]
-        encoded = {key: encoded_job_json(engine.dialect, value) for key, value in values.items()
-                   if key in {'result', 'search_control', 'progress', 'read_metadata', 'result_summary', 'input_snapshot'}}
+        completed_at_token = None
+        encoded_values = dict(values)
+        if 'input_snapshot' in encoded_values and isinstance(
+                encoded_values['input_snapshot'].get('generation_manifest'), dict):
+            completed_at_token = f'__pending_completed_at_{m.uid()}__'
+            encoded_values['input_snapshot'] = {
+                **encoded_values['input_snapshot'],
+                'generation_manifest': _with_manifest_completed_at(
+                    encoded_values['input_snapshot']['generation_manifest'], completed_at_token),
+            }
+            metadata = encoded_values.get('read_metadata')
+            if isinstance((metadata or {}).get('result'), dict) and isinstance(
+                    metadata['result'].get('generation_manifest'), dict):
+                encoded_values['read_metadata'] = {
+                    **metadata,
+                    'result': {
+                        **metadata['result'],
+                        'generation_manifest': _with_manifest_completed_at(
+                            metadata['result']['generation_manifest'], completed_at_token),
+                    },
+                }
+        encoded = {
+            key: (json.dumps(value) if completed_at_token is not None and key in {'input_snapshot', 'read_metadata'}
+                  else encoded_job_json(engine.dialect, value))
+            for key, value in encoded_values.items()
+            if key in {'result', 'search_control', 'progress', 'read_metadata', 'result_summary', 'input_snapshot'}
+        }
         # The trial changes above only assemble payloads. This reader cannot flush them.
         db.expunge(job)
-        return version, context, prepared, encoded, snapshot
+        return version, context, prepared, encoded, snapshot, completed_at_token
 
 
 def finish_job(db, claim, result, error, *, progress=None, error_detail=None, feasibility_projection=None,
@@ -1481,7 +1518,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
 
         with db.no_autoflush:
             if prepared is not None:
-                expected_version, expected_context, completion, encoded, snapshot = prepared
+                expected_version, expected_context, completion, encoded, snapshot, completed_at_token = prepared
                 # The baseline referenced by this exact job version is immutable.
                 if version != expected_version or generation_finish_context(db, job, claim, snapshot=snapshot) != expected_context:
                     raise GenerationFinishChanged()
@@ -1502,9 +1539,32 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                 persist_completed_candidate_evidence(db, job, evidence)
             else:
                 clear_clash_candidate_evidence(db, job)
+            completed_at = m.now()
+            completed_at_iso = aware(completed_at).isoformat()
+            job.completed_at = completed_at
+            if prepared is None and 'input_snapshot' in values and isinstance(
+                    job.input_snapshot.get('generation_manifest'), dict):
+                job.input_snapshot = {
+                    **job.input_snapshot,
+                    'generation_manifest': _with_manifest_completed_at(
+                        job.input_snapshot['generation_manifest'], completed_at_iso),
+                }
+                if isinstance((job.read_metadata or {}).get('result'), dict) and isinstance(
+                        job.read_metadata['result'].get('generation_manifest'), dict):
+                    job.read_metadata = {
+                        **job.read_metadata,
+                        'result': {
+                            **job.read_metadata['result'],
+                            'generation_manifest': _with_manifest_completed_at(
+                                job.read_metadata['result']['generation_manifest'], completed_at_iso),
+                        },
+                    }
             queue_generation_outcome(db, job)
             if prepared is not None:
+                dialect = db.get_bind().dialect
                 for key, value in encoded.items():
+                    if completed_at_token is not None and isinstance(value, str):
+                        value = _encoded_json_literal(dialect, value.replace(completed_at_token, completed_at_iso))
                     setattr(job, key, value)
             live.signal(db, live.job_topic(job.department_id, job.id), scope="jobs", id=job.id)
         return True

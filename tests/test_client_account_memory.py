@@ -3,6 +3,8 @@ when the account is removed from the device; the "Continue as" entry itself stay
 import json
 import subprocess
 
+import pytest
+
 
 
 def run(client_modules, steps, out="[...store.keys()].sort()"):
@@ -22,6 +24,23 @@ def test_another_account_signing_in_forgets_the_first_accounts_views(client_modu
     assert run(client_modules, seeded + ";m.forgetAccount()") == []
     assert run(client_modules, seeded + ";localStorage.setItem('other.app','1');m.forgetDeviceMemory()") == ['other.app', 'rota.account']
 
+
+
+# When this device last signed out: the device's, not the account's (storage_names.ts SIGNED_OUT_AT). Tabs restored from
+# the page cache read it after the account's own memory is gone.
+MARKED = ("m.rememberAccount('a','A','a');localStorage.setItem('rota.signed-out-at','1');"
+          "localStorage.setItem('rota.board.view','{}');localStorage.setItem('rota.table.a:people','{}')")
+
+
+@pytest.mark.parametrize('forget,kept', [
+    ("m.forgetAccount()", ['rota.signed-out-at']),  # the account removed from this device
+    ("m.rememberAccount('b','B','b')", ['rota.account', 'rota.signed-out-at']),  # another account signs in
+    ("m.accountSetUp('Invited Person (test)','invited.person')", ['rota.account', 'rota.signed-out-at']),  # set up another
+    ("m.forgetDeviceMemory()", ['rota.account', 'rota.signed-out-at']),
+])
+def test_the_sign_out_marker_outlives_the_accounts_device_memory(client_modules, forget, kept):
+    assert run(client_modules, f"{MARKED};{forget}") == kept
+    assert run(client_modules, f"{MARKED};{forget}", "localStorage.getItem('rota.signed-out-at')") == '1'
 
 
 OPERATOR = "m.rememberAccount('op-id','Operator (test)','op1');localStorage.setItem('rota.board.view','{}')"

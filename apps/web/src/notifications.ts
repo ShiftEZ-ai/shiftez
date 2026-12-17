@@ -125,8 +125,9 @@ export async function sendReceipts<T>(state:ReceiptSends,ids:readonly string[],s
 // ---------------------------------------------------------------- P4 · My notifications
 /** The server lists only the events this person's roles receive (build/contracts/PWA-BE.md). */
 export function notificationsPanel(departmentId:string){
-  let stop:()=>void;
-  dockPanel({key:'notifications',title:'Notifications',width:460,className:'np-panel',onClose:()=>stop?.(),build:d=>{
+  let stop:()=>void,closed=false;
+  dockPanel({key:'notifications',title:'Notifications',width:460,className:'np-panel',onClose:()=>{closed=true;stop?.();},build:d=>{
+    const open=()=>!closed&&alive(d.body);
     const device=el('section',{'aria-labelledby':'np-device'}),others=el('section',{'aria-labelledby':'np-others'}),prefs=el('div',{class:'np'});
     d.body.append(el('div',{class:'np'},device,others,prefs));
     const list=el('ul',{class:'np-list'}),failure=el('div',{});
@@ -148,7 +149,7 @@ export function notificationsPanel(departmentId:string){
       try{
         do{
           const page=current.offset?await pushInstallationPage(current.offset):current.first;
-          if(current!==view||!d.body.isConnected)return;
+          if(current!==view||!open())return;
           const items=page.installations.filter(i=>i.state!=='revoked'&&!isThisInstallation(i)&&!current.seen.has(i.id));
           for(const i of items)current.seen.add(i.id);
           list.append(...items.map(i=>otherRow(i,()=>void draw(true))));
@@ -156,7 +157,7 @@ export function notificationsPanel(departmentId:string){
           current.hasMore=!!page.has_more;
         }while(current.hasMore&&current.seen.size<wanted);
       }catch(e){
-        if(current!==view||!d.body.isConnected||sessionChanged(e))return;
+        if(current!==view||!open()||sessionChanged(e))return;
         failure.append(note((e as Error).message,'error',e));
       }
       more.hidden=!current.hasMore;
@@ -164,15 +165,15 @@ export function notificationsPanel(departmentId:string){
     }
     const read=newest(async(fresh:boolean)=>{const s=await pushStatus(fresh);return {s,state:await deviceState(s)};});
     const draw=async(fresh=false)=>{
-      if(!d.body.isConnected){stop();return;}
+      if(!open()){stop();return;}
       view=null;
       more.hidden=true;
       let result;
       try{result=await read(fresh);}catch(e){
-        if(d.body.isConnected&&!sessionChanged(e))device.replaceChildren(note((e as Error).message,'error',e));
+        if(open()&&!sessionChanged(e))device.replaceChildren(note((e as Error).message,'error',e));
         return;
       }
-      if(!result||!d.body.isConnected)return;
+      if(!result||!open())return;
       const {s,state}=result;
       device.replaceChildren(el('h3',{id:'np-device'},'This device'),
         ...deviceNotes().map(issue=>note(issue,'error')),thisDeviceRow(s,state,()=>void draw(true)));

@@ -3348,14 +3348,21 @@ def create_app(settings: Settings | None = None, engine=None):
                 require(bool(visible), "NOT_FOUND", "Publication not found", 404)
             from .services.read_projections import cached, input_stamp
             from .services.published_inputs import publication_input_changes
-            from packages.domain.input_manifest import digest
+            from .snapshots import current_toolchain_digest
+            from packages.domain.input_manifest import check_key, digest
             stamp = digest([input_stamp(db, workspace), tag])
-            def build(_):
-                evaluation = without_round_evidence(evaluate(
-                    domain_snapshot(db, workspace, operational=True), _skip_rounds=True))
+            def build(_, stale):
+                data = domain_snapshot(db, workspace, operational=True)
+                key = check_key(data, current_toolchain_digest())
+                # An edit elsewhere that no check reads (a clinic's description) keeps the stored check: same result.
+                if isinstance(stale, dict) and stale.get("check_key") == key and "evaluation" in stale:
+                    evaluation = stale["evaluation"]
+                else:
+                    evaluation = without_round_evidence(evaluate(data, _skip_rounds=True))
                 changes = [] if own_only else publication_input_changes(db, pub, actor.organisation_id)
-                return {"evaluation": evaluation, "input_changes": changes}
-            entry = cached(db, [workspace.id], 'publication_coverage', {workspace.id: stamp}, build)[workspace.id]
+                return {"evaluation": evaluation, "check_key": key, "input_changes": changes}
+            entry = cached(db, [workspace.id], 'publication_coverage', {workspace.id: stamp}, build,
+                           reuse=True)[workspace.id]
             result = without_round_evidence(dict(entry["evaluation"]))
             if own_only:
                 result["coverage"] = [r for r in result["coverage"] if r["shift_id"] in visible]

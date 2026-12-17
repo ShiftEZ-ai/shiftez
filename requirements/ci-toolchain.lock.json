@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "base": "python:3.13.18-slim-bookworm@sha256:281d39ff02e3b389401586134ff9e6572954687822a58055ec07a60ded4e0b7f",
+  "postgres": "public.ecr.aws/docker/library/postgres@sha256:41687100ce9a867948d534c52252b4f3edaf3222fcbbc6b46b7bb5a3be4577bb",
   "recipe_sha256": "1f368c718ee6c6608a2a13a114a34dc0a594eaacb2ee3dcde1cedc8ba731c498",
   "scanner": {
     "url": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz",

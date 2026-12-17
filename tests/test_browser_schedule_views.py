@@ -9,7 +9,11 @@ from playwright.sync_api import expect
 
 from .browser_seed import seeded
 from .test_browser import browser, live_server, sign_in, route_fetch, wait_held, save_dialog, planner_tool, planner_filter, filter_pick, navigate, view_settings, pick_calendar_layout, choose_radio, close_popover, retained_grid_scroll_listeners  # noqa: F401
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
+
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.serialization import record
 
 from .test_browser_schedule import at, checked, october, show, settled, today
 from .test_browser_qa_planner import clinic, settled as planner_settled
@@ -326,9 +330,20 @@ def test_copy_keeps_its_size_limit_when_the_target_day_changes(browser, live_ser
     """S-12 (review maintenance): more than 100 selected sessions cannot be copied in one change, and choosing another target
     day (a preset, typing, the calendar) keeps saying so instead of clearing the limit."""
     w = h.workspace('Big copy draft', '2026-10-18', '2026-10-25')
-    for i in range(101):
-        day, hour = 18 + i % 7, 6 + i // 7  # 101 sessions, at most one per hour per day
-        w = h.shift(w, f'2026-10-{day}T{hour:02}:00:00+02:00', f'2026-10-{day}T{hour:02}:30:00+02:00', people=[])['workspace']
+    tz = timezone(timedelta(hours=2))
+    with transaction(h.app.state.engine, write=True) as db:
+        snapshot = record(db.get(m.AssignmentType, h.seed['type']))
+        shifts = []
+        for i in range(101):
+            day, hour = 18 + i % 7, 6 + i // 7  # 101 sessions, at most one per hour per day
+            start = datetime(2026, 10, day, hour, 0, tzinfo=tz).astimezone(timezone.utc)
+            shifts.append({
+                'id': m.uid(), 'workspace_id': w['id'], 'assignment_type_id': h.seed['type'],
+                'type_revision': snapshot['revision'], 'type_snapshot': snapshot,
+                'location_id': h.seed['locations'][0], 'start': start, 'end': start + timedelta(minutes=30),
+            })
+        db.execute(m.Shift.__table__.insert(), shifts)
+        db.execute(m.ShiftService.__table__.insert(), [{'shift_id': s['id'], 'service_id': h.seed['services'][0]} for s in shifts])
     context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-18?edit={w['id']}")
     try:
         show(page, f"schedule/week/2026-10-18?edit={w['id']}")

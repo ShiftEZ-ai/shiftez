@@ -196,7 +196,7 @@ def _failed_job_diagnostics(db, dept, limit):
     ]
 
 
-def operator_job_history(db, actor, *, status=None, offset=0, limit=100):
+def operator_job_history(db, actor, *, workspace_id=None, status=None, offset=0, limit=100):
     """Metadata-only job history for operators; never loads workspaces, requesters, snapshots, results, or payloads."""
     from .generation_sequence import KIND as SEQUENCE_KIND
 
@@ -204,6 +204,7 @@ def operator_job_history(db, actor, *, status=None, offset=0, limit=100):
         m.Job.department_id == actor.department_id,
         m.Job.kind != SEQUENCE_KIND,
         or_(m.Job.kind.not_in(['merge_preview', 'merge_apply']), m.Job.requested_by == actor.identity_id),
+        *([m.Job.kind.not_in(['catalogue_proof', 'swap_audience']), m.Job.workspace_id == workspace_id] if workspace_id else []),
         *([m.Job.status == status] if status else []),
     ]
     rows = db.execute(

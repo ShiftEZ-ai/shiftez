@@ -4023,8 +4023,6 @@ def create_app(settings: Settings | None = None, engine=None):
             from packages.domain.worker_contract import JOB_STATES
             require(status is None or status in JOB_STATES, "SCHEMA_INVALID", "Unknown job status", 422)
             operator_only = not actor.permits("coordinator", "approver")
-            if operator_only and workspace_id is not None:
-                require_role(actor, "coordinator", "approver")
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
                 defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))) if workspace_id else None
             from .services.conditional_reads import conditional_response, revision_etag
@@ -4071,7 +4069,7 @@ def create_app(settings: Settings | None = None, engine=None):
             response.headers.update(cached)
             if operator_only:
                 jobs, has_more = service_operations.operator_job_history(
-                    db, actor, status=status, offset=offset, limit=limit)
+                    db, actor, workspace_id=workspace_id, status=status, offset=offset, limit=limit)
                 return {"jobs": jobs, "limit": limit, "offset": offset, "has_more": has_more,
                         "generation_capability": generation_manifest() if settings.generation_engine == "cp_sat" else MANIFEST}
             found = db.execute(select(m.Job, superseded_flag(db, m.Job))

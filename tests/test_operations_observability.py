@@ -504,8 +504,16 @@ def test_operations_and_operator_job_history_redact_person_ids_workspace_service
                       assignment_marker, credential_marker, raw_payload_marker):
         assert forbidden not in combined
 
-    # Operator cannot filter /api/jobs by workspace_id; role denials remain 403/401.
-    h.get("operator", "/api/jobs?workspace_id=" + w["id"], status=403)
+    # Operator filtering /api/jobs by workspace_id still receives redacted metadata only (no workspace/undo details).
+    filtered = h.get("operator", "/api/jobs?workspace_id=" + w["id"])
+    assert "workspace" not in filtered and "generation_defaults" not in filtered
+    assert len(filtered["jobs"]) == 1
+    assert set(filtered["jobs"][0]) == set(job_row)
+    filtered_json = json.dumps(filtered)
+    for forbidden in (person_id, requester_id, w["id"], service_id, duty_window,
+                      assignment_marker, credential_marker, raw_payload_marker):
+        assert forbidden not in filtered_json
+    h.get("operator", f"/api/jobs?workspace_id={w['id']}&undo_revision={w['revision']}", status=403)
     for denied in ("admin", "coordinator", "approver", "credentialer", "staff"):
         h.get(denied, "/api/operations", status=403)
     for denied in ("staff", "credentialer", "auditor"):

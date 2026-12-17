@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
-from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE, ROLE_NAMES
+from packages.contracts.schemas import ROLE_NAMES
 
 from .browser_seed import authenticated, seeded
 from .conftest import TEST_PASSWORD
@@ -37,7 +37,7 @@ def choices(page):
 # whoever reads the timeline .
 DESKTOP_ONLY = [('schedule/issues?view=checks', 'Fix list'), ('schedule/week?edit=00000000-0000-0000-0000-000000000000', 'Schedule planning'),
                 ('programmes', 'Programmes & rotations'), ('insights', 'Insights'), ('rules', 'Rules'),
-                ('configuration/auto_schedule', 'Configuration'), ('access/people', 'Access & approvals'), ('system', 'System')]
+                ('configuration', 'Configuration'), ('access/people', 'Access & approvals'), ('system', 'System')]
 
 
 def phone(browser, origin, role, theme='light', viewport=PHONE, *, route=None):
@@ -145,8 +145,8 @@ def shot(page, name):
 
 @pytest.mark.parametrize('role,theme,pages', [
     ('staff', 'light', ['home', 'schedule', 'requests', 'people']), ('staff', 'dark', ['home', 'schedule', 'requests', 'people']),
-    ('approver', 'dark', ['home', 'schedule', 'requests', 'people', 'access']), ('coordinator', 'light', ['home', 'schedule', 'requests', 'people', 'configuration', 'access']),
-    ('admin', 'dark', ['home', 'schedule', 'requests', 'people', 'configuration', 'access']), ('auditor', 'light', ['home', 'schedule', 'requests', 'people', 'access'])])
+    ('approver', 'dark', ['home', 'schedule', 'requests', 'people', 'access']), ('coordinator', 'light', ['home', 'schedule', 'requests', 'people', 'access']),
+    ('admin', 'dark', ['home', 'schedule', 'requests', 'people', 'access']), ('auditor', 'light', ['home', 'schedule', 'requests', 'people', 'access'])])
 def test_phone_navigation_lists_only_phone_views(browser, live_server, h, role, theme, pages):
     """QA-113: every account that may open them gets the published Schedule and Requests, with or without a person link;
     everyone gets Home, its phone version (H-04); whoever reads the team's timeline gets People as Where is everyone
@@ -443,7 +443,7 @@ def test_continue_anyway_opens_the_page_with_a_banner_and_is_remembered_per_rout
         # No previous prefix is served here: the neutral name only.
         assert choices(page) == [['rules'], None]
         # The navigation still lists only the phone views (a coordinator's Schedule changes published sessions, D10).
-        assert nav(page) == ['home', 'schedule', 'requests', 'people', 'configuration', 'access']  # Review routes is a phone tab (QA-113)
+        assert nav(page) == ['home', 'schedule', 'requests', 'people', 'access']  # Review routes is a phone tab (QA-113)
         banner.get_by_role('button', name='Dismiss', exact=True).click()
         expect(banner).to_have_count(0)
         # Remembered for this route for the session (a reload too); dismissed stays dismissed this visit.
@@ -454,7 +454,7 @@ def test_continue_anyway_opens_the_page_with_a_banner_and_is_remembered_per_rout
         expect_loaded(page, 'rules')
         expect(page.locator('#main .phone-banner')).to_have_count(1)
         # Other routes still ask.
-        page.evaluate("location.hash = 'configuration/auto_schedule'")
+        page.evaluate("location.hash = 'configuration'")
         notice(page, 'Configuration')
         # Signing out leaves nothing in browser storage, the remembered choice included.
         page.get_by_role('button', name=re.compile(r'^Account menu, ')).click()
@@ -525,7 +525,7 @@ def test_multi_role_accounts_get_the_employee_views_on_a_phone(browser, live_ser
     draft, username = _multi_role_phone(h, tuple(roles))
     context, page = phone(browser, live_server, username, theme)
     try:
-        assert nav(page) == ['home', 'schedule', 'requests', 'people', 'configuration', 'access']  # Review routes is a phone tab (QA-113)
+        assert nav(page) == ['home', 'schedule', 'requests', 'people', 'access']  # Review routes is a phone tab (QA-113)
         expect_loaded(page, 'home')
         main = page.locator('#main')
         expect(main.locator('.home-rota, .ov-recent, .setup-card')).to_have_count(0)
@@ -623,7 +623,7 @@ def test_desktop_keeps_everything_and_a_narrowed_window_takes_the_phone_scope(br
         # Narrowed below the phone breakpoint, the same rule applies at once; widened again, everything is back.
         page.set_viewport_size(PHONE)
         notice(page, 'Rules')
-        assert nav(page) == ['home', 'schedule', 'requests', 'people', 'configuration', 'access']  # a coordinator changes published sessions on a phone (D10)
+        assert nav(page) == ['home', 'schedule', 'requests', 'people', 'access']  # a coordinator changes published sessions on a phone (D10)
         page.set_viewport_size(DESKTOP)
         expect_loaded(page, 'rules')
         expect(page.locator('#main .desktop-only')).to_have_count(0)
@@ -729,38 +729,81 @@ def test_phone_schedule_toolbar_order_and_schedule_tools_escape_tooltip(browser,
         context.close()
 
 
-def test_configuration_forms_and_lists_open_on_a_phone_while_auto_schedule_stays_gated(browser, live_server, h):
-    """Form and list Configuration pages (Setup guide, Locations, Department settings, Duty types, Sign-in) open
-    directly at 390 px with no desktop notice or phone banner, while Auto-schedule & scoring stays desktop-only."""
-    context, page = phone(browser, live_server, 'admin')
+# Every permitted Configuration address, the bare page included, is desktop-only on a phone (owner phone scope, 7 Dec 2026).
+CONFIGURATION_ON_PHONE = {
+    'admin': ['configuration', 'configuration/setup', 'configuration/department', 'configuration/locations',
+              'configuration/auto_schedule'],
+    'coordinator': ['configuration', 'configuration/setup', 'configuration/tags', 'configuration/announcements',
+                    'configuration/auto_schedule'],
+}
+CONFIGURATION_LABELS = re.compile(r'^(Configuration|Setup guide|Department settings|Locations|Duty types|Auto-schedule)')
+
+
+def configuration_options(page):
+    return page.locator('.palette-item').filter(has=page.locator('.hint', has_text=re.compile(r'^Configuration$')))
+
+
+@pytest.mark.parametrize('role', ['admin', 'coordinator'])
+def test_configuration_is_desktop_only_on_a_phone(browser, live_server, h, role):
+    """Configuration is desktop-only on a phone: no navigation or search entry, and every permitted deep link shows
+    "Best on a desktop" with no Configuration form or list behind it; admin-only sections stay Restricted for
+    coordinators, and the daily phone views stay open."""
+    _role_ready(h, role)
+    context, page = phone(browser, live_server, role)
     try:
-        navigate(page, 'configuration')
-        expect_loaded(page, 'configuration')
-        expect(page.locator('#main .desktop-only, #main .phone-banner')).to_have_count(0)
-        expect(page.locator('.config-nav [data-section="auto_schedule"]')).to_have_count(0)
-        for address, kind in (
-            ('configuration/setup', 'setup'),
-            ('configuration/locations', 'locations'),
-            ('configuration/department', 'department'),
-            ('configuration/assignment_types', 'assignment_types'),
-        ):
-            navigate(page, address)
-            expect_loaded(page, 'configuration')
-            expect(page.locator(f'.config-pane[data-kind="{kind}"]')).to_be_visible()
-            expect(page.locator('#main .desktop-only, #main .phone-banner')).to_have_count(0)
-            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), address
-        page.evaluate("location.hash = 'configuration/auto_schedule'")
-        notice(page, 'Configuration')
+        assert 'configuration' not in nav(page)
+        page.keyboard.press('Control+k')
+        search = page.get_by_role('dialog').filter(has=page.get_by_role('combobox')).get_by_role('combobox')
+        expect(search).to_be_visible()
+        expect(page.get_by_role('option').first).to_be_visible()
+        expect(configuration_options(page)).to_have_count(0)
+        expect(page.get_by_role('option', name=CONFIGURATION_LABELS)).to_have_count(0)
+        for query in ('configuration', 'setup', 'department', 'locations', 'duty types', 'auto-schedule', 'timezone'):
+            search.fill(query)
+            expect(configuration_options(page)).to_have_count(0)
+            expect(page.get_by_role('option', name=CONFIGURATION_LABELS)).to_have_count(0)
+        page.keyboard.press('Escape')
+        for address in CONFIGURATION_ON_PHONE[role]:
+            navigate(page, 'home')
+            expect_loaded(page, 'home')
+            page.evaluate(f"location.hash = {json.dumps(address)}")
+            notice(page, 'Configuration')
+            expect(page.locator('#main .config-pane, #main .config-nav, #main form, #main table')).to_have_count(0)
+            expect(page.locator('#main .phone-banner')).to_have_count(0)
+        if role == 'coordinator':
+            navigate(page, 'home')
+            expect_loaded(page, 'home')
+            page.evaluate("location.hash = 'configuration/department'")
+            expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'restricted')
+            expect(page.locator('#main .desktop-only')).to_have_count(0)
+        for view in ('schedule', 'requests', 'inbox', 'people'):
+            navigate(page, view)
+            expect_loaded(page, view)
+            expect(page.locator('#main .desktop-only')).to_have_count(0)
     finally:
         context.close()
 
-    h.client(INSTALLATION_ADMIN_ROLE)
-    context, page = phone(browser, live_server, INSTALLATION_ADMIN_ROLE)
+
+def test_configuration_forms_and_lists_open_on_a_phone_while_auto_schedule_stays_gated(browser, live_server, h):
+    """A desktop keeps every Configuration form and its search entries; narrowed to a phone the same address shows the
+    desktop notice at once, and widened again the form is back. Keeps the historical node name for census continuity."""
+    context, page = phone(browser, live_server, 'admin', viewport=DESKTOP, route='configuration/department')
     try:
-        navigate(page, 'configuration/sign-in')
+        pane = page.locator('#main .config-pane[data-kind="department"]')
+        expect(pane).to_be_visible()
+        assert 'configuration' in nav(page)
+        page.keyboard.press('Control+k')
+        page.get_by_role('dialog').filter(has=page.get_by_role('combobox')).get_by_role('combobox').fill('department settings')
+        expect(configuration_options(page).first).to_be_visible()
+        page.keyboard.press('Escape')
+        page.set_viewport_size(PHONE)
+        notice(page, 'Configuration')
+        expect(page.locator('#main .config-pane')).to_have_count(0)
+        assert 'configuration' not in nav(page)
+        page.set_viewport_size(DESKTOP)
         expect_loaded(page, 'configuration')
-        expect(page.locator('.config-pane[data-kind="sign_in"]')).to_be_visible()
+        expect(pane).to_be_visible()
         expect(page.locator('#main .desktop-only, #main .phone-banner')).to_have_count(0)
-        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+        assert 'configuration' in nav(page)
     finally:
         context.close()

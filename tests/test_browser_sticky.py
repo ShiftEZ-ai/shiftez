@@ -5,14 +5,19 @@ crawl), the Schedule's layouts with a draft open, the session editor and dialogs
 Schedule; 390 for staff), light and dark. The checks are tests/sticky_guard.js.
 STICKY_REPORT=<file>: write every finding there and do not fail. STICKY_SHOTS=<folder>: a screenshot of each state."""
 from .browser_seed import seeded
+from .conftest import sqlite_harness
 import os
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, expect
+
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.serialization import record
 
 from .test_browser import browser, live_server, sign_in, navigate, open_app, open_rota, pick_view, pick_calendar_layout, new_context, planner_tool, retained_grid_scroll_listeners, SCHEDULE_VIEWS  # noqa: F401
 from .test_browser_overflow import adversarial, crawl, surfaces, settle, wait_for_checks
@@ -55,16 +60,40 @@ class Sticky:
         assert not lines, '\n'.join(lines)
 
 
+def _bulk_insert_shifts(h, workspace_id, specs):
+    """Insert shifts directly in one transaction instead of N sequential HTTP shift.create commands."""
+    with transaction(h.app.state.engine, write=True) as db:
+        snapshot = record(db.get(m.AssignmentType, h.seed['type']))
+        shifts, services, assignments = [], [], []
+        for start, end, person_id, service_idx, location_idx in specs:
+            sid = m.uid()
+            shifts.append({
+                'id': sid, 'workspace_id': workspace_id, 'assignment_type_id': h.seed['type'],
+                'type_revision': snapshot['revision'], 'type_snapshot': snapshot,
+                'location_id': h.seed['locations'][location_idx], 'start': start, 'end': end,
+            })
+            services.append({'shift_id': sid, 'service_id': h.seed['services'][service_idx]})
+            if person_id is not None:
+                assignments.append({'id': m.uid(), 'shift_id': sid, 'person_id': person_id, 'start': start, 'end': end})
+        db.execute(m.Shift.__table__.insert(), shifts)
+        db.execute(m.ShiftService.__table__.insert(), services)
+        if assignments:
+            db.execute(m.Assignment.__table__.insert(), assignments)
+
+
 @seeded
 def busy_draft(h):
     """The overflow sweep's draft (long and Arabic names) with enough sessions that every Schedule layout scrolls."""
     w = adversarial(h)
     people = h.seed['people']
+    tz = timezone(timedelta(hours=2))
+    specs = []
     for day in range(4, 11):
         for k, hour in enumerate((7, 9, 11, 14, 16, 18)):
-            w = h.shift(w, f'2026-10-{day:02}T{hour:02}:00:00+02:00', f'2026-10-{day:02}T{hour + 2:02}:00:00+02:00',
-                        people=[people[(day + k) % len(people)]], service=k % 2, location=k % 2)['workspace']
-    return w
+            start = datetime(2026, 10, day, hour, 0, tzinfo=tz).astimezone(timezone.utc)
+            specs.append((start, start + timedelta(hours=2), people[(day + k) % len(people)], k % 2, k % 2))
+    _bulk_insert_shifts(h, w['id'], specs)
+    return h.lifecycle(w, 'validate')['workspace']
 
 
 @seeded
@@ -76,10 +105,42 @@ def _adversarial_draft(h):
 def _two_busy_drafts(h):
     w = busy_draft(h)
     other = h.workspace('Another rota', '2026-11-01', '2026-11-29')
+    tz = timezone(timedelta(hours=2))
+    first_person = h.seed['people'][0]
+    specs = []
     for day in range(1, 8):
         for k, hour in enumerate((7, 9, 11, 14, 16, 18)):
-            other = h.shift(other, f'2026-11-{day:02}T{hour:02}:00:00+02:00', f'2026-11-{day:02}T{hour + 2:02}:00:00+02:00', service=k % 2, location=k % 2)['workspace']
+            start = datetime(2026, 11, day, hour, 0, tzinfo=tz).astimezone(timezone.utc)
+            specs.append((start, start + timedelta(hours=2), first_person, k % 2, k % 2))
+    _bulk_insert_shifts(h, other['id'], specs)
+    other = h.lifecycle(other, 'validate')['workspace']
     return w, other
+
+
+@pytest.fixture(scope='module')
+def _two_busy_drafts_server(tmp_path_factory, database_template, scenario_cache, request):
+    """One two-busy-drafts database and real API shared across the read-only redraw scroll checks."""
+    harnesses = sqlite_harness(tmp_path_factory.mktemp('sticky-two-busy'), database_template)
+    harness = next(harnesses)
+    harness.cached_scenario = lambda build, *args, **kw: scenario_cache(harness, build, args, kw)
+    w, other = _two_busy_drafts(harness)
+    environment = pytest.MonkeyPatch()
+    server = live_server.__wrapped__(harness, environment, tmp_path_factory.mktemp('sticky-two-busy-server'), request)
+    try:
+        origin = next(server)
+        environment.undo()
+        yield harness, origin, w, other
+    finally:
+        environment.undo()
+        next(server, None)
+        next(harnesses, None)
+
+
+@pytest.fixture
+def two_busy_drafts_server(browser, _two_busy_drafts_server):
+    harness, origin, w, other = _two_busy_drafts_server
+    browser.harness = harness
+    return origin, w, other
 
 
 def schedule(page, guard, w, *, open_first=True):
@@ -228,11 +289,11 @@ def move_during_fit(grid, start, move, arg=None):
 
 
 @pytest.mark.parametrize('view', ['Week', 'Month'])
-def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view):
+def test_the_grid_keeps_its_scroll_across_a_redraw(browser, two_busy_drafts_server, view):
     """The week and month grids scroll themselves (under the toolbar): a redraw (here a search) keeps where they were;
     another rota starts at the top."""
-    w, other = _two_busy_drafts(h)
-    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}" if view == 'Week' else None)
+    origin, w, other = two_busy_drafts_server
+    context, page = sign_in(browser, origin, 'coordinator', route=f"planner/{w['id']}")
     try:
         whole, windows = [], []
         if view == 'Month':
@@ -249,7 +310,6 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
                     windows.append((query['start'][0], query['end'][0]))
 
             page.on('request', record_read)
-            open_rota(page, w['id'])
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
         windows.clear()
         pick_view(page, view)

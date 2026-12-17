@@ -118,16 +118,15 @@ export function notificationsPanel(departmentId:string){
   }});
 }
 
-function thisDeviceRow(s:PushStatus|null,state:DeviceState,redraw:()=>void):HTMLElement{
+export function thisDeviceRow(s:PushStatus|null,state:DeviceState,redraw:()=>void):HTMLElement{
   const me=thisDevice(),lead=icon(me.mobile?'phone':'monitor');
   const row=(sub:Child,...actions:Child[])=>el('ul',{class:'np-list'},el('li',{},lead,el('span',{class:'np-t'},el('span',{},me.title),el('small',{},sub)),...actions));
-  // SX-09: Add to Home Screen is the way to alerts only where the department has them on.
-  if(state==='needs-install'&&s?.readiness!=='disabled_by_department')return row('Add to Home Screen to get alerts',installWay()?button('How to add',()=>install(),'secondary small'):null);
-  // SX-09/SW3-C-08: alerts off for the department is said plainly before any browser state: no browser steps for alerts
-  // that cannot arrive. A computer may still opt into its own tab alerts, offered only where the browser allows them.
-  const off=s?.readiness==='disabled_by_department';
-  if(off&&(me.mobile||state==='needs-install'||state==='blocked'||state==='unsupported'))return row('Your department hasn’t turned alerts on · updates appear in your Inbox');
-  if(state==='needs-install')return row('Your department hasn’t turned alerts on');
+  // SX-09/SW3-C-08: while department or installation push is off, tab alerts never fire (inboxPulse requires
+  // pulse.push_enabled), so never offer an ineffective toggle or browser permission steps on any device.
+  if(s?.readiness==='disabled_by_department')return row('Your department hasn’t turned alerts on · updates appear in your Inbox');
+  if(s?.readiness==='disabled_by_system')return row('Alerts are off for this server · updates appear in your Inbox');
+  if(!s)return row('Alerts aren’t ready on this server yet');
+  if(state==='needs-install')return row('Add to Home Screen to get alerts',installWay()?button('How to add',()=>install(),'secondary small'):null);
   if(state==='unsupported')return row('This browser can’t show alerts');
   if(state==='blocked'){
     const b=(t:string)=>el('b',{},t);
@@ -137,8 +136,9 @@ function thisDeviceRow(s:PushStatus|null,state:DeviceState,redraw:()=>void):HTML
     const list=row(`Turned off in ${ios?'iPhone Settings':'the browser'}`,badge('Off','warn'));
     list.append(el('li',{},el('ol',{class:'np-steps'},...steps.map(parts=>el('li',{},...parts)))));
     return list;}
-  // The department has not turned alerts on (or this server has none yet): a computer keeps its tab alerts.
-  if(!s||off){
+  // Department and installation push are both on, so a computer can opt into tab alerts even before VAPID push keys exist.
+  if(s.readiness==='not_configured'){
+    if(me.mobile)return row('Alerts aren’t ready on this server yet');
     const wanted=tabAlertsWanted();
     return row(wanted?'Alerts while open in a tab':'Alerts off',button(wanted?'Turn off':'Turn on',async()=>{await toggleTabAlerts();redraw();},wanted?'ghost small':'primary small'));}
   if(s.readiness!=='ready')return row('Alerts aren’t ready on this server yet');

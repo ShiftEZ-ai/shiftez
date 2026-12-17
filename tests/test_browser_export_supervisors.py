@@ -1,7 +1,8 @@
 """Recorded supervisors on paper (schedule_export.ts, planner_people.ts, team_view.ts): the People image names each paired
-duty's supervisor on a line of its own, whole and never cut, with Supervision teams as its switch; the Service image
-continues a row taller than a page on the next pages at whole sessions, teams or trainees, never shrunk, and a staff
-reader's image holds only the pairs their own schedule shows; a group image keeps the People image's line."""
+duty's supervisor on a line of its own, whole and never cut, at desktop and phone width, with Supervision teams as its
+switch; the Service image continues a row taller than a page on the next pages at whole sessions, teams or trainees,
+never shrunk and never past its paper (Week and Month, Tree and Box); a staff reader's image holds only the pairs their
+own schedule shows; a group image keeps the People image's line."""
 import re
 import zipfile
 from dataclasses import replace
@@ -16,12 +17,26 @@ from .test_browser import browser, live_server, sign_in, navigate, view_settings
 from .test_browser_qa_planner import settled
 from .test_browser_schedule_cards import paired
 from .test_browser_schedule_export import open_export
+from .test_browser_team_box import supervision_layout
 
 pytestmark = pytest.mark.browser
 START, END = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
 # One word wider than a day column: it widens its day rather than break or end in "…".
 LONG_WORD = 'Fictionalsupervisingconsultantnorthumberland'
+# A duty name over two lines in the row's head at 200 %.
+LONG_DUTY = 'Fictional large teaching clinic for every trainee on the programme this week'
 PAGER = '4471'  # a contact part: rows show it, a supervisor's line never does
+# Each paper row whose name column is narrower than the view's default (200 px, unzoomed) or whose name runs past it
+# into the first day.
+# The paper People grids' name columns, in layout px (computed styles: the preview scales the pages, and the paper's own
+# zoom scales them again, in client rects only): each grid's --pg-head, how many rows have a name and a first day, and
+# the rows whose name column is narrower than `least` or whose name runs past the first day's left edge (both edges as
+# drawn, in the same space).
+NAME_COLUMN = '''(p,least)=>{const grids=[...p.querySelectorAll('.export-page .people-grid:not(.tl-grid)')];
+  const rows=grids.flatMap(g=>[...g.querySelectorAll(':scope>.pg-row')]).map(r=>[r.querySelector(':scope>.pg-name'),r.querySelector(':scope>.pg-cell')]).filter(([n,d])=>n&&d);
+  return {heads:grids.map(g=>parseFloat(getComputedStyle(g).getPropertyValue('--pg-head'))),rows:rows.length,bad:rows.flatMap(([name,day])=>{
+    const width=parseFloat(getComputedStyle(name).width),right=Math.max(...[...name.querySelectorAll('strong,small')].map(n=>n.getBoundingClientRect().right));
+    return width<least-1||right>day.getBoundingClientRect().left+1||name.scrollWidth>name.clientWidth+1?[[name.textContent.trim(),Math.round(width)]]:[];})};}'''
 # What is really cut in a duty: an ellipsis on an element that holds more than it shows.
 REALLY_CUT = '''p=>[...p.querySelectorAll('.export-body .pg-chip, .export-body .pg-chip *')].filter(n=>{const s=getComputedStyle(n);
   return s.textOverflow==='ellipsis'&&s.overflowX!=='visible'&&n.scrollWidth>n.clientWidth+1;}).map(n=>n.className)'''
@@ -32,12 +47,22 @@ def names(h):
 
 
 def test_people_image_names_each_supervisor_whole_and_supervision_teams_switches_it(browser, live_server, h):
+    people_image_lines(browser, live_server, h, {'width': 1440, 'height': 900}, widen=3)
+
+
+def test_people_image_names_each_supervisor_whole_at_phone_width(browser, live_server, h):
+    """A phone saves the same A4 image: the paper copy is drawn in the phone's page, and the name column's narrow-screen
+    rules never reach it."""
+    people_image_lines(browser, live_server, h, {'width': 390, 'height': 844})
+
+
+def people_image_lines(browser, live_server, h, viewport, widen=0):
     w = paired(h)
     trainee, supervisor = h.seed['people'][:2]
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Person, supervisor).display_name = LONG_WORD
         db.get(m.Person, supervisor).pager = PAGER
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}); errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', viewport); errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     try:
         navigate(page, f"schedule/people/2026-10-04?edit={w['id']}"); settled(page)
@@ -48,6 +73,12 @@ def test_people_image_names_each_supervisor_whole_and_supervision_teams_switches
         expect(panel.locator('.vs-prop[data-part="pager"]')).to_have_count(1)
         close_popover(page)
         grid = page.get_by_role('grid', name='Duties by person and day')
+        # The screen's name column is the view's own: narrower on a phone, so the days have room; or as wide as the view
+        # is set (its Row headings grip, kept with the view).
+        for _ in range(widen):
+            grid.get_by_role('separator', name='Resize Row headings', exact=True).press('Shift+ArrowRight')
+        screen = grid.locator('.pg-name').first.evaluate('n=>Math.round(n.getBoundingClientRect().width)')
+        assert screen > 200 if widen else screen == (128 if viewport['width'] <= 720 else 200), screen
         # On screen the chip keeps the supervisor's code beside ↳; its name and card say who in full.
         with_lead = grid.get_by_role('button', name=re.compile(r'Paired teaching clinic · .*4 Oct 2026 .* · with ' + LONG_WORD))
         expect(with_lead.locator('.pr')).to_have_text(re.compile('^↳ '))
@@ -69,6 +100,12 @@ def test_people_image_names_each_supervisor_whole_and_supervision_teams_switches
             const w=n=>n.getBoundingClientRect().width,has=cells.filter(c=>c.querySelector('.pr'));
             return [Math.max(...has.map(w)),Math.min(...cells.filter(c=>!c.querySelector('.pr')).map(w))];}''')
         assert widths[0] > widths[1] + 1, widths
+        # The paper's name column is the desktop one (or the view's own width) at any screen width, and widens for a word
+        # longer than it: no name runs into the first day (issue 2173).
+        least = screen if widen else 200
+        column = preview.evaluate(NAME_COLUMN, least)
+        assert column['heads'] and all(abs(w - least) <= 1 for w in column['heads']), column   # the view's, not the phone's
+        assert column['rows'] > 1 and column['bad'] == [], column
         # A trainee whose supervisor is not on the session keeps TR and no name (the key below the rows has its own TR).
         alone = preview.locator('.export-body .pg-chip.alone')
         expect(alone).to_have_count(1)
@@ -109,7 +146,7 @@ def big_team(h, trainees=20):
             'starts_on': '2020-01-01'})
     h.command('credentialer', 'grant.create', {'person_id': people[0], 'capability_id': h.seed['supervisor_capability'],
         'starts_on': '2020-01-01', 'evidence': 'Synthetic supervision qualification'})
-    typ = h.configure('assignment_types', {'name': 'Fictional large teaching clinic', 'starts_on': '2020-01-01',
+    typ = h.configure('assignment_types', {'name': LONG_DUTY, 'starts_on': '2020-01-01',
         'definition': {'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
             'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': trainees}}})['record']['id']
     parts = [{'person_id': p, 'start': START, 'end': END,
@@ -118,53 +155,260 @@ def big_team(h, trainees=20):
     return h.shift(h.workspace('Fictional large team print week', '2026-10-04', '2026-10-11'), typ=typ, people=parts)['workspace']
 
 
+# A page's drawn height and its paper's (the document's --ph): a page is at least as tall as its paper and grows with
+# what it holds, so only the two together tell a page that runs off its paper.
+PAPER = '''p=>{const q=document.createElement('div');q.style.height=getComputedStyle(p).getPropertyValue('--ph');p.after(q);
+  const r=[p.getBoundingClientRect().height,q.getBoundingClientRect().height];q.remove();return r;}'''
+
+
+def big_team_pages(page):
+    """The export at 200 % with Wide margins (20 mm): its pages, counted once the summary says the same count."""
+    dialog, preview = open_export(page)
+    dialog.get_by_label('Scale', exact=True).select_option('custom')
+    zoom = dialog.get_by_label('Zoom (%)', exact=True)
+    zoom.fill('200'); zoom.dispatch_event('change')
+    dialog.get_by_role('radiogroup', name='Margins').get_by_role('radio', name='Wide', exact=True).click()
+    pages = preview.locator('.export-page')
+    expect(preview.locator('.export-doc')).to_have_attribute('style', re.compile(r'--pm:\s*20mm'))
+    expect(pages.nth(1)).to_be_visible()
+    count = pages.count()
+    expect(dialog.locator('.export-summary')).to_contain_text(f'{count} pages')
+    return dialog, preview, [pages.nth(k) for k in range(count)]
+
+
+def the_team_continues(preview, pages):
+    """Never shrunk; every trainee once, on whole lines; the supervisor's line on each page the team is on (two or more),
+    never alone at a page's end, and saying it continues after the first; every page within its paper; the day in one
+    column throughout. Returns the pages with the team."""
+    assert {float(b.evaluate("b=>getComputedStyle(b).zoom")) for b in preview.locator('.export-body').all()} == {2.0}
+    for k, p in enumerate(pages):
+        drawn, paper = p.evaluate(PAPER)
+        assert drawn <= paper + 1, f'page {k + 1} runs off its paper: {drawn} > {paper}'
+    # The rows only: the key repeated below them on every page draws a sample team box of its own.
+    trainees = [t.strip() for t in preview.locator('.export-body .team-box .tm-tr .pchip-name').all_inner_texts()]
+    assert sorted(trainees) == [f'Fictional Team Trainee {i:02}' for i in range(20)], trainees
+    held = [p for p in pages if p.locator('.export-body .team-box').count()]
+    assert len(held) >= 2, 'the team fits one page: nothing is continued'
+    for k, p in enumerate(held):
+        box = p.locator('.export-body .team-box')
+        expect(box).to_have_count(1)
+        expect(box.locator('.tm-sup')).to_contain_text('Fictional Team Supervisor')
+        assert box.locator('.tm-tr').count() >= 1, f'part {k + 1} ends with the supervisor alone'
+        expect(box.locator('.tm-sup .export-cont')).to_have_count(1 if k else 0)
+        if k:
+            expect(box.locator('.tm-sup .export-cont')).to_have_text(' (continued)')
+    lefts = {round(p.evaluate('''p=>p.querySelector('.export-body .team-box').closest('.wk-cell').getBoundingClientRect().left
+        -p.getBoundingClientRect().left''')) for p in held}
+    assert len(lefts) == 1, lefts
+    return held
+
+
 def test_a_team_taller_than_a_page_continues_on_the_next_page_never_shrunk(browser, live_server, h):
     w = big_team(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}"); settled(page)
         show_names(page, 'full')
-        dialog, preview = open_export(page)
-        dialog.get_by_label('Scale', exact=True).select_option('custom')
-        zoom = dialog.get_by_label('Zoom (%)', exact=True)
-        zoom.fill('200'); zoom.dispatch_event('change')
-        dialog.get_by_role('radiogroup', name='Margins').get_by_role('radio', name='Wide', exact=True).click()
-        pages = preview.locator('.export-page')
-        # The pages drawn at the last choice (Wide margins, 20 mm), counted once the summary says the same count.
-        expect(preview.locator('.export-doc')).to_have_attribute('style', re.compile(r'--pm:\s*20mm'))
-        expect(pages.nth(1)).to_be_visible()
-        count = pages.count()
-        expect(dialog.locator('.export-summary')).to_contain_text(f'{count} pages')
-        # Never shrunk to fit: every page keeps the chosen zoom.
-        assert {float(b.evaluate("b=>getComputedStyle(b).zoom")) for b in preview.locator('.export-body').all()} == {2.0}
-        # Every trainee once, on whole lines; the supervisor's line on each page, never alone at a page's end.
-        # The rows only: the key repeated below them on every page draws a sample team box of its own.
-        trainees = [t.strip() for t in preview.locator('.export-body .team-box .tm-tr .pchip-name').all_inner_texts()]
-        assert sorted(trainees) == [f'Fictional Team Trainee {i:02}' for i in range(20)], trainees
-        for k in range(count):
-            box = pages.nth(k).locator('.export-body .team-box')
-            expect(box).to_have_count(1)
-            expect(box.locator('.tm-sup')).to_contain_text('Fictional Team Supervisor')
-            assert box.locator('.tm-tr').count() >= 1, f'page {k + 1} ends with the supervisor alone'
-            # The page holds what it draws: nothing runs off the paper.
-            assert pages.nth(k).evaluate('p=>p.scrollHeight<=p.clientHeight+1'), f'page {k + 1} overflows'
-        # Later pages say they continue: the row's head and the supervisor's line.
-        for k in range(1, count):
-            expect(pages.nth(k).locator('.wk-rowhead').first).to_contain_text('(continued)')
-            expect(pages.nth(k).locator('.team-box .tm-sup .export-cont')).to_have_text(' (continued)')
-        expect(pages.first.locator('.export-cont')).to_have_count(0)
-        # The day keeps its column on every page.
-        lefts = {round(pages.nth(k).evaluate('''p=>p.querySelector('.export-body .team-box').closest('.wk-cell').getBoundingClientRect().left
-            -p.getBoundingClientRect().left''')) for k in range(count)}
-        assert len(lefts) == 1, lefts
+        dialog, preview, pages = big_team_pages(page)
+        assert len(the_team_continues(preview, pages)) == len(pages)
+        # Later pages say they continue on the row's head too, after the whole of a name longer than two lines: the
+        # screen's two-line clamp never hides the mark on paper (issue 2173).
+        for p in pages[1:]:
+            name = p.locator('.wk-rowhead .clamp-2').first
+            expect(name).to_have_text(re.compile(f'^{re.escape(LONG_DUTY)} \\(continued\\)$'))
+            lines = name.evaluate('n=>[n.scrollHeight<=n.clientHeight+1,Math.round(n.getBoundingClientRect().height/parseFloat(getComputedStyle(n).lineHeight))]')
+            assert lines[0] and lines[1] > 2, lines
+        expect(pages[0].locator('.export-cont')).to_have_count(0)
         dialog.get_by_role('button', name='Cancel', exact=True).click()
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('view, form', [('week', 'box'), ('month', 'tree'), ('month', 'box')])
+def test_a_team_taller_than_a_page_continues_in_month_and_as_a_box(browser, live_server, h, view, form):
+    """The other team form (Box), and Month, where a day's teams sit in its service's block under the day's number: the
+    team continues as in Week's Tree, and each part of the day draws its number and its service's name again."""
+    w = big_team(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, f"schedule/{view}/2026-10-04?edit={w['id']}"); settled(page)
+        show_names(page, 'full')
+        if form != 'tree':
+            supervision_layout(page, form)
+        dialog, preview, pages = big_team_pages(page)
+        held = the_team_continues(preview, pages)
+        for p in held:
+            expect(p.locator('.export-body .team-box')).to_have_class(re.compile(rf'(^| ){form}( |$)'))
+            if view == 'month':
+                day = p.locator('.export-body .sp-mo-cell').filter(has=p.page.locator('.team-box'))
+                expect(day.locator('.sp-mo-dayhead .sp-day-num')).to_have_text('4')
+                expect(day.locator('.sp-block-head')).to_have_count(1)
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+    finally:
+        context.close()
+
+
+# The paper renderer's pages for one session of a supervisor and `n` trainees on the first day, at 100 % on A4 landscape,
+# grouped by service (then by location when `then` is 'location'), after `fill` trainees of another team in a service
+# drawn above it: per (n, fill), the most a page runs past its paper, the pages with group headers and no row, the pages
+# whose last row is a group header, the trainees drawn, the pages the team is on and the summary's count of continued rows.
+SWEEP = r"""async ({mode, repeat, layout, sizes, then = 'none', fills = [0]}) => {
+  const {pagesOf} = await window.importBundle('schedule_export.js');
+  const {STANDARD} = await window.importBundle('print_presets.js');
+  const day = '2026-10-01', start = day + 'T08:00:00Z', end = day + 'T12:00:00Z';
+  const days = mode === 'week' ? ['2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04', '2026-10-05', '2026-10-06', '2026-10-07']
+    : Array.from({length: 31}, (_, k) => `2026-10-${String(k + 1).padStart(2, '0')}`);
+  const out = [];
+  const team = (people, key, n) => {
+    people[key] = {id: key, display_name: 'Fictional Team Supervisor'};
+    const participants = [{id: key + 'a', person_id: key, start, end, participation: 'supervisor'}];
+    for (let k = 0; k < n; k++) {
+      people[key + k] = {id: key + k, display_name: `Fictional Team Trainee ${String(k).padStart(2, '0')}`};
+      participants.push({id: `${key}a${k}`, person_id: key + k, start, end, participation: 'trainee', supervisor_person_id: key});
+    }
+    return participants;
+  };
+  for (const fill of fills) for (const n of sizes) {
+    const people = {}, participants = team(people, 'sup', n), filler = fill ? team(people, 'fil', fill) : [];
+    const data = {mode, days, week_start: 0, weekend_days: [4, 5], timezone: 'UTC', people, label: {parts: ['full']},
+      group_by: 'service', then_by: then, sort_by: 'time', colour_by: 'type', staffing: false, checked: true, checks: true,
+      show_pairs: true, team_layout: layout, marks: 'icons',
+      properties: [{key: 'label', on: true}, {key: 'time', on: true}, {key: 'supervisor', on: true, form: layout}],
+      sessions: [{id: 's1', day, start, end, time: '08:00–12:00', hours: '4 h', type_id: 'dt1', type_name: 'Fictional clinic',
+        type_code: 'FC', service_ids: ['sv1'], service_name: 'Fictional service', location_id: 'l1', location_name: 'Room 1',
+        colour: 'teal', colour_key: {key: 'c:t:dt1', label: 'Fictional clinic', colour: 'teal'}, participants},
+        ...(fill ? [{id: 's0', day, start, end, time: '08:00–12:00', hours: '4 h', type_id: 'dt1', type_name: 'Fictional clinic',
+          type_code: 'FC', service_ids: ['sv0'], service_name: 'A fictional service', location_id: 'l0', location_name: 'Room 0',
+          colour: 'teal', colour_key: {key: 'c:t:dt1', label: 'Fictional clinic', colour: 'teal'}, participants: filler}] : [])]};
+    const r = pagesOf([{title: 'Week', period: 'October 2026', department: 'Department', status: 'Published', draft: false,
+      by: 'Coordinator', filters: [], view: document.createElement('div'), data}],
+      {...STANDARD, scale: 'custom', scale_percent: 100, repeat_headers: repeat});
+    document.body.append(r.doc);
+    const pages = [...r.doc.querySelectorAll(':scope>.export-page')];
+    const q = document.createElement('div'); q.style.height = getComputedStyle(pages[0]).getPropertyValue('--ph');
+    r.doc.append(q); const paper = q.getBoundingClientRect().height; q.remove();
+    const rowsOf = p => [...p.querySelectorAll('.export-body .wk-row:not(.wk-head)')];
+    out.push({n, fill, pages: pages.length, tall: r.tall, ends: pages.filter(p => rowsOf(p).at(-1)?.matches('.wk-group')).length,
+      over: Math.max(...pages.map(p => p.getBoundingClientRect().height - paper)),
+      lone: pages.filter(p => p.querySelector('.export-body .wk-group') && !p.querySelector('.export-body .sp-row')).length,
+      trainees: r.doc.querySelectorAll('.export-body .tm-tr').length,
+      held: pages.filter(p => p.querySelector('.export-body .team-box')).length});
+    r.doc.remove();
+  }
+  return out;
+}"""
+
+
+@pytest.mark.parametrize('mode', ['week', 'month'])
+def test_a_team_near_a_page_tall_stays_on_its_paper_with_or_without_repeated_headers(browser, live_server, mode):
+    """Issue 2173 review: a team from well under to well over a page, as the first row (under the title and, in Week,
+    its service's group header) with headers repeated or not, in Tree and Box: no page runs past its paper or ends on a
+    group header alone, every trainee is drawn once, and the summary counts the row only when it continues. In Week, also
+    under a service and a location header (Then by), after another service's team: the two headers open a page together
+    with the team's first part, wherever the team falls."""
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, route='schedule/week')
+    try:
+        page.wait_for_function('() => typeof window.importBundle === "function"')
+        for repeat in (True, False):
+            for layout in ('tree', 'box'):
+                got = page.evaluate(SWEEP, {'mode': mode, 'repeat': repeat, 'layout': layout, 'sizes': list(range(6, 46))})
+                case = f'{mode}, repeat {repeat}, {layout}'
+                assert [r['n'] for r in got if r['over'] > 1] == [], (case, [r for r in got if r['over'] > 1])
+                assert [r['n'] for r in got if r['lone']] == [], (case, [r for r in got if r['lone']])
+                assert all(r['trainees'] == r['n'] for r in got), (case, got)
+                assert [r['n'] for r in got if r['tall'] != (r['held'] > 1)] == [], (case, got)
+                assert {r['held'] > 1 for r in got} == {True, False}, (case, 'the sizes never cross a page', got)
+                assert [r['n'] for r in got if r['ends']] == [], (case, [r for r in got if r['ends']])
+                if mode != 'week':
+                    continue
+                # Nested headers: the team's size swept under a fixed team above, then the team above swept over a team
+                # taller than a page.
+                for sizes, fills in ((list(range(6, 46, 3)), [12]), ([40], list(range(2, 40)))):
+                    got = page.evaluate(SWEEP, {'mode': mode, 'repeat': repeat, 'layout': layout, 'sizes': sizes,
+                                                'then': 'location', 'fills': fills})
+                    case = f'{mode}, repeat {repeat}, {layout}, then by location, sizes {sizes[0]}.., fills {fills[0]}..'
+                    bad = [r for r in got if r['over'] > 1 or r['lone'] or r['ends'] or r['trainees'] != r['n'] + r['fill']]
+                    assert bad == [], (case, bad)
+    finally:
+        context.close()
+
+
+# A copied grid (as a view that is not redrawn for paper gives one) with exact heights, at 200 %: a header row, then a row
+# whose one day holds a team of `n` trainees `size` px tall each, in a cell with 12 px of padding above and below, under
+# a supervisor and a row head whose names end near their box's edge, so " (continued)" adds a line; a child with no
+# height in the day and in the team; optionally, after the grid, a text with no box of its own (display: contents)
+# that fits under no row; else a short row after it. Per size: the most a page runs past its paper, how many pages draw
+# each empty child, the trainees drawn, the pages, and whether the short row left the team's last page with room for it.
+GRID = r"""async ({sizes, n, notes}) => {
+  const {pagesOf} = await window.importBundle('schedule_export.js');
+  const {STANDARD} = await window.importBundle('print_presets.js');
+  const make = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+  const out = [];
+  for (const size of sizes) {
+    const view = make('div'), grid = make('div', 'wk-grid'); grid.style.setProperty('--days', '1');
+    const head = make('div', 'wk-row wk-head'); head.append(make('div', 'wk-corner', 'Duty'), make('div', 'wk-day', 'Thu 1'));
+    const row = make('div', 'wk-row'), rowhead = make('div', 'wk-rowhead'), label = make('span', 'clamp-2', 'Fictional clinic');
+    rowhead.style.width = '9ch'; rowhead.append(label);
+    const cell = make('div', 'wk-cell'); cell.style.padding = '12px 4px';
+    const team = make('div', 'team-box tree'); team.dataset.shift = 's1';
+    const sup = make('div', 'tm-row tm-sup'), chip = make('span', 'pchip'); chip.style.display = 'inline-block'; chip.style.width = '16ch';
+    chip.append(make('span', 'pchip-name', 'Fictional Lead')); sup.append(chip);
+    const kids = make('div', 'tm-kids');
+    for (let k = 0; k < n; k++) { const t = make('div', 'tm-row tm-tr', `Trainee ${k}`); t.style.height = size + 'px'; t.style.overflow = 'hidden'; kids.append(t); }
+    team.append(sup, kids, make('span', 'x-empty-team'));
+    cell.append(team, make('span', 'x-empty-day'));
+    row.append(rowhead, cell); grid.append(head, row); view.append(grid);
+    if (!notes) { const next = make('div', 'wk-row'), day = make('div', 'wk-cell'), note = make('div', 'x-short', 'Fictional note');
+      day.append(note); next.append(make('div', 'wk-rowhead', 'Fictional short duty'), day); grid.append(next); }
+    if (notes) { const after = make('div', '', Array.from({length: 24}, (_, k) => `Fictional note line ${k + 1}`).join('\n'));
+      after.style.display = 'contents'; after.style.whiteSpace = 'pre-line'; view.append(after); }
+    const r = pagesOf([{title: 'Week', period: 'October 2026', department: 'Department', status: 'Published', draft: false,
+      by: 'Coordinator', filters: [], view}], {...STANDARD, scale: 'custom', scale_percent: notes ? 100 : 200});
+    document.body.append(r.doc);
+    const pages = [...r.doc.querySelectorAll(':scope>.export-page')];
+    const q = document.createElement('div'); q.style.height = getComputedStyle(pages[0]).getPropertyValue('--ph');
+    r.doc.append(q); const paper = q.getBoundingClientRect().height; q.remove();
+    const on = sel => pages.filter(p => p.querySelector('.export-body ' + sel)).length;
+    // The short row on a page after the team's last, though that page had room for it (12 px: the page plan's slack).
+    const stranded = ps => { const last = ps.filter(p => p.querySelector('.export-body .tm-tr')).at(-1), at = ps.find(p => p.querySelector('.export-body .x-short'));
+      if (!at || at === last) return false;
+      const day = at.querySelector('.export-body .x-short').closest('.wk-cell');
+      const cellOf = Math.max(day.getBoundingClientRect().height, day.previousElementSibling.getBoundingClientRect().height);
+      const free = last.querySelector('.export-foot').getBoundingClientRect().top - last.querySelector('.export-body').getBoundingClientRect().bottom;
+      return free > cellOf + 12; };
+    out.push({size, pages: pages.length, over: Math.max(...pages.map(p => p.getBoundingClientRect().height - paper)),
+      emptyTeam: on('.x-empty-team'), emptyDay: on('.x-empty-day'), trainees: r.doc.querySelectorAll('.export-body .tm-tr').length,
+      notes: pages.filter(p => p.textContent.includes('Fictional note line 24')).length, stranded: stranded(pages)});
+    r.doc.remove();
+  }
+  return out;
+}"""
+
+
+def test_a_copied_grid_keeps_every_part_on_its_paper_and_each_child_once(browser, live_server):
+    """Issue 2173 review, on a grid copied as drawn (exact heights, 200 %): a cut team's parts stay on their paper with the
+    day's padding as drawn at the zoom and the " (continued)" lines they add; a child with no height, in the day or in the
+    team, is drawn with one part only; a short row after the team shares its last page when it fits there; and text after
+    the rows with no box of its own (display: contents) that fits under no row gets a page of its own rather than run off
+    the last."""
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, route='schedule/week')
+    try:
+        page.wait_for_function('() => typeof window.importBundle === "function"')
+        got = page.evaluate(GRID, {'sizes': list(range(14, 41, 2)), 'n': 24, 'notes': False})
+        assert [r['size'] for r in got if r['over'] > 1] == [], [r for r in got if r['over'] > 1]
+        assert all(r['pages'] > 1 and r['trainees'] == 24 for r in got), got
+        assert all(r['emptyTeam'] == 1 and r['emptyDay'] == 1 for r in got), got
+        assert [r['size'] for r in got if r['stranded']] == [], got
+        notes = page.evaluate(GRID, {'sizes': [14], 'n': 24, 'notes': True})
+        assert notes[0]['over'] <= 1 and notes[0]['notes'] == 1, notes
     finally:
         context.close()
 
 
 def test_a_staff_readers_image_holds_only_their_own_pairs(browser, live_server, h):
     """No API change: the image draws what the reader's schedule read returns, so a staff trainee's image names their
-    supervisor and never a fellow trainee on the same team."""
+    supervisor and never a fellow trainee on the same team. This guards the server's read boundary, not the drawing: it
+    passed before the image drew supervisors too."""
     mine, supervisor, fellow = h.seed['people'][:3]
     typ = h.configure('assignment_types', {'name': 'Paired image scope', 'starts_on': '2020-01-01', 'definition': {'supervision': {
         'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': h.seed['supervisor_capability'],

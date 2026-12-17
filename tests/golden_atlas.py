@@ -370,6 +370,76 @@ def check_fair_share(data, ids, spec):
             'bindings': {'share': changed_choices}}
 
 
+def check_strict_rounds(data, ids, expected, duties, supervisors, trainees):
+    from packages.domain.rule_lines import expand
+
+    trial = deepcopy(data)
+    order = policy(trial, ids['order'])
+    [line] = order['definition']['rule']['lines']
+    line['numbers']['session_priority']['level'] = 'mandatory'
+    line['settings'] = {'allocation_preference': {'strict_weekly_group': 1}}
+    [resolved] = expand(order, stored_goal=False)
+    assert resolved['definition']['rule']['strict_weekly_group'] == 1
+    for sid in duties:
+        place(trial, sid, [{'person_id': pid, 'participation': 'supervisor', 'fixed': True}
+                           for pid in supervisors])
+    result = solve(trial, expected['seed_robustness']['seeds'][0])
+    draft = feasible(trial, result)
+    report = evaluate(draft)['weekly_rounds']
+    strict = expected['strict_weekly_rounds']
+    assert report['decision'] == strict['decision']
+    assert sorted(len(cell['links']) for cell in report['supervisors']) == strict['loads']
+    for sid in duties:
+        for member in shift(draft, sid)['participants']:
+            if member['person_id'] in trainees:
+                member.update(fixed=False, supervisor_person_id=supervisors[0])
+    check = evaluate(draft)
+    assert not check['valid'] and check['weekly_rounds']['decision'] == strict['skewed']
+    assert any(f['code'] == 'WEEKLY_TRAINEE_ROUNDS' for f in finding_observations(check))
+    check_weekly_cover(trial, ids, expected, duties, supervisors, trainees)
+
+
+def check_weekly_cover(trial, ids, expected, duties, supervisors, trainees):
+    from packages.domain.cp_sat import generate
+    from packages.domain.proposal_reconciliation import reconcile
+
+    # Start from the same approved rule and eligible population as the spread
+    # witness. An unavoidable cover gap is independent of the named allocation.
+    trial = deepcopy(trial)
+    trial['policies'] = [policy(trial, ids['order'])]
+    trial['people'] = {pid: trial['people'][pid] for pid in [*supervisors, *trainees[:2]]}
+    a, b = [shift(trial, sid) for sid in duties]
+    gap = expected['strict_cover_gap']
+    assert a['type_snapshot']['definition']['requirements'][0]['minimum'] == gap['required']
+    limited = {**trial, 'shifts': [a], 'focus_ids': [a['id']]}
+    result = generate(limited, 5, diagnostic_proposal=True, deterministic=True)
+    assert result['status'] == 'candidate_with_gaps'
+    assert len(result['additions']) + len(a['participants']) == gap['present']
+    plan = reconcile(limited, limited, result, list(range(len(result['additions']))), [], subset_search_percent=20)
+    assert plan['status'] == 'ready'
+    assert plan['validation']['weekly_rounds']['decision'] == 'proven'
+    assert {f['code'] for f in plan['validation']['findings'] if f['severity'] == 'error'} == {gap['code']}
+
+    # A target requests one extra trainee. Its destination is advisory.
+    target = expected['strict_target']
+    room = str(uuid5(NAMESPACE_URL, 'concurrent-room'))
+    trial['locations'][room] = {**trial['locations'][a['location_id']], 'id': room}
+    b.update(start=a['start'], end=a['end'], location_id=room)
+    for definition in (trial['types'][ids['duty_type']]['definition'], a['type_snapshot']['definition']):
+        definition['requirements'][0].update(minimum=1, maximum=3)
+    b['type_snapshot']['definition']['requirements'][0].update(
+        minimum=target['repeat_minimum'], target=target['repeat_target'], maximum=3)
+    place(trial, a['id'], [{'person_id': supervisors[0], 'participation': 'supervisor', 'fixed': True}])
+    place(trial, b['id'], [{'person_id': supervisors[1], 'participation': 'supervisor', 'fixed': True},
+                           {'person_id': trainees[0], 'participation': 'trainee', 'fixed': True,
+                            'supervisor_person_id': supervisors[1]}])
+    result = generate(trial, 5, deterministic=True)
+    [addition] = result['additions']
+    assert addition['shift_id'] == ids[target['first_turn']]
+    assert addition['participant']['supervisor_person_id'] == supervisors[0]
+    assert evaluate(feasible(trial, result))['weekly_rounds']['decision'] == 'proven'
+
+
 @register_check
 def check_spread(data, ids, spec):
     expected = spec['expect']
@@ -453,8 +523,10 @@ def check_spread(data, ids, spec):
     week_findings = check_weekly_spread(weekly_data, ids, expected, duties, supervisors, trainees, loads)
     check_distinct_trainee_reach(reach_data, ids, spec)
     check_trainee_round_order(reach_data, ids, spec)
+    check_strict_rounds(first_places, ids, expected, duties, supervisors, trainees)
     return {'assertions': {'session_loads', 'permitted_gap', 'seed_robustness',
-                           'first_trainee_places', 'distinct_trainee_reach', 'trainee_round_order', 'weekly_loads',
+                           'first_trainee_places', 'distinct_trainee_reach', 'trainee_round_order', 'strict_weekly_rounds',
+                           'strict_cover_gap', 'strict_target', 'weekly_loads',
                            'stored_person_adjustment', 'feasibility_findings'},
             'bindings': {'spread': len({duty_id for duty_id, _, _ in findings}),
                          'order': len(bound), 'weekly': week_findings}}

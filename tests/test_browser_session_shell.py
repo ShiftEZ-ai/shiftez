@@ -118,7 +118,15 @@ def test_institutional_only_sign_in_offers_continue_as_and_use_another_account(b
 
 
 def test_an_open_tab_learns_of_a_new_version_and_offers_a_reload(browser, live_server, h):
-    context, page = sign_in(browser, live_server, 'staff')
+    check_new_version_notice(browser, live_server, worker_fails=False)
+
+
+def test_a_failed_background_update_still_offers_a_reload(browser, live_server, h):
+    check_new_version_notice(browser, live_server, worker_fails=True)
+
+
+def check_new_version_notice(browser, live_server, *, worker_fails):
+    context, page = sign_in(browser, live_server, 'staff', service_workers='allow')
     seen = []
 
     def deployed(route):
@@ -130,6 +138,13 @@ def test_an_open_tab_learns_of_a_new_version_and_offers_a_reload(browser, live_s
             body['build'] += '-next'
         route.fulfill(response=reply, json=body)
     try:
+        if worker_fails:
+            page.evaluate('''async () => {
+                await navigator.serviceWorker.ready;
+                ServiceWorkerRegistration.prototype.update = async () => {
+                    if (!window.allowWorkerUpdate) throw new DOMException('Refused for the test', 'AbortError');
+                };
+            }''')
         page.route('**/api/pulse', deployed)
         bar = page.locator('.update-bar')
         # The periodic check, on the page's own clock: the first records the running build, a later one sees the deploy.
@@ -137,6 +152,11 @@ def test_an_open_tab_learns_of_a_new_version_and_offers_a_reload(browser, live_s
         expect(bar).to_be_visible()
         expect(bar).to_have_attribute('role', 'status')
         # One plain notice (N-18): no build numbers, no warning about entries when nothing is unsaved.
+        if worker_fails:
+            detail = bar.get_by_text('Couldn’t download it in the background. Reload to get it.', exact=True)
+            expect(detail).to_be_visible()
+            page.evaluate('() => { window.allowWorkerUpdate = true; }')
+            assert advance_until(page, lambda: detail.count() == 0), seen
         expect(bar).to_have_text(re.compile(r'^A new version of Rota is ready\.\s*Reload\s*Later$'))
         expect(bar.get_by_role('button', name='Reload', exact=True)).to_be_visible()
         # Later dismisses it and nothing is reloaded; it is not offered again for the same version.

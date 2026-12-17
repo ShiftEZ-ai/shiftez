@@ -663,3 +663,30 @@ def test_phone_empty_state_actions_align_without_left_indent():
     assert phone_button.get('white-space') == 'normal', phone_button
     assert phone_actions.get('margin-left') == '0', phone_actions
     assert phone_actions.get('max-width') == '100%', phone_actions
+
+
+def test_home_card_header_links_wrap_within_narrow_phone_cards():
+    """On 320px phone viewports, .home-head action groups (.home-links inside .home-aside) wrap inside the card
+    instead of forming a single nowrap strip wider than the 254px card content box."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    rules = _parse_css_rules(css)
+
+    aside: dict[str, str] = {}
+    aside_links: dict[str, str] = {}
+    links: dict[str, str] = {}
+    for media, sel, decls in rules:
+        if media:
+            continue
+        parts = [re.sub(r'\s+', ' ', p.strip()) for p in sel.split(',')]
+        if '.home-aside' in parts:
+            aside.update(decls)
+        if '.home-aside:has(.home-links)' in parts or '.home-aside.home-links' in parts:
+            aside_links.update(decls)
+        if '.home-links' in parts:
+            links.update(decls)
+
+    assert aside.get('max-width') == '100%', aside
+    assert aside.get('min-width') == '0', aside
+    assert aside_links.get('white-space') == 'normal', aside_links
+    assert links.get('flex-wrap') == 'wrap', links
+    assert links.get('max-width') == '100%', links

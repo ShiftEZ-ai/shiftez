@@ -467,6 +467,30 @@ def _role_input_organisations(session, organisation_ids):
 
 
 @event.listens_for(Session, 'before_flush')
+def guard_supervision_formats(session, _flush_context, _instances):
+    # Inspect changed JSON only. A retained future record remains readable,
+    # but a lifecycle transition must not silently strip its approved settings.
+    if s.SUPERVISION_WRITES:
+        return
+    from . import models as m
+    from .errors import require_compatible_supervision
+    from sqlalchemy import JSON
+
+    for row in (*session.new, *session.dirty):
+        if isinstance(row, m.Policy):
+            require_compatible_supervision((row.definition, tuple(inspect(row).attrs.definition.history.deleted)))
+        if not isinstance(row, (m.WorkspaceBaseline, m.Workspace, m.WorkspaceForkBase, m.WorkspaceMergeProposal,
+                                m.Publication, m.Job, m.JobFeasibilityResult, m.CatalogueConversion,
+                                m.CommandReceipt, m.AuditEvent, m.DefinitionHistory, m.BulkStaged, m.ChangeSet, m.PolicySeedLine)):
+            continue
+        state = inspect(row)
+        for column in state.mapper.column_attrs:
+            if isinstance(column.columns[0].type, JSON):
+                for value in state.attrs[column.key].history.added:
+                    require_compatible_supervision(value)
+
+
+@event.listens_for(Session, 'before_flush')
 def stamp_snapshot_inputs(session, _flush_context, _instances):
     """Every registry mutation stamps unless all changed attributes are excluded."""
     from . import models as m

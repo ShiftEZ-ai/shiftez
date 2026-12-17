@@ -18,7 +18,7 @@ from .validation import (ancestor_ids, exception_for, named_people, policy_appli
                          workload_day_groups, workload_weekend_groups, consecutive_day_count)
 
 
-def add_workload_limits(model, data, by_person, pairings, penalise):
+def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance=None):
     """`penalise(expression, policy, worst, bound)` puts an advisory breach on the common scale."""
     check = data.get('_check_budget', lambda: None)
     original_penalise = penalise
@@ -375,6 +375,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise):
                         active = enabled() + [either(focused_groups[key])]
                     if policy['definition']['severity'] == 'mandatory':
                         bound = max(maximum, context_totals.get(key, 0)) if rule['kind'] in {'max_hours', 'max_duties'} else maximum
+                        if allowance is not None:
+                            bound += allowance(ceiling)
                         model.add(sum(terms) <= bound).with_name(focal_name()).only_enforce_if(active)
                     else:
                         excess = soft_excess(sum(terms), maximum, active, ceiling, 'workload_preference')

@@ -505,7 +505,8 @@ def test_apply_rechecks_currency_even_when_semantic_fingerprint_is_unchanged(req
     assert plan['receipt']['addition_indexes']
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
-    monkeypatch.setattr(generation_reconciliation, 'prepare', lambda *args: plan)
+    monkeypatch.setattr(generation_reconciliation, 'read_selection', lambda *args, **kwargs: {})
+    monkeypatch.setattr(generation_reconciliation, 'solve_selection', lambda: plan)
     before = h.snapshot(w)
     assert before['fingerprint'] == plan['receipt']['current_fingerprint']
     reply = apply(h, w, job)

@@ -243,12 +243,12 @@ def test_subset_mismatch_guard_still_rolls_back_the_whole_batch(h, monkeypatch):
     from apps.api.services import generation_reconciliation
     w = h.shift(h.workspace(), people=[])['workspace']
     job, _, _ = proposal(h, w)
-    real = generation_reconciliation.prepare
+    real = generation_reconciliation.solve_selection
     def corrupt_assignment_identity(*args, **kwargs):
         plan = real(*args, **kwargs)
         plan['assignment_ids'][0] = str(uuid4())
         return plan
-    monkeypatch.setattr(generation_reconciliation, 'prepare', corrupt_assignment_identity)
+    monkeypatch.setattr(generation_reconciliation, 'solve_selection', corrupt_assignment_identity)
     result = h.command('coordinator', 'generation.apply', {'workspace_id': w['id'], 'job_id': job['id'],
         'reason': 'Check saved batch invariant'}, revision=w['revision'], status=409)
     assert result['error']['code'] == 'RECONCILIATION_MISMATCH'

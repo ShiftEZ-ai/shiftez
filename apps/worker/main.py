@@ -569,7 +569,10 @@ def resume_days(db, claim=None):
 
 def stale_generation_compiler(snapshot):
     from packages.domain.solver_rules import COMPILER_VERSION
+    from packages.domain.generation import requires_weekly_solver
 
+    if snapshot.get('generation_engine', 'legacy') == 'legacy' and not snapshot.get('_deferred_generation'):
+        return requires_weekly_solver(snapshot)
     version = snapshot.get('compiler_version')
     return (snapshot.get('generation_engine') == 'cp_sat' and version != COMPILER_VERSION
             and not (version is None and snapshot.get('_deferred_generation')))
@@ -705,7 +708,8 @@ def recover_saved_checkpoint(job, terminal, *, cache_expired=False):
     snapshot = job.input_snapshot
     checkpoint = job.resume_checkpoint or {}
     key = checkpoint.get('key')
-    if (snapshot.get('fingerprint') != job.input_fingerprint or not key
+    if (stale_generation_compiler(snapshot) or snapshot.get('strict_weekly_rounds')
+            or snapshot.get('fingerprint') != job.input_fingerprint or not key
             or key != (job.resume_state or {}).get('key') or key != generation_preparation_key(snapshot)):
         return None
     # Restore the immutable model once. The attendance list alone cannot bind named pairs or effective edits.
@@ -715,7 +719,9 @@ def recover_saved_checkpoint(job, terminal, *, cache_expired=False):
             set_diagnostic_mode(prepared, True)
     except (KeyError, TypeError, ValueError, OSError, EOFError, zlib.error):
         return None
-    if prepared is None:
+    # A checkpoint contains attendance and pairs, but no proof that every
+    # strict weekly stage finished. Resume the search before offering edits.
+    if prepared is None or any(name.startswith('weekly_round:') for name in prepared['objective_order']):
         return None
     selected = set(selected_session_ids(snapshot))
     shifts = {shift['id']: shift for shift in snapshot['shifts'] if shift['id'] in selected
@@ -996,6 +1002,15 @@ def claim_pending(engine, *, recovering_worker=None, kinds=None):
     return retry_write(engine, lambda db: claim_job(db, recovering_worker=recovering_worker, kinds=kinds))
 
 
+def _record_worker_release(job):
+    release = build()["release"]
+    metadata = job.read_metadata
+    if metadata is None:
+        metadata = job_read_metadata(job.input_snapshot or {}, job.result)
+    if metadata.get("worker_release") != release:
+        job.read_metadata = {**metadata, "worker_release": release}
+
+
 def claim_job(db, *, recovering_worker=None, kinds=None):
     """Claim under the writer lock, so concurrent claimers (lanes or workers) never take the same job."""
     from apps.api.workspace_baselines import retain_terminal_generation_manifest
@@ -1124,6 +1139,8 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         return None
     if job.kind == 'generation' and not resume_current(db, job):
         job.status, job.error_code, job.completed_at = 'failed', 'STALE_INPUTS', m.now()
+        job.worker_id = WORKER_ID
+        _record_worker_release(job)
         job.progress = job_progress_record(job.progress)
         if not generation_resume_available(db, job, days=resume_days(db), error=job.error_code):
             clear_generation_resume(db, job_id=job.id)
@@ -1134,6 +1151,8 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         return None
     identity = db.get(m.Identity, job.requested_by)
     if identity.disabled or not may_run(db, identity, job):
+        job.worker_id = WORKER_ID
+        _record_worker_release(job)
         if job.kind == generation_sequence.KIND:
             generation_sequence.stop(db, job, 'failed', 'ACCESS_REVOKED', 'The requester no longer has access')
             return None
@@ -1350,6 +1369,7 @@ def prepare_generation_result(db, job, claim, result, error, context, *, progres
     if progress is not None:
         progress = _preserve_generation_stage(job.progress, progress)
     job.progress = job_progress_record(progress if progress is not None else job.progress)
+    _record_worker_release(job)
     job.prepare_read_projections()
     values = {key: getattr(job, key) for key in ('status', 'completed_at', 'result', 'error_code',
               'search_control', 'progress', 'read_metadata', 'result_summary')}
@@ -1535,6 +1555,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
     else:
         job.result = result
     job.error_code = error
+    _record_worker_release(job)
     job.progress = job_progress_record(progress if progress is not None else job.progress)
     job.revision += 1
     live.signal(db, live.job_topic(job.department_id, job.id), scope="jobs", id=job.id)
@@ -1974,6 +1995,8 @@ def prepare_deferred_generation(engine, claim, settings):
         require(not stale_generation_compiler(prior), 'STALE_SCHEDULER',
                 'The scheduler changed; start a fresh auto-schedule run', 409)
         if not deferred:
+            from apps.api.errors import require_compatible_supervision
+            require_compatible_supervision(prior)
             organisation = db.get(m.Organisation, department.organisation_id)
             hint = (prior.get('input_manifest') or {}).get('dirty_hint') or {}
             hints_match = hint.get('input_revision') == organisation.input_revision and all(
@@ -1986,7 +2009,9 @@ def prepare_deferred_generation(engine, claim, settings):
         baseline = verify_generation_snapshot(db, workspace, claim['input'])
         defaults = s.GenerationOptions.model_validate(claim['input'].get('generation_defaults') or {})
         options = s.GenerationOptions.model_validate(claim['input'].get('generation_options') or {})
-        require(claim['input'].get('generation_engine', 'legacy') == settings.generation_engine,
+        from packages.domain.generation import effective_engine, requires_weekly_solver
+        expected_engine = settings.generation_engine if deferred else effective_engine(prior, settings.generation_engine)
+        require(claim['input'].get('generation_engine', 'legacy') == expected_engine,
                 'STALE_SCHEDULER', 'The scheduler changed; start a fresh auto-schedule run', 409)
         snapshot = domain_snapshot(db, workspace,
                                    wish_debt_cap=options.scoring.wish_debt_cap,
@@ -2013,7 +2038,13 @@ def prepare_deferred_generation(engine, claim, settings):
         snapshot['generation_defaults'] = defaults.model_dump(mode='json')
         snapshot['baseline'] = baseline_reference(baseline)
         snapshot['generation_options_overridden'] = prior.get('generation_options_overridden', False)
-        snapshot['generation_engine'] = settings.generation_engine
+        if requires_weekly_solver(snapshot):
+            from apps.api.errors import require_supervision_writer
+            require_supervision_writer()
+            snapshot['strict_weekly_rounds'] = True
+            snapshot['generation_engine'] = 'cp_sat'
+        else:
+            snapshot['generation_engine'] = settings.generation_engine
         require(not value.diagnostic_proposal or snapshot['generation_engine'] == 'cp_sat',
                 'DIAGNOSTIC_ENGINE_REQUIRED', 'Diagnostic proposals require the CP-SAT scheduler')
         snapshot['diagnostic_proposal'] = value.diagnostic_proposal

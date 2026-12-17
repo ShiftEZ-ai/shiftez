@@ -57,7 +57,7 @@ def read(db, actor, workspace_id):
         if reusable_check(validation, data['fingerprint'], options):
             result = score_review_lines(data, validation, options, validation['score'])
         else:
-            validation = evaluate(data, explain_findings=False)
+            validation = evaluate(data, explain_findings=False, _skip_rounds=True)
             result = score_review_lines(data, validation, options, schedule_score(data, validation, options))
         return {'fingerprint': data['fingerprint'], **result}
 

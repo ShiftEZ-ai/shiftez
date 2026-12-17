@@ -3,6 +3,7 @@
 Opportunities are upper bounds: these hints never certify a feasible schedule or relax a rule.
 All caches belong to one evaluation, including its current assignments and definitions.
 """
+from bisect import bisect_left
 from collections import defaultdict
 from datetime import date, timedelta
 from functools import cache
@@ -14,6 +15,55 @@ from .time import aware, duration_hours, local_midnight, overlaps, union_hours
 from .participation import presence_intervals
 from .recurrence import inactive, expand, stored_series_definition
 from . import leadership
+
+
+# One reader per quota metric (QuotaMetric): a metric without its own reader fails loudly instead of counting zero.
+METRIC_CREDIT = {
+    'duties': lambda got: int(got['duty']),
+    'lead_turns': lambda got: int(got['duty']),
+    'session_units': lambda got: got['session_units'],
+    'scheduled_hours': lambda got: union_hours(got['intervals']),
+    'reserved_hours': lambda got: union_hours(got['intervals']),
+    'workload_credit': lambda got: got['credits'],
+    'training_credit': lambda got: got['credits'],
+    'weekends': lambda got: got['weekends'],
+}
+
+
+def metric_credit(metric, got):
+    """The credit one quota contribution gives its metric; weekends stay anchor sets so each counts once."""
+    reader = METRIC_CREDIT[metric]
+    if got is None:
+        return set() if metric == 'weekends' else 0
+    return reader(got)
+
+
+class SessionWindows:
+    """Sessions by duty type, sorted by start, so a window reads only the sessions that can overlap it."""
+
+    def __init__(self, shifts):
+        groups = defaultdict(list)
+        for position, (sid, shift) in enumerate(shifts.items()):
+            row = aware(shift['start']), aware(shift['end']), position, sid
+            groups[shift['assignment_type_id']].append(row)
+            groups[None].append(row)
+        self._index = {}
+        for key, rows in groups.items():
+            rows.sort()
+            longest = max([end - start for start, end, *_ in rows] + [timedelta(0)])
+            self._index[key] = [start for start, *_ in rows], longest, rows
+
+    def overlapping(self, type_ids, a, b):
+        """Session ids of these duty types (any type when empty) overlapping [a, b), in snapshot order."""
+        found = []
+        for key in (set(type_ids) if type_ids else (None,)):
+            if key not in self._index:
+                continue
+            starts, longest, rows = self._index[key]
+            for start, end, position, sid in rows[bisect_left(starts, a - longest):bisect_left(starts, b)]:
+                if overlaps(a, b, start, end):
+                    found.append((position, sid))
+        return [sid for _, sid in sorted(found)]
 
 
 def quota_shortfalls(data):
@@ -30,13 +80,17 @@ def quota_shortfalls(data):
                 and not data['workspace'].get('base_publication_id')}
     shifts = {s['id']: s for s in data['shifts'] if not inactive(s)
               and data['types'][s['assignment_type_id']]['department_id'] == data['workspace']['department_id']}
-    policies = [p for p in applicable_policies(data) if p['definition']['severity'] == 'mandatory'
-                and p['definition']['rule']['comparison'] == 'minimum']
-    if not policies:
+    catalogue = applicable_policies(data)
+
+    def minimum(policy):
+        return policy['definition']['severity'] == 'mandatory' and policy['definition']['rule']['comparison'] == 'minimum'
+
+    if not any(minimum(p) for p in catalogue):
         return []
 
     check = data.get('_check_budget', lambda: None)
     causes = FindingCauses(data)
+    windows = SessionWindows(shifts)
     rows, trainees = [], defaultdict(dict)
     originals = {sid: {p['person_id']: p for p in s['participants']} for sid, s in shifts.items()}
     occurrences = {(s['series_id'], aware(s['start'])) for s in shifts.values() if s.get('series_id')}
@@ -55,16 +109,7 @@ def quota_shortfalls(data):
     def credit(policy, pid, shift, participant, a, b):
         got = (quota_contribution(data, policy, pid, shift, participant, (), a, b)
                if participant is not None else None)
-        metric = policy['definition']['rule']['metric']
-        if metric == 'weekends':
-            return set() if got is None else got['weekends']
-        if got is None:
-            return 0
-        if metric in {'duties', 'lead_turns'}:
-            return int(got['duty'])
-        if metric in {'scheduled_hours', 'reserved_hours'}:
-            return union_hours(got['intervals'])
-        return got['session_units'] if metric == 'session_units' else got['credits']
+        return metric_credit(policy['definition']['rule']['metric'], got)
 
     @cache
     def supervision_bound(sid):
@@ -127,15 +172,15 @@ def quota_shortfalls(data):
 
     def assess(policy, pid, a, b, amount, **_):
         check()
+        if not minimum(policy):
+            return
         rule = policy['definition']['rule']
         opportunities, types = {}, set()
         weekend_metric = rule['metric'] == 'weekends'
         weekend_anchors = set()
-        for sid, shift in shifts.items():
+        for sid in windows.overlapping(rule['assignment_type_ids'], a, b):
             check()
-            if (rule['assignment_type_ids'] and shift['assignment_type_id'] not in rule['assignment_type_ids']
-                    or not overlaps(a, b, aware(shift['start']), aware(shift['end']))):
-                continue
+            shift = shifts[sid]
             original = originals[sid].get(pid)
             try:
                 best = credit(policy, pid, shift, original, a, b)
@@ -197,9 +242,20 @@ def quota_shortfalls(data):
 
     # Use the canonical audience, line, proration and exception logic even when the draft is already partly staffed.
     # The empty copy exposes all obligations, while every actual placement remains in the opportunity calculation.
-    empty = {**data, '_quota_policies': policies, 'shifts': [{**s, 'participants': []} for s in data['shifts']]}
-    report = evaluate_quotas(empty, lambda *_args, **_kwargs: None, ancestor_ids, exception_for, explain=assess)
-    if not report or not report['complete']:
+    # The whole catalogue goes in, as the solver's quota report reads it, so its scope limit and unresolved
+    # rules bind the precheck too; only minima are assessed.
+    empty = {**data, '_quota_policies': catalogue, 'shifts': [{**s, 'participants': []} for s in data['shifts']]}
+    unresolved = []
+
+    def note(code, _message, rule=None, **_):
+        if code not in {'QUOTA_BELOW_MINIMUM', 'QUOTA_BELOW_TARGET'}:
+            unresolved.append((code, rule))
+
+    report = evaluate_quotas(empty, note, ancestor_ids, exception_for, explain=assess)
+    # The search continues past an unresolved proration of a rule that is not a minimum; anything else stops it.
+    if not report or not report['complete'] and any(
+            code != 'QUOTA_PRORATION_UNRESOLVED' or not isinstance(rule, dict) or minimum(rule)
+            for code, rule in unresolved):
         return []
     for (_, _, metric), group in trainees.items():
         size = len if metric == 'weekends' else (lambda value: value)

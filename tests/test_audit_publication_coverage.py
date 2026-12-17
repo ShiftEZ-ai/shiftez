@@ -15,7 +15,9 @@ from .governance_support import identity
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 @pytest.mark.parametrize('snapshot_kind', ['complete', 'without_metadata', 'empty'])
 @pytest.mark.parametrize('replaced', [False, True])
-def test_coverage_accepts_sparse_snapshots_without_broadening_staff_access(database, request, snapshot_kind, replaced):
+def test_coverage_accepts_sparse_snapshots_without_broadening_staff_access(database, request, snapshot_kind, replaced, monkeypatch):
+    from apps.api import main
+    from packages.contracts import schemas
     h = request.getfixturevalue(database)
     own, other, outside = h.seed['people']
     workspace = h.shift(h.workspace(), people=[own])['workspace']
@@ -33,20 +35,45 @@ def test_coverage_accepts_sparse_snapshots_without_broadening_staff_access(datab
         elif snapshot_kind == 'empty':
             snapshot = {}
         stored.status = 'published'
+        if snapshot_kind == 'complete':
+            snapshot['workspace']['validation'] = {'weekly_rounds': {'supervisors': [{'supervisor_person_id': other}]}}
         publication = m.Publication(workspace_id=stored.id, department_id=stored.department_id,
             sequence=1, starts_on=stored.starts_on, ends_on=stored.ends_on, current=True,
             published_by=h.seed['identities']['coordinator'], snapshot=snapshot,
             effective_until=date(2026, 10, 5) if replaced else None,
-            validation=stored.validation, fingerprint='0' * 64)
-        db.add(publication)
-        db.flush()
-        publication_id = publication.id
+            validation={**stored.validation, 'weekly_rounds': {'supervisors': [
+                {'supervisor_person_id': other, 'links': [{'person_id': outside}]}]}}, fingerprint='0' * 64)
+        with monkeypatch.context() as future:
+            future.setattr(schemas, 'SUPERVISION_WRITES', True)
+            db.add(publication)
+            db.flush()
+            publication_id = publication.id
     frozen = copy.deepcopy(snapshot)
     h.command('coordinator', 'availability.record', {'person_id': own,
         'start': '2026-10-04T10:00:00+02:00', 'end': '2026-10-04T11:00:00+02:00',
         'kind': 'actual_absence', 'private_reason': 'Synthetic confidential reason'})
     path = f'/api/publications/{publication_id}/coverage'
+    original = main.evaluate
+    def check(*args, **kwargs):
+        assert kwargs.get('_skip_rounds') is True
+        return original(*args, **kwargs)
+    monkeypatch.setattr(main, 'evaluate', check)
+    from apps.api.services import read_projections
+    cached = read_projections.cached
+    def retained(db, workspaces, kind, *args, **kwargs):
+        rows = cached(db, workspaces, kind, *args, **kwargs)
+        if kind != 'publication_coverage':
+            return rows
+        return {key: {**row, 'weekly_rounds': {'supervisors': [{'supervisor_person_id': other}]},
+                      'rejected_rounds': {'links': [{'person_id': outside}]}} for key, row in rows.items()}
+    monkeypatch.setattr(read_projections, 'cached', retained)
     operator = h.get('coordinator', path)['evaluation']
+    assert 'weekly_rounds' not in operator
+    if snapshot_kind == 'complete':
+        for role in ('staff', 'coordinator', 'approver', 'auditor'):
+            detail = h.get(role, f'/api/publications/{publication_id}')
+            assert 'weekly_rounds' not in detail['original_validation']
+            assert 'weekly_rounds' not in (detail['snapshot'].get('workspace', {}).get('validation') or {})
     assert {row['shift_id'] for row in operator['coverage']} == all_shifts
     assert operator['findings'] and operator['error_count'] > 0
     if snapshot_kind == 'empty':
@@ -55,6 +82,7 @@ def test_coverage_accepts_sparse_snapshots_without_broadening_staff_access(datab
         personal = h.get('staff', path)['evaluation']
         assert {row['shift_id'] for row in personal['coverage']} == {own_shift}
         assert personal['findings'] == []
+        assert 'weekly_rounds' not in personal and 'rejected_rounds' not in personal
         assert personal['error_count'] == personal['warning_count'] == 0
     assert h.get('coordinator', path)['evaluation'] == operator
     identity(h, 'other_staff', ['staff'], other)

@@ -290,6 +290,7 @@ FORMATS_BY_WRITER = {
     "web/src/api:ROTATED": platform("Browser session renewal signal"),
     "web/src/app:PHONE_CONTINUE": scoped("workspaces"),
     "web/src/app:SIGNED_OUT_AT": platform("Browser sign-out signal"),
+    "web/src/app:LEGACY_SIGNED_OUT_AT": platform("Browser sign-out signal under the previous bundle name"),
     "web/src/autoschedule_setup:key": scoped("workspaces"),
     "web/src/offline_duties:OFFLINE_DUTIES_KEY": scoped("sessions"),
     "web/src/picker:RECENT": scoped("sessions"),

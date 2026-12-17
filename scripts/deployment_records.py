@@ -12,7 +12,7 @@ import re
 from tempfile import NamedTemporaryFile
 from time import monotonic
 
-from scripts.check_release_version import RELEASE_TAG
+from scripts.check_release_version import APP_VERSION, CANDIDATE_TAG, RELEASE_TAG
 
 
 CANDIDATE = "release-candidate"
@@ -55,7 +55,13 @@ class Deployment:
             raise ValueError("Expected a deploy environment and a full commit SHA")
         if not matches(DIGEST, self.digest):
             raise ValueError("Expected a full artifact digest")
-        if type(self.version) is not str or not matches(RELEASE_TAG, f"v{self.version.removeprefix('v')}"):
+        if self.environment == CANDIDATE:
+            if not matches(CANDIDATE_TAG, self.version):
+                raise ValueError("Expected a release-candidate tag")
+        elif self.environment == "production":
+            if not matches(RELEASE_TAG, self.version):
+                raise ValueError("Expected a release tag")
+        elif not (matches(APP_VERSION, self.version) or matches(RELEASE_TAG, self.version)):
             raise ValueError("Expected an application version or a release tag")
         if not matches(ATTEMPT_ID, self.attempt_id):
             raise ValueError("Expected a random deployment attempt UUID")
@@ -314,6 +320,28 @@ def matching_deployment(row, body):
     )
 
 
+def verify_release_tag(deployment, github):
+    """Require an immutable annotated tag in refs/tags/ pointing directly to deployment.ref."""
+    if deployment.environment == "dev" and not matches(RELEASE_TAG, deployment.version):
+        return
+    if not matches(RELEASE_TAG, deployment.version):
+        raise ValueError("Expected a release tag")
+    tag = deployment.version
+    ref_row = github_request(github, f"git/ref/tags/{tag}", "tag-ref-read")
+    target = ref_row.get("object") if isinstance(ref_row, dict) else None
+    if not isinstance(ref_row, dict) or ref_row.get("ref") != f"refs/tags/{tag}" or not isinstance(target, dict):
+        raise DeploymentRecordError("Missing or invalid immutable release tag ref on GitHub")
+    tag_sha = target.get("sha")
+    if target.get("type") != "tag" or not matches(COMMIT, tag_sha):
+        raise DeploymentRecordError("Release tag must be an immutable annotated tag")
+    tag_object = github_request(github, f"git/tags/{tag_sha}", "tag-object-read")
+    peeled = tag_object.get("object") if isinstance(tag_object, dict) else None
+    if (not isinstance(tag_object, dict) or tag_object.get("sha") != tag_sha
+            or tag_object.get("tag") != tag or not isinstance(peeled, dict)
+            or peeled.get("type") != "commit" or peeled.get("sha") != deployment.ref):
+        raise DeploymentRecordError("Immutable annotated tag does not point to the target commit")
+
+
 def create_deployment(deployment, github, *, audit_path):
     """Create or recover the GitHub row for an attempt with a durable journal intent."""
     body = deployment_body(deployment)
@@ -323,6 +351,7 @@ def create_deployment(deployment, github, *, audit_path):
         journal_path = publisher_journal_path(Path(audit.name))
         journal = load_journal(journal_path)
         intent = write_intent(journal, body, "create", {})
+        verify_release_tag(deployment, github)
         found = None
         for row in github_rows(github, route, "deployments-read"):
             payload = github_payload(row)
@@ -403,6 +432,7 @@ def record_status(deployment, recorded_id, outcome, github, *, audit_path, rehea
         journal = load_journal(journal_path)
         fields = {"id": recorded_id, "outcome": outcome, "rehearsal": None if rehearsal is None else asdict(rehearsal)}
         intent = write_intent(journal, artifact, "status", fields)
+        verify_release_tag(deployment, github)
         row = github_request(github, route, "deployment-read")
         if not matching_deployment(row, artifact) or row["id"] != recorded_id:
             raise DeploymentRecordError("GitHub deployment did not match the receiver's artifact")

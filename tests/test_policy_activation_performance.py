@@ -49,7 +49,10 @@ def test_repeat_approvals_and_catalogue_saves_with_overlapping_drafts(h):
 
 @pytest.fixture(scope='module', params=['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def activation_measurement(request, scale_harness):
-    h = scale_harness(request.param)
+    return measure_activation(scale_harness(request.param))
+
+
+def measure_activation(h):
     workspace = h.shift(h.workspace())['workspace']
     with transaction(h.app.state.engine, write=True) as db:
         department = db.get(m.Department, h.seed['department_id'])
@@ -106,6 +109,23 @@ def test_38_row_policy_activation_budget_and_history(activation_measurement):
         assert [state.snapshot['status'] for state in states] == ['proposed', 'active']
         assert states[0].snapshot == proposal
         assert states[1].snapshot == {**row, 'approval_transition': True}
+
+
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_38_row_policy_activation_records_approval_order_with_writer_on(scale_harness, monkeypatch, database):
+    from apps.api.services import common
+    monkeypatch.setattr(common, 'RULE_PROVENANCE_WRITER', True)
+    h, _, proposal, _, activated, metrics = measure_activation(scale_harness(database))
+    assert sum(metrics['sql'].values()) <= 120, metrics
+    row = activated['record']
+    with transaction(h.app.state.engine) as db:
+        states = list(db.scalars(select(m.DefinitionHistory).where(m.DefinitionHistory.object_id == row['id'])
+                                .order_by(m.DefinitionHistory.object_revision)))
+        assert [state.snapshot['status'] for state in states] == ['proposed', 'active']
+        assert states[0].snapshot == proposal
+        written, position = states[1].snapshot['approval_order']
+        assert states[1].snapshot == {**row, 'approval_transition': True, 'approval_order': [written, position]}
+        assert position == 0 and written == db.get(m.Department, states[1].department_id).catalogue_revision
 
 
 @pytest.mark.cpu_budget

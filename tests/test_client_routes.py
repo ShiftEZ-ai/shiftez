@@ -91,9 +91,9 @@ console.log(JSON.stringify({
 
 
 def test_configuration_phone_scope_opens_forms_and_lists_and_gates_desktop_builders(client_modules):
-    """Form and list Configuration pages (including Setup guide and Locations) open on a phone, while
-    desktop-only builders and admin surfaces (Auto-schedule & scoring, Connected agents) and
-    desktop-only top-level pages keep the desktop notice."""
+    """Every Configuration address (bare page, each section including Connected agents, unknown section) is
+    desktop-only on a phone: the route has no `phone` test, so phone navigation, search and deep links never
+    open it, while daily phone pages still do."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     paths = cut(source, r'\n(const paths = withoutPrototype\(\{.*?\n\}\);)\n')
     got = node(
@@ -103,49 +103,27 @@ def test_configuration_phone_scope_opens_forms_and_lists_and_gates_desktop_build
         f"const ck=await import({json.dumps((client_modules / 'config_kinds.js').as_uri())});"
         r"""
 const SECTION_PERMISSION={};
-let permitted=ck.CONFIG_GROUPS.flatMap(([,kinds])=>kinds);
-const configSections=()=>permitted;
-const {configurationFitsPhone}=ck;
+const configSections=()=>ck.CONFIG_GROUPS.flatMap(([,kinds])=>kinds);
 """ + paths + r"""
 const fits=(id,parts=[])=>!!paths[id]?.phone?.(parts,new URLSearchParams());
 const allKinds=ck.CONFIG_GROUPS.flatMap(([,kinds])=>kinds);
-const openOnPhone=allKinds.filter(k=>fits('configuration',[ck.addressOf(k)]));
-const gatedOnPhone=allKinds.filter(k=>!fits('configuration',[ck.addressOf(k)]));
-const explicit=['','setup','locations','department','assignment_types','sign-in','sign_in','opening-hours','auto_schedule','connected-agents','connected_agents','no-such-section']
-  .map(part=>[part,fits('configuration',part?[part]:[])]);
-permitted=['auto_schedule'];
-const onlyDesktopPermitted=[fits('configuration',[]),fits('configuration',['auto_schedule'])];
-permitted=['connected_agents'];
-const onlyConnectedAgentsPermitted=[fits('configuration',[]),fits('configuration',['connected-agents'])];
+const asked=['',...allKinds,...allKinds.map(ck.addressOf),'no-such-section'];
 console.log(JSON.stringify({
-  hasConfigPhone:typeof paths.configuration.phone==='function',
-  openOnPhone,
-  gatedOnPhone,
-  explicit:Object.fromEntries(explicit),
-  onlyDesktopPermitted,
-  onlyConnectedAgentsPermitted,
+  hasConfigPhone:'phone' in paths.configuration,
+  kinds:allKinds.length,
+  openOnPhone:asked.filter(part=>fits('configuration',part?[part]:[])),
+  exports:['isPhoneConfigKind','configurationFitsPhone'].filter(name=>name in ck),
+  desktopOnlyKinds:Object.keys(ck.CONFIG_KINDS).filter(k=>'desktopOnly' in ck.CONFIG_KINDS[k]),
   desktopPages:{rules:fits('rules'),programmes:fits('programmes'),system:fits('system')},
+  phonePages:{home:fits('home'),requests:fits('requests')},
 }));""")
-    assert got['hasConfigPhone'] is True
-    assert {'setup', 'locations', 'department', 'assignment_types', 'sign_in'} <= set(got['openOnPhone'])
-    assert got['gatedOnPhone'] == ['auto_schedule', 'connected_agents']
-    assert got['explicit'] == {
-        '': True,
-        'setup': True,
-        'locations': True,
-        'department': True,
-        'assignment_types': True,
-        'sign-in': True,
-        'sign_in': True,
-        'opening-hours': True,
-        'auto_schedule': False,
-        'connected-agents': False,
-        'connected_agents': False,
-        'no-such-section': True,
-    }
-    assert got['onlyDesktopPermitted'] == [False, False]
-    assert got['onlyConnectedAgentsPermitted'] == [False, False]
+    assert got['hasConfigPhone'] is False
+    assert got['kinds'] > 20
+    assert got['openOnPhone'] == []
+    assert got['exports'] == []
+    assert got['desktopOnlyKinds'] == []
     assert got['desktopPages'] == {'rules': False, 'programmes': False, 'system': False}
+    assert got['phonePages'] == {'home': True, 'requests': True}
 
 
 def test_system_delivery_tab_belongs_to_the_installation_operator_alone(client_modules):

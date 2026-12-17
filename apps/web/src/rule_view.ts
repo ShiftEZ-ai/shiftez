@@ -369,7 +369,7 @@ export function whoWhen(scope:Row,rule:Row,name:Name,listedOnly=false):HTMLEleme
 /** Lines a plain list can show: a person's or a programme's own numbers and dates, nothing else. */
 export function plainLines(d:Row):boolean{
   const extra=['category_ids','weekdays','start_time','end_time','service_ids','assignment_type_ids'];
-  return d.rule.kind!=='allocation_overtime'&&d.line_number!=='session_priority'&&(d.per_person||[]).every((l:Row)=>(l.person_id||l.programme_id)
+  return d.rule.kind!=='spread_evenly'&&d.rule.kind!=='allocation_overtime'&&d.line_number!=='session_priority'&&(d.per_person||[]).every((l:Row)=>(l.person_id||l.programme_id)
     &&extra.every(k=>l[k]==null||(Array.isArray(l[k])&&!l[k].length))&&Object.entries(l.settings||{}).every(([k,v])=>v==null||(Array.isArray(v)&&!v.length)||['maximum_amount','target_amount'].includes(k)));  // the server sends every setting, unset ones null
 }
 const datesOf=(l:Row,zone:string)=>l.starts_on&&l.ends_on?`${formatDate(l.starts_on,zone)} – ${formatDate(lastIncludedDate(l.ends_on),zone)}`

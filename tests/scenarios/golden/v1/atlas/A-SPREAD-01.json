@@ -1,7 +1,7 @@
 {
   "id": "A-SPREAD-01",
   "check": "check_spread",
-  "revision": 7,
+  "revision": 9,
   "title": "Spread trainee pairings across session supervisors",
   "intent": "Session imbalances cannot cancel each other, and level sessions can still produce an uneven week.",
   "pressure": "Pairing preferences challenge the session and weekly spread bounds and the first-place order.",
@@ -35,6 +35,7 @@
       "stored_person_adjustment"
     ],
     "kind.allocation_preference.first_trainee_places": ["first_trainee_places"],
+    "kind.allocation_preference.strict_weekly_group": ["strict_weekly_rounds", "strict_cover_gap", "strict_target"],
     "kind.allocation_preference.count": ["distinct_trainee_reach"],
     "kind.allocation_preference.trainee_place": ["trainee_round_order"]
   },
@@ -142,6 +143,9 @@
     "first_trainee_places": {"with_order": [1, 2], "without_order": [0, 3]},
     "distinct_trainee_reach": {"filled": 2, "repeated": 1, "new_week": 2},
     "trainee_round_order": {"first_ranks": [40, 20], "second_rank": 10},
+    "strict_weekly_rounds": {"decision": "proven", "skewed": "avoidable", "loads": [3, 3]},
+    "strict_cover_gap": {"required": 5, "present": 4, "code": "COVERAGE_GAP"},
+    "strict_target": {"repeat_minimum": 2, "repeat_target": 3, "first_turn": "one"},
     "weekly_loads": {"levelled": [3, 3], "skewed": [2, 4]},
     "feasibility_findings": {"status": "feasible"},
     "stored_person_adjustment": {"person": "p2", "gap": 0},

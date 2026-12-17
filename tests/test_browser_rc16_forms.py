@@ -134,6 +134,7 @@ def test_timed_request_reads_the_duties_of_its_last_day(browser, live_server, h,
         context.close()
 
 
+@pytest.mark.usefixtures('branding_editor')
 def test_scheduling_timezone_is_a_searchable_list(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP)
     try:

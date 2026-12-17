@@ -44,8 +44,15 @@ export function quotaOf(key:string,rows:readonly QuotaRow[],pid:string,days:read
   // shown with it, so the pair agrees. Upgrade when the report says which rows count every duty of the measure.
   const found=rows.filter(r=>r.person_id===pid&&r.starts_on===days[0]&&r.ends_on===until&&quotaMeasure(r)===key);
   return found.find(r=>r.comparison!=='minimum')||found[0];}
-/** Over the quota's maximum or target, as the server's check says. */
-export const quotaOver=(r:QuotaRow|undefined)=>r?.status==='above_maximum'||r?.status==='above_target';
+/** Over the quota's maximum or target, as the server's check says. `n`: a count the server has not checked (the live
+ *  auto-schedule view's hours as duties move), judged as its check would (quotas.py: above the amount by more than
+ *  1e-9, so equal is not over); an excepted or unresolved quota keeps its status. */
+export const quotaOver=(r:QuotaRow|undefined,n?:number)=>!!r&&(n===undefined||r.status==='excepted'||r.status==='unresolved'
+  ?r.status==='above_maximum'||r.status==='above_target'
+  :(r.comparison==='maximum'||r.comparison==='target')&&n-r.amount>1e-9);
 /** A total's cell words: "12 h", "12 / 40 h", "3", "3 / 4". */
 export const totalText=(key:string,n:number,target?:number)=>
   `${key==='hours'?Math.round(n):Math.round(n*100)/100}${target===undefined?'':' / '+target}${key==='hours'?' h':''}`;
+/** A total's accessible name: "Hours: 13 h of 40 · over target" (`target`: the amount of the quota it shows against). */
+export const totalLabel=(name:string,key:string,n:number,target?:number,over=false)=>
+  `${name}: ${totalText(key,n)}${target===undefined?'':' of '+target}${over?' · over target':''}`;

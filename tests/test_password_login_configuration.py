@@ -8,13 +8,14 @@ from apps.api.settings import Settings, TEST_ONLY_FLAGS
 
 
 @pytest.fixture
-def production(tmp_path, monkeypatch):
+def production(tmp_path, monkeypatch, common_passwords_file):
     for flag in TEST_ONLY_FLAGS:
         monkeypatch.delenv(flag, raising=False)
     path = tmp_path / "users.yml"
     path.write_text(json.dumps({"users": {}}), encoding="utf-8")
     return Settings(environment="production", database_url="postgresql+psycopg://synthetic@db.invalid/rota",
                     public_origin="https://rota.test", identity_users_file=str(path), password_login_enabled=True,
+                    common_passwords_file=str(common_passwords_file),
                     oidc_issuer="https://rota.test/authelia", oidc_client_id="synthetic-client",
                     oidc_client_secret="synthetic-test-only", oidc_redirect_uri="https://rota.test/auth/callback",
                     oidc_allowed_hosts="rota.test", forwarded_allow_ips="192.0.2.17", fmuc_data_key="01" * 32)
@@ -47,7 +48,8 @@ def test_password_only_production_and_worker_remain_valid(production):
     settings = replace(production, oidc_issuer="", oidc_client_id="", oidc_client_secret="",
                        oidc_redirect_uri="", oidc_allowed_hosts="")
     settings.check()
-    replace(settings, identity_users_file="", password_login_enabled=False).check(require_authentication=False)
+    replace(settings, identity_users_file="", common_passwords_file="",
+            password_login_enabled=False).check(require_authentication=False)
     with pytest.raises(RuntimeError, match="HTTPS"):
         replace(settings, identity_users_file="", public_origin="http://rota.test").check(require_authentication=False)
 

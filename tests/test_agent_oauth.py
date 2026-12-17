@@ -7,6 +7,7 @@ from hashlib import sha256
 from ipaddress import ip_network
 import json
 from threading import Barrier, Event
+from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi import Request
@@ -14,7 +15,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 import httpx
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from apps.api import auth, models as m, oidc, session_activity
@@ -22,7 +23,7 @@ from apps.api.auth import build_agent_actor, digest
 from apps.api.db import request_database, transaction
 from apps.api.errors import Problem
 from apps.api.identity_store import IdentityStoreError
-from apps.api.services import agent_clients, agent_oauth as oauth, agent_tokens, leavers
+from apps.api.services import agent_clients, agent_grants, agent_oauth as oauth, agent_tokens, leavers
 from apps.api.settings import Settings
 from apps.worker import main as worker
 from packages.contracts import schemas as s
@@ -673,6 +674,143 @@ def test_leaver_revokes_and_audits_grants_in_the_anonymisation_transaction(reque
         assert db.get(m.AgentGrant, grant_id).revoked_at.replace(tzinfo=moment.tzinfo) == moment
         event = db.scalars(revocations).one()
         assert event.actor_id == h.seed["identities"]["admin"] and event.department_id == h.seed["department_id"]
+
+
+@pytest.mark.postgres
+def test_leaver_grant_and_session_revocations_precede_identity_subject_lock_upgrade(pg, tmp_path, monkeypatch):
+    moment = freeze_clock(monkeypatch)
+    enable(pg, tmp_path)
+    identity_id = pg.seed["identities"]["staff"]
+    person_id = pg.seed["people"][0]
+    with transaction(pg.app.state.engine, write=True) as db:
+        db.add(m.Account(identity_id=identity_id, username="synthetic.leaver",
+                         email="leaver@example.test", accepted_at=moment))
+    leaver_token = tokens_for(pg)["access_token"]
+    person = next(row for row in pg.get("admin", "/api/catalogues")["people"] if row["id"] == person_id)
+    person = pg.configure("people", {"display_name": person["display_name"], "active": False},
+                          person_id, person["revision"])["record"]
+    grant_id = next(row["id"] for row in pg.get("admin", "/api/agent-grants")["grants"] if row["person_id"] == person_id)
+    revoke = leavers.revoke_grants
+    end_session = leavers.revoke_session
+    observed = []
+
+    def assert_key_share_compatible(db, stage):
+        db.flush()
+        with pytest.raises(OperationalError) as busy, transaction(pg.app.state.engine) as other:
+            other.scalar(select(m.Identity.id).where(m.Identity.id == identity_id)
+                         .with_for_update(key_share=True, nowait=True))
+        assert busy.value.orig.sqlstate == "55P03"
+        with transaction(pg.app.state.engine) as other:
+            try:
+                assert other.scalar(select(m.Identity.id).where(m.Identity.id == identity_id)
+                                    .with_for_update(read=True, key_share=True, nowait=True)) == identity_id
+            except OperationalError as exc:
+                pytest.fail(f"{stage}: identity lock blocked FOR KEY SHARE ({getattr(exc.orig, 'sqlstate', None)})")
+        observed.append(stage)
+
+    def check_grant_lock(db, *args, **kwargs):
+        assert_key_share_compatible(db, "revoke_grants")
+        return revoke(db, *args, **kwargs)
+
+    def check_session_lock(session, *args, **kwargs):
+        end_session(session, *args, **kwargs)
+        assert_key_share_compatible(leavers.inspect(session).session, "revoke_session")
+
+    monkeypatch.setattr(leavers, "revoke_grants", check_grant_lock)
+    monkeypatch.setattr(leavers, "revoke_session", check_session_lock)
+    result = pg.command("admin", "person.anonymise", {"reason": "Remove synthetic leaver details"},
+                        person_id, person["revision"])
+    assert observed == ["revoke_grants", "revoke_session"]
+    assert result["scrubbed"]["agent_grants"] == 1
+    assert result["affected_count"] >= 5
+    assert agent(pg, leaver_token).status_code == 401
+    assert pg.client("staff").get("/api/me").status_code == 401
+    with transaction(pg.app.state.engine) as db:
+        assert db.get(m.Identity, identity_id).subject == f"former:{identity_id}"
+        assert db.scalar(select(m.Account.username).where(m.Account.identity_id == identity_id)) == f"former-{identity_id[:8]}"
+        assert db.get(m.AgentGrant, grant_id).revoked_at.replace(tzinfo=moment.tzinfo) == moment
+        event = db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.action == "agent_grant.revoke", m.AuditEvent.target_id == grant_id)).one()
+        assert event.actor_id == pg.seed["identities"]["admin"] and event.department_id == pg.seed["department_id"]
+
+
+@pytest.mark.postgres
+def test_leaver_anonymise_completes_without_deadlock_during_concurrent_grant_use(pg, tmp_path, monkeypatch):
+    moment = freeze_clock(monkeypatch)
+    enable(pg, tmp_path)
+    identity_id = pg.seed["identities"]["staff"]
+    person_id = pg.seed["people"][0]
+    with transaction(pg.app.state.engine, write=True) as db:
+        db.add(m.Account(identity_id=identity_id, username="synthetic.leaver",
+                         email="leaver@example.test", accepted_at=moment))
+    issued = tokens_for(pg)
+    person = next(row for row in pg.get("admin", "/api/catalogues")["people"] if row["id"] == person_id)
+    person = pg.configure("people", {"display_name": person["display_name"], "active": False},
+                          person_id, person["revision"])["record"]
+    grant_id = next(row["id"] for row in pg.get("admin", "/api/agent-grants")["grants"] if row["person_id"] == person_id)
+
+    grant_locked, release_grant = Event(), Event()
+    holder_pid, leaver_pid = [], []
+    audit = agent_grants.grant_audit
+    revoke = leavers.revoke_grants
+
+    def hold_after_grant_lock(db, grant, action, *, acted_by=None, reason=None, correlation_id=None):
+        audit(db, grant, action, acted_by=acted_by, reason=reason, correlation_id=correlation_id)
+        if acted_by is None and grant.id == grant_id:
+            with db.no_autoflush:
+                holder_pid.append(db.scalar(text("SELECT pg_backend_pid()")))
+            grant_locked.set()
+            assert release_grant.wait(timeout=10)
+
+    def record_leaver_pid(db, *args, **kwargs):
+        with db.no_autoflush:
+            leaver_pid.append(db.scalar(text("SELECT pg_backend_pid()")))
+        try:
+            return revoke(db, *args, **kwargs)
+        except OperationalError as exc:
+            if getattr(exc.orig, "sqlstate", None) == "40P01":
+                pytest.fail("PostgreSQL deadlock (40P01) between person.anonymise and concurrent grant use")
+            raise
+
+    monkeypatch.setattr(agent_grants, "grant_audit", hold_after_grant_lock)
+    monkeypatch.setattr(leavers, "revoke_grants", record_leaver_pid)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        refresh = pool.submit(swap_token, pg, refresh=issued["refresh_token"])
+        try:
+            assert grant_locked.wait(timeout=10)
+            anonymise = pool.submit(
+                pg.command, "admin", "person.anonymise", {"reason": "Remove synthetic leaver details"},
+                person_id, person["revision"],
+            )
+            deadline = monotonic() + 10
+            blocked = False
+            with pg.app.state.engine.connect() as observer:
+                while not blocked and not anonymise.done() and not refresh.done() and monotonic() < deadline:
+                    if leaver_pid:
+                        blocked = bool(observer.scalar(
+                            text("SELECT :holder = ANY(pg_blocking_pids(:waiter))"),
+                            {"holder": holder_pid[0], "waiter": leaver_pid[0]},
+                        ))
+            assert blocked, "person.anonymise did not wait on the concurrent agent grant lock"
+        finally:
+            release_grant.set()
+        refresh_response = refresh.result(timeout=15)
+        result = anonymise.result(timeout=15)
+
+    assert len(leaver_pid) == 1
+    assert refresh_response.status_code == 400 and refresh_response.json() == {"error": "invalid_grant"}
+    assert result["scrubbed"]["agent_grants"] == 0
+    assert result["affected_count"] >= 4
+    assert agent(pg, issued["access_token"]).status_code == 401
+    with transaction(pg.app.state.engine) as db:
+        assert db.get(m.Identity, identity_id).subject == f"former:{identity_id}"
+        assert db.scalar(select(m.Account.username).where(m.Account.identity_id == identity_id)) == f"former-{identity_id[:8]}"
+        assert db.get(m.AgentGrant, grant_id).revoked_at is not None
+        events = list(db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.action == "agent_grant.revoke", m.AuditEvent.target_id == grant_id)))
+        assert len(events) == 1
+        assert events[0].actor_id == identity_id and events[0].department_id == pg.seed["department_id"]
 
 
 def test_temporary_identity_disable_blocks_agent_tokens_until_undone(h, tmp_path):

@@ -1,4 +1,6 @@
 """Department-scoped linked sign-ins and their sessions, for administrators and the person."""
+from datetime import date, timedelta
+
 from sqlalchemy import func, or_, select
 from apps.api import models as m
 from apps.api.auth import (SESSION_EVENT_REASONS, SessionExpired, department_roles, require_live_session,
@@ -7,10 +9,14 @@ from apps.api.auth import (SESSION_EVENT_REASONS, SessionExpired, department_rol
 from apps.api.errors import Problem, require
 from apps.api.serialization import json_value, record
 from packages.contracts import schemas as s
-from packages.domain.time import aware
+from packages.domain.time import aware, local_midnight
 from .access import SWAP_AUTOMATION_ISSUER
+from .audit_log import validate_dates
 from .common import expected
 from .person_record import require_person
+
+
+AUTH_ACTIVITY_RANGE_MAX_DAYS = 366
 
 
 def linked_identities(actor, person_id):
@@ -71,11 +77,21 @@ def activity_view(event):
                       | ({"method": event.detail["method"]} if event.detail.get("method") in {"password", "oidc"} else {})}
 
 
-def auth_activity(db, actor, person_id, limit=100, offset=0):
+def auth_activity(db, actor, person_id, limit=100, offset=0, *, start: date | None = None, end: date | None = None):
     require_person(db, actor, person_id, readers=("admin",))
-    where = (m.AuditEvent.department_id == actor.department_id,
+    validate_dates(start, end)
+    if start and end:
+        require((end - start).days < AUTH_ACTIVITY_RANGE_MAX_DAYS, "INVALID_RANGE",
+                f"Choose a period of at most {AUTH_ACTIVITY_RANGE_MAX_DAYS} days")
+    where = [m.AuditEvent.department_id == actor.department_id,
              m.AuditEvent.action.in_(SESSION_EVENT_REASONS),
-             m.AuditEvent.detail["person_id"].as_string() == person_id)
+             m.AuditEvent.detail["person_id"].as_string() == person_id]
+    if start or end:
+        zone = db.get(m.Organisation, actor.organisation_id).timezone
+        if start:
+            where.append(m.AuditEvent.created_at >= local_midnight(start, zone))
+        if end:
+            where.append(m.AuditEvent.created_at < local_midnight(end + timedelta(days=1), zone))
     total = db.scalar(select(func.count()).select_from(m.AuditEvent).where(*where))
     events = [activity_view(row) for row in db.scalars(select(m.AuditEvent).where(*where)
               .order_by(m.AuditEvent.created_at.desc(), m.AuditEvent.seq.desc()).offset(offset).limit(limit))]

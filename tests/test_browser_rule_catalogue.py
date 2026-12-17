@@ -803,6 +803,14 @@ def test_print_opens_every_rule_shown_to_its_lines_and_the_rules_download_in_pla
         expect(rule.locator('li.rt-ln')).to_have_count(2)
         page.evaluate("dispatchEvent(new Event('afterprint'))")
         expect(lines).to_have_count(0)
+        # A rule open on screen stays open after printing; the rules opened only for print close again.
+        rule.locator('.rt-toggle').click()
+        expect(lines).to_have_count(2)
+        page.evaluate("dispatchEvent(new Event('beforeprint'))")
+        expect(main.locator('li.rt-item .rt-toggle[aria-expanded=false]')).to_have_count(0)
+        page.evaluate("dispatchEvent(new Event('afterprint'))")
+        expect(rule.locator('.rt-toggle')).to_have_attribute('aria-expanded', 'true')
+        expect(lines).to_have_count(2)
 
         # Print or export: the rules this view lists, in force, as A4 pages that never split a rule.
         rules_action(page, 'Print or export…')

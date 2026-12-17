@@ -589,14 +589,19 @@ def reason(page, text, label):
         confirm.click()
 
 
-def test_strict_weekly_round_group_survives_proposal_approval_and_reopen(browser, live_server, h, monkeypatch):
+@pytest.fixture
+def supervision_server(monkeypatch, request):
     from packages.contracts import schemas
     monkeypatch.setattr(schemas, 'SUPERVISION_WRITES', True)
+    return request.getfixturevalue('live_server')
+
+
+def test_strict_weekly_round_group_survives_proposal_approval_and_reopen(browser, supervision_server, h):
     flag(h, legacy=False)
     rule = v2_rule(h, 'allocation_order', [line({'session_priority': {'value': 10, 'level': 'mandatory'}})])
     first = rule['definition']['rule']['lines'][0]['id']
-    context, page = themed(browser, live_server, 'coordinator')
-    approver, review = themed(browser, live_server, 'approver')
+    context, page = themed(browser, supervision_server, 'coordinator')
+    approver, review = themed(browser, supervision_server, 'approver')
     try:
         navigate(page, f'rules/allocation_order/{first}')
         panel = page.locator('.rc-line-panel')

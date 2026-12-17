@@ -445,20 +445,41 @@ def test_result_omits_the_staffing_sentence_without_fair_share(h):
 def test_staffing_limit_applies_without_a_fair_share_goal(h, mode):
     from .scheduler_departments import apply
 
-    placed, wished, _ = h.seed['people']
-    # Placing the wished person anywhere raises the preference score, so only the limit keeps the duty at one.
-    wish = h.policy({'kind': 'allocation_preference', 'priority': 10}, {'person_id': wished}, severity='advisory')
-    data = h.snapshot(h.shift(h.workspace(), people=[placed])['workspace'])
-    data['policies'] = [wish]
+    placed, wished, also_wished = h.seed['people']
+    # The existing person is fixed, so rebalance cannot swap them out: placing either wished person
+    # beside them is the only way to raise the preference score, and only the limit keeps the duty at one.
+    wishes = [h.policy({'kind': 'allocation_preference', 'priority': priority}, {'person_id': pid}, severity='advisory')
+              for pid, priority in ((wished, 10), (also_wished, 5))]
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    fixed = {'person_id': placed, 'start': start, 'end': end, 'fixed': True}
+    data = h.snapshot(h.shift(h.workspace(), start=start, end=end, people=[fixed])['workspace'])
+    data['policies'] = wishes
     data['generation_options'] = {'mode': mode, 'shortlist_width': 0,
         'scoring': {'weights': {'coverage': 0, 'rules': 0, 'fairness': 0, 'preferences': 100, 'stability': 0}}}
 
     result = generate(data, 5, deterministic=True)
     assert result['solver_status'] == 'OPTIMAL', result
     assert result['status'] == 'candidate_feasible', result
-    # Rebalance may swap who works the duty, but neither mode adds a second person.
-    assert len(apply(data, result)['shifts'][0]['participants']) == 1, result
+    assert [p['person_id'] for p in apply(data, result)['shifts'][0]['participants']] == [placed], result
     assert 'Requested work and minimum staffing precede weighted quality.' in result['optimality_boundary']
+
+
+def test_feasibility_checks_add_no_staffing_limit(h):
+    from packages.domain.rule_groups import canonical_model
+
+    data = h.snapshot(h.shift(h.workspace(), people=[])['workspace'])
+    data['policies'] = []
+    sid = data['shifts'][0]['id']
+    models = []
+    assert generate(data, 5, feasibility_only=True, _on_model=models.append)['status'] == 'model_ready'
+    [model] = models
+    # Three candidates for a one-person duty with no maximum: no constraint may bound its staffing from above.
+    bounded = [c for c in model.proto.constraints
+               if c.name == 'duty:' + sid and any(bound < 2 ** 62 for bound in list(c.linear.domain)[-1:])]
+    assert not bounded, bounded
+    # Advisory goals never change the mandatory model that feasibility and rule-move proofs compare.
+    goal = h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'target', 'amount': 1}, severity='advisory')
+    assert canonical_model(data) == canonical_model({**data, 'policies': [goal]})
 
 
 @pytest.mark.parametrize('seconds, expected', [(7, 7), (0, None)])

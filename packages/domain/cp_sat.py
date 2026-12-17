@@ -752,9 +752,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     staffing_choices = []
     staffing_limits = {}
     capped = False
-    fixed_goal_demand = options.scoring.weights.fairness > 0 and any(
-        rule['kind'] == 'balance_goal' and rule.get('aim') in {'target', 'min_per_pair'}
-        for rule in (p['definition']['rule'] for p in data['policies']))
+    fixed_goal_demand = not feasibility_only and options.scoring.weights.fairness > 0 and any(
+        p['definition']['rule']['kind'] == 'balance_goal'
+        and p['definition']['rule'].get('aim') in {'target', 'min_per_pair'}
+        and p['definition'].get('strength') != 'off'
+        for p in data['policies'])
     coverage_floor_rows = []
     diagnostic_domains = {}
     live_coverage = []
@@ -1515,7 +1517,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             continue
         repair_targets = {}
         supervision = definition.get('supervision')
-        mutable_people = [pid for pid in by_shift[sid] if (sid, pid) in decisions]
+        # Feasibility checks have no advisory scores to overfill a duty, so they need no staffing cap.
+        mutable_people = [] if feasibility_only else [pid for pid in by_shift[sid] if (sid, pid) in decisions]
         whole_duty = bool(mutable_people) and all(presence(sid, pid) == [(start, end)] for pid in mutable_people)
         can_cap = (whole_duty and not has_combinations and not fixed_goal_demand and not supervision and sid not in lead_demand
                    and not definition.get('lead')
@@ -1882,18 +1885,20 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # live previews, but expose the actual write scope for context baselines.
     data['_generation_editable'] = editable
     add_workload_limits(model, data, by_person, pairings, penalise)
+    # Sessions where a mandatory rule may need an extra place keep no staffing cap.
+    place_demand = set()
     from .duty_runs import add_duty_run_constraints
-    add_duty_run_constraints(model, data, choices, participants, decisions)
+    add_duty_run_constraints(model, data, choices, participants, decisions,
+                             staffing_demand=place_demand if staffing_limits else None)
     control.check()
     from .cp_sat_quotas import add_quotas
-    quota_demand = set()
     quota_shortfalls = []
     issues = add_quotas(model, data, by_person, penalise, diagnostic_proposal=diagnostic_proposal, leads=lead_terms,
                         score_items=None if feasibility_only else quota_items,
                         score_strengths=quota_strengths, target_group=fill_priority.target if fill_priority.enabled else None, strict_minima=strict_constraints,
                         diagnostic_domains=diagnostic_domains if not feasibility_only else None,
                         staffing_targets=staffing_targets if options.scoring.weights.rules else None,
-                        staffing_demand=quota_demand if staffing_limits else None,
+                        staffing_demand=place_demand if staffing_limits else None,
                         structural_shortfalls=quota_shortfalls)
     if quota_shortfalls:
         shortages.extend(quota_shortfalls)
@@ -1901,9 +1906,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         result.update(diagnostics=shortages, diagnostics_complete=False)
     if issues:
         return {**result, 'status': 'invalid_inputs', 'issues': issues}
-    # A quota's actual candidate contributions decide where it can need an extra place.
+    # Quota contributions and duty-run continuations decide where a rule can need an extra place.
     for sid, (mutable_choices, limit) in staffing_limits.items():
-        if sid not in quota_demand:
+        if sid not in place_demand:
             model.add(sum(mutable_choices) <= limit).with_name('duty:' + sid)
             capped = True
         elif relative_fair_share:

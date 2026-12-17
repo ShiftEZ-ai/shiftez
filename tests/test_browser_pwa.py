@@ -9,6 +9,7 @@ import base64
 import json
 import os
 import re
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -359,6 +360,35 @@ def test_my_notifications_save_and_survive_reload_and_two_cannot_be_turned_off(b
         expect(panel.get_by_role('heading', name='Needs my decision')).to_have_count(0)
         # D35: no department email, no email choice.
         expect(panel.get_by_role('combobox', name='Rota published', exact=True).locator('option')).to_have_text(['Alert', 'Inbox only'])
+    finally:
+        context.close()
+
+
+def test_other_devices_fill_through_revoked_pages_and_remove_from_show_more(browser, h, live_server):
+    first = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add_all(m.PushInstallation(department_id=h.seed['department_id'], identity_id=h.seed['identities']['staff'],
+                   installation_hint=f'test-device-{n}', label=f'Device {n}', created_at=first - timedelta(minutes=n),
+                   state='revoked' if 0 < n < 100 else 'enabled') for n in range(202))
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        _account(page, 'Notifications')
+        others = _device(page).get_by_role('region', name='Other devices')
+        expect(others.get_by_role('listitem')).to_have_count(101)
+        expect(others.get_by_text('Device 99', exact=True)).to_have_count(0)
+        expect(others.get_by_text('Device 199', exact=True)).to_be_visible()
+        expect(others.get_by_text('Device 201', exact=True)).to_have_count(0)
+        others.get_by_role('button', name='Show more', exact=True).click()
+        expect(others.get_by_role('listitem')).to_have_count(103)
+        row = others.get_by_role('listitem').filter(has=page.get_by_text('Device 201', exact=True))
+        row.get_by_role('button', name='Remove', exact=True).click()
+        row.get_by_role('button', name='Remove?', exact=True).click()
+        expect(row).to_have_count(0)
+        expect(others.get_by_role('listitem')).to_have_count(102)
+        expect(others.get_by_text('Device 200', exact=True)).to_be_visible()
+        expect(others.get_by_role('button', name='Show more', exact=True)).to_have_count(0)
+        last = h.get('staff', '/api/me/push?offset=200')['installations']
+        assert [(i['label'], i['state']) for i in last] == [('Device 200', 'enabled'), ('Device 201', 'revoked')]
     finally:
         context.close()
 

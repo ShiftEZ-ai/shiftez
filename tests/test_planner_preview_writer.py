@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import logging
-from threading import Event
+from threading import Event, get_ident
 from time import monotonic, sleep
 from types import SimpleNamespace
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -443,25 +443,70 @@ def test_preview_only_builds_impact_on_replay(h, monkeypatch):
     assert h.detail(workspace) == before
 
 
-def _hold_the_rota(h, workspace_id, holder, start, *, until_done=False):
-    """Hold the rota as a same-rota writer does, past a 100 ms lock limit, while `start()` previews it.
+def _hold_the_rota(h, workspace_id, holder, start, *, until_done=False, seconds=30):
+    """Hold the rota as a same-rota writer does while `start()` previews it, until the preview shows it waits out
+    the writer past one lock limit, or with `until_done` until it ends. State, not a timer; `seconds` bounds a failure.
 
-    Returns the pending preview and whether it was still waiting when the holder let go."""
+    PostgreSQL: two passes were refused at the lock limit, so each waited one limit and the next began afresh.
+    SQLite: the pass waits for the writer with a busy limit beyond the lock limit, and an ordinary write given the
+    lock limit is refused meanwhile. Returns the pending preview and whether it was still waiting at the release."""
     engine = h.app.state.engine
     postgres = engine.dialect.name == 'postgresql'
-    with engine.begin() as other:
-        # A lock only, or a committed write, as a finished check stores.
+    lock_limit = engine.get_execution_options()['rota_write_settings'].command_lock_timeout_ms
+    holding_thread, progress, refusals, waiting = get_ident(), Event(), [], []
+
+    def refused(context):
+        if getattr(context.original_exception, 'sqlstate', None) == '55P03':
+            refusals.append(True)
+            progress.set()
+
+    def writer_wait(connection, _cursor, statement, *_):
+        limits = (connection.info.get('rota_write') or {}).get('limits')
+        if statement == 'BEGIN IMMEDIATE' and get_ident() != holding_thread and limits and limits[0] > lock_limit:
+            waiting.append(limits[0])
+            progress.set()
+
+    def outlasted_a_lock_limit():
         if postgres:
-            other.execute(text('SELECT id FROM workspaces WHERE id = :id FOR UPDATE'), {'id': workspace_id})
-        else:
-            other.exec_driver_sql('BEGIN IMMEDIATE')
-        if holder == 'write':
-            other.execute(text('UPDATE workspaces SET validation = validation WHERE id = :id'), {'id': workspace_id})
-        pending = start()
-        released_at = monotonic() + (10 if until_done else 0.5)  # 0.5 s is five lock limits
-        while monotonic() < released_at and not pending.done():
-            sleep(0.02)
-        held = not pending.done()
+            return len(refusals) >= 2
+        if not waiting:
+            return False
+        with engine.connect() as ordinary:
+            busy = ordinary.exec_driver_sql('PRAGMA busy_timeout').scalar()
+            ordinary.exec_driver_sql(f'PRAGMA busy_timeout={lock_limit}')
+            try:
+                with pytest.raises(OperationalError, match='locked'):
+                    ordinary.exec_driver_sql('BEGIN IMMEDIATE')
+            finally:
+                ordinary.exec_driver_sql(f'PRAGMA busy_timeout={busy}')
+        return True
+
+    event.listen(engine, 'handle_error', refused)
+    event.listen(engine, 'before_cursor_execute', writer_wait)
+    try:
+        with engine.begin() as other:
+            # A lock only, or a committed write, as a finished check stores.
+            if postgres:
+                other.execute(text('SELECT id FROM workspaces WHERE id = :id FOR UPDATE'), {'id': workspace_id})
+            else:
+                other.exec_driver_sql('BEGIN IMMEDIATE')
+            if holder == 'write':
+                other.execute(text('UPDATE workspaces SET validation = validation WHERE id = :id'), {'id': workspace_id})
+            elif holder == 'change':
+                # A writer that changes the rota: a later pass must refuse the impact as stale.
+                other.execute(text('UPDATE workspaces SET revision = revision + 1 WHERE id = :id'), {'id': workspace_id})
+            pending = start()
+            pending.add_done_callback(lambda _: progress.set())
+            deadline = monotonic() + seconds
+            while monotonic() < deadline:
+                progress.clear()
+                if pending.done() or not until_done and outlasted_a_lock_limit():
+                    break
+                progress.wait(deadline - monotonic())
+            held = not pending.done()
+    finally:
+        event.remove(engine, 'handle_error', refused)
+        event.remove(engine, 'before_cursor_execute', writer_wait)
     return pending, held
 
 
@@ -544,16 +589,33 @@ def test_preview_lock_wait_ends_at_the_request_deadline(h, monkeypatch):
     before = h.detail(workspace)
     engine = h.app.state.engine
     _short_limits(h, monkeypatch, command_lock_timeout_ms=100, command_write_budget_ms=700)
+    write_deadline, preview_pass, preview = (planning_preparation.write_deadline, planning_preparation.preview_pass,
+                                             planner_tools.preview)
+    request_deadlines, pass_deadlines, pass_starts = [], [], []
+
+    def remember_request_deadline(*args, **kwargs):
+        request_deadlines.append(write_deadline(*args, **kwargs))
+        return request_deadlines[-1]
+
+    def remember_pass_deadline(*args, **kwargs):
+        pass_deadlines.append(kwargs.get('deadline'))
+        return preview_pass(*args, **kwargs)
+
+    def remember_pass_start(*args, **kwargs):
+        pass_starts.append(database.time.monotonic())
+        return preview(*args, **kwargs)
+
+    monkeypatch.setattr(planning_preparation, 'write_deadline', remember_request_deadline)
+    monkeypatch.setattr(planning_preparation, 'preview_pass', remember_pass_deadline)
+    monkeypatch.setattr(planner_tools, 'preview', remember_pass_start)
     refusals, stop_counting = _count_lock_refusals(engine)
     try:
         with TestClient(h.app, base_url=h.settings.public_origin, cookies=client.cookies,
                         headers=client.headers) as preview_client, ThreadPoolExecutor(1) as pool:
-            started = monotonic()
             pending, held = _hold_the_rota(
                 h, workspace['id'], 'lock', lambda: pool.submit(preview_client.post, '/api/planner/preview', json=command),
                 until_done=True)
             response = pending.result(timeout=60)
-            elapsed = monotonic() - started
     finally:
         stop_counting()
 
@@ -561,10 +623,13 @@ def test_preview_lock_wait_ends_at_the_request_deadline(h, monkeypatch):
     assert not held
     assert response.status_code == 503, response.text
     assert response.json()['error']['code'] == 'DATABASE_READ_TIMEOUT'
+    # One budget for the request, never renewed: every pass ran under it, and none began after it ended.
+    deadline, = request_deadlines
+    assert pass_deadlines and set(pass_deadlines) == {deadline}, (pass_deadlines, deadline)
+    assert all(start < deadline for start in pass_starts), (pass_starts, deadline)
     if engine.dialect.name == 'postgresql':
-        # A 100 ms lock refusal did not end the request: fresh passes ran until its 0.7 s deadline, and no further.
-        assert refusals, refusals
-    assert elapsed >= 0.7, elapsed
+        # Each refusal was one of this request's passes, refused at the lock limit inside the budget.
+        assert refusals and len(pass_starts) >= len(refusals), (pass_starts, refusals)
     assert h.detail(workspace) == before
 
 

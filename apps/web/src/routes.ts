@@ -1,4 +1,4 @@
-import {CAPABILITY} from './dom.js';
+import {CAPABILITY,PUBLICATION_READERS} from './dom.js';
 import {recordCurrentRoute} from './feedback_context.js';
 
 /** The last hash the router handled. A different hash may have a hashchange still to come. */
@@ -58,7 +58,8 @@ export const PAGE_TABS:Record<string,{key:string;label:string;roles:string[];pho
     // Staff open their own hours & fairness directly on a phone (no team tabs); department-wide Insights stays desktop.
     {key:'fairness',label:'Fairness',roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD],phone:true},
     {key:'workload',label:'Workload',roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR]},
-    {key:'exports',label:'Exports',roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR]},
+    // Whoever may read published rotas (the server's publication read): a phone reaches the personal file from Home.
+    {key:'exports',label:'Exports',roles:PUBLICATION_READERS},
   ],
   access:[
     {key:'people',label:'People & roles',roles:[CAPABILITY.ADMIN,CAPABILITY.ACCESS_SYSTEM_ROLES,CAPABILITY.ACCESS_INSTALLATION_ADMIN]},
@@ -71,6 +72,9 @@ export const PAGE_TABS:Record<string,{key:string;label:string;roles:string[];pho
     // The Bulk editor: any record type as a Sheet (the same collection, selection, preview and Undo as every list).
     {key:'bulk',label:'Bulk editor',roles:[CAPABILITY.CATALOGUE_READ]},
     {key:'operations',label:'Operations',roles:[CAPABILITY.SYSTEM_OPERATIONS]},
+    // Server-wide push delivery and the calendar feed pause: the installation operator alone (never system.operations,
+    // which auditors hold too); desktop-only operator editing.
+    {key:'delivery',label:'Delivery',roles:[CAPABILITY.OPERATOR]},
     {key:'audit',label:'Audit log',roles:[CAPABILITY.AUDIT_READ]},
     {key:'feedback',label:'Feedback',roles:[CAPABILITY.FEEDBACK_READ_ALL]},
   ],

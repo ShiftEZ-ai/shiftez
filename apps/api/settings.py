@@ -6,6 +6,7 @@ bounded writer wait before housekeeping; the command write budget still applies.
 """
 from dataclasses import dataclass, field
 from functools import cached_property
+import hmac
 from ipaddress import IPv4Address
 import os
 from pathlib import Path
@@ -63,6 +64,84 @@ def new_department_session_limits() -> dict[str, int | None]:
 
 MAX_SECRET_BYTES = 16_384
 COMMON_PASSWORDS_FILE = "ROTA_COMMON_PASSWORDS_FILE"
+NEUTRAL_ENV_PREFIX = "ROTA_"
+_ASCII_INT = re.compile(r"[+-]?[0-9]+")
+
+
+def env_alias_names(suffix: str) -> tuple[str, str]:
+    """Return (neutral_name, legacy_name) for a transitioning deployment variable."""
+    # Imported here so callers of environment_from_env (the score-check child) need only apps/ and packages/.
+    from scripts.system_command import LEGACY_PREFIX
+    return NEUTRAL_ENV_PREFIX + suffix, f"{LEGACY_PREFIX.upper()}_{suffix}"
+
+
+def _same_text(first: str, second: str) -> bool:
+    return hmac.compare_digest(first.encode("utf-8"), second.encode("utf-8"))
+
+
+def env_alias(suffix: str, default: str = "", *, strip: bool = False) -> str:
+    """Read a neutral environment variable with legacy fallback, rejecting conflicting aliases."""
+    neutral, legacy = env_alias_names(suffix)
+    has_neutral = neutral in os.environ
+    has_legacy = legacy in os.environ
+    if not has_neutral and not has_legacy:
+        return default
+    if has_neutral and has_legacy:
+        neutral_value = os.environ[neutral].strip() if strip else os.environ[neutral]
+        legacy_value = os.environ[legacy].strip() if strip else os.environ[legacy]
+        if not _same_text(neutral_value, legacy_value):
+            raise RuntimeError(f"Conflicting values for {neutral} and its legacy alias")
+        return neutral_value
+    raw = os.environ[neutral] if has_neutral else os.environ[legacy]
+    return raw.strip() if strip else raw
+
+
+def _parse_int_env(name: str, raw: str) -> int:
+    if not _ASCII_INT.fullmatch(raw):
+        raise ValueError(f"{name} must be an integer")
+    return int(raw)
+
+
+def int_env_alias(suffix: str, default: int) -> int:
+    """Read a neutral integer environment variable with legacy fallback, rejecting conflicts."""
+    neutral, legacy = env_alias_names(suffix)
+    has_neutral = neutral in os.environ
+    has_legacy = legacy in os.environ
+    if not has_neutral and not has_legacy:
+        return default
+    if has_neutral and has_legacy:
+        neutral_value = _parse_int_env(neutral, os.environ[neutral])
+        legacy_value = _parse_int_env(neutral, os.environ[legacy])
+        if neutral_value != legacy_value:
+            raise RuntimeError(f"Conflicting values for {neutral} and its legacy alias")
+        return neutral_value
+    raw = os.environ[neutral] if has_neutral else os.environ[legacy]
+    return _parse_int_env(neutral, raw)
+
+
+def _parse_bool_env(name: str, raw: str) -> bool:
+    if raw == "true":
+        return True
+    if raw == "false":
+        return False
+    raise RuntimeError(f"{name} must be 'true' or 'false'")
+
+
+def bool_env_alias(suffix: str, default: bool = False) -> bool:
+    """Read a neutral boolean environment variable with legacy fallback, rejecting conflicts."""
+    neutral, legacy = env_alias_names(suffix)
+    has_neutral = neutral in os.environ
+    has_legacy = legacy in os.environ
+    if not has_neutral and not has_legacy:
+        return default
+    if has_neutral and has_legacy:
+        neutral_value = _parse_bool_env(neutral, os.environ[neutral])
+        legacy_value = _parse_bool_env(neutral, os.environ[legacy])
+        if neutral_value != legacy_value:
+            raise RuntimeError(f"Conflicting values for {neutral} and its legacy alias")
+        return neutral_value
+    raw = os.environ[neutral] if has_neutral else os.environ[legacy]
+    return _parse_bool_env(neutral, raw)
 
 
 def quota_policy_limit() -> int:
@@ -123,6 +202,50 @@ def secret_from_env(name: str, default: str = "", *, optional: bool = False) -> 
     finally:
         if descriptor is not None:
             os.close(descriptor)
+
+
+def secret_from_env_alias(suffix: str, default: str = "", *, optional: bool = False) -> str:
+    """Read a neutral secret (direct or _FILE) with legacy fallback, rejecting conflicts and mixed sources."""
+    neutral, legacy = env_alias_names(suffix)
+    neutral_file = neutral + "_FILE"
+    legacy_file = legacy + "_FILE"
+    has_neutral = neutral in os.environ
+    has_neutral_file = neutral_file in os.environ
+    has_legacy = legacy in os.environ
+    has_legacy_file = legacy_file in os.environ
+    has_direct = has_neutral or has_legacy
+    has_file = has_neutral_file or has_legacy_file
+    if not has_direct and not has_file:
+        return default
+    if has_direct and has_file:
+        raise RuntimeError(f"Set either {neutral} or {neutral_file}, never both")
+    if has_direct:
+        if has_neutral and has_legacy:
+            neutral_value = secret_from_env(neutral, default, optional=optional)
+            legacy_value = secret_from_env(legacy, default, optional=optional)
+            if not _same_text(neutral_value, legacy_value):
+                raise RuntimeError(f"Conflicting values for {neutral} and its legacy alias")
+            return neutral_value
+        return secret_from_env(neutral if has_neutral else legacy, default, optional=optional)
+    if has_neutral_file and has_legacy_file:
+        neutral_value = secret_from_env(neutral, default, optional=optional)
+        legacy_value = secret_from_env(legacy, default, optional=optional)
+        if not _same_text(neutral_value, legacy_value):
+            raise RuntimeError(f"Conflicting values for {neutral_file} and its legacy alias")
+        return neutral_value
+    return secret_from_env(neutral if has_neutral_file else legacy, default, optional=optional)
+
+
+def validate_runtime_env_aliases() -> None:
+    """Validate runtime-read env aliases at startup and preflight so conflicts and unsafe files fail closed."""
+    secret_from_env_alias("M365_CLIENT_SECRET", optional=True)
+    smtp_password = secret_from_env_alias("SMTP_PASSWORD", optional=True)
+    env_alias("SMTP_HOST", "")
+    neutral_port, legacy_port = env_alias_names("SMTP_PORT")
+    port_present = [name for name in (neutral_port, legacy_port) if name in os.environ]
+    if smtp_password or len(port_present) == 2 or any(os.environ[name] != "" for name in port_present):
+        int_env_alias("SMTP_PORT", 587)
+    env_alias("HEARTBEAT_APP_URL", "")
 
 
 def environment_from_env() -> str:
@@ -289,12 +412,13 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
+        validate_runtime_env_aliases()
         return cls(
             generation_engine=os.getenv("ROTA_GENERATION_ENGINE", cls.generation_engine),
             static_precompressed=os.getenv('ROTA_STATIC_PRECOMPRESSED', 'true') == 'true',
             environment=environment_from_env(),
             deployment=deployment_from_env(environment_from_env()),
-            publish_test_people_only=os.getenv("FMUC_PUBLISH_TEST_PEOPLE_ONLY", "false") == "true",
+            publish_test_people_only=bool_env_alias("PUBLISH_TEST_PEOPLE_ONLY", default=False),
             database_url=secret_from_env("DATABASE_URL", "sqlite:///./var/rota.db"),
             sqlite_synchronous=os.getenv("ROTA_SQLITE_SYNCHRONOUS", cls.sqlite_synchronous),
             public_origin=os.getenv("PUBLIC_ORIGIN", "http://127.0.0.1:8000").rstrip("/"),
@@ -311,19 +435,19 @@ class Settings:
             common_passwords_file=os.getenv(COMMON_PASSWORDS_FILE, ""),
             password_login_enabled=os.getenv("ROTA_PASSWORD_LOGIN_ENABLED", "false") == "true",
             password_login_progressive_delay=os.getenv("ROTA_PASSWORD_LOGIN_PROGRESSIVE_DELAY", "true") == "true",
-            smtp_private_host_allowlist=os.getenv("FMUC_SMTP_PRIVATE_HOST_ALLOWLIST", ""),
+            smtp_private_host_allowlist=env_alias("SMTP_PRIVATE_HOST_ALLOWLIST", ""),
             feedback_github_token=secret_from_env("FEEDBACK_GITHUB_TOKEN", optional=True),
             feedback_github_repo=os.getenv("FEEDBACK_GITHUB_REPO", "").strip(),
-            fmuc_data_key=secret_from_env("FMUC_DATA_KEY", optional=True),
-            vapid_private_key=secret_from_env("FMUC_VAPID_PRIVATE_KEY", optional=True),
-            vapid_draining_keys=secret_from_env("FMUC_VAPID_DRAINING_KEYS", optional=True),
-            vapid_key_id=os.getenv("FMUC_VAPID_KEY_ID", "").strip(),
-            vapid_subject=os.getenv("FMUC_VAPID_SUBJECT", "").strip(),
-            worker_heartbeat_max_age_seconds=int(os.getenv("FMUC_WORKER_HEARTBEAT_MAX_AGE_SECONDS", "180")),
-            worker_email_max_per_pass=int(os.getenv("FMUC_WORKER_EMAIL_MAX_PER_PASS", "10")),
-            worker_email_budget_seconds=int(os.getenv("FMUC_WORKER_EMAIL_BUDGET_SECONDS", "5")),
-            monitor_events_per_minute=int(os.getenv("FMUC_MONITOR_EVENTS_PER_MINUTE", "60")),
-            status_directory=os.getenv("FMUC_STATUS_DIRECTORY", "/data/status"),
+            fmuc_data_key=secret_from_env_alias("DATA_KEY", optional=True),
+            vapid_private_key=secret_from_env_alias("VAPID_PRIVATE_KEY", optional=True),
+            vapid_draining_keys=secret_from_env_alias("VAPID_DRAINING_KEYS", optional=True),
+            vapid_key_id=env_alias("VAPID_KEY_ID", "", strip=True),
+            vapid_subject=env_alias("VAPID_SUBJECT", "", strip=True),
+            worker_heartbeat_max_age_seconds=int_env_alias("WORKER_HEARTBEAT_MAX_AGE_SECONDS", 180),
+            worker_email_max_per_pass=int_env_alias("WORKER_EMAIL_MAX_PER_PASS", 10),
+            worker_email_budget_seconds=int_env_alias("WORKER_EMAIL_BUDGET_SECONDS", 5),
+            monitor_events_per_minute=int_env_alias("MONITOR_EVENTS_PER_MINUTE", 60),
+            status_directory=env_alias("STATUS_DIRECTORY", "/data/status"),
             **{name: int(os.getenv("ROTA_" + name.upper(), getattr(cls, name)))
                for name in ("session_idle_minutes", "session_hours", "rate_commands_per_minute", "rate_exports_per_minute",
                             "agent_access_minutes", "agent_idle_days", "agent_max_days",

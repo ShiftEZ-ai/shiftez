@@ -18,6 +18,7 @@ from pathlib import Path
 from threading import Lock, get_native_id
 import time
 from typing import Callable
+import uuid
 from sqlalchemy import and_, create_engine, event, exists, func, inspect, or_, select, text, tuple_
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session, load_only, with_loader_criteria
@@ -463,6 +464,30 @@ def _role_input_organisations(session, organisation_ids):
         if session.scalar(select(current | captured)) or has_blocking_audience_inputs(session, departments):
             affected.add(ident)
     return affected
+
+
+@event.listens_for(Session, 'before_flush')
+def guard_supervision_formats(session, _flush_context, _instances):
+    # Inspect changed JSON only. A retained future record remains readable,
+    # but a lifecycle transition must not silently strip its approved settings.
+    if s.SUPERVISION_WRITES:
+        return
+    from . import models as m
+    from .errors import require_compatible_supervision
+    from sqlalchemy import JSON
+
+    for row in (*session.new, *session.dirty):
+        if isinstance(row, m.Policy):
+            require_compatible_supervision((row.definition, tuple(inspect(row).attrs.definition.history.deleted)))
+        if not isinstance(row, (m.WorkspaceBaseline, m.Workspace, m.WorkspaceForkBase, m.WorkspaceMergeProposal,
+                                m.Publication, m.Job, m.JobFeasibilityResult, m.CatalogueConversion,
+                                m.CommandReceipt, m.AuditEvent, m.DefinitionHistory, m.BulkStaged, m.ChangeSet, m.PolicySeedLine)):
+            continue
+        state = inspect(row)
+        for column in state.mapper.column_attrs:
+            if isinstance(column.columns[0].type, JSON):
+                for value in state.attrs[column.key].history.added:
+                    require_compatible_supervision(value)
 
 
 @event.listens_for(Session, 'before_flush')
@@ -1155,6 +1180,51 @@ def discard_finished_snapshot_input_state(session, transaction):
         session.info.pop('_request_workspace_criteria', None)
         session.info.pop('_snapshot_input_revisions', None)
         session.info.pop('_conversion_receipts', None)
+
+
+# Row security reads this transaction-local setting (migration 0170_published_rota_ownership); only
+# _set_organisation writes it, always transaction-locally.
+ORGANISATION_SETTING = "rota.organisation_id"
+
+
+class OrganisationContextError(RuntimeError):
+    """A unit of work named an invalid or a second organisation: refuse rather than read or write under a guess."""
+
+
+def _set_organisation(connection, organisation_id):
+    if connection.dialect.name != "postgresql":
+        return  # SQLite is the single-organisation local analogue, without row security.
+    applied = connection.execute(text(
+        "SELECT set_config(:name, :value, true) WHERE COALESCE(NULLIF(current_setting(:name, true), ''), :value) = :value"),
+        {"name": ORGANISATION_SETTING, "value": organisation_id}).scalar()
+    if applied is None:
+        raise OrganisationContextError("The connection already carries another organisation")
+
+
+def bind_organisation(db, organisation_id):
+    """Fix the session's organisation for row security. The current transaction and each one the session begins
+    after a commit or rollback set it locally, so a pooled connection never carries it into its next checkout."""
+    try:
+        valid = isinstance(organisation_id, str) and str(uuid.UUID(organisation_id)) == organisation_id
+    except ValueError:
+        valid = False
+    if not valid:
+        raise OrganisationContextError("The organisation context must be one stored organisation id")
+    bound = db.info.get("rota_organisation_id")
+    if bound not in (None, organisation_id):
+        raise OrganisationContextError("This unit of work is already bound to another organisation")
+    if bound is None and db.in_nested_transaction():
+        # A savepoint rollback would clear the setting while the session still named the organisation.
+        raise OrganisationContextError("Bind the organisation before any savepoint")
+    # Set before recording, so a refused connection leaves the session unbound and a new transaction sets it once.
+    _set_organisation(db.connection(), organisation_id)
+    db.info["rota_organisation_id"] = organisation_id
+
+
+@event.listens_for(Session, "after_begin")
+def set_transaction_organisation(session, _transaction, connection):
+    if organisation_id := session.info.get("rota_organisation_id"):
+        _set_organisation(connection, organisation_id)
 
 
 def allow_long_idle(db, minutes: int):

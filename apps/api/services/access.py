@@ -1,3 +1,5 @@
+import logging
+
 from sqlalchemy import and_, or_, select
 from packages.contracts import schemas as s
 from apps.api import models as m
@@ -8,8 +10,29 @@ from .common import scoped, expected, history, range_overlaps, bump_inputs
 from .bulk_settings import limits as bulk_limits
 
 
+log = logging.getLogger(__name__)
 SWAP_AUTOMATION_ISSUER = "fmuc:swap-automation"
 ROLE_TARGET_IDENTITY_FIELDS = ("id", "display_name", "disabled")
+
+
+def finish_store_disable(db, row, account, settings):
+    """Repeating Disable on a disabled sign-in finishes a store write that an outage deferred. It writes only when the
+    store can be read and still has this managed sign-in enabled; every other repeat stays "already disabled"."""
+    from apps.api.identity_store import IdentityStoreError, store_for
+    users = store_for(settings)
+    if db.info.get("bulk") or account is None or users is None:
+        return False
+    try:
+        entry = users.get(account.username)
+    except IdentityStoreError:
+        return False
+    if entry is None or entry.get("disabled") is True:
+        return False
+    from .accounts import written
+    written(lambda: users.set_disabled(account.username, True))
+    db.info["sign_in_store_synced"] = True
+    log.info("identity_disable_store_finished", extra={"identity_id": row.id})
+    return True
 
 
 def require_sign_in(identity):
@@ -42,24 +65,108 @@ def identity_for_change(db, actor, target_id):
     return row
 
 
-def live_role_holder(db, binding, today):
-    """A current, enabled holder can sign in only after accepting a managed account."""
-    if not _live(binding, today) or db.get(m.Identity, binding.identity_id).disabled:
+def _sign_in_role_state(identity, *, managed, accepted_at):
+    if identity is None:
+        return "unavailable"
+    if identity.disabled:
+        return "disabled"
+    return "pending" if managed and accepted_at is None else "current"
+
+
+def live_role_holder(db, binding, today, *, lock_account=False):
+    """A current, enabled sign-in holder can sign in only after accepting a managed account."""
+    if not _live(binding, today):
         return False
-    account = db.scalar(select(m.Account).where(m.Account.identity_id == binding.identity_id))
-    return account is None or account.accepted_at is not None
+    identity = db.get(m.Identity, binding.identity_id)
+    from scripts.system_command import MAINTENANCE_ISSUER
+    if identity is None or identity.disabled or identity.issuer in (SWAP_AUTOMATION_ISSUER, MAINTENANCE_ISSUER):
+        return False
+    if lock_account:
+        from . import accounts
+        account = accounts.lock_link_account(db, binding.identity_id)
+    else:
+        account = db.scalar(select(m.Account).where(m.Account.identity_id == binding.identity_id))
+    return _sign_in_role_state(identity, managed=account is not None,
+                               accepted_at=account.accepted_at if account is not None else None) == "current"
 
 
-def other_role_holders(db, department_id, identity_ids, role):
-    """Keep a live, open-ended holder outside the sign-ins losing access."""
+def role_history_state(binding, day, identity, account):
+    if binding.revoked:
+        return "revoked"
+    if not _live(binding, day):
+        return "scheduled" if binding.starts_on > day else "ended"
+    return _sign_in_role_state(identity, managed=account is not None,
+                               accepted_at=account["accepted_at"] if account is not None else None)
+
+
+def other_role_holders(db, department_id, identity_ids, role, *, permanent=True, lock_accounts=False):
+    """Return whether another live holder exists outside the excluded sign-ins (open-ended by default)."""
     from .independence import today as local_today
     today = local_today(db, department_id)
-    return any(b.identity_id not in identity_ids and b.ends_on is None and live_role_holder(db, b, today)
-               for b in db.scalars(select(m.RoleBinding).where(m.RoleBinding.department_id == department_id, m.RoleBinding.role == role)))
+    checked = set()
+    bindings = list(db.scalars(
+        select(m.RoleBinding)
+        .where(m.RoleBinding.department_id == department_id, m.RoleBinding.role == role)
+        .order_by(m.RoleBinding.identity_id, m.RoleBinding.id)
+    ))
+    for binding in bindings:
+        if binding.identity_id in identity_ids or binding.identity_id in checked:
+            continue
+        if (permanent and binding.ends_on is not None) or not _live(binding, today):
+            continue
+        checked.add(binding.identity_id)
+        if live_role_holder(db, binding, today, lock_account=lock_accounts):
+            return True
+    return False
 
 
-def other_admins(db, department_id, identity_id):
-    return other_role_holders(db, department_id, {identity_id}, "admin")
+def other_admins(db, department_id, identity_id, *, permanent=True, lock_accounts=False):
+    return other_role_holders(db, department_id, {identity_id}, "admin",
+                              permanent=permanent, lock_accounts=lock_accounts)
+
+
+def has_protected_explicit_role(db, identity_id, day):
+    """Active or future unrevoked EXPLICIT_ROLES bindings require access.system_roles for credential links."""
+    return db.scalar(select(m.RoleBinding.id).where(
+        m.RoleBinding.identity_id == identity_id, m.RoleBinding.role.in_(s.EXPLICIT_ROLES),
+        m.RoleBinding.revoked.is_(False),
+        or_(m.RoleBinding.ends_on.is_(None), m.RoleBinding.ends_on > day)).limit(1)) is not None
+
+
+def other_invite_resenders(db, department_id, target_id, *, lock_accounts=False):
+    """Return whether another live, accepted, enabled sign-in can resend target_id's invite in this department."""
+    from apps.api.auth import effective_roles, held_roles
+    from apps.api.commands import command_roles
+    from .independence import today as local_today
+
+    if any(dept_id != department_id for dept_id in db.scalars(
+            select(m.RoleBinding.department_id).where(m.RoleBinding.identity_id == target_id))):
+        return False
+    today = local_today(db, department_id)
+    resend_roles = tuple(command_roles(s.Command(kind="account.resend", payload={"reason": "Recovery eligibility check"})))
+    candidate_roles = tuple(dict.fromkeys((*resend_roles, "admin")))
+    protected = has_protected_explicit_role(db, target_id, today)
+    system_roles = s.PERMISSIONS["access.system_roles"]
+    checked = set()
+    bindings = list(db.scalars(
+        select(m.RoleBinding)
+        .where(m.RoleBinding.department_id == department_id, m.RoleBinding.role.in_(candidate_roles))
+        .order_by(m.RoleBinding.identity_id, m.RoleBinding.id)
+    ))
+    for binding in bindings:
+        if binding.identity_id == target_id or binding.identity_id in checked:
+            continue
+        if not _live(binding, today):
+            continue
+        checked.add(binding.identity_id)
+        if not live_role_holder(db, binding, today, lock_account=lock_accounts):
+            continue
+        roles = effective_roles(held_roles(db, binding.identity_id, department_id, day=today))
+        if s.INSTALLATION_ADMIN_ROLE in system_roles and has_installation_admin(db, binding.identity_id):
+            roles = roles | {s.INSTALLATION_ADMIN_ROLE}
+        if roles.intersection(resend_roles) and (not protected or roles.intersection(system_roles)):
+            return True
+    return False
 
 
 def keep_developer(db, identity_ids, department_id=None):
@@ -76,14 +183,20 @@ def keep_developer(db, identity_ids, department_id=None):
 
 
 def keep_installation_admin(db, actor, *, binding_id=None, identity_ids=()):
-    """The command writer serializes this check and its revoke or disable across departments."""
+    """Keep cover in every affected organisation and the installation under the command writer lock."""
     if db.info.get("bulk"):
         db.flush()
     if any(has_installation_admin(db, identity_id) for identity_id in identity_ids):
         require_role_change(db, actor, s.INSTALLATION_ADMIN_ROLE)
-    require(has_installation_admin(db, excluding_binding_id=binding_id, excluding_identities=identity_ids, permanent=True)
-            or not has_installation_admin(db, permanent=True), "LAST_INSTALLATION_ADMIN",
-            f"Give someone else the {s.ROLE_LABELS[s.INSTALLATION_ADMIN_ROLE]} role before removing this access", 409)
+    # A sign-in may hold grants in several organisations; removing it must not strip another one's last holder.
+    others = set(db.scalars(select(m.Department.organisation_id).join(
+        m.RoleBinding, m.RoleBinding.department_id == m.Department.id).where(
+        m.RoleBinding.identity_id.in_(identity_ids), m.RoleBinding.role == s.INSTALLATION_ADMIN_ROLE))) if identity_ids else set()
+    for organisation_id in (actor.organisation_id, *sorted(others - {actor.organisation_id}), None):
+        scope = {'organisation_id': organisation_id, 'permanent': True}
+        require(has_installation_admin(db, excluding_binding_id=binding_id, excluding_identities=identity_ids, **scope)
+                or not has_installation_admin(db, **scope), "LAST_INSTALLATION_ADMIN",
+                f"Give someone else the {s.ROLE_LABELS[s.INSTALLATION_ADMIN_ROLE]} role before removing this access", 409)
 
 
 def organisation_identities(actor):
@@ -121,22 +234,10 @@ def sign_in_identities(actor, settings):
                 m.Identity.issuer.not_in([SWAP_AUTOMATION_ISSUER, MAINTENANCE_ISSUER]))
 
 
-def organisation_settings_holders(db, organisation_id):
-    """Enabled sign-ins with current admin bindings in every department, in one batch."""
-    from .independence import today
-    departments = set(db.scalars(select(m.Department.id).where(m.Department.organisation_id == organisation_id)))
-    if not departments:
-        return {}
-    day = today(db, next(iter(departments)))
-    grants, names = {}, {}
-    rows = db.execute(select(m.RoleBinding, m.Identity.id, m.Identity.display_name).join(
-        m.Identity, m.Identity.id == m.RoleBinding.identity_id).where(
-        m.RoleBinding.department_id.in_(departments), m.RoleBinding.role == 'admin', m.Identity.disabled.is_(False)))
-    for binding, identity_id, name in rows:
-        if _live(binding, day):
-            grants.setdefault(identity_id, set()).add(binding.department_id)
-            names[identity_id] = name
-    return {identity_id: names[identity_id] for identity_id, held in grants.items() if held == departments}
+def can_edit_organisation_settings(db, actor):
+    # Connected agents never hold the installation role (auth.agent_roles), whatever their sign-in holds.
+    return (actor.agent_grant_id is None and actor.permits('admin')
+            and has_installation_admin(db, actor.identity_id, organisation_id=actor.organisation_id))
 
 
 def display_settings(db, actor, command):
@@ -165,6 +266,9 @@ def department_settings(db, actor, command, settings):
     if value.share_people_between_departments is not None:
         org_values['share_people_between_departments'] = value.share_people_between_departments
     changed_org = any(getattr(organisation, key) != val for key, val in org_values.items())
+    if changed_org:
+        require(can_edit_organisation_settings(db, actor), 'ORGANISATION_ADMIN_REQUIRED',
+                f"Changing organisation-wide settings requires the {s.ROLE_LABELS[s.INSTALLATION_ADMIN_ROLE]} role", 403)
     stored_defaults = s.GenerationOptions.model_validate(generation_defaults_record(department.generation_defaults) or {})
     from . import score_settings
     previous_score_definition = score_settings.definition_from_options(stored_defaults.model_dump(mode='json'))
@@ -300,8 +404,6 @@ def department_settings(db, actor, command, settings):
     if value.share_people_between_departments is not None:
         previous['share_people_between_departments'] = organisation.share_people_between_departments
     if changed_org:
-        require(actor.identity_id in organisation_settings_holders(db, organisation.id),
-                'ORGANISATION_ADMIN_REQUIRED', 'Organisation-wide settings require admin access to every affected department', 403)
         for key, val in org_values.items():
             setattr(organisation, key, val)
         organisation.revision += 1
@@ -443,7 +545,7 @@ def access_command(db, actor, command, settings):
         row.revoked = True
         row.revision += 1
         from .auth_configuration import protect_break_glass
-        protect_break_glass(db, settings)
+        protect_break_glass(db, settings, outage_affected={row.identity_id})
         history(db, actor, "access", row, value.reason)
         return {"record": record(row)}
     if command.kind in {"identity.disable", "identity.enable"}:
@@ -454,8 +556,10 @@ def access_command(db, actor, command, settings):
             require(other_admins(db, actor.department_id, command.target_id), "LAST_ADMIN",
                     "Keep at least one admin: give someone else the Admin role first", 409)
         expected(row, command.expected_revision)
-        require(row.disabled == enable, "IDENTITY_STATE", "Sign-in is already " + ("enabled" if enable else "disabled"), 409)
         from .accounts import lock_link_account
+        if not enable and row.disabled and finish_store_disable(db, row, lock_link_account(db, row.id), settings):
+            return {"record": record(row, exclude=("password_hash",))}
+        require(row.disabled == enable, "IDENTITY_STATE", "Sign-in is already " + ("enabled" if enable else "disabled"), 409)
         account = lock_link_account(db, row.id)
         if not enable:
             keep_developer(db, {row.id})
@@ -464,7 +568,7 @@ def access_command(db, actor, command, settings):
         row.revision += 1
         if not enable:
             from .auth_configuration import protect_break_glass
-            protect_break_glass(db, settings)
+            protect_break_glass(db, settings, outage_affected={row.id})
         # A managed account follows in the sign-in service (an invitation not yet accepted stays disabled there).
         from apps.api.identity_store import store_for
         users = store_for(settings)
@@ -475,8 +579,11 @@ def access_command(db, actor, command, settings):
             try:
                 users.set_disabled(account.username, not enable)
             except IdentityStoreError as exc:
-                # Disabling always succeeds here: the app already refuses this identity on every request.
+                # Disabling always succeeds here: the app already refuses this identity on every request. The audit
+                # event records that the sign-in store still has to follow; enabling later writes it again.
                 require(not enable, "SIGN_IN_SERVICE_UNAVAILABLE", str(exc), 503)
+                db.info["sign_in_store_synced"] = False
+                log.warning("identity_disable_store_unsynced", extra={"identity_id": row.id, "error": str(exc)})
         return {"record": record(row, exclude=("password_hash",))}
     if command.kind == "identity.link_person":
         value = s.IdentityPersonLink.model_validate(command.payload)

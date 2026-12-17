@@ -174,14 +174,21 @@ def _solve(before, after, seconds, *, cancelled=None):
         'greedy': lambda d: generation.generate(copy.deepcopy(d), seconds, cancelled=cancelled, deterministic=True),
     }
     out = {}
+    strict = [generation.requires_weekly_solver(d) for d in (before, after)]
     for name, run in solvers.items():
+        if name == 'greedy' and all(strict):
+            # Both engine choices use the same constraint scheduler for strict weeks.
+            out[name] = {**out['cp_sat'], 'effective_engine': 'cp_sat'}
+            continue
         a, b = (run(d) for d in (before, after))
-        inconclusive = any(str(x.get('status')).lower() in ('unknown', 'unknown_time_limit', 'cancelled') for x in (a, b))
+        inconclusive = any(str(x.get('status')).lower() in ('unknown', 'unknown_time_limit', 'needs_more_time', 'cancelled') for x in (a, b))
         part = comparison(result(a), result(b))
         part.update(status_before=a.get('status'), status_after=b.get('status'),
                     conclusive=not inconclusive, equal=None if inconclusive else part['equal'])
         if name == 'greedy':
-            part['not_applied'] = a['not_applied']
+            part['not_applied'] = a.get('not_applied', [])
+            if any(strict):
+                part['equal'] = False
         if name == 'cp_sat':
             def status(value):
                 if value.get('status') == 'candidate_feasible':
@@ -205,7 +212,7 @@ def strict_proof(before, after, *, model=True, solve=False, seconds=5, cancelled
     validations, scores = [], []
     for data in (before, after):
         control.check()
-        validations.append(evaluate(copy.deepcopy(data)))
+        validations.append(evaluate(copy.deepcopy(data), _skip_rounds=True))
     a, b = validations
     for data, findings in zip((before, after), validations):
         control.check()
@@ -281,7 +288,7 @@ def leadership_proof(before, after, *, model=True, cancelled=None):
                        | {'detail': {key: detail[key] for key in ('required', 'available', 'maximum', 'scheduled') if key in detail}})
         return out
 
-    checked = [evaluate(copy.deepcopy(data)) for data in (before, after)]
+    checked = [evaluate(copy.deepcopy(data), _skip_rounds=True) for data in (before, after)]
     scores = [schedule_score(copy.deepcopy(data), result,
         data.get('generation_defaults') or data.get('generation_options')) for data, result in zip((before, after), checked)]
     for data, score in zip((before, after), scores):

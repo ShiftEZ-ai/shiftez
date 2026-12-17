@@ -121,7 +121,7 @@ def generation_request_from_snapshot(workspace, snapshot):
 
 
 def queue_generation_request(db, actor, workspace, value, settings, defaults, options, baseline, identity,
-                             group_metadata=None):
+                             group_metadata=None, *, engine=None):
     """Persist a small generation request; the worker freezes the full graph after leasing it."""
     from apps.api.input_changes import watermark
     department = db.get(m.Department, actor.department_id)
@@ -132,7 +132,7 @@ def queue_generation_request(db, actor, workspace, value, settings, defaults, op
                                    baseline.payload_hash, request, options.model_dump(mode='json')])
     snapshot = {
         'workspace': record(workspace, exclude=('validation',)),
-        'generation_engine': settings.generation_engine,
+        'generation_engine': engine or settings.generation_engine,
         'generation_options': options.model_dump(mode='json'),
         'generation_defaults': defaults.model_dump(mode='json'),
         'baseline': baseline_reference(baseline),
@@ -214,11 +214,35 @@ def resolve_generation_options(defaults, requested_options):
     return options
 
 
+def _legacy_proposal_engine(db, actor, workspace):
+    # Full policy resolution belongs to the admission reader. Check the same
+    # inputs under the writer lock, including expiring event occurrences.
+    from packages.domain.generation import effective_engine
+    from .planning_groups import GenerationAdmissionChanged
+
+    key = (actor, workspace.id)
+    replay = db.info.get('_generation_admission_replay')
+    if replay is not None:
+        saved = replay.get('proposal_engine')
+        if (not saved or saved[0] != key or not currency_match(saved[1], preparation_stamp(db, workspace))
+                or not prepared_event_currency_matches(db, saved[2])):
+            raise GenerationAdmissionChanged()
+        return saved[3]
+    events = []
+    snapshot = domain_snapshot(db, workspace, include_fairness=False, include_fairness_history=False,
+                               include_objectives=False, include_manifest=False, _event_currency=events)
+    engine = effective_engine(snapshot, 'legacy')
+    if (capture := db.info.get('_generation_admission_capture')) is not None:
+        capture['proposal_engine'] = key, preparation_stamp(db, workspace), events, engine
+    return engine
+
+
 def create_job(db, actor, command, settings):
     value, workspace = _job_request(db, actor, command)
     if value.kind == 'generation':
         defaults, baseline = baseline_generation_context(db, workspace)
         options = resolve_generation_options(defaults, value.generation_options)
+        engine = settings.generation_engine
         require(not value.automatic, 'INVALID_OPTIONS', 'Only rota checks may run automatically')
         identity = None
         if value.generation_scope is not None:
@@ -228,13 +252,11 @@ def create_job(db, actor, command, settings):
             require(identity is not None, 'BUILD_IDENTITY_REQUIRED',
                     'Restart on a stable build before scheduling a selected population', 409)
         # The earlier greedy client expressed "keep my manual edits" through the repair checkbox.
-        if (settings.generation_engine == 'legacy' and 'repair_conflicts' in value.model_fields_set
+        if (engine == 'legacy' and 'repair_conflicts' in value.model_fields_set
                 and not value.repair_conflicts and (value.generation_options is None
                     or 'mode' not in value.generation_options.model_fields_set)):
             options = options.model_copy(update={'mode': 'fill_gaps'})
             value = value.model_copy(update={'generation_options': options})
-        require(not value.diagnostic_proposal or settings.generation_engine == 'cp_sat',
-                'DIAGNOSTIC_ENGINE_REQUIRED', 'Diagnostic proposals require the CP-SAT scheduler')
         require_generation_sessions_in_scope(value.session_ids, db=db, workspace=workspace)
         from .planning_groups import guard_generation
         group_metadata = guard_generation(db, actor, workspace, None, value)
@@ -243,13 +265,20 @@ def create_job(db, actor, command, settings):
             require(identity is not None, 'BUILD_IDENTITY_REQUIRED',
                     'Restart on a stable build before scheduling a selected population', 409)
             group_metadata = {**group_metadata, 'generation_scope_source': identity['source_digest']}
+        if engine == 'legacy' and (value.diagnostic_proposal or value.lookahead == 'coupled'):
+            engine = _legacy_proposal_engine(db, actor, workspace)
+            if engine != 'legacy':
+                from apps.api.errors import require_supervision_writer
+                require_supervision_writer()
+        require(not value.diagnostic_proposal or engine == 'cp_sat',
+                'DIAGNOSTIC_ENGINE_REQUIRED', 'Diagnostic proposals require the CP-SAT scheduler')
         if value.lookahead == 'coupled':
-            require(settings.generation_engine == 'cp_sat', 'LOOKAHEAD_ENGINE_REQUIRED',
+            require(engine == 'cp_sat', 'LOOKAHEAD_ENGINE_REQUIRED',
                     'Joint lookahead requires the CP-SAT scheduler', 422)
         if '_generation_admission_capture' in db.info:
             return {}
         return queue_generation_request(db, actor, workspace, value, settings, defaults, options, baseline, identity,
-                                        group_metadata)
+                                        group_metadata, engine=engine)
     # Validation is a durable request for the worker to read the current rota.
     # Do not materialise the complete domain snapshot in the command writer: on
     # department-sized rotas that work can exceed the API health interval.
@@ -372,14 +401,11 @@ def queue_validation(db, actor, workspace, data):
             return job
         job.status, job.error_code, job.completed_at = 'failed', 'STALE_INPUTS', m.now()
         job.revision += 1
+    if pending:
+        db.flush()
     values = dict(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
                   kind='validation', input_fingerprint=data['fingerprint'],
                   input_snapshot={**data, 'validation_request_key': request_key})
-    if db.get_bind().dialect.name != 'postgresql':
-        job = m.Job(**values)
-        db.add(job)
-        db.flush()
-        return job
     matching = validation_jobs.where(key_column == request_key).execution_options(populate_existing=True).limit(1)
     for attempt in range(2):
         job = m.Job(**values)
@@ -628,14 +654,17 @@ def continue_generation(db, actor, command, settings):
         'JOB_ALREADY_RUNNING', 'This draft already has a queued or running auto-schedule run', 409)
     require(resume_current(db, previous), 'JOB_STATE', 'Continue the latest auto-schedule attempt', 409)
     snapshot = deepcopy(previous.input_snapshot)
+    from apps.api.errors import require_compatible_supervision
+    require_compatible_supervision(snapshot)
     if snapshot.get('generation_scope') is not None:
         identity = catalogue_proof_identity()
         require(identity is not None and identity['source_digest'] == snapshot.get('generation_scope_source'),
                 'STALE_SCHEDULER', 'The scheduler changed; start a fresh run', 409)
     from packages.domain.solver_rules import COMPILER_VERSION
-    require(snapshot.get('generation_engine') == settings.generation_engine == 'cp_sat'
+    from packages.domain.generation import effective_engine, scheduler_version_stale
+    require(snapshot.get('generation_engine') == effective_engine(snapshot, settings.generation_engine) == 'cp_sat'
             and snapshot.get('compiler_version') == COMPILER_VERSION
-            and (previous.result or {}).get('algorithm_version', COMPILER_VERSION) == COMPILER_VERSION,
+            and not scheduler_version_stale(snapshot, previous.result or {}),
             'STALE_SCHEDULER', 'The scheduler changed; start a fresh run', 409)
     baseline_defaults, _ = baseline_generation_context(db, workspace)
     options = s.GenerationOptions.model_validate(snapshot.get('generation_options') or {})
@@ -779,6 +808,8 @@ def apply_generation(db, actor, command):
     require(plan['actor_id'] == actor.identity_id and plan['department_id'] == actor.department_id
             and plan['workspace_id'] == workspace.id, 'RECONCILIATION_CONTEXT', 'Reconcile in the current department', 409)
     receipt = plan['receipt']
+    from apps.api.errors import require_compatible_supervision
+    require_compatible_supervision((receipt, job.input_snapshot, job.result))
     promotions = require_application_toolchain(job)
     require_latest_run(db, job)
     before = workspace_content(db, workspace)
@@ -791,7 +822,9 @@ def apply_generation(db, actor, command):
             raise GenerationInputsChanged()
         current_data = plan['current_data']
     current = current_data['fingerprint']
-    unchanged = (workspace.content_revision == receipt['content_revision'] and current == receipt['current_fingerprint']
+    unchanged = (workspace.revision == command.expected_revision
+                 and job.input_fingerprint == receipt['source_fingerprint']
+                 and workspace.content_revision == receipt['content_revision'] and current == receipt['current_fingerprint']
                  and currency_match(plan['currency_hint'], currency_hint(db, workspace))
                  and proposal_guard_matches(job.result or {}, version, plan['result_guard']))
     if not unchanged or receipt['status'] == 'allocation_quality_held' or not (
@@ -805,6 +838,8 @@ def apply_generation(db, actor, command):
                        'addition_indexes': [], 'removal_indexes': [],
                        'changed_facts': facts, 'changed_fact_count': len(facts)}
             receipt.pop('allocation_quality', None)
+            receipt.pop('weekly_rounds', None)
+            receipt.pop('rejected_rounds', None)
             receipt['id'] = snapshot_hash({k: v for k, v in receipt.items() if k != 'id'})
         retain_job_reconciliation(job, receipt, result=job_result_with_reconciliation(job, job.result))
         job.revision += 1
@@ -814,6 +849,9 @@ def apply_generation(db, actor, command):
     require(job.result and job.result["status"] in {"candidate_feasible", "candidate_with_gaps", "unknown_time_limit"},
             "NO_CANDIDATE", "This job did not produce an applicable candidate")
     require(bool(job.result.get("additions") or job.result.get('removals')), "NO_ADDITIONS", "The candidate contains no changes")
+    from packages.domain.weekly_rounds import verified_rounds
+    require(verified_rounds(plan['data'], plan['validation']), 'CHECK_NOT_CURRENT',
+            'Verify the selected weekly trainee places before applying these changes', 409)
     def chosen(items, indexes):
         indexes = list(range(len(items))) if indexes is None else sorted(set(indexes))
         require(all(0 <= i < len(items) for i in indexes), "SCHEMA_INVALID", "A chosen suggestion is not part of this proposal", 422)
@@ -901,14 +939,12 @@ def apply_generation(db, actor, command):
 
 def application_toolchain_error(job, *, snapshot=None, result=None):
     """Return the scheduler-staleness message, or ``None`` when application is safe to attempt."""
-    from packages.domain.generation import ALGORITHM_VERSION
+    from packages.domain.generation import scheduler_version_stale
     from packages.domain.generation_outcome import coupled_witness
-    from packages.domain.solver_rules import COMPILER_VERSION
     from packages.domain.input_manifest import digest, toolchain
     provided_snapshot = snapshot is not None
     snapshot = job.input_snapshot if snapshot is None else snapshot
     result = (job.result or {}) if result is None else (result or {})
-    expected = COMPILER_VERSION if snapshot.get('generation_engine') == 'cp_sat' else ALGORITHM_VERSION
     saved_toolchain = (snapshot.get('input_manifest') or {}).get('components', {}).get('toolchain')
     from apps.api.settings import quota_policy_limit
     current_quota_limit = snapshot.get('quota_policy_limit')
@@ -919,9 +955,8 @@ def application_toolchain_error(job, *, snapshot=None, result=None):
         return 'The scheduler metadata is incomplete; generate a fresh proposal before applying'
     if current_quota_limit is None:
         current_quota_limit = quota_policy_limit()
-    if not ((not result.get('algorithm_version') or result['algorithm_version'] == expected)
-            and (snapshot.get('generation_engine') != 'cp_sat' or snapshot.get('compiler_version') == expected)
-            and (not saved_toolchain or saved_toolchain == digest(toolchain(current_quota_limit)))):
+    if scheduler_version_stale(snapshot, result) or (
+            saved_toolchain and saved_toolchain != digest(toolchain(current_quota_limit))):
         return 'The scheduler changed; generate a fresh proposal before applying'
     if snapshot.get('planning_group_id'):
         if 'planning_population' not in snapshot:
@@ -951,14 +986,10 @@ def application_recheckable(snapshot, result, source_digest=None):
 
     History defers the frozen input/result blobs; Apply checks the full job row.
     """
-    from packages.domain.generation import ALGORITHM_VERSION
-    from packages.domain.solver_rules import COMPILER_VERSION
+    from packages.domain.generation import scheduler_version_stale
     from packages.domain.input_manifest import digest, toolchain
     snapshot, result = snapshot or {}, result or {}
-    expected = COMPILER_VERSION if snapshot.get('generation_engine') == 'cp_sat' else ALGORITHM_VERSION
-    if result.get('algorithm_version') and result['algorithm_version'] != expected:
-        return False
-    if snapshot.get('generation_engine') == 'cp_sat' and snapshot.get('compiler_version') != expected:
+    if scheduler_version_stale(snapshot, result):
         return False
     saved_toolchain = (snapshot.get('input_manifest') or {}).get('components', {}).get('toolchain')
     if saved_toolchain and saved_toolchain != digest(toolchain(snapshot.get('quota_policy_limit'))):

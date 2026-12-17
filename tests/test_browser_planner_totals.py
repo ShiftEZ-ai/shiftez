@@ -1,7 +1,7 @@
 """People › Totals: View settings keeps them as Properties are (add, hide, reorder, saved with the view); a total that a
 person quota in the rota's check measures over the view's days shows n / target with its bar and, over it, the warning
 mark with "Over target" in the key; the CSV ends with the same totals. The quota rows are the server's report, laid over
-the workspace read so the window matches the view's days exactly."""
+the workspace read for the visible days and for the entire rota."""
 import json
 import re
 from datetime import datetime, timedelta
@@ -10,7 +10,7 @@ from playwright.sync_api import expect
 
 from .test_browser import (browser, live_server, sign_in, navigate, planner_tool, toolbar, route_fetch,  # noqa: F401
                            close_popover, view_settings)
-from .test_browser_qa_planner import checked_rota, settled
+from .test_browser_qa_planner import clinic, settled
 
 
 def quota(pid, days, **over):
@@ -20,8 +20,10 @@ def quota(pid, days, **over):
 
 
 def test_people_totals_follow_view_settings_and_show_quota_progress(browser, live_server, h):
-    w, _ = checked_rota(h)
     a, b, _ = h.seed['people']
+    w = h.workspace(start='2026-10-01', end='2026-11-01')
+    w = h.shift(w, people=[a, b], typ=clinic(h))['workspace']
+    w = h.lifecycle(w, 'validate')['workspace']
     window = []
 
     def report(route):
@@ -94,5 +96,15 @@ def test_people_totals_follow_view_settings_and_show_quota_progress(browser, liv
         expect(page.locator('.planner-toolbar button.dt-saved')).to_contain_text('Synthetic totals')
         saved = next(v for v in h.get('coordinator', '/api/table-views?table=planner')['views'] if v['name'] == 'Synthetic totals')
         assert saved['definition']['planner']['totals'] == [{'key': 'duties', 'on': True}, {'key': 'hours', 'on': True}]
+
+        # A week inside October still shows the rota's count, labelled separately from a weekly total.
+        window[:] = [w['starts_on'], w['ends_on']]
+        navigate(page, f"schedule/people/2026-10-04?edit={w['id']}&range=week")
+        page.reload(); settled(page)
+        expect(grid.locator(':scope>.pg-head>.pg-day')).to_have_count(7)
+        expect(hours).to_have_text('Rota quota 4 / 2 h')
+        expect(hours).to_have_accessible_name('Hours: 4 h of 2 · rota quota (1–31 Oct 2026) · over target')
+        expect(hours.locator('.pg-bar.over')).to_have_count(1)
+        expect(other).to_have_text('4 h')
     finally:
         context.close()

@@ -174,6 +174,85 @@ def test_two_simultaneous_updates_have_one_winner(h):
     assert len(h.get('admin', '/api/admin/branding/history')['versions']) == 2
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('first_write', [False, True])
+@pytest.mark.parametrize('same_fields', [False, True])
+@pytest.mark.usefixtures('branding_editor')
+def test_branding_revision_stays_install_wide_unique_across_departments_without_the_write_queue(h, first_write,
+                                                                                              same_fields):
+    """History is keyed per department, so the singleton row alone must refuse a second department's writer,
+    even one saving the very same fields."""
+    from concurrent.futures import Future
+    from time import monotonic
+    from sqlalchemy import text
+    from apps.api.errors import Problem
+
+    engine, wait = h.app.state.engine, 30
+    postgres = engine.dialect.name == 'postgresql'
+    if not first_write:
+        h.command('admin', 'branding.update', names(), revision=1)
+    revision = 1 if first_write else 2
+    with transaction(engine, write=True) as db:
+        org = m.Organisation(name='Another organisation', timezone='UTC')
+        db.add(org)
+        db.flush()
+        other = m.Department(organisation_id=org.id, name='Another department')
+        db.add(other)
+        db.flush()
+        other_department = other.id
+    first_actor, second_actor = (
+        auth.Actor(identity_id=h.seed['identities'][role], department_id=department, organisation_id='synthetic',
+                   display_name='Fictional editor', roles=frozenset(s.PERMISSIONS['branding.configure']),
+                   person_id=None, session_id='synthetic')
+        for role, department in (('admin', h.seed['department_id']), ('operator', other_department)))
+
+    def change(db, actor, name):
+        branding.change(db, actor, s.Command(kind='branding.update', expected_revision=revision,
+                                             payload=names(app_name=name)))
+
+    second_pid = Future()
+
+    def second():
+        # serialize=False skips the install-wide write queue; only the branding row guards this race.
+        with transaction(engine, write=True, serialize=False) as db:
+            if postgres:
+                second_pid.set_result(db.scalar(text('SELECT pg_backend_pid()')))
+            try:
+                change(db, second_actor, 'First department' if same_fields else 'Second department')
+            except Problem as problem:
+                return problem.status, problem.code, problem.details
+            return 200, None, None
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction(engine, write=True, serialize=False) as db:
+            change(db, first_actor, 'First department')
+            pending = pool.submit(second)
+            if postgres:
+                pid, deadline, blocked = second_pid.result(timeout=wait), monotonic() + wait, False
+                while not blocked and not pending.done() and monotonic() < deadline:
+                    blocked = db.scalar(text('SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))'), {'pid': pid})
+                assert blocked, 'PostgreSQL did not report the first branding writer blocking the second'
+        assert pending.result(timeout=wait) == (409, 'STALE_REVISION', {'current_revision': revision + 1})
+    versions = h.get('admin', '/api/admin/branding/history')['versions']
+    assert [(v['object_revision'], v['department_id']) for v in versions] == [
+        (n, h.seed['department_id']) for n in range(revision + 1, 0, -1)]
+    assert h.get('staff', '/api/branding')['app_name'] == 'First department'
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.usefixtures('branding_editor')
+def test_first_branding_write_reraises_integrity_errors_that_are_not_a_concurrent_first_write(h):
+    from sqlalchemy.exc import IntegrityError
+
+    actor = auth.Actor(identity_id=h.seed['identities']['admin'], department_id=h.seed['department_id'],
+                       organisation_id='synthetic', display_name='Fictional editor',
+                       roles=frozenset(s.PERMISSIONS['branding.configure']), person_id=None, session_id='synthetic')
+    with pytest.raises(IntegrityError), transaction(h.app.state.engine, write=True) as db, db.no_autoflush:
+        db.add(m.Organisation(name=None, timezone='UTC'))  # not the singleton key: never a stale revision
+        branding.change(db, actor, s.Command(kind='branding.update', expected_revision=1, payload=names()))
+    assert h.get('staff', '/api/branding') == {**public_defaults(), 'revision': 1}
+
+
 @pytest.mark.parametrize('grant', ['missing', 'revoked', 'expired', 'future', 'current'])
 @pytest.mark.usefixtures('branding_editor')
 def test_all_application_departments_require_current_admin_even_across_organisations(h, grant, monkeypatch):

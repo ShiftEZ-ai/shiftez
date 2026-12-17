@@ -10,11 +10,12 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize("skip", [False, True])
-def test_build_web_runs_the_contract_check_unless_ci_skips_it(tmp_path, skip):
+def stand_in_build(tmp_path, cycles=()):
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     shutil.copy2(ROOT / "scripts/build_web.py", scripts)
+    (scripts / "check_web_import_cycles.py").write_text(
+        f"def findings(assets):\n    assert assets.name == 'assets'\n    return {list(cycles)!r}\n", encoding="utf-8")
     (scripts / "preload_web.py").write_text(
         "def add_preloads(dist):\n    (dist / 'preloaded').write_text('yes')\n", encoding="utf-8")
     (scripts / "generate_contracts.py").write_text(
@@ -31,16 +32,29 @@ def test_build_web_runs_the_contract_check_unless_ci_skips_it(tmp_path, skip):
     stubs.mkdir()
     node = stubs / "node"
     # A stand-in compiler: report the pinned version, then emit apps/web/dist for -p.
-    node.write_text('#!/bin/sh\nif [ "$2" = --version ]; then echo "Version 9.9.9"; else mkdir -p apps/web/dist; fi\n',
+    node.write_text('#!/bin/sh\nif [ "$2" = --version ]; then echo "Version 9.9.9"; else mkdir -p apps/web/dist/assets; fi\n',
                     encoding="utf-8")
     node.chmod(0o755)
-    env = {**os.environ, "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}"}
+    return {**os.environ, "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}"}
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_build_web_runs_the_contract_check_unless_ci_skips_it(tmp_path, skip):
+    env = stand_in_build(tmp_path)
     result = subprocess.run([sys.executable, "scripts/build_web.py", *(["--skip-contracts"] if skip else [])],
                             cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     assert (tmp_path / "contracts-checked").exists() is not skip
     assert (tmp_path / "apps/web/dist/index.html").read_text(encoding="utf-8") == "<!doctype html>\n"
     assert (tmp_path / "apps/web/dist/preloaded").exists()
+
+
+def test_build_web_fails_on_a_new_import_cycle_before_preloading(tmp_path):
+    env = stand_in_build(tmp_path, ["new import cycle: a, b"])
+    result = subprocess.run([sys.executable, "scripts/build_web.py", "--skip-contracts"],
+                            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 1 and "new import cycle: a, b" in result.stderr
+    assert not (tmp_path / "apps/web/dist/preloaded").exists()
 
 
 def test_build_web_refuses_unknown_options(tmp_path):

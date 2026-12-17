@@ -2,7 +2,7 @@
 from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.errors import require
-from apps.api.settings import secret_from_env
+from apps.api.settings import secret_from_env_alias
 from packages.contracts import schemas as s
 from .common import expected
 
@@ -11,14 +11,14 @@ def status(db, actor, settings):
     require_role(actor, 'admin')
     department = db.get(m.Department, actor.department_id)
     config = s.EmailSettings.model_validate(department.email_settings)
-    def available(name):
+    def available(suffix):
         try:
-            return bool(secret_from_env(name))
+            return bool(secret_from_env_alias(suffix))
         except RuntimeError:
             return False
     return {'value': config.model_dump(mode='json'), 'revision': department.revision,
-            'smtp_password_configured': available('FMUC_SMTP_PASSWORD'),
-            'm365_client_secret_configured': available('FMUC_M365_CLIENT_SECRET'),
+            'smtp_password_configured': available('SMTP_PASSWORD'),
+            'm365_client_secret_configured': available('M365_CLIENT_SECRET'),
             'data_key_configured': bool(settings.fmuc_data_key)}
 
 

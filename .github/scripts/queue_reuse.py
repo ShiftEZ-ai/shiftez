@@ -22,7 +22,7 @@ import working_policy as policy
 
 MAIN = "refs/heads/main"
 QUEUE_ACTOR = ("github-merge-queue[bot]", "118344674")
-CONTROLS = (evidence.WORKFLOW, ".github/workflows/ci-tests.yml", ".github/actions",
+CONTROLS = (evidence.WORKFLOW, evidence.BRANCH_WORKFLOW, ".github/workflows/ci-tests.yml", ".github/actions",
             ".github/scripts", "ci", "requirements/policy.lock")
 PROOF = "queue-proof.json"
 READ_ERRORS = (BadZipFile, ZipDataError, KeyError, OSError, RuntimeError, TypeError, ValueError,

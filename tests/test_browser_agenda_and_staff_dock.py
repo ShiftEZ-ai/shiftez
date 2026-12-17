@@ -69,7 +69,10 @@ def test_phone_agenda_disambiguates_colliding_short_names_in_light_and_dark(brow
 
 
 def _toolbar_geometry(page):
-    return page.locator('.planner-toolbar').evaluate("""bar => {
+    expect(page.locator('.planner-toolbar')).to_be_visible()
+    geom = page.evaluate("""() => {
+      const bar = document.querySelector('.planner-toolbar');
+      if (!bar) return null;
       const items = [...bar.children].filter(n => !n.classList.contains('grow') && n.getBoundingClientRect().height > 0);
       const boxes = items.map(n => {
         const r = n.getBoundingClientRect();
@@ -82,6 +85,8 @@ def _toolbar_geometry(page):
         boxes,
       };
     }""")
+    assert geom and geom['boxes'], f'Toolbar missing or has no visible items: {geom}'
+    return geom
 
 
 def test_desktop_staff_docked_schedule_toolbar_chip_and_session_key_in_light_and_dark(browser, live_server, h):

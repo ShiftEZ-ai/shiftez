@@ -475,6 +475,10 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
   non-production migration rule. Hold the deploy
   lock through startup, health checks and any rollback. Apply the department history rule below for that crossing.
   The audit records the commit, digest and check results.
+- **Failed candidate publication.** If publication fails after uploading `handoff.json`, verify that the GitHub
+  Release for the candidate tag and release ID is still an unpublished draft (`draft: true`). Only then delete
+  that draft, preserve the annotated tag and rerun all jobs. If already published, hold deployment for receipt
+  verification. Never overwrite an existing handoff.
 - Establish each non-production gate once. A critical gate requires an independent review and the Master Lead's
   recorded decision. Thereafter, each passing deploy records an audit row.
 - **Production deploy gate.** Deploy the exact digest qualified in the candidate session for the same commit.

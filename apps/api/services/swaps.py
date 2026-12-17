@@ -68,6 +68,8 @@ AUDIENCE_WORDS = {
     "FIXED_SESSION_UNITS_REQUIRED": "This duty needs a complete-assignment counting setup.",
     "FORBIDDEN_TRANSITION": "Taking this duty would create a forbidden next-day combination.",
     "FULL_ASSIGNMENT_REQUIRED": "Colleagues must be able to take the full duty.",
+    "HANDOVER_AMBIGUOUS": "This handover needs one outgoing duty and one later incoming duty.",
+    "HANDOVER_OVERLAP": "Taking this duty would leave too little time for a qualified handover.",
     "LEAD_GAP": "Taking this duty would leave its team-lead requirement unmet.",
     "LEAD_NOT_QUALIFIED": "The team-lead requirements for this duty are unmet.",
     "LEAD_TURNS_PREFERENCE": "Team lead turns could be shared more evenly.",

@@ -22,6 +22,8 @@ SAFETY_KINDS = sorted(s.NEVER_OVERRIDDEN)
 
 def safety_settings(h):
     return {'restriction': {}, 'min_rest': {'hours': 12},
+                'handover_overlap': {'from_type_id': h.seed['type'], 'to_type_id': h.seed['type'], 'minutes': 15,
+                                     'service_id': h.seed['services'][0], 'from_start': '08:00', 'to_start': '11:30'},
                 'forbidden_transition': {'from_type_ids': [h.seed['type']], 'to_type_ids': [h.seed['type']]},
                 'max_consecutive_duty_days': {'assignment_type_ids': [h.seed['type']], 'maximum': 2},
                 'rest_after_duty_run': {'assignment_type_ids': [h.seed['type']], 'run_days': 2, 'hours': 12},
@@ -37,7 +39,10 @@ def test_safety_fixture_set_matches_contract(h):
 
 def safety_policy(h, kind, legacy_exception=False):
     settings = safety_settings(h)
-    if kind == 'team_lead_requirement':
+    if kind == 'handover_overlap':
+        from tests.test_handover_overlap import activate, handover
+        policy = activate(h, handover(h))
+    elif kind == 'team_lead_requirement':
         proposal = h.command('coordinator', 'rule.propose', {
             'catalogue_id': 'team_leads', 'catalogue_version': 1,
             'lines': [{'id': str(uuid4()), 'numbers': {

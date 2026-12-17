@@ -1471,9 +1471,13 @@ def test_shard_postgres_cleanup_kills_a_stalled_client(tmp_path, operation):
     assert "::warning::Disposable shard PostgreSQL cleanup remains unresolved" in stdout
 
 
-def test_pull_request_checks_run_the_pipeline_tests_as_a_merge_group():
+def pipeline_replay_step():
     jobs = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]
-    step = next(step for step in jobs["static"]["steps"] if step.get("name") == "Pipeline tests under the merge-group event")
+    return next(step for step in jobs["static"]["steps"] if step.get("name") == "Pipeline tests under the merge-group event")
+
+
+def test_pull_request_checks_run_the_pipeline_tests_as_a_merge_group():
+    step = pipeline_replay_step()
     assert step["if"] == "github.event_name == 'pull_request'"
     assert "GITHUB_EVENT_NAME=merge_group python" in step["run"]
     assert '"-m", "pytest"' in step["run"]
@@ -1481,9 +1485,39 @@ def test_pull_request_checks_run_the_pipeline_tests_as_a_merge_group():
     assert step["env"]["AFFECTED_UNIT_FILES"] == "${{ needs.checks.outputs.affected_unit_files }}"
     assert 'if affected else glob.glob("tests/test_*.py")' in step["run"]
     pattern = step["run"].split('re.compile(rb"', 1)[1].split('"', 1)[0]
-    for module in ("make_known_failures", "trusted_ci", "trusted_verdict", "canary_evidence", "latest_reports", "working_policy",
-                   "review_verdict", "ci_artifacts"):
+    for module in ("make_known_failures", "trusted_ci", "trusted_verdict", "canary_evidence", "latest_reports", "node_census",
+                   "hosted_ci", "working_policy", "review_verdict", "ci_artifacts"):
         assert module in pattern.split("|")
+
+
+def test_merge_group_replay_selects_references_outside_comments(monkeypatch, tmp_path):
+    script = pipeline_replay_step()["run"].split("\n", 1)[1].rsplit("\nPY", 1)[0]
+    monkeypatch.chdir(tmp_path)
+    Path("tests").mkdir()
+    sources = {
+        "tests/test_notes.py": "# Covered in tests/test_review_verdict.py\nx = 1  # hosted_ci",
+        "tests/test_import.py": "# trusted_ci\nfrom trusted_ci import plan",
+        "tests/test_path.py": 'path = "#/.github/scripts/node_census.py"  # a path',
+        "tests/test_string.py": 'helper = "review_verdict"',
+        "tests/test_browser_plan.py": "import trusted_ci",
+    }
+    for path, source in sources.items():
+        Path(path).write_text(source, encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(os, "execlp", lambda *args: calls.append([arg for arg in args if arg.startswith("tests/")]))
+
+    def replay(affected):
+        monkeypatch.setenv("AFFECTED_UNIT_FILES", json.dumps(affected) if affected is not None else "")
+        calls.clear()
+        exec(script, {})
+        return calls
+
+    assert replay(None) == [["tests/test_import.py", "tests/test_path.py", "tests/test_string.py"]]
+    assert replay(["tests/test_notes.py", "tests/test_path.py"]) == [["tests/test_path.py"]]
+    assert replay(["tests/test_notes.py"]) == []
+    assert replay([]) == []
+    with pytest.raises(FileNotFoundError):
+        replay(["tests/test_missing.py"])
 
 
 def test_the_shard_clones_the_repository_once_with_the_protected_checkout_settings():

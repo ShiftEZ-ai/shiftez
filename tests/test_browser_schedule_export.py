@@ -994,17 +994,61 @@ def test_a_group_set_whose_read_fails_is_not_drawn_and_nothing_is_saved(browser,
         dialog.get_by_role('checkbox', name='Everyone else', exact=True).check()
         dialog.get_by_label('Page break', exact=True).select_option('none')
         dialog.get_by_label('Range', exact=True).select_option('dates')
+        picker = dialog.get_by_label('Group and page', exact=True)
+        groups = dialog.get_by_role('list', name='Groups', exact=True).get_by_role('listitem')
+        status = dialog.get_by_role('status')
+        expect(picker).to_contain_text('Pair group · page 1 of')
+        expect(groups.first).to_contain_text('2 people')
+        expect(status).to_contain_text(re.compile(r'\d+ pages?\b'))
         # Every published sessions read from here on fails: the 120 days are a new read, so the group set cannot be drawn.
         page.route(re.compile(r'/api/schedule/sessions\?'), lambda route: route.abort())
         dates(dialog, 'Dates', '2026-10-05', '2027-02-01')  # 120 days: two reads of the sessions
         sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
         expect(sets).to_have_count(2)
-        expect(sets.nth(0)).to_contain_text('Not drawn')
-        expect(sets.nth(0)).to_contain_text('Couldn’t load the published sessions')
+        # The one failed draw is every group's of this view and dates: each set is Not drawn and says why.
+        for k in range(2):
+            expect(sets.nth(k)).to_contain_text('Not drawn')
+            expect(sets.nth(k)).to_contain_text('Couldn’t load the published sessions')
         expect(preview).to_contain_text('Couldn’t load the published sessions')
+        # The earlier drawing is gone: no group and page to pick, no page count and no group sizes.
+        expect(picker).to_have_count(0)
+        expect(status).not_to_contain_text(re.compile(r'\bpages?\b'))
+        expect(groups.first).not_to_contain_text('2 people')
         save = dialog.get_by_role('button', name='Save images', exact=True)
         expect(save).to_be_disabled()
         assert downloads == []
+    finally:
+        context.close()
+
+
+# Everyone else with no one in it (issue 2185): picking its set says so, never keeping another group's page on screen.
+def test_picking_an_empty_everyone_else_says_no_one_is_in_it(browser, live_server, h):
+    group_rota(h)
+    h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': 'Whole group', 'definition': {
+        'planner': {'mode': 'person', 'range': 'week', 'week_start': 0}}})
+    context, page, dialog, preview = people_export(browser, live_server, 'coordinator')
+    try:
+        dialog.get_by_role('radiogroup', name='Images for').get_by_role('radio', name='Each group', exact=True).click()
+        dialog.get_by_role('button', name=re.compile('^Add group')).click()
+        page.locator('.picker').get_by_role('option', name=re.compile('^Whole group')).check()
+        page.keyboard.press('Escape')
+        dialog.get_by_role('checkbox', name='Everyone else', exact=True).check()
+        sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
+        picker = dialog.get_by_label('Group and page', exact=True)
+        rows = preview.locator('.export-body .person-group')
+        expect(sets).to_have_count(2)
+        expect(sets.nth(1)).to_contain_text('0 images')
+        expect(picker).to_contain_text('Whole group · page 1 of')
+        expect(rows.first).to_be_visible()
+        sets.nth(1).click()
+        expect(sets.nth(1)).to_have_attribute('aria-selected', 'true')
+        expect(preview).to_contain_text('No one in Everyone else for these days.')
+        expect(preview.locator('.export-page')).to_have_count(0)
+        expect(picker.locator('option:checked')).to_have_text('Everyone else · no one')
+        # Back to the group with people in it: its page again.
+        sets.nth(0).click()
+        expect(rows.first).to_be_visible()
+        expect(picker.locator('option:checked')).to_have_text(re.compile('^Whole group · page 1 of'))
     finally:
         context.close()
 

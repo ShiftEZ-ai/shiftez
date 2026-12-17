@@ -819,7 +819,7 @@ def create_app(settings: Settings | None = None, engine=None):
         # only the session's identity read for the rate limit above and the rules that read nothing. Every check and the
         # reply stay under the lock below, in the same order, so nothing seen before the lock decides them.
         password_hash = hash_error = None
-        if identity_id and data.new_password != data.current_password and not accounts.password_problems(data.new_password):
+        if identity_id and data.new_password != data.current_password and not accounts.password_problems(data.new_password, settings=settings):
             try:
                 password_hash = hash_within_password_budget(data.new_password)
             except Problem:
@@ -1562,8 +1562,12 @@ def create_app(settings: Settings | None = None, engine=None):
             else:
                 query = query.where(cls.organisation_id == actor.organisation_id)
                 if people_scope == 'active':
-                    from .services.people import current_department_member
-                    query = query.where(current_department_member(actor.department_id, today))
+                    from .services.people import current_department_member, upcoming_department_member
+                    members = current_department_member(actor.department_id, today)
+                    if not manages and actor.permits('approver', 'auditor', 'credentialer', 'programme_lead'):
+                        # Reviewer pickers also offer starters whose membership begins later (issue 2323).
+                        members |= upcoming_department_member(actor.department_id, today)
+                    query = query.where(members)
         else:
             query = query.where(cls.department_id == actor.department_id)
         from .services.training import catalogue_scope
@@ -1701,7 +1705,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 content_stamp, receipt_stamp = announcements.catalogue_stamp(
                     db, actor.department_id, catalogue_list_limit('department_content'))
             from .services.conditional_reads import conditional_response, revision_etag
-            cheap_tag = revision_etag("catalogues-v3", actor.department_id, actor.identity_id, actor.person_id,
+            cheap_tag = revision_etag("catalogues-v4", actor.department_id, actor.identity_id, actor.person_id,
                                       sorted(actor.roles), settings.publish_test_people_only, actor.display_name,
                                       catalogue_access, reads_rules, boot, sorted(include), active_only, counts_only,
                                       people_scope, versions.get('people'),

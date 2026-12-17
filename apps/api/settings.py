@@ -5,9 +5,11 @@ Once the oldest enabled queued job reaches this age, claiming uses the existing
 bounded writer wait before housekeeping; the command write budget still applies.
 """
 from dataclasses import dataclass, field
+from functools import cached_property
 from ipaddress import IPv4Address
 import os
 from pathlib import Path
+import re
 import stat
 from typing import Literal
 from urllib.parse import urlparse
@@ -46,6 +48,7 @@ def new_department_session_limits() -> dict[str, int | None]:
 
 
 MAX_SECRET_BYTES = 16_384
+COMMON_PASSWORDS_FILE = "ROTA_COMMON_PASSWORDS_FILE"
 
 
 def quota_policy_limit() -> int:
@@ -173,6 +176,7 @@ class Settings:
     session_hours: int = 8  # legacy fallback for existing NULL departments; new departments use explicit 480/24
     session_idle_minutes: int = 60  # preserve inherited values; see new_department_session_limits
     identity_users_file: str = ""  # Rota-managed password file; compatible with existing Authelia volumes.
+    common_passwords_file: str = field(default="", repr=False)
     password_login_enabled: bool = False  # Deprecated deployment flag; runtime selection lives in the environment DB.
     password_login_progressive_delay: bool = True
     password_login_account_limit: int = 8  # Progressive account burst; fixed-mode failure cap.
@@ -290,6 +294,7 @@ class Settings:
             agent_client_hosts=os.getenv("ROTA_AGENT_CLIENT_HOSTS", ""),
             forwarded_allow_ips=os.getenv("FORWARDED_ALLOW_IPS", ""),
             identity_users_file=os.getenv("ROTA_IDENTITY_USERS_FILE", ""),
+            common_passwords_file=os.getenv(COMMON_PASSWORDS_FILE, ""),
             password_login_enabled=os.getenv("ROTA_PASSWORD_LOGIN_ENABLED", "false") == "true",
             password_login_progressive_delay=os.getenv("ROTA_PASSWORD_LOGIN_PROGRESSIVE_DELAY", "true") == "true",
             smtp_private_host_allowlist=os.getenv("FMUC_SMTP_PRIVATE_HOST_ALLOWLIST", ""),
@@ -329,6 +334,32 @@ class Settings:
                             "workspace_read_max_days", "workspace_read_page_size",
                             "catalogue_preview_max_workspaces", "catalogue_preview_max_sessions")},
         )
+
+    @cached_property
+    def common_password_hashes(self) -> frozenset[str]:
+        """Load the mounted list once per API settings instance."""
+        if not self.common_passwords_file:
+            if self.environment == "production":
+                raise RuntimeError(f"{COMMON_PASSWORDS_FILE} is required in production")
+            return frozenset()
+        path = Path(self.common_passwords_file)
+        hashes = set()
+        try:
+            if not path.is_absolute() or not path.is_file():
+                raise ValueError()
+            with path.open(encoding="ascii") as stream:
+                for number, line in enumerate(stream, start=1):
+                    value = line.rstrip("\n")
+                    if not re.fullmatch(r"[0-9a-fA-F]{64}", value):
+                        raise RuntimeError(f"{COMMON_PASSWORDS_FILE} must contain a SHA-256 hash on line {number}")
+                    hashes.add(value.lower())
+        except UnicodeError:
+            raise RuntimeError(f"{COMMON_PASSWORDS_FILE} must contain ASCII SHA-256 hashes") from None
+        except (OSError, ValueError):
+            raise RuntimeError(f"{COMMON_PASSWORDS_FILE} must name a readable regular file by its absolute path") from None
+        if not hashes:
+            raise RuntimeError(f"{COMMON_PASSWORDS_FILE} must contain at least one SHA-256 hash")
+        return frozenset(hashes)
 
     def check_sqlite_synchronous(self) -> None:
         if self.sqlite_synchronous not in {"FULL", "NORMAL", "OFF"}:
@@ -475,3 +506,5 @@ class Settings:
         if require_authentication and self.environment == "production" and not self.fmuc_data_key:
             # Sign-in event and rate-limit keys are keyed hashes; a keyless production cannot store them safely.
             raise RuntimeError("FMUC_DATA_KEY is required for sign-in in production")
+        if require_authentication:
+            _ = self.common_password_hashes

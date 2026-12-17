@@ -18,7 +18,7 @@ from sqlalchemy.engine import make_url
 from apps.api import models as m
 from packages.web_assets import bundle_directory
 from apps.api.schema import supported_revision
-from apps.api.settings import Settings
+from apps.api.settings import COMMON_PASSWORDS_FILE, Settings
 
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = ('audit_events', 'auth_login_events', 'definition_history', 'approvals', 'command_receipts', 'review_decisions', 'swap_events', 'reference_imports', 'source_mappings')
@@ -79,8 +79,10 @@ def inspect(settings: Settings, *, connect: bool = False, require_production: bo
         settings.check(require_authentication=not worker)
         add('configuration', True, 'Configuration accepted; secret values and database address omitted')
     except (RuntimeError, ValueError) as error:
-        # Data-key validation messages contain configuration names and format requirements, never secret values.
-        detail = str(error) if str(error).startswith('FMUC_DATA_KEY ') else 'Invalid deployment configuration; check protected environment and secret-file settings'
+        # These validation messages contain only configuration names and format requirements.
+        detail = str(error)
+        if not detail.startswith(('FMUC_DATA_KEY ', COMMON_PASSWORDS_FILE + ' ')):
+            detail = 'Invalid deployment configuration; check protected environment and secret-file settings'
         add('configuration', False, detail)
     add('required_environment', not require_production or settings.environment == 'production', settings.environment if settings.environment in {'production','development','test'} else 'unrecognized')
     try:

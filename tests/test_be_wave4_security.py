@@ -221,7 +221,7 @@ def test_enabled_smtp_guard_is_used_by_delivery_and_preserves_tls_hostname(monke
 
 
 @pytest.mark.parametrize('environment', ['test', 'production'])
-def test_cross_origin_and_transport_security_headers(h, monkeypatch, environment, tmp_path):
+def test_cross_origin_and_transport_security_headers(h, monkeypatch, environment, tmp_path, common_passwords_file):
     from apps.api.settings import TEST_ONLY_FLAGS
     for flag in TEST_ONLY_FLAGS:
         monkeypatch.delenv(flag, raising=False)
@@ -229,6 +229,7 @@ def test_cross_origin_and_transport_security_headers(h, monkeypatch, environment
     users.write_text('{"users": {}}', encoding='utf-8')
     public_origin = 'https://rota.test'
     settings = replace(h.settings, environment=environment, identity_users_file=str(users), fmuc_data_key='01' * 32,
+                       common_passwords_file=str(common_passwords_file),
                        database_url='postgresql+psycopg://synthetic@localhost/unused',
                        public_origin=public_origin, forwarded_allow_ips='192.0.2.17',
                        oidc_issuer=public_origin + "/authelia", oidc_client_id='rota-test', oidc_client_secret='synthetic',

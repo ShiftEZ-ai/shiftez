@@ -1452,7 +1452,7 @@ export function exportDialog(host:ExportHost){
     let pages=0,notes='';  // the preview's page count and its warnings, for the summary
     // PNG of several pages: the page to save (1-based), or every page as one ZIP, chosen beside the image quality.
     let pick:number|'all'=1;const pageSlot=el('div',{class:'export-page-pick'});
-    const pickPage=()=>{if(pick!=='all')pick=Math.min(Math.max(1,pick),Math.max(1,pages));
+    const pickPage=()=>{if(saving)return;if(pick!=='all')pick=Math.min(Math.max(1,pick),Math.max(1,pages));
       if(pages<2){pageSlot.replaceChildren();return;}
       const f=select('Page to save',[...Array.from({length:pages},(_,i)=>({value:String(i+1),label:`Page ${i+1} of ${pages}`})),{value:'all',label:'All pages (.zip)'}],String(pick));
       f.input.addEventListener('change',()=>{pick=f.input.value==='all'?'all':Number(f.input.value);sync();});pageSlot.replaceChildren(f.wrap);};
@@ -1484,6 +1484,12 @@ export function exportDialog(host:ExportHost){
     // A picture: its copied labels and buttons are not the dialog's.
     const show=(doc:HTMLElement)=>{doc.setAttribute('aria-hidden','true');doc.inert=true;stage.replaceChildren(doc);
       doc.style.setProperty('zoom',String(Math.min(1,(stage.clientWidth-32)/doc.offsetWidth)));};
+    // Settings are disabled while saving (the disabled tokens), so the file is of what the dialog shows; Cancel and Escape
+    // stay. The same controls come back after.
+    const lockControls=()=>{closePresets();
+      const locked=[...form.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select'),
+        ...groupSlot.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select')].filter(c=>!c.disabled);
+      for(const c of locked)c.disabled=true;return locked;};
     const daysIn=(from:ExportSource[])=>({asked:from.flatMap(x=>x.days?.asked||[]),shown:from.flatMap(x=>x.days?.shown||[])});
     // One draw on the export host at a time: previews and bundles share the host's Schedule state, so every
     // host.draw waits for any earlier draw to settle before starting; stale queued previews skip calling host.draw.
@@ -1554,8 +1560,8 @@ export function exportDialog(host:ExportHost){
       }catch(error){if(mine===serial&&!closed&&!bundling){stage.replaceChildren(el('p',{class:'muted export-wait'},(error as Error).message));ready=false;able();
         info[i]={...info[i],state:'failed',error:(error as Error).message};paintSets();}}
     }
-    // One save at a time, of the settings and drawn view as they were when Save was chosen (later changes only redraw
-    // the preview). An image still drawing when the dialog closes is dropped, never downloaded afterwards.
+    // One save at a time, of the settings and drawn view as they were when Save was chosen (the settings are locked until it
+    // ends). An image still drawing when the dialog closes is dropped, never downloaded afterwards.
     // Several sets: each drawn in turn (the preview follows), every page of each, then one PDF or one ZIP with its
     // contents file first. A set that cannot be drawn saves nothing: its row says why and the others say where it stopped.
     const bundle=async()=>{
@@ -1567,12 +1573,7 @@ export function exportDialog(host:ExportHost){
       // One cancellable progress line ("Making images · i of N"), with elapsed clock for Each group.
       const clock=el('span',{'aria-hidden':'true'}),t0=Date.now();
       const tick=()=>{const sec=Math.floor((Date.now()-t0)/1000);clock.textContent=` · ${Math.floor(sec/60)}:${String(sec%60).padStart(2,'0')}`;};
-      const timer=each?setInterval(tick,1000):0;
-      // Settings are disabled while saving (the disabled tokens); the same controls come back after.
-      closePresets();
-      const locked=[...form.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select'),
-        ...groupSlot.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select')].filter(c=>!c.disabled);
-      serial++;bundling=true;failed='';host.keep?.(print);for(const c of locked)c.disabled=true;info=runSets.map((_,k)=>({...info[k],state:'waiting' as const}));
+      const timer=each?setInterval(tick,1000):0;let locked:(HTMLButtonElement|HTMLInputElement|HTMLSelectElement)[]=[];
       const say=(current:number)=>{
         if(print.format==='png'){
           go.lastChild!.textContent=each?'Save images':'Saving…';
@@ -1582,8 +1583,9 @@ export function exportDialog(host:ExportHost){
         }
         go.lastChild!.textContent=short?'Saving…':`Saving set ${i+1} of ${n}…`;
         summary.textContent=short?`Set ${i+1} of ${n}`:`Saving set ${i+1} of ${n}`;};
-      paintSets();say(1);
       try{
+        locked=lockControls();serial++;bundling=true;failed='';info=runSets.map((_,k)=>({...info[k],state:'waiting' as const}));
+        host.keep?.(print);paintSets();say(1);
         // Wait for any in-flight preview draw on the host to settle before starting bundle draws.
         await hostQueue;
         if(closed)return;
@@ -1630,6 +1632,8 @@ export function exportDialog(host:ExportHost){
         close();
       }catch(error){
         if(closed)return;
+        // Every set drawn and the PDF or ZIP could not be made (too large): no set failed, the summary says why.
+        if(i>=n){failed=`Nothing saved · ${(error as Error).message}`;return;}
         info=info.map((p,k)=>({...p,state:k<i?'ready' as const:k===i?'failed' as const:'later' as const,error:k===i?(error as Error).message:''}));
         failed=each?`Nothing saved · ${runSets[i]?.group_name}: ${(error as Error).message}`:`Nothing saved · set ${i+1} of ${n} could not be drawn`;
       }finally{
@@ -1643,8 +1647,7 @@ export function exportDialog(host:ExportHost){
       if(!payload||!serverCtx?.rota)return;
       const rota=serverCtx.rota;
       serverError='';paintServerAlert();
-      const locked=[...form.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select')].filter(c=>!c.disabled);
-      for(const c of locked)c.disabled=true;
+      const locked=lockControls();
       const abort=new AbortController();serverAbort=abort;
       go.lastChild!.textContent='Saving…';
       summary.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),el('span',{},payload.format==='xlsx'?'Preparing Excel (.xlsx)…':'Preparing CSV…'));
@@ -1669,9 +1672,9 @@ export function exportDialog(host:ExportHost){
       if(serverMode()){await runServerExport();return;}
       // Each group always saves one ZIP, even of one group.
       if(sets.length>1||grouped()){await bundle();return;}
-      const print={...s},from=sources,page=pick,count=pages;
-      host.keep?.(print);
+      const print={...s},from=sources,page=pick,count=pages;let locked:(HTMLButtonElement|HTMLInputElement|HTMLSelectElement)[]=[];
       try{
+        locked=lockControls();host.keep?.(print);
         // A paged host draws afresh for the settings as chosen: the text saved as a file, the pages printed.
         if(paged){const out=await paged.pages(print);if(closed)return;
           if(out.text!==undefined)download(new Blob([out.text],{type:'text/plain;charset=utf-8'}),out.name);else if(out.doc)printPdf(out.doc,print);
@@ -1708,12 +1711,13 @@ export function exportDialog(host:ExportHost){
             const png=await pagePng(doc,at-1,dpiOf(print),()=>closed);if(!png||closed)return;
             download(png,name+(total>1?` page ${at}`:'')+'.png');
             // Several pages: the dialog stays for the next one.
-            if(total>1){notify(`Page ${at} of ${total} saved.`,'success');if(at===pick&&pick<pages){pick++;pickPage();}return;}
+            // The page after it is of the document saved (its count, not a preview's); offered once the save ends.
+            if(total>1){notify(`Page ${at} of ${total} saved.`,'success');if(at===pick&&at<total)pick=at+1;return;}
           }
         }
         close();
       }catch(error){if(!closed)notify((error as Error).message,'error',undefined,error);}
-      finally{saving=false;if(!closed){const syncMenu=pendingPresets;pendingPresets=false;able();sync();if(syncMenu)redrawMenu();}}
+      finally{saving=false;if(!closed){for(const c of locked)c.disabled=false;const syncMenu=pendingPresets;pendingPresets=false;pickPage();able();sync();if(syncMenu)redrawMenu();}}
     };
     body.append(el('div',{class:'export-split'},el('div',{class:'export-left'},serverAlert,setBox,groupSlot,stage),form),el('div',{class:'actions export-actions'},
       host.publishedSheet?button('Published sheet…',()=>{close();host.publishedSheet!();},'ghost'):'',summary,el('span',{class:'grow'}),button('Cancel',close,'secondary'),go));

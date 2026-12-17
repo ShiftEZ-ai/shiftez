@@ -865,6 +865,7 @@ def test_a_restore_that_retires_a_safety_version_again_records_its_signers(h):
     # retires A again with two independent approvals. Both signers are recorded as having retired A, so neither may
     # then approve a weaker safety rule alone; an approver who signed nothing is not.
     from .governance_support import identity
+    from apps.api.services import independence
     from apps.api.services.policies import _own_retired_safety_rules
     person = h.seed['people'][0]
 
@@ -884,9 +885,10 @@ def test_a_restore_that_retires_a_safety_version_again_records_its_signers(h):
     assert reply['approval']['complete'] and statuses(h, a, b, g) == ['retired', 'retired', 'active']
     with transaction(h.app.state.engine) as db:
         actor = type('Actor', (), {'department_id': h.seed['department_id']})()
+        day = independence.today(db, actor.department_id)
 
         def retired_by(name):
-            return [row['id'] for row in _own_retired_safety_rules(db, actor, h.seed['identities'][name], date.today())]
+            return [row['id'] for row in _own_retired_safety_rules(db, actor, h.seed['identities'][name], day)]
         assert retired_by('approver') == [a['id']] and retired_by('second_approver') == [a['id']]
         assert retired_by('bystander') == []
 

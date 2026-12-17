@@ -261,6 +261,12 @@ def on_publish(db, publication, trimmed=None, *, own_shifts=None, data=None, sha
     if trimmed is not None:
         rebuild(db, trimmed, shared_inputs=shared_inputs)
     rebuild(db, publication, own_shifts=own_shifts, data=data, shared_inputs=shared_inputs)
+    rebuild_later(db, publication, shared_inputs=shared_inputs)
+
+
+def rebuild_later(db, publication, *, shared_inputs=None):
+    """Rebuild the current publications after this one (oldest first): their Balance goal rows read it as history.
+    Publish calls this; so does Restore, since rows rebuilt while the rota was archived left it out."""
     later = select(m.Publication).where(m.Publication.department_id == publication.department_id, m.Publication.current.is_(True),
                                         m.Publication.starts_on > publication.starts_on).order_by(m.Publication.starts_on, m.Publication.sequence)
     for other in db.scalars(later).all():

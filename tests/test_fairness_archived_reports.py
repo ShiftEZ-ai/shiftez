@@ -102,3 +102,28 @@ def test_archived_published_rota_leaves_fairness_reports_until_restore(h):
 
     h.lifecycle(archived, 'restore')
     assert reports(h, a, b) == before
+
+
+def goal_receipts(h, publication_id):
+    return [row for row in ledger_rows(h, publication_id) if row[0].startswith('goal:')]
+
+
+def test_restore_recomputes_goal_receipts_of_later_publications_rebuilt_while_archived(h):
+    a, b, _ = h.seed['people']
+    h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'equal_share', 'period': 'month'}, severity='advisory')
+    archived = session(h, session(h, h.workspace('Archived week'), 6, [a]), 7, [a])
+    h.publish(archived)
+    archived = h.detail(archived)['workspace']
+    later = session(h, h.workspace('Later week', '2026-10-11', '2026-10-18'), 12, [b])
+    later_id = h.publish(later)['publication_id']
+    before = goal_receipts(h, later_id)
+    assert before
+
+    h.command('coordinator', 'workspace.archive', {'reason': REASON}, archived['id'], archived['revision'])
+    # A later publication rebuilt while the rota is archived reads history without it.
+    with transaction(h.app.state.engine, write=True) as db:
+        fairness.backfill(db, h.seed['department_id'])
+    assert goal_receipts(h, later_id) != before
+
+    h.lifecycle(h.detail(archived)['workspace'], 'restore')
+    assert goal_receipts(h, later_id) == before

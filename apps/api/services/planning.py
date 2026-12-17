@@ -279,6 +279,12 @@ def archive(db, actor, command):
         workspace.archived_at = workspace.archived_by = workspace.archive_reason = workspace.archive_state = None
         workspace.revision += 1
         db.flush()
+        restored = db.scalar(select(m.Publication).where(m.Publication.department_id == workspace.department_id,
+                                                         m.Publication.workspace_id == workspace.id, m.Publication.current.is_(True)))
+        if restored is not None:
+            # Later publications rebuilt while this rota was archived left it out of their goal receipts.
+            from .fairness import rebuild_later
+            rebuild_later(db, restored)
         if workspace.status == 'draft':
             from apps.api.workspace_baselines import capture_draft_baseline, latest as latest_baseline
             if latest_baseline(db, workspace.id) is None:

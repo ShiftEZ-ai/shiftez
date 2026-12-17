@@ -819,7 +819,7 @@ def create_app(settings: Settings | None = None, engine=None):
         # only the session's identity read for the rate limit above and the rules that read nothing. Every check and the
         # reply stay under the lock below, in the same order, so nothing seen before the lock decides them.
         password_hash = hash_error = None
-        if identity_id and data.new_password != data.current_password and not accounts.password_problems(data.new_password):
+        if identity_id and data.new_password != data.current_password and not accounts.password_problems(data.new_password, settings=settings):
             try:
                 password_hash = hash_within_password_budget(data.new_password)
             except Problem:

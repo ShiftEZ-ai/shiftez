@@ -6,7 +6,27 @@ and test_client_timeline_reads.py."""
 import json
 import subprocess
 
-from .test_client_autoschedule_live import GLOBALS
+from .test_client_autoschedule_live import GLOBALS, node
+
+
+def test_sign_in_save_reset_and_undo_invalidate_kept_modes(client_modules):
+    got = node(client_modules, 'api.js', """
+        const settings = '/api/admin/auth-config';
+        let mode = 'password_only';
+        globalThis.fetch = async () => new Response(JSON.stringify({mode}));
+        const open = () => m.keptReads(async () => (await m.get('/auth/config')).mode, () => {});
+        const modes = [await open()];
+        for (const [path, method, next] of [[settings, 'PUT', 'institutional_only'],
+            [settings, 'DELETE', 'password_only'], [settings + '/undo', 'POST', 'institutional_only']]) {
+            mode = next;
+            modes.push(await open()); // Still kept until the write.
+            await m.request(path, {method});
+            modes.push(await open());
+        }
+        console.log(JSON.stringify(modes));
+    """)
+    assert got == ['password_only', 'password_only', 'institutional_only', 'institutional_only',
+                   'password_only', 'password_only', 'institutional_only']
 
 
 def test_kept_reads_share_identical_keys_and_forget_on_reset_save_and_scope(client_modules):

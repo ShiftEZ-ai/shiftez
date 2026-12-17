@@ -5,7 +5,7 @@ import {draftImpact} from './draft_impact.js';
 import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
 import {WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
 import {alive,unavailableNote,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
-import {readOutcome,command,get,instant,knownRevision,plainWords,request,rotaMeta} from './api.js';
+import {readOutcome,command,get,instant,knownRevision,plainWords,request,rotaMeta,sessionChanged} from './api.js';
 import {fillOptions} from './candidates.js';
 import {overlapChoice,type OverlapValue,type Overlaps} from './schedule.js';
 import {operatingCalendarFields,resourceRequirementsBuilder} from './resource_forms.js';
@@ -19,6 +19,7 @@ import {singularOf} from './config_kinds.js';
 import {dockPanel,rowMark} from './side_panel.js';
 import {attachEmptySetup,missingSetup,type SetupOpeners} from './setup_guide.js';
 import type {Me,Catalogues,Row,PersonRow,WorkspaceData} from './types.js';
+import type {WorkspaceCompactDetail} from './generated.js';
 import {peoplePickerScope} from './people_picker.js';
 import {mayDecide} from './independence.js';
 import type {LeadContextInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Supervision,Command,DepartmentContentInput,VisibleContact} from './generated.js';
@@ -727,12 +728,14 @@ export function attributesForm(definitions:CustomField[],values:Record<string,un
 
 function draftContextField(startsOn:()=>string,value=''){
   const context=select('Earlier draft for checks',[],value,false,'Published rotas only');
+  let failure:HTMLElement|undefined;
   let request=0,loadedDay='';
   const load=async()=>{
     const day=startsOn();
     if(day&&day===loadedDay)return;
     const id=++request,current=context.input.value||value;
     loadedDay=day;
+    failure?.remove();
     context.input.disabled=true;
     if(!day)return;
     const rows:Row[]=[];
@@ -751,7 +754,10 @@ function draftContextField(startsOn:()=>string,value=''){
       context.input.disabled=false;
       value=context.input.value;
     }catch(error){
-      if(id===request){loadedDay='';reportError(error);}
+      if(id!==request||sessionChanged(error)||!alive(context.wrap))return;
+      loadedDay='';
+      failure=unavailableNote('earlier drafts',error,{what:'earlier drafts',retry:load,compact:true});
+      context.wrap.append(failure);
     }
   };
   context.input.addEventListener('change',()=>{value=context.input.value;});
@@ -1028,10 +1034,10 @@ function sessionTabs(ctx:Context,data:WorkspaceData,shift:Row,form:HTMLFormEleme
     }).catch(e=>box.replaceChildren(note((e as Error).message,'error',e)));
   }
 }
-/** SW3-A-10: on the period's rota only its Rota Coordinator adds, removes, closes or redefines sessions. Decided by the
- *  server (the rota read's `can_change_fixed`: planning_groups.unrestricted for this reader, the one gate in front of
- *  every such refusal in guard_changes), never by a copy of its rule. The words: terms.ts onlyRotaCoordinator. */
-export const sessionsHeld=(data:WorkspaceData|null|undefined)=>(data as {can_change_fixed?:boolean}|null|undefined)?.can_change_fixed===false;
+/** Full and compact reads expose planning_groups.unrestricted for both session definitions and the earlier-draft link. */
+type EditAuthority=Partial<Pick<WorkspaceCompactDetail,'workspace'|'can_change_fixed'>>;
+export const unrestrictedEdits=(data:EditAuthority|null|undefined)=>data?.can_change_fixed;
+export const sessionsHeld=(data:WorkspaceData|null|undefined)=>unrestrictedEdits(data)===false;
 /** `like` starts a new session from an existing one (same duty, place, services and times) on `day`. Every Add session
  *  comes here: on a rota whose sessions are held (sessionsHeld) it says why instead of opening a form the server refuses. */
 export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift?:Row;day?:string}){

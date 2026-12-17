@@ -626,8 +626,8 @@ jobs:
       fail-fast: false
       # Unit and Browser waves keep a run within the job pool in .github/ci-settings.json (tests/test_ci_job_pool.py).
       # The default-branch PR Unit width equals unit_wave there, which sizes PR Unit shards in whole waves
-      # (tests/test_hosted_ci.py); full-suite runs use 31 so all 31 Unit shards finish in one wave within the 57-job pool.
-      max-parallel: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 12 || 31 }}
+      # (tests/test_hosted_ci.py); full-suite runs use 26 so all 26 Unit shards finish in one wave within the 57-job pool.
+      max-parallel: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 12 || 26 }}
       matrix:
         shard: ${{ fromJSON(needs.checks.outputs.unit_matrix) }}
         replica: ${{ fromJSON(needs.checks.outputs.replicas) }}
@@ -699,9 +699,9 @@ jobs:
     strategy:
       fail-fast: false
       # Limit Browser fan-out on default-branch pull requests. Full-suite runs (including release/*
-      # pull requests and the scheduled default-branch run) use 24 (31 Unit + 24 Browser + 2 = 57),
-      # keeping 36-shard hourly browser sweeps in two waves.
-      max-parallel: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 3 || 24 }}
+      # pull requests and the scheduled default-branch run) use 29 (26 Unit + 29 Browser + 2 = 57),
+      # so all 29 Browser shards and hourly browser sweeps finish in one wave.
+      max-parallel: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 3 || 29 }}
       matrix:
         shard: ${{ fromJSON(needs.checks.outputs.browser_matrix) }}
         replica: ${{ fromJSON(needs.checks.outputs.replicas) }}

@@ -297,7 +297,7 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
         assert json.loads(affected) == sorted(expected)
 
     inventory = b"".join(f"100644 blob {tree}\t{path}\0".encode() for path in files)
-    counts = {"unit": 31, "browser": 42}
+    counts = {"unit": 26, "browser": 29}
 
     def verify(candidate_plan):
         return trusted_verdict.assert_inventory(candidate_plan, inventory, counts, changed,
@@ -470,8 +470,9 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
     assert plan["replicas"] == [1]
     assert plan["suites"]["unit"]["shards"] == []
     shards = plan["suites"]["browser"]["shards"]
-    assert len(shards) == trusted_ci.MAIN_BROWSER_SWEEP_SHARDS == 36
-    assert shards == hosted_ci.balance(browser, seconds, 36)
+    # The sweep cap (36) exceeds the full-suite Browser count (29), so one sweep wave runs 29 shards.
+    assert len(shards) == min(trusted_ci.MAIN_BROWSER_SWEEP_SHARDS, trusted_ci.settings()["browser_shards"]) == 29
+    assert shards == hosted_ci.balance(browser, seconds, 29)
     assert trusted_ci.census_files(plan, files) == set(browser)
 
     output = tmp_path / "output"
@@ -480,8 +481,8 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
     monkeypatch.setattr(sys, "argv", ["trusted_ci.py", "plan", "--base-sha", base])
     trusted_ci.main()
     values = dict(line.split("=", 1) for line in output.read_text().splitlines())
-    assert (values["unit_count"], values["browser_count"], values["unit_matrix"]) == ("0", "36", "[]")
-    assert json.loads(values["browser_matrix"]) == list(range(1, 37))
+    assert (values["unit_count"], values["browser_count"], values["unit_matrix"]) == ("0", "29", "[]")
+    assert json.loads(values["browser_matrix"]) == list(range(1, 30))
 
     event_path = tmp_path / "event.json"
     event_path.write_text(json.dumps(event), encoding="utf-8")
@@ -520,7 +521,7 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
     assert (selected["browser_sweep"], selected["candidate_sha"]) == ("false", base)
 
     inventory = b"".join(f"100644 blob {tree}\t{path}\0".encode() for path in files)
-    counts = {"unit": 31, "browser": 42}
+    counts = {"unit": 26, "browser": 29}
 
     def verify(candidate_plan, **options):
         return trusted_verdict.assert_inventory(candidate_plan, inventory, counts, **({"sweep": True} | options))
@@ -738,9 +739,9 @@ def test_pr_unit_wave_matches_the_unit_matrix_limit(monkeypatch):
     assert PR_UNIT_WAVE == load_ci_settings()["unit_wave"]
     unit = job_pool.load(job_pool.WORKFLOWS / "ci.yml")["jobs"]["unit"]["strategy"]["max-parallel"]
     assert job_pool.parallel_limit(unit, "pull_request", default_branch=True) == PR_UNIT_WAVE
-    assert job_pool.parallel_limit(unit, "pull_request", default_branch=False) == 31
+    assert job_pool.parallel_limit(unit, "pull_request", default_branch=False) == 26
     for event in ("push", "schedule", "workflow_dispatch"):
-        assert job_pool.parallel_limit(unit, event) == 31
+        assert job_pool.parallel_limit(unit, event) == 26
 
 
 def test_golden_scenario_buckets_cover_real_collection_without_splitting_scenarios(monkeypatch, tmp_path):
@@ -2037,7 +2038,7 @@ def test_bucket_runner_and_verdict_require_exact_execution_of_each_partition(tmp
     (False, (2, 2)),
     (None, (2, 2)),
     ("true", (2, 2)),
-    (True, (31, 42)),
+    (True, (26, 29)),
 ])
 def test_smoke_requires_private_visibility_and_two_shards(private, counts):
     hosted_ci.require_smoke(True, 2, 2)

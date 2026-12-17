@@ -1,4 +1,4 @@
-"""A bulk approval needs proof of its complete proposed scheduling-input union."""
+"""When a bulk approval cites a check, it must cover the complete proposed change."""
 import uuid
 
 import pytest
@@ -57,6 +57,10 @@ def test_separate_feasible_receipts_cannot_authorize_a_conflicting_bulk_union(h)
     assert together["result"]["newly_introduced_contradiction"], together["result"]
     h.command("approver", "bulk.apply", {"items": [activation(fact, proof) for fact, proof in zip(facts, proofs)],
               "reason": REASON}, status=409)
+    assert_waiting(h, facts)
+    partial = [activation(facts[0], proofs[0]), {**activation(facts[1], proofs[1]), "payload": {}}]
+    refused = h.command("approver", "bulk.apply", {"items": partial, "reason": REASON}, status=409)
+    assert refused["error"]["code"] == "RULE_CHECK_REQUIRED"
     assert_waiting(h, facts)
 
 

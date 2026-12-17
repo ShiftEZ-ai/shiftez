@@ -612,10 +612,14 @@ def test_live_54_phone_schedule_toolbar_has_no_lone_view_settings_row(browser, l
     try:
         navigate(page, 'schedule')
         bar = page.locator('#main .planner-toolbar')
-        saved = bar.locator('.dt-saved').bounding_box()
-        settings = bar.locator('.dt-glyph').bounding_box()
-        assert saved and settings
-        assert abs((saved['y'] + saved['height'] / 2) - (settings['y'] + settings['height'] / 2)) < 4, (saved, settings)
+        # Staff Agenda has only View settings after Search.
+        slots = bar.locator('> [data-toolbar-slot]:visible')
+        expect(bar.locator('> .dt-glyph')).to_be_visible()
+        assert slots.evaluate_all("ns => ns.map(n => n.dataset.toolbarSlot)") == ['saved', 'period', 'search', 'view']
+        assert slots.evaluate_all("ns => ns.every(n => getComputedStyle(n).order === '0')")
+        boxes = [slot.bounding_box() for slot in slots.all()]
+        for above, below in zip(boxes, boxes[1:]):
+            assert below['y'] >= above['y'] + above['height'] - 2, boxes
     finally:
         context.close()
 
@@ -642,7 +646,7 @@ def test_live_57_decline_dialog_guards_and_closes_once_saved(browser, live_serve
     try:
         navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
-        rows(page).first.get_by_role('button', name='Decline', exact=True).click()
+        rows(page).first.get_by_role('button', name=re.compile(r'^Decline ')).click()
         dialog = page.get_by_role('dialog').filter(has=page.get_by_label('Reason', exact=True))
         dialog.get_by_label('Reason', exact=True).fill('No cover that day')
         page.keyboard.press('Escape')

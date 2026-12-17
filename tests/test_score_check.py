@@ -19,6 +19,80 @@ from apps.api.errors import Problem
 from apps.api.services import catalogue, score_check
 from packages.contracts import schemas as s
 from .governance_support import identity
+from .unit_seed import PgTemplatePool, SqliteScenarioPool, fast_shift, fast_workspace, restore_scenario
+
+
+def _base_setup(harness):
+    with transaction(harness.app.state.engine, write=True) as db:
+        db.get(m.Department, harness.seed['department_id']).score_check_enabled = True
+    for role in ('admin', 'approver', 'coordinator', 'staff'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _score_check_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('score-check'),
+        template_path,
+        seed,
+        base_setup=_base_setup,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
+def _score_check_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_base_setup)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(request):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        pool = request.getfixturevalue('_score_check_pg_pool')
+        with pool.test_harness() as harness:
+            yield harness
+        return
+    yield request.getfixturevalue('_score_check_sqlite_pool').prepare_test()
+
+
+@pytest.fixture
+def score_check_enabled(h):
+    if getattr(h, '_unit_seed_base_ready', False):
+        return
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).score_check_enabled = True
+
+
+def _build_mixed_upload(h):
+    return mixed_upload(h)
+
+
+def _build_mixed_upload_added(h):
+    batch = mixed_upload(h)
+    return decide(h, batch, gap_for(batch, 'Unlisted Visitor'), 'add',
+                  replacement={'display_name': 'Unlisted Visitor'})
+
+
+def _build_csv_upload_default(h):
+    return csv_upload(h)['batch']
+
+
+def _build_csv_upload_period(h):
+    return csv_upload(h, starts_on='2026-10-04', ends_on='2026-10-11')['batch']
+
+
+def _build_unrecognized_layout(h):
+    return csv_upload(h, text='Free-form notes\nWritten clinician on Sunday\n',
+                      starts_on='2026-10-04', ends_on='2026-10-11')['batch']
 
 
 def internal_upload(h, payload, *, role='coordinator', status=200, key=None):
@@ -164,7 +238,7 @@ def foreign_catalogues(h):
 
 
 def test_upload_infers_metadata_keeps_evidence_private_and_gap_ids_stable(h):
-    batch = mixed_upload(h)
+    batch = restore_scenario(h, 'mixed_upload', _build_mixed_upload)
     assert (batch['starts_on'], batch['ends_on']) == ('2026-10-04', '2026-10-07')
     assert batch['status'] == 'check' and batch['can_save'] is False
     source, = batch['files']
@@ -191,7 +265,7 @@ def test_upload_infers_metadata_keeps_evidence_private_and_gap_ids_stable(h):
 
 
 def test_missing_acknowledgement_is_required_and_every_decision_can_be_undone(h):
-    batch = mixed_upload(h)
+    batch = restore_scenario(h, 'mixed_upload', _build_mixed_upload)
     original_counts = batch['counts']
     refused = change(h, batch, 'save', status=409)
     assert refused['error']['code'] == 'IMPORT_ALARMS'
@@ -217,7 +291,7 @@ def test_missing_acknowledgement_is_required_and_every_decision_can_be_undone(h)
 
 
 def test_unknown_person_add_match_exclude_and_undo_do_not_grant_clinical_authority(h):
-    batch = mixed_upload(h)
+    batch = restore_scenario(h, 'mixed_upload', _build_mixed_upload)
     unknown = gap_for(batch, 'Unlisted Visitor')
     before = h.get('admin', '/api/catalogues?people_scope=department')['people']
     batch = decide(h, batch, unknown, 'add', replacement={'display_name': 'Unlisted Visitor'})
@@ -247,9 +321,7 @@ def test_unknown_person_add_match_exclude_and_undo_do_not_grant_clinical_authori
 
 
 def test_score_check_add_undo_refuses_another_coordinator(h):
-    batch = mixed_upload(h)
-    batch = decide(h, batch, gap_for(batch, 'Unlisted Visitor'), 'add',
-                   replacement={'display_name': 'Unlisted Visitor'})
+    batch = restore_scenario(h, 'mixed_upload_added', _build_mixed_upload_added)
     decision = gap_for(batch, 'Unlisted Visitor')['decision']
     identity(h, 'other-coordinator', ['coordinator'])
     refused = change(h, batch, 'undo', role='other-coordinator', decision_id=decision['id'], status=403)
@@ -257,9 +329,7 @@ def test_score_check_add_undo_refuses_another_coordinator(h):
 
 
 def test_score_check_add_undo_refuses_an_edited_record(h):
-    batch = mixed_upload(h)
-    batch = decide(h, batch, gap_for(batch, 'Unlisted Visitor'), 'add',
-                   replacement={'display_name': 'Unlisted Visitor'})
+    batch = restore_scenario(h, 'mixed_upload_added', _build_mixed_upload_added)
     decision = gap_for(batch, 'Unlisted Visitor')['decision']
     person = next(row for row in h.get('coordinator', '/api/catalogues?people_scope=department')['people'] if row['id'] == decision['target_id'])
     h.configure('people', {'display_name': 'Edited visitor', 'active': person['active']}, person['id'], person['revision'],
@@ -269,12 +339,10 @@ def test_score_check_add_undo_refuses_an_edited_record(h):
 
 
 def test_score_check_add_undo_refuses_a_referenced_record(h):
-    batch = mixed_upload(h)
-    batch = decide(h, batch, gap_for(batch, 'Unlisted Visitor'), 'add',
-                   replacement={'display_name': 'Unlisted Visitor'})
+    batch = restore_scenario(h, 'mixed_upload_added', _build_mixed_upload_added)
     decision = gap_for(batch, 'Unlisted Visitor')['decision']
-    workspace = h.workspace()
-    h.shift(workspace, people=[decision['target_id']])
+    workspace = fast_workspace(h)
+    fast_shift(h, workspace, people=[decision['target_id']])
     refused = change(h, batch, 'undo', decision_id=decision['id'], status=409)
     assert refused['error']['code'] == 'INTEGRITY_CONFLICT'
 
@@ -295,7 +363,7 @@ def test_score_check_add_rejects_a_replacement_for_the_wrong_gap_kind(h, label, 
 
 
 def test_score_check_add_rejects_admin_only_replacement_fields(h):
-    batch = mixed_upload(h)
+    batch = restore_scenario(h, 'mixed_upload', _build_mixed_upload)
     gap = gap_for(batch, 'Unlisted Visitor')
     refused = change(h, batch, 'decide', gap_id=gap['id'], action='add',
                      replacement={'display_name': 'Unlisted Visitor', 'active': False}, status=422)
@@ -324,7 +392,7 @@ def test_resolve_checks_original_cell_and_period_before_acceptance(h):
 
 
 def test_decisions_require_current_revision_valid_action_and_no_blind_overwrite(h):
-    batch = mixed_upload(h)
+    batch = restore_scenario(h, 'mixed_upload', _build_mixed_upload)
     gap = gap_for(batch, 'Unlisted Visitor')
     assert change(h, batch, 'decide', gap_id=gap['id'], action='acknowledge', status=422)['error']['code'] == 'GAP_ACTION'
     assert change(h, batch, 'decide', gap_id=gap['id'], action='match', status=422)['error']['code'] == 'SCHEMA_INVALID'
@@ -335,9 +403,9 @@ def test_decisions_require_current_revision_valid_action_and_no_blind_overwrite(
 
 @pytest.mark.parametrize('role', [r for r in s.ROLE_NAMES if r not in {'admin', 'coordinator'}])
 def test_import_routes_and_commands_refuse_every_other_role(h, role):
+    batch = restore_scenario(h, 'csv_upload_default', _build_csv_upload_default)
     if role not in h.seed['identities']:
         identity(h, role, [role])
-    batch = csv_upload(h)['batch']
     assert csv_upload(h, role=role, status=403)['error']['code'] == 'FORBIDDEN'
     h.get(role, '/api/score-checks', status=403)
     h.get(role, '/api/score-checks/' + batch['id'], status=403)
@@ -380,7 +448,7 @@ def test_upload_rejects_missing_csrf_idempotency_and_wrong_envelope(h):
 ])
 def test_untrusted_extraction_never_applies_foreign_ids_or_invented_references(h, monkeypatch, mutation, code):
     parse = score_check.parse_score_check_file
-    foreign = foreign_catalogues(h) if mutation.endswith('_id') else {}
+    foreign = restore_scenario(h, 'foreign_catalogues', foreign_catalogues) if mutation.endswith('_id') else {}
 
     def malicious(*args, **kwargs):
         result = copy.deepcopy(parse(*args, **kwargs))
@@ -407,7 +475,7 @@ def test_untrusted_extraction_never_applies_foreign_ids_or_invented_references(h
 
 
 def test_department_scope_blocks_batch_decision_source_and_made_by_ids(h):
-    batch = mixed_upload(h)
+    batch = restore_scenario(h, 'mixed_upload', _build_mixed_upload)
     foreign = foreign_catalogues(h)
     identity(h, 'other-coordinator', ['coordinator'], department=foreign['department'])
     assert h.get('other-coordinator', '/api/score-checks')['batches'] == []
@@ -426,7 +494,7 @@ def test_department_scope_blocks_batch_decision_source_and_made_by_ids(h):
 
 
 def test_decisions_and_file_edits_cannot_be_borrowed_from_another_import(h):
-    batch = mixed_upload(h)
+    batch = restore_scenario(h, 'mixed_upload', _build_mixed_upload)
     other = csv_upload(h)['batch']
     batch = decide(h, batch, gap_for(batch, 'Unlisted Visitor'), 'exclude')
     decision = gap_for(batch, 'Unlisted Visitor')['decision']
@@ -439,7 +507,7 @@ def test_decisions_and_file_edits_cannot_be_borrowed_from_another_import(h):
 
 
 def test_confirm_cannot_substitute_another_person_or_attach_a_location(h):
-    batch = mixed_upload(h)
+    batch = restore_scenario(h, 'mixed_upload', _build_mixed_upload)
     gap = gap_for(batch, 'Staff 02(ttest)')
     assert change(h, batch, 'decide', gap_id=gap['id'], action='confirm',
         target_id=h.seed['people'][0], status=422)['error']['code'] == 'GAP_MATCH'
@@ -452,7 +520,7 @@ def test_confirm_cannot_substitute_another_person_or_attach_a_location(h):
 
 
 def test_saving_automatically_uses_confident_matches_and_leaves_uncertain_evidence_out(h):
-    batch = mixed_upload(h)
+    batch = restore_scenario(h, 'mixed_upload', _build_mixed_upload)
     batch = decide(h, batch, gap_for(batch, 'Continuity clinic'), 'confirm', location_id=h.seed['locations'][0])
     batch = acknowledge_missing(h, batch)
     assert batch['counts']['unknown'] == batch['counts']['uncertain'] == batch['counts']['unreadable'] == 1
@@ -492,6 +560,14 @@ def saved_import(h, *, role='coordinator'):
         target_id=h.seed['services'][0], location_id=h.seed['locations'][0], role=role)
     batch = acknowledge_missing(h, batch)
     return change(h, batch, 'save', role=role)
+
+
+def test_import_over_an_archived_rota_has_no_publication_base(h):
+    published = h.publish(h.shift(h.workspace('Archived same-period rota'))['workspace'])['workspace']
+    h.lifecycle(published, 'archive')
+    imported = saved_import(h)['workspace']
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Workspace, imported['id']).base_publication_id is None
 
 
 @pytest.mark.parametrize('role', ['admin', 'coordinator'])
@@ -551,8 +627,7 @@ def test_inferred_period_fully_contains_overnight_duties(h):
 
 @pytest.mark.parametrize('undo_resolution', [False, True])
 def test_resolve_unrecognized_layout_after_group_edit_introduces_labels_and_supports_undo(h, undo_resolution):
-    batch = csv_upload(h, text='Free-form notes\nWritten clinician on Sunday\n',
-        starts_on='2026-10-04', ends_on='2026-10-11')['batch']
+    batch = restore_scenario(h, 'unrecognized_layout', _build_unrecognized_layout)
     assert batch['files'][0]['result']['assignment_count'] == 0
     source = batch['files'][0]
     batch = change(h, batch, 'update', files=[{'source_id': source['id'], 'group': 'Fellows'}])['batch']
@@ -586,7 +661,7 @@ def test_resolve_unrecognized_layout_after_group_edit_introduces_labels_and_supp
 @pytest.mark.parametrize('edit', [{'group': None}, {'made_by': None},
     {'starts_on': None}, {'ends_on': None}, {'starts_on': '2026-10-09', 'ends_on': '2026-10-04'}])
 def test_source_metadata_rejects_invalid_null_or_reversed_values_without_partial_changes(h, edit):
-    batch = csv_upload(h, starts_on='2026-10-04', ends_on='2026-10-11')['batch']
+    batch = restore_scenario(h, 'csv_upload_period', _build_csv_upload_period)
     before = h.get('coordinator', '/api/score-checks/' + batch['id'])['batch']
     refused = change(h, batch, 'update', files=[{'source_id': batch['files'][0]['id'], **edit}], status=422)
     assert refused['error']['code'] in {'IMPORT_FILE_VALUE', 'IMPORT_PERIOD', 'SCHEMA_INVALID'}
@@ -594,7 +669,7 @@ def test_source_metadata_rejects_invalid_null_or_reversed_values_without_partial
 
 
 def test_source_and_batch_metadata_previous_value_restores_the_complete_edit(h):
-    batch = csv_upload(h, starts_on='2026-10-04', ends_on='2026-10-11')['batch']
+    batch = restore_scenario(h, 'csv_upload_period', _build_csv_upload_period)
     source = batch['files'][0]
     result = change(h, batch, 'update', name='Corrected title', confidence_threshold=.8,
         manual_time_hours=6, manual_time_people=2,
@@ -610,7 +685,7 @@ def test_source_and_batch_metadata_previous_value_restores_the_complete_edit(h):
 
 
 def test_missing_staff_alarms_follow_exclude_match_and_undo_decisions(h):
-    batch = csv_upload(h)['batch']
+    batch = restore_scenario(h, 'csv_upload_default', _build_csv_upload_default)
     assert not any(g['kind'] == 'missing' and g['suggested_target_id'] == h.seed['people'][0] for g in batch['gaps'])
     person = gap_for(batch, 'Staff 01(test)', 'uncertain')
     batch = decide(h, batch, person, 'exclude')

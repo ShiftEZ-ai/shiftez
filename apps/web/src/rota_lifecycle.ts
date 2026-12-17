@@ -10,31 +10,61 @@ import type {Row} from './types.js';
 import {lastIncludedDate} from './date_picker.js';
 
 export type Lifecycle='workspace.delete_draft'|'workspace.archive'|'workspace.restore';
-const NAMES:Record<Lifecycle,[string,IconName]>={'workspace.delete_draft':['Delete draft','trash'],'workspace.archive':['Archive','inbox'],'workspace.restore':['Restore','reset']};
+export interface LifecyclePresentation{
+  readonly label:string;
+  readonly glyph:IconName;
+  readonly archives:boolean;
+}
 
-/** The one lifecycle action this person may take on this rota now, or null: Delete draft wins over Archive (an
- *  untouched draft has nothing to keep), and an archived rota only restores. */
+/** Whether `workspace.delete_draft` on `w` archives a restorable baseline-backed draft instead of erasing it.
+ *  Matches server `planning.py` `has_baseline_clause` via detail `baseline` or list/command `has_baseline`. */
+const isBaselineBacked=(w:Row)=>Boolean(w.baseline||w.has_baseline);
+
+/** Single source for lifecycle labels and icons: baseline-backed drafts archive instead of permanently deleting,
+ *  so only a legacy no-baseline draft is presented as "Delete draft". */
+export function lifecyclePresentation(w:Row,kind:Lifecycle):LifecyclePresentation{
+  if(kind==='workspace.restore')return {label:'Restore',glyph:'reset',archives:false};
+  if(kind==='workspace.archive'||isBaselineBacked(w))return {label:'Archive',glyph:'inbox',archives:true};
+  return {label:'Delete draft',glyph:'trash',archives:false};
+}
+
+/** The primary lifecycle action this person may take on this rota now, or null: Delete draft wins over Archive (an
+ *  untouched draft has nothing to keep), and an archived rota restores first. */
 export function lifecycleOf(w:Row):Lifecycle|null{
   const a:string[]=w.allowed_actions||[];
   if(w.archived_at)return a.includes('workspace.restore')?'workspace.restore':null;
   return a.includes('workspace.delete_draft')?'workspace.delete_draft':a.includes('workspace.archive')?'workspace.archive':null;
 }
 
+/** The lifecycle actions offered for `w`, read strictly from the server's `allowed_actions`: active rotas take one
+ *  action (Delete draft over Archive); archived rotas offer Restore and, when allowed, permanent Delete draft. */
+export function lifecycleActions(w:Row):Lifecycle[]{
+  const a:string[]=w.allowed_actions||[];
+  if(w.archived_at){
+    const actions:Lifecycle[]=[];
+    if(a.includes('workspace.restore'))actions.push('workspace.restore');
+    if(a.includes('workspace.delete_draft'))actions.push('workspace.delete_draft');
+    return actions;
+  }
+  const one=lifecycleOf(w);
+  return one?[one]:[];
+}
+
 /** The one line that says what changes; nothing for a plain draft. */
-// A baseline-backed draft is archived, not erased (server: planning.py has_baseline), so only a legacy delete is final.
-const consequence=(w:Row,kind:Lifecycle)=>kind==='workspace.delete_draft'?(w.baseline?'':'This can’t be undone.')
+// A baseline-backed draft is archived, not erased (server: planning.py has_baseline_clause), so only a legacy delete is final.
+const consequence=(w:Row,kind:Exclude<Lifecycle,'workspace.restore'>)=>!lifecyclePresentation(w,kind).archives?'This can’t be undone.'
   :w.status==='published'?'Staff will stop seeing this rota.'
   :['submitted','approved'].includes(w.status)?'Its review is withdrawn.'
   :w.purpose==='integrated'?'It stops being this period’s rota.':'';
 
 /** Archive or delete `w`: its reason (optional for a draft), then the armed second press. */
 export function lifecycleDialog(w:Row,kind:Exclude<Lifecycle,'workspace.restore'>,done:()=>unknown){
-  const [label]=NAMES[kind];
+  const {label}=lifecyclePresentation(w,kind);
   confirmAction(`${label} · ${w.name}`,consequence(w,kind),async reason=>{
     const r=await command(kind,{reason},w.id,w.revision);
     if(kind==='workspace.delete_draft'&&r==null){await done();return confirmDelete(w,done);}
-    // The one message: notify claims the command's Undo (api.ts UNDO), so a recoverable delete offers it here.
-    notify(kind==='workspace.archive'?`${w.name} archived.`:deleteWasRecoverable(r)?`${w.name} removed.`:`${w.name} deleted.`);
+    // The one message: notify claims the command's Undo (api.ts UNDO), so a recoverable archive offers it here.
+    notify(kind==='workspace.archive'||deleteWasRecoverable(r)?`${w.name} archived.`:`${w.name} deleted.`);
     await done();
   // Owner, 8 Nov: Archive always arms, and a baseline-backed Delete is archive-like, so every Delete arms too (Undo follows).
   },label,undefined,w.status==='draft',true);
@@ -44,8 +74,11 @@ export function lifecycleDialog(w:Row,kind:Exclude<Lifecycle,'workspace.restore'
 async function confirmDelete(w:Row,done:()=>unknown){
   const now=await rotaMeta(w.id).then(x=>x.workspace,e=>e instanceof ApiError&&e.status===404?null:undefined);
   if(now===null)notify(`${w.name} deleted.`);
-  else if(now?.archived_at)notify(`${w.name} removed.`);
-  else notify('Couldn’t confirm the delete','warning',{label:'Retry',run:()=>now?lifecycleDialog(now,'workspace.delete_draft',done):confirmDelete(w,done)});
+  else if(now?.archived_at)notify(`${w.name} archived.`);
+  else{
+    const {archives}=lifecyclePresentation(now||w,'workspace.delete_draft');
+    notify(archives?'Couldn’t confirm the archive':'Couldn’t confirm the delete','warning',{label:'Retry',run:()=>now?lifecycleDialog(now,'workspace.delete_draft',done):confirmDelete(w,done)});
+  }
 }
 
 /** Restore at once (nothing is lost, it can be archived again). */
@@ -55,14 +88,27 @@ export async function restoreRota(w:Row,done:(w:Row)=>unknown){
   await done(r.workspace);
 }
 
-/** The rota's lifecycle entry for a menu (Rota tools, Schedule tools), or null when the server offers none.
+/** The rota's lifecycle entries for a menu (Rota tools, Schedule tools), driven only by `allowed_actions`.
+ *  `named`: several rotas in one menu say which. `omit`: actions already shown beside the menu. */
+export function lifecycleItems(
+  w:Row,
+  item:(label:string,glyph:IconName,run:()=>unknown)=>HTMLElement,
+  done:()=>unknown,
+  named=false,
+  omit:readonly Lifecycle[]=[],
+):HTMLElement[]{
+  return lifecycleActions(w).filter(kind=>!omit.includes(kind)).map(kind=>{
+    const {label,glyph}=lifecyclePresentation(w,kind);
+    const node=item(named?`${label} ${w.name}…`:label+'…',glyph,()=>kind==='workspace.restore'?restoreRota(w,done).catch(reportError):lifecycleDialog(w,kind,done));
+    if(kind!=='workspace.restore')node.classList.add('danger');
+    return node;
+  });
+}
+
+/** The rota's single lifecycle entry for a menu (Rota tools, Schedule tools), or null when the server offers none.
  *  `named`: several rotas in one menu say which. */
 export function lifecycleItem(w:Row,item:(label:string,glyph:IconName,run:()=>unknown)=>HTMLElement,done:()=>unknown,named=false):HTMLElement|null{
-  const kind=lifecycleOf(w);if(!kind)return null;
-  const [label,glyph]=NAMES[kind];
-  const node=item(named?`${label} ${w.name}…`:label+'…',glyph,()=>kind==='workspace.restore'?restoreRota(w,done).catch(reportError):lifecycleDialog(w,kind,done));
-  if(kind!=='workspace.restore')node.classList.add('danger');
-  return node;
+  return lifecycleItems(w,item,done,named)[0]||null;
 }
 
 /** Who archived this rota, when and why: one wording for the Archived rotas list and an opened archived rota. */
@@ -78,8 +124,11 @@ export async function archivedRotas(me:string,restored:(w:Row)=>unknown,offset=0
   dockPanel({key:'archived-rotas',title:'Archived rotas',build:({body,close})=>{
     if(!list.length){body.append(empty('No archived rotas','Archived rotas appear here, ready to restore.',null,'history'));return;}
     body.append(el('ul',{class:'dock-list','aria-label':'Archived rotas'},...list.map(w=>{
-      const was=w.archive_state?.status;
-      const restore=lifecycleOf(w)==='workspace.restore'?button('Restore',()=>restoreRota(w,x=>{const shown=restored(x);close();return shown;}).catch(reportError),'secondary small',{'aria-label':`Restore ${w.name}`}):null;
+      const was=w.archive_state?.status,actions=lifecycleActions(w);
+      const restoreLabel=lifecyclePresentation(w,'workspace.restore').label;
+      const deleteLabel=lifecyclePresentation(w,'workspace.delete_draft').label;
+      const restore=actions.includes('workspace.restore')?button(restoreLabel,()=>restoreRota(w,x=>{const shown=restored(x);close();return shown;}).catch(reportError),'secondary small',{'aria-label':`${restoreLabel} ${w.name}`}):null;
+      const remove=actions.includes('workspace.delete_draft')?button(`${deleteLabel}…`,()=>lifecycleDialog(w,'workspace.delete_draft',()=>archivedRotas(me,restored,list.length===1&&offset>0?Math.max(0,offset-100):offset)),'danger small',{'aria-label':`${deleteLabel} ${w.name}`}):null;
       const clear=w.allowed_actions?.includes('workspace.context')?button('Clear earlier draft link…',()=>{
         confirmAction(`Clear earlier draft link · ${w.name}`,'This rota stays archived.',async reason=>{
           await command('workspace.context',{context_draft_id:null,reason},w.id,w.revision);
@@ -87,11 +136,12 @@ export async function archivedRotas(me:string,restored:(w:Row)=>unknown,offset=0
           await archivedRotas(me,restored,offset);
         },'Clear earlier draft link',undefined,true,true);
       },'secondary small',{'aria-label':`Clear earlier draft link for ${w.name}`}):null;
+      const controls=[clear,restore,remove].filter((b):b is HTMLButtonElement=>b!==null);
       return el('li',{class:'discarded-row'},
         el('span',{class:'archived-text'},el('strong',{},w.name),
           el('small',{class:'muted'},[`${formatDate(w.starts_on)} – ${formatDate(lastIncludedDate(w.ends_on))}`,was?statusLabel(was):''].filter(Boolean).join(' · ')),
           el('small',{class:'muted'},archivedLine(w,me))),
-        clear?el('div',{class:'actions'},clear,restore):restore);})));
+        controls.length>1?el('div',{class:'actions'},...controls):controls[0]||null);})));
     if(page.has_more||offset>0)body.append(el('div',{class:'actions'},el('span',{},`${page.total} archived rotas · page ${offset/100+1}`),
       button('Previous archived rotas',()=>{close();return archivedRotas(me,restored,Math.max(0,offset-100));},'secondary small',{disabled:offset===0,why:PAGE_WHY.first}),
       button('Next archived rotas',()=>{close();return archivedRotas(me,restored,offset+100);},'secondary small',{disabled:!page.has_more,why:PAGE_WHY.last})));

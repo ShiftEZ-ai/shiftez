@@ -318,24 +318,77 @@ def workflow(path):
 
 def test_required_static_installs_and_has_no_dependency_on_proof_workflow():
     jobs = workflow(".github/workflows/ci.yml")["jobs"]
+    fast_static = jobs["fast-static"]
+    fast_steps = {step.get("name"): step for step in fast_static["steps"]}
     static = jobs["static"]
     steps = {step.get("name"): step for step in static["steps"]}
-    assert static["needs"] == "checks"
-    assert static["runs-on"] == "ubuntu-24.04" and static["timeout-minutes"] == "10"
+    assert "needs" not in fast_static
+    assert fast_static["if"] == jobs["checks"]["if"]
+    assert fast_static["runs-on"] == "ubuntu-24.04"
+    assert fast_static["timeout-minutes"] == "3"
+    checkout, = [step for step in fast_static["steps"] if step.get("uses", "").startswith("actions/checkout@")]
+    assert checkout["with"]["ref"] == "${{ github.sha }}"
+    assert checkout["with"]["fetch-depth"] == "2"
+    assert """if git rev-parse --verify -q HEAD^2 >/dev/null; then
+  git diff --check HEAD^1 HEAD
+else
+  git show --format= --check HEAD
+fi""" in fast_steps["Lint"]["run"]
+    assert static["needs"] == ["checks", "fast-static"]
+    assert static["runs-on"] == "ubuntu-24.04"
+    assert static["timeout-minutes"] == "${{ inputs.browser_sweep && 5 || 6 }}"
+    assert "fast-static" in jobs["ci-gate"]["needs"]
     assert "static" in jobs["ci-gate"]["needs"]
-    assert re.fullmatch(r"ghcr\.io/shiftez-ai/shiftez-clinical-public@sha256:[0-9a-f]{64}",
-                        static["container"]["image"])
-    assert jobs["ci-gate"]["container"] == static["container"]
-    assert jobs["ci-gate"]["defaults"]["run"]["shell"] == static["defaults"]["run"]["shell"] == "bash"
+    activate = fast_steps["Activate the core CI tools"]
+    extract = fast_steps["Extract the pinned core image"]
+    image = extract["env"]["CI_CORE_IMAGE"]
+    assert re.fullmatch(r"ghcr\.io/shiftez-ai/shiftez-clinical-public@sha256:[0-9a-f]{64}", image)
+    for job in (fast_static, static, jobs["ci-gate"]):
+        assert "container" not in job
+    assert jobs["ci-gate"]["env"]["CI_CORE_IMAGE"] == image
+    assert jobs["ci-gate"]["steps"][1]["env"] == {"EXTRACT_CORE": extract["run"]}
+    for job in (fast_static, static):
+        fallback, = [step for step in job["steps"] if step.get("name") == extract["name"]]
+        assert fallback["env"] == extract["env"] and fallback["run"] == extract["run"]
+        setup, = [step for step in job["steps"] if step.get("name") == activate["name"]]
+        assert setup["env"] == activate["env"] and setup["run"] == activate["run"]
+        assert setup["env"]["CORE_BUNDLE_HIT"] == "${{ steps.core-bundle-cache.outputs.cache-hit }}"
+        cache, fallback = job["steps"][job["steps"].index(setup) - 2:job["steps"].index(setup)]
+        assert cache["id"] == "core-bundle-cache"
+        assert fallback["name"] == extract["name"]
+        prefix = "github.event_name == 'pull_request' && " if job is static else ""
+        assert fallback["if"] == prefix + "steps.core-bundle-cache.outputs.cache-hit != 'true'"
+        assert setup.get("if") == cache.get("if")
+    assert (fast_static["defaults"]["run"]["shell"] == jobs["ci-gate"]["defaults"]["run"]["shell"]
+            == static["defaults"]["run"]["shell"] == "bash")
     assert not any("ci-toolchain-proof" in str(step) or "pip install" in step.get("run", "")
-                   for job in (static, jobs["ci-gate"]) for step in job["steps"])
+                   for job in (fast_static, static, jobs["ci-gate"]) for step in job["steps"])
     assert "Install the committed runtime pins" not in steps
+    assert "Install the committed runtime pins" not in fast_steps
     assert "Install hash-locked dependencies" not in steps
-    assert steps["Link preinstalled Node modules"]["run"] == "ln -sfnT /opt/ci/node_modules node_modules"
-    assert steps["Typecheck"]["run"] == (
+    assert "Install hash-locked dependencies" not in fast_steps
+    assert fast_steps["Link preinstalled Node modules"]["run"] == 'ln -sfnT "$CI_NODE_MODULES" node_modules'
+    assert fast_steps["Typecheck"]["run"] == (
         'node ./node_modules/typescript/bin/tsc --noEmit -p apps/web/tsconfig.json '
         '--incremental --tsBuildInfoFile "$RUNNER_TEMP/tsbuildinfo/web.tsbuildinfo"'
     )
+    policy = workflow(".github/workflows/working-policy.yml")["jobs"]["policy"]
+    assert policy["container"] == {"image": image}
+    assert policy["timeout-minutes"] == "3"
+    assert not any("pip install" in step.get("run", "") or "hosted_ci.py runtime" in step.get("run", "")
+                   for step in policy["steps"])
+    policy_guard = next(
+        step for step in policy["steps"]
+        if step.get("name") == "Enforce target policy without executing PR code"
+    )
+    policy_guard_lines = [line.strip() for line in policy_guard["run"].splitlines() if line.strip()]
+    safe_dir_cmd = 'git config --global --add safe.directory "$GITHUB_WORKSPACE"'
+    guard_cmd = "python -I .github/scripts/working_policy.py guard"
+    assert safe_dir_cmd in policy_guard_lines and guard_cmd in policy_guard_lines
+    assert policy_guard_lines.index(safe_dir_cmd) < policy_guard_lines.index(guard_cmd)
+    checks_steps = {step.get("name"): step for step in jobs["checks"]["steps"]}
+    assert "::notice::core-bundle-cache" in checks_steps["Report core CI bundle cache status"]["run"]
+    assert "::notice::tsbuildinfo-cache" in fast_steps["Report TypeScript incremental cache status"]["run"]
 
 
 def run_static_context_budget(tmp_path, event, *, label="", bootstrap="false", budget_tracked=True,
@@ -369,7 +422,7 @@ def run_static_context_budget(tmp_path, event, *, label="", bootstrap="false", b
            "GITHUB_EVENT_PATH": str(payload), "TRUSTED_BOOTSTRAP": bootstrap,
            "BASE_REF": base_ref, "TARGET_REF": target_ref, "DEFAULT_BRANCH": default_branch,
            "PINNED_TEST_PYTHON": sys.executable, "CHECKER_CALLS": str(calls)}
-    run = 'python() { printf "%s\\n" "${3:-}" >> "$CHECKER_CALLS"; "$PINNED_TEST_PYTHON" "$@"; }\n' + budget["run"]
+    run = '/usr/bin/python3() { printf "%s\\n" "${3:-}" >> "$CHECKER_CALLS"; "$PINNED_TEST_PYTHON" "$@"; }\n' + budget["run"]
     result = subprocess.run(["bash", "-ec", run], cwd=candidate, env=env, capture_output=True, text=True, timeout=10)
     modes = calls.read_text(encoding="utf-8").split() if calls.exists() else []
     return result, modes
@@ -434,3 +487,72 @@ def test_proof_is_first_attempt_only_on_a_protected_main_push_and_scopes_the_tok
     assert steps[2]["run"].endswith("check-push")
     assert [step["id"] for step in steps if "GH_TOKEN" in step.get("env", {})] == ["image"]
     assert steps[-1]["if"] == "matrix.setup == 'normal' || steps.image.outputs.available == 'true'"
+
+
+@pytest.mark.parametrize("mode", ["hit", "miss", "corrupt", "copy-error"])
+def test_core_tools_restore_or_extract_only_the_pinned_image(tmp_path, mode):
+    job = workflow(".github/workflows/ci.yml")["jobs"]["fast-static"]
+    step, = [s for s in job["steps"] if s.get("name") == "Activate the core CI tools"]
+    extract, = [s for s in job["steps"] if s.get("name") == "Extract the pinned core image"]
+    hit = mode in ("hit", "corrupt")
+    env = dict(os.environ, RUNNER_TEMP=str(tmp_path), GITHUB_PATH=str(tmp_path / "path"),
+               GITHUB_ENV=str(tmp_path / "env"), CI_CORE_IMAGE=extract["env"]["CI_CORE_IMAGE"],
+               CORE_BUNDLE_HIT=str(hit).lower(), MODE=mode)
+    # Keep the absolute installation paths isolated from the host.
+    script = ("" if hit else extract["run"]) + step["run"]
+    script = script.replace("/tmp", "$RUNNER_TEMP").replace("/opt/ci", "$RUNNER_TEMP/image")
+    stubs = """
+    docker() {
+      echo "$*" >> calls
+      case "$1" in
+        create) echo stopped ;;
+        cp) test "$MODE" != copy-error ;;
+        rm) return 0 ;;
+        *) return 1 ;;
+      esac
+    }
+    sudo() { "$@"; }
+    """
+    root, venv = ("shiftez-ci-core", "public-ci-venv") if hit else ("image", "venv")
+    core = tmp_path / root
+    for path in (core / venv / "bin/python", core / venv / "bin/python3", core / "node/bin/node"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch(mode=0o755)
+    (core / "node_modules").mkdir()
+    if mode == "hit":
+        subprocess.run(["tar", "--zstd", "-cf", "ci-core-bundle.tar.zst", root], cwd=tmp_path, check=True)
+        core.rename(tmp_path / "source")
+    result = subprocess.run(["bash", "-e", "-c", stubs + script], cwd=tmp_path, env=env, capture_output=True)
+    if hit:
+        assert not (tmp_path / "calls").exists()
+    else:
+        assert (tmp_path / "calls").read_text().splitlines() == [
+            f"create --network none {env['CI_CORE_IMAGE']} /bin/false", f"cp stopped:{core} {core}", "rm -v stopped"]
+    if mode in ("corrupt", "copy-error"):
+        assert result.returncode and not (tmp_path / "path").exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert (tmp_path / "path").read_text().splitlines() == [str(core / venv / "bin"), str(core / "node/bin")]
+        assert (tmp_path / "env").read_text() == f"CI_NODE_MODULES={core}/node_modules\n"
+
+
+@pytest.mark.parametrize("mode", ["success", "copy-error", "wrong-parser"])
+def test_verdict_wait_requires_success_and_the_locked_parser(tmp_path, mode):
+    gate = workflow(".github/workflows/ci.yml")["jobs"]["ci-gate"]["steps"]
+    start = gate[1]
+    wait, = [step for step in gate if step.get("name") == "Wait for the protected verdict tools"]
+    assert wait["working-directory"] == ".trusted-verdict"
+    lock = tmp_path / wait["working-directory"] / "requirements/policy.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text("PyYAML==0" if mode == "wrong-parser" else
+                    (ROOT / "requirements/policy.lock").read_text(encoding="utf-8"), encoding="utf-8")
+    env = dict(os.environ, RUNNER_TEMP=str(tmp_path), EXTRACT_CORE="false; exit 0" if mode == "copy-error" else "true")
+    subprocess.run(["bash", "-ec", start["run"]], cwd=tmp_path, env=env, check=True, timeout=10)
+    script = wait["run"].replace("/opt/ci/venv/bin/python", '"$TEST_PYTHON"')
+    result = subprocess.run(["bash", "-ec", script], cwd=lock.parents[1], env=dict(env, TEST_PYTHON=sys.executable),
+                            capture_output=True, text=True, timeout=10)
+    if mode == "success":
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode != 0
+        assert ("Failed to extract" if mode == "copy-error" else "Core PyYAML differs") in result.stdout + result.stderr

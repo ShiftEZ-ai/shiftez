@@ -30,7 +30,7 @@ over 40% of unit files. Larger fan-outs use direct owners plus fixed smoke, as
 does browser selection. Unresolved unit ownership selects the full suite.
 CI/tooling changes select the existing CI and selector contract tests.
 
-    python scripts/affected_tests.py                       # changes vs origin/dev (commits + working tree): print
+    python scripts/affected_tests.py                       # changes vs origin/main (commits + working tree): print
     python scripts/affected_tests.py --run [pytest args]   # ... and run them (browser tests with -n 3)
     python scripts/affected_tests.py --smoke --run [pytest args]  # fixed smoke set, without change discovery
     python scripts/affected_tests.py --base origin/main    # another base
@@ -545,6 +545,58 @@ SHARED_WEB_SOURCES = frozenset(f"apps/web/src/{name}" for name in (
 # Every browser test drives these services over HTTP through the live server, so an import or name match cannot
 # find which browser tests a change reaches; their browser owners are the whole browser suite too.
 BROWSER_DRIVEN_API = ("apps/api/services/", "apps/api/commands.py", "apps/api/snapshots.py")
+# Changed API and domain modules are often exercised through intermediate product modules
+# without each affected unit test importing the changed file directly.
+INDIRECT_UNIT_PREFIXES = ("apps/api/", "packages/domain/")
+# Application entry points are loaded by tests/conftest.py or worker harnesses for almost every
+# test; skipping conftest would silently drop reachable tests, so direct edits fail closed to FULL.
+APP_ENTRY_SOURCES = frozenset({"apps/api/main.py", "apps/worker/main.py"})
+# High-fan-in shared hubs are not traversed as intermediate hops from other modules so small API
+# and domain edits stay bounded instead of fanning out into near-full runs.
+SHARED_PRODUCT_HUBS = APP_ENTRY_SOURCES | frozenset({
+    "apps/api/db.py",
+    "apps/api/models.py",
+    "apps/api/commands.py",
+    "apps/api/snapshots.py",
+})
+INDIRECT_PRODUCT_MAX_HOPS = 2
+
+
+def _indirect_python_unit_owners(path, files, *, root=None):
+    """Bounded transitive reverse-import unit owners for API/domain modules, failing closed on entry points or errors."""
+    if path in APP_ENTRY_SOURCES:
+        print(f"PR test selection: FULL (application entry point: {path})")
+        return None
+    try:
+        full_reverse, _, opaque, _ = graph(ROOT if root is None else root, test_readers_only=False)
+    except Exception as error:
+        print(f"PR test selection: FULL (indirect import graph failed: {type(error).__name__}: {path})")
+        return None
+    opaque_product = sorted(source for source in opaque if source.startswith(("apps/", "packages/")))
+    if opaque_product:
+        print(f"PR test selection: FULL (opaque product import: {', '.join(opaque_product)})")
+        return None
+    direct = full_reverse.get(path, set()) & files.keys()
+    unit_owners = {test for test in direct if suite(test) == "unit"}
+    frontier, visited = {path}, {path}
+    for _ in range(INDIRECT_PRODUCT_MAX_HOPS):
+        next_frontier = set()
+        for source in frontier:
+            for consumer in full_reverse.get(source, ()):
+                if consumer in files:
+                    if suite(consumer) == "unit":
+                        unit_owners.add(consumer)
+                    continue
+                if consumer.startswith("tests/") or consumer in SHARED_PRODUCT_HUBS or consumer in visited:
+                    continue
+                visited.add(consumer)
+                next_frontier.add(consumer)
+                unit_owners |= {test for test in full_reverse.get(consumer, set()) & files.keys()
+                                if suite(test) == "unit"}
+        frontier = next_frontier
+        if not frontier:
+            break
+    return direct | unit_owners
 
 
 def declares_fixture(text):
@@ -588,7 +640,12 @@ def _test_owners(changed, candidate_tests, reverse, texts, *, direct_only, optio
     # Unit tests that read a compiled module (app.js) never name the TypeScript sources behind it.
     selected = set() if direct_only else compiled_web_tests(changed, root=root) & files.keys()
     for path in changed:
-        owners = reverse.get(path, set()) & files.keys()
+        if direct_only and path.startswith(INDIRECT_UNIT_PREFIXES) and path.endswith(".py"):
+            owners = _indirect_python_unit_owners(path, files, root=root)
+            if owners is None:
+                return None
+        else:
+            owners = reverse.get(path, set()) & files.keys()
         owners |= doc_tests([path], files)
         owners |= {test for test, text in files.items() if mentions(path, test, text, names=False)}
         if direct_only and path.startswith("apps/web/") and path.endswith(".ts"):
@@ -1257,16 +1314,15 @@ def diagnostic_ci(selection, source_sha, env=None):
 
 
 def resolve_base(base):
-    """A bundle or plain clone may lack origin/dev; the local dev branch, or main once the default branch is
-    renamed, is the same base."""
+    """A bundle or plain clone may lack origin/main (or legacy origin/dev); fall back to the local branch."""
     exists = lambda ref: subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref + "^{commit}"], cwd=ROOT,
                                         capture_output=True).returncode == 0
     if exists(base):
         return base
-    # shortcut: drop dev from this list and default --base to origin/main after the rename.
-    for fallback in ("dev", "origin/main", "main") if base == "origin/dev" else ():
+    fallbacks = {"origin/main": ("main",), "origin/dev": ("dev", "origin/main", "main")}.get(base, ())
+    for fallback in fallbacks:
         if exists(fallback):
-            print(f"Base origin/dev not found; using {fallback}", file=sys.stderr)
+            print(f"Base {base} not found; using {fallback}", file=sys.stderr)
             return fallback
     raise SystemExit(f"Base {base} not found in this clone: fetch it, or pass --base <ref> (or --files <paths>)")
 
@@ -1387,7 +1443,7 @@ def main(argv):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--smoke", action="store_true")
     mode.add_argument("--full", action="store_true", help="Both complete functional suites, with canonical markers")
-    parser.add_argument("--base", default="origin/dev")
+    parser.add_argument("--base", default="origin/main")
     parser.add_argument("--files", nargs="*")
     parser.add_argument("--failed-report", action="append", default=[], type=Path,
                         help="Original local JUnit after failure classification; repeat for each report")

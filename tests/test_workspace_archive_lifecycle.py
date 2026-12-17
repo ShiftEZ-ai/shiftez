@@ -65,12 +65,20 @@ def test_archive_refuses_queued_or_running_jobs(h):
 
 def test_delete_draft_archives_baseline_backed_draft_and_keeps_audit(h):
     workspace = _make_status(h, "draft")
+    detail = h.detail(workspace)["workspace"]
+    assert detail["allowed_actions"] == ["workspace.archive", "workspace.delete_draft"]
+    assert detail.get("baseline")
+    listed = next(row for row in h.get("coordinator", "/api/workspaces")["workspaces"] if row["id"] == workspace["id"])
+    assert listed["allowed_actions"] == ["workspace.archive", "workspace.delete_draft"]
+    assert listed["has_baseline"] is True
     with transaction(h.app.state.engine) as db:
         baseline_id = db.scalar(select(m.WorkspaceBaseline.id).where(
             m.WorkspaceBaseline.workspace_id == workspace["id"]))
     result = h.command("coordinator", "workspace.delete_draft", {"reason": "Remove untouched draft"},
                        workspace["id"], workspace["revision"])
     assert result["workspace"]["archived_at"] is not None
+    assert result["workspace"]["has_baseline"] is True
+    assert result["workspace"]["allowed_actions"] == ["workspace.restore"]
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Workspace, workspace["id"]).archived_at is not None
         assert db.get(m.WorkspaceBaseline, baseline_id) is not None
@@ -112,11 +120,42 @@ def test_compact_workspace_read_carries_archive_lifecycle_fields(h):
     workspace = _make_status(h, "draft")
     archived = h.command("coordinator", "workspace.archive", {"reason": REASON},
                          workspace["id"], workspace["revision"])["workspace"]
-    compact = h.get("coordinator", f"/api/workspaces/{workspace['id']}?view=compact")["workspace"]
+    path = f"/api/workspaces/{workspace['id']}"
+    compact = h.get("coordinator", f"{path}?view=compact")["workspace"]
     assert compact["archived_at"] == archived["archived_at"]
     assert compact["archive_state"]["status"] == "draft"
     assert compact["archived_by_name"] == h.get("coordinator", "/api/me")["display_name"]
-    assert compact["allowed_actions"] == ["workspace.restore", "workspace.delete_draft"]
+    listed = next(row for row in h.get("coordinator", "/api/workspaces?archived_only=true")["workspaces"]
+                  if row["id"] == workspace["id"])
+    for payload in (archived, compact, h.get("coordinator", path)["workspace"], listed):
+        assert payload["allowed_actions"] == ["workspace.restore"]
+    refused = h.command("coordinator", "workspace.delete_draft", {"reason": "Try deleting archived baseline draft"},
+                        workspace["id"], archived["revision"], status=409)
+    assert refused["error"]["code"] == "WORKFLOW_STATE"
+
+
+def test_archived_legacy_draft_without_baseline_still_allows_permanent_delete(h):
+    from tests.test_lifecycle_read_stamp import legacy_draft
+
+    workspace = legacy_draft(h)
+    active_listed = next(row for row in h.get("coordinator", "/api/workspaces")["workspaces"]
+                         if row["id"] == workspace["id"])
+    assert active_listed["allowed_actions"] == ["workspace.archive", "workspace.delete_draft"]
+    assert active_listed["has_baseline"] is False
+    archived = h.command("coordinator", "workspace.archive", {"reason": REASON},
+                         workspace["id"], workspace["revision"])["workspace"]
+    assert archived["has_baseline"] is False
+    path = f"/api/workspaces/{workspace['id']}"
+    compact = h.get("coordinator", f"{path}?view=compact")["workspace"]
+    listed = next(row for row in h.get("coordinator", "/api/workspaces?archived_only=true")["workspaces"]
+                  if row["id"] == workspace["id"])
+    assert listed["has_baseline"] is False
+    for payload in (archived, compact, h.get("coordinator", path)["workspace"], listed):
+        assert payload["allowed_actions"] == ["workspace.restore", "workspace.delete_draft"]
+    deleted = h.command("coordinator", "workspace.delete_draft", {"reason": "Remove unused legacy draft"},
+                        workspace["id"], archived["revision"])
+    assert deleted["deleted"] is True
+    h.get("coordinator", path, status=404)
 
 
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -229,3 +268,31 @@ def test_archive_and_restore_recompute_future_fairness_and_wish_inputs(request, 
     h.lifecycle(archived, 'restore')
     assert inputs() == (history, boost)
     assert all(h.get('staff', f'{person_path}/{view}')[key] is not None for view, key in active_reads)
+
+
+def test_archived_publication_leaves_legacy_fairness_ledger_history(h):
+    from apps.api.services.fairness import history
+    from packages.domain.fairness import balance_goals
+    person = h.seed['people'][0]
+    goal = h.policy({'kind': 'balance_goal', 'metric': 'duties', 'period': 'month'},
+                    scope={'person_id': person}, severity='advisory')
+    past = h.publish(h.shift(h.workspace())['workspace'])
+    draft = h.workspace('Following rota', '2026-10-11', '2026-10-18')
+
+    def legacy():
+        data = {**h.snapshot(draft), 'fairness_semantics': 1}
+        # People without the 'active' fact read no published snapshots, so their windows come from the ledger.
+        data['people'] = {pid: {k: v for k, v in row.items() if k != 'active'} for pid, row in data['people'].items()}
+        with transaction(h.app.state.engine) as db:
+            result = history(db, data, balance_goals(data))
+        # Legacy history keys each goal by its ledger identity, which starts with the goal id.
+        people = next((row['people'] for key, row in result.items() if key.split(':')[0] == goal['id']), {})
+        return people.get(person, {'value': 0, 'available': 0})
+
+    issued = legacy()
+    assert issued['value'] == 1 and issued['available'] > 0
+    archived = h.command('coordinator', 'workspace.archive', {'reason': REASON},
+                         past['workspace']['id'], past['workspace']['revision'])['workspace']
+    assert legacy() == {'value': 0, 'available': 0}
+    h.lifecycle(archived, 'restore')
+    assert legacy() == issued

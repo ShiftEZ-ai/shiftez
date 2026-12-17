@@ -322,7 +322,7 @@ def test_decide_staff_request_and_read_persisted_decision(browser, live_server, 
     with context:
         navigate(page, f'requests?open={record["id"]}')
         panel = page.locator(".request-panel")
-        expect(panel.get_by_role("button", name=person_name(h, staff), exact=True)).to_be_visible()
+        expect(panel.locator("dl").get_by_role("button", name=person_name(h, staff), exact=True)).to_be_visible()
         expect(panel.get_by_text(reason, exact=True)).to_be_visible()
         panel.get_by_role("button", name="Decline", exact=True).click()
         dialog = page.get_by_role("dialog", name="Decline leave", exact=True)

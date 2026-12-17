@@ -87,7 +87,21 @@ def _entry(id, family, name, description, unit, numbers, levels=LEVELS, settings
 
 
 _COVER = {'min': [_slot('minimum_cover', 'minimum')], 'max': [_slot('maximum_participants', 'maximum')],
-          'target': [_slot('minimum_cover', 'minimum', True)]}
+          'target': [_slot('minimum_cover', 'minimum', True)],
+          'apply': [_slot('staffing_combinations', advisory=True)]}
+
+
+def staffing_combination_message(alternatives, rank):
+    if rank == len(alternatives):
+        return 'No staffing combination met.'
+
+    def composition(row):
+        return ' + '.join(f'{count} {chr(65 + i)}' for i, count in enumerate(row) if count)
+
+    return (f'Combination {rank + 1} of {len(alternatives)} met ({composition(alternatives[rank])}); '
+            f'the 1st is {composition(alternatives[0])}.')
+
+
 _WEEKLY = {'block_quota': {'window_alignment': 'calendar_week'}}
 
 
@@ -494,9 +508,9 @@ FIX_LIST_WORDS = {
     'generation_fallback': 'The schedule was found, but its detailed Fix list could not be prepared.',
 }
 _FIX_FACT_SENTENCES = {
-    'people_per_session': {'missing': '{where} need {missing}',
+    'people_per_session': {'missing': '{where} {need} {missing}',
                            'eligibility': 'No {who_label} is set up for {where}'},
-    'kind_per_session': {'missing': '{where} need {missing}',
+    'kind_per_session': {'missing': '{where} {need} {missing}',
                          'eligibility': 'No {who_label} is set up for {where}'},
     'supervision': {'supervision': '{person} has no supervisor in {where}'},
     'workload_limit': {'workload': '{person} has {actual:g} duties; most {group} have {typical:g}'},

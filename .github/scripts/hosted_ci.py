@@ -64,9 +64,11 @@ def install_runtime(tool, pin, directory):
 
 
 def execution_marker(suite):
+    from sweep_cases import FUNCTIONAL_EXCLUSIONS
+
     if suite not in ("unit", "browser"):
         raise ValueError("Unknown functional suite")
-    return ("not browser" if suite == "unit" else "browser") + " and not quarantine and not cpu_budget and not wall_benchmark"
+    return " and not ".join(("not browser" if suite == "unit" else "browser", *FUNCTIONAL_EXCLUSIONS))
 
 
 def case_rows(paths):
@@ -82,12 +84,18 @@ def case_rows(paths):
 
 
 def pytest_addoption(parser):
+    parser.addoption("--hosted-sweep-output")
     parser.addoption("--hosted-selection-output")
     parser.addoption("--hosted-deselected-output")
 
 
 def pytest_configure(config):
     import pytest
+
+    if output := config.getoption("hosted_sweep_output"):
+        from sweep_cases import SweepCases
+
+        config.pluginmanager.register(SweepCases(output))
 
     class Recorder:
         def __init__(self):

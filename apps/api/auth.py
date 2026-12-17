@@ -1,4 +1,5 @@
 """Opaque database sessions, explicit identity bindings and per-command authority."""
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import partial
@@ -20,12 +21,36 @@ from .settings import password_login_enabled
 from packages.domain.time import aware
 from packages.contracts.schemas import CATALOGUE_READS, EXPLICIT_ROLES, INSTALLATION_ADMIN_ROLE, PERMISSIONS, ROLE_NAMES
 
+from . import identity_store
 from .identity_store import HASHER as PASSWORDS, _DUMMY as _DUMMY_HASH
 from .db import (DatabaseWriteTimeout, between_read_snapshots, current_request_parent, liveness_write,
                  log_row_lock_diagnostic, request_database, sqlite_no_busy_wait)
 from . import session_activity
 # Bound concurrent 64 MiB verification/rehash work within the API's 1 GiB memory budget.
 PASSWORD_VERIFICATIONS = BoundedSemaphore(4)
+
+
+def password_work_busy():
+    return Problem(429, "LOGIN_RATE_LIMIT", "Too many attempts; try again later", {"retry_after": 1})
+
+
+@contextmanager
+def password_work():
+    """Hold one permit of the shared password-work budget without waiting for it; a full budget is refused the way
+    sign-in refuses it."""
+    if not PASSWORD_VERIFICATIONS.acquire(blocking=False):
+        raise password_work_busy()
+    try:
+        yield
+    finally:
+        PASSWORD_VERIFICATIONS.release()
+
+
+def hash_within_password_budget(password):
+    """Hash a new password inside the shared password-work budget, before any account lock is taken."""
+    with password_work():
+        return identity_store.hash_password(password)
+
 LOGIN_ACCOUNT_BUCKET_COUNT = 1 << 16
 _PASSWORD_SESSION_REFUSALS = {"DEPARTMENT_REQUIRED", "UNPROVISIONED_IDENTITY", "FORBIDDEN"}
 CATALOGUE_READ_ROLES = PERMISSIONS["catalogue.read"]
@@ -112,11 +137,14 @@ def _live_installation_grant(binding, timezone, moment):
     return _live(binding, moment.astimezone(ZoneInfo(timezone)).date())
 
 
-def has_installation_admin(db, identity_id=None, *, excluding_binding_id=None, excluding_identities=(), permanent=False):
-    """Check installation-wide grants on the local day of each binding's department."""
+def has_installation_admin(db, identity_id=None, *, organisation_id=None, excluding_binding_id=None,
+                           excluding_identities=(), permanent=False):
+    """Check grants on each binding's local day, optionally within one organisation."""
     query = _installation_admin_grants()
     if identity_id is not None:
         query = query.where(RoleBinding.identity_id == identity_id)
+    if organisation_id is not None:
+        query = query.where(Department.organisation_id == organisation_id)
     if excluding_binding_id is not None:
         query = query.where(RoleBinding.id != excluding_binding_id)
     if excluding_identities:
@@ -867,7 +895,7 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
             if not verification_reserved:
                 db.execute(delete(RateLimit).where(RateLimit.key_hash.in_(created_delays)))
                 login_event(db, keys, "LOGIN_RATE_LIMIT", correlation_id, window=window)
-                return Problem(429, "LOGIN_RATE_LIMIT", "Too many attempts; try again later", {"retry_after": 1})
+                return None  # Commit the refusal without reserving a verification slot.
         if progressive:
             failures = (prior.hits if prior and aware(prior.expires_at) > moment else 0) + 1
             # Keep a monotonic stamp through resets so an older success cannot erase a new failure.
@@ -895,6 +923,8 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
     try:
         try:
             reserved = liveness_write(engine, reserve, context={"route": "auth.login", "phase": "reserve"})
+            if reserved is None:
+                return password_work_busy()
             if isinstance(reserved, Problem):
                 return reserved
             account, identity = reserved
@@ -912,6 +942,8 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
                     else:
                         PASSWORDS.verify(_DUMMY_HASH, data.password)
                 except IdentityStoreError:
+                    # Unknown credential state denies, at the same cost as a wrong password.
+                    log.warning("password_login_store_unavailable", extra={"correlation_id": correlation_id, "phase": "verify"})
                     try:
                         PASSWORDS.verify(_DUMMY_HASH, data.password)
                     except (VerificationError, InvalidHashError):
@@ -972,6 +1004,7 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
             try:
                 current = users.credential_matches(username, credential)
             except IdentityStoreError:
+                log.warning("password_login_store_unavailable", extra={"correlation_id": correlation_id, "phase": "recheck"})
                 current = False
         values, problem = None, Problem(401, "INVALID_LOGIN", "Unable to sign in with these credentials")
         if current:
@@ -1044,18 +1077,18 @@ def rotate_session(db, actor, settings, *, presented_token):
             "cookie_expires_at": cookie_deadline.isoformat() if cookie_deadline else None}
 
 
-def department_person(organisation_id, department_id):
+def department_person(organisation_id, department_id, *, person=Person):
     """A person's department links also preserve access to retired records."""
-    identities = select(Identity.id).where(Identity.person_id == Person.id).correlate(Person)
-    return and_(Person.organisation_id == organisation_id, or_(
+    identities = select(Identity.id).where(Identity.person_id == person.id).correlate(person)
+    return and_(person.organisation_id == organisation_id, or_(
         select(DefinitionHistory.id).where(DefinitionHistory.department_id == department_id,
-            DefinitionHistory.kind == "people", DefinitionHistory.object_id == Person.id).correlate(Person, Department).exists(),
+            DefinitionHistory.kind == "people", DefinitionHistory.object_id == person.id).correlate(person, Department).exists(),
         select(Membership.id).where(Membership.department_id == department_id,
-            Membership.person_id == Person.id).correlate(Person, Department).exists(),
+            Membership.person_id == person.id).correlate(person, Department).exists(),
         select(RoleBinding.id).where(RoleBinding.department_id == department_id,
-            RoleBinding.identity_id.in_(identities)).correlate(Person, Department).exists(),
+            RoleBinding.identity_id.in_(identities)).correlate(person, Department).exists(),
         select(Session.id).where(Session.department_id == department_id,
-            Session.identity_id.in_(identities)).correlate(Person, Department).exists()))
+            Session.identity_id.in_(identities)).correlate(person, Department).exists()))
 
 
 def person_access(db, actor: Actor, person_id: str, *, department_people=None):

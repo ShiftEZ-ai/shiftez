@@ -2,6 +2,7 @@
 from copy import deepcopy
 from dataclasses import replace
 from datetime import date, datetime, timedelta
+import json
 from time import perf_counter
 from uuid import uuid4
 
@@ -21,13 +22,107 @@ from packages.domain.validation import evaluate
 from packages.domain.workspace_merge import plan
 from packages.domain.time import aware
 from .governance_support import identity
-from .test_planning_groups_drafts import group, settings, integrated, edit, roles, REASON
+from .test_planning_groups_drafts import group as _group, settings, integrated as _integrated, edit, roles, REASON
+from .unit_seed import (
+    PgTemplatePool,
+    SqliteScenarioPool,
+    fast_workspace,
+    restore_scenario,
+)
+
+
+@pytest.fixture(scope='module')
+def _p2_groups_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(tmp_path_factory.mktemp('p2-groups'), template_path, seed)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_p2_groups_sqlite_pool, request):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        yield request.getfixturevalue('pg')
+        return
+    harness = _p2_groups_sqlite_pool.prepare_test()
+    orig_app, orig_settings = harness._app, harness._settings
+    try:
+        yield harness
+    finally:
+        if harness._app is not orig_app or harness._settings is not orig_settings:
+            for client in list(harness._clients.values()):
+                client.close()
+            harness._clients.clear()
+            if harness._app is not orig_app:
+                harness._app.state.engine.dispose()
+            harness._app = orig_app
+            harness._settings = orig_settings
+
+
+@pytest.fixture(scope='module')
+def _p2_groups_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def pg(_p2_groups_pg_pool):
+    with _p2_groups_pg_pool.test_harness() as harness:
+        yield harness
+
+
+def group(h, people=None, owner='coordinator', **changes):
+    key = ('group', json.dumps(people, sort_keys=True), owner, json.dumps(changes, sort_keys=True))
+    return restore_scenario(h, key, lambda target: _group(target, people=people, owner=owner, **changes))
+
+
+def _build_integrated(h, *, people=None, typ=None, **group_changes):
+    group_row = _group(h, **group_changes)
+    settings(h)
+    w = fast_workspace(h)
+    selected = [] if people is None else people
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    participants = [p if isinstance(p, dict) else {'person_id': p, 'start': start, 'end': end} for p in selected]
+    created = h.command('admin', 'shift.create', {
+        'workspace_id': w['id'], 'assignment_type_id': typ or h.seed['type'],
+        'location_id': h.seed['locations'][0], 'service_ids': [h.seed['services'][0]],
+        'start': start, 'end': end, 'participants': participants, 'attributes': {},
+        'override_reason': 'Synthetic assignment for independent validation',
+    }, revision=w['revision'], hydrate_validation=False)
+    workspace = h.command('admin', 'workspace.designate', {'reason': REASON},
+        created['workspace']['id'], created['workspace']['revision'], hydrate_validation=False)['workspace']
+    return workspace, created['shifts'][0], group_row
+
+
+def integrated(h, *, people=None, typ=None, **group_changes):
+    if typ is None:
+        key = ('integrated', json.dumps(people, sort_keys=True), json.dumps(group_changes, sort_keys=True))
+        return restore_scenario(h, key, lambda target: _build_integrated(target, people=people, **group_changes))
+    return _build_integrated(h, people=people, typ=typ, **group_changes)
+
+
+def _roles_integrated_fork(h):
+    def build(target):
+        roles(target)
+        workspace, _, _ = _build_integrated(target)
+        source = fork(target, workspace)
+        for r in s.ROLE_NAMES:
+            target.client(r)
+        return workspace, source
+    return restore_scenario(h, 'roles_integrated_fork', build)
 
 
 def fork(h, workspace, role='coordinator'):
     return h.command(role, 'workspace.create', {'name': 'Private merge experiment',
         'starts_on': workspace['starts_on'], 'ends_on': workspace['ends_on'], 'purpose': 'sandbox',
-        'visibility': 'private', 'fork_from': {'workspace_id': workspace['id'], 'revision': workspace['revision']}})['workspace']
+        'visibility': 'private', 'fork_from': {'workspace_id': workspace['id'], 'revision': workspace['revision']}},
+        hydrate_validation=False)['workspace']
 
 
 def preview(h, source, target, role='coordinator', status=200):
@@ -42,9 +137,7 @@ def apply(h, target, proposal, status=200, role='coordinator', **options):
 
 @pytest.mark.parametrize('role', s.ROLE_NAMES)
 def test_merge_private_preview_is_owner_only_across_role_names(h, role):
-    roles(h)
-    workspace, _, _ = integrated(h)
-    source = fork(h, workspace)
+    workspace, source = _roles_integrated_fork(h)
     own = h.detail(source)['shifts'][0]
     source = edit(h, source, own, [{'person_id': h.seed['people'][0], 'start': own['start'], 'end': own['end']}])['workspace']
     status = 200 if role == 'coordinator' else 404 if role == 'admin' else 403
@@ -162,9 +255,7 @@ def test_group_owner_names_follow_each_history_version(h):
 
 @pytest.mark.parametrize('role', s.ROLE_NAMES)
 def test_private_forks_never_enter_competing_drafts_even_for_their_owner(h,role):
-    roles(h)
-    workspace, _, _ = integrated(h)
-    source = fork(h,workspace)
+    workspace, source = _roles_integrated_fork(h)
     readable = role in {'admin','coordinator','approver','programme_lead','auditor'}
     overlaps = h.get(role,'/api/schedule/overlaps?workspace_id='+workspace['id'],status=200 if readable else 403)
     if not readable:

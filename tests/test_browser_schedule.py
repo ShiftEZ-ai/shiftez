@@ -673,6 +673,16 @@ def test_every_role_opens_the_schedule_on_desktop_and_phone_in_light_and_dark(br
                 expect(page.get_by_role('heading', name='Restricted page')).to_be_visible()
                 assert not errors, (role, scheme, errors)
                 continue
+            # Bare #schedule is published-first across desktop and phone for every authorized role (schedule.ts).
+            show(page, 'schedule')
+            expect(nav).to_have_attribute('aria-current', 'page')
+            expect(view_button(page)).to_have_accessible_name(re.compile(r'^View settings: Week'))
+            expect(page.locator('.topbar h1')).to_have_text('Schedule')
+            expect(page.get_by_role('button', name='Add session', exact=True)).to_have_count(0)
+            expect(page.locator('#main [role=alert]')).to_have_count(0)
+            assert draft['id'] not in hash_of(page), (role, viewport, hash_of(page))
+            if role == 'staff':
+                expect(page.get_by_text('Mid-October draft')).to_have_count(0)
             for route, name in (('schedule/week/2026-10-12', 'Week'), ('schedule/year/2026-10-12', 'Year'), ('schedule/people/2026-10-12', 'People')):
                 show(page, route)
                 expect(view_button(page)).to_have_accessible_name(re.compile(f'^View settings: {name}'))
@@ -681,9 +691,13 @@ def test_every_role_opens_the_schedule_on_desktop_and_phone_in_light_and_dark(br
             # Only coordinators change a draft; every other role reads it.
             drafts = role in ('coordinator', 'admin')
             expect(page.get_by_role('button', name='Add session', exact=True)).to_have_count(1 if drafts else 0)
-            if role != 'staff':
+            if role == 'staff':
+                expect(page.locator('.topbar h1')).to_have_text('Schedule')
+                expect(page.get_by_text('Mid-October draft')).to_have_count(0)
+                assert draft['id'] not in hash_of(page), (role, viewport, hash_of(page))
+            else:
                 # A dated link opens a draft only for those who act on it (schedule.ts defaultRota); reviewers land on
-                # the published layer and open the draft from its own link.
+                # the published layer and open the draft from its own link on desktop.
                 expect(page.locator('.topbar h1')).to_have_text('Mid-October draft' if drafts else 'Schedule')
                 if not drafts and viewport['width'] == 1440:
                     show(page, f"schedule/week/2026-10-12?edit={draft['id']}")
@@ -990,16 +1004,21 @@ def test_the_toolbar_fits_its_space_with_the_auto_schedule_panel_open(browser, l
             assert label.evaluate('e => e.getBoundingClientRect().width') > 1
         if width > 720:
             open_scheduling(page)
-        bar = page.locator('.planner-toolbar')
-        expect(bar.get_by_role('button', name='Add session', exact=True)).to_be_visible()
+        toolbar = page.locator('.planner-toolbar')
+        planner_bar = page.locator('.planner-bar')
+        expect(planner_bar.get_by_role('button', name='Add session', exact=True)).to_be_visible()
         for name in ('Filter', 'Sort') if width > 720 else ('Filter',):  # the phone's day agenda has no sort
-            expect(bar.get_by_role('button', name=name, exact=True)).to_be_visible()
-        clipped = bar.evaluate("""t => {const b = t.getBoundingClientRect();
-            return [...t.querySelectorAll('button, input')].filter(n => n.getClientRects().length).filter(n => {
-                const r = n.getBoundingClientRect();
-                return r.left < b.left - 1 || r.right > b.right + 1 || n.scrollWidth > n.clientWidth + 1;
-            }).map(n => n.getAttribute('aria-label') || n.textContent)}""")
-        assert clipped == [], clipped
-        assert bar.locator('.dt-search-wrap').evaluate('n => n.getBoundingClientRect().width') >= 140
+            expect(toolbar.get_by_role('button', name=name, exact=True)).to_be_visible()
+        for bar in (toolbar, planner_bar):
+            # The planner bar uses display: contents on phones and its draft switcher overlaps the topbar padding.
+            clipped = bar.evaluate("""t => {
+                const bounds = t.matches('.planner-bar') ? t.closest('.topbar') : t;
+                const b = bounds.getBoundingClientRect();
+                return [...t.querySelectorAll('button, input')].filter(n => n.getClientRects().length).filter(n => {
+                    const r = n.getBoundingClientRect();
+                    return r.left < b.left - 1 || r.right > b.right + 1 || n.scrollWidth > n.clientWidth + 1;
+                }).map(n => n.getAttribute('aria-label') || n.textContent)}""")
+            assert clipped == [], clipped
+        assert toolbar.locator('.dt-search-wrap').evaluate('n => n.getBoundingClientRect().width') >= 140
     finally:
         context.close()

@@ -9,6 +9,74 @@ from packages.domain.cp_sat import generate as cp_sat_generate
 from packages.domain.generation import generate as greedy_generate
 from packages.domain.validation import evaluate
 from .test_generation_superseded_apply import apply, run
+from .unit_seed import (
+    PgTemplatePool,
+    SqliteScenarioPool,
+    fast_shift,
+    fast_workspace,
+    restore_scenario,
+)
+
+
+def _preauth_zero_limit_roles(harness):
+    for role in ('coordinator', 'approver', 'admin'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _live_zero_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('live-zero-limits'),
+        template_path,
+        seed,
+        base_setup=_preauth_zero_limit_roles,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_live_zero_sqlite_pool, request):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        yield request.getfixturevalue('pg')
+        return
+    yield _live_zero_sqlite_pool.prepare_test()
+
+
+@pytest.fixture(scope='module')
+def _live_zero_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_zero_limit_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def pg(_live_zero_pg_pool):
+    with _live_zero_pg_pool.test_harness() as harness:
+        yield harness
+
+
+def _build_zero_maximum_setup(h, change, occupied, submitted):
+    policy = h.policy({'kind': 'max_duties', 'maximum': 1}) if change == 'tightened' else None
+    draft = fast_shift(h, fast_workspace(h, 'Synthetic live prohibition'), people=None if occupied else [])['workspace']
+    if submitted:
+        draft = h.command('coordinator', 'workspace.submit', {'reason': 'Independent test review decision'},
+                          draft['id'], draft['revision'], hydrate_validation=False)['workspace']
+    return policy, draft
+
+
+def _zero_maximum_setup(h, change, occupied, submitted):
+    return restore_scenario(
+        h,
+        ('zero_maximum_setup', change, occupied, submitted),
+        lambda target: _build_zero_maximum_setup(target, change, occupied, submitted),
+    )
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -16,11 +84,8 @@ from .test_generation_superseded_apply import apply, run
 @pytest.mark.parametrize('path', ['check', 'greedy', 'cp_sat', 'apply', 'submit', 'approve'])
 def test_zero_maximum_binds_live_after_draft_capture(request, backend, change, path):
     h = request.getfixturevalue(backend)
-    policy = h.policy({'kind': 'max_duties', 'maximum': 1}) if change == 'tightened' else None
     occupied = path in {'check', 'submit', 'approve'}
-    draft = h.shift(h.workspace('Synthetic live prohibition'), people=None if occupied else [])['workspace']
-    if path == 'approve':
-        draft = h.lifecycle(draft, 'submit')['workspace']
+    policy, draft = _zero_maximum_setup(h, change, occupied, path == 'approve')
     job = run(h, draft) if path == 'apply' else None
     control = h.snapshot(draft)
     if policy:
@@ -265,7 +330,7 @@ def test_live_zero_scope_requires_reason_and_keeps_the_blocking_finding(request,
                   'reason': 'Synthetic membership'}, tag['id'], tag['revision'])
         scope = {'conditions': {'match': 'all', 'conditions': [
             {'field': 'tags', 'op': 'any', 'values': [tag['id']]}]}}
-    draft = h.shift(h.workspace('Synthetic scoped prohibition'), people=[])['workspace']
+    draft = fast_shift(h, fast_workspace(h, 'Synthetic scoped prohibition'), people=[])['workspace']
     h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'week'}, scope)
     start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     payload = {'workspace_id': draft['id'], 'assignment_type_id': h.seed['type'],
@@ -274,21 +339,25 @@ def test_live_zero_scope_requires_reason_and_keeps_the_blocking_finding(request,
                'participants': [{'person_id': person, 'start': start, 'end': end}]}
     refused = h.command('coordinator', 'shift.create', payload, revision=draft['revision'], status=422)
     assert refused['error']['code'] == 'PERSON_UNAVAILABLE'
-    admitted = h.shift(draft, people=[person])
+    admitted = fast_shift(h, draft, people=[person])
     assert any(f['code'] == 'MAX_DUTIES' and f['severity'] == 'error'
                for f in h.detail(admitted['workspace'])['workspace']['validation']['findings'])
 
 
-def overtime_draft(h):
+def _build_overtime_draft(h):
     from .test_overtime_extra_cover import extra_type
 
     duty_type = extra_type(h)
     person = h.seed['people'][0]
     h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')
-    draft = h.shift(h.workspace('Synthetic overtime cap'), typ=duty_type['id'], people=[])['workspace']
-    draft = h.shift(draft, typ=duty_type['id'], people=[], start='2026-10-05T08:00:00+02:00',
-                    end='2026-10-05T12:00:00+02:00')['workspace']
+    draft = fast_shift(h, fast_workspace(h, 'Synthetic overtime cap'), typ=duty_type['id'], people=[])['workspace']
+    draft = fast_shift(h, draft, typ=duty_type['id'], people=[], start='2026-10-05T08:00:00+02:00',
+                       end='2026-10-05T12:00:00+02:00')['workspace']
     return draft, person
+
+
+def overtime_draft(h):
+    return restore_scenario(h, 'overtime_draft', _build_overtime_draft)
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -404,8 +473,8 @@ def test_late_zero_quota_is_one_obligation_in_check_generation_and_apply(h, styl
 
 def test_late_positive_overtime_quota_binds_a_draft_at_two(h):
     draft, person = overtime_draft(h)
-    draft = h.shift(draft, typ=h.detail(draft)['shifts'][0]['assignment_type_id'], people=[],
-                    start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
+    draft = fast_shift(h, draft, typ=h.detail(draft)['shifts'][0]['assignment_type_id'], people=[],
+                       start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
     cap = h.policy({'kind': 'block_quota', 'starts_on': draft['starts_on'], 'ends_on': draft['ends_on'],
                     'metric': 'duties', 'comparison': 'maximum', 'amount': 2, 'overtime': 'only'},
                    {'person_id': person})
@@ -422,7 +491,7 @@ def test_more_specific_nonzero_live_line_cannot_loosen_zero(request, backend):
     from .test_rule_catalogue_api import approve, line, person, propose
 
     h = request.getfixturevalue(backend)
-    draft = h.shift(h.workspace('Synthetic scoped zero line'), people=h.seed['people'][:2])['workspace']
+    draft = fast_shift(h, fast_workspace(h, 'Synthetic scoped zero line'), people=h.seed['people'][:2])['workspace']
     everyone = line(numbers={'max': {'value': 0}})
     specific = line(who=person(h.seed['people'][0]), numbers={'max': {'value': 2}})
     rule = approve(h, propose(h, 'duties_per_week', [everyone, specific],
@@ -460,7 +529,11 @@ def test_more_specific_nonzero_live_line_cannot_loosen_zero(request, backend):
 @pytest.mark.parametrize('rule', [{'kind': 'max_hours', 'hours': 0}, {'kind': 'max_consecutive_days', 'maximum': 0}])
 def test_zero_hours_and_consecutive_limits_bind_existing_assignments(request, backend, rule):
     h = request.getfixturevalue(backend)
-    draft = h.shift(h.workspace('Synthetic zero ceiling'))['workspace']
+    draft = restore_scenario(
+        h,
+        'zero_ceiling_draft',
+        lambda target: fast_shift(target, fast_workspace(target, 'Synthetic zero ceiling'))['workspace'],
+    )
     legacy = rule['kind'] == 'max_consecutive_days'
     zero = h.policy({**rule, 'maximum': 1} if legacy else rule)
     if legacy:
@@ -497,7 +570,7 @@ def empty_for_person(data, person_id):
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_live_zero_copy_preserves_approved_exception_identity_and_validity(h):
     source = h.policy({'kind': 'max_duties', 'maximum': 2, 'window': 'day'}, exception=True)
-    draft = h.shift(h.workspace('Synthetic exception copy'))['workspace']
+    draft = fast_shift(h, fast_workspace(h, 'Synthetic exception copy'))['workspace']
     tighten(h, source, {'kind': 'max_duties', 'maximum': 0, 'window': 'day'})
     before = h.snapshot(draft)
     finding, = [f for f in evaluate(before)['findings'] if f['code'] == 'MAX_DUTIES']
@@ -530,7 +603,7 @@ def test_live_zero_copy_preserves_approved_exception_identity_and_validity(h):
     draft = h.detail(draft)['workspace']
     shift = h.detail(draft)['shifts'][0]
     draft = h.command('coordinator', 'shift.update', payload(h, draft, shift, people=[]),
-                      revision=draft['revision'])['workspace']
+                      revision=draft['revision'], hydrate_validation=False)['workspace']
     saved = h.command('coordinator', 'shift.update', payload(h, draft, shift), revision=draft['revision'])
     assert not any(f['code'] == 'MAX_DUTIES' for f in saved['validation']['findings'])
 
@@ -538,7 +611,7 @@ def test_live_zero_copy_preserves_approved_exception_identity_and_validity(h):
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_rota_adjustment_reaches_live_zero_copy(h):
     source = h.policy({'kind': 'max_duties', 'maximum': 2})
-    draft = h.shift(h.workspace('Synthetic adjusted zero copy'))['workspace']
+    draft = fast_shift(h, fast_workspace(h, 'Synthetic adjusted zero copy'))['workspace']
     tighten(h, source, {'kind': 'max_duties', 'maximum': 0})
     assert any(f['code'] == 'MAX_DUTIES' for f in evaluate(h.snapshot(draft))['findings'])
     draft = h.command('coordinator', 'workspace.rule_adjust', {'policy_id': source['id'],
@@ -557,7 +630,7 @@ def test_apply_recheck_keeps_approved_adjustment_for_live_replacement(h):
     from apps.api.snapshots import domain_snapshot
 
     source = h.policy({'kind': 'max_duties', 'maximum': 0})
-    draft = h.shift(h.workspace('Synthetic adjusted prohibition'), people=[])['workspace']
+    draft = fast_shift(h, fast_workspace(h, 'Synthetic adjusted prohibition'), people=[])['workspace']
     tighten(h, source, {'kind': 'max_duties', 'maximum': 1})
     draft = h.command('coordinator', 'workspace.rule_adjust', {'policy_id': source['id'],
         'mode': 'set', 'amount': 2, 'reason': 'Synthetic adjustment for the tested rota'},
@@ -575,7 +648,7 @@ def test_scoped_rota_adjustment_reaches_live_zero_only_for_its_person_and_dates(
 
     authored = line(numbers={'max': {'value': 2}})
     source = approve(h, propose(h, 'duties_per_week', [authored])['record'])
-    draft = h.shift(h.workspace('Synthetic dated rota adjustment'), people=[])['workspace']
+    draft = fast_shift(h, fast_workspace(h, 'Synthetic dated rota adjustment'), people=[])['workspace']
     rule = deepcopy(source['definition']['rule'])
     rule['lines'][0]['numbers']['max']['value'] = 0
     tighten(h, source, rule)
@@ -627,7 +700,7 @@ def test_target_override_changes_captured_target_but_cannot_waive_live_zero(h):
             'metric': 'duties', 'comparison': 'target', 'amount': 2, 'prorate_department_days': True,
             'reference_days': 7}
     source = h.policy(rule, severity='advisory')
-    draft = h.shift(h.workspace('Synthetic target and ceiling'))['workspace']
+    draft = fast_shift(h, fast_workspace(h, 'Synthetic target and ceiling'))['workspace']
     draft = h.command('coordinator', 'workspace.target_override', {'policy_id': source['id'],
         'person_id': h.seed['people'][0], 'amount': 1, 'reason': 'Synthetic target adjustment'},
         draft['id'], draft['revision'])['workspace']
@@ -660,7 +733,11 @@ def test_live_zero_dates_and_synchronous_edit_refusal_use_the_shared_reader(h, k
     from .test_assignment_override_reason import payload
     from .test_perf5_edit_reply import worker_up
 
-    draft = h.shift(h.workspace('Synthetic dated ceiling'), people=[])['workspace']
+    draft = restore_scenario(
+        h,
+        'dated_ceiling_draft',
+        lambda target: fast_shift(target, fast_workspace(target, 'Synthetic dated ceiling'), people=[])['workspace'],
+    )
     if kind == 'range':
         rule = {'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
                 'metric': 'duties', 'comparison': 'range', 'amount': 0, 'maximum_amount': 0}
@@ -720,7 +797,7 @@ def test_seeded_zero_default_binds_without_duplicate_obligations(h, timing):
 
     if timing == 'before_capture':
         seed_zero()
-    draft = h.shift(h.workspace('Synthetic seeded zero rule'))['workspace']
+    draft = fast_shift(h, fast_workspace(h, 'Synthetic seeded zero rule'))['workspace']
     if timing == 'after_capture':
         seed_zero()
     data = h.snapshot(draft)
@@ -743,11 +820,11 @@ def test_apply_checks_both_the_positive_and_zero_limits_in_a_live_revision(reque
     positive_person, zero_person = h.seed['people'][:2]
     general = line(numbers={'max': {'value': 5}})
     source = approve(h, propose(h, 'duties_per_week', [general])['record'])
-    draft = h.shift(h.workspace('Synthetic mixed duty limits'), people=[positive_person])['workspace']
-    draft = h.shift(draft, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
-                    people=[positive_person])['workspace']
-    positive_slot = h.shift(draft, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])
-    zero_slot = h.shift(positive_slot['workspace'], '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[])
+    draft = fast_shift(h, fast_workspace(h, 'Synthetic mixed duty limits'), people=[positive_person])['workspace']
+    draft = fast_shift(h, draft, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
+                       people=[positive_person])['workspace']
+    positive_slot = fast_shift(h, draft, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])
+    zero_slot = fast_shift(h, positive_slot['workspace'], '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[])
     draft = zero_slot['workspace']
     zero_proposal = run(h, draft, sessions=[zero_slot['shift_id']], population=group(zero_person))
     # #797 ruling 19 Nov: every late mandatory rule, positive included, binds drafts
@@ -780,14 +857,14 @@ def test_live_person_zero_preserves_captured_caps_at_check_and_apply(request, ba
         h.configure('programme_memberships', {'person_id': pid, 'programme_id': programme['id'],
                     'starts_on': '2020-01-01', 'ends_on': '2030-01-01'}, role='coordinator')
     captured = h.policy({'kind': 'max_hours', 'hours': 48})
-    slot = h.shift(h.workspace('Synthetic captured hours cap'), '2026-10-10T08:00:00+02:00',
-                   '2026-10-10T16:00:00+02:00', people=[])
+    slot = fast_shift(h, fast_workspace(h, 'Synthetic captured hours cap'), '2026-10-10T08:00:00+02:00',
+                      '2026-10-10T16:00:00+02:00', people=[])
     draft = slot['workspace']
     capped_job = run(h, draft, sessions=[slot['shift_id']], population=group(capped_person))
     zero_job = run(h, draft, sessions=[slot['shift_id']], population=group(zero_person))
     for day in range(4, 10):
-        draft = h.shift(draft, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T16:00:00+02:00',
-                        people=[capped_person])['workspace']
+        draft = fast_shift(h, draft, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T16:00:00+02:00',
+                           people=[capped_person])['workspace']
 
     live = h.policy({'kind': 'max_hours', 'hours': 40}, {'programme_id': programme['id']})
     definition = PolicyDefinition.model_validate({**live['definition'], 'overrides': [captured['id']],
@@ -824,10 +901,10 @@ def test_only_the_live_zero_quota_clamps_counts_to_policy_validity(request, back
             'metric': 'duties', 'comparison': 'maximum', 'amount': 3}
     source = h.policy(rule, {'person_id': pid})
     tighten(h, source, rule, starts_on=date(2026, 10, 5), ends_on=date(2026, 10, 6))
-    draft = h.shift(h.workspace('Synthetic dated block quota'), people=[pid])['workspace']
+    draft = fast_shift(h, fast_workspace(h, 'Synthetic dated block quota'), people=[pid])['workspace']
     for day in ('05', '06'):
-        draft = h.shift(draft, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00',
-                        people=[pid])['workspace']
+        draft = fast_shift(h, draft, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00',
+                           people=[pid])['workspace']
     tighten(h, source, {**rule, 'amount': 0})
     validation = evaluate(h.snapshot(draft))
     assert {(row['policy_id'], row['amount']): row['actual'] for row in validation['quota_report']['rows']

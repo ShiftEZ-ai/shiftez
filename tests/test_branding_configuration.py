@@ -97,12 +97,12 @@ def test_branding_is_revision_guarded_audited_and_undoable_without_rewriting_his
     h.command('admin', 'branding.update', names(app_name='Stale change'), revision=1, status=409)
     h.command('admin', 'branding.update', names(), target=str(uuid.uuid4()), revision=2, status=422)
     before = h.get('admin', '/api/admin/branding/history')['versions']
-    assert [v['object_revision'] for v in before] == [1, 2]
-    assert before[-1]['reason'] == names()['reason']
+    assert [v['object_revision'] for v in before] == [2, 1]
+    assert before[0]['reason'] == names()['reason']
     assert h.get('admin', '/api/admin/branding/history?limit=1&offset=1')['versions'] == before[1:]
     undone = h.command('admin', 'branding.undo', {'reason': 'Undo application branding'}, revision=2)
     assert undone['branding'] == {**public_defaults(), 'revision': 3}
-    assert h.get('admin', '/api/admin/branding/history')['versions'][:2] == before
+    assert h.get('admin', '/api/admin/branding/history')['versions'][1:] == before
     with transaction(h.app.state.engine) as db:
         events = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.action.like('branding.%'))))
         assert [e.action for e in events] == ['branding.update', 'branding.undo']
@@ -116,6 +116,52 @@ def names_without_reason():
 
 
 @pytest.mark.usefixtures('branding_editor')
+def test_history_pages_newest_first_past_one_hundred_versions_with_tied_times(h, monkeypatch):
+    # Every version shares one saved time, so only the server's tie-breaker (revision, then id) orders them.
+    freeze_clock(monkeypatch, datetime(2026, 10, 3, 9, tzinfo=timezone.utc))
+    for revision in range(1, 103):
+        h.command('admin', 'branding.update', names(app_name=f'Name {revision}'), revision=revision)
+    first = h.get('admin', '/api/admin/branding/history')
+    assert len(first['versions']) == 100 and first['has_more']
+    assert first['next_cursor'] == first['versions'][-1]['id']
+    # A change saved between pages goes on top: the continuation neither repeats nor skips a version.
+    h.command('admin', 'branding.update', names(app_name='Saved meanwhile'), revision=103)
+    rest = h.get('admin', f"/api/admin/branding/history?before={first['next_cursor']}")
+    assert not rest['has_more'] and rest['next_cursor'] is None
+    assert [v['object_revision'] for v in first['versions'] + rest['versions']] == list(range(103, 0, -1))
+    assert first['versions'][0]['snapshot']['data']['app_name'] == 'Name 102'
+    assert h.get('admin', '/api/admin/branding/history?limit=1')['versions'][0]['object_revision'] == 104
+    assert h.get('admin', '/api/admin/branding/history?limit=2&offset=1')['versions'] == first['versions'][:2]
+    assert h.get('admin', f'/api/admin/branding/history?before={uuid.uuid4()}', status=422)['error']['code'] == 'INVALID_CURSOR'
+
+
+@pytest.mark.parametrize('h', ['sqlite', 'postgresql'], indirect=True)
+@pytest.mark.usefixtures('branding_editor')
+def test_history_cursor_orders_tied_times_on_both_databases(h, monkeypatch):
+    # A short history paged two at a time runs the cursor's row-value filter on each database, with one saved time.
+    freeze_clock(monkeypatch, datetime(2026, 10, 3, 9, tzinfo=timezone.utc))
+    for revision in range(1, 5):
+        h.command('admin', 'branding.update', names(app_name=f'Name {revision}'), revision=revision)
+    url = '/api/admin/branding/history?limit=2'
+
+    def revisions(page):
+        return [v['object_revision'] for v in page['versions']]
+
+    first = h.get('admin', url)
+    assert revisions(first) == [5, 4] and first['has_more'] and first['next_cursor'] == first['versions'][-1]['id']
+    h.command('admin', 'branding.update', names(app_name='Saved meanwhile'), revision=5)
+    second = h.get('admin', f"{url}&before={first['next_cursor']}")
+    assert revisions(second) == [3, 2] and second['has_more'] and second['next_cursor'] == second['versions'][-1]['id']
+    last = h.get('admin', f"{url}&before={second['next_cursor']}")
+    assert revisions(last) == [1] and not last['has_more'] and last['next_cursor'] is None
+    oldest = last['versions'][0]['id']
+    assert h.get('admin', f'{url}&before={oldest}') == {'versions': [], 'has_more': False, 'next_cursor': None}
+    assert revisions(h.get('admin', url)) == [6, 5]
+    assert h.get('admin', f'{url}&before={uuid.uuid4()}', status=422)['error']['code'] == 'INVALID_CURSOR'
+    h.get('admin', f'{url}&before=not-a-version', status=422)
+
+
+@pytest.mark.usefixtures('branding_editor')
 def test_two_simultaneous_updates_have_one_winner(h):
     client = h.client('admin')
 
@@ -126,6 +172,85 @@ def test_two_simultaneous_updates_have_one_winner(h):
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sorted(pool.map(save, ['First edit', 'Other edit'])) == [200, 409]
     assert len(h.get('admin', '/api/admin/branding/history')['versions']) == 2
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('first_write', [False, True])
+@pytest.mark.parametrize('same_fields', [False, True])
+@pytest.mark.usefixtures('branding_editor')
+def test_branding_revision_stays_install_wide_unique_across_departments_without_the_write_queue(h, first_write,
+                                                                                              same_fields):
+    """History is keyed per department, so the singleton row alone must refuse a second department's writer,
+    even one saving the very same fields."""
+    from concurrent.futures import Future
+    from time import monotonic
+    from sqlalchemy import text
+    from apps.api.errors import Problem
+
+    engine, wait = h.app.state.engine, 30
+    postgres = engine.dialect.name == 'postgresql'
+    if not first_write:
+        h.command('admin', 'branding.update', names(), revision=1)
+    revision = 1 if first_write else 2
+    with transaction(engine, write=True) as db:
+        org = m.Organisation(name='Another organisation', timezone='UTC')
+        db.add(org)
+        db.flush()
+        other = m.Department(organisation_id=org.id, name='Another department')
+        db.add(other)
+        db.flush()
+        other_department = other.id
+    first_actor, second_actor = (
+        auth.Actor(identity_id=h.seed['identities'][role], department_id=department, organisation_id='synthetic',
+                   display_name='Fictional editor', roles=frozenset(s.PERMISSIONS['branding.configure']),
+                   person_id=None, session_id='synthetic')
+        for role, department in (('admin', h.seed['department_id']), ('operator', other_department)))
+
+    def change(db, actor, name):
+        branding.change(db, actor, s.Command(kind='branding.update', expected_revision=revision,
+                                             payload=names(app_name=name)))
+
+    second_pid = Future()
+
+    def second():
+        # serialize=False skips the install-wide write queue; only the branding row guards this race.
+        with transaction(engine, write=True, serialize=False) as db:
+            if postgres:
+                second_pid.set_result(db.scalar(text('SELECT pg_backend_pid()')))
+            try:
+                change(db, second_actor, 'First department' if same_fields else 'Second department')
+            except Problem as problem:
+                return problem.status, problem.code, problem.details
+            return 200, None, None
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction(engine, write=True, serialize=False) as db:
+            change(db, first_actor, 'First department')
+            pending = pool.submit(second)
+            if postgres:
+                pid, deadline, blocked = second_pid.result(timeout=wait), monotonic() + wait, False
+                while not blocked and not pending.done() and monotonic() < deadline:
+                    blocked = db.scalar(text('SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))'), {'pid': pid})
+                assert blocked, 'PostgreSQL did not report the first branding writer blocking the second'
+        assert pending.result(timeout=wait) == (409, 'STALE_REVISION', {'current_revision': revision + 1})
+    versions = h.get('admin', '/api/admin/branding/history')['versions']
+    assert [(v['object_revision'], v['department_id']) for v in versions] == [
+        (n, h.seed['department_id']) for n in range(revision + 1, 0, -1)]
+    assert h.get('staff', '/api/branding')['app_name'] == 'First department'
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.usefixtures('branding_editor')
+def test_first_branding_write_reraises_integrity_errors_that_are_not_a_concurrent_first_write(h):
+    from sqlalchemy.exc import IntegrityError
+
+    actor = auth.Actor(identity_id=h.seed['identities']['admin'], department_id=h.seed['department_id'],
+                       organisation_id='synthetic', display_name='Fictional editor',
+                       roles=frozenset(s.PERMISSIONS['branding.configure']), person_id=None, session_id='synthetic')
+    with pytest.raises(IntegrityError), transaction(h.app.state.engine, write=True) as db, db.no_autoflush:
+        db.add(m.Organisation(name=None, timezone='UTC'))  # not the singleton key: never a stale revision
+        branding.change(db, actor, s.Command(kind='branding.update', expected_revision=1, payload=names()))
+    assert h.get('staff', '/api/branding') == {**public_defaults(), 'revision': 1}
 
 
 @pytest.mark.parametrize('grant', ['missing', 'revoked', 'expired', 'future', 'current'])
@@ -189,7 +314,7 @@ def test_operator_edits_branding_after_department_creation(h):
     assert replayed == saved
     assert h.get('admin', '/api/admin/branding')['branding'] == saved['branding']
     assert h.command('operator', 'branding.update', change, revision=revision, status=409)['error']['code'] == 'STALE_REVISION'
-    assert h.get('operator', '/api/admin/branding/history')['versions'][-1]['actor_id'] == h.seed['identities']['operator']
+    assert h.get('operator', '/api/admin/branding/history')['versions'][0]['actor_id'] == h.seed['identities']['operator']
     undone = h.command('operator', 'branding.undo', {'reason': 'Restore shared branding'}, revision=revision + 1)
     assert undone['branding'] == {**original, 'revision': revision + 2}
 

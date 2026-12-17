@@ -1,6 +1,6 @@
 """Loading states reviewed: a page's skeleton fills its content area, its rows scaling with the height; a
-long wait draws nothing over it reviewed. LOADING_SHOTS=<folder> keeps a
-screenshot of the Planner, Home, Fairness and a person panel while loading and during the long wait."""
+long wait draws nothing over it reviewed. Every run checks the Planner, Home, Fairness and a person panel while
+loading and during the long wait; LOADING_SHOTS=<folder> also keeps a screenshot of each."""
 import os
 import re
 from pathlib import Path
@@ -68,28 +68,31 @@ def test_a_page_skeleton_fills_the_height_and_its_rows_scale_with_it(browser, li
 
 @pytest.mark.parametrize('width,theme', VIEWS)
 def test_loading_shots(browser, live_server, h, width, theme):
-    """Screenshots (LOADING_SHOTS) of each surface while loading and during the long wait, checked by eye."""
-    if not SHOTS:
-        pytest.skip('LOADING_SHOTS not set')
+    """Each surface shows its skeleton while loading and says the long wait; LOADING_SHOTS keeps screenshots of both."""
     size = {'width': width, 'height': 900 if width == 1440 else 844}
     target = next(p for p in h.get('coordinator', '/api/catalogues')['people'] if p['id'] == h.seed['people'][0])
-    surfaces = [('planner', '**/api/workspaces?limit=*', '#schedule'), ('home', re.compile(r'.*/api/home(\?.*)?$'), '#home'),
+    # The planner waits on whichever of its first reads is slower (the rota list or its saved views): hold both.
+    surfaces = [('planner', re.compile(r'.*/api/(workspaces\?limit=|table-views\?table=planner).*'), '#schedule'),
+                ('home', re.compile(r'.*/api/home(\?.*)?$'), '#home'),
                 ('fairness', '**/api/fairness/**', '#insights/fairness')]
     for name, pattern, address in surfaces + [('panel', '**/api/people/*/card*', None)]:
         context, page = sign_in(browser, live_server, 'coordinator', size, color_scheme=theme)
         try:
             page.clock.install()
             navigate(page, 'requests')
+            without_kept_replies(page)  # else the page answers from replies an earlier page kept and waits on nothing
             if address:
                 held = open_held(page, pattern, address)
             else:
                 held = []
                 page.route(pattern, lambda route: held.append(route))
                 open_person(page, target)
-            expect(page.locator('#main .loading:not(.sk-wait), .dock-panel .loading:not(.sk-wait), [role=region] .loading:not(.sk-wait)').first).to_be_visible()
+            # Fairness replaces the page skeleton after saved views load. Time the held sections themselves.
+            surface = page.locator('#main .fx-section' if name == 'fairness' else '#main, .dock-panel, [role=region]')
+            expect(surface.locator('.loading:not(.sk-wait)').first).to_be_visible()
             shot(page, f'{name}-loading-{width}-{theme}')
             page.clock.fast_forward(15_500)
-            expect(page.get_by_text(re.compile(r'^Still loading · 0:1\d$')).first).to_be_visible()
+            expect(surface.get_by_text(re.compile(r'^Still loading · 0:1\d$')).first).to_be_visible()
             shot(page, f'{name}-long-wait-{width}-{theme}')
             release(page, pattern, held)
         finally:

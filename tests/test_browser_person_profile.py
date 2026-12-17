@@ -6,7 +6,7 @@ import os
 import re
 import time
 import uuid
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -19,7 +19,7 @@ from apps.api.db import transaction
 from .conftest import TEST_PASSWORD
 from .governance_support import add_current_rank, add_department_people, developer, identity
 from .test_browser import (browser, live_server, new_context, PAGE_LOAD_MS, sign_in, navigate,  # noqa: F401
-                           expect_loaded, fonts_ready, wait_held, wait_until)
+                           expect_loaded, fonts_ready, route_fetch, wait_held, wait_until)
 from .test_browser_people_merged import expect_tabs, row
 from .test_browser_requests import published, day
 from .test_browser_audit_request_swaps import offer_payload
@@ -409,7 +409,7 @@ def test_granting_a_skill_opens_the_affected_published_duties(browser, live_serv
         payload = route.request.post_data_json if route.request.method == 'POST' else None
         if not isinstance(payload, dict) or payload.get('kind') != 'grant.create':
             return route.continue_()
-        reply = route.fetch()
+        reply = route_fetch(route)
         body = reply.json()
         if (payload.get('payload') or {}).get('capability_id') == impact_skill['id']:
             body['published_impact'] = {
@@ -923,6 +923,63 @@ def test_person_history_pages_subject_changes_not_changes_by_that_person(browser
         panel.get_by_role('button', name='Close panel', exact=True).click()
         expect(panel).to_have_count(0)
         expect(page.locator('.unsaved-bar')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_person_history_pages_sign_ins_in_the_selected_dates(browser, live_server, h):
+    p = person(h)
+    inside = datetime(2026, 9, 2, 8, tzinfo=timezone.utc)
+    identity_id = h.seed['identities']['staff']
+    with transaction(h.app.state.engine, write=True) as db:
+        def sign_in_event(when, device):
+            session_id = str(uuid.uuid4())
+            return m.AuditEvent(department_id=h.seed['department_id'], actor_id=identity_id, created_at=when,
+                action='auth.sign_in', target_id=session_id, reason='Signed in',
+                detail={'person_id': p['id'], 'identity_id': identity_id, 'session_id': session_id, 'device_label': device},
+                correlation_id='profile-sign-in-range')
+
+        db.add(sign_in_event(inside, 'Older matching device'))
+        db.add_all(sign_in_event(inside + timedelta(hours=1, minutes=n), 'Newer matching device') for n in range(50))
+        db.add_all(sign_in_event(inside + timedelta(days=2, minutes=n), 'Outside-range device') for n in range(100))
+        db.add(m.AuditEvent(department_id=h.seed['department_id'], actor_id=identity_id,
+            created_at=inside + timedelta(minutes=30), action='catalogue.update', target_id=p['id'],
+            reason='Change between sign-ins', detail={'catalogue': 'people'}, correlation_id='profile-sign-in-range'))
+
+    context, page = sign_in(browser, live_server, developer(h))
+    try:
+        panel = open_person(page, p)
+        panel.get_by_role('tab', name='History', exact=True).click()
+        tab = panel.get_by_role('tabpanel', name='History', exact=True)
+        expect(tab).to_contain_text('Outside-range device')
+        profile_dates(tab, '2026-09-02', '2026-09-02')
+        expect(tab).to_contain_text('Newer matching device')
+        expect(tab).not_to_contain_text('Outside-range device')
+        expect(tab).not_to_contain_text('Older matching device')
+        expect(tab).not_to_contain_text('No sign-ins in this period')
+
+        older = tab.get_by_role('button', name='Older', exact=True)
+        newer = tab.get_by_role('button', name='Newer', exact=True)
+        expect(older).to_be_enabled()
+        older.click()
+        expect(tab.locator('.audit-row')).to_have_count(2)
+        expect(tab.locator('.audit-row').nth(0)).to_contain_text('Change between sign-ins')
+        expect(tab.locator('.audit-row').nth(1)).to_contain_text('Older matching device')
+        expect(older).to_be_disabled()
+        newer.click()
+        expect(tab).to_contain_text('Newer matching device')
+        expect(tab).not_to_contain_text('Older matching device')
+
+        profile_dates(tab, '2026-09-01', '2026-09-01')
+        expect(tab).to_contain_text('No sign-ins in this period')
+        expect(tab.locator('.dt-pager button')).to_have_count(0)
+
+        # 367 days typed: the server refuses that sign-in read, so changes still show and the tab says why sign-ins are missing.
+        profile_dates(tab, '2025-09-01', '2026-09-02')
+        expect(tab).to_contain_text('Sign-ins show for periods of up to 366 days.')
+        expect(tab).to_contain_text('Change between sign-ins')
+        expect(tab).not_to_contain_text('Newer matching device')
+        expect(tab.get_by_role('button', name='Retry')).to_have_count(0)
     finally:
         context.close()
 

@@ -5,6 +5,7 @@ import json
 import subprocess
 
 from .test_client_autoschedule_live import GLOBALS
+from .test_client_empty_picker_next_steps import run
 
 DIST = '/api/fairness/distribution?starts_on=2026-10-01&ends_on=2026-11-01&metric=duties'
 GOALS = '/api/fairness/goals?starts_on=2026-10-01&ends_on=2026-11-01'
@@ -67,3 +68,149 @@ def test_fairness_month_year_and_unit_pluralization(client_modules):
         'pair1': '1 session together',
         'wish1': '1 preference point',
     }
+
+
+def test_one_counted_month_compares_people_inline_and_keeps_session_actions(client_modules):
+    got = run(client_modules, r"""
+const {personLines}=await mod('fairness.js');
+const rows=[{person_id:'a',name:'Person A',value:2.5,months:{'2026-10':2.5}},
+            {person_id:'b',name:'Person B',value:5,months:{'2026-10':5}},
+            {person_id:'c',name:'Person C',value:0,months:{}}];
+const opened=[],draw=(people,months)=>personLines(people,months,'h','Hours',p=>opened.push(p.person_id));
+const chart=draw(rows,['2026-09','2026-10','2026-11']),one=draw(rows.slice(0,1),['2026-10']);
+await Promise.resolve();
+const entries=chart.querySelectorAll('button');
+entries[1].dispatchEvent(new Event('focus'));
+entries[1].click();
+one.querySelector('button').click();
+console.log(JSON.stringify({
+  month:chart.querySelector('.fx-month')?.textContent,
+  rows:chart.querySelectorAll('.fx-series').map(g=>[g.querySelector('.truncate')?.textContent,
+    g.querySelector('.fx-val')?.textContent,g.querySelector('line')?.getAttribute('x2')]),
+  highlighted:chart.querySelector('.fx-series.on')?.getAttribute('data-person'),
+  action:entries[1].getAttribute('aria-label'),opened,one:one.textContent,charts:one.querySelectorAll('svg').length,
+}));""")
+    assert got == {
+        'month': 'Oct 2026',
+        'rows': [['Person A', '2.5', '50%'], ['Person B', '5', '100%'], ['Person C', '0', '0%']],
+        'highlighted': 'b', 'action': 'Person B: 5 h in Oct 2026. Show sessions', 'opened': ['b', 'a'],
+        'one': 'Person A · Oct 2026 · 2.5 h', 'charts': 0,
+    }
+
+
+def test_two_counted_months_keep_person_lines_points_and_ticks(client_modules):
+    got = run(client_modules, r"""
+const {personLines}=await mod('fairness.js');
+const chart=personLines([{person_id:'a',name:'Person A',value:3,months:{'2026-12':1,'2027-01':2}}],
+  ['2026-12','2027-01'],'duties','Duties',()=>{});
+const series=chart.querySelector('.fx-series');
+console.log(JSON.stringify({
+  points:series.querySelector('polyline').getAttribute('points').split(' ').length,
+  titles:series.querySelectorAll('title').map(n=>n.textContent),
+  ticks:chart.querySelectorAll('.fx-tick').slice(-2).map(n=>n.textContent),
+}));""")
+    assert got == {'points': 2, 'titles': ['Person A, Dec 2026: 1 duty', 'Person A, Jan 2027: 2 duties'],
+                   'ticks': ['Dec', 'Jan 27']}
+
+
+def test_balance_goal_labels_distinguish_scope_measure_period_without_ordinals(client_modules):
+    """D-096: colliding Balance goals are named by their differing scope, measure, or period in plain wording, and
+    truly identical duplicates fall back to version, added date, or short ID rather than bare (1)/(2) ordinals."""
+    fairness = (client_modules / 'fairness.js').as_uri()
+    script = (
+        GLOBALS + "globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};"
+        f"const f=await import({json.dumps(fairness)});"
+        "const names={service_ids:{s1:'Clinic Alpha',s2:'Clinic Beta'},"
+        "assignment_type_ids:{t1:'Day duty',t2:'Night duty'},"
+        "location_ids:{l1:'North wing',l2:'South wing'},"
+        "category_ids:{c1:'Group A',c2:'Group B'},"
+        "date_set_ids:{ds1:'Public holidays',ds2:'Clinic closures'}};"
+        "const lookup=(field,val)=>names[field]?.[val]||val;"
+        "const labelsOf=list=>{const map=f.goalLabels(list,lookup,'UTC');return list.map(g=>map.get(g));};"
+        "const optionsOf=list=>{const map=f.goalLabels(list,lookup,'UTC');return list.map(g=>f.goalOptionLabel(g,map.get(g),list));};"
+        "const base={name:'Fair share',audience_label:'Everyone',metric:'duties',unit:'duties',aim:'equal_share',"
+        "period:'month',period_start:'2026-10-01',period_end:'2026-11-01',share_by:'available_days',comparison:'within_group',strength:'medium'};"
+        "const cases={"
+        # Scope: audience, count_bucket (clinic/duty type/location/weekday), flat where/when fields, pairing.
+        "audience:labelsOf([{...base,audience_label:'Group A'},{...base,audience_label:'Group B'}]),"
+        "bucketClinic:labelsOf([{...base,count_bucket:[['0:service_ids','s1']]},{...base,count_bucket:[['0:service_ids','s2']]}]),"
+        "bucketDuty:labelsOf([{...base,count_bucket:[['0:assignment_type_ids','t1']]},{...base,count_bucket:[['0:assignment_type_ids','t2']]}]),"
+        "bucketLocationWeekday:labelsOf([{...base,count_bucket:[['0:location_ids','l1'],['1:weekday','0']]},"
+        "{...base,count_bucket:[['0:location_ids','l2'],['1:weekday','4']]}]),"
+        "whereScope:labelsOf([{...base,assignment_type_ids:['t1'],location_ids:['l1']},"
+        "{...base,assignment_type_ids:['t2'],location_ids:['l1']}]),"
+        "whereTree:labelsOf([{...base,where:{match:'all',conditions:[{field:'service_ids',op:'any',values:['s1']}]}},"
+        "{...base,where:{match:'all',conditions:[{field:'service_ids',op:'any',values:['s2']}]}}]),"
+        "whenWeekday:labelsOf([{...base,weekdays:['0']},{...base,weekdays:['4']}]),"
+        "whenTime:labelsOf([{...base,start_time:'08:00',end_time:'16:00'},{...base,start_time:'16:00',end_time:'00:00'}]),"
+        "pairing:labelsOf([{...base,metric:'pair_exposure',pairing:'present'},{...base,metric:'pair_exposure',pairing:'supervised'}]),"
+        # Measure: metric + Compare-with dedup, unit, aim/target, share_by, comparison, distribution, strength.
+        "metric:labelsOf([{...base,metric:'duties'},{...base,metric:'hours'},{...base,metric:'weekends'}]),"
+        "metricOptions:optionsOf([{...base,metric:'duties'},{...base,metric:'hours'}]),"
+        "unit:labelsOf([{...base,name:'Department workload',metric:'workload',unit:'duties'},"
+        "{...base,name:'Department workload',metric:'workload',unit:'h'}]),"
+        "aim:labelsOf([{...base,aim:'equal_share'},{...base,aim:'target',amount:4},{...base,aim:'max_min'}]),"
+        "targetAmount:labelsOf([{...base,aim:'target',people:[{expected:4}]},{...base,aim:'target',people:[{expected:6}]}]),"
+        "shareBy:labelsOf([{...base,share_by:'available_days'},{...base,share_by:'equal'}]),"
+        "comparison:labelsOf([{...base,comparison:'within_group'},{...base,comparison:'pooled'}]),"
+        "distribution:labelsOf([{...base,distribution:'people'},{...base,distribution:'period_spread',distribution_period:'week'},"
+        "{...base,distribution:'period_spread',distribution_period:'rota'}]),"
+        "strength:labelsOf([{...base,strength:'high'},{...base,strength:'low'}]),"
+        # Period: cadence, rolling days, date windows (including repeated trailing word dedup).
+        "periodCadence:labelsOf([{...base,period:'month'},{...base,period:'quarter'},{...base,period:'year'}]),"
+        "rollingDays:labelsOf([{...base,period:'rolling',period_days:28},{...base,period:'rolling',period_days:90}]),"
+        "periodDates:labelsOf([{...base,name:'Weekly clinical target target',starts_on:'2026-10-04',ends_on:'2026-10-11'},"
+        "{...base,name:'Weekly clinical target target',starts_on:'2026-10-11',ends_on:'2026-10-18'}]),"
+        # Identical / versioned / provenance edge cases: never bare (1)/(2).
+        "version:labelsOf([{...base,version:1},{...base,version:2}]),"
+        "createdDate:labelsOf([{...base,created_at:'2026-10-01T08:00:00Z'},{...base,created_at:'2026-10-15T08:00:00Z'}]),"
+        "createdTime:labelsOf([{...base,created_at:'2026-10-01T08:00:00Z'},{...base,created_at:'2026-10-01T14:30:00Z'}]),"
+        "shortId:labelsOf([{...base,policy_id:'pol-1',goal_id:'g0',line:0},{...base,policy_id:'pol-1',goal_id:'g2',line:2}]),"
+        "longId:labelsOf([{...base,policy_id:'pol-1',goal_id:'pol-1:a1b2c3d4e5f67890:apply:m'},"
+        "{...base,policy_id:'pol-1',goal_id:'pol-1:9f8e7d6c5b4a3210:apply:m'}]),"
+        "trueDuplicate:labelsOf([{...base},{...base}]),"
+        "};"
+        "const frozen=Object.freeze({...base,count_bucket:[['0:service_ids','s1']]});"
+        "f.goalLabels([frozen,{...base,count_bucket:[['0:service_ids','s2']]}],lookup,'UTC');"
+        "console.log(JSON.stringify(cases));"
+    )
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout.strip().splitlines()[-1])
+    assert got['audience'] == ['Group A · Duties', 'Group B · Duties']
+    assert got['bucketClinic'] == ['Fair share · Clinic Alpha', 'Fair share · Clinic Beta']
+    assert got['bucketDuty'] == ['Fair share · Day duty', 'Fair share · Night duty']
+    assert got['bucketLocationWeekday'] == ['Fair share · North wing · Monday', 'Fair share · South wing · Friday']
+    assert got['whereScope'] == ['Fair share · Day duty', 'Fair share · Night duty']
+    assert got['whereTree'] == ['Fair share · Clinic Alpha', 'Fair share · Clinic Beta']
+    assert got['whenWeekday'] == ['Fair share · Monday', 'Fair share · Friday']
+    assert got['whenTime'] == ['Fair share · 08:00–16:00', 'Fair share · 16:00–00:00']
+    assert got['pairing'] == ['Fair share · On the same session', 'Fair share · Named supervisor']
+    assert got['metric'] == ['Fair share · Duties', 'Fair share · Hours', 'Fair share · Weekends worked']
+    assert got['metricOptions'] == ['Fair share · Duties', 'Fair share · Hours']
+    assert got['unit'] == ['Department workload · Duties', 'Department workload · Hours']
+    assert got['aim'] == ['Fair share · Equal share', 'Fair share · Target 4 duties', 'Fair share · Lift lowest share']
+    assert got['targetAmount'] == ['Fair share · Target 4 duties', 'Fair share · Target 6 duties']
+    assert got['shareBy'] == ['Fair share · Shared by days each person is available', 'Fair share · Shared equally']
+    assert got['comparison'] == ['Fair share · Each group on its own', 'Fair share · Pool these groups together']
+    assert got['distribution'] == ['Fair share · Across people', 'Fair share · Spread by week', 'Fair share · Spread across the rota']
+    assert got['strength'] == ['Fair share · Advisory · high', 'Fair share · Advisory · low']
+    assert got['periodCadence'] == ['Fair share · Calendar month', 'Fair share · Quarter', 'Fair share · Year']
+    assert got['rollingDays'] == ['Fair share · Last 28 days', 'Fair share · Last 90 days']
+    assert got['periodDates'] == [
+        'Weekly clinical target · 4 Oct 2026 – 10 Oct 2026',
+        'Weekly clinical target · 11 Oct 2026 – 17 Oct 2026',
+    ]
+    assert got['version'] == ['Fair share · Version 1', 'Fair share · Version 2']
+    assert got['createdDate'] == ['Fair share · Added 1 Oct 2026', 'Fair share · Added 15 Oct 2026']
+    assert got['createdTime'] == ['Fair share · Added 1 Oct 2026, 08:00', 'Fair share · Added 1 Oct 2026, 14:30']
+    assert got['shortId'] == ['Fair share · ID g0', 'Fair share · ID g2']
+    assert got['longId'] == ['Fair share · ID a1b2c3d4', 'Fair share · ID 9f8e7d6c']
+    assert got['trueDuplicate'] == ['Fair share', 'Fair share']
+    # No case ever falls back to bare (1)/(2) ordinals or raw "line N" text.
+    for key, values in got.items():
+        for label in values:
+            assert not label.endswith('(1)') and not label.endswith('(2)'), (key, values)
+            assert 'line 0' not in label.lower() and 'line 2' not in label.lower(), (key, values)
+        if key != 'trueDuplicate':
+            assert len(values) == len(set(values)), (key, values)

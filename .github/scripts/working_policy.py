@@ -16,7 +16,8 @@ import sys
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[2] / "ci")]
 import node_census
 import hardening
-from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED, SAFE_NODE, decode_retired
+from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED, SAFE_NODE, decode_retired, utc_today
+from test_budgets import BUDGET_PATH, INCREASE_LABEL as BUDGET_INCREASE_LABEL, allow_budget_change
 
 from agent_names import AGENT_FILES, AGENT_DIRECTORIES, AGENT_PREFIXES, private_ignore_content
 from agent_names import private_agent_path as agent_name_path
@@ -284,13 +285,47 @@ def removal_only(before_raw, after_raw, entry_keys=("fails", "unstable")):
     return removed > 0
 
 
-def review_required(changed_paths):
+def test_budget_change(before_raw, after_raw, today, event, kind):
+    labels = event.get("pull_request", {}).get("labels", [])
+    allow_additions = kind == "pull_request" and any(label["name"] == BUDGET_INCREASE_LABEL for label in labels)
+    return allow_budget_change(before_raw, after_raw, today, allow_additions=allow_additions)
+
+
+def manifest_controls(path, raw):
+    """Keep scripts, tool settings, plugin registrations and all other non-dependency fields."""
+    if path == "package.json":
+        data = decode(raw)
+        project = data
+        keys = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+    else:
+        data = tomllib.loads(raw.decode("utf-8"))
+        project = data.get("project", {})
+        keys = ("dependencies", "optional-dependencies")
+    if not isinstance(project, dict):
+        raise ValueError(f"Invalid project configuration in {path}")
+    for key in keys:
+        project.pop(key, None)
+    # Preserve field types and ordering. Python equality alone equates True and 1.
+    return repr(data)
+
+
+def review_required(changed_paths, *, manifest_versions=None):
     """Load the pre-landing review patterns from the trusted checkout."""
     source = Path(__file__).resolve().parents[2] / "ci/review_required_paths.txt"
     patterns = [line.partition("#")[0].strip() for line in source.read_text(encoding="utf-8").splitlines()]
     if not any(patterns):
         raise ValueError("Review-required path list is empty")
-    return any(fnmatchcase(path, pattern) for path in changed_paths for pattern in patterns if pattern)
+    for path in changed_paths:
+        if not any(fnmatchcase(path, pattern) for pattern in patterns if pattern):
+            continue
+        if manifest_versions and path in {"package.json", "pyproject.toml"}:
+            versions = manifest_versions(path)
+            if len(versions) >= 2 and all(raw is not None for raw in versions):
+                controls = [manifest_controls(path, raw) for raw in versions]
+                if all(value == controls[0] for value in controls[1:]):
+                    continue
+        return True
+    return False
 
 
 def protected(path):
@@ -580,6 +615,8 @@ def control_inventory(source):
                         raise ValueError("Trusted workflow helper is missing or ambiguous")
                 helpers.update(matches)
     direct = set(helpers)
+    # tests/conftest.py loads this plugin by name, outside Python's import statements.
+    helpers.update({"tests/budgets.py"} & tracked)
     pending = [(p, True) for p in helpers] + [(p, False) for p in {"conftest.py", "tests/conftest.py", "tests/quarantine.py"} & tracked]
     seen, products = set(), set()
     while pending:
@@ -1046,6 +1083,9 @@ def guard():
                     standalone = workflow == f"{repository}/.github/workflows/working-policy.yml"
                     quarantine_change(old, new, read_file(base, KNOWN), read_file(candidate, KNOWN),
                                       retired=retired, repository=repository, check_history=not standalone)
+                if path == BUDGET_PATH and not test_budget_change(old, new, utc_today(), data, kind):
+                    raise ValueError(path + " needs an approved seed, or only removals or lower caps. New entries need "
+                                     + BUDGET_INCREASE_LABEL + " and an expiry within 30 days.")
                 if not initial and path in SHRINK_ONLY and not removal_only(old, new, SHRINK_ONLY[path]):
                     raise ValueError(path + " may only remove existing entries")
                 level, reason = tier(path, old, new, inventory)

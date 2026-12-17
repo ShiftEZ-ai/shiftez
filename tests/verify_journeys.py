@@ -361,7 +361,15 @@ def read_announcement(run):
 def edit_draft(run):
     h = run.h
     page = run.page
-    page.wait_for_function("async () => (await fetch('/health/service')).ok", polling=250)
+    page.wait_for_function("""() => {
+        if (window.verificationWorkerReady === undefined) {
+            window.verificationWorkerReady = false;
+            fetch('/health/service', {cache: 'no-store'}).then(
+                response => { window.verificationWorkerReady = response.ok || undefined; },
+                () => { delete window.verificationWorkerReady; });
+        }
+        return window.verificationWorkerReady === true;
+    }""", polling=250)
     day = run.day(20)
     following = day + timedelta(days=1)
     workspace = h.workspace("Verification draft " + run.token, str(day), str(day + timedelta(days=3)))
@@ -369,7 +377,7 @@ def edit_draft(run):
     run.open_shift = h.detail(run.workspace)["shifts"][0]["id"]
     run.manual_person = h.seed["people"][0]
     open_rota(page, run.workspace["id"])
-    page.get_by_role("main").get_by_role("button", name="Add session", exact=True).click()
+    page.locator(".planner-bar").get_by_role("button", name="Add session", exact=True).click()
     form = page.get_by_role("region", name="Add session", exact=True)
     form.get_by_label("Duty type", exact=True).select_option(h.seed["type"])
     form.get_by_label("Location", exact=True).select_option(h.seed["locations"][0])

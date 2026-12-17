@@ -11,12 +11,13 @@ let prefs=read();
 // The old form layout preference ("forms") is dropped once, so it is never read again.
 try{if('forms' in JSON.parse(localStorage.getItem(KEY)||'{}'))save();}catch{/* nothing stored */}
 function save(){try{localStorage.setItem(KEY,JSON.stringify(prefs));}catch{/* storage unavailable: preference lasts for this page only */}}
+export const cssToken=(name:string)=>typeof getComputedStyle==='function'?getComputedStyle(document.documentElement).getPropertyValue(name).trim():'';
 export function applyTheme(){
   const root=document.documentElement;
   if(prefs.theme==='system')root.removeAttribute('data-theme');else root.setAttribute('data-theme',prefs.theme);
   // The browser and installed-app chrome follow the page (maintenance): the system choice keeps index.html's per-scheme
   // colours; a chosen theme uses that theme's page background.
-  const bg=prefs.theme==='system'?'':getComputedStyle(root).getPropertyValue('--bg').trim();
+  const bg=prefs.theme==='system'?'':cssToken('--bg');
   document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach(m=>{m.dataset.system??=m.content;m.content=bg||m.dataset.system;});
 }
 export const theme=()=>prefs.theme;

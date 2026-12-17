@@ -370,11 +370,14 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
         row = change_row(page, re.compile('Leave type', re.I), 'Set to')
         row.locator('.bulk-value select').select_option(label=other['name'])
         submit(page)
+        # Wait for the 210-row preview to finish before starting the Apply + first-page re-read wait.
+        apply_button = panel(page).get_by_role('button', name='Apply ready rows (210) → Results')
+        expect(apply_button).to_be_visible(timeout=30000)
         # The saved change re-reads the list from its first page (bulk_children.ts load): Show more waits for that read,
         # else a click on the old button is dropped when the re-read lands and the button comes back.
         reread = lambda r: '/api/bulk/rows' in r.url and r.request.method == 'POST' and (r.request.post_data_json or {}).get('offset') == 0
-        with page.expect_response(reread):
-            panel(page).get_by_role('button', name='Apply ready rows (210) → Results').click()
+        with page.expect_response(reread, timeout=45000):
+            apply_button.click()
         settled(page)
         expect(page.locator('.toast', has_text=re.compile(r'^210 .* changed'))).to_be_visible()
         expect(more).to_contain_text('Showing 200 of 210')
@@ -1514,12 +1517,12 @@ def test_requests_is_not_condition_finds_an_older_decision_beyond_the_first_page
     try:
         whole_list(page)  # the whole list, not the decider's Waiting for you
         main = page.locator('#main')
-        expect(main.locator('tr.dt-open', has_text='Declined')).to_have_count(0)
+        expect(main.locator('tr.dt-group', has_text='Declined')).to_have_count(0)
         pop = toolbar(main, 'Filter')
         condition(pop, 'Status', ['Waiting for approval'], op='none')
         close_popover(page)
         expect(main.locator('tr.dt-open')).to_have_count(1)
-        expect(main.locator('tr.dt-open').first).to_contain_text('Declined')
+        expect(main.locator('tr.dt-open').first.locator('xpath=preceding-sibling::tr[contains(@class,"dt-group")][1]')).to_contain_text('Declined')
     finally:
         context.close()
 
@@ -1637,7 +1640,9 @@ def test_a_condition_does_not_filter_the_next_account(browser, live_server, h):
         navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
         main = page.locator('#main')
-        expect(main.locator('tr.dt-open', has_text='Waiting for approval').first).to_be_visible()
+        waiting = main.locator('tr.dt-open').first
+        expect(waiting).to_be_visible()
+        expect(waiting.locator('xpath=preceding-sibling::tr[contains(@class,"dt-group")][1]')).to_contain_text('Waiting for approval')
         expect(main.locator('tr.dt-open')).to_have_count(4)
         signed_in = max(i for i, u in enumerate(sent) if u.endswith('/auth/login'))
         reads = [u for u in sent[signed_in:] if '/api/requests/all' in u]

@@ -5,6 +5,7 @@ import re
 
 import pytest
 from playwright.sync_api import expect
+from .browser_seed import seeded
 from .test_browser import browser, live_server, sign_in, navigate, pick_view, open_rota, planner_tool, press_escape, close_popover, reconnect, wait_held  # noqa: F401
 from .test_rule_templates import propose, activate
 from .rules_support import rule_action, rule_row
@@ -15,6 +16,7 @@ TUE = ('2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')
 _UNEXPLAINED = "Can\u2019t explain this rule right now. Its check still applies."
 
 
+@seeded
 def rota(h):
     """Staff 01 in the Continuity clinic on Monday and Tuesday, Staff 02 in the Review clinic on Monday. Rules: a department
     duty limit with Staff 02's own number (a template line), minimum rest (a safety rule) and a Review-clinic hours limit."""
@@ -30,9 +32,9 @@ def rota(h):
     return w, {'duties': duties, 'rest': rest, 'clinic': clinic}
 
 
-def open_planner(page, w):
-    navigate(page, 'planner')
-    open_rota(page, w['id'])
+def open_planner(page, w, *, open_first=True):
+    if open_first:
+        open_rota(page, w['id'])
     expect(page.locator('.wk-day[data-rk]').first).to_be_visible()
     # The planner has tagged its places (the rule map itself is read on the first hover or focus).
     page.wait_for_function("() => document.querySelectorAll('[data-rk]').length > 0")
@@ -42,10 +44,10 @@ def open_planner(page, w):
 
 def test_hover_pin_highlight_and_exception_markers(browser, live_server, h):
     w, rules = rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator'); errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}"); errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     try:
-        open_planner(page, w)
+        open_planner(page, w, open_first=False)
         monday = page.locator('.wk-day').nth(1)
         # Hover (after a short delay): a summary of the rules that apply on that day.
         monday.hover()
@@ -140,9 +142,9 @@ def test_a_rule_preview_ends_when_its_row_is_drawn_again(browser, live_server, h
     """A rule previewed from a panel row whose rows are then moved (a redraw of the same view keeps the panel) or drawn
     again (the fold) gives the highlight back to the locked rule: neither row gets its mouseleave."""
     w, _ = rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}")
     try:
-        open_planner(page, w)
+        open_planner(page, w, open_first=False)
         pick_view(page, 'List')
         planner_tool(page, 'Rules in this rota')
         panel = page.get_by_role('dialog', name='Rules in this rota')
@@ -177,9 +179,9 @@ def test_a_session_panel_rule_preview_ends_when_the_planner_redraws(browser, liv
     """The planner builds its next page off screen, session panel included, while the old panel still shows: a rule
     previewed from the old panel's Rules tab ends when the new page is swapped in, and the locked rule shows again."""
     w, _ = rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}")
     try:
-        open_planner(page, w)
+        open_planner(page, w, open_first=False)
         page.locator('#schedule-view .pchip').filter(has_text='Staff 02').click()
         session = page.locator('.wk-panel')
         session.get_by_role('tab', name='Rules', exact=True).click()
@@ -204,9 +206,9 @@ def test_rules_panel_has_no_views_or_switches(browser, live_server, h):
     """Why panel v2 (slice 4): the list orders itself (what needs fixing, what changed, the rest folded), so the panel
     has no views picker, no List | Explained and no This selection | All rules; only Search, when the list is long."""
     w, _ = rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}")
     try:
-        open_planner(page, w)
+        open_planner(page, w, open_first=False)
         planner_tool(page, 'Rules in this rota')
         panel = page.get_by_role('dialog', name='Rules in this rota')
         expect(panel.locator('.rk-fold')).to_be_visible()
@@ -240,10 +242,10 @@ def test_an_open_hover_card_fills_in_when_the_rule_map_arrives(browser, live_ser
 
 def test_three_ways_to_change_a_rule(browser, live_server, h):
     w, rules = rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator'); errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}"); errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     try:
-        open_planner(page, w)
+        open_planner(page, w, open_first=False)
         planner_tool(page, 'Rules in this rota')
         panel = page.get_by_role('dialog', name='Rules in this rota')
         # 1. This rota only: immediate, with Undo.
@@ -297,9 +299,9 @@ def test_a_date_problem_stays_in_its_own_cell_of_the_exception_form(browser, liv
     """A wrapped date (From, Until in one row of .rk-dates) shows its problem inside its own label: the two dates stay
     side by side, the message is the field's description and its name stays its label (dom.ts namingLabel)."""
     w, _ = rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}")
     try:
-        open_planner(page, w)
+        open_planner(page, w, open_first=False)
         page.locator('.wk-group-head').filter(has_text='Continuity clinic').hover()
         page.get_by_role('button', name='Rules for Continuity clinic').click()
         panel = page.get_by_role('dialog', name='Continuity clinic')
@@ -340,9 +342,9 @@ def test_a_date_problem_stays_in_its_own_cell_of_the_exception_form(browser, liv
 def test_approver_sees_rules_but_cannot_change_them(browser, live_server, h):
     w, _ = rota(h)
     h.lifecycle(w, 'submit')
-    context, page = sign_in(browser, live_server, 'approver')
+    context, page = sign_in(browser, live_server, 'approver', route=f"planner/{w['id']}")
     try:
-        open_planner(page, w)
+        open_planner(page, w, open_first=False)
         planner_tool(page, 'Rules in this rota')
         panel = page.get_by_role('dialog', name='Rules in this rota')
         row = rule_row(panel, 'Weekly duty limit')
@@ -357,9 +359,9 @@ def test_approver_sees_rules_but_cannot_change_them(browser, live_server, h):
     finally:
         context.close()
     # The coordinator of a submitted rota: rota-only changes and rota-only rules both wait for a draft.
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}")
     try:
-        open_planner(page, w)
+        open_planner(page, w, open_first=False)
         planner_tool(page, 'Rules in this rota')
         panel = page.get_by_role('dialog', name='Rules in this rota')
         expect(panel.get_by_role('button', name='Workload targets for this rota', exact=True)).to_be_visible()
@@ -370,10 +372,8 @@ def test_approver_sees_rules_but_cannot_change_them(browser, live_server, h):
 
 def test_rules_page_show_on_planner(browser, live_server, h):
     w, rules = rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}")
     try:
-        navigate(page, 'planner')
-        open_rota(page, w['id'])
         navigate(page, 'rules')
         page.locator('.rule-item').filter(has_text='Review clinic hours').get_by_role('button', name='Show on the schedule').click()
         expect(page.locator('.rk-spot.locked')).to_contain_text('Review clinic hours')
@@ -385,10 +385,8 @@ def test_rules_page_show_on_planner(browser, live_server, h):
 def test_phone_tap_pins_and_highlights(browser, live_server, h):
     w, _ = rota(h)
     # Touch and mouse both open the selected day in the shared rules panel.
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844}, has_touch=True)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844}, has_touch=True, route=f"planner/{w['id']}")
     try:
-        navigate(page, 'planner')
-        open_rota(page, w['id'])
         day = page.locator('.ag-head[data-rk]').filter(has_text=re.compile(r'^Mon '))
         day.tap()
         panel = page.get_by_role('dialog', name=re.compile('Mon'))
@@ -679,9 +677,9 @@ def test_a_goal_warns_on_the_assignment_when_someone_is_outside_the_band(browser
     for day in (5, 6, 7, 8):
         w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', people=[a])['workspace']
     w = h.lifecycle(w, 'validate')['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}")
     try:
-        open_planner(page, w)
+        open_planner(page, w, open_first=False)
         page.locator('.pchip[data-rk]').first.click()
         panel = page.locator('.wk-panel')
         mine = rule_row(panel.get_by_role('list', name='Rules applied to this assignment'), g['name'])
@@ -723,10 +721,10 @@ def test_clinic_skills_and_leave_buffers_are_exact_on_the_planner(browser, live_
     w = h.shift(w, '2026-10-05T13:00:00+02:00', '2026-10-05T17:00:00+02:00', people=[a], service=1)['workspace']   # Review clinic
     w = h.shift(w, *TUE, people=[a, b], seed_restricted=True)['workspace']                                                               # the day before the leave
     shifts = {s['id']: s for s in h.detail(w)['shifts']}
-    context, page = sign_in(browser, live_server, 'coordinator'); errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}"); errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     try:
-        open_planner(page, w)
+        open_planner(page, w, open_first=False)
         # The people view's chips read the rule map: the Review session counts one rule more than the Continuity one.
         pick_view(page, 'People')
         # The People layout can appear before its two-week range, which changes the chip positions.
@@ -796,9 +794,9 @@ def test_rota_rules_panel_offers_a_number_for_catalogue_rules(browser, live_serv
     flag(h)
     rule = catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 6, 'level': 'mandatory'}})])
     w = h.shift(h.workspace('Catalogue numbers'), *MON)['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}")
     try:
-        open_planner(page, w)
+        open_planner(page, w, open_first=False)
         planner_tool(page, 'Rules in this rota')
         panel = page.get_by_role('dialog', name='Rules in this rota')
         expect(panel).not_to_contain_text('They are the defaults for every rota')
@@ -823,10 +821,10 @@ def test_a_rules_panel_shows_the_value_a_revised_mandatory_rule_now_binds(browse
     w = h.shift(w, *TUE, people=[a])['workspace']
     w = h.lifecycle(w, 'validate' if status == 'draft' else 'submit')['workspace']
     activate(h, propose(h, {'kind': 'max_duties', 'maximum': 2, 'window': 'week'}, name='Weekly duty limit', replaces_id=cap['id']))
-    context, page = sign_in(browser, live_server, 'coordinator' if status == 'draft' else 'approver'); errors = []
+    context, page = sign_in(browser, live_server, 'coordinator' if status == 'draft' else 'approver', route=f"planner/{w['id']}"); errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     try:
-        open_planner(page, w)
+        open_planner(page, w, open_first=False)
         planner_tool(page, 'Rules in this rota')
         panel = page.get_by_role('dialog', name='Rules in this rota')
         revised = rule_row(panel, 'Weekly duty limit')
@@ -886,9 +884,9 @@ def test_click_on_a_day_head_does_not_pin_the_rules_panel(browser, live_server, 
     w, _ = rota(h)
     if unmet:  # Staff 01 works Monday evening too: under 11 h before Tuesday morning, so Rest between duties is not met
         w = h.shift(w, '2026-10-05T20:00:00+02:00', '2026-10-05T23:30:00+02:00', people=[h.seed['people'][0]])['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}")
     try:
-        open_planner(page, w)
+        open_planner(page, w, open_first=False)
         monday = page.locator('.wk-day').nth(1)
         monday.locator('strong').click()  # the day's name: with an issue the head also carries its issues button
         panel = page.get_by_role('dialog', name='Monday 5 Oct', exact=True)
@@ -910,9 +908,9 @@ def test_rule_tag_sweep_stays_within_budget_at_department_scale(browser, live_se
     """SI-50: the [data-rk] sweep over 2,000 tagged places (a 500-session week's chips and heads) is measured; it stays
     within a frame budget (CI-aware). Above it, wire the nodes lazily on first pointerover/focusin."""
     w, _ = rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}")
     try:
-        open_planner(page, w)
+        open_planner(page, w, open_first=False)
         # The test clock fakes `performance` (its entry lists stay empty): the sweep's own measure call is recorded instead.
         page.evaluate("""() => {window.rkSweeps=[];const measure=performance.measure.bind(performance);
           performance.measure=(name,o)=>{if(name==='rk-decorate')window.rkSweeps.push(performance.now()-o.start);return measure(name,o);};
@@ -963,14 +961,13 @@ def test_mouse_selections_open_the_matching_day_person_and_session(browser, live
     w, _ = rota(h)
     shifts = h.detail(w)['shifts']
     names = {p['id']: p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people']}
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900}, color_scheme=scheme,
+                            route=f"schedule/week/2026-10-04?edit={w['id']}" if width == 390 else f"planner/{w['id']}")
     try:
-        page.emulate_media(color_scheme=scheme)
         if width == 390:
-            navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
             expect(page.locator('.ag-head[data-rk]').first).to_be_visible()
         else:
-            open_planner(page, w)
+            open_planner(page, w, open_first=False)
         for day, date in (('Mon', '2026-10-05'), ('Tue', '2026-10-06')):
             page.locator(f'.wk-day[data-rk*="{date}"], .ag-head[data-rk*="{date}"]').first.click()
             panel = page.locator('.rk-panel')
@@ -1006,9 +1003,9 @@ def test_session_panel_escape_ignores_grid_hover_card(browser, live_server, h):
     """A rule-map hover card open on the week grid beside a focused session panel must not swallow the Escape that
     closes the session panel."""
     w, _ = rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}")
     try:
-        open_planner(page, w)
+        open_planner(page, w, open_first=False)
         page.locator('.pchip[data-assignment]').first.click()
         session = page.locator('.wk-panel')
         expect(session).to_be_visible()

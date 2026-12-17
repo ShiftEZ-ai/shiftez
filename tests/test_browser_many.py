@@ -2,7 +2,7 @@
 import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import form_submit, browser, live_server, sign_in, navigate, pick  # noqa: F401
+from .test_browser import open_add_session, form_submit, browser, live_server, sign_in, navigate, pick  # noqa: F401
 from .test_browser import whole_list
 
 pytestmark = pytest.mark.browser
@@ -26,6 +26,7 @@ def test_programme_membership_for_several_people_previews_and_saves_one_each(bro
         form.get_by_label('Programme', exact=True).select_option(programme['id'])
         form.get_by_label('Effective from', exact=True).fill('2026-10-01')
         form.get_by_label('Effective until (included)', exact=True).fill('2026-10-31')
+        form.get_by_role('button', name='Preview impact', exact=True).click()
         expect(form.get_by_text('2 records will be saved.', exact=True)).to_be_visible(timeout=20000)
         form_submit(form).click()
         expect(page.get_by_text('2 records saved, one for each person.', exact=False)).to_be_visible()
@@ -44,7 +45,7 @@ def test_known_unavailability_for_several_people(browser, live_server, h):
         whole_list(page)  # the whole list, not the decider's Waiting for you
         page.get_by_role('button', name='New request', exact=True).click()
         form = page.get_by_role('dialog')
-        form.get_by_role('radio', name=re.compile('^Leave or absence')).check()
+        form.get_by_role('radio', name=re.compile('^Record leave or absence')).check()
         pick(form, 'People', [people[i] for i in chosen])
         form.get_by_label('All day').uncheck()
         form.get_by_label('Unavailable from', exact=True).fill('2026-10-05T08:00')
@@ -68,7 +69,7 @@ def test_recent_picks_come_first_and_group_chips_narrow_the_list(browser, live_s
     try:
         h.workspace('Picker draft')  # a draft: Add session opens the session form (a long single choice: Location)
         navigate(page, 'planner')
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        open_add_session(page)
         location = page.locator('.dock-panel').get_by_label('Location', exact=True)
         location.click()
         picker = page.locator('.picker')

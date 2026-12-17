@@ -4,7 +4,7 @@ the pane carry stable hooks; Names & codes has no count. Admin, 1440 light and 3
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, restart_app  # noqa: F401
 
 pytestmark = pytest.mark.browser
 VIEWS = [pytest.param({'width': 1440, 'height': 900}, 'light', id='1440-light'),
@@ -99,7 +99,7 @@ def test_settings_pages_share_tabs_and_weights_show_their_share(browser, live_se
         navigate(page, 'configuration/department')
         pane = page.locator('.config-pane[data-kind=department]')
         tabs = pane.get_by_role('tablist', name='Department settings')
-        expect(tabs.get_by_role('tab')).to_have_text(['General', 'Swaps', 'Announcements', 'Governance', 'Advanced'])
+        expect(tabs.get_by_role('tab')).to_have_text(['General', 'Swaps', 'Announcements', 'Governance', 'Agents', 'Advanced'])
         expect(pane.get_by_label('Department name', exact=True)).to_be_visible()
         tabs.get_by_role('tab', name='Swaps', exact=True).click()
         pane.get_by_label('Open swap offers per person', exact=True).fill('0')  # below the minimum
@@ -211,5 +211,108 @@ def test_help_icons_stay_inline_beside_labels_without_wrapping_underneath(browse
         auto_pane = page.locator('.config-pane[data-kind=auto_schedule]')
         expect(auto_pane.locator('.score-weights')).to_be_visible()
         check_inline_help(auto_pane)
+    finally:
+        context.close()
+
+
+def test_configuration_notifications_direct_load_and_reload_keep_active_and_last_item_unclipped(browser, live_server):
+    """Direct load, reload, click navigation, and viewport shrink to 1440x900 keep the active Configuration section
+    (Notifications, boundary Department settings, and the final Event types item) and its current-item marker fully
+    inside .config-nav, clear of the topbar, status footer, and sidebar account block, without scrolling the window."""
+    viewport = {'width': 1440, 'height': 900}
+
+    def assert_nav_visible(page, expected_kind, *, check_last_item=False):
+        expect(page.locator(f'.config-pane[data-kind="{expected_kind}"]')).to_be_visible()
+        expect(page.locator(f'.config-nav [data-section="{expected_kind}"][aria-current="page"]')).to_be_visible()
+        page.wait_for_function(
+            "() => Boolean(getComputedStyle(document.documentElement).getPropertyValue('--status-footer-height').trim())"
+        )
+        page.wait_for_function(
+            """expected => {
+                const nav = document.querySelector('.config-nav');
+                const active = nav?.querySelector('[aria-current="page"]');
+                if (!nav || !active || active.dataset.section !== expected) return false;
+                const nr = nav.getBoundingClientRect(), ar = active.getBoundingClientRect();
+                const top = nr.top + nav.clientTop, bottom = top + nav.clientHeight;
+                return ar.height > 0 && ar.top >= top - 0.5 && ar.bottom <= bottom + 0.5;
+            }""",
+            arg=expected_kind,
+        )
+        state = page.evaluate("""() => {
+            const nav = document.querySelector('.config-nav');
+            const active = nav.querySelector('[aria-current="page"]');
+            const items = [...nav.querySelectorAll('[data-section]')];
+            const last = items[items.length - 1];
+            const topbar = document.querySelector('.topbar')?.getBoundingClientRect();
+            const footer = document.querySelector('.app-footer')?.getBoundingClientRect();
+            const sidebar = document.querySelector('.sidebar')?.getBoundingClientRect();
+            const account = document.querySelector('.sidebar-bottom')?.getBoundingClientRect();
+            const nr = nav.getBoundingClientRect(), ar = active.getBoundingClientRect(), lr = last.getBoundingClientRect();
+            const viewTop = nr.top + nav.clientTop, viewBottom = viewTop + nav.clientHeight;
+            const viewLeft = nr.left + nav.clientLeft, viewRight = viewLeft + nav.clientWidth;
+            const cs = getComputedStyle(active);
+            return {
+                section: active.dataset.section,
+                hasActiveClass: active.classList.contains('active'),
+                hasMarkerShadow: Boolean(cs.boxShadow && cs.boxShadow !== 'none'),
+                itemTop: Math.round(ar.top),
+                itemBottom: Math.round(ar.bottom),
+                viewTop: Math.round(viewTop),
+                viewBottom: Math.round(viewBottom),
+                inY: ar.top >= viewTop - 0.5 && ar.bottom <= viewBottom + 0.5,
+                inX: ar.left >= viewLeft - 0.5 && ar.right <= viewRight + 0.5,
+                lastInY: lr.top >= viewTop - 0.5 && lr.bottom <= viewBottom + 0.5,
+                clearOfTopbar: !topbar || ar.top >= topbar.bottom - 0.5,
+                clearOfFooter: !footer || ar.bottom <= footer.top + 0.5,
+                clearOfSidebar: !sidebar || ar.left >= sidebar.right - 0.5,
+                clearOfAccount: !account || ar.left >= account.right - 0.5 || ar.bottom <= account.top + 0.5,
+                winY: Math.round(window.scrollY),
+            };
+        }""")
+        assert state['section'] == expected_kind, state
+        assert state['hasActiveClass'] and state['hasMarkerShadow'], state
+        assert state['inY'] and state['inX'], state
+        assert state['clearOfTopbar'] and state['clearOfFooter'], state
+        assert state['clearOfSidebar'] and state['clearOfAccount'], state
+        assert state['winY'] == 0, state
+        if check_last_item:
+            assert state['lastInY'], state
+
+    context, page = sign_in(browser, live_server, 'admin', viewport=viewport, route='configuration/notifications')
+    try:
+        # 1. Direct fresh load of Configuration > Notifications at 1440x900.
+        assert_nav_visible(page, 'notifications', check_last_item=True)
+
+        # 2. Full reload on Configuration > Notifications.
+        restart_app(page)
+        assert_nav_visible(page, 'notifications', check_last_item=True)
+
+        # 3. Navigate to top section, then click Notifications and the final section (Event types).
+        navigate(page, 'configuration/setup')
+        expect(page.locator('.config-pane[data-kind="setup"]')).to_be_visible()
+        page.locator('.config-nav [data-section="notifications"]').click()
+        assert_nav_visible(page, 'notifications', check_last_item=True)
+        page.locator('.config-nav [data-section="event_types"]').click()
+        assert_nav_visible(page, 'event_types', check_last_item=True)
+
+        # 4. Resize from a taller viewport (where nav does not scroll) down to 1440x900 while Notifications is active.
+        navigate(page, 'configuration/notifications')
+        expect(page.locator('.config-pane[data-kind="notifications"]')).to_be_visible()
+        page.set_viewport_size({'width': 1440, 'height': 1200})
+        page.wait_for_function(
+            "() => { const n = document.querySelector('.config-nav'); return !!n && n.scrollHeight <= n.clientHeight + 1; }"
+        )
+        page.set_viewport_size(viewport)
+        page.wait_for_function(
+            "() => { const n = document.querySelector('.config-nav'); return !!n && n.scrollHeight > n.clientHeight + 1; }"
+        )
+        assert_nav_visible(page, 'notifications', check_last_item=True)
+    finally:
+        context.close()
+
+    # 5. Direct fresh load of the section straddling the 748px clip edge (Department settings).
+    context, page = sign_in(browser, live_server, 'admin', viewport=viewport, route='configuration/department')
+    try:
+        assert_nav_visible(page, 'department')
     finally:
         context.close()

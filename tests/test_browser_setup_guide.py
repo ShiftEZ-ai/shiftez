@@ -12,7 +12,7 @@ from apps.api.db import transaction
 from apps.api.services import contacts
 from packages.contracts.schemas import ROLE_LABELS
 from .governance_support import identity, second_department
-from .test_browser import browser, live_server, sign_in, navigate, new_draft, save_dialog  # noqa: F401
+from .test_browser import open_add_session, browser, live_server, sign_in, navigate, new_draft, save_dialog  # noqa: F401
 from .test_browser_configuration_shell import expect_coordinator_sections
 from .test_browser_people_merged import row as person_row
 from .test_browser_w3_setup_today import finish_required_steps, empty_department, waiting_rule
@@ -101,11 +101,16 @@ def test_setup_and_data_health_counts_follow_the_department_directory(browser, l
         navigate(page, 'configuration/setup')
         people_step = page.locator('.setup-step').filter(has=page.get_by_text('People & eligibility', exact=True))
         expect(people_step.get_by_text(f'{directory_count} people', exact=True)).to_be_visible()
-        health = page.locator('.setup-health')
-        for title in ('People without a current rank', 'People not eligible for any clinic'):
-            item = health.get_by_role('listitem').filter(has_text=title)
+        for index, title in enumerate(('People without a current rank', 'People not eligible for any clinic')):
+            if index:
+                navigate(page, 'configuration/setup')
+            item = page.locator('.setup-health').get_by_role('listitem').filter(has_text=title)
             expect(item.locator('strong')).to_have_text(re.compile(f'^1 .* {title}$'))
-            expect(item).to_contain_text(local_name)
+            expect(item).not_to_contain_text(local_name)
+            item.get_by_role('button', name='Show them').click()
+            expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'people')
+            expect(page.locator('.dt-table tbody tr')).to_have_count(1)
+            expect(page.locator('.dt-table tbody')).to_contain_text(local_name)
     finally:
         context.close()
 
@@ -190,7 +195,7 @@ def test_new_department_setup_guide_guides_every_prerequisite_without_dead_ends(
         draft_dialog = page.get_by_role('dialog', name='New rota', exact=True)
         draft_dialog.get_by_label('Rota name', exact=True).fill('First setup rota')
         save_dialog(draft_dialog)
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        open_add_session(page)
         session_panel = page.locator('.dock-panel')
         session_panel.get_by_label('Duty type', exact=True).select_option(label='Morning clinic')
         session_panel.get_by_label('Location', exact=True).select_option(label='Room 1')

@@ -134,6 +134,44 @@ def test_check_widening_needs_a_postgres_upgrade_block(tmp_path, case):
     assert safety.analyze(path)['class'] == 'destructive'
 
 
+OWNER_POLICY = ("CREATE POLICY owner ON items AS PERMISSIVE FOR ALL USING (EXISTS (SELECT 1 FROM groups g "
+                "WHERE g.id = items.group_id AND g.organisation_id = current_setting('rota.organisation_id', true)))")
+OWNER_POLICY_SQL = f'op.execute({OWNER_POLICY!r})\n'
+OWNER_KEY = "op.create_foreign_key('fk_items_group', 'items', 'groups', ['group_id', 'kind'], ['id', 'kind'])\n"
+
+
+@pytest.mark.parametrize(('body', 'expected'), [
+    (postgres_upgrade(OWNER_POLICY_SQL), 'additive'),
+    (postgres_upgrade(f'op.execute({OWNER_POLICY + " WITH CHECK (items.kind = 1)"!r})\n'), 'additive'),
+    (postgres_upgrade(OWNER_POLICY_SQL + OWNER_KEY), 'destructive'),
+    (postgres_upgrade(f'op.execute({OWNER_POLICY.replace("PERMISSIVE", "RESTRICTIVE")!r})\n'), 'destructive'),
+    (postgres_upgrade(f'op.execute({OWNER_POLICY.replace(", true)", ")")!r})\n'), 'destructive'),
+    (postgres_upgrade(f'op.execute({OWNER_POLICY.replace("SELECT 1", "SELECT nextval(1)")!r})\n'), 'destructive'),
+    (postgres_upgrade("op.execute('ALTER TABLE items ENABLE ROW LEVEL SECURITY')\n"), 'destructive'),
+    (postgres_upgrade(OWNER_POLICY_SQL + "op.add_column('items', sa.Column('note', sa.Text(), nullable=True))\n"),
+     'destructive'),
+    (postgres_upgrade(OWNER_POLICY_SQL) + "else:\n    op.execute('SELECT 1')\n", 'destructive'),
+    (postgres_upgrade(f'op.execute({OWNER_POLICY.replace(" current_setting", " evil.current_setting")!r})\n'),
+     'destructive'),
+    (postgres_upgrade(f'op.execute({OWNER_POLICY.replace(" current_setting", " pg_catalog.current_setting")!r})\n'),
+     'destructive'),
+], ids=['policy', 'policy-with-check', 'policy-and-key', 'restrictive', 'unset-setting-raises', 'mutating-call',
+        'enables-row-security', 'branch-changes-columns', 'sqlite-branch', 'schema-named-setting-reader',
+        'catalog-named-setting-reader'])
+def test_postgres_only_permissive_policies_alone_are_additive(tmp_path, body, expected):
+    # Permissive policies only widen what row security admits; enabling or narrowing it, or a key that validates
+    # stored rows, stays a reviewed step.
+    path = check_revision(tmp_path, 'current', None, CHECK_TABLE + body, kind=expected)
+    assert safety.analyze(path)['class'] == expected
+    assert not safety.declaration_errors(path)
+
+
+def test_postgres_only_permissive_policies_prove_nothing_outside_upgrade(tmp_path):
+    downgrade = 'def downgrade():\n' + indent(postgres_upgrade(OWNER_POLICY_SQL), '    ')
+    path = check_revision(tmp_path, 'current', None, CHECK_TABLE, kind='destructive', before_upgrade=downgrade)
+    assert safety.analyze(path)['class'] == 'destructive'
+
+
 @pytest.mark.parametrize(('prior_body', 'prior_class'), [
     ('op.execute("DELETE FROM items")\n', 'destructive'),
     (postgres_upgrade(CHECK_DROP), 'destructive'),
@@ -1399,6 +1437,63 @@ def session_limits_database(request, tmp_path):
         admin.dispose()
 
 
+def test_definition_history_scope_migration_preserves_rows_and_guards(session_limits_database):
+    from packages.contracts.schemas import DEFAULT_CONTACT_TYPES
+    from .migration_support import historical_seed
+
+    cfg = manage.alembic_config(session_limits_database)
+    command.upgrade(cfg, '0168_people_picker_sharing')
+    engine = make_engine(session_limits_database)
+    history = m.DefinitionHistory.__table__
+    ownership = m.TypeLeadOwnership.__table__
+    history_rows = history.select().order_by(history.c.id)
+    try:
+        with transaction(engine, write=True) as db:
+            seed = historical_seed(db)
+            department = seed['department_id']
+            actor = seed['identities']['admin']
+            other = m.Department(organisation_id=seed['organisation_id'], name='Synthetic second department')
+            db.add(other)
+            db.flush()
+            other_id = other.id
+            fixture_time = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            common = dict(department_id=department, actor_id=actor, reason='Synthetic retained evidence',
+                          snapshot={'name': 'Synthetic example'}, created_at=fixture_time, batch_id=m.uid())
+            contact_id = next(row['id'] for row in DEFAULT_CONTACT_TYPES if row['legacy_field'] == 'work_phone')
+            contact = dict(common, kind='contact_types', object_id=contact_id, object_revision=2)
+            source_history_id, policy_id = m.uid(), m.uid()
+            db.execute(history.insert().values(**contact))
+            db.execute(history.insert().values(**dict(common, id=source_history_id, kind='assignment_types',
+                                                       object_id=seed['type'], object_revision=1)))
+            db.execute(m.Policy.__table__.insert().values(id=policy_id, department_id=department,
+                       name='Synthetic approved policy', kind='catalogue', definition={}, status='active',
+                       owner='Test', source='Synthetic', created_by=actor, starts_on=fixture_time.date(),
+                       created_at=fixture_time))
+            lead = dict(department_id=department, assignment_type_id=seed['type'], source_type_revision=1,
+                        source_history_id=source_history_id, source_lead_hash='a' * 64, initial_policy_id=policy_id,
+                        initial_line_id=m.uid(), effective_on=fixture_time.date(), created_at=fixture_time)
+            db.execute(ownership.insert().values(**lead))
+            retained_history = db.execute(history_rows).all()
+            retained_ownership = db.execute(ownership.select()).one()
+
+        command.upgrade(cfg, '0169_definition_history_scope')
+        with engine.begin() as connection:
+            assert connection.execute(history_rows).all() == retained_history
+            assert connection.execute(ownership.select()).one() == retained_ownership
+            connection.execute(history.insert().values(**dict(contact, department_id=other_id)))
+            assert set(connection.execute(history.select().with_only_columns(history.c.department_id).where(
+                history.c.object_id == contact_id)).scalars()) == {department, other_id}
+        with pytest.raises(IntegrityError, match='(?i)unique constraint'), engine.begin() as connection:
+            connection.execute(history.insert().values(**contact))
+        with pytest.raises(DBAPIError, match='invalid leadership provenance'), engine.begin() as connection:
+            connection.execute(ownership.insert().values(**dict(lead, department_id=other_id)))
+        for mutation in (history.update().values(reason='Synthetic rewrite'), history.delete()):
+            with pytest.raises(DBAPIError, match='immutable evidence'), engine.begin() as connection:
+                connection.execute(mutation.where(history.c.id == source_history_id))
+    finally:
+        engine.dispose()
+
+
 def test_installation_admin_migration_is_independent_of_runtime_code():
     import ast
 
@@ -1412,12 +1507,22 @@ def test_installation_admin_migration_is_independent_of_runtime_code():
 @pytest.mark.parametrize('populated', [False, True])
 def test_installation_admin_migration_preserves_rows_and_seeds_once(session_limits_database, populated):
     from importlib import import_module
+    from unittest.mock import patch
 
+    from alembic import util as alembic_util
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
     from sqlalchemy import select
 
+    from packages.domain.time import aware
     from .migration_support import historical_seed
+
+    moment = datetime(2026, 1, 10, 23, 30, tzinfo=timezone.utc)
+
+    class MigrationClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return moment.astimezone(tz)
 
     url = session_limits_database
     cfg = manage.alembic_config(url)
@@ -1430,6 +1535,8 @@ def test_installation_admin_migration_preserves_rows_and_seeds_once(session_limi
         with engine.begin() as db:
             if populated:
                 seed = historical_seed(db)
+                db.execute(text("UPDATE organisations SET timezone = 'Etc/GMT-2' WHERE id = :id"),
+                           {'id': seed['organisation_id']})
                 departments = Table('departments', MetaData(), autoload_with=db)
                 later_id = m.uid()
                 db.execute(departments.insert().values(id=later_id, revision=1, created_at=m.now(),
@@ -1446,7 +1553,18 @@ def test_installation_admin_migration_preserves_rows_and_seeds_once(session_limi
                                                            'role': 'admin', 'starts_on': start, 'revoked': False, **values}))
             original = list(db.execute(binding.select().order_by(binding.c.id)))
 
-        command.upgrade(cfg, revision)
+        load_python_file = alembic_util.load_python_file
+
+        def load_migration(dir_, filename):
+            module = load_python_file(dir_, filename)
+            if getattr(module, 'revision', None) == revision:
+                module.datetime = MigrationClock
+            return module
+
+        # Patch only the loaded migration module so SQLAlchemy's SQLite DateTime bind processor
+        # still sees ordinary datetime instances. Local time is already the next day.
+        with patch.object(alembic_util, 'load_python_file', side_effect=load_migration):
+            command.upgrade(cfg, revision)
         role_check = next(c['sqltext'] for c in inspect(engine).get_check_constraints('role_bindings')
                           if re.match(r'^\(*"?role\b', c['sqltext'].strip()))
         assert set(re.findall(r"'([a-z_]+)'", role_check)) == {
@@ -1464,6 +1582,9 @@ def test_installation_admin_migration_preserves_rows_and_seeds_once(session_limi
             if populated:
                 grant, = grants
                 event, = audit
+                assert grant.revision == 1
+                assert aware(grant.created_at) == aware(event.created_at) == moment
+                assert grant.starts_on == date(2026, 1, 11)
                 assert (grant.identity_id, grant.department_id) == (seed['identities']['admin'], seed['department_id'])
                 assert (event.action, event.target_id, event.actor_id) == ('role.grant', grant.id, grant.identity_id)
                 assert event.reason == 'Installation admin granted to the first administrator'

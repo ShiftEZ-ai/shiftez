@@ -166,7 +166,7 @@ def test_coordinator_records_leave_with_a_type_and_the_timeline_shows_it(browser
     try:
         navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
-        dialog = new_request(page, 'Leave or absence')
+        dialog = new_request(page, 'Record leave or absence')
         pick(dialog, 'People', ['Staff 01(test)'])
         kind = dialog.get_by_label('Record as', exact=True)
         typ = dialog.get_by_label('Type', exact=True)

@@ -114,9 +114,12 @@ def test_personal_calendar_choices_follow_publication_names_and_switch_to_the_do
             picker = page.locator('.export-row').filter(has_text='Personal calendar').get_by_label('Person', exact=True)
             expect(picker.locator('option:not([value=""])')).to_have_text([person['display_name']])
             assert picker.locator('option:not([value=""])').evaluate_all('nodes => nodes.map(n => n.value)') == [person_id]
-            # The shared required picker chooses its sole option, never the previous version's person.
-            expect(picker).to_have_value(person_id)
+            # Exports always starts on "Choose a person" rather than preselecting even a sole option.
+            expect(picker).to_have_value('')
+            expect(picker.locator('option[value=""]')).to_have_text('Choose a person')
+            expect(page.get_by_role('button', name='Download Personal calendar', exact=True)).to_be_disabled()
             picker.select_option(person_id)
+            expect(page.get_by_role('button', name='Download Personal calendar', exact=True)).to_be_enabled()
             with page.expect_download() as pending:
                 page.get_by_role('button', name='Download Personal calendar', exact=True).click()
             download = pending.value
@@ -176,9 +179,13 @@ def test_workload_and_exports_share_one_publication_source(browser, live_server,
         with page.expect_download() as got:
             page.get_by_role('button', name='Download Duties CSV', exact=True).click()
         assert got.value.suggested_filename == 'published-assignments.csv'
-        # The version's only person is chosen for you, so the calendar file is ready to download.
+        # Exports starts on "Choose a person" and waits for an explicit choice before enabling Download.
         calendar = page.locator('#main .export-row').filter(has_text='Personal calendar')
-        expect(calendar.get_by_label('Person', exact=True)).to_have_value(h.get('staff', '/api/me')['person_id'])
+        person = calendar.get_by_label('Person', exact=True)
+        expect(person).to_have_value('')
+        expect(person.locator('option[value=""]')).to_have_text('Choose a person')
+        expect(calendar.get_by_role('button', name='Download Personal calendar', exact=True)).to_be_disabled()
+        person.select_option(h.get('staff', '/api/me')['person_id'])
         expect(calendar.get_by_role('button', name='Download Personal calendar', exact=True)).to_be_enabled()
     finally:
         context.close()
@@ -196,7 +203,12 @@ def test_staff_see_their_own_line_and_subscription_first(browser, live_server, h
             first = page.locator('#main [role=tabpanel] > *').first
             expect(first).to_contain_text('Calendar subscription')
             mine = page.locator('#main .export-row').filter(has_text='Personal calendar')
-            expect(mine).to_contain_text('Your duties')
+            with page.expect_download() as pending:
+                mine.get_by_role('button', name='Download Personal calendar', exact=True).click()
+            calendar = Path(pending.value.path()).read_text(encoding='utf-8-sig').replace('\n ', '')
+            assert calendar.count('BEGIN:VEVENT') == calendar.count('END:VEVENT') == 1
+            uid = next(line for line in calendar.splitlines() if line.startswith('UID:'))
+            assert h.get('staff', '/api/me')['person_id'] in uid
             expect(mine.get_by_label('Person', exact=True)).to_have_count(0)
             expect(page.get_by_role('button', name='Download Commitments CSV', exact=True)).to_have_count(0)
             no_page_overflow(page)

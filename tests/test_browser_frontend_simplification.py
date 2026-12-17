@@ -10,7 +10,7 @@ from playwright.sync_api import expect
 from apps.api.services.issues import issue_key
 from packages.domain.rota_summary import generation_fix_lists
 from .test_browser import (minutes_words, browser, live_server, sign_in, navigate, open_rota, open_scheduling, auto_setup, auto_result,
-                           choose, toolbar, close_popover, view_settings, save_dialog)
+                           choose, toolbar, close_popover, view_settings, pick_calendar_layout, save_dialog)
 from .test_browser_autoschedule_review import FOUR, _open
 from .test_browser_cp_sat import cp_server, _review
 from .test_browser_legends import LEGEND, two_duties, key
@@ -35,7 +35,7 @@ def test_configured_duty_times_then_by_and_legend_survive_saved_view_edits(brows
     try:
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
         if view['width'] == 390:
-            page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+            pick_calendar_layout(page, 'Grid')
         choose(bar, 'Group', 'Group by', 'Duty time')
         choose(bar, 'Group', 'Then by', 'Service')
         heads = page.locator('.wk-group:not(.wk-subgroup) .wk-toggle strong')
@@ -53,7 +53,7 @@ def test_configured_duty_times_then_by_and_legend_survive_saved_view_edits(brows
         assert (saved['group_by'], saved['subgroup'], saved['collapsed']) == ('time', 'service', ['06:13–07:42'])
         page.reload()
         if view['width'] == 390:  # Agenda/Grid is per-page; the saved view owns the grouping, not this phone switch.
-            page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+            pick_calendar_layout(page, 'Grid')
         expect(heads).to_have_text(['06:13–07:42', '08:00–12:00', '20:00–06:00'])
         expect(collapse).to_have_attribute('aria-expanded', 'false')
         collapse.click()
@@ -63,7 +63,7 @@ def test_configured_duty_times_then_by_and_legend_survive_saved_view_edits(brows
         expect(page.locator('.toast').filter(has_text='View updated')).to_be_visible()
         page.reload()
         if view['width'] == 390:
-            page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+            pick_calendar_layout(page, 'Grid')
         expect(page.locator('.wk-subgroup .wk-toggle strong')).to_have_text(['06:13–07:42', '08:00–12:00', '20:00–06:00'])
         saved = h.get('coordinator', '/api/table-views?table=planner')['views'][0]['definition']['planner']
         assert (saved['group_by'], saved['subgroup']) == ('service', 'time')
@@ -169,7 +169,7 @@ def test_reloaded_run_setup_rechecks_current_bounds_and_keeps_jobs_server_author
         auto_setup(panel, fields=False)
         expect(panel.get_by_role('radio', name='Fairness first', exact=True)).to_be_checked()
         expect(panel.get_by_role('textbox', name='Search time', exact=True)).to_have_value('7 min')
-        # A changed department ceiling wins over the saved intent after reload.
+        # A department edit leaves the existing draft's captured ceiling in effect.
         h.command('admin', 'department.settings', {**department_settings(h),
                   'generation_defaults': {'max_search_minutes': 2, 'search_minutes': 1}}, h.seed['department_id'],
                   h.get('admin', '/api/me')['organisation']['revision'])
@@ -178,6 +178,14 @@ def test_reloaded_run_setup_rechecks_current_bounds_and_keeps_jobs_server_author
         open_scheduling(page)
         auto_setup(panel, fields=False)
         search = panel.get_by_role('textbox', name='Search time', exact=True)
+        expect(search).to_have_value('7 min')
+
+        refreshed = h.refresh_draft_baseline(w)
+        assert refreshed['id'] == w['id']
+        page.reload()
+        open_rota(page, w['id'])
+        open_scheduling(page)
+        auto_setup(panel, fields=False)
         expect(search).to_have_value('1 min')
         search.fill('3 min')
         expect(search).to_have_js_property('validationMessage', 'Between 1 min and 2 min.')

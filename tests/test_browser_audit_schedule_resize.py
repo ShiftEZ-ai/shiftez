@@ -2,7 +2,8 @@
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, planner_tool  # noqa: F401
+from .browser_seed import seeded
+from .test_browser import browser, live_server, sign_in, navigate, planner_tool, view_settings, pick_calendar_layout, close_popover  # noqa: F401
 from .test_browser_rules_in_planner import rota, open_planner
 from .test_browser_phone_panels import assert_sheet
 from .rules_support import rule_action, rule_row
@@ -12,22 +13,39 @@ PHONE = {"width": 390, "height": 844}
 DESKTOP = {"width": 1440, "height": 1000}
 
 
+@seeded
+def _validated_rota(h, name="Responsive schedule"):
+    w = h.shift(h.workspace(name))["workspace"]
+    h.lifecycle(w, "validate")
+    return w
+
+
+@seeded
+def _rules_rota(h):
+    return rota(h)
+
+
+def _wait_planner_ready(page):
+    expect(page.locator('.wk-day[data-rk]').first).to_be_visible()
+    page.wait_for_function("() => document.querySelectorAll('[data-rk]').length > 0")
+    expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+
 
 @pytest.mark.parametrize("role", ["coordinator", "approver"])
 @pytest.mark.parametrize("view", ["week", "month", "day"])
 def test_schedule_reflows_when_crossing_phone_breakpoint(browser, live_server, h, role, view):
-    w = h.shift(h.workspace("Responsive schedule"))["workspace"]
-    h.lifecycle(w, "validate")
-    context, page = sign_in(browser, live_server, role, viewport=DESKTOP)
+    w = _validated_rota(h)
+    context, page = sign_in(browser, live_server, role, viewport=DESKTOP, route=f"schedule/{view}/2026-10-04?edit={w['id']}")
     try:
-        navigate(page, f"schedule/{view}/2026-10-04?edit={w['id']}")
         region = page.get_by_role("region", name=f"{view.title()} view", exact=True)
         desktop = region.locator(".sd-day" if view == "day" else ".wk-grid")
         expect(desktop).to_be_visible()
         before = page.url
         page.set_viewport_size(PHONE)
         expect(region.locator(".ag")).to_be_visible()
-        expect(page.get_by_role("radio", name="Agenda", exact=True)).to_have_attribute("aria-checked", "true")
+        panel = view_settings(page.locator(".planner-toolbar"))
+        expect(panel.get_by_role("radio", name="Agenda", exact=True)).to_have_attribute("aria-checked", "true")
+        close_popover(page)
         expect(desktop).to_have_count(0)
         page.set_viewport_size(DESKTOP)
         expect(desktop).to_be_visible()
@@ -40,34 +58,36 @@ def test_schedule_reflows_when_crossing_phone_breakpoint(browser, live_server, h
 
 
 def test_schedule_preserves_explicit_phone_layout_across_breakpoints(browser, live_server, h):
-    w = h.shift(h.workspace("Chosen phone layout"))["workspace"]
-    h.lifecycle(w, "validate")
-    context, page = sign_in(browser, live_server, "coordinator", viewport=PHONE)
+    w = _validated_rota(h, "Chosen phone layout")
+    context, page = sign_in(browser, live_server, "coordinator", viewport=PHONE, route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
-        page.get_by_role("radio", name="Grid", exact=True).click()
+        pick_calendar_layout(page, "Grid")
         expect(page.locator(".wk-grid")).to_be_visible()
         page.set_viewport_size(DESKTOP)
-        expect(page.get_by_role("radiogroup", name="Calendar layout")).to_have_count(0)
+        panel = view_settings(page.locator(".planner-toolbar"))
+        expect(panel.get_by_role("radiogroup", name="Calendar layout")).to_have_count(0)
+        close_popover(page)
         page.set_viewport_size(PHONE)
-        expect(page.get_by_role("radio", name="Grid", exact=True)).to_have_attribute("aria-checked", "true")
+        panel = view_settings(page.locator(".planner-toolbar"))
+        expect(panel.get_by_role("radio", name="Grid", exact=True)).to_have_attribute("aria-checked", "true")
+        close_popover(page)
         expect(page.locator(".wk-grid")).to_be_visible()
-        page.get_by_role("radio", name="Agenda", exact=True).click()
+        pick_calendar_layout(page, "Agenda")
         page.set_viewport_size(DESKTOP)
         expect(page.locator(".wk-grid")).to_be_visible()
         page.set_viewport_size(PHONE)
-        expect(page.get_by_role("radio", name="Agenda", exact=True)).to_have_attribute("aria-checked", "true")
+        panel = view_settings(page.locator(".planner-toolbar"))
+        expect(panel.get_by_role("radio", name="Agenda", exact=True)).to_have_attribute("aria-checked", "true")
+        close_popover(page)
         expect(page.locator(".ag")).to_be_visible()
     finally:
         context.close()
 
 
 def test_schedule_resize_preserves_dirty_session_form_and_cached_rota(browser, live_server, h):
-    w = h.shift(h.workspace("Resize with unsaved session"))["workspace"]
-    h.lifecycle(w, "validate")
-    context, page = sign_in(browser, live_server, "coordinator", viewport=DESKTOP)
+    w = _validated_rota(h, "Resize with unsaved session")
+    context, page = sign_in(browser, live_server, "coordinator", viewport=DESKTOP, route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
         # Any rota check the page starts has landed (its result is read again) before the rota reads are cut below.
         expect(page.locator(".health-pill.checking")).to_have_count(0, timeout=20000)
         page.get_by_role("button", name="Add session", exact=True).click()
@@ -96,10 +116,10 @@ def test_schedule_resize_preserves_dirty_session_form_and_cached_rota(browser, l
 @pytest.mark.parametrize("starts_on_phone", [False, True], ids=["desktop-first", "phone-first"])
 @pytest.mark.parametrize("action", ["rota", "exception"])
 def test_schedule_resize_preserves_pinned_rule_forms(browser, live_server, h, action, starts_on_phone):
-    w, rules = rota(h)
-    context, page = sign_in(browser, live_server, "coordinator", viewport=DESKTOP)
+    w, rules = _rules_rota(h)
+    context, page = sign_in(browser, live_server, "coordinator", viewport=DESKTOP, route=f"schedule/week/{w['starts_on']}?edit={w['id']}")
     try:
-        open_planner(page, w)
+        _wait_planner_ready(page)
         page.get_by_role("button", name="Rules for Continuity clinic", exact=True).click()
         panel = page.get_by_role("dialog", name="Continuity clinic", exact=True)
         label = "Adjust for this rota" if action == "rota" else "Make an exception for this clinic"
@@ -152,10 +172,10 @@ def test_schedule_resize_preserves_pinned_rule_forms(browser, live_server, h, ac
 @pytest.mark.parametrize('viewport', [PHONE, DESKTOP], ids=['phone', 'desktop'])
 @pytest.mark.parametrize('replacement', ['auto', 'rules', 'help'])
 def test_panel_replacement_keeps_or_discards_the_rule_form(browser, live_server, h, viewport, replacement):
-    w, _ = rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    w, _ = _rules_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route=f"schedule/week/{w['starts_on']}?edit={w['id']}")
     try:
-        open_planner(page, w)
+        _wait_planner_ready(page)
         page.get_by_role('button', name='Rules for Continuity clinic', exact=True).click()
         panel = page.get_by_role('dialog', name='Continuity clinic', exact=True)
         rule_action(rule_row(panel, 'Weekly duty limit'), 'Adjust for this rota')
@@ -213,10 +233,10 @@ def test_panel_replacement_keeps_or_discards_the_rule_form(browser, live_server,
 
 
 def test_session_replacement_returns_focus_to_its_original_chip(browser, live_server, h):
-    w, _ = rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    w, _ = _rules_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route=f"schedule/week/{w['starts_on']}?edit={w['id']}")
     try:
-        open_planner(page, w)
+        _wait_planner_ready(page)
         page.get_by_role('button', name='Rules for Continuity clinic', exact=True).click()
         rules = page.get_by_role('dialog', name='Continuity clinic', exact=True)
         rule_action(rule_row(rules, 'Weekly duty limit'), 'Adjust for this rota')
@@ -244,12 +264,12 @@ def test_session_replacement_returns_focus_to_its_original_chip(browser, live_se
 @pytest.mark.parametrize('dirty', [False, True], ids=['clean', 'discard-first'])
 def test_rule_replacement_reports_a_failed_async_form_read(browser, live_server, h, dirty):
     from .test_browser import planner_tool
-    w, _ = rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    w, _ = _rules_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route=f"schedule/week/{w['starts_on']}?edit={w['id']}")
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     try:
-        open_planner(page, w)
+        _wait_planner_ready(page)
         planner_tool(page, 'Rules in this rota')
         rules = page.get_by_role('dialog', name='Rules in this rota', exact=True)
         if dirty:
@@ -271,9 +291,8 @@ def test_rule_replacement_reports_a_failed_async_form_read(browser, live_server,
 def test_noop_phone_breakpoint_change_does_not_redraw_or_blank_view(browser, live_server, h):
     """A no-op MediaQueryList change event (same matches state, as in print preview or full-page capture)
     must not clear #main or trigger a redraw; real breakpoint crossings still redraw cleanly."""
-    w = h.shift(h.workspace('No-op breakpoint guard'))['workspace']
-    h.lifecycle(w, 'validate')
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, phone_notice=True)
+    w = _validated_rota(h, 'No-op breakpoint guard')
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, phone_notice=True, route=f"schedule/week/2026-10-04?edit={w['id']}")
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     try:
@@ -288,7 +307,6 @@ def test_noop_phone_breakpoint_change_does_not_redraw_or_blank_view(browser, liv
 })();
 """)
         page.reload()
-        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
         expect(page.locator('#schedule-view .wk-grid')).to_be_visible()
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
 

@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/privacy_check.py"
@@ -554,3 +555,183 @@ def test_the_checker_and_its_tests_pass_their_own_check():
         source = path.read_text(encoding="utf-8")
         assert ids(source) == [], path.name
         assert all(value not in source for value in [*PLANTED.values(), *EXTRA_HITS.values()])
+
+
+@pytest.fixture
+def push_privacy_env(tmp_path):
+    workflow = yaml.load((ROOT / ".github/workflows/push-privacy.yml").read_text(encoding="utf-8"),
+                         Loader=yaml.BaseLoader)
+    step_run = workflow["jobs"]["privacy"]["steps"][-1]["run"]
+    server = tmp_path / "server"
+    remote = server / "org" / "repo.git"
+    remote.parent.mkdir(parents=True)
+    git(tmp_path, "init", "-q", "--bare", str(remote))
+    git(remote, "config", "uploadpack.allowAnySHA1InWant", "true")
+
+    work = tmp_path / "work"
+    work.mkdir()
+    git(work, "init", "-q", "-b", "main")
+    git(work, "remote", "add", "origin", str(remote))
+    (work / "scripts").mkdir()
+    (work / "scripts/privacy_check.py").write_bytes(SCRIPT.read_bytes())
+    (work / ".github").mkdir()
+    (work / ".github/privacy-identities.json").write_bytes(POLICY.read_bytes())
+    git(work, "add", ".")
+    git(work, "commit", "-qm", "initial")
+    git(work, "push", "-q", "origin", "main")
+    m0 = git(work, "rev-parse", "HEAD").decode().strip()
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh_path = bin_dir / "gh"
+    gh_path.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, subprocess, sys\n"
+        "endpoint = next(arg for arg in sys.argv[1:] if arg.startswith('repos/'))\n"
+        "range_spec = endpoint.rsplit('/compare/', 1)[1]\n"
+        "with open(os.environ['FAKE_GH_LOG'], 'a', encoding='utf-8') as log:\n"
+        "    log.write(range_spec + '\\n')\n"
+        "overrides_path = os.environ.get('FAKE_GH_OVERRIDES')\n"
+        "if overrides_path:\n"
+        "    overrides = json.loads(open(overrides_path, encoding='utf-8').read())\n"
+        "    if range_spec in overrides:\n"
+        "        print(json.dumps(overrides[range_spec]))\n"
+        "        raise SystemExit(0)\n"
+        "base, head = range_spec.split('...', 1)\n"
+        "out = subprocess.check_output(['git', '-C', os.environ['FAKE_GH_REMOTE'],\n"
+        "                               'rev-list', '--reverse', f'{base}..{head}'], text=True)\n"
+        "shas = [line for line in out.splitlines() if line]\n"
+        "print(json.dumps([{'total_commits': len(shas), 'commits': [{'sha': s} for s in shas]}]))\n",
+        encoding="utf-8",
+    )
+    gh_path.chmod(0o755)
+    counter = [0]
+
+    def run_push(ref, before, head, *, forced="false", overrides=None):
+        counter[0] += 1
+        run_dir = tmp_path / f"run-{counter[0]}"
+        runner_temp = run_dir / "temp"
+        workdir = run_dir / "work"
+        runner_temp.mkdir(parents=True)
+        workdir.mkdir()
+        log_file = run_dir / "gh.log"
+        env = {
+            **os.environ,
+            "PATH": os.pathsep.join((str(bin_dir), os.environ.get("PATH", os.defpath))),
+            "BEFORE": before,
+            "DEFAULT_BRANCH": "main",
+            "FORCED": forced,
+            "GH_REPO": "org/repo",
+            "GH_TOKEN": "unused",
+            "GITHUB_REF": ref,
+            "GITHUB_REPOSITORY": "org/repo",
+            "GITHUB_SERVER_URL": server.as_uri(),
+            "GITHUB_SHA": head,
+            "RUNNER_TEMP": str(runner_temp),
+            "FAKE_GH_REMOTE": str(remote),
+            "FAKE_GH_LOG": str(log_file),
+        }
+        if overrides is not None:
+            overrides_file = run_dir / "overrides.json"
+            overrides_file.write_text(json.dumps(overrides), encoding="utf-8")
+            env["FAKE_GH_OVERRIDES"] = str(overrides_file)
+        result = subprocess.run(["bash", "-e", "-c", step_run], cwd=workdir, env=env,
+                                capture_output=True, text=True, timeout=30)
+        calls = log_file.read_text(encoding="utf-8").splitlines() if log_file.exists() else []
+        return result, calls
+
+    return work, m0, run_push
+
+
+def test_push_privacy_branch_update_excludes_default_branch_commits_and_scans_new_ones(push_privacy_env):
+    work, m0, run_push = push_privacy_env
+    git(work, "checkout", "-q", "-b", "feature", m0)
+    git(work, "commit", "-qm", "feature commit", "--allow-empty")
+    git(work, "push", "-q", "origin", "feature")
+    b1 = git(work, "rev-parse", "HEAD").decode().strip()
+
+    # Add a commit on main with a non-UTC offset (e.g., an emergency admin merge).
+    git(work, "checkout", "-q", "main")
+    git(work, "commit", "-qm", "landed on main", "--allow-empty",
+        GIT_COMMITTER_DATE=UTC.replace("+0000", "+0300"))
+    git(work, "push", "-q", "origin", "main")
+    m1 = git(work, "rev-parse", "HEAD").decode().strip()
+
+    # Merge origin/main into feature with a clean merge commit and push.
+    git(work, "checkout", "-q", "feature")
+    git(work, "merge", "-q", "--no-ff", "-m", "merge main into feature", "main")
+    git(work, "push", "-q", "origin", "feature")
+    merge_sha = git(work, "rev-parse", "HEAD").decode().strip()
+
+    result, calls = run_push("refs/heads/feature", b1, merge_sha)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout == ""
+    assert calls == [f"{b1}...{merge_sha}", f"{m1}...{merge_sha}"]
+
+    # A new non-UTC commit on feature after the merge is still caught, while m1 stays excluded.
+    git(work, "commit", "-qm", "bad feature commit", "--allow-empty",
+        GIT_COMMITTER_DATE=UTC.replace("+0000", "+0200"))
+    git(work, "push", "-q", "origin", "feature")
+    bad_sha = git(work, "rev-parse", "HEAD").decode().strip()
+
+    result, _ = run_push("refs/heads/feature", b1, bad_sha)
+    assert result.returncode == 1
+    assert result.stdout == f"commit {bad_sha[:12]} committer:1: non-utc-commit-offset\n"
+    assert m1[:12] not in result.stdout
+
+
+def test_push_privacy_default_branch_push_scans_all_commits_verbatim(push_privacy_env):
+    work, m0, run_push = push_privacy_env
+    git(work, "checkout", "-q", "main")
+    git(work, "commit", "-qm", "bad main commit", "--allow-empty",
+        GIT_COMMITTER_DATE=UTC.replace("+0000", "+0300"))
+    git(work, "push", "-q", "origin", "main")
+    m1 = git(work, "rev-parse", "HEAD").decode().strip()
+
+    result, calls = run_push("refs/heads/main", m0, m1)
+    assert result.returncode == 1
+    assert result.stdout == f"commit {m1[:12]} committer:1: non-utc-commit-offset\n"
+    assert calls == [f"{m0}...{m1}"]
+
+
+@pytest.mark.parametrize("bad_payload", [
+    [],
+    [{"total_commits": 2, "commits": [{"sha": "a" * 40}]}],
+    [{"total_commits": 2, "commits": [{"sha": "a" * 40}, {"sha": "a" * 40}]}],
+    [{"total_commits": 1, "commits": [{"sha": "not-a-sha"}]}],
+])
+def test_push_privacy_incomplete_trusted_range_fails_closed(push_privacy_env, bad_payload):
+    work, m0, run_push = push_privacy_env
+    git(work, "checkout", "-q", "-b", "feature", m0)
+    git(work, "commit", "-qm", "feature commit", "--allow-empty")
+    git(work, "push", "-q", "origin", "feature")
+    b1 = git(work, "rev-parse", "HEAD").decode().strip()
+
+    git(work, "commit", "-qm", "second feature commit", "--allow-empty")
+    git(work, "push", "-q", "origin", "feature")
+    b2 = git(work, "rev-parse", "HEAD").decode().strip()
+
+    result, _ = run_push("refs/heads/feature", b1, b2, overrides={f"{m0}...{b2}": bad_payload})
+    assert result.returncode != 0
+    assert "default-branch exclusion range" in result.stderr
+
+
+def test_push_privacy_fast_forward_to_main_exits_cleanly(push_privacy_env):
+    work, m0, run_push = push_privacy_env
+    git(work, "checkout", "-q", "-b", "ff-branch", m0)
+    git(work, "push", "-q", "origin", "ff-branch")
+
+    git(work, "checkout", "-q", "main")
+    git(work, "commit", "-qm", "landed on main", "--allow-empty",
+        GIT_COMMITTER_DATE=UTC.replace("+0000", "+0300"))
+    git(work, "push", "-q", "origin", "main")
+    m1 = git(work, "rev-parse", "HEAD").decode().strip()
+
+    git(work, "checkout", "-q", "ff-branch")
+    git(work, "merge", "-q", "--ff-only", "main")
+    git(work, "push", "-q", "origin", "ff-branch")
+
+    result, calls = run_push("refs/heads/ff-branch", m0, m1)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout == ""
+    assert calls == [f"{m0}...{m1}", f"{m1}...{m1}"]

@@ -35,12 +35,45 @@ export const ITEM_DRAWS:Record<ItemSurface,ReadonlySet<PropKey>>={
 /** The department's default card properties (display settings, with person labels on; D75): a view without its own uses them. */
 let departmentProperties:ViewProperty[]|null=null;
 export const setDepartmentProperties=(list:ViewProperty[]|null)=>{departmentProperties=list;};
+const MISSING_PLACE_LABELS=new Set(['service not recorded','location not recorded']);
+/** Canonical place label for a session across Home agenda, Schedule views and ICS feeds: service and location
+ *  together, deduplicated when identical, contained or missing. */
+export function sessionPlace(services:readonly (string|null|undefined)[],location?:string|null):string{
+  const seen=new Set<string>(),kept:string[]=[];
+  for(const raw of services||[]){
+    const name=String(raw||'').trim(),low=name.toLowerCase();
+    if(!name||MISSING_PLACE_LABELS.has(low)||seen.has(low))continue;
+    seen.add(low);kept.push(name);
+  }
+  const service=kept.join(' + ');
+  let loc=String(location||'').trim();
+  if(MISSING_PLACE_LABELS.has(loc.toLowerCase()))loc='';
+  if(!service)return loc;
+  if(!loc)return service;
+  const svcLow=service.toLowerCase(),locLow=loc.toLowerCase();
+  if(locLow===svcLow)return service;
+  const sep=' · ';
+  if(locLow.endsWith(sep+svcLow))loc=loc.slice(0,-(service.length+sep.length)).trim();
+  else if(locLow.startsWith(svcLow+sep))loc=loc.slice(service.length+sep.length).trim();
+  if(!loc||loc.toLowerCase()===svcLow)return service;
+  return `${service}${sep}${loc}`;
+}
+/** A session's canonical place from the loaded catalogues (service and location together, deduplicated). */
+export function shiftPlace(ctx:{catalogues:Record<string,Row[]>},s:Row):string{
+  const services=((s.service_ids||[]) as string[]).map(id=>labelOf(byId(ctx.catalogues.services,id)));
+  const location=labelOf(byId(ctx.catalogues.locations,String(s.location_id)));
+  return sessionPlace(services,location);
+}
+
 /** A view's properties in its order, completed with the ones it does not name (each item kind's own defaults). The
  *  person's label always shows. */
 export function propertiesOf(saved:ViewProperty[]|null|undefined,surface:ItemSurface='card'):ViewProperty[]{
   const shown=new Set<string>(VIEW_ITEM_SHOWN_BY_DEFAULT[surface]);
   const list=(saved?.length?saved:surface==='card'?departmentProperties||[]:[]).filter(p=>p.key in PROPERTY_FORMS),have=new Set(list.map(p=>p.key));
-  return [...list,...VIEW_PROPERTIES.filter(k=>!have.has(k)).map((k):ViewProperty=>({key:k,on:shown.has(k)}))]
+  const defaultKeys:readonly PropKey[]=surface==='agenda'
+    ?[...VIEW_ITEM_SHOWN_BY_DEFAULT.agenda,...VIEW_PROPERTIES.filter(k=>!shown.has(k))]
+    :VIEW_PROPERTIES;
+  return [...list,...defaultKeys.filter(k=>!have.has(k)).map((k):ViewProperty=>({key:k,on:shown.has(k)}))]
     .map(p=>({key:p.key,on:p.key==='label'||p.on!==false,form:PROPERTY_FORMS[p.key].includes(p.form as PropForm)?p.form!:PROPERTY_FORMS[p.key][0]}));
 }
 
@@ -72,6 +105,13 @@ export function itemParts(ctx:Context,s:Row,pid:string,zone:string,props:ViewPro
   const p=pid?((s.participants||[]) as Row[]).find(x=>x.person_id===pid):undefined,parts:ItemPart[]=[];
   // A grid chip says a place's or service's short code where it has one (Configuration); a blank code says the name.
   const dense=o.only===ITEM_DRAWS.chip,said=(r:Row|undefined)=>dense&&r?.short_code?String(r.short_code):labelOf(r);
+  const serviceRows=((s.service_ids||[]) as string[]).map(id=>byId(ctx.catalogues.services,id));
+  const locationRow=byId(ctx.catalogues.locations,String(s.location_id));
+  const bothPlaces=!dense&&props.some(x=>x.on&&x.key==='service'&&(!o.only||o.only.has('service')))
+    &&props.some(x=>x.on&&x.key==='location'&&(!o.only||o.only.has('location')));
+  const svcName=sessionPlace(serviceRows.map(r=>labelOf(r)),'');
+  const locName=sessionPlace([],labelOf(locationRow));
+  let placeDone=false;
   for(const x of props){
     if(!x.on||o.only&&!o.only.has(x.key))continue;
     const add=(text:string,record?:Row,name?:string,rows?:(Row|undefined)[])=>{if(text)parts.push({key:x.key,text,form:x.form as PropForm,...(record?{record}:{}),...(name&&name!==text?{name}:{}),...(rows?{rows}:{})});};
@@ -79,8 +119,20 @@ export function itemParts(ctx:Context,s:Row,pid:string,zone:string,props:ViewPro
     switch(x.key){
       case 'code':add(sessionCode(ctx,s));break;
       case 'time':add(p?`${formatTime(p.start,zone)}–${formatTime(p.end,zone)}`:dutyTime(s,zone));break;
-      case 'location':named([byId(ctx.catalogues.locations,String(s.location_id))]);break;
-      case 'service':named(((s.service_ids||[]) as string[]).map(id=>byId(ctx.catalogues.services,id)));break;
+      case 'location':
+        if(bothPlaces&&svcName&&locName){
+          const svcLow=svcName.toLowerCase(),locLow=locName.toLowerCase(),sep=' · ';
+          if(locLow===svcLow){if(!placeDone){add(locName);placeDone=true;}}
+          else if(locLow.endsWith(sep+svcLow))add(locName.slice(0,-(svcName.length+sep.length)).trim());
+          else if(locLow.startsWith(svcLow+sep))add(locName.slice(svcName.length+sep.length).trim());
+          else add(locName);
+        }else named([locationRow]);
+        break;
+      case 'service':
+        if(bothPlaces&&svcName&&locName&&svcName.toLowerCase()===locName.toLowerCase()){
+          if(!placeDone){add(svcName);placeDone=true;}
+        }else named(serviceRows);
+        break;
       case 'duty':add(String(s.type_snapshot?.name||''));break;
       case 'hours':{const h=(Date.parse(p?.end||s.end)-Date.parse(p?.start||s.start))/36e5;add(`${Number.isInteger(h)?h:h.toFixed(1)} h`);break;}
       case 'lead':{const m=legendMark('lead');if(p?.team_lead&&m.on)add(m.short);break;}

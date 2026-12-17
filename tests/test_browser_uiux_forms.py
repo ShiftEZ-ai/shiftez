@@ -4,7 +4,7 @@ import re
 from zoneinfo import ZoneInfo
 import pytest
 from playwright.sync_api import expect
-from .test_browser import browser, live_server, sign_in, open_session, save_dialog, expect_when
+from .test_browser import open_add_session, browser, live_server, sign_in, open_session, save_dialog, expect_when
 
 pytestmark = pytest.mark.browser
 
@@ -31,7 +31,7 @@ def test_new_session_uses_configured_clock_times_without_an_extra_reset(browser,
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         open_planner(page)
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()  # the toolbar's, or an empty week's card's (SX-14: one shows)
+        open_add_session(page)
         form = page.locator('.dock-panel')
         form.get_by_label('Duty type', exact=True).select_option(typ['id'])
         expect_when(form, 'Session start', '2026-10-04T' + start)
@@ -46,7 +46,7 @@ def test_manual_session_times_survive_type_selection_and_explicit_reset_keeps_th
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         open_planner(page)
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()  # the toolbar's, or an empty week's card's (SX-14: one shows)
+        open_add_session(page)
         form = page.locator('.dock-panel')
         form.get_by_label('Session start', exact=True).fill('2026-10-05T09:00')
         form.get_by_label('Session end', exact=True).fill('2026-10-05T12:30')
@@ -85,7 +85,7 @@ def test_participant_options_are_inline_and_saves_still_book_the_whole_duty(brow
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         open_planner(page)
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()  # the toolbar's, or an empty week's card's (SX-14: one shows)
+        open_add_session(page)
         form = page.locator('.dock-panel')
         form.get_by_label('Duty type', exact=True).select_option(h.seed['type'])
         form.get_by_label('Location', exact=True).select_option(h.seed['locations'][0])
@@ -116,7 +116,7 @@ def test_add_session_missing_duty_type_or_clinic_focuses_and_shows_clear_error(b
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         open_planner(page)
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        open_add_session(page)
         form = page.locator('.dock-panel')
         duty_type = form.get_by_label('Duty type', exact=True)
         clinics = form.locator('fieldset[name="Clinics"]')
@@ -164,7 +164,7 @@ def test_changing_session_start_date_keeps_duty_duration_intact(browser, live_se
     page.on('pageerror', lambda error: errors.append(str(error)))
     try:
         open_planner(page)
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        open_add_session(page)
         form = page.locator('.dock-panel')
         start = form.get_by_label('Session start', exact=True)
         end = form.get_by_label('Session end', exact=True)
@@ -239,7 +239,7 @@ def test_add_session_opens_with_configured_default_timing_and_no_refused_preview
     page.on('response', lambda r: previews.append(r.status) if '/api/planner/preview' in r.url else None)
     try:
         open_planner(page)
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        open_add_session(page)
         form = page.locator('.dock-panel')
         expect(form.get_by_role('heading', name='Add session', exact=True)).to_be_visible()
         expect_when(form, 'Session start', '2026-10-04T' + start_clock)
@@ -275,7 +275,7 @@ def test_switching_duty_type_after_start_date_only_move_applies_new_default_timi
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         open_planner(page)
-        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        open_add_session(page)
         form = page.locator('.dock-panel')
         form.get_by_label('Duty type', exact=True).select_option(day_type['id'])
         expect_when(form, 'Session start', '2026-10-04T08:00')

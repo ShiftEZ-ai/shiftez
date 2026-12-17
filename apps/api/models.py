@@ -840,7 +840,8 @@ class DefinitionHistory(Record, DepartmentRecord, Base):
     snapshot: Mapped[dict] = mapped_column(JSON)
     actor_id: Mapped[str] = mapped_column(ForeignKey("identities.id"))
     reason: Mapped[str] = mapped_column(String(500))
-    __table_args__ = (UniqueConstraint("kind", "object_id", "object_revision"),)
+    __table_args__ = (UniqueConstraint("department_id", "kind", "object_id", "object_revision",
+                                      name="uq_definition_history_department_object_revision"),)
 
 
 class Policy(InsertionOrdered, Record, Effective, DepartmentRecord, Base):
@@ -1959,7 +1960,14 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
     __table_args__ = (Index("ix_jobs_workspace_kind_status", "workspace_id", "kind", "status"),
                      Index("ix_jobs_status_created", "status", "created_at"),
                      Index("ix_jobs_worker_lease", "worker_id", "status"),
-                     Index("ix_jobs_status_lease", "status", text("coalesce(heartbeat_at, started_at)")))
+                     Index("ix_jobs_status_lease", "status", text("coalesce(heartbeat_at, started_at)")),
+                     Index("uq_jobs_live_validation", "workspace_id", text("(input_snapshot ->> 'validation_request_key')"),
+                           unique=True,
+                           sqlite_where=text("kind = 'validation' AND status IN ('queued', 'running')"),
+                           postgresql_where=text("kind = 'validation' AND status IN ('queued', 'running')")),
+                     Index("uq_jobs_live_generation", "workspace_id", unique=True,
+                           sqlite_where=text("kind = 'generation' AND status IN ('queued', 'running')"),
+                           postgresql_where=text("kind = 'generation' AND status IN ('queued', 'running')")))
 
     @classmethod
     def __declare_last__(cls):
@@ -2189,6 +2197,8 @@ class CalendarFeed(Record, DepartmentRecord, Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     hidden_event_type_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     detail: Mapped[str] = mapped_column(String(16), default="generic", server_default="generic")
+    __table_args__ = (Index("uq_calendar_feeds_active", "identity_id", "department_id", unique=True,
+                            sqlite_where=text("revoked IS FALSE"), postgresql_where=text("revoked IS FALSE")),)
 
 
 class TableView(Record, DepartmentRecord, Base):

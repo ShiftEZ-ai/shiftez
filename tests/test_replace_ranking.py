@@ -1,6 +1,7 @@
 """Resolve issues › Replace ranks the best person per place from indexes worked out once per preview (staffing.people_index)
 and checks each candidate against only the rules that can concern them. It must pick exactly the people, in the same
 order, with the same findings as the plain implementation it replaced (kept below as the reference), and stay fast."""
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import hashlib
 import json
@@ -20,6 +21,71 @@ from packages.domain.validation import evaluate, finding_observations, named_peo
 from tests.scheduler_departments import department
 from tests.test_resolve_issues import department_rota
 from tests.test_performance_budget import python_budget
+from tests.unit_seed import SqliteScenarioPool, fast_publish, fast_shift, fast_workspace, restore_scenario
+
+
+def _preauth_ranking_roles(harness):
+    for role in ('admin', 'approver', 'coordinator'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _replace_ranking_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('replace-ranking'),
+        template_path,
+        seed,
+        base_setup=_preauth_ranking_roles,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_replace_ranking_sqlite_pool):
+    return _replace_ranking_sqlite_pool.prepare_test()
+
+
+def _build_equal_loads(h):
+    old, *candidates = h.seed['people']
+    workspace = fast_shift(h, fast_workspace(h), people=[old])['workspace']
+    return old, candidates, h.snapshot(workspace)
+
+
+def _equal_loads(h):
+    return restore_scenario(h, 'equal_loads', _build_equal_loads)
+
+
+def _build_supervised_world(h):
+    from tests.test_manual_supervision_staffing import world
+
+    return world(h)
+
+
+def _supervised_world(h):
+    return restore_scenario(h, 'supervised_world', _build_supervised_world)
+
+
+def _build_supervised_world_with_limit(h):
+    w, _, _, trainee, candidate, old = _build_supervised_world(h)
+    h.policy({'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 2})
+    return h.snapshot(w), trainee, candidate, old
+
+
+def _build_supervision_scan(h):
+    candidate = h.seed['people'][2]
+    published = fast_workspace(h, start='2026-10-03', end='2026-10-04')
+    for start, end in [('08', '12'), ('16', '20')]:
+        published = fast_shift(h, published, start=f'2026-10-03T{start}:00:00+02:00',
+                               end=f'2026-10-03T{end}:00:00+02:00', people=[candidate])['workspace']
+    fast_publish(h, published)
+    w, _, _, trainee, _, _ = _build_supervised_world(h)
+    h.policy({'kind': 'min_rest', 'hours': 12})
+    h.policy({'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 0})
+    return published, h.snapshot(w), trainee, candidate
 
 
 # The reference before the indexes, using canonical finding identities and named supervision plans.
@@ -312,9 +378,7 @@ def test_best_order_key_uses_a_per_session_stable_shuffle(session_id, expected):
 
 @pytest.mark.parametrize('names', [('Zulu', 'Alpha'), ('Alpha', 'Zulu'), ('Same', 'Same')])
 def test_replace_equal_loads_use_per_session_shuffle(h, names):
-    old, *candidates = h.seed['people']
-    workspace = h.shift(h.workspace(), people=[old])['workspace']
-    source = h.snapshot(workspace)
+    old, candidates, source = _equal_loads(h)
     for pid, name in zip(sorted(candidates), names):
         source['people'][pid]['display_name'] = name
     shift = source['shifts'][0]
@@ -338,10 +402,7 @@ def test_weekend_run_identity_keeps_the_window_and_count_when_its_cited_session_
 @pytest.mark.parametrize('existing_pairing', [False, True])
 @pytest.mark.parametrize('require_pairing', [False, True])
 def test_best_supervisor_checks_new_pairing_obligations_before_candidate_trials(h, monkeypatch, existing_pairing, require_pairing):
-    from tests.test_manual_supervision_staffing import world
-    w, _, _, trainee, candidate, old = world(h)
-    h.policy({'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 2})
-    source = h.snapshot(w)
+    source, trainee, candidate, old = restore_scenario(h, 'supervised_world_with_limit', _build_supervised_world_with_limit)
     shift = source['shifts'][0]
     [seat] = shift['participants']
     shift['type_snapshot']['definition']['supervision']['require_pairing'] = require_pairing
@@ -363,8 +424,7 @@ def test_best_supervisor_checks_new_pairing_obligations_before_candidate_trials(
 
 
 def test_best_replacement_cannot_remove_a_kept_trainees_named_supervisor(h, monkeypatch):
-    from tests.test_manual_supervision_staffing import world
-    _, source, shift, trainee, supervisor, candidate = world(h)
+    _, source, shift, trainee, supervisor, candidate = _supervised_world(h)
     [seat] = shift['participants']
     shift['participants'].append({**seat, 'id': 'paired-trainee', 'person_id': trainee,
                                   'participation': 'trainee', 'supervisor_person_id': supervisor})
@@ -380,8 +440,7 @@ def test_best_replacement_cannot_remove_a_kept_trainees_named_supervisor(h, monk
 
 
 def test_best_trainee_without_a_supervisor_needs_no_validator_trial(h, monkeypatch):
-    from tests.test_manual_supervision_staffing import world
-    _, source, shift, trainee, _, _ = world(h)
+    _, source, shift, trainee, _, _ = _supervised_world(h)
     monkeypatch.setattr(staffing, 'evaluate', lambda *args, **kwargs: pytest.fail('No supervisor can be proposed'))
     rows, _ = staffing.check_people(source, shift, shift['participants'][0], {trainee}, best=True)
     assert rows == []
@@ -394,8 +453,7 @@ def test_best_trainee_without_a_supervisor_needs_no_validator_trial(h, monkeypat
     pytest.param(True, True, id='disjoint-quota-capacity-block'),
 ])
 def test_best_unique_pairing_uses_one_complete_trial_and_still_checks_capacity(h, monkeypatch, blocked, disjoint_quota):
-    from tests.test_manual_supervision_staffing import world
-    w, _, _, trainee, supervisor, _ = world(h)
+    w, _, _, trainee, supervisor, _ = _supervised_world(h)
     if blocked:
         h.policy({'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 0})
     if disjoint_quota:
@@ -425,17 +483,7 @@ def test_best_unique_pairing_uses_one_complete_trial_and_still_checks_capacity(h
 @pytest.mark.parametrize('new_breach', [False, True])
 @pytest.mark.parametrize('carry_baseline', [False, True])
 def test_supervision_scan_keeps_existing_rest_findings_in_published_context(h, new_breach, carry_baseline):
-    from tests.test_manual_supervision_staffing import world
-    candidate = h.seed['people'][2]
-    published = h.workspace(start='2026-10-03', end='2026-10-04')
-    for start, end in [('08', '12'), ('16', '20')]:
-        published = h.shift(published, start=f'2026-10-03T{start}:00:00+02:00',
-                            end=f'2026-10-03T{end}:00:00+02:00', people=[candidate])['workspace']
-    h.publish(published)
-    w, _, _, trainee, _, _ = world(h)
-    h.policy({'kind': 'min_rest', 'hours': 12})
-    h.policy({'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 0})
-    source = h.snapshot(w)
+    published, source, trainee, candidate = restore_scenario(h, 'supervision_scan', _build_supervision_scan)
     shift = next(row for row in source['shifts'] if row['id'] in source['focus_ids'])
     [supervisor] = shift['participants']
     old = 'replaced-person'
@@ -467,8 +515,7 @@ def test_supervision_scan_keeps_existing_rest_findings_in_published_context(h, n
 
 
 def test_best_warning_fallback_skips_a_missing_supervision_proposal(h, monkeypatch):
-    from tests.test_manual_supervision_staffing import world
-    _, source, shift, trainee, _, _ = world(h)
+    _, source, shift, trainee, _, _ = _supervised_world(h)
     calls, real = [], staffing.supervision_plan
 
     def changed_plan(*args, **kwargs):
@@ -488,10 +535,10 @@ def test_replace_quota_baseline_follows_each_pairs_eligible_subjects(h):
               'starts_on': '2026-10-04', 'ends_on': '2026-10-11'},
              scope={'person_id': second, 'conditions': {'match': 'all', 'conditions': [
                  {'field': 'service_ids', 'op': 'any', 'values': h.seed['services'][:1]}]}})
-    w = h.shift(h.workspace(), service=0, people=[second])['workspace']
+    w = fast_shift(h, fast_workspace(h), service=0, people=[second])['workspace']
     for day in (5, 6):
-        w = h.shift(w, service=1, start=f'2026-10-{day:02}T08:00:00+02:00',
-                    end=f'2026-10-{day:02}T12:00:00+02:00', people=[old])['workspace']
+        w = fast_shift(h, w, service=1, start=f'2026-10-{day:02}T08:00:00+02:00',
+                       end=f'2026-10-{day:02}T12:00:00+02:00', people=[old])['workspace']
     source = h.snapshot(w)
     assert any(f['code'] == 'QUOTA_ABOVE_MAXIMUM' and f['person_id'] == second
                for f in finding_observations(evaluate(source)))
@@ -508,10 +555,10 @@ def test_move_seat_invalidates_quota_baseline_before_a_breach_is_reintroduced(h)
               'starts_on': '2026-10-04', 'ends_on': '2026-10-11'},
              scope={'person_id': candidate, 'conditions': {'match': 'all', 'conditions': [
                  {'field': 'service_ids', 'op': 'any', 'values': h.seed['services'][:1]}]}})
-    w = h.shift(h.workspace(), service=0, people=[candidate])['workspace']
+    w = fast_shift(h, fast_workspace(h), service=0, people=[candidate])['workspace']
     for day, service in ((5, 1), (6, 0)):
-        w = h.shift(w, service=service, start=f'2026-10-{day:02}T08:00:00+02:00',
-                    end=f'2026-10-{day:02}T12:00:00+02:00', people=[old])['workspace']
+        w = fast_shift(h, w, service=service, start=f'2026-10-{day:02}T08:00:00+02:00',
+                       end=f'2026-10-{day:02}T12:00:00+02:00', people=[old])['workspace']
     source = h.snapshot(w)
     original, warm, target = sorted(source['shifts'], key=lambda row: row['start'])
     index = staffing.people_index(source)
@@ -530,14 +577,14 @@ def test_best_replacement_ignores_old_other_session_findings_but_blocks_new_brea
         h.policy({'kind': 'min_rest', 'hours': 12})
     elif new_breach in {'max_duties', 'worse_max_duties'}:
         h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'})
-    w = h.shift(h.workspace(), people=[candidate])['workspace']
+    w = fast_shift(h, fast_workspace(h), people=[candidate])['workspace']
     if new_breach == 'min_rest':
-        w = h.shift(w, start='2026-10-05T22:00:00+02:00', end='2026-10-06T04:00:00+02:00',
-                    people=[candidate])['workspace']
+        w = fast_shift(h, w, start='2026-10-05T22:00:00+02:00', end='2026-10-06T04:00:00+02:00',
+                       people=[candidate])['workspace']
     if new_breach == 'worse_max_duties':
-        w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[candidate])['workspace']
+        w = fast_shift(h, w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[candidate])['workspace']
     day = '05' if new_breach == 'worse_max_duties' else '06'
-    created = h.shift(w, start=f'2026-10-{day}T08:00:00+02:00', end=f'2026-10-{day}T12:00:00+02:00', people=[old])
+    created = fast_shift(h, w, start=f'2026-10-{day}T08:00:00+02:00', end=f'2026-10-{day}T12:00:00+02:00', people=[old])
     source = h.snapshot(created['workspace'])
     source['availability'].append({'id': 'existing-other-session-leave', 'person_id': candidate,
         'kind': 'recorded_leave', 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'})
@@ -559,14 +606,14 @@ def test_existing_window_or_duty_pair_survives_a_changed_focused_citation(h, cod
     old, candidate = h.seed['people'][:2]
     if code == 'MAX_DUTIES':
         h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'day'})
-    w = h.workspace()
+    w = fast_workspace(h)
     periods = [(6, '08', '10'), (6, '10', '12'), (6, '12', '14')] if code == 'MAX_DUTIES' else [(6, '08', '12'), (6, '16', '20')]
     for day, start, end in periods:
-        w = h.shift(w, service=0, start=f'2026-10-{day:02}T{start}:00:00+02:00',
-                    end=f'2026-10-{day:02}T{end}:00:00+02:00', people=[candidate])['workspace']
+        w = fast_shift(h, w, service=0, start=f'2026-10-{day:02}T{start}:00:00+02:00',
+                       end=f'2026-10-{day:02}T{end}:00:00+02:00', people=[candidate])['workspace']
     day = 7 if code == 'MAX_DUTIES' else 4
-    created = h.shift(w, service=1, start=f'2026-10-{day:02}T08:00:00+02:00',
-                      end=f'2026-10-{day:02}T12:00:00+02:00', people=[old])
+    created = fast_shift(h, w, service=1, start=f'2026-10-{day:02}T08:00:00+02:00',
+                         end=f'2026-10-{day:02}T12:00:00+02:00', people=[old])
     if code == 'MIN_REST':
         h.policy({'kind': 'min_rest', 'hours': 12})
     source = h.snapshot(created['workspace'])
@@ -584,12 +631,12 @@ def test_existing_window_or_duty_pair_survives_a_changed_focused_citation(h, cod
 def test_best_weekend_precheck_ignores_existing_windows_but_blocks_a_new_one(h, day, blocked):
     old, candidate = h.seed['people'][:2]
     h.policy({'kind': 'max_consecutive_weekends', 'maximum': 1, 'weekend_start': 4, 'weekend_days': 2})
-    w = h.workspace(end='2026-11-01')
+    w = fast_workspace(h, end='2026-11-01')
     for existing in (9, 16):
-        w = h.shift(w, start=f'2026-10-{existing:02}T08:00:00+02:00',
-                    end=f'2026-10-{existing:02}T12:00:00+02:00', people=[candidate])['workspace']
-    created = h.shift(w, start=f'2026-10-{day:02}T08:00:00+02:00',
-                      end=f'2026-10-{day:02}T12:00:00+02:00', people=[old])
+        w = fast_shift(h, w, start=f'2026-10-{existing:02}T08:00:00+02:00',
+                       end=f'2026-10-{existing:02}T12:00:00+02:00', people=[candidate])['workspace']
+    created = fast_shift(h, w, start=f'2026-10-{day:02}T08:00:00+02:00',
+                         end=f'2026-10-{day:02}T12:00:00+02:00', people=[old])
     source = h.snapshot(created['workspace'])
     shift = next(row for row in source['shifts'] if row['id'] == created['shift_id'])
     before = evaluate(source)
@@ -602,9 +649,7 @@ def test_best_weekend_precheck_ignores_existing_windows_but_blocks_a_new_one(h, 
 
 
 def test_replace_selection_is_identical_across_hash_seeds(h):
-    old, *candidates = h.seed['people']
-    workspace = h.shift(h.workspace(), people=[old])['workspace']
-    source = h.snapshot(workspace)
+    old, candidates, source = _equal_loads(h)
     for pid, name in zip(sorted(candidates), ('Zulu', 'Alpha')):
         source['people'][pid]['display_name'] = name
     payload = json.dumps({'source': source, 'old': old})
@@ -616,12 +661,15 @@ source = value['source']
 targets = {(source['shifts'][0]['id'], value['old']): ['replace']}
 print(json.dumps(best_replacements(source, targets, set(source['people'])), sort_keys=True))
 """
-    results = []
-    for seed in (0, 1, 7):
+    def run(seed):
         result = subprocess.run([sys.executable, '-c', script], input=payload, capture_output=True,
                                 text=True, check=True, timeout=30, cwd=Path(__file__).resolve().parents[1],
                                 env={**os.environ, 'PYTHONHASHSEED': str(seed)})
-        results.append(json.loads(result.stdout))
+        return json.loads(result.stdout)
+
+    # Independent interpreters: start all three at once rather than paying each import in turn.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(run, (0, 1, 7)))
     assert results[0] == results[1] == results[2]
     session_id = source['shifts'][0]['id']
     assert results[0][0]['replacement_id'] == min(candidates, key=lambda pid: hashlib.sha256(f'{session_id}:{pid}'.encode()).hexdigest())
@@ -656,8 +704,8 @@ def test_peer_restrictions_still_determine_fair_share_audience_in_reduced_checks
               'tolerance_percent': 0, 'tolerance_units': 0}, severity='advisory')
     h.policy({'kind': 'restriction', 'weekdays': list(range(7)), 'start_time': '00:00', 'end_time': '24:00'},
              {'person_id': alex})
-    w = h.shift(h.workspace(), people=[alex], seed_restricted=True)['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[jordan])['workspace']
+    w = h.shift(fast_workspace(h), people=[alex], seed_restricted=True)['workspace']
+    w = fast_shift(h, w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[jordan])['workspace']
     data = h.snapshot(w)
     shift = next(s for s in data['shifts'] if s['start'].startswith('2026-10-04'))
     targets = {(shift['id'], alex): ['leave']}
@@ -667,8 +715,7 @@ def test_peer_restrictions_still_determine_fair_share_audience_in_reduced_checks
 
 
 def test_reference_keeps_peer_restrictions_in_session_supervision_checks(h):
-    from tests.test_manual_supervision_staffing import world
-    w, _, _, trainee, supervisor, candidate = world(h)
+    w, _, _, trainee, supervisor, candidate = _supervised_world(h)
     h.policy({'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 2})
     h.policy({'kind': 'restriction', 'weekdays': list(range(7)), 'start_time': '00:00', 'end_time': '24:00'},
              {'person_id': trainee})
@@ -696,10 +743,34 @@ def ranking_rota(h):
     return data, dict(selected[::10]), people
 
 
-def test_replace_scale_workload_is_independent_of_person_ids(h, monkeypatch):
+@pytest.fixture(scope='module')
+def department_150(scale_harness):
+    """The 150-person department that department_rota builds, made once per module. Pure snapshot data: every
+    consumer gets its own deep copy, so no test sees another's edits."""
     from tests import scheduler_departments
 
-    data, _ = scheduler_departments.department(h, 11, people=150, days=28, rules='full', leave_rate=0.05, clinics=6)
+    data, _ = scheduler_departments.department(scale_harness('h'), 11, people=150, days=28, rules='full',
+                                               leave_rate=0.05, clinics=6)
+    return data
+
+
+def _reuse_department_150(monkeypatch, data):
+    from tests import scheduler_departments
+
+    real = scheduler_departments.department
+
+    def department(h, seed, **kwargs):
+        if (seed, kwargs) == (11, {'people': 150, 'days': 28, 'rules': 'full', 'leave_rate': 0.05, 'clinics': 6}):
+            return copy.deepcopy(data), None
+        return real(h, seed, **kwargs)
+
+    monkeypatch.setattr(scheduler_departments, 'department', department)
+
+
+def test_replace_scale_workload_is_independent_of_person_ids(h, monkeypatch, department_150):
+    from tests import scheduler_departments
+
+    data = copy.deepcopy(department_150)
     people = sorted(data['people'], key=lambda pid: data['people'][pid]['display_name'])
     assert len({p['display_name'].casefold() for p in data['people'].values()}) == len(people)
     signatures = []
@@ -747,8 +818,9 @@ def ranking_measurement(h, monkeypatch):
 
 
 @pytest.fixture(scope='module')
-def replace_ranking_measurement(scale_harness):
+def replace_ranking_measurement(scale_harness, department_150):
     with pytest.MonkeyPatch.context() as monkeypatch:
+        _reuse_department_150(monkeypatch, department_150)
         return ranking_measurement(scale_harness('h'), monkeypatch)
 
 

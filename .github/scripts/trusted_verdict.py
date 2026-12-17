@@ -1,6 +1,6 @@
 """Compare candidate evidence with target policy using only the protected dev verifier."""
 import argparse
-from functools import partial
+from functools import cache, partial
 import hashlib
 import json
 import os
@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 
 TRUSTED = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(TRUSTED / "ci")]
@@ -24,8 +25,12 @@ from trusted_ci import (BUCKET_COLLECTION_SUFFIX, MAIN_BROWSER_SWEEP, PR_UNIT_ON
                         pr_unit_shards, quarantine_policy, quarantine_revision,
                         require_plan_allowance_date, settings, unit_scope, verify_nightly_selection)
 from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED, expired_issue_summary, utc_today
-from latest_reports import artifact_shard, earlier_reports, validate_selected_reports
+from latest_reports import artifact_shard, earlier_reports, planned_shards, validate_selected_reports
 import stale_evidence
+from test_budgets import BUDGET_PATH, check_reports as check_test_budgets
+from ci_budget_evidence import evidence as weekly_budget_evidence
+
+TEST_BUDGET_ROLLOUT = 1
 
 RENAME_CONTEXT_PATHS = (
     ".github/scripts/hosted_ci.py", ".github/scripts/sentinel_plugin.py", ".github/scripts/trusted_ci.py",
@@ -47,6 +52,10 @@ def policy_context(data, kind, candidate):
         return data["pull_request"]["base"]["ref"], policy.pr_test_base(data, candidate)
     if kind == "merge_group":
         return data["merge_group"]["base_ref"].removeprefix("refs/heads/"), policy.commit(data["merge_group"]["base_sha"])
+    if main_browser_sweep(data, kind):
+        if candidate != policy.commit(os.environ["GITHUB_SHA"]) or candidate != git("rev-parse", "HEAD").decode().strip():
+            raise ValueError("Sweep evidence must use the protected event commit for both candidate and controls")
+        return policy.default_branch(data), candidate
     if kind == "schedule":
         if candidate != git("rev-parse", "HEAD").decode().strip():
             raise ValueError("Nightly evidence must use the pinned dev source")
@@ -101,7 +110,7 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
         seconds = hosted.load_durations(durations)["suites"]["unit"]["files"]
         config = settings()
         shards = pr_unit_shards(sorted(selected_files), seconds, counts["unit"], config["unit_shards"],
-                               workers=config["unit_workers"])
+                               inventory=selected["unit"], workers=config["unit_workers"])
         if hosted.digest(plan["suites"]["unit"]["shards"]) != hosted.digest(shards):
             raise ValueError("Unit-only plan differs from the verified balanced shards")
     elif sweep:
@@ -128,17 +137,20 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
     return selected_files
 
 
-def required_producers(raw, plan=None):
+def required_producers(raw, plan=None, *, sweep=False):
     needs = policy.decode(raw)
     expected = dict.fromkeys(("checks", "static", "unit", "browser"), "success")
-    kind = os.getenv("GITHUB_EVENT_NAME")
-    if plan is not None and (kind == "pull_request" and "selection" in plan
-                             or kind == "push" and plan.get("selection") == MAIN_BROWSER_SWEEP):
+    if isinstance(needs, dict) and "fast-static" in needs:
+        expected["fast-static"] = "success"
+    if sweep:
+        expected["unit"] = "skipped"
+    elif plan is not None and os.getenv("GITHUB_EVENT_NAME") == "pull_request" and "selection" in plan:
         for suite in ("unit", "browser"):
             if not plan["suites"][suite]["shards"]:
                 expected[suite] = "skipped"
-    if {job: row.get("result") for job, row in needs.items()} != expected:
+    if not isinstance(needs, dict) or {job: row.get("result") for job, row in needs.items()} != expected:
         raise ValueError("Every selected producer must run and succeed")
+    return needs["checks"].get("outputs", {})
 
 
 def verify_canaries(reports, *, allow_product_errors, **options):
@@ -198,18 +210,50 @@ def pr_stale_evidence(nodes, *, repository, branch, base, candidate, scope):
         return {}
 
 
+# Only isolated controls belong here. Shared gate inputs and new controls couple to every domain.
+CONTROL_DOMAINS = {
+    ".github/workflows/image.yml": "image",
+    ".github/scripts/image_promotion.py": "image",
+    ".github/workflows/dependency-review.yml": "dependency-review",
+    ".github/scripts/review_verdict.py": "review-verdict",
+    ".github/review-verdict-reviewers.json": "review-verdict",
+    "ci/review_required_paths.txt": "review-verdict",
+    "ci/quarantine_report.py": "quarantine",
+    ".github/workflows/main-browser-sweep.yml": "browser-sweep",
+    "scripts/check_release_version.py": "release-gates",
+    "scripts/deploy_smoke.py": "release-gates",
+    "scripts/deployment_records.py": "release-gates",
+}
+
+
+def changed_controls(base, revision):
+    """Keep the unit selector's retirement exclusions and classify every path, including deletions."""
+    controls = {}
+    for path in sorted(unit_scope(pr_changed_files(base, revision, git))):
+        control = pr_test_controls({path}, base, revision)
+        if control == f"{path} (unreadable)":
+            raise ValueError("Unreadable pipeline control")
+        # Standalone release scripts and shared fixtures need not be direct workflow helpers.
+        if control or path in CONTROL_DOMAINS or path in {"tests/conftest.py", "tests/quarantine.py", "scripts/affected_tests.py"}:
+            controls[path] = control or path
+    return controls
+
+
 def require_current_base(base, candidate, default):
-    """Refuse a CI or test control change when other control changes reached the default branch after its base."""
+    """Refuse changes coupled to controls that landed after the tested base."""
     # ponytail: the default branch is read once, when this gate runs. A pull request with a green gate that waits
     # on another required check can still merge after another control change lands. A merge queue or a strict
     # required check closes that gap for every pull request.
-    # Both sides classify what the unit selector classifies, so quarantine retirements never count as controls.
-    control = pr_test_controls(unit_scope(pr_changed_files(base, candidate, git)), base, candidate)
-    if control is None:
-        return
     unreadable = (OSError, ValueError, subprocess.SubprocessError)
     try:
-        tip = policy.fetch("refs/heads/" + default)
+        pr_controls = changed_controls(base, candidate)
+    except unreadable:
+        raise ValueError("Pull request pipeline controls could not be read") from None
+    if not pr_controls:
+        return
+    control = next(iter(pr_controls.values()))
+    try:
+        tip = policy.commit(policy.fetch("refs/heads/" + default))
     except unreadable:
         raise ValueError(f"Pipeline control {control} changed here and {default} could not be read; "
                          f"merge {default} and push") from None
@@ -219,13 +263,17 @@ def require_current_base(base, candidate, default):
     try:
         policy.require_ancestor(base, tip, "the tested base is not in its history")
         # The net range is what the run did not test; a control change reverted within it changes nothing.
-        landed = pr_test_controls(unit_scope(pr_changed_files(base, tip, git)), base, tip)
+        landed_controls = changed_controls(base, tip)
     except unreadable:
         raise ValueError(f"Pipeline control {control} changed here and {default} changes since tested base "
                          f"{base[:12]} could not be read; {advice}") from None
-    if landed is not None:
-        raise ValueError(f"Pipeline control {control} changed here and {landed} changed on {default} since tested "
-                         f"base {base[:12]}; {advice}")
+    for path, control in pr_controls.items():
+        domain = CONTROL_DOMAINS.get(path, "global")
+        for other, landed in landed_controls.items():
+            other_domain = CONTROL_DOMAINS.get(other, "global")
+            if domain == other_domain or "global" in (domain, other_domain):
+                raise ValueError(f"Pipeline control {control} changed here and {landed} changed on {default} "
+                                 f"since tested base {base[:12]}; {advice}")
 
 
 def stale_options(kind, branch, data, base, candidate, scope):
@@ -233,7 +281,8 @@ def stale_options(kind, branch, data, base, candidate, scope):
     if kind == "pull_request" and branch == default:
         return {"stale_lookup": partial(pr_stale_evidence, repository=data["repository"]["full_name"],
                                         branch=default, base=base, candidate=candidate, scope=scope)}
-    if kind == "schedule" and branch == default and candidate == os.getenv("GITHUB_SHA"):
+    if (kind == "schedule" and branch == default and candidate == os.getenv("GITHUB_SHA")
+            and not main_browser_sweep(data, kind)):
         return {"nightly": True}
     return {}
 
@@ -312,13 +361,16 @@ def main():
     flags=hardening.load()
     plan_path, reports, output = args.plan.resolve(), args.reports.resolve(), args.output.resolve()
     plan = policy.decode(plan_path.read_bytes())
-    required_producers(os.environ["NEEDS_JSON"], plan)
     require_plan_allowance_date(plan)
     candidate = policy.commit(os.environ["CANDIDATE_SHA"])
     policy.git = git
     policy.fetch(candidate, candidate)
     data = policy.event()
     kind = os.environ["GITHUB_EVENT_NAME"]
+    sweep = main_browser_sweep(data, kind)
+    checks = required_producers(os.environ["NEEDS_JSON"], plan, sweep=sweep)
+    if not checks.get("artifact_attempt"):
+        raise ValueError("Missing Checks artifact attempt")
     branch, base = policy_context(data, kind, candidate)
     census_base = base
     policy.fetch(census_base,census_base)
@@ -339,8 +391,13 @@ def main():
         raise ValueError("Nightly selection requires the base and candidate node census")
     partial = "selection" in plan
     trusted_sha = policy.commit(git("rev-parse", "HEAD").decode().strip())
+    budget_raw = policy.read_file(candidate, BUDGET_PATH)
+    base_budget = policy.read_file(base, BUDGET_PATH)
+    budget_active = budget_raw is not None
+    qualify_seed = kind in {"pull_request", "merge_group"} and budget_active and base_budget is None
+    if qualify_seed and (partial or nightly_nodes or not (flags["canaries"] or flags["node_census"])):
+        raise ValueError("The initial test budget requires full protected first-attempt collection")
     pr_unit_only = plan.get("selection") == PR_UNIT_ONLY
-    sweep = main_browser_sweep(data, kind)
     if sweep != (plan.get("selection") == MAIN_BROWSER_SWEEP):
         raise ValueError("Main browser sweep must run exactly the full browser inventory")
     scope = None
@@ -357,6 +414,8 @@ def main():
                                       pr_unit_only=pr_unit_only, trusted_sha=trusted_sha,
                                       pr_labels=data["pull_request"]["labels"] if pr_unit_only else (), sweep=sweep)
     if policy.bootstrap(data, kind, base):
+        if budget_active or base_budget is not None:
+            raise ValueError("Test budgets require the protected verdict")
         if partial:
             raise ValueError("Bootstrap requires the full plan")
         validate_selected_reports(plan, reports)
@@ -427,8 +486,42 @@ def main():
             validate_selected_reports(plan, reports)
             evidence = maker.ReportEvidence()
             runs = maker.collect_reports(plan, reports, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"],
-                                         output, listed=failure_nodes | quarantine.keys(),
-                                         evidence=evidence, quarantine_nodes=quarantine_registry.keys())
+                                         output, plan_attempt=checks["artifact_attempt"], evidence=evidence,
+                                         listed=failure_nodes | quarantine.keys(), quarantine_nodes=quarantine_registry.keys(),
+                                         sweep_root=TRUSTED if sweep else None, sweep_skips=allowed_skips,
+                                         budget_active=budget_active)
+            budget_problem = None
+            if budget_raw is None and base_budget is not None:
+                budget_problem = "Required test budget is missing"
+            elif budget_raw is not None:
+                receipts = list(evidence.first_receipts.values())
+                try:
+                    if len(receipts) != len(planned_shards(plan)):
+                        raise ValueError("First-attempt test budget receipts are missing")
+                    today = utc_today()
+                    # Record named worker crashes before strict timing or functional qualification can refuse them.
+                    if (not partial and kind in {"push", "schedule", "workflow_dispatch"} and branch == default
+                            and os.environ["GITHUB_RUN_ATTEMPT"] == "1"):
+                        weekly = weekly_budget_evidence(plan, reports, receipts, budget_raw, today,
+                                                        canary_evidence.node, int(os.environ["GITHUB_RUN_ID"]),
+                                                        True)
+                        output.mkdir(parents=True, exist_ok=True)
+                        (output / "weekly-test-timings.json").write_text(json.dumps(weekly), encoding="utf-8")
+                    summary, over = check_test_budgets(receipts, budget_raw, today, canary_evidence.node,
+                                                       count=10 if kind == "push" and branch == default else 0,
+                                                       trusted_collection=True, qualify_seed=qualify_seed)
+                except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as error:
+                    budget_problem = f"Invalid test-budget evidence: {error}"
+                else:
+                    if qualify_seed:
+                        maker.write_summary_lines([
+                            f"Initial test budget matched protected collection across all {len(receipts)} first-attempt shards."
+                        ])
+                    if summary:
+                        maker.write_summary_lines([summary])
+                    if over:
+                        maker.write_summary_lines([f"Tests over their p95 cap: {len(over)}", *over[:10]])
+                        budget_problem = "Test duration budget exceeded"
             if pr_unit_only:
                 verify_bucket_reports(plan, reports, evidence.first_receipts)
             if any(nightly_nodes.intersection(run) for run in runs):
@@ -459,8 +552,14 @@ def main():
             error_nodes |= maker.mixed_listed_nodes(policy.decode(current), runs)
             outside = {row["node"] for row in maker.outside_observations(policy.decode(current), runs)}
             error_nodes |= product_errors & outside
-            recovered = evidence.recovered
-            if recovered and (release or allowed_skips & recovered.keys()):
+            recovered = evidence.recovered.keys()
+            if budget_active:
+                recovered = recovered - evidence.reruns.keys()
+                recovered.update(node for node in evidence.reruns
+                                 if any(run.get(node) in {"failed", "error"} for run in runs))
+            if recovered and (release or allowed_skips & recovered):
+                count = f" ({len(recovered)} total)" if len(recovered) > 10 else ""
+                print("Recovered nodes: " + ", ".join(sorted(recovered)[:10]) + count)
                 raise ValueError("Release/known-skip execution contains a failure or error")
             compared, skipped = known_skips.comparison_runs(
                 runs, allowed_skips, release=release, allowed_errors=error_nodes, quarantined=quarantine)
@@ -476,13 +575,17 @@ def main():
                         "--cleanup-issue", str(config["cleanup_issue"] or 0)]
             maker.main(runs=compared, evidence=evidence, product_errors=product_errors,
                        quarantine=quarantine, release=release, quarantine_registry=quarantine_registry,
+                       budget_active=budget_active,
                        **stale_options(kind, branch, data, base, candidate, scope))
             verdict = policy.decode((output / "verdict.json").read_bytes())
             if partial:
                 missing_skips = sorted(node for node in allowed_skips if node.split("::", 1)[0] not in selected_files)
                 verdict["not_observed"] = sorted(verdict["not_observed"] + missing_skips)
-                (output / "verdict.json").write_text(json.dumps(verdict, indent=2) + "\n", encoding="utf-8")
                 print("Listed nodes outside the PR selection (not observed): " + str(len(verdict["not_observed"])))
+            if verdict.get("passed") is True and budget_problem:
+                verdict.update(passed=False, reason=budget_problem)
+            if partial or budget_problem:
+                (output / "verdict.json").write_text(json.dumps(verdict, indent=2) + "\n", encoding="utf-8")
             if verdict.get("passed") is not True:
                 raise ValueError("Trusted known-failure comparison refused the evidence")
             # Shards record test impact only for full plans.
@@ -504,6 +607,8 @@ def main():
 
 
 if __name__ == "__main__":
+    # Each per-path selector lookup uses the same immutable base inventory for this run.
+    policy.control_inventory = cache(policy.control_inventory)
     try:
         main()
     except (ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:

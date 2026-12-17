@@ -34,7 +34,7 @@ def observed(policies):
 
 
 def test_weekend_buckets_use_local_presence_and_exclude_the_end_instant():
-    from packages.domain.patterns import presence_weekends
+    from packages.domain.weekends import presence_weekends
     from packages.domain.time import aware
 
     rule = {'weekend_start': 5, 'weekend_days': 2}

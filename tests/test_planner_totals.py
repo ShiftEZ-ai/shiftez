@@ -94,3 +94,25 @@ def test_a_total_shows_the_quota_of_its_measure_over_the_view_days(client_module
 def test_cell_words(client_modules):
     assert run(client_modules, "[t.totalText('hours',12.4),t.totalText('hours',12.6,40),t.totalText('duties',3),"
                "t.totalText('duties',3,4),t.totalText('type:t1',2.5,3)]") == ['12 h', '13 / 40 h', '3', '3 / 4', '2.5 / 3']
+
+
+def test_a_live_count_is_over_as_the_server_check_would_say(client_modules):
+    """The live auto-schedule view judges hours the server has not checked yet (quotas.py: above the amount by more than
+    1e-9): crossing a maximum or target either way, equal is not over, a minimum is never over, and an excepted or
+    unresolved quota keeps its status. With no count, the server's own status."""
+    rows = {'max': quota(), 'target': quota(comparison='target'), 'min': quota(comparison='minimum'),
+            'excepted': quota(status='excepted'), 'unresolved': quota(status='unresolved'),
+            'above': quota(actual=41, status='above_maximum')}
+    got = run(client_modules, """Object.fromEntries(Object.entries(i.rows).map(([k,q])=>[k,
+      [t.quotaOver(q),t.quotaOver(q,39),t.quotaOver(q,40),t.quotaOver(q,40.0000000005),t.quotaOver(q,40.01),t.quotaOver(q,52)]]))""",
+              {'rows': rows})
+    assert got == {'max': [False, False, False, False, True, True], 'target': [False, False, False, False, True, True],
+                   'min': [False] * 6, 'excepted': [False] * 6, 'unresolved': [False] * 6,
+                   'above': [True, False, False, False, True, True]}
+    assert run(client_modules, "[t.quotaOver(undefined),t.quotaOver(undefined,99)]") == [False, False]  # no target
+
+
+def test_a_totals_accessible_name(client_modules):
+    assert run(client_modules, "[t.totalLabel('Hours','hours',12.4),t.totalLabel('Hours','hours',41.6,40,true),"
+               "t.totalLabel('Hours','hours',40,40,false),t.totalLabel('Duties','duties',3,4)]") == [
+        'Hours: 12 h', 'Hours: 42 h of 40 · over target', 'Hours: 40 h of 40', 'Duties: 3 of 4']

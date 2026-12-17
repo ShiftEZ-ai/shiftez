@@ -9,7 +9,7 @@ from .. import models as m
 from ..auth import current_roles, require_permission
 from ..data_crypto import decrypt_secret, encrypt_secret
 from ..errors import Problem, require
-from ..identity_store import IdentityStoreError, store_for
+from ..identity_store import IdentityStoreUnavailable, store_for
 
 SINGLETON = "environment"
 SECRET_CONTEXT = "auth-configuration:oidc-client-secret:v1"
@@ -20,11 +20,13 @@ def current(db, settings):
     return s.AuthSettings.model_validate(row.data) if row else s.AuthSettings()
 
 
-def local_password_admin(db, identity, settings=None, *, password_verified=False):
+def local_password_admin(db, identity, settings=None, *, password_verified=False, unknown_store_counts=False):
     identity_id = identity.id if identity else ""
     # Before a password is verified (e.g. /auth/identify), known and unknown names do the same queries and the same
     # users-file read, so neither the answer time nor the query trail reveals whether an account exists. Only after a
-    # verified password may the file read be skipped (it then reveals nothing new).
+    # verified password may the file read be skipped (it then reveals nothing new). An unreadable store proves no
+    # credential, so it counts as unusable; only protect_break_glass for disable and role revocation counts an
+    # accepted account instead.
     grants = db.execute(select(m.RoleBinding.starts_on, m.RoleBinding.ends_on, m.Organisation.timezone)
                         .join(m.Department, m.Department.id == m.RoleBinding.department_id)
                         .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
@@ -36,8 +38,8 @@ def local_password_admin(db, identity, settings=None, *, password_verified=False
         try:
             users = store_for(settings)
             usable = bool(users and users.has_credential(account.username if account else ""))
-        except IdentityStoreError:
-            pass
+        except IdentityStoreUnavailable:
+            usable = unknown_store_counts
     active_admin = any(start <= m.now().astimezone(ZoneInfo(zone)).date()
                        and (end is None or m.now().astimezone(ZoneInfo(zone)).date() < end)
                        for start, end, zone in grants)
@@ -60,23 +62,34 @@ def password_eligible(db, identity, settings, *, password_verified=False):
     return config.mode == "both" and not any(v.identity_id == identity.id for v in config.institutional_bindings)
 
 
-def require_break_glass(db, settings):
+def require_break_glass(db, settings, *, outage_affected=None):
+    """outage_affected: the sign-ins a disable or role revocation affects. Only then, an administrator whose password
+    the unreadable users file cannot prove still counts with an accepted account, and never one of those sign-ins."""
     candidates = db.execute(select(m.Identity, m.RoleBinding.starts_on, m.Organisation.timezone)
         .join(m.RoleBinding, m.RoleBinding.identity_id == m.Identity.id)
         .join(m.Department, m.Department.id == m.RoleBinding.department_id)
         .join(m.Organisation, m.Organisation.id == m.Department.organisation_id).where(
         m.RoleBinding.role == "admin", m.RoleBinding.revoked.is_(False), m.RoleBinding.ends_on.is_(None),
         m.Identity.disabled.is_(False)))
-    require(any(start <= m.now().astimezone(ZoneInfo(zone)).date() and local_password_admin(db, identity, settings)
+    def recovers(identity):
+        if local_password_admin(db, identity, settings):
+            return True
+        return (outage_affected is not None and identity.id not in outage_affected
+                and local_password_admin(db, identity, settings, unknown_store_counts=True))
+    require(any(start <= m.now().astimezone(ZoneInfo(zone)).date() and recovers(identity)
                 for identity, start, zone in candidates), "BREAK_GLASS_REQUIRED",
             "Keep at least one active administrator with an accepted Rota password account", 409)
 
 
-def protect_break_glass(db, settings):
-    """Call before an irreversible users-file change, after staging the access change in this transaction."""
+def protect_break_glass(db, settings, *, outage_affected=None):
+    """Call before an irreversible users-file change, after staging the access change in this transaction.
+
+    Disable and role revocation pass the sign-ins they affect: while the users file cannot be read they still go
+    ahead provided another active administrator with an accepted account remains. Every other caller keeps the
+    strict check."""
     if db.get(m.AuthConfiguration, SINGLETON) is not None:
         db.flush()
-        require_break_glass(db, settings)
+        require_break_glass(db, settings, outage_affected=outage_affected)
 
 
 def status(db, actor, settings):
@@ -123,7 +136,10 @@ def effective(db, settings, *, secret=False):
             client_secret = decrypt_secret(row.secret_ciphertext, SECRET_CONTEXT, settings)
         except RuntimeError:
             raise Problem(409, "AUTH_KEY_UNAVAILABLE", "Restore the authentication data key or replace the client secret") from None
-    values = dict(vars(settings)) | {
+    values = dict(vars(settings))
+    values.pop("common_passwords_file", None)
+    values.pop("common_password_hashes", None)
+    values.update({
         "oidc_issuer": config.issuer, "oidc_discovery_url": config.discovery_url,
         "oidc_client_id": config.client_id, "oidc_client_secret": client_secret,
         "oidc_redirect_uri": settings.public_origin + "/auth/callback", "oidc_scopes": config.scopes,
@@ -133,7 +149,7 @@ def effective(db, settings, *, secret=False):
         "institutional_bindings": [v.model_dump() for v in config.institutional_bindings],
         "auth_configuration_revision": row.revision if row else 0,
         "auth_mode": config.mode, "institutional_enabled": config.institutional_enabled,
-    }
+    })
     return SimpleNamespace(**values)
 
 

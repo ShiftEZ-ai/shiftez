@@ -16,6 +16,135 @@ from packages.domain.time import aware
 from packages.domain.validation import evaluate
 from apps.api.db import transaction
 from apps.api import models as m
+from tests.unit_seed import (
+    PgTemplatePool,
+    SqliteScenarioPool,
+    fast_publish,
+    fast_shift,
+    fast_workspace,
+    restore_scenario,
+)
+
+
+def _preauth_roles(harness):
+    for role in ('admin', 'approver', 'auditor', 'coordinator', 'credentialer', 'operator', 'staff'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _resources_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('resources-calendars'),
+        template_path,
+        seed,
+        base_setup=_preauth_roles,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
+def _resources_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(request):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        yield request.getfixturevalue('pg')
+        return
+    harness = request.getfixturevalue('_resources_sqlite_pool').prepare_test()
+    orig_app, orig_settings = harness._app, harness._settings
+    try:
+        yield harness
+    finally:
+        if harness._app is not orig_app or harness._settings is not orig_settings:
+            for client in list(harness._clients.values()):
+                client.close()
+            harness._clients.clear()
+            if harness._app is not orig_app:
+                harness._app.state.engine.dispose()
+            harness._app = orig_app
+            harness._settings = orig_settings
+
+
+@pytest.fixture
+def pg(_resources_pg_pool):
+    with _resources_pg_pool.test_harness() as harness:
+        yield harness
+
+
+def _fast_lifecycle(h, w, action, role='coordinator', status=200):
+    return h.command(
+        role,
+        'workspace.' + action,
+        {'reason': 'Independent test review decision'},
+        w['id'],
+        w['revision'],
+        status=status,
+        hydrate_validation=False,
+    )
+
+
+def _build_location_capacity_snapshot(h, adjacent):
+    workspace = fast_shift(h, fast_workspace(h))['workspace']
+    workspace = (fast_shift(h, workspace, '2026-10-04T10:00:00+02:00', '2026-10-04T14:00:00+02:00', people=[])
+                 if adjacent else fast_shift(h, workspace, people=[]))['workspace']
+    if adjacent:
+        workspace = fast_shift(h, workspace, '2026-10-04T12:00:00+02:00', '2026-10-04T16:00:00+02:00', people=[])['workspace']
+    return h.snapshot(workspace)
+
+
+def _build_explicit_restriction_base(h):
+    opening = calendar(h)
+    room = attach(h, opening)
+
+    def parent(name):
+        return h.configure("locations", {"name": name, "starts_on": "2026-01-01",
+            "location_type_id": room["location_type_id"], "capacity": 12, "calendar_id": opening["id"]})["record"]
+
+    old, new = parent("Synthetic captured parent"), parent("Synthetic current parent")
+    room = update(h, "locations", room, parent_id=old["id"])
+    draft = fast_shift(h, fast_workspace(h, "Restrictions on both location chains"))["workspace"]
+    submitted = _fast_lifecycle(h, draft, "submit")["workspace"]
+    approved = _fast_lifecycle(h, submitted, "approve", "approver")["workspace"]
+    update(h, "locations", room, parent_id=new["id"])
+    return room, old, new, approved
+
+
+def _build_reparenting_base(h):
+    opening = calendar(h)
+    room = attach(h, opening)
+    parents = [h.configure("locations", {"name": name, "starts_on": "2026-01-01",
+        "location_type_id": room["location_type_id"], "capacity": 12, "calendar_id": opening["id"]})["record"]
+        for name in ("Synthetic restricted parent", "Synthetic open parent")]
+    restricted, open_parent = parents
+    tag = h.configure("tags", {"name": "Restriction group", "labels": ["people"]})["record"]
+    return room, restricted, open_parent, tag
+
+
+def _build_proposed_ancestry_base(h):
+    catalogue = h.get("admin", "/api/catalogues")
+    locations = {row["id"]: row for row in catalogue["locations"]}
+    inward, outward = (locations[ident] for ident in h.seed["locations"][:2])
+    parent_type = inward["location_type_id"]
+    restricted, clear = [h.configure("locations", {"name": name, "starts_on": "2026-01-01",
+        "location_type_id": parent_type, "capacity": 12})["record"]
+        for name in ("Synthetic restricted ancestor", "Synthetic open ancestor")]
+    inward = update(h, "locations", inward, parent_id=clear["id"])
+    outward = update(h, "locations", outward, parent_id=restricted["id"])
+    first = fast_shift(h, fast_workspace(h, "Check both location moves"))
+    second = fast_shift(h, first["workspace"], start="2026-10-05T08:00:00+02:00",
+                        end="2026-10-05T12:00:00+02:00", location=1)
+    return inward, outward, restricted, clear, first, second
 
 
 def pool(h, **changes):
@@ -184,9 +313,9 @@ def test_unattached_closed_calendar_has_no_inert_global_authority(h):
 def test_location_conflict_identifies_published_work(h):
     location = next(r for r in h.get('admin', '/api/catalogues')['locations'] if r['id'] == h.seed['locations'][0])
     update(h, 'locations', location, capacity=1)
-    published = h.shift(h.workspace('Published FM clinic'))['workspace']
-    h.publish(published)
-    draft = h.shift(h.workspace('Alternative FM clinic'), people=[])
+    published = fast_publish(h, fast_shift(h, fast_workspace(h, 'Published FM clinic'))['workspace'])
+    assert published['publication_id']
+    draft = h.shift(fast_workspace(h, 'Alternative FM clinic'), people=[])
     issues = [f for f in draft['validation']['findings'] if f['code'] == 'RESOURCE_CAPACITY']
     assert issues and issues[0]['detail']['published_sessions'] == 1
     assert issues[0]['detail']['scheduled_sessions'] == 2
@@ -195,12 +324,11 @@ def test_location_conflict_identifies_published_work(h):
 @pytest.mark.parametrize('capacity', [1, 2, 3])
 @pytest.mark.parametrize('adjacent', [False, True])
 def test_location_capacity_boundary_keeps_other_setup_checks(h, capacity, adjacent):
-    workspace = h.shift(h.workspace())['workspace']
-    workspace = (h.shift(workspace, '2026-10-04T10:00:00+02:00', '2026-10-04T14:00:00+02:00', people=[])
-                 if adjacent else h.shift(workspace, people=[]))['workspace']
-    if adjacent:
-        workspace = h.shift(workspace, '2026-10-04T12:00:00+02:00', '2026-10-04T16:00:00+02:00', people=[])['workspace']
-    data = h.snapshot(workspace)
+    data = restore_scenario(
+        h,
+        ('location_capacity_snapshot', adjacent),
+        lambda target: _build_location_capacity_snapshot(target, adjacent),
+    )
     location_id = h.seed['locations'][0]
     data['place_capacity']['limits'][location_id] = capacity
     data['locations'][location_id]['active'] = False
@@ -407,26 +535,28 @@ def test_publication_checks_the_new_parent_against_current_openings(request, bac
 @pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
 @pytest.mark.parametrize("restriction", ["current-closure", "captured-closure", "current-inactive", "current-rule"])
 def test_publication_preserves_explicit_restrictions_across_location_parent_changes(h, restriction):
-    opening = calendar(h)
-    room = attach(h, opening)
-
-    def parent(name):
-        return h.configure("locations", {"name": name, "starts_on": "2026-01-01",
-            "location_type_id": room["location_type_id"], "capacity": 12, "calendar_id": opening["id"]})["record"]
-
-    old, new = parent("Synthetic captured parent"), parent("Synthetic current parent")
     if restriction == "current-rule":
         from .test_tags import members
 
+        opening = calendar(h)
+        room = attach(h, opening)
+
+        def parent(name):
+            return h.configure("locations", {"name": name, "starts_on": "2026-01-01",
+                "location_type_id": room["location_type_id"], "capacity": 12, "calendar_id": opening["id"]})["record"]
+
+        old, new = parent("Synthetic captured parent"), parent("Synthetic current parent")
         tag = h.configure("tags", {"name": "Parent rule group", "labels": ["locations"]})["record"]
         members(h, tag, add=[("locations", new["id"])])
         h.policy({"kind": "restriction"}, {"conditions": {"conditions": [
             {"field": "location_ids", "op": "any", "values": [tag["id"]]},
         ]}})
-    room = update(h, "locations", room, parent_id=old["id"])
-    draft = h.shift(h.workspace("Restrictions on both location chains"))["workspace"]
-    approved = h.lifecycle(h.lifecycle(draft, "submit")["workspace"], "approve", "approver")["workspace"]
-    update(h, "locations", room, parent_id=new["id"])
+        room = update(h, "locations", room, parent_id=old["id"])
+        draft = fast_shift(h, fast_workspace(h, "Restrictions on both location chains"))["workspace"]
+        approved = _fast_lifecycle(h, _fast_lifecycle(h, draft, "submit")["workspace"], "approve", "approver")["workspace"]
+        update(h, "locations", room, parent_id=new["id"])
+    else:
+        room, old, new, approved = restore_scenario(h, "explicit_restriction_base", _build_explicit_restriction_base)
     start, end = "2026-10-04T09:00:00+02:00", "2026-10-04T10:00:00+02:00"
     if restriction == "current-rule":
         code = "RESTRICTION"
@@ -486,27 +616,21 @@ def test_publication_checks_a_service_relinked_to_a_new_open_calendar(h):
 def test_reparenting_preserves_both_location_rule_bases_through_publication(h, form, direction):
     from .test_tags import members
 
-    opening = calendar(h)
-    room = attach(h, opening)
-    parents = [h.configure("locations", {"name": name, "starts_on": "2026-01-01",
-        "location_type_id": room["location_type_id"], "capacity": 12, "calendar_id": opening["id"]})["record"]
-        for name in ("Synthetic restricted parent", "Synthetic open parent")]
-    restricted, open_parent = parents
+    room, restricted, open_parent, tag = restore_scenario(h, "reparenting_base", _build_reparenting_base)
     inward = direction == "into"
     old, new = (open_parent, restricted) if inward else (restricted, open_parent)
     room = update(h, "locations", room, parent_id=old["id"])
     person = h.seed["people"][0]
-    tag = h.configure("tags", {"name": "Restriction group", "labels": ["people"]})["record"]
     if inward:
         tag = members(h, tag, add=[("people", person)])["record"]
     where = ({"location_id": restricted["id"]} if form == "flat" else
              {"conditions": {"conditions": [{"field": "location_ids", "op": "any", "values": [restricted["id"]]}]}})
     rule = h.policy({"kind": "restriction"}, {**where, "tags": [tag["name"]]})
-    draft = h.shift(h.workspace("Location rule approval"))["workspace"]
+    draft = fast_shift(h, fast_workspace(h, "Location rule approval"))["workspace"]
     assert evaluate(h.snapshot(draft))["valid"]
-    submitted = h.lifecycle(draft, "submit")["workspace"]
-    approved = h.lifecycle(submitted, "approve", "approver")["workspace"]
-    awaiting = h.lifecycle(h.shift(h.workspace("Location before review"))["workspace"], "submit")["workspace"]
+    submitted = _fast_lifecycle(h, draft, "submit")["workspace"]
+    approved = _fast_lifecycle(h, submitted, "approve", "approver")["workspace"]
+    awaiting = _fast_lifecycle(h, fast_shift(h, fast_workspace(h, "Location before review"))["workspace"], "submit")["workspace"]
 
     update(h, "locations", room, parent_id=new["id"])
     if not inward:
@@ -543,19 +667,10 @@ def test_proposed_location_restriction_checked_and_activated_on_the_same_ancestr
     from packages.domain.validation import finding_observations
     from .test_contextual_feasibility import use_checked_activation
 
+    inward, outward, restricted, clear, first, second = restore_scenario(
+        h, "proposed_ancestry_base", _build_proposed_ancestry_base
+    )
     use_checked_activation(h)
-    catalogue = h.get("admin", "/api/catalogues")
-    locations = {row["id"]: row for row in catalogue["locations"]}
-    inward, outward = (locations[ident] for ident in h.seed["locations"][:2])
-    parent_type = inward["location_type_id"]
-    restricted, clear = [h.configure("locations", {"name": name, "starts_on": "2026-01-01",
-        "location_type_id": parent_type, "capacity": 12})["record"]
-        for name in ("Synthetic restricted ancestor", "Synthetic open ancestor")]
-    inward = update(h, "locations", inward, parent_id=clear["id"])
-    outward = update(h, "locations", outward, parent_id=restricted["id"])
-    first = h.shift(h.workspace("Check both location moves"))
-    second = h.shift(first["workspace"], start="2026-10-05T08:00:00+02:00",
-                     end="2026-10-05T12:00:00+02:00", location=1)
     draft = second["workspace"]
     person, alternate = h.seed["people"][:2]
     where = ({"location_id": restricted["id"]} if form == "flat" else
@@ -649,10 +764,10 @@ def test_unused_skill_added_after_approval_keeps_publication_current(h, custom):
     draft = h.command("coordinator", "workspace.create", {
         "name": "Approval with unused skill", "starts_on": "2026-10-04", "ends_on": "2026-10-11",
         **({"baseline": {"mode": "custom", "sources": ["display"]}} if custom else {}),
-    })["workspace"]
-    draft = h.shift(draft)["workspace"]
-    submitted = h.lifecycle(draft, "submit")["workspace"]
-    approved = h.lifecycle(submitted, "approve", "approver")["workspace"]
+    }, hydrate_validation=False)["workspace"]
+    draft = fast_shift(h, draft)["workspace"]
+    submitted = _fast_lifecycle(h, draft, "submit")["workspace"]
+    approved = _fast_lifecycle(h, submitted, "approve", "approver")["workspace"]
     unused = h.configure("capabilities", {"name": "Synthetic unused skill", "starts_on": "2026-01-01"})["record"]
     data = h.snapshot(approved)
     assert (unused["id"] in data["capabilities"]) is custom

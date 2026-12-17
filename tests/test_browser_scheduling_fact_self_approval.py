@@ -1,4 +1,6 @@
 """Requests offers own-fact approval only with permission and records a real browser decision."""
+import re
+
 import pytest
 from playwright.sync_api import expect
 
@@ -26,7 +28,7 @@ def test_own_fact_review_and_approval_follow_server_eligibility(browser, live_se
         whole_list_if_waiting(page)  # a decided fact stays listed; Waiting for you drops it (998bbca16)
         row = rows(page).filter(has_text='Personal workload')
         expect(row).to_contain_text('At most 3 duties per calendar week · Mandatory')
-        expect(row.get_by_role('button', name='Approve', exact=True)).to_have_count(int(permitted))
+        expect(row.get_by_role('button', name=re.compile(r'^Approve\b'))).to_have_count(int(permitted))
         row.locator('.request-title strong').click()
         panel = page.get_by_role('region', name='Personal workload')
         expect(panel).to_contain_text('At most 3 duties per calendar week · Mandatory')
@@ -45,10 +47,9 @@ def test_own_fact_review_and_approval_follow_server_eligibility(browser, live_se
         reason(page, decision_reason, 'Approve')
         expect(review).to_have_count(0)
         expect(page.locator('#toast-tray .toast', has_text='Change approved.')).to_be_visible()
-        # The decided fact stays listed on the whole list, now Approved and no longer decidable. The row is first seen
-        # Approved: the refresh redraws the list, and a missing row would satisfy the button check alone.
-        expect(row).to_contain_text('Approved')
-        expect(row.get_by_role('button', name='Approve', exact=True)).to_have_count(0)
+        # The decided fact stays listed on the whole list, now under the Approved group heading and no longer decidable.
+        expect(row.locator('xpath=preceding-sibling::tr[contains(@class,"dt-group")][1]').locator('.dt-group-toggle')).to_have_attribute('data-group', 'Approved')
+        expect(row.get_by_role('button', name=re.compile(r'^Approve\b'))).to_have_count(0)
         facts = h.get('auditor', f"/api/people/{fact['person_id']}/scheduling-facts")
         assert not facts['proposed']
         assert [(f['id'], f['approved_by']) for f in facts['active']] == [(fact['id'], reviewer)]

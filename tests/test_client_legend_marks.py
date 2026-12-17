@@ -309,7 +309,373 @@ def test_dom_ts_legend_mark_shortcut_marker_and_stale_placeholder_are_removed():
     assert not re.search(r'\bMARK_DEFAULTS\b', text)
     assert not re.search(r'shortcut:.*(?:LEGEND_KINDS|mark defaults|/api/legend)', text, re.I)
     assert 'export const LEGEND_MARK_DEFAULTS' in text
+    assert 'export const LEGEND_ORDER' in text
     assert 'export function configureLegendMarks(' in text
     assert 'export function resetLegendMarks(' in text
     assert 'export function legendMarks(' in text
     assert 'export function legendMark(' in text
+
+
+def test_shared_legend_groups_duty_entries_before_marks_states_layers_and_days(client_modules):
+    dom_uri = (client_modules / 'dom.js').as_uri()
+    out = run_node(
+        GLOBALS + FAKE_DOM
+        + f"const d = await import({json.dumps(dom_uri)});"
+        + """
+        const key = d.legend('Key');
+        // Deliberately contribute state/layer/day swatches BEFORE and BETWEEN duty swatches.
+        key.mark(d.el('span'), 'weekend', 'lg-weekend', 'Weekend', d.LEGEND_ORDER.day);
+        key.mark(d.el('span'), 'l:draft', 'duty-teal', 'Draft', d.LEGEND_ORDER.layer);
+        key.mark(d.el('span'), 'c:t:m', 'duty-teal', 'Morning', d.LEGEND_ORDER.colour);
+        key.mark(d.el('span'), 'open', 'duty-coral', 'Open places', d.LEGEND_ORDER.state);
+        key.mark(d.el('span'), 'l:published', 'duty-sky', 'Published', d.LEGEND_ORDER.layer);
+        key.mark(d.el('span'), 'c:t:a', 'duty-coral', 'Afternoon', d.LEGEND_ORDER.colour);
+        key.tag('lead');
+        key.mark(d.el('span'), 'closed', 'duty-slate', 'Session closed', d.LEGEND_ORDER.state);
+        key.mark(d.el('span'), 'c:t:n', 'duty-pink', 'Night', d.LEGEND_ORDER.colour);
+        key.mark(d.el('span'), 'diff', 'duty-sky', 'Differs from published', d.LEGEND_ORDER.state);
+        await Promise.resolve();
+        console.log(JSON.stringify({
+          order: d.LEGEND_ORDER,
+          rows: key.root.kids.map(li => [li.dataset.lgK, li.kids[1].textContent]),
+        }));
+        """
+    )
+    assert out['order'] == {'colour': 0, 'mark': 1, 'code': 2, 'state': 3, 'layer': 4, 'day': 5}
+    assert out['rows'] == [
+        ['c:t:m', 'Morning'],
+        ['c:t:a', 'Afternoon'],
+        ['c:t:n', 'Night'],
+        ['tag:lead', 'Team lead'],
+        ['closed', 'Session closed'],
+        ['diff', 'Differs from published'],
+        ['open', 'Open places'],
+        ['l:draft', 'Draft'],
+        ['l:published', 'Published'],
+        ['weekend', 'Weekend'],
+    ]
+
+
+def test_day_and_month_schedule_legends_keep_duty_entries_together_before_states(client_modules):
+    from .test_schedule_day_health import PY_NODE_PREAMBLE
+
+    dom_uri = (client_modules / 'dom.js').as_uri()
+    sched_uri = (client_modules / 'schedule.js').as_uri()
+    week_uri = (client_modules / 'planner_week.js').as_uri()
+    out = run_node(
+        PY_NODE_PREAMBLE
+        + f"const d = await import({json.dumps(dom_uri)});"
+        + f"const sched = await import({json.dumps(sched_uri)});"
+        + f"const wk = await import({json.dumps(week_uri)});"
+        + """
+        const ctx = {
+          me: {
+            person_id: 'p1',
+            organisation: { timezone: 'UTC', week_start: 0 },
+            department: { id: 'dept-1', display_settings: {} },
+            roles: ['coordinator'],
+          },
+          catalogues: {
+            people: [
+              { id: 'p1', display_name: 'Clinician One', active: true },
+              { id: 'p2', display_name: 'Clinician Two', active: true },
+            ],
+            locations: [
+              { id: 'loc-a', name: 'Unit A' },
+              { id: 'loc-b', name: 'Unit B' },
+            ],
+            services: [{ id: 'svc-1', name: 'General service' }],
+            assignment_types: [
+              { id: 't-m', name: 'Morning', short_code: 'M', colour: 'teal' },
+              { id: 't-a', name: 'Afternoon', short_code: 'A', colour: 'coral' },
+              { id: 't-o', name: 'On-call', short_code: 'OC', colour: 'pink' },
+            ],
+            categories: [],
+            memberships: [],
+            tags: [],
+            tag_memberships: [],
+          },
+        };
+        const hooks = {
+          name: p => p?.display_name || 'Clinician',
+          code: p => p?.id || '',
+          details: () => {},
+          selected: new Set(),
+        };
+        const period = { unit: 'day', anchor: '2026-10-20', days: ['2026-10-20'] };
+        const makeShift = (id, typId, typName, locId, start, end, extra = {}) => ({
+          id,
+          assignment_type_id: typId,
+          type_snapshot: { name: typName, short_code: typName[0], colour: typId === 't-m' ? 'teal' : typId === 't-a' ? 'coral' : 'pink', definition: {} },
+          location_id: locId,
+          service_ids: ['svc-1'],
+          start,
+          end,
+          participants: [{ id: 'a-' + id, person_id: 'p1', start, end }],
+          ...extra,
+        });
+
+        // 1. Draft day with Morning, Afternoon, On-call (default colourBy='type'): Draft never sits between Morning and Afternoon.
+        wk.weekView.colourBy = 'type';
+        wk.weekView.groupBy = 'location';
+        const draftShifts = [
+          makeShift('s1', 't-m', 'Morning', 'loc-a', '2026-10-20T08:00:00Z', '2026-10-20T12:00:00Z'),
+          makeShift('s2', 't-a', 'Afternoon', 'loc-a', '2026-10-20T14:00:00Z', '2026-10-20T18:00:00Z'),
+          makeShift('s3', 't-o', 'On-call', 'loc-b', '2026-10-20T20:00:00Z', '2026-10-20T23:00:00Z'),
+        ];
+        const draftView = sched.dayTimeline(ctx, { workspace: { id: 'w1', status: 'draft' }, shifts: draftShifts }, draftShifts, period, () => {}, hooks, () => {}, d.el('div'));
+        await Promise.resolve();
+        const draftLabels = draftView.root.querySelectorAll('.view-legend li[data-lg-entry]').map(li => [li.dataset.lgK, li.querySelector('.lg-words').textContent]);
+
+        // 2. Overlay day (Published + Draft) with Morning, Afternoon, On-call + Must fix + Team lead + Open + Changed + Closed.
+        const overlayShifts = [
+          makeShift('pub-1', 't-m', 'Morning', 'loc-a', '2026-10-20T08:00:00Z', '2026-10-20T12:00:00Z', { context: true }),
+          makeShift('drf-1', 't-m', 'Morning', 'loc-a', '2026-10-20T08:00:00Z', '2026-10-20T12:00:00Z', {
+            participants: [{ id: 'a-d1', person_id: 'p2', start: '2026-10-20T08:00:00Z', end: '2026-10-20T12:00:00Z', team_lead: true }],
+          }),
+          makeShift('drf-2', 't-a', 'Afternoon', 'loc-a', '2026-10-20T14:00:00Z', '2026-10-20T18:00:00Z', { participants: [] }),
+          makeShift('drf-3', 't-o', 'On-call', 'loc-b', '2026-10-20T20:00:00Z', '2026-10-20T23:00:00Z', { cancelled: true }),
+        ];
+        const overlayData = {
+          context: true,
+          workspace: {
+            id: 'w2',
+            status: 'draft',
+            validation: {
+              findings: [{ shift_id: 'drf-1', severity: 'error', code: 'rule', message: 'Broken rule' }],
+              coverage: [{ shift_id: 'drf-2', status: 'gap', required: 1, available_eligible: 0 }],
+            },
+          },
+          shifts: overlayShifts,
+        };
+        const overlayView = sched.dayTimeline(ctx, overlayData, overlayShifts, period, () => {}, hooks, () => {}, d.el('div'));
+        await Promise.resolve();
+        const overlayLabels = overlayView.root.querySelectorAll('.view-legend li[data-lg-entry]').map(li => [li.dataset.lgK, li.querySelector('.lg-words').textContent]);
+
+        // 3. Time-of-day colouring where Unit A renders Afternoon before Unit B renders Morning: chronological time-of-day first, then Draft.
+        wk.weekView.colourBy = 'time_of_day';
+        const todShifts = [
+          makeShift('tod-1', 't-a', 'Afternoon', 'loc-a', '2026-10-20T14:00:00Z', '2026-10-20T18:00:00Z'),
+          makeShift('tod-2', 't-m', 'Morning', 'loc-b', '2026-10-20T08:00:00Z', '2026-10-20T12:00:00Z'),
+          makeShift('tod-3', 't-o', 'On-call', 'loc-b', '2026-10-20T22:30:00Z', '2026-10-20T23:30:00Z'),
+        ];
+        const todView = sched.dayTimeline(ctx, { workspace: { id: 'w3', status: 'draft' }, shifts: todShifts }, todShifts, period, () => {}, hooks, () => {}, d.el('div'));
+        await Promise.resolve();
+        const todLabels = todView.root.querySelectorAll('.view-legend li[data-lg-entry]').map(li => [li.dataset.lgK, li.querySelector('.lg-words').textContent]);
+        wk.weekView.colourBy = 'type';
+
+        // 4. Month calendar with duty chips and published/draft state dots: duty types first, then states and day cues.
+        const monthHost = d.el('div');
+        document.body.append(monthHost);
+        await sched.calendarDays(ctx, monthHost, {
+          view: 'month',
+          anchor: '2026-10-20',
+          today: '2026-10-20',
+          selected: '2026-10-20',
+          drafts: ['d1'],
+          editId: 'd1',
+          read: async () => ({
+            starts_on: '2026-10-01',
+            ends_on: '2026-11-01',
+            timezone: 'UTC',
+            sources: [
+              { id: 'pub', kind: 'published', workspace_id: 'w-pub', name: 'Published rota', status: 'published', starts_on: '2026-10-01', ends_on: '2026-10-15', checked: true },
+              { id: 'd1', kind: 'draft', workspace_id: 'd1', name: 'Next draft', status: 'draft', starts_on: '2026-10-15', ends_on: '2026-10-31', checked: true },
+            ],
+            days: {
+              '2026-10-14': [{ source: 'pub', sessions: 1, open: 0, errors: 0, warnings: 0 }],
+              '2026-10-15': [{ source: 'd1', sessions: 2, open: 0, errors: 0, warnings: 0, duties: [
+                { assignment_type_id: 't-m', name: 'Morning', short_code: 'M', colour: 'teal', start: '2026-10-15T08:00:00Z', end: '2026-10-15T12:00:00Z' },
+                { assignment_type_id: 't-a', name: 'Afternoon', short_code: 'A', colour: 'coral', start: '2026-10-15T14:00:00Z', end: '2026-10-15T18:00:00Z' },
+              ] }],
+              '2026-10-20': [{ source: 'd1', sessions: 1, open: 0, errors: 0, warnings: 0 }],
+            },
+            date_set_markers: {},
+          }),
+          pick: () => {},
+          open: () => {},
+        });
+        await Promise.resolve();
+        const monthLabels = monthHost.querySelectorAll('.view-legend li[data-lg-entry]').map(li => [li.dataset.lgK, li.querySelector('.lg-words').textContent]);
+
+        console.log(JSON.stringify({ draftLabels, overlayLabels, todLabels, monthLabels }));
+        """
+    )
+    assert out['draftLabels'] == [
+        ['c:t:t-m', 'Morning'],
+        ['c:t:t-a', 'Afternoon'],
+        ['c:t:t-o', 'On-call'],
+        ['l:draft', 'Draft'],
+    ]
+    assert out['overlayLabels'] == [
+        ['c:t:t-m', 'Morning'],
+        ['c:t:t-a', 'Afternoon'],
+        ['c:t:t-o', 'On-call'],
+        ['issue', 'Must fix: breaks a rule or double-booked'],
+        ['tag:lead', 'Team lead'],
+        ['closed', 'Session closed'],
+        ['diff', 'Differs from published'],
+        ['open', 'Open places'],
+        ['l:draft', 'Draft'],
+        ['l:published', 'Published'],
+    ]
+    assert out['todLabels'] == [
+        ['c:d:M', 'Morning from 06:00'],
+        ['c:d:A', 'Afternoon from 12:00'],
+        ['c:d:N', 'Night from 21:00'],
+        ['l:draft', 'Draft'],
+    ]
+    assert out['monthLabels'] == [
+        ['d:t-m', 'Morning'],
+        ['d:t-a', 'Afternoon'],
+        ['s:', 'Published'],
+        ['s:draft', 'Draft'],
+        ['t:', 'No issues'],
+        ['start', 'Draft starts'],
+        ['today', 'Today'],
+        ['weekend', 'Weekend'],
+    ]
+
+
+def test_people_grid_legend_keeps_time_of_day_and_duty_codes_grouped_without_interleaving(client_modules):
+    from .test_schedule_day_health import PY_NODE_PREAMBLE
+
+    dom_uri = (client_modules / 'dom.js').as_uri()
+    week_uri = (client_modules / 'planner_week.js').as_uri()
+    people_uri = (client_modules / 'planner_people.js').as_uri()
+    out = run_node(
+        PY_NODE_PREAMBLE
+        + r"""
+        globalThis.MutationObserver = globalThis.MutationObserver || class { observe(){} disconnect(){} };
+        const _origCreate = document.createElement;
+        document.createElement = t => {
+          const n = _origCreate(t);
+          if (n.style && !n.style.removeProperty) n.style.removeProperty = k => { delete n.style._props[k]; };
+          return n;
+        };
+        const _clDesc = Object.getOwnPropertyDescriptor(N.prototype, 'classList');
+        if (_clDesc?.get) Object.defineProperty(N.prototype, 'classList', {
+          get() {
+            const cl = _clDesc.get.call(this);
+            if (!cl.toggle) cl.toggle = (c, f) => { const on = f === undefined ? !cl.contains(c) : !!f; on ? cl.add(c) : cl.remove(c); return on; };
+            return cl;
+          },
+        });
+        if (!N.prototype.before) N.prototype.before = function(...ns) {
+          if (!this.parentElement) return;
+          const idx = this.parentElement.kids.indexOf(this);
+          if (idx < 0) return;
+          const inserted = [];
+          for (const n of ns) {
+            if (n === null || n === undefined || n === false || n === '') continue;
+            const node = (typeof n === 'string' || typeof n === 'number') ? document.createTextNode(String(n)) : n;
+            node.remove(); node.parentElement = this.parentElement; inserted.push(node);
+          }
+          this.parentElement.kids.splice(idx, 0, ...inserted);
+        };
+        if (!N.prototype.prepend) N.prototype.prepend = function(...ns) {
+          const inserted = [];
+          for (const n of ns) {
+            if (n === null || n === undefined || n === false || n === '') continue;
+            const node = (typeof n === 'string' || typeof n === 'number') ? document.createTextNode(String(n)) : n;
+            node.remove(); node.parentElement = this; inserted.push(node);
+          }
+          this.kids.unshift(...inserted);
+        };
+        """
+        + f"const d = await import({json.dumps(dom_uri)});"
+        + f"const wk = await import({json.dumps(week_uri)});"
+        + f"const pp = await import({json.dumps(people_uri)});"
+        + """
+        const ctx = {
+          permits: () => false,
+          me: {
+            person_id: 'p1',
+            organisation: { timezone: 'UTC', week_start: 0 },
+            department: { id: 'dept-1', display_settings: {} },
+            roles: ['coordinator'],
+          },
+          catalogues: {
+            people: [
+              { id: 'p1', display_name: 'Clinician One', active: true },
+              { id: 'p2', display_name: 'Clinician Two', active: true },
+            ],
+            locations: [{ id: 'loc-a', name: 'Unit A' }],
+            services: [{ id: 'svc-1', name: 'General service' }],
+            assignment_types: [
+              { id: 't-m', name: 'Morning', short_code: 'M', colour: 'teal' },
+              { id: 't-a', name: 'Afternoon', short_code: 'A', colour: 'coral' },
+            ],
+            categories: [
+              { id: 'r1', name: 'Rank Alpha' },
+              { id: 'r2', name: 'Rank Beta' },
+            ],
+            memberships: [
+              { person_id: 'p1', category_id: 'r1' },
+              { person_id: 'p2', category_id: 'r2' },
+            ],
+            tags: [],
+            tag_memberships: [],
+          },
+        };
+        d.setRankColours(ctx.catalogues.categories);
+        const shifts = [
+          {
+            id: 's1',
+            assignment_type_id: 't-a',
+            type_snapshot: { name: 'Afternoon', short_code: 'A', colour: 'coral', definition: {} },
+            location_id: 'loc-a',
+            service_ids: ['svc-1'],
+            start: '2026-10-20T14:00:00Z',
+            end: '2026-10-20T18:00:00Z',
+            cancelled: true,
+            participants: [{ id: 'a1', person_id: 'p1', start: '2026-10-20T14:00:00Z', end: '2026-10-20T18:00:00Z' }],
+          },
+          {
+            id: 's2',
+            assignment_type_id: 't-m',
+            type_snapshot: { name: 'Morning', short_code: 'M', colour: 'teal', definition: {} },
+            location_id: 'loc-a',
+            service_ids: ['svc-1'],
+            start: '2026-10-20T08:00:00Z',
+            end: '2026-10-20T12:00:00Z',
+            context: true,
+            participants: [{ id: 'a2', person_id: 'p2', start: '2026-10-20T08:00:00Z', end: '2026-10-20T12:00:00Z' }],
+          },
+        ];
+        const data = { context: true, workspace: { id: 'w1', status: 'draft', starts_on: '2026-10-18', ends_on: '2026-10-25' }, shifts };
+        const hooks = { name: p => p?.display_name || 'Clinician', code: p => p?.id || '', details: () => {}, selected: new Set() };
+
+        wk.weekView.colourBy = 'time_of_day';
+        const todRoot = pp.peopleTimeline(ctx, data, shifts, hooks, false, ['2026-10-20', '2026-10-24']);
+        await Promise.resolve();
+        const todLabels = todRoot.querySelectorAll('.view-legend li[data-lg-entry]').map(li => [li.dataset.lgK, li.querySelector('.lg-words').textContent]);
+
+        wk.weekView.colourBy = 'type';
+        const typeRoot = pp.peopleTimeline(ctx, data, shifts, hooks, false, ['2026-10-20', '2026-10-24']);
+        await Promise.resolve();
+        const typeLabels = typeRoot.querySelectorAll('.view-legend li[data-lg-entry]').map(li => [li.dataset.lgK, li.querySelector('.lg-words').textContent]);
+
+        console.log(JSON.stringify({ todLabels, typeLabels }));
+        """
+    )
+    assert out['todLabels'] == [
+        ['c:d:M', 'Morning from 06:00'],
+        ['c:d:A', 'Afternoon from 12:00'],
+        ['t:t-a', 'Afternoon'],
+        ['t:t-m', 'Morning'],
+        ['c:r:r1', 'Rank Alpha'],
+        ['c:r:r2', 'Rank Beta'],
+        ['closed', 'Session closed'],
+        ['ctx', 'Published, read-only'],
+        ['weekend', 'Weekend'],
+    ]
+    assert out['typeLabels'] == [
+        ['t:t-a', 'Afternoon'],
+        ['t:t-m', 'Morning'],
+        ['c:r:r1', 'Rank Alpha'],
+        ['c:r:r2', 'Rank Beta'],
+        ['closed', 'Session closed'],
+        ['ctx', 'Published, read-only'],
+        ['weekend', 'Weekend'],
+    ]

@@ -5,6 +5,7 @@ from datetime import timedelta
 from zoneinfo import ZoneInfo
 from sqlalchemy import JSON, and_, column, func, select, true
 from apps.api import models as m
+from apps.api.db import bind_organisation
 from packages.contracts import schemas as s
 from apps.api.errors import require
 from apps.api.models import now as utc_now
@@ -80,12 +81,14 @@ def feed_calendar(db, token):
     require(feed is not None and identity is not None and not identity.disabled and identity.person_id == feed.person_id
             and bool(current_roles(db, identity.id, feed.department_id)),
             "NOT_FOUND", "Calendar not found", 404)
+    # The token resolved to one feed row; its department names the organisation every later read runs under.
+    department = db.get(m.Department, feed.department_id)
+    bind_organisation(db, department.organisation_id)
     from .schedule import current_publications, zone_of
     zone = zone_of(db, feed.department_id)
     since = (utc_now().astimezone(ZoneInfo(zone)) - timedelta(days=60)).date()
     pubs = current_publications(db, [feed.department_id], since, light=True)
     feed.last_used_at = utc_now()
-    department = db.get(m.Department, feed.department_id)
     return calendar_feed(publication_calendars(db, pubs, feed.person_id, zone),
                           feed.person_id, f"{department.name} rota", detail=feed.detail,
                           events=feed_events(db, feed, since))
@@ -99,7 +102,7 @@ def publication_calendars(db, pubs, person_id, zone):
     P = m.Publication
     ids = [p.id for p in pubs]
     postgres = db.get_bind().dialect.name == 'postgresql'
-    fields = ('workspace', 'timezone', 'organisation', 'metric_version', 'date_sets', 'people', 'locations')
+    fields = ('workspace', 'timezone', 'organisation', 'metric_version', 'date_sets', 'people', 'locations', 'services')
     if postgres:
         issued = func.json_to_record(P.snapshot).table_valued(*[column(key, JSON) for key in fields]).render_derived(
             name='feed_metadata', with_types=True)

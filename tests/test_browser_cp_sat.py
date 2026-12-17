@@ -639,28 +639,28 @@ def test_rule_what_if_keeps_saved_limit_and_assignments_unchanged(browser, cp_se
 def test_planner_explains_workload_and_clinic_conflict(browser, cp_server, h):
     h.policy({'kind': 'max_hours', 'hours': 1, 'window': 'day'})
     workspace = h.shift(h.workspace('FM conflicting daily limit'), people=[])['workspace']
-    context, page = sign_in(browser, cp_server, 'coordinator')
-    navigate(page, 'planner')
-    open_scheduling(page)
-    open_rota(page, workspace['id'])
-    page.get_by_role('button', name='Run auto-schedule', exact=True).click()
-    expect(page.locator('#auto-panel').get_by_role('progressbar')).to_be_visible()
-    wait_run_created(page)
-    _process_and_poll(page, h)
-    _finish(page, h)  # nobody can be filled: the person chooses Fill everything else; it says what needs you
-    panel = page.locator('#auto-panel')
-    review = panel.get_by_role('region', name='Review')
-    expect(review).to_be_visible(timeout=15000)
-    # Nobody can work a four-hour session under a one-hour daily limit: the run proposes nothing and says what is
-    # still to fix in the server's words (the limit is the cause), with nothing to apply.
-    must = [c for c in _job(h, workspace)['result']['fix_list_after']['causes'] if c['level'] == 'must']
-    _expect_still(review, must)
-    expect(panel.get_by_role('button', name=re.compile(r'^Apply'))).to_have_count(0)
-    page.get_by_role('button', name='Review latest result', exact=True).click()
-    dialog = page.get_by_role('dialog')
-    expect(dialog.get_by_role('button', name=APPLY_ALL)).to_have_count(0)
-    assert not h.detail(workspace)['shifts'][0]['participants']
-    context.close()
+    context, page = sign_in(browser, cp_server, 'coordinator', route=f"planner/{workspace['id']}")
+    try:
+        open_scheduling(page)
+        page.get_by_role('button', name='Run auto-schedule', exact=True).click()
+        expect(page.locator('#auto-panel').get_by_role('progressbar')).to_be_visible()
+        wait_run_created(page)
+        _process_and_poll(page, h)
+        _finish(page, h)  # nobody can be filled: the person chooses Fill everything else; it says what needs you
+        panel = page.locator('#auto-panel')
+        review = panel.get_by_role('region', name='Review')
+        expect(review).to_be_visible(timeout=15000)
+        # Nobody can work a four-hour session under a one-hour daily limit: the run proposes nothing and says what is
+        # still to fix in the server's words (the limit is the cause), with nothing to apply.
+        must = [c for c in _job(h, workspace)['result']['fix_list_after']['causes'] if c['level'] == 'must']
+        _expect_still(review, must)
+        expect(panel.get_by_role('button', name=re.compile(r'^Apply'))).to_have_count(0)
+        page.get_by_role('button', name='Review latest result', exact=True).click()
+        dialog = page.get_by_role('dialog')
+        expect(dialog.get_by_role('button', name=APPLY_ALL)).to_have_count(0)
+        assert not h.detail(workspace)['shifts'][0]['participants']
+    finally:
+        context.close()
 
 
 @pytest.mark.parametrize('blocks', [False, True])
@@ -700,6 +700,7 @@ def test_rule_review_checks_and_independent_activation(browser, cp_server, h, bl
     navigate(page, 'rules')
     page.get_by_role('button', name='Review', exact=True).click()
     expect(page.get_by_role('cell', name=outcome, exact=True)).to_be_visible()
+    page.get_by_label('Use completed checks for approval', exact=True).check()
     if not blocks:
         expect(page.get_by_label(
             'Activate even though some affected rotas are not checked or still have problems.',
@@ -723,8 +724,8 @@ def _rule_status(h, workspace, policy):
     return next(p for p in h.snapshot(draft)['policies'] if p['id'] == policy['id'])['status']
 
 
-def test_activation_says_a_fresh_check_is_needed_before_the_click(browser, cp_server, h):
-    """No fresh rota check: the dialog says so beside Activate, with the check to run, before anyone presses it."""
+def test_activation_available_before_and_during_an_optional_check(browser, cp_server, h):
+    """A missing or running check is visible without holding activation."""
     workspace = h.shift(h.workspace('FM unchecked rota'), people=[])['workspace']
     policy = h.command('coordinator', 'policy.create', {
         'name': 'Monday protected teaching', 'owner': 'FM coordinator', 'source': 'Review scenario',
@@ -735,13 +736,12 @@ def test_activation_says_a_fresh_check_is_needed_before_the_click(browser, cp_se
     dialog = page.get_by_role('dialog')
     expect(dialog.get_by_role('cell', name='Not checked', exact=True)).to_be_visible()
     dialog.get_by_label('Reason', exact=True).fill('Independent review of FM teaching')
-    # Said before the click, beside the button, with the check to run; Activate waits for it.
-    gate = dialog.locator('.rule-gate')
-    expect(gate).to_have_text('Activation needs a fresh check of FM unchecked rota first. Check FM unchecked rota')
-    expect(dialog.get_by_role('button', name='Activate', exact=True)).to_be_disabled()
-    gate.get_by_role('button', name='Check FM unchecked rota', exact=True).click()
+    activate = dialog.get_by_role('button', name='Activate', exact=True)
+    expect(activate).to_be_enabled()
+    assert not h.get('approver', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
+    dialog.get_by_role('button', name='Check rota', exact=True).click()
     expect(dialog.get_by_role('cell', name='Waiting to check', exact=True)).to_be_visible()
-    expect(gate).to_have_text('Checking FM unchecked rota. Activate when it finishes.')
+    expect(activate).to_be_enabled()
     job = h.get('approver', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]
     _process_and_poll(page, h)
     result = h.get('approver', '/api/jobs/' + job['id'])['job']['result']
@@ -1022,8 +1022,7 @@ def test_auto_schedule_steps_review_issues_show_apply_and_undo(browser, cp_serve
         # Show proposal on grid: the proposal is drawn on the schedule; nothing is saved yet.
         panel.get_by_role('button', name='Show proposal on grid', exact=True).click()
         assert not any(s['participants'] for s in h.detail(w)['shifts'])
-        # Reversibility decides whether to apply, so it stays visible next to the button (not in a tooltip).
-        expect(panel.locator('.auto-foot')).to_contain_text('You can undo')
+        expect(panel.locator('.auto-foot')).not_to_contain_text('You can undo')
         _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'))
         toast = page.locator('.toast').filter(has_text='Suggestions applied')
         expect(toast).to_be_visible()
@@ -1123,10 +1122,11 @@ def _auto_schedule_empty_review_and_a_refused_range(browser, cp_server, h, width
             page.wait_for_function("""() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--topbar-height')) ===
                 document.querySelector('.topbar').getBoundingClientRect().height""")
             expect(panel.get_by_role('button', name='Close auto-schedule', exact=True)).to_be_in_viewport(ratio=1)
-            assert panel.locator('.auto-foot .hint').evaluate("""hint => {
-                const text=document.createRange();text.selectNodeContents(hint);
+            apply = panel.locator('.auto-foot').get_by_role('button', name='Apply 1 change', exact=True)
+            assert apply.evaluate("""button => {
+                const text=document.createRange();text.selectNodeContents(button);
                 return [...text.getClientRects()].length === 1;
-            }""")  # Undo availability remains readable on one line.
+            }""")  # The apply action remains readable on one line.
             panel.locator('.auto-foot').evaluate("""foot => window.scrollBy(0,Math.max(0,
                 foot.getBoundingClientRect().bottom-document.querySelector('.app-footer').getBoundingClientRect().top+12))""")
             assert panel.locator('.auto-foot').evaluate("""foot => foot.getBoundingClientRect().bottom <=

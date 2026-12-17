@@ -10,24 +10,155 @@ from sqlalchemy import func, select
 from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import record
-from apps.api.snapshots import domain_snapshot, project_series_shifts, workspace_shifts
+from apps.api.snapshots import domain_snapshot, inactive_series_shift_ids, project_series_shifts, workspace_shifts
 from packages.contracts.schemas import ConsecutiveWeekends
 from packages.domain.conditions import active_rules, change_points, scope_tree, selector_sources, with_tags, scope_matches_throughout
-from packages.domain.fairness import local_day, offered_amounts, weekend_of
+from packages.domain.fairness import local_day, offered_amounts
 from packages.domain.overlap import overlap_dates
 from packages.domain.quotas import applicable_policies, evaluate_quotas, project_report, quota_context_bounds, quota_contribution
 from packages.domain.reports import workload
-from packages.domain.time import aware, local_midnight, now, overlaps, union_hours
+from packages.domain.time import aware, duration_hours, local_midnight, now, overlaps, union_hours
+from packages.domain.weekends import participant_weekends
 from packages.domain.validation import (
     _policy_scope_key, ancestor_ids, evaluate, exception_for, index_person_rows, person_scope_ids,
-    within_dates, workload_selected, workload_windows,
+    within_dates, workload_day_runs, workload_predecessors, workload_selected, workload_windows,
 )
-from .common import scoped
+from .common import local_date_span, scoped
 from .fairness import READERS, department_data, period_records, viewer
 from .person_record import require_person
 from .planning import adjusted_rules
 from .schedule import acknowledged, current_publications, in_force_shifts, planned_publication_interval, until, window
 from apps.api.services.common import neutral_rota_name
+
+
+TIGHT_TURNAROUND_DEFAULT_HOURS = 12.0
+TIGHT_TURNAROUND_MARGIN_HOURS = 2.0
+TURNAROUND_CONTEXT_DAYS = 31
+
+
+def tight_turnaround_threshold(min_rest_hours: float | None = None) -> float:
+    """Legal rest gaps at or below this threshold read as tight turnarounds without relaxing any rule."""
+    if min_rest_hours is None:
+        return TIGHT_TURNAROUND_DEFAULT_HOURS
+    return max(TIGHT_TURNAROUND_DEFAULT_HOURS, float(min_rest_hours) + TIGHT_TURNAROUND_MARGIN_HOURS)
+
+
+def department_min_rest_hours(db, department_id: str) -> float | None:
+    """Strictest active minimum-rest rule in this department, across direct and catalogue rules."""
+    hours = []
+    for definition in db.scalars(select(m.Policy.definition).where(
+            m.Policy.department_id == department_id, m.Policy.status == 'active')):
+        rule = (definition or {}).get('rule') or {}
+        if rule.get('kind') == 'min_rest' and isinstance(rule.get('hours'), (int, float)):
+            hours.append(float(rule['hours']))
+        elif rule.get('kind') == 'catalogue' and rule.get('id') in {'duty_spacing', 'rest_between_duties'}:
+            for line in rule.get('lines') or ():
+                val = ((line.get('numbers') or {}).get('min') or {}).get('value')
+                if isinstance(val, (int, float)):
+                    hours.append(float(val))
+    return max(hours) if hours else None
+
+
+def own_published_duties(db, department_id: str, person_id: str, start: date, end: date, zone: str) -> list[dict]:
+    """One person's own active, in-force published duties overlapping [start, end) in this department."""
+    lo, hi = local_date_span(start, end, zone)
+    query = (
+        select(
+            m.Assignment.id,
+            m.Assignment.shift_id,
+            m.Assignment.start,
+            m.Assignment.end,
+            m.Assignment.overtime,
+            m.Shift.start.label('shift_start'),
+            m.Publication.effective_until,
+        )
+        .join(m.Shift, m.Shift.id == m.Assignment.shift_id)
+        .join(m.Publication, m.Publication.workspace_id == m.Shift.workspace_id)
+        .where(
+            m.Publication.department_id == department_id,
+            m.Publication.current.is_(True),
+            m.Shift.cancelled.is_(False),
+            m.Assignment.person_id == person_id,
+            m.Assignment.start < hi,
+            m.Assignment.end > lo,
+        )
+    )
+    inactive_ids = inactive_series_shift_ids(db, query.with_only_columns(m.Shift.id, maintain_column_froms=True))
+    if inactive_ids:
+        query = query.where(m.Shift.id.not_in(inactive_ids))
+    duties = []
+    for aid, sid, a_start, a_end, overtime, shift_start, effective_until in db.execute(
+            query.order_by(m.Assignment.start, m.Assignment.id)):
+        if effective_until is not None and aware(shift_start) >= local_midnight(effective_until, zone):
+            continue
+        duties.append({
+            'id': aid,
+            'shift_id': sid,
+            'start': aware(a_start),
+            'end': aware(a_end),
+            'overtime': bool(overtime),
+        })
+    return duties
+
+
+def duty_turnarounds(duties, zone: str, *, tight_threshold_hours: float = TIGHT_TURNAROUND_DEFAULT_HOURS) -> dict[str, dict]:
+    """Exact adjacent rest-hour gaps and consecutive-duty streak lengths using shared domain helpers.
+
+    Pure function: never mutates caller duty records.
+    """
+    selected = sorted(
+        (
+            ({'id': str(d['id'])}, {'overtime': bool(d.get('overtime', False))}, aware(d['start']), aware(d['end']))
+            for d in duties
+        ),
+        key=lambda row: (row[2], row[3], row[0]['id']),
+    )
+    if not selected:
+        return {}
+    before_hours: dict[str, float] = {}
+    for previous, current in workload_predecessors(selected):
+        before_hours[current[0]['id']] = round(max(0.0, duration_hours(previous[3], current[2])), 2)
+    after_hours: dict[str, float] = {}
+    for index in range(len(selected) - 1):
+        current, following = selected[index], selected[index + 1]
+        after_hours[current[0]['id']] = round(max(0.0, duration_hours(current[3], following[2])), 2)
+    day_streak: dict[date, int] = {}
+    for run in workload_day_runs(selected, zone):
+        length = len(run)
+        for day in run:
+            day_streak[day] = length
+    tz = ZoneInfo(zone)
+    result: dict[str, dict] = {}
+    for shift_stub, _, start_dt, _ in selected:
+        did = shift_stub['id']
+        rest_before = before_hours.get(did)
+        rest_after = after_hours.get(did)
+        streak = day_streak.get(start_dt.astimezone(tz).date(), 1)
+        tight = any(gap is not None and gap <= tight_threshold_hours for gap in (rest_before, rest_after))
+        result[did] = {
+            'rest_before_hours': rest_before,
+            'rest_after_hours': rest_after,
+            'consecutive_duty_days': streak,
+            'tight_turnaround': tight,
+        }
+    return result
+
+
+def turnaround_for_candidate(
+    own_duties,
+    zone: str,
+    start,
+    end,
+    *,
+    exclude_ids=(),
+    candidate_id: str = '__candidate__',
+    tight_threshold_hours: float = TIGHT_TURNAROUND_DEFAULT_HOURS,
+) -> dict:
+    """Compute a viewer's resulting rest gaps and streak if they take a candidate duty (dropping any excluded duties)."""
+    excluded = set(exclude_ids)
+    combined = [d for d in own_duties if str(d['id']) not in excluded]
+    combined.append({'id': candidate_id, 'start': aware(start), 'end': aware(end), 'overtime': False})
+    return duty_turnarounds(combined, zone, tight_threshold_hours=tight_threshold_hours)[candidate_id]
 
 
 def _period_data(data, first, last):
@@ -86,11 +217,11 @@ def _weekends(data, person_id, first, last):
                 _applies_during(data, policy, person_id, a, b)):
             definitions.add((rule.get('weekend_start', defaults.weekend_start), rule.get('weekend_days', defaults.weekend_days)))
     definitions = definitions or {(defaults.weekend_start, defaults.weekend_days)}
-    days = {local_day(p['start'], zone) for shift in data['shifts'] if not inactive(shift)
-            for p in shift['participants'] if p['person_id'] == person_id and first <= local_day(p['start'], zone) < last}
+    worked = [p for shift in data['shifts'] if not inactive(shift)
+              for p in shift['participants'] if p['person_id'] == person_id and first <= local_day(p['start'], zone) < last]
     return [{'weekend_start': start, 'weekend_days': length,
-             'value': len({weekend_of(day, {'weekend_start': start, 'weekend_days': length}) for day in days
-                           if weekend_of(day, {'weekend_start': start, 'weekend_days': length}) is not None})}
+             'value': len(set().union(*(participant_weekends(p, zone, {'weekend_start': start, 'weekend_days': length})
+                                        for p in worked)))}
             for start, length in sorted(definitions)]
 
 

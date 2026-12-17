@@ -61,10 +61,13 @@ export function observeSize(el:Element,run:SizeRun,read?:()=>void):()=>void{
   if(typeof ResizeObserver==='undefined')return ()=>{};
   sizes??=new ResizeObserver(list=>{for(const e of list){const s=sized.get(e.target);if(!s)continue;
     const b=e.borderBoxSize?.[0],width=Math.round(b?.inlineSize??e.contentRect.width),height=Math.round(b?.blockSize??e.contentRect.height);
-    s.size={width,height};s.key=`${width}x${height}`;sizesDue.add(e.target);
-    if(e.target.isConnected)for(const watch of s.runs)if(watch.read){
+    // A size that changes and comes back before the frame (A, B, A) runs again: the size between can have changed
+    // the box (a scroller clamped while it was taller). The same size reported twice runs once.
+    const next=`${width}x${height}`,changed=s.key!==''&&s.key!==next;
+    s.size={width,height};s.key=next;sizesDue.add(e.target);
+    if(e.target.isConnected)for(const watch of s.runs)if(changed||watch.read){
       watch.last='';  // A reported size may return to its previous value before the frame.
-      try{watch.read();}catch(e){queueMicrotask(()=>{throw e;});}}}
+      if(watch.read)try{watch.read();}catch(e){queueMicrotask(()=>{throw e;});}}}
     if(sizesDue.size)sizesLater();});
   const mine:SizeWatch={run,read,last:''};
   let s=sized.get(el);
@@ -139,16 +142,18 @@ let afresh=()=>{};
 export const setRetryAfresh=(f:()=>void)=>{afresh=f;};
 /** A Retry's action: shared reads are let go first (so it asks afresh), then `retry` reads again. */
 export const retrying=(retry:()=>unknown)=>()=>{afresh();return retry();};
-export type Shape='table'|'cards'|'calendar'|'panel'|'lines'|'line'|'timeline'|'boot';
+export type Shape='table'|'rules'|'form'|'cards'|'calendar'|'panel'|'lines'|'line'|'timeline'|'boot';
 // `line`: one bar where one line of text will be (a row's description, a hover card, a list item).
 // `boot`: start-up, before any page has a layout: one thin accent line under the centred emblem.
-const ROWS:Record<Shape,[number,number]>={table:[8,4],cards:[6,3],calendar:[35,1],panel:[3,3],lines:[3,1],line:[1,1],timeline:[8,2],boot:[1,1]};
-/** A page's skeleton (`fill`): the most rows a tall screen fits (calendar weeks, card rows of 4), clipped to its room. */
-const FILL_ROWS:Partial<Record<Shape,number>>={table:40,calendar:12,cards:8,timeline:40};
-const MIN_FILL=240;
-/** A skeleton in the real layout (table rows, cards, a calendar month, panel sections or a few lines) — never a blank
+// `rules`: grouped rule catalogue (toolbar + section headers + compact rule rows).
+// `form`: settings/form sections (section heading + label/input grid + action bar).
+const ROWS:Record<Shape,[number,number]>={table:[8,4],rules:[9,3],form:[6,2],cards:[6,3],calendar:[35,1],panel:[3,3],lines:[3,1],line:[1,1],timeline:[8,2],boot:[1,1]};
+/** A page's skeleton (`fill`): the most rows a tall screen fits (calendar weeks, card rows of 4, rule groups, form cards), clipped to its room. */
+const FILL_ROWS:Partial<Record<Shape,number>>={table:40,rules:24,form:12,calendar:12,cards:8,timeline:40};
+/** A skeleton in the real layout (table rows, grouped rules, form fields, cards, a calendar month, panel sections or a few lines) — never a blank
  *  page or a bare "Loading…". Invisible for its first 300 ms. `fill` (a page's skeleton): it takes the content area's
- *  height, measured from where it sits down to the footer (ResizeObserver), its rows repeating to fill it. While it waits
+ *  height, measured from where it sits down to the footer (ResizeObserver), its rows repeating to fill it without
+ *  overflowing past the footer or adding a scrollbar. While it waits
  *  nothing is drawn over it reviewed: the moving skeleton says it, and the words are for screen readers only.
  *  Past RETRY_AFTER one quiet line in flow at its top (under the bar at start-up), "Still loading · 0:18", its clock
  *  ticking each second; said once. A caller may provide a Retry only for an idempotent read it can replace; its late
@@ -163,17 +168,49 @@ export function skeleton(shape:Shape,label='Loading…',o:{fill?:boolean;retry?:
   // Enough rows for a tall screen; the box's measured height clips them (a short one shows fewer, never a gap below).
   const items=fill?FILL_ROWS[shape]!*(shape==='calendar'?7:shape==='cards'?4:1):base;
   if(shape==='table')grid.append(node('span','sk sk-tools'));
-  if(shape==='calendar')for(let d=0;d<7;d++)grid.append(node('span','sk sk-head'));
-  for(let i=0;i<items;i++){const item=node('div','sk-item');for(let j=0;j<lines;j++)item.append(node('span','sk'));grid.append(item);}
+  if(shape==='rules'){
+    const bar=node('div','sk-toolbar');
+    bar.append(node('span','sk sk-tools'),node('span','sk sk-tool-chip'),node('span','sk sk-tool-chip'));
+    grid.append(bar);
+    for(let i=0;i<items;i++){
+      if(i%3===0){const head=node('div','sk-group-head');head.append(node('span','sk'));grid.append(head);}
+      const item=node('div','sk-item');for(let j=0;j<lines;j++)item.append(node('span','sk'));grid.append(item);
+    }
+  }else if(shape==='form'){
+    const cards=Math.max(1,Math.ceil(items/6));
+    for(let c=0;c<cards;c++){
+      const card=node('div','sk-form-card'),fields=node('div','sk-form-fields');
+      card.append(node('span','sk sk-form-head'));
+      const count=Math.min(6,items-c*6);
+      for(let i=0;i<count;i++){
+        const item=node('div','sk-item sk-field');
+        item.append(node('span','sk sk-label'),node('span','sk sk-input'));
+        fields.append(item);
+      }
+      card.append(fields);
+      if(c===0){const acts=node('div','sk-form-actions');acts.append(node('span','sk sk-action'),node('span','sk sk-action secondary'));card.append(acts);}
+      grid.append(card);
+    }
+  }else{
+    if(shape==='calendar')for(let d=0;d<7;d++)grid.append(node('span','sk sk-head'));
+    for(let i=0;i<items;i++){const item=node('div','sk-item');for(let j=0;j<lines;j++)item.append(node('span','sk'));grid.append(item);}
+  }
   box.append(grid);
   const later=(ms:number,run:()=>void)=>setTimeout(()=>{if(box.getAttribute('aria-busy'))run();},ms);
   let measure=()=>{};
   if(fill){box.classList.add('sk-fill');
     let unwatch=()=>{};
-    const stop=()=>{unwatch();removeEventListener('resize',measure);};
+    const stop=()=>{unwatch();if(typeof removeEventListener==='function')removeEventListener('resize',measure);};
     measure=()=>{if(!box.isConnected||!box.getAttribute('aria-busy')){if(!box.getAttribute('aria-busy'))stop();return;}
-      const top=Math.max(0,box.getBoundingClientRect().top),foot=document.querySelector('.app-footer')?.getBoundingClientRect().top||innerHeight;
-      box.style.setProperty('--sk-room',Math.max(MIN_FILL,Math.min(innerHeight,foot)-top-12)+'px');};
+      const viewH=typeof innerHeight==='number'&&innerHeight>0?innerHeight:0;
+      const top=typeof box.getBoundingClientRect==='function'?Math.max(0,box.getBoundingClientRect().top):0;
+      const footEl=typeof document.querySelector==='function'?document.querySelector<HTMLElement>('.app-footer'):null;
+      const footRect=footEl&&typeof footEl.getBoundingClientRect==='function'?footEl.getBoundingClientRect():null;
+      const foot=footRect?(viewH?Math.min(footRect.top,viewH-footRect.height):footRect.top):viewH;
+      const host=typeof box.closest==='function'?box.closest<HTMLElement>('#main'):null;
+      const padBottom=host&&typeof getComputedStyle==='function'?Math.ceil(parseFloat(getComputedStyle(host).paddingBottom)||0):0;
+      const room=Math.floor((viewH?Math.min(viewH,foot):foot)-top-Math.max(12,padBottom));
+      if(room>0)box.style.setProperty('--sk-room',room+'px');};
     unwatch=observeSize(document.documentElement,()=>measure());addEventListener('resize',measure);requestAnimationFrame(()=>measure());}
   later(SHOW_AFTER,()=>{box.classList.remove('sk-wait');measure();if(box.isConnected)say(label);});
   // D-1, DL-045: past RETRY_AFTER one line says how long it has waited, in flow; the clock is not re-announced.

@@ -1,8 +1,7 @@
 /** Print presets: built-in ones defined here, and saved ones (personal or shared with the department) kept as saved views
  *  of the collection "schedule_print" with `definition.print`. The one
- *  place that reads, saves and resolves them; schedule_export.ts draws the dialog and the pages. */
+ *  place that resolves them; table_view.ts reads and saves them, schedule_export.ts draws the dialog and the pages. */
 import {PRINT_IMAGE_DPI,PRINT_IMAGE_DPI_DEFAULT,PRINT_SETS_LIMIT,type PrintGroups,type PrintSettings,type TableViewDefaults} from './generated.js';
-import {get} from './api.js';
 import {ownDefault} from './dom.js';
 
 /** `wrap` (the retired Long names choice, DL-014) may still be stored: it is read and ignored, and never written.
@@ -79,9 +78,7 @@ export function startingPreset(views:Preset[],defaults:TableViewDefaults|undefin
   return pick(own.set,own.id)||pick(defaults?.department_set,defaults?.department_view_id)||{id:BUILT_INS[0].id,print:BUILT_INS[0].print};
 }
 
-// ---- Persistence: the saved-views API (create, update, rename, delete and share go through table_view.ts's menu) ----
-export type PresetList={views:Preset[];defaults?:TableViewDefaults};
-export const listPresets=()=>get<PresetList>('/api/table-views?table='+PRINT_KEY);
+// ---- Persistence: the saved-views API (read with fetchViewList; create, update, rename, delete and share through table_view.ts's menu) ----
 
 /** Settings chosen in this session (any preset, changed or not): the next dialog opens with them. */
 export const session:{last:{id:string;print:Print}|null}={last:null};

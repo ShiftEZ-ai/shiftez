@@ -714,11 +714,8 @@ def test_preview_finishing_during_save_cannot_enable_duplicate_or_download_after
         page.wait_for_function('() => typeof releasePng === "function"')
         save = dialog.get_by_role('button', name=re.compile(r'^(Saving…|Save PNG)$'))
         expect(save).to_be_disabled()
-        dialog.get_by_label('Range', exact=True).select_option('week')
-        page.wait_for_function('() => exportRace.draws===2')
-        page.evaluate('finishPreview()')
-        expect(dialog.locator('.export-page').first).to_be_visible()
-        expect(save).to_be_disabled()
+        # One-set PNG saves lock export settings until completion so no mid-save redraw can re-enable Save.
+        expect(dialog.get_by_label('Range', exact=True)).to_be_disabled()
         assert page.evaluate('exportRace.encodes') == 1
         if exit_path == 'cancel':
             dialog.get_by_role('button', name='Cancel', exact=True).click()
@@ -726,7 +723,7 @@ def test_preview_finishing_during_save_cannot_enable_duplicate_or_download_after
             page.keyboard.press('Escape')
         expect(dialog).to_have_count(0)
         page.evaluate('''async()=>{releasePng();await new Promise(resolve=>requestAnimationFrame(resolve));}''')
-        assert page.evaluate('exportRace') == {'draws': 2, 'restores': 1, 'encodes': 1, 'finished': True}
+        assert page.evaluate('exportRace') == {'draws': 1, 'restores': 1, 'encodes': 1, 'finished': True}
         assert downloads == []
         expect(page.locator('.export-offscreen')).to_have_count(0)
     finally:
@@ -892,6 +889,11 @@ def test_department_week_prints_on_few_pages_and_fits_one_page_when_asked(browse
         # shortcut: provisional budget (AGENTS › Limits: measure before limits); set it to the recorded count plus one
         # once CI has measured it at this scale.
         assert 1 <= count <= 6, count
+        assert preview.evaluate(NAMES_CUT) == []
+        # Paper strips honorific titles and repeats the filtered key on every page of the department week.
+        printed_names = preview.locator('.export-body .pchip-name').all_inner_texts()
+        assert printed_names and all(not n.strip().startswith(('Dr.', 'Prof.')) for n in printed_names), printed_names[:10]
+        assert preview.locator('.export-page .export-foot .export-key .view-legend').count() == count
         dialog.get_by_label('Scale', exact=True).select_option('fit_page')
         # Readability floor (default 0.8): Fit on one page never shrinks below the floor; a department-scale week on A4
         # splits cleanly across readable pages and explains why with an A3 suggestion.

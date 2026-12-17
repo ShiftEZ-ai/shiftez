@@ -15,7 +15,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY requirements ./requirements
 # Debian security fixes the official image has not picked up yet (e.g. OpenSSL); the release scan checks the result.
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+ARG DEBIAN_SECURITY_REFRESH=0
+RUN : "${DEBIAN_SECURITY_REFRESH}" \
+    && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 ARG CI_PIP_INDEX_URL=""
 ARG CI_PIP_TRUSTED_HOST=""

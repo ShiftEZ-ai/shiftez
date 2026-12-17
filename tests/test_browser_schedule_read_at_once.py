@@ -7,7 +7,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_browser import (  # noqa: F401
-    PAGE_LOAD_MS, browser, choose_radio, live_server, navigate, sign_in, view_settings, wait_held,
+    PAGE_LOAD_MS, browser, choose_radio, live_server, navigate, pick_calendar_layout, sign_in, view_settings, wait_held,
 )
 from .test_browser_grid_keyboard import tab_into
 
@@ -212,16 +212,14 @@ def test_the_week_keeps_tab_and_arrow_focus(browser, live_server, h, viewport):
             expect(view).to_have_attribute('aria-label', 'Week view', timeout=PAGE_LOAD_MS)
             expect(view.locator(f'button.ag-item[data-session="{first}"]')).to_be_visible()
             expect(page.locator('#schedule-view[data-reading]')).to_have_count(0)
-            layout = page.get_by_role('radiogroup', name='Calendar layout')
-            layout.get_by_role('radio', name='Grid', exact=True).click()
+            pick_calendar_layout(page, 'Grid')
             expect(chip(view, first)).to_be_visible(timeout=PAGE_LOAD_MS)
         else:
             toolbar = page.locator('.planner-toolbar')
-            add = toolbar.get_by_role('button', name='Add session', exact=True)
-            toolbar.get_by_role('button', name=re.compile(r'^View settings\b')).focus()
-            page.keyboard.press('Tab')
-            expect(add).to_be_focused()
+            add = page.locator('.planner-bar').get_by_role('button', name='Add session', exact=True)
             expect(add).to_be_enabled()
+            expect(toolbar.get_by_role('button', name='Add session', exact=True)).to_have_count(0)
+            toolbar.get_by_role('button', name=re.compile(r'^View settings\b')).focus()
         expect(page.locator('#schedule-view[inert]')).to_have_count(0)
 
         grid = view.get_by_role('grid')

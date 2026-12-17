@@ -23,6 +23,11 @@
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-obpblmjcjifhhjbinagmbfebmibeefjibmgbejdlpjmpfajlkhapgcfnaifbdeoh]."
     },
     {
+      "node": "tests/test_block_quotas.py::test_incomplete_policy_impact_cannot_be_activated_as_no_findings",
+      "owner": "maintainer",
+      "reason": "test_incomplete_policy_preview_reports_uncertainty_separately_from_activation checks that /api/policies/{id}/impact returns QUOTA_IMPACT_UNRESOLVED and leaves the proposal pending. A separate activation succeeds without check evidence."
+    },
+    {
       "node": "tests/test_browser_audit_rules_layout.py::test_search_keeps_horizontal_scroll_and_row_actions_capture_immediate_native_scroll",
       "owner": "maintainer",
       "reason": "The Rules table is replaced by the one-row Rules list, which has no columns, column menus or sideways scroll; the list layout and fit are asserted in the Rules page layout tests."
@@ -123,9 +128,139 @@
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-jjlmlodcijefhhblodepljeehjohhpbmfdjbaaadjhodeogmjdibgnoajnlmnecj]."
     },
     {
+      "node": "tests/test_ci_install_deps.py::test_a_failed_fetch_falls_back_without_failing_checks[case-diomolapbojjgkiocbeijgpdppehigbfdlgldaanjmabbemgfceeeohjhjdcakak]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle APT download job and online fallback in favour of the digest-pinned prebuilt browser toolchain image; fail-closed image verification is asserted in tests/test_ci_install_deps.py."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_a_failed_fetch_falls_back_without_failing_checks[case-leeckohkkjbceoehomieicnlhjiaecpajkijljpfgmialcjkojgidifcgbbkigim]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle APT download job and online fallback in favour of the digest-pinned prebuilt browser toolchain image; fail-closed image verification is asserted in tests/test_ci_install_deps.py."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_browser_bundle_cold_setup_requires_only_locked_python_before_chromium",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle job in favour of the digest-pinned prebuilt browser toolchain image; fail-closed image verification is asserted in tests/test_ci_install_deps.py."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_browser_cache_requires_both_inputs_from_protected_history",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle job and Chromium cache in favour of the digest-pinned prebuilt browser toolchain image; protected policy.lock verification is asserted in tests/test_ci_install_deps.py."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_browser_falls_back_for_a_different_image",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired per-shard offline APT bundle and online fallback in favour of the digest-pinned prebuilt browser toolchain image; fail-closed image verification is asserted in tests/test_ci_install_deps.py."
+    },
+    {
       "node": "tests/test_ci_install_deps.py::test_browser_falls_back_when_dpkg_fails",
       "owner": "maintainer",
       "reason": "Issue 1842: the offline browser packages install through APT, not raw dpkg. Renamed to test_browser_falls_back_when_the_offline_install_fails; it still asserts that a failed offline install warns and falls back to the online install, now naming the APT step and the offline-install warning."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_browser_falls_back_when_no_packages_were_bundled",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired per-shard offline APT bundle and online fallback in favour of the digest-pinned prebuilt browser toolchain image; fail-closed image verification is asserted in tests/test_ci_install_deps.py."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_browser_falls_back_when_the_offline_install_fails",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired per-shard offline APT bundle and online fallback in favour of the digest-pinned prebuilt browser toolchain image; fail-closed image verification is asserted in tests/test_ci_install_deps.py."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_browser_package_deadline_preserves_upload_for_shard_fallback",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle APT deadline and archive upload in favour of the digest-pinned prebuilt browser toolchain image; pull timeout fail-closed behaviour is asserted in tests/test_ci_install_deps.py."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_browser_system_dependencies_are_bounded_and_retried",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired per-shard online Playwright system dependency installation and retries in favour of the digest-pinned prebuilt browser toolchain image; zero online fallback is asserted in tests/test_ci_install_deps.py."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_browser_uses_offline_packages_for_a_matching_image",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired per-shard offline APT bundle installation in favour of the digest-pinned prebuilt browser toolchain image; fail-closed image verification is asserted in tests/test_ci_install_deps.py."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_checks_downloads_each_package_in_the_playwright_plan",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle APT package downloader in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_checks_keeps_only_the_image_when_every_package_is_installed",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle APT package downloader in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_checks_prepares_one_image_bound_apt_bundle",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle job and APT bundle archive in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_checks_refuses_a_malformed_playwright_plan[case-connfbjkofcojmgbniipmgppalndindcljbpnjoijpainceopgmlhjkdjngjfmam]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle Playwright dry-run APT planner in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_checks_refuses_a_malformed_playwright_plan[case-kmiepbdkkcgjokgdncjbadmbainblijdmndpfdomdpcofoajibkhhgommehiecjp]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle Playwright dry-run APT planner in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_checks_refuses_a_playwright_plan_with_a_count_mismatch",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle Playwright dry-run APT planner in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_checks_retries_only_transient_download_errors[case-inpfodhjhahoefebocicbnkjlefckmepckaidohkmpjcfpmhjmgbmfjecbmideml]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the Chromium download step in browser-bundle in favour of the digest-pinned prebuilt browser toolchain image; the two remaining Checks retry sites remain covered."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_checks_retries_only_transient_download_errors[case-jaodnpnlpoemncjlekmhpaafgaoolgeaojhcbggldaeggkoiagpanpfgnimnpofp]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the Chromium download step in browser-bundle in favour of the digest-pinned prebuilt browser toolchain image; the two remaining Checks retry sites remain covered."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_checks_retries_only_transient_download_errors[case-jcpjmdgbhpbbfaffdbgfnipjgfnbmnglemmbjgfahdojephoopbccmogilchahhk]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the Chromium download step in browser-bundle in favour of the digest-pinned prebuilt browser toolchain image; the two remaining Checks retry sites remain covered."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_checks_uses_the_next_single_mirror_after_a_stalled_update",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the browser-bundle APT mirror rotation step in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_every_browser_install_attempt_and_a_p95_shard_fit_the_job_limit",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the 2x600s online browser dependency install loop in favour of the digest-pinned prebuilt browser toolchain image; browser timeout ratcheting moves to measured prebuilt-image timings."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_the_install_loop_retries_and_repairs[case-ciojglakckfcidgogcpgjkmgpjaicogkimjhdhnfldbmlchcdlagnbjifhcnhiah]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the per-shard online browser install retry and dpkg repair loop in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_the_install_loop_retries_and_repairs[case-geihnlcapaniojmnbgbkjfgnhboegejnmjjdocoaeibhlhkkgaoomackpnepbepa]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the per-shard online browser install retry and dpkg repair loop in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_the_install_loop_retries_and_repairs[case-kddmkhapaklnffhebpnnomgkehmofbcbgflpdocehmenhcaegimiblaphmhcjldh]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the per-shard online browser install retry and dpkg repair loop in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_the_install_loop_retries_and_repairs[case-macealanchbpaffngepkchihgfjhjacihojahbomoaifadcleolealgmpacghjih]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired the per-shard online browser install retry and dpkg repair loop in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_ci_install_deps.py::test_the_offline_set_is_planned_by_apt_not_raw_dpkg",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired per-shard offline APT installation in favour of the digest-pinned prebuilt browser toolchain image."
     },
     {
       "node": "tests/test_client_dates_roles.py::test_plain_days_keep_their_calendar_day_in_every_zone[case-dhhclpopodlbpnkeiolgaihmhidgfhhpdkjeanpemjbhcalohcheanlbebaoekcg]",
@@ -251,6 +386,16 @@
       "node": "tests/test_engine_restriction_boundaries.py::test_unrelated_midnight_membership_does_not_multiply_advisory_restriction_cost",
       "owner": "maintainer",
       "reason": "Renamed to test_unrelated_midnight_membership_does_not_multiply_advisory_workload_cost. Restrictions are always mandatory. The advisory workload limit keeps the assignment, score parity and stable cost assertions."
+    },
+    {
+      "node": "tests/test_environment_contracts.py::test_authored_environment_journeys_reference_existing_local_functions[case-bflhidcbmlileifajepehoeihjiepcnibeomobobmliiefbdghafocjbnlablmpa]",
+      "owner": "maintainer",
+      "reason": "The missing test_postgres.py is replaced by test_postgres_review.py. The same guard checks its imported helpers."
+    },
+    {
+      "node": "tests/test_environment_contracts.py::test_authored_environment_journeys_reference_existing_local_functions[case-napdfhdhdimondjgdhllpffggacabhcecnbemfgjmeednkdcndbcicgmogepneam]",
+      "owner": "maintainer",
+      "reason": "The missing test_browser_postgres.py is replaced by test_browser_postgres_review_layouts.py. The same guard checks its imported helpers."
     },
     {
       "node": "tests/test_event_blocking.py::test_event_protection_uses_exact_overnight_instants_and_exclusive_end[case-cdodmpfgnmjfhaakfbpjnjodjfldepegjfhappkkpdpbjmckljnbnaifgeokmfin]",
@@ -743,6 +888,66 @@
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-eeifgaipmhgabedkhkjadlbeokmddhmaokmkajjgkepmfcaeopagmlgpecdfkbee]."
     },
     {
+      "node": "tests/test_latest_reports.py::test_browser_bundle_is_bound_to_the_run_plan_head_and_producing_attempt",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired browser-bundle artifact binding in ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image; refusal of ci-browser-* inputs is asserted in test_ci_artifacts_refuses_retired_browser_archive_input."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_browser_gate_checks_earlier_reports_against_their_own_bundle",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired browser-bundle gate verification in ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_browser_gate_requires_the_uploaded_bundle_and_matching_shard_evidence[case-bmkbbghangfjnceapjfoebdaejfklphgmpemjbilnkbmilhnpjckgdgdehelkdfn]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired browser-bundle gate verification in ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_browser_gate_requires_the_uploaded_bundle_and_matching_shard_evidence[case-cfhibaddjbcemljhgjgcgoldgpakdpgglpgpbdphcncpoafbjjbjeochblobmhcc]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired browser-bundle gate verification in ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_browser_gate_requires_the_uploaded_bundle_and_matching_shard_evidence[case-gekjfegdecgceomglebjjhbojlkbgieiknkfaadnmednmfgnmdbeoieoolheepog]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired browser-bundle gate verification in ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_browser_gate_requires_the_uploaded_bundle_and_matching_shard_evidence[case-joeihbllmofhmcdeaoiooamkdjekmbpbblholgnocpdomeekonlfohckgbeclkpf]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired browser-bundle gate verification in ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_browser_gate_requires_the_uploaded_bundle_and_matching_shard_evidence[case-mcfkjnmcabmalfencpmlmccbhighbpgenjlifikibgmlmpebcffhemahllpgihal]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired browser-bundle gate verification in ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_browser_gate_requires_the_uploaded_bundle_and_matching_shard_evidence[case-meljalolmdaaiopdbdjkhnfjekhpjhbcgllakbfbamnnbkomhcjimgbljllahgbi]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired browser-bundle gate verification in ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_browser_gate_requires_the_uploaded_bundle_and_matching_shard_evidence[case-nbehjmaonhgigbaffcnjhgdipfflljmbepdijhmlfkclbmgakgalagokcdmkcjac]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired browser-bundle gate verification in ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_browser_gate_requires_the_uploaded_bundle_and_matching_shard_evidence[case-plldjkohgomfogaejfcacokilonegdbfadfleanngdaofjilmgmgldihfofpgmbb]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired browser-bundle gate verification in ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_fast_archive_failure_stops_without_retry[case-ljlflppmihedejohmpgepopidiekaiebmbhbjkgpbdhjaibpfampajmhkaehjeaj]",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired ci-browser-1 input archive from ci_artifacts.py; ci-plan-1 and ci-web-1 remain covered and ci-browser-1 refusal is asserted in test_ci_artifacts_refuses_retired_browser_archive_input."
+    },
+    {
+      "node": "tests/test_latest_reports.py::test_gate_requests_browser_bundle_evidence_only_for_a_selected_browser",
+      "owner": "maintainer",
+      "reason": "Issue 1458: retired --verify-browser-bundle in ci.yml and ci_artifacts.py in favour of the digest-pinned prebuilt browser toolchain image."
+    },
+    {
       "node": "tests/test_lifecycle_read_stamp.py::test_an_unmaterialised_occurrence_ending_during_the_check_is_seen_by_the_writer[case-cafdehblembimmocfeacieaikpakemljabdaaeaknafhlmppakgpgjdfkejphdii]",
       "owner": "maintainer",
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-mjoljpngfhmkenmbjnfciijjmjmneffnppjcioildfeknnhbldaicnlkddjcapab]."
@@ -818,6 +1023,16 @@
       "reason": "Renamed to test_department_assignment_check_limits_global_rules_to_edited_people_and_matches_full_evaluation: saved checks reuse the prior complete check for unedited people instead of closing over every session a global rule reaches; the equality with the full evaluation is kept."
     },
     {
+      "node": "tests/test_policy_activation_performance.py::test_quota_activation_still_refuses_incomplete_unrelated_existing_quota",
+      "owner": "maintainer",
+      "reason": "test_quota_preview_refuses_incomplete_unrelated_existing_quota checks that /api/policies/{id}/impact returns QUOTA_IMPACT_UNRESOLVED and identifies the existing quota with missing context."
+    },
+    {
+      "node": "tests/test_policy_batch.py::test_batch_activation_checks_combined_impact_and_preserves_publications",
+      "owner": "maintainer",
+      "reason": "test_batch_impact_is_on_demand_and_activation_preserves_publications calls policy_impact, the service behind /api/policies/{id}/impact, with both policies. It verifies one combined draft evaluation, no evaluation of the published rota and no repeat evaluation on activation."
+    },
+    {
       "node": "tests/test_policy_importer_v32.py::PublicV32Cases::test_ordinary_pull_request_uses_two_replicas",
       "owner": "maintainer",
       "reason": "Renamed for the single replica on ordinary pull requests. The two-replica bootstrap assertion remains."
@@ -841,6 +1056,41 @@
       "node": "tests/test_policy_v34.py::ImporterV34Tests::test_expiry_extension_changes_nothing_except_existing_date",
       "owner": "maintainer",
       "reason": "Expiry renewal of a known-failures entry is now refused (the list is removal-only); renamed to test_expiry_extension_is_refused_even_without_other_changes, which keeps every changed-field case and asserts the bare extension is refused."
+    },
+    {
+      "node": "tests/test_policy_v34.py::ImporterV34Tests::test_nightly_admission_records_a_reason_for_capacity_and_read_failures",
+      "owner": "maintainer",
+      "reason": "Scheduled workflows start without a cross-run job census. This test covered the retired nightly admission controller."
+    },
+    {
+      "node": "tests/test_policy_v34.py::ImporterV34Tests::test_nightly_fails_after_a_worker_cannot_read_the_census",
+      "owner": "maintainer",
+      "reason": "Scheduled workflows start without a cross-run job census. This test covered the retired nightly admission controller."
+    },
+    {
+      "node": "tests/test_policy_v34.py::ImporterV34Tests::test_nightly_queries_cannot_exceed_the_remaining_census_time",
+      "owner": "maintainer",
+      "reason": "Scheduled workflows start without a cross-run job census. This test covered the retired nightly admission controller."
+    },
+    {
+      "node": "tests/test_policy_v34.py::ImporterV34Tests::test_nightly_reads_running_jobs_concurrently_against_one_deadline",
+      "owner": "maintainer",
+      "reason": "Scheduled workflows start without a cross-run job census. This test covered the retired nightly admission controller."
+    },
+    {
+      "node": "tests/test_policy_v34.py::ImporterV34Tests::test_nightly_requires_19_free_jobs",
+      "owner": "maintainer",
+      "reason": "Scheduled workflows start without a cross-run job census. This test covered the retired nightly admission controller."
+    },
+    {
+      "node": "tests/test_policy_v34.py::ImporterV34Tests::test_nightly_reserve_matches_the_single_wave_tier3_fan_out",
+      "owner": "maintainer",
+      "reason": "Scheduled workflows start without a cross-run job census. This test covered the retired nightly admission controller."
+    },
+    {
+      "node": "tests/test_pr695_repins.py::test_change_dates_arms_only_for_removed_days_and_counts_only_removed_window",
+      "owner": "maintainer",
+      "reason": "An empty placeholder, always skipped, that checked nothing. Its browser spec now runs in tests/test_browser_rules_phase3.py (Change dates asks again only when shortening loses published cover); the server counting only the removed days is the clinic lifecycle preview test in tests/test_catalogue_preview.py."
     },
     {
       "node": "tests/test_qa_backend_history.py::test_session_history_tracks_assignment_fields_without_private_provenance[case-hikimdgaankmjfainkijjpbcpflhdnpmmonlnkaijongnhpoalflclnbbhkaaiin]",
@@ -1003,9 +1253,34 @@
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-dkcijnmdjpojobfpbkogaacebmhncbgpecflocglfdjbghmlhnmpbeiemfclpifi]."
     },
     {
+      "node": "tests/test_review_verdict.py::test_critical_paths_require_review[case-fndljdagakdkmledddiolcfmkonfjchkbkgaeokfgimkimfchfggbcnpbhicggfj]",
+      "owner": "maintainer",
+      "reason": "test_noncritical_paths_pass_without_review now checks that requirements/new.txt passes without a verdict because the narrowed review policy treats it as an ordinary path."
+    },
+    {
+      "node": "tests/test_review_verdict.py::test_critical_paths_require_review[case-gjhpbbpnhehobhjgbbpcfobelbjhfjacdfohjkilfmgeljjmlcbmpdbpihjdnfnp]",
+      "owner": "maintainer",
+      "reason": "test_noncritical_paths_pass_without_review now checks that package-lock.json passes without a verdict because the narrowed review policy treats it as an ordinary path."
+    },
+    {
+      "node": "tests/test_review_verdict.py::test_critical_paths_require_review[case-klgfmahlodchcgjffjkhbbcnfpimgeaifphlmckddiecainffdljepppiohjocaj]",
+      "owner": "maintainer",
+      "reason": "test_noncritical_paths_pass_without_review now checks that requirements/build.lock passes without a verdict because the narrowed review policy treats it as an ordinary path."
+    },
+    {
+      "node": "tests/test_review_verdict.py::test_critical_paths_require_review[case-pdhdalkhofahhahmiionhemmjfgmncheiblkhcpahbhfmolbkfhipncagnajbpbb]",
+      "owner": "maintainer",
+      "reason": "test_noncritical_paths_pass_without_review now checks that DESIGN.md passes without a verdict because the narrowed review policy treats it as an ordinary path."
+    },
+    {
       "node": "tests/test_rule_catalogue_audience.py::test_different_rights_have_separate_bodies_in_both_read_orders[case-hebibgoofehanmlbhoebkjkhpkfblijoondplpmlkaebljfgmegkdmlommhlging]",
       "owner": "maintainer",
       "reason": "The credentialer no longer reads rules (rules.read), so it cannot be one of the two readers with different rights; the second reader is now the auditor, the case is kept as [auditor], and the credentialer is asserted to be refused."
+    },
+    {
+      "node": "tests/test_rule_catalogue_v2_api.py::test_converted_destination_activation_reports_impact_by_original_source_id",
+      "owner": "maintainer",
+      "reason": "test_converted_destination_preview_reports_impact_by_original_source_id checks that /api/policies/{id}/impact attributes findings to the original source rule and that activation returns no impact."
     },
     {
       "node": "tests/test_rule_catalogue_v2_conversion_cleanup.py::test_calendar_linked_advisory_keep_off_stays_a_rule_with_identical_findings[case-bkmghfffkelbkifngjmpgmnfkbfgaffjajlnoemfjlfalenffeajkfebnpbecaon]",
@@ -1511,6 +1786,16 @@
       "node": "tests/test_series_overlaps_domain.py::test_overlap_envelope_includes_both_overnight_margins[case-dhhclpopodlbpnkeiolgaihmhidgfhhpdkjeanpemjbhcalohcheanlbebaoekcg]",
       "owner": "maintainer",
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-npnmdogjappkfdeleookchnidlpgcddhojnklfjjipolfjljainnpincgaccelfd]."
+    },
+    {
+      "node": "tests/test_shard_features.py::test_web_build_inputs[case-aknkkloceclhdceaimdlcfaamlochnijocfieejfinedgggpmphkpjjlgjfllhkl]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-daldbddmifgmlgjheiipimpmmboamldgmknpachhlgpjfikpjhmdcccilpkobeah]."
+    },
+    {
+      "node": "tests/test_shard_features.py::test_web_build_inputs[case-mnckjoeakfcemkpbhkcjfbgljmhfphpfakphihlbhlicalikjolmpjpodagaccnb]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-cbmkigffjejbnhkcifmnfhplfbdljcnbipkhemlkhbpcaboilfddmldckaiknbla]."
     },
     {
       "node": "tests/test_solver_search_budget.py::test_stopped_resume_checks_incumbent_without_relabelling_unknown_solver_status",

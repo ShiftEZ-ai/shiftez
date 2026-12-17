@@ -6,11 +6,12 @@ import {brand} from './brand.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {mustWords} from './fix_list.js';
 import {el,badge,icon,button,iconButton,withIcon,note,notify,empty,plural,popover,menuItem,field,footerStatus,tabs,showDialog,table,
-  formatDay,announce,departmentToday,type Child,type Choice,PAGE_WHY} from './dom.js';
+  formatDay,announce,departmentToday,type Child,type Choice} from './dom.js';
 import {dateValue,lastIncludedDate} from './date_picker.js';
 import {ApiError} from './api.js';
 import {columnSizing} from './table_menu.js';
 import {openPicker} from './picker.js';
+import {renderPager} from './table_view.js';
 import * as api from './scoreCheckApi.js';
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 
@@ -336,9 +337,13 @@ async function checkPage(target:HTMLElement,h:ScoreCheckHooks){
         return [el('span',{class:'bm-written'},x.as_written),x.matched.label,`${Math.round(x.confidence*100)}%`,el('span',{class:'muted'},x.file_name),
           el('div',{class:'bm-acts'},change,button('Leave out',()=>decide(item,{kind:'leave_out'}),'ghost small'))];});
       list.replaceChildren(page.total?table(['As written','Matched to','Sure','File',''],rows):empty('Nothing matched automatically','',null,'check'),
-        page.total>PAGE?el('div',{class:'bm-pager'},el('span',{class:'muted'},`${page.offset+1}–${page.offset+page.items.length} of ${page.total}`),
-          button('Previous',()=>load(Math.max(0,page.offset-PAGE)),'small',{disabled:page.offset===0,why:PAGE_WHY.first}),
-          button('Next',()=>load(page.offset+PAGE),'small',{disabled:!page.has_more,why:PAGE_WHY.last})):'');};
+        page.total>PAGE?renderPager(el('div',{class:'dt-pager'}),{
+          show:true,style:'button',buttonClass:'small',prevLabel:'Previous',nextLabel:'Next',
+          status:`${page.offset+1}–${page.offset+page.items.length} of ${page.total}`,
+          hasPrevious:page.offset>0,hasNext:!!page.has_more,
+          onPrevious:()=>load(Math.max(0,page.offset-PAGE)),
+          onNext:()=>load(page.offset+PAGE),
+        }):'');};
     afterPick=()=>{if(list.isConnected)void load().catch(e=>notify((e as Error).message,'error',undefined,e));};
     void load().catch(e=>notify((e as Error).message,'error',undefined,e));}});
   let afterPick=()=>{};

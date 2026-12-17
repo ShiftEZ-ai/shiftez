@@ -6,7 +6,81 @@ import pytest
 from sqlalchemy import func, select
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.main import create_app
 from .test_resources_calendars import pool, typ, calendar, attach
+from .unit_seed import (
+    PgTemplatePool,
+    SqliteScenarioPool,
+    _attach_cookies,
+    fast_publish,
+    fast_shift,
+    fast_workspace,
+    restore_scenario,
+)
+
+
+def _preauth_catalogue_roles(harness):
+    for role in ('admin', 'coordinator', 'approver', 'credentialer', 'staff', 'auditor', 'operator'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _catalogue_preview_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool_inst = SqliteScenarioPool(
+        tmp_path_factory.mktemp('catalogue-preview'),
+        template_path,
+        seed,
+        base_setup=_preauth_catalogue_roles,
+    )
+    try:
+        yield pool_inst
+    finally:
+        pool_inst.close()
+
+
+@pytest.fixture(scope='module')
+def _catalogue_preview_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool_inst = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_catalogue_roles)
+    try:
+        yield pool_inst
+    finally:
+        pool_inst.close()
+
+
+@pytest.fixture
+def pg(_catalogue_preview_pg_pool):
+    with _catalogue_preview_pg_pool.test_harness() as harness:
+        yield harness
+
+
+@pytest.fixture
+def h(_catalogue_preview_sqlite_pool, request):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        return request.getfixturevalue('pg')
+    harness = _catalogue_preview_sqlite_pool.prepare_test()
+    for client in list(harness._clients.values()):
+        client.close()
+    harness._clients.clear()
+    harness._app = create_app(harness._settings, engine=harness._app.state.engine)
+    _attach_cookies(harness, _catalogue_preview_sqlite_pool.base_cookies)
+    harness._pristine = True
+    return harness
+
+
+def cached_pool(h):
+    return restore_scenario(h, ('pool',), lambda target: pool(target))
+
+
+def _build_pool_and_shift(h):
+    r = pool(h)
+    w = fast_shift(h, fast_workspace(h))['workspace']
+    return r, w
+
+
+def cached_pool_and_shift(h):
+    return restore_scenario(h, ('pool_and_shift',), _build_pool_and_shift)
 
 
 def change(resource, **values):
@@ -37,7 +111,7 @@ def state(h):
 
 def test_preview_uses_proposed_capacity_but_rolls_back_everything(h):
     r=pool(h,capacity=2);t=typ(h,r,resources=[{'resource_pool_id':r['id'],'units':2}])
-    result=h.shift(h.workspace(),typ=t['id']);w=result['workspace'];cmd=change(r,capacity=1)
+    result=fast_shift(h,fast_workspace(h),typ=t['id']);w=result['workspace'];cmd=change(r,capacity=1)
     before=state(h);detail=h.detail(w);value=preview(h,cmd)
     assert state(h)==before and h.detail(w)==detail
     assert value['before']['capacity']==2 and value['proposed']['capacity']==1
@@ -53,7 +127,7 @@ def test_preview_uses_proposed_capacity_but_rolls_back_everything(h):
 def test_calendar_preview_compares_current_openings_without_advancing_the_draft(h):
     opening = calendar(h)
     attach(h, opening)
-    saved = h.shift(h.workspace())
+    saved = fast_shift(h, fast_workspace(h))
     draft = saved['workspace']
     original = h.detail(draft)
     definition = opening['definition']
@@ -79,7 +153,7 @@ def test_calendar_preview_compares_current_openings_without_advancing_the_draft(
     assert h.detail(draft)['workspace']['baseline'] == original['workspace']['baseline']
 
 
-def rank_cover_fixture(h):
+def _build_rank_cover_fixture(h):
     person, unaffected = h.seed['people'][:2]
     with transaction(h.app.state.engine, write=True) as db:
         rank = db.scalar(select(m.Membership).where(m.Membership.person_id == person))
@@ -88,14 +162,17 @@ def rank_cover_fixture(h):
     duties = {}
     for kind, start, end, day in [('published', '2026-10-04', '2026-10-11', '2026-10-06'),
                                   ('draft', '2026-10-11', '2026-10-18', '2026-10-12')]:
-        rota = h.workspace(f'Synthetic {kind} cover', start, end)
-        rota = h.shift(rota, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00', people=[person])['workspace']
-        rota = h.shift(rota, f'{day}T13:00:00+02:00', f'{day}T17:00:00+02:00', people=[unaffected])['workspace']
-        duties[kind] = next(shift['id'] for shift in h.detail(rota)['shifts']
-                            if any(item['person_id'] == person for item in shift['participants']))
+        rota = fast_workspace(h, f'Synthetic {kind} cover', start, end)
+        first = fast_shift(h, rota, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00', people=[person])
+        rota = fast_shift(h, first['workspace'], f'{day}T13:00:00+02:00', f'{day}T17:00:00+02:00', people=[unaffected])['workspace']
+        duties[kind] = first['shift_id']
         if kind == 'published':
-            h.publish(rota)
+            fast_publish(h, rota)
     return ident, revision, duties
+
+
+def rank_cover_fixture(h):
+    return restore_scenario(h, ('rank_cover',), _build_rank_cover_fixture)
 
 
 @pytest.mark.parametrize('action', ['end', 'withdraw'])
@@ -135,7 +212,7 @@ def test_catalogue_preview_refuses_a_missing_policy_ordinal(h, monkeypatch):
     from apps.api import catalogue_snapshot_sources as capture
 
     policy = h.policy({'kind': 'min_rest', 'hours': 11})
-    h.shift(h.workspace())
+    fast_shift(h, fast_workspace(h))
     resource = pool(h, capacity=2)
     before = state(h)
     read = capture._raw_rows
@@ -183,7 +260,7 @@ def test_pattern_preview_does_not_revalidate_or_rewrite_existing_duties(h, monke
 
 @pytest.mark.parametrize('mutate',['reason','value','target','kind','revision'])
 def test_exact_proposed_content_and_reason_must_match(h,mutate):
-    r=pool(h);cmd=change(r,capacity=2);value=preview(h,cmd);other=copy.deepcopy(cmd)
+    r=cached_pool(h);cmd=change(r,capacity=2);value=preview(h,cmd);other=copy.deepcopy(cmd)
     if mutate=='reason':other['payload']['reason']='An entirely different reason'
     elif mutate=='value':other['payload']['value']['capacity']=3
     elif mutate=='target':other['target_id']=str(uuid.uuid4())
@@ -194,9 +271,9 @@ def test_exact_proposed_content_and_reason_must_match(h,mutate):
 
 @pytest.mark.parametrize('mutate',['new_workspace','edit_workspace','availability','configuration'])
 def test_current_input_and_draft_changes_invalidate_configuration_preview(h,mutate):
-    r=pool(h);w=h.shift(h.workspace())['workspace'];cmd=change(r,capacity=2);p=preview(h,cmd)
-    if mutate=='new_workspace':h.workspace('A new active draft')
-    elif mutate=='edit_workspace':h.shift(w,start='2026-10-05T08:00:00+02:00',end='2026-10-05T12:00:00+02:00')
+    r,w=cached_pool_and_shift(h);cmd=change(r,capacity=2);p=preview(h,cmd)
+    if mutate=='new_workspace':fast_workspace(h,'A new active draft')
+    elif mutate=='edit_workspace':fast_shift(h,w,start='2026-10-05T08:00:00+02:00',end='2026-10-05T12:00:00+02:00')
     elif mutate=='availability':h.command('coordinator','availability.record',{'person_id':h.seed['people'][0],
         'start':'2026-10-04T08:00:00+02:00','end':'2026-10-04T09:00:00+02:00','kind':'actual_absence','private_reason':'A secret never displayed'})
     else:pool(h,name='Another configured pool')
@@ -204,18 +281,18 @@ def test_current_input_and_draft_changes_invalidate_configuration_preview(h,muta
 
 
 def test_successful_receipt_replays_even_after_inputs_change(h):
-    r=pool(h);cmd=change(r,capacity=2);p=preview(h,cmd);key=str(uuid.uuid4())
-    saved=apply(h,cmd,p['source_fingerprint'],key=key);h.workspace('Later draft')
+    r=cached_pool(h);cmd=change(r,capacity=2);p=preview(h,cmd);key=str(uuid.uuid4())
+    saved=apply(h,cmd,p['source_fingerprint'],key=key);fast_workspace(h,'Later draft')
     assert apply(h,cmd,p['source_fingerprint'],key=key)==saved
 
 
 @pytest.mark.parametrize('role',['staff','coordinator','approver','credentialer','auditor','operator'])
 def test_configuration_preview_permissions_match_real_commands(h,role):
-    r=pool(h);preview(h,change(r),role,status=403)
+    r=cached_pool(h);preview(h,change(r),role,status=403)
 
 
 def test_configuration_preview_csrf_and_unknown_command_fail_closed(h):
-    r=pool(h);cmd=change(r)
+    r=cached_pool(h);cmd=change(r)
     response=h.client('admin').post('/api/catalogue/preview',json=cmd,headers={'x-csrf-token':'wrong'})
     assert response.status_code==403
     preview(h,{**cmd,'kind':'workspace.publish'},status=422)
@@ -224,7 +301,7 @@ def test_configuration_preview_csrf_and_unknown_command_fail_closed(h):
 
 
 def test_failed_schema_preview_rolls_back_without_bumping_inputs(h):
-    r=pool(h);before=state(h)
+    r=cached_pool(h);before=state(h)
     preview(h,change(r,capacity=-1),status=422)
     assert state(h)==before
 
@@ -244,7 +321,7 @@ def test_new_catalogue_preview_and_apply_do_not_create_duplicate_records(h):
 
 def test_current_publications_included_without_rewriting_frozen_snapshot(h):
     cal=calendar(h);attach(h,cal)
-    w=h.shift(h.workspace())['workspace'];pub=h.publish(w)
+    w=fast_shift(h,fast_workspace(h))['workspace'];pub=fast_publish(h,w)
     old=h.get('coordinator','/api/publications/'+pub['publication_id'])['snapshot']
     cmd={'kind':'catalogue.update','target_id':cal['id'],'expected_revision':cal['revision'],
         'payload':{'catalogue':'operating_calendars','value':{'name':cal['name'],'starts_on':cal['starts_on'],
@@ -255,8 +332,22 @@ def test_current_publications_included_without_rewriting_frozen_snapshot(h):
     assert h.get('coordinator','/api/publications/'+pub['publication_id'])['snapshot']==old
 
 
+def test_archived_published_rota_is_outside_preview_until_restore(h):
+    cal=calendar(h);attach(h,cal)
+    w=fast_shift(h,fast_workspace(h))['workspace'];fast_publish(h,w)
+    cmd={'kind':'catalogue.update','target_id':cal['id'],'expected_revision':cal['revision'],
+        'payload':{'catalogue':'operating_calendars','value':{'name':cal['name'],'starts_on':cal['starts_on'],
+            'definition':{'timezone':'Etc/GMT-2','week':[]}},'reason':'Propose closed opening'}}
+    w=h.detail(w)['workspace']
+    w=h.command('coordinator','workspace.archive',{'reason':'Keep only as archived history'},w['id'],w['revision'],
+                hydrate_validation=False)['workspace']
+    archived=preview(h,cmd);assert archived['workspace_count']==0 and archived['impacts']==[]
+    h.command('coordinator','workspace.restore',{'reason':'Restore this rota'},w['id'],w['revision'],hydrate_validation=False)
+    restored=preview(h,cmd);assert [i['workspace_id'] for i in restored['impacts']]==[w['id']]
+
+
 def test_fresh_type_change_shows_operational_and_explicit_refresh_consequences(h):
-    w=h.shift(h.workspace())['workspace']
+    w=fast_shift(h,fast_workspace(h))['workspace']
     t=next(t for t in h.get('admin','/api/catalogues')['assignment_types'] if t['id']==h.seed['type'])
     definition=copy.deepcopy(t['definition']);definition['requirements'][0]['minimum']=3
     cmd={'kind':'catalogue.update','target_id':t['id'],'expected_revision':t['revision'],
@@ -270,7 +361,7 @@ def test_fresh_type_change_shows_operational_and_explicit_refresh_consequences(h
 
 
 def test_colour_only_type_change_needs_no_draft_refresh(h):
-    w=h.shift(h.workspace())['workspace']
+    w=fast_shift(h,fast_workspace(h))['workspace']
     t=next(t for t in h.get('admin','/api/catalogues')['assignment_types'] if t['id']==h.seed['type'])
     definition={**copy.deepcopy(t['definition']),'colour':'violet'}
     cmd={'kind':'catalogue.update','target_id':t['id'],'expected_revision':t['revision'],
@@ -280,12 +371,18 @@ def test_colour_only_type_change_needs_no_draft_refresh(h):
     assert 'TYPE_VERSION_CHANGED' not in codes
 
 
+def _build_pool_four_drafts(h):
+    r = pool(h)
+    for n in range(4):
+        fast_shift(h, fast_workspace(h, 'Bounded draft ' + str(n)))
+    return r
+
+
 @pytest.mark.parametrize('bounds', [(3, 5000), (40, 1)])
 def test_preview_above_its_bound_reports_exact_totals_and_never_blocks_save(h, monkeypatch, bounds):
     # SW3-D-01: a department-scale forward scope used to refuse the preview (409), so the save was never sent.
     from apps.api.services import catalogue_preview
-    r=pool(h)
-    for n in range(4):h.shift(h.workspace('Bounded draft '+str(n)))
+    r = restore_scenario(h, ('pool_four_drafts',), _build_pool_four_drafts)
     monkeypatch.setattr(catalogue_preview, 'limits', lambda db: bounds)
     result=preview(h,change(r,capacity=2))
     assert result['partial'] and result['impacts']==[]
@@ -297,9 +394,9 @@ def test_preview_above_its_bound_reports_exact_totals_and_never_blocks_save(h, m
 def test_preview_bound_counts_only_upcoming_sessions(h, monkeypatch):
     from apps.api.services import catalogue_preview
     r=pool(h)
-    w=h.workspace('Spans today','2026-10-01','2026-10-11')
-    w=h.shift(w,start='2026-10-02T08:00:00+02:00',end='2026-10-02T12:00:00+02:00')['workspace']
-    w=h.shift(w,start='2026-10-05T08:00:00+02:00',end='2026-10-05T12:00:00+02:00')['workspace']
+    w=fast_workspace(h,'Spans today','2026-10-01','2026-10-11')
+    w=fast_shift(h,w,start='2026-10-02T08:00:00+02:00',end='2026-10-02T12:00:00+02:00')['workspace']
+    w=fast_shift(h,w,start='2026-10-05T08:00:00+02:00',end='2026-10-05T12:00:00+02:00')['workspace']
     monkeypatch.setattr(catalogue_preview, 'limits', lambda db: (40, 1))
     result=preview(h,change(r,capacity=2))
     assert not result['partial'] and result['session_count']==1
@@ -326,10 +423,10 @@ def test_programme_impact_is_operational_but_does_not_commit(h):
 
 def test_completed_periods_do_not_accumulate_against_forward_operational_preview(h):
     r=pool(h)
-    old=h.workspace('Completed historical period','2025-01-06','2025-01-13')
-    old=h.shift(old,start='2025-01-06T08:00:00+02:00',end='2025-01-06T12:00:00+02:00')['workspace']
-    issued=h.publish(old);snapshot=h.get('coordinator','/api/publications/'+issued['publication_id'])['snapshot']
-    current=h.shift(h.workspace())['workspace']
+    old=fast_workspace(h,'Completed historical period','2025-01-06','2025-01-13')
+    old=fast_shift(h,old,start='2025-01-06T08:00:00+02:00',end='2025-01-06T12:00:00+02:00')['workspace']
+    issued=fast_publish(h,old);snapshot=h.get('coordinator','/api/publications/'+issued['publication_id'])['snapshot']
+    current=fast_shift(h,fast_workspace(h))['workspace']
     value=preview(h,change(r,capacity=2))
     assert value['workspace_count']==1 and value['impacts'][0]['workspace_id']==current['id']
     assert 'Completed periods' in value['scope'] and value['scope_starts_on']
@@ -337,14 +434,19 @@ def test_completed_periods_do_not_accumulate_against_forward_operational_preview
     assert h.get('coordinator','/api/publications/'+issued['publication_id'])['snapshot']==snapshot
 
 
+def _build_discarded_draft_fixture(h):
+    resource = pool(h)
+    current = fast_shift(h, fast_workspace(h, 'Current draft'))['workspace']
+    discarded = fast_shift(h, fast_workspace(h, 'Discarded draft'))['workspace']
+    discarded = h.command('coordinator', 'workspace.archive', {'reason': 'Keep only as discarded history'},
+                          discarded['id'], discarded['revision'], hydrate_validation=False)['workspace']
+    return resource, current, discarded
+
+
 @pytest.mark.parametrize('bound', [(1, 5000), (40, 1)])
 def test_discarded_drafts_are_outside_preview_and_its_bounds(h, monkeypatch, bound):
     from apps.api.services import catalogue_preview
-    resource = pool(h)
-    current = h.shift(h.workspace('Current draft'))['workspace']
-    discarded = h.shift(h.workspace('Discarded draft'))['workspace']
-    discarded = h.command('coordinator', 'workspace.archive', {'reason': 'Keep only as discarded history'},
-                          discarded['id'], discarded['revision'])['workspace']
+    resource, current, discarded = restore_scenario(h, ('discarded_draft',), _build_discarded_draft_fixture)
     before, detail = state(h), h.detail(discarded)
     # Each draft has one session. Discarded rows must consume neither bound, regardless of retained history.
     monkeypatch.setattr(catalogue_preview, 'limits', lambda db: bound)
@@ -355,17 +457,16 @@ def test_discarded_drafts_are_outside_preview_and_its_bounds(h, monkeypatch, bou
 
 
 def test_discard_and_restore_each_invalidate_configuration_preview(h):
-    resource = pool(h)
-    workspace = h.shift(h.workspace())['workspace']
+    resource, workspace = cached_pool_and_shift(h)
     command = change(resource, capacity=2)
     active = preview(h, command)
     workspace = h.command('coordinator', 'workspace.archive', {'reason': 'Discard this draft'},
-                          workspace['id'], workspace['revision'])['workspace']
+                          workspace['id'], workspace['revision'], hydrate_validation=False)['workspace']
     assert apply(h, command, active['source_fingerprint'], 409)['error']['code'] == 'STALE_PREVIEW'
     discarded = preview(h, command)
     assert discarded['workspace_count'] == 0 and discarded['impacts'] == []
     workspace = h.command('coordinator', 'workspace.restore', {'reason': 'Restore this draft'},
-                          workspace['id'], workspace['revision'])['workspace']
+                          workspace['id'], workspace['revision'], hydrate_validation=False)['workspace']
     assert apply(h, command, discarded['source_fingerprint'], 409)['error']['code'] == 'STALE_PREVIEW'
     restored = preview(h, command)
     assert restored['workspace_count'] == 1 and restored['impacts'][0]['workspace_id'] == workspace['id']
@@ -375,7 +476,7 @@ def test_discard_and_restore_each_invalidate_configuration_preview(h):
 def test_organisation_local_date_rollover_invalidates_forward_scope_preview(h,monkeypatch):
     from datetime import timedelta
     from apps.api.services import catalogue_preview
-    r=pool(h);cmd=change(r,capacity=2);value=preview(h,cmd)
+    r=cached_pool(h);cmd=change(r,capacity=2);value=preview(h,cmd)
     original=catalogue_preview.operational_day
     monkeypatch.setattr(catalogue_preview,'operational_day',lambda db,actor:original(db,actor)+timedelta(days=1))
     assert apply(h,cmd,value['source_fingerprint'],409)['error']['code']=='STALE_PREVIEW'
@@ -396,12 +497,12 @@ def lifecycle_preview_apply(h, cmd, result, role, status=200):
 def lifecycle_duties(h, *, typ=None, people=None):
     duties = {}
     for kind, first, last, day in (('published', 4, 11, 6), ('draft', 11, 18, 12)):
-        w = h.workspace(f'Synthetic {kind} lifecycle', f'2026-10-{first:02}', f'2026-10-{last:02}')
+        w = fast_workspace(h, f'Synthetic {kind} lifecycle', f'2026-10-{first:02}', f'2026-10-{last:02}')
         a, b = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
-        placed = h.shift(w, a, b, typ=typ, people=people(a, b) if callable(people) else people)
+        placed = fast_shift(h, w, a, b, typ=typ, people=people(a, b) if callable(people) else people)
         duties[kind] = placed['shift_id']
         if kind == 'published':
-            h.publish(placed['workspace'])
+            fast_publish(h, placed['workspace'])
     return duties
 
 
@@ -413,8 +514,7 @@ def assert_lifecycle_duties(result, duties):
         assert [row['shift_id'] for row in group['sessions']] == [duty]
 
 
-@pytest.mark.parametrize('action', ['end', 'withdraw', 'update_dates'])
-def test_clinic_lifecycle_previews_only_newly_lost_cover(h, action):
+def _build_clinic_lifecycle_fixture(h):
     from apps.api.serialization import record
 
     with transaction(h.app.state.engine, write=True) as db:
@@ -425,17 +525,28 @@ def test_clinic_lifecycle_previews_only_newly_lost_cover(h, action):
         credential = record(row)
     duties = lifecycle_duties(h)
     # An already broken draft duty cannot enter the removal report.
-    other = h.workspace('Synthetic already uncovered', '2026-10-18', '2026-10-25')
-    placed = h.shift(other, '2026-10-19T08:00:00+03:00', '2026-10-19T12:00:00+03:00', people=[])
+    other = fast_workspace(h, 'Synthetic already uncovered', '2026-10-18', '2026-10-25')
+    placed = fast_shift(h, other, '2026-10-19T08:00:00+03:00', '2026-10-19T12:00:00+03:00', people=[])
     with transaction(h.app.state.engine, write=True) as db:
         shift = db.get(m.Shift, placed['shift_id'])
         db.add(m.Assignment(shift_id=shift.id, person_id=h.seed['people'][0], start=shift.start, end=shift.end))
+    return credential, duties
+
+
+@pytest.mark.parametrize('action', ['end', 'withdraw', 'update_dates'])
+def test_clinic_lifecycle_previews_only_newly_lost_cover(h, action):
+    credential, duties = restore_scenario(h, ('clinic_lifecycle',), _build_clinic_lifecycle_fixture)
+    retained = None
+    if action != 'withdraw':  # a covered duty of the same person and clinic inside the shortened dates keeps its cover
+        kept = fast_workspace(h, 'Synthetic retained cover', '2026-10-04', '2026-10-11')
+        retained = fast_shift(h, kept, '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00')['shift_id']
     cmd = lifecycle_preview_command('eligibility.' + action, credential,
         **({'ends_on': '2026-10-05'} if action != 'withdraw' else {}))
     h.client('credentialer')  # Keep the first sign-in audit outside the preview's state comparison.
     before = state(h)
     result = preview(h, cmd, role='credentialer')
     assert_lifecycle_duties(result, duties)
+    assert retained not in {row['shift_id'] for kind in duties for row in result[f'{kind}_impact']['sessions']}
     assert state(h) == before
     changed = {**cmd, 'payload': {**cmd['payload'], 'reason': 'Different reviewed content'}}
     assert lifecycle_preview_apply(h, changed, result, 'credentialer', 409)['error']['code'] == 'STALE_PREVIEW'
@@ -452,8 +563,7 @@ def test_rank_date_shortening_uses_the_same_preview(h):
     assert_lifecycle_duties(preview(h, cmd, role='coordinator'), duties)
 
 
-@pytest.mark.parametrize('action', ['revoke', 'update_dates'])
-def test_losing_a_grant_previews_the_named_supervision_gap_without_expanding_read_access(h, action):
+def _build_grant_lifecycle_fixture(h):
     from apps.api.serialization import record
     from .governance_support import identity
     from .test_attachments import setup
@@ -462,6 +572,7 @@ def test_losing_a_grant_previews_the_named_supervision_gap_without_expanding_rea
     with transaction(h.app.state.engine) as db:
         grant = record(db.scalars(select(m.CapabilityGrant).where(m.CapabilityGrant.person_id == supervisor,
             m.CapabilityGrant.capability_id == h.seed['supervisor_capability'])).one())
+
     def pair(a, b):
         return [{'person_id': trainee, 'start': a, 'end': b, 'participation': 'trainee', 'supervisor_person_id': supervisor},
                 {'person_id': supervisor, 'start': a, 'end': b, 'participation': 'supervisor'},
@@ -469,6 +580,13 @@ def test_losing_a_grant_previews_the_named_supervision_gap_without_expanding_rea
 
     duties = lifecycle_duties(h, typ=typ, people=pair)
     identity(h, 'cover-review', ['credentialer', 'coordinator'])
+    h.client('cover-review')
+    return grant, duties
+
+
+@pytest.mark.parametrize('action', ['revoke', 'update_dates'])
+def test_losing_a_grant_previews_the_named_supervision_gap_without_expanding_read_access(h, action):
+    grant, duties = restore_scenario(h, ('grant_lifecycle',), _build_grant_lifecycle_fixture)
     cmd = lifecycle_preview_command('grant.' + action, grant, ends_on='2026-10-05')
     assert_lifecycle_duties(preview(h, cmd, role='cover-review'), duties)
     limited = preview(h, cmd, role='credentialer')
@@ -504,12 +622,19 @@ def test_ending_a_training_record_previews_scoped_cover(h, kind):
     lifecycle_preview_apply(h, cmd, result, 'coordinator')
 
 
-@pytest.mark.parametrize('bulk', [False, True])
-def test_switching_off_a_person_previews_assigned_duties(h, bulk):
-    from .test_contact_preview_perf import change as person_change, person
+def _build_person_lifecycle_fixture(h):
+    from .test_contact_preview_perf import person
 
     duties = lifecycle_duties(h)
     row = person(h)
+    return duties, row
+
+
+@pytest.mark.parametrize('bulk', [False, True])
+def test_switching_off_a_person_previews_assigned_duties(h, bulk):
+    from .test_contact_preview_perf import change as person_change
+
+    duties, row = restore_scenario(h, ('person_lifecycle',), _build_person_lifecycle_fixture)
     cmd = ({'kind': 'catalogue.bulk_update', 'payload': {'catalogue': 'people', 'active': False,
         'items': [{'id': row['id'], 'revision': row['revision']}], 'reason': 'Review synthetic deactivation'}}
         if bulk else person_change(row, active=False))
@@ -535,8 +660,8 @@ def test_bulk_shortening_binds_the_combined_duty_preview(h):
     assert state(h) == before
     assert result['published_impact']['sessions'][0]['shift_id'] == duties['published']
     assert result['draft_impact']['sessions'][0]['shift_id'] == duties['draft']
-    h.shift(h.workspace('Changed after preview', '2026-10-18', '2026-10-25'),
-            '2026-10-19T08:00:00+03:00', '2026-10-19T12:00:00+03:00')
+    fast_shift(h, fast_workspace(h, 'Changed after preview', '2026-10-18', '2026-10-25'),
+               '2026-10-19T08:00:00+03:00', '2026-10-19T12:00:00+03:00')
     assert lifecycle_preview_apply(h, body, result, 'coordinator', 409)['error']['code'] == 'STALE_PREVIEW'
 
 

@@ -9,12 +9,15 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
+from packages.domain.time import now as clock_now
 from .test_overtime_volunteer import offer_rule, offer, decide, facts, conditions, REASON
 from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, holding, wait_held, reconnect  # noqa: F401
 from .test_browser_requests import confirm_withdrawal, new_request, row, PHONE
 from .test_browser_live_scopes import command
 
 pytestmark = pytest.mark.browser
+
+COVERED_DATE = '2026-10-05'  # The required overtime cap starts after the default test day.
 
 
 @pytest.mark.parametrize('viewport', [None, PHONE], ids=['desktop', 'phone'])
@@ -28,6 +31,11 @@ def test_eligible_staff_offer_overtime_and_a_coordinator_approves(browser, live_
         dates = dialog.get_by_role('group', name='Dates')
         expect(dates.locator('.date-chip')).to_have_count(1)
         expect(dates.get_by_role('button', name='Add dates')).to_be_visible()
+        dates.get_by_role('button', name='Paste dates', exact=True).click()
+        selection = page.get_by_label('Dates to use', exact=True)
+        expect(selection).to_have_value(clock_now().date().isoformat())
+        selection.fill(COVERED_DATE)
+        page.get_by_role('button', name='Use these dates', exact=True).click()
         dialog.get_by_role('button', name='Send offer').click()
         expect(page.locator('#toast-tray').get_by_text('Overtime availability submitted', exact=False)).to_be_visible()
         if not viewport:
@@ -35,7 +43,8 @@ def test_eligible_staff_offer_overtime_and_a_coordinator_approves(browser, live_
     finally:
         context.close()
     item = next(i for i in h.get('coordinator', '/api/requests/all')['items'] if i.get('kind') == 'overtime_availability')
-    assert item['stage'] == 'waiting' and item['overtime']['dates']
+    assert item['stage'] == 'waiting'
+    assert item['overtime']['dates'] == [COVERED_DATE]
     context, page = sign_in(browser, live_server, 'coordinator', viewport)
     try:
         navigate(page, f"requests?open={item['id']}")
@@ -156,7 +165,7 @@ def test_a_new_request_opened_before_eligibility_lands_gains_the_overtime_kind(b
 
 def test_staff_offer_overtime_for_a_clinic_their_line_allows(browser, live_server, h):
     """Staff have no department lists: the clinics and duty types they may choose come from their own overtime lines."""
-    offer_rule(h)
+    rule, _ = offer_rule(h)
     with transaction(h.app.state.engine) as db:
         clinic = db.get(m.Service, h.seed['services'][0]).name
         others = [db.get(m.Service, sid).name for sid in h.seed['services'][1:]]
@@ -170,11 +179,17 @@ def test_staff_offer_overtime_for_a_clinic_their_line_allows(browser, live_serve
         assert not set(others) & set(picker.locator('option').all_inner_texts())
         picker.select_option(label=clinic)
         dialog.get_by_label('Duty type', exact=True).select_option(label=duty)
+        dialog.get_by_role('button', name='Paste dates', exact=True).click()
+        page.get_by_label('Dates to use', exact=True).fill(COVERED_DATE)
+        page.get_by_role('button', name='Use these dates', exact=True).click()
         dialog.get_by_role('button', name='Send offer').click()
         expect(page.locator('#toast-tray').get_by_text('Overtime availability submitted', exact=False)).to_be_visible()
         item = next(i for i in h.get('coordinator', '/api/requests/all')['items'] if i.get('kind') == 'overtime_availability')
+        assert item['overtime']['dates'] == [COVERED_DATE]
         assert item['overtime']['service_id'] == h.seed['services'][0]
         assert item['overtime']['assignment_type_id'] == h.seed['type']
+        # Their line then ends, so their choices no longer list the clinic: the offer is named by the requests API.
+        h.command('approver', 'policy.retire', {'reason': 'Synthetic eligibility ended'}, rule['id'], rule['revision'])
         navigate(page, 'home')
         navigate(page, f"requests?open={item['id']}")
         panel = page.get_by_role('region', name='Available for overtime')
@@ -201,11 +216,15 @@ def test_staff_offer_overtime_for_one_clinic_on_an_unscoped_line(browser, live_s
         expect(picker.locator('option')).to_have_text(['Any clinic allowed', *clinics])
         picker.select_option(label=clinic)
         dialog.get_by_label('Duty type', exact=True).select_option(label=duty)
+        dialog.get_by_role('button', name='Paste dates', exact=True).click()
+        page.get_by_label('Dates to use', exact=True).fill(COVERED_DATE)
+        page.get_by_role('button', name='Use these dates', exact=True).click()
         dialog.get_by_role('button', name='Send offer').click()
         expect(page.locator('#toast-tray').get_by_text('Overtime availability submitted', exact=False)).to_be_visible()
     finally:
         context.close()
     item = next(i for i in h.get('coordinator', '/api/requests/all')['items'] if i.get('kind') == 'overtime_availability')
+    assert item['overtime']['dates'] == [COVERED_DATE]
     assert (item['overtime']['service_id'], item['overtime']['assignment_type_id']) == (clinic_id, h.seed['type'])
 
 

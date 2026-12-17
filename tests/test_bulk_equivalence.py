@@ -14,11 +14,32 @@ from apps.api.commands import command_roles, dispatch
 from apps.api.db import transaction
 from apps.api.serialization import json_value
 from packages.contracts import schemas as s
+from .unit_seed import SqliteScenarioPool
 
 
 REASON = "Independent single and bulk equivalence"
 REASONLESS = {"membership.create", "eligibility.create", "grant.create", "availability.record", "request.create",
               "availability_pattern.propose", "wish.create", "wish.update", "shift.create", "shift.update"}
+
+
+def _preauth_roles(harness):
+    for role in ("admin", "approver", "coordinator", "credentialer", "staff"):
+        harness.client(role)
+
+
+@pytest.fixture(scope="module")
+def _bulk_pool(tmp_path_factory, database_template):
+    pool = SqliteScenarioPool(tmp_path_factory.mktemp("bulk-equivalence"), *database_template,
+                              base_setup=_preauth_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_bulk_pool):
+    return _bulk_pool.prepare_test()
 
 
 def command(kind, payload=None, row=None):

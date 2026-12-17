@@ -175,12 +175,14 @@ def anonymise(db, actor, command, settings):
     from .auth_configuration import protect_break_glass, remove_identity_bindings
     protect_break_glass(db, settings)
     remove_identity_bindings(db, actor, identity_ids, command.payload["reason"])
+    G = m.AgentGrant
+    # End grants and sessions before rewriting identity.subject, whose unique-key update takes FOR UPDATE on identities.
+    scrubbed["agent_grants"] = revoke_grants(db, G.organisation_id == actor.organisation_id,
+        (G.person_id == person.id) | G.identity_id.in_(identity_ids), acted_by=actor.identity_id,
+        reason="Former staff member: details removed")
+    affected += scrubbed["agent_grants"]
     usernames = []
     for identity in identities:
-        materialise_defaults(identity)
-        identity.display_name, identity.disabled, identity.revision = name, True, identity.revision + 1
-        identity.subject = f"former:{identity.id}"
-        erased[identity.id] = record(identity, exclude=("password_hash",))
         moment = m.now()
         sessions = _current_rows(db, m.Session, select(m.Session).where(m.Session.identity_id == identity.id),
             lambda row: row.identity_id == identity.id and
@@ -196,11 +198,11 @@ def anonymise(db, actor, command, settings):
             materialise_defaults(account)
             usernames.append(account.username)
             account.username, account.email, account.revision = f"former-{identity.id[:8]}", "", account.revision + 1
-    G = m.AgentGrant
-    scrubbed["agent_grants"] = revoke_grants(db, G.organisation_id == actor.organisation_id,
-        (G.person_id == person.id) | G.identity_id.in_(identity_ids), acted_by=actor.identity_id,
-        reason="Former staff member: details removed")
-    affected += scrubbed["agent_grants"]
+    for identity in identities:
+        materialise_defaults(identity)
+        identity.display_name, identity.disabled, identity.revision = name, True, identity.revision + 1
+        identity.subject = f"former:{identity.id}"
+        erased[identity.id] = record(identity, exclude=("password_hash",))
     if users is not None:
         for username in usernames:
             written(lambda: users.remove(username))

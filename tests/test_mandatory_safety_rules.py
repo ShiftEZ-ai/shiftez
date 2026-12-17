@@ -48,6 +48,9 @@ def test_self_approval_cannot_weaken_an_active_safety_line(h, monkeypatch, hours
 
     # Cloned departments reuse IDs and revision counts. Each lifecycle has its own catalogue day.
     freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+02:00') + timedelta(days=hours))
+    from .test_contextual_feasibility import use_checked_activation
+    use_checked_activation(h)
+    h.shift(h.workspace())
     who = 'rule_reviewer'
     reviewer = identity(h, who, ['coordinator', 'approver'])
     h.command('admin', 'self_approval.grant', {'identity_id': reviewer, 'actions': ['rule.activate'],

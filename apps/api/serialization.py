@@ -6,8 +6,10 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.inspection import inspect
-from packages.contracts.schemas import (AutoscheduleAnimationSettings, GENERATION_STOP_REASONS, PRINT_MIN_SCALE_DEFAULT,
-                                        PRINT_MIN_SCALE_LIMITS, ProposalReconciliation, SCHEDULE_DETAIL_FIELDS, WishSettings)
+from packages.contracts.schemas import (AutoscheduleAnimationSettings, GENERATION_STOP_REASONS,
+                                        OFFLINE_DUTIES_TTL_HOURS_DEFAULT, OFFLINE_DUTIES_TTL_HOURS_LIMITS,
+                                        PRINT_MIN_SCALE_DEFAULT, PRINT_MIN_SCALE_LIMITS,
+                                        ProposalReconciliation, SCHEDULE_DETAIL_FIELDS, WishSettings)
 from packages.domain.time import aware
 from packages.domain.rota_summary import normalized_check, normalized_score
 from packages.domain.serialization import PLAIN, json_default, json_value
@@ -148,6 +150,13 @@ def record(row, exclude=(), *, replaced=()):
     return _finish_record(mapper.local_table.name, value, row)
 
 
+def offline_duties_ttl_hours(display):
+    """An unset department uses the default. Invalid stored policy must never enable a copy."""
+    ttl = display.get('offline_duties_ttl_hours', OFFLINE_DUTIES_TTL_HOURS_DEFAULT)
+    limits = OFFLINE_DUTIES_TTL_HOURS_LIMITS
+    return ttl if type(ttl) is int and limits['minimum'] <= ttl <= limits['maximum'] else 0
+
+
 def _finish_record(table, value, row=None):
     if table == 'requests' and 'withdrawn_approval' in (value.get('details') or {}):
         value['details'] = {key: part for key, part in value['details'].items() if key != 'withdrawn_approval'}
@@ -192,6 +201,7 @@ def _finish_record(table, value, row=None):
             and PRINT_MIN_SCALE_LIMITS['minimum'] <= float(raw_scale) <= PRINT_MIN_SCALE_LIMITS['maximum']
             else PRINT_MIN_SCALE_DEFAULT
         )
+        value['offline_duties_ttl_hours'] = offline_duties_ttl_hours(ds)
     return value
 
 

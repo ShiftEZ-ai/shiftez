@@ -13,8 +13,73 @@ from packages.domain.cp_sat import generate as cp_generate
 from packages.domain.generation import generate as greedy_generate, citation_finding_key, coverage_findings
 from packages.domain.validation import evaluate
 from tests.historical_staffing import retained_staffing
+from fastapi.testclient import TestClient
+
 from .test_series_reconciliation import template, edit, amend_template, reconcile
 from .test_template_scheduler_audit import use_cp_sat
+from .unit_seed import (
+    SqliteScenarioPool,
+    _apply_cookies,
+    _snapshot_cookies,
+    fast_publish,
+    fast_shift,
+    fast_workspace,
+    restore_scenario,
+)
+
+
+def _base_setup(h):
+    for role in ('coordinator', 'admin', 'approver'):
+        h.client(role)
+
+
+_SNAPSHOT_CACHE = {}
+
+
+def _cached_snapshot(h, key, builder):
+    if key not in _SNAPSHOT_CACHE:
+        _SNAPSHOT_CACHE[key] = copy.deepcopy(builder(h))
+    return copy.deepcopy(_SNAPSHOT_CACHE[key])
+
+
+@pytest.fixture(scope='module')
+def _h1_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(tmp_path_factory.mktemp('h1-template-conflicts'), template_path, seed,
+                              base_setup=_base_setup)
+    try:
+        yield pool
+    finally:
+        _SNAPSHOT_CACHE.clear()
+        pool.close()
+
+
+@pytest.fixture
+def h(_h1_sqlite_pool):
+    harness = _h1_sqlite_pool.prepare_test()
+    orig_app, orig_settings = harness._app, harness._settings
+    try:
+        yield harness
+    finally:
+        if harness._app is not orig_app or harness._settings is not orig_settings:
+            for client in list(harness._clients.values()):
+                client.close()
+            harness._clients.clear()
+            harness._app = orig_app
+            harness._settings = orig_settings
+
+
+def _use_cp_sat(h):
+    saved = {role: _snapshot_cookies(client) for role, client in h.clients.items()}
+    use_cp_sat(h)
+    for client in list(h.clients.values()):
+        client.close()
+    h.clients.clear()
+    for role, saved_cookies in saved.items():
+        client = TestClient(h.app, base_url=h.settings.public_origin)
+        client.headers['origin'] = h.settings.public_origin
+        _apply_cookies(client, saved_cookies)
+        h.clients[role] = client
 
 
 def approved_leave(h, pid):
@@ -42,10 +107,7 @@ def capable_fourth(data, first, capability):
     return fourth
 
 
-@pytest.mark.parametrize('method', ['create', 'expand'])
-@pytest.mark.parametrize('conflict,code', [('leave', 'UNAVAILABLE'), ('absence', 'UNAVAILABLE'),
-                                         ('rotation', 'EXTERNAL_ROTATION'), ('booking', 'TIME_OVERLAP')])
-def test_templates_leave_absent_or_busy_assignees_open_and_store_generic_reason(h, method, conflict, code):
+def _build_template_conflict(h, conflict):
     pid = h.seed['people'][0]
     if conflict == 'leave':
         approved_leave(h, pid)
@@ -63,16 +125,24 @@ def test_templates_leave_absent_or_busy_assignees_open_and_store_generic_reason(
         h.configure('rotations', {'person_id': pid, 'cohort_id': cohort['id'],
             'service_id': h.seed['services'][0], 'department_available': False,
             'starts_on': '2026-10-04', 'ends_on': '2026-10-05'})
-    series = assigned_template(h)
+    return assigned_template(h)
+
+
+@pytest.mark.parametrize('method', ['create', 'expand'])
+@pytest.mark.parametrize('conflict,code', [('leave', 'UNAVAILABLE'), ('absence', 'UNAVAILABLE'),
+                                         ('rotation', 'EXTERNAL_ROTATION'), ('booking', 'TIME_OVERLAP')])
+def test_templates_leave_absent_or_busy_assignees_open_and_store_generic_reason(h, method, conflict, code):
+    pid = h.seed['people'][0]
+    series = restore_scenario(h, ('template_conflict', conflict), lambda target: _build_template_conflict(target, conflict))
     if method == 'create':
         if conflict == 'booking':
-            h.publish(h.shift(h.workspace(), location=1)['workspace'])
+            fast_publish(h, fast_shift(h, fast_workspace(h), location=1)['workspace'])
         result = h.command('coordinator', 'workspace.create', {'name': 'Synthetic template period',
             'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'series_ids': [series['id']]})
     else:
-        w = h.workspace()
+        w = fast_workspace(h)
         if conflict == 'booking':
-            w = h.shift(w, location=1)['workspace']
+            w = fast_shift(h, w, location=1)['workspace']
         result = h.command('coordinator', 'series.expand', {'workspace_id': w['id'],
             'series_id': series['id']}, revision=w['revision'])
     row = next(r for r in h.detail(result['workspace'])['shifts'] if r['series_id'] == series['id'])
@@ -95,12 +165,16 @@ def test_multiple_templates_do_not_book_the_same_person_twice(h):
     assert rows[second['id']]['template_skipped'][0]['code'] == 'TIME_OVERLAP'
 
 
+def _build_absent_single(h):
+    w = fast_shift(h, fast_workspace(h))['workspace']
+    approved_leave(h, h.seed['people'][0])
+    return h.snapshot(w)
+
+
 @pytest.mark.parametrize('engine', [greedy_generate, cp_generate])
 @pytest.mark.parametrize('template_assignment', [False, True])
 def test_explicit_rebalance_replaces_absent_assignments_with_named_reasons(h, engine, template_assignment):
-    w = h.shift(h.workspace())['workspace']
-    approved_leave(h, h.seed['people'][0])
-    data = h.snapshot(w)
+    data = _cached_snapshot(h, 'absent_single', _build_absent_single)
     data['generation_options'] = {'mode': 'rebalance'}
     if template_assignment:
         data['shifts'][0].update(series_id='legacy-template', series_modified=False)
@@ -117,11 +191,15 @@ def test_explicit_rebalance_replaces_absent_assignments_with_named_reasons(h, en
     assert 'Private synthetic leave note' not in json.dumps(result)
 
 
+def _build_double_booking(h):
+    w = fast_shift(h, fast_workspace(h))['workspace']
+    w = fast_shift(h, w, service=1, location=1)['workspace']
+    return h.snapshot(w)
+
+
 @pytest.mark.parametrize('engine', [greedy_generate, cp_generate])
 def test_schedulers_replace_double_bookings_automatically(h, engine):
-    w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, service=1, location=1)['workspace']
-    data = h.snapshot(w)
+    data = _cached_snapshot(h, 'double_booking', _build_double_booking)
     data['generation_options'] = {'mode': 'rebalance'}
     result = engine(data, time_budget_seconds=5)
     assert result['status'] == 'candidate_feasible', result
@@ -131,18 +209,23 @@ def test_schedulers_replace_double_bookings_automatically(h, engine):
     assert not any(f['code'] == 'TIME_OVERLAP' for f in result['validation']['findings'])
 
 
-@pytest.mark.parametrize('engine', [greedy_generate, cp_generate])
-@pytest.mark.parametrize('protection', ['locked', 'manual', 'fixed'])
-@pytest.mark.parametrize('capacity_limited', [False, True])
-def test_kept_conflicts_do_not_block_scheduling_other_sessions(h, engine, protection, capacity_limited):
+def _build_kept_conflicts(h, capacity_limited):
     typ = h.seed['type']
     if capacity_limited:
         typ = h.configure('assignment_types', {'name': 'Synthetic strictly one-person duty', 'starts_on': '2020-01-01',
             'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
-    w = h.shift(h.workspace(), typ=typ)['workspace']
-    w = h.shift(w, typ=typ, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    w = fast_shift(h, fast_workspace(h), typ=typ)['workspace']
+    w = fast_shift(h, w, typ=typ, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     approved_leave(h, h.seed['people'][0])
-    data = h.snapshot(w)
+    return h.snapshot(w)
+
+
+@pytest.mark.parametrize('engine', [greedy_generate, cp_generate])
+@pytest.mark.parametrize('protection', ['locked', 'manual', 'fixed'])
+@pytest.mark.parametrize('capacity_limited', [False, True])
+def test_kept_conflicts_do_not_block_scheduling_other_sessions(h, engine, protection, capacity_limited):
+    data = _cached_snapshot(h, ('kept_conflicts', capacity_limited),
+                            lambda target: _build_kept_conflicts(target, capacity_limited))
     first, other = data['shifts']
     if protection == 'locked':
         first['locked'] = True
@@ -160,7 +243,7 @@ def test_kept_conflicts_do_not_block_scheduling_other_sessions(h, engine, protec
 
 
 def test_explicit_rebalance_of_legacy_template_applies_and_undoes_as_one_edit(h):
-    use_cp_sat(h)
+    _use_cp_sat(h)
     series = assigned_template(h)
     w = h.command('coordinator', 'workspace.create', {'name': 'Synthetic legacy template',
         'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'series_ids': [series['id']]})['workspace']
@@ -186,15 +269,19 @@ def test_explicit_rebalance_of_legacy_template_applies_and_undoes_as_one_edit(h)
     assert restored['double_booking_conflicts'][0]['code'] == 'UNAVAILABLE'
 
 
+def _build_overfilled(h):
+    typ = h.configure('assignment_types', {'name': 'Synthetic one-person clinic', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']
+    w = fast_shift(h, fast_workspace(h), typ=typ['id'], people=h.seed['people'][:2])['workspace']
+    w = fast_shift(h, w, typ=typ['id'], start='2026-10-05T08:00:00+02:00',
+        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    return h.snapshot(w)
+
+
 @pytest.mark.parametrize('engine', [greedy_generate, cp_generate])
 @pytest.mark.parametrize('keep_manual', [False, True])
 def test_overfilled_assignments_are_replaced_or_reported_without_extra_breaches(h, engine, keep_manual):
-    typ = h.configure('assignment_types', {'name': 'Synthetic one-person clinic', 'starts_on': '2020-01-01',
-        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']
-    w = h.shift(h.workspace(), typ=typ['id'], people=h.seed['people'][:2])['workspace']
-    w = h.shift(w, typ=typ['id'], start='2026-10-05T08:00:00+02:00',
-        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
-    data = h.snapshot(w)
+    data = _cached_snapshot(h, 'overfilled', _build_overfilled)
     data['generation_options'] = {'mode': 'fill_gaps' if keep_manual else 'rebalance'}
     result = engine(data, time_budget_seconds=5)
     assert result['status'] == ('candidate_with_gaps' if keep_manual else 'candidate_feasible'), result
@@ -206,13 +293,17 @@ def test_overfilled_assignments_are_replaced_or_reported_without_extra_breaches(
         assert all(f['shift_id'] == data['shifts'][0]['id'] for f in maximums)
 
 
+def _build_rest_conflict(h):
+    h.policy({'kind': 'min_rest', 'hours': 12})
+    w = fast_shift(h, fast_workspace(h))['workspace']
+    w = fast_shift(h, w, start='2026-10-04T13:00:00+02:00', end='2026-10-04T17:00:00+02:00')['workspace']
+    w = fast_shift(h, w, start='2026-10-04T18:00:00+02:00', end='2026-10-04T22:00:00+02:00', people=[])['workspace']
+    return h.snapshot(w)
+
+
 @pytest.mark.parametrize('engine', [greedy_generate, cp_generate])
 def test_preserved_rest_conflict_does_not_allow_any_new_rest_breach(h, engine):
-    h.policy({'kind': 'min_rest', 'hours': 12})
-    w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, start='2026-10-04T13:00:00+02:00', end='2026-10-04T17:00:00+02:00')['workspace']
-    w = h.shift(w, start='2026-10-04T18:00:00+02:00', end='2026-10-04T22:00:00+02:00', people=[])['workspace']
-    data = h.snapshot(w)
+    data = _cached_snapshot(h, 'rest_conflict', _build_rest_conflict)
     data['generation_options'] = {'mode': 'fill_gaps'}
     result = engine(data, time_budget_seconds=5)
     assert result['status'] == 'candidate_with_gaps', result
@@ -222,15 +313,20 @@ def test_preserved_rest_conflict_does_not_allow_any_new_rest_breach(h, engine):
     assert len(rest) == 1 and rest[0]['person_id'] == h.seed['people'][0]
 
 
-@pytest.mark.parametrize('engine', [greedy_generate, cp_generate])
-@pytest.mark.parametrize('keep_manual', [False, True])
-def test_filling_a_capability_gap_cannot_worsen_kept_overcapacity(h, engine, keep_manual):
+def _build_capability_overcapacity(h):
     capability = h.seed['supervisor_capability']
     typ = h.configure('assignment_types', {'name': 'Synthetic capped skilled duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 2,
             'capabilities': [{'capability_id': capability, 'minimum': 1}]}]}})['record']
-    w = h.shift(h.workspace(), typ=typ['id'], people=h.seed['people'])['workspace']
-    data = h.snapshot(w)
+    w = fast_shift(h, fast_workspace(h), typ=typ['id'], people=h.seed['people'])['workspace']
+    return h.snapshot(w)
+
+
+@pytest.mark.parametrize('engine', [greedy_generate, cp_generate])
+@pytest.mark.parametrize('keep_manual', [False, True])
+def test_filling_a_capability_gap_cannot_worsen_kept_overcapacity(h, engine, keep_manual):
+    capability = h.seed['supervisor_capability']
+    data = _cached_snapshot(h, 'capability_overcapacity', _build_capability_overcapacity)
     capable_fourth(data, h.seed['people'][0], capability)
     if keep_manual:
         data['generation_options'] = {'mode': 'fill_gaps'}
@@ -262,19 +358,25 @@ def test_supervisor_capacity_findings_include_actual_count_for_no_worse_checks(h
     assert capacity['detail'] == {'maximum': 1, 'scheduled': 2}
 
 
-@pytest.mark.parametrize('engine', [greedy_generate, cp_generate])
-@pytest.mark.parametrize('gap_kind', ['capability', 'headcount'])
-def test_partial_improvement_of_kept_gaps_does_not_discard_other_scheduling(h, engine, gap_kind):
+def _build_partial_improvement(h, gap_kind):
     capability = h.seed['supervisor_capability']
     requirement = {'minimum': 4 if gap_kind == 'headcount' else 1, 'maximum': 4}
     if gap_kind == 'capability':
         requirement['capabilities'] = [{'capability_id': capability, 'minimum': 2}]
     typ = h.configure('assignment_types', {'name': 'Synthetic partially fillable duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [requirement]}})['record']
-    w = h.shift(h.workspace(), typ=typ['id'], people=h.seed['people'])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    w = fast_shift(h, fast_workspace(h), typ=typ['id'], people=h.seed['people'])['workspace']
+    w = fast_shift(h, w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     approved_leave(h, h.seed['people'][0])
-    data = h.snapshot(w)
+    return h.snapshot(w)
+
+
+@pytest.mark.parametrize('engine', [greedy_generate, cp_generate])
+@pytest.mark.parametrize('gap_kind', ['capability', 'headcount'])
+def test_partial_improvement_of_kept_gaps_does_not_discard_other_scheduling(h, engine, gap_kind):
+    capability = h.seed['supervisor_capability']
+    data = _cached_snapshot(h, ('partial_improvement', gap_kind),
+                            lambda target: _build_partial_improvement(target, gap_kind))
     fourth = capable_fourth(data, h.seed['people'][0], capability)
     data['generation_options'] = {'mode': 'fill_gaps'}
     result = engine(data, time_budget_seconds=5)
@@ -295,23 +397,30 @@ def test_partial_improvement_of_kept_gaps_does_not_discard_other_scheduling(h, e
     assert not any(f['code'] == 'MAXIMUM_PARTICIPANTS' for f in result['validation']['findings'])
 
 
-@pytest.mark.parametrize('engine', [greedy_generate, cp_generate])
-@pytest.mark.parametrize('manual_fixed,mode', [(False, 'fill_gaps'), (True, 'fill_gaps'), (True, 'rebalance')])
-def test_preserved_manual_series_assignments_stay_protected_after_reconciliation(h, engine, manual_fixed, mode):
+def _build_reconciled_manual(h, manual_fixed):
     series = assigned_template(h)
     w = h.command('coordinator', 'workspace.create', {'name': 'Synthetic reconciled manual assignment',
-        'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'series_ids': [series['id']]})['workspace']
+        'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'series_ids': [series['id']]},
+        hydrate_validation=False)['workspace']
     row = h.detail(w)['shifts'][0]
     pid = h.seed['people'][1]
     w = edit(h, w, row, participants=[{'person_id': pid, 'start': row['start'], 'end': row['end'], 'fixed': manual_fixed}])
     series = amend_template(h, series)
     w = reconcile(h, w, series, replace_modified=True, from_on='2026-10-04')['workspace']
     retained = h.detail(w)['shifts'][0]
+    approved_leave(h, pid)
+    w = fast_shift(h, w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    return retained, h.snapshot(w)
+
+
+@pytest.mark.parametrize('engine', [greedy_generate, cp_generate])
+@pytest.mark.parametrize('manual_fixed,mode', [(False, 'fill_gaps'), (True, 'fill_gaps'), (True, 'rebalance')])
+def test_preserved_manual_series_assignments_stay_protected_after_reconciliation(h, engine, manual_fixed, mode):
+    pid = h.seed['people'][1]
+    retained, data = _cached_snapshot(h, ('reconciled_manual', manual_fixed),
+                                      lambda target: _build_reconciled_manual(target, manual_fixed))
     assert retained['series_modified']
     assert retained['participants'][0]['fixed'] == manual_fixed
-    approved_leave(h, pid)
-    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
-    data = h.snapshot(w)
     data['generation_options'] = {'mode': mode}
     result = engine(data, time_budget_seconds=5)
     assert result['status'] == 'candidate_with_gaps', result
@@ -365,19 +474,25 @@ def test_legacy_keep_manual_checkbox_still_preserves_edits_without_blocking_othe
     assert any(f['code'] == 'UNAVAILABLE' for f in result['issues'])
 
 
-@pytest.mark.parametrize('engine', [greedy_generate, cp_generate])
-@pytest.mark.parametrize('rule_kind', ['min_rest', 'travel_buffer'])
-@pytest.mark.parametrize('next_hour', [12, 13])
-def test_conflict_anchored_on_locked_later_duty_replaces_only_its_editable_neighbor(h, engine, rule_kind, next_hour):
+def _build_locked_later(h, rule_kind, next_hour):
     rule = {'kind': 'min_rest', 'hours': 12} if rule_kind == 'min_rest' else {
         'kind': 'travel_buffer', 'minutes': 120, 'from_location_id': h.seed['locations'][0],
         'to_location_id': h.seed['locations'][1]}
     h.policy(rule)
-    w = h.shift(h.workspace(start='2026-10-03'), start='2026-10-03T08:00:00+02:00', end='2026-10-03T12:00:00+02:00')['workspace']
-    w = h.shift(w)['workspace']
-    w = h.shift(w, start=f'2026-10-04T{next_hour:02}:00:00+02:00',
-                end=f'2026-10-04T{next_hour+4:02}:00:00+02:00', location=1)['workspace']
-    data = h.snapshot(w)
+    w = fast_shift(h, fast_workspace(h, start='2026-10-03'), start='2026-10-03T08:00:00+02:00',
+                   end='2026-10-03T12:00:00+02:00')['workspace']
+    w = fast_shift(h, w)['workspace']
+    w = fast_shift(h, w, start=f'2026-10-04T{next_hour:02}:00:00+02:00',
+                   end=f'2026-10-04T{next_hour+4:02}:00:00+02:00', location=1)['workspace']
+    return h.snapshot(w)
+
+
+@pytest.mark.parametrize('engine', [greedy_generate, cp_generate])
+@pytest.mark.parametrize('rule_kind', ['min_rest', 'travel_buffer'])
+@pytest.mark.parametrize('next_hour', [12, 13])
+def test_conflict_anchored_on_locked_later_duty_replaces_only_its_editable_neighbor(h, engine, rule_kind, next_hour):
+    data = _cached_snapshot(h, ('locked_later', rule_kind, next_hour),
+                            lambda target: _build_locked_later(target, rule_kind, next_hour))
     data['generation_options'] = {'mode': 'rebalance', 'scoring': {'weights': {'fairness': 0, 'stability': 100}}}
     older, editable, locked = sorted(data['shifts'], key=lambda s: s['start'])
     locked['locked'] = True
@@ -390,11 +505,15 @@ def test_conflict_anchored_on_locked_later_duty_replaces_only_its_editable_neigh
     assert result['validation']['valid']
 
 
-@pytest.mark.parametrize('engine', [greedy_generate, cp_generate])
-def test_inactive_editable_person_is_replaced_in_a_capped_duty(h, engine):
+def _build_capped_single(h):
     typ = h.configure('assignment_types', {'name': 'Synthetic capped active duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
-    data = h.snapshot(h.shift(h.workspace(), typ=typ)['workspace'])
+    return h.snapshot(fast_shift(h, fast_workspace(h), typ=typ)['workspace'])
+
+
+@pytest.mark.parametrize('engine', [greedy_generate, cp_generate])
+def test_inactive_editable_person_is_replaced_in_a_capped_duty(h, engine):
+    data = _cached_snapshot(h, 'capped_single', _build_capped_single)
     data['generation_options'] = {'mode': 'rebalance'}
     data['people'][h.seed['people'][0]]['active'] = False
     result = engine(data, time_budget_seconds=5)
@@ -408,10 +527,7 @@ def test_inactive_editable_person_is_replaced_in_a_capped_duty(h, engine):
 
 @pytest.mark.parametrize('engine', [greedy_generate, cp_generate])
 def test_editable_partial_assignment_is_replaced_with_full_capped_duty(h, engine):
-    typ = h.configure('assignment_types', {'name': 'Synthetic complete capped duty', 'starts_on': '2020-01-01',
-        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
-    w = h.shift(h.workspace(), typ=typ)['workspace']
-    data = h.snapshot(w)
+    data = _cached_snapshot(h, 'capped_single', _build_capped_single)
     data['generation_options'] = {'mode': 'rebalance'}
     # Legacy/imported partial timing; current writes reject this input before it reaches scheduling.
     data['shifts'][0]['participants'][0]['start'] = '2026-10-04T09:00:00+02:00'
@@ -427,10 +543,8 @@ def test_editable_partial_assignment_is_replaced_with_full_capped_duty(h, engine
 @pytest.mark.parametrize('engine', [greedy_generate, cp_generate])
 @pytest.mark.parametrize('options', [None, {'search_seconds': 300}])
 def test_inherited_assignment_mode_keeps_manual_conflicts_visible(h, options, engine):
-    w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
-    approved_leave(h, h.seed['people'][0])
-    data = h.snapshot(w)
+    data = _cached_snapshot(h, ('kept_conflicts', False),
+                            lambda target: _build_kept_conflicts(target, False))
     if options is not None:
         data['generation_options'] = options
     before = copy.deepcopy(data)
@@ -446,13 +560,17 @@ def test_inherited_assignment_mode_keeps_manual_conflicts_visible(h, options, en
     assert any(f['code'] == 'UNAVAILABLE' and f['person_id'] == h.seed['people'][0] for f in result['issues'])
 
 
+def _build_locked_healthy(h):
+    w = fast_shift(h, fast_workspace(h))['workspace']
+    w = fast_shift(h, w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', service=1)['workspace']
+    w = fast_shift(h, w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
+    return h.snapshot(w)
+
+
 @pytest.mark.parametrize('engine', [greedy_generate, cp_generate])
 @pytest.mark.parametrize('conflict', ['qualification', 'timing'])
 def test_locked_assignment_error_keeps_the_persons_other_healthy_duty(h, engine, conflict):
-    w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', service=1)['workspace']
-    w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
-    data = h.snapshot(w)
+    data = _cached_snapshot(h, 'locked_healthy', _build_locked_healthy)
     kept, healthy, open_session = sorted(data['shifts'], key=lambda s: s['start'])
     # This clinic requests exactly one person; extra staffing is not part of this repair.
     for session in data['shifts']:

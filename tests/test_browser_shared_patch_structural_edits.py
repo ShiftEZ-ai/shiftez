@@ -34,10 +34,11 @@ def test_structural_edit_cancel_and_escape_guards_preserve_saved_data(browser, l
             navigate(page, path + '?open=' + record['id'])
             dialog = page.get_by_role('dialog', name=title, exact=True)
             expect(dialog).to_be_visible()
-            # Review is ready before the only edit; observe a fresh preview with changed values afterwards.
-            expect(dialog.locator('.configuration-impact-status').first).to_contain_text('checked', timeout=15000)
+            dialog.get_by_role('button', name='Preview impact', exact=True).click()
+            expect(dialog.locator('.configuration-impact')).to_have_attribute('data-impact-state', re.compile(r'^(?:clean|findings)$'), timeout=15000)
+            dialog.get_by_role('button', name=action, exact=isinstance(action, str)).click()
             with page.expect_request(lambda request: '/api/catalogue/preview' in request.url and request.method == 'POST') as recalculated:
-                dialog.get_by_role('button', name=action, exact=isinstance(action, str)).click()
+                dialog.get_by_role('button', name='Preview impact', exact=True).click()
             edited = recalculated.value.post_data_json['payload']['value']['definition']
             if kind == 'assignment_types':
                 assert len(edited['requirements']) == 2

@@ -76,13 +76,22 @@ def test_report_this_problem_only_on_unexpected_errors(browser, live_server, h):
 
 
 def test_an_approver_gets_the_people_or_rules_step_on_home(browser, live_server, h):
+    """Issue 504: an approver cannot propose rules, so Home hides the Rules setup step from them,
+    while a role with rule.propose (admin) gets Next: rules and opens Rules."""
     [seeded] = h.get('admin', '/api/policies?status=active')['policies']
     h.command('approver', 'policy.retire', {'reason': 'Synthetic setup without department rules'}, seeded['id'], seeded['revision'])
-    # Opening hours are done when every service has them (setup_guide.ts C-04), so the next step is the approver's Rules.
+    # Opening hours are done when every service has them (setup_guide.ts C-04), so the next step is Rules.
     cal = calendar(h)
     for service in h.get('admin', '/api/catalogues')['services']:
         update(h, 'services', service, calendar_id=cal['id'])
     context, page = sign_in(browser, live_server, 'approver')
+    try:
+        navigate(page, 'home')
+        expect(page.locator('.home-needs')).to_be_visible()
+        expect(page.locator('.setup-card')).to_have_count(0)
+    finally:
+        context.close()
+    context, page = sign_in(browser, live_server, 'admin')
     try:
         navigate(page, 'home')
         card = page.locator('.setup-card')

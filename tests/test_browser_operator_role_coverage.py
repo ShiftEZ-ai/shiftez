@@ -318,7 +318,7 @@ def test_approver_decides_request_without_automatic_cover_or_publication(browser
         navigate(page,'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
         expect(page.get_by_role('button', name='Record leave', exact=True)).to_have_count(0)
-        page.get_by_role('button', name='Approve', exact=True).click()
+        page.get_by_role('button', name=re.compile(r'^Approve ')).click()
         save_dialog(page.get_by_role('dialog'), 'Approve')
         saved = next(r for r in h.get('approver', '/api/requests')['requests'] if r['id'] == request['id'])
         assert saved['status'] == 'approved'
@@ -328,8 +328,8 @@ def test_approver_decides_request_without_automatic_cover_or_publication(browser
         assert protected['counts_as_unavailable'] and not protected['retracted']
         assert h.get('staff', '/api/publications')['publications'] == []
         reload_view(page,'requests')
-        expect(page.get_by_role('button', name='Approve', exact=True)).to_have_count(0)
-        expect(page.locator('tbody tr').filter(has_text='Meeting')).to_contain_text('Approved')
+        expect(page.get_by_role('button', name=re.compile(r'^Approve\b'))).to_have_count(0)
+        expect(page.locator('tbody tr').filter(has_text='Meeting').locator('xpath=preceding-sibling::tr[contains(@class,"dt-group")][1]')).to_contain_text('Approved')
     finally:
         context.close()
 
@@ -352,7 +352,7 @@ def test_staff_weekly_proposal_survives_reload_without_becoming_active(browser, 
         row = page.locator('tbody tr').filter(has_text='Fictional weekly coverage note')
         expect(row).to_contain_text('Tue')
         expect(row).to_contain_text('Waiting for approval')
-        expect(page.get_by_role('button', name='Approve', exact=True)).to_have_count(0)
+        expect(page.get_by_role('button', name=re.compile(r'^Approve\b'))).to_have_count(0)
         assert h.get('staff', '/api/availability-patterns')['patterns'][0]['status'] == 'proposed'
     finally:
         context.close()

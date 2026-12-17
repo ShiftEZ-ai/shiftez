@@ -16,6 +16,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.main import create_app
+from .browser_seed import seeded as seeded_scenario
 from .governance_support import developer, identity
 from .test_browser_operator_governance_actions import command_response
 from .test_browser import browser, live_server, sign_in, navigate, open_config, department_tab, route_fetch, expect_loaded  # noqa: F401
@@ -43,7 +44,23 @@ def score_check_on(h):
     h.app = create_app(h.settings, engine=engine)
     h.clients.clear()  # none yet when this runs first; never keep one bound to the old app
     h.server_env = {'ROTA_GENERATION_ENGINE': 'cp_sat'}
+
+
+@seeded_scenario
+def score_check_ready(h):
     score_checking(h, True)
+
+
+@seeded_scenario
+def rows_upload(h):
+    score_checking(h, True)
+    return seed_upload(h, ROWS)
+
+
+@seeded_scenario
+def ai_developer_ready(h):
+    score_checking(h, True)
+    developer(h)
 DESKTOP = {'width': 1440, 'height': 1000}
 ROWS = [['Staff 01(test)', '2026-10-04', 'Clinical review session', 'Continuity clinic', '08:00', '12:00'],
         ['Staff 02(ttest)', '2026-10-05', 'Clinical review session', 'Continuity clinic', '08:00', '12:00'],
@@ -60,19 +77,19 @@ def rota_csv(rows):
     return out.getvalue().encode()
 
 
-def open_page(browser, live_server, role, scheme='light'):
-    context, page = sign_in(browser, live_server, role, viewport=DESKTOP)
-    page.emulate_media(color_scheme=scheme)
-    return context, page
+def open_page(browser, live_server, role, scheme='light', *, route=None):
+    return sign_in(browser, live_server, role, viewport=DESKTOP, route=route, color_scheme=scheme)
 
 
 def no_overflow(page):
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
 
 
+@seeded_scenario
 def compared(h):
     """An imported draft and Rota's same-session draft, solved by the real worker and applied."""
     from apps.worker.main import process_one
+    score_checking(h, True)
     source = imported(h)
     with transaction(h.app.state.engine, write=True) as db:
         department = db.get(m.Department, h.seed['department_id'])
@@ -91,9 +108,9 @@ def pick_first(page):
 
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
 def test_coordinator_uploads_checks_saves_and_starts_the_auto_schedule(browser, live_server, h, scheme):
-    context, page = open_page(browser, live_server, 'coordinator', scheme)
+    score_check_ready(h)
+    context, page = open_page(browser, live_server, 'coordinator', scheme, route='schedule/benchmark/upload')
     try:
-        navigate(page, 'schedule/benchmark/upload')
         main = page.locator('#main')
         # Empty: one title, the steps, one big drop zone; Continue waits for files; no provider means spreadsheets only.
         expect(main.get_by_role('heading', name='Compare your rota with Rota')).to_be_visible()
@@ -161,9 +178,8 @@ def test_coordinator_uploads_checks_saves_and_starts_the_auto_schedule(browser, 
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
 def test_compare_shows_the_verdict_head_to_head_and_details_on_real_drafts(browser, live_server, h, scheme):
     source = compared(h)
-    context, page = open_page(browser, live_server, 'coordinator', scheme)
+    context, page = open_page(browser, live_server, 'coordinator', scheme, route='schedule/benchmark/compare?draft=' + source['id'])
     try:
-        navigate(page, 'schedule/benchmark/compare?draft=' + source['id'])
         main = page.locator('#main')
         expect(main.get_by_role('heading', name=re.compile('scores higher|nothing to fix|Both rotas score the same'))).to_be_visible()
         duel = main.get_by_role('region', name=re.compile('compared with'))
@@ -188,10 +204,10 @@ def test_compare_shows_the_verdict_head_to_head_and_details_on_real_drafts(brows
 
 
 def test_department_scale_check_lists_stay_usable(browser, live_server, h):
+    score_check_ready(h)
     seeded = seed_upload(h, [[f'Visitor {i}', '2026-10-04', 'Clinical review session', 'Continuity clinic', '08:00', '12:00'] for i in range(300)])
-    context, page = open_page(browser, live_server, 'coordinator')
+    context, page = open_page(browser, live_server, 'coordinator', route='schedule/benchmark/check?import=' + seeded['id'])
     try:
-        navigate(page, 'schedule/benchmark/check?import=' + seeded['id'])
         unknown = page.get_by_role('region', name='Not in Rota')
         expect(unknown.locator('.bm-row')).to_have_count(4)
         unknown.get_by_role('button', name=re.compile(r'^Show all \d+')).click()
@@ -204,7 +220,7 @@ def test_department_scale_check_lists_stay_usable(browser, live_server, h):
 def test_failure_offers_retry(browser, live_server, h):
     """The one fault injection in this file: a single Check read answers 503 at the browser's network layer (the server
     cannot be made to fail one read on demand), then the route is removed and Retry reads the real Check."""
-    seeded = seed_upload(h, ROWS)
+    seeded = rows_upload(h)
     context, page = open_page(browser, live_server, 'coordinator')
     try:
         def fail(route):
@@ -221,10 +237,10 @@ def test_failure_offers_retry(browser, live_server, h):
 
 
 def test_approver_reads_compare_only_and_staff_is_refused(browser, live_server, h):
+    score_check_ready(h)
     source = imported(h)
-    context, page = open_page(browser, live_server, 'approver', 'dark')
+    context, page = open_page(browser, live_server, 'approver', 'dark', route='schedule/benchmark/compare?draft=' + source['id'])
     try:
-        navigate(page, 'schedule/benchmark/compare?draft=' + source['id'])
         expect(page.locator('#main').get_by_text('No auto-schedule draft yet')).to_be_visible()
         expect(page.get_by_role('button', name='Auto-schedule now')).to_have_count(0)
         expect(page.get_by_role('button', name='Submit for review…')).to_have_count(0)
@@ -249,7 +265,7 @@ def ai_ready(h):
     """Before the live server starts: the data key on both sides, and an admin with Developer access."""
     h.server_env = {**getattr(h, 'server_env', {}), 'FMUC_DATA_KEY': KEY}
     object.__setattr__(h.settings, 'fmuc_data_key', KEY)
-    developer(h)
+    ai_developer_ready(h)
 
 
 def run_worker(h):
@@ -267,9 +283,8 @@ def test_developer_sets_up_tests_and_removes_a_provider_and_admin_does_not_see_i
         audit({**event, 'result': 'valid', 'input_tokens': 2, 'output_tokens': 1, 'duration_ms': 30})
         return {'ok': True, 'usage': {'input_tokens': 2, 'output_tokens': 1}}
     monkeypatch.setattr(provider, 'test_connection', answered)
-    context, page = open_page(browser, live_server, 'developer', scheme)
+    context, page = open_page(browser, live_server, 'developer', scheme, route='configuration/ai-provider')
     try:
-        navigate(page, 'configuration/ai-provider')
         main = page.locator('#main')
         expect(main.get_by_text('No AI provider yet')).to_be_visible()
         switch = main.get_by_role('switch', name='Read rota files with AI')
@@ -321,9 +336,8 @@ def test_developer_sets_up_tests_and_removes_a_provider_and_admin_does_not_see_i
         expect(restored).to_contain_text('Saved')  # its key was kept
     finally:
         context.close()
-    context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP, route='configuration/department')
     try:
-        navigate(page, 'configuration/department')
         expect(page.locator('.config-nav').get_by_role('button', name='AI provider', exact=True)).to_have_count(0)
     finally:
         context.close()
@@ -377,9 +391,8 @@ def test_coordinator_sees_where_files_go_before_uploading_and_a_pdf_or_photo_is_
         audit({**event, 'result': 'valid', 'duration_ms': 1})
         return result, {}
     monkeypatch.setattr(provider, 'extract', extract)
-    context, page = open_page(browser, live_server, 'coordinator')
+    context, page = open_page(browser, live_server, 'coordinator', route='schedule/benchmark/upload')
     try:
-        navigate(page, 'schedule/benchmark/upload')
         main = page.locator('#main')
         # Before anything is sent: who reads the files and where they go (host:port kept); PDFs and photos are then accepted.
         expect(main.get_by_role('button', name=re.compile('Read by Synthetic provider'))).to_be_visible()
@@ -423,12 +436,11 @@ def test_coordinator_sees_where_files_go_before_uploading_and_a_pdf_or_photo_is_
 
 @pytest.mark.parametrize('role', ['approver', 'programme_lead', 'auditor'])
 def test_read_roles_see_a_populated_compare_read_only(browser, live_server, h, role):
+    source = compared(h)
     if role == 'programme_lead':
         identity(h, role, [role])
-    source = compared(h)
-    context, page = open_page(browser, live_server, role)
+    context, page = open_page(browser, live_server, role, route='schedule/benchmark/compare?draft=' + source['id'])
     try:
-        navigate(page, 'schedule/benchmark/compare?draft=' + source['id'])
         main = page.locator('#main')
         duel = main.get_by_role('region', name='Your rota compared with Rota')
         expect(duel.get_by_role('radio')).to_have_count(2)
@@ -447,7 +459,7 @@ def test_verdict_and_period_words_are_honest(browser, live_server, h):
     """The verdict never names a winner on a tie, unknown scores or a higher score with more blocking issues, and a
     period never shows its exclusive end. The page's own module is called (no API involved)."""
     source = compared(h)
-    context, page = open_page(browser, live_server, 'coordinator')
+    context, page = open_page(browser, live_server, 'coordinator', route='schedule/benchmark/compare?draft=' + source['id'])
     try:
         words = page.evaluate("""async () => {
             const m = await window.importBundle('score_check.js');
@@ -484,17 +496,15 @@ def test_verdict_and_period_words_are_honest(browser, live_server, h):
                         'Sends files and staff names to 10.example.net']
         bench = h.get('coordinator', '/api/benchmark?workspace=' + source['id'])
         label = page.evaluate("([a, b]) => window.importBundle('score_check.js').then(m => m.periodLabel(a, b))", [bench['period_start'], bench['period_end']])
-        navigate(page, 'schedule/benchmark/compare?draft=' + source['id'])
         expect(page.locator('#main .bm-sub')).to_contain_text(label + '.')
     finally:
         context.close()
 
 
 def test_leaving_upload_says_the_files_stay_and_remove_file_has_undo(browser, live_server, h):
-    seeded = seed_upload(h, ROWS)
-    context, page = open_page(browser, live_server, 'coordinator')
+    seeded = rows_upload(h)
+    context, page = open_page(browser, live_server, 'coordinator', route='schedule/benchmark/upload?import=' + seeded['id'])
     try:
-        navigate(page, 'schedule/benchmark/upload?import=' + seeded['id'])
         main = page.locator('#main')
         files = main.get_by_role('region', name='Your files')
         remove = files.get_by_role('button', name='Remove residents.csv')
@@ -515,9 +525,9 @@ def test_leaving_upload_says_the_files_stay_and_remove_file_has_undo(browser, li
 def test_one_upload_even_when_its_reply_is_lost(browser, live_server, h):
     """A lost reply (the server committed, the browser never heard) and a retry of the same files is one import:
     the upload keeps its Idempotency-Key until it is answered. The reply is dropped at the network layer once."""
-    context, page = open_page(browser, live_server, 'coordinator')
+    score_check_ready(h)
+    context, page = open_page(browser, live_server, 'coordinator', route='schedule/benchmark/upload')
     try:
-        navigate(page, 'schedule/benchmark/upload')
         lost = {'done': False}
 
         def drop_reply(route):
@@ -541,9 +551,8 @@ def test_one_upload_even_when_its_reply_is_lost(browser, live_server, h):
 def test_editing_a_provider_keeps_what_was_not_edited(ai_ready, browser, live_server, h):
     saved = h.command('operator', 'ai_provider.save', {'name': 'Intranet provider', 'kind': 'openai_chat', 'model': 'synthetic-model',
                       'base_url': 'https://example.com/v1', 'structured_output': 'json_object', 'enabled': True})['profile']
-    context, page = open_page(browser, live_server, 'developer')
+    context, page = open_page(browser, live_server, 'developer', route='configuration/ai-provider')
     try:
-        navigate(page, 'configuration/ai-provider')
         page.locator('#main').get_by_role('row', name=re.compile('^Intranet provider')).get_by_role('button', name='Edit').click()
         dialog = page.get_by_role('dialog', name='Edit Intranet provider')
         thinking = dialog.locator('select').filter(has=page.locator('option', has_text='Medium'))
@@ -561,11 +570,11 @@ def test_editing_a_provider_keeps_what_was_not_edited(ai_ready, browser, live_se
 def test_a_clinic_added_from_a_past_month_exists_for_that_month(browser, live_server, h):
     """A clinic added in Check starts on the import's earliest day (not today), so the past month's sessions there
     validate; a duty code offers only Match and Leave out."""
+    score_check_ready(h)
     seeded = seed_upload(h, [['Staff 01(test)', '2026-09-10', 'Clinical review session', 'Clinic 9', '08:00', '12:00'],
                              ['Staff 01(test)', '2026-09-17', 'Clinical review session', 'Clinic 9', '08:00', '12:00']])
-    context, page = open_page(browser, live_server, 'coordinator')
+    context, page = open_page(browser, live_server, 'coordinator', route='schedule/benchmark/check?import=' + seeded['id'])
     try:
-        navigate(page, 'schedule/benchmark/check?import=' + seeded['id'])
         main = page.locator('#main')
         unknown = main.get_by_role('region', name='Not in Rota')
         row = unknown.locator('.bm-row', has=page.locator('.bm-written', has_text=re.compile('^Clinic 9$')))
@@ -604,9 +613,9 @@ def test_a_clinic_added_from_a_past_month_exists_for_that_month(browser, live_se
 def test_an_oversized_file_is_refused_before_it_is_read_or_sent(browser, live_server, h):
     """The contract's limits (generated SCORE_CHECK_LIMITS) are checked before a file is read, hashed or uploaded."""
     from packages.contracts.schemas import SCORE_CHECK_LIMITS
-    context, page = open_page(browser, live_server, 'coordinator')
+    score_check_ready(h)
+    context, page = open_page(browser, live_server, 'coordinator', route='schedule/benchmark/upload')
     try:
-        navigate(page, 'schedule/benchmark/upload')
         sent = []
         page.on('request', lambda r: sent.append(r.url) if '/api/score-imports' in r.url and r.method == 'POST' else None)
         big = {'name': 'huge.csv', 'mimeType': 'text/csv', 'buffer': b'x' * (SCORE_CHECK_LIMITS['file_bytes'] + 1)}
@@ -620,10 +629,9 @@ def test_an_oversized_file_is_refused_before_it_is_read_or_sent(browser, live_se
 
 
 def test_automatic_matches_can_be_reviewed_overridden_and_undone(browser, live_server, h):
-    seeded = seed_upload(h, ROWS)
-    context, page = open_page(browser, live_server, 'coordinator')
+    seeded = rows_upload(h)
+    context, page = open_page(browser, live_server, 'coordinator', route='schedule/benchmark/check?import=' + seeded['id'])
     try:
-        navigate(page, 'schedule/benchmark/check?import=' + seeded['id'])
         main = page.locator('#main')
         matched = main.locator('.bm-matched')
         matched.get_by_role('button', name='Review').click()
@@ -649,10 +657,10 @@ def test_a_clinic_added_after_the_import_changed_uses_its_current_dates(browser,
     """The import's period changes after Check opened (elsewhere): Add is refused as stale, both are read again,
     and the second Add starts the clinic on the import's current earliest day."""
     from .test_score_check_frontend_api import change
+    score_check_ready(h)
     seeded = seed_upload(h, [['Staff 01(test)', '2026-10-04', 'Clinical review session', 'Clinic 9', '08:00', '12:00']])
-    context, page = open_page(browser, live_server, 'coordinator')
+    context, page = open_page(browser, live_server, 'coordinator', route='schedule/benchmark/check?import=' + seeded['id'])
     try:
-        navigate(page, 'schedule/benchmark/check?import=' + seeded['id'])
         main = page.locator('#main')
         expect(main.get_by_role('heading', name=re.compile('need your decision'))).to_be_visible()
         change(h, seeded, 'update_source', source_id=seeded['sources'][0]['id'], period_start='2026-09-01', period_end='2026-11-01')
@@ -676,10 +684,9 @@ def test_a_stale_matches_answer_never_replaces_a_newer_one(browser, live_server,
     """Two independent reads of the match list are in flight: the first (after leaving out one match) is held at the
     network layer; a second decision's read (a new GET: every save clears shared in-flight reads) answers first. The
     older answer, released afterwards with the list from before both decisions, must not replace the newer one."""
-    seeded = seed_upload(h, ROWS)
-    context, page = open_page(browser, live_server, 'coordinator')
+    seeded = rows_upload(h)
+    context, page = open_page(browser, live_server, 'coordinator', route='schedule/benchmark/check?import=' + seeded['id'])
     try:
-        navigate(page, 'schedule/benchmark/check?import=' + seeded['id'])
         main = page.locator('#main')
         before = json.dumps(h.get('coordinator', '/api/score-imports/%s/matches?offset=0&limit=50' % seeded['id']))
         main.locator('.bm-matched').get_by_role('button', name='Review').click()
@@ -723,7 +730,7 @@ def test_score_checking_is_off_until_a_developer_turns_it_on(browser, live_serve
     finally:
         context.close()
     for role, can_turn_on in (('admin', False), ('developer', True)):
-        context, page = open_page(browser, live_server, role)
+        context, page = open_page(browser, live_server, role, route='configuration/department')
         try:
             open_config(page, 'Department settings')
             sections = page.get_by_role('navigation', name='Configuration sections')

@@ -8,7 +8,7 @@ from typing import Any
 from pydantic import Field
 from sqlalchemy import JSON, Text, cast, event, inspect, literal, or_, select, union_all
 from packages.contracts import schemas as s
-from packages.domain.recurrence import expand
+from packages.domain.recurrence import MAX_PREVIEW_DAYS, series_edit_defaults
 from apps.api import models as m
 from apps.api.auth import _local_today, department_person, require_permission, require_role, person_access
 from apps.api.errors import INTEGRITY_CONFLICT_MESSAGE, Problem, require
@@ -308,8 +308,8 @@ def validate_references(db, actor, kind, value, existing_id=None, *, rotation_co
         scoped(db, m.Location, value.location_id, actor)
         for service_id in value.definition.service_ids:
             scoped(db, m.Service, service_id, actor)
-        require(value.ends_on is None or (value.ends_on - value.starts_on).days <= 366, "SERIES_TOO_LONG", "A dated series version is bounded to one year")
-        expand(value.definition, value.starts_on, value.ends_on)
+        require(value.ends_on is None or (value.ends_on - value.starts_on).days <= MAX_PREVIEW_DAYS,
+                "SERIES_TOO_LONG", "A dated series version is bounded to one year")
 
 
 def reserved_person_short_codes(db, organisation_id, short_codes, *, excluding_id=None):
@@ -391,8 +391,7 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     row = scoped(db, CATALOGUES[kind], command.target_id, actor) if update else None
     if kind == 'recurring_series' and row and isinstance(payload.value.get('definition'), dict):
         definition = payload.value['definition']
-        payload.value = {**payload.value, 'definition': {
-            'usual_assignees_fixed': row.definition.get('usual_assignees_fixed', False), **definition}}
+        payload.value = {**payload.value, 'definition': {**series_edit_defaults(row.definition), **definition}}
     value = s.CATALOGUE_SCHEMAS[kind].model_validate(payload.value)
     require(not (db.info.get("bulk") and getattr(value, "notify", False)),
             "BULK_EXTERNAL_EFFECT", "Announcements that notify people must be sent individually")
@@ -451,6 +450,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         previous = {k: before[k] for k in s.CATALOGUE_SCHEMAS[kind].model_fields if k in before}
         if kind == 'recurring_series':
             previous['definition'] = {'usual_assignees_fixed': False, **previous['definition']}
+            if value.definition.time_overrides:
+                previous['definition'].setdefault('time_overrides', {})
         if kind == 'date_sets':
             # Undo must distinguish clearing metadata from an older client omitting it.
             previous['entries'] = [{'start_year': None, 'fixed_duration': False, **entry}
@@ -465,11 +466,19 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     if kind == 'recurring_series':
         from .series_conflicts import preview, pending_write
         from .leave_disclosure import overlap_labels
+        from .time_resolution import require_series_times
         series_context = series_context or db.info.get('bulk', {}).get('series_overlaps')
         overlap_preview = pending_write(series_context, value, row.id if row else None, command.expected_revision)
         if overlap_preview is None:
             require(series_context is None, 'STALE_PREVIEW', 'The pending series definitions changed; preview again', 409)
-            overlap_preview = preview(db, actor, value, row.id if row else None, disclose=False)
+            overlap_preview = preview(db, actor, value, row.id if row else None, disclose=False,
+                                      retained=resolved_occurrence is not None)
+        # The dedicated cancellation only removes one occurrence. Retained timing issues cannot be made worse.
+        if resolved_occurrence is None:
+            # A batch context holds the serialized preview, which omits clock-change fields at their defaults.
+            require_series_times(overlap_preview.get('unresolved_times', []), overlap_preview.get('invalid_duration_dates', []))
+            require(not overlap_preview.get('conflict_check_incomplete'), 'SERIES_OVERLAP_INCOMPLETE',
+                    'A recurring duty with unresolved timing prevents a complete conflict check', 409)
         acknowledgement = (series_context or {}).get('acknowledgement') or payload.overlap_acknowledgement
         if not (preview_only or resolved_occurrence or (series_context or {}).get('preview_only')
                 or not overlap_preview['conflicts'] or acknowledgement == overlap_preview['conflict_token']):
@@ -1135,8 +1144,7 @@ def remove_created(db, actor, cls, kind, items, reason, own=True, *, removed_ids
     _cohorts = list(db.scalars(select(m.Cohort).where(m.Cohort.id.in_({row.cohort_id for row in rows.values()})))) if cls is m.Rotation and rows else []
     creators = {}
     if own and rows and not bulk:
-        for object_id, actor_id in db.execute(select(m.DefinitionHistory.object_id, m.DefinitionHistory.actor_id).where(
-                m.DefinitionHistory.object_id.in_(rows), m.DefinitionHistory.object_revision == 1)):
+        for object_id, actor_id in db.execute(_creation_query(actor, cls, rows)):
             creators.setdefault(object_id, actor_id)
     removed, kept, removed_rows = 0, 0, []
     for item in items:
@@ -1146,7 +1154,7 @@ def remove_created(db, actor, cls, kind, items, reason, own=True, *, removed_ids
         row = scoped(db, cls, row.id, actor)
         if cls in {m.Rotation, m.Programme}:
             programme_write_access(db, actor, "rotations" if cls is m.Rotation else "programmes", row)
-        mine = (_creation_actor(db, row) if bulk else creators.get(row.id)) if own else None
+        mine = (_creation_actor(db, actor, row) if bulk else creators.get(row.id)) if own else None
         if row.revision != item["revision"] or (own and mine != actor.identity_id):
             kept += 1
             continue
@@ -1192,18 +1200,36 @@ def prepare_created_undo(db, actor, items, value):
     db.info['created_undo_targets'] = {cls: ids - {None} for cls, ids in targets.items()}
 
 
-def _creation_actor(db, row):
+# Only these history kinds record a creation; other revision-one entries about a row (such as staffing
+# proposals) never make their writer its creator.
+RELATIONSHIP_CREATION_KINDS = {m.Membership: ('membership.create',),
+                               m.Eligibility: ('eligibility.create', 'eligibility.programme'),
+                               m.CapabilityGrant: ('grant.create',)}
+
+
+def _creation_kinds(cls):
+    return RELATIONSHIP_CREATION_KINDS.get(cls) or tuple(kind for kind, model in CATALOGUES.items() if model is cls)
+
+
+def _creation_query(actor, cls, ids):
+    """Revision-one creation history in the actor's department (rows are already scoped to it), earliest first."""
+    h = m.DefinitionHistory
+    return select(h.object_id, h.actor_id).where(
+        h.department_id == actor.department_id, h.kind.in_(_creation_kinds(cls)), h.object_id.in_(ids),
+        h.object_revision == 1).order_by(h.created_at, h.id)
+
+
+def _creation_actor(db, actor, row):
+    """Who created `row`."""
     bulk = db.info.get('bulk')
     if bulk is None:
-        return db.scalar(select(m.DefinitionHistory.actor_id).where(m.DefinitionHistory.object_id == row.id,
-            m.DefinitionHistory.object_revision == 1).limit(1))
+        return next((actor_id for _, actor_id in db.execute(_creation_query(actor, type(row), [row.id]))), None)
     creators = bulk.setdefault('creation_actors', {})
     if row.id not in creators:
         ids = db.info.get('created_undo_targets', {}).get(type(row), {row.id}) - creators.keys()
         ids.add(row.id)
         creators.update(dict.fromkeys(ids))
-        for ident, actor_id in db.execute(select(m.DefinitionHistory.object_id, m.DefinitionHistory.actor_id).where(
-                m.DefinitionHistory.object_id.in_(ids), m.DefinitionHistory.object_revision == 1)):
+        for ident, actor_id in db.execute(_creation_query(actor, type(row), ids)):
             if creators[ident] is None:
                 creators[ident] = actor_id
     return creators[row.id]
@@ -1300,6 +1326,7 @@ def _creation_owned_tag_members(db, actor, row):
     if not mine:
         return []
     targets = db.info.get('created_undo_targets', {}).get(type(row), {row.id}) | {row.id}
+    provenance_kinds = ('people' if person else 'tags', 'tag.member_add')
     ids = targets | {member.id for member in members if getattr(member, target_field) in targets}
     bulk = db.info.get('bulk')
     versions = bulk.setdefault('creation_tag_provenance', {}) if bulk is not None else {}
@@ -1308,13 +1335,17 @@ def _creation_owned_tag_members(db, actor, row):
         versions.update(dict.fromkeys(missing))
         with db.no_autoflush:
             for version in db.scalars(select(m.DefinitionHistory).where(
-                    m.DefinitionHistory.object_id.in_(missing), m.DefinitionHistory.object_revision == 1)):
+                    m.DefinitionHistory.department_id == actor.department_id,
+                    m.DefinitionHistory.kind.in_(provenance_kinds),
+                    m.DefinitionHistory.object_id.in_(missing), m.DefinitionHistory.object_revision == 1)
+                    .order_by(m.DefinitionHistory.created_at.desc(), m.DefinitionHistory.id.desc())):
                 versions[version.object_id] = version
     for version in db.new:
-        if isinstance(version, m.DefinitionHistory) and version.object_id in ids and version.object_revision == 1:
+        if (isinstance(version, m.DefinitionHistory) and version.object_id in ids and version.object_revision == 1
+                and version.department_id == actor.department_id and version.kind in provenance_kinds):
             versions[version.object_id] = version
     for kind, queued_row, reason, snapshot in (bulk or {}).get('history', []):
-        if queued_row.id in ids and snapshot.get('revision') == 1:
+        if queued_row.id in ids and snapshot.get('revision') == 1 and kind in provenance_kinds:
             versions[queued_row.id] = SimpleNamespace(kind=kind, snapshot=snapshot, actor_id=actor.identity_id,
                 department_id=actor.department_id, batch_id=bulk.get('batch_id'))
     creation = versions.get(row.id)
@@ -1388,7 +1419,7 @@ def undo_created(db, actor, command):
             row = scoped(db, cls, item.id, actor)
             expected(row, item.revision)
             require(row.revision == 1, 'STALE_REVISION', 'This record changed after creation; undo its later changes first', 409)
-            creator = _creation_actor(db, row)
+            creator = _creation_actor(db, actor, row)
             require(creator == actor.identity_id, 'FORBIDDEN', 'Only the person who created this record can undo it', 403)
             _require_unreferenced(db, row)
     removed_ids = []
@@ -1417,7 +1448,7 @@ def undo_catalogue_created(db, actor, command, *, permission=None):
         programme_write_access(db, actor, value.catalogue, row)
     expected(row, command.expected_revision)
     require(row.revision == 1, 'STALE_REVISION', 'This record changed after creation; undo its later changes first', 409)
-    creator = _creation_actor(db, row)
+    creator = _creation_actor(db, actor, row)
     require(creator == actor.identity_id, 'FORBIDDEN', 'Only the person who created this record can undo it', 403)
     if value.catalogue == 'contact_types':
         return write_catalogue(db, actor, s.Command(kind='catalogue.update', target_id=row.id,

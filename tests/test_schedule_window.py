@@ -226,7 +226,8 @@ def test_days_show_one_dot_per_source_with_open_places_and_errors_from_the_store
     assert sources[d["id"]]["checked"] is True and sources[d["id"]]["name"] == "Next week" and sources[pid]["name"] == "October rota"
     assert set(found["days"]) == {"2026-10-04", "2026-10-09", "2026-10-12", "2026-10-13"}  # unplanned days carry no dot
     assert found["days"]["2026-10-04"] == [{"source": pid, "sessions": 1, "open": 0, "errors": 0, "warnings": 0, "issue": None,
-                                           "places_needed": 1, "places_filled": 1, "places_open": 0}]
+                                           "places_needed": 1, "places_filled": 1, "places_open": 0,
+                                           "places_open_mandatory": 0, "places_open_advisory": 0}]
     [gap] = found["days"]["2026-10-12"]
     assert (gap["source"], gap["sessions"], gap["open"]) == (d["id"], 1, 1)
     assert (gap["places_needed"], gap["places_filled"], gap["places_open"]) == (1, 0, 1)
@@ -248,7 +249,8 @@ def test_a_replacement_takes_the_days_from_its_first_day(h):
     found = days(h)
     assert [(s["id"], s["in_force_until"]) for s in found["sources"]] == [(pid, "2026-10-08"), (qid, "2026-10-15")]
     assert found["days"]["2026-10-09"] == [{"source": qid, "sessions": 1, "open": 0, "errors": 0, "warnings": 0, "issue": None,
-                                           "places_needed": 1, "places_filled": 1, "places_open": 0}]
+                                           "places_needed": 1, "places_filled": 1, "places_open": 0,
+                                           "places_open_mandatory": 0, "places_open_advisory": 0}]
     assert [e["source"] for e in found["days"]["2026-10-04"]] == [pid]
     window = sessions(h)
     assert [(s["start"][:10], s["publication_id"]) for s in window["shifts"]] == [("2026-10-04", pid), ("2026-10-09", qid)]
@@ -467,6 +469,7 @@ def test_unchanged_windows_answer_304_and_a_new_publication_changes_the_tag(h):
         "/api/schedule/days?start=2026-10-01&end=2026-11-01").headers["etag"]
 
 
+@pytest.mark.usefixtures('branding_editor')
 def test_window_tags_change_when_the_organisation_timezone_changes(h):
     published_rota(h)
     client = h.client('coordinator')

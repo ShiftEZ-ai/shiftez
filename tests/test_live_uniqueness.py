@@ -1,5 +1,6 @@
 """Database and application guarantees for live records."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import date
 from threading import Barrier
@@ -12,13 +13,16 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import MetaData, Table, event, inspect, select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session as OrmSession
 
 from apps.api import commands, models as m
 from apps.api.db import make_engine, transaction
 from apps.api.errors import integrity_problem, unique_violation
-from apps.api.services import jobs
+from apps.api.services import jobs, planning
 from apps.worker import main as worker
+from packages.contracts.schemas import ParticipantInput
 from scripts import manage
+from .conftest import postgres_database
 from .migration_support import add_historical_admin, historical_seed
 from .test_accounts import invite, users_file, with_users_file
 from .test_data_safety import session_limits_database  # noqa: F401
@@ -404,3 +408,190 @@ def test_competing_interactive_claims_share_the_last_cpu_slot(pg):
         assert running == {'generation', winner['kind']}
         db.get(m.Job, winner['id']).status = 'succeeded'
     assert worker.claim_pending(engine)['kind'] == ({'feasibility', 'fill_options'} - {winner['kind']}).pop()
+
+
+LIVE_UNIQUENESS_INDEXES = ('uq_calendar_feeds_active', 'uq_jobs_live_generation', 'uq_jobs_live_validation')
+
+
+def _live_index_definitions(engine):
+    with engine.connect() as db:
+        if db.dialect.name == 'postgresql':
+            schema = db.exec_driver_sql('SELECT current_schema()').scalar_one()
+            rows = db.exec_driver_sql(
+                "SELECT indexname, tablename, indexdef FROM pg_indexes "
+                "WHERE schemaname = current_schema() "
+                "AND indexname IN ('uq_calendar_feeds_active', 'uq_jobs_live_generation', 'uq_jobs_live_validation') "
+                "ORDER BY indexname"
+            ).all()
+            return {name: (table, definition.replace(f' ON {schema}.', ' ON ')) for name, table, definition in rows}
+        rows = db.exec_driver_sql(
+            "SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'index' "
+            "AND name IN ('uq_calendar_feeds_active', 'uq_jobs_live_generation', 'uq_jobs_live_validation') "
+            "ORDER BY name"
+        ).all()
+        return {name: (table, ' '.join(sql.split())) for name, table, sql in rows}
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_model_schema_matches_migrated_live_uniqueness_indexes(h, request, tmp_path):
+    postgres = h.app.state.engine.dialect.name == 'postgresql'
+    database_ctx = (postgres_database(request.getfixturevalue('postgres_worker_url'), 'rota_test_' + uuid4().hex)
+                    if postgres else nullcontext('sqlite:///' + str(tmp_path / 'model-live-uniqueness.db')))
+    with database_ctx as model_url:
+        model_engine = make_engine(model_url)
+        try:
+            m.Base.metadata.create_all(model_engine)
+            migrated_defs = _live_index_definitions(h.app.state.engine)
+            model_defs = _live_index_definitions(model_engine)
+            assert tuple(sorted(migrated_defs)) == LIVE_UNIQUENESS_INDEXES
+            assert model_defs == migrated_defs
+
+            with model_engine.begin() as db:
+                organisation_id, department_id = m.uid(), m.uid()
+                identity_id, person_id, workspace_id = m.uid(), m.uid(), m.uid()
+                db.execute(m.Organisation.__table__.insert().values(id=organisation_id, name='Model schema org'))
+                db.execute(m.Department.__table__.insert().values(
+                    id=department_id, organisation_id=organisation_id, name='Model schema dept'))
+                db.execute(m.Person.__table__.insert().values(
+                    id=person_id, organisation_id=organisation_id, display_name='Model staff (test)', short_code='MS01'))
+                db.execute(m.Identity.__table__.insert().values(
+                    id=identity_id, issuer='local-development', subject='model.staff',
+                    display_name='Model staff (test)', person_id=person_id))
+                db.execute(m.Workspace.__table__.insert().values(
+                    id=workspace_id, department_id=department_id, name='Model test rota',
+                    starts_on=date(2026, 1, 1), ends_on=date(2026, 1, 2), status='draft',
+                    created_by=identity_id, last_edited_by=identity_id))
+
+            seed = {'department_id': department_id, 'identities': {'coordinator': identity_id, 'staff': identity_id},
+                    'people': [person_id]}
+            cases = [
+                ('uq_calendar_feeds_active', 'INTEGRITY_CONFLICT', m.CalendarFeed.__table__,
+                 {'department_id': department_id, 'identity_id': identity_id, 'person_id': person_id, 'token_hash': uuid4().hex},
+                 {'department_id': department_id, 'identity_id': identity_id, 'person_id': person_id, 'token_hash': uuid4().hex},
+                 [{'department_id': department_id, 'identity_id': identity_id, 'person_id': person_id,
+                   'token_hash': uuid4().hex, 'revoked': True} for _ in range(2)]),
+                ('uq_jobs_live_validation', 'STALE_INPUTS', m.Job.__table__,
+                 job_row(seed, workspace_id, 'validation', input_snapshot={'validation_request_key': 'same-key'}),
+                 job_row(seed, workspace_id, 'validation', status='running', input_snapshot={'validation_request_key': 'same-key'}),
+                 [job_row(seed, workspace_id, 'validation', status='failed', input_snapshot={'validation_request_key': 'same-key'}),
+                  job_row(seed, workspace_id, 'validation', input_snapshot={'validation_request_key': 'other-key'}),
+                  job_row(seed, workspace_id, 'validation', input_snapshot={}),
+                  job_row(seed, workspace_id, 'validation', input_snapshot={})]),
+                ('uq_jobs_live_generation', 'JOB_ALREADY_RUNNING', m.Job.__table__,
+                 job_row(seed, workspace_id, 'generation'),
+                 job_row(seed, workspace_id, 'generation', status='running'),
+                 [job_row(seed, workspace_id, 'generation', status='succeeded'),
+                  job_row(seed, workspace_id, 'generation', status='cancelled')]),
+            ]
+            for index_name, refusal, table, first_row, duplicate_row, allowed_rows in cases:
+                with model_engine.begin() as db:
+                    db.execute(table.insert().values(**first_row))
+                    for allowed_row in allowed_rows:
+                        db.execute(table.insert().values(**allowed_row))
+                with pytest.raises(IntegrityError) as conflict, model_engine.begin() as db:
+                    db.execute(table.insert().values(**duplicate_row))
+                assert (unique_violation(conflict.value), integrity_problem(conflict.value).code) == (index_name, refusal)
+        finally:
+            model_engine.dispose()
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('action,expected_message', [
+    ('shift.update', planning.ROTA_EDIT_VALIDATION_CONFLICT_MESSAGE),
+    ('workspace.undo', 'The rota changed while undoing this edit; try undoing again'),
+    ('job.create', 'The rota check changed; queue it again'),
+], ids=['rota-edit', 'rota-undo', 'explicit-check-queue'])
+def test_two_validation_races_name_edit_or_check_queue(h, monkeypatch, action, expected_message):
+    engine = h.app.state.engine
+    postgres = engine.dialect.name == 'postgresql'
+    optional_type = h.configure('assignment_types', {
+        'name': 'Optional race type', 'starts_on': '2020-01-01', 'definition': {'requirements': []}})['record']['id']
+    workspace = h.refresh_draft_baseline(h.workspace())
+    workspace = h.shift(workspace, typ=optional_type)['workspace']
+    shift = h.detail(workspace)['shifts'][0]
+    with transaction(engine, write=True) as db:
+        db.add(m.WorkerHeartbeat(worker_id='race-wording-worker', started_at=m.now(), last_seen_at=m.now()))
+
+    def shift_payload(participants):
+        payload = {key: shift[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')}
+        payload.update(workspace_id=workspace['id'], shift_id=shift['id'], participants=[
+            ParticipantInput.model_validate({key: row[key] for key in ParticipantInput.model_fields if key in row})
+            .model_dump(mode='json') for row in participants])
+        return payload
+
+    if action == 'workspace.undo':
+        workspace = h.command('coordinator', 'shift.update', shift_payload([]), revision=workspace['revision'])['workspace']
+    with engine.begin() as db:
+        db.execute(update(m.Job).where(m.Job.workspace_id == workspace['id'], m.Job.kind == 'validation')
+                   .values(status='cancelled'))
+
+    before_detail = h.detail(workspace)
+    before_revision = before_detail['workspace']['revision']
+    before_participants = before_detail['shifts'][0]['participants']
+
+    races, winners = 0, []
+    winner_statuses = ('failed', 'cancelled')
+
+    def commit_winner(session, *_):
+        nonlocal races
+        bind = session.get_bind()
+        if races >= 2 or getattr(bind, 'engine', bind).url != engine.url:
+            return
+        contender = next((row for row in session.new
+                          if isinstance(row, m.Job) and row.kind == 'validation'
+                          and row.workspace_id == workspace['id']), None)
+        if contender is None:
+            return
+        request_key = (contender.input_snapshot or {}).get('validation_request_key')
+        if not request_key:
+            return
+        winner_id = str(uuid4())
+        insert = m.Job.__table__.insert().values(**job_row(
+            h.seed, workspace['id'], 'validation', id=winner_id,
+            input_snapshot={'validation_request_key': request_key}))
+        races += 1
+        winners.append(winner_id)
+        if postgres:
+            with engine.begin() as other:
+                other.execute(insert)
+        else:
+            session.connection().execute(insert)
+
+    def end_winner_after_collision(error):
+        name = unique_violation(error)
+        if postgres and name == 'uq_jobs_live_validation':
+            status = winner_statuses[races - 1]
+            with engine.begin() as other:
+                other.execute(update(m.Job).where(m.Job.id == winners[-1])
+                              .values(status=status, completed_at=m.now()))
+        return name
+
+    monkeypatch.setattr(jobs, 'unique_violation', end_winner_after_collision)
+    event.listen(OrmSession, 'before_flush', commit_winner)
+    try:
+        if action == 'shift.update':
+            reply = h.command('coordinator', 'shift.update', shift_payload([]),
+                              revision=workspace['revision'], status=409)
+        elif action == 'workspace.undo':
+            reply = h.command('coordinator', 'workspace.undo', {'reason': 'Undo edit'},
+                              workspace['id'], workspace['revision'], status=409)
+        else:
+            reply = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'validation'},
+                              revision=workspace['revision'], status=409)
+    finally:
+        event.remove(OrmSession, 'before_flush', commit_winner)
+
+    assert races == 2
+    assert reply['error']['code'] == 'STALE_INPUTS'
+    assert reply['error']['message'] == expected_message
+    if action != 'job.create':
+        assert 'queue' not in reply['error']['message'].lower()
+    after_detail = h.detail(workspace)
+    assert after_detail['workspace']['revision'] == before_revision
+    assert after_detail['shifts'][0]['participants'] == before_participants
+    with transaction(engine) as db:
+        assert db.scalars(select(m.Job.id).where(
+            m.Job.workspace_id == workspace['id'], m.Job.kind == 'validation',
+            m.Job.status.in_(('queued', 'running')))).all() == []
+        if postgres:
+            assert [db.get(m.Job, winner).status for winner in winners] == list(winner_statuses)

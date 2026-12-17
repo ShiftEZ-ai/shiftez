@@ -7,8 +7,38 @@ from apps.api.services.issues import issue_key
 from packages.contracts import schemas as s
 from pydantic import ValidationError
 from tests.legacy_lead import historical_type
+from .unit_seed import SqliteScenarioPool, fast_shift, fast_workspace, restore_scenario
 
 PATH = '/api/planner/fill-options'
+
+
+def _preauth(harness):
+    for role in ('coordinator', 'approver', 'staff', 'admin'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _fill_options_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('fill-options'),
+        template_path,
+        seed,
+        base_setup=_preauth,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_fill_options_sqlite_pool):
+    return _fill_options_sqlite_pool.prepare_test()
+
+
+def _empty_shift(h):
+    return restore_scenario(h, 'empty_shift', lambda t: fast_shift(t, fast_workspace(t), people=[]))
 
 
 def options(h, w, shift_id, status=200, **extra):
@@ -22,7 +52,7 @@ def test_fill_options_equal_loads_use_per_session_shuffle(h, monkeypatch):
     from apps.api.services.issues import best_replacements
     from tests.test_planner_why import why
     old, *candidates = h.seed['people']
-    workspace = h.shift(h.workspace(), people=[old])['workspace']
+    workspace = fast_shift(h, fast_workspace(h), people=[old])['workspace']
     source = h.snapshot(workspace)
     for pid, name in zip(sorted(candidates), ('Zulu', 'Alpha')):
         source['people'][pid]['display_name'] = name
@@ -48,10 +78,10 @@ def test_fill_options_rank_and_explain_and_match_the_full_check(h, extra):
         h.policy({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'metric': 'duties', 'comparison': 'maximum', 'amount': 1})
         h.policy({'kind': 'max_hours', 'hours': 16, 'window': 'week', 'include_overtime': True})
     busy = h.seed['people'][0]
-    w = h.workspace('Fill options', '2026-10-04', '2026-10-11')
-    w = h.shift(w, '2026-10-04T08:00:00+02:00', '2026-10-04T20:00:00+02:00', people=[busy])['workspace']
-    w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T16:00:00+02:00', people=h.seed['people'][:2], location=1)['workspace']
-    w = h.shift(w, '2026-10-04T22:00:00+02:00', '2026-10-05T06:00:00+02:00', people=[], location=1)['workspace']
+    w = fast_workspace(h, 'Fill options', '2026-10-04', '2026-10-11')
+    w = fast_shift(h, w, '2026-10-04T08:00:00+02:00', '2026-10-04T20:00:00+02:00', people=[busy])['workspace']
+    w = fast_shift(h, w, '2026-10-06T08:00:00+02:00', '2026-10-06T16:00:00+02:00', people=h.seed['people'][:2], location=1)['workspace']
+    w = fast_shift(h, w, '2026-10-04T22:00:00+02:00', '2026-10-05T06:00:00+02:00', people=[], location=1)['workspace']
     target = next(s for s in h.detail(w)['shifts'] if not s['participants'])
     result = options(h, w, target['id'])
     rows = {r['person_id']: r for r in result['candidates']}
@@ -85,8 +115,8 @@ def test_fill_options_keep_eligible_candidates_with_existing_quota_targets(h, se
     quota = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'target', 'amount': 3,
                       'starts_on': '2026-10-04', 'ends_on': '2026-10-11'},
                      {'person_id': person, 'service_id': h.seed['services'][0]}, severity='advisory')
-    w = h.shift(h.workspace(), people=[person])['workspace']
-    added = h.shift(w, '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00', people=[], service=service)
+    w = fast_shift(h, fast_workspace(h), people=[person])['workspace']
+    added = fast_shift(h, w, '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00', people=[], service=service)
     w, shift_id = added['workspace'], added['shift_id']
     source = h.snapshot(w)
 
@@ -128,12 +158,12 @@ def test_ordinary_replacement_checks_the_outgoing_persons_remaining_duties(h, bl
     h.seed['locations'].append(middle_location)
     travel = h.policy({'kind': 'travel_buffer', 'minutes': 90, 'from_location_id': origin,
                        'to_location_id': destination})
-    w = h.workspace()
-    first = h.shift(w, '2026-10-04T08:00:00+03:00', '2026-10-04T09:00:00+03:00', people=[outgoing])
-    middle = h.shift(first['workspace'], '2026-10-04T09:15:00+03:00', '2026-10-04T09:45:00+03:00',
-                     people=[outgoing], location=2)
+    w = fast_workspace(h)
+    first = fast_shift(h, w, '2026-10-04T08:00:00+03:00', '2026-10-04T09:00:00+03:00', people=[outgoing])
+    middle = fast_shift(h, first['workspace'], '2026-10-04T09:15:00+03:00', '2026-10-04T09:45:00+03:00',
+                        people=[outgoing], location=2)
     start = '2026-10-04T10:00:00+03:00' if blocked else '2026-10-04T10:30:00+03:00'
-    last = h.shift(middle['workspace'], start, '2026-10-04T12:00:00+03:00', people=[outgoing], location=1)
+    last = fast_shift(h, middle['workspace'], start, '2026-10-04T12:00:00+03:00', people=[outgoing], location=1)
     w, target = last['workspace'], middle['shift_id']
     source = h.snapshot(w)
     shift = next(s for s in source['shifts'] if s['id'] == target)
@@ -182,11 +212,11 @@ def clipped_reasons_rota(h):
              {'person_id': candidate}, severity='advisory')
     typ = h.configure('assignment_types', {'name': 'Single seat', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
-    w = h.workspace(start='2026-10-04', end='2026-10-25')
+    w = fast_workspace(h, start='2026-10-04', end='2026-10-25')
     for day in (16, 17):
-        w = h.shift(w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00',
-                    people=[candidate])['workspace']
-    added = h.shift(w, '2026-10-18T08:00:00+03:00', '2026-10-18T12:00:00+03:00', people=[incumbent], typ=typ)
+        w = fast_shift(h, w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00',
+                       people=[candidate])['workspace']
+    added = fast_shift(h, w, '2026-10-18T08:00:00+03:00', '2026-10-18T12:00:00+03:00', people=[incumbent], typ=typ)
     return added['workspace'], added['shift_id'], candidate, incumbent, typ
 
 
@@ -235,15 +265,15 @@ def test_fill_options_complete_safety_checks_before_offering_an_override(h, kind
     from tests.test_fill_options_async import completed_options
 
     candidate, incumbent = h.seed['people'][:2]
-    w, typ, occupants = h.workspace(), h.seed['type'], []
+    w, typ, occupants = fast_workspace(h), h.seed['type'], []
     if kind == 'zero_quota':
         typ = h.configure('assignment_types', {'name': 'Single seat', 'starts_on': '2020-01-01',
             'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
         if has_refusal:
             occupants = [incumbent]
     elif has_refusal:
-        w = h.shift(w, people=[candidate], location=1)['workspace']
-    added = h.shift(w, people=occupants, typ=typ)
+        w = fast_shift(h, w, people=[candidate], location=1)['workspace']
+    added = fast_shift(h, w, people=occupants, typ=typ)
     w, target = added['workspace'], added['shift_id']
     shift = next(shift for shift in h.detail(w)['shifts'] if shift['id'] == target)
     assert absence(h, kind) == code
@@ -275,13 +305,13 @@ def test_ordinary_fill_compares_the_full_fair_share_audience(h, improves):
     goal = h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'max_min', 'period': 'rota',
                      'tolerance_percent': 0, 'tolerance_units': 0},
                     {'person_ids': [candidate, colleague]}, severity='advisory')
-    w = h.workspace()
+    w = fast_workspace(h)
     for day, pid in ([(day, colleague) for day in (4, 5, 6, 7)] if improves else [(5, candidate)]):
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00',
-                    people=[pid])['workspace']
-    w = h.shift(w, '2026-10-08T08:00:00+03:00', '2026-10-08T16:00:00+03:00',
-                people=[outside])['workspace']
-    added = h.shift(w, '2026-10-09T08:00:00+03:00', '2026-10-09T12:00:00+03:00', people=[])
+        w = fast_shift(h, w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00',
+                       people=[pid])['workspace']
+    w = fast_shift(h, w, '2026-10-08T08:00:00+03:00', '2026-10-08T16:00:00+03:00',
+                   people=[outside])['workspace']
+    added = fast_shift(h, w, '2026-10-09T08:00:00+03:00', '2026-10-09T12:00:00+03:00', people=[])
     w, sid = added['workspace'], added['shift_id']
     source = h.snapshot(w)
     target = next(shift for shift in source['shifts'] if shift['id'] == sid)
@@ -323,12 +353,12 @@ def test_pair_fair_share_compares_each_partners_deficit(h):
                      'amount': 3, 'period': 'rota', 'partners': {'match': 'all', 'conditions': [
                          {'field': 'person_ids', 'op': 'any', 'values': [first, second]}]}},
                     {'person_id': candidate}, severity='advisory')
-    anchor = h.shift(h.workspace(), people=[candidate, first])
-    w = h.shift(anchor['workspace'], '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00',
-                people=[candidate, second])['workspace']
+    anchor = fast_shift(h, fast_workspace(h), people=[candidate, first])
+    w = fast_shift(h, anchor['workspace'], '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00',
+                   people=[candidate, second])['workspace']
     typ = h.configure('assignment_types', {'name': 'Pair exposure session', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 2}]}})['record']['id']
-    added = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[first], typ=typ)
+    added = fast_shift(h, w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[first], typ=typ)
     w, sid = added['workspace'], added['shift_id']
     source = h.snapshot(w)
     target = next(shift for shift in source['shifts'] if shift['id'] == sid)
@@ -358,13 +388,18 @@ def test_pair_fair_share_compares_each_partners_deficit(h):
     assert counts(row) == {first: (0, 3), second: (2, 3)}
 
 
+def _build_worsening_weekly_hours(h):
+    candidate = h.seed['people'][0]
+    w = fast_workspace(h, end='2026-10-18')
+    w = fast_shift(h, w, '2026-10-05T08:00:00+03:00', '2026-10-05T14:00:00+03:00', people=[candidate])['workspace']
+    near = fast_shift(h, w, '2026-10-06T08:00:00+03:00', '2026-10-06T10:00:00+03:00', people=[])
+    distant = fast_shift(h, near['workspace'], '2026-10-13T08:00:00+03:00', '2026-10-13T10:00:00+03:00', people=[])
+    return candidate, near, distant
+
+
 @pytest.mark.parametrize('severity', ['advisory', 'mandatory'])
 def test_fill_options_keep_a_worsening_weekly_hours_ceiling(h, severity):
-    candidate = h.seed['people'][0]
-    w = h.workspace(end='2026-10-18')
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T14:00:00+03:00', people=[candidate])['workspace']
-    near = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T10:00:00+03:00', people=[])
-    distant = h.shift(near['workspace'], '2026-10-13T08:00:00+03:00', '2026-10-13T10:00:00+03:00', people=[])
+    candidate, near, distant = restore_scenario(h, 'worsening_weekly_hours', _build_worsening_weekly_hours)
     w = distant['workspace']
     cap = h.policy({'kind': 'max_hours', 'hours': 4, 'window': 'week', 'include_overtime': True},
                    {'person_id': candidate}, severity=severity)
@@ -403,9 +438,9 @@ def test_fill_and_ranked_replacement_compare_standalone_fair_share(h, counted_ty
     quota = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'target', 'amount': 3,
                       'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'assignment_type_ids': [typ]},
                      {'person_id': candidate}, severity='advisory')
-    w = h.shift(h.workspace(), people=[candidate])['workspace']
-    added = h.shift(w, '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00',
-                    people=[incumbent], typ=typ if counted_type else other_type)
+    w = fast_shift(h, fast_workspace(h), people=[candidate])['workspace']
+    added = fast_shift(h, w, '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00',
+                       people=[incumbent], typ=typ if counted_type else other_type)
     w, shift_id = added['workspace'], added['shift_id']
     source = h.snapshot(w)
     shift = next(shift for shift in source['shifts'] if shift['id'] == shift_id)
@@ -428,6 +463,16 @@ def test_fill_and_ranked_replacement_compare_standalone_fair_share(h, counted_ty
     assert [(row['person_id'], row['status']) for row in actual] == [(candidate, picked['status'])]
 
 
+def _build_ordinary_quotas_rota(h, dimension):
+    candidate, incumbent = h.seed['people'][:2]
+    w = fast_workspace(h)
+    for day, group in ((4, 0), (5, 0), (6, 1), (7, 1), (8, 1)):
+        w = fast_shift(h, w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00',
+                       people=[candidate], service=group if dimension == 'service' else 0)['workspace']
+    placed = fast_shift(h, w, '2026-10-09T08:00:00+02:00', '2026-10-09T12:00:00+02:00', people=[incumbent])
+    return candidate, placed, h.snapshot(placed['workspace'])
+
+
 @pytest.mark.parametrize('dimension', ['service', 'participation'])
 @pytest.mark.parametrize('reverse_sources', [False, True])
 def test_ordinary_quotas_keep_distinct_bounds_when_counts_converge(h, reverse_sources, dimension):
@@ -436,13 +481,8 @@ def test_ordinary_quotas_keep_distinct_bounds_when_counts_converge(h, reverse_so
     from packages.domain.rule_effects import observed_effect
     from tests.test_rule_map import rule, U
 
-    candidate, incumbent = h.seed['people'][:2]
-    w = h.workspace()
-    for day, group in ((4, 0), (5, 0), (6, 1), (7, 1), (8, 1)):
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00',
-                    people=[candidate], service=group if dimension == 'service' else 0)['workspace']
-    placed = h.shift(w, '2026-10-09T08:00:00+02:00', '2026-10-09T12:00:00+02:00', people=[incumbent])
-    source = h.snapshot(placed['workspace'])
+    candidate, placed, source = restore_scenario(
+        h, ('ordinary_quotas_rota', dimension), lambda t: _build_ordinary_quotas_rota(t, dimension))
     maximum = {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 1,
                'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'participation': ['staff', 'trainee']}
     if dimension == 'participation':
@@ -494,17 +534,20 @@ def test_ordinary_quotas_keep_distinct_bounds_when_counts_converge(h, reverse_so
         assert len([f for f in effect['recited'] if f['code'] == 'QUOTA_ABOVE_MAXIMUM']) == 2
 
 
+def _build_two_shifts_snapshot(h):
+    candidate = h.seed['people'][0]
+    w = fast_shift(h, fast_workspace(h), people=[candidate])['workspace']
+    w = fast_shift(h, w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[candidate])['workspace']
+    return candidate, h.snapshot(w)
+
+
 @pytest.mark.parametrize('alias', ['all-participation', 'single-service', 'single-rank'])
 def test_equivalent_quota_filters_have_no_mandatory_effect(h, alias):
     from apps.api.services.rule_effects import effect_projection
     from packages.domain.rule_effects import observed_effect
     from tests.test_rule_map import rule
 
-    candidate = h.seed['people'][0]
-    w = h.shift(h.workspace(), people=[candidate])['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
-                people=[candidate])['workspace']
-    source = h.snapshot(w)
+    candidate, source = restore_scenario(h, 'two_shifts_snapshot', _build_two_shifts_snapshot)
     source['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+02:00',
                                'end': '2026-10-11T00:00:00+02:00', 'publications': []}
     maximum = {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 1,
@@ -539,8 +582,8 @@ def test_rank_quota_bounds_distinguish_dated_membership_changes(h):
     person = h.seed['people'][0]
     early = h.seed['category']
     late = h.configure('categories', {'name': 'Second rank', 'starts_on': '2020-01-01'})['record']['id']
-    w = h.shift(h.workspace(), people=[person])['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[person])['workspace']
+    w = fast_shift(h, fast_workspace(h), people=[person])['workspace']
+    w = fast_shift(h, w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[person])['workspace']
     source = h.snapshot(w)
     member = next(m for m in source['memberships'] if m['person_id'] == person and m['category_id'] == early)
     source['memberships'] = [m for m in source['memberships'] if m is not member] + [
@@ -567,7 +610,7 @@ def test_quota_target_metrics_keep_distinct_fair_share_effects(h):
     person = h.seed['people'][0]
     typ = h.configure('assignment_types', {'name': 'One unit duty', 'starts_on': '2020-01-01',
         'definition': {'session_units': 1}})['record']['id']
-    source = h.snapshot(h.shift(h.workspace(), people=[person], typ=typ)['workspace'])
+    source = h.snapshot(fast_shift(h, fast_workspace(h), people=[person], typ=typ)['workspace'])
     source['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+02:00',
                                'end': '2026-10-11T00:00:00+02:00', 'publications': []}
     target = {'kind': 'block_quota', 'comparison': 'target', 'amount': 3,
@@ -595,7 +638,8 @@ def test_reciting_quota_target_keeps_the_same_fair_share_obligation(h, citation)
     from tests.test_rule_map import rule, U
 
     candidate = h.seed['people'][0]
-    source = h.snapshot(h.shift(h.workspace(), people=[candidate])['workspace'])
+    source = restore_scenario(h, 'one_shift_snapshot',
+                              lambda t: t.snapshot(fast_shift(t, fast_workspace(t), people=[t.seed['people'][0]])['workspace']))
     source['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+02:00',
                                'end': '2026-10-11T00:00:00+02:00', 'publications': []}
     target = {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'target', 'amount': 3,
@@ -638,7 +682,7 @@ def test_fill_options_keep_new_and_worse_replacement_quota_findings(h, compariso
     outgoing, candidate = h.seed['people'][:2]
     quota = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': comparison, 'amount': amount,
                       'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, {'person_id': outgoing}, severity=severity)
-    w = h.shift(h.workspace(), people=[outgoing])['workspace']
+    w = fast_shift(h, fast_workspace(h), people=[outgoing])['workspace']
     source = h.snapshot(w)
     shift = source['shifts'][0]
 
@@ -662,17 +706,21 @@ def test_fill_options_keep_new_and_worse_replacement_quota_findings(h, compariso
     assert shortfalls() == [(finding_severity, 0, amount)]
 
 
-@pytest.mark.parametrize('scope_limit', [True, False], ids=['snapshot-limit', 'audience-recovery'])
-def test_fill_options_require_complete_quota_evidence(h, monkeypatch, scope_limit):
-    from packages.domain import quotas
-
+def _build_require_complete_quota(h):
     candidate = h.seed['people'][0]
     rule = {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 1,
             'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
     h.policy(rule)
     named = h.policy(rule, {'person_id': candidate})
-    added = h.shift(h.workspace(), people=[])
-    w, shift_id = added['workspace'], added['shift_id']
+    added = fast_shift(h, fast_workspace(h), people=[])
+    return candidate, named, added['workspace'], added['shift_id']
+
+
+@pytest.mark.parametrize('scope_limit', [True, False], ids=['snapshot-limit', 'audience-recovery'])
+def test_fill_options_require_complete_quota_evidence(h, monkeypatch, scope_limit):
+    from packages.domain import quotas
+
+    candidate, named, w, shift_id = restore_scenario(h, 'require_complete_quota', _build_require_complete_quota)
     if scope_limit:
         monkeypatch.setenv('ROTA_MAX_QUOTA_POLICIES', '1')
     else:
@@ -715,9 +763,9 @@ def test_fill_options_compare_approved_quota_exception_warnings(h, scenario, amo
         **window, 'reason': 'Reviewed workload exception'})['record']
     h.command('approver', 'exception.approve', {'reason': 'Independent full-block approval'},
               exception['id'], exception['revision'])
-    w = h.shift(h.workspace(), people=[subject])['workspace']
-    added = h.shift(w, '2026-10-10T08:00:00+03:00', '2026-10-10T12:00:00+03:00',
-                    people=[outgoing], service=int(scenario == 'unchanged'))
+    w = fast_shift(h, fast_workspace(h), people=[subject])['workspace']
+    added = fast_shift(h, w, '2026-10-10T08:00:00+03:00', '2026-10-10T12:00:00+03:00',
+                       people=[outgoing], service=int(scenario == 'unchanged'))
     w = added['workspace']
     source = h.snapshot(w)
     shift = next(r for r in source['shifts'] if r['id'] == added['shift_id'])
@@ -764,8 +812,8 @@ def test_replacement_rejects_truncated_quota_catalogue_outside_retained_windows(
     rule = {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 0}
     h.policy({**rule, 'amount': 5, 'starts_on': '2026-10-04', 'ends_on': '2026-10-08', 'window_days': 1})
     cap = h.policy({**rule, 'starts_on': '2026-10-09', 'ends_on': '2026-10-11'}, {'person_id': candidate})
-    duty = h.shift(h.workspace(), '2026-10-10T08:00:00+03:00', '2026-10-10T12:00:00+03:00',
-                   people=[*kept, outgoing], typ=typ)
+    duty = fast_shift(h, fast_workspace(h), '2026-10-10T08:00:00+03:00', '2026-10-10T12:00:00+03:00',
+                      people=[*kept, outgoing], typ=typ)
     w, shift_id = duty['workspace'], duty['shift_id']
     source = h.snapshot(w)
     seat = next(p for p in source['shifts'][0]['participants'] if p['person_id'] == outgoing)
@@ -806,17 +854,21 @@ def test_replacement_rejects_truncated_quota_catalogue_outside_retained_windows(
     assert job['result']['candidates'] == result['candidates']
 
 
-@pytest.mark.parametrize('budget', [1, 0], ids=['affected-person-fits', 'unresolved'])
-def test_fill_options_spend_witness_budget_on_affected_people(h, monkeypatch, budget):
-    from packages.domain import quotas
-
+def _build_witness_budget(h):
     candidate = h.seed['people'][0]
     cap = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 1,
                     'starts_on': '2026-10-04', 'ends_on': '2026-10-11'},
                    {'conditions': {'match': 'all', 'conditions': [
                        {'field': 'date', 'op': 'on_or_after', 'value': '2026-10-04'}]}})
-    duty = h.shift(h.workspace(), people=[])
-    w, shift_id = duty['workspace'], duty['shift_id']
+    duty = fast_shift(h, fast_workspace(h), people=[])
+    return candidate, cap, duty['workspace'], duty['shift_id']
+
+
+@pytest.mark.parametrize('budget', [1, 0], ids=['affected-person-fits', 'unresolved'])
+def test_fill_options_spend_witness_budget_on_affected_people(h, monkeypatch, budget):
+    from packages.domain import quotas
+
+    candidate, cap, w, shift_id = restore_scenario(h, 'witness_budget', _build_witness_budget)
     source = h.snapshot(w)
     assert len([r for r in evaluate(source)['quota_report']['rows'] if r['policy_id'] == cap['id']]) == len(h.seed['people'])
     monkeypatch.setattr(quotas, 'MAX_SUBJECT_CONTEXTS', budget)
@@ -853,9 +905,9 @@ def test_replacement_compares_captured_and_revised_quota_bounds(h, service, revi
 
     candidate, outgoing, other = h.seed['people']
     scope = {'service_id': h.seed['services'][0]}
-    w = h.shift(h.workspace(), people=[candidate])['workspace']
-    w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[candidate])['workspace']
-    duty = h.shift(w, '2026-10-10T08:00:00+03:00', '2026-10-10T12:00:00+03:00', people=[outgoing], service=service)
+    w = fast_shift(h, fast_workspace(h), people=[candidate])['workspace']
+    w = fast_shift(h, w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[candidate])['workspace']
+    duty = fast_shift(h, w, '2026-10-10T08:00:00+03:00', '2026-10-10T12:00:00+03:00', people=[outgoing], service=service)
     cap = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 0,
                     'starts_on': '2026-10-04', 'ends_on': '2026-10-11'},
                    scope if revised_for_other_person else {**scope, 'person_id': candidate})
@@ -903,10 +955,10 @@ def test_replacement_compares_captured_and_revised_quota_bounds(h, service, revi
 def test_shared_safety_exclusions_keep_finding_detail(h):
     person = h.seed['people'][0]
     rest = h.policy({'kind': 'min_rest', 'hours': 12})
-    workspace = h.shift(h.workspace('Safety exclusion details'),
-                        start='2026-10-04T08:00:00+02:00', end='2026-10-04T20:00:00+02:00',
-                        people=[person])['workspace']
-    workspace = h.shift(workspace, start='2026-10-04T22:00:00+02:00', end='2026-10-05T06:00:00+02:00', people=[])['workspace']
+    workspace = fast_shift(h, fast_workspace(h, 'Safety exclusion details'),
+                           start='2026-10-04T08:00:00+02:00', end='2026-10-04T20:00:00+02:00',
+                           people=[person])['workspace']
+    workspace = fast_shift(h, workspace, start='2026-10-04T22:00:00+02:00', end='2026-10-05T06:00:00+02:00', people=[])['workspace']
     source = h.snapshot(workspace)
     target = next(shift for shift in source['shifts'] if not shift['participants'])
     [row], _ = staffing.check_people(source, target, None, {person})
@@ -918,10 +970,10 @@ def test_shared_safety_exclusions_keep_finding_detail(h):
 
     transition = h.policy({'kind': 'forbidden_transition', 'from_type_ids': [h.seed['type']],
                            'to_type_ids': [h.seed['type']]})
-    workspace = h.shift(h.workspace('Transition exclusion details'),
-                        start='2026-10-04T08:00:00+02:00', end='2026-10-04T20:00:00+02:00',
-                        people=[person])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    workspace = fast_shift(h, fast_workspace(h, 'Transition exclusion details'),
+                           start='2026-10-04T08:00:00+02:00', end='2026-10-04T20:00:00+02:00',
+                           people=[person])['workspace']
+    workspace = fast_shift(h, workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     source = h.snapshot(workspace)
     target = next(shift for shift in source['shifts'] if not shift['participants'])
     [row], _ = staffing.check_people(source, target, None, {person})
@@ -932,7 +984,7 @@ def test_shared_safety_exclusions_keep_finding_detail(h):
 
 def test_late_zero_duty_cap_appears_once_in_fill_options(h):
     person = h.seed['people'][0]
-    session = h.shift(h.workspace(), people=[])
+    session = _empty_shift(h)
     cap = h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'week'}, {'person_id': person})
     row = next(row for row in options(h, session['workspace'], session['shift_id'])['candidates']
                if row['person_id'] == person)
@@ -944,8 +996,8 @@ def test_late_weekly_hours_cap_blocks_fill_and_save_and_checks_retained_duty(h):
     from tests.test_assignment_override_reason import payload
 
     retained, candidate = h.seed['people'][:2]
-    draft = h.shift(h.workspace(), people=[retained])['workspace']
-    draft = h.shift(draft, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])['workspace']
+    draft = fast_shift(h, fast_workspace(h), people=[retained])['workspace']
+    draft = fast_shift(h, draft, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])['workspace']
     cap = h.policy({'kind': 'max_hours', 'hours': 1, 'window': 'week', 'include_overtime': True},
                    workspace_id=draft['id'])
     draft = h.lifecycle(draft, 'validate')['workspace']
@@ -968,8 +1020,8 @@ def test_late_weekly_hours_cap_blocks_fill_and_save_and_checks_retained_duty(h):
 
 
 def test_fill_options_need_a_draft_coordinator_and_an_open_session(h):
-    w = h.workspace('Fill options access', '2026-10-04', '2026-10-11')
-    w = h.shift(w)['workspace']
+    w = fast_workspace(h, 'Fill options access', '2026-10-04', '2026-10-11')
+    w = fast_shift(h, w)['workspace']
     sid = h.detail(w)['shifts'][0]['id']
     response = h.client('staff').post(PATH, json={'workspace_id': w['id'], 'shift_id': sid, 'expected_revision': w['revision']})
     assert response.status_code == 403
@@ -979,8 +1031,7 @@ def test_fill_options_need_a_draft_coordinator_and_an_open_session(h):
 
 def test_fill_options_uses_authoritative_eligibility_and_fails_fast(h, monkeypatch):
     """A clinic/date ineligible person is never presented as a clean fill candidate."""
-    w = h.workspace('Fill eligibility proof', '2026-10-04', '2026-10-11')
-    w = h.shift(w, people=[])['workspace']
+    w = _empty_shift(h)['workspace']
     source = h.snapshot(w)
     shift = source['shifts'][0]
     candidate = h.seed['people'][1]
@@ -997,7 +1048,7 @@ def test_fill_options_uses_authoritative_eligibility_and_fails_fast(h, monkeypat
 
 def test_fill_options_precomputes_mandatory_exclusions_before_trials(h, monkeypatch):
     """An all-ineligible candidate set completes without entering validator trials."""
-    w = h.shift(h.workspace('Fill exclusion guard'), people=[])['workspace']
+    w = _empty_shift(h)['workspace']
     source = h.snapshot(w)
     shift = source['shifts'][0]
     candidates = set(h.seed['people'])
@@ -1019,9 +1070,9 @@ def test_fill_options_diffs_session_global_lead_gap(h):
                              'conditions': {'match': 'all', 'conditions': [
                                  {'field': 'person_ids', 'op': 'any', 'values': [old, other]}]}})
     attendance = {'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'}
-    w = h.shift(h.workspace('Fill lead proof'), typ=typ,
-                people=[{'person_id': old, 'team_lead': True, **attendance},
-                        {'person_id': other, 'team_lead': True, **attendance}])['workspace']
+    w = fast_shift(h, fast_workspace(h, 'Fill lead proof'), typ=typ,
+                   people=[{'person_id': old, 'team_lead': True, **attendance},
+                           {'person_id': other, 'team_lead': True, **attendance}])['workspace']
     source = h.snapshot(w)
     shift = source['shifts'][0]
     replaced = next(row for row in shift['participants'] if row['person_id'] == old)
@@ -1037,10 +1088,10 @@ def test_fill_options_demotes_replacement_that_introduces_a_session_lead_gap(h):
     typ = historical_type(h, {'name': 'QA-079 lead safety', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 1}],
                        'lead': {'minimum': 1, 'maximum': 1, 'capability_ids': [], 'category_ids': []}}})['id']
-    w = h.shift(h.workspace('QA-079 lead'), typ=typ,
-                start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00',
-                people=[{'person_id': original, 'start': '2026-10-04T08:00:00+02:00',
-                         'end': '2026-10-04T12:00:00+02:00', 'team_lead': True}])['workspace']
+    w = fast_shift(h, fast_workspace(h, 'QA-079 lead'), typ=typ,
+                   start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00',
+                   people=[{'person_id': original, 'start': '2026-10-04T08:00:00+02:00',
+                            'end': '2026-10-04T12:00:00+02:00', 'team_lead': True}])['workspace']
     shift = h.detail(w)['shifts'][0]
     result = options(h, w, shift['id'], replace_assignment_id=shift['participants'][0]['id'])
     row = next(row for row in result['candidates'] if row['person_id'] == candidate)
@@ -1051,7 +1102,7 @@ def test_fill_options_demotes_replacement_that_introduces_a_session_lead_gap(h):
 def test_fill_options_keeps_dated_clinic_not_eligible_explicit(h):
     candidate = h.seed['people'][0]
     service = h.seed['services'][0]
-    w = h.shift(h.workspace('QA-079 dated clinic'), service=0, people=[])['workspace']
+    w = _empty_shift(h)['workspace']
     data = h.snapshot(w)
     shift = data['shifts'][0]
     records = [row for row in data['eligibilities'] if row['person_id'] == candidate and row['service_id'] == service]
@@ -1063,7 +1114,7 @@ def test_fill_options_keeps_dated_clinic_not_eligible_explicit(h):
     assert any(f['code'] == 'ELIGIBILITY_MISSING' and f['kind'] == 'NOT ELIGIBLE' for f in result['findings'])
 
 
-def companion_case(h, *, minimum=1, pooled=False):
+def _build_companion_case(h, *, minimum=1, pooled=False):
     trigger, companion, _ = h.seed['people']
     scope = {**({'person_id': companion} if minimum == 1 else {}),
              **({'service_id': h.seed['services'][0]} if pooled else {})}
@@ -1071,17 +1122,24 @@ def companion_case(h, *, minimum=1, pooled=False):
                              'aggregation': 'service_group' if pooled else 'assignment'})
     typ = h.configure('assignment_types', {'name': 'Companion cover session', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': minimum + 1}]}})['record']['id']
-    w = h.shift(h.workspace(), people=[trigger], typ=typ)['workspace']
+    w = h.shift(fast_workspace(h), people=[trigger], typ=typ)['workspace']
     shift = h.detail(w)['shifts'][0]
     finding = next(f for f in w['validation']['findings'] if f['rule_id'] == policy['id'])
     return w, shift, finding
+
+
+def companion_case(h, *, minimum=1, pooled=False):
+    return restore_scenario(
+        h, ('companion_case', minimum, bool(pooled)),
+        lambda t: _build_companion_case(t, minimum=minimum, pooled=pooled),
+    )
 
 
 def test_targeted_companion_options_match_full_validator_without_more_candidate_work(h, monkeypatch):
     from sqlalchemy import event
     w, shift, finding = companion_case(h)
     # This distant duty belongs to someone already on the target: candidate trials should omit it.
-    w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
+    w = fast_shift(h, w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
     original = h.detail(w)
     source = h.snapshot(w)
     real, calls, queries = staffing.evaluate, [], []
@@ -1125,8 +1183,7 @@ def test_targeted_companion_options_match_full_validator_without_more_candidate_
 
 
 def test_fill_options_reuses_trial_cache_across_candidates(h, monkeypatch):
-    w = h.workspace('Fill option cache', '2026-10-04', '2026-10-11')
-    w = h.shift(w, people=[])['workspace']
+    w = _empty_shift(h)['workspace']
     shift = h.detail(w)['shifts'][0]
     caches = []
     original = staffing.evaluate
@@ -1144,11 +1201,11 @@ def test_fill_options_reuses_trial_cache_across_candidates(h, monkeypatch):
 
 def test_target_cannot_belong_to_another_session_or_stale_check(h):
     w, shift, finding = companion_case(h)
-    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
+    w = fast_shift(h, w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     other = next(t for t in h.detail(w)['shifts'] if t['id'] != shift['id'])
     assert options(h, w, other['id'], status=409, finding_key=issue_key(finding))['error']['code'] == 'ISSUE_GONE'
     # A same-session issue from another draft is also foreign.
-    other_w = h.shift(h.workspace(), people=h.seed['people'][:1])['workspace']
+    other_w = h.shift(fast_workspace(h), people=h.seed['people'][:1])['workspace']
     other_finding = next(f for f in other_w['validation']['findings'] if f['rule_id'] == finding['rule_id'])
     assert options(h, w, shift['id'], status=409, finding_key=issue_key(other_finding))['error']['code'] == 'ISSUE_GONE'
     # Current rule/fact edits can stale the check even without changing this workspace's revision.
@@ -1274,7 +1331,7 @@ def test_target_finding_key_uses_existing_issue_key_bounds(key):
 @pytest.mark.parametrize('kind', ['approved_leave', 'recorded_leave', 'rotation'])
 def test_fill_options_offer_reasoned_manual_absence_override_without_waiving_findings(h, kind):
     from .test_assignment_override_reason import absence, payload, REASON
-    w = h.shift(h.workspace(), people=[])['workspace']
+    w = _empty_shift(h)['workspace']
     shift = h.detail(w)['shifts'][0]
     code = absence(h, kind)
     before = h.detail(w)
@@ -1298,8 +1355,8 @@ def test_fill_options_short_reason_summarises_the_hard_refusal(h):
 
     person = h.seed['people'][0]
     rest = h.policy({'kind': 'min_rest', 'hours': 12})
-    w = h.shift(h.workspace(), '2026-10-04T04:00:00+03:00', '2026-10-04T07:00:00+03:00', people=[person])['workspace']
-    target = h.shift(w, people=[])
+    w = fast_shift(h, fast_workspace(h), '2026-10-04T04:00:00+03:00', '2026-10-04T07:00:00+03:00', people=[person])['workspace']
+    target = fast_shift(h, w, people=[])
     leave_code = absence(h, 'approved_leave')
 
     candidate = next(row for row in options(h, target['workspace'], target['shift_id'])['candidates']
@@ -1315,11 +1372,11 @@ def test_fill_options_short_reason_summarises_the_hard_refusal(h):
 def test_fill_options_keep_overlap_and_ineligible_overrides_refused(h, blocker):
     from apps.api import models as m
     from apps.api.db import transaction
-    w = h.shift(h.workspace(), people=[])['workspace']
+    w = _empty_shift(h)['workspace']
     shift = h.detail(w)['shifts'][0]
     person = h.seed['people'][0]
     if blocker == 'overlap':
-        w = h.shift(w, people=[person], service=1)['workspace']
+        w = fast_shift(h, w, people=[person], service=1)['workspace']
     else:
         with transaction(h.app.state.engine, write=True) as db:
             db.get(m.Person, person).active = False

@@ -16,6 +16,7 @@ from apps.api.services.jobs import create_job
 from apps.worker.main import process_one
 from packages.contracts.schemas import Command
 from packages.domain.cp_sat import generate
+from .browser_seed import seeded
 from .test_browser import auto_result, wait_run_created, row_action, route_fetch, browser, live_server, navigate, open_rota, open_rule, open_scheduling, planner_tool, sign_in  # noqa: F401
 from .test_browser_cp_sat import cp_server, _joins, _check_after_apply  # noqa: F401
 from .test_browser_rule_catalogue import catalogue_rule, flag, line, set_numbers, shot
@@ -24,6 +25,71 @@ from .rules_support import rule_action, rule_row
 
 pytestmark = pytest.mark.browser
 CHECK = '**/api/rules/catalogue/duties_per_week/check'
+
+
+@seeded
+def _max_5_catalogue_rule(h):
+    flag(h)
+    return catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5, 'level': 'mandatory'}})])
+
+
+@seeded
+def _historical_candidate_run(h):
+    workspace = h.shift(h.workspace('Historical candidate audit'), people=[])['workspace']
+    client = h.client('coordinator')
+    with transaction(h.app.state.engine, write=True) as db:
+        actor = authenticate(db, client.cookies['rota_session'], client.cookies['rota_csrf'], write=True)
+        job = create_job(db, actor, Command(kind='job.create', expected_revision=workspace['revision'], payload={
+            'workspace_id': workspace['id'], 'kind': 'generation',
+            'generation_options': {'mode': 'fill_gaps'}}), replace(h.settings, generation_engine='cp_sat'))['job']
+    h.process_jobs(scheduler=lambda snapshot, **options: generate(snapshot, time_budget_seconds=5, workers=1, **options))
+    completed = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+    return workspace, job, completed
+
+
+@seeded
+def _stored_outcome_workspace(h):
+    return h.shift(h.workspace('Stored outcome wording'), people=[])['workspace']
+
+
+@seeded
+def _historical_conflict_run(h):
+    from copy import deepcopy
+    from apps.api import models as m
+
+    person = h.seed['people'][0]
+    private_reason = 'Synthetic annual leave for historical conflict review'
+    leave = h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',
+        'leave_type': 'Annual leave', 'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00',
+        'private_reason': private_reason})['record']
+    workspace = h.shift(h.workspace('Historical conflict audit'), people=[person])['workspace']
+    original = h.detail(workspace)['shifts'][0]
+    client = h.client('coordinator')
+    with transaction(h.app.state.engine, write=True) as db:
+        actor = authenticate(db, client.cookies['rota_session'], client.cookies['rota_csrf'], write=True)
+        job = create_job(db, actor, Command(kind='job.create', expected_revision=workspace['revision'], payload={
+            'workspace_id': workspace['id'], 'kind': 'generation',
+            'generation_options': {'mode': 'fill_gaps'}}), replace(h.settings, generation_engine='cp_sat'))['job']
+    h.process_jobs(scheduler=lambda snapshot, **options: generate(snapshot, time_budget_seconds=5, workers=1, **options))
+    with transaction(h.app.state.engine) as db:
+        stored = db.get(m.Job, job['id'])
+        recorded_input = deepcopy(stored.input_snapshot)
+        recorded_result = deepcopy(stored.result)
+    completed = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+    return person, private_reason, leave, workspace, original, job, recorded_input, recorded_result, completed
+
+
+@seeded
+def _safety_controls_base(h):
+    from apps.api import models as m
+    rest = h.policy({'kind': 'min_rest', 'hours': 12})
+    hours = h.policy({'kind': 'max_hours', 'hours': 40, 'window': 'week'}, exception=True)
+    # Historical storage may predate the safety contract. Read it without legitimising its unsafe flag.
+    with transaction(h.app.state.engine, write=True) as db:
+        stored = db.get(m.Policy, rest['id'])
+        stored.definition = {**stored.definition, 'exception_allowed': True}
+    workspace = h.shift(h.workspace('Safety controls audit'))['workspace']
+    return rest, hours, workspace
 
 
 def proposed_line(page, h):
@@ -42,14 +108,12 @@ def proposed_line(page, h):
 def test_catalogue_number_strengths_remain_readable_in_line_panel(browser, live_server, h, role, width, scheme):
     """K1f numbers: one row Minimum | Maximum | Target, each strength a "!" chip beside its field (a target is always
     advisory: no chip); only the bound that has a number offers None."""
-    flag(h)
-    record = catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5, 'level': 'mandatory'}})])
+    record = _max_5_catalogue_rule(h)
     line_id = record['definition']['rule']['lines'][0]['id']
-    context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900})
+    context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900}, color_scheme=scheme,
+                            route='rules/duties_per_week/' + line_id)
     editable = role == 'coordinator'
     try:
-        page.emulate_media(color_scheme=scheme)
-        navigate(page, 'rules/duties_per_week/' + line_id)
         panel = page.locator('.rc-line-panel')
         numbers = panel.locator('.rc-lp-numbers')
         expect(numbers).to_be_visible()
@@ -113,9 +177,9 @@ def test_catalogue_number_strengths_remain_readable_in_line_panel(browser, live_
 def test_read_only_explicit_none_remains_visible_in_number_details(browser, live_server, h):
     flag(h)
     record = catalogue_rule(h, 'duties_per_week', [line({'max': {'value': None, 'level': 'mandatory'}})])
-    context, page = sign_in(browser, live_server, 'auditor', {'width': 390, 'height': 900})
+    context, page = sign_in(browser, live_server, 'auditor', {'width': 390, 'height': 900},
+                            route='rules/duties_per_week/' + record['definition']['rule']['lines'][0]['id'])
     try:
-        navigate(page, 'rules/duties_per_week/' + record['definition']['rule']['lines'][0]['id'])
         panel = page.locator('.rc-line-panel')
         expect(panel.get_by_label('Maximum', exact=True)).to_be_disabled()
         expect(panel.get_by_label('Maximum', exact=True)).to_have_value('')
@@ -139,9 +203,8 @@ def test_note_only_edit_preserves_each_number_classification(browser, live_serve
     numbers = {**target, **bounds} if target_first else {**bounds, **target}
     record = catalogue_rule(h, 'duties_per_week', [line(numbers, note='Original note')])
     original = record['definition']['rule']['lines'][0]
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules/duties_per_week/' + original['id'])
     try:
-        navigate(page, 'rules/duties_per_week/' + original['id'])
         panel = page.locator('.rc-line-panel')
         panel.get_by_label('Note', exact=True).fill('Only the note changed')
         panel.get_by_role('button', name='Keep change', exact=True).click()
@@ -159,9 +222,8 @@ def test_note_only_edit_preserves_inherited_and_nondefault_advisory_strengths(br
     numbers = {'min': {'value': 1, 'level': None}, 'max': {'value': 5, 'level': 'low'}, 'target': {'value': 3, 'level': 'high'}}
     record = catalogue_rule(h, 'duties_per_week', [line(numbers, note='Existing strengths')])
     original = record['definition']['rule']['lines'][0]
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules/duties_per_week/' + original['id'])
     try:
-        navigate(page, 'rules/duties_per_week/' + original['id'])
         panel = page.locator('.rc-line-panel')
         panel.get_by_label('Note', exact=True).fill('Strengths kept')
         panel.get_by_role('button', name='Keep change', exact=True).click()
@@ -174,9 +236,8 @@ def test_bulk_new_target_defaults_to_advisory_without_weakening_bounds(browser, 
     flag(h)
     numbers = {'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 5, 'level': 'mandatory'}}
     catalogue_rule(h, 'duties_per_week', [line(numbers, note='Bounds remain mandatory')])
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules/duties_per_week')
     try:
-        navigate(page, 'rules/duties_per_week')
         page.locator('#main tbody tr[data-row] input.bulk-check').check()
         set_numbers(page, target=3)  # Keep existing classifications; a new target is necessarily advisory.
         saved = proposed_line(page, h)
@@ -189,8 +250,7 @@ def test_bulk_new_target_defaults_to_advisory_without_weakening_bounds(browser, 
 
 @pytest.mark.parametrize('outcome', ['pending', 'failure'])
 def test_unfinished_catalogue_check_never_reports_a_pass(browser, live_server, h, outcome):
-    flag(h)
-    record = catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5, 'level': 'mandatory'}})])
+    record = _max_5_catalogue_rule(h)
     line_id = record['definition']['rule']['lines'][0]['id']
     context, page = sign_in(browser, live_server, 'coordinator')
     held = []
@@ -215,10 +275,9 @@ def test_old_catalogue_response_cannot_attach_to_values_changed_before_debounce(
     flag(h)
     catalogue_rule(h, 'duties_per_week', [line({'min': {'value': 1, 'level': 'mandatory'},
                                                'max': {'value': 5, 'level': 'mandatory'}})])
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules/duties_per_week')
     held = []
     try:
-        navigate(page, 'rules/duties_per_week')
         # Exercise cancellation and the independent version guard with real server results. Only the obsolete
         # check's signal resists abort in the late-delivery case; unrelated requests retain normal cancellation.
         page.evaluate('''late => {
@@ -302,9 +361,8 @@ def test_rule_what_if_edits_the_visible_condition_tree_without_hidden_original_s
                                               'rule': {'kind': 'max_hours', 'hours': 1, 'window': 'day'}}})['record']
     workspace = h.shift(h.workspace('Condition trial rota'), people=[])['workspace']
     before = h.snapshot(workspace)
-    context, page = sign_in(browser, cp_server, 'coordinator')
+    context, page = sign_in(browser, cp_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         page.locator('.rule-item').filter(has_text=policy['name']).locator('.rl-actions [aria-label^="More for"]').click()
         page.get_by_role('menuitem', name='Check rule against rotas', exact=True).click()
         page.get_by_role('button', name='Check a change', exact=True).click()
@@ -342,9 +400,8 @@ def test_scoped_no_change_candidate_never_claims_the_whole_rota_is_ready(browser
     assert not result['additions'] and not result['removals']
     assert not result['validation']['valid']
     assert {finding['code'] for finding in result['outside_scope_issues']} == {'MIN_REST'}
-    context, page = sign_in(browser, cp_server, 'coordinator')
+    context, page = sign_in(browser, cp_server, 'coordinator', route=f"planner/{workspace['id']}")
     try:
-        open_rota(page, workspace['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         expect(panel.get_by_role('button', name='Review latest result', exact=True)).to_be_visible()
@@ -358,15 +415,7 @@ def test_scoped_no_change_candidate_never_claims_the_whole_rota_is_ready(browser
 
 @pytest.mark.parametrize('change', ['inputs', 'archive', 'input_compiler', 'result_compiler'])
 def test_historical_candidate_stays_read_only_when_its_rota_inputs_change(browser, cp_server, h, change):
-    workspace = h.shift(h.workspace('Historical candidate audit'), people=[])['workspace']
-    client = h.client('coordinator')
-    with transaction(h.app.state.engine, write=True) as db:
-        actor = authenticate(db, client.cookies['rota_session'], client.cookies['rota_csrf'], write=True)
-        job = create_job(db, actor, Command(kind='job.create', expected_revision=workspace['revision'], payload={
-            'workspace_id': workspace['id'], 'kind': 'generation',
-            'generation_options': {'mode': 'fill_gaps'}}), replace(h.settings, generation_engine='cp_sat'))['job']
-    h.process_jobs(scheduler=lambda snapshot, **options: generate(snapshot, time_budget_seconds=5, workers=1, **options))
-    completed = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+    workspace, job, completed = _historical_candidate_run(h)
     assert completed['status'] == 'succeeded' and completed['result']['additions']
     if change == 'inputs':
         workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
@@ -384,9 +433,8 @@ def test_historical_candidate_stays_read_only_when_its_rota_inputs_change(browse
                 stored.result = {**stored.result, 'algorithm_version': 'older-version'}
     before = h.snapshot(workspace)
     assert (h.detail(workspace)['current_fingerprint'] != completed['input_fingerprint']) == (change == 'inputs')
-    context, page = sign_in(browser, cp_server, 'coordinator')
+    context, page = sign_in(browser, cp_server, 'coordinator', route=f"planner/{workspace['id']}")
     try:
-        open_rota(page, workspace['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         auto_result(panel)
@@ -444,11 +492,10 @@ def test_historical_candidate_stays_read_only_when_its_rota_inputs_change(browse
 ])
 def test_run_details_only_claim_a_schedule_when_the_result_has_a_candidate(browser, cp_server, h, status, validated, valid, diagnostic, proven, wording):
     """Synthetic stored outcome shapes isolate wording; this is not solver qualification."""
-    workspace = h.shift(h.workspace('Stored outcome wording'), people=[])['workspace']
+    workspace = _stored_outcome_workspace(h)
     before = h.snapshot(workspace)
-    context, page = sign_in(browser, cp_server, 'coordinator')
+    context, page = sign_in(browser, cp_server, 'coordinator', route=f"planner/{workspace['id']}")
     try:
-        open_rota(page, workspace['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         with page.expect_response(lambda response: response.url.endswith('/api/commands')
@@ -507,28 +554,9 @@ def test_run_details_only_claim_a_schedule_when_the_result_has_a_candidate(brows
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
 @pytest.mark.parametrize('change', ['replacement', 'leave_retracted_while_open'])
 def test_stored_conflicts_open_current_issues_without_editing_from_old_findings(browser, cp_server, h, width, scheme, change):
-    from copy import deepcopy
     from apps.api import models as m
 
-    person = h.seed['people'][0]
-    private_reason = 'Synthetic annual leave for historical conflict review'
-    leave = h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',
-        'leave_type': 'Annual leave', 'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00',
-        'private_reason': private_reason})['record']
-    workspace = h.shift(h.workspace('Historical conflict audit'), people=[person])['workspace']
-    original = h.detail(workspace)['shifts'][0]
-    client = h.client('coordinator')
-    with transaction(h.app.state.engine, write=True) as db:
-        actor = authenticate(db, client.cookies['rota_session'], client.cookies['rota_csrf'], write=True)
-        job = create_job(db, actor, Command(kind='job.create', expected_revision=workspace['revision'], payload={
-            'workspace_id': workspace['id'], 'kind': 'generation',
-            'generation_options': {'mode': 'fill_gaps'}}), replace(h.settings, generation_engine='cp_sat'))['job']
-    h.process_jobs(scheduler=lambda snapshot, **options: generate(snapshot, time_budget_seconds=5, workers=1, **options))
-    with transaction(h.app.state.engine) as db:
-        stored = db.get(m.Job, job['id'])
-        recorded_input = deepcopy(stored.input_snapshot)
-        recorded_result = deepcopy(stored.result)
-    completed = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+    person, private_reason, leave, workspace, original, job, recorded_input, recorded_result, completed = _historical_conflict_run(h)
     assert completed['status'] == 'succeeded' and completed['result']['status'] == 'candidate_with_gaps'
     assert not completed['result']['validation']['valid']
     assert not completed['result']['optimality_proven']
@@ -536,10 +564,9 @@ def test_stored_conflicts_open_current_issues_without_editing_from_old_findings(
     finding = next(f for f in completed['result']['issues'] if f['code'] == 'UNAVAILABLE')
     assert finding['protected']
     assert finding['shift_id'] == original['id'] and finding['person_id'] == person
-    context, page = sign_in(browser, cp_server, 'coordinator', {'width': width, 'height': 900})
+    context, page = sign_in(browser, cp_server, 'coordinator', {'width': width, 'height': 900}, color_scheme=scheme,
+                            route=f"planner/{workspace['id']}")
     try:
-        page.emulate_media(color_scheme=scheme)
-        open_rota(page, workspace['id'])
         open_scheduling(page)
         page.locator('#auto-panel').get_by_role('button', name='Review latest result', exact=True).click()
         dialog = page.get_by_role('dialog', name='Auto-schedule results', exact=True)
@@ -713,9 +740,8 @@ def test_replacement_selection_requires_both_halves_of_the_same_assignment(brows
     from .test_template_scheduler_audit import lead_proposal
     workspace, job, candidate = lead_proposal(h)
     before = h.snapshot(workspace)
-    context, page = sign_in(browser, cp_server, 'coordinator')
+    context, page = sign_in(browser, cp_server, 'coordinator', route=f"planner/{workspace['id']}")
     try:
-        open_rota(page, workspace['id'])
         open_scheduling(page)
         page.locator('#auto-panel').get_by_role('button', name='Review latest result', exact=True).click()
         result = page.get_by_role('dialog', name='Auto-schedule results', exact=True)
@@ -740,19 +766,12 @@ def test_replacement_selection_requires_both_halves_of_the_same_assignment(brows
 @pytest.mark.parametrize('historical_mode', ['off', 'set'])
 def test_historical_safety_flag_cannot_offer_exceptions_or_weaker_rota_adjustments(browser, live_server, h, historical_mode):
     from apps.api import models as m
-    rest = h.policy({'kind': 'min_rest', 'hours': 12})
-    hours = h.policy({'kind': 'max_hours', 'hours': 40, 'window': 'week'}, exception=True)
-    # Historical storage may predate the safety contract. Read it without legitimising its unsafe flag.
-    with transaction(h.app.state.engine, write=True) as db:
-        stored = db.get(m.Policy, rest['id'])
-        stored.definition = {**stored.definition, 'exception_allowed': True}
-    workspace = h.shift(h.workspace('Safety controls audit'))['workspace']
+    rest, hours, workspace = _safety_controls_base(h)
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Workspace, workspace['id']).rule_adjustments = [{'policy_id': rest['id'], 'policy_revision': rest['revision'],
             'mode': historical_mode, 'amount': 8 if historical_mode == 'set' else None, 'by': None, 'at': None}]
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         sheet = open_rule(page, rest['name'])
         expect(sheet).to_contain_text('Not allowed')
         expect(sheet).not_to_contain_text('Allowed with approval')

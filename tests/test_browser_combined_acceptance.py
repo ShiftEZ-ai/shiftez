@@ -244,6 +244,37 @@ def test_branding_raster_save_history_undo_and_invalid_guard(browser, live_serve
 
 
 @pytest.mark.usefixtures('branding_editor')
+def test_branding_history_show_more_continues_after_the_last_listed_version(browser, live_server, h):
+    from urllib.parse import parse_qs, urlsplit
+    from .test_branding_configuration import names
+
+    for revision in range(1, 4):
+        h.command('admin', 'branding.update', names(app_name=f'Name {revision}'), revision=revision)
+    cursor = h.get('admin', '/api/admin/branding/history?limit=2')['next_cursor']
+    asked = []
+
+    def two_at_a_time(route):
+        # The real server pages, two versions at a time instead of the panel's 100.
+        asked.append(parse_qs(urlsplit(route.request.url).query))
+        route.continue_(url=route.request.url.replace('limit=100', 'limit=2'))
+
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        page.route('**/api/admin/branding/history?**', two_at_a_time)
+        navigate(page, 'configuration/department')
+        page.locator('.brand-settings').get_by_role('button', name='History', exact=True).click()
+        history = page.get_by_role('dialog', name='Name and logo history', exact=True)
+        versions = history.locator('tbody tr td:first-child')
+        expect(versions).to_have_text(['4', '3'])
+        history.get_by_role('button', name='Show more', exact=True).click()
+        expect(versions).to_have_text(['4', '3', '2', '1'])
+        expect(history.get_by_role('button', name='Show more', exact=True)).to_be_hidden()
+        assert asked == [{'limit': ['100']}, {'limit': ['100'], 'before': [cursor]}]
+    finally:
+        context.close()
+
+
+@pytest.mark.usefixtures('branding_editor')
 def test_operator_can_edit_branding_when_department_admin_cannot(browser, live_server, h):
     from .test_department_create import name_test_administrators, payload, token
 

@@ -13,9 +13,7 @@ VIEWPORTS = [{"width": 1440, "height": 1000}, {"width": 390, "height": 844}]
 
 def wait_for_held_route(page, held):
     # request fires before its route callback; pump Playwright until interception is actually held.
-    deadline = time.monotonic() + 5
-    while not held and time.monotonic() < deadline:
-        page.wait_for_timeout(10)
+    wait_held(page, held, seconds=5)
     assert len(held) == 1
 
 

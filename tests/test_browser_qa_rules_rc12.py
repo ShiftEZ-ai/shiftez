@@ -305,7 +305,7 @@ def test_exception_end_and_undo_are_governed_reasoned_and_shown_only_when_allowe
         navigate(cpage, 'rules')
         rules_action(cpage, re.compile('^Exceptions'))
         crow = cpage.get_by_role('region', name='Exceptions', exact=True).locator('[data-row]').first
-        expect(crow).to_contain_text('Approved')
+        expect(crow.locator('xpath=preceding-sibling::tr[contains(@class,"dt-group")][1]')).to_contain_text('Approved')
         expect(crow.get_by_role('button', name=re.compile('^More actions'))).to_have_count(0)
 
         navigate(page, 'rules')
@@ -317,7 +317,7 @@ def test_exception_end_and_undo_are_governed_reasoned_and_shown_only_when_allowe
         assert exception_row(h, 'auditor', exc)['status'] == 'ended'
         rules_action(page, re.compile('^Exceptions'))
         row = page.get_by_role('region', name='Exceptions', exact=True).locator('[data-row]').first
-        expect(row).to_contain_text('Ended')
+        expect(row.locator('xpath=preceding-sibling::tr[contains(@class,"dt-group")][1]')).to_contain_text('Ended')
         row.get_by_role('button', name=re.compile('^More actions')).click()
         expect(page.get_by_role('menuitem', name='End exception…')).to_have_count(0)
         page.get_by_role('menuitem', name='Undo', exact=True).click()

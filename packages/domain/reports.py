@@ -6,6 +6,7 @@ from .time import now as clock_now
 from collections import Counter, defaultdict
 import csv
 import io
+import math
 from uuid import NAMESPACE_URL, uuid5
 from datetime import date, timedelta
 from decimal import Decimal
@@ -251,7 +252,7 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
     status = 'current version' if current else 'replaced by a newer version'
     day = lambda d: f'{d.day} {d:%b %Y}'
     period = day(start) if end - start == timedelta(days=1) else f'{day(start)} – {day(end - timedelta(days=1))}'
-    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light">'
         '<title>' + escape(title) + '</title><link rel="stylesheet" href="' + escape(stylesheet_url, quote=True) + '"></head><body>'
         '<nav><a href="/#published">Back to schedule</a><p>Use your browser’s Print command to print or save as PDF.</p></nav>'
         '<h1>' + escape(title) + '</h1><p><span class="print-period">' + escape(period) + '</span>'
@@ -264,23 +265,67 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
         + (''.join(rows) or '<tr><td colspan="5">No published duties match this selection.</td></tr>') + '</tbody></table></div></body></html>')
 
 
-def safe_cell(value) -> str:
+def safe_cell(value) -> str | int | float | Decimal:
+    """The kind check for every server CSV cell. Finite numbers stay numbers (negative ones too); text that a
+    spreadsheet could read as a formula, including its full-width forms, gets a leading apostrophe."""
     import json
-    text = json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else str(value)
-    if isinstance(value, (int, float, Decimal)):
-        return text
+    if isinstance(value, bool):
+        text = str(value)
+    elif isinstance(value, int):
+        return value
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("CSV numbers must be finite")
+        return value
+    elif isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError("CSV numbers must be finite")
+        return value
+    elif value is None:
+        return ""
+    elif isinstance(value, str):
+        text = value
+    elif isinstance(value, (dict, list, tuple)):
+        text = json.dumps(value, ensure_ascii=False)
+    else:
+        raise TypeError(f"CSV cells take text, numbers, booleans, lists, tuples or mappings, not {type(value).__name__}")
     normalized = normalize("NFKC", text).lstrip(" ")
     if normalized.startswith(("\t", "\r", "\n")) or normalized.lstrip().startswith(("=", "+", "-", "@")):
         text = "'" + text
     return text
 
 
+class CsvWriter:
+    """The one server CSV writer: a UTF-8 byte-order mark so spreadsheet apps read non-ASCII text, CRLF rows, kind-checked
+    cells, and numbers left unquoted so every reader keeps them numeric."""
+
+    def __init__(self):
+        self._out = io.StringIO(newline="")
+        self._out.write("\ufeff")
+        self._writer = csv.writer(self._out, quoting=csv.QUOTE_NONNUMERIC, lineterminator="\r\n")
+
+    def row(self, cells):
+        self._writer.writerow([safe_cell(cell) for cell in cells])
+
+    def take(self) -> str:
+        """Text written since the last take; the first take starts with the byte-order mark."""
+        text = self._out.getvalue()
+        self._out.seek(0)
+        self._out.truncate()
+        return text
+
+
+def csv_text(rows) -> str:
+    writer = CsvWriter()
+    for cells in rows:
+        writer.row(cells)
+    return writer.take()
+
+
 def report_csv(report: dict, publication_id: str, sequence: int) -> str:
-    output = io.StringIO(newline="")
-    writer = csv.writer(output, quoting=csv.QUOTE_ALL)
-    writer.writerow(["publication_id", publication_id, "sequence", sequence, "metric_version", report["metric_version"],
-                     "source_state", report["source_state"], "timezone", report["timezone"],
-                     *(["schedule_score", report["schedule_score"]] if report.get("schedule_score") is not None else [])])
+    rows = [["publication_id", publication_id, "sequence", sequence, "metric_version", report["metric_version"],
+             "source_state", report["source_state"], "timezone", report["timezone"],
+             *(["schedule_score", report["schedule_score"]] if report.get("schedule_score") is not None else [])]]
     columns = ["person_id", "person", "assignments", "scheduled_hours", "workload_credit", "training_credit",
                "planned_overtime_assignments", "planned_overtime_hours"]
     keys = ["person_id", "display_name", *columns[2:]]
@@ -293,10 +338,9 @@ def report_csv(report: dict, publication_id: str, sequence: int) -> str:
     if report.get('grouping'):
         columns = ['period_start', 'period_end_exclusive'] + columns
         keys = ['period_start', 'period_end'] + keys
-    writer.writerow(columns)
-    for r in report["rows"]:
-        writer.writerow([safe_cell(r[k]) for k in keys])
-    return output.getvalue()
+    rows.append(columns)
+    rows.extend([r[k] for k in keys] for r in report["rows"])
+    return csv_text(rows)
 
 
 def assignments_csv(snapshot, publication_id, sequence, person_id=None):
@@ -307,9 +351,8 @@ def assignments_csv(snapshot, publication_id, sequence, person_id=None):
     if segmented:
         columns += ["participation_id", "presence_segment", "reserved_start", "reserved_end"]
     columns += ['participation', 'team_lead', 'supervisor', 'team']
-    out = io.StringIO(newline="")
-    writer = csv.writer(out, quoting=csv.QUOTE_ALL)
-    writer.writerow(columns)
+    writer = CsvWriter()
+    writer.row(columns)
     for shift in snapshot["shifts"]:
         if inactive(shift):
             continue
@@ -329,8 +372,8 @@ def assignments_csv(snapshot, publication_id, sequence, person_id=None):
                 if segmented:
                     row += [p["id"], index, p["start"], p["end"]]
                 row += [p.get('participation', 'staff'), str(p.get('team_lead', False)).lower(), supervisor_label(snapshot, p), teams[p.get('id', p['person_id'])]]
-                writer.writerow([safe_cell(x) for x in row])
-    return out.getvalue()
+                writer.row(row)
+    return writer.take()
 
 
 def ics_escape(value: str) -> str:
@@ -501,6 +544,47 @@ CALENDAR_FEED_DETAIL = {'generic': frozenset(), 'event': frozenset({'type'}),
                         'event_date': frozenset({'type', 'place', 'role'})}
 assert tuple(CALENDAR_FEED_DETAIL) == PWA_DETAIL_LEVELS
 
+_MISSING_PLACE_LABELS = frozenset({'service not recorded', 'location not recorded'})
+
+
+def session_place(service_names, location_name) -> str:
+    """Canonical place label for a session: service and location together, deduplicated when identical or missing."""
+    seen, services = set(), []
+    for raw in service_names or ():
+        name = str(raw or '').strip()
+        low = name.casefold()
+        if not name or low in _MISSING_PLACE_LABELS or low in seen:
+            continue
+        seen.add(low)
+        services.append(name)
+    service = ' + '.join(services)
+    location = str(location_name or '').strip()
+    if location.casefold() in _MISSING_PLACE_LABELS:
+        location = ''
+    if not service:
+        return location
+    if not location:
+        return service
+    svc_low, loc_low = service.casefold(), location.casefold()
+    if loc_low == svc_low:
+        return service
+    sep = ' · '
+    if loc_low.endswith(sep + svc_low):
+        location = location[:-(len(service) + len(sep))].strip()
+    elif loc_low.startswith(svc_low + sep):
+        location = location[len(service) + len(sep):].strip()
+    if not location or location.casefold() == svc_low:
+        return service
+    return f'{service}{sep}{location}'
+
+
+def _shift_place(snapshot: dict, shift: dict) -> str:
+    services_map = snapshot.get('services') or {}
+    locations_map = snapshot.get('locations') or {}
+    service_names = [services_map.get(sid, {}).get('name', '') for sid in (shift.get('service_ids') or ())]
+    location_name = locations_map.get(shift.get('location_id'), {}).get('name', '')
+    return session_place(service_names, location_name)
+
 
 def calendar_feed(snapshots: list, person_id: str, name: str, *, detail: str, events=()) -> str:
     """A subscribed calendar: one person's duties across the current published rotas and audience-visible department events."""
@@ -530,7 +614,9 @@ def calendar_feed(snapshots: list, person_id: str, name: str, *, detail: str, ev
                           "DTSTART:" + stamp(start), "DTEND:" + stamp(end),
                           "SUMMARY:" + ics_escape(shift["type_snapshot"]["name"] if 'type' in shows else "Duty")]
                 if 'place' in shows:
-                    lines.append("LOCATION:" + ics_escape(snapshot["locations"][shift["location_id"]]["name"]))
+                    place = _shift_place(snapshot, shift)
+                    if place:
+                        lines.append("LOCATION:" + ics_escape(place))
                 lines.append("DESCRIPTION:" + ics_escape(description))
                 if label:
                     lines.append('X-FMUC-DATE-SETS:' + ics_escape(label))
@@ -568,11 +654,13 @@ def calendar(snapshot: dict, publication_id: str, sequence: int, person_id: str,
                     date_label=label)
                 if segmented:
                     description += " Full duty reservation: " + p["start"] + " to " + p["end"] + ". Off-cover gaps do not mean availability for another duty."
+                place = _shift_place(snapshot, shift)
                 lines += ["BEGIN:VEVENT", f"UID:{publication_id}-{shift['id']}-{person_id}{suffix}@rota.invalid", f"SEQUENCE:{sequence}",
                           "DTSTAMP:" + now_stamp, "DTSTART:" + stamp(start), "DTEND:" + stamp(end),
-                          "SUMMARY:" + ics_escape(shift["type_snapshot"]["name"]),
-                          "LOCATION:" + ics_escape(snapshot["locations"][shift["location_id"]]["name"]),
-                          "DESCRIPTION:" + ics_escape(description)]
+                          "SUMMARY:" + ics_escape(shift["type_snapshot"]["name"])]
+                if place:
+                    lines.append("LOCATION:" + ics_escape(place))
+                lines.append("DESCRIPTION:" + ics_escape(description))
                 if label:
                     lines.append('X-FMUC-DATE-SETS:' + ics_escape(label))
                 lines.append('END:VEVENT')

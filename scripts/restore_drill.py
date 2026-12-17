@@ -3,19 +3,22 @@
 database, check the migration head and sanity counts, print JSON pass/fail.
 
 Scratch target: ROTA_DRILL_DATABASE_URL or ROTA_DRILL_DATABASE_URL_FILE. Archives:
-ROTA_BACKUP_DIR. The restore refuses a populated target, so it cannot overwrite
-the running installation; recreate the scratch database before each drill.
+ROTA_BACKUP_DIR by default, or name a trusted encrypted archive and set
+ROTA_DRILL_GPG_HOME. Recreate the empty scratch database before each drill.
 """
 import argparse
+from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from apps.api.settings import secret_from_env
-from scripts.backup import restore
+from scripts.backup import ArchiveError, checksum_path, gpg_archive, recorded_checksum, reserve, restore, restore_verified
 from scripts.backup_job import archives
 from sqlalchemy.engine import make_url
 
@@ -43,18 +46,48 @@ def inspect(url):
     return {'migration_head':heads,'expected_head':expected,'head_ok':heads==[expected],
             'tables_ok':not missing,'missing_tables':missing,'counts':counts}
 
-def drill(archive:Path,url:str,source_url:str=''):
+def restore_encrypted(archive: Path, url: str, home: Path | None, expected: str | None):
+    if home is None or not home.is_dir():
+        raise ArchiveError('Set ROTA_DRILL_GPG_HOME to the restore keyring directory')
+    # A pull may carry the digest in its transfer record instead of a separate file.
+    marker = checksum_path(archive)
+    if expected is None or marker.exists() or marker.is_symlink():
+        recorded = recorded_checksum(archive)
+        if recorded is None or (expected is not None and recorded != expected):
+            raise ArchiveError('Encrypted archive needs a matching SHA-256 completion marker')
+        expected = recorded
+    with archive.open('rb') as source:
+        digest = hashlib.file_digest(source, 'sha256').hexdigest()
+        if digest != expected:
+            raise ArchiveError('Encrypted archive checksum mismatch')
+        source.seek(0)
+        with TemporaryDirectory(prefix='rota-drill-') as directory:
+            plaintext = Path(directory) / 'restore.dump'
+            with reserve(plaintext) as output:
+                gpg_archive(source, output, home)
+            return {**restore_verified(plaintext, url), 'archive_sha256': digest}
+
+
+def drill(archive: Path, url: str, source_url: str = '', *, gpg_home: Path | None = None,
+          archive_sha256: str | None = None):
     if source_url and target_key(source_url)==target_key(url):raise ValueError('Drill target is the source database')
     started=time.monotonic()
-    restored=restore(archive,url,trusted_source=True)
+    if archive.suffix == '.gpg':
+        restored = restore_encrypted(archive, url, gpg_home, archive_sha256)
+    else:
+        if archive_sha256 is not None:
+            raise ArchiveError('Name the encrypted archive for the supplied ciphertext checksum')
+        restored = restore(archive, url, trusted_source=True)
     checks=inspect(url)
     return {'ok':checks['head_ok'] and checks['tables_ok'],'archive':archive.name,'restore_seconds':round(time.monotonic()-started,1),
+            'drill_at':datetime.now(timezone.utc).isoformat(),'archive_sha256':restored['archive_sha256'],
             'sessions_revoked':restored['sessions_revoked'],**checks}
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('archive',type=Path,nargs='?',help='Default: newest rota-*.dump in ROTA_BACKUP_DIR')
     parser.add_argument('--directory',type=Path,default=os.getenv('ROTA_BACKUP_DIR'))
+    parser.add_argument('--gpg-home',type=Path,default=os.getenv('ROTA_DRILL_GPG_HOME') or None)
     args=parser.parse_args()
     url=secret_from_env('ROTA_DRILL_DATABASE_URL')
     if not url:parser.error('Set ROTA_DRILL_DATABASE_URL(_FILE) to an empty scratch database')
@@ -63,7 +96,11 @@ def main():
         found=archives(args.directory) if args.directory else []
         if not found:parser.error('No archive named and none found in ROTA_BACKUP_DIR')
         archive=found[0][1]
-    try:result=drill(archive,url,secret_from_env('DATABASE_URL'))
+    try:
+        result = drill(archive, url, secret_from_env('DATABASE_URL'), gpg_home=args.gpg_home,
+                       archive_sha256=os.getenv('ROTA_DRILL_ARCHIVE_SHA256'))
+    except ArchiveError as exc:
+        result={'ok':False,'archive':archive.name,'error':str(exc)}
     except subprocess.CalledProcessError as exc:
         result={'ok':False,'archive':archive.name,'error':'database utility failed','command':exc.cmd[0],'exit':exc.returncode}
     except Exception as exc:

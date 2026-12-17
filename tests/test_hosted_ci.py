@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import tarfile
+from types import SimpleNamespace
 import urllib.error
 import xml.etree.ElementTree as ET
 from fnmatch import fnmatchcase
@@ -206,13 +207,20 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
     small = not full and path == "apps/api/services/test_owner.py"
     heavy = path == "apps/api/services/test_heavy_owner.py"
     seconds = dict.fromkeys(unit_inventory, 24 if small or heavy else 130)
+    # An unrelated long test sets the bound for the verified full inventory.
+    seconds["tests/test_unrelated.py"] = 260
+    if small:
+        del seconds[unit]
+        seconds.update({f"tests/test_retired_{index}.py": 3000 for index in range(len(seconds))})
     if heavy:
         seconds[unit] = 450
 
     def owners(paths, inventory, *, direct_only, optional_unowned):
-        assert set(paths) == changed and inventory == set(files)
+        # One call with the whole scope; a full selection then names the path the selector could not own.
+        assert set(paths) == changed or len(paths) == 1 and set(paths) <= changed
+        assert inventory == set(files)
         assert direct_only and optional_unowned == {doc}
-        if path in {"tests/shared_fixture.py", "scripts/unowned.py"}:
+        if path in {"tests/shared_fixture.py", "scripts/unowned.py"} and path in paths:
             return None
         return {unit, browser}
 
@@ -253,10 +261,22 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
 
     plan = trusted_ci.plan(base, False, pr_unit_only=True)
     assert plan["selection"] == trusted_ci.PR_UNIT_ONLY
+    # The receipt names each full selection's rule and the changed paths that triggered it.
+    causes = plan["full_unit_causes"]
+    assert bool(causes) == full and all(set(cause) == {"rule", "paths"} for cause in causes)
+    if labels:
+        assert causes == [{"rule": "full-ci label", "paths": sorted(changed)}]
+    elif full:
+        assert [cause["paths"] for cause in causes] == [[path]]
     assert plan["replicas"] == [1]
     assert plan["suites"]["browser"]["shards"] == []
     shards = plan["suites"]["unit"]["shards"]
-    assert len(shards) == (1 if small else 4 if full or heavy else 3)
+    if full:
+        assert sorted(row["expected_seconds"] for row in shards) == [130, 130, 260, 260, 260]
+    else:
+        assert len(shards) == (1 if small else 4 if heavy else 3)
+    if small:
+        assert shards[0]["expected_seconds"] == 24 * len(required)
     expected = unit_inventory if full else required
     assert {path for shard in shards for path in shard["files"]} == expected
 
@@ -277,7 +297,7 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
         assert json.loads(affected) == sorted(expected)
 
     inventory = b"".join(f"100644 blob {tree}\t{path}\0".encode() for path in files)
-    counts = {"unit": 34, "browser": 52}
+    counts = {"unit": 31, "browser": 42}
 
     def verify(candidate_plan):
         return trusted_verdict.assert_inventory(candidate_plan, inventory, counts, changed,
@@ -316,6 +336,109 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
         trusted_ci.plan(base, False, pr_unit_only=True)
 
 
+def test_sweep_receipt_with_protected_hosted_plugin_already_loaded(tmp_path):
+    # The PR runner preloads its own plugin before importing candidate test helpers.
+    (tmp_path / "hosted_ci.py").write_text("TIMING_NODE = digest = unique_object = object()\n")
+    scripts = Path(hosted_ci.__file__).parent
+    probe = """
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, sys.argv[1])
+import hosted_ci
+sys.path.insert(0, sys.argv[2])
+import trusted_ci
+import trusted_verdict
+
+assert trusted_ci.hosted is hosted_ci
+assert trusted_ci.maker.digest is hosted_ci.digest
+report = Path(sys.argv[1]) / "junit.xml"
+for suffix in (".xml", ".selection.json", ".deselected.json"):
+    report.with_suffix(suffix).write_text("[]")
+report.with_suffix(".sweep-cases.json").write_text('[["tests/test_browser_example.py::test_view", []]]')
+with patch.object(trusted_ci, "invocation", return_value=0):
+    receipt = trusted_ci.invocation_receipt([], "browser", report, [], "1", None, sweep=True)
+assert "junit.sweep-cases.json" in receipt["sha256"]
+trusted_ci.maker.verify_sweep_files(report.parent, {"tests/test_browser_example.py"},
+                                    {"tests/test_browser_example.py::test_view": "passed"}, report, receipt, set())
+"""
+    subprocess.run([sys.executable, "-I", "-B", "-c", probe, str(tmp_path), str(scripts)], check=True)
+
+
+@pytest.mark.parametrize("sweep", [False, True])
+def test_only_sweep_seals_the_serial_collection_before_execution(monkeypatch, tmp_path, sweep):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+    from unittest.mock import Mock
+    from sweep_cases import SweepCases
+
+    output = tmp_path / "cases.json" if sweep else None
+    config = Mock()
+    config.getoption.side_effect = {"hosted_sweep_output": output}.__getitem__
+    hosted_ci.pytest_configure(config)
+    plugins = [call.args[0] for call in config.pluginmanager.register.call_args_list]
+    assert [p.output for p in plugins if isinstance(p, SweepCases)] == ([output] if sweep else [])
+    assert hosted_ci.execution_marker("browser") == "browser and not quarantine and not cpu_budget and not wall_benchmark"
+
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setattr(trusted_ci.hardening, "load", lambda: {"canaries": False, "node_census": True})
+    source = "tests/test_browser_example.py"
+    selected, budget = (source + "::test_view[" + name + "]" for name in ("functional", "budget"))
+    snapshots = []
+
+    def run(command, *, env):
+        options = dict(arg.split("=", 1) for arg in command if arg.startswith("--") and "=" in arg)
+        report = Path(options["--junitxml"])
+        if "--collect-only" in command:
+            assert command[command.index("-n") + 1] == "0"
+            assert ("--hosted-sweep-output" in options) == sweep
+            if sweep:
+                snapshots.append(Path(options["--hosted-sweep-output"]))
+                snapshots[0].write_text(json.dumps([[selected, []], [budget, ["cpu_budget"]]]))
+            Path(env["TRUSTED_COLLECTION_OUTPUT"]).write_text(json.dumps([selected]))
+            report.write_text("<testsuite/>")
+        else:
+            assert "--hosted-sweep-output" not in options and "TRUSTED_COLLECTION_OUTPUT" not in env
+            if sweep:
+                snapshots[0].write_text("[]")  # Execution cannot replace the parent's snapshot.
+            Path(options["--hosted-deselected-output"]).write_text(json.dumps([budget]))
+            report.write_text('<testsuite><testcase classname="tests.test_browser_example" '
+                              'name="test_view[functional]"/></testsuite>')
+        return 0
+
+    monkeypatch.setattr(trusted_ci.subprocess, "call", run)
+    report = tmp_path / "junit.xml"
+    receipt = trusted_ci.invocation_receipt([source], "browser", report, [], "2", None,
+                                            partial=sweep, sweep=sweep)
+    inventory = report.with_suffix(trusted_ci.SWEEP_CASES_SUFFIX)
+    assert inventory.exists() == (inventory.name in receipt["sha256"]) == sweep
+    if sweep:
+        assert json.loads(inventory.read_bytes()) == [
+            [trusted_ci.canonical_node(selected), []], [trusted_ci.canonical_node(budget), ["cpu_budget"]]]
+        assert receipt["sha256"][inventory.name] == hashlib.sha256(inventory.read_bytes()).hexdigest()
+
+
+def test_full_plan_orders_browser_shards_by_total_duration(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    browser = {"tests/test_browser_a.py": 10, "tests/test_browser_b.py": 9, "tests/test_browser_c.py": 8}
+    unit = {"tests/test_unit.py": 1}
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setattr(trusted_ci.maker, "context", lambda base: {"replicas": [1]})
+    monkeypatch.setattr(trusted_ci, "test_inventory", lambda: sorted(unit | browser))
+    monkeypatch.setattr(trusted_ci, "settings", lambda **kwargs: {"unit_shards": 1, "browser_shards": 2})
+    monkeypatch.setattr(trusted_ci.hosted, "load_durations", lambda path: {
+        "suites": {"unit": {"files": unit}, "browser": {"files": browser}},
+    })
+
+    plan = trusted_ci.plan(trusted_ci.hosted.git("rev-parse", "HEAD"), measurement=False)
+    shards = plan["suites"]["browser"]["shards"]
+    assert [sum(browser[path] for path in shard["files"]) for shard in shards] == [17, 10]
+    assert sorted(path for shard in shards for path in shard["files"]) == sorted(browser)
+
+
 def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
     import trusted_ci
@@ -328,7 +451,7 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
     seconds = {path: 30 + index for index, path in enumerate(browser)}
     event = {"repository": {"default_branch": "main", "full_name": "ShiftEZ-ai/shiftez-clinical"}}
     caller = "ShiftEZ-ai/shiftez-clinical/.github/workflows/main-browser-sweep.yml@refs/heads/main"
-    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
     monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
     monkeypatch.setenv("GITHUB_WORKFLOW_REF", caller)
     monkeypatch.delenv("TRUSTED_BOOTSTRAP", raising=False)
@@ -363,7 +486,7 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
     event_path = tmp_path / "event.json"
     event_path.write_text(json.dumps(event), encoding="utf-8")
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_path))
-    monkeypatch.setattr(trusted_ci.subprocess, "check_output", lambda *args, **kwargs: base)
+    monkeypatch.setattr(trusted_ci.subprocess, "check_output", lambda *args, **kwargs: candidate)
     monkeypatch.setenv("GITHUB_SHA", candidate)
     for environment, expected in (({}, "true"), ({"GITHUB_REF": "refs/heads/release/v0.1.1"}, "false"),
                                   ({"GITHUB_WORKFLOW_REF": caller.replace("main-browser-sweep", "ci")}, "false")):
@@ -375,7 +498,7 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
         selected = dict(line.split("=", 1) for line in output.read_text().splitlines())
         assert (selected["browser_sweep"], selected["pr_unit_only"]) == (expected, "false")
 
-    # Any other default-branch push caller keeps the full plan.
+    # The ordinary CI workflow keeps the full nightly plan.
     narrow = trusted_ci.settings() | {"unit_shards": 2, "browser_shards": 40}
     with monkeypatch.context() as context:
         context.setenv("GITHUB_WORKFLOW_REF", caller.replace("main-browser-sweep", "ci"))
@@ -383,11 +506,20 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
         full = trusted_ci.plan(base, False)
     assert "selection" not in full
     assert [len(full["suites"][suite]["shards"]) for suite in ("unit", "browser")] == [2, 40]
-    for kind in ("schedule", "workflow_dispatch", "pull_request", "merge_group"):
+    for kind in ("push", "pull_request", "merge_group", "workflow_dispatch"):
         assert not trusted_ci.main_browser_sweep(event, kind)
 
+    output.unlink()
+    with monkeypatch.context() as context:
+        context.setenv("GITHUB_WORKFLOW_REF", caller.replace("main-browser-sweep", "ci"))
+        context.setenv("GITHUB_EVENT_NAME", "schedule")
+        context.setattr(trusted_ci.subprocess, "check_output", lambda *args, **kwargs: base)
+        trusted_ci.select()
+    selected = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert (selected["browser_sweep"], selected["candidate_sha"]) == ("false", base)
+
     inventory = b"".join(f"100644 blob {tree}\t{path}\0".encode() for path in files)
-    counts = {"unit": 34, "browser": 52}
+    counts = {"unit": 31, "browser": 42}
 
     def verify(candidate_plan, **options):
         return trusted_verdict.assert_inventory(candidate_plan, inventory, counts, **({"sweep": True} | options))
@@ -468,19 +600,146 @@ def test_heavy_pr_unit_files_use_only_available_shards(monkeypatch):
     from trusted_ci import pr_unit_shards
 
     seconds = {"one.py": 450, "other.py": 300, "threshold.py": 280}
-    full = pr_unit_shards(list(seconds), seconds, 3, 3, workers=4)
+    full = pr_unit_shards(list(seconds), seconds, 3, 3, inventory=list(seconds), workers=4)
     assert len(full) == 3 and all("node_bucket" not in row for row in full)
-    bounded = pr_unit_shards(list(seconds), seconds, 4, 4, workers=4)
+    bounded = pr_unit_shards(list(seconds), seconds, 4, 4, inventory=list(seconds), workers=4)
     assert len(bounded) == 4
     assert [row["node_bucket"] for row in bounded if "node_bucket" in row] == [
         {"file": "one.py", "bucket": index, "buckets": 2} for index in range(2)]
-    assert pr_unit_shards(list(reversed(seconds)), seconds, 4, 4, workers=4) == bounded
+    assert pr_unit_shards(list(reversed(seconds)), seconds, 4, 4, inventory=list(seconds), workers=4) == bounded
     assert sorted(path for row in bounded for path in row["files"]) == ["one.py", "one.py", "other.py", "threshold.py"]
-    single_file = pr_unit_shards(["one.py"], seconds, 25, 25, workers=4)
+    single_file = pr_unit_shards(["one.py"], seconds, 25, 25, inventory=list(seconds), workers=4)
     assert len(single_file) == 2
     assert all(row["files"] == ["one.py"] and row["expected_seconds"] == 225 for row in single_file)
-    assert pr_unit_shards(["threshold.py"], seconds, 25, 25, workers=4) == [
+    assert pr_unit_shards(["threshold.py"], seconds, 25, 25, inventory=list(seconds), workers=4) == [
         {"files": ["threshold.py"], "expected_seconds": 280}]
+
+
+@pytest.mark.parametrize(("selected", "expected", "sizes"),
+                         [(60, 12, [500]), (150, 24, [600, 700]), (340, 34, [1000])])
+def test_pr_unit_shards_fill_whole_matrix_waves(monkeypatch, selected, expected, sizes):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    from trusted_ci import PR_UNIT_WAVE, pr_unit_shards
+
+    seconds = {f"test_{index:03}.py": 100 for index in range(340)}
+    shards = pr_unit_shards(sorted(seconds)[:selected], seconds, 34, 34, inventory=list(seconds), workers=4)
+    # A 60-second target would ask for 25 or more shards; whole waves need fewer, and no shard
+    # outgrows a full-inventory shard of 1,000 planned seconds.
+    assert len(shards) == expected and (expected == 34 or expected % PR_UNIT_WAVE == 0)
+    assert sorted({row["expected_seconds"] for row in shards}) == sizes
+    assert sorted(path for row in shards for path in row["files"]) == sorted(seconds)[:selected]
+
+
+def test_pr_unit_node_buckets_stay_in_the_last_wave(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    from trusted_ci import PR_UNIT_WAVE, pr_unit_shards
+
+    seconds = {f"heavy_{index}.py": 300 for index in range(10)} | {f"light_{index:03}.py": 100 for index in range(300)}
+    # Ten shards leave two free slots in the wave, so only the two heaviest files split.
+    shards = pr_unit_shards(sorted(seconds)[:10], seconds, 34, 34, inventory=list(seconds), workers=4)
+    assert len(shards) == PR_UNIT_WAVE
+    assert [row["node_bucket"]["file"] for row in shards if "node_bucket" in row] == [
+        "heavy_0.py", "heavy_0.py", "heavy_1.py", "heavy_1.py"]
+    heavy = pr_unit_shards(sorted(seconds)[:3], seconds, 34, 34, inventory=list(seconds), workers=4)
+    assert len(heavy) == 6 and all("node_bucket" in row for row in heavy)
+
+
+def test_pr_unit_waves_never_outgrow_the_longest_full_inventory_shard(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    from trusted_ci import pr_unit_shards
+
+    seconds = {f"{name}_{index:02}.py": weight for name, weight in (("long", 1000), ("mid", 700), ("short", 300))
+               for index in range(17)}
+    selected = sorted(file for file in seconds if file.startswith("mid_"))
+    # The full inventory plans 34 shards of 1,000 s; one wave of 12 would put two 700 s files in five shards.
+    shards = pr_unit_shards(selected, seconds, 34, 34, inventory=list(seconds), workers=4)
+    assert max(row["expected_seconds"] for row in shards) == 700
+    assert {path for row in shards for path in row["files"]} == set(selected)
+
+
+def test_pr_unit_shards_keep_full_plan_shards_when_no_wave_fits(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    seconds = {f"test_{index:03}.py": 100 for index in range(340)}
+    balance = trusted_ci.hosted.balance
+
+    def lopsided(files, weights, count):
+        if len(files) == len(seconds):
+            return balance(files, weights, count)
+        rows = [sorted(files[count - 1:])] + [[file] for file in files[:count - 1]]
+        return [{"files": row, "expected_seconds": 100.0 * len(row)} for row in rows]
+
+    monkeypatch.setattr(trusted_ci.hosted, "balance", lopsided)
+    full = [set(row["files"]) for row in balance(sorted(seconds), seconds, 34)]
+    shards = trusted_ci.pr_unit_shards(sorted(seconds)[:150], seconds, 34, 34, inventory=list(seconds), workers=4)
+    assert all(row["expected_seconds"] == 100 * len(row["files"]) for row in shards)
+    assert all(any(set(row["files"]) <= files for files in full) for row in shards)
+    assert sorted(path for row in shards for path in row["files"]) == sorted(seconds)[:150]
+
+
+def test_pr_unit_bound_ignores_timings_for_retired_files(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    from trusted_ci import pr_unit_shards
+
+    selected = [f"affected_{index:02}.py" for index in range(17)]
+    other = [f"other_{index:02}.py" for index in range(17)]
+    inventory = sorted(selected + other)
+    # One new file has no timing yet. The verified median is 250 s even with retired rows.
+    seconds = dict.fromkeys(selected[:-1], 400) | dict.fromkeys(other[:-1], 100)
+    retired = {f"retired_{index:02}.py": 3000 for index in range(17)}
+    shards = pr_unit_shards(selected, seconds | retired, 34, 34, inventory=inventory, workers=4)
+    assert shards == pr_unit_shards(selected, seconds, 34, 34, inventory=inventory, workers=4)
+    assert {path for row in shards for path in row["files"]} == set(selected)
+    assert max(row["expected_seconds"] for row in shards) == 400
+    assert pr_unit_shards(selected[-1:], seconds | retired, 34, 34, inventory=inventory, workers=4) == [
+        {"files": selected[-1:], "expected_seconds": 250}]
+    with pytest.raises(ValueError, match="do not cover any verified Unit test files"):
+        pr_unit_shards(selected, retired, 34, 34, inventory=inventory, workers=4)
+
+
+def test_pr_unit_shards_keep_full_plan_when_node_buckets_overrun(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    groups = [(300, 50), (170, 100, 80), (140, 210), (80, 160, 110),
+              (180, 30, 140), (140, 210), (80, 120, 150)]
+    projected = [{"files": [f"selected_{group}_{index}.py" for index in range(len(weights))],
+                  "expected_seconds": sum(weights)} for group, weights in enumerate(groups)]
+    seconds = {file: weight for row, weights in zip(projected, groups) for file, weight in zip(row["files"], weights)}
+    selected = sorted(seconds)
+    other = [f"other_{index}.py" for index in range(6)]
+    seconds.update(dict.fromkeys(other, 350))
+    inventory = sorted(seconds)
+    balance = hosted_ci.balance
+
+    def whole_file_plan(files, weights, count):
+        if files == inventory:
+            return projected + [{"files": [file], "expected_seconds": weights[file]} for file in other]
+        if count == 1:
+            return balance(files, weights, count)
+        rows = [files[count - 1:]] + [[file] for file in files[:count - 1]]
+        return [{"files": row, "expected_seconds": sum(weights[file] for file in row)} for row in rows]
+
+    monkeypatch.setattr(trusted_ci.hosted, "balance", whole_file_plan)
+    # The fallback fits at 350 s per shard. Rebalancing around the split 300 s file reaches 360 s.
+    assert trusted_ci.longest(trusted_ci.pr_unit_node_shards(projected, selected, seconds, 13)) == 360
+    shards = trusted_ci.pr_unit_shards(selected, seconds, 13, 13, inventory=inventory, workers=1)
+    assert shards == projected
+
+
+def test_pr_unit_wave_matches_the_unit_matrix_limit(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import job_pool
+    from ci_settings import load_ci_settings
+    from trusted_ci import PR_UNIT_WAVE
+
+    assert PR_UNIT_WAVE == load_ci_settings()["unit_wave"]
+    unit = job_pool.load(job_pool.WORKFLOWS / "ci.yml")["jobs"]["unit"]["strategy"]["max-parallel"]
+    assert job_pool.parallel_limit(unit, "pull_request", default_branch=True) == PR_UNIT_WAVE
+    assert job_pool.parallel_limit(unit, "pull_request", default_branch=False) == 31
+    for event in ("push", "schedule", "workflow_dispatch"):
+        assert job_pool.parallel_limit(unit, event) == 31
 
 
 def test_golden_scenario_buckets_cover_real_collection_without_splitting_scenarios(monkeypatch, tmp_path):
@@ -705,7 +964,8 @@ def test_pr_unit_ownership_widens_for_drift_deletion_and_shared_fixtures(
     selected = trusted_ci.pr_unit_files(changed, files, base=base, candidate=candidate,
                                         trusted_sha=trusted if drift else base)
     assert selected == files - {trusted_ci.PR_BROWSER_SMOKE}
-    assert roots == ([] if deleted else [None] if reads_trusted else ["base\n"])
+    # The second read finds the unowned path for the receipt, from the same tree.
+    assert roots == ([] if deleted else [None] * 2 if reads_trusted else ["base\n"] * 2)
 
 
 def test_pr_unit_stale_base_selects_from_its_verified_tree_and_logs_each_full_cause(monkeypatch, capsys):
@@ -726,6 +986,7 @@ def test_pr_unit_stale_base_selects_from_its_verified_tree_and_logs_each_full_ca
                 raise subprocess.CalledProcessError(1, "git")
             return b""
         if args[0] == "archive":
+            assert args == ("archive", "--format=tar", base)
             return tar_of({owner: "from apps.api.services import example\n"})
         return b"A\0tests/test_new_on_main.py\0"
 
@@ -741,27 +1002,36 @@ def test_pr_unit_stale_base_selects_from_its_verified_tree_and_logs_each_full_ca
     monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": owners})
 
     def select(paths, labels=()):
-        selected = trusted_ci.pr_unit_files(paths, files, base=base, candidate=candidate, trusted_sha=trusted,
-                                            labels=labels)
-        return selected, capsys.readouterr().out
+        selected, causes = trusted_ci.pr_unit_selection(paths, files, base=base, candidate=candidate,
+                                                        trusted_sha=trusted, labels=labels)
+        return selected, causes, capsys.readouterr().out
 
-    selected, out = select(changed)
-    assert owner in selected and {guard, unrelated}.isdisjoint(selected)
-    assert f"reading test ownership from PR base {base}; main differs first at A tests/test_new_on_main.py" in out
+    selected, causes, out = select(changed)
+    assert owner in selected and {guard, unrelated}.isdisjoint(selected) and causes == []
+    assert trusted_ci.ownership_drift(git, base, trusted) == "A tests/test_new_on_main.py"
+    assert base not in out and trusted not in out and "tests/test_new_on_main.py" not in out
+    assert "reading test ownership from the verified PR base because main differs" in out
     assert "FULL" not in out
 
     ancestor = False
-    selected, out = select(changed)
+    selected, causes, out = select(changed)
     assert unrelated in selected
-    assert f"FULL ({trusted_ci.UNRELATED_BASE}: {base})" in out
+    assert causes == [{"rule": trusted_ci.UNRELATED_BASE, "paths": sorted(changed)}]
+    assert f"FULL ({trusted_ci.UNRELATED_BASE}: {next(iter(changed))})" in out
     assert trusted not in out
     ancestor = True
 
-    selected, out = select(changed | {"package-lock.json", "apps/web/src/generated.ts", "tests/conftest.py"},
-                           labels=[{"name": "full-ci"}])
+    labelled = changed | {"package-lock.json", "apps/web/src/generated.ts", "tests/conftest.py"}
+    selected, causes, out = select(labelled, labels=[{"name": "full-ci"}])
     assert {guard, unrelated} <= selected
+    assert causes == [
+        {"rule": "full-ci label", "paths": sorted(labelled)},
+        {"rule": "lockfile", "paths": ["package-lock.json"]},
+        {"rule": "generated contracts (generated.ts)", "paths": ["apps/web/src/generated.ts"]},
+        {"rule": "pytest configuration (conftest.py)", "paths": ["tests/conftest.py"]},
+    ]
     assert [line for line in out.splitlines() if "FULL (" in line] == [
-        "PR unit selection: FULL (full-ci label)",
+        f"PR unit selection: FULL (full-ci label: {', '.join(sorted(labelled))})",
         "PR unit selection: FULL (lockfile: package-lock.json)",
         "PR unit selection: FULL (generated contracts (generated.ts): apps/web/src/generated.ts)",
         "PR unit selection: FULL (pytest configuration (conftest.py): tests/conftest.py)",
@@ -769,11 +1039,402 @@ def test_pr_unit_stale_base_selects_from_its_verified_tree_and_logs_each_full_ca
 
     monkeypatch.setattr(trusted_ci.policy, "tier", lambda path, *args: (1, "CI helper") if "tools" in path
                         else (2, "product"))
-    selected, out = select(changed | {"scripts/tools_helper.py"})
-    assert "FULL (test configuration or control: scripts/tools_helper.py (CI helper))" in out
-    monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": lambda *a, **kw: None})
-    selected, out = select(changed)
-    assert "FULL (unresolved direct test ownership" in out
+    selected, causes, out = select(changed | {"scripts/tools_helper.py"})
+    assert causes == [{"rule": "test configuration or control (CI helper)", "paths": ["scripts/tools_helper.py"]}]
+    assert "FULL (test configuration or control (CI helper): scripts/tools_helper.py)" in out
+    monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {
+        "direct_test_owners": lambda paths, *a, **kw: None if "apps/web/src/unowned.ts" in paths else {owner}})
+    selected, causes, out = select(changed | {"apps/web/src/unowned.ts"})
+    assert unrelated in selected
+    assert causes == [{"rule": "unresolved direct test ownership", "paths": ["apps/web/src/unowned.ts"]}]
+    assert "FULL (unresolved direct test ownership: apps/web/src/unowned.ts)" in out
+    # A shared fixture can select every unit file without failing ownership; the receipt still names it.
+    fixture, units = "tests/shared_fixture.py", files - {trusted_ci.PR_BROWSER_SMOKE}
+    monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {
+        "direct_test_owners": lambda paths, *a, **kw: units if fixture in paths else {owner}})
+    selected, causes, out = select(changed | {fixture})
+    assert selected == units
+    assert causes == [{"rule": "owners of a changed path include every unit file", "paths": [fixture]}]
+
+
+def git_repo(root, files):
+    def git(*args):
+        return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True).stdout
+    git("init", "-q")
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    git("add", "-A")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "Fixture")
+    return git("rev-parse", "HEAD").decode().strip()
+
+
+def test_pipeline_readers_are_unit_tests_naming_a_ci_helper(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    head = git_repo(tmp_path, {
+        ".github/scripts/plan_helper.py": "WEIGHTS = 'ci/hosted-durations.json'\n",
+        "ci/ledger_tool.py": "import plan_helper\n",
+        "tests/test_plans.py": "import plan_helper\n",
+        "tests/nested/test_ledger.py": "from ledger_tool import main\n",
+        "tests/test_unrelated.py": "plan_helpers = 1\n",
+        "tests/test_browser_plans.py": "import plan_helper\n",
+        "tests/test_listed_later.py": "import plan_helper\n",
+    })
+    monkeypatch.chdir(tmp_path)
+    files = {"tests/test_plans.py", "tests/nested/test_ledger.py", "tests/test_unrelated.py",
+             "tests/test_browser_plans.py"}
+    assert trusted_ci.pipeline_readers(head, files) == {"tests/test_plans.py", "tests/nested/test_ledger.py"}
+
+
+def test_audit_tool_lock_selects_transitive_source_identity_readers(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    root = Path(hosted_ci.__file__).resolve().parents[2]
+    direct = "tests/test_identity.py"
+    queued = "tests/test_generation_population.py"
+    alternate = "tests/test_other_identity.py"
+    unrelated = "tests/test_unrelated.py"
+    lock = "requirements/audit-tool.lock"
+    base = git_repo(tmp_path, {
+        **dict.fromkeys(trusted_ci.PR_SMOKE, "pass\n"),
+        "scripts/affected_tests.py": (root / "scripts/affected_tests.py").read_text(encoding="utf-8"),
+        ".github/scripts/cache_helper.py": "pass\n",
+        "apps/api/services/catalogue_proof_identity.py": "def identity(root): return root.glob('*.lock')\n",
+        "apps/api/services/jobs.py": "from .catalogue_proof_identity import identity\n",
+        "packages/domain/build_inputs.py": "def identity(root): return root.glob('*.lock')\n",
+        direct: "from apps.api.services.catalogue_proof_identity import identity\n",
+        queued: "from apps.api.services.jobs import identity\n",
+        alternate: "from packages.domain.build_inputs import identity\n",
+        unrelated: "pass\n",
+        lock: "demo==1\n",
+    })
+    head = git_repo(tmp_path, {lock: "demo==2\n"})
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(trusted_ci, "TRUSTED", tmp_path)
+    files = trusted_ci.PR_SMOKE | {direct, queued, alternate, unrelated}
+    changed = trusted_ci.pr_changed_files(base, head, trusted_ci.policy.git)
+    assert changed == {lock}
+
+    selected, causes = trusted_ci.pr_unit_selection(changed, files, base=base, candidate=head, trusted_sha=base)
+
+    assert selected == files - {trusted_ci.PR_BROWSER_SMOKE}
+    assert causes == [{"rule": "lockfile", "paths": [lock]}]
+
+
+@pytest.mark.parametrize("stale_base", [True, False])
+def test_audit_lock_keeps_full_inventory_when_wrapper_import_changes(monkeypatch, tmp_path, stale_base):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    root = Path(hosted_ci.__file__).resolve().parents[2]
+    lock = "requirements/audit-tool.lock"
+    wrapper = "apps/api/services/jobs.py"
+    linked = "from .catalogue_proof_identity import identity\n"
+    unlinked = "def identity(root): return []\n"
+    downstream_test = "tests/test_queued.py"
+    base = git_repo(tmp_path, {
+        **dict.fromkeys(trusted_ci.PR_SMOKE | {"tests/test_organisation_isolation.py"}, "pass\n"),
+        "scripts/affected_tests.py": (root / "scripts/affected_tests.py").read_text(encoding="utf-8"),
+        ".github/scripts/cache_helper.py": "pass\n",
+        "apps/api/services/catalogue_proof_identity.py": "def identity(root): return root.glob('*.lock')\n",
+        wrapper: linked if stale_base else unlinked,
+        "apps/api/services/queued_job.py": "from .jobs import identity\n",
+        "tests/test_identity.py": "from apps.api.services.catalogue_proof_identity import identity\n",
+        "tests/test_wrapper.py": "from apps.api.services.jobs import identity\n",
+        downstream_test: "from apps.api.services.queued_job import identity\n",
+        "tests/test_unrelated.py": "pass\n",
+        lock: "demo==1\n",
+    })
+    changes = {lock: "demo==2\n"}
+    if not stale_base:
+        changes[wrapper] = linked
+    head = git_repo(tmp_path, changes)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(trusted_ci, "TRUSTED", tmp_path)
+    trusted = base
+    subprocess.run(["git", "switch", "--detach", base], check=True, capture_output=True)
+    if stale_base:
+        trusted = git_repo(tmp_path, {wrapper: unlinked})
+        assert trusted_ci.ownership_drift(trusted_ci.policy.git, base, trusted) is None
+    files = set(trusted_ci.test_inventory())
+    changed = trusted_ci.pr_changed_files(base, head, trusted_ci.policy.git)
+    assert changed == set(changes)
+
+    selected, causes = trusted_ci.pr_unit_selection(changed, files, base=base, candidate=head, trusted_sha=trusted)
+
+    assert downstream_test in selected
+    assert selected == files - {trusted_ci.PR_BROWSER_SMOKE}
+    assert causes == [{"rule": "lockfile", "paths": [lock]}]
+
+
+@pytest.mark.parametrize("bootstrap", [False, True])
+def test_release_branch_plan_records_full_unit_lock_cause(monkeypatch, tmp_path, bootstrap):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    release = "release/v1.2.3"
+    locks = {"requirements/audit-tool.lock", "requirements/build.lock"}
+    units = {"tests/test_first.py", "tests/test_second.py"}
+    browser = {"tests/test_browser_release.py"}
+    base = git_repo(tmp_path, dict.fromkeys(units | browser, "pass\n") | dict.fromkeys(locks, "demo==1\n"))
+    head = git_repo(tmp_path, dict.fromkeys(locks, "demo==2\n"))
+    monkeypatch.chdir(tmp_path)
+    subprocess.run(["git", "update-ref", f"refs/remotes/origin/{release}", base], check=True)
+    subprocess.run(["git", "switch", "--detach", base], check=True, capture_output=True)
+    subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "merge", "--no-ff", "--no-edit", head], check=True, capture_output=True)
+    candidate = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({
+        "repository": {"id": trusted_ci.policy.REPOSITORY, "full_name": "ShiftEZ-ai/shiftez-clinical",
+                       "default_branch": "main"},
+        "pull_request": {"base": {"ref": release, "sha": base}, "head": {"sha": head}, "labels": []},
+    }), encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_SHA", candidate)
+    monkeypatch.delenv("TRUSTED_BOOTSTRAP", raising=False)
+    monkeypatch.delenv("CI_ALLOWANCE_DATE", raising=False)
+    monkeypatch.setattr(trusted_ci.maker, "context",
+                        lambda revision: {"bootstrap": bootstrap, "replicas": [1, 2] if bootstrap else [1]})
+    monkeypatch.setattr(trusted_ci, "settings", lambda **kwargs: {"unit_shards": 2, "browser_shards": 1})
+
+    plan = trusted_ci.plan(base, False)
+
+    assert plan["base_sha"] == base and plan["sha"] == candidate
+    assert "selection" not in plan
+    causes = [{"rule": "lockfile", "paths": sorted(locks)}]
+    if bootstrap:
+        causes.append({"rule": "bootstrap requires full selection", "paths": sorted(locks)})
+    assert plan["full_unit_causes"] == causes
+    for suite, expected in (("unit", units), ("browser", browser)):
+        assert {path for shard in plan["suites"][suite]["shards"] for path in shard["files"]} == expected
+
+
+def test_initial_bootstrap_plan_records_every_changed_lock(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    locks = {"requirements/audit-tool.lock", "requirements/build.lock"}
+    units = {"tests/test_first.py", "tests/test_second.py"}
+    browser = {"tests/test_browser_initial.py"}
+    base = git_repo(tmp_path, dict.fromkeys(units | browser, "pass\n") | dict.fromkeys(locks, "demo==1\n"))
+    head = git_repo(tmp_path, dict.fromkeys(locks, "demo==2\n") | {"packages/example.py": "pass\n"})
+    repo = {"id": trusted_ci.policy.REPOSITORY, "full_name": "ShiftEZ-ai/shiftez-clinical", "default_branch": "main"}
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({
+        "repository": repo,
+        "pull_request": {"base": {"ref": "main", "sha": base, "repo": repo},
+                         "head": {"sha": head, "repo": repo}, "labels": []},
+    }), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    monkeypatch.setenv("GITHUB_SHA", "a" * 40)
+    monkeypatch.setenv("TRUSTED_BOOTSTRAP", "true")
+    monkeypatch.delenv("CI_ALLOWANCE_DATE", raising=False)
+    monkeypatch.setattr(trusted_ci, "settings", lambda **kwargs: {"unit_shards": 2, "browser_shards": 1})
+
+    plan = trusted_ci.plan(base, False)
+
+    assert plan["base_sha"] == base and plan["sha"] == head
+    assert plan["replicas"] == [1, 2] and "selection" not in plan
+    for suite, expected in (("unit", units), ("browser", browser)):
+        assert {path for shard in plan["suites"][suite]["shards"] for path in shard["files"]} == expected
+    assert plan["full_unit_causes"] == [
+        {"rule": "lockfile", "paths": sorted(locks)},
+        {"rule": "bootstrap requires full selection", "paths": sorted(locks | {"packages/example.py"})},
+    ]
+
+
+@pytest.mark.parametrize("combined", [False, True])
+def test_full_selection_reports_required_and_combined_ownership(monkeypatch, combined):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    first, second = "scripts/first.py", "scripts/second.py"
+    first_test, second_test = "tests/test_first.py", "tests/test_second.py"
+    changed = {first, second} if combined else {first}
+    files = trusted_ci.PR_SMOKE | ({first_test, second_test} if combined else {first_test})
+    owners = {first: {first_test}, second: {second_test}}
+    if combined:
+        owners[first] |= trusted_ci.PR_SMOKE
+
+    def select(paths, *args, **kwargs):
+        return set().union(*(owners[path] for path in paths))
+
+    monkeypatch.setattr(trusted_ci, "pr_test_control", lambda *args: None)
+    monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": select})
+
+    selected, causes = trusted_ci.pr_unit_selection(changed, files, base="base", candidate="head", trusted_sha="base")
+
+    rule = ("owners of changed paths include every unit file" if combined
+            else "selected and required tests cover every unit file")
+    assert selected == files - {trusted_ci.PR_BROWSER_SMOKE}
+    assert causes == [{"rule": rule, "paths": sorted(changed)}]
+
+
+def test_only_ci_helpers_and_named_tests_read_the_shard_weights():
+    # A weights change selects the tests naming the file and those naming a CI helper; any other code that read it
+    # would hide its tests from that selection.
+    root = Path(hosted_ci.__file__).resolve().parents[2]
+    found = subprocess.run(["git", "-C", str(root), "grep", "-l", "-F", "hosted-durations.json", "--",
+                            "*.py", "*.ts", "*.js", "*.mjs", "*.cjs", "*.sh"], capture_output=True, text=True)
+    assert found.returncode == 0, found.stderr
+    readers = {path for path in found.stdout.split() if not re.fullmatch(r"tests/(?:[\w-]+/)*test_[\w-]+\.py", path)}
+    assert readers and all(path.startswith((".github/scripts/", "ci/")) for path in readers), readers
+
+
+def test_shard_weights_change_runs_its_readers_instead_of_the_full_inventory(monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    assert trusted_ci.SHARD_WEIGHTS == "ci/hosted-durations.json"
+    weights, settings, helper = trusted_ci.SHARD_WEIGHTS, "ci/bootstrap-settings.json", "scripts/tools_helper.py"
+    direct, reader, unrelated = "tests/test_weights_named.py", "tests/test_pipeline.py", "tests/test_unrelated.py"
+    files = trusted_ci.PR_SMOKE | {direct, reader, unrelated, "tests/test_organisation_isolation.py"}
+    unit_inventory = {path for path in files if not Path(path).name.startswith("test_browser")}
+    candidate = "b" * 40
+    readers = []
+
+    def git(*args):
+        assert args[0] in {"ls-tree", "grep"} and candidate in args
+        readers.append(args[0])
+        if args[0] == "ls-tree":
+            return b".github/scripts/trusted_ci.py\nci/make_known_failures.py\nci/notes.md\n"
+        assert args[-5:] == ("-E", "make_known_failures|trusted_ci", candidate, "--", "tests")
+        return f"{candidate}:{reader}\n{candidate}:{trusted_ci.PR_BROWSER_SMOKE}\n".encode()
+
+    def owners(paths, inventory, *, direct_only, optional_unowned):
+        assert weights in paths
+        return None if unowned else {direct}
+
+    def control(path, before, after, inventory):
+        assert path != weights, "shard weights are not a test control"
+        return (1, "CI helper") if path == helper else (2, "test input")
+
+    monkeypatch.setattr(trusted_ci.policy, "git", git)
+    monkeypatch.setattr(trusted_ci.policy, "control_inventory", lambda revision: {
+        "helpers": set(), "product_imports": set()})
+    monkeypatch.setattr(trusted_ci.policy, "read_file", lambda revision, path: b"{}\n")
+    monkeypatch.setattr(trusted_ci.policy, "tier", control)
+    monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": owners})
+
+    def select(*paths):
+        selected, causes = trusted_ci.pr_unit_selection({weights, *paths}, files, base="a" * 40,
+                                                        candidate=candidate, trusted_sha="a" * 40)
+        return selected, causes, capsys.readouterr().out
+
+    unowned = False
+    selected, causes, out = select()
+    assert causes == [] and "FULL" not in out and readers == ["ls-tree", "grep"]
+    assert selected == (trusted_ci.PR_SMOKE - {trusted_ci.PR_BROWSER_SMOKE}) | {direct, reader}
+
+    # Other protected paths, other test controls and an unowned weights file still select every unit file.
+    readers.clear()
+    for paths, expected in (
+            ((settings,), {"rule": "CI control or protected path", "paths": [settings]}),
+            ((helper,), {"rule": "test configuration or control (CI helper)", "paths": [helper]})):
+        selected, causes, out = select(*paths)
+        assert (selected, causes) == (unit_inventory, [expected]), paths
+    unowned = True
+    selected, causes, out = select()
+    assert (selected, causes) == (unit_inventory, [{"rule": "unresolved direct test ownership", "paths": [weights]}])
+    assert readers == []
+
+
+LOCK_GLOB = r"""glob\(['"]\*\.lock['"]\)|requirements/\*\.lock"""
+
+
+def assert_tool_lock_cache_keys(workflow, pattern):
+    from workflow_privacy import WorkflowLoader
+    from yaml import compose
+
+    def fields(node):
+        return {name.value: value for name, value in node.value}
+
+    jobs = fields(fields(compose(workflow, Loader=WorkflowLoader))["jobs"])
+    allowed = set()
+    for job in jobs.values():
+        steps = fields(job).get("steps")
+        if steps is None:
+            continue
+        for step in steps.value:
+            action = fields(step)
+            uses = action.get("uses")
+            if uses is None or uses.value.partition("@")[0] not in {"actions/cache", "actions/cache/restore",
+                                                                  "actions/cache/save"}:
+                continue
+            key = fields(action["with"]).get("key") if "with" in action else None
+            if key is None:
+                continue
+            start, end = key.start_mark.index, key.end_mark.index
+            for expression in re.finditer(r"\$\{\{\s*hashFiles\(([^{}]*)\)\s*\}\}", workflow[start:end]):
+                allowed.update(start + expression.start(1) + match.start()
+                               for match in re.finditer(pattern, expression[1]))
+    assert allowed and allowed == {match.start() for match in re.finditer(pattern, workflow)}
+
+
+def test_tool_lock_is_installed_nowhere_and_read_only_through_the_lock_glob(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+
+    root = Path(hosted_ci.__file__).resolve().parents[2]
+    lock = Path("requirements/audit-tool.lock")
+
+    def grep(*pattern):
+        found = subprocess.run(["git", "-C", str(root), "grep", "-l", *pattern, "--", ".", ":!tests/", ":!*.md"],
+                               capture_output=True, text=True)
+        assert found.returncode in (0, 1), found.stderr
+        return set(found.stdout.split())
+
+    assert grep("-F", lock.stem) == {lock.as_posix()}
+    # The CI cache key hashes every lock; that changes cache hits, never test outcomes.
+    assert grep("-E", LOCK_GLOB) == {
+        ".github/scripts/dependency_snapshot.py", "apps/api/services/catalogue_proof_identity.py",
+        ".github/workflows/ci.yml"}
+    assert_tool_lock_cache_keys((root / ".github/workflows/ci.yml").read_text(encoding="utf-8"), LOCK_GLOB)
+
+
+def test_tool_lock_cache_guard_rejects_globs_outside_hash_expressions(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+
+    cache = """\
+jobs:
+  checks:
+    steps:
+      - uses: actions/cache/restore@pinned
+        with:
+          key: ${{ hashFiles('candidate/requirements/*.lock') }}
+"""
+    assert_tool_lock_cache_keys(cache, LOCK_GLOB)
+    for extra in (
+            "      - run: for lock in requirements/*.lock; do pip install -r \"$lock\"; done\n",
+            "          restore-keys: ${{ hashFiles('candidate/requirements/*.lock') }}\n"):
+        with pytest.raises(AssertionError):
+            assert_tool_lock_cache_keys(cache + extra, LOCK_GLOB)
+
+
+@pytest.mark.parametrize("runtime_lock", [None, "requirements/build.lock", "requirements/test.lock",
+                                          "requirements/postgres.lock", "requirements/policy.lock"])
+def test_tool_lock_change_runs_its_readers_and_runtime_locks_still_run_everything(monkeypatch, runtime_lock):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    lock = "requirements/audit-tool.lock"
+    digest_owner, reader, unrelated = "tests/test_lock_digest.py", "tests/test_pipeline.py", "tests/test_unrelated.py"
+    files = trusted_ci.PR_SMOKE | {digest_owner, reader, unrelated, "tests/test_organisation_isolation.py"}
+    candidate = "b" * 40
+
+    monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: pytest.fail("unexpected ownership selection"))
+    changed = {lock} | ({runtime_lock} if runtime_lock else set())
+    selected, causes = trusted_ci.pr_unit_selection(changed, files, base="a" * 40, candidate=candidate,
+                                                    trusted_sha="a" * 40)
+    assert causes == [{"rule": "lockfile", "paths": sorted(changed)}]
+    assert selected == files - {trusted_ci.PR_BROWSER_SMOKE}
 
 
 @pytest.mark.parametrize("owners", [[], {"tests/test_missing.py"}])
@@ -781,7 +1442,7 @@ def test_pr_unit_selection_refuses_malformed_ownership(monkeypatch, owners):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
     import trusted_ci
 
-    monkeypatch.setattr(trusted_ci, "pr_test_controls", lambda *args: None)
+    monkeypatch.setattr(trusted_ci, "pr_test_control", lambda *args: None)
     monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": lambda *a, **kw: owners})
     with pytest.raises(ValueError, match="Could not verify affected test ownership"):
         trusted_ci.pr_unit_files({"scripts/example.py"}, trusted_ci.PR_SMOKE,
@@ -796,13 +1457,62 @@ def test_pr_unit_selection_checks_inventory_for_test_source_changes(monkeypatch,
     owner = "tests/test_owner.py"
     guard = "tests/test_shard_features.py"
     files = trusted_ci.PR_SMOKE | trusted_ci.TEST_SOURCE_GUARDS | {owner, guard, "tests/test_unrelated.py"}
-    monkeypatch.setattr(trusted_ci, "pr_test_controls", lambda *args: None)
+    monkeypatch.setattr(trusted_ci, "pr_test_control", lambda *args: None)
     monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": lambda *a, **kw: {owner}})
 
     selected = trusted_ci.pr_unit_files({changed}, files, base="base", candidate="candidate", trusted_sha="base")
 
     assert {guard, owner} <= selected
     assert "tests/test_unrelated.py" not in selected
+
+
+def test_workspace_baselines_triggers_clinical_safety_hard_limit(monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    required = trusted_ci.pr_required_files({"apps/api/workspace_baselines.py"}, set(), exact_base=True)
+    assert {
+        "tests/test_mandatory_safety_rules.py",
+        "tests/test_cp_sat_generation.py",
+        "tests/test_golden_scenarios.py",
+        "tests/test_organisation_isolation.py",
+    } <= required
+    assert "PR hard-limit coverage: clinical safety (changed inputs in apps/api/workspace_baselines.py)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("case", "changed", "labels", "retired", "deleted", "unowned"), [
+    ("full:label", {"apps/api/services/example.py"}, [{"name": "full-ci"}], set(), False, False),
+    ("full:lock", {"requirements/test.lock"}, [], set(), False, False),
+    ("full:retired", {"tests/quarantine-retired.json"}, [], set(), False, False),
+    ("full:protected", {".github/workflows/ci.yml"}, [], set(), False, False),
+    ("full:unowned", {"scripts/unowned.py"}, [], set(), False, True),
+    ("full:deleted", {"tests/test_removed.py"}, [], set(), True, False),
+    ("full:conftest", {"tests/conftest.py"}, [], set(), False, False),
+    ("full:allowance", {"tests/quarantine.json"}, [], None, False, False),
+    ("full:generated", {"apps/web/src/generated.ts"}, [], set(), False, False),
+])
+def test_pr_unit_selection_preserves_all_nine_full_fallback_cases(
+        monkeypatch, capsys, case, changed, labels, retired, deleted, unowned):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    owner = "tests/test_owner.py"
+    unrelated = "tests/test_unrelated.py"
+    files = (trusted_ci.PR_SMOKE | trusted_ci.TEST_SOURCE_GUARDS
+             | {owner, unrelated, "tests/test_organisation_isolation.py"})
+    monkeypatch.setattr(trusted_ci, "ownership_drift", lambda *args: None)
+    monkeypatch.setattr(trusted_ci, "quarantine_removal_files", lambda *args: retired)
+    monkeypatch.setattr(trusted_ci.policy, "control_inventory", lambda base: {"helpers": set(), "product_imports": set()})
+    monkeypatch.setattr(trusted_ci.policy, "read_file", lambda rev, path: None if deleted and rev == "candidate" else b"x\n")
+    monkeypatch.setattr(trusted_ci.policy, "tier", lambda path, before, after, inv: (2, "product"))
+    monkeypatch.setattr(trusted_ci.runpy, "run_path",
+                        lambda path: {"direct_test_owners": lambda *a, **kw: None if unowned else {owner}})
+
+    selected = trusted_ci.pr_unit_files(changed, files, base="base", candidate="candidate",
+                                        trusted_sha="base", labels=labels)
+    out = capsys.readouterr().out
+    assert unrelated in selected, (case, out)
+    assert "PR unit selection: FULL (" in out, (case, out)
 
 
 @pytest.mark.parametrize("state", ["failure", "cancelled", "skipped", "", "unknown"])
@@ -1053,7 +1763,7 @@ def test_bootstrap_settings_reject_invalid_worker_counts(tmp_path, monkeypatch, 
     pytest.param([1], False, "merge_group", "main", "main", "unit", "4", id="renamed-main-group-retirement"),
     pytest.param([1], False, "push", "main", "main", "unit", "4", id="default-branch-push"),
     pytest.param([1], False, "push", "main", "dev", "unit", "4", id="non-default-push"),
-    pytest.param([1], False, "pull_request", "main", "main", "browser", "3", id="browser-workers"),
+    pytest.param([1], False, "pull_request", "main", "main", "browser", "4", id="browser-workers"),
 ])
 def test_pr_runner_retries_only_unlisted_nodes_on_an_eligible_plan(
         tmp_path, monkeypatch, replicas, smoke, event, branch, default, suite, expected_workers):
@@ -1070,8 +1780,8 @@ def test_pr_runner_retries_only_unlisted_nodes_on_an_eligible_plan(
                  "suites": {suite: {"shards": [{"files": [path]}]}}}
     calls = []
 
-    def invocation(targets, suite, report, extra, workers, base_targets, *, partial, nightly_nodes, node_bucket):
-        assert not nightly_nodes and node_bucket is None
+    def invocation(targets, suite, report, extra, workers, base_targets, *, partial, nightly_nodes, node_bucket, sweep):
+        assert not sweep and not nightly_nodes and node_bucket is None
         calls.append((targets, workers))
         nodes = [red, listed, quarantined, new_flake] if targets == [path] else targets
         cases = ET.Element("testsuite")
@@ -1101,7 +1811,7 @@ def test_pr_runner_retries_only_unlisted_nodes_on_an_eligible_plan(
                                      "--suite", suite, "--shard", "1", "--plan-sha256", hosted_ci.digest(candidate)])
     monkeypatch.setattr(trusted_ci, "plan", lambda base, measurement, *, pr_unit_only=False: candidate)
     monkeypatch.setattr(trusted_ci, "invocation", invocation)
-    monkeypatch.setattr(trusted_ci.hardening, "load", lambda: {"node_census": False})
+    monkeypatch.setattr(trusted_ci.hardening, "load", lambda: {"node_census": False, "canaries": False})
     trusted_ci.main()
     receipt = json.loads((tmp_path / ".run/reports/shard-receipt.json").read_text(encoding="utf-8"))
     assert receipt["reports"][0]["exit_code"] == 1
@@ -1111,6 +1821,15 @@ def test_pr_runner_retries_only_unlisted_nodes_on_an_eligible_plan(
     report = tmp_path / ".run/reports/junit.xml"
     assert trusted_ci.canaries.failed_nodes(trusted_ci.canaries.report_cases(report, receipt["reports"][0])) == sorted(
         [red, listed, quarantined, new_flake])
+
+    def corrupt(*args, **kwargs):
+        code = invocation(*args, **kwargs)
+        report.with_name("shard-plan.json").unlink()
+        return code
+
+    monkeypatch.setattr(trusted_ci, "invocation", corrupt)
+    with pytest.raises(ValueError, match="shard plan"):
+        trusted_ci.main()
 
 
 def test_scoped_shard_accepts_only_verified_deselection(tmp_path, monkeypatch):
@@ -1143,9 +1862,10 @@ def test_scoped_shard_accepts_only_verified_deselection(tmp_path, monkeypatch):
         trusted_ci.canaries.verify_directory(tmp_path)
 
 
-def test_nightly_selection_is_bound_to_merge_groups_and_keeps_protected_tests(monkeypatch):
+def test_nightly_selection_is_bound_to_merge_groups_and_keeps_protected_tests(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
     import trusted_ci
+    import trusted_verdict
 
     selection = trusted_ci.nightly_selection()
     protected = set(re.findall(r"tests/[\w/-]+\.py", (trusted_ci.TRUSTED / "AGENTS.md").read_text(encoding="utf-8")))
@@ -1183,9 +1903,22 @@ def test_nightly_selection_is_bound_to_merge_groups_and_keeps_protected_tests(mo
     monkeypatch.setenv("GITHUB_EVENT_NAME", "merge_group")
     queue = trusted_ci.plan(trusted_ci.hosted.git("rev-parse", "HEAD"), measurement=False)
     assert trusted_ci.verify_nightly_selection(queue, merge_group=True) == set(nodes)
+    repo = "ShiftEZ-ai/shiftez-clinical"
+    event = tmp_path / "nightly.json"
+    event.write_text(json.dumps({"repository": {"id": trusted_ci.policy.REPOSITORY, "full_name": repo,
+                                                "default_branch": "main"}}), encoding="utf-8")
     monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setenv("GITHUB_SHA", queue["sha"])
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", f"{repo}/.github/workflows/ci.yml@refs/heads/main")
     nightly = trusted_ci.plan(queue["base_sha"], measurement=False)
-    assert "nightly_nodes" not in nightly
+    assert "nightly_nodes" not in nightly and "selection" not in nightly
+    settings = trusted_ci.settings()
+    counts = {suite: settings[suite + "_shards"] for suite in ("unit", "browser")}
+    assert all(nightly["suites"][suite]["shards"] for suite in counts)
+    inventory = trusted_verdict.git("ls-tree", "-rz", nightly["sha"], "--", "tests")
+    trusted_verdict.assert_inventory(nightly, inventory, counts)
     assert trusted_ci.verify_nightly_selection(nightly, merge_group=False) == set()
     with pytest.raises(ValueError, match="differs from protected policy"):
         trusted_ci.verify_nightly_selection({"nightly_nodes": nodes[1:]}, merge_group=True)
@@ -1252,7 +1985,7 @@ def test_bucket_runner_and_verdict_require_exact_execution_of_each_partition(tmp
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
     monkeypatch.setattr(trusted_ci.hosted, "git", lambda *args: "a" * 40)
-    shards = trusted_ci.pr_unit_shards([source], {source: 450}, 25, 25, workers=4)
+    shards = trusted_ci.pr_unit_shards([source], {source: 450}, 25, 25, inventory=[source], workers=4)
     plan = {"sha": "a" * 40, "tree": "a" * 40, "replicas": [1], "smoke": False,
             "selection": trusted_ci.PR_UNIT_ONLY, "suites": {"unit": {"shards": shards}, "browser": {"shards": []}}}
     reports = tmp_path / "artifacts"
@@ -1267,6 +2000,7 @@ def test_bucket_runner_and_verdict_require_exact_execution_of_each_partition(tmp
         assert row["exit_code"] == 0
         assert json.loads(report.with_suffix(".selection.json").read_bytes()) == nodes
         assert json.loads(report.with_suffix(".deselected.json").read_bytes()) == expected[2 - index]
+        (folder / "shard-plan.json").write_text(json.dumps(plan), encoding="utf-8")
         (folder / "shard-receipt.json").write_text(json.dumps({
             "schema": 1, "sha": plan["sha"], "tree": plan["tree"], "plan_sha256": hosted_ci.digest(plan),
             "suite": "unit", "shard": index, "replica": 1, "run_id": "fixture", "run_attempt": "1", "reports": [row],
@@ -1302,7 +2036,7 @@ def test_bucket_runner_and_verdict_require_exact_execution_of_each_partition(tmp
     (False, (2, 2)),
     (None, (2, 2)),
     ("true", (2, 2)),
-    (True, (34, 52)),
+    (True, (31, 42)),
 ])
 def test_smoke_requires_private_visibility_and_two_shards(private, counts):
     hosted_ci.require_smoke(True, 2, 2)
@@ -1406,6 +2140,107 @@ def test_collection_receipts_keep_selected_and_deselected_nodes(tmp_path, worker
     assert done.returncode == 0, done.stdout + done.stderr
     assert json.loads(report.with_suffix(".selection.json").read_text()) == ["test_sample.py::test_selected"]
     assert json.loads(report.with_suffix(".deselected.json").read_text()) == ["test_sample.py::test_omitted"]
+
+
+def test_budget_receipt_preserves_collection_before_execution(tmp_path, monkeypatch):
+    from tests.test_runner_budgets import TODAY, sample_registry
+
+    scripts_dir = Path(hosted_ci.__file__).parent
+    monkeypatch.syspath_prepend(str(scripts_dir))
+    sentinel_spec = importlib.util.spec_from_file_location(
+        "candidate_sentinel_plugin", scripts_dir / "sentinel_plugin.py")
+    sentinel_plugin = importlib.util.module_from_spec(sentinel_spec)
+    sentinel_spec.loader.exec_module(sentinel_plugin)
+    import trusted_ci
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.delenv("CI_RECORD_TEST_IMPACT", raising=False)
+    monkeypatch.setattr(sentinel_plugin, "utc_today", lambda: TODAY)
+    monkeypatch.setattr(trusted_ci.hardening, "load", lambda: {"canaries": False, "node_census": True})
+    (tmp_path / "pyproject.toml").touch()
+    report = tmp_path / "junit.xml"
+    source = tmp_path / "tests/test_sample.py"
+    node = "tests/test_sample.py::test_selected"
+    layers = report.with_suffix(".collection.layers.json")
+    mark = SimpleNamespace(args=(10,), kwargs={"method": "thread", "func_only": False})
+    item = SimpleNamespace(nodeid=node, path=source, fixturenames=[], iter_markers=lambda: (),
+                           get_closest_marker=lambda _name: mark)
+    session = SimpleNamespace(config=SimpleNamespace(rootpath=tmp_path), items=[item])
+
+    def call(command, *, env):
+        target = Path(next(arg.split("=", 1)[1] for arg in command if arg.startswith("--junitxml=")))
+        if "--collect-only" in command:
+            with monkeypatch.context() as patch:
+                patch.setenv("TRUSTED_COLLECTION_OUTPUT", env["TRUSTED_COLLECTION_OUTPUT"])
+                sentinel_plugin.pytest_collection_finish(session)
+            target.write_text("<testsuite/>", encoding="utf-8")
+        else:
+            target.write_text('<testsuite><testcase classname="tests.test_sample" name="test_selected"/></testsuite>',
+                              encoding="utf-8")
+            report.with_suffix(".deselected.json").write_text("[]", encoding="utf-8")
+            layers.write_text("{}", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(trusted_ci.subprocess, "call", call)
+    old = trusted_ci.invocation_receipt([node], "unit", report, [], "0", None)
+    assert set(old["sha256"]) == {"junit.xml", "junit.selection.json", "junit.deselected.json"}
+    registry = tmp_path / trusted_ci.BUDGET_PATH
+    registry.parent.mkdir()
+    registry.write_bytes(sample_registry())
+    active = trusted_ci.invocation_receipt([node], "unit", report, [], "0", None)
+    assert json.loads(layers.read_bytes()) == {node: "unit"}
+    assert active["sha256"][layers.name] == hashlib.sha256(layers.read_bytes()).hexdigest()
+    forged = json.loads(sample_registry())
+    forged["layers"][0]["paths"] = ["tests/*"]
+    registry.write_text(json.dumps(forged), encoding="utf-8")
+    with pytest.raises(ValueError, match="protected limits or selectors"):
+        trusted_ci.invocation_receipt([node], "unit", report, [], "0", None)
+    registry.write_bytes(sample_registry())
+    mark.kwargs["func_only"] = True
+    with pytest.raises(ValueError, match="Missing or invalid whole-test timeout"):
+        trusted_ci.invocation_receipt([node], "unit", report, [], "0", None)
+
+
+def test_affected_unit_pilot_enforces_the_candidate_budget(tmp_path, monkeypatch):
+    from ci.test_budgets import LAYER_PROPERTY
+    from tests.test_runner_budgets import TODAY, sample_registry
+
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import affected_unit_pilot as pilot
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    for name in ("CENSUS_BASE_DIR", "CENSUS_BASE_SHA", "SHARD_INDEX", "REPLICA"):
+        monkeypatch.setenv(name, "")
+    monkeypatch.setattr(pilot.policy, "git", lambda *_args: b"")
+    monkeypatch.setattr(pilot.trusted_ci, "utc_today", lambda: TODAY)
+    monkeypatch.setattr(pilot.trusted_ci.hardening, "load", lambda: {"canaries": True, "node_census": True})
+    raw = sample_registry()
+    nodes = [f"{pilot.TEST}::test_case_{index}" for index in range(4)]
+    source = pilot.TEST[:-3].replace("/", ".")
+
+    def invocation(_targets, _suite, report, *_args):
+        tree = ET.Element("testsuite")
+        for node in nodes:
+            case = ET.SubElement(tree, "testcase", classname=source, name=node.partition("::")[2], time="0.6")
+            ET.SubElement(ET.SubElement(case, "properties"), "property", name=LAYER_PROPERTY, value="unit")
+        ET.ElementTree(tree).write(report)
+        (report.parent / "base-census.json").write_text(json.dumps({"nodes": nodes}), encoding="utf-8")
+        report.with_suffix(".selection.json").write_text(json.dumps(nodes), encoding="utf-8")
+        report.with_suffix(".collection.layers.json").write_text(
+            json.dumps(dict.fromkeys(nodes, "unit")), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(pilot.trusted_ci, "invocation", invocation)
+    for committed, problem in (({}, None), ({"base": raw}, "Required test budget is missing"),
+                               ({"HEAD": raw}, "Affected unit test duration budget exceeded")):
+        monkeypatch.setattr(pilot.policy, "read_file", lambda rev, _path: committed.get(rev))
+        if problem is None:
+            pilot.run_unit("base")
+        else:
+            with pytest.raises(ValueError, match=problem):
+                pilot.run_unit("base")
 
 
 def test_crashed_worker_reports_the_running_test(tmp_path):

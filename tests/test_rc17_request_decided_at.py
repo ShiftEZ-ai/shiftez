@@ -1,4 +1,5 @@
 """Decision chronology uses recorded events, never the dates a request is about."""
+from contextlib import contextmanager
 from .clock_support import freeze_clock
 from datetime import date, datetime, timedelta, timezone
 import importlib
@@ -18,11 +19,189 @@ from .migration_support import historical_seed, without_installation_admin_backf
 from .test_email_migration import migration_url  # noqa: F401
 from .test_overtime_volunteer import offer, offer_rule
 from .test_request_decide_many import decide, pattern_row, request_row
-from .test_requests_search import both, read  # noqa: F401
+from .test_requests_search import read
 from .test_staff_swaps import source_pair
+from .unit_seed import PgTemplatePool, SqliteScenarioPool, fast_workspace, restore_scenario
 
 
 AT = datetime(2026, 10, 3, 9, tzinfo=timezone.utc)
+
+
+def _preauth_roles(harness):
+    for role in ("admin", "approver", "auditor", "coordinator", "staff"):
+        harness.client(role)
+
+
+@pytest.fixture(scope="module")
+def _rc17_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp("rc17-decided-at"),
+        template_path,
+        seed,
+        base_setup=_preauth_roles,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope="module")
+def _rc17_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(params=["h", pytest.param("pg", marks=pytest.mark.postgres)], ids=["sqlite", "postgres"])
+def both(request):
+    if request.param == "pg":
+        pool = request.getfixturevalue("_rc17_pg_pool")
+        with pool.test_harness() as harness:
+            yield harness
+        return
+    yield request.getfixturevalue("_rc17_sqlite_pool").prepare_test()
+
+
+@contextmanager
+def _pin_clock_at(instant=AT):
+    from packages.domain import time as clock
+
+    previous = clock._offset
+    try:
+        clock.pin_clock(instant)
+        yield
+    finally:
+        clock._offset = previous
+
+
+def _build_meeting_request(h):
+    return request_row(h, kind="meeting")
+
+
+def _build_overtime_offer(h):
+    offer_rule(h)
+    return offer(h)["record"]
+
+
+def _build_decided_sort_205(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        rows = []
+        for number in range(205):
+            row = m.RequestRecord(department_id=h.seed["department_id"], person_id=h.seed["people"][0],
+                kind="meeting", start=AT + timedelta(days=300 - number), end=AT + timedelta(days=301 - number),
+                private_reason="Hidden history", created_by=h.seed["identities"]["staff"], status="approved",
+                decided_at=AT + timedelta(minutes=number // 2) if number < 203 else None)
+            rows.append(row)
+        weekly = m.AvailabilityPattern(department_id=h.seed["department_id"], person_id=h.seed["people"][0],
+            weekdays=[1], start_time="13:00", end_time="17:00", starts_on=date(2026, 1, 1), status="active",
+            created_by=h.seed["identities"]["coordinator"], decided_at=AT + timedelta(minutes=70))
+        db.add_all([*rows, weekly])
+        db.flush()
+        return [("request", row.id, row.decided_at) for row in rows] + [("pattern", weekly.id, weekly.decided_at)]
+
+
+def _build_retained_bulk_approval_base(h):
+    from .governance_support import identity
+
+    offer_rule(h)
+    withdrawn = offer(h, role='coordinator')["record"]
+    sibling = offer(h, role='coordinator', dates=['2026-10-06'])["record"]
+    h.command("admin", "self_approval.grant", {"identity_id": h.seed["identities"]["coordinator"],
+        "actions": ["request.decide"], "starts_on": "2026-01-01", "ends_on": "2026-10-12",
+        "reason": "Permit the synthetic historical comparison"})
+    identity(h, 'independent-overtime-coordinator', ['coordinator'])
+    return withdrawn, sibling
+
+
+def _build_legacy_overtime_base(h, mixed):
+    from .governance_support import identity
+
+    role = "synthetic_decision_author" if mixed else "coordinator"
+    if mixed:
+        identity(h, role, ["coordinator", "auditor"])
+    offer_rule(h)
+    h.command("admin", "self_approval.grant", {"identity_id": h.seed["identities"][role],
+        "actions": ["request.decide"], "starts_on": "2026-01-01", "ends_on": "2026-10-12",
+        "reason": "Synthetic delegation for the request chronology control"})
+    return offer(h, role=role)["record"]
+
+
+def _build_pattern_row(h):
+    return pattern_row(h)
+
+
+def _build_cross_person_base(h, plural):
+    from .governance_support import identity
+
+    speaker = h.seed['people'][1]
+    author_role = 'synthetic-shared-decision-author'
+    author = identity(h, author_role, ['coordinator', 'staff'])
+    offer_rule(h)
+    withdrawal = request_row(h, role=author_role, person=speaker, kind='meeting')
+    sibling = offer(h)['record']
+    extra = [offer(h, dates=['2026-10-06'])['record']] if plural else []
+    return author, withdrawal, sibling, extra
+
+
+def _build_retained_withdrawn_leave_base(h):
+    from .governance_support import identity
+
+    author_role = 'synthetic-leave-reviewer'
+    identity(h, author_role, ['approver', 'coordinator'])
+    speaker = h.seed['people'][1]
+    withdrawal = request_row(h, role=author_role, person=speaker, kind='meeting')
+    copied = request_row(h)
+    independent = request_row(h)
+    return withdrawal, copied, independent
+
+
+def _build_retained_plural_base(h, authority):
+    from .governance_support import identity
+
+    department = h.seed['department_id']
+    author_role = 'synthetic-retained-decider'
+    author = identity(h, author_role, ['approver', 'coordinator'] if authority == 'pattern'
+                      else ['approver', 'programme_lead'])
+    local = request_row(h)
+    if authority == 'pattern':
+        batches = [[local, pattern_row(h)]]
+    else:
+        with transaction(h.app.state.engine, write=True) as db:
+            programme = m.Programme(department_id=department, name='Synthetic retained authority',
+                owner_identity_id=author, starts_on=date(2026, 1, 1))
+            db.add(programme)
+            db.flush()
+            db.add(m.ProgrammeMembership(department_id=department, programme_id=programme.id,
+                person_id=local['person_id'], starts_on=date(2026, 1, 1), ends_on=date(2027, 1, 1)))
+        peer = request_row(h, role='coordinator', person=h.seed['people'][1])
+        batches = [[local], [peer]]
+    return author, batches
+
+
+def _build_retained_single_weekly_base(h, operation):
+    from .governance_support import identity
+
+    role = 'synthetic-weekly-reviewer'
+    author = identity(h, role, ['approver', 'coordinator'])
+    weekly, leave = pattern_row(h), request_row(h)
+    reason = 'Review synthetic weekly availability and leave'
+    pattern_kind = f'availability_pattern.{operation}'
+    if operation == 'undo':
+        weekly = h.command(role, 'availability_pattern.decide', {'decision': 'approve', 'reason': reason},
+                           weekly['id'], weekly['revision'])['pattern']
+    replay = {'items': [
+        {'item_kind': pattern_kind, 'target_id': weekly['id'], 'expected_revision': weekly['revision'],
+         'payload': {'decision': 'approve'} if operation == 'decide' else {}},
+        {'item_kind': 'request.decide', 'target_id': leave['id'], 'expected_revision': leave['revision'],
+         'payload': {'decision': 'approve'}},
+    ], 'reason': reason}
+    applied = h.command(role, 'bulk.apply', replay)
+    return author, weekly, leave, replay, applied
 
 
 def emitted_clock(monkeypatch, *, tied):
@@ -45,7 +224,7 @@ def emitted_clock(monkeypatch, *, tied):
 @pytest.mark.parametrize("decision,role", [("approve", "approver"), ("reject", "approver"), ("withdraw", "staff")])
 def test_request_decision_undo_and_redecision_use_actual_instants(both, monkeypatch, decision, role):
     h = both
-    row = request_row(h, kind="meeting")
+    row = restore_scenario(h, "meeting_request", _build_meeting_request)
     assert row["decided_at"] is None
     freeze_clock(monkeypatch, lambda: AT)
     decided = h.command(role, "request.decide", {"decision": decision, "reason": "Reviewed now"},
@@ -91,8 +270,7 @@ def test_mixed_batch_and_weekly_end_restore_preserve_decision_chronology(both, m
 @pytest.mark.parametrize("missing_metadata", [False, True])
 def test_overtime_undo_withdrawal_restores_original_approval_time(both, monkeypatch, missing_metadata):
     h = both
-    offer_rule(h)
-    row = offer(h)["record"]
+    row = restore_scenario(h, "overtime_offer", _build_overtime_offer)
     freeze_clock(monkeypatch, lambda: AT)
     approved = h.command("coordinator", "request.decide", {"decision": "approve", "reason": "Approve offer"},
                          row["id"], row["revision"])["record"]
@@ -140,20 +318,7 @@ def test_legacy_weekly_restore_recovers_approval_from_before_end_audit(both, dir
 @pytest.mark.parametrize("direction", ["asc", "desc"])
 def test_decided_sort_pages_complete_history_and_keeps_unknown_last(both, direction):
     h = both
-    with transaction(h.app.state.engine, write=True) as db:
-        rows = []
-        for number in range(205):
-            row = m.RequestRecord(department_id=h.seed["department_id"], person_id=h.seed["people"][0],
-                kind="meeting", start=AT + timedelta(days=300 - number), end=AT + timedelta(days=301 - number),
-                private_reason="Hidden history", created_by=h.seed["identities"]["staff"], status="approved",
-                decided_at=AT + timedelta(minutes=number // 2) if number < 203 else None)
-            rows.append(row)
-        weekly = m.AvailabilityPattern(department_id=h.seed["department_id"], person_id=h.seed["people"][0],
-            weekdays=[1], start_time="13:00", end_time="17:00", starts_on=date(2026, 1, 1), status="active",
-            created_by=h.seed["identities"]["coordinator"], decided_at=AT + timedelta(minutes=70))
-        db.add_all([*rows, weekly])
-        db.flush()
-        expected = [("request", row.id, row.decided_at) for row in rows] + [("pattern", weekly.id, weekly.decided_at)]
+    expected = restore_scenario(h, "decided_sort_205", _build_decided_sort_205)
     expected.sort(key=lambda row: (row[0], row[1]))
     known = sorted((row for row in expected if row[2] is not None), key=lambda row: row[2], reverse=direction == "desc")
     expected = known + [row for row in expected if row[2] is None]
@@ -374,21 +539,16 @@ def _retained_bulk_decisions(h, role, row, reason, *, mixed, tied, aliases, inde
 
 @pytest.mark.parametrize("plural", [False, True])
 def test_retained_bulk_approval_of_another_request_preserves_a_later_independent_decision(both, monkeypatch, plural):
-    from .governance_support import identity
     from packages.domain import time as clock
 
     h = both
     text = "Synthetic narrative shared with another request"
     safe = "Request decision recorded"
-    offer_rule(h)
+    withdrawn, sibling = restore_scenario(
+        h, "retained_bulk_approval_base", _build_retained_bulk_approval_base, clock_context=_pin_clock_at
+    )
     monkeypatch.setattr(clock, "_offset", clock._offset)
     clock.pin_clock(AT)
-    withdrawn = offer(h, role='coordinator')["record"]
-    sibling = offer(h, role='coordinator', dates=['2026-10-06'])["record"]
-    h.command("admin", "self_approval.grant", {"identity_id": h.seed["identities"]["coordinator"],
-        "actions": ["request.decide"], "starts_on": "2026-01-01", "ends_on": "2026-10-12",
-        "reason": "Permit the synthetic historical comparison"})
-    identity(h, 'independent-overtime-coordinator', ['coordinator'])
     _, key, _, _ = _retained_bulk_decisions(h, 'coordinator', withdrawn, text,
         mixed=True, tied=False, aliases=('rows',) if plural else ('items',), independent=False,
         plural=plural, sibling=sibling)
@@ -424,16 +584,13 @@ def test_legacy_repeated_overtime_withdrawal_undo_uses_approval_receipt(both, mo
     tied = approval_kind == "bulk_tied"
     independent = approval_kind == "bulk_steps_independent"
     role = "synthetic_decision_author" if mixed else "coordinator"
-    if mixed:
-        identity(h, role, ["coordinator", "auditor"])
-    offer_rule(h)
-    h.command("admin", "self_approval.grant", {"identity_id": h.seed["identities"][role],
-        "actions": ["request.decide"], "starts_on": "2026-01-01", "ends_on": "2026-10-12",
-        "reason": "Synthetic delegation for the request chronology control"})
+    row = restore_scenario(
+        h, ("legacy_overtime_base", mixed), lambda target: _build_legacy_overtime_base(target, mixed),
+        clock_context=_pin_clock_at,
+    )
     # Move the shared clock so audit defaults and explicit decision times agree, then restore it after this test.
     monkeypatch.setattr(clock, "_offset", clock._offset)
     clock.pin_clock(AT)
-    row = offer(h, role=role)["record"]
     first = None
     original_record = availability.record
     def legacy_record(stored, *args, **kwargs):
@@ -537,7 +694,7 @@ def test_legacy_repeated_overtime_withdrawal_undo_uses_approval_receipt(both, mo
                 stored.decision_reason = reason
                 stored.overtime = {**stored.overtime, 'previous_decision_reason': reason}
             link_key = m.uid()
-            linked = h.command(role, 'request.link_rota', {'workspace_id': h.workspace()['id'],
+            linked = h.command(role, 'request.link_rota', {'workspace_id': fast_workspace(h)['id'],
                 'reason': 'Link the previously approved synthetic offer'}, row['id'], undone['revision'], key=link_key)['record']
             unlinked = h.command(role, 'request.link_rota', {'workspace_id': None,
                 'reason': 'Clear the synthetic rota reference'}, row['id'], linked['revision'])['record']
@@ -578,16 +735,16 @@ def test_migration_correlates_each_bulk_operation_with_its_own_snapshot(both, mo
     reason = "Synthetic complete multi-step receipt evidence"
     if source == "request":
         from packages.domain import time as clock
+        row = restore_scenario(
+            h, ("legacy_overtime_base", False), lambda target: _build_legacy_overtime_base(target, False),
+            clock_context=_pin_clock_at,
+        )
         monkeypatch.setattr(clock, "_offset", clock._offset)
         clock.pin_clock(AT)
-        offer_rule(h)
-        h.command("admin", "self_approval.grant", {"identity_id": h.seed["identities"]["coordinator"],
-            "actions": ["request.decide"], "starts_on": "2026-01-01", "ends_on": "2026-10-12", "reason": reason})
-        row = offer(h, role="coordinator")["record"]
         service, model = availability, m.RequestRecord
         commands = [("request.decide", {"decision": "approve"}), ("request.decide", {"decision": "withdraw"})]
     else:
-        row = pattern_row(h)
+        row = restore_scenario(h, "pattern_row", _build_pattern_row)
         service, model = availability_patterns, m.AvailabilityPattern
         commands = [("availability_pattern.decide", {"decision": "approve"}), ("availability_pattern.end", {})]
     original_record = service.record
@@ -632,15 +789,14 @@ def test_cross_person_shared_decision_erases_editable_copies_and_requires_curren
     h = both
     speaker, sibling_person = h.seed['people'][1], h.seed['people'][0]
     author_role = 'synthetic-shared-decision-author'
-    author = identity(h, author_role, ['coordinator', 'staff'])
     text = 'Synthetic copied request decision wording'
     safe = 'Request decision recorded'
+    author, withdrawal, sibling, extra = restore_scenario(
+        h, ('cross_person_base', plural), lambda target: _build_cross_person_base(target, plural),
+        clock_context=_pin_clock_at,
+    )
     monkeypatch.setattr(clock, '_offset', clock._offset)
     clock.pin_clock(AT)
-    offer_rule(h)
-    withdrawal = request_row(h, role=author_role, person=speaker, kind='meeting')
-    sibling = offer(h)['record']
-    extra = [offer(h, dates=['2026-10-06'])['record']] if plural else []
     decided = [sibling, *extra]
     steps = [(row, outcome) for row in decided] + [(withdrawal, 'withdraw')]
     replay = {'items': [{'item_kind': 'request.decide', 'target_id': row['id'],
@@ -724,13 +880,12 @@ def test_retained_withdrawn_leave_uses_proven_approval_wording_after_erasure(bot
 
     h = both
     author_role = 'synthetic-leave-reviewer'
-    identity(h, author_role, ['approver', 'coordinator'])
     speaker = h.seed['people'][1]
+    withdrawal, copied, independent = restore_scenario(
+        h, 'retained_withdrawn_leave_base', _build_retained_withdrawn_leave_base, clock_context=_pin_clock_at
+    )
     monkeypatch.setattr(clock, '_offset', clock._offset)
     clock.pin_clock(AT)
-    withdrawal = request_row(h, role=author_role, person=speaker, kind='meeting')
-    copied = request_row(h)
-    independent = request_row(h)
     wording = 'Synthetic shared leave approval'
     safe = 'Request decision recorded'
     _retained_bulk_decisions(h, author_role, withdrawal, wording, mixed=True, tied=False, aliases=(alias,),
@@ -804,26 +959,14 @@ def test_retained_plural_receipt_rechecks_all_current_sources(both, monkeypatch,
     from .test_request_decide_many import item
 
     h = both
-    department = h.seed['department_id']
     author_role = 'synthetic-retained-decider'
     narrowed_role = 'coordinator' if authority == 'pattern' else 'approver'
-    author = identity(h, author_role, ['approver', 'coordinator'] if authority == 'pattern'
-                      else ['approver', 'programme_lead'])
+    author, batches = restore_scenario(
+        h, ('retained_plural_base', authority), lambda target: _build_retained_plural_base(target, authority),
+        clock_context=_pin_clock_at,
+    )
     monkeypatch.setattr(clock, '_offset', clock._offset)
     clock.pin_clock(AT)
-    local = request_row(h)
-    if authority == 'pattern':
-        batches = [[local, pattern_row(h)]]
-    else:
-        with transaction(h.app.state.engine, write=True) as db:
-            programme = m.Programme(department_id=department, name='Synthetic retained authority',
-                owner_identity_id=author, starts_on=date(2026, 1, 1))
-            db.add(programme)
-            db.flush()
-            db.add(m.ProgrammeMembership(department_id=department, programme_id=programme.id,
-                person_id=local['person_id'], starts_on=date(2026, 1, 1), ends_on=date(2027, 1, 1)))
-        peer = request_row(h, role='coordinator', person=h.seed['people'][1])
-        batches = [[local], [peer]]
     saved = []
     wording = 'Synthetic retained plural decision'
     for targets in batches:
@@ -861,21 +1004,13 @@ def test_retained_single_weekly_receipt_rechecks_current_authority(both, monkeyp
 
     h = both
     role = 'synthetic-weekly-reviewer'
-    author = identity(h, role, ['approver', 'coordinator'])
-    freeze_clock(monkeypatch, lambda: AT)
-    weekly, leave = pattern_row(h), request_row(h)
-    reason = 'Review synthetic weekly availability and leave'
     pattern_kind = f'availability_pattern.{operation}'
-    if operation == 'undo':
-        weekly = h.command(role, 'availability_pattern.decide', {'decision': 'approve', 'reason': reason},
-                           weekly['id'], weekly['revision'])['pattern']
-    replay = {'items': [
-        {'item_kind': pattern_kind, 'target_id': weekly['id'], 'expected_revision': weekly['revision'],
-         'payload': {'decision': 'approve'} if operation == 'decide' else {}},
-        {'item_kind': 'request.decide', 'target_id': leave['id'], 'expected_revision': leave['revision'],
-         'payload': {'decision': 'approve'}},
-    ], 'reason': reason}
-    applied = h.command(role, 'bulk.apply', replay)
+    author, weekly, leave, replay, applied = restore_scenario(
+        h, ('retained_single_weekly_base', operation),
+        lambda target: _build_retained_single_weekly_base(target, operation),
+        clock_context=_pin_clock_at,
+    )
+    freeze_clock(monkeypatch, lambda: AT)
     proven_key, incomplete_key = m.uid(), m.uid()
     with transaction(h.app.state.engine, write=True) as db:
         original = db.get(m.CommandReceipt, applied['receipt_id'])
@@ -919,8 +1054,7 @@ def test_retained_single_weekly_receipt_rechecks_current_authority(both, monkeyp
 
 def test_overtime_reopening_drops_consumed_retained_reason(both, monkeypatch):
     h = both
-    offer_rule(h)
-    offer_row = offer(h)['record']
+    offer_row = restore_scenario(h, "overtime_offer", _build_overtime_offer)
     freeze_clock(monkeypatch, lambda: AT)
     approval = h.command('coordinator', 'request.decide', {'decision': 'approve', 'reason': 'Independent original approval'},
                          offer_row['id'], offer_row['revision'])['record']

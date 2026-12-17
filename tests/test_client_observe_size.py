@@ -136,4 +136,26 @@ def test_a_layout_read_sees_a_size_that_returns_before_the_next_frame(client_mod
     run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr
     before = [['read', 80], ['ordinary', 80], ['write', 80], ['read', 40], ['read', 80]]
-    assert json.loads(run.stdout) == {'before': before, 'calls': [*before, ['write', 80]]}
+    # Back at the size they last ran for, both run again: the size between can have changed the box (a clamped scroll).
+    assert json.loads(run.stdout) == {'before': before, 'calls': [*before, ['ordinary', 80], ['write', 80]]}
+
+
+def test_a_size_that_comes_back_before_the_frame_runs_again_and_a_repeat_runs_once(client_modules):
+    """Configuration's section list (app.ts revealConfigNav) taller then back before the frame (a reload's viewport): its
+    scroll was clamped to the top while taller, so the run at the size it last ran for must bring the open item back
+    into view. The same size reported again with no change between runs once."""
+    loading = (client_modules / 'loading.js').as_uri()
+    script = (
+        "const frames=[];globalThis.requestAnimationFrame=f=>{frames.push(f);return frames.length;};"
+        "const flush=()=>{while(frames.length)frames.shift()(0);};"
+        "let report;globalThis.ResizeObserver=class{constructor(f){report=f;}observe(){}unobserve(){}};"
+        f"const m=await import({json.dumps(loading)});"
+        "const box={isConnected:true},calls=[];"
+        "const resize=n=>report([{target:box,contentRect:{width:1440,height:n}}]);"
+        "m.observeSize(box,(_,size)=>calls.push(size.height));"
+        "resize(900);flush();resize(900);flush();resize(1200);resize(900);flush();resize(900);resize(900);flush();"
+        "resize(1200);flush();resize(900);flush();"
+        "console.log(JSON.stringify(calls));")
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout) == [900, 900, 1200, 900]

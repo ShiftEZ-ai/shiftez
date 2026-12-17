@@ -364,3 +364,13 @@ def test_every_folded_v1_id_redirects_to_an_existing_v2_rule():
     for old, new in folded.items():
         assert CATALOGUE_BY_ID[old]['replacement_id'] == new
         assert new is None or new in V2_CATALOGUE_BY_ID, f'{old} folds into {new}, which is not a v2 rule'
+
+
+@pytest.mark.parametrize('level', ['mandatory', None])
+def test_order_apply_limit_needs_an_explicit_advisory_rank(level):
+    ranked = line(numbers={'session_priority': {'value': 10, 'level': level}}, apply_max_deficit=0)
+    with pytest.raises(ValidationError, match='must be advisory'):
+        s.CatalogueRule.model_validate(rule(ranked, id='allocation_order'))
+    ranked['numbers']['session_priority']['level'] = 'medium'
+    approved = s.CatalogueRule.model_validate(rule(ranked, id='allocation_order'))
+    assert approved.lines[0].apply_max_deficit == 0

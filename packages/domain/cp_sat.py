@@ -3319,7 +3319,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     def record_cover_gap(finding, _, key):
         scoped_cover_gaps.append({**finding, '_scoped_cover_key': key})
 
-    validation = evaluate({**data, '_on_scoped_cover_gap': record_cover_gap})
+    original = snapshot.get('_allocation_round_source') or {**snapshot, 'generation_options': data['generation_options']}
+    validation = evaluate({**data, '_on_scoped_cover_gap': record_cover_gap}, allocation_round_source=original)
     control.check()
     result['phase_timings']['validation_seconds'] = time.monotonic() - solved
     workspace_id = (data.get('workspace') or {}).get('id')

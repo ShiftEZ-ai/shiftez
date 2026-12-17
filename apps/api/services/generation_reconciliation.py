@@ -1,5 +1,6 @@
 """Prepare a current-input plan outside the writer lock; compare-and-commit owns writes."""
 from copy import deepcopy
+from functools import partial
 from time import monotonic
 from uuid import uuid5, NAMESPACE_URL
 from sqlalchemy import literal_column, select
@@ -143,8 +144,13 @@ def prepare(db, actor, command, *, full_check=False):
         plan = reconcile(current, frozen, normalized, ai, ri,
                          subset_search_percent=subset_search_percent, evaluator=lambda data: evaluate_assignments(data, scope))
     else:
+        evaluator = planning.evaluate
+        if any(limit['scope'] == 'allocation_round' for limit in quality_limits.values()):
+            # Only the round opportunities use the run's audience. Safety still sees
+            # the full draft and quotas retain the union of applied passes.
+            evaluator = partial(evaluator, allocation_round_source=frozen)
         plan = reconcile(current, frozen, normalized, ai, ri, subset_search_percent=subset_search_percent,
-                         baseline=baseline, evaluator=planning.evaluate)
+                         baseline=baseline, evaluator=evaluator)
     from packages.domain.score import schedule_score, score_dependencies
     from packages.domain.finding_causes import DIAGNOSTIC_VERSION
     if not plan['validation'].get('scope'):
@@ -163,11 +169,12 @@ def prepare(db, actor, command, *, full_check=False):
         receipt.update(status='revalidation_required', addition_indexes=[], removal_indexes=[])
     elif has_changes and quality_limits:
         quota_report = plan['validation'].get('quota_report')
-        quality = allocation_quality_receipt(quality_limits, quota_report)
-        if any(row['decision'] == 'over_limit' for row in quality):
+        rounds = plan['validation'].get('allocation_rounds', ())
+        quality = allocation_quality_receipt(quality_limits, quota_report, rounds=rounds)
+        if any(row['scope'] == 'person_window' and row['decision'] == 'over_limit' for row in quality):
             # Compare saved assignments over the same audience as the proposal.
             baseline_report = planning.evaluate(current).get('quota_report') or {}
-            quality = allocation_quality_receipt(quality_limits, quota_report, baseline_report=baseline_report)
+            quality = allocation_quality_receipt(quality_limits, quota_report, rounds=rounds, baseline_report=baseline_report)
         receipt['allocation_quality'] = quality
         if any(row['decision'] != 'passed' for row in quality):
             receipt.update(status='allocation_quality_held', addition_indexes=[], removal_indexes=[])
@@ -223,7 +230,7 @@ def prepare_continuation(db, actor, value, *, plan=None):
                                            payload=value.proposal.model_dump(mode='json')))
     receipt = plan['receipt']
     require(receipt['status'] != 'allocation_quality_held', 'ALLOCATION_QUALITY_HELD',
-            'The selected changes could not pass an advisory quota limit on the earlier draft', 409,
+            'The selected changes could not pass an advisory Apply deficit limit on the earlier draft', 409,
             receipt.get('allocation_quality'))
     require(receipt['status'] == 'ready', 'RECONCILIATION_REQUIRED',
             'Review the current proposal selection before checking continuation', 409)

@@ -131,6 +131,23 @@ def test_a_stopped_check_job_is_worded_by_its_code_from_the_one_map(client_modul
     assert 'CHECK_AGAIN' in catalogue_src and 'effectWords(' in catalogue_src
 
 
+def test_rule_review_keeps_the_protected_transfer_explanation_once_per_service(client_modules):
+    review = json.dumps((client_modules / 'rule_review.js').as_uri())
+    out = run(client_modules, f"const review=await import({review});" + """
+      const gap=id=>({code:'HANDOVER_OVERLAP',message:'Two duties cannot change',detail:{transfer_id:id}});
+      const result={checks:{baseline:{issues:[gap('a')]},proposed:{issues:[gap('b'),gap('a')]}},
+        protected_assignment_conflicts:[{...gap('b'),message:'Overlap too short'}]};
+      const diff=review.findingsDiff(result,()=>'', 'UTC');
+      out.added=diff.added.map(f=>[f.item.detail.transfer_id,f.text]);
+      out.existing=diff.existing.map(f=>f.item.detail.transfer_id);
+      result.checks.proposed.issues=[];
+      out.fallback=review.findingsDiff(result,()=>'', 'UTC').added.map(f=>f.text);
+    """)
+    assert out['added'] == [['b', 'Two duties cannot change']]
+    assert out['existing'] == ['a']
+    assert out['fallback'] == ['Overlap too short']
+
+
 def test_rule_review_uses_shared_planner_stopped_and_retry_words_and_retries_stopped_checks(client_modules):
     """D-064: rule_review.ts words failed, cancelled, timed-out, and resultless checks with checkStoppedWords and
     CHECK_AGAIN from rule_check_api.ts, never renders them as passing, keeps Activate available, and preserves retry."""

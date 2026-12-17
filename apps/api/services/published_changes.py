@@ -30,8 +30,8 @@ from .planning_preparation import command_id
 from .leave_disclosure import leave_wording
 
 
-PUBLISHED_CHECK_VERSION = 6
-COVER_RULE_KINDS = STAFFING_RULE_KINDS | {'restriction', 'supervision_limit', 'spread_evenly', 'team_lead_requirement'}
+PUBLISHED_CHECK_VERSION = 9
+COVER_RULE_KINDS = STAFFING_RULE_KINDS | {'restriction', 'supervision_limit', 'spread_evenly', 'team_lead_requirement', 'handover_overlap'}
 
 
 def slot(row):
@@ -272,6 +272,34 @@ def _lead_demand(data, shift):
             for r in requirements(data, shift, shift['start'], shift['end'])}
 
 
+def _handover_changes(current, issued, own):
+    """Compare who can actually meet on each transfer, holding the booked duties fixed."""
+    from packages.domain.handover import handovers
+    from packages.domain.recurrence import inactive
+    from packages.domain.validation import TrialPresence
+
+    if not any(p['definition']['rule']['kind'] == 'handover_overlap'
+               for context in (current, issued) if context for p in context['policies']):
+        return set()
+    focus = {s['id'] for s in own}
+    duties = {s['id']: s for s in current['shifts'] if s['id'] not in focus and not inactive(s)}
+    duties.update((s['id'], s) for s in own if not inactive(s))
+    presence = TrialPresence(duties)
+
+    def attendees(duty):
+        return ((p, presence[duty['id'], p['person_id']]) for p in duty['participants'])
+
+    def qualifications(context):
+        if context is None:
+            return set()
+        return {(t.ids, t.policy['id'], (t.policy.get('template_line') or {}).get('id'),
+                 t.policy['definition']['rule']['service_id'], t.start, t.problem,
+                 tuple(tuple(sorted(side)) for side in t.sides))
+                for t in handovers(context, duties.values(), focus, focus, attendees)}
+
+    return {sid for ids, *_ in qualifications(current) ^ qualifications(issued) for sid in ids}
+
+
 def validation_scope(db, workspace, data, *, own=None, evidence=None):
     # Staffing trials change assignments only and share this request's publication and rule inputs.
     if not getattr(workspace, 'base_publication_id', None):
@@ -318,6 +346,7 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
         has_cover = 'cover' in (issued_snapshot.get('fairness_qualification') or {})
         frozen = has_cover and previous is not None
         incomplete_cover = drift and has_cover and previous is None
+        transfer_changes = _handover_changes(inputs, previous if frozen else None, own) if drift else set()
         line_reach = evidence.setdefault('line_reach', {})
         lines = evidence.get('lines', ())
         for old, sh in unchanged:
@@ -337,7 +366,8 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
                     affected_people.add(pid)
             if lines and sh['id'] not in line_reach:
                 line_reach[sh['id']] = _duty_rule_changed(sh, definition, lines)
-            if (affected_people or legacy_role_duty or incomplete_cover or line_reach.get(sh['id'])
+            if (affected_people or legacy_role_duty or incomplete_cover or sh['id'] in transfer_changes
+                    or line_reach.get(sh['id'])
                     or any(definition.get(key) != issued_definition.get(key, default)
                            for key, default in (('requirements', []), ('supervision', None)))
                     or (drift and frozen and (

@@ -5134,9 +5134,17 @@ def create_app(settings: Settings | None = None, engine=None):
         require(await background_io((web / "sw.js").is_file), "WEB_NOT_BUILT", "Run the frontend build script", 503)
         return IndependentFileResponse(web / "sw.js", media_type="text/javascript", headers={'Cache-Control': 'no-cache'})
 
+    # While a deployment's tabs move off the previous bundle, the page also reads and writes that bundle's browser storage
+    # names (storage_names.ts). The prefix is a validated attribute value (Settings.check), so no inline script is needed.
+    legacy_prefix_meta = (f'<meta name="rota-legacy-client-prefix" content="{settings.legacy_client_prefix}">'
+                          if settings.legacy_client_prefix else "")
+
     async def index():
         require(await background_io((web / "index.html").is_file), "WEB_NOT_BUILT", "Run the frontend build script before opening the application", 503)
-        return IndependentFileResponse(web / "index.html")
+        if not legacy_prefix_meta:
+            return IndependentFileResponse(web / "index.html")
+        page = await background_io((web / "index.html").read_text, "utf-8")
+        return Response(page.replace("</head>", legacy_prefix_meta + "</head>", 1), media_type="text/html")
 
     @app.get("/")
     async def sign_in_page(request: Request, state: str = ""):

@@ -1,4 +1,5 @@
 import {watchJob,watchedJobs,ownChange,serverNow} from './api.js';
+import {SIGNED_OUT_AT,LEGACY_SIGNED_OUT_AT,SIGNED_OUT_KEYS,SESSION_CHANNELS,stored,store} from './storage_names.js';
 import {sameControl,type ControlKey} from './focus_key.js';
 import {checkingWords,waitingWord,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,CHECK_WAIT,CHECK_INCOMPLETE,checkSettledWords,checkBoundMs,summaryGateCheck,createSaveCheckClock} from './rule_check_api.js';
 import type {CheckWorker,FixGateCheck} from './rule_check_api.js';
@@ -67,12 +68,12 @@ import {setRuleNumber} from './bulk_rule.js';
 import {bulkEditorPage,setSheetContext,sheetStagedCount} from './sheet.js';
 import {runBulk,openChange,openStaged,type BulkChange} from './bulk_change.js';
 import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,WAIT_WORDS,flight,skeleton,working,settle,reveal,track,busy,fadeOut,topProgress,swap,delayed,elapsed,clock,observeSize,say,type Shape} from './loading.js';
-import {stoppedWords,causeOf,causeWords} from './job_state_api.js';
+import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js';
 import {selectionBar} from './selection_bar.js';
 import {sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {dataTable,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
 import {peopleView,refreshPeople,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
-import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,settingLabel,settingOptions,spreadFields,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
+import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,settingLabel,settingOptions,spreadFields,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,unrestrictedEdits,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
 import {recurringSessions,seriesGroups} from './recurring_sessions.js';
 import type {Me,Row,PersonRow,Catalogues,WorkspaceData,Evaluation,Finding,PublicData,PlannerSession,DutyRevisions} from './types.js';
 import {fillOptions} from './candidates.js';
@@ -93,10 +94,10 @@ import {closureProposalPanel,CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED} from './clos
 import {mountRules,endStalePreview,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,dayTitle,ROTA_TARGETS,loadRuleMap,type Target as RuleTarget,type RuleMap,type MapRule} from './planner_rules.js';
 import {generationOptionsFields,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,generationLiveness,generationAnnouncement,stageLabel,generationPhaseTimings,PRESETS,DEFAULT_PRESET,GENERATION_CHOICES,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS,type AnimationSettings} from './generation_options.js';
 import {ruleReview} from './rule_review.js';
-import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,LEAVE_DISPLAY_CHOICES,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runError,jobErrorWords} from './findings.js';
+import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,LEAVE_DISPLAY_CHOICES,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords} from './findings.js';
 import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
-import {ASSIGN_KINDS,actionLabel,deltaWords,fixListPage,fixPanelNodes,lastFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
+import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
 import {scoreReview} from './score_review.js';
 import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityWords,adjustForRotaDialog,solverReceipt,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
 import {openReconciliationPanel} from './reconciliation_panel.js';
@@ -265,11 +266,13 @@ phoneQuery.addEventListener('change',()=>{if(!me)return;
  *  a desktop for the rest of the browser session. ONE switch: false gives every page on phones exactly as before, with no
  *  other change. A '*' in the session list does the same (the browser tests' default, so phone layouts stay tested). */
 const PHONE_DESKTOP_NOTICE=true;
-const PHONE_CONTINUE='fmuc.phone-continue';
-const continued=new Set<string>((()=>{try{return JSON.parse(sessionStorage.getItem(PHONE_CONTINUE)||'[]') as string[];}catch{return [];}})());
-const continueOnPhone=(id:string)=>{continued.add(id);try{sessionStorage.setItem(PHONE_CONTINUE,JSON.stringify([...continued]));}catch{/* kept for this visit */}};
+// Under each storage name in use (storage_names.ts).
+const PHONE_CONTINUE='phone-continue';
+const continued=new Set<string>((()=>{try{const ids=JSON.parse(stored(sessionStorage,PHONE_CONTINUE)??'[]');
+  return Array.isArray(ids)?ids.filter(id=>typeof id==='string'):[];}catch{return [];}})());
+const continueOnPhone=(id:string)=>{continued.add(id);try{store(sessionStorage,PHONE_CONTINUE,JSON.stringify([...continued]));}catch{/* kept for this visit */}};
 /** Signing out leaves nothing in browser storage: the choices end with the session ('*', the tests' bypass, stays for this page). */
-const forgetPhoneContinue=()=>{for(const id of continued)if(id!=='*')continued.delete(id);try{sessionStorage.removeItem(PHONE_CONTINUE);}catch{/* nothing stored */}};
+const forgetPhoneContinue=()=>{for(const id of continued)if(id!=='*')continued.delete(id);try{store(sessionStorage,PHONE_CONTINUE,null);}catch{/* nothing stored */}};
 const phoneScope=()=>PHONE_DESKTOP_NOTICE&&!continued.has('*');
 /** This page is drawn for a phone now: its employee version (Home, Schedule), or the notice when it has none. */
 const phoneLite=(id=view)=>phoneScope()&&phoneQuery.matches&&!continued.has(id);
@@ -1191,20 +1194,25 @@ function accountMenu(anchor:HTMLElement){
 // account go at once, and the sign-in form shows only once the server says the session ended (its cookie is httpOnly:
 // only the server can end it). A refusal, or no answer within SIGN_OUT_TIMEOUT_MS, says so with Try again; nothing of
 // the account comes back. The address goes too (LIVE-50): it holds the Schedule's day, draft and filters, which the
-// next account must not inherit. Other open tabs of the app blank and sign out with it (channel fmuc-session).
-const SIGNED_OUT_AT='fmuc.signed-out-at',pageLoadedAt=Date.now();let ownSignOutAt='';
-/** Another tab of this device signed out after this page loaded (this page's own sign-out is followed by its own sign-in). */
-const signedOutSince=()=>{try{const at=localStorage.getItem(SIGNED_OUT_AT)||'';return at!==ownSignOutAt&&Number(at)>=pageLoadedAt;}catch{return false;}};
-const sessionChannel=typeof BroadcastChannel==='undefined'?null:new BroadcastChannel('fmuc-session');
-sessionChannel?.addEventListener('message',e=>{if(e.data==='signing-out'&&me)void signOut(false);});
+// next account must not inherit. Other open tabs of the app blank and sign out with it.
+const pageLoadedAt=Date.now();let ownSignOutAt='';
+/** Another tab of this device, on this bundle or the previous one, signed out after this page loaded (this page's own
+ *  sign-out, written under each name, is followed by its own sign-in). */
+const signedOutSince=()=>{try{return SIGNED_OUT_KEYS.some(key=>{
+  const at=localStorage.getItem(key)||'';return at!==ownSignOutAt&&Number(at)>=pageLoadedAt;});}catch{return false;}};
+// Tabs still on the previous bundle listen and post only on its channel until the transition ends.
+const sessionChannels=typeof BroadcastChannel==='undefined'?[]:SESSION_CHANNELS.map(name=>new BroadcastChannel(name));
+for(const channel of sessionChannels)channel.addEventListener('message',e=>{if(e.data==='signing-out'&&me)void signOut(false);});
 async function signOut(tellTabs=true){
   if(signingOutNow())return;  // a second click: the sign-out under way answers it
   clearAuthorizeRequest();forgetSession();void signedOut();clearOfflineDuties();clearPrefs();try{localStorage.removeItem(ROTATED);}catch{/* nothing kept */}forgetPhoneContinue();clearTableViews();forgetRecent();forgetPanelWidths();forgetDeviceMemory();
-  ownSignOutAt=String(Date.now());try{localStorage.setItem(SIGNED_OUT_AT,ownSignOutAt);}catch{/* a restored tab still asks the server */}
+  // Each name on its own: a refusal of one still tells the tabs that read the other (a restored tab still asks the server).
+  ownSignOutAt=String(Date.now());try{localStorage.setItem(SIGNED_OUT_AT,ownSignOutAt);}catch{/* not kept */}
+  if(LEGACY_SIGNED_OUT_AT)try{localStorage.setItem(LEGACY_SIGNED_OUT_AT,ownSignOutAt);}catch{/* not kept */}
   writeAddress(location.pathname+location.search);
   const shell=el('main',{id:'main',class:'boot',tabindex:-1,'aria-busy':'true'},bootEmblem(),el('h1',{},'Signing out…'));
   root.replaceChildren(shell);shell.focus();documentTitle('Signing out');
-  const result=logout();if(tellTabs)sessionChannel?.postMessage('signing-out');
+  const result=logout();if(tellTabs)for(const channel of sessionChannels)channel.postMessage('signing-out');
   const answer=await result;
   if(answer.ended){await showLogin();if(answer.endSession)location.assign(answer.endSession);return;}
   const again=button('Try again',()=>void signOut(),'primary');
@@ -1216,7 +1224,10 @@ async function signOut(tellTabs=true){
 // in, it asks the server once (raw fetch: no resume dialog over the old page); a sign-out on this device since the page
 // loaded, an ended session or another account replaces the page with the sign-in screen. Still the same session: kept.
 window.addEventListener('pageshow',e=>{if(!e.persisted)return;if(!me){location.reload();return;}
-  const who=me.identity_id,toSignIn=()=>{clearOfflineDuties();writeAddress(location.pathname+location.search);void showLogin();};
+  // The account's page, offline copy and phone choices go at once, before the sign-in form waits on the server.
+  const who=me.identity_id,toSignIn=()=>{clearOfflineDuties();forgetPhoneContinue();
+    root.replaceChildren(el('main',{id:'main',class:'boot',tabindex:-1,'aria-busy':'true'},bootEmblem()));
+    writeAddress(location.pathname+location.search);void showLogin();};
   if(signedOutSince()){toSignIn();return;}
   void fetch('/api/me',{credentials:'same-origin',cache:'no-store',headers:clientHeaders({Accept:'application/json'})}).then(async r=>{
     if(me?.identity_id!==who)return;  // the page moved on meanwhile
@@ -2943,7 +2954,13 @@ const checkSeen=(j:Row)=>{if(checkJob?.id!==j.id||checkJob.status===j.status)ret
 /** One rota check: a validation job (waited for, read each second) when workers serve jobs, else synchronous.
  *  shortcut: a worker lost after its probe leaves the job queued (Cancel still stops it). */
 /** A check JOB that failed: the line above the grid says the job's own words (rule_check_api.ts checkStoppedWords). */
-class CheckJobStopped extends ApiError{constructor(job:Row,details?:unknown){super(String(job.error_code||'CHECK_FAILED'),checkStoppedWords(job.error_code),409,details);}}
+class CheckJobStopped extends ApiError{
+  readonly runtime:number|null;
+  constructor(job:Row,details?:unknown){
+    super(String(job.error_code||'CHECK_FAILED'),checkStoppedWords(job.error_code),409,details);
+    this.runtime=checkRuntimeMs(job.started_at,job.completed_at);
+  }
+}
 async function runCheck(w:Row,key:string,existing?:Row):Promise<Row|null>{
   await probeWorkers();
   if(existing){checkStoppable(existing,key,w);
@@ -3146,8 +3163,8 @@ function autoCheck(data:WorkspaceData,existing?:Row){
     else if(!sessionChanged(e)){
       const err=e as ApiError,job=e instanceof CheckJobStopped;
       const ran=job||err.code==='STALE_INPUTS'||!(err.status>=400&&err.status<500);
-      const s=stoppedWords(Date.now()-checkStarted,err.details,ran),refused=checkRefused(err.code,err.status);
-      checkStop={rota:w.id,revision:Number(w.revision),lead:job&&!s.cause?err.message:s.lead,cause:s.cause||(job?'':err.message),refused,explicit:wasExplicit};
+      const s=stoppedWords(job?e.runtime:Date.now()-checkStarted,err.details,ran),refused=checkRefused(err.code,err.status);
+      checkStop={rota:w.id,revision:Number(w.revision),lead:job&&!s.cause&&(refused||e.runtime===null)?err.message:s.lead,cause:s.cause||(job?'':err.message),refused,explicit:wasExplicit};
       say((ran?'The rota check stopped.':s.lead)+(refused?'':' '+CHECK_AGAIN+'.'));
     }settle();});
 }
@@ -3652,16 +3669,17 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       scheduleCache.windows.set(key,Promise.resolve({meta,data:draftData}));}
     if(!partial(draftData))w=draftData.workspace;}  // read whole instead (it changed meanwhile, or its window was refused): its own facts, not meta's
   const whole=draftData&&!partial(draftData)?draftData:null;
-  // Year has no session detail, but a submitted rota still needs its own decision permission.
-  const reviewData=draftData||(w?.status==='submitted'?await (pre?.meta||rotaMeta(w.id)).catch(e=>{throw rotaFailed(e);}):null);
+  // A shared sandbox someone else owns is view only (D18): copy it to change it.
+  const draftAccess=!!w&&w.status==='draft'&&permits(CAPABILITY.COORDINATOR)&&editableDraft(w,me!.identity_id);
+  const draft=draftAccess&&!w!.archived_at;
+  // Year has no session detail, but needs the same edit and review permissions as the other views.
+  const reviewData=draftData||(w&&(draft||w.status==='submitted')?await (pre?.meta||rotaMeta(w.id)).catch(e=>{throw rotaFailed(e);}):null);
   if(mySerial!==renderSerial)return;
   // D59: the window on screen, the whole rota on its way. Every write control is held where it stands (never queued).
   const windowDraft=partial(draftData)&&w!.status==='draft'&&!w!.archived_at,reading=partial(draftData)&&!windowDraft,hold=<T extends HTMLElement>(n:T):T=>reading?notYet(n,WHOLE_LOADING):n;
   let wholeBusy:HTMLElement|null=null;  // the footer's busy pill while reading: gone if the whole read fails
-  // A shared sandbox someone else owns is view only (D18): copy it to change it.
   // Live amendments can display current findings before a new check is saved.
-  const draftAccess=!!w&&w.status==='draft'&&permits(CAPABILITY.COORDINATOR)&&editableDraft(w,me!.identity_id);
-  const draft=draftAccess&&!w!.archived_at,checkCurrent=!!draftData&&w!.validation_current===true;
+  const checkCurrent=!!draftData&&w!.validation_current===true;
   const fresh=checkCurrent||!!w?.base_publication_id&&draftData?.health?.fresh===true;
   if(w)requestBaselineDrift(w);
   // The server says a check job exists (a provisional check): join it, so the status shown is that job's own. A window
@@ -3949,7 +3967,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
           hold(menuItem(ROTA_TARGETS,'sliders',()=>{close();onWhole(()=>rotaTargetsDialog(w.id))();},{},(w.target_overrides||[]).length?plural((w.target_overrides||[]).length,'change'):'')),
           ...(!draft&&canReviewBaseline(w)?[item('Review draft baseline','history',()=>void refreshDraftBaseline(w,refresh).catch(reportError))]:[])),
         // Changing a published rota makes an amendment: an edit, not sharing (SR-02).
-        ...section('Edit',...(draft?[item('Earlier draft for checks…','calendar',()=>draftContextForm(w,refresh)),item('Refresh draft baseline','reset',()=>void refreshDraftBaseline(w,refresh).catch(reportError)),item('Add recurring sessions','calendar',withDraft(seriesMaterialise)),item('Update recurring sessions','reset',withDraft(seriesFollowing)),
+        ...section('Edit',...(draft?[
+          ...(unrestrictedEdits(reviewData)===true?[item('Earlier draft for checks…','calendar',()=>draftContextForm(w,refresh))]:[]),
+          item('Refresh draft baseline','reset',()=>void refreshDraftBaseline(w,refresh).catch(reportError)),item('Add recurring sessions','calendar',withDraft(seriesMaterialise)),item('Update recurring sessions','reset',withDraft(seriesFollowing)),
           item(CLOSE_AWAY_LABEL+'…','close',()=>closureProposalPanel(ctx(),w!,()=>document.querySelector<HTMLElement>('.planner-bar [aria-label="Rota tools"]'))),
           ...(absenceIds.length&&absenceIds.length<=100?[item('Prepare cover for recorded absences','people',withDraft(d=>bulkImpactDialog(ctx(),d,absenceIds,'release_unavailable',()=>{})))]
             :windowDraft&&fixSum?.must?[item('Prepare cover for recorded absences','people',onWhole(()=>{const d=held(w.id);if(d)coverAbsences(d,absencesOf(d));}))]:[]),
@@ -6210,11 +6230,11 @@ function runIssueCard(data:WorkspaceData,f:Row,s:Row|undefined,done:()=>void,int
 function runIssues(data:WorkspaceData,found:Row[],label:string,done:()=>void=()=>{}):HTMLElement{
   const byId=new Map(data.shifts.map(s=>[s.id,s])),FIRST=5;
   const cards=new Map<string,Row[]>();
-  for(const f of found){const k=f.shift_id||f.person_id?`${f.shift_id}|${f.person_id}`:`${f.code}|${f.start}|${f.message}`;cards.set(k,[...(cards.get(k)||[]),f]);}
+  for(const f of found){const k=runIssueKey(f);cards.set(k,[...(cards.get(k)||[]),f]);}
   const kinds=new Map<string,Issue[]>(),byKey=new Map(found.map(f=>[issueKey(f),f])),grouped=new Set<string>();
   // Problems the draft's check explains by one cause are one card with the cause and its fix (as in the footer lists).
   for(const g of heldCauses(data)||[]){const hit=g.finding_keys.map(k=>byKey.get(k)).filter(f=>f?.cause) as Row[];if(!hit.length)continue;
-    for(const f of hit)grouped.add(`${f.shift_id}|${f.person_id}`);
+    for(const f of hit)grouped.add(runIssueKey(f));
     const kind=issueKind(hit[0],hit[0].rule_id?find('policies',hit[0].rule_id)?.name:undefined);kinds.set(kind,[...(kinds.get(kind)||[]),causeGroupIssue(data,g,hit,done)]);}
   const total=cards.size;
   for(const k of grouped)cards.delete(k);
@@ -9538,6 +9558,7 @@ async function dataPage(target:HTMLElement){
 const runSeconds=duration;
 const jobSeconds=(a:string,b:string)=>runSeconds(Math.max(0,(Date.parse(b)-Date.parse(a))/1000));
 function jobTiming(job:Row):string{
+  if(job.kind==='validation')return checkTiming(job.status,job.started_at,job.completed_at)||'Timing not available';
   const seconds=jobSeconds;  // one format with the panel and progress lines: "< 1 s", "14.6 s"
   const parts:string[]=[];
   if(job.started_at)parts.push(`${job.attempts>1?'Before latest attempt':'Waiting'}: ${seconds(job.created_at,job.started_at)}`);
@@ -9974,7 +9995,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
   if(!r){if(!result.error_code)body.append(outcome('neutral',result.status==='cancelled'?'This run was cancelled':'No completed result is available',result.status==='cancelled'?'No completed result is available.':''));body.append(details);return;}
   const receipt=solverReceipt(result);
   if(receipt)body.append(receipt);
-  if(result.kind==='validation'){body.append(findingsBlock(r as unknown as Evaluation));return;}
+  if(result.kind==='validation'){body.append(findingsBlock(r as unknown as Evaluation),details);return;}
   const reviewable=!sequenceStepResult(result)&&!!r.validation&&['candidate_feasible','candidate_with_gaps','unknown_time_limit'].includes(r.status);
   if(r.status==='requirements_conflict'){const facts=runFacts(result);body.append(shortfallBlock(r,'',Infinity),isClash(facts)&&rota?clashCard(facts.conflict!,clashHooks(rota,close)):'');}
   else if(r.status==='needs_more_time')body.append(outcome('neutral','More search time needed',result.sequence_bound?'The linked scheduling step stopped.':GENERATION_RESUME_NOTE));
@@ -11157,7 +11178,9 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
         :[({succeeded:'Ready for review',applied:'Applied',cancelled:'Cancelled',failed:'Could not finish',queued:'Queued',running:'Running'} as Record<string,string>)[j.status]||j.status,
         ({succeeded:'warn',applied:'ok',failed:'err',queued:'info',running:'info'} as Record<string,Tone>)[j.status]||''];
     };
-    const took=(j:Row)=>j.completed_at?` · ${jobSeconds(j.created_at,j.completed_at)}`:'';
+    const runTime=(j:Row)=>j.kind==='validation'
+      ?checkTiming(j.status,j.started_at,j.completed_at)||`Queued ${stamp(j.created_at)}`
+      :stamp(j.created_at)+(j.completed_at?` · ${jobSeconds(j.created_at,j.completed_at)}`:'');
     // The latest run is listed too, so the run just applied reads "Applied" beside the older runs it made out of date.
     // Undo is offered while its edit is still the draft's latest (the server undoes the latest draft edit).
     const undoable=(j:Row)=>j.status==='applied'&&editable&&j.result?.applied_content_revision!=null&&j.result.applied_content_revision===w.content_revision;
@@ -11178,7 +11201,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       const liveText=jl?.nonresponding?(j.status==='running'&&jl.heartbeatAgeMs!=null?`Last update ${duration(Math.round(jl.heartbeatAgeMs/1000))} ago`:'Not responding')
         :j.status==='queued'?(jl?.restarted?`Waiting for attempt ${jl.attempt}`:'Waiting to start')
         :[stageLabel(String(liveItem.progress?.stage||'checking')),duration(Number(liveItem.progress?.elapsed_seconds)||Math.max(0,(serverNow()-Date.parse(j.started_at||j.created_at))/1000))].join(' · ');
-      return el('li',{},el('span',{class:'run-what'},el('strong',{},what),el('small',{class:'muted'},stamp(j.created_at)+took(j),...(j.kind==='generation'?[' · ',scopeLine(j.generation_scope)]:[]),...(jl?.restarted&&!['queued','running'].includes(j.status)?[` · restarted (attempt ${jl.attempt})`]:[])),
+      return el('li',{},el('span',{class:'run-what'},el('strong',{},what),el('small',{class:'muted'},runTime(j),...(j.kind==='generation'?[' · ',scopeLine(j.generation_scope)]:[]),...(jl?.restarted&&!['queued','running'].includes(j.status)?[` · restarted (attempt ${jl.attempt})`]:[])),
           j.kind==='generation'&&full.status==='succeeded'&&nothingToApply(full)?el('small',{class:'run-why'},nothingWhy(full.result,keptExisting(full))):''),
         badge(state,tone),
         // The latest applied run whose Undo has gone says why (SR-27): a later edit is the draft's latest now.

@@ -19,6 +19,10 @@ from tests.test_rule_templates import activate, propose
 SAFETY_RULES = {
     'restriction': {},
     'min_rest': {'hours': 12},
+    'handover_overlap': {'from_type_id': '00000000-0000-4000-8000-000000000001',
+                         'to_type_id': '00000000-0000-4000-8000-000000000002', 'minutes': 15,
+                         'service_id': '00000000-0000-4000-8000-000000000003',
+                         'from_start': '08:00', 'to_start': '11:30'},
     'forbidden_transition': {'from_type_ids': ['00000000-0000-4000-8000-000000000001'],
                              'to_type_ids': ['00000000-0000-4000-8000-000000000001']},
     'max_consecutive_duty_days': {'assignment_type_ids': ['00000000-0000-4000-8000-000000000001'], 'maximum': 2},

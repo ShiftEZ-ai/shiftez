@@ -146,8 +146,15 @@ export const CHECK_NOT_STARTED="Check hasn't started";
 /** What the Fix list gate says of a rota's check: the ONE model shared by `fixGate`, the Fix list page and the
  *  Schedule's docked Fix panel. Only `waiting` and `running` show a spinner; `unstarted`, `stopped` and `stale` show a
  *  warning state without a spinner (and Check again for draft coordinators unless refused). */
-export type FixGateCheckKind='idle'|'waiting'|'running'|'unstarted'|'stopped'|'stale';
-export interface FixGateCheck{kind:FixGateCheckKind;words:string;refused?:boolean;describedBy?:string;running?:boolean;checkAgain?:()=>unknown}
+/** #3846: `results` (a spinner) and `results-failed` (a warning with Retry, `retryResults`): the save on screen was checked
+ *  in full on the server and its results are being read (resultsLoading in app.ts, the footer's `refreshing`): never
+ *  Check again, which would only repeat that check. */
+export type FixGateCheckKind='idle'|'waiting'|'running'|'unstarted'|'stopped'|'stale'|'results'|'results-failed';
+export interface FixGateCheck{kind:FixGateCheckKind;words:string;refused?:boolean;describedBy?:string;running?:boolean;checkAgain?:()=>unknown;retryResults?:()=>unknown}
+/** A gate kind shown with a spinner (the list under it is busy). */
+export const gateBusy=(kind?:FixGateCheckKind|null)=>kind==='waiting'||kind==='running'||kind==='results';
+/** The footer and gate controls that say a save's check results are being read; Retry hands the focus to the next one. */
+export const CHECK_RESULTS_FOCUS='check-results';
 export interface FixGateCheckLive{manual?:boolean;autoChecking?:boolean;stalled?:boolean;unstarted?:boolean;stopped?:boolean;refused?:boolean;
   describedBy?:string;cancelled?:boolean;words?:string;status?:string|null;provisionalStatus?:string|null;partial?:boolean;jobsRead?:boolean}
 export interface FixGateCheckOptions{current?:boolean;checked?:boolean;worker?:CheckWorker|null;live?:FixGateCheckLive;now?:number}

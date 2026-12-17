@@ -3,7 +3,7 @@ import {issueGlyph,issueList,dayLabels,type Issue} from './issue_marker.js';
 import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,formatDate,departmentDateTime,departmentTimeZone,duration,type Child,needText,legend,type Legend,emptyLine,readFailed,alive} from './dom.js';
 import {get,keptRead,ApiError,sessionChanged,type KeptReadOptions} from './api.js';
 import {checkRuntimeMs} from './job_state_api.js';
-import {CHECK_AGAIN,activeSummaryCheck,summaryCheckEnd,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
+import {CHECK_AGAIN,CHECK_RESULTS_FOCUS,activeSummaryCheck,gateBusy,summaryCheckEnd,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
 import {isClosed} from './planner_logic.js';
 import {skeleton,swap,clock} from './loading.js';
 import {collectionToolbar,builtinViewItems,savedViewItems,optionMenu,readViews,conditionFilter,joinFilter,mentions,type SavedView,type FilterState} from './table_view.js';
@@ -328,24 +328,29 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
       el('span',{class:'grow'},el('strong',{},lead),cause?' '+cause:''),
       tryAgain?button(CHECK_AGAIN,tryAgain,'secondary small warn'):'');}
   const state=check??summaryGateCheck(s);
-  const active=state.kind==='waiting'||state.kind==='running';
+  const active=gateBusy(state.kind);
   const end=summaryCheckEnd(s,state.kind);
   const timing=end?checkTiming(end.failed?'failed':'succeeded',end.started,end.completed,end.failed?'·':undefined):'';
-  const warning=state.kind==='unstarted'||state.kind==='stopped'||state.kind==='stale';
+  const warning=state.kind==='unstarted'||state.kind==='stopped'||state.kind==='stale'||state.kind==='results-failed';
+  // #3846: a save's check results being read, and their failed read's Retry, share one focus key (Retry hands the focus on).
+  const results=state.kind==='results'||state.kind==='results-failed'?{'data-focus-key':CHECK_RESULTS_FOCUS+':gate'}:null;
   const blocked=s.must>0||!!s.submission_issue,places=s.places_total&&!scoped?`${s.places_filled} of ${s.places_total} places filled`:'';
   // SW3-A-22: said in words ("Today: 2 cleared · 1 new"), not a bare "−2 +1".
   const since=s.since&&(s.since.cleared||s.since.new)?el('span',{class:'fix-since'},'Today: ',
     s.since.cleared?el('span',{class:'up'},`${s.since.cleared} cleared`):'',s.since.cleared&&s.since.new?' · ':'',s.since.new?el('span',{class:'down'},`${s.since.new} new`):''):'';
   let statusNode:Child='';
   if(active){
-    statusNode=el('span',{class:'muted fix-checking','data-check-state':state.kind},el('span',{class:'spinner','aria-hidden':'true'}),state.words,
+    statusNode=el('span',{class:'muted fix-checking','data-check-state':state.kind,...(results?{...results,class:'muted fix-checking check-results',tabindex:'-1'}:{})},el('span',{class:'spinner','aria-hidden':'true'}),state.words,
       // The time ticks in place (app.ts tickCheck) and is never said: nothing is announced while the check runs.
       ...(s.checking_since?[' · ',el('span',{class:'elapsed-time','data-check-clock':String(s.checking_since),'aria-hidden':'true'},clock(Date.now()-s.checking_since))]:[]));
   }else if(warning){
     const warnEl=el('span',{class:'fix-check-warn','data-check-state':state.kind,...(state.describedBy?{'aria-describedby':state.describedBy}:{})},
       icon('alert'),el('span',{},state.words));
     let retryBtn:HTMLButtonElement|''='';
-    if(!state.refused&&typeof state.checkAgain==='function'){
+    if(state.kind==='results-failed'){
+      // Reads the results again: never a check (the check already ran).
+      if(typeof state.retryResults==='function')retryBtn=button('Retry',()=>{state.retryResults!();},'secondary small warn fix-check-again check-results',results!);
+    }else if(!state.refused&&typeof state.checkAgain==='function'){
       const btn=button(CHECK_AGAIN,()=>{
         if(btn.disabled)return;
         btn.disabled=true;btn.setAttribute('aria-busy','true');
@@ -517,7 +522,7 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
     const must=shown.filter(c=>c.level==='must'),could=shown.filter(c=>c.level==='could'),filtered=narrows(view);
     const summary=h.checkSummary?.(list.summary)??list.summary;
     const gateState=gateCheckOf(h,summary)??summaryGateCheck(summary);
-    const gateBusy=gateState.kind==='waiting'||gateState.kind==='running';
+    const busy=gateBusy(gateState.kind);
     const parts:HTMLElement[]=[fixGate(summary,undefined,filtered?{count:must.length,view:active()?.name||'this view'}:undefined,h.step,gateState)];
     if(list.summary.submission_issue&&h.addSession)parts.push(button('Add session',h.addSession,'primary small'));
     if(view.group==='rule'){
@@ -531,7 +536,7 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
       const row=(name:string,n:number,open?:()=>void)=>el('li',{class:'fix-outside'},el('strong',{},name),el('span',{class:'grow'}),badge(String(n),n?'err':'neutral','fix-count'),el('span',{class:'muted'},'must fix'),open?button('Open view',open,'link-button'):'');
       const rows=[...others.map(v=>row(v.name,rest.filter(c=>inView(c,stateOf(v.definition))).length,()=>{take(v);})),...(elsewhere.length?[row('Everyone else',elsewhere.length)]:[])];
       if(rows.length)parts.push(el('section',{class:'panel fix-panel','aria-label':'Outside this view'},el('div',{class:'fix-level'},el('h2',{},'Outside this view'),badge(String(rest.length),'neutral')),el('ul',{class:'fix-list'},...rows)));}
-    if(gateBusy)body.setAttribute('aria-busy','true');else body.removeAttribute('aria-busy');
+    if(busy)body.setAttribute('aria-busy','true');else body.removeAttribute('aria-busy');
     body.replaceChildren(...parts);search();bar.sync();};
   // Search reads what each row says (its sentence, line and evidence, names included): nothing is counted again.
   let searching:Promise<void>|null=null;

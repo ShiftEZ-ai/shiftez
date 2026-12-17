@@ -6,6 +6,7 @@ obsolete prior checks never wipe a newer committed revision."""
 import json
 
 from tests.test_client_app_fragments import cut, node
+from tests.test_client_fix_gate_check import GATE_DOM
 from tests.test_client_read_recovery import run
 
 
@@ -349,7 +350,7 @@ let plannerMemo={id:'w1',window:{workspace:{id:'w1',revision:5,status:'draft'},s
 let forgotSchedule=0,redraws=0,me={id:'u1'},autoCheckKey='',autoChecking=false,checkExplicit=false,
   checkStarted=0,checkStop=null,checkCancelled='',checkUnstarted='',checkSync=false,checkJob=null,
   checkDueTimer=0,checkSettleTimer=0,renderSerial=1,renderedSerial=1,redrawOwed=false,refreshFailed=false,
-  heldRenderSerial=0,drawFailure=null;
+  heldRenderSerial=0,drawFailure=null,checkLost='';
 const checksEnded=new Set(),checkGone='',checkTaken=new Set(),checkOwed=new Map(),checkSettled=new Map(),
   fixCache=new Map(),saveCheckClock={since:()=>0,clear:()=>{}},
   serverChecking=()=>true,workersKnown=()=>true,probeWorkers=()=>{},reprobeWorkers=()=>Promise.resolve(),
@@ -474,6 +475,10 @@ console.log(JSON.stringify({reads,creates,joined}));
 # Issue 3846: delayed, abbreviated and fallback reads never draw an older revision or promote provisional results; a save
 # checked in full says its results are loading (never Check now); a lost connection is never a stopped check.
 
+def lost_contact(source):
+    return cut(source, r'\n(const lostContact = .*?;)\n') + '\n'
+
+
 def modules(client_modules, *names):
     return ''.join(f"const {{{names_}}}=await import({json.dumps((client_modules / module).as_uri())});"
                    for module, names_ in names)
@@ -502,7 +507,8 @@ const wholeReads=new Map(),checkRefresh=new Map(),tick=()=>new Promise(done=>set
 const knownRevision=()=>known,forgetWholeRead=id=>{forgot.push(id);wholeReads.delete(id);};
 const forgetChanges=()=>{},scheduleBadge=()=>0,applyNavBadges=()=>{},outcomeData=()=>null,applyWrote=()=>false,
   schedSubPage=()=>false,checkBusy=()=>false,checkViewDraft=()=>'w1',reportError=(e,lead)=>reports.push(lead+e.message);
-const redraw=async()=>{redraws++;};
+// A redraw draws again whatever the test put on screen (onRedraw).
+let onRedraw=()=>{};const redraw=async()=>{redraws++;onRedraw();};
 // The whole read: each answer is held as wholeRota holds it, then answered.
 const wholeRota=(id,quiet,seen,fresh)=>new Promise((resolve,reject)=>wholeCalls.push({resolve:d=>{scheduleCache.drafts.set(id,d);resolve(d);},reject}));
 const get=async(path,options)=>{metaReads.push(options);return {workspace:serverWindow.workspace,health:serverWindow.health};};
@@ -530,15 +536,23 @@ const state=async()=>{await tick();return {
 };};
 """
 
-SAVE_FUNCTIONS = ('patchDraft', 'savedChecked', 'resultsLoading', 'redrawSchedule', 'readingResults', 'refreshDraft',
-                  'refreshWindow', 'dropWindowsBehind', 'behindKnown')
+SAVE_FUNCTIONS = ('patchDraft', 'savedChecked', 'resultsLoading', 'redrawSchedule', 'followResultsFocus', 'resultsPill',
+                  'readingResults', 'refreshDraft', 'refreshWindow', 'dropWindowsBehind', 'behindKnown')
+# Without a page: nothing has the focus, so it never moves.
+NO_PAGE = ("globalThis.document??={activeElement:null};globalThis.HTMLElement??=class{};"
+           "const returnFocus=()=>{},openerOf=()=>null;")
 
 
-def save_harness(client_modules):
+def save_harness(client_modules, page=''):
+    """`page`: a fake DOM (GATE_DOM) and its patches, when the test draws the real controls; dom.js's focus handoff then runs."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    return (modules(client_modules, ('edit_delta.js', 'applyEditDelta,applyCommittedShiftRows,exactEditDelta'),
-                    ('api.js', 'ApiError,serverChecking,transientRead'), ('rule_check_api.js', 'footerCheck'))
-            + SAVE_HARNESS + ''.join(app_fn(source, name) for name in SAVE_FUNCTIONS))
+    return (page + modules(client_modules, ('edit_delta.js', 'applyEditDelta,applyCommittedShiftRows,exactEditDelta'),
+                           ('api.js', 'ApiError,serverChecking,transientRead'),
+                           ('rule_check_api.js', 'footerCheck,CHECK_RESULTS_FOCUS,CHECK_RESULTS_LOADING,CHECK_RESULTS_FAILED'))
+            + (modules(client_modules, ('dom.js', 'returnFocus,openerOf,el,icon,footerAct')) if page else NO_PAGE)
+            + SAVE_HARNESS + ''.join(app_fn(source, name) for name in SAVE_FUNCTIONS)
+            # Compiled onto one line: app_fn would run on into the next function.
+            + cut(source, r'\n(function retryResults\([^\n]*\})\n') + '\n')
 
 
 def test_a_replayed_receipt_drops_only_copies_behind_the_known_revision_and_never_a_newer_read(client_modules):
@@ -651,8 +665,9 @@ console.log(JSON.stringify(out));
                             'marks': [['w1', 5, False]], 'redraws': 0, 'reports': []}
     assert got['failed'] == {**{k: v for k, v in got['saved'].items() if k != 'owed'},
                              'footer': 'refresh-failed', 'marks': [['w1', 5, True]], 'redraws': 1}
-    assert got['retry'] == {**got['failed'], 'footer': 'refreshing', 'wholeReads': 2, 'marks': [['w1', 5, False]]}
-    assert got['read'] == {**got['retry'], 'footer': 'counts', 'held': current, 'marks': [], 'redraws': 2}
+    # Retry draws its loading state at once (the footer, the Fix list gate), then the read lands.
+    assert got['retry'] == {**got['failed'], 'footer': 'refreshing', 'wholeReads': 2, 'marks': [['w1', 5, False]], 'redraws': 2}
+    assert got['read'] == {**got['retry'], 'footer': 'counts', 'held': current, 'marks': [], 'redraws': 3}
     fresh = {'rev': 5, 'label': 'Current label', 'flags': 1, 'current': True}
     assert got['windowSaved'] == {'footer': 'refreshing', 'marks': [['w1', 5, False]]}
     assert got['windowRead'] == {'footer': 'counts', 'held': None, 'window': fresh, 'windows': [['2026-10-04', fresh]],
@@ -661,6 +676,115 @@ console.log(JSON.stringify(out));
     assert got['pending'] == {'owed': {'revision': 5}, 'held': provisional, 'window': None, 'windows': [], 'row': 5,
                               'forgot': 1, 'reading': False, 'wholeReads': 1, 'windowReads': 0, 'marks': [],
                               'redraws': 0, 'reports': []}
+
+
+# The real footer pill, Fix list gate and Fix list Submit, drawn in the fake DOM; dom.ts's focus handoff (returnFocus) runs.
+PAGE = GATE_DOM + r"""
+// Every fake node is an element (GATE_DOM's HTMLElement is a subclass none of them are).
+globalThis.Element=globalThis.HTMLElement=N;
+for(const k of ['HTMLInputElement','HTMLSelectElement','HTMLTextAreaElement'])globalThis[k]=class extends N{};
+// Attribute selectors with a value ([k="v"], [k^=v]): dom.ts finds the control drawn next by its focus key.
+const plainMatches=N.prototype.matches;
+N.prototype.matches=function(s){return s.split(',').some(part=>{const valued=[...part.matchAll(/\[([\w-]+)(\^?)=["']?([^"'\]]*)["']?\]/g)];
+  if(!valued.length)return plainMatches.call(this,part);
+  const rest=part.replace(/\[([\w-]+)\^?=["']?[^"'\]]*["']?\]/g,'').trim();
+  return this.tagName!=='#TEXT'&&(!rest||plainMatches.call(this,rest))
+    &&valued.every(([,k,starts,v])=>{const a=this.getAttribute(k);return a!==null&&(starts?a.startsWith(v):a===v);});});};
+// Laid out while on the page (dom.ts restable); a mutation is reported when the test says the page changed (mutated).
+N.prototype.getClientRects=function(){return this.isConnected?[{}]:[];};
+const observers=new Set(),docListeners=[];
+globalThis.MutationObserver=class{constructor(cb){this.cb=cb;}observe(){observers.add(this);}disconnect(){observers.delete(this);}};
+const mutated=()=>{for(const o of [...observers])o.cb([]);};
+document.addEventListener=(type,f)=>docListeners.push([type,f]);document.removeEventListener=()=>{};
+// The fake dataset is not reflected in attributes: mirror it, so the footer's delegated press finds [data-footer-act].
+const mirror=root=>{for(const n of [root,...root.all()])for(const [k,v] of Object.entries(n.dataset))
+  n.setAttribute('data-'+k.replace(/[A-Z]/g,c=>'-'+c.toLowerCase()),v);};
+const press=b=>{for(const [type,f] of docListeners)if(type==='click')f({target:b,isTrusted:false});};
+"""
+
+
+def test_results_loading_gate_footer_and_submit_never_offer_a_check_and_retry_keeps_the_focus(client_modules):
+    """#3846 review: during a save checked in full with no delta, the footer, the Fix panel / Fix list gate and the Fix
+    list's Submit share one state: loading (a spinner), then a failed read with Retry that reads the results again, never
+    Needs a check / Check again (runManualCheck) and never Submit. Retry pressed from the keyboard hands the focus to the
+    loading status drawn in its place, and back to Retry if that read fails too. A mark whose copy was replaced goes
+    (Check again is offered again), and a late reply for a replaced mark changes nothing."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    got = node(save_harness(client_modules, PAGE)
+        + modules(client_modules, ('fix_list.js', 'fixGate'),
+                  ('rule_check_api.js', 'summaryGateCheck,checkUnfinished,CHECK_STOPPED_WHY,CHECK_INCOMPLETE,CHECK_RESULTS_WAIT'),
+                  ('dom.js', 'button,compact,popup,notYet'))
+        + r"""
+const CAPABILITY={COORDINATOR:'coordinator'},permits=()=>true,editableDraft=()=>true,me={identity_id:'u1'},phoneQuery={matches:false};
+let checkUnstarted='',checkJob=null,autoChecking=false,checkStop=null,checkCancelled='',autoCheckKey='',manualCheckRota='',
+  checkSync=false,checkStarted=0;
+const jobWorkers=new Map(),rotaWorkers=new Map(),manualChecks=[],checkStalled=()=>false,checkSaid=()=>'',
+  runManualCheck=w=>{manualChecks.push(w.id);},saveCheckClock={since:()=>0},checkWait=()=>'',startTick=()=>{},
+  planningOf=()=>null,sandboxPill=()=>null,rotaStatusPill=()=>el('span',{}),groupScopeButton=()=>'',fitRow=()=>{},
+  publishDialog=async()=>{};
+""" + app_fn(source, 'rotaFixGateCheck') + app_fn(source, 'fixBar') + r"""
+const summary={must:0,could:0,checked_at:'2026-10-04T08:00:00Z'};
+const footer=el('div',{class:'app-footer'}),panel=el('div',{class:'fix-body'}),bar=el('div',{});document.body.append(footer,panel,bar);
+let gateState=null;
+const draw=()=>{const d=scheduleCache.drafts.get('w1'),w=d.workspace,r=resultsLoading(w,true,w.validation_current===true);
+  gateState=rotaFixGateCheck('w1',d,summary);
+  footer.replaceChildren(...(r?[resultsPill(r)]:[]));panel.replaceChildren(fixGate(summary,undefined,undefined,'submit',gateState));
+  bar.replaceChildren(fixBar(d));mirror(document.body);};
+onRedraw=()=>{draw();mutated();};
+const shown=()=>{const pill=footer.children[0]||null,gate=inspect(panel.children[0]),submit=bar.querySelector('[data-step]'),a=document.activeElement;
+  return {kind:gateState.kind,checkAgain:typeof gateState.checkAgain==='function',
+    footer:pill?{tag:pill.tagName,role:pill.getAttribute('role'),text:pill.textContent}:null,
+    gate:{spinners:gate.spinners,checking:gate.checkingText,warn:gate.warnText,retry:gate.retryText,ready:gate.text.includes('ready to submit')},
+    submit:submit.getAttribute('aria-disabled')==='true'?submit.dataset.tip:'',
+    focus:a===document.body?'body':{tag:a.tagName,key:a.getAttribute('data-focus-key'),text:a.textContent,on:a.isConnected}};};
+const out={};
+setup({rowRev:4,heldRev:4,knownRev:5});
+patchDraft(receipt(CHECKED),'shift.update');draw();out.loading=shown();
+wholeCalls[0].reject(new ApiError('READ_UNAVAILABLE','Connection lost.',0));await tick();out.failed=shown();
+// Retry from the keyboard on the footer: the results are read again, and the focus follows to the loading status.
+footer.children[0].focus();press(footer.children[0]);await tick();out.footerRetry={...shown(),reads:wholeCalls.length};
+// That read fails too: the focus follows back to Retry.
+wholeCalls[1].reject(new ApiError('READ_TIMEOUT','Timed out.',0));await tick();out.failedAgain=shown();
+// Retry on the Fix list gate (the Fix panel's and the Fix list page's): the same, by its own focus key.
+panel.querySelector('.fix-check-again').focus();panel.querySelector('.fix-check-again').click();await tick();
+out.gateRetry={...shown(),reads:wholeCalls.length};
+// The results land: current, no mark, Submit free.
+wholeCalls[2].resolve(copy(5));await tick();out.read={...shown(),marks:checkRefresh.size};
+// A failed mark whose copy another read replaced (not current): dropped, so Check again is offered again; its Retry reads nothing.
+const fresh=()=>{document.activeElement=document.body;observers.clear();};
+fresh();setup({rowRev:4,heldRev:4,knownRev:5});patchDraft(receipt(CHECKED),'shift.update');
+wholeCalls[0].reject(new ApiError('READ_UNAVAILABLE','Connection lost.',0));await tick();
+const stale=checkRefresh.get('w1');scheduleCache.drafts.set('w1',{...copy(5),workspace:{...copy(5).workspace,validation_current:false}});
+draw();out.replaced={...shown(),marks:checkRefresh.size};stale.retry();await tick();out.replaced.reads=wholeCalls.length;
+panel.querySelector('.fix-check-again').click();out.replaced.manualChecks=[...manualChecks];
+// A late failure of a read a newer one replaced (Retry) never fails the newer mark.
+fresh();setup({rowRev:4,heldRev:4,knownRev:5});patchDraft(receipt(CHECKED),'shift.update');
+checkRefresh.get('w1').retry();await tick();
+wholeCalls[0].reject(new ApiError('READ_UNAVAILABLE','Connection lost.',0));await tick();
+out.late={marks:[...checkRefresh].map(([id,m])=>[id,m.revision,m.failed]),reads:wholeCalls.length};
+console.log(JSON.stringify(out));process.exit(0);
+""")
+    loading = 'Loading the check results…'
+    failed = 'Couldn’t load the check results'
+    wait = {'kind': 'results', 'checkAgain': False, 'footer': {'tag': 'SPAN', 'role': 'status', 'text': loading},
+            'gate': {'spinners': 1, 'checking': loading, 'warn': None, 'retry': None, 'ready': False},
+            'submit': 'Waits for the check results'}
+    retry = {'kind': 'results-failed', 'checkAgain': False,
+             'footer': {'tag': 'BUTTON', 'role': None, 'text': failed + ' · Retry'},
+             'gate': {'spinners': 0, 'checking': None, 'warn': failed, 'retry': 'Retry', 'ready': False},
+             'submit': 'Waits for the check results'}
+    assert got['loading'] == {**wait, 'focus': 'body'}
+    assert got['failed'] == {**retry, 'focus': 'body'}
+    assert got['footerRetry'] == {**wait, 'reads': 2, 'focus': {'tag': 'SPAN', 'key': 'check-results', 'text': loading, 'on': True}}
+    assert got['failedAgain'] == {**retry, 'focus': {'tag': 'BUTTON', 'key': 'check-results', 'text': failed + ' · Retry', 'on': True}}
+    assert got['gateRetry'] == {**wait, 'reads': 3,
+                                'focus': {'tag': 'SPAN', 'key': 'check-results:gate', 'text': loading, 'on': True}}
+    assert got['read']['kind'] == 'idle' and got['read']['footer'] is None and got['read']['submit'] == ''
+    assert got['read']['marks'] == 0
+    assert got['replaced'] == {'kind': 'stale', 'checkAgain': True, 'footer': None,
+                               'gate': {'spinners': 0, 'checking': None, 'warn': 'Needs a check', 'retry': 'Check again', 'ready': False},
+                               'submit': '', 'focus': 'body', 'marks': 0, 'reads': 1, 'manualChecks': ['w1']}
+    assert got['late'] == {'marks': [['w1', 5, False]], 'reads': 2}
 
 
 def test_matching_delta_supplies_whole_sessions_and_scoped_findings_while_staying_provisional(client_modules):
@@ -706,12 +830,42 @@ console.log(JSON.stringify({
     }
 
 
+def test_a_window_takes_only_the_exact_findings_and_coverage_of_the_sessions_it_shows(client_modules):
+    """As the server's window read lists them (workspace_detail.part): a finding naming a session shown, or naming none
+    (rota-wide), and coverage of a session shown. A derived finding without its own session takes its parent's."""
+    got = node(
+        f"const {{applyCommittedShiftRows}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});"
+        + r"""
+const s1={id:'s1',start:'2026-10-04T06:00:00Z',end:'2026-10-04T10:00:00Z',participants:[]};
+const s3={id:'s3',start:'2026-10-20T06:00:00Z',end:'2026-10-20T10:00:00Z',participants:[]};
+const held=(partial,shifts)=>({...(partial?{partial:true}:{}),workspace:{id:'w1',revision:5,status:'draft',validation_current:false,
+  validation:{findings:[{code:'OLD',shift_id:'s1'}],coverage:[{shift_id:'s1',open:1}]}},shifts,current_fingerprint:''});
+const items=[{code:'ON',shift_id:'s1'},{code:'OFF',shift_id:'s3'},
+  {code:'SPAN',shift_id:'s3',detail:{affected_shift_ids:['s3','s1']}},
+  // A rota-wide finding never disappears from a window.
+  {code:'WIDE',person_id:'p1'},
+  // Grouped under a session outside: its abbreviated child takes that session (so stays out), a whole child names its own.
+  {code:'GROUP',shift_id:'s3',detail:{derived_findings:[{code:'CHILD',rule_id:'r1'}]}},
+  {code:'GROUP2',shift_id:'s3',detail:{derived_findings:[{code:'OWN',shift_id:'s1',person_id:'p1',rule_id:'r1'}]}}];
+const reply={workspace:{id:'w1',revision:6,status:'draft'},validation:{scope:'command_changes'},shifts:[s1],removed_shift_ids:[],
+  delta:{base_revision:5,revision:6,shifts:[s1],removed_shift_ids:[],
+    findings:{shift_ids:['s1','s3'],person_ids:['p1'],items},
+    coverage:{shift_ids:['s1','s3'],person_ids:[],items:[{shift_id:'s1',open:0},{shift_id:'s3',open:2}]}}};
+const pick=d=>({findings:d.workspace.validation.findings.map(f=>f.code),coverage:d.workspace.validation.coverage.map(c=>c.shift_id)});
+console.log(JSON.stringify({window:pick(applyCommittedShiftRows(held(true,[s1]),reply)),whole:pick(applyCommittedShiftRows(held(false,[s1,s3]),reply))}));
+""")
+    assert got == {
+        'window': {'findings': ['ON', 'SPAN', 'WIDE', 'GROUP2'], 'coverage': ['s1']},
+        'whole': {'findings': ['ON', 'OFF', 'SPAN', 'WIDE', 'GROUP', 'GROUP2'], 'coverage': ['s1', 's3']},
+    }
+
+
 def test_lost_connection_on_the_coalescing_check_is_never_a_stopped_check(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     on_saved = cut(source, r"\n(const checkOwed = new Map\(\);\nwindow.addEventListener\('rota-saved',.*?\n\}\);)")
     not_reached = cut(source, r'\n(class CheckNotReached extends ApiError \{.*?\n\})\n')
-    got = node(modules(client_modules, ('api.js', 'ApiError,transientRead,serverChecking')) + app_fn(source, 'savedChecked')
-        + app_fn(source, 'checkNotReached') + not_reached + r"""
+    got = node(modules(client_modules, ('api.js', 'ApiError,transientRead,serverRefused,serverChecking')) + app_fn(source, 'savedChecked')
+        + lost_contact(source) + app_fn(source, 'checkNotReached') + not_reached + r"""
 const window=new EventTarget(),knownRevision=()=>5,automatic=()=>false;
 const ws={id:'w',revision:5,status:'draft'};
 const save=result=>window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind:'shift.update',payload:{workspace_id:'w'},result}}));
@@ -722,6 +876,9 @@ const get=async path=>{reads.push(path);const id=path.split('/')[3];
   if(id==='flaky')throw new ApiError('READ_UNAVAILABLE','Connection lost.',0);
   if(id==='gateway')throw new ApiError('UNEXPECTED_RESPONSE','Bad gateway.',502);
   if(id==='denied')throw new ApiError('FORBIDDEN','Not allowed.',403);
+  // A server that answers and refuses (a migration pending) is not a lost connection; its database read timing out is.
+  if(id==='migrating')throw new ApiError('MIGRATION_REQUIRED','Database schema is out of date.',503);
+  if(id==='slow')throw new ApiError('DATABASE_READ_TIMEOUT','The database took too long.',503);
   return {job:{id,workspace_id:'w',kind:'validation',status:'running'}};};
 const command=async(kind,payload,target,revision)=>{creates.push([kind,revision]);onCreate();if(createFails)throw createFails;
   return {job:{id:'shared',status:'running'}};};
@@ -749,7 +906,12 @@ for(const [name,error] of [['unconfirmed',new ApiError('SAVE_UNCONFIRMED','Could
   createFails=error;out[name]=await outcome(runCheck(w,autoCheckKey,undefined,'flaky'));}
 // A refusal is said as before.
 createFails=new ApiError('FORBIDDEN','Not allowed.',403);out.refusedCreate=await outcome(runCheck(w,autoCheckKey,undefined,'flaky'));
+// A real server's 503 refusal of job.create (the database not ready) is said as a refusal, never "Connection lost".
+createFails=new ApiError('DATABASE_NOT_READY','Database schema is unavailable.',503);out.notReadyCreate=await outcome(runCheck(w,autoCheckKey,undefined,'flaky'));
 createFails=null;
+// The named job's status refused the same way: said, never joined through job.create; a timed-out read is joined.
+out.migrating=await outcome(runCheck(w,autoCheckKey,undefined,'migrating'));
+out.slow=await outcome(runCheck(w,autoCheckKey,undefined,'slow'));
 out.denied=await outcome(runCheck(w,autoCheckKey,undefined,'denied'));
 // Superseded while job.create is on its way: the shared job is left running, neither joined nor cancelled.
 const joinedBefore=joined.length;
@@ -769,26 +931,31 @@ console.log(JSON.stringify(out));
         'uncertain': ['CHECK_NOT_REACHED', True],
         'gatewayWrite': ['CHECK_NOT_REACHED', True],
         'refusedCreate': ['FORBIDDEN', False],
+        'notReadyCreate': ['DATABASE_NOT_READY', False],
+        'migrating': ['MIGRATION_REQUIRED', False],
+        'slow': 'shared',
         'denied': ['FORBIDDEN', False],
         'superseded': None,
         'joinedAfterSupersede': 0,
         'stopped': [],
-        'reads': 7,
-        'creates': 8,
+        'reads': 10,
+        'creates': 10,
     }
 
 
-def test_auto_check_settles_a_check_not_reached_without_saying_it_stopped(client_modules):
+def test_auto_check_settles_a_check_not_reached_and_rejoins_once_by_reading_jobs(client_modules):
+    """A lost connection is never a stopped check, and the whole rota still pending never stays "Waiting to check" for
+    good: the rota's jobs are read again (never the check asked for again). Offline, only each draw asks once more
+    (no request loop); answered, a check still going is joined once, and none going leaves the footer to say so."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    auto_check = app_fn(source, 'autoCheck')
     not_reached = cut(source, r'\n(class CheckNotReached extends ApiError \{.*?\n\})\n')
     got = node(modules(client_modules, ('api.js', 'ApiError')) + not_reached + r"""
-const w={id:'w1',revision:5,status:'draft',validation:{scope:'command_changes'}};
+const w={id:'w1',revision:5,status:'draft',validation:{scope:'command_changes'}},data={workspace:w,current_fingerprint:''};
 const scheduleCache={drafts:new Map([['w1',{workspace:{...w},shifts:[]}]])};
 let plannerMemo=null,forgotSchedule=0,redraws=0,me={id:'u1'},autoCheckKey='',autoChecking=false,checkExplicit=false,
   checkStarted=0,checkStop=null,checkCancelled='',checkUnstarted='',checkSync=false,checkJob=null,
   checkDueTimer=0,checkSettleTimer=0,renderSerial=1,renderedSerial=1,redrawOwed=false,refreshFailed=false,
-  heldRenderSerial=0,drawFailure=null,failure=null;
+  heldRenderSerial=0,drawFailure=null,checkLost='',checkRejoined='',rejoining=false,jobs=null;
 const said=[],checksEnded=new Set(),checkGone='',checkTaken=new Set(),checkOwed=new Map(),checkSettled=new Map(),
   fixCache=new Map(),saveCheckClock={since:()=>0,clear:()=>{}},
   serverChecking=()=>true,workersKnown=()=>true,probeWorkers=()=>{},reprobeWorkers=()=>Promise.resolve(),
@@ -800,21 +967,46 @@ const said=[],checksEnded=new Set(),checkGone='',checkTaken=new Set(),checkOwed=
   CHECK_NOT_STARTED='Check hasn’t started',CheckJobStopped=class extends Error {};
 const forgetSchedule=()=>{forgotSchedule++;};
 const redraw=()=>{redraws++;return Promise.resolve();};
-const runCheck=()=>Promise.reject(failure);
-""" + auto_check + r"""
-const out={};
-for(const [name,error] of [['lost',new CheckNotReached(new ApiError('SAVE_UNCONFIRMED','x',0))],['refused',new ApiError('FORBIDDEN','Not allowed.',403)]]){
-  failure=error;autoCheckKey='';checkStop=null;said.length=0;forgotSchedule=0;
-  autoCheck({workspace:w,current_fingerprint:''});await new Promise(r=>setImmediate(r));
-  out[name]={stopped:!!checkStop,checking:autoChecking,said:[...said],forgotSchedule};
-}
+// The rota's job list: null while unreachable (readOutcome's "unavailable").
+const jobReads=[],runs=[],failures=[],jobsOf=d=>d?.jobs||[],redrawSchedule=()=>{redraws++;};let release=null;
+const readJobs=async(d,opts)=>{jobReads.push(!!opts?.fresh);return jobs?{status:'loaded',data:{jobs}}:{status:'unavailable',error:new Error('x')};};
+// 'hold': a joined check followed until the test ends it (release).
+const runCheck=(w,key,existing)=>{runs.push(existing?.id??'create');const f=failures.shift();
+  return f==='hold'?new Promise((_,reject)=>{release=reject;}):f?Promise.reject(f):Promise.resolve(null);};
+const lost=()=>new CheckNotReached(new ApiError('SAVE_UNCONFIRMED','x',0));
+const tick=async()=>{for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));};
+""" + app_fn(source, 'autoCheck') + app_fn(source, 'rejoinCheck') + r"""
+const out={},snap=()=>({stopped:!!checkStop,checking:autoChecking,said:[...said],forgotSchedule,runs:[...runs],jobReads:[...jobReads],
+  lost:checkLost,redraws});
+// A refusal is said stopped, with Check again; nothing is rejoined.
+failures.push(new ApiError('FORBIDDEN','Not allowed.',403));autoCheck(data);await tick();out.refused=snap();
+// Lost: said as such, settled, and the jobs read once (fresh), still unreachable.
+autoCheckKey='';checkStop=null;said.length=0;forgotSchedule=0;runs.length=0;redraws=0;
+failures.push(lost());autoCheck(data);await tick();out.lost=snap();
+// Still offline: each draw of the rota (autoCheck) asks once, and a failed read never draws again by itself.
+autoCheck(data);await tick();autoCheck(data);await tick();out.offline=snap();
+// Back, with no check going: found (the footer draws the jobs read), and the next draws ask nothing.
+jobs=[];autoCheck(data);await tick();const found=snap();autoCheck(data);await tick();
+out.found={...found,after:snap().jobReads.length};
+// Another loss while a check is still going on the server: joined again, once.
+autoCheckKey='';said.length=0;forgotSchedule=0;runs.length=0;jobReads.length=0;redraws=0;
+jobs=[{id:'j7',kind:'validation',status:'running'}];failures.push(lost(),'hold');
+autoCheck(data);await tick();out.joined=snap();
+// That join loses contact too: the jobs are read again, the job is not joined twice, and the footer is drawn again.
+release(lost());await tick();out.joinedOnce=snap();
 console.log(JSON.stringify(out));
 """)
-    assert got == {
-        'lost': {'stopped': False, 'checking': False, 'said': ['Connection lost. The rota check shows when the rota is read again.'],
-                 'forgotSchedule': 1},
-        'refused': {'stopped': True, 'checking': False, 'said': ['The rota check stopped. Check again.'], 'forgotSchedule': 1},
-    }
+    words = 'Connection lost. The rota check shows when the rota is read again.'
+    assert got['refused'] == {'stopped': True, 'checking': False, 'said': ['The rota check stopped. Check again.'],
+                              'forgotSchedule': 1, 'runs': ['create'], 'jobReads': [], 'lost': '', 'redraws': 1}
+    assert got['lost'] == {'stopped': False, 'checking': False, 'said': [words], 'forgotSchedule': 1, 'runs': ['create'],
+                           'jobReads': [True], 'lost': 'w1:5:pending', 'redraws': 1}
+    assert got['offline'] == {**got['lost'], 'jobReads': [True, True, True]}
+    assert got['found'] == {**got['offline'], 'jobReads': [True] * 4, 'lost': '', 'redraws': 2, 'after': 4}
+    assert got['joined'] == {'stopped': False, 'checking': True, 'said': [words], 'forgotSchedule': 1, 'runs': ['create', 'j7'],
+                             'jobReads': [True], 'lost': '', 'redraws': 2}
+    assert got['joinedOnce'] == {**got['joined'], 'checking': False, 'said': [words, words], 'forgotSchedule': 2,
+                                 'jobReads': [True, True], 'redraws': 4}
 
 
 def test_forgetting_the_schedule_drops_retry_and_ignores_a_late_check_read_failure(client_modules):
@@ -844,13 +1036,19 @@ def test_losing_status_after_joining_a_check_does_not_mean_the_job_stopped(clien
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     wait = cut(source, r'\n(const waitCheck = .*?\n\};)\n')
     not_reached = cut(source, r'\n(class CheckNotReached extends ApiError \{.*?\n\})\n')
-    got = node(modules(client_modules, ('api.js', 'ApiError,transientRead')) + not_reached + wait + r"""
+    got = node(modules(client_modules, ('api.js', 'ApiError,transientRead,serverRefused')) + not_reached + lost_contact(source)
+               + wait + r"""
 const checkGone='',checkSeen=()=>{},checkCancelled='',checkOwn=null;
 const awaitJob=async job=>{throw job.error;};
 const result=error=>waitCheck({id:'joined',error},'w1:5:pending').catch(e=>[e.code,e instanceof CheckNotReached]);
 console.log(JSON.stringify([
   await result(new ApiError('READ_TIMEOUT','Timed out.',0)),
+  await result(new ApiError('UNEXPECTED_RESPONSE','Bad gateway.',502)),
   await result(new ApiError('FORBIDDEN','Not allowed.',403)),
+  // Polling refused by the server (a migration pending, the database not ready): the check is said stopped, as refused.
+  await result(new ApiError('MIGRATION_REQUIRED','Database schema is out of date.',503)),
+  await result(new ApiError('DATABASE_NOT_READY','Database schema is unavailable.',503)),
 ]));
 """)
-    assert got == [['CHECK_NOT_REACHED', True], ['FORBIDDEN', False]]
+    assert got == [['CHECK_NOT_REACHED', True], ['CHECK_NOT_REACHED', True], ['FORBIDDEN', False],
+                   ['MIGRATION_REQUIRED', False], ['DATABASE_NOT_READY', False]]

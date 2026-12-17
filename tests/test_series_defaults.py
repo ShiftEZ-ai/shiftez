@@ -110,7 +110,9 @@ def test_omitted_event_repeat_zone_uses_department(h):
 
 @pytest.mark.parametrize('bulk', [False, True])
 def test_omitted_event_repeat_zone_validates_repeat_until_at_both_local_day_boundaries(h, bulk):
-    def submit(payload, *, status=200):
+    def submit(payload, *, refused=False):
+        # Bulk reports a refused item as 409 with the item's error; single writes return 422.
+        status = (409 if bulk else 422) if refused else 200
         if bulk:
             return h.command('coordinator', 'bulk.apply', {
                 'item_kind': 'catalogue.create', 'common': {'catalogue': 'events'},
@@ -130,7 +132,7 @@ def test_omitted_event_repeat_zone_validates_repeat_until_at_both_local_day_boun
         repeat_until='2026-10-05')
     # Explicit UTC still fails validation on the same instant.
     explicit_utc = {**late_local, 'repeat': {**late_local['repeat'], 'timezone': 'UTC'}}
-    submit(explicit_utc, status=422)
+    assert 'exclusive end date' in str(submit(explicit_utc, refused=True)).lower()
     reply = submit(late_local)
     saved = reply['items'][0]['record'] if bulk else reply['record']
     assert saved['repeat']['timezone'] == 'Etc/GMT+4'
@@ -149,7 +151,7 @@ def test_omitted_event_repeat_zone_validates_repeat_until_at_both_local_day_boun
         repeat_until='2026-10-05')
     assert s.EventInput.model_validate({**early_local, 'repeat': {**early_local['repeat'], 'timezone': 'UTC'}}).repeat_until == date(2026, 10, 5)
     before_ids = {row['id'] for row in occurrences(h)}
-    refused = submit(early_local, status=422)
+    refused = submit(early_local, refused=True)
     assert 'exclusive end date' in str(refused).lower()
     assert {row['id'] for row in occurrences(h)} == before_ids
 
@@ -189,7 +191,7 @@ def test_omitted_event_repeat_zone_on_update_refuses_silent_shift_after_departme
             'item_kind': 'catalogue.update', 'common': {'catalogue': 'events'},
             'items': [{'target_id': row['id'], 'expected_revision': master['revision'],
                        'payload': {'value': edited}}],
-            'reason': 'Synthetic bulk edit omitting timezone after department change'}, status=422)
+            'reason': 'Synthetic bulk edit omitting timezone after department change'}, status=409)
     else:
         rejected = h.configure('events', edited, row['id'], master['revision'], role='coordinator', status=422)
     assert rejected['error']['code'] == 'EVENT_TIMEZONE'

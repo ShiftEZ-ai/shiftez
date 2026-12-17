@@ -514,6 +514,7 @@ class Me(Schema):
     display_name: str
     department: dict[str, Any]
     organisation: dict[str, Any]
+    can_edit_organisation_settings: bool
     catalogue_version: Literal[1, 2]
     roles: list[RoleName]
     permissions: list[str]

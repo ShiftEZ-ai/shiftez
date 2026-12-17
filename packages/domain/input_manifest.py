@@ -73,6 +73,32 @@ def project(row, fields):
     return {key: row[key] for key in fields if key in row}
 
 
+# Snapshot fields no check reads: catalogue descriptions and revisions (a duty type's revision is read, so types keep
+# theirs) and the write counters of the organisation and departments, which only the manifest's dirty hint reads (its
+# token stays in `fingerprint`). tests/test_publication_coverage_projection.py checks `evaluate` ignores them.
+CHECK_UNREAD = {
+    **dict.fromkeys(('operating_calendars', 'resource_pools', 'categories', 'capabilities', 'location_types',
+                     'locations', 'services', 'programmes', 'rotation_types', 'cohorts'), ('description', 'revision')),
+    **dict.fromkeys(('departments', '_live_safety_departments'), ('revision', 'catalogue_revision')),
+}
+CHECK_UNREAD_RECORDS = {'organisation': ('revision', 'input_revision', 'availability_revision'),
+                        'department': ('revision', 'catalogue_revision')}
+
+
+def check_key(data, toolchain_digest):
+    """Equal keys give equal `evaluate(data)` results, so a stored check is reused across catalogue bookkeeping edits."""
+    def without(row, fields):
+        return {key: value for key, value in row.items() if key not in fields}
+    keyed = {name: {ident: without(row, CHECK_UNREAD[name]) for ident, row in data[name].items()}
+             if isinstance(data[name], dict) else [without(row, CHECK_UNREAD[name]) for row in data[name]]
+             for name in CHECK_UNREAD if isinstance(data.get(name), (dict, list))}
+    records = {name: without(data[name], fields) for name, fields in CHECK_UNREAD_RECORDS.items()
+               if isinstance(data.get(name), dict)}
+    rest = {key: value for key, value in data.items() if key not in keyed and key not in records and key != 'input_manifest'}
+    # The snapshot's sidecar read store (Fair-share read findings) reaches the check's findings too.
+    return digest([toolchain_digest, rest, keyed, records, getattr(data, 'read_quality', None)])
+
+
 def bound_policy_ids(data, *, include_seed_lines=True):
     """A revision is meaningful when another input refers to that version."""
     bound = {row['policy_id'] for row in data.get('exceptions') or () if row.get('status') == 'approved'}
@@ -279,26 +305,36 @@ def skill_dependencies(inputs, granted):
     return granted if any(uses_any(value) for value in inputs) else named & granted
 
 
-def manifest(data, *, content_revision=None, include_sources=True, include_review=False):
-    from .validation import effective_type_definition, inactive, location_authorities, place_capacity_inputs
+def _within(row, first, last):
+    return (not row.get('starts_on') or str(row['starts_on']) < last) and (not row.get('ends_on') or str(row['ends_on']) > first)
 
+
+def selected_population(data):
+    """The manifest's selection window, departments and people: members in the window and everyone on a duty."""
     period, zone = data['workspace'], data['organisation']['timezone']
-    focus = set(data['focus_ids'])
     lo = local_midnight(date.fromisoformat(str(period['starts_on'])), zone) - timedelta(days=32)
     hi = local_midnight(date.fromisoformat(str(period['ends_on'])), zone) + timedelta(days=32)
     if data.get('quota_context'):
         lo, hi = aware(data['quota_context']['start']), aware(data['quota_context']['end'])
     first, last = lo.date().isoformat(), hi.date().isoformat()
-    def dated(row):
-        return (not row.get('starts_on') or str(row['starts_on']) < last) and (
-            not row.get('ends_on') or str(row['ends_on']) > first)
     departments = {period['department_id']}
     departments.update(data['types'][s['assignment_type_id']]['department_id'] for s in data['shifts'])
-    people = {r['person_id'] for r in data['memberships'] if r['department_id'] in departments and dated(r)}
+    people = {r['person_id'] for r in data['memberships'] if r['department_id'] in departments and _within(r, first, last)}
     people.update(p['person_id'] for s in data['shifts'] for p in s['participants'])
+    return lo, hi, departments, people
+
+
+def manifest(data, *, content_revision=None, include_sources=True, include_review=False):
+    from .validation import effective_type_definition, inactive, location_authorities, place_capacity_inputs
+
+    period = data['workspace']
+    focus = set(data['focus_ids'])
+    lo, hi, departments, people = selected_population(data)
     # Fairness leave accounting can extend the objective horizon for the selected population.
     lo = min([lo, *[aware(r['start']) for r in data.get('rotation_leave_availability', []) if r['person_id'] in people]])
-    first = lo.date().isoformat()
+    first, last = lo.date().isoformat(), hi.date().isoformat()
+    def dated(row):
+        return _within(row, first, last)
     active_policies = active_rules(data['policies'], context=data)
     policies = [row for row in active_policies
                 if row['department_id'] in departments and dated(row)]

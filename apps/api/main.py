@@ -19,6 +19,7 @@ from collections import OrderedDict
 from threading import Event, Lock
 from urllib.parse import urlencode, urlparse
 from dateutil.relativedelta import relativedelta
+from anyio import CancelScope
 from anyio.to_thread import current_default_thread_limiter
 from fastapi.exceptions import RequestValidationError
 from fastapi import BackgroundTasks, Depends, FastAPI, Request, Query
@@ -53,7 +54,7 @@ from .version import __version__, build
 from .rate_limit import enforce, session_identity
 from .errors import Problem, integrity_problem, problem_payload, require, safe_message, validation_issues
 from .logging_setup import configure_logging
-from .serialization import record, job_record, json_value, projection_json_value
+from .serialization import record, job_record, json_value, projection_json_value, without_round_evidence
 from .services import agent_oauth
 from .services.leave_disclosure import disclose_leave
 from .settings import Settings
@@ -76,9 +77,11 @@ from .services import auth_configuration
 from .services import home as home_service, read_projection_warming, workspace_detail
 from .services.catalogue_version import department_version
 from . import live as live_updates
+from . import stream_leases
 
 ROOT = Path(__file__).resolve().parents[2]
 AUDIT_EXPORT_MAX = 50_000  # rows per decision-history CSV
+AUDIT_EXPORT_BATCH = 1_000  # rows read per short decision-history CSV transaction
 log = logging.getLogger("rota.api")
 INTERNAL_ERROR_MESSAGE = "Something went wrong. Quote the reference if you contact support."
 
@@ -998,6 +1001,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     "department": record(department), "organisation": record(org),
                     "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
                     "catalogue_version": department_version(db, actor.department_id),
+                    "supervision_writes": s.SUPERVISION_WRITES,
                     "roles": sorted(actor.roles), "person_id": actor.person_id,
                     "permissions": sorted(name for name in s.PERMISSION_NAMES if actor.permits(*s.PERMISSIONS[name])),
                     "bulk_staged_count": db.scalar(select(func.count()).select_from(m.BulkStaged).where(
@@ -1105,9 +1109,6 @@ def create_app(settings: Settings | None = None, engine=None):
     def pulse(request: Request, workspace_id: s.ID | None = None):
         return pulse_state(request, workspace_id)
 
-    open_streams = {}  # identity id -> live event streams open in this process
-    STREAMS_PER_IDENTITY = 12
-
     @app.get("/api/events")
     async def events(request: Request, once: bool = False, workspace_id: s.ID | None = None,
                      job_id: list[s.ID] = Query(default=[])):
@@ -1115,8 +1116,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with a ping every 20 s so the page knows the stream is alive; the same 20 s also re-checks the session and picks
         up anything a NOTIFY could not announce. The stream ends after 30 minutes; the browser reconnects by itself."""
         import asyncio
-        from starlette.concurrency import run_in_threadpool
-        from .streaming import ClosingStreamingResponse as StreamingResponse
+        from .streaming import ClosingStreamingResponse
         job_ids = tuple(dict.fromkeys(job_id)) if isinstance(job_id, list) else ()
         initial_version = live_updates.sequence()
         # Authorise with bounded metadata off the event loop. The first byte must
@@ -1130,26 +1130,17 @@ def create_app(settings: Settings | None = None, engine=None):
         actor_state = await run_in_threadpool(authorize_stream)
         NL = chr(10)
         identity = request.state.identity_id
-        # shortcut: per-process cap; with several API processes one person can hold STREAMS_PER_IDENTITY in each.
-        require(open_streams.get(identity, 0) < STREAMS_PER_IDENTITY, "TOO_MANY_STREAMS",
+        topics = live_updates.subscription_topics(actor_state, workspace_id, job_ids)
+        seen = tuple(min(value, initial_version) for value in live_updates.version(topics))
+        renewed_at = time.monotonic()
+        with CancelScope(shield=True):
+            lease_id = await run_in_threadpool(stream_leases.acquire, engine, identity)
+        require(lease_id is not None, "TOO_MANY_STREAMS",
                 "Too many open pages for this sign-in; close some tabs and reload", 429)
         once = once or live_updates.is_draining()
 
-        topics = live_updates.subscription_topics(actor_state, workspace_id, job_ids)
-        seen = tuple(min(value, initial_version) for value in live_updates.version(topics))
-
-        async def stream():
-            open_streams[identity] = open_streams.get(identity, 0) + 1
-            try:
-                async for chunk in updates():
-                    yield chunk
-            finally:
-                open_streams[identity] -= 1
-                if not open_streams[identity]:
-                    del open_streams[identity]
-
         async def updates():
-            nonlocal seen, topics
+            nonlocal seen, topics, renewed_at
             # Flush a comment before the pulse transaction so proxies and the
             # browser receive a first byte even when a cold pulse read is slow.
             yield ": connected" + NL + NL
@@ -1161,16 +1152,26 @@ def create_app(settings: Settings | None = None, engine=None):
             while time.monotonic() - started < 1800 and not await request.is_disconnected():
                 if live_updates.is_draining() and not once:
                     return
+                if (check_at := time.monotonic()) - renewed_at >= stream_leases.PING_SECONDS:
+                    # Pulses can suppress ping frames, but must never suppress lease renewal.
+                    try:
+                        renewed = await run_in_threadpool(stream_leases.renew, engine, identity, lease_id)
+                    except (DatabaseWriteTimeout, SQLAlchemyError):
+                        renewed = False
+                    if not renewed:
+                        yield "event: error" + NL + "data: {\"retry\": true}" + NL + NL
+                        return
+                    renewed_at = check_at
                 key = {k: v for k, v in state.items() if k not in {"as_of", "changes"}}
                 if key != last or advanced:
                     last, sent = key, time.monotonic()
                     yield "event: pulse" + NL + "data: " + json.dumps(state) + NL + NL
                     if once:  # probes and tests: the current state, then end
                         return
-                elif time.monotonic() - sent > 20:
+                elif time.monotonic() - sent > stream_leases.PING_SECONDS:
                     sent = time.monotonic()
                     yield "event: ping" + NL + "data: {}" + NL + NL
-                await live_updates.wait(topics, seen, 20)
+                await live_updates.wait(topics, seen, stream_leases.PING_SECONDS)
                 if live_updates.is_draining() and not once:
                     return
                 await asyncio.sleep(0.3)  # let a burst of changes land, then recompute once
@@ -1195,7 +1196,9 @@ def create_app(settings: Settings | None = None, engine=None):
                     # A transient database or server failure must reconnect, never sign the person out.
                     yield "event: error" + NL + "data: {\"retry\": true}" + NL + NL
                     return
-        return StreamingResponse(stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+        return ClosingStreamingResponse(
+            stream_leases.LeasedStream(updates(), engine, lease_id),
+            media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
 
     # These read models describe the wire contract. Return the existing projections without model serialization.
     @app.get("/api/calendar", response_model=s.CalendarResponse)
@@ -2119,7 +2122,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                    .order_by(m.SelfApprovalPermission.created_at.desc(), m.SelfApprovalPermission.seq.desc()).limit(500)))
             # SW3-B-20: an ended permission says when, by whom and why it ended (its revoking history entry).
             H = m.DefinitionHistory
-            # Each grant's latest entry that ended it (a later restore records its own entry on the grant it replaces).
+            # Use the latest revocation, skipping successor links recorded by legacy restores.
             ends = {h.object_id: h for h in db.scalars(select(H).where(H.department_id == actor.department_id, H.kind == "self_approval",
                     H.object_id.in_([r.id for r in rows if r.revoked] or [""])).order_by(H.object_revision))
                     if h.snapshot.get("revoked") and not h.snapshot.get("restored_to_id")}
@@ -2199,10 +2202,10 @@ def create_app(settings: Settings | None = None, engine=None):
 
     continuation_slot = Lock()
 
-    @app.post('/api/planner/continuation-preview', response_model=s.ContinuationPreview)
-    def continuation_preview(value: s.ContinuationPreviewInput, request: Request):
-        from .services.generation_reconciliation import (prepare_continuation, require_current_continuation,
-                                                          solve_continuation)
+    @app.post('/api/planner/selection-preview', response_model=s.SelectionPreview)
+    def selection_preview(value: s.GenerationApply, request: Request, revision: int = Query(ge=1)):
+        """Run the writer's reconciliation on a consistent read, then discard the plan."""
+        from .services.generation_reconciliation import read_selection, require_current_selection, solve_selection
         postgres = engine.dialect.name == 'postgresql'
         reader = engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True) if postgres else engine
         with ExitStack() as slot:
@@ -2211,17 +2214,57 @@ def create_app(settings: Settings | None = None, engine=None):
                     db.execute(text('BEGIN'))
                 actor = actor_for(request, db, write=True)
                 require_role(actor, 'coordinator')
-                require(settings.generation_engine == 'cp_sat', 'SOLVER_UNAVAILABLE',
-                        'Continuation checks require the constraint scheduler', 409)
+                require(continuation_slot.acquire(blocking=False), 'CHECK_BUSY',
+                        'Another scheduling check is running. Try again when it finishes.', 429)
+                slot.callback(continuation_slot.release)
+                command = s.Command(kind='generation.apply', expected_revision=revision,
+                                    payload=value.model_dump(mode='json'))
+                inputs = read_selection(db, actor, command, full_check=True)
+            plan = solve_selection(**inputs)
+            with transaction(reader) as db:
+                if not postgres:
+                    db.execute(text('BEGIN'))
+                current = actor_for(request, db, write=True)
+                require_role(current, 'coordinator')
+                require_current_selection(db, current, value, revision, plan)
+        receipt = plan['receipt']
+        return {key: receipt[key] for key in s.SelectionPreview.model_fields if key in receipt}
+
+    @app.post('/api/planner/continuation-preview', response_model=s.ContinuationPreview)
+    def continuation_preview(value: s.ContinuationPreviewInput, request: Request):
+        from .services.generation_reconciliation import (prepare_continuation, read_selection,
+                                                          require_current_continuation, solve_continuation,
+                                                          solve_selection)
+        postgres = engine.dialect.name == 'postgresql'
+        reader = engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True) if postgres else engine
+        with ExitStack() as slot:
+            with transaction(reader) as db:
+                if not postgres:
+                    db.execute(text('BEGIN'))
+                actor = actor_for(request, db, write=True)
+                require_role(actor, 'coordinator')
                 require(continuation_slot.acquire(blocking=False), 'CHECK_BUSY',
                         'Another continuation check is running; try again when it finishes', 429)
                 slot.callback(continuation_slot.release)
-                data, currency = prepare_continuation(db, actor, value)
+                command = s.Command(kind='generation.apply', expected_revision=value.earlier_revision,
+                                    payload=value.proposal.model_dump(mode='json'))
+                inputs = read_selection(db, actor, command, full_check=False)
+                from packages.domain.generation import effective_engine
+                require(effective_engine(inputs['frozen'], settings.generation_engine) == 'cp_sat',
+                        'SOLVER_UNAVAILABLE', 'Continuation checks require the constraint scheduler', 409)
+            plan = solve_selection(**inputs)
+            with transaction(reader) as db:
+                if not postgres:
+                    db.execute(text('BEGIN'))
+                actor = actor_for(request, db, write=True)
+                require_role(actor, 'coordinator')
+                data, currency = prepare_continuation(db, actor, value, plan=plan)
             status, solver_status = solve_continuation(data)
             with transaction(reader) as db:
                 if not postgres:
                     db.execute(text('BEGIN'))
                 current_actor = actor_for(request, db, write=True)
+                require_role(current_actor, 'coordinator')
                 require((current_actor.identity_id, current_actor.department_id) == (actor.identity_id, actor.department_id),
                         'PLANNER_CONTEXT_CHANGED', 'The signed-in department changed; check again', 409)
                 require_current_continuation(db, current_actor, value, currency)
@@ -3113,6 +3156,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     publications, query = external_schedule(db, workspace, department_ids, lo, hi, org.timezone)
                     external = shift_records(db, db.scalars(query)) if publications else []
             planner_effects(data, org.timezone, external_shifts=external)
+            data['workspace']['validation'] = without_round_evidence(data['workspace'].get('validation'))
             disclose_leave(db, actor, data["workspace"].get("validation"))
         if view == "schedule":
             from .serialization import schedule_projection
@@ -3150,6 +3194,10 @@ def create_app(settings: Settings | None = None, engine=None):
         data = copy.deepcopy({key: value for key, value in in_force_snapshot(db, publication).items()
                               if key not in {'fairness_qualification', 'staffing_role_bindings'}})
         from .auth import can_read_rules
+        for container in (data, data.get('workspace') or {}):
+            for key in ('validation', 'original_validation'):
+                if key in container:
+                    container[key] = without_round_evidence(container[key])
         if not can_read_rules(actor) and 'leadership' in data:
             data['leadership']['policies'] = []
         from .services.people import visible_person
@@ -3222,7 +3270,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     "operational": operational, "publication": record(pub, exclude=("snapshot", "validation")), "snapshot": data,
                     **({'summary': rota_summary(pub.validation)['issued_counts']}
                        if actor.permits(*s.PERMISSIONS['publications.read_team']) else {}),
-                    "original_validation": pub.validation if actor.permits(*s.PERMISSIONS['publications.read_team']) else {"valid_at_publication": pub.validation["valid"]}}
+                    "original_validation": without_round_evidence(pub.validation) if actor.permits(*s.PERMISSIONS['publications.read_team']) else {"valid_at_publication": pub.validation["valid"]}}
             # as_of is a read timestamp; all meaningful operational changes are fingerprinted.
             tag = 'W/"' + hashlib.sha256(json.dumps(
                 {**body, 'operational': {key: value for key, value in operational.items() if key != 'as_of'}},
@@ -3292,18 +3340,31 @@ def create_app(settings: Settings | None = None, engine=None):
             if isinstance(cached_response, Response):
                 return cached_response
             response.headers.update(cached_response)
-            db.refresh(pub, attribute_names=("snapshot", "validation"))
             own_only = not actor.permits(*s.PERMISSIONS['publications.read_team'])
+            db.refresh(pub, attribute_names=("snapshot", "validation") if own_only else ("validation",))
             if own_only:
                 visible = {sh["id"] for sh in schedule.in_force_shifts(
                     pub, pub.snapshot.get("shifts", []), pub.snapshot.get("timezone") or org.timezone)
                            if any(p["person_id"] == actor.person_id for p in sh["participants"])}
                 require(bool(visible), "NOT_FOUND", "Publication not found", 404)
             from .services.read_projections import cached, input_stamp
-            from packages.domain.input_manifest import digest
+            from .services.published_inputs import publication_input_changes
+            from .snapshots import current_toolchain_digest
+            from packages.domain.input_manifest import check_key, digest
             stamp = digest([input_stamp(db, workspace), tag])
-            result = dict(cached(db, [workspace.id], 'publication_coverage', {workspace.id: stamp},
-                lambda _: evaluate(domain_snapshot(db, workspace, operational=True)))[workspace.id])
+            def build(_, stale):
+                data = domain_snapshot(db, workspace, operational=True)
+                key = check_key(data, current_toolchain_digest())
+                # An edit elsewhere that no check reads (a clinic's description) keeps the stored check: same result.
+                if isinstance(stale, dict) and stale.get("check_key") == key and "evaluation" in stale:
+                    evaluation = stale["evaluation"]
+                else:
+                    evaluation = without_round_evidence(evaluate(data, _skip_rounds=True))
+                changes = [] if own_only else publication_input_changes(db, pub, actor.organisation_id)
+                return {"evaluation": evaluation, "check_key": key, "input_changes": changes}
+            entry = cached(db, [workspace.id], 'publication_coverage', {workspace.id: stamp}, build,
+                           reuse=True)[workspace.id]
+            result = without_round_evidence(dict(entry["evaluation"]))
             if own_only:
                 result["coverage"] = [r for r in result["coverage"] if r["shift_id"] in visible]
                 # Rule findings are operator information, including on the staff member's own published duties.
@@ -3315,10 +3376,21 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .services.fairness import personal_goals
                 result['goals'] = personal_goals(result.get('goals', []), actor.person_id)
                 result["valid"] = result["error_count"] == 0
+            # The issued assessment is the publication's own stored evidence, never re-run or rewritten.
+            from packages.domain.rota_summary import normalized_check
+            issued_check = normalized_check(pub.validation) or {}
+            issued = {"label": s.ISSUED_ASSESSMENT_LABEL, "basis": s.ISSUED_ASSESSMENT_BASIS,
+                      "valid": issued_check.get("valid")}
+            input_changes = [] if own_only else list(entry["input_changes"])
+            if not own_only:
+                from .serialization import CHECK_SUMMARY
+                issued.update({key: issued_check[key] for key in CHECK_SUMMARY if key in issued_check},
+                              findings=issued_check.get("findings", []))
             return {"evaluation": result, "publication_id": pub.id,
                     "input_revision": org.input_revision, "availability_revision": org.availability_revision,
-                    "as_of": m.now().isoformat(),
-                    "basis": f"As published, re-checked against {s.LIVE_RECHECK_BASIS}. Not attendance."}
+                    "as_of": m.now().isoformat(), "label": s.CURRENT_ASSESSMENT_LABEL,
+                    "basis": f"As published, re-checked against {s.LIVE_RECHECK_BASIS}. Not attendance.",
+                    "issued": issued, "input_changes": input_changes}
 
     @app.get("/api/reports/{publication_id}")
     def report(publication_id: str, request: Request, format: str = "json", person_id: str | None = None, grouping: str | None = None,
@@ -3824,11 +3896,67 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/policies/{policy_id}/impact")
     def impact(policy_id: str, request: Request):
+        """What this rule changes in the rotas being planned. For a retired rule: as restoring it would leave them (in
+        force or not, as approved before its retirement, and without the versions the restore retires again)."""
+        from .services.policies import restoration
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_catalogue_read(actor, 'policies')
             policy = scoped(db, m.Policy, policy_id, actor)
-            return {"impact": policy_impact(db, actor, policy)}
+            if policy.status != 'retired' or policy.approved_by is None:
+                return {"impact": policy_impact(db, actor, policy)}
+            from .services.rule_effects import affected_workspaces
+            active, returning = restoration(db, actor, policy)
+            leaving = [old.id for old, _ in returning]
+            # Each rota the restore changes (the rule's, and those of the versions it retires again), before and after:
+            # what it adds and what it clears, whether or not the rule itself applies.
+            workspaces = affected_workspaces(db, actor, [policy, *(old for old, _ in returning)])
+            return {"impact": policy_impact(db, actor, policy, retired_ids=leaving, active=active, compare=True,
+                                            workspaces=workspaces),
+                    "restoration": {"active": active, "retiring": leaving}}
+
+    def policy_version_rows(db, actor, rows, active):
+        """Each version as its history names it: when it was made, who approved it and what it asks; and `active`, whether
+        it applies to rotas once the change is made (`active`, by id: a returning version as approved before its
+        retirement, a version retired again as it is now)."""
+        from .services.policies import policy_versions
+        from .services.scoring_defaults import seeded_rows
+        return [{**{key: row.get(key) for key in ("id", "revision", "name", "created_at", "starts_on", "approved_by",
+                                                  "approved_by_name", "definition")}, "active": active[row["id"]]}
+                for row in policy_versions(db, actor, seeded_rows(db, [record(old) for old in rows]))]
+
+    @app.get("/api/policies/{policy_id}/retirement")
+    def retirement(policy_id: str, request: Request):
+        """What an ordinary retire of this rule brings back, as the retire itself decides (its confirmation reads this
+        and sends the versions back: the retire refuses to do otherwise)."""
+        from .services.policies import retirement_plan
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, 'approver')
+            policy = scoped(db, m.Policy, policy_id, actor)
+            require(policy.status == 'active', 'WORKFLOW_STATE', 'Only an active policy can be retired', 409)
+            # The retire's own plan: what it brings back and every check it makes before a vote (personal targets,
+            # catalogue conversion, the state each had before its retirement, date sets).
+            restoring, before = retirement_plan(db, actor, policy, None)
+            back = [old for old, _ in restoring]
+            # Each comes back as approved before its retirement: in force, or inactive (as the retire sets it).
+            return {"brings_back": policy_version_rows(db, actor, back,
+                                                       {old.id: before[old.id].snapshot["active"] for old in back})}
+
+    @app.get("/api/policies/{policy_id}/restoration")
+    def restoration_read(policy_id: str, request: Request):
+        """What restoring this rule does, as the restore itself decides: whether it applies to rotas again and the
+        versions it retires again (its confirmation reads this and sends them back: the restore refuses otherwise)."""
+        from .services.policies import restoration
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, 'approver')
+            policy = scoped(db, m.Policy, policy_id, actor)
+            require(policy.status == 'retired' and policy.approved_by is not None, 'WORKFLOW_STATE',
+                    'Only a rule that was in force can be restored', 409)
+            active, returning = restoration(db, actor, policy)
+            return {"active": active, "retiring": policy_version_rows(db, actor, [old for old, _ in returning],
+                                                                      {old.id: old.active for old, _ in returning})}
 
     @app.post('/api/series/preview', response_model=s.SeriesOverlapPreview | s.SeriesOverlapBatchPreview)
     def recurrence_proposal_preview(value: s.SeriesPreviewInput, request: Request, clock_editor: bool = False):
@@ -4176,6 +4304,8 @@ def create_app(settings: Settings | None = None, engine=None):
             if job.id not in legacy and retained.get(JOB_RESULT_VISIBILITY) is not False:
                 result = job_result_with_reconciliation(job, result)
             result = public_generation_result(result)
+            if job.kind != 'generation' and isinstance(result, dict):
+                result = without_round_evidence(result)
             include_events = job.kind == 'generation' and job.status == 'running'
             if include_events and ((job.progress or {}).get('events') or (job.progress or {}).get('solution')
                                    or (job.progress or {}).get('precheck_issues')):
@@ -4502,11 +4632,17 @@ def create_app(settings: Settings | None = None, engine=None):
                 return {"bindings": [record(r) for r in bindings], "identities": [
                     dict(row) for row in db.execute(identities_query.with_only_columns(*columns)).mappings()]}
             from .services import accounts
+            from .services.access import role_history_state
+            from .services.independence import today
             from .identity_store import store_for
-            identities = list(db.scalars(identities_query))
+            identities = {i.id: i for i in db.scalars(identities_query)}
+            account_details = accounts.account_rows(db, list(identities))
+            day = today(db, actor.department_id)
             provider = auth_configuration.current(db, settings)
-            return {"bindings": [record(r) for r in bindings], "identities": [record(i, exclude=("password_hash",)) for i in identities],
-                    "accounts": accounts.account_rows(db, [i.id for i in identities]),
+            return {"bindings": [{**record(r), "history_state": role_history_state(
+                        r, day, identities.get(r.identity_id), account_details.get(r.identity_id))} for r in bindings],
+                    "identities": [record(i, exclude=("password_hash",)) for i in identities.values()],
+                    "accounts": account_details,
                     "accounts_enabled": store_for(settings) is not None,
                     "institutional_provider": {"issuer": provider.issuer, "enabled": provider.institutional_enabled},
                     "sessions": accounts.session_view(db.get(m.Department, actor.department_id), settings)}
@@ -4697,7 +4833,10 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             require_permission(actor, "audit.read")
             cap = AUDIT_EXPORT_MAX
-            total = db.scalar(select(func.count()).select_from(audit_query(db, actor, f)[0].limit(cap + 1).subquery()))
+            # Fix the bounded row set and its order up front: later batches read these ids in short transactions,
+            # so changes arriving mid-download can neither shift a page (duplicate/drop) nor alter the truncation note.
+            selected = list(db.scalars(audit_query(db, actor, f)[0].with_only_columns(m.AuditEvent.id).limit(cap + 1)))
+            total, selected = len(selected), selected[:cap]
             department = db.get(m.Department, actor.department_id).name
         span = f"{f['start'] or 'start'}-to-{f['end'] or 'now'}"
         filename = re.sub(r"[^A-Za-z0-9._-]+", "-", f"decision-history-{department}-{span}").strip("-") + ".csv"
@@ -4708,12 +4847,14 @@ def create_app(settings: Settings | None = None, engine=None):
                 writer.row([f"Note: only the newest {cap} matching changes are included. Narrow the dates or filters to export the rest."])
             writer.row(["time", "person", "action", "what_changed", "reason", "self_approved", "reference"])
             from .services.audit_log import subjects
-            offset = 0
-            while offset < cap:
+            for start in range(0, len(selected), AUDIT_EXPORT_BATCH):
+                ids = selected[start:start + AUDIT_EXPORT_BATCH]
+                position = {ident: index for index, ident in enumerate(ids)}
                 with transaction(engine) as db:
                     allow_long_idle(db, 30)
                     query, zone, reason = audit_query(db, actor, f)
-                    batch = list(db.execute(query.add_columns(reason).offset(offset).limit(min(1000, cap - offset))))
+                    batch = sorted(db.execute(query.add_columns(reason).where(m.AuditEvent.id.in_(ids))),
+                                   key=lambda row: position[row[0].id])
                     # what_changed is the on-screen sentence (packages/contracts/audit.py), subjects resolved per batch.
                     for (e, name, _actor_pid, visible_reason), event in zip(batch, subjects(db, actor.department_id, [
                             {'id': e.id, 'actor_id': e.actor_id, 'kind': e.action.split('.', 1)[0],
@@ -4724,9 +4865,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 # Release the snapshot before yielding so a slow client cannot
                 # leave an idle-in-transaction connection holding locks.
                 yield writer.take()
-                if len(batch) < min(1000, cap - offset):
-                    break
-                offset += len(batch)
+            if not selected:
+                yield writer.take()
         return StreamingResponse(rows(), media_type="text/csv; charset=utf-8", headers={
             "Content-Disposition": f'attachment; filename="{filename}"', **({"X-Export-Truncated": str(cap)} if total > cap else {})})
 

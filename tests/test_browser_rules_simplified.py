@@ -113,7 +113,7 @@ def test_group_similar_rules_propose_approve_history_and_retire_restores(browser
         expect(dialog).to_contain_text('The 3 rules it replaced apply again')
         dialog.get_by_label('Reason', exact=True).fill('Back to separate rules')
         dialog.get_by_role('button', name='Retire rule').click()
-        expect(page.get_by_text('Rule retired. The 3 rules it replaced apply again.')).to_be_visible()
+        expect(page.get_by_text('Rule retired. The 3 rules it replaced apply again, as they were approved: ')).to_be_visible()
         expect(sheet).to_have_count(0)
         assert {p['id'] for p in policies(h, 'active')} >= {p['id'] for p in old}
         expect(page.locator('.rule-item').filter(has_text='Duty cap')).to_contain_text('3 copies')

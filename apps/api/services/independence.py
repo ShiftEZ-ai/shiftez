@@ -34,6 +34,13 @@ def person_key(db, identity_id):
     return "person:" + identity.person_id if identity and identity.person_id else "identity:" + identity_id
 
 
+def person_keys(db, identity_ids):
+    """person_key of each identity, as a set, in one read."""
+    ids = set(identity_ids)
+    people = dict(db.execute(select(m.Identity.id, m.Identity.person_id).where(m.Identity.id.in_(sorted(ids) or [""]))).all())
+    return {"person:" + people[i] if people.get(i) else "identity:" + i for i in ids}
+
+
 def subject_independent(db, actor, subjects, entered_by, *, sql=False):
     """Subjects own personal matters; without a subject the enterer's person owns the proposal."""
     if sql:
@@ -223,6 +230,7 @@ def permission_command(db, actor, command):
     expected(row, command.expected_revision)
     if restoring:
         require(row.revoked, "WORKFLOW_STATE", "Only an ended permission can be restored", 409)
+        # A revoked source with a legacy replacement must stay revoked.
         previous = history_version(db, actor, "self_approval", row.id)
         require(previous is None or not previous.snapshot.get("restored_to_id"),
                 "WORKFLOW_STATE", "This permission was already restored; reload to use its replacement", 409)
@@ -238,18 +246,10 @@ def permission_command(db, actor, command):
         ensure(db, actor, SELF_GRANT_ACTION,
                not covers_actor_person(db, actor, row),
                "Ask another admin to restore this", value.reason, row.id)
-        source = row
-        source.revision += 1
-        row = m.SelfApprovalPermission(**{key: getattr(source, key) for key in (
-            "department_id", "created_by", "identity_id", "role", "actions", "starts_on", "ends_on", "reason")})
-        db.add(row)
-        db.flush()
-        history(db, actor, "self_approval", source, value.reason, snapshot_extra={"restored_to_id": row.id})
-        history(db, actor, "self_approval", row, value.reason,
-                snapshot_extra={"restored_from_id": source.id, "restored_from_revision": command.expected_revision})
-        return {"permission": record(row)}
-    require(not row.revoked, "WORKFLOW_STATE", "This permission has already ended", 409)
-    row.revoked = True
+    else:
+        require(not row.revoked, "WORKFLOW_STATE", "This permission has already ended", 409)
+    row.revoked = not restoring
     row.revision += 1
-    history(db, actor, "self_approval", row, value.reason)
+    history(db, actor, "self_approval", row, value.reason,
+            snapshot_extra={"restored_from_revision": command.expected_revision} if restoring else None)
     return {"permission": record(row)}

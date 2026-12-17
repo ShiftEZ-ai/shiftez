@@ -379,11 +379,11 @@ class FindingCauses:
 
     def capacity(self, shift, a, b):
         """Configured upper headcount, never a minimum masquerading as a maximum."""
-        from .validation import effective_type_definition, session_scope, scope_matches_throughout, within_dates
+        from .validation import _effective_type_definition_view, session_scope, scope_matches_throughout, within_dates
         key = shift['id'], a, b
         if key in self.capacities:
             return self.capacities[key]
-        definition = effective_type_definition(self.data, shift)
+        definition = _effective_type_definition_view(self.data, shift)
         start = aware(shift['start'])
         maxima = [r['maximum'] for r in definition['requirements'] if r.get('maximum') is not None
                   and overlaps(a, b, start + timedelta(minutes=r['from_minute']),
@@ -509,7 +509,7 @@ class FindingCauses:
 
     def coverage(self, code, sid, a, b, detail, policy=None):
         from .conditions import cover_trigger_ids
-        from .validation import (effective_type_definition, capabilities_for, is_trainee, staffing_credit, staffing_peers, matching_size, qualified,
+        from .validation import (_effective_type_definition_view, capabilities_for, is_trainee, staffing_credit, staffing_peers, matching_size, qualified,
                                  qualified_supervisor, lead_qualified, participation_for, rule_coverage_people,
                                  available_for_coverage, scope_matches_throughout, trainee_cap)
         data, shift = self.data, self.shifts[sid]
@@ -518,7 +518,7 @@ class FindingCauses:
             peers = [self.shifts[peer_id] for peer_id in detail['affected_shift_ids'] if peer_id in self.shifts] or [shift]
         eligible, population, qualified_population, places = set(), set(), set(), 0
         unbounded = False
-        definition = effective_type_definition(data, shift)
+        definition = _effective_type_definition_view(data, shift)
         for peer in peers:
             # The coverage evaluator checks each authority/absence segment, not whole-duty eligibility.
             key = peer['id'], a, b

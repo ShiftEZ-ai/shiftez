@@ -15,6 +15,8 @@ KINDS = {'workspace.create', 'workspace.context', 'workspace.rule_adjust', 'work
          'draft.move', 'draft.swap', 'series.expand', 'series.reconcile',
          'workspace.merge.preview', 'workspace.merge.apply',
          'publication.change', 'publication.change.undo', 'publication.changes.submit'}
+# Prepared checks for these commands are restored outside the writer so replay avoids deep-copying under the lock.
+RESTORED_REPLAY_KINDS = frozenset({'shift.update', 'workspace.create'})
 
 
 def command_id(db):
@@ -73,10 +75,10 @@ def prepare_then_replay(kind, attempt, *, restarts=3):
                     for key, compute in [*pending.pending, (pending.key, pending.compute)]:
                         computed = compute()
                         plan['checks'].append((key, pickle.dumps(computed, protocol=pickle.HIGHEST_PROTOCOL)
-                                               if kind == 'shift.update' else computed))
+                                               if kind in RESTORED_REPLAY_KINDS else computed))
                     if pending.final:
                         break
-            if kind == 'shift.update':
+            if kind in RESTORED_REPLAY_KINDS:
                 restore_replay(plan)
             return attempt(plan, True)
         except OperationalError as error:
@@ -108,7 +110,7 @@ def command_compute(db, kind, data, compute, *, options=None, final=False, input
             'The rota or its scheduling inputs changed during preparation; refresh and apply the edit again', 409,
             {'recoverable': True})
     computed = state['checks'][index][1]
-    if state.get('kind') == 'shift.update':
+    if state.get('kind') in RESTORED_REPLAY_KINDS:
         restored = state.get('restored_checks') or {}
         return restored.pop(index) if index in restored else pickle.loads(computed)
     return deepcopy(computed)

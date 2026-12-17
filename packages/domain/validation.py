@@ -414,8 +414,7 @@ def effective_issued_definition(issued, current, *, draft=False):
     return effective
 
 
-def effective_type_definition(data, shift):
-    """Resolve draft and operational safety while keeping each caller's definition detached."""
+def _effective_type_definition_parts(data, shift):
     issued = shift['type_snapshot']['definition']
     operational = bool(data.get('operational'))
     prepared = _prepared_draft_type(data, shift)
@@ -424,6 +423,33 @@ def effective_type_definition(data, shift):
     else:
         current = data['types'][shift['assignment_type_id']]['definition'] if operational else None
     published = _published_session(data, shift) if operational else False
+    return issued, current, operational, published, bool(prepared)
+
+
+def _effective_type_definition_view(data, shift):
+    """Read-only view for internal domain readers that never mutate the resolved definition."""
+    issued, current, operational, published, prepared = _effective_type_definition_parts(data, shift)
+    cache = data.get('_line_index_cache')
+    if cache is not None:
+        views = cache.setdefault('effective_type_definition_views', {})
+        key = id(issued), id(current), operational, published
+        entry = views.get(key)
+        if entry is not None and entry[0] is issued and entry[1] is current:
+            return entry[2]
+    if operational and published:
+        effective = effective_issued_definition(issued, current)
+    else:
+        definition = (current if operational or prepared else issued) or {}
+        effective = dict(definition)
+        effective['requirements'] = list(effective.get('requirements') or [])
+    if cache is not None:
+        views[key] = issued, current, effective
+    return effective
+
+
+def effective_type_definition(data, shift):
+    """Resolve draft and operational safety while keeping each caller's definition detached."""
+    issued, current, operational, published, prepared = _effective_type_definition_parts(data, shift)
     cache = data.get('_line_index_cache')
     if cache is not None:
         definitions = cache.setdefault('effective_type_definitions', {})
@@ -446,7 +472,7 @@ def effective_type_definition(data, shift):
 
 
 def trainee_intervals(data, shift, participant):
-    supervision = effective_type_definition(data, shift).get('supervision')
+    supervision = _effective_type_definition_view(data, shift).get('supervision')
     if not supervision:
         return []
     return [(a, b) for start, end in presence_intervals(participant) for a, b in authority_intervals(data, start, end)
@@ -471,7 +497,7 @@ def qualified_supervisor(data, shift, participant, a, b, *, definition=None):
     if any(sid != shift['id'] and overlaps(a, b, lo, hi)
            for sid, lo, hi in commitments.get(participant['person_id'], ())):
         return False
-    definition = effective_type_definition(data, shift) if definition is None else definition
+    definition = _effective_type_definition_view(data, shift) if definition is None else definition
     rule = definition.get('supervision')
     if not rule:
         return participant['participation'] == 'supervisor'
@@ -495,7 +521,7 @@ def supervision_limit_policies(data, shift, person_id, a, b, *, policies=None):
 def pairing_obligations(data, shift, trainee, supervisor_ids, a, b, counted_policies):
     """Named-pair and supervisor-specific attribution errors for one present trainee."""
     pair = trainee.get('supervisor_person_id')
-    supervision = effective_type_definition(data, shift).get('supervision') or {}
+    supervision = _effective_type_definition_view(data, shift).get('supervision') or {}
     if (pair and pair not in supervisor_ids) or (supervision.get('require_pairing') and not pair):
         yield 'The trainee needs a named, qualified supervisor present throughout this interval', None
     if not pair:
@@ -515,7 +541,7 @@ def participation_for(data, person_id, shift, a, b):
     key = (person_id, shift['id'], a, b)
     if cache is not None and key in cache:
         return cache[key]
-    supervision = effective_type_definition(data, shift).get('supervision')
+    supervision = _effective_type_definition_view(data, shift).get('supervision')
     if supervision:
         person = {'person_id': person_id, 'participation': 'staff'}
         # An explicit trainee role applies for the whole duty, including non-trainee rank intervals.
@@ -2192,6 +2218,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             "_qualification_cache": qualification_cache,
             # Evidence may reuse successful qualification only inside this fresh evaluation.
             "_qualification_evidence_cache": qualification_cache,
+            "_qualification_failures_cache": {},
+            "_participation_cache": {},
+            "_series_candidate_cache": {},
             "_coverage_availability_cache": {},
             "_coverage_availability_owned": True,
             # Absence answers read dated rotations and availability; own them per evaluation.

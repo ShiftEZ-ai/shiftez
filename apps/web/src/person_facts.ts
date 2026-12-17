@@ -2,10 +2,11 @@
  *  personal targets and overtime offers are data on the person, not copies of a rule. Each change is a proposal another
  *  person approves (person.workload.* / person.overtime.*), audited, with Undo; the server resolves what applies. */
 import {el,button,confirmAction,field,formDialog,area,notify,select,multiPick,check,labelOf,statusBadge,formatDate,weekdayNames,type Child,CAPABILITY} from './dom.js';
+import {previewBulk} from './bulk_change.js';
 import {coverConfirmation} from './configuration_impact.js';
 import {get,command,WITHDRAWN} from './api.js';
 import {QUOTA_AMOUNT_MAX,RULE_CATALOGUE,RULE_CATALOGUE_V2,type RuleCatalogueEntry,type RuleLine} from './generated.js';
-import {namer,treeText,daysText,overtimeCapWords,validText,numbersText,measureText,periodText,validEditor,daysEditor,countFields,newLine,numberFields,settingsPopover,wire,countingEndText,type Entry,type Inherited} from './rule_catalogue.js';
+import {namer,treeText,daysText,overtimeCapWords,validText,numbersText,measureText,periodText,validEditor,daysEditor,countFields,newLine,numberFields,settingsPopover,quotaAdjustmentIssues,wire,countingEndText,type Settings,type Entry,type Inherited} from './rule_catalogue.js';
 import {conditionBuilder,SESSION_FIELDS} from './conditions.js';
 import {ruleConditionFields,catalogueEntryOf} from './forms.js';
 import {ruleReview} from './rule_review.js';
@@ -163,20 +164,35 @@ function change(ctx:Context,p:Row,f:Row|null,after:(message:string)=>void,kind='
       volunteer.input.setAttribute('role','switch');volunteer.wrap.classList.add('span-2');
       form.append(cap.wrap,el('div',{class:'field span-2'},el('label',{},'Required overtime limits'),caps.wrap),volunteer.wrap);
       reads.push(()=>{base.settings={...base.settings,allocation_overtime:{...base.settings?.allocation_overtime,required_policy_ids:caps.values(),volunteer_required:volunteer.input.checked}};});
-    }else if(!linked){const edit=button('Settings…',()=>settingsPopover(ctx,e as Entry,edit,base.settings||{},true,value=>{base.settings=value;}),'secondary small');form.append(el('div',{class:'span-2'},edit));}
+    }else if(!linked){
+      const edit=button('Settings…',()=>settingsPopover(ctx,e as Entry,edit,base.settings||{},true,value=>{base.settings=value;},
+        0,undefined,kind==='workload'?validateQuota:undefined),'secondary small');
+      form.append(el('div',{class:'span-2'},edit));}
     if(linked)form.append(el('p',{class:'span-2 muted'},'Scope, period and strength come from the approved Fair-share goal.'));
     const enabled=check('Enabled',f?.on!==false);enabled.input.disabled=!!base.source_default;enabled.wrap.classList.add('span-2');form.append(enabled.wrap);
     const note=area('Note',base.note||'',2);note.input.maxLength=500;form.append(note.wrap);reads.push(()=>{base.note=note.input.value;});
     const reason=area('Reason','',2);reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;form.append(reason.wrap);
+    const action=`${FAMILY[kind]}.propose`;
+    const payload=(line:RuleLine)=>({kind,person_id:p.id,catalogue_id:e.id,
+      catalogue_version:f?.data.catalogue_version??e.catalogue_version,line:wire([line],f?[f.data.line]:[])[0],
+      goal_ref:f?.data.goal_ref??(goal?{policy_id:goal.policy_id,revision:goal.revision,line_id:goal.template_line?.id??null}:null),on:enabled.input.checked,
+      ...(cap?{overtime_duty_cap:cap.input.value===''?null:cap.input.valueAsNumber}:{}),
+      ...(f?{replaces_id:f.id,expected_revision:f.revision}:{})});
+    // Preview the person's own proposal in a savepoint. Only Propose sends the command.
+    const validateQuota=(value:Settings)=>quotaAdjustmentIssues(value,base.settings||{},{},async without=>{
+      for(const r of reads)r();
+      if(!Object.keys(base.numbers).length)return false;
+      const preview=async(settings:Settings)=>{
+        const result=await previewBulk({item_kind:action,items:[{payload:payload({...base,settings})}],reason:'Check personal quota settings'});
+        const row=result.items?.[0];if(!row)throw new Error('Missing quota preview.');
+        return row;};
+      const candidate=await preview(value);
+      return candidate.issues?.some(x=>x.code==='SOLVER_RULE_INCOMPATIBLE')===true&&(await preview(without)).result==='waiting';});
     return async()=>{
       for(const r of reads)r();
       if(!Object.keys(base.numbers).length)throw new Error(kind==='overtime_offer'?'Enable the offer.':'Give it a minimum, maximum or target.');
       if(cap?.input.value&&(!base.starts_on||!base.ends_on))throw new Error('Choose a start date and a last day for the overtime cap.');
-      const line=wire([base],f?[f.data.line]:[])[0];
-      await command(`${FAMILY[kind]}.propose`,{kind,person_id:p.id,catalogue_id:e.id,
-        catalogue_version:f?.data.catalogue_version??e.catalogue_version,line,goal_ref:f?.data.goal_ref??(goal?{policy_id:goal.policy_id,revision:goal.revision,line_id:goal.template_line?.id??null}:null),on:enabled.input.checked,
-        ...(cap?{overtime_duty_cap:cap.input.value===''?null:cap.input.valueAsNumber}:{}),
-        ...(f?{replaces_id:f.id,expected_revision:f.revision}:{}),reason:reason.input.value});
+      await command(action,{...payload(base),reason:reason.input.value});
       after(f?'Change proposed; it applies once another authorised person approves it.':kind==='overtime_offer'?'Offer proposed for independent approval.':kind==='target'?'Target proposed for independent approval.':'Quota proposed; it applies once another authorised person approves it.');};
   },'Propose');
 }

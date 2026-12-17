@@ -366,13 +366,23 @@ class DefaultBranchTests(unittest.TestCase):
         self.assertNotIn("needs", runner)
         self.assertNotIn("concurrency", runner)
         # A called workflow can only lower the caller's scopes.
-        called = required_scopes(yaml.load((workflows / name).read_text(), Loader=yaml.BaseLoader)
-                                 for name in ("ci.yml", "ci-tests.yml"))
+        self.assertNotIn("packages", ci["permissions"])
+        self.assertNotIn("packages", shards["permissions"])
+        shard_scopes = required_scopes([shards])
+        self.assertEqual(shard_scopes, {"actions": "read", "contents": "read", "packages": "read"})
+        for job in ci["jobs"].values():
+            if job.get("uses") == workflow_privacy.REUSABLE_WORKFLOW:
+                self.assertEqual(job["permissions"], shard_scopes)
+                self.assertNotIn("secrets", job)
+            else:
+                self.assertNotIn("packages", job.get("permissions", {}))
+        self.assertNotIn("secrets", runner)
+        called = required_scopes([ci, shards])
         self.assertEqual(set(called.values()), {"read"})
         self.assertEqual(runner["uses"], workflow_privacy.PIPELINE_WORKFLOW)
         self.assertEqual(runner["permissions"], called)
         self.assertEqual(runner["with"], {"browser_sweep": "${{ github.event.schedule == '47 * * * *' }}"})
-        self.assertEqual(set(called), {"actions", "contents", "pull-requests", "issues"})
+        self.assertEqual(set(called), {"actions", "contents", "packages", "pull-requests", "issues"})
         for event in sweep["on"]:
             self.assertLessEqual(job_pool.workflow_width(workflows / "main-browser-sweep.yml", event), job_pool.pool())
         bug = sweep["jobs"]["red-sweep-bug"]

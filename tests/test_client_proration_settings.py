@@ -141,3 +141,113 @@ console.log(JSON.stringify({allDays,summary,namedField,stringNum,emptyVals,diffR
         ['Weekend starts on', 'Friday', 'Saturday'],
         ['Weekend start weekday', 'Monday', 'Sunday'],
     ]
+
+
+def test_quota_keep_reports_only_a_new_conflict_on_this_line(client_modules):
+    from .test_client_app_fragments import cut, node
+    from .test_client_menu_keep import SELECTORS
+    from .test_client_reach_list_repaint import CLONE
+
+    source = (client_modules / 'rule_catalogue.js').read_text(encoding='utf-8')
+    helpers = cut(source, r'\n(const lineOfIssue = .*?)\nconst checked = new Map')
+    validator = cut(source, r'\n\s*(const withLine = .*?)\n\s*const edit = button')
+    got = node(FAKE_DOM + SELECTORS + CLONE
+               + f"const rc=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});"
+               + helpers + r"""
+N.prototype.checkValidity=()=>true;
+// The fake DOM treats an attribute inside :not as a positive match.
+const matches=N.prototype.matches;
+N.prototype.matches=function(s){return matches.call(this,s.replace('button:not([role=radio])',
+  this.getAttribute('role')==='radio'?'never':'button'));};
+const field='prorate_department_days';
+const e={id:'workload_limit',name:'Workload',line_settings:{block_quota:[field,'reference_days']}};
+const schema={properties:{rule:{discriminator:{mapping:{block_quota:'#/$defs/Quota'}}}},
+  $defs:{Quota:{properties:{[field]:{type:'boolean',default:false},reference_days:{type:'integer'}}}}};
+globalThis.fetch=async()=>Response.json({definition_schema:schema});
+const own={block_quota:{[field]:false,reference_days:17}}, w={id:'mine',settings:own},s={day:'2026-10-04'};
+const fresh=true,draft={lines:[{id:'other'}],settings:{}},withW=()=>[...draft.lines,w];
+const issue=(field,message)=>({field,message,code:'INVALID_RULE_DEFINITION'});
+const mine=issue('definition.rule.lines.1','Line 2: incompatible period');
+const other=issue('definition.rule.lines.10','Another line');
+let existing=false,offline=false;
+const checkLines=async(_,body)=>{
+  if(offline)throw new Error('Check unavailable.');
+  return {issues:[other,issue('definition.rule.lines.1.numbers','Numbers'),
+    ...(existing||body.lines[1].settings.block_quota[field]?[mine]:[])]};};
+""" + validator + r"""
+const anchor=new N('button');body.append(anchor);
+const kept=[];
+await rc.settingsPopover({me:{},catalogues:{}},e,anchor,own,true,v=>kept.push(v),0,undefined,withLine,true);
+const pop=body.querySelector('.rc-settings'),toggle=pop.querySelector('input[type=checkbox]');
+const keep=pop.querySelectorAll('button').find(b=>b.textContent==='Keep');
+const press=async()=>{keep.click();await new Promise(resolve=>setImmediate(resolve));};
+toggle.checked=true;
+await press();
+const alert=pop.querySelector('.rc-setting-error');
+const refused={open:pop.isConnected,kept:kept.length,checked:toggle.checked,number:pop.querySelector('input[type=number]').value,
+  role:alert?.getAttribute('role'),linked:!!alert&&toggle.getAttribute('aria-describedby').split(' ').includes(alert.id),
+  invalid:toggle.getAttribute('aria-invalid'),message:alert?.textContent};
+// A successful answer to an older edit cannot close the settings.
+toggle.checked=false;
+keep.click();
+toggle.checked=true;
+await new Promise(resolve=>setImmediate(resolve));
+const staleIgnored=pop.isConnected&&!kept.length;
+toggle.checked=false;
+offline=true;
+await press();
+const retry=pop.querySelectorAll('button').find(b=>b.textContent==='Retry');
+const retained=pop.isConnected&&!kept.length&&!!retry;
+offline=false;
+retry?.click();
+await new Promise(resolve=>setImmediate(resolve));
+existing=true;
+const unrelated=await withLine({block_quota:{[field]:true}});
+console.log(JSON.stringify({refused,retained,staleIgnored,closed:!pop.isConnected,kept,unrelated}));process.exit(0);
+""")
+    assert got['refused']['open'] and got['refused']['kept'] == 0, got
+    assert got['staleIgnored']
+    assert got['refused']['checked'] and got['refused']['number'] == '17'
+    assert got['refused']['role'] == 'alert' and got['refused']['linked'] and got['refused']['invalid'] == 'true', got
+    assert 'incompatible period' in got['refused']['message']
+    assert got['retained'] and got['closed'] and got['kept'] == [{'block_quota': {'prorate_department_days': False, 'reference_days': 17}}]
+    assert got['unrelated'] == []
+
+
+def test_personal_quota_checks_the_proposal_without_changing_its_settings(client_modules):
+    from .test_client_app_fragments import cut, node
+
+    source = (client_modules / 'person_facts.js').read_text(encoding='utf-8')
+    validator = cut(source, r'\n\s*(const action = `\$\{FAMILY\[kind\]\}.propose`;.*?)\n\s*return async \(\) =>')
+    result = node(FAKE_DOM
+                  + f"const {{wire,quotaAdjustmentIssues}}=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});"
+                  + f"const {{previewBulk}}=await import({json.dumps((client_modules / 'bulk_change.js').as_uri())});"
+                  + r"""
+const FAMILY={workload:'person.workload'},kind='workload',p={id:'person'},e={id:'workload_limit',catalogue_version:2};
+const enabled={input:{checked:true}},f=null,goal=null,cap=null;
+const base={id:'line',measure:'duties',settings:{},numbers:{target:{level:'medium',value:4}}};
+let period,existing=false;
+const reads=[()=>{base.period=period;}],sent=[];
+globalThis.fetch=async(path,options)=>{
+  const {kind,payload}=JSON.parse(options.body),[{payload:fact}]=payload.items;
+  const {period,settings}=fact.line;
+  sent.push([path,kind,payload.item_kind,fact.person_id,period.kind,settings.block_quota.reference_days]);
+  const problem=existing||(period.days&&settings.block_quota.prorate_department_days);
+  return Response.json({items:[problem?{result:'problem',issues:[{code:'SOLVER_RULE_INCOMPATIBLE'}]}:{result:'waiting',issues:[]}]});};
+""" + validator + r"""
+const outcomes=[];
+for(const kind of ['fixed','rolling','block']){
+  period={kind,...(kind==='block'?{}:{days:7})};
+  for(const on of [true,false]){
+    const issues=await validateQuota({block_quota:{prorate_department_days:on,reference_days:17}});
+    outcomes.push(issues.map(x=>x.field));}}
+existing=true;
+const prior=await validateQuota({block_quota:{prorate_department_days:true,reference_days:17}});
+console.log(JSON.stringify({outcomes,sent,prior,settings:base.settings}));
+""")
+    conflict = ['block_quota.prorate_department_days']
+    assert result['outcomes'] == [conflict, [], conflict, [], [], []]
+    assert result['prior'] == [] and result['settings'] == {}
+    assert {tuple(row[:4]) for row in result['sent']} == {
+        ('/api/commands/preview', 'bulk.apply', 'person.workload.propose', 'person')}
+    assert {tuple(row[4:]) for row in result['sent']} == {('fixed', 17), ('rolling', 17), ('block', 17)}

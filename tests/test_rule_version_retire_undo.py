@@ -1229,6 +1229,98 @@ def last_history(h, row):
             .order_by(m.DefinitionHistory.object_revision.desc())).first()
 
 
+@pytest.mark.parametrize('size', [1, 2])
+@pytest.mark.parametrize('reason,untrimmed', [('', False), ('', True), ('Independent review', False)])
+def test_legacy_activation_undo_restores_exact_duty_limits_and_history(h, monkeypatch, size, reason, untrimmed):
+    from apps.api.services import common, policies
+    monkeypatch.setattr(common, 'RULE_PROVENANCE_WRITER', False)
+    members = two_people_rules(h)[:size]
+    proposal = grouping(h, 'Duty limits', members, 3)
+    with monkeypatch.context() as patch:
+        if untrimmed:
+            patch.setattr(policies, 'history_reason', lambda text: text[:500])
+        owner = h.command('approver', 'policy.activate', {'reason': reason}, proposal['id'], proposal['revision'])['record']
+    prefix = 'Changed into' if size == 1 else 'Grouped into'
+    expected = f'{prefix} Duty limits: {reason}'
+    for member in members:
+        retirement = last_history(h, member)
+        assert retirement.reason == (expected if untrimmed else expected.rstrip())
+        assert 'retired_by' not in retirement.snapshot
+    assert statuses(h, *members, owner) == ['retired'] * size + ['active']
+    # The page undoes a single activation with this retire (api.ts, activationUndo).
+    undone = h.command('approver', 'policy.retire', {'reason': 'Undo activation'}, owner['id'], owner['revision'])
+    assert undone['restored_ids'] == [row['id'] for row in members]
+    assert statuses(h, *members, owner) == ['active'] * size + ['retired']
+    for member in members:
+        restored = last_history(h, member)
+        assert restored.snapshot['active'] and restored.snapshot['status'] == 'active'
+        assert restored.reason == 'Restored because Duty limits was retired: Undo activation'
+        assert active_row(h, member)['definition'] == member['definition']
+    with transaction(h.app.state.engine) as db:
+        events = db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id == owner['id'],
+            m.AuditEvent.action.in_(['policy.activate', 'policy.retire'])))
+        assert {event.action: event.reason for event in events} == {'policy.activate': reason, 'policy.retire': 'Undo activation'}
+
+
+def test_blank_approval_undo_restores_mandatory_rest_in_the_schedule(h, monkeypatch):
+    from apps.api.services import common
+    from packages.domain.conditions import active_rules
+    from .governance_support import retirement_vote
+    from .test_rule_catalogue_api import line
+    monkeypatch.setattr(common, 'RULE_PROVENANCE_WRITER', False)
+    kind = 'rest_after_duty_run'
+    settings = {'assignment_type_ids': [h.seed['type']], 'run_days': 2}
+    rest = line(numbers={'min': {'value': 12, 'level': 'mandatory'}}, settings={kind: settings})
+    old = approve(h, propose(h, kind, [rest], catalogue_version=2)['record'])
+    changed = {**rest, 'numbers': {'min': {'value': 14, 'level': 'mandatory'}}}
+    new = propose(h, kind, [changed], catalogue_version=2, policy_id=old['id'], revision=old['revision'])['record']
+    h.command('coordinator', 'policy.activate', {}, new['id'], new['revision'], status=403)
+    owner = h.command('approver', 'policy.activate', {}, new['id'], new['revision'])['record']
+    pending = h.command('approver', 'policy.retire', {'reason': 'Undo activation'}, owner['id'], owner['revision'])
+    assert not pending['approval']['complete'] and statuses(h, old, owner) == ['retired', 'active']
+    assert retirement_vote(h, owner, 'Undo activation')['approval']['complete']
+    assert statuses(h, old, owner) == ['active', 'retired']
+    [effective] = [p for p in active_rules(h.snapshot(h.workspace())) if p['id'] in (old['id'], owner['id'])]
+    assert effective['id'] == old['id'] and effective['definition']['severity'] == 'mandatory'
+    assert effective['definition']['rule'] == {'kind': kind, **settings, 'hours': 12}
+
+
+@pytest.mark.parametrize('reason,untrimmed', [('', False), ('', True), ('Independent review', False)])
+def test_legacy_replacement_keeps_the_group_lineage(h, monkeypatch, reason, untrimmed):
+    from apps.api.services import common, policies
+    monkeypatch.setattr(common, 'RULE_PROVENANCE_WRITER', False)
+    members = two_people_rules(h)
+    group = approve(h, grouping(h, 'Duty limits', members, 4))
+    proposal = new_version(h, group, 'Revised limits', 3)
+    with monkeypatch.context() as patch:
+        if untrimmed:
+            patch.setattr(policies, 'history_reason', lambda text: text[:500])
+        activated = h.command('approver', 'policy.activate', {'reason': reason}, proposal['id'], proposal['revision'])
+    shown = h.get('approver', f"/api/policies/{proposal['id']}/retirement")['brings_back']
+    assert {row['id'] for row in shown} == {row['id'] for row in members}
+    # An activation Undo is narrower than retiring the whole lineage.
+    run(h, 'approver', activated['undo'])
+    assert statuses(h, *members, group, proposal) == ['retired', 'retired', 'active', 'retired']
+
+
+@pytest.mark.parametrize('replacement', [False, True])
+def test_blank_retirement_label_needs_the_activation_transition(h, monkeypatch, replacement):
+    from apps.api.services import common
+    monkeypatch.setattr(common, 'RULE_PROVENANCE_WRITER', False)
+    members = two_people_rules(h)
+    proposal = grouping(h, 'Duty limits', members, 4)
+    if replacement:
+        proposal = new_version(h, approve(h, proposal), 'Revised limits', 3)
+    stop = legacy_history(monkeypatch, 'approval_transition', frozen=False)
+    try:
+        owner = h.command('approver', 'policy.activate', {}, proposal['id'], proposal['revision'])['record']
+    finally:
+        stop()
+    refused = h.command('approver', 'policy.retire', {'reason': 'Undo activation'}, owner['id'], owner['revision'], status=409)
+    assert refused['error']['code'] == 'RETIREMENT_OWNER_UNKNOWN'
+    assert statuses(h, *members, owner) == ['retired', 'retired', 'active']
+
+
 @pytest.mark.parametrize('writer', [True, False])
 def test_a_retirement_by_hand_records_no_rule_and_a_stored_look_alike_is_never_taken_for_one(h, monkeypatch, writer):
     # G23 review finding 2 (seventh round): a retirement by hand records that no rule retired it (retired_by None),
@@ -1404,7 +1496,7 @@ def test_restore_after_writer_rollback_has_an_atomic_inverse(h, monkeypatch, veh
 
 
 @pytest.mark.parametrize('writer', [False, True])
-@pytest.mark.parametrize('approval_reason', ['Independent review', 'by hand'])
+@pytest.mark.parametrize('approval_reason', ['Independent review', 'by hand', ''])
 def test_exact_legacy_manual_reason_does_not_transfer_ownership(h, monkeypatch, writer, approval_reason):
     from sqlalchemy import event
     from apps.api.services import common
@@ -1414,7 +1506,7 @@ def test_exact_legacy_manual_reason_does_not_transfer_ownership(h, monkeypatch, 
     def manual(_mapper, _connection, row):
         if row.object_id == a['id'] and row.snapshot.get('status') == 'retired':
             row.snapshot = {key: value for key, value in row.snapshot.items() if key != 'retired_by'}
-            row.reason = 'Grouped into Synthetic group: by hand'
+            row.reason = 'Grouped into Synthetic group: by hand' if approval_reason else 'Grouped into Synthetic group:'
     event.listen(m.DefinitionHistory, 'before_insert', manual)
     try:
         h.command('approver', 'policy.retire', {'reason': 'By hand'}, a['id'], a['revision'])

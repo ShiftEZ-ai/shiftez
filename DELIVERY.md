@@ -106,9 +106,11 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   the selector catches an affected failure. An unreadable diff, workflow or CI/test controls, shared fixtures or
   configuration, dependency locks, generated contracts, a removed or renamed test module, or unresolved test
   ownership or inventory runs all Tier 1 checks. Verified quarantine retirements use the scoped checks below.
-  A pull request into `main` that changes a CI or test control must be tested with every control change on `main`:
-  `ci-gate` refuses it when another control change landed after the base its run tested, or when `main` or those
-  changes cannot be read. Quarantine files count on neither side, as in unit selection. Merge `main` and push.
+  For PRs into `main`, `ci-gate` compares CI and test control changes on the PR with net changes on `main`
+  since the tested base. It excludes both quarantine lists on each side, as in unit selection. If both sides
+  change controls in the same [domain](.github/scripts/trusted_verdict.py), the gate refuses the PR. Merge `main` and push.
+  Shared or unmapped controls match every domain. Changes in disjoint isolated domains need no retest.
+  Unreadable inputs or unverified ancestry of the tested base on `main` also block the PR.
   Require `review-verdict` after its App cutover (§ Review).
 - **Tier 2, main fast guard.** Each push to `main` builds, typechecks and runs fast integration checks. A shared
   concurrency group cancels superseded guards. Target 2–4 min.

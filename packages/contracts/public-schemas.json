@@ -9525,6 +9525,10 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -26806,6 +26810,10 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -43528,19 +43536,13 @@
         "format": "date-time",
         "title": "Received At",
         "type": "string"
-      },
-      "raw_payload": {
-        "additionalProperties": true,
-        "title": "Raw Payload",
-        "type": "object"
       }
     },
     "required": [
       "id",
       "source",
       "state",
-      "received_at",
-      "raw_payload"
+      "received_at"
     ],
     "title": "MonitorIncident",
     "type": "object"
@@ -43571,19 +43573,13 @@
             "format": "date-time",
             "title": "Received At",
             "type": "string"
-          },
-          "raw_payload": {
-            "additionalProperties": true,
-            "title": "Raw Payload",
-            "type": "object"
           }
         },
         "required": [
           "id",
           "source",
           "state",
-          "received_at",
-          "raw_payload"
+          "received_at"
         ],
         "title": "MonitorIncident",
         "type": "object"
@@ -69396,6 +69392,10 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -80963,6 +80963,10 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -81883,6 +81887,10 @@
                   "failed",
                   "cancelled"
                 ],
+                "type": "string"
+              },
+              {
+                "const": "not_started",
                 "type": "string"
               },
               {

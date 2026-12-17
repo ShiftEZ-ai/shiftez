@@ -434,7 +434,7 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
         "&& (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') "
         "&& github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}"
     )
-    assert shards["permissions"] == {"actions": "read", "contents": "read"}
+    assert shards["permissions"] == {"actions": "read", "contents": "read", "packages": "read"}
     steps = shards["steps"]
     for step_id, variable, revision in (("event-candidate", "CANDIDATE", "candidate"),
                                         ("event-census", "CENSUS", "census")):
@@ -468,8 +468,9 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     assert 'if [ "$NEEDS_WEB_BUILD" = true ]; then' in setup["run"]
     assert '"$CI_BROWSER_RUN_IMAGE" python scripts/compiled_client.py' in setup["run"]
     assert '\n    python scripts/compiled_client.py\n' in setup["run"]
-    for job in ("unit", "browser"):
+    for job in ("unit", "pr-unit", "browser"):
         assert ci[job]["permissions"] == shards["permissions"]
+        assert "secrets" not in ci[job]
     for job in (*ci.values(), shards):
         for step in job.get("steps", []):
             assert step is download or not step.get("uses", "").startswith("actions/download-artifact@")

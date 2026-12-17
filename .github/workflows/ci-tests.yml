@@ -9,6 +9,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      packages: read
     runs-on: ubuntu-24.04
     timeout-minutes: >-
       ${{ inputs.suite == 'unit' && ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
@@ -34,7 +35,7 @@ jobs:
       MEASUREMENT: ${{ inputs.measurement }}
       CI_POSTGRES_NAME: ci-shard-postgres
       CI_POSTGRES_LABEL: ci.disposable-postgres=${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.suite }}-${{ inputs.shard }}-${{ inputs.replica }}
-      CI_POSTGRES_IMAGE: public.ecr.aws/docker/library/postgres@sha256:41687100ce9a867948d534c52252b4f3edaf3222fcbbc6b46b7bb5a3be4577bb
+      CI_POSTGRES_IMAGE: ghcr.io/shiftez-ai/shiftez-clinical-public@sha256:b16b3a99f360d014338d24d9531f25f40b7cc91c06e40763c9d587fe0b970d8d
       CI_BROWSER_IMAGE: ghcr.io/shiftez-ai/shiftez-clinical-public@sha256:b076b2828e893230d5973469694995556203d6d8f295f66e9185a1f677667153
       CI_BROWSER_PULL_SECONDS: '240'
       CI_POSTGRES_STARTUP_SECONDS: '90'
@@ -52,10 +53,16 @@ jobs:
         test -f "$state/status"
         JOIN
       CI_POSTGRES_PULL: |
+        export -n GHCR_TOKEN
         if ! docker image inspect "$CI_POSTGRES_IMAGE" > /dev/null 2>&1; then
+          if ! docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "${GHCR_TOKEN:?}" >/dev/null 2>&1; then
+            echo 'Postgres registry login failed' >&2
+            exit 1
+          fi
+          unset GHCR_TOKEN
           for attempt in 1 2 3; do
-            docker pull --quiet "$CI_POSTGRES_IMAGE" >&2 && break
-            if [ "$attempt" = 3 ]; then exit 1; fi
+            docker pull --quiet --platform linux/amd64 "$CI_POSTGRES_IMAGE" >/dev/null 2>&1 && break
+            if [ "$attempt" = 3 ]; then echo 'Postgres image pull failed' >&2; exit 1; fi
             sleep $((attempt * 2))
           done
         fi
@@ -91,14 +98,19 @@ jobs:
       working-directory: .
       run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
     - name: Prefetch the pinned database image
-      if: inputs.suite == 'unit'
+      id: postgres-prefetch
       working-directory: .
+      env:
+        GHCR_TOKEN: ${{ github.token }}
       run: |
         state="$RUNNER_TEMP/ci-postgres-image"
-        mkdir "$state"
+        mkdir -m 700 "$state" "$state/auth"
         ( status=0
+          export DOCKER_CONFIG="$state/auth"
           timeout --kill-after=2s "${CI_POSTGRES_STARTUP_SECONDS}s" bash -eu -c "$CI_POSTGRES_SUPERVISOR" \
             prefetch "$state" 3<<< "$CI_POSTGRES_PULL" || status=$?
+          unset GHCR_TOKEN
+          rm -rf -- "$DOCKER_CONFIG" || status=1
           printf '%s\n' "$status" > "$state/status.tmp" && mv "$state/status.tmp" "$state/status"
         ) < /dev/null > "$state/pull.log" 2>&1 &
     - name: Pull the prebuilt browser toolchain image
@@ -157,6 +169,21 @@ jobs:
           exit 1
         fi
         git switch --detach "$CHECKS_CONTROLS"
+    - name: Verify registry credential cleanup before running candidate code
+      id: postgres-auth-clean
+      if: always() && steps.postgres-prefetch.outcome == 'success'
+      working-directory: .
+      run: |
+        export state="$RUNNER_TEMP/ci-postgres-image"
+        if ! timeout --kill-after=2s "$((CI_POSTGRES_STARTUP_SECONDS + 5))s" bash -eu <<'WAIT'; then
+        until test -f "$state/status"; do sleep 0.2; done
+        test ! -e "$state/auth"
+        WAIT
+          echo '::error::Postgres registry credential cleanup could not be verified'
+          rm -rf -- "$state/auth"
+          exit 1
+        fi
+        printf '%s\n' "$SECONDS" > "$state/wait"
     - name: Detect bootstrap controls
       id: bootstrap
       working-directory: .
@@ -268,22 +295,16 @@ jobs:
         POSTGRES_USER: rota_test
         POSTGRES_PASSWORD: ephemeral-ci-only-password
       run: |
-        # One deadline covers the image pull, container start and readiness while other setup runs.
+        # One deadline covers container start and readiness while other setup runs.
         state="$RUNNER_TEMP/ci-postgres"
         mkdir -p "$state"
         ( status=0
           timeout --kill-after=2s "${CI_POSTGRES_STARTUP_SECONDS}s" bash -eu -c "$CI_POSTGRES_SUPERVISOR" \
             startup "$state" 3<<'POSTGRES' > "$state/env" || status=$?
           state=$1
-          # Keep a cold pull from leaving a container creation request in flight if the deadline expires.
-          if [ -d "$RUNNER_TEMP/ci-postgres-image" ]; then
-            image="$RUNNER_TEMP/ci-postgres-image"
-            until test -f "$image/status"; do sleep 0.2; done
-            if [ "$(cat "$image/status")" != 0 ]; then cat "$image/pull.log" >&2; exit 1; fi
-          else
-            bash -eu -c "$CI_POSTGRES_PULL"
-          fi
-          image_wait=$SECONDS
+          image="$RUNNER_TEMP/ci-postgres-image"
+          if [ "$(cat "$image/status")" != 0 ]; then cat "$image/pull.log" >&2; exit 1; fi
+          image_wait=$(cat "$image/wait")
           # A client-side deadline does not cancel creation in the engine.
           touch "$state/create-in-flight"
           container=$(docker run --detach --name "$CI_POSTGRES_NAME" --pull=never \
@@ -302,7 +323,7 @@ jobs:
           until docker exec "$container" pg_isready -q -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"; do
             sleep 0.5
           done
-          printf 'Postgres image wait=%ss, container to ready=%ss\n' "$image_wait" "$((SECONDS - image_wait))" > "$state/timing"
+          printf 'Postgres image wait=%ss, container to ready=%ss\n' "$image_wait" "$SECONDS" > "$state/timing"
           printf "CI_POSTGRES_CONTAINER=%s\nTEST_POSTGRES_URL=postgresql+psycopg://%s:%s@127.0.0.1:%s/%s\n" \
             "$container" "$POSTGRES_USER" "$POSTGRES_PASSWORD" "$port" "$POSTGRES_DB"
         POSTGRES

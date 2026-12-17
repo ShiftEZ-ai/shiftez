@@ -1,7 +1,7 @@
 import {brand} from './brand.js';
 import {skeleton,swap} from './loading.js';
 import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,type Tone,needText,needCount,CAPABILITY,departmentToday,phoneQuery} from './dom.js';
-import {refused,ROLE_REFUSED,alive,readFailed} from './dom.js';  // a refused read is the role's (maintenance)
+import {refused,ROLE_REFUSED,alive,readFailed,failedNote,errorWords} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
 import {openAsOf,openFiltered} from './table_view.js';
@@ -26,6 +26,7 @@ import {sessionPlace} from './schedule_item.js';
 import {unlinkedStaff} from './terms.js';
 import {openAmendment} from './published_amendment.js';
 import {offerRow,offerAlertsAfterReport} from './pwa.js';
+import {freshReceiptSends,sendReceipts,type ReceiptSends} from './notifications.js';  // the one acknowledgement step
 import {clearOfflineDuties,saveOfflineDuties,offlineDutiesGeneration} from './offline_duties.js';
 import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
@@ -905,10 +906,26 @@ export function seeNotices(host:HTMLElement){
   const ids=[...list.querySelectorAll<HTMLElement>('[data-notice-id]')].map(n=>n.dataset.noticeId!);
   if(!ids.length)return;
   list.dataset.seen='1';
-  // Marking read bumps each receipt's revision; an acknowledgement waits for it and uses the fresh receipt.
-  seenReceipts.set(list,command<{receipts:Record<string,Row>}>('department_content.seen',{ids}).then(r=>r.receipts||{},()=>({})));
+  markNoticesRead(list,ids);
 }
-const seenReceipts=new WeakMap<HTMLElement,Promise<Record<string,Row>>>();
+/** Each notices card's sends (sendReceipts), and each list's receipts the server returned read. Marking read bumps each
+ *  receipt's revision; an acknowledgement waits for it and uses the fresh receipt. */
+const noticeSends=new WeakMap<HTMLElement,ReceiptSends>(),seenReceipts=new WeakMap<HTMLElement,Promise<Record<string,Row>>>();
+/** Notices stay unread until the reply returns each one's durable receipt read; any it did not record say so under the
+ *  list with Retry. A newer list's send (Show all) decides the notices both lists hold. */
+function markNoticesRead(list:HTMLElement,ids:string[]){
+  const body=list.parentElement!,kept=seenReceipts.get(list);
+  body.querySelector(':scope>.home-notice-unread')?.remove();
+  let sends=noticeSends.get(body);if(!sends)noticeSends.set(body,sends=freshReceiptSends());
+  const sent=sendReceipts(sends,ids,()=>command<{receipts?:Record<string,Row>}>('department_content.seen',{ids}),
+    r=>Object.keys(r.receipts||{}).filter(id=>r.receipts![id]?.read_at));
+  seenReceipts.set(list,sent.then(async({confirmed,reply})=>({...await kept,...Object.fromEntries(confirmed.map(id=>[id,reply!.receipts![id]]))})));
+  void sent.then(({failed,error})=>{
+    if(!failed.length||!list.isConnected||sessionChanged(error))return;
+    const said=errorWords(error);
+    const unread=failedNote(`Couldn’t mark ${failed.length===1?'a notice':plural(failed.length,'notice')} as read.${said?' '+said:''}`,error,()=>markNoticesRead(list,failed));
+    unread.classList.add('home-notice-unread');list.after(unread);});
+}
 
 /** "I acknowledge" on a notice that requires it; afterwards a quiet "Acknowledged". */
 function acknowledgeNotice(item:Row,after=()=>{}){

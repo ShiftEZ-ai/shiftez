@@ -99,7 +99,7 @@ def test_settings_pages_share_tabs_and_weights_show_their_share(browser, live_se
         navigate(page, 'configuration/department')
         pane = page.locator('.config-pane[data-kind=department]')
         tabs = pane.get_by_role('tablist', name='Department settings')
-        expect(tabs.get_by_role('tab')).to_have_text(['General', 'Swaps', 'Announcements', 'Governance', 'Advanced'])
+        expect(tabs.get_by_role('tab')).to_have_text(['General', 'Swaps', 'Announcements', 'Governance', 'Agents', 'Advanced'])
         expect(pane.get_by_label('Department name', exact=True)).to_be_visible()
         tabs.get_by_role('tab', name='Swaps', exact=True).click()
         pane.get_by_label('Open swap offers per person', exact=True).fill('0')  # below the minimum

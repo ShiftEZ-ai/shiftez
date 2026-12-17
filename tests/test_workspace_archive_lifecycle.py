@@ -268,3 +268,31 @@ def test_archive_and_restore_recompute_future_fairness_and_wish_inputs(request, 
     h.lifecycle(archived, 'restore')
     assert inputs() == (history, boost)
     assert all(h.get('staff', f'{person_path}/{view}')[key] is not None for view, key in active_reads)
+
+
+def test_archived_publication_leaves_legacy_fairness_ledger_history(h):
+    from apps.api.services.fairness import history
+    from packages.domain.fairness import balance_goals
+    person = h.seed['people'][0]
+    goal = h.policy({'kind': 'balance_goal', 'metric': 'duties', 'period': 'month'},
+                    scope={'person_id': person}, severity='advisory')
+    past = h.publish(h.shift(h.workspace())['workspace'])
+    draft = h.workspace('Following rota', '2026-10-11', '2026-10-18')
+
+    def legacy():
+        data = {**h.snapshot(draft), 'fairness_semantics': 1}
+        # People without the 'active' fact read no published snapshots, so their windows come from the ledger.
+        data['people'] = {pid: {k: v for k, v in row.items() if k != 'active'} for pid, row in data['people'].items()}
+        with transaction(h.app.state.engine) as db:
+            result = history(db, data, balance_goals(data))
+        # Legacy history keys each goal by its ledger identity, which starts with the goal id.
+        people = next((row['people'] for key, row in result.items() if key.split(':')[0] == goal['id']), {})
+        return people.get(person, {'value': 0, 'available': 0})
+
+    issued = legacy()
+    assert issued['value'] == 1 and issued['available'] > 0
+    archived = h.command('coordinator', 'workspace.archive', {'reason': REASON},
+                         past['workspace']['id'], past['workspace']['revision'])['workspace']
+    assert legacy() == {'value': 0, 'available': 0}
+    h.lifecycle(archived, 'restore')
+    assert legacy() == issued

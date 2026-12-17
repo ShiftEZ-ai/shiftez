@@ -1206,9 +1206,18 @@ def condition(scope,field,names,op="any"):
     if "Choose" not in line.locator(".pick-button").inner_text():
         add_filter(scope)
         line=scope.locator(".cond-line").last
-    line.scroll_into_view_if_needed()  # the list opens beside its line
-    chooser=line.get_by_label("Filter on",exact=True)
-    if chooser.evaluate("s=>s.selectedOptions[0].textContent")!=field:
+    # A lazy field refresh (e.g. People "Works in" areas) calls setFields() -> draw(), replacing .cond-line in place;
+    # scroll_into_view_if_needed() does not auto-retry on DOM detachment, so re-query on that transient replacement.
+    for attempt in range(3):
+        try:
+            line.scroll_into_view_if_needed()  # the list opens beside its line
+            chooser=line.get_by_label("Filter on",exact=True)
+            current=chooser.evaluate("s=>s.selectedOptions[0].textContent")
+            break
+        except PlaywrightError as exc:
+            if attempt==2 or "not attached to the DOM" not in str(exc):
+                raise
+    if current!=field:
         chooser.select_option(label=field)
         expect(scope.locator(".picker")).to_have_count(1)
     else:

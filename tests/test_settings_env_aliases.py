@@ -87,7 +87,7 @@ def vapid_b64() -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
 
 
-def set_production_base_env(monkeypatch, users_file: Path, *, deployment: str | None = None):
+def set_production_base_env(monkeypatch, users_file: Path, common_passwords: Path, *, deployment: str | None = None):
     clear_alias_env(monkeypatch)
     monkeypatch.setenv("ROTA_ENV", "production")
     if deployment is not None:
@@ -95,6 +95,7 @@ def set_production_base_env(monkeypatch, users_file: Path, *, deployment: str | 
     monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://runtime:synthetic@db.invalid/rota")
     monkeypatch.setenv("PUBLIC_ORIGIN", "https://rota.invalid")
     monkeypatch.setenv("ROTA_IDENTITY_USERS_FILE", str(users_file))
+    monkeypatch.setenv("ROTA_COMMON_PASSWORDS_FILE", str(common_passwords))
     monkeypatch.setenv("FORWARDED_ALLOW_IPS", "192.0.2.18")
 
 
@@ -300,7 +301,7 @@ def test_integer_env_aliases_preserve_defaults_and_reject_conflicts_malformed_an
             Settings.from_env().check()
 
 
-def test_publish_test_people_only_aliases_production_guard_and_malformed_values(monkeypatch, tmp_path):
+def test_publish_test_people_only_aliases_production_guard_and_malformed_values(monkeypatch, tmp_path, common_passwords_file):
     users = tmp_path / "users.json"
     users.write_text('{"users": {}}', encoding="utf-8")
     neutral, legacy = env_alias_names("PUBLISH_TEST_PEOPLE_ONLY")
@@ -338,7 +339,7 @@ def test_publish_test_people_only_aliases_production_guard_and_malformed_values(
 
     # Production refuses either neutral, legacy, or matching-dual true (for both API and worker).
     for names in ((neutral,), (legacy,), (neutral, legacy)):
-        set_production_base_env(monkeypatch, users)
+        set_production_base_env(monkeypatch, users, common_passwords_file)
         monkeypatch.setenv(neutral_key, SYNTHETIC_KEY)
         for name in names:
             monkeypatch.setenv(name, "true")
@@ -350,13 +351,14 @@ def test_publish_test_people_only_aliases_production_guard_and_malformed_values(
             assert not report["passed"]
 
     # DEV (ROTA_ENV=production + ROTA_DEPLOYMENT=dev) permits neutral true.
-    set_production_base_env(monkeypatch, users, deployment="dev")
+    set_production_base_env(monkeypatch, users, common_passwords_file, deployment="dev")
     monkeypatch.setenv(neutral_key, SYNTHETIC_KEY)
     monkeypatch.setenv(neutral, "true")
     Settings.from_env().check(require_proxy=True)
 
 
-def test_preflight_api_and_worker_checks_accept_neutral_and_reject_conflicts_without_leaking(monkeypatch, tmp_path, capsys):
+def test_preflight_api_and_worker_checks_accept_neutral_and_reject_conflicts_without_leaking(
+        monkeypatch, tmp_path, capsys, common_passwords_file):
     users = tmp_path / "users.json"
     users.write_text('{"users": {}}', encoding="utf-8")
     neutral_key, legacy_key = env_alias_names("DATA_KEY")
@@ -366,7 +368,7 @@ def test_preflight_api_and_worker_checks_accept_neutral_and_reject_conflicts_wit
 
     # Neutral direct and neutral _FILE both pass production API preflight.
     for setup in ("neutral", "neutral-file", "matching-dual"):
-        set_production_base_env(monkeypatch, users)
+        set_production_base_env(monkeypatch, users, common_passwords_file)
         if setup == "neutral":
             monkeypatch.setenv(neutral_key, SYNTHETIC_KEY)
         elif setup == "neutral-file":
@@ -381,7 +383,7 @@ def test_preflight_api_and_worker_checks_accept_neutral_and_reject_conflicts_wit
         assert SYNTHETIC_KEY not in json.dumps(result)
 
     # Worker preflight passes without API key/users when neutral worker bounds are valid, and fails on invalid bounds.
-    set_production_base_env(monkeypatch, users)
+    set_production_base_env(monkeypatch, users, common_passwords_file)
     monkeypatch.delenv("ROTA_IDENTITY_USERS_FILE")
     monkeypatch.setenv(neutral_hb, "300")
     monkeypatch.setenv(neutral_status, str(tmp_path))
@@ -393,7 +395,7 @@ def test_preflight_api_and_worker_checks_accept_neutral_and_reject_conflicts_wit
     assert next(c for c in worker_bad["checks"] if c["check"] == "configuration")["status"] == "failed"
 
     # CLI preflight fails closed on conflicting DATA_KEY without disclosing keys or paths.
-    set_production_base_env(monkeypatch, users)
+    set_production_base_env(monkeypatch, users, common_passwords_file)
     monkeypatch.setenv(neutral_key, SYNTHETIC_KEY)
     monkeypatch.setenv(legacy_key, SYNTHETIC_OTHER_KEY)
     monkeypatch.setattr(sys, "argv", ["preflight.py", "--require-production"])

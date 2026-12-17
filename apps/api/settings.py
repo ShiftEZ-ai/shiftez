@@ -20,7 +20,6 @@ from packages.contracts.schemas import (AGENT_GRANT_DEFAULTS, BulkSettings, Depl
                                         SESSION_IDLE_MINUTES_MIN,
                                         SESSION_IDLE_MINUTES_DEFAULT, SESSION_MAX_HOURS_DEFAULT,
                                         valid_feedback_github_repo)
-from scripts.system_command import LEGACY_PREFIX
 
 # The compose health check allows a two-minute file age; keep configurable worker waits at half that window.
 WORKER_IDLE_MAX_SECONDS = 60
@@ -52,13 +51,14 @@ def new_department_session_limits() -> dict[str, int | None]:
 MAX_SECRET_BYTES = 16_384
 COMMON_PASSWORDS_FILE = "ROTA_COMMON_PASSWORDS_FILE"
 NEUTRAL_ENV_PREFIX = "ROTA_"
-LEGACY_ENV_PREFIX = LEGACY_PREFIX.upper() + "_"
 _ASCII_INT = re.compile(r"[+-]?[0-9]+")
 
 
 def env_alias_names(suffix: str) -> tuple[str, str]:
     """Return (neutral_name, legacy_name) for a transitioning deployment variable."""
-    return NEUTRAL_ENV_PREFIX + suffix, LEGACY_ENV_PREFIX + suffix
+    # Imported here so callers of environment_from_env (the score-check child) need only apps/ and packages/.
+    from scripts.system_command import LEGACY_PREFIX
+    return NEUTRAL_ENV_PREFIX + suffix, f"{LEGACY_PREFIX.upper()}_{suffix}"
 
 
 def _same_text(first: str, second: str) -> bool:

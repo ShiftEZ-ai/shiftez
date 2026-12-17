@@ -25,7 +25,7 @@ from packages.domain.time import local_midnight
 from .browser_seed import seeded
 from .governance_support import identity
 from .test_browser import (  # noqa: F401
-    browser, live_server, sign_in, navigate, planner_tool, pick_view, view_settings, close_popover, holding, wait_held,
+    browser, live_server, sign_in, navigate, planner_tool, pick_view, view_settings, close_popover, holding, wait_held, wait_until,
 )
 from .test_browser_pairs import paired
 from .test_browser_qa_planner import checked_rota, clinic, settled
@@ -1172,8 +1172,7 @@ def test_a_draw_whose_rota_read_fails_says_why_and_cannot_be_saved(browser, live
     try:
         settled(page)
         dialog, preview = open_export(page)
-        while going:
-            page.wait_for_event('requestfinished', predicate=lambda request: whole.search(request.url))
+        wait_until(page, lambda: not going, 'the in-flight whole rota read never finished')
         page.route(whole, lambda route: (blocked.append(route.request.url), route.abort()))
         # CSV draws the List, which reads the rota whole again.
         dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Data (CSV)', exact=True).click()

@@ -27,7 +27,7 @@ from apps.api.auth import can_read_rules, require_catalogue_read, require_permis
 from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from .policies import create_policy, grouping_proof, policies_with_status
-from .catalogue_version import department_version
+from .catalogue_version import catalogue_state
 from apps.api.settings import Settings
 from . import independence
 
@@ -117,7 +117,7 @@ def _solve_proof(db, actor, groups, proof):
         greedy = [generation.generate(copy.deepcopy(d), 90, deterministic=True) for d in (before, after)]
         r["greedy_status"], r["greedy_assignments"] = greedy[0].get("status"), len(_result(greedy[0])[1])
         r["greedy_equal"] = _greedy_same(greedy)
-        r["greedy_not_applied"] = greedy[0]['not_applied']
+        r["greedy_not_applied"] = greedy[0].get('not_applied')
         # The rota scheduled again from empty (what is not locked): a whole schedule decided under each set of rules.
         empty = [_emptied(d) for d in (before, after)]
         refilled = [solve(d, diagnostic_proposal=True) for d in empty]
@@ -126,7 +126,7 @@ def _solve_proof(db, actor, groups, proof):
         greedy = [generation.generate(copy.deepcopy(d), 90, deterministic=True) for d in empty]
         r["refill_greedy_status"], r["refill_greedy_assignments"] = greedy[0].get("status"), len(_result(greedy[0])[1])
         r["refill_greedy_equal"] = _greedy_same(greedy)
-        r["refill_greedy_not_applied"] = greedy[0]['not_applied']
+        r["refill_greedy_not_applied"] = greedy[0].get('not_applied')
     proof["identical"] = proof["identical"] and all(r[k] is not False for r in proof["rotas"]
                                                     for k in ("cp_sat_equal", "greedy_equal", "refill_equal", "refill_greedy_equal"))
 
@@ -155,6 +155,25 @@ def _result(run):
     def people(items):
         return sorted((x["shift_id"], (x.get("participant") or x).get("person_id"), str((x.get("participant") or x).get("start"))) for x in items or [])
     return run.get("status"), people(run.get("additions")) + [("removed", *p) for p in people(run.get("removals"))]
+
+
+# These native entries have independent lines. They never translate a legacy entry or take over its identity.
+NATIVE_LINE_ENTRIES = frozenset({'spread_evenly', 'allocation_order'})
+
+
+def _mixed_registry(legacy, native, rows, native_ids):
+    # An active or pending legacy entry retains its own editor and approval diff.
+    occupied = {rule['id'] for row in rows if row['status'] in ('active', 'proposed')
+                and (rule := row['definition']['rule'])['kind'] == 'catalogue'
+                and rule.get('catalogue_version', 1) == 1}
+    # If the last native rule retired mid-review, keep the pending proposal visible for withdrawal.
+    waiting = {rule['id'] for row in rows if row['status'] == 'proposed'
+               and (rule := row['definition']['rule']).get('catalogue_version') == 2}
+    entries = {entry['id']: entry for entry in legacy}
+    entries.update((entry['id'], entry) for entry in native
+                   if entry['id'] not in occupied and (entry['id'] in native_ids and entry['id'] in entries
+                       or entry['id'] in NATIVE_LINE_ENTRIES and (native_ids or entry['id'] in waiting)))
+    return entries.values()
 
 
 def catalogue_version(db, actor, catalogue_id, status):
@@ -1199,6 +1218,10 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
     active = [p for p in rows if p['status'] == 'active' and p['definition']['rule']['kind'] == 'catalogue'
               and not p['definition'].get('workspace_id')]
     registry = RULE_CATALOGUE_V2 if version == 2 else RULE_CATALOGUE
+    if version == 1 and capture is None and catalogue_id is None:
+        department, native = catalogue_state(db, actor.department_id, rows)
+        if department == 1:
+            registry = _mixed_registry(RULE_CATALOGUE, RULE_CATALOGUE_V2, rows, native)
     entry_ids = {entry['id'] for entry in registry}
     by_entry, not_on_catalogue, projected = {}, [], []
     # Lossless legacy line projection is display-only; failed conversion never hides a binding policy.
@@ -1429,7 +1452,7 @@ def _catalogue_stamp(db, actor):
             m.RuleAcknowledgement.department_id == actor.department_id)).one()
     # SQLAlchemy returns aggregate rows as Row objects; convert the workspace
     # row to primitives before using the stamp in the canonical digest.
-    return ('rules-in-force-v8', department.revision, department.catalogue_revision, organisation.revision,
+    return ('rules-in-force-v9', department.revision, department.catalogue_revision, organisation.revision,
             organisation.input_revision, organisation.availability_revision, tuple(workspaces), tuple(policies),
             tuple(acknowledgements))
 
@@ -2005,11 +2028,19 @@ def propose(db, actor, command):
         **current_rule, 'balance_between_people': current_definition.get('balance_between_people', True),
     }) if current else {}
     version = inherited.get('catalogue_version', value.catalogue_version)
-    if version == 2 and value.catalogue_id != 'team_leads' and department_version(db, actor.department_id) != 2:
-        # A stored v2 default can coexist with legacy rules. Keep the legacy entry for callers omitting the version.
-        require('catalogue_version' in inherited and catalogue_entry(value.catalogue_id, value.catalogue_version) is not None,
-                'DEPARTMENT_CONVERSION_REQUIRED', 'Convert the department through one reviewed proposal before authoring v2 rules', 409)
-        inherited.pop('catalogue_version')
+    if value.catalogue_id in NATIVE_LINE_ENTRIES:
+        require(not current or current_rule.get('catalogue_version', 1) == version,
+                'DEPARTMENT_CONVERSION_REQUIRED', 'Keep the current rule version or use reviewed department conversion', 409)
+    if value.catalogue_id != 'team_leads' and (version == 2 or current_rule.get('catalogue_version') == 2):
+        department, native = catalogue_state(db, actor.department_id)
+        if value.catalogue_id in native:
+            require(version == 2, 'DEPARTMENT_CONVERSION_REQUIRED',
+                    'Keep the current rule version or use reviewed department conversion', 409)
+        elif version == 2 and department == 1 and not (native and value.catalogue_id in NATIVE_LINE_ENTRIES):
+            # A stored v2 default can coexist with legacy rules. Keep the legacy entry for callers omitting the version.
+            require('catalogue_version' in inherited and catalogue_entry(value.catalogue_id, value.catalogue_version) is not None,
+                    'DEPARTMENT_CONVERSION_REQUIRED', 'Convert the department through one reviewed proposal before authoring v2 rules', 409)
+            inherited.pop('catalogue_version')
     if inherited:
         value = s.RuleProposalInput.model_validate({**inherited, **command.payload})
     require(waiting_proposal(db, actor, value.catalogue_id) is None, "PROPOSAL_WAITING",
@@ -2069,6 +2100,8 @@ def propose(db, actor, command):
             line['settings'] = checked_line['settings']
     require(not found["issues"], "SOLVER_RULE_INCOMPATIBLE", "Adjust the highlighted lines before proposing", 422, found["issues"])
     require(not found["duplicates"], "DUPLICATE_LINES", "Two lines are the same line; remove one or change its dates or days", 422, found["duplicates"])
+    from apps.api.errors import require_compatible_supervision
+    require_compatible_supervision((current_definition, command.payload, body))
     validated = s.PolicyDefinition.model_validate({"legacy_lead_conversion": conversion, "rule": {"kind": "catalogue", "id": value.catalogue_id, **body},
                                                     'balance_between_people': balance,
                                                     "merged_ids": [current.id] if current else [],

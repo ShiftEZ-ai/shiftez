@@ -92,7 +92,7 @@ def generate(snapshot, solve, *, control=None):
     actual = overlay(snapshot, proposed, list(range(len(additions))), list(range(len(removals))))
     actual['_check_budget'] = check
     checked = evaluate(actual)
-    before = evaluate({**snapshot, '_check_budget': check})
+    before = evaluate({**snapshot, '_check_budget': check}, _skip_rounds=True)
     if not comparison(before, checked)['no_new_problems']:
         completion.update(status='INFEASIBLE' if strict == 'INFEASIBLE' else 'UNKNOWN', witness_hash=None)
         return without_proposal('needs_more_time')

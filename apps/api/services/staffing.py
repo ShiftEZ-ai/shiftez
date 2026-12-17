@@ -419,7 +419,7 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
                         p['person_id'] == row.get('person_id') for p in shift['participants'])):
                     return True
             return False
-        checked = current_validation or evaluate(source, explain_findings=False)
+        checked = current_validation or evaluate(source, explain_findings=False, _skip_rounds=True)
         finding = next((f for f in checked['findings']
                         if issue_key(f) == value.finding_key and reaches(f)), None)
         require(finding is not None, 'ISSUE_GONE',
@@ -693,7 +693,9 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
             target = dict(shift, participants=kept)
             pool[key] = set.intersection(*({p['person_id'] for p in rule_coverage_people(context, target, a, b)
                 if qualified_supervisor(context, target, p, a, b)} for a, b in intervals))
-        supervisors = pool[key] - {candidate['person_id']}
+        from packages.domain.validation import can_supervise_rank
+        supervisors = {pid for pid in pool[key] - {candidate['person_id']} if all(
+            can_supervise_rank(data, shift, pid, candidate['person_id'], lo, hi) for lo, hi in intervals)}
         from packages.domain.supervision_levelling import levelled_order, session_spread_policies
         balanced = any(session_spread_policies(
             data['policies'],

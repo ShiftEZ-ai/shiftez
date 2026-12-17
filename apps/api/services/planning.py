@@ -309,7 +309,7 @@ def _fix_list_context_stamp(data):
 def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None, shared_inputs=None, store=True, include_internal=False,
                _overlap_witness=None, _incremental=None, reuse=False, acquired_data=None, _overlap_before=None,
                _overlap_output=None, final_compute=False, creation_before=None, mandatory_rules=True,
-               current_mandatory=False, current_openings=False, edit_sources=None):
+               current_mandatory=False, current_openings=False, edit_sources=None, _skip_rounds=False):
     """Check the rota, or its published changes (read-only when store=False). `own` receives all owned sessions."""
     db.flush()
     data = acquired_data if acquired_data is not None else domain_snapshot(
@@ -365,7 +365,7 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
                    if _incremental is not None and not amendment_scope else None)
         checked['_supervision_commitments'] = supervision_commitments(data)
         validation_data = {**checked, '_partial': partial} if partial is not None else checked
-        result = evaluate(validation_data, session_parts=True)
+        result = evaluate(validation_data, session_parts=True, _skip_rounds=_skip_rounds)
         if not amendment_scope:
             result['score'] = schedule_score(checked, result, defaults)
             if preparation is not None:
@@ -398,7 +398,7 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
     overlap_before = ([shift_input(row) for row in _overlap_before['shifts']]
                       if _overlap_before is not None else None)
     computed = command_compute(db, 'rota_check', checked, compute,
-                               options={'defaults': defaults, 'overlap_before': overlap_before}, final=final_compute,
+                               options={'defaults': defaults, 'overlap_before': overlap_before, 'skip_rounds': _skip_rounds}, final=final_compute,
                                input_token=data['fingerprint'] if preparation else None)
     if _overlap_before is not None:
         result, overlap_flags = computed
@@ -456,7 +456,9 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
 
 def complete_check(check, data, options):
     from .rota_summary import reusable_check
+    from packages.domain.weekly_rounds import verified_rounds
     return (reusable_check(check, data['fingerprint'], options)
+            and verified_rounds(data, check)
             and {row['shift_id'] for row in check['coverage']} == set(data['focus_ids']))
 
 
@@ -777,7 +779,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         overlap_result = {}
         result = revalidate(db, workspace, now, data_out=captured, external_snapshot=external_snapshot,
                             shared_inputs=shared_inputs, edit_sources=edit_sources,
-                            _overlap_witness=overlap_witness, _incremental=incremental,
+                            _overlap_witness=overlap_witness, _incremental=incremental, _skip_rounds=True,
                             # Preview replies use content and findings, without per-session flags.
                             _overlap_before=None if db.info.get('_planner_preview') else before,
                             _overlap_output=overlap_result,
@@ -1787,7 +1789,7 @@ def rule_adjustment_rows(workspace, policy, value, identity_id, *, db=None):
     if (value.finding_key or value.evidence_hash) and db is not None:
         from packages.domain.rota_summary import issue_key, rota_summary, with_fix_list_context
         snap = domain_snapshot(db, workspace)
-        current_check = evaluate(snap)
+        current_check = evaluate(snap, _skip_rounds=True)
         if value.finding_key:
             active_keys = {issue_key(f) for f in current_check.get('findings', [])}
             require(value.finding_key in active_keys, 'STALE_FINDING',
@@ -1890,7 +1892,7 @@ def target_override(db, actor, command):
         before = workspace_content(db, workspace)
         workspace.target_overrides = remaining
         return changed(db, actor, workspace, before, value.reason)
-    report = command_evaluate(db, domain_snapshot(db, workspace)).get('quota_report') or {}
+    report = command_evaluate(db, domain_snapshot(db, workspace), quota_only=True).get('quota_report') or {}
     source_rows = [row for row in report.get('rows', []) if row['policy_id'] == policy.id]
     source_targets = [row for row in source_rows if row['comparison'] == 'target']
     require(source_targets or not source_rows,
@@ -2264,7 +2266,7 @@ def shift_action(db, actor, command):
     if value.action == "release_unavailable":
         # The exact absent-person delta is checked again by changed() after the current findings are known.
         require_change_authority(db, actor, workspace, before)
-        unavailable = {(f['shift_id'], f['person_id']) for f in command_evaluate(db, domain_snapshot(db, workspace))['findings']
+        unavailable = {(f['shift_id'], f['person_id']) for f in command_evaluate(db, domain_snapshot(db, workspace), _skip_rounds=True)['findings']
                        if f['code'] in {'UNAVAILABLE', 'EXTERNAL_ROTATION'}}
         require(any(sid in value.shift_ids for sid, _ in unavailable), 'NO_UNAVAILABLE_ASSIGNMENTS',
                 'No recorded absence or external rotation affects the selected sessions', 409)
@@ -2415,7 +2417,7 @@ def move(db, actor, command):
             'DUPLICATE_PARTICIPATION', 'This person is already on the target session')
     require(series_candidate_allowed(data, destination, assignment.person_id), 'USUAL_ASSIGNEES_FIXED',
             'This recurring session keeps its configured usual people', 409)
-    baseline = command_evaluate(db, data, include_fairness_goals=False) if pending else command_evaluate(db, data)
+    baseline = command_evaluate(db, data, include_fairness_goals=not pending, _skip_rounds=True)
     open_places = target_deficit(baseline, target.id)
     require(open_places > 0, 'NO_OPEN_PLACE', 'The target session has no open place', 409)
     participant = {key: seat[key] for key in s.ParticipantInput.model_fields if key in seat}
@@ -2439,7 +2441,7 @@ def move(db, actor, command):
                                        message='The move introduces a mandatory problem; no assignment was moved')
     if pending:
         # Move still needs the whole decision check, including whether the destination gained cover.
-        check = command_evaluate(db, admission[1], include_fairness_goals=False)
+        check = command_evaluate(db, admission[1], include_fairness_goals=False, _skip_rounds=True)
     else:
         result = changed(db, actor, workspace, before, value.reason)
         check = workspace.validation
@@ -3061,6 +3063,12 @@ def _publication_approval(db, workspace, data):
         'APPROVER_REVOKED', 'The approving authority is no longer active; obtain a new review', 409)
 
 
+def require_verified_rounds(data, result):
+    from packages.domain.weekly_rounds import verified_rounds
+    require(verified_rounds(data, result), 'CHECK_NOT_CURRENT',
+            'Check and resolve weekly trainee rounds before review or publication.', 409)
+
+
 def review_gate_check(db, workspace, *, reuse=False, current_openings=False):
     """Keep one review fingerprint while publication also enforces current openings."""
     acquired = []
@@ -3162,6 +3170,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         if prerequisite := submission_prerequisite(int(has_session)):
             require(False, prerequisite['code'], prerequisite['message'], 422, prerequisite)
         result, data = review_gate_check(db, workspace, reuse=True) if validation is None else validation
+        require_verified_rounds(data, result)
         acknowledged_gaps.submit(db, actor, workspace, result, value.acknowledgements, value.reason,
                                  changed_rules=frozenset(data.get('_changed_department_rules', ())))
         swaps.validate_publication(db, workspace)
@@ -3207,6 +3216,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             if any(not item.accept for item in value.decisions):
                 # A rejection stamps no check currency, so it needs no input lock.
                 return acknowledged_gaps.reject_items(db, actor, workspace, value)
+            require_verified_rounds(data, result)
             acknowledged_gaps.require_gap_decisions(workspace, result, value)
             swaps.validate_publication(db, workspace)
             review_organisation = _lock_review_check_inputs(db, actor, data)
@@ -3229,8 +3239,10 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         # Each transaction acquires them independently; post-publication snapshots still read current history.
         # The writer flushes pending writes before revalidating current mandatory rules.
         checked, acquired = review_gate_check(db, workspace, current_openings=True)
+        require_verified_rounds(acquired, checked)
         fp = acquired['fingerprint']
-        result = {key: value for key, value in checked.items() if key not in INTERNAL_CHECK_KEYS}
+        from apps.api.serialization import without_round_evidence
+        result = {key: value for key, value in without_round_evidence(checked).items() if key not in INTERNAL_CHECK_KEYS}
         # Revalidate before reading the review receipt.  A stale approval must
         # still run the current evaluator so publication can never bypass a
         # newly introduced mandatory finding.

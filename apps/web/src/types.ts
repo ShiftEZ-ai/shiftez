@@ -23,6 +23,8 @@ export interface Me {
   version: string; release: string;
   /** The department's rule catalogue: 1 until its rules are converted to one rule per idea, then 2 (server-resolved). */
   catalogue_version: 1 | 2;
+  /** Whether new supervision formats may be written in this release (reader-first stage sets false). */
+  supervision_writes?: boolean;
   /** Actions this person may currently decide for themselves (a self-approval permission covers them). */
   self_approval?: string[];
   /** In a training programme of this department: Programmes shows them My training. */

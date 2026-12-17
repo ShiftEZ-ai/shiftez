@@ -33,8 +33,9 @@ from .conditions import (active_rules, counting_views, cover_trigger_ids, policy
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_scope, within_dates, coverage_eligible, qualified_supervisor, lead_qualified
 from .validation import validate_session_setup, capabilities_during, index_person_rows, person_rows, workload_gap_blockers, staffing_credit, companion_population
 from .validation import coverage_boundaries, coverage_boundary_inputs
-from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments, trainee_cap, weekly_spread
+from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments, trainee_cap, weekly_spread, supervision_opportunity, qualified
 from .supervision_levelling import session_spread_groups, spread_gap
+from .weekly_rounds import compile_rounds, matching_groups, rank_for, strict_rules
 from packages.contracts.schemas import safety_rule
 
 from .solver_rules import COMPILER_VERSION, SUPPORTED_RULES, compatibility_issues, PLANNING_LIMITS, session_span_days
@@ -46,7 +47,7 @@ from .generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, safety_count_confli
 from .cp_sat_score import ScorePrecisionError
 from .cp_sat_weekly_spread import add_weekly_spread
 from .recurrence import inactive, with_series_state, series_placement_allowed, series_definition
-from .fill_priority import FIRST_TRAINEE_STAGE_PREFIX, STAGE_ORDER, allocation_order_rules, stage_label
+from .fill_priority import FIRST_TRAINEE_STAGE_PREFIX, STAGE_ORDER, allocation_order_rules, allocation_week, stage_label
 from .rule_lines import protected_transition_conflicts, protected_transition_sides
 from .staffing_combinations import union_requirements, membership_classes
 
@@ -182,7 +183,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
             selected = set(selected_session_ids(snapshot))
             editable = {s['id'] for s in current['shifts'] if s['id'] in selected and not s['locked']
                         and not snapshot['workspace'].get('base_publication_id')}
-            result['summary'] = summarise(current, evaluate(current), result.get('candidate_evidence', []), editable,
+            result['summary'] = summarise(current, evaluate(current, _skip_rounds=True), result.get('candidate_evidence', []), editable,
                                            diagnostics=result.get('diagnostics', []))
         if not (result['status'] in GENERATION_RUN_ERROR_RESULTS
                 or coupled and result['status'] == 'requirements_conflict'):
@@ -497,6 +498,7 @@ def _proposal_has_unexpected_errors(data, observations, kept_finding, locked_sup
     safety_codes = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION',
                     'RESTRICTION', 'SCOPED_PARTICIPANT_LIMIT', 'MAXIMUM_PARTICIPANTS',
                     'SUPERVISION_GAP', 'SUPERVISION_PAIRING', 'SUPERVISION_RANK', 'SUPERVISOR_CAPACITY',
+                    'WEEKLY_TRAINEE_ROUNDS',
                     'SUPERVISOR_SCOPED_CAPACITY', 'LEAD_GAP', 'LEAD_NOT_QUALIFIED'}
 
     def safety_finding(finding):
@@ -524,7 +526,7 @@ def checkpoint_has_unexpected_errors(snapshot, validation, prepared, diagnostic_
                                            _locked_supervision_keys(prepared['locked_staffing']), diagnostic_proposal)
 
 
-def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal, deterministic=False, _on_model=None, _on_objectives=None, _diagnostic_continuation=False, _candidate_evidence=None, *, _for_reconciliation=False):
+def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal, deterministic=False, _on_model=None, _on_objectives=None, _diagnostic_continuation=False, _candidate_evidence=None, *, _for_reconciliation=False, _round_check=False):
     started = time.monotonic()
     result = {'algorithm_version': COMPILER_VERSION, 'solver_version': solver_version,
               'input_fingerprint': snapshot['fingerprint'], 'additions': [], 'removals': [],
@@ -586,6 +588,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     from .conditions import resolved_rule_context
     data = resolved_rule_context(data)
     order_rules = allocation_order_rules(data['policies'])
+    round_rules = strict_rules(data['policies'])
     relative_fair_share = not feasibility_only and options.scoring.weights.fairness > 0 and any(
         p['definition']['rule']['kind'] == 'balance_goal'
         and p['definition']['rule'].get('aim', 'equal_share') in {'equal_share', 'max_min', 'least_used_lead'}
@@ -636,6 +639,30 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # cannot change (opening hours, resource pools) are checked now, so a problem there is reported as
     # what it is rather than surfacing after the search as a solver/validator disagreement. Rule checks
     # (feasibility only) keep reporting a rule that contradicts protected work as a requirements conflict.
+    if round_rules:
+        # The comparison can only move selected strict trainees. Preserve other
+        # attendance as booked (including times, overtime and breaks), so the
+        # observed and alternative distributions share the same context.
+        weeks = {allocation_week(data, s) for s in shifts if s['id'] in focus}
+        missing = []
+        for duty in shifts:
+            control.check()
+            if allocation_week(data, duty) not in weeks:
+                continue
+            for person in duty['participants']:
+                pid = person['person_id']
+                if not (trainee_intervals(data, duty, person) and matching_groups(data, round_rules, duty, pid)):
+                    if _round_check:
+                        person['_witness_fixed'] = True
+                    continue
+                if (not person.get('supervisor_person_id')
+                        and (duty['id'] not in editable or keep_assignment(data, duty, person))):
+                    missing.append({'code': 'SUPERVISION_PAIRING', 'shift_id': duty['id'], 'person_id': pid,
+                                    'message': 'Name an eligible supervisor for this protected trainee before scheduling.'})
+        if missing:
+            publish_issues(missing, 'blocking')
+            return {**result, 'status': 'invalid_inputs', 'issues': missing,
+                    'message': 'Protected trainees need named supervisors before scheduling.'}
     protected = {**data, 'shifts': [{**s, 'participants': [p for p in s['participants'] if s['id'] not in editable
                  or keep_assignment(data, s, p)]} for s in data['shifts']]}
     if any(p['definition']['severity'] == 'mandatory' for p in order_rules):
@@ -650,7 +677,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # Strict probes still need the fixed-context findings so unchanged
     # published/locked breaches can be reported without becoming a false model
     # conflict.  The selected editable sessions remain strict below.
-    protected_validation = evaluate(protected, explain_findings=False)
+    protected_validation = evaluate(protected, explain_findings=False, _skip_rounds=True)
     control.reserve_seconds = validation_reserve(data, setup_seconds if feasibility_only else time.monotonic() - validation_started)
     kept_findings = [f for f in finding_observations(protected_validation or {}) if f['severity'] == 'error']
     repairable_attachments = {(s['id'], p['person_id']) for s in shifts if s['id'] in editable
@@ -708,7 +735,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # Greedy repair uses the original generation boundaries and can move its own suggestions.
     greedy_repair = snapshot.get('_greedy_required_cover', False)
     minimum_repair_people = snapshot.get('_minimum_repair_people')
-    generating = not feasibility_only or greedy_repair or snapshot.get('_generation_feasibility', False)
+    generating = bool(round_rules) or not feasibility_only or greedy_repair or snapshot.get('_generation_feasibility', False)
     greedy_placements = snapshot.get('_greedy_placements', frozenset())
     if generating:
         # Fixed usual pools cannot substitute absent members; retain only existing gaps as visible diagnostics.
@@ -716,7 +743,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             and series_definition(s).get('usual_assignees_fixed') and s.get('usual_assignee_unavailability'))
     retained_gap_codes = {'COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'SCOPED_COVERAGE_GAP', 'LEAD_GAP'}
     transition_sides = {} if feasibility_only else protected_transition_sides(data['policies'])
-    original_validation = (evaluate({**snapshot, '_check_budget': control.check}, explain_findings=False)
+    original_validation = (evaluate({**snapshot, '_check_budget': control.check}, explain_findings=False, _skip_rounds=True)
                            if kept_sessions or transition_sides else None)
     transition_conflicts = (protected_transition_conflicts(transition_sides, original_validation)
                             if transition_sides else {})
@@ -754,7 +781,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     coverage, desired_coverage, coverage_score_rows = [], [], []
     repair_shortfalls = defaultdict(list)
     diagnostic_minima, diagnostic_minimum_depth = [], []
-    staffing_targets = [] if relative_fair_share else None
+    round_pools = defaultdict(list)
+    requested_cover = []
+    staffing_targets = [] if relative_fair_share or round_rules and not feasibility_only else None
     staffing_choices = []
     staffing_limits = {}
     capped = False
@@ -763,6 +792,22 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         for rule in (p['definition']['rule'] for p in data['policies']))
     coverage_floor_rows = []
     diagnostic_domains = {}
+    # Only an independent diagnostic comparison may carry an existing breach.
+    # _prove pins the observed roster and minimises these non-negative amounts,
+    # then caps each occurrence separately before releasing the attendance.
+    breaches = snapshot.get('_round_breaches', ()) if _round_check else ()
+    comparison_excess = []
+
+    def allowance(maximum):
+        extra = model.new_int_var(0, maximum, 'observed_excess')
+        diagnostic_domains[extra.index] = maximum
+        comparison_excess.append(extra.index)
+        return extra
+
+    coverage_deficits = set()
+    # Round verification uses the hard placement model plus a separate ceiling
+    # for every observed staffing or quota shortfall. No quality scores are needed.
+    variable_minima = not feasibility_only or _round_check
     live_coverage = []
     from .cp_sat_score import ScoreModel, SCORE_SCALE, rule_component, stability_component, coverage_component, weighted_component
     from .score import rule_copy_key
@@ -830,6 +875,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     or pid not in fixed_people and (sid not in editable
                         or not series_placement_allowed(data, shift, pid, existing_people=original))):
                 continue
+            if _for_reconciliation and (pid in fixed_people or not qualified(
+                    data, pid, shift, effective_type_definition(data, shift), a, b)):
+                # These checks need no exclusion detail. Fixed work enters
+                # below as booked, and failure of qualification is decisive.
+                continue
             report = reusable_evidence.get((sid, pid))
             if (report is None or report.get('fixed') or report.get('start') != shift['start']
                     or report.get('end') != shift['end']):
@@ -855,6 +905,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             if sid in editable and not fixed:
                 if not population_allows(data, shift, pid):
                     continue
+                if _for_reconciliation and pid not in reports:
+                    continue
                 report = reports[pid]
                 if not report['eligible_and_available']:
                     continue
@@ -866,6 +918,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 if original.get(pid, {}).get('segments'):
                     # Rebalance may move people; it does not edit an existing person's booked breaks.
                     participant.update({k: original[pid][k] for k in ('start', 'end', 'segments')})
+                if _round_check and not (trainee_intervals(data, shift, participant)
+                                         and matching_groups(data, round_rules, shift, pid)):
+                    continue
                 x = model.new_bool_var(f'{sid}:{pid}')
                 decisions.add((sid, pid))
                 if greedy_repair:
@@ -922,7 +977,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
 
     control.context.update(prepared_sessions=len(shifts), total_sessions=len(shifts))
     shortages = (direct_coverage_shortages({**data, 'focus_ids': selected}, evidence, editable)
-                 if minimum_repair_people is None else [])
+                 if minimum_repair_people is None and not _for_reconciliation else [])
     publish_issues(shortages, 'unresolved', 'preparing')
     if shortages:
         result.update(diagnostics=shortages, diagnostics_complete=False)
@@ -1056,7 +1111,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 while last + 1 < len(rows) and duration_hours(b, rows[last + 1][2]) < rule['hours']:
                     last += 1
                 window = range(i, last + 1)
-                if mandatory and window_end < last > i and all(
+                if mandatory and 'MIN_REST' not in breaches and window_end < last > i and all(
                         exclusive(u, v) or rested(u, v) for u in window for v in window if u < v):
                     # When every pair in the window is kept apart, two chosen rows in it would include two with
                     # nothing chosen between them: the pairs mean exactly "at most one of the window".
@@ -1072,7 +1127,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         blockers = workload_gap_blockers(rows, i)
                     expression = x + rows[j][4] - sum(choice for k, choice in blockers if k < j)
                     if mandatory:
-                        model.add(expression <= 1).with_name(policy_name(policy, data=data, person_ids=[pid], session_ids=[s['id'], rows[j][0]['id']], start=a, end=rows[j][3]))
+                        bound = 1 + allowance(1) if 'MIN_REST' in breaches else 1
+                        model.add(expression <= bound).with_name(policy_name(policy, data=data, person_ids=[pid], session_ids=[s['id'], rows[j][0]['id']], start=a, end=rows[j][3]))
                         exclusive_rest.add((pid, i, j))
                     elif (pid, i, j) not in exclusive_rest and (pid, i, j) not in exclusive_transition:
                         violation = model.new_bool_var('rest_preference')
@@ -1151,7 +1207,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     def limit(expression, bound, policy, capacity, minutes, kept_gap=False, editable_cover=False, subject=None,
               people=(), sessions=(), start=None, end=None, record_objective=True):
         mandatory = policy['definition']['severity'] == 'mandatory'
-        diagnostic_cover = mandatory and policy['definition']['rule']['kind'] == 'minimum_cover' and not feasibility_only
+        diagnostic_cover = mandatory and policy['definition']['rule']['kind'] == 'minimum_cover' and variable_minima
         name = policy_name(policy, data=data, person_ids=people, session_ids=sessions, start=start, end=end) if mandatory else None
         if mandatory and not diagnostic_cover:
             model.add(expression <= bound).with_name(name)
@@ -1164,7 +1220,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             constraint = model.add(expression - deficit <= bound).with_name(name)
             if editable_cover:
                 strict_constraints.add(constraint.index)
-            if not kept_gap:
+            if not kept_gap or _round_check:
                 diagnostic_domains[deficit.index] = max(0, capacity)
             if subject in selected:
                 if kept_gap and capacity > 0:
@@ -1175,6 +1231,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                             'minimum': capacity, 'minutes': minutes,
                                             'weight': coverage_weight, 'start': start.isoformat(), 'end': end.isoformat(),
                                             'rule_id': reported_rule_id(policy), '_scoped_cover_key': staffing_keys[id(policy)]})
+                coverage_deficits.add(deficit.index)
                 term = minutes * deficit
                 return append_objective(coverage, term) if record_objective else (coverage, term)
         else:
@@ -1217,8 +1274,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     def coverage_floor(expression, minimum, sid, minutes, open_extra=False, staffed=None, code='COVERAGE_GAP',
                        start=None, end=None, lead_requirement=None):
         may_keep_gap = open_extra or diagnostic_proposal or sid in retained_gap_sessions
-        deficit = model.new_int_var(0, minimum, 'unfilled_coverage') if may_keep_gap or not feasibility_only else 0
-        if not feasibility_only and not open_extra and sid not in retained_gap_sessions:
+        deficit = model.new_int_var(0, minimum, 'unfilled_coverage') if may_keep_gap or variable_minima else 0
+        if _round_check or (not feasibility_only and not open_extra and sid not in retained_gap_sessions):
             diagnostic_domains[deficit.index] = minimum
         floor = model.add(expression + deficit >= minimum).with_name('duty:' + sid)
         if staffed is not None:
@@ -1227,6 +1284,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             if minimum and (open_extra or sid in retained_gap_sessions):
                 demand = minimum if staffed is None else minimum * staffed
                 repair_shortfalls[deficit.index].append(demand - expression)
+            coverage_deficits.add(deficit.index)
             coverage.append(minutes * deficit)
             policy = lead_requirement.get('policy') if lead_requirement else None
             coverage_floor_rows.append({'shift_id': sid, 'code': code, 'minimum': minimum, 'minutes': minutes,
@@ -1333,7 +1391,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     pairs_by_trainee = defaultdict(dict)
     counted_shifts = {}  # sid -> (trainees, supervisor capacities, rule) for shifts paired by counting
     # Rules that care *which* supervisor a trainee has need one variable per trainee-supervisor pair.
-    pairing_sensitive = any(
+    pairing_sensitive = bool(round_rules) or any(
         p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor'
         or p['definition']['rule']['kind'] == 'allocation_preference' and (
             has_supervisor_preference(p['definition']['rule'])
@@ -1534,7 +1592,14 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             and any(within_dates(p, lo, hi, zone) and scope_matches_throughout(data, selector, None, shift, lo, hi)
                     for lo, hi in duty_intervals)
             for p, selector in paired_staffing)
-        needs_pairing = supervision and (companion_pairing or bool(attachments_on(shift)) or supervision.get('require_pairing') or any(
+        round_members = {}
+        if supervision and round_rules:
+            for pid in by_shift[sid]:
+                if trainee_intervals(data, shift, participants[sid, pid]):
+                    groups = matching_groups(data, round_rules, shift, pid)
+                    if groups:
+                        round_members[pid] = groups
+        needs_pairing = supervision and (round_members or companion_pairing or bool(attachments_on(shift)) or supervision.get('require_pairing') or any(
             (p['definition']['rule']['kind'] in {'supervision_limit', 'spread_evenly'} or
             p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor'
             or p['definition']['rule']['kind'] == 'allocation_preference' and (
@@ -1566,10 +1631,13 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         continue
                     pair = model.new_bool_var(f'pair:{sid}:{pid}:{supervisor}')
                     original = next((p for p in shift['participants'] if p['person_id'] == pid), None)
-                    keep_recorded_pair = (companion_pairing and original and original.get('supervisor_person_id')
+                    keep_recorded_pair = ((companion_pairing or pid in round_members) and original and original.get('supervisor_person_id')
                                           and keep_assignment(data, shift, original))
                     if original and (assignment_fixed(shift, original) or protects_existing(data, shift, original) or keep_recorded_pair):
                         model.add(pair == int(original.get('supervisor_person_id') == supervisor))
+                    if any(rank_for(data, policies, shift, pid, supervisor) is None
+                           for policies in round_members.get(pid, {}).values()):
+                        model.add(pair == 0)
                     pairings[sid, pid, supervisor] = pair
                     pairs_by_trainee[sid, pid][supervisor] = pair
                     model.add(pair <= choices[sid, supervisor])
@@ -1580,7 +1648,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         continue
                     if strength == 'required':  # both on: the trainee is the consultant's
                         model.add(pair >= choices[sid, pid] + choices[sid, q] - 1).with_name('attachment:' + sid)
-                if supervision.get('require_pairing'):
+                if supervision.get('require_pairing') or pid in round_members:
                     constraint = model.add(sum(pairs) == choices[sid, pid]).with_name('duty:' + sid)
                     strict_constraints.add(constraint.index)
                 else:
@@ -1724,6 +1792,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         model.add(cover + deficit >= r['target'])
                         repair_shortfalls[deficit.index].append(r['target'] - cover)
                         desired_coverage.append(minutes * deficit)
+                        if round_rules:
+                            requested_cover.append(minutes * deficit)
                 seats = defaultdict(list)
                 if r['capabilities'] and capability_by_person is None:
                     capability_by_person = {pid: capabilities_for(data, pid, shift, a, b) for pid in available}
@@ -1758,6 +1828,14 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 trainees = [pid for pid in available if is_trainee(data, supervision, participants[sid, pid], a, b)]
                 supervisors = [pid for pid in available if pid not in trainees
                     and is_supervisor(sid, pid, a, b)]
+                if round_members and not _round_check:
+                    # Scoped trainees have a weekly floor across services in compile_rounds.
+                    booked = {p['person_id'] for p in shift['participants']
+                              if any(lo <= a and b <= hi for lo, hi in presence_intervals(p))}
+                    for cohort in (set(available) - round_members.keys(), supervisors):
+                        minimum = len(booked.intersection(cohort))
+                        if minimum:
+                            strict_constraints.add(model.add(sum(choices[sid, pid] for pid in cohort) >= minimum).index)
                 for trainee in trainees:
                     for supervisor in by_shift[sid]:
                         pair = pairings.get((sid, trainee, supervisor))
@@ -1765,21 +1843,24 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                             model.add(pair == 0).with_name('duty:' + sid)
                 cap = trainee_cap(supervision['trainees_per_supervisor'], len(trainees))
                 constraint = model.add(sum(choices[sid, pid] for pid in trainees) <=
-                          cap * sum(choices[sid, pid] for pid in supervisors)).with_name('duty:' + sid)
+                          cap * sum(choices[sid, pid] for pid in supervisors)
+                          + (allowance(len(trainees)) if 'SUPERVISION_GAP' in breaches else 0)).with_name('duty:' + sid)
                 if sid in selected:
                     strict_constraints.add(constraint.index)
                 limited = []  # supervisors with a supervision limit: their trainees need a named pairing
+                limits_by_supervisor = defaultdict(list)
                 for supervisor in supervisors:
                     paired = {pid: pairings.get((sid, pid, supervisor), int(
                         participants[sid, pid].get('supervisor_person_id') == supervisor)) for pid in trainees}
                     used = sum(paired.values())
                     if not isinstance(used, int) or used > cap:
-                        model.add(used <= cap)
+                        model.add(used <= cap + (allowance(len(trainees)) if 'SUPERVISOR_CAPACITY' in breaches else 0))
                     for policy in supervision_limits:
                         rule = policy['definition']['rule']
                         if rule['kind'] != 'supervision_limit' or not policy_applies(data, policy, supervisor, shift, a, b):
                             continue
                         limited.append(choices[sid, supervisor])
+                        limits_by_supervisor[supervisor].append(policy)
                         ranks = set(rule['trainee_category_ids'])
                         scope_data = safety_scope_inputs(data, rule)
                         if rule['mode'] == 'allowed_ranks':
@@ -1797,6 +1878,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                     if set(rule.get('overflow_category_ids', [])) & categories_for(scope_data, pid, a, b)))
                             used = sum(counted.values())
                             if not isinstance(used, int) or used > rule['maximum']:  # kept pairings within the limit: nothing to add
+                                if 'SUPERVISOR_SCOPED_CAPACITY' in breaches:
+                                    extra += allowance(len(counted))
                                 model.add(used <= rule['maximum'] + extra).with_name(policy_name(
                                     policy, data=data, person_ids=[supervisor, *counted], session_ids=[sid], start=a, end=b))
                 for spread, members in session_spread_groups(
@@ -1816,10 +1899,26 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     strict_constraints.add(constraint.with_name(name).index)
                     if len(loads) > 1:
                         # One common window over attending supervisors, including those with zero pairs.
-                        floor = model.new_int_var(0, min(cap, len(members)), 'session_spread_floor')
+                        floor = model.new_int_var(0, len(members) if _round_check else min(cap, len(members)), 'session_spread_floor')
                         for supervisor, load in loads.items():
-                            constraint = model.add_linear_constraint(load - floor, 0, gap)
-                            constraint.only_enforce_if(choices[sid, supervisor]).with_name(name)
+                            limits = limits_by_supervisor[supervisor]
+                            eligible = [choices[sid, pid] for pid in members
+                                        if supervision_opportunity(data, limits, pid, a, b) is not None]
+                            if not eligible:
+                                continue
+                            guards = [choices[sid, supervisor]]
+                            if len(eligible) != len(members):
+                                # Only selected trainees can bring a restricted peer into the band.
+                                active = model.new_bool_var('eligible_trainee_present')
+                                model.add_max_equality(active, eligible)
+                                guards.append(active)
+                            if 'SUPERVISION_LEVEL' in breaches:
+                                model.add(load >= floor).only_enforce_if(guards)
+                                constraint = model.add(load - floor <= gap + allowance(len(members)))
+                            else:
+                                constraint = model.add_linear_constraint(load - floor, 0, gap)
+                            constraint.only_enforce_if(guards)
+                            constraint.with_name(name)
                             strict_constraints.add(constraint.index)
                 if limited and sid in editable and sid not in counted_shifts:
                     # Any limited supervisor present means every trainee present needs a named pairing.
@@ -1880,7 +1979,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                 spread_pair, control.check)
         for policy, sessions, opportunities, loads, start, end in buckets:
             if not editable.isdisjoint(sessions):
-                add_weekly_spread(model, data, policy, sessions, opportunities, loads, start, end, control.check)
+                first_constraint = len(model.proto.constraints)
+                add_weekly_spread(model, data, policy, sessions, opportunities, loads, start, end, control.check,
+                                  allowance=allowance if 'SUPERVISION_LEVEL' in breaches else None)
+                strict_constraints.update(range(first_constraint, len(model.proto.constraints)))
 
     control.check()
     from .cp_sat_workload import add_workload_limits
@@ -1888,7 +1990,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # fixed draft/publication context.  Keep the full focus set for scoring and
     # live previews, but expose the actual write scope for context baselines.
     data['_generation_editable'] = editable
-    add_workload_limits(model, data, by_person, pairings, penalise)
+    add_workload_limits(model, data, by_person, pairings, penalise,
+                        allowance=allowance if 'MAX_DUTIES' in breaches or 'MAX_HOURS' in breaches else None)
     from .duty_runs import add_duty_run_constraints
     add_duty_run_constraints(model, data, choices, participants, decisions)
     control.check()
@@ -1898,7 +2001,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     issues = add_quotas(model, data, by_person, penalise, diagnostic_proposal=diagnostic_proposal, leads=lead_terms,
                         score_items=None if feasibility_only else quota_items,
                         score_strengths=quota_strengths, target_group=fill_priority.target if fill_priority.enabled else None, strict_minima=strict_constraints,
-                        diagnostic_domains=diagnostic_domains if not feasibility_only else None,
+                        diagnostic_domains=diagnostic_domains if variable_minima else None,
                         staffing_targets=staffing_targets if options.scoring.weights.rules else None,
                         staffing_demand=quota_demand if staffing_limits else None,
                         structural_shortfalls=quota_shortfalls)
@@ -1939,6 +2042,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             model.add_max_equality(flag, matching_pairs)
         else:
             model.add(flag == 0)
+    round_cell_counts = {}
+    rounds = compile_rounds(model, data, shifts_by_id, editable, round_rules, pairings,
+                            choices, participants, control.check, strict_constraints, verifying=_round_check, cell_counts=round_cell_counts, round_pools=round_pools,
+                            optimise=not (feasibility_only or _for_reconciliation) or _round_check)
     score_variable_start = len(model.proto.variables)
     score_constraint_start = len(model.proto.constraints)
     lead_group_losses, lead_turn_losses = [], []
@@ -2029,12 +2136,26 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                          if diagnostic_proposal else []),
         STAGE_ORDER[2]: [('desired_coverage', desired_coverage, 0)] if desired_coverage else [],
     }
+    if rounds and round_pools:
+        # Measure the smallest joint roster that supplies the explicit requests.
+        # These two temporary source scores measure quantity only. The search
+        # releases their destinations before distributing that work by turn.
+        work = stage_tiers[STAGE_ORDER[1]]
+        if requested_cover:
+            work.append(('requested_cover_at_source', requested_cover, 0))
+        if staffing_targets:
+            work.append(('requested_work_at_source', staffing_targets, 0))
+        # Minimise strict attendance once per assignment. The proof and
+        # search share every (local week, group) count, including overlaps.
+        attendance = {term.index: term for pool in round_pools.values() for term in pool}
+        work.append(('weekly_staffing', list(attendance.values()), 0))
+    stage_tiers[STAGE_ORDER[1]].extend((key, [-score], 0) for key, score in rounds)
     tier_list = [tier for stage in STAGE_ORDER for tier in stage_tiers[stage]]
     # Fix demand before choosing who fills it, so minimum-seat credits cannot block requested extra seats.
     for stage in STAGE_ORDER:
         tier_list.extend(fill_priority.fixed_objectives(stage))
         tier_list.extend(fill_priority.objectives(stage))
-    if staffing_choices and staffing_targets:
+    if (staffing_choices or rounds) and staffing_targets:
         tier_list.append(('staffing_targets', staffing_targets, 0))
     tier_list.extend(first_trainee_place_objectives(place_rows, options.allocation_order, model, editable))
     if staffing_choices:
@@ -2082,11 +2203,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             # The structural proof captures the same zero objective as the feasibility search.
             model.minimize(0)
     # Compile score bounds with the full domains; only search mode fixes the dormant deficits.
-    if not diagnostic_proposal:
+    if not diagnostic_proposal and not _round_check:
         for index in diagnostic_domains:
             model.proto.variables[index].domain.clear()
             model.proto.variables[index].domain.extend([0, 0])
-    if (selected != focus or protected_conflicts) and not feasibility_only:
+    if not round_rules and (selected != focus or protected_conflicts) and not feasibility_only:
         # The chosen sessions' own staffing stays strict: a shortfall there is a requirements conflict.
         result['loosened_constraints'] = keep_no_worse(model, {'duty:' + sid for sid in selected & editable}, strict_constraints)
     invalid = model.validate()
@@ -2104,12 +2225,17 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                            lead_vars=lead_vars, participants=participants, diagnostic_domains=diagnostic_domains)
     if _for_reconciliation:
         # Reconciliation uses these constraints and does its own validation and reporting.
+        if _round_check:
+            placement_model['comparison_excess'] = comparison_excess
+            placement_model['round_scores'] = rounds
+            placement_model['round_cell_counts'] = round_cell_counts
         return placement_model
     from .score import schedule_score
     # Public scores use the saved rota's context; measure once and reuse the unchanged before score.
     before_data = canonical_order({**snapshot, **snapshot.get('score_context', {}), '_check_budget': control.check})
     context_changed = any(before_data.get(key) != data.get(key) for key in ('wishes', 'lead_balance', 'fairness_history'))
-    before_validation = protected_validation if keep_all and protected_validation is not None and not context_changed else evaluate(before_data, explain_findings=False)
+    before_validation = protected_validation if keep_all and protected_validation is not None and not context_changed else evaluate(
+        before_data, explain_findings=False, _skip_rounds=True)
     scoring = snapshot.get('generation_defaults') or options.model_dump(mode='json')
     scoring_started = time.monotonic()
     before_score = schedule_score(before_data, before_validation, scoring)
@@ -2176,6 +2302,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         'scoring': scoring,
         **placement_model,
         'diagnostic_objectives': diagnostic_objectives,
+        'round_pools': list(round_pools.values()),
+        'coverage_deficits': sorted(coverage_deficits),
         'coverage_floor_rows': coverage_floor_rows,
         'repair_shortfalls': repair_shortfalls,
     }
@@ -2546,7 +2674,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             components, score_variable_start, score_constraint_start, score_constraint_end, evidence, shortages,
             original_validation, protected_conflicts, locked_staffing, score_baseline, before_data, context_changed,
             before_score, scoring, model, live_coverage, diagnostic_domains, diagnostic_objectives,
-            coverage_floor_rows, repair_shortfalls, record_strict_attempts=False, score_program=None,
+            coverage_floor_rows, repair_shortfalls, round_pools, coverage_deficits, record_strict_attempts=False, score_program=None,
             hint_verified=False, confirmed_hint=None, checkpoint_fixations=None, saved_staffing=()):
     from .cp_sat_score import SCORE_SCALE
     from .score import publication_baseline, schedule_score
@@ -2630,7 +2758,13 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         control.check()
         return control.search_open() and control.search_budget > extension_after
     strict_constraint_count = len(model.proto.constraints)
+    strict_rounds = not feasibility_only and any(name.startswith('weekly_round:') for name in objective_order)
     names = ['feasibility'] if feasibility_only else objective_order
+    quantity_tier = names.index('weekly_staffing') if 'weekly_staffing' in names else None
+    source_tiers = {t for t, name in enumerate(names)
+                    if name in ('requested_cover_at_source', 'requested_work_at_source')}
+    quantity_fixed = False
+    request_start = min(source_tiers, default=quantity_tier)
     warning_keys = set()
 
     def solver_warning(tier, kind, message):
@@ -2800,7 +2934,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     # Every rule is in the model in both passes; the shortlist only narrows who the first pass may choose.
     shortlist_started = time.monotonic()
     # A completed incumbent goes straight to the full model or, after Stop, to validation.
-    width = options.shortlist_width if values is None and not control.stopped else 0
+    width = options.shortlist_width if values is None and not control.stopped and not strict_rounds else 0
     if width:
         control.phase('preparation')
     shortlist_shifts = sorted(shifts, key=lambda s: (aware(s['start']), s['id'])) if width else ()
@@ -2946,6 +3080,29 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     break
                 block_later_tiers()
                 break
+            if (tier == request_start or quantity_tier is not None and tier > quantity_tier and not quantity_fixed):
+                if not all(outcome.get(t, {}).get('proven_optimal') for t in searched if t < tier):
+                    if managed_search and exhausted is not None:
+                        pending_tiers.clear()
+                        continue  # Wait for Add time at the earliest unfinished tier.
+                    break
+            if tier == request_start:
+                # Match independent validation. A tied seat-minute or quota
+                # total cannot move a shortfall to another interval or person.
+                if incumbent:
+                    for index in sorted(set(coverage_deficits).union(diagnostic_domains)):
+                        control.check()
+                        model.add(model.get_int_var_from_proto_index(index) <= incumbent[index])
+            if quantity_tier is not None and tier > quantity_tier and not quantity_fixed:
+                # The source schedule is a witness of requested volume, never a
+                # hard destination. Keep actual work in each pool, releasing the
+                # temporary bounds before choosing first, second and later places.
+                for pool in round_pools:
+                    model.add(sum(pool) == sum(incumbent[x.index] for x in pool))
+                for t in source_tiers:
+                    for flag in bounds.pop(t, []):
+                        fix(flag, 0)
+                quantity_fixed = True
             if outcome.get(tier, {}).get('proven_optimal'):
                 if tier not in bounds:  # dropped while an earlier priority improved, which it survived unchanged
                     bound(tier, sum(objectives[tier]), outcome[tier]['value'])
@@ -3179,7 +3336,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             else:
                 values, pairs, overtime_values, lead_values = keep_incumbent()
                 best = round(current())
-                for t, row in outcome.items():  # every receipt describes the final incumbent, including tolerance spent
+                for t, row in outcome.items():
+                    if quantity_fixed and t in source_tiers:
+                        continue  # This row describes the source witness, not the final desired coverage.
                     now = solver.value(sum(objectives[t]))
                     if now != row['value']:
                         row.update(value=now, proven_optimal=False)
@@ -3232,6 +3391,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             if (not penalties and not feasibility_only and outcome.get(tier, {}).get('search_status') != 'NOT_RUN'
                     and all(t in outcome for t in searched if t < tier)):
                 outcome[tier] = {'tier': tier, 'name': names[tier], 'value': 0, 'proven_optimal': True}
+    # Source tiers prove the amount of requested work before redistribution.
+    # They are not bounds on, or measures of, the final selected destinations.
     tiers = [outcome[tier] for tier in sorted(outcome)]
     desired_row = next((row for row in tiers if row['name'] == 'desired_coverage'), None)
     if values is not None and desired_row and desired_row['value']:
@@ -3293,7 +3454,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         result['additions'].extend({'shift_id': sid, 'participant': p, **duty_labels(data, shift)} for p in additions)
         if old and original_findings is None:
             original_findings = defaultdict(list)
-            for f in finding_observations(original_validation or evaluate({**snapshot, '_check_budget': control.check}, explain_findings=False)):
+            for f in finding_observations(original_validation or evaluate({**snapshot, '_check_budget': control.check}, explain_findings=False, _skip_rounds=True)):
                 if f['severity'] == 'error' and f.get('person_id'):
                     original_findings[f['person_id']].append(f)
         result['removals'].extend({'shift_id': sid, 'assignment_id': p['id'], 'person_id': pid,
@@ -3319,7 +3480,17 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     def record_cover_gap(finding, _, key):
         scoped_cover_gaps.append({**finding, '_scoped_cover_key': key})
 
-    validation = evaluate({**data, '_on_scoped_cover_gap': record_cover_gap})
+    round_proof = None
+    if strict_rounds:
+        last_round = max(t for t, name in enumerate(names) if name.startswith('weekly_round:'))
+        rounds_proven = all(outcome.get(t, {}).get('proven_optimal') for t in range(last_round + 1))
+        if not rounds_proven:
+            return {**result, 'status': 'unknown_time_limit' if feasibility_only else 'needs_more_time',
+                    'additions': [], 'removals': [], 'optimality_proven': False,
+                    'message': 'Strict weekly trainee rounds remain unverified. More search time is needed.'}
+        round_proof = {row['name']: -row['value'] for row in tiers if row['name'].startswith('weekly_round:')}
+    validation = evaluate({**data, '_on_scoped_cover_gap': record_cover_gap, '_round_baseline': snapshot},
+                          _round_proof=round_proof, _skip_rounds=feasibility_only)
     control.check()
     result['phase_timings']['validation_seconds'] = time.monotonic() - solved
     workspace_id = (data.get('workspace') or {}).get('id')
@@ -3332,6 +3503,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 ZoneInfo(data['organisation']['timezone'])).strftime('%B')
             finding['message'] = f'{month} (context, fixed): {finding["message"]}'
     result['validation'] = validation
+    if strict_rounds:
+        from .weekly_rounds import blocking_breach
+        if blocking_breach(validation):
+            return {**result, 'status': 'invalid_inputs', 'additions': [], 'removals': [],
+                    'optimality_proven': False, 'message': 'Resolve the mandatory safety findings before scheduling.'}
     coverage_row = next((row for row in tiers if row['name'] == 'coverage'), None)
     if coverage_row is not None:
         validator_deficit = _required_coverage_deficit({**validation, '_coverage_floor_rows': coverage_floor_rows,
@@ -3344,6 +3520,10 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                            f'Solver inconsistency in {stage_label(coverage_row["name"])}: validator required-cover '
                            f'deficit was {validator_deficit} seat-minutes, but the CP-SAT coverage stage reported '
                            f'{coverage_row["value"]}. The incumbent was kept; this stage has no optimality proof.')
+    if strict_rounds and (coverage_row and coverage_row.get('solver_inconsistency')
+                          or (validation.get('weekly_rounds') or {}).get('decision') not in ('proven', 'not_applicable')):
+        return {**result, 'status': 'translation_error', 'additions': [], 'removals': [],
+                'optimality_proven': False, 'message': 'The saved weekly allocation could not be verified.'}
     validation_observations = list(finding_observations(validation))
     if diagnostic_proposal:
         # A continuation is deliberately reviewable even when it breaks a
@@ -3428,7 +3608,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         result['summary'] = summarise(data, validation, evidence, editable, diagnostics=result.get('diagnostics', []))
         result['summary'].update(replacement_summary(data, result['removals']))
         after_data = {**before_data, 'shifts': data['shifts']}
-        after_validation = evaluate(after_data, explain_findings=False) if context_changed else validation
+        after_validation = evaluate(after_data, explain_findings=False, _skip_rounds=True) if context_changed else validation
         result['summary']['score_before'] = before_score
         saved = schedule_score(after_data, after_validation, scoring)
         result['score_completed'] = compiled_score_complete

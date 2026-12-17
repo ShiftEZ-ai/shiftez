@@ -24,6 +24,7 @@ import working_policy as policy
 
 CONTROLS = (
     evidence.WORKFLOW,
+    evidence.BRANCH_WORKFLOW,
     ".github/workflows/ci-tests.yml",
     ".github/actions",
     ".github/scripts",

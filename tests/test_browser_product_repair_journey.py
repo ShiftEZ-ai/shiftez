@@ -298,12 +298,21 @@ def test_other_input_changes_stale_proposal_without_a_draft_revision_change(brow
     assert after['current_fingerprint'] != job['input_fingerprint']
     assert h.get('coordinator', '/api/jobs/' + job['id'])['job']['result_stale']
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    checks = []
+    page.on('request', lambda r: checks.append(r.post_data_json) if r.method == 'POST' and r.url.endswith('/api/commands')
+            and (r.post_data_json or {}).get('kind') in ('workspace.validate', 'job.create') else None)
     try:
-        # The input edit legitimately refreshes workspace.validation before the refusals being tested.
+        # Opening the out-of-date rota writes nothing (#432): it says Needs a check until the person asks.
+        open_rota(page, w['id'])
+        needs = page.locator('.app-footer').get_by_role('button', name='Needs a check')
+        expect(needs).to_be_visible()
+        assert checks == [], checks  # an opening that checked would have asked before its footer was drawn
+        assert h.detail(w)['workspace'] == after['workspace']
+        # The person's check legitimately refreshes workspace.validation before the refusals being tested.
         with page.expect_response(lambda r: r.url.endswith('/api/commands')
                 and (r.request.post_data_json or {}).get('kind') == 'workspace.validate'
                 and (r.request.post_data_json or {}).get('target_id') == w['id']) as checked:
-            open_rota(page, w['id'])
+            needs.click()
         assert checked.value.ok, checked.value.text()
         open_scheduling(page)
         # maintenance/A4: the proposal stays reviewable; the drift is said and Apply checks it again (never "N still fit" yet).

@@ -7,9 +7,10 @@ import pytest
 from playwright.sync_api import expect
 
 from apps.worker.main import process_one
+from packages.contracts import schemas as s
 from .browser_seed import seeded
 from .test_browser import auto_setup, auto_result, wait_run_created, browser, live_server, navigate, open_rota, open_scheduling, pick_view, sign_in, wait_held, wait_until  # noqa: F401
-from .test_browser import holding, route_fetch
+from .test_browser import holding, route_fetch, decide
 from .test_browser_cp_sat import cp_server, _apply, _joins  # noqa: F401
 from .test_browser_autoschedule_liveness import Worker
 
@@ -421,6 +422,9 @@ def test_redo_of_an_applied_proposal_refreshes_the_footer(browser, cp_server, h)
 def test_an_unrelated_message_during_a_slow_refresh_cannot_take_a_draft_edits_undo(browser, cp_server, h):
     """Review #586: Apply suggestions, the refresh after it is held, then Account › Notifications › Turn off (tab alerts). The applied
     suggestions keep their own Undo; "Desktop alerts are off." offers none (its Undo would have removed the rota edit)."""
+    h.command('operator', 'pwa.system.update', {**s.PwaSystemSettings(enabled=True).model_dump(), 'reason': 'Enable push delivery'}, revision=1)
+    h.command('admin', 'notification.policy.update', {'department_id': h.seed['department_id'], 'push_enabled': True,
+              'reason': 'Enable department alerts'}, revision=1)
     w = _empty_shift_rota(h)
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     held = []
@@ -869,10 +873,12 @@ def test_run_is_disabled_with_reason_for_empty_scope(browser, cp_server, h):
 
 def test_failed_auto_check_is_said_once(browser, cp_server, h):
     """SR-19: a refused automatic rota check says so once, instead of leaving a silent "Needs a check". B7 (FE-B): it is
-    one line under the toolbar naming why, with Check again, never a toast that goes away; the footer reads Check stopped · Check again (DL-018: the pill follows the line)."""
-    w = h.shift(h.workspace('Check refused'), people=[])['workspace']
-    # A Monday restriction leaves the Sunday session feasible and makes the draft's check stale.
+    one line under the toolbar naming why, with Check again, never a toast that goes away; the footer reads Check stopped · Check again (DL-018: the pill follows the line).
+    The automatic check is the one the person's own Reopen asks for (an opening alone starts none, #432)."""
+    w = h.shift(h.workspace('Check refused'))['workspace']  # staffed: nothing must be fixed, so it can be submitted
+    # A Monday restriction leaves the Sunday session feasible; the checked draft is submitted, then reopened in the page.
     h.policy({'kind': 'restriction', 'weekdays': [0]}, checked=[w])
+    w = h.lifecycle(h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace'], 'submit')['workspace']
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
 
     def refuse(route):
@@ -883,6 +889,7 @@ def test_failed_auto_check_is_said_once(browser, cp_server, h):
     page.route('**/api/commands', refuse)
     try:
         open_rota(page, w['id'])
+        decide(page, 'Reopen as draft')
         line = page.locator('#main .check-stopped')
         expect(line).to_have_count(1)
         expect(line).to_contain_text(re.compile(r'^The check stopped after \d+:\d\d\. Check unavailable\.'))

@@ -561,6 +561,30 @@ def test_issued_quota_report_is_immutable_and_staff_never_receive_other_people(h
     assert "quota_report" in h.get("coordinator", "/api/publications/" + pub["publication_id"] + "/coverage")["evaluation"]
 
 
+def test_server_csv_downloads_keep_negative_commitment_differences_numeric_behind_a_byte_order_mark(h):
+    quota(h, scope={}, comparison="target", amount=20, severity="advisory")
+    pub = h.publish(h.shift(h.workspace())["workspace"])
+    path = "/api/reports/" + pub["publication_id"]
+    below = next(r for r in h.get("coordinator", path)["quotas"]["rows"] if r["difference"] < 0)
+    parsed = {}
+    for format in ("csv", "assignments", "quotas"):
+        response = h.client("coordinator").get(path + "?format=" + format)
+        assert response.status_code == 200 and response.headers["content-type"] == "text/csv; charset=utf-8"
+        assert response.content.startswith(b"\xef\xbb\xbf\"") and response.content.endswith(b"\r\n")
+        parsed[format] = list(csv.reader(io.StringIO(response.content.decode("utf-8-sig"), newline=""),
+                                         quoting=csv.QUOTE_NONNUMERIC))
+    header, *rows = parsed["quotas"]
+    mine = next(r for r in rows if r[header.index("person_id")] == below["person_id"])
+    assert [mine[header.index(k)] for k in ("amount", "actual", "difference")] == [below[k] for k in ("amount", "actual", "difference")]
+    assert mine[header.index("difference")] < 0
+    assert type(mine[header.index("difference")]) is float  # unquoted in the file, so spreadsheets read a number
+    workload_header = parsed["csv"][1]
+    first = parsed["csv"][2]
+    assert first[workload_header.index("scheduled_hours")] == 4.0 and parsed["csv"][0][:2] == ["publication_id", pub["publication_id"]]
+    duties_header, duty = parsed["assignments"][:2]
+    assert duty[duties_header.index("publication_sequence")] == 1.0
+
+
 def test_legacy_publications_do_not_receive_retroactive_quota_reports(h):
     pub = h.publish(h.shift(h.workspace())["workspace"])
     quota(h, scope={}, comparison="target", amount=2, severity="advisory")

@@ -16,6 +16,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.serialization import record
 from packages.domain.quotas import METRIC_VERSION
+from .browser_seed import seeded
 from .test_browser import browser, live_server, navigate, reconnect, set_layout, sign_in, toolbar  # noqa: F401
 from .test_timeline_data import timeline_records
 
@@ -33,9 +34,9 @@ def day(n):
     return YEAR + timedelta(days=n)
 
 
-@pytest.fixture
-def people_at_department_scale(browser, live_server, h):
-    """Signs in once the data is there, opens People, its Timeline and Where is everyone, and measures each."""
+@seeded
+def seed_department_scale(h):
+    """Seed the department-scale dataset (150 people, 6 ranks, 6,000 published duties) once per cached snapshot."""
     ids = timeline_records(h)
     dep, org = h.seed["department_id"], h.seed["organisation_id"]
     author = h.seed["identities"]["coordinator"]
@@ -85,6 +86,12 @@ def people_at_department_scale(browser, live_server, h):
         db.add(m.Publication(department_id=dep, workspace_id=workspace.id, sequence=1, starts_on=YEAR, ends_on=day(365),
             published_by=author, snapshot={"shifts": [], "services": {}, "locations": {}}, validation={"contracts": {"block_quota": METRIC_VERSION, "programmes": "programmes-v1"}},
             fingerprint="0" * 64))
+
+
+@pytest.fixture
+def people_at_department_scale(browser, live_server, h):
+    """Signs in once the data is there, opens People, its Timeline and Where is everyone, and measures each."""
+    seed_department_scale(h)
     context, page = sign_in(browser, live_server, "coordinator")
     page.add_init_script(LONG_TASKS)
     reads = []

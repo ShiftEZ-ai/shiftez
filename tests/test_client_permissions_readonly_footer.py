@@ -373,6 +373,7 @@ def test_access_tabs_switch_view_only_markers_and_footer_counts_cleanly(client_m
     role_order = cut(app_src, r'\n(const ROLE_ORDER = \[.*?\];)\n')
     access_fn = cut(app_src, r'\n(async function accessPage\(target, data, tab\) \{.*?\n\})\n')
 
+    api_url = json.dumps((client_modules / 'api.js').as_uri())
     dom_url = json.dumps((client_modules / 'dom.js').as_uri())
     picker_url = json.dumps((client_modules / 'date_picker.js').as_uri())
     gen_url = json.dumps((client_modules / 'generated.js').as_uri())
@@ -417,7 +418,18 @@ let me = {{identity_id: 'id-admin', display_name: 'Department Admin', roles: ['a
 const permits = (...caps) => caps.some(c => hasAccess(me.roles, c));
 const may = p => grants(me.roles, p);
 const zone = () => 'UTC';
-const get = async () => ({{people: []}});
+const {{strict: assert}} = await import('node:assert');
+const {{ApiError, readOutcome}} = await import({api_url});
+const {{readFailed}} = domHelpers;
+let mode = 'password_only', modeReads = 0, retried;
+const get = async (path, options) => {{
+  if (path !== '/auth/config') return {{people: []}};
+  modeReads++;
+  assert.equal(options?.fresh, true);
+  if (mode instanceof Error) throw mode;
+  return {{mode}};
+}};
+const retryRefresh = () => {{ retried = openTab('people'); }};
 const ctx = () => ({{me, catalogues: {{}}, ready: async () => {{}}, refresh: async () => {{}}, navigate() {{}}, setWorkspace() {{}}, permits}});
 const rows = () => [];
 const fullNameOf = () => '';
@@ -511,6 +523,37 @@ const adminHistoryFiltered = pageStatus.textContent.trim();
 // Switching back to People & roles clears View only and restores people count.
 peopleSearch.value = '';
 const adminPeopleBack = await openTab('people');
+assert.equal(modeReads, 2); // No lookup for routes or history.
+assert.ok(adminPeople.topButtons.includes('Onboard staff'));
+mode = 'institutional_only';
+const institutional = await openTab('people');
+assert.ok(!institutional.topButtons.includes('Onboard staff'));
+assert.ok(!institutional.panel.querySelector('.read-failed'));
+for (mode of [undefined, 'unknown', new ApiError('READ_UNAVAILABLE', 'Connection lost.', 0)]) {{
+  const failed = await openTab('people');
+  assert.ok(!failed.topButtons.includes('Onboard staff'));
+  assert.ok(failed.topButtons.includes('Invite person'));
+  assert.ok(failed.topButtons.includes('Add institutional sign-in'));
+  const retry = failed.panel.querySelector('.read-failed').querySelector('button');
+  assert.equal(retry.textContent.trim(), 'Retry');
+  mode = 'both';
+  retried = undefined;
+  retry.click();
+  assert.ok((await retried).topButtons.includes('Onboard staff'));
+}}
+for (const code of ['PAGE_LEFT', 'SESSION_CHANGED']) {{
+  mode = new ApiError(code, '', 0);
+  const panel = el('div', {{}}, 'Current page');
+  await assert.rejects(accessPage(panel, Promise.resolve(accessPayload), 'people'), e => e === mode);
+  assert.equal(panel.textContent, 'Current page');
+}}
+mode = 'both';
+const beforeDisabled = modeReads;
+accessPayload.accounts_enabled = false;
+const disabled = await openTab('people');
+assert.ok(!disabled.topButtons.includes('Onboard staff'));
+assert.ok(disabled.topButtons.includes('Add institutional sign-in'));
+accessPayload.accounts_enabled = true;
 
 // Operator and installation_admin hold role-grant actions on People & roles -> no View only marker.
 me = {{...me, identity_id: 'id-op', roles: ['operator']}};
@@ -521,6 +564,9 @@ const installAdminPeople = await openTab('people');
 // Fallback viewer with no grantable roles on People & roles -> explicit View only marker, no Give a role action.
 me = {{...me, identity_id: 'id-ro', roles: ['auditor']}};
 const readOnlyPeople = await openTab('people');
+assert.equal(modeReads, beforeDisabled); // Neither disabled accounts nor non-admin roles need the mode.
+for (const tab of [operatorPeople, installAdminPeople, readOnlyPeople])
+  assert.ok(!tab.topButtons.includes('Onboard staff'));
 const readOnlyTbody = readOnlyPeople.panel.querySelector('tbody');
 const readOnlyActionBtns = readOnlyTbody ? readOnlyTbody.querySelectorAll('button').map(b => b.textContent.trim()) : [];
 

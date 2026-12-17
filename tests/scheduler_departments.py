@@ -142,7 +142,13 @@ def distinct_clinic_session_quota_department(h):
     for row in data['memberships']:
         if row['person_id'] != trainee and row['category_id'] == h.seed['trainee_category']:
             row['category_id'] = h.seed['category']
+    _distinct_parallel_clinics(data, info)
+    data['_person_rows'] = index_person_rows(data)
+    return data, policy['id'], trainee
 
+
+def _distinct_parallel_clinics(data, info):
+    """Give each parallel day clinic its own service, copying clinic-scoped eligibility and skills to each."""
     staffed = [shift for shift in data['shifts'] if shift['assignment_type_id'] != info['types']['night']]
     [source_clinic] = staffed[0]['service_ids']
     clinics = [source_clinic, *(_id('quota-clinic', index) for index in range(1, 9))]
@@ -154,8 +160,43 @@ def distinct_clinic_session_quota_department(h):
                          for row in matching for clinic in clinics[1:])
     for index, duty in enumerate(staffed):
         duty['service_ids'] = [clinics[index % len(clinics)]]
+    return clinics
+
+
+def clinic_skill_session_quota_department(h):
+    """150 people who could all hold a clinic-scoped skill, but only one per clinic does, so most people reach
+    per-duty matching and fail it on every duty."""
+    from packages.domain.validation import index_person_rows
+
+    skill = h.seed['capability']
+    policy = h.policy({'kind': 'block_quota', 'starts_on': START.isoformat(),
+        'ends_on': (START + timedelta(days=28)).isoformat(), 'metric': 'duties', 'comparison': 'minimum',
+        'amount': 1, 'proration_basis': 'countable_session_days'}, {'capability_ids': [skill]})
+    data, info = department(h, 7, people=150, days=28, rules='none', leave_rate=0, clinics=9)
+    clinics = _distinct_parallel_clinics(data, info)
+    template = next(row for row in data['grants'] if row['capability_id'] == skill)
+    data['grants'] = [row for row in data['grants'] if row['capability_id'] != skill]
+    holders = {}
+    for clinic, pid in zip(clinics, sorted(set(data['people']) - {info['away']})):
+        holders[pid] = clinic
+        data['grants'].append({**template, 'id': _id('clinic-skill', pid), 'person_id': pid, 'service_id': clinic})
     data['_person_rows'] = index_person_rows(data)
-    return data, policy['id'], trainee
+    return data, policy['id'], holders, info['away']
+
+
+def mandatory_allocation_order_department(h):
+    """Month of parallel clinics under one mandatory allocation order: each week's Sunday to Tuesday places rank first."""
+    from tests.test_rule_catalogue_api import propose
+
+    proposal = propose(h, 'allocation_order', [
+        {'id': _id('order-line', rank), 'weekdays': weekdays, 'starts_on': '2020-01-01',
+         'numbers': {'session_priority': {'value': rank, 'level': 'mandatory'}}}
+        for weekdays, rank in (([6, 0, 1], 20), ([2, 3, 4, 5], 10))
+    ], catalogue_version=2)['record']
+    h.command('approver', 'policy.activate', {'reason': 'Independent synthetic approval', 'acknowledge_unresolved': True},
+              proposal['id'], proposal['revision'])
+    data, info = department(h, 7, people=150, days=28, rules='none', leave_rate=0, clinics=9)
+    return data, proposal['id'], info
 
 
 def weekly_supervision_department(h):

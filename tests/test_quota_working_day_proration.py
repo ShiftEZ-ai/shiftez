@@ -258,6 +258,109 @@ def test_session_day_person_cache_keeps_a_dated_participation_change(working_dat
     assert countable_session_days(data, policy, pid, present, first, last, {}, [10]) == (1, 2)
 
 
+def test_session_day_matching_reuses_clinic_skill_checks_across_a_150_person_month(h):
+    from collections import Counter
+    from datetime import timedelta
+    from packages.domain.quotas import countable_session_days
+    from tests.scheduler_departments import START, clinic_skill_session_quota_department
+
+    data, policy_id, holders, away = clinic_skill_session_quota_department(h)
+    assert len(data['people']) == 150 and len(holders) == 9 and len(set(holders.values())) == 9
+    report = evaluate(data, quota_only=True, explain_findings=False)['quota_report']
+    assert report['complete'], report
+    amounts = {row['person_id']: row['amount'] for row in report['rows'] if row['policy_id'] == policy_id}
+    # Only skill holders have a coherent possible duty, so only they are quota subjects.
+    assert amounts == dict.fromkeys(holders, 1)
+
+    # Session-day reach still lets everyone through (a skill could be held at some clinic), so each person reaches the
+    # duty predicate. Its answer is reused across 28 days: one check per clinic, duty type and place, not per duty.
+    [policy] = [row for row in data['policies'] if row['id'] == policy_id]
+    contexts = {(duty['assignment_type_id'], tuple(duty['service_ids']), duty.get('location_id'))
+                for duty in data['shifts']}
+    present = tuple(START + timedelta(days=n) for n in range(28))
+    last, cache, budget = START + timedelta(days=28), {}, [10 ** 6]
+    countable_session_days(data, policy, next(iter(holders)), present, START, last, cache, budget)
+    checks, counts = Counter(), {}
+    for pid in sorted(set(data['people']) - {away}):
+        before = budget[0]
+        counts[pid] = countable_session_days(data, policy, pid, present, START, last, cache, budget)
+        checks[pid] = before - budget[0]
+    others = set(checks) - set(holders)
+    assert len(contexts) == 19 and len(data['shifts']) == 28 * 19
+    assert {checks[pid] for pid in others} == {len(contexts)}
+    assert {counts[pid] for pid in others} == {(0, 28)}
+    assert {counts[pid] for pid in holders} == {(28, 28)}
+    assert all(checks[pid] <= len(contexts) for pid in holders)
+
+
+def session_days(data, policy, pid, duties):
+    """Count session days for constructed duties and the checks spent: one per duty, then one per person match."""
+    from datetime import date
+    from packages.domain.quotas import countable_session_days
+    from packages.domain.validation import index_person_rows
+
+    template = data['shifts'][0]
+    data['shifts'] = [{**copy.deepcopy(template), 'id': uid(f'constructed-session-{start}'), 'start': start, 'end': end,
+                       **({'series_snapshot': {'definition': {'default_person_ids': usual}}} if usual else {})}
+                      for start, end, usual in duties]
+    data['_person_rows'] = index_person_rows(data)
+    present = tuple(date(2026, 9, 27 + n) if n < 4 else date(2026, 10, n - 3) for n in range(7))
+    budget = [100]
+    counted = countable_session_days(data, policy, pid, present, date(2026, 9, 27), date(2026, 10, 4), {}, budget)
+    return counted, 100 - budget[0]
+
+
+def local_offset(data):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    offset = datetime(2026, 10, 2, tzinfo=ZoneInfo(data['organisation']['timezone'])).strftime('%z')
+    return f'{offset[:3]}:{offset[3:]}'
+
+
+def rank_ends_on_october_second(data, pid):
+    """The person holds their first rank until local midnight starting 2 October, then a different one."""
+    [membership] = [row for row in data['memberships'] if row['person_id'] == pid]
+    later = next(rank for rank in data['categories'] if rank != membership['category_id'])
+    membership['ends_on'] = '2026-10-02'
+    data['memberships'].append({**membership, 'id': uid('rank-after-change-point'), 'starts_on': '2026-10-02',
+                                'ends_on': None, 'category_id': later})
+    return membership['category_id']
+
+
+@pytest.mark.parametrize('second_end,expected,checks', [
+    # Ends exactly at the change point: the first segment owns it, so the earlier day's answer is reused.
+    ('2026-10-02T00:00:00{zone}', (2, 2), 2 + 1),
+    # Spans the change point: the rank must hold throughout, so it is checked on its own and fails.
+    ('2026-10-02T06:00:00{zone}', (1, 2), 2 + 2),
+])
+def test_session_day_duty_at_a_person_change_point(working_data, second_end, expected, checks):
+    data, pid = working_data
+    rank = rank_ends_on_october_second(data, pid)
+    policy = add_quota(data, pid, scope={'category_ids': [rank]}, proration_basis='countable_session_days')
+    zone = local_offset(data)
+    duties = [('2026-09-30T08:00:00' + zone, '2026-09-30T12:00:00' + zone, None),
+              ('2026-10-01T20:00:00' + zone, second_end.format(zone=zone), None)]
+    assert session_days(data, policy, pid, duties) == (expected, checks)
+
+
+@pytest.mark.parametrize('reads_usual,checks', [
+    # No line reads usual assignees: two days that differ only in them share one person check.
+    (False, 2 + 1),
+    # A usual-assignee line keeps them apart, so each day gets its own person check.
+    (True, 2 + 2),
+])
+def test_session_day_matching_keys_usual_assignees_only_when_read(working_data, reads_usual, checks):
+    data, pid = working_data
+    other = next(person for person in data['people'] if person != pid)
+    scope = {'conditions': {'match': 'all', 'conditions': [
+        {'field': 'usual_assignee_ids', 'op': 'any', 'values': [pid, other]}]}} if reads_usual else None
+    policy = add_quota(data, pid, scope=scope, proration_basis='countable_session_days')
+    zone = local_offset(data)
+    duties = [('2026-09-30T08:00:00' + zone, '2026-09-30T12:00:00' + zone, [pid]),
+              ('2026-10-01T08:00:00' + zone, '2026-10-01T12:00:00' + zone, [other])]
+    assert session_days(data, policy, pid, duties) == ((2, 2), checks)
+
+
 @pytest.mark.parametrize('stored', [False, True])
 def test_session_basis_includes_empty_planned_publications(working_data, stored):
     data, pid = working_data

@@ -221,14 +221,32 @@ export function scheduleLeave(me:Me,start:string,end:string,source:DutyRevisions
 }
 
 /** Windows read in pieces (sessionPieces) as one: a session across a cut, its checks and its sources kept once. The
- *  pieces' counts are left out: a session across a cut would count twice, and they feed the footer, not the drawing. */
+ *  pieces' counts are left out: a session across a cut would count twice, and they feed the footer, not the drawing.
+ *  Every other field of ScheduleWindow is carried: a field added to it later is added here too, or it is lost.
+ *  Coverage and findings are the stored checks' rows of each session (schedule_view.py): a later piece adds rows only
+ *  for sessions no earlier piece read, so a session across a cut keeps one piece's rows, and rows within one piece stay
+ *  as read (two identical ones included). A source in several pieces keeps the absence warnings of all of them, once
+ *  per duty (published_operational.py), counted again; its `as_of` and `fingerprint` are the last piece's (issue 2194). */
 export function joinWindows(parts:ScheduleWindow[]):ScheduleWindow{
   const once=<T,>(rows:T[],key:(r:T)=>string)=>[...new Map(rows.map(r=>[key(r),r] as const)).values()],json=(r:unknown)=>JSON.stringify(r);
+  const perSession=<T,>(pick:(p:ScheduleWindow)=>T[])=>{const earlier=new Set<string>(),key=(r:T)=>{const id=(r as {shift_id?:unknown}).shift_id;return id==null?'row:'+json(r):'session:'+String(id);};
+    return parts.flatMap(p=>{const rows=pick(p).filter(r=>!earlier.has(key(r)));
+      for(const s of p.shifts)earlier.add('session:'+String(s.id));for(const r of rows)earlier.add(key(r));return rows;});};
+  const at=(t:string)=>Date.parse(t),grouped=<T,>(rows:T[],key:(r:T)=>string)=>{const m=new Map<string,T[]>();
+    for(const r of rows){const k=key(r),g=m.get(k);if(g)g.push(r);else m.set(k,[r]);}return [...m.values()];};
+  const sources=grouped(parts.flatMap(p=>p.sources),r=>String(r.id)).map(rows=>{
+    const last=rows.at(-1)!,ops=rows.map(r=>r.operational).filter(Boolean);
+    if(ops.length<2)return last;
+    const warnings=grouped(ops.flatMap(o=>o.warnings),w=>w.key).map(same=>({...same[0],
+      start:same.reduce((a,w)=>at(w.start)<at(a)?w.start:a,same[0].start),end:same.reduce((a,w)=>at(w.end)>at(a)?w.end:a,same[0].end)}));
+    return {...last,operational:{...ops.at(-1)!,starts_on:ops.map(o=>o.starts_on).sort()[0],ends_on:ops.map(o=>o.ends_on).sort().at(-1)!,warnings,
+      conflicting_assignments:warnings.length,affected_sessions:new Set(warnings.map(w=>w.shift_id)).size}};
+  });
   return {starts_on:parts[0].starts_on,ends_on:parts.at(-1)!.ends_on,timezone:parts[0].timezone,
     current_input_revision:Math.max(...parts.map(p=>p.current_input_revision)),
     current_availability_revision:Math.max(...parts.map(p=>p.current_availability_revision)),
-    sources:once(parts.flatMap(p=>p.sources),r=>String(r.id)),shifts:once(parts.flatMap(p=>p.shifts),r=>String(r.id)),
-    coverage:once(parts.flatMap(p=>p.coverage),json),findings:once(parts.flatMap(p=>p.findings),json),events:once(parts.flatMap(p=>p.events),r=>r.id),
+    sources,shifts:once(parts.flatMap(p=>p.shifts),r=>String(r.id)),
+    coverage:perSession(p=>p.coverage),findings:perSession(p=>p.findings),events:once(parts.flatMap(p=>p.events),r=>r.id),
     people:Object.assign({},...parts.map(p=>p.people)),colleague_people:Object.assign({},...parts.map(p=>p.colleague_people)),locations:Object.assign({},...parts.map(p=>p.locations)),
     services:Object.assign({},...parts.map(p=>p.services)),date_set_markers:Object.assign({},...parts.map(p=>p.date_set_markers))};
 }

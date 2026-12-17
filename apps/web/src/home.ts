@@ -1,14 +1,14 @@
 import {brand} from './brand.js';
 import {skeleton,swap} from './loading.js';
-import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,type Tone,needText,needCount,CAPABILITY,departmentToday,phoneQuery} from './dom.js';
-import {refused,ROLE_REFUSED,alive,readFailed} from './dom.js';  // a refused read is the role's (maintenance)
+import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
+import {refused,ROLE_REFUSED,alive,readFailed,failedNote,errorWords} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
 import {openAsOf,openFiltered} from './table_view.js';
 import {setupSteps,missingSetupWords,stepDone,setupCounts,canActOnSetup} from './setup_guide.js';
 import {workspaceForm,type Context} from './forms.js';
 import {turnaroundNode,upcoming,type DutyCalendar} from './agenda.js';
-import {get,command,sessionChanged,ApiError,pageReadSignal} from './api.js';
+import {get,command,download,sessionChanged,ApiError,pageReadSignal} from './api.js';
 import {summaryCheckWords} from './rule_check_api.js';
 import {publishedAbsenceLabel,leaveDates,leaveShown,leaveTypes} from './findings.js';
 import {fixSummaryOf,checkedAgo,couldWords} from './fix_list.js';
@@ -26,6 +26,7 @@ import {sessionPlace} from './schedule_item.js';
 import {unlinkedStaff} from './terms.js';
 import {openAmendment} from './published_amendment.js';
 import {offerRow,offerAlertsAfterReport} from './pwa.js';
+import {freshReceiptSends,sendReceipts,type ReceiptSends} from './notifications.js';  // the one acknowledgement step
 import {clearOfflineDuties,saveOfflineDuties,offlineDutiesGeneration} from './offline_duties.js';
 import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
@@ -741,6 +742,8 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
       el('span',{class:'home-clinic',title:[e.label,where].filter(Boolean).join(' · ')},where),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null,
       offerable?dutyMenu(ctx,e,where,offerable):null,turnaroundNode(e.turnaround,'home-duty-turnaround'));})),key.root];
   },el('span',{class:'home-links'},subscribe,
+    // A copy of one published rota as a file, for a calendar app that cannot subscribe (Insights › Exports is desktop).
+    ctx.me.person_id&&ctx.permits(...PUBLICATION_READERS)?link('Calendar file',()=>calendarFileDialog(ctx),{'aria-label':'Download my calendar file'}):null,
     // Staff-only accounts reach Insights (their hours and fairness) from here, not the sidebar.
     staff&&hooks.allowed('insights')?link('My hours',()=>ctx.navigate('insights'),{'aria-label':'My hours & fairness'}):null,
     link('All',()=>ctx.navigate(ctx.me.person_id&&(hooks.phone||grants(ctx.me.roles,'ui.staff')&&!grants(ctx.me.roles,'schedule.read_team'))?
@@ -769,6 +772,27 @@ function calendarButton(visit:HomeSubscription,inline=false){
     visit.open();restoreHomeSubscription(visit);
   },'secondary small',{'data-home-calendar':'','aria-expanded':'false',...(inline?{class:'link-button'}:{})});
   return trigger;
+}
+
+/** Your duties in one published rota as a calendar file (.ics), a copy: the Personal calendar row of Insights › Exports,
+ *  reachable from Home on a phone. Staff are offered the rotas they are on (the server's list); each Download asks for
+ *  this person's own file only. */
+function calendarFileDialog(ctx:Context){
+  const zone=ctx.me.organisation.timezone,person=ctx.me.person_id!;
+  showDialog('Calendar file','Your duties in one published rota. The file is a copy: it does not change when the rota is amended.',body=>{
+    const list=el('ul',{class:'export-list'},el('li',{},skeleton('lines','Loading published rotas…')));
+    const load=()=>get<{publications:Row[]}>('/api/publications').then(({publications})=>{
+      if(!alive(list))return;
+      const current=publications.filter(p=>p.current);
+      list.replaceChildren(...current.length?current.map(p=>{
+        const dates=`${formatDate(p.starts_on,zone)} – ${formatDate(lastIncludedDate(p.ends_on),zone)}`;
+        return el('li',{class:'export-row'},el('div',{class:'export-what'},el('strong',{},p.name),el('small',{class:'muted'},dates)),
+          withIcon(button('Download',()=>download(`/api/reports/${encodeURIComponent(p.id)}?format=ics&person_id=${encodeURIComponent(person)}`,'personal-rota.ics'),
+            'secondary',{'aria-label':`Download ${p.name}, ${dates}`}),'download'));
+      }):[el('li',{},emptyLine('Nothing published yet.'))]);
+    },e=>{if(alive(list)&&!sessionChanged(e))list.replaceChildren(el('li',{},readFailed('the published rotas',e,()=>{list.replaceChildren(el('li',{},skeleton('lines','Loading published rotas…')));void load();})));});
+    body.append(list);void load();
+  });
 }
 
 /** A linked person who cannot open the Schedule still subscribes to their duties from Home. */
@@ -905,10 +929,26 @@ export function seeNotices(host:HTMLElement){
   const ids=[...list.querySelectorAll<HTMLElement>('[data-notice-id]')].map(n=>n.dataset.noticeId!);
   if(!ids.length)return;
   list.dataset.seen='1';
-  // Marking read bumps each receipt's revision; an acknowledgement waits for it and uses the fresh receipt.
-  seenReceipts.set(list,command<{receipts:Record<string,Row>}>('department_content.seen',{ids}).then(r=>r.receipts||{},()=>({})));
+  markNoticesRead(list,ids);
 }
-const seenReceipts=new WeakMap<HTMLElement,Promise<Record<string,Row>>>();
+/** Each notices card's sends (sendReceipts), and each list's receipts the server returned read. Marking read bumps each
+ *  receipt's revision; an acknowledgement waits for it and uses the fresh receipt. */
+const noticeSends=new WeakMap<HTMLElement,ReceiptSends>(),seenReceipts=new WeakMap<HTMLElement,Promise<Record<string,Row>>>();
+/** Notices stay unread until the reply returns each one's durable receipt read; any it did not record say so under the
+ *  list with Retry. A newer list's send (Show all) decides the notices both lists hold. */
+function markNoticesRead(list:HTMLElement,ids:string[]){
+  const body=list.parentElement!,kept=seenReceipts.get(list);
+  body.querySelector(':scope>.home-notice-unread')?.remove();
+  let sends=noticeSends.get(body);if(!sends)noticeSends.set(body,sends=freshReceiptSends());
+  const sent=sendReceipts(sends,ids,()=>command<{receipts?:Record<string,Row>}>('department_content.seen',{ids}),
+    r=>Object.keys(r.receipts||{}).filter(id=>r.receipts![id]?.read_at));
+  seenReceipts.set(list,sent.then(async({confirmed,reply})=>({...await kept,...Object.fromEntries(confirmed.map(id=>[id,reply!.receipts![id]]))})));
+  void sent.then(({failed,error})=>{
+    if(!failed.length||!list.isConnected||sessionChanged(error))return;
+    const said=errorWords(error);
+    const unread=failedNote(`Couldn’t mark ${failed.length===1?'a notice':plural(failed.length,'notice')} as read.${said?' '+said:''}`,error,()=>markNoticesRead(list,failed));
+    unread.classList.add('home-notice-unread');list.after(unread);});
+}
 
 /** "I acknowledge" on a notice that requires it; afterwards a quiet "Acknowledged". */
 function acknowledgeNotice(item:Row,after=()=>{}){

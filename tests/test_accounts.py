@@ -1,14 +1,16 @@
 """Managed accounts: invitation, acceptance, one-time links, password change and reset, sessions, session limits."""
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import json
 from threading import Event
 import uuid
 from datetime import date, datetime, timedelta
+from argon2 import PasswordHasher, Type
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, func, select, update
 from .clock_support import freeze_clock
-from .conftest import TEST_PASSWORD
+from .conftest import LISTED_PASSWORD, TEST_PASSWORD
 from apps.api import models as m
 from apps.api.auth import keep_alive, digest, login_keys, SESSION_COOKIE_MAX_AGE_SECONDS
 from apps.api.db import transaction
@@ -283,6 +285,38 @@ def accepted(acc, username="new.person"):
     return result["record"]["id"]
 
 
+@pytest.mark.parametrize("flow", ["invite", "reset", "change"])
+def test_setting_a_password_refuses_a_common_password(acc, common_passwords_file, monkeypatch, flow):
+    monkeypatch.setenv("ROTA_COMMON_PASSWORDS_FILE", str(common_passwords_file))
+    acc.settings = replace(Settings.from_env(), environment="test", database_url=acc.settings.database_url,
+                           identity_users_file=acc.settings.identity_users_file)
+    acc.app = create_app(acc.settings, acc.app.state.engine)
+    if flow == "change":
+        accepted(acc)
+        client, status = sign_in(acc, "new.person", PASSWORD)
+        assert status == 200
+        url, field = "/api/account/password", "new_password"
+        extra = {"current_password": PASSWORD}
+    else:
+        if flow == "invite":
+            link = invite(acc)
+        else:
+            identity = accepted(acc)
+            link = acc.command("admin", "account.reset_link", {"reason": "Forgot password"}, identity)
+        client = anonymous(acc)
+        url, field = f"/api/account-links/{token_of(link)}", "password"
+        extra = {}
+
+    refused = client.post(url, json={field: LISTED_PASSWORD.upper(), **extra})
+    assert refused.status_code == 422
+    assert refused.json()["error"]["code"] == "PASSWORD_WEAK"
+    assert refused.json()["error"]["message"] == "Choose a different password. This password is too common"
+
+    new_password = LISTED_PASSWORD.upper() + " different"
+    assert client.post(url, json={field: new_password, **extra}).status_code == 200
+    assert sign_in(acc, "new.person", new_password)[1] == 200
+
+
 def test_reset_link_sets_a_new_password_and_ends_sessions(acc, monkeypatch):
     identity = accepted(acc)
     client, _ = sign_in(acc, "new.person", PASSWORD)
@@ -513,6 +547,24 @@ def test_disable_follows_in_the_sign_in_service_and_end_sessions(acc):
         assert len(revoked) == 2 and all(e.actor_id == acc.seed["identities"]["admin"] for e in revoked)
     acc.command("admin", "account.end_sessions", {"reason": "Mine"}, acc.seed["identities"]["admin"], status=409)
     acc.command("staff", "account.end_sessions", {"reason": "Not allowed"}, identity, status=403)
+
+
+def test_access_history_reports_the_sign_in_state_for_each_grant(acc):
+    enabled_id = accepted(acc)
+    pending_id = invite(acc, username="staff.pending")["record"]["id"]
+    access = acc.get("admin", "/api/access")
+    enabled = next(row for row in access["identities"] if row["id"] == enabled_id)
+    states = {row["identity_id"]: row["history_state"] for row in access["bindings"] if row["role"] == "staff"}
+    assert states[enabled_id] == "current"
+    assert states[pending_id] == "pending"
+
+    acc.command("admin", "identity.disable", {"reason": "Disable the test sign-in"}, enabled_id, enabled["revision"])
+    access = acc.get("admin", "/api/access")
+    disabled = next(row for row in access["identities"] if row["id"] == enabled_id)
+    grant = next(row for row in access["bindings"] if row["identity_id"] == disabled["id"])
+    assert disabled["disabled"] is True
+    assert grant["identity_id"] == enabled_id
+    assert grant["history_state"] == "disabled"
 
 
 def test_session_settings(acc):
@@ -808,6 +860,523 @@ def test_link_acceptance_is_refused_when_password_work_is_saturated(acc):
     assert users_file(acc)["new.person"] == before
     accepted_later = anonymous(acc).post(path, json={"password": PASSWORD})
     assert accepted_later.status_code == 200, outcome("link acceptance", "after the budget freed", accepted_later)
+
+
+def own_account_state(acc, identity_id):
+    with transaction(acc.app.state.engine) as db:
+        account = db.scalar(select(m.Account).where(m.Account.identity_id == identity_id))
+        changed = db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.action == "account.password_change",
+                                                          m.AuditEvent.target_id == identity_id))
+        return account.password_changed_at, account.revision, changed, users_file(acc)["new.person"]["password"]
+
+
+def identity_revision(acc, identity_id):
+    with transaction(acc.app.state.engine) as db:
+        return db.get(m.Identity, identity_id).revision
+
+
+@BOTH_DATABASES
+@pytest.mark.parametrize("conflict", ["password set meanwhile", "password write fails", "new password hash fails"])
+def test_refused_own_password_change_leaves_the_account_unchanged(acc, monkeypatch, conflict):
+    """Issue 3226: the change hashes the new password before the account lock, verifies the current password under
+    it and writes the ready hash last. A password set in between, a failed write, or a failed hash when every check
+    passes refuses it and leaves the account as it was. A failed hash surfaces only after the checks under the lock ran.
+    """
+    from argon2.exceptions import HashingError
+    from apps.api import identity_store
+    from apps.api.services import accounts
+    identity = accepted(acc)
+    client, _ = sign_in(acc, "new.person", PASSWORD)
+    other, _ = sign_in(acc, "new.person", PASSWORD)
+    fresh, elsewhere, real_hash = "fresh passphrase 56", "set elsewhere passphrase 90", identity_store.hash_password
+    steps, real_lock, real_verify = [], accounts.lock_link_account, identity_store.AutheliaUsersFile.verify_credential
+
+    def hash_then_set_elsewhere(password):
+        if password == fresh:
+            identity_store.store_for(acc.settings).set_password_hash("new.person", real_hash(elsewhere))
+        return real_hash(password)
+
+    def fail_write(self, username, digest):
+        raise identity_store.IdentityStoreError("Synthetic sign-in service write failure")
+
+    def fail_hash(password):
+        if password == fresh:
+            steps.append("new password hash failed")
+            raise HashingError("Synthetic hash failure")
+        return real_hash(password)
+
+    def lock_and_record(*args, **kwargs):
+        steps.append("account lock")
+        return real_lock(*args, **kwargs)
+
+    def verify_and_record(*args, **kwargs):
+        steps.append("current password verified")
+        return real_verify(*args, **kwargs)
+
+    before = own_account_state(acc, identity)
+    with monkeypatch.context() as patch:
+        if conflict == "password set meanwhile":
+            patch.setattr(identity_store, "hash_password", hash_then_set_elsewhere)
+            status, code, kept = 403, "PASSWORD_INCORRECT", elsewhere
+        elif conflict == "password write fails":
+            patch.setattr(identity_store.AutheliaUsersFile, "set_password_hash", fail_write)
+            status, code, kept = 503, "SIGN_IN_SERVICE_UNAVAILABLE", PASSWORD
+        else:
+            patch.setattr(identity_store, "hash_password", fail_hash)
+            patch.setattr(accounts, "lock_link_account", lock_and_record)
+            patch.setattr(identity_store.AutheliaUsersFile, "verify_credential", verify_and_record)
+            status, code, kept = 500, "INTERNAL_ERROR", PASSWORD
+        refused = client.post("/api/account/password", json={"current_password": PASSWORD, "new_password": fresh})
+    assert refused.status_code == status and refused.json()["error"]["code"] == code, \
+        outcome("password change", "only", refused)
+    if conflict == "new password hash fails":
+        assert steps == ["new password hash failed", "account lock", "current password verified"], \
+            f"the hash failure must surface after the checks under the account lock, but the steps were {steps}"
+    after = own_account_state(acc, identity)
+    assert after[:3] == before[:3] and after[2] is None
+    assert HASHER.verify(after[3], kept) and (conflict == "password set meanwhile" or after[3] == before[3])
+    assert other.get("/api/me").status_code == 200  # the other session was not ended
+    assert sign_in(acc, "new.person", kept)[1] == 200
+
+
+@pytest.mark.parametrize("h", [pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize("mutation", ["reset", "disable"])
+def test_password_change_during_an_uncommitted_reset_or_disable_keeps_its_refusal(acc, monkeypatch, mutation):
+    """Issue 3226: a reset or disable writes the users file before its transaction commits. A password change that
+    hashes its new password in that gap still gets the reply it got when the whole change ran under the account lock:
+    that reply is decided under the lock, after the commit.
+    PostgreSQL only: SQLite queues the change's rate-limit write behind the uncommitted write, so it has no gap."""
+    from apps.api import identity_store
+    identity = accepted(acc)
+    client, _ = sign_in(acc, "new.person", PASSWORD)
+    acc.client("admin")
+    with transaction(acc.app.state.engine) as db:
+        revision = db.get(m.Identity, identity).revision
+    reset_password = "reset passphrase 78"
+    if mutation == "reset":
+        link = acc.command("admin", "account.reset_link", {"reason": "Synthetic password reset"}, identity)
+        reset_path = f"/api/account-links/{token_of(link)}"
+    fresh, hashing, changes, waited, real_hash = "fresh passphrase 56", Event(), [], [], identity_store.hash_password
+    write_name = "set_password_hash" if mutation == "reset" else "set_disabled"
+    real_write = getattr(identity_store.AutheliaUsersFile, write_name)
+
+    def hash_then_signal(password):
+        if password == fresh:
+            hashing.set()
+        return real_hash(password)
+
+    def write_then_change(self, *args):
+        real_write(self, *args)
+        if not changes:
+            changes.append(pool.submit(client.post, "/api/account/password",
+                                       json={"current_password": PASSWORD, "new_password": fresh}))
+            waited.append(hashing.wait(10))
+
+    with ThreadPoolExecutor(max_workers=1) as pool, monkeypatch.context() as patch:
+        patch.setattr(identity_store, "hash_password", hash_then_signal)
+        patch.setattr(identity_store.AutheliaUsersFile, write_name, write_then_change)
+        if mutation == "reset":
+            mutated = anonymous(acc).post(reset_path, json={"password": reset_password})
+        else:
+            mutated = send(acc, "admin", "identity.disable", {"reason": "Synthetic disable during a password change"},
+                           identity, revision)
+        assert len(changes) == 1, f"the {mutation} did not write the users file"
+        changed = changes[0].result()
+    assert waited == [True], "the password change did not hash its new password before the commit"
+    assert mutated.status_code == 200, outcome(mutation, "first", mutated)
+    code = "SESSION_EXPIRED" if mutation == "reset" else "ACCESS_REVOKED"
+    assert changed.status_code == 401 and changed.json()["error"]["code"] == code, \
+        outcome("password change", "second", changed)
+    with transaction(acc.app.state.engine) as db:
+        assert db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.action == "account.password_change",
+                                                       m.AuditEvent.target_id == identity)) is None
+    stored = users_file(acc)["new.person"]
+    assert stored["disabled"] == (mutation == "disable")
+    assert HASHER.verify(stored["password"], reset_password if mutation == "reset" else PASSWORD)
+
+
+OLDER_HASHER = PasswordHasher(time_cost=2, memory_cost=65536, parallelism=4, hash_len=32, salt_len=16, type=Type.ID)
+
+
+@BOTH_DATABASES
+def test_refused_password_change_keeps_an_older_password_hash(acc, monkeypatch):
+    """Issue 3226: before the account lock the change only hashes its new password and reads no stored hash, so it
+    does not upgrade a hash made with older parameters. A sign-in disabled during that hash refuses the change under
+    the lock, before the current password is verified, and the stored hash stays exactly as it was."""
+    from apps.api import identity_store
+    identity = accepted(acc)
+    client, _ = sign_in(acc, "new.person", PASSWORD)
+    acc.client("admin")
+    with transaction(acc.app.state.engine) as db:
+        revision = db.get(m.Identity, identity).revision
+    older = OLDER_HASHER.hash(PASSWORD)
+    assert HASHER.check_needs_rehash(older)
+    identity_store.store_for(acc.settings).set_password_hash("new.person", older)
+    fresh, disabled, real_hash = "fresh passphrase 56", [], identity_store.hash_password
+
+    def hash_during_disable(password):
+        if password == fresh:
+            disabled.append(send(acc, "admin", "identity.disable", {"reason": "Synthetic disable during the hash"},
+                                 identity, revision))
+        return real_hash(password)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(identity_store, "hash_password", hash_during_disable)
+        refused = client.post("/api/account/password", json={"current_password": PASSWORD, "new_password": fresh})
+    assert refused.status_code == 401 and refused.json()["error"]["code"] == "ACCESS_REVOKED", \
+        outcome("password change", "second", refused)
+    assert len(disabled) == 1, "the password change did not hash the new password"
+    assert disabled[0].status_code == 200, outcome("disable", "first", disabled[0])
+    assert users_file(acc)["new.person"]["password"] == older
+
+
+@BOTH_DATABASES
+def test_password_change_verifies_again_after_a_sign_in_upgrades_the_hash(acc, monkeypatch):
+    """Issue 3226: a sign-in made during the new password's hash upgrades the stored hash made with older parameters.
+    The current password is still right, so the change verifies it again under the lock and succeeds."""
+    from apps.api import identity_store
+    accepted(acc)
+    client, _ = sign_in(acc, "new.person", PASSWORD)
+    older = OLDER_HASHER.hash(PASSWORD)
+    identity_store.store_for(acc.settings).set_password_hash("new.person", older)
+    fresh, signed_in, real_hash = "fresh passphrase 56", [], identity_store.hash_password
+
+    def hash_during_sign_in(password):
+        if password == fresh:
+            signed_in.append(sign_in(acc, "new.person", PASSWORD)[1])
+        return real_hash(password)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(identity_store, "hash_password", hash_during_sign_in)
+        changed = client.post("/api/account/password", json={"current_password": PASSWORD, "new_password": fresh})
+    assert signed_in == [200], f"the sign-in during the hash got {signed_in}"
+    assert changed.status_code == 200, outcome("password change", "second", changed)
+    stored = users_file(acc)["new.person"]["password"]
+    assert stored != older and HASHER.verify(stored, fresh)
+
+
+@BOTH_DATABASES
+def test_overlapping_password_change_verifies_the_password_set_meanwhile(acc, monkeypatch):
+    """Issue 3226: two changes from one session overlap. The second gives as its current password the one the first
+    is about to set, and hashes its new password before the first commits. It verifies the current password only
+    under the lock, against the password now stored, and succeeds, as when the whole change ran under the lock."""
+    from apps.api import identity_store
+    identity = accepted(acc)
+    client, _ = sign_in(acc, "new.person", PASSWORD)
+    first_new, second_new = "first passphrase 56", "second passphrase 78"
+    second_hashing, first_done, real_hash = Event(), Event(), identity_store.hash_password
+    later, waited = [], []
+    same_session = anonymous(acc)  # the same session, on its own client for the overlapping request
+    same_session.cookies.update(client.cookies)
+    same_session.headers["x-csrf-token"] = client.headers["x-csrf-token"]
+
+    def hash_with_overlap(password):
+        if password == first_new:  # the first change, before its lock: start the second and let it hash too
+            later.append(pool.submit(same_session.post, "/api/account/password",
+                                     json={"current_password": first_new, "new_password": second_new}))
+            waited.append(second_hashing.wait(10))
+        elif password == second_new:  # the second change, before its lock: let the first commit first
+            second_hashing.set()
+            waited.append(first_done.wait(10))
+        return real_hash(password)
+
+    with ThreadPoolExecutor(max_workers=1) as pool, monkeypatch.context() as patch:
+        patch.setattr(identity_store, "hash_password", hash_with_overlap)
+        first = client.post("/api/account/password", json={"current_password": PASSWORD, "new_password": first_new})
+        first_done.set()
+        assert len(later) == 1, "the first change did not hash its new password"
+        second = later[0].result()
+    assert first.status_code == 200, outcome("first password change", "first", first)
+    assert second.status_code == 200, outcome("second password change", "second", second)
+    assert waited == [True, True], f"the changes did not overlap as planned: {waited}"
+    assert HASHER.verify(users_file(acc)["new.person"]["password"], second_new)
+    with transaction(acc.app.state.engine) as db:
+        assert len(db.scalars(select(m.AuditEvent.id).where(m.AuditEvent.action == "account.password_change",
+                                                            m.AuditEvent.target_id == identity)).all()) == 2
+
+
+@BOTH_DATABASES
+def test_password_change_succeeds_after_a_disable_undone_before_the_lock(acc, monkeypatch):
+    """Issue 3226, review finding 1: an admin disables the sign-in after the change's first session check and enables
+    it again before the change takes the account lock. Under the lock the sign-in is usable again, so the change
+    succeeds, as when it ran wholly under the lock: nothing seen before the lock decides the reply."""
+    from apps.api import main
+    identity = accepted(acc)
+    client, _ = sign_in(acc, "new.person", PASSWORD)
+    acc.client("admin")
+    fresh, toggled = "fresh passphrase 56", []
+    real_authenticate, real_liveness_write = main.authenticate, main.liveness_write
+
+    def authenticate_then_disable(*args, **kwargs):
+        actor = real_authenticate(*args, **kwargs)
+        if actor.identity_id == identity and not toggled:  # the change's session check before any of its writes
+            toggled.append(send(acc, "admin", "identity.disable", {"reason": "Synthetic disable during a password change"},
+                                identity, identity_revision(acc, identity)))
+        return actor
+
+    def enable_then_write(engine, operation, *args, **kwargs):
+        if kwargs.get("context") == {"route": "auth.password_change"} and len(toggled) == 1:
+            toggled.append(send(acc, "admin", "identity.enable", {"reason": "Synthetic enable before the account lock"},
+                                identity, identity_revision(acc, identity)))
+        return real_liveness_write(engine, operation, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(main, "authenticate", authenticate_then_disable)
+        patch.setattr(main, "liveness_write", enable_then_write)
+        changed = client.post("/api/account/password", json={"current_password": PASSWORD, "new_password": fresh})
+    assert len(toggled) == 2, f"the disable and enable did not both run: {len(toggled)} sent"
+    assert toggled[0].status_code == 200, outcome("disable", "first", toggled[0])
+    assert toggled[1].status_code == 200, outcome("enable", "second", toggled[1])
+    assert changed.status_code == 200, outcome("password change", "third", changed)
+    stored = users_file(acc)["new.person"]
+    assert stored["disabled"] is False and HASHER.verify(stored["password"], fresh)
+
+
+@BOTH_DATABASES
+def test_password_change_verifies_the_current_password_only_under_the_lock(acc, monkeypatch):
+    """Issue 3226, review finding 2: the sign-in is disabled in the users file around any check of the current
+    password made before the account lock, and enabled again before the lock. The change verifies that password only
+    under the lock, where the sign-in is enabled, and succeeds, as when it ran wholly under the lock."""
+    from apps.api import identity_store, main
+    accepted(acc)
+    client, _ = sign_in(acc, "new.person", PASSWORD)
+    users = identity_store.store_for(acc.settings)
+    fresh, verified, locked = "fresh passphrase 56", [], []
+    real_verify, real_liveness_write = identity_store.AutheliaUsersFile.verify_credential, main.liveness_write
+
+    def verify_while_disabled_before_the_lock(self, username, *args, **kwargs):
+        verified.append("under the lock" if locked else "before the lock")
+        if not locked:
+            users.set_disabled(username, True)
+        return real_verify(self, username, *args, **kwargs)
+
+    def enable_then_write(engine, operation, *args, **kwargs):
+        if kwargs.get("context") == {"route": "auth.password_change"}:
+            if "before the lock" in verified:
+                users.set_disabled("new.person", False)
+            locked.append(True)
+        return real_liveness_write(engine, operation, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(identity_store.AutheliaUsersFile, "verify_credential", verify_while_disabled_before_the_lock)
+        patch.setattr(main, "liveness_write", enable_then_write)
+        changed = client.post("/api/account/password", json={"current_password": PASSWORD, "new_password": fresh})
+    assert changed.status_code == 200, outcome("password change", "second", changed)
+    assert verified == ["under the lock"], f"the current password was verified {verified}"
+    stored = users_file(acc)["new.person"]
+    assert stored["disabled"] is False and HASHER.verify(stored["password"], fresh)
+
+
+@BOTH_DATABASES
+def test_password_change_verifies_a_hash_a_sign_in_upgrades_under_the_lock(acc, monkeypatch):
+    """Issue 3226, review finding 3: when the change takes the account lock the users file holds a hash with older
+    parameters, and a sign-in upgrades it right after the change's verifier has checked the older hash. The verifier
+    finds the upgrade, verifies the new hash and the change succeeds, as when it ran wholly under the lock."""
+    from apps.api import identity_store
+    accepted(acc)
+    client, _ = sign_in(acc, "new.person", PASSWORD)
+    users = identity_store.store_for(acc.settings)
+    fresh, older, upgraded = "fresh passphrase 56", OLDER_HASHER.hash(PASSWORD), []
+    real_hash, real_hasher = identity_store.hash_password, identity_store.HASHER
+
+    def hash_after_an_older_hash_is_stored(password):
+        if password == fresh:  # before the lock: the stored hash becomes one with older parameters
+            users.set_password_hash("new.person", older)
+        return real_hash(password)
+
+    class SignInUpgradesAfterVerify:
+        def __getattr__(self, name):
+            return getattr(real_hasher, name)
+
+        def verify(self, digest, password):
+            matched = real_hasher.verify(digest, password)
+            if digest == older and not upgraded:  # a sign-in's upgrade of the same password lands now
+                upgraded.append(real_hasher.hash(password))
+                users.set_password_hash("new.person", upgraded[0])
+            return matched
+
+    with monkeypatch.context() as patch:
+        patch.setattr(identity_store, "hash_password", hash_after_an_older_hash_is_stored)
+        patch.setattr(identity_store, "HASHER", SignInUpgradesAfterVerify())
+        changed = client.post("/api/account/password", json={"current_password": PASSWORD, "new_password": fresh})
+    assert len(upgraded) == 1, "the change did not verify the older hash under the lock"
+    assert changed.status_code == 200, outcome("password change", "second", changed)
+    assert HASHER.verify(users_file(acc)["new.person"]["password"], fresh)
+
+
+@BOTH_DATABASES
+def test_password_change_gets_the_sign_in_service_reply_when_reading_the_password_fails(acc, monkeypatch):
+    """Issue 3226, review finding 4: reading the stored password fails once while the change checks the current
+    password. The change gets the sign-in service's 503 and leaves the account as it was, as when it ran wholly under
+    the lock."""
+    from apps.api import identity_store
+    identity = accepted(acc)
+    client, _ = sign_in(acc, "new.person", PASSWORD)
+    failed, real_verify = [], identity_store.AutheliaUsersFile.verify_credential
+
+    def fail_once(self, *args, **kwargs):
+        if not failed:
+            failed.append(True)
+            raise identity_store.IdentityStoreError("Synthetic sign-in service read failure")
+        return real_verify(self, *args, **kwargs)
+
+    before = own_account_state(acc, identity)
+    with monkeypatch.context() as patch:
+        patch.setattr(identity_store.AutheliaUsersFile, "verify_credential", fail_once)
+        refused = client.post("/api/account/password",
+                              json={"current_password": PASSWORD, "new_password": "fresh passphrase 56"})
+    assert refused.status_code == 503 and refused.json()["error"]["code"] == "SIGN_IN_SERVICE_UNAVAILABLE", \
+        outcome("password change", "only", refused)
+    assert failed == [True], "the users file was never read"
+    assert own_account_state(acc, identity) == before
+
+
+@BOTH_DATABASES
+@pytest.mark.parametrize("refusal", ["current password incorrect", "sign-in disabled during the hash"])
+def test_failed_new_password_hash_keeps_the_refusal_decided_under_the_lock(acc, monkeypatch, refusal):
+    """Issue 3226, review finding 4: the new password's hash before the account lock fails. The checks under the lock
+    still run first, so a refused change gets its own reply, as when it ran wholly under the lock, not the hash
+    failure. The account stays as it was."""
+    from argon2.exceptions import HashingError
+    from apps.api import identity_store
+    identity = accepted(acc)
+    client, _ = sign_in(acc, "new.person", PASSWORD)
+    acc.client("admin")
+    revision = identity_revision(acc, identity)
+    fresh, disabled, real_hash = "fresh passphrase 56", [], identity_store.hash_password
+
+    def hash_fails(password):
+        if password == fresh:
+            if refusal == "sign-in disabled during the hash":
+                disabled.append(send(acc, "admin", "identity.disable", {"reason": "Synthetic disable during the hash"},
+                                     identity, revision))
+            raise HashingError("Synthetic hash failure")
+        return real_hash(password)
+
+    current = PASSWORD if refusal == "sign-in disabled during the hash" else "not the passphrase 12"
+    status, code = (403, "PASSWORD_INCORRECT") if refusal == "current password incorrect" else (401, "ACCESS_REVOKED")
+    before = own_account_state(acc, identity)
+    with monkeypatch.context() as patch:
+        patch.setattr(identity_store, "hash_password", hash_fails)
+        refused = client.post("/api/account/password", json={"current_password": current, "new_password": fresh})
+    if disabled:
+        assert disabled[0].status_code == 200, outcome("disable", "first", disabled[0])
+    assert refused.status_code == status and refused.json()["error"]["code"] == code, \
+        outcome("password change", "second" if disabled else "only", refused)
+    assert own_account_state(acc, identity) == before
+
+
+@BOTH_DATABASES
+def test_password_change_is_refused_when_password_work_is_saturated(acc):
+    """Issue 3226: the new password is hashed within sign-in's password-work budget, reserved before the account lock.
+    When every permit is taken the change is refused like a busy sign-in, before any hash is made or stored, and the
+    current password still signs in."""
+    from apps.api import auth
+    identity = accepted(acc)
+    client, _ = sign_in(acc, "new.person", PASSWORD)
+    before = own_account_state(acc, identity)
+    held = 0
+    try:
+        while auth.PASSWORD_VERIFICATIONS.acquire(blocking=False):
+            held += 1
+        assert held == 4, "the password-work budget is not four permits"
+        refused = client.post("/api/account/password",
+                              json={"current_password": PASSWORD, "new_password": "fresh passphrase 56"})
+    finally:
+        for _ in range(held):
+            auth.PASSWORD_VERIFICATIONS.release()
+    assert refused.status_code == 429 and refused.json()["error"]["code"] == "LOGIN_RATE_LIMIT", \
+        outcome("password change", "only", refused)
+    assert refused.headers.get("retry-after") == "1"
+    assert own_account_state(acc, identity) == before
+    assert sign_in(acc, "new.person", PASSWORD)[1] == 200
+
+
+@BOTH_DATABASES
+@pytest.mark.parametrize("budget", ["full for an unchanged new password", "filled at the account lock"])
+def test_password_change_verifies_the_current_password_within_the_password_work_budget(acc, monkeypatch, budget):
+    """Issue 3226, review finding 5: the current password's check under the account lock takes a permit of sign-in's
+    password-work budget too. A change that hashes nothing first (its new password is the current one), or whose hash
+    finished before every permit was taken, is refused like a busy sign-in before any verification, and the account
+    and the stored password stay as they were."""
+    from apps.api import auth, identity_store
+    from apps.api.services import accounts
+    identity = accepted(acc)
+    client, _ = sign_in(acc, "new.person", PASSWORD)
+    before = own_account_state(acc, identity)
+    verified, held = [], []
+    real_lock, real_verify = accounts.lock_link_account, identity_store.AutheliaUsersFile.verify_credential
+
+    def take_every_permit():
+        while auth.PASSWORD_VERIFICATIONS.acquire(blocking=False):
+            held.append(True)
+
+    def lock_then_take_every_permit(*args, **kwargs):
+        account = real_lock(*args, **kwargs)
+        take_every_permit()
+        return account
+
+    def verify_and_record(*args, **kwargs):
+        verified.append(True)
+        return real_verify(*args, **kwargs)
+
+    unchanged = budget == "full for an unchanged new password"
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(identity_store.AutheliaUsersFile, "verify_credential", verify_and_record)
+            if unchanged:
+                take_every_permit()
+            else:
+                patch.setattr(accounts, "lock_link_account", lock_then_take_every_permit)
+            refused = client.post("/api/account/password", json={
+                "current_password": PASSWORD, "new_password": PASSWORD if unchanged else "fresh passphrase 56"})
+    finally:
+        for _ in held:
+            auth.PASSWORD_VERIFICATIONS.release()
+    assert len(held) == 4, f"the password-work budget is not four free permits: {len(held)} taken"
+    assert refused.status_code == 429 and refused.json()["error"]["code"] == "LOGIN_RATE_LIMIT", \
+        outcome("password change", "only", refused)
+    assert refused.headers.get("retry-after") == "1"
+    assert verified == [], "the current password was verified while every password-work permit was taken"
+    assert own_account_state(acc, identity) == before
+    assert sign_in(acc, "new.person", PASSWORD)[1] == 200
+
+
+@BOTH_DATABASES
+@pytest.mark.parametrize("failure", ["new password hash fails", "password write fails"])
+def test_failed_password_change_keeps_an_older_password_hash(acc, monkeypatch, failure):
+    """Issue 3226, review finding 6: the stored hash has older parameters and the current password is right. The check
+    under the account lock does not upgrade that hash, so when the change then fails (its new password's hash or its
+    final write) and the database rolls back, the users file still holds exactly the older hash."""
+    from argon2.exceptions import HashingError
+    from apps.api import identity_store
+    identity = accepted(acc)
+    client, _ = sign_in(acc, "new.person", PASSWORD)
+    older = OLDER_HASHER.hash(PASSWORD)
+    identity_store.store_for(acc.settings).set_password_hash("new.person", older)
+    fresh, real_hash = "fresh passphrase 56", identity_store.hash_password
+
+    def fail_hash(password):
+        if password == fresh:
+            raise HashingError("Synthetic hash failure")
+        return real_hash(password)
+
+    def fail_write(self, username, digest):
+        raise identity_store.IdentityStoreError("Synthetic sign-in service write failure")
+
+    before = own_account_state(acc, identity)
+    with monkeypatch.context() as patch:
+        if failure == "new password hash fails":
+            patch.setattr(identity_store, "hash_password", fail_hash)
+            status, code = 500, "INTERNAL_ERROR"
+        else:
+            patch.setattr(identity_store.AutheliaUsersFile, "set_password_hash", fail_write)
+            status, code = 503, "SIGN_IN_SERVICE_UNAVAILABLE"
+        refused = client.post("/api/account/password", json={"current_password": PASSWORD, "new_password": fresh})
+    assert refused.status_code == status and refused.json()["error"]["code"] == code, \
+        outcome("password change", "only", refused)
+    assert own_account_state(acc, identity) == before
+    assert users_file(acc)["new.person"]["password"] == older, "the failed change rewrote the stored password hash"
 
 
 def test_legacy_first_provider_sign_in_binds_an_old_accepted_invitation(acc):

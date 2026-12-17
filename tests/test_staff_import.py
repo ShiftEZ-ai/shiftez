@@ -572,7 +572,7 @@ NEW = row(display_name="Dr Nadia Example", short_code="nex", staff_number="9001"
 
 def test_template_and_parsing_are_forgiving_about_headers_but_not_unknown_columns():
     lines = template_csv().splitlines()
-    assert lines[0] == HEAD and len(parse(template_csv())) == 1
+    assert lines[0] == "\ufeff" + ",".join(f'"{c}"' for c in COLUMNS) and len(parse(template_csv())) == 1
     assert json.loads(parse(template_csv())[0][1]['rota_aliases']) == ['Alternate label', 'Label; with punctuation']
     rows = parse("Display Name,Short-Code\r\nAlex,ab\r\n,\r\n")
     assert rows == [(2, {"display_name": "Alex", "short_code": "ab"})]  # blank rows skipped, headers normalised

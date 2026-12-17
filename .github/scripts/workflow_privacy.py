@@ -13,7 +13,7 @@ HOSTED_STEP={"name":"Require GitHub-hosted execution","env":{"HOSTED_KIND":"${{ 
 ALLOWED_TRIGGERS = {"push", "pull_request", "merge_group", "schedule", "workflow_dispatch", "workflow_call"}
 LOCAL_ACTIONS = "./.github/actions/"
 REUSABLE_WORKFLOW = "./.github/workflows/ci-tests.yml"
-# Only the coalesced main browser sweep may call the whole CI pipeline.
+# The main browser sweep and release pushes share the sole approved CI caller.
 PIPELINE_WORKFLOW = "./.github/workflows/ci.yml"
 PIPELINE_CALLER = ".github/workflows/main-browser-sweep.yml"
 CONTAINER_IMAGE = re.compile(r"ghcr\.io/shiftez-ai/shiftez-clinical-public@sha256:[0-9a-f]{64}")

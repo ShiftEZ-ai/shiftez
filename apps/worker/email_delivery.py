@@ -21,7 +21,7 @@ from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.services import pwa, announcements, audiences, email_audiences, email_messages, event_delivery, mailboxes, published_cover_alerts
 from apps.api.services.independence import today
-from apps.api.settings import secret_from_env
+from apps.api.settings import env_alias, int_env_alias, secret_from_env_alias
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 
@@ -297,12 +297,12 @@ def send_smtp(db, delivery, message, config, settings):
     if not config.sender_address:
         raise DeliveryError("SMTP_UNCONFIGURED", draft=True)
     try:
-        password = secret_from_env("FMUC_SMTP_PASSWORD") if config.smtp_username else ""
+        password = secret_from_env_alias("SMTP_PASSWORD") if config.smtp_username else ""
         if config.smtp_username and not password:
             raise DeliveryError("SMTP_UNCONFIGURED", draft=True)
         # Deployment credentials must never follow an administrator's relay destination.
-        host = os.getenv("FMUC_SMTP_HOST", "") if password else config.smtp_host
-        port = int(os.getenv("FMUC_SMTP_PORT", "587")) if password else config.smtp_port
+        host = env_alias("SMTP_HOST", "") if password else config.smtp_host
+        port = int_env_alias("SMTP_PORT", 587) if password else config.smtp_port
         if not host or any(c.isspace() or c in '/\\@:' or ord(c) < 32 or ord(c) == 127 for c in host) or not 1 <= port <= 65535:
             raise DeliveryError("SMTP_UNCONFIGURED", draft=True)
         with RestrictedSMTP(host, port, timeout=config.timeout_seconds, allowed_hosts=settings.smtp_private_host_allowlist) as client:

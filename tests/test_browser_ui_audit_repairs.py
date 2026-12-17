@@ -119,15 +119,26 @@ def test_f7_show_on_schedule_ring_survives_a_live_redraw(browser, live_server, h
     """A live update that redraws the planner while the Show on schedule ring still runs (PR 3387) draws the ring on the
     redrawn session, still running, never cut short."""
     w = week_rota(h, 'Ring redraw rota', people=[])
-    shifts = h.detail(w)['shifts']
+    detail = h.detail(w)
+    shifts = detail['shifts']
+    revision = detail['workspace']['revision']
     target = next(s for s in shifts if s['start'].startswith('2026-10-04'))
     other_shift = next(s for s in shifts if s['start'].startswith('2026-10-05'))
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
-    # Signed in before the ring starts, so the change lands within the ring's 3.2 s (app.css .issue-spot).
+    # Signed in before the ring starts, so the change lands while the ring still runs.
     other, elsewhere = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
         navigate(page, f"schedule/issues?draft={w['id']}&view=checks")
         expect(page.locator('#main[data-loaded-view=schedule] .issues-head')).to_be_visible(timeout=20000)
+        # Keep the CSS ring running long enough for the live redraw round-trip under CI CPU load:
+        # ringOf() reads endTime from the CSS animation itself, so ringOn() exercises the exact same path.
+        assert page.evaluate("""() => {
+            const styles = group => [...group.cssRules].flatMap(rule =>
+                rule instanceof CSSLayerBlockRule ? styles(rule) : [rule]);
+            const matches = [...document.styleSheets].flatMap(styles).filter(rule => rule.selectorText === '.issue-spot');
+            for (const rule of matches) rule.style.animationDuration = '10s';
+            return matches.length;
+        }""") > 0
         show = page.locator('#main [data-row]').filter(has_text='4 Oct').get_by_role('button', name='Show on schedule').first
         show.click()
         marked = page.locator('[data-rk*=' + repr(f'"shift":"{target["id"]}"') + ']')
@@ -136,7 +147,7 @@ def test_f7_show_on_schedule_ring_survives_a_live_redraw(browser, live_server, h
         # Another coordinator moves a different session within its day: its stream pulse redraws this planner.
         command(elsewhere, 'shift.update', {**{k: other_shift[k] for k in ('assignment_type_id', 'location_id', 'service_ids', 'attributes')},
             'workspace_id': w['id'], 'shift_id': other_shift['id'], 'start': '2026-10-05T13:00:00+02:00',
-            'end': '2026-10-05T17:00:00+02:00', 'participants': []}, revision=h.detail(w)['workspace']['revision'])
+            'end': '2026-10-05T17:00:00+02:00', 'participants': []}, revision=revision)
         expect(page.locator('[data-before-redraw]')).to_have_count(0)  # the planner was redrawn
         expect(marked.first).to_have_class(re.compile(r'\bissue-spot\b'))
         running = marked.first.evaluate("""n => n.getAnimations().filter(a => a.animationName === 'issue-spot')

@@ -332,6 +332,20 @@ def test_current_publications_included_without_rewriting_frozen_snapshot(h):
     assert h.get('coordinator','/api/publications/'+pub['publication_id'])['snapshot']==old
 
 
+def test_archived_published_rota_is_outside_preview_until_restore(h):
+    cal=calendar(h);attach(h,cal)
+    w=fast_shift(h,fast_workspace(h))['workspace'];fast_publish(h,w)
+    cmd={'kind':'catalogue.update','target_id':cal['id'],'expected_revision':cal['revision'],
+        'payload':{'catalogue':'operating_calendars','value':{'name':cal['name'],'starts_on':cal['starts_on'],
+            'definition':{'timezone':'Etc/GMT-2','week':[]}},'reason':'Propose closed opening'}}
+    w=h.detail(w)['workspace']
+    w=h.command('coordinator','workspace.archive',{'reason':'Keep only as archived history'},w['id'],w['revision'],
+                hydrate_validation=False)['workspace']
+    archived=preview(h,cmd);assert archived['workspace_count']==0 and archived['impacts']==[]
+    h.command('coordinator','workspace.restore',{'reason':'Restore this rota'},w['id'],w['revision'],hydrate_validation=False)
+    restored=preview(h,cmd);assert [i['workspace_id'] for i in restored['impacts']]==[w['id']]
+
+
 def test_fresh_type_change_shows_operational_and_explicit_refresh_consequences(h):
     w=fast_shift(h,fast_workspace(h))['workspace']
     t=next(t for t in h.get('admin','/api/catalogues')['assignment_types'] if t['id']==h.seed['type'])

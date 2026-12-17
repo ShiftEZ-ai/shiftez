@@ -125,7 +125,7 @@ const {{
   el, field, select, multi, check, tabs, button, saveBar, sectionHead,
   helpButton, attachHelp, inlineCheck, note, readFailed, weekdayOptions,
   footerStatus, liftFooterStatus, markSettingsSaved, settingsSavedAt, paintSettingsFooter,
-  setWeekStart,
+  setWeekStart, CAPABILITY, onlyHolders,
 }} = dom;
 const {{
   BULK_SETTING_FIELDS, COVER_ALERT_LEAD_TIMES, EVENT_HORIZON_MAX_DAYS,
@@ -139,6 +139,7 @@ const {{pageStatus}} = _installFooterShell();
 
 let renderSerial = 1, departmentTab = 'general', keptAccess = null, leaveCheck = null;
 let me = {{
+  can_edit_organisation_settings: true,
   organisation: {{id: 'org-1', name: 'Synthetic Health', revision: 4, timezone: 'Asia/Riyadh', week_start: 6, share_people_between_departments: false}},
   department: {{
     id: 'dept-1', name: 'Clinical Unit', revision: 7,

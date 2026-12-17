@@ -2,9 +2,10 @@
  *  decisions and rule sources stay with their canonical owners. Sections with nothing to say are left out. */
 import {isolate,el,button,field,select,note,empty,badge,statusBadge,armed,notify,roleLabel,grants,weekdayNames,dateUnits,formatDate,formatTime,toLocal,labelOf,tabs,type Child,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
 import {readFailed,holdsLists,alive} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
-import {get,command,newest,sessionChanged,sessionKey,ApiError} from './api.js';
+import {get,command,newest,readOutcome,sessionChanged,sessionKey,ApiError} from './api.js';
 import {MEASURES} from './fairness.js';
-import type {CalendarResponse,PersonRotations,PersonAccounts,PersonAuthActivity,PersonAvailability,PersonFairness,PersonFairnessBucket,PersonScore,PersonScoreRota,PersonSession,PersonSessions,PersonWorkload} from './generated.js';
+import type {AgentGrantList,CalendarResponse,PersonRotations,PersonAccounts,PersonAuthActivity,PersonAvailability,PersonFairness,PersonFairnessBucket,PersonScore,PersonScoreRota,PersonSession,PersonSessions,PersonWorkload} from './generated.js';
+import {personConnectedAgentsSection} from './agent_access.js';
 import {skeleton} from './loading.js';
 import {dateRange,dateValue,lastIncludedDate} from './date_picker.js';
 import {addDays} from './planner_logic.js';
@@ -99,7 +100,7 @@ export function personProfilePanels(ctx:Context,p:Row,parts:ProfileParts):Person
     ...(parts.rules?[['rules','Rules',parts.rules] as PersonPanel]:[]),
     // Quotas, targets and overtime offers: reviewed records on the person (the department's readers, and their own).
     ...(permits(ctx,CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)||mine?[['facts','Quotas',()=>redrawnSection(el('div',{}),'facts',p,'Quotas & offers',(t,redraw)=>personFacts(ctx,p,t,redraw))] as PersonPanel]:[]),
-    ...(grants(ctx.me.roles,'audit.read')?[['history','History',()=>personHistory(ctx,p,parts.feed,permits(ctx,CAPABILITY.ADMIN)||linked)] as PersonPanel]:[]),
+    ...(grants(ctx.me.roles,'audit.read')?[['history','History',()=>personHistory(p,parts.feed,access)] as PersonPanel]:[]),
     ...(access?[['access','Access',()=>personAccess(ctx,p,linked)] as PersonPanel]:[]),
   ];
 }
@@ -311,7 +312,11 @@ const device=(s:{device_label:string|null})=>!s.device_label||s.device_label.sta
  *  (each a recorded command; the button asks again in red before it acts). */
 function personAccess(ctx:Context,p:Row,mine:boolean):HTMLElement{
   return redrawnSection(el('div',{class:'ph'}),'access',p,'Access',async(t,draw)=>{
-    const [a,s]=await Promise.all([absent(get<PersonAccounts>(personPath(p,'accounts')),{person_id:p.id,accounts:[]}),absent(get<PersonSessions>(personPath(p,'sessions')),NO_SESSIONS)]);
+    const [a,s,agentOutcome]=await Promise.all([
+      absent(get<PersonAccounts>(personPath(p,'accounts')),{person_id:p.id,accounts:[]}),
+      absent(get<PersonSessions>(personPath(p,'sessions')),NO_SESSIONS),
+      readOutcome(()=>get<AgentGrantList>(personPath(p,'agent-grants')),r=>r.grants.length===0),
+    ]);
     const accounts=a.accounts,last=accounts.map(x=>x.last_sign_in_at).filter(Boolean).sort().at(-1) as string|undefined,latest=s.sessions[0];
     const card=(label:string,value:string,note_:string,tone='')=>el('div',{class:'ov-stat'},el('span',{class:'ov-stat-label'},label),el('strong',{class:'truncate','data-tip':value},value),el('small',{class:'pr-note '+tone},note_));
     t.append(el('div',{class:'ov-stats pr-stats two'},
@@ -334,6 +339,8 @@ function personAccess(ctx:Context,p:Row,mine:boolean):HTMLElement{
           {key:'status',label:'Status',text:r=>status(r),cell:r=>el('span',{class:'muted'},status(r))}],
         rowButtons:r=>r.can_revoke&&!r.current?[signOut(r)]:[]}).root:emptyLine('No sessions yet.'),
       s.total>s.sessions.length?el('p',{class:'muted'},`Newest ${s.sessions.length} of ${s.total}.`):''));
+    const connectedAgents=personConnectedAgentsSection({personId:p.id,outcome:agentOutcome,zone:zoneOf(ctx),retry:()=>draw(),onRevoked:()=>draw()});
+    if(connectedAgents)t.append(connectedAgents);
   });
 }
 
@@ -402,44 +409,63 @@ function personWork(ctx:Context,p:Row,calendar:boolean):HTMLElement{
   first.input.addEventListener('change',()=>void draw());last.input.addEventListener('change',()=>void draw());void draw();return box;
 }
 
-/** Changes to this person and their related records (not changes they made), newest first, 50 at a time. With
- *  `signIns` (who may read this person's sign-in activity), each sign-in, sign-out and ended session joins the feed at
- *  its time. */
-function personHistory(ctx:Context,p:Row,feed:(events:Row[])=>Node,signIns:boolean):HTMLElement{
+/** Changes and permitted sign-in activity for this person, newest first, 50 at a time. */
+function personHistory(p:Row,feed:(events:Row[])=>Node,signIns:boolean):HTMLElement{
   const first=field('From','date'),last=field('Through','date');
-  const range=dateRange('Dates',first,last);range.dataset.lookup='';
-  const list=el('div',{'aria-live':'polite'},skeleton('lines','Loading history…')),pager=el('div',{class:'dt-pager'});
-  let offset=0,auth:Promise<PersonAuthActivity>|null=null;
-  const read=newest((path:string)=>get<{events:Row[];has_more:boolean}>(path));
+  // Sign-in reads refuse longer periods (AUTH_ACTIVITY_RANGE_MAX_DAYS on the server), so the picker holds the same limit.
+  const range=dateRange('Dates',first,last,signIns?{maxDays:366}:{});range.dataset.lookup='';
+  const loading=()=>skeleton('lines','Loading history…');
+  const list=el('div',{'aria-live':'polite'},loading()),pager=el('div',{class:'dt-pager'});
+  const pageSize=50,generation=sessionKey();
+  const firstPage={changes:0,activity:signIns?0:null};
+  let offsets:{changes:number|null;activity:number|null}[]=[firstPage],serial=0;
+  const time=(event:Row)=>String(event.created_at).replace(/(?:Z|\+00:00)$/,'');
   /** `from`: the pager button that asked; its replacement (or the other, at an end) keeps the focus. */
-  const load=async(from=''):Promise<void>=>{
-    const q=new URLSearchParams({person_id:p.id,people:'false',limit:'50',offset:String(offset)});
+  const load=async(page=0,from=''):Promise<void>=>{
+    const mine=++serial,current=()=>mine===serial&&generation===sessionKey()&&alive(list);
+    const start=offsets[page],dates:Record<string,string>={};
     const fromDay=dateValue(first.input),throughDay=dateValue(last.input);
-    if(fromDay)q.set('from',fromDay);if(throughDay)q.set('to',throughDay);
+    if(fromDay)dates.from=fromDay;if(throughDay)dates.to=throughDay;
+    const params=(offset:number)=>({...dates,limit:String(pageSize),offset:String(offset)});
+    // Typed dates can exceed the sign-in limit the calendar holds: then changes still load and sign-ins say why they are missing.
+    const signInsTooLong=start.activity!==null&&!!dates.from&&!!dates.to&&(Date.parse(dates.to)-Date.parse(dates.from))/864e5+1>366;
     list.setAttribute('aria-busy','true');
-    try{const data=await read('/api/audit?'+q);if(!data)return;
-      // A page holds the sign-ins between its oldest change (none older when it is the last page) and the newer page.
-      // shortcut: the newest 100 sign-in events (the feed's page ceiling); page through auth-activity if older ones matter.
-      if(signIns){auth??=absent(get<PersonAuthActivity>(personPath(p,'auth-activity',{limit:'100'})),{events:[]} as unknown as PersonAuthActivity).catch(e=>{auth=null;throw e;});
-        const ev=data.events,hi=offset?String(ev[0]?.created_at||''):'￿',lo=data.has_more?String(ev.at(-1)?.created_at||''):'';
-        const inDates=(t:string)=>(!fromDay||dayOf(ctx,t)>=fromDay)&&(!throughDay||dayOf(ctx,t)<=throughDay);
-        // Worded as the feed words a device: "signed in on", "signed out on", "ended" (by an administrator, unless by themself).
-        const added=(await auth).events.filter(r=>r.created_at>lo&&r.created_at<=hi&&inDates(r.created_at)).map(r=>({...r,action:AUTH_ACTION[r.action],
-          actor_display_name:r.actor_id===r.detail.identity_id?fullNameOf(p):'An administrator',reason:[device(r.detail),r.detail.network_label].filter(Boolean).join(' · ')}));
-        data.events=[...ev,...added].sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at)));}
-      list.replaceChildren(data.events.length?feed(data.events):empty(offset||fromDay||throughDay?'Nothing matches':'No changes yet',
-        offset||fromDay||throughDay?'Try other dates.':'Changes to this person and their records show here.',null,'history'));
+    try{
+      const [changes,activity]=await Promise.all([
+        start.changes===null?null:get<{events:Row[];has_more:boolean}>('/api/audit?'+new URLSearchParams({
+          ...params(start.changes),person_id:p.id,people:'false'})),
+        start.activity===null||signInsTooLong?null:absent<PersonAuthActivity|null>(get<PersonAuthActivity>(personPath(p,'auth-activity',params(start.activity))),null),
+      ]);
+      if(!current())return;
+      const auditRows=(changes?.events??[]).map(event=>({event,signIn:false}));
+      const authRows=(activity?.events??[]).map(r=>({signIn:true,event:{...r,action:AUTH_ACTION[r.action],
+        actor_display_name:r.actor_id===r.detail.identity_id?fullNameOf(p):'An administrator',
+        reason:[device(r.detail),r.detail.network_label].filter(Boolean).join(' · ')}}));
+      const shown=[...auditRows,...authRows].sort((a,b)=>time(b.event).localeCompare(time(a.event))).slice(0,pageSize);
+      const activityCount=shown.filter(row=>row.signIn).length,changeCount=shown.length-activityCount;
+      // Advance each source only past the rows shown. Its remaining rows may lead the next merged page.
+      const next={
+        changes:start.changes!==null&&(changes?.has_more||auditRows.length>changeCount)?start.changes+changeCount:null,
+        activity:start.activity!==null&&(activity?.has_more||authRows.length>activityCount)?start.activity+activityCount:null,
+      };
+      offsets[page+1]=next;
+      const older=next.changes!==null||next.activity!==null,filtered=!!(dates.from||dates.to);
+      const completeEmpty=!page&&filtered&&activity?.total===0&&!activity.has_more;
+      list.replaceChildren(...(signInsTooLong?[el('p',{class:'muted'},'Sign-ins show for periods of up to 366 days.')]:[]),
+        shown.length?feed(shown.map(row=>row.event)):empty(filtered||page?'Nothing matches':'No changes yet',
+        completeEmpty?'No sign-ins in this period. Try other dates.':filtered||page?'Try other dates.':'Changes to this person and their records show here.',null,'history'));
+      const offset=page*pageSize;
       // The pager shows only when there is more than one page.
-      renderPager(pager,{show:offset>0||data.has_more,style:'button',prevLabel:'Newer',nextLabel:'Older',
-        status:`${offset+1}–${offset+data.events.length}`,hasPrevious:offset>0,hasNext:!!data.has_more,
-        onPrevious:()=>{offset=Math.max(0,offset-50);return load('Newer');},
-        onNext:()=>{offset+=50;return load('Older');}});
+      renderPager(pager,{show:page>0||older,style:'button',prevLabel:'Newer',nextLabel:'Older',
+        status:`${offset+1}–${offset+shown.length}`,hasPrevious:page>0,hasNext:older,
+        onPrevious:()=>load(page-1,'Newer'),
+        onNext:()=>load(page+1,'Older')});
       if(from&&(!document.activeElement||document.activeElement===document.body)){
-        const next=[...pager.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];(next.find(b=>b.textContent===from)||next[0])?.focus({preventScroll:true});}
-    }catch(e){if(!sessionChanged(e)){list.replaceChildren(failedWith('history',e,()=>load()));pager.replaceChildren();}}
-    finally{list.removeAttribute('aria-busy');}
+        const buttons=[...pager.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];(buttons.find(b=>b.textContent===from)||buttons[0])?.focus({preventScroll:true});}
+    }catch(e){if(current()&&!sessionChanged(e)){list.replaceChildren(failedWith('history',e,()=>load(page)));pager.replaceChildren();}}
+    finally{if(mine===serial)list.removeAttribute('aria-busy');}
   };
-  const restart=()=>{offset=0;void load();};
+  const restart=()=>{offsets=[firstPage];list.replaceChildren(loading());pager.replaceChildren();void load();};
   first.input.addEventListener('change',restart);last.input.addEventListener('change',restart);void load();
   return el('div',{class:'ph'},range,list,pager);
 }

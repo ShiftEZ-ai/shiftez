@@ -55,13 +55,27 @@ def check_leadership(data, ids, spec):
     assert evaluate(disabled(missing, rid))['valid'] is expected['counterfactual']['without_rule_valid']
     for seed in expected['seed_robustness']['seeds']:
         draft = feasible(data, solve(data, seed))
-        flags = [p for p in shift(draft, sid)['participants'] if p.get('team_lead')]
-        assert len(flags) == 1 and flags[0]['person_id'] in {ids['p0'], ids['p1']}
         assert shift(draft, sid)['participants'] == [{**fixed, 'team_lead': True}]
     proposal = greedy(data, 5)
     assert 'required_cover_repair' not in proposal
     draft = feasible(data, proposal)
     assert shift(draft, sid)['participants'] == [{**fixed, 'team_lead': True}]
+
+    # The fixed assignee leaves no choice. The same session without its series gives every seed two eligible leaders.
+    leaders = {ids['p0'], ids['p1']}
+    open_duty = copy.deepcopy(data)
+    shift(open_duty, sid).update(series_id=None, series_revision=None, series_snapshot=None, occurrence_on=None,
+                                 series_modified=False)
+    for pid in leaders:
+        alone = copy.deepcopy(open_duty)
+        place(alone, sid, [{'person_id': pid, 'team_lead': True}])
+        assert evaluate(alone)['valid'], pid
+    place(open_duty, sid, [])
+    for run in [lambda rota, seed=seed: solve(rota, seed) for seed in expected['seed_robustness']['seeds']] + [
+            lambda rota: greedy(rota, 5)]:
+        participants = shift(feasible(open_duty, run(open_duty)), sid)['participants']
+        [chosen] = [p['person_id'] for p in participants if p.get('team_lead')]
+        assert chosen in leaders and not any(p.get('fixed') for p in participants)
 
     concurrent = expected['concurrent_leaders']
     members = [ids[key] for key in concurrent['duties']]
@@ -87,6 +101,30 @@ def check_leadership(data, ids, spec):
     assert gap['code'] == concurrent['gap_code']
     assert gap['detail']['scheduled'] == 2
     assert set(gap['detail']['affected_shift_ids']) == set(members)
+
+    # The shared gap is reported on the lowest duty ID. Mirrored IDs show that order never decides where a lead is named.
+    mirror = dict(zip(members, members[::-1]))
+    for mirrored in (False, True):
+        for leadable, other in (members, members[::-1]):
+            kept = {**copy.deepcopy(data), 'generation_options': {**data['generation_options'], 'mode': 'fill_gaps'}}
+            policy = next(p for p in kept['policies'] if p['id'] == rid)
+            [line] = [row for row in policy['definition']['rule']['lines']
+                      if row['settings']['team_lead_requirement'].get('count_scope') == 'concurrent_duties']
+            line['who']['conditions'][0]['values'] = [ids['p1']]
+            place(kept, leadable, [ids['p1']])
+            place(kept, other, [ids['p0']])
+            if mirrored:
+                for row in kept['shifts']:
+                    if row['id'] in mirror:
+                        row['id'] = mirror[row['id']]
+                        for p in row['participants']:
+                            p['shift_id'] = row['id']
+                leadable = other
+            assert [f['shift_id'] for f in lead_errors(kept) if f['shift_id'] in members] == [min(members)]
+            for run in (lambda rota: solve(rota, expected['seed_robustness']['seeds'][0]), lambda rota: greedy(rota, 5)):
+                candidate = feasible(kept, run(kept))
+                assert [(shift_id, p['person_id']) for shift_id in members
+                        for p in shift(candidate, shift_id)['participants'] if p.get('team_lead')] == [(leadable, ids['p1'])]
 
     editable = copy.deepcopy(data)
     for shift_id in members:

@@ -109,11 +109,12 @@ def test_local_account_collision_cannot_route_to_institutional_identity(h, tmp_p
 @pytest.mark.parametrize("database", DATABASES)
 @pytest.mark.parametrize("state", ["active", "disabled", "revoked", "future", "expired", "roleless", "unbound",
                                   "wrong_issuer", "off", "ambiguous"])
-def test_identify_routes_bound_provider_identity_without_managed_account(request, database, state, tmp_path, monkeypatch):
+def test_identify_routes_bound_provider_identity_without_managed_account(
+        request, database, state, tmp_path, monkeypatch, common_passwords_file):
     h = request.getfixturevalue(database)
     settings, _, identity_id = provision(h, tmp_path, issuer="https://idp.example.test", subject="Hospital.User@example.test")
     if database == "pg":
-        settings = production(settings, monkeypatch)
+        settings = production(settings, monkeypatch, common_passwords_file)
     config = provider(identity_id)
     if state == "unbound":
         config.institutional_bindings = []

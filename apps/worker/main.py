@@ -30,7 +30,7 @@ from apps.api import live
 from apps.api.db import (DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle, is_transient_database_error,
                          make_engine, retry_write, transaction)
 from apps.api.logging_setup import configure_logging
-from apps.api.settings import Settings
+from apps.api.settings import Settings, env_alias
 from apps.api.schema import require_current_schema
 from apps.api.serialization import (GENERATION_RECOVERY_MARKER, JOB_GENERATION_CURRENCY, clear_generation_recovery_marker,
                                     generation_currency_inputs, job_progress_record, job_read_metadata)
@@ -996,6 +996,15 @@ def claim_pending(engine, *, recovering_worker=None, kinds=None):
     return retry_write(engine, lambda db: claim_job(db, recovering_worker=recovering_worker, kinds=kinds))
 
 
+def _record_worker_release(job):
+    release = build()["release"]
+    metadata = job.read_metadata
+    if metadata is None:
+        metadata = job_read_metadata(job.input_snapshot or {}, job.result)
+    if metadata.get("worker_release") != release:
+        job.read_metadata = {**metadata, "worker_release": release}
+
+
 def claim_job(db, *, recovering_worker=None, kinds=None):
     """Claim under the writer lock, so concurrent claimers (lanes or workers) never take the same job."""
     from apps.api.workspace_baselines import retain_terminal_generation_manifest
@@ -1124,6 +1133,8 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         return None
     if job.kind == 'generation' and not resume_current(db, job):
         job.status, job.error_code, job.completed_at = 'failed', 'STALE_INPUTS', m.now()
+        job.worker_id = WORKER_ID
+        _record_worker_release(job)
         job.progress = job_progress_record(job.progress)
         if not generation_resume_available(db, job, days=resume_days(db), error=job.error_code):
             clear_generation_resume(db, job_id=job.id)
@@ -1134,6 +1145,8 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         return None
     identity = db.get(m.Identity, job.requested_by)
     if identity.disabled or not may_run(db, identity, job):
+        job.worker_id = WORKER_ID
+        _record_worker_release(job)
         if job.kind == generation_sequence.KIND:
             generation_sequence.stop(db, job, 'failed', 'ACCESS_REVOKED', 'The requester no longer has access')
             return None
@@ -1350,6 +1363,7 @@ def prepare_generation_result(db, job, claim, result, error, context, *, progres
     if progress is not None:
         progress = _preserve_generation_stage(job.progress, progress)
     job.progress = job_progress_record(progress if progress is not None else job.progress)
+    _record_worker_release(job)
     job.prepare_read_projections()
     values = {key: getattr(job, key) for key in ('status', 'completed_at', 'result', 'error_code',
               'search_control', 'progress', 'read_metadata', 'result_summary')}
@@ -1535,6 +1549,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
     else:
         job.result = result
     job.error_code = error
+    _record_worker_release(job)
     job.progress = job_progress_record(progress if progress is not None else job.progress)
     job.revision += 1
     live.signal(db, live.job_topic(job.department_id, job.id), scope="jobs", id=job.id)
@@ -1682,7 +1697,7 @@ def _touch_alive_file():
 
 def ping_app_heartbeat(engine):
     """Report a healthy worker pass to the configured monitor, at most once a minute."""
-    url = os.getenv("FMUC_HEARTBEAT_APP_URL", "")
+    url = env_alias("HEARTBEAT_APP_URL", "")
     if not url or time.monotonic() - _app_beat.get(id(engine), -60.0) < 60:
         return
     _app_beat[id(engine)] = time.monotonic()
@@ -1729,11 +1744,10 @@ _bulk_staged_pruned = WeakKeyDictionary()
 
 
 def prune_security_state(engine, batch=500, *, settings=None):
-    """Hard-delete one bounded batch of expired sessions and of login attempts older than the sign-in rate-limit
-    window (plus a day), at most every 10 minutes. Both are expired security state that authorises nothing, not
-    operational records or evidence. Authentication events have separate reviewed retention; other audit
-    evidence is never pruned. Expired mailbox consent flows are pruned before their sessions.
-    Expired agent consent requests are pruned in the same bounded pass."""
+    """Remove bounded batches of expired sessions, counters and stream leases, and old login attempts, at most
+    every 10 minutes. Login attempts are kept for the sign-in rate-limit window plus one day.
+    Authentication events have separate reviewed retention. Expired mailbox consent flows are pruned before their
+    sessions. Expired agent consent requests are pruned in the same bounded pass."""
     settings = settings or engine.get_execution_options().get("rota_write_settings") or Settings.from_env()
     retention_days = settings.password_login_audit_retention_days
     if not 30 <= retention_days <= 3650 or not 1 <= batch <= 500:
@@ -1742,6 +1756,7 @@ def prune_security_state(engine, batch=500, *, settings=None):
         return 0
     moment = m.now()
     with transaction(engine, write=True) as conn:
+        from apps.api import stream_leases
         from apps.api.auth import pending_activity_clause
         from apps.api.services import agent_oauth, mailboxes
         mailboxes.prune(conn, settings)
@@ -1756,7 +1771,8 @@ def prune_security_state(engine, batch=500, *, settings=None):
         removed = (conn.execute(delete(m.Session).where(m.Session.id.in_(sessions.scalar_subquery()))).rowcount
                    + conn.execute(delete(m.LoginAttempt).where(m.LoginAttempt.id.in_(attempts.scalar_subquery()))).rowcount
                    + conn.execute(delete(m.RateLimit).where(m.RateLimit.key_hash.in_(expired_limits.scalar_subquery()))).rowcount
-                   + agent_oauth.prune_expired_consents(conn, moment, batch))
+                   + agent_oauth.prune_expired_consents(conn, moment, batch)
+                   + stream_leases.prune_expired(conn, batch))
     # Commit disposable state even if separately privileged audit retention is unavailable.
     from apps.api.session_activity import prune_orphans
     with transaction(engine) as conn:

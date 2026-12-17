@@ -6,6 +6,7 @@ attachments, 3-digit counts). The checks are tests/overflow_guard.js; deliberate
 OVERFLOW_REPORT=<file>: write every finding there and do not fail (to survey a change).
 OVERFLOW_SHOTS=<folder>: a screenshot of each state at each width (to look at a fix)."""
 from .browser_seed import seeded
+from .conftest import sqlite_harness
 import os
 import re
 from pathlib import Path
@@ -16,13 +17,24 @@ from sqlalchemy import insert, update
 
 from apps.api import models as m
 from apps.api.db import transaction
+from .conftest import grant_branding_editor
 from .governance_support import identity
 from .test_browser import browser, live_server, sign_in, navigate, new_context, open_app, fonts_ready  # noqa: F401
 
 from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
 pytestmark = pytest.mark.browser
 GUARD = Path(__file__).with_name('overflow_guard.js').read_text(encoding='utf-8')
+GUARD_SETTLED = (
+    "async (args) => {\n"
+    "  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));\n"
+    "  const run = (\n" + GUARD + "\n  );\n"
+    "  const found = run(args);\n"
+    "  if (args.focus) document.querySelector('.sidebar')?.dispatchEvent(new MouseEvent('mouseleave'));\n"
+    "  return found;\n"
+    "}"
+)
 WIDTHS = (1440, 1024, 390, 320)
+CHECK_WIDTHS = (320, 390, 1024, 1440)
 # The planners here; the other roles in test_browser_overflow_roles.py (two files: CI shards split by file).
 ROLES = ('admin', 'coordinator', 'approver')
 # selector -> why it may overflow / overlap. Keep this short: fix the cause instead.
@@ -67,6 +79,7 @@ def adversarial(h):
         h.command('admin', 'tag.members', {'add': [{'kind': 'people', 'id': a}, {'kind': 'services', 'id': s['services'][0]}], 'reason': 'Synthetic'}, tag['id'], tag['revision'])
     h.configure('mentorships', {'person_id': a, 'mentor_id': b, 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'strength': 'required',
                                 'assignment_type_ids': [s['type']]}, role='coordinator')
+    grant_branding_editor(h)
     me = h.get('admin', '/api/me')
     h.command('admin', 'department.settings', {'department_name': 'Department A — Extended Hours Department (North)',
               'department_revision': me['department']['revision'], 'organisation_name': 'Example Organisation',
@@ -104,29 +117,26 @@ def test_settle_times_out_when_animation_frames_stop(chromium, monkeypatch):
 
 class Guard:
     def __init__(self, page, role):
-        self.page, self.role, self.found = page, role, {}
+        self.page, self.role, self.found, self._fonts_checked = page, role, {}, False
 
     def check(self, state):
         """Every width, light and dark, of what is on screen now."""
         page = self.page
-        for width in WIDTHS:
+        if not self._fonts_checked:
+            fonts_ready(page)
+            self._fonts_checked = True
+        page.mouse.move(160, 1)  # inside every width (320..1440), clear of the collapsed sidebar and hover tooltips
+        page.keyboard.press('Shift')  # keyboard modality: a focused control draws its :focus-visible ring
+        for width in CHECK_WIDTHS:
             page.set_viewport_size({'width': width, 'height': 900})
-            page.mouse.move(width // 2, 1)  # off any control: no hover tooltip in the measurements
-            for scheme in ('light', 'dark'):
+            for scheme in ('dark', 'light'):
                 page.emulate_media(color_scheme=scheme)
-                settle(page)
                 focus = scheme == 'light'  # ring geometry does not change with the theme
-                if focus:
-                    page.keyboard.press('Shift')  # keyboard modality: a focused control draws its :focus-visible ring
-                for f in page.evaluate(GUARD, {'allow': list(ALLOW), 'focus': focus}):
+                for f in page.evaluate(GUARD_SETTLED, {'allow': list(ALLOW), 'focus': focus}):
                     self.found.setdefault((state, f['kind'], f['where'], f['detail']), []).append(f'{width}{scheme[0]}')
-                if focus and page.locator('.sidebar').count():  # it opens while it holds keyboard focus: close it again
-                    page.locator('.sidebar').dispatch_event('mouseleave')
                 if os.getenv('OVERFLOW_SHOTS') and scheme == 'light':
                     folder = Path(os.environ['OVERFLOW_SHOTS']); folder.mkdir(parents=True, exist_ok=True)
                     page.screenshot(path=str(folder / f'{self.role}-{re.sub(r"[^\w]+", "_", state)}-{width}.png'))
-        page.set_viewport_size({'width': 1440, 'height': 900})
-        settle(page)
 
     def lines(self):
         return [f'{self.role} | {state} | {kind} | {where} | {detail} | at {",".join(at)}' for (state, kind, where, detail), at in self.found.items()]
@@ -277,13 +287,40 @@ def surfaces(page):
     return out + ['inbox']
 
 
+@pytest.fixture(scope='module')
+def _adversarial_server(tmp_path_factory, database_template, scenario_cache, request):
+    """One adversarial database and real API shared across the read-only planner overflow sweeps."""
+    harnesses = sqlite_harness(tmp_path_factory.mktemp('overflow-adversarial'), database_template)
+    harness = next(harnesses)
+    harness.cached_scenario = lambda build, *args, **kw: scenario_cache(harness, build, args, kw)
+    w = adversarial(harness)
+    environment = pytest.MonkeyPatch()
+    server = live_server.__wrapped__(harness, environment, tmp_path_factory.mktemp('overflow-adversarial-server'), request)
+    try:
+        origin = next(server)
+        environment.undo()
+        yield harness, origin, w, harness.request['id']
+    finally:
+        environment.undo()
+        next(server, None)
+        next(harnesses, None)
+
+
+@pytest.fixture
+def adversarial_server(browser, _adversarial_server):
+    harness, origin, w, request_id = _adversarial_server
+    browser.harness = harness
+    return origin, w, request_id
+
+
 @pytest.mark.parametrize('role', ROLES)
-def test_no_page_overflows_overlaps_or_clips(browser, live_server, h, role):
-    sweep(browser, live_server, h, role)
+def test_no_page_overflows_overlaps_or_clips(browser, adversarial_server, role):
+    origin, w, request_id = adversarial_server
+    sweep(browser, origin, None, role, prepared=(w, request_id))
 
 
-def sweep(browser, live_server, h, role):
-    w = adversarial(h)
+def sweep(browser, live_server, h, role, *, prepared=None):
+    w, request_id = prepared if prepared is not None else (adversarial(h), h.request['id'])
     context, page = sign_in(browser, live_server, role)
     guard = Guard(page, role)
     try:
@@ -296,7 +333,6 @@ def sweep(browser, live_server, h, role):
         if role == 'coordinator':
             # L7: a docked panel narrows the page column; the Week's day heads and toolbar fit what is left.
             from .test_browser_sticky import open_fix_list
-            page.set_viewport_size({'width': 1440, 'height': 900})  # the last check ended at 320: dock it on a desktop
             navigate(page, f'schedule/week?draft={w["id"]}')
             wait_for_checks(page)
             open_fix_list(page)
@@ -306,7 +342,7 @@ def sweep(browser, live_server, h, role):
             guard.check('schedule week with the Fix list docked')
             page.keyboard.press('Escape')
         if role in ('admin', 'coordinator', 'approver', 'staff'):
-            page.evaluate("id => location.hash = 'requests?open=' + id", h.request['id'])
+            page.evaluate("id => location.hash = 'requests?open=' + id", request_id)
             expect(page.locator('.dock-panel')).to_be_visible()
             guard.check('request panel')
             page.keyboard.press('Escape')

@@ -333,7 +333,8 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
   const timing=end?checkTiming(end.failed?'failed':'succeeded',end.started,end.completed,end.failed?'·':undefined):'';
   const warning=state.kind==='unstarted'||state.kind==='stopped'||state.kind==='stale'||state.kind==='results-failed';
   // #3846: a save's check results being read, and their failed read's Retry, share one focus key (Retry hands the focus on).
-  const results=state.kind==='results'||state.kind==='results-failed'?{'data-focus-key':CHECK_RESULTS_FOCUS+':gate'}:null;
+  const focusKey={'data-focus-key':CHECK_RESULTS_FOCUS+':gate'};
+  const results=state.kind==='results'||state.kind==='results-failed'?focusKey:null;
   const blocked=s.must>0||!!s.submission_issue,places=s.places_total&&!scoped?`${s.places_filled} of ${s.places_total} places filled`:'';
   // SW3-A-22: said in words ("Today: 2 cleared · 1 new"), not a bare "−2 +1".
   const since=s.since&&(s.since.cleared||s.since.new)?el('span',{class:'fix-since'},'Today: ',
@@ -366,7 +367,8 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
     statusNode=el('span',{class:'muted'},timing||checkedAgo(s.checked_at));
   }
   const tone=blocked?'err':warning?'warn':'ok';
-  return el('div',{class:'fix-gate '+tone,...(active&&s.checking_since?{}:{role:'status'})},icon(blocked||warning?'alert':'check'),
+  return el('div',{class:'fix-gate '+tone,...(active&&s.checking_since?{}:{role:'status'}),
+    ...(check&&!results?{...focusKey,tabindex:'-1'}:{})},icon(blocked||warning?'alert':'check'),
     el('span',{class:'grow'},...(lead?[lead]:s.submission_issue?[el('strong',{},s.submission_issue.message)]:blocked?[el('strong',{},mustWords(s.must)),step==='submit'?' before you submit':'']:[el('strong',{},'Nothing must be fixed'),step&&!active&&!warning?` · ready to ${step}`:'']),
       scoped?[' · ',el('strong',{},String(scoped.count)),` in ${scoped.view}`]:'',places?` · ${places}`:'',
       // Who was checked is the server's explanation, not the verdict: contextual help beside it (FIXLIST-UX).

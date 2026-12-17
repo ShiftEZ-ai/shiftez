@@ -485,6 +485,7 @@ def modules(client_modules, *names):
 
 
 SAVE_HARNESS = r"""
+const zone=()=>'Etc/GMT-2';
 const ROTA_DECISIONS=new Set(['workspace.submit','workspace.approve','workspace.return','workspace.reopen','workspace.publish']);
 const READ_ONLY_COMMANDS=new Set(),ROTA_CHANGED_WORDS='The rota changed while it loaded. Try again.';
 const range={starts_on:'2026-10-01',ends_on:'2026-11-01'};
@@ -547,6 +548,7 @@ def save_harness(client_modules, page=''):
     """`page`: a fake DOM (GATE_DOM) and its patches, when the test draws the real controls; dom.js's focus handoff then runs."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     return (page + modules(client_modules, ('edit_delta.js', 'applyEditDelta,applyCommittedShiftRows,exactEditDelta'),
+                           ('planner_logic.js', 'touchesDay'),
                            ('api.js', 'ApiError,serverChecking,transientRead'),
                            ('rule_check_api.js', 'footerCheck,CHECK_RESULTS_FOCUS,CHECK_RESULTS_LOADING,CHECK_RESULTS_FAILED'))
             + (modules(client_modules, ('dom.js', 'returnFocus,openerOf,el,icon,footerAct')) if page else NO_PAGE)
@@ -711,7 +713,7 @@ def test_results_loading_gate_footer_and_submit_never_offer_a_check_and_retry_ke
     (Check again is offered again), and a late reply for a replaced mark changes nothing."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     got = node(save_harness(client_modules, PAGE)
-        + modules(client_modules, ('fix_list.js', 'fixGate'),
+        + modules(client_modules, ('fix_list.js', 'fixGate,fixPills'),
                   ('rule_check_api.js', 'summaryGateCheck,checkUnfinished,CHECK_STOPPED_WHY,CHECK_INCOMPLETE,CHECK_RESULTS_WAIT'),
                   ('dom.js', 'button,compact,popup,notYet'))
         + r"""
@@ -722,13 +724,15 @@ const jobWorkers=new Map(),rotaWorkers=new Map(),manualChecks=[],checkStalled=()
   runManualCheck=w=>{manualChecks.push(w.id);},saveCheckClock={since:()=>0},checkWait=()=>'',startTick=()=>{},
   planningOf=()=>null,sandboxPill=()=>null,rotaStatusPill=()=>el('span',{}),groupScopeButton=()=>'',fitRow=()=>{},
   publishDialog=async()=>{};
-""" + app_fn(source, 'rotaFixGateCheck') + app_fn(source, 'fixBar') + r"""
+""" + app_fn(source, 'rotaFixGateCheck') + app_fn(source, 'fixBar') + app_fn(source, 'resultsTarget') + r"""
 const summary={must:0,could:0,checked_at:'2026-10-04T08:00:00Z'};
 const footer=el('div',{class:'app-footer'}),panel=el('div',{class:'fix-body'}),bar=el('div',{});document.body.append(footer,panel,bar);
-let gateState=null;
+let gateState=null,showCounts=false;
 const draw=()=>{const d=scheduleCache.drafts.get('w1'),w=d.workspace,r=resultsLoading(w,true,w.validation_current===true);
   gateState=rotaFixGateCheck('w1',d,summary);
-  footer.replaceChildren(...(r?[resultsPill(r)]:[]));panel.replaceChildren(fixGate(summary,undefined,undefined,'submit',gateState));
+  footer.replaceChildren(...(r?[resultsPill(r)]:[]));
+  if(!r&&showCounts){const pills=fixPills(summary,{step:'submit'});resultsTarget(pills);footer.append(pills);}
+  panel.replaceChildren(fixGate(summary,undefined,undefined,'submit',gateState));
   bar.replaceChildren(fixBar(d));mirror(document.body);};
 onRedraw=()=>{draw();mutated();};
 const shown=()=>{const pill=footer.children[0]||null,gate=inspect(panel.children[0]),submit=bar.querySelector('[data-step]'),a=document.activeElement;
@@ -752,6 +756,18 @@ out.gateRetry={...shown(),reads:wholeCalls.length};
 wholeCalls[2].resolve(copy(5));await tick();out.read={...shown(),marks:checkRefresh.size};
 // A failed mark whose copy another read replaced (not current): dropped, so Check again is offered again; its Retry reads nothing.
 const fresh=()=>{document.activeElement=document.body;observers.clear();};
+// A successful footer Retry targets the updated counts, unless the user moved elsewhere before the reply.
+showCounts=true;
+for(const moved of [false,true]){
+  fresh();setup({rowRev:4,heldRev:4,knownRev:5});patchDraft(receipt(CHECKED),'shift.update');draw();
+  wholeCalls[0].reject(new ApiError('READ_TIMEOUT','Timed out.',0));await tick();
+  footer.children[0].focus();press(footer.children[0]);await tick();
+  const other=el('button',{},'Other');document.body.append(other);
+  if(moved)other.focus();
+  wholeCalls[1].resolve(copy(5));await tick();
+  out[moved?'moved':'counts']=shown().focus;
+}
+showCounts=false;
 fresh();setup({rowRev:4,heldRev:4,knownRev:5});patchDraft(receipt(CHECKED),'shift.update');
 wholeCalls[0].reject(new ApiError('READ_UNAVAILABLE','Connection lost.',0));await tick();
 const stale=checkRefresh.get('w1');scheduleCache.drafts.set('w1',{...copy(5),workspace:{...copy(5).workspace,validation_current:false}});
@@ -781,6 +797,10 @@ console.log(JSON.stringify(out));process.exit(0);
                                 'focus': {'tag': 'SPAN', 'key': 'check-results:gate', 'text': loading, 'on': True}}
     assert got['read']['kind'] == 'idle' and got['read']['footer'] is None and got['read']['submit'] == ''
     assert got['read']['marks'] == 0
+    assert got['read']['focus']['on'] and got['read']['focus']['key'] == 'check-results:gate'
+    assert 'ready to submit' in got['read']['focus']['text']
+    assert got['counts'] == {'tag': 'BUTTON', 'key': 'check-results', 'text': 'Ready', 'on': True}
+    assert got['moved'] == {'tag': 'BUTTON', 'key': None, 'text': 'Other', 'on': True}
     assert got['replaced'] == {'kind': 'stale', 'checkAgain': True, 'footer': None,
                                'gate': {'spinners': 0, 'checking': None, 'warn': 'Needs a check', 'retry': 'Check again', 'ready': False},
                                'submit': '', 'focus': 'body', 'marks': 0, 'reads': 1, 'manualChecks': ['w1']}
@@ -828,6 +848,25 @@ console.log(JSON.stringify({
         'none': held_rows,
         'promoted': None,
     }
+
+
+def test_exact_window_delta_uses_local_dates_for_unlinked_findings_and_coverage(client_modules):
+    """The week starts at 22:00 UTC on the preceding day. The end of each interval is exclusive."""
+    got = node(save_harness(client_modules) + r"""
+setup({rowRev:4,windowRev:4,knownRev:5});
+const before={start:'2026-10-03T20:00:00Z',end:'2026-10-03T22:00:00Z'};
+const after={start:'2026-10-10T22:00:00Z',end:'2026-10-11T09:00:00Z'};
+const crosses={...before,end:'2026-10-03T22:00:01Z'};
+const last={...after,start:'2026-10-10T21:59:59Z'};
+const items=[{code:'BEFORE',...before},{code:'AFTER',...after},{code:'FIRST',...crosses},{code:'LAST',...last},
+  {code:'GLOBAL'},{code:'DERIVED',...after,detail:{derived_findings:[{...crosses,person_id:'p1'}]}}];
+patchDraft(receipt(PENDING,{...EXACT,findings:{person_ids:['p1'],items},
+  coverage:{shift_ids:['s1'],items:[before,after,crosses,last].map((r,i)=>({...r,shift_id:'s1',open:i}))}}),'shift.update');
+const w=plannerMemo.window.workspace;
+console.log(JSON.stringify({current:w.validation_current,findings:w.validation.findings.map(f=>f.code),
+  coverage:w.validation.coverage.map(c=>c.open)}));
+""")
+    assert got == {'current': False, 'findings': ['FIRST', 'LAST', 'GLOBAL', 'DERIVED'], 'coverage': [2, 3]}
 
 
 def test_a_window_takes_only_the_exact_findings_and_coverage_of_the_sessions_it_shows(client_modules):

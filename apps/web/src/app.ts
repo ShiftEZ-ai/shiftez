@@ -30,7 +30,7 @@ import {scheduleGrid} from './schedule_grid.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
 import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,scheduleDefaultLanding,phoneScheduleScope,footerIsPublished,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,scheduleLeave,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
 import {orderPublishedVersions,orderInsightsPublications,defaultInsightsPublication,publishedVersionPeriod,type PublishedVersionRow} from './published_versions.js';
-import {calendarPeriod,addDays,filterShifts,isClosed,closureText,absentFrom,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
+import {calendarPeriod,addDays,touchesDay,filterShifts,isClosed,closureText,absentFrom,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
 /** The Schedule's session search options (search.ts), saved with the planner view (search_options). */
 let schedSearch:SearchOptions|undefined;
@@ -546,7 +546,13 @@ function redrawSchedule(id:string){
  *  by its focus key): pressing Retry from the keyboard never drops the focus to the page. */
 function followResultsFocus(){
   const at=document.activeElement;
-  if(at instanceof HTMLElement&&at.getAttribute('data-focus-key')?.startsWith(CHECK_RESULTS_FOCUS))returnFocus(openerOf(at));
+  if(at instanceof HTMLElement&&at.classList.contains('check-results'))returnFocus(openerOf(at));
+}
+/** Reuse the loading status's focus key on the first result. A plain status can receive focus without adding a Tab stop. */
+function resultsTarget(health:HTMLElement){
+  const target=health.querySelector<HTMLElement>('.health-pill')||health;
+  target.dataset.focusKey=CHECK_RESULTS_FOCUS;
+  if(target.tagName!=='BUTTON')target.setAttribute('tabindex','-1');
 }
 /** Retry on a failed results read: reads them again, never a check (the check already ran). */
 function retryResults(r:ResultsMark){followResultsFocus();r.retry();}
@@ -565,7 +571,11 @@ function readingResults(id:string,revision:number,results:boolean,owns:()=>boole
     redrawSchedule(id);}}:null;
   if(mark)checkRefresh.set(id,mark);  // drawn by the save's own redraw (or Retry's)
   const ours=()=>!!mark&&checkRefresh.get(id)===mark;
-  void read().then(drawn=>{const mine=ours();if(mine)checkRefresh.delete(id);if(drawn||mine)redrawSchedule(id);},error=>{
+  void read().then(drawn=>{
+    const mine=ours();
+    if(mine){if(checkViewDraft()===id)followResultsFocus();checkRefresh.delete(id);}
+    if(drawn||mine)redrawSchedule(id);
+  },error=>{
     if(ours()){followResultsFocus();if(owns())mark!.failed=true;else checkRefresh.delete(id);redrawSchedule(id);}
     else if(!mark)failed(error);});
 }
@@ -693,7 +703,9 @@ function patchDraft(r:Row,kind:string):boolean{
   // Advance the drawn window only from this page's save receipt, not from a background read of a newer rota.
   let keptWindowKey='';
   if(plannerMemo?.window?.workspace.id===id){const window=plannerMemo.window;
-    const nextWindow=!lifecycle&&!!kind?applyCommittedShiftRows(window,r):null;
+    const [first,last]=plannerMemo.windowKey?.split(':').slice(-2)??[];
+    const nextWindow=!lifecycle&&!!kind?applyCommittedShiftRows(window,r,
+      row=>!first||!last||!row.start||!row.end||touchesDay(row,first,zone(),last)):null;
     // Never label an unpatched window with a newer revision: another edit could otherwise build on missing rows.
     plannerMemo.window=nextWindow||undefined;
     if(nextWindow&&plannerMemo.windowKey){
@@ -4174,6 +4186,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       :kind==='checked'?el('span',{class:'health-pill neutral'},icon('check'),TERMS.checked)
       :kind==='stale'?staleHealth(health(idleSummary(true)),validate):kind==='check-now'?validate
       :el('span',{class:'health-pill warn','data-tip':'The rota or its rules changed since the last check.'},icon('clock'),TERMS.needsCheck);
+    if(rotaHealth&&!results)resultsTarget(rotaHealth);
     // #1436: a draft's Submit and Merge into rota… (data-step; Approve and Publish keep the stale-input path) wait while the latest revision has no
     // complete check: held in place (D59 notYet), the reason beside them. A check under way "Waits for the rota check ·
     // m:ss" on the one clock; one that stopped, was cancelled or never ran "Needs a complete check".

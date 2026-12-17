@@ -138,27 +138,26 @@ function patchSessions(held:WorkspaceData,rows:Row[],removed:string[]){
 }
 // The server's order (snapshots.workspace_shifts): start, then id.
 const orderedSessions=(byId:Map<string,ScheduleSession>)=>[...byId.values()].sort((a,b)=>String(a.start).localeCompare(String(b.start))||String(a.id).localeCompare(String(b.id)));
-/** The held check rows with those inside a delta's scope replaced by the delta's own (never merged by guess). `shown`: a
- *  window's sessions: only the delta's rows about them are taken (as the server's window read chooses them). */
-function replaceScoped(held:Row[]|undefined,part:{shift_ids?:string[];person_ids?:string[];items?:Row[]}|null|undefined,findings=false,shown?:Set<string>){
+type ShownWindow={ids:Set<string>;overlaps:(row:Row)=>boolean};
+/** Replace the held check rows inside the delta's scope, respecting the displayed window. */
+function replaceScoped(held:Row[]|undefined,part:{shift_ids?:string[];person_ids?:string[];items?:Row[]}|null|undefined,findings=false,shown?:ShownWindow){
   if(!part||!Array.isArray(part.items))return held;
   const shifts=new Set(part.shift_ids||[]),people=new Set(part.person_ids||[]);
   const inScope=(row:Row)=>shifts.has(String(row.shift_id))||!!row.person_id&&people.has(String(row.person_id))
     ||findings&&Array.isArray(row.detail?.affected_shift_ids)&&row.detail.affected_shift_ids.some((id:unknown)=>shifts.has(String(id)));
-  const items=shown?part.items.filter(row=>findings?findingShown(row,shown):shown.has(String(row.shift_id))):part.items;
+  const items=shown?part.items.filter(row=>findings?findingShown(row,shown):shown.ids.has(String(row.shift_id))&&shown.overlaps(row)):part.items;
   return [...(held||[]).filter(row=>!inScope(row)),...items];
 }
-/** Whether a window showing `shown` sessions lists a finding (the server's window read, workspace_detail.part): one of
- *  its observations (itself and its derived findings) names a session shown, or names none (a rota-wide finding never
- *  disappears). */
-function findingShown(finding:Row,shown:Set<string>):boolean{
+/** As in workspace_detail.part, session links take priority. An unlinked observation must overlap the
+ *  displayed dates unless it has no time bounds, in which case it applies to the whole rota. */
+function findingShown(finding:Row,shown:ShownWindow):boolean{
   // An abbreviated derived finding takes its parent's context (packages/domain/validation.py finding_observations).
   const observations=(f:Row):Row[]=>{const children=f.detail?.derived_findings;if(!Array.isArray(children))return [f];
     const {derived_findings:_children,...detail}=f.detail,context={...f,detail};
     return [context,...children.flatMap((c:Row)=>observations(['shift_id','person_id','rule_id'].every(k=>k in c)?c:{...context,...c}))];};
   return observations(finding).some(o=>{
     const related=[...(Array.isArray(o.detail?.affected_shift_ids)?o.detail.affected_shift_ids:[]),...(o.shift_id?[o.shift_id]:[])].map(String);
-    return related.length?related.some(id=>shown.has(id)):true;});
+    return related.length?related.some(id=>shown.ids.has(id)):shown.overlaps(o);});
 }
 
 /** The draft as the server now has it, from the copy held and the reply's delta; null when it cannot be applied exactly
@@ -212,7 +211,7 @@ export function exactEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
  *  authoritatively (e.g. bounded delta omitted on a large rota, or a windowed draft). Always marks validation
  *  non-current and clears `current_fingerprint` so review stays blocked until authoritative validation finishes
  *  and the follow-up server read replaces provisional check data while rejecting any older revision. */
-export function applyCommittedShiftRows(held:WorkspaceData|undefined,reply:Row|null|undefined):WorkspaceData|null{
+export function applyCommittedShiftRows(held:WorkspaceData|undefined,reply:Row|null|undefined,overlaps:(row:Row)=>boolean=()=>true):WorkspaceData|null{
   const w=reply?.workspace as Row|undefined;
   if(!held||!reply||!w||held.workspace.base_publication_id||w.base_publication_id||w.status!=='draft'||held.workspace.id!==w.id)return null;
   if(Number(w.revision)!==Number(held.workspace.revision)+1)return null;
@@ -227,7 +226,7 @@ export function applyCommittedShiftRows(held:WorkspaceData|undefined,reply:Row|n
   const summary=(w.validation||reply?.validation||{}) as Row;
   const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,...base}=old;
   // #3846: a window lists only the findings and coverage of the sessions it shows (readWindow); a delta's rows about others stay out.
-  const shown=held.partial?new Set(shifts.map(s=>String(s.id))):undefined;
+  const shown=held.partial&&exact?{ids:new Set(shifts.filter(overlaps).map(s=>String(s.id))),overlaps}:undefined;
   const findings=exact?replaceScoped(old.findings,d!.findings,true,shown):old.findings;
   const coverage=exact?replaceScoped(old.coverage,d!.coverage&&{...d!.coverage,items:scheduleCoverage(d!.coverage.items||[])},false,shown):old.coverage;
   const validation={...base,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings:findings||[],coverage:coverage||[]};

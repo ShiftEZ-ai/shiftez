@@ -1427,7 +1427,6 @@ def prepare_generation_result(db, job, claim, result, error, context, *, progres
     if progress is not None:
         progress = _preserve_generation_stage(job.progress, progress)
     job.progress = job_progress_record(progress if progress is not None else job.progress)
-    _record_attempt(job)
     job.prepare_read_projections()
     values = {key: getattr(job, key) for key in ('status', 'result', 'error_code',
               'search_control', 'progress', 'read_metadata', 'result_summary')}
@@ -1454,11 +1453,13 @@ def prepare_generation_finish(engine, claim, result, error, *, progress, error_d
         prepared = prepare_generation_result(db, job, claim, result, error, context,
                                              progress=progress, error_detail=error_detail, recover_checkpoint=True)
         values = prepared[0]
-        completed_at_token = None
+        # Encode the attempt outside the writer even when there is no manifest.
+        completed_at_token = f'__pending_completed_at_{m.uid()}__'
+        _record_attempt(job, completed_at=completed_at_token)
+        values['read_metadata'] = job.read_metadata
         encoded_values = dict(values)
         if 'input_snapshot' in encoded_values and isinstance(
                 encoded_values['input_snapshot'].get('generation_manifest'), dict):
-            completed_at_token = f'__pending_completed_at_{m.uid()}__'
             encoded_values['input_snapshot'] = {
                 **encoded_values['input_snapshot'],
                 'generation_manifest': _with_manifest_completed_at(
@@ -1476,7 +1477,7 @@ def prepare_generation_finish(engine, claim, result, error, *, progress, error_d
                     },
                 }
         encoded = {
-            key: (json.dumps(value) if completed_at_token is not None and key in {'input_snapshot', 'read_metadata'}
+            key: (json.dumps(value) if key in {'input_snapshot', 'read_metadata'}
                   else encoded_job_json(engine.dialect, value))
             for key, value in encoded_values.items()
             if key in {'result', 'search_control', 'progress', 'read_metadata', 'result_summary', 'input_snapshot'}
@@ -1542,6 +1543,8 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
             completed_at = m.now()
             completed_at_iso = aware(completed_at).isoformat()
             job.completed_at = completed_at
+            if prepared is None:
+                _record_attempt(job)
             if prepared is None and 'input_snapshot' in values and isinstance(
                     job.input_snapshot.get('generation_manifest'), dict):
                 job.input_snapshot = {
@@ -1563,7 +1566,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
             if prepared is not None:
                 dialect = db.get_bind().dialect
                 for key, value in encoded.items():
-                    if completed_at_token is not None and isinstance(value, str):
+                    if isinstance(value, str):
                         value = _encoded_json_literal(dialect, value.replace(completed_at_token, completed_at_iso))
                     setattr(job, key, value)
             live.signal(db, live.job_topic(job.department_id, job.id), scope="jobs", id=job.id)

@@ -104,6 +104,13 @@ PLANNER_WEEK_BROWSER_GATES = (
 )
 # Every Schedule layout drawn once (a draw-time error blanks the planner; ). Selected for any web client change.
 WEB_BROWSER_SMOKE = ("tests/test_browser_schedule_smoke.py",)
+# tests/test_wait_triggers.py AST-scans every top-level tests/test_browser*.py file via glob.
+WAIT_TRIGGERS_GUARD = "tests/test_wait_triggers.py"
+
+
+def _checked_by_wait_triggers(path):
+    p = Path(path)
+    return p.parent == Path("tests") and p.name.startswith("test_browser") and p.suffix == ".py"
 SAFETY_CORE = (
     "tests/test_data_safety.py",
     "tests/test_migration_ids.py",
@@ -503,6 +510,8 @@ def owners(root, changed, *, pr=False):
     reverse, texts, opaque, _ = graph(root)
     seeds = set(changed)
     for path in changed:
+        if _checked_by_wait_triggers(path) and WAIT_TRIGGERS_GUARD in texts:
+            seeds.add(WAIT_TRIGGERS_GUARD)
         name = Path(path).name
         # File reads and Path joins (including directory/glob-driven fixtures).
         parts = [part for part in Path(path).parts[:-1]
@@ -648,6 +657,8 @@ def _test_owners(changed, candidate_tests, reverse, texts, *, direct_only, optio
             owners = reverse.get(path, set()) & files.keys()
         owners |= doc_tests([path], files)
         owners |= {test for test, text in files.items() if mentions(path, test, text, names=False)}
+        if _checked_by_wait_triggers(path) and WAIT_TRIGGERS_GUARD in files and WAIT_TRIGGERS_GUARD in candidate_tests:
+            owners.add(WAIT_TRIGGERS_GUARD)
         if direct_only and path.startswith("apps/web/") and path.endswith(".ts"):
             compiled = Path(path).with_suffix(".js").name
             owners |= {test for test, text in files.items() if f'"{compiled}"' in text or f"'{compiled}'" in text}
@@ -823,6 +834,8 @@ def doc_tests(changed, files):
 def pr_smoke(changed):
     files = {f: (ROOT / f).read_text(encoding="utf-8", errors="replace") for f in test_files()}
     targets = set(SMOKE["unit"]) | (set(changed) & files.keys()) | doc_tests(changed, files)
+    if any(_checked_by_wait_triggers(path) for path in changed) and WAIT_TRIGGERS_GUARD in files:
+        targets.add(WAIT_TRIGGERS_GUARD)
     targets -= {target for target in targets if "::" in target and target.split("::")[0] in targets}
     return {kind: {target for target in targets if suite(target) == kind} for kind in ("unit", "browser")}
 
@@ -941,6 +954,8 @@ def pr_select(changed):
         direct.update(PLANNER_WEEK_BROWSER_GATES)
     if any(path.startswith(("apps/web/src/", "apps/web/public/")) for path in changed):
         direct.update(WEB_BROWSER_SMOKE)
+    if any(_checked_by_wait_triggers(path) for path in changed) and WAIT_TRIGGERS_GUARD in files:
+        direct.add(WAIT_TRIGGERS_GUARD)
     unit_files = sum(suite(f) == 'unit' for f in files)
     broad = picked['unit'] == 'all' or len({t.split('::')[0] for t in picked['unit']}) > .4 * unit_files
     # shortcut: shared-root PRs cover direct owners plus smoke; expand mapping if regression recall drops below 95%.

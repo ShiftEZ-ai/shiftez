@@ -268,3 +268,22 @@ def test_direct_pr_ownership_selects_indirect_targets_without_direct_import(tmp_
     opaque_mod.write_text("import importlib\nmod = importlib.import_module(name)\n", encoding="utf-8")
     assert selector.direct_test_owners(["apps/api/workspace_baselines.py"], inventory, direct_only=True) is None
     assert "FULL (opaque product import: apps/api/services/dynamic.py)" in capsys.readouterr().out
+
+
+def test_browser_test_edits_select_wait_triggers_guard_without_widening_unit_edits():
+    tests = set(selector.test_files())
+    guard = selector.WAIT_TRIGGERS_GUARD
+    for path in ("tests/test_browser_schedule_export.py", "tests/test_browser_schedule_smoke.py"):
+        for direct_only in (True, False):
+            owners = selector.direct_test_owners([path], tests, direct_only=direct_only)
+            assert owners is not None and guard in owners, (path, direct_only)
+        pr_picked, _ = selector.pr_select([path])
+        assert guard in pr_picked["unit"], path
+        assert guard in selector.pr_smoke([path])["unit"], path
+
+    for direct_only in (True, False):
+        unit_owners = selector.direct_test_owners(["tests/test_data_safety.py"], tests, direct_only=direct_only)
+        assert unit_owners is not None and guard not in unit_owners, direct_only
+    pr_unit, _ = selector.pr_select(["tests/test_data_safety.py"])
+    assert guard not in pr_unit["unit"]
+    assert guard not in selector.pr_smoke(["tests/test_data_safety.py"])["unit"]

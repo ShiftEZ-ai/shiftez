@@ -49,6 +49,8 @@ class SnapshotInputBaseline:
     live_member_kinds: frozenset[str] = frozenset()
     safety_exceptions_only: bool = False
     overlay: Literal['openings', 'operational', 'qualification'] | None = None
+    # The payload family that carries these rows when the projection folds them into another key.
+    payload_key: str | None = None
 
 
 class SnapshotInputSpec(NamedTuple):
@@ -112,7 +114,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     SnapshotInputSpec('scheduling_facts', m.SchedulingFact, 'general', 'department', 'scheduling', frozenset(),
         SnapshotInputBaseline('live', ('rules',))),
     SnapshotInputSpec('catalogue_conversions', m.CatalogueConversion, 'general', 'department', 'scheduling', frozenset(),
-        SnapshotInputBaseline('captured', ('rules',))),
+        SnapshotInputBaseline('captured', ('rules',), payload_key='source_bindings')),
     SnapshotInputSpec('type_lead_ownership', m.TypeLeadOwnership, 'general', 'department', 'scheduling', frozenset(),
         SnapshotInputBaseline('live', ('rules',))),
     SnapshotInputSpec('policy_seed_lines', m.PolicySeedLine, 'general', 'department', 'scheduling', frozenset(),
@@ -124,7 +126,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     SnapshotInputSpec('tags', m.Tag, 'general', 'department', 'tag', frozenset(),
         SnapshotInputBaseline('captured', ('calendars',), overlay='qualification')),
     SnapshotInputSpec('tag_members', m.TagMember, 'general', 'department', 'tag_member', frozenset(),
-        SnapshotInputBaseline('captured', ('calendars',), live_member_kinds=frozenset({'people'}))),
+        SnapshotInputBaseline('captured', ('calendars',), live_member_kinds=frozenset({'people'}), payload_key='tags')),
     SnapshotInputSpec('people', m.Person, 'general', 'organisation', 'people', frozenset(),
         SnapshotInputBaseline('live', ('people',))),
     SnapshotInputSpec('departments', m.Department, 'general', 'organisation', 'departments', frozenset({

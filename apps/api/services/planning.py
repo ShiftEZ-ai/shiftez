@@ -3,6 +3,7 @@ from uuid import NAMESPACE_URL, uuid5
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, delete, exists, func, insert, or_, select, tuple_, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 from packages.contracts import schemas as s
 from packages.domain.recurrence import expand_dated, inactive, series_state, stored_series_definition, with_series_state
@@ -21,7 +22,7 @@ from packages.domain.assignment_override import assignment_reason_allowed, ZERO_
 
 from apps.api import models as m, snapshots
 from apps.api.auth import department_person, require_role, person_access, current_roles, require_catalogue_read
-from apps.api.errors import Problem, require
+from apps.api.errors import Problem, require, unique_violation
 from apps.api.serialization import record, job_progress_record
 from apps.api.serialization import job_reconciliation_columns, job_result_with_reconciliation, retain_job_reconciliation
 from apps.api.snapshots import (domain_snapshot, fingerprint, publication_snapshot,
@@ -35,6 +36,27 @@ from .wishes import SETTLED, require_no_override_overlap
 
 MANUAL_PLACEMENT_BLOCKERS = frozenset({'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RESTRICTION'})
 MAX_SHIFTS = GENERATION_LIMITS['max_sessions']
+ROTA_EDIT_VALIDATION_CONFLICT_MESSAGE = 'The rota changed while saving this edit; try the edit again'
+_VALIDATION_CONFLICT_MESSAGES = {
+    'workspace.create': 'The rota changed while creating this draft; try creating it again',
+    'workspace.undo': 'The rota changed while undoing this edit; try undoing again',
+    'workspace.redo': 'The rota changed while redoing this edit; try redoing again',
+}
+
+
+def _queue_edit_validation(db, actor, workspace, data=None, *, action=None):
+    """Queue a deferred check for a rota edit, mapping a bounded double race to the edit's own refusal."""
+    from .jobs import queue_validation, queue_current_validation
+    try:
+        if data is None:
+            return queue_current_validation(db, actor, workspace)
+        return queue_validation(db, actor, workspace, data)
+    except IntegrityError as error:
+        if unique_violation(error) == 'uq_jobs_live_validation':
+            message = _VALIDATION_CONFLICT_MESSAGES.get(
+                action or db.info.get('_draft_edit_action'), ROTA_EDIT_VALIDATION_CONFLICT_MESSAGE)
+            raise Problem(409, 'STALE_INPUTS', message) from None
+        raise
 
 
 def draft(db, actor, workspace_id, revision):
@@ -594,7 +616,6 @@ def assignment_check(db, workspace, before, *, shared_inputs=None):
 
 def defer_complete_check(db, actor, workspace, previous, result, data, change):
     """Keep historical whole-rota evidence visibly stale until the ordinary worker replaces it."""
-    from .jobs import queue_validation, queue_current_validation
     from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE
     from packages.domain.rota_summary import fix_list_context, remember_fix_list
     scope = result.pop('_command_scope')
@@ -603,9 +624,10 @@ def defer_complete_check(db, actor, workspace, previous, result, data, change):
     preparation = db.info.get('_planning_preparation')
     if preparation is None or preparation['replay']:
         if db.info.get('_assignment_reply'):
-            queue_current_validation(db, actor, workspace)
+            _queue_edit_validation(db, actor, workspace)
         else:
-            queue_validation(db, actor, workspace, {k: v for k, v in data.items() if k != '_command_overlap_flags'})
+            _queue_edit_validation(db, actor, workspace,
+                                   {k: v for k, v in data.items() if k != '_command_overlap_flags'})
     from .issues import issue_key
     fresh_keys = {issue_key(f) for f in result['findings']}
     findings = [f for f in previous.get('findings', []) if not checked_scope or (
@@ -1580,11 +1602,10 @@ def create_workspace(db, actor, command, settings):
         reviews.resolve_route(db, workspace)
     # Only this draft's sessions changed; catalogues and external context remain under the same write lock.
     if value.visibility == 'private' and fork_base_content is not None:
-        from .jobs import queue_validation
         data = domain_snapshot(db, workspace, shared_inputs=shared_inputs)
         preparation = db.info.get('_planning_preparation')
         if preparation is None or preparation['replay']:
-            queue_validation(db, actor, workspace, data)
+            _queue_edit_validation(db, actor, workspace, data, action='workspace.create')
         result = None
     else:
         result = revalidate(db, workspace, edit_sources=edit_sources,

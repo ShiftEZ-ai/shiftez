@@ -189,8 +189,10 @@ class ImporterV34Tests(unittest.TestCase):
                     self.assertNotIn("write", permissions.values())
                 if name == "ci.yml":
                     self.assertEqual(set(doc["on"]),
-                                     {"pull_request", "push", "schedule", "workflow_dispatch", "workflow_call"})
-                    self.assertEqual(doc["on"]["push"]["branches"], ["release/*"])
+                                     {"pull_request", "workflow_dispatch", "workflow_call"})
+                    caller = yaml.load((workflows / 'main-browser-sweep.yml').read_bytes(), Loader=yaml.BaseLoader)
+                    self.assertEqual(caller["on"]["push"], {"branches": ["release/*"]})
+                    self.assertEqual(caller["jobs"]["pipeline"]["uses"], "./.github/workflows/ci.yml")
                     self.assertEqual(doc["on"]["workflow_dispatch"], {})
                     self.assertEqual(doc["on"]["workflow_call"], {
                         "inputs": {"browser_sweep": {"type": "boolean", "default": "false"}},
@@ -416,7 +418,8 @@ class ImporterV34Tests(unittest.TestCase):
             },
             'main-guard.yml': {'group': 'main-guard', 'cancel-in-progress': 'true'},
             'main-browser-sweep.yml': {
-                'group': 'main-browser-sweep', 'cancel-in-progress': 'false',
+                'group': "${{ github.event.schedule == '47 * * * *' && 'main-browser-sweep' || format('branch-ci-{0}', github.run_id) }}",
+                'cancel-in-progress': 'false',
             },
         }
         files = sorted(workflows.glob('*.yml')) + sorted(workflows.glob('*.yaml'))
@@ -483,7 +486,8 @@ class ImporterV34Tests(unittest.TestCase):
         workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
         jobs = yaml.load((workflows / 'ci.yml').read_text(), Loader=yaml.BaseLoader)['jobs']
         gate = jobs['ci-gate']
-        self.assertEqual(gate['name'], 'ci-gate')
+        self.assertEqual(gate['name'], "${{ (github.event_name == 'pull_request' || github.event_name == 'schedule') "
+                         "&& 'ci-gate' || 'ci-gate-branch' }}")
         self.assertEqual(gate['if'], 'always()')
         producers = ('checks', 'fast-static', 'static', 'unit', 'browser')
         self.assertCountEqual(gate['needs'], ('pr-unit', *producers))
@@ -523,7 +527,9 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertEqual(pilot['run'], '/opt/ci/venv/bin/python -I "$GITHUB_WORKSPACE/.trusted-verdict/'
                          '.github/scripts/affected_unit_pilot.py" test')
         for following in after_check:
-            if following not in affected_steps:
+            if following.get('id') == 'admission':
+                self.assertEqual(following['if'], "always() && github.event_name == 'pull_request'")
+            elif following not in affected_steps:
                 self.assertTrue(fallback in following['if'] or release_reuse in following['if'], following)
         by_name = {following.get('name'): following for following in gate['steps']}
         self.assertNotIn('Verify reused merge-group reports', by_name)
@@ -627,6 +633,44 @@ class ImporterV34Tests(unittest.TestCase):
                     self.assertEqual(json.loads(env.read_text().removeprefix('NEEDS_JSON=')), needs)
                 if pilot_runs:
                     self.assertEqual(output.read_text().splitlines(), ['run_affected_unit=true'])
+
+    def test_pr_admission_requires_successful_policy_and_both_verdicts(self):
+        jobs = yaml.load((HELPERS.parent / 'workflows/ci.yml').read_bytes(), Loader=yaml.BaseLoader)['jobs']
+        checks, gate = jobs['checks'], jobs['ci-gate']
+        guard, = [s for s in checks['steps'] if 'working_policy.py guard' in s.get('run', '')]
+        self.assertEqual(guard['id'], 'policy')
+        self.assertEqual(checks['outputs']['policy'], '${{ steps.policy.outcome }}')
+        steps = gate['steps']
+        trusted, = [s for s in steps if 'trusted_verdict.py --plan' in s.get('run', '')]
+        review, = [s for s in steps if 'review_verdict.py --fetch-event' in s.get('run', '')]
+        admission, = [s for s in steps if s.get('id') == 'admission']
+        self.assertEqual((trusted['id'], review['id']), ('trusted', 'review'))
+        self.assertLess(steps.index(review), steps.index(admission))
+        self.assertEqual(admission['if'], "always() && github.event_name == 'pull_request'")
+        for item in (checks, guard, gate, *steps):
+            self.assertNotIn('continue-on-error', item)
+        self.assertEqual(admission['env'], {
+            'BOOTSTRAP': '${{ needs.checks.outputs.bootstrap }}',
+            'POLICY': '${{ needs.checks.outputs.policy }}',
+            'PRODUCERS': '${{ steps.producers.outcome }}',
+            'RUN_VERDICT': '${{ steps.producers.outputs.run_verdict }}',
+            'TRUSTED': '${{ steps.trusted.outcome }}',
+            'REVIEW': '${{ steps.review.outcome }}',
+        })
+        passed = dict(BOOTSTRAP='false', RUN_VERDICT='true', POLICY='success',
+                      PRODUCERS='success', TRUSTED='success', REVIEW='success')
+
+        def run(env):
+            return subprocess.run(['bash', '-e', '-c', admission['run']], env=env,
+                                  capture_output=True, text=True, timeout=5).returncode
+
+        self.assertEqual(run(passed), 0)
+        for key, value in passed.items():
+            invalid = ('', 'true' if value == 'false' else 'false') if value != 'success' else (
+                '', 'skipped', 'cancelled', 'failure')
+            for bad in invalid:
+                with self.subTest(key=key, bad=bad):
+                    self.assertNotEqual(run(passed | {key: bad}), 0)
 
     def test_unit_only_gate_requires_default_branch_and_exact_producers(self):
         workflow = yaml.load((HELPERS.parent / 'workflows/ci.yml').read_text(), Loader=yaml.BaseLoader)
@@ -933,7 +977,7 @@ class ImporterV34Tests(unittest.TestCase):
             for job_id, job in jobs.items():
                 with self.subTest(workflow=name, job=job_id):
                     if name == 'ci.yml' and job_id in ('unit', 'pr-unit', 'browser') or (
-                            name == 'main-browser-sweep.yml' and job_id == 'sweep'):
+                            name == 'main-browser-sweep.yml' and job_id == 'pipeline'):
                         self.assertNotIn('timeout-minutes', job)
                     elif name == 'main-browser-sweep.yml':
                         self.assertIn('timeout-minutes', job)

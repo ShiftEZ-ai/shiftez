@@ -6,6 +6,10 @@ import math
 from pathlib import Path
 import re
 
+CI_WORKFLOW = ".github/workflows/ci.yml"
+BRANCH_WORKFLOW = ".github/workflows/main-browser-sweep.yml"
+NIGHTLY_TITLE = "Nightly full CI"
+
 ROOT = Path(__file__).resolve().parents[2]
 SETTINGS = Path(".github/ci-settings.json")
 SETTING_KEYS = ("pool", "lanes", "pr_cap_per_lane", "unit_wave", "slow_by_nature")

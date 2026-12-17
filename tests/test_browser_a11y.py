@@ -1302,7 +1302,8 @@ def test_account_menu_sign_out_focus_ring_stays_whole_in_its_scrolling_list(brow
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(update(m.Identity).where(m.Identity.id == h.seed['identities']['coordinator'])
                    .values(display_name='rota-coordinator (test) with a much longer display name than usual'))
-    phone = {'width': 320, 'height': 900}
+    # Without the desktop shortcuts row, a shorter viewport makes the phone list scroll too.
+    phone = {'width': 320, 'height': 568 if opened == 'on a phone' else 900}
     context, page = sign_in(browser, live_server, 'coordinator', viewport=phone if opened == 'on a phone' else {'width': 1440, 'height': 900},
                             color_scheme=scheme, route='requests')
     try:
@@ -1314,6 +1315,9 @@ def test_account_menu_sign_out_focus_ring_stays_whole_in_its_scrolling_list(brow
         expect(menu).to_be_visible()
         if opened != 'on a phone':
             page.set_viewport_size(phone)
+            expect(page.locator('.popover[aria-label=Account] + .pop-arrow')).to_be_hidden()
+        else:
+            assert menu.get_by_role('menu').evaluate('list => list.scrollHeight > list.clientHeight')
         page.evaluate("() => Promise.all(document.querySelector('.popover').getAnimations().map(a => a.finished))")
         page.wait_for_function('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))')
         page.keyboard.press('End')
@@ -1325,8 +1329,10 @@ def test_account_menu_sign_out_focus_ring_stays_whole_in_its_scrolling_list(brow
         assert ring['cuts'] == [], ring
         top, bottom, left, right = ring['popover']
         assert top >= 0 and left >= 0 and bottom <= ring['viewport'][0] and right <= ring['viewport'][1], ring
-        # Still the Account menu: nothing was chosen or signed out.
         expect(menu).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(menu).to_be_hidden()
+        expect(page.locator('.topbar .mobile-account')).to_be_focused()
     finally:
         context.close()
 

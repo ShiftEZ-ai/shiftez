@@ -1191,6 +1191,7 @@ button.cov-cell:hover{filter:brightness(.97)}
   /* The Account menu opened from that button before the window narrowed: its hidden button gives placeNear nothing to
      follow, so the menu sits at the bottom-left edge within the screen, Sign out included. */
   body:has(.sidebar-bottom .account-button[aria-expanded=true])>.popover[aria-label=Account]{top:auto!important;left:8px!important;bottom:calc(var(--status-footer-height,0px) + 8px);max-height:calc(100dvh - var(--status-footer-height,0px) - 16px)!important}
+  body:has(.sidebar-bottom .account-button[aria-expanded=true])>.popover[aria-label=Account]+.pop-arrow{display:none}
   .topbar{height:auto;min-height:var(--top-h);padding:var(--space-1) var(--space-3);gap:var(--space-2)}
   .page{--pt:16px;--pb:28px;--px:16px;padding:var(--space-4) var(--space-4) var(--space-7)}
   .page-head{flex-direction:column;align-items:flex-start;gap:var(--space-2-5);margin-bottom:var(--space-4)}

@@ -1,5 +1,5 @@
 """Withdrawing approved leave retracts every live linked record, whatever its kind, and Undo restores exactly those."""
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import select
@@ -28,7 +28,7 @@ def _future_day(monkeypatch):
 
 
 def _request(h, day):
-    start = datetime.combine(day, time(8), timezone.utc)
+    start = datetime(day.year, day.month, day.day, 8, tzinfo=timezone.utc)
     return request_leave(h, start=start.isoformat(), end=(start + timedelta(hours=4)).isoformat())['record']
 
 

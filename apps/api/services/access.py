@@ -65,12 +65,32 @@ def identity_for_change(db, actor, target_id):
     return row
 
 
+def _sign_in_role_state(identity, *, managed, accepted_at):
+    if identity is None:
+        return "unavailable"
+    if identity.disabled:
+        return "disabled"
+    return "pending" if managed and accepted_at is None else "current"
+
+
 def live_role_holder(db, binding, today):
     """A current, enabled holder can sign in only after accepting a managed account."""
-    if not _live(binding, today) or db.get(m.Identity, binding.identity_id).disabled:
+    if not _live(binding, today):
         return False
-    account = db.scalar(select(m.Account).where(m.Account.identity_id == binding.identity_id))
-    return account is None or account.accepted_at is not None
+    identity = db.get(m.Identity, binding.identity_id)
+    account = (db.scalar(select(m.Account).where(m.Account.identity_id == binding.identity_id))
+               if identity is not None and not identity.disabled else None)
+    return _sign_in_role_state(identity, managed=account is not None,
+                               accepted_at=account.accepted_at if account is not None else None) == "current"
+
+
+def role_history_state(binding, day, identity, account):
+    if binding.revoked:
+        return "revoked"
+    if not _live(binding, day):
+        return "scheduled" if binding.starts_on > day else "ended"
+    return _sign_in_role_state(identity, managed=account is not None,
+                               accepted_at=account["accepted_at"] if account is not None else None)
 
 
 def other_role_holders(db, department_id, identity_ids, role):

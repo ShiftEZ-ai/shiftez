@@ -2594,6 +2594,8 @@ export type FixListLeanSummary = {
   "checking"?: boolean;
   "check_status"?: "queued" | "running" | "succeeded" | "failed" | "cancelled" | null;
   "check_queued_at"?: string | null;
+  "check_started_at"?: string | null;
+  "check_completed_at"?: string | null;
   "population_note"?: string | null;
   "since"?: Record<string, unknown> | null;
   "checked_at"?: string | null;
@@ -2624,6 +2626,8 @@ export type FixListSummary = {
   "checking"?: boolean;
   "check_status"?: "queued" | "running" | "succeeded" | "failed" | "cancelled" | null;
   "check_queued_at"?: string | null;
+  "check_started_at"?: string | null;
+  "check_completed_at"?: string | null;
   "since"?: Record<string, unknown> | null;
   "checked_at"?: string | null;
   "places_filled": number;

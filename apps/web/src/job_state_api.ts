@@ -35,9 +35,16 @@ export function causeWords(c:StopCause,when='while it ran'){
   return c.actor?`${c.actor} ${did}${target} ${when}.`:`${what}${target} ${passive} ${when}.`;
 }
 
+/** Only the worker's own attempt counts. A queue timestamp or the page clock cannot fill either gap. */
+export function checkRuntimeMs(started?:string|null,completed?:string|null):number|null{
+  if(!started||!completed)return null;
+  const ms=Date.parse(completed)-Date.parse(started);
+  return Number.isFinite(ms)&&ms>=0?ms:null;
+}
+
 /** The failed-check line: its lead ("The check stopped after 2:33.") and the cause, when known. A check the server
  *  refused before it ran (`ran` false) says so, with no elapsed time. */
-export function stoppedWords(ms:number,details?:unknown,ran=true){
+export function stoppedWords(ms:number|null,details?:unknown,ran=true){
   const c=causeOf(details);
-  return {lead:ran?`The check stopped after ${clock(ms)}.`:'The check didn’t run.',cause:c?causeWords(c):''};
+  return {lead:ran?ms===null?'The check stopped.':`The check stopped after ${clock(ms)}.`:'The check didn’t run.',cause:c?causeWords(c):''};
 }

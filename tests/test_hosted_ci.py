@@ -449,7 +449,7 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
     browser = [f"tests/test_browser_{index:02d}.py" for index in range(40)]
     files = sorted(unit + browser)
     seconds = {path: 30 + index for index, path in enumerate(browser)}
-    event = {"repository": {"default_branch": "main", "full_name": "ShiftEZ-ai/shiftez-clinical"}}
+    event = {"schedule": "47 * * * *", "repository": {"default_branch": "main", "full_name": "ShiftEZ-ai/shiftez-clinical"}}
     caller = "ShiftEZ-ai/shiftez-clinical/.github/workflows/main-browser-sweep.yml@refs/heads/main"
     monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
     monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
@@ -498,10 +498,11 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
         selected = dict(line.split("=", 1) for line in output.read_text().splitlines())
         assert (selected["browser_sweep"], selected["pr_unit_only"]) == (expected, "false")
 
-    # The ordinary CI workflow keeps the full nightly plan.
+    # The same caller keeps the full nightly plan.
     narrow = trusted_ci.settings() | {"unit_shards": 2, "browser_shards": 40}
     with monkeypatch.context() as context:
-        context.setenv("GITHUB_WORKFLOW_REF", caller.replace("main-browser-sweep", "ci"))
+        context.setitem(event, "schedule", "17 2 * * *")
+        assert not trusted_ci.main_browser_sweep(event, "schedule")
         context.setattr(trusted_ci, "settings", lambda **kwargs: narrow)
         full = trusted_ci.plan(base, False)
     assert "selection" not in full

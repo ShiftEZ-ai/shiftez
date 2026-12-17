@@ -5,8 +5,9 @@ import re
 import subprocess
 from urllib.parse import quote
 
+from ci_settings import BRANCH_WORKFLOW, CI_WORKFLOW, NIGHTLY_TITLE
+
 IMAGE_WORKFLOW = ".github/workflows/image.yml"
-CI_WORKFLOW = ".github/workflows/ci.yml"
 TRUSTED_VERDICT_STEP = "Trusted source/node/canary/allowance verdict"
 REVIEW_VERDICT_STEP = "Verify independent critical review verdict"
 MERGE_REUSE_STEP = "Verify reused merge-group reports"
@@ -303,10 +304,26 @@ def verified_candidate(api, repository, server, default, signer, primary_image, 
     return digest, source_build
 
 
+def branch_gate_name(run):
+    """GitHub prefixes a reusable workflow's job with the calling job name."""
+    if run.get("path") == CI_WORKFLOW and run.get("event") == "workflow_dispatch":
+        return "ci-gate-branch"
+    if run.get("path") != BRANCH_WORKFLOW:
+        return None
+    if run.get("event") == "schedule" and run.get("display_title") == NIGHTLY_TITLE:
+        return "Main browser sweep / ci-gate"
+    if run.get("event") == "push" and str(run.get("head_branch") or "").startswith("release/"):
+        return "Release CI / ci-gate-branch"
+    return None
+
+
 def verify_ci_gate(api, repository, commit, ci, gate):
     """Require a passing full-suite verdict, or a verified identical-tree release/* PR reuse receipt."""
     refusal = ("The candidate needs a full-suite CI run at the exact tag commit. "
                "Run CI on its protected branch before tagging.")
+    expected = branch_gate_name(ci)
+    if not expected or gate.get("name") != expected:
+        raise SystemExit(refusal)
     steps = {step["name"]: step["conclusion"] for step in gate.get("steps", [])}
     if steps.get(MERGE_REUSE_STEP) not in (None, "skipped"):
         raise SystemExit(refusal)

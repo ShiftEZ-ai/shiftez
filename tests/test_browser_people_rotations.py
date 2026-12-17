@@ -1,7 +1,9 @@
 """People × Days, Layers › Rotations (on by default): a day with no duty and no leave names the person's rotation by its
 type's short name, read out whole; protected time is an outlined PT chip under the day's duties; both are keyed, and
-turning the layer off clears them. Fixtures are fictional and made through the API."""
+turning the layer off clears them. While it is on, recorded protected time is its PT chip, never leave hatching over the
+day. Fixtures are fictional and made through the API."""
 from datetime import date, timedelta
+import re
 
 import pytest
 from playwright.sync_api import expect
@@ -15,6 +17,7 @@ from .test_residency import REASON, lead_of
 pytestmark = pytest.mark.browser
 VIEW = '#schedule-view'
 TYPE = 'Fictional emergency rotation'
+LEAVE_CLASS = re.compile(r'(^|\s)leave(\s|$)')
 
 
 @pytest.fixture
@@ -86,5 +89,43 @@ def test_people_by_days_names_rotations_and_protected_time(browser, live_server,
         settled(page)
         expect(page.locator(f'{VIEW} .pg-rot, {VIEW} .pg-pt')).to_have_count(0)
         expect(cell(page, person, day).locator('.pg-chip')).to_have_count(1)
+    finally:
+        context.close()
+
+
+def test_protected_time_is_left_to_the_rotations_layer(browser, live_server, all_roles, placed):
+    """Recorded protected time is the Rotations layer's PT chip, never the leave layer's hatching over the whole day (a
+    protected morning is not a day away); with that layer off it is still shaded, and other leave always is (a colleague
+    off rotation: leave is not allowed during the first person's rotation)."""
+    w, person, day, other = placed
+    h = all_roles
+    colleague = h.seed['people'][1]
+    h.command('coordinator', 'availability.record', {'person_id': colleague, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
+        'start': f'{other}T00:00:00+02:00', 'end': f'{date.fromisoformat(other) + timedelta(days=1)}T00:00:00+02:00',
+        'private_reason': 'Fictional day of leave'})
+    w = checked(h, w)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, f"schedule/people/{day}?edit={w['id']}", alert=True)
+        expect(page.locator(VIEW)).to_have_attribute('aria-label', 'People view')
+        settled(page)
+        # Leave and wishes is on: the colleague's day of leave is hatched, so the leave read has landed.
+        expect(cell(page, colleague, other)).to_have_class(LEAVE_CLASS)
+        # The protected morning is the PT chip beside the afternoon's duty, not leave over the day.
+        worked = cell(page, person, day)
+        expect(worked.get_by_role('img', name='Protected time', exact=True)).to_have_count(1)
+        expect(worked).not_to_have_class(LEAVE_CLASS)
+        assert 'On leave or away' not in (worked.get_attribute('data-tip') or '')
+        assert 'on leave' not in (worked.locator('.pg-chip').get_attribute('aria-label') or '')
+        # Layers › Rotations off: no PT chip, so the leave layer shades the protected time again.
+        layers = view_settings(page.locator('.planner-toolbar'), 'Layers')
+        layers.get_by_label('Rotations', exact=True).uncheck()
+        close_popover(page)
+        settled(page)
+        worked = cell(page, person, day)
+        expect(worked).to_have_class(LEAVE_CLASS)
+        expect(worked).to_have_attribute('data-tip', re.compile(r'^On leave or away'))
+        expect(worked.locator('.pg-pt')).to_have_count(0)
+        expect(cell(page, colleague, other)).to_have_class(LEAVE_CLASS)
     finally:
         context.close()

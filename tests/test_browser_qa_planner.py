@@ -7,6 +7,7 @@ from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, sign_in, navigate, pick_view, toolbar, close_popover  # noqa: F401
 from .test_browser import fix_pill
+from .test_browser_home_phone_waiting import json_route
 
 pytestmark = pytest.mark.browser
 
@@ -81,9 +82,17 @@ def test_rota_health_names_sessions_and_a_failed_check_is_rerun_from_the_footer(
     workspace, _ = checked_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        # The automatic check fails once (server error): the footer offers the check instead of a top-bar button.
+        # The rota's complete check is pending on the server (an edit's, scope command_changes): the page joins it (an
+        # opening alone starts none, #432), and that check fails once (server error): the footer offers the check
+        # instead of a top-bar button.
+        def pending(body):
+            if body.get('workspace', {}).get('id') == workspace['id']:
+                body['workspace']['validation'] = {**(body['workspace'].get('validation') or {}), 'scope': 'command_changes'}
+                body['workspace']['validation_current'] = False
+        reads = re.compile(r'/api/workspaces/' + workspace['id'] + r'(\?|$)')
+        json_route(page, reads, pending)
         page.route(re.compile(r'.*/api/commands$'), lambda route: route.fulfill(status=500, content_type='application/json',
-            body='{"error":{"code":"INTERNAL","message":"Temporary failure"}}') if 'workspace.validate' in (route.request.post_data or '') else route.continue_())
+            body='{"error":{"code":"INTERNAL","message":"Temporary failure"}}') if (route.request.post_data_json or {}).get('kind') == 'job.create' else route.continue_())
         h.policy({'kind': 'min_rest', 'hours': 11})  # a new rule: the stored check is now outdated
         page.reload()
         navigate(page, 'planner')
@@ -93,6 +102,7 @@ def test_rota_health_names_sessions_and_a_failed_check_is_rerun_from_the_footer(
         expect(again).to_be_visible(timeout=20000)
         expect(page.locator('.topbar').get_by_role('button', name='Check rota')).to_have_count(0)
         page.unroute(re.compile(r'.*/api/commands$'))
+        page.unroute(reads)
         again.click()
         expect(page.locator('.toast').filter(has_text='Checked:')).to_be_visible()
         # The checked rota's Fix list: each must-fix cause says what and when (the server's words and meta).

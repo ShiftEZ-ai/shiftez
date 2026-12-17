@@ -296,6 +296,13 @@ def ledger_measure(keys):
     return keys, m.FairnessLedger.person_id
 
 
+def in_force(db, department_id, column):
+    """`column` names a current publication of a non-archived rota (schedule.current_publications): archived rotas'
+    retained rows stay out of every read until Restore. A Boolean test keeps the (department, key, day) index."""
+    ids = current_publications(db, [department_id], as_query=True).with_only_columns(m.Publication.id).order_by(None)
+    return column.in_(ids).is_(True)
+
+
 def sums(db, department_id, keys, start, end, people, pairs=False):
     """Ledger totals per person (or per person and other person) over [start, end)."""
     if not people or start >= end:
@@ -309,7 +316,8 @@ def sums(db, department_id, keys, start, end, people, pairs=False):
     keys, person = ledger_measure(keys)
     columns = (person, L.other_person_id) if pairs else (person,)
     query = (select(*columns, func.sum(L.value)).where(L.department_id == department_id, L.metric_key.in_(keys),
-             L.bucket >= start, L.bucket < end, person.in_(list(people))).group_by(*columns))
+             L.bucket >= start, L.bucket < end, person.in_(list(people)), in_force(db, department_id, L.publication_id))
+             .group_by(*columns))
     return {tuple(row[:-1]) if pairs else row[0]: float(row[-1]) for row in db.execute(query)}
 
 
@@ -384,7 +392,8 @@ def weekends(db, department_id, keys, start, end, people, rule, windows=None):
     L = m.FairnessLedger
     seen = defaultdict(set)
     for pid, day in db.execute(select(L.person_id, L.bucket).where(L.department_id == department_id, L.metric_key.in_(keys),
-                                                                   L.bucket >= start, L.bucket < end, L.person_id.in_(list(people)))):
+                                                                   L.bucket >= start, L.bucket < end, L.person_id.in_(list(people)),
+                                                                   in_force(db, department_id, L.publication_id))):
         if windows is not None and not any(a <= day < b for a, b in windows.get(pid, [])):
             continue
         weekend = f.weekend_of(day, rule)
@@ -511,12 +520,11 @@ def history(db, data, policies):
                     audience[pid].append((request, intervals, keys))
     L = m.FairnessLedger
     if audience:
-        publication_ids = current_publications(db, [department], as_query=True).with_only_columns(P.id).order_by(None)
         # Keep publication membership a Boolean filter so PostgreSQL can hash the IDs
         # once for the streamed ledger scan.
         query = select(L.metric_key, L.person_id, L.bucket, func.sum(L.value)).where(
             L.department_id == department, L.metric_key.in_(ledger_keys), L.bucket >= start, L.bucket < end,
-            L.person_id.in_(audience), L.publication_id.in_(publication_ids).is_(True),
+            L.person_id.in_(audience), in_force(db, department, L.publication_id),
         ).group_by(L.metric_key, L.person_id, L.bucket).execution_options(yield_per=1000)
         for key, pid, day, value in db.execute(query):
             for request, intervals, keys in audience[pid]:
@@ -595,12 +603,10 @@ def _legacy_history(db, data, policies):
         ledger_people = {pid for _, _, requested in requests for pid, intervals in requested.items() if intervals}
         if ledger_keys:
             L = m.FairnessLedger
-            publication_ids = (current_publications(db, [department], as_query=True)
-                               .with_only_columns(m.Publication.id).order_by(None))
             for key, pid, other, day, value in db.execute(select(L.metric_key, L.person_id, L.other_person_id, L.bucket, func.sum(L.value))
                     .where(L.department_id == department, L.metric_key.in_(ledger_keys), L.person_id.in_(ledger_people),
                            L.bucket >= min(start for start, _ in ledger_windows), L.bucket < max(end for _, end in ledger_windows),
-                           L.publication_id.in_(publication_ids))
+                           in_force(db, department, L.publication_id))
                     .group_by(L.metric_key, L.person_id, L.other_person_id, L.bucket)):
                 indexed[key, pid].append((day, other, float(value)))
     cache = {}
@@ -887,7 +893,8 @@ def _goals_uncached(db, actor, workspace, who, first, last):
     if reports:
         for key, bucket, value in db.execute(select(L.metric_key, L.bucket, L.value).where(
                 L.department_id == actor.department_id, L.metric_key.in_({'goal:' + r['goal_id'] for r in reports}),
-                L.person_id.is_(None), L.bucket >= first, L.bucket < last).order_by(L.bucket, L.id)):
+                L.person_id.is_(None), L.bucket >= first, L.bucket < last,
+                in_force(db, actor.department_id, L.publication_id)).order_by(L.bucket, L.id)):
             trends[key].append({'starts_on': bucket.isoformat(), 'score': value})
     for report in reports:
         trend = trends['goal:' + report['goal_id']]
@@ -1016,11 +1023,11 @@ def schedule(db, workspace, *, focus_ids=None):
 
 
 def score_trend(db, department_id, first, last):
-    """Current publications starting in [first, last), with scores from whole-rota checks."""
+    """Current publications of non-archived rotas starting in [first, last), with scores from whole-rota checks."""
     P, W = m.Publication, m.Workspace
-    rows = db.execute(select(P.id, P.workspace_id, W.name, P.sequence, P.starts_on, P.ends_on, P.validation).join(W, W.id == P.workspace_id)
-                      .where(P.department_id == department_id, P.current.is_(True), P.starts_on >= first, P.starts_on < last)
-                      .order_by(P.starts_on, P.sequence))
+    rows = db.execute(current_publications(db, [department_id], as_query=True)
+                      .with_only_columns(P.id, P.workspace_id, W.name, P.sequence, P.starts_on, P.ends_on, P.validation)
+                      .where(P.starts_on >= first, P.starts_on < last))
     result = []
     for pid, wid, name, seq, a, b, validation in rows:
         score = (normalized_check(validation) or {}).get('score') or {}
@@ -1146,7 +1153,7 @@ def distribution(db, actor, metric='duties', who=None, type_ids=None, service_id
         W = m.WishLedger
         for pid, day, value in db.execute(select(W.person_id, W.period_start, W.value).where(
                 W.department_id == actor.department_id, W.metric == metric, W.period_start >= first, W.period_start < last,
-                W.person_id.in_(people))):
+                W.person_id.in_(people), in_force(db, actor.department_id, W.publication_id))):
             monthly[pid][day.strftime('%Y-%m')] += float(value)
     else:
         wanted = set(f.keys_for(rule))
@@ -1157,7 +1164,8 @@ def distribution(db, actor, metric='duties', who=None, type_ids=None, service_id
             # (department, key, day) index for a whole-department scan.
             parts = [select(*columns, literal(key).label('key')).where(
                 L.department_id == actor.department_id, L.metric_key == ledger_measure([key])[0][0], L.bucket >= first, L.bucket < last,
-                person.in_(people)).group_by(*group) for key in sorted(wanted | set(group_keys))]
+                person.in_(people), in_force(db, actor.department_id, L.publication_id)).group_by(*group)
+                for key in sorted(wanted | set(group_keys))]
             return db.execute(parts[0] if len(parts) == 1 else union_all(*parts))
 
         if metric == 'weekends':  # a weekend counts once per person (and group), however many duties or keys: read the days
@@ -1414,7 +1422,8 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
         from .wishes import outcome_reasons
         W = m.WishLedger
         for pid, v in db.execute(select(W.publication_id, W.value).where(W.department_id == actor.department_id, W.person_id == person_id,
-                                 W.metric == metric, W.period_start >= first, W.period_start < last)):
+                                 W.metric == metric, W.period_start >= first, W.period_start < last,
+                                 in_force(db, actor.department_id, W.publication_id))):
             value[pid] += float(v)
         from .schedule import in_force_snapshot
         legacy = []
@@ -1434,9 +1443,8 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
                                              'outcome_reasons': outcome_reasons(actor, w.outcome_reasons)})
     elif goal is not None:
         from .schedule import in_force_snapshot
-        snapshots = [(pub.id, in_force_snapshot(db, pub)) for pub in db.scalars(select(m.Publication).where(
-            m.Publication.department_id == actor.department_id, m.Publication.workspace_id == workspace_id,
-            m.Publication.current.is_(True)))]
+        snapshots = [(pub.id, in_force_snapshot(db, pub))
+                     for pub in current_publications(db, [actor.department_id], workspace_ids=[workspace_id])]
         for publication_id, _, _, day, amount in publication_facts(db, actor.department_id, f.keys_for(rule),
                 first, last, [person_id], snapshots=snapshots, policy=goal, data=goal_data):
             value[publication_id] += amount
@@ -1446,7 +1454,8 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
         keys = f.keys_for(rule)
         stored_keys, person_column = ledger_measure(keys)
         query = select(L.publication_id, L.bucket, L.value).where(L.department_id == actor.department_id, person_column == person_id,
-                                                                  L.metric_key.in_(stored_keys), L.bucket >= first, L.bucket < last)
+                                                                  L.metric_key.in_(stored_keys), L.bucket >= first, L.bucket < last,
+                                                                  in_force(db, actor.department_id, L.publication_id))
         if other:
             query = query.where(L.other_person_id == other.id)
         weekend_days = defaultdict(set)

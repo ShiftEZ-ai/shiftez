@@ -114,6 +114,7 @@ def test_new_draft_dates_by_preset_mouse_and_keyboard(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.usefixtures('branding_editor')
 def test_week_start_follows_the_department_setting(browser, live_server, h):
     me = h.get('admin', '/api/me')
     org, dept = me['organisation'], me['department']

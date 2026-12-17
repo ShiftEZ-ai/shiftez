@@ -123,8 +123,11 @@ def test_participant_and_role_pickers_work_by_keyboard(browser, live_server, h):
         editor.get_by_role('button', name='Add participant', exact=True).click()
         card = editor.locator('.nested-card').last
         person, role = card.get_by_label('Participant', exact=True), card.get_by_label('Participation role', exact=True)
-        # Participant: a key typed on the field starts the search in the shared picker; Enter picks the match.
+        # Participant: wait for people_picker.ts to finish loading and enable the field before focusing and typing,
+        # else focus stays on Add participant and the picker never opens.
+        expect(person).to_be_enabled()
         person.focus()
+        expect(person).to_be_focused()
         page.keyboard.type('Person 17')
         picker = page.locator('.picker')
         expect(picker.get_by_role('combobox', name='Search Participant')).to_be_focused()

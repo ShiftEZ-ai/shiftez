@@ -526,7 +526,7 @@ def test_browser_shards_use_pinned_toolchain_image_with_zero_online_fallback():
     postgres_idx = next(i for i, step in enumerate(steps) if step.get("id") == "postgres")
     checkout_idx = next(i for i, step in enumerate(steps) if step.get("uses", "").startswith("actions/checkout@"))
     assert names[0] == "Require GitHub-hosted execution"
-    assert steps[1]["if"] == "inputs.suite == 'unit'"
+    assert "if" not in steps[1]
     assert steps[2] == pull
     assert steps.index(pull) < checkout_idx < postgres_idx < steps.index(verify)
     assert pull["if"] == "inputs.suite == 'browser'"
@@ -1031,15 +1031,17 @@ def test_pinned_image_pull_stops_on_success_or_third_failure(step_id, marker, fa
     script = next(step["run"] for step in job["steps"] if step.get("id") == step_id)
     body = script.split(f"3<<'{marker}'", 1)[1].split("\n", 1)[1].split(f"\n{marker}\n", 1)[0]
     if step_id == "postgres":
-        assert 'bash -eu -c "$CI_POSTGRES_PULL"' in body
+        assert '3<<< "$CI_POSTGRES_PULL"' in job["steps"][1]["run"]
         body = job["env"]["CI_POSTGRES_PULL"]
     # Stop before container creation and record backoff without waiting.
     stubs = """
+    exec 4>&2
     pulls=0
     docker() {
       case "$1" in
         image) return 1 ;;
-        pull) echo pull >&2; pulls=$((pulls + 1)); [ "$pulls" -gt "$FAILURES" ] ;;
+        login) return 0 ;;
+        pull) echo pull >&4; pulls=$((pulls + 1)); [ "$pulls" -gt "$FAILURES" ] ;;
         *) exit 2 ;;
       esac
     }
@@ -1047,9 +1049,13 @@ def test_pinned_image_pull_stops_on_success_or_third_failure(step_id, marker, fa
     touch() { exit 0; }
     """
     result = subprocess.run(["bash", "-eu", "-c", stubs + body, "test", "state"],
-                            env={**os.environ, **job["env"], "FAILURES": str(failures)}, capture_output=True, text=True)
+                            env={**os.environ, **job["env"], "FAILURES": str(failures),
+                                 "GHCR_TOKEN": "synthetic", "GITHUB_ACTOR": "tester"}, capture_output=True, text=True)
     assert result.returncode == int(failures == 3)
-    assert result.stderr.splitlines() == ["pull", "sleep 2", "pull", "sleep 4", "pull"][:2 * failures + 1]
+    expected = ["pull", "sleep 2", "pull", "sleep 4", "pull"][:2 * failures + 1]
+    if step_id == "postgres" and failures == 3:
+        expected.append("Postgres image pull failed")
+    assert result.stderr.splitlines() == expected
 
 
 def test_shard_pulls_the_database_image_early_without_blocking():
@@ -1057,22 +1063,37 @@ def test_shard_pulls_the_database_image_early_without_blocking():
     steps, start, _, _ = shard_postgres_steps()
     prefetch = steps[1]
     assert steps[0]["name"] == "Require GitHub-hosted execution"
-    assert prefetch["if"] == "inputs.suite == 'unit'"
+    assert "if" not in prefetch
+    assert prefetch["env"] == {"GHCR_TOKEN": "${{ github.token }}"}
+    assert "GHCR_TOKEN" not in job["env"]
+    assert not any("GHCR_TOKEN" in step.get("env", {}) for step in steps[2:])
+    guard = next(step for step in steps if step.get("id") == "postgres-auth-clean")
+    assert guard["if"] == f"always() && steps.{prefetch['id']}.outcome == 'success'"
+    assert steps.index(prefetch) < steps.index(guard) < next(
+        i for i, step in enumerate(steps) if step.get("name") == "Load initial controls from the exact PR head"
+    )
     assert steps.index(prefetch) < next(i for i, step in enumerate(steps) if "checkout@" in step.get("uses", ""))
     assert '3<<< "$CI_POSTGRES_PULL"' in prefetch["run"] and "docker run" not in prefetch["run"]
-    assert 'docker pull --quiet "$CI_POSTGRES_IMAGE"' in job["env"]["CI_POSTGRES_PULL"]
+    assert 'docker pull --quiet --platform linux/amd64 "$CI_POSTGRES_IMAGE"' in job["env"]["CI_POSTGRES_PULL"]
     assert ') < /dev/null > "$state/pull.log" 2>&1 &' in prefetch["run"]
     assert start["if"] == "inputs.suite == 'browser' || steps.shard-features.outputs.needs_postgres == 'true'"
     script = start["run"]
-    assert script.index('timeout --kill-after=2s') < script.index("CI_POSTGRES_PULL") < script.index("docker run")
+    assert script.index('timeout --kill-after=2s') < script.index('cat "$image/status"') < script.index("docker run")
     assert ') < /dev/null > "$state/start.log" 2>&1 &' in script
     image = job["env"]["CI_POSTGRES_IMAGE"]
-    assert re.fullmatch(r"public\.ecr\.aws/docker/library/postgres@sha256:[0-9a-f]{64}", image)
+    assert re.fullmatch(r"ghcr\.io/shiftez-ai/shiftez-clinical-public@sha256:[0-9a-f]{64}", image)
     workflow_text = (ROOT / ".github/workflows/ci-tests.yml").read_text(encoding="utf-8")
+    assert "public.ecr.aws" not in workflow_text and "secrets." not in workflow_text
+    assert workflow_text.count('docker pull --quiet --platform linux/amd64 "$CI_POSTGRES_IMAGE"') == 1
+    assert "--pull=never" in script and "docker pull" not in script
     assert not re.search(r"(?<![/\w.-])postgres@sha256:", workflow_text)
 
 
-def shard_postgres_harness(tmp_path, docker_script):
+def shard_postgres_harness(tmp_path, docker_script, *, prefetched=True):
+    if prefetched:
+        (tmp_path / "ci-postgres-image").mkdir()
+        (tmp_path / "ci-postgres-image/status").write_text("0\n")
+        (tmp_path / "ci-postgres-image/wait").write_text("0\n")
     _, start, wait, _ = shard_postgres_steps()
     job_env = shard_job()["env"]
     stubs = tmp_path / "bin"
@@ -1151,19 +1172,20 @@ def test_shard_postgres_records_fsync_in_both_setup_probes():
 @pytest.mark.parametrize("failure, expected_status", [("bundle", "0"), ("readiness", "137")])
 def test_shard_postgres_cleanup_waits_for_startup_to_settle(tmp_path, failure, expected_status):
     steps = {step.get("name"): step for step in shard_job()["steps"]}
-    release = tmp_path / "release-pull"
+    release = tmp_path / "release-create"
     os.mkfifo(release)
-    os.mkfifo(tmp_path / "pull-started")
+    os.mkfifo(tmp_path / "create-started")
     start, wait, env = shard_postgres_harness(tmp_path, """
 case "$1" in
-  image) [ "$FAILURE" != bundle ] ;;
-  pull) printf 'pull\\n' > "$RUNNER_TEMP/pull-started"
-        read -r release < "$RUNNER_TEMP/release-pull" ;;
-  run) touch "$RUNNER_TEMP/container"; echo synthetic-container ;;
+  run) if [ "$FAILURE" = bundle ]; then
+         printf 'creating\\n' > "$RUNNER_TEMP/create-started"
+         read -r release < "$RUNNER_TEMP/release-create"
+       fi
+       touch "$RUNNER_TEMP/container"; echo synthetic-container ;;
   port) echo 127.0.0.1:54321 ;;
   exec) if [ "$FAILURE" = readiness ]; then
           kill -ALRM "$(cat "$RUNNER_TEMP/startup-timer")"
-          read -r never < "$RUNNER_TEMP/release-pull"
+          read -r never < "$RUNNER_TEMP/release-create"
         fi ;;
   container) test -f "$RUNNER_TEMP/container" && echo synthetic-container ;;
   rm) cat "$RUNNER_TEMP/ci-postgres/status" > "$RUNNER_TEMP/status-at-removal"
@@ -1172,7 +1194,7 @@ case "$1" in
   *) exit 2 ;;
 esac
 """)
-    # Trigger the real startup timer from pg_isready. For a cold pull, let the join step release it.
+    # Trigger the real startup timer from pg_isready. For a pending create, let the join step release it.
     env.update(FAILURE=failure, REAL_TIMEOUT=shutil.which("timeout"))
     timeout = tmp_path / "bin/timeout"
     timeout.write_text("""#!/bin/bash
@@ -1180,7 +1202,7 @@ set -eu
 if [ "$2" = "${CI_POSTGRES_STARTUP_SECONDS}s" ]; then
   echo "$$" > "$RUNNER_TEMP/startup-timer"
 elif [ "$3" = bash ] && [ "$FAILURE" = bundle ]; then
-  printf 'start\\n' > "$RUNNER_TEMP/release-pull"
+  printf 'start\\n' > "$RUNNER_TEMP/release-create"
 fi
 exec "$REAL_TIMEOUT" "$@"
 """, encoding="utf-8")
@@ -1188,7 +1210,7 @@ exec "$REAL_TIMEOUT" "$@"
     with os.fdopen(os.open(release, os.O_RDWR), "r"):
         subprocess.run(["bash", "-e", "-c", start], env=env, check=True, timeout=5)
         if failure == "bundle":
-            subprocess.run(["bash", "-c", 'read -r started < "$RUNNER_TEMP/pull-started"'], env=env,
+            subprocess.run(["bash", "-c", 'read -r started < "$RUNNER_TEMP/create-started"'], env=env,
                            check=True, timeout=5)
             (tmp_path / "ci-core-bundle.status").write_text("1\n", encoding="utf-8")
             (tmp_path / "ci-core-bundle.log").write_text("synthetic corrupt bundle\n", encoding="utf-8")
@@ -1366,12 +1388,13 @@ if [ "$1" = "$STALL_OPERATION" ]; then
   exec "$TEST_PYTHON" -I "$RUNNER_TEMP/stalled-client.py"
 fi
 case "$1" in
-  image) test "$STALL_OPERATION" != pull ;;
+  image) exit 1 ;;
+  login) exit 0 ;;
   run|container) echo synthetic-container ;;
   port) echo 127.0.0.1:54321 ;;
   *) exit 2 ;;
 esac
-""")
+""", prefetched=operation not in {"pull", "login"})
     env.update(STALL_OPERATION=operation, TEST_PYTHON=sys.executable, REAL_TIMEOUT=shutil.which("timeout"),
                STALL_TIMER=timer)
     timeout = tmp_path / "bin/timeout"
@@ -1431,12 +1454,15 @@ def test_process_exited_falls_back_when_pidfd_open_is_absent(monkeypatch):
     assert process_exited(proc.pid)
 
 
-@pytest.mark.parametrize("operation", ["pull", "run", "exec"])
+@pytest.mark.parametrize("operation", ["login", "pull", "run", "exec"])
 def test_shard_postgres_startup_kills_a_stalled_client(tmp_path, operation):
     timer = shard_job()["env"]["CI_POSTGRES_STARTUP_SECONDS"] + "s"
     start, wait, env = stalled_postgres_client(tmp_path, operation, timer)
     pid = tmp_path / "client-pid"
     try:
+        if operation in {"login", "pull"}:
+            run_postgres_prefetch(tmp_path, env)
+            assert (tmp_path / "ci-postgres-image/status").read_text().strip() == "137"
         subprocess.run(["bash", "-e", "-c", start], env=env, check=True, timeout=5)
         result = subprocess.run(["bash", "-e", "-c", wait], env=env, capture_output=True, text=True, timeout=5)
         assert result.returncode == 1 and "failed to become ready" in result.stdout
@@ -1718,23 +1744,85 @@ def test_shallow_census_fetches_the_historical_verdict_fixture(tmp_path):
     assert git("show", base + ":.github/scripts/ci_artifacts.py", cwd=clone) == "print('base')"
 
 
-@pytest.mark.parametrize("status", [0, 1])
-def test_prefetch_status_controls_container_creation(tmp_path, status):
+def run_postgres_prefetch(tmp_path, env, token="synthetic", actor="tester"):
+    steps = shard_job()["steps"]
+    guard = next(step for step in steps if step.get("id") == "postgres-auth-clean")
+    subprocess.run(["bash", "-e", "-c", steps[1]["run"]],
+                   env={**env, "GITHUB_ACTOR": actor, "GHCR_TOKEN": token}, check=True, timeout=5)
+    subprocess.run(["bash", "-e", "-c", guard["run"]], env=env, check=True, timeout=8)
+    assert not (tmp_path / "ci-postgres-image/auth").exists()
+    assert "synthetic" not in (tmp_path / "ci-postgres-image/pull.log").read_text()
+
+
+def test_postgres_cache_hit_skips_registry_access(tmp_path):
+    _, _, env = shard_postgres_harness(tmp_path, """
+test -z "${GHCR_TOKEN:-}"
+echo "$1" >> "$RUNNER_TEMP/operations"
+test "$*" = "image inspect $CI_POSTGRES_IMAGE"
+""", prefetched=False)
+    run_postgres_prefetch(tmp_path, env)
+    assert (tmp_path / "operations").read_text().splitlines() == ["image"]
+    assert (tmp_path / "ci-postgres-image/status").read_text().strip() == "0"
+
+
+def test_postgres_prefetch_never_falls_back_to_anonymous_access(tmp_path):
+    _, _, env = shard_postgres_harness(tmp_path, """
+if [ "$1" != image ]; then touch "$RUNNER_TEMP/registry-access"; fi
+exit 1
+""", prefetched=False)
+    run_postgres_prefetch(tmp_path, env, token="")
+    assert not (tmp_path / "registry-access").exists()
+    assert (tmp_path / "ci-postgres-image/status").read_text().strip() != "0"
+
+
+def test_postgres_prefetch_blocks_candidate_when_auth_remains(tmp_path):
+    state = tmp_path / "ci-postgres-image"
+    (state / "auth").mkdir(parents=True)
+    (state / "status").write_text("0\n")
+    guard = next(step for step in shard_job()["steps"] if step.get("id") == "postgres-auth-clean")
+    result = subprocess.run(["bash", "-e", "-c", guard["run"]], timeout=5,
+                            env={**os.environ, "RUNNER_TEMP": str(tmp_path), "CI_POSTGRES_STARTUP_SECONDS": "1"})
+    assert result.returncode == 1
+    assert not (state / "wait").exists()
+    assert not (state / "auth").exists()
+
+
+@pytest.mark.parametrize("failure", ["none", "pull", "login"], ids=["0", "1", "login"])
+def test_prefetch_status_controls_container_creation(tmp_path, failure):
+    # Approved fork PRs have the read-only workflow token and no repository secrets.
+    ci = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)
+    assert "pull_request" in ci["on"] and "pull_request_target" not in ci["on"]
+    assert shard_job()["if"] == "vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private"
     start, wait, env = shard_postgres_harness(tmp_path, """
 case "$1" in
-  image) exit "$IMAGE_STATUS" ;;
-  pull) exit "$IMAGE_STATUS" ;;
+  image) exit 1 ;;
+  login) test -z "${GHCR_TOKEN:-}"
+         test "$*" = "login ghcr.io --username fork-contributor --password-stdin"
+         read -r value
+         test "$value" = synthetic
+         echo 'synthetic registry response' >&2
+         test "$DOCKER_CONFIG" = "$RUNNER_TEMP/ci-postgres-image/auth"
+         touch "$DOCKER_CONFIG/config.json" "$RUNNER_TEMP/login"
+         test "$FAILURE" != login ;;
+  pull) test "$*" = "pull --quiet --platform linux/amd64 $CI_POSTGRES_IMAGE"
+        echo 'synthetic registry response' >&2
+        test -z "${GHCR_TOKEN:-}"
+        test -f "$DOCKER_CONFIG/config.json"
+        touch "$RUNNER_TEMP/pulled"
+        test "$FAILURE" != pull ;;
   run) touch "$RUNNER_TEMP/created"; echo synthetic-container ;;
   port) echo 127.0.0.1:54321 ;;
   exec) exit 0 ;;
   *) exit 2 ;;
 esac
-""")
-    env["IMAGE_STATUS"] = str(status)
-    prefetch = shard_job()["steps"][1]["run"]
-    # Keep the pull backoff test separate from this handoff.
+""", prefetched=False)
+    status = int(failure != "none")
+    env["FAILURE"] = failure
     env["CI_POSTGRES_PULL"] = 'function sleep { :; }\n' + env["CI_POSTGRES_PULL"]
-    subprocess.run(["bash", "-e", "-c", prefetch], env=env, check=True, timeout=10)
+    env.update(GITHUB_EVENT_NAME="pull_request", GITHUB_HEAD_REF="contribution", GITHUB_REF="refs/pull/1/merge")
+    run_postgres_prefetch(tmp_path, env, actor="fork-contributor")
+    assert (tmp_path / "login").exists()
+    assert (tmp_path / "pulled").exists() == (failure != "login")
     assert not (tmp_path / "created").exists()
     subprocess.run(["bash", "-e", "-c", start], env=env, check=True, timeout=10)
     result = subprocess.run(["bash", "-e", "-c", wait], env=env, capture_output=True, timeout=10)

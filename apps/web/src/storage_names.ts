@@ -7,7 +7,7 @@
  *  The neutral copy records the previous-name value it was written beside. When the two no longer match, a tab on the
  *  previous bundle wrote or cleared the value since, and the previous name holds the current value: a stale neutral
  *  copy is never read. Written with no previous prefix, the copy records none. */
-export const LEGACY_PREFIX:string|null=typeof document==='undefined'?null:
+export const LEGACY_PREFIX:string|null=typeof document==='undefined'||typeof document.querySelector!=='function'?null:
   document.querySelector<HTMLMetaElement>('meta[name="rota-legacy-client-prefix"]')?.content||null;
 /** When this device last signed out (localStorage), under every name in use: a tab restored from the page cache, on
  *  either bundle, can tell. It outlives the account's device memory (account_memory.ts), so those tabs can still read it. */

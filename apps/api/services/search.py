@@ -213,7 +213,8 @@ def _text_fields(cls):
     return tuple(column.key for column in cls.__table__.columns
         if isinstance(column.type, String) and not column.foreign_keys and column.key not in {
             *PRIVATE, 'id', 'department_id', 'organisation_id', 'subject', 'subject_normalized', 'issuer',
-            'username_normalized', 'email_normalized', 'source_key', 'correlation_id', 'operation_key', 'token_hash'})
+            'username_normalized', 'email_normalized', 'source_key', 'correlation_id', 'operation_key', 'token_hash',
+            'event_key'})
 
 
 def _direct(cls):

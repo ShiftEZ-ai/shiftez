@@ -8,6 +8,7 @@ from sqlalchemy import event, func, insert, select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.conditional_reads import revision_etag
+from apps.api.services.job_slots import expired_validation
 from apps.api.version import build
 from apps.worker.main import process_one
 
@@ -56,7 +57,9 @@ def test_jobs_history_keeps_the_latest_hundred_runs_without_loading_proposals(h)
         department = db.get(m.Department, h.seed['department_id'])
         organisation = db.get(m.Organisation, department.organisation_id)
         stamp = db.execute(select(func.count(m.Job.id), func.coalesce(func.sum(m.Job.revision), 0),
-            func.max(m.Job.revision), func.max(m.Job.created_at)).where(
+            func.max(m.Job.revision), func.max(m.Job.created_at),
+            # A missed check start changes the page without a revision.
+            func.count().filter(expired_validation(db))).where(
                 m.Job.department_id == h.seed['department_id'])).one()
     me = h.get('coordinator', '/api/me')
     expected_tag = revision_etag('jobs-list', h.seed['department_id'], h.seed['identities']['coordinator'],

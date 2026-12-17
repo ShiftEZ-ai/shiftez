@@ -956,9 +956,13 @@ def test_verified_job_persists_links_and_previews_selection_without_writing(stri
         row.revision += 1
     for role in ('coordinator', 'operator'):
         history = h.get(role, '/api/jobs?workspace_id=' + workspace['id'])['jobs']
-        summary = next(row for row in history if row['id'] == job['id'])['result']['reconciliation']
-        assert summary == compact
-        assert 'weekly_rounds' not in json.dumps(summary)
+        row = next(item for item in history if item['id'] == job['id'])
+        if role == 'coordinator':
+            summary = row['result']['reconciliation']
+            assert summary == compact
+            assert 'weekly_rounds' not in json.dumps(summary)
+        else:
+            assert 'result' not in row and 'weekly_rounds' not in json.dumps(row)
     detailed = h.get('coordinator', job_path + '?full=true')['job']['reconciliation']
     assert detailed['validation']['weekly_rounds'] == rejected['rejected_rounds']
     assert h.snapshot(workspace)['shifts'] == before['shifts']

@@ -75,6 +75,7 @@ UNAVAILABLE_OUTCOME: dict[str, Literal['definite', 'unknown']] = {
 LiveScope = Literal["workspace", "publication", "rules", "catalogue", "people", "availability", "requests", "swaps", "inbox", "jobs", "settings", "access", "feedback"]
 WorkerLiveness = Literal['running', 'not_responding', 'never_seen']
 JobStatus = Literal['queued', 'running', 'succeeded', 'failed', 'cancelled']
+CheckStatus = JobStatus | Literal['not_started']
 WorkspaceDetailView = Literal['full', 'compact', 'schedule']
 
 INTERNAL_CHECK_KEYS = frozenset({'_session_parts', '_person_parts'})
@@ -607,7 +608,6 @@ class MonitorIncident(Schema):
     source: str
     state: Literal["up", "down"]
     received_at: datetime
-    raw_payload: dict[str, Any]
 
 
 class MonitorEventList(Schema):
@@ -3187,6 +3187,25 @@ class RestAfterDutyRun(DutyRun):
     hours: float = Field(gt=0, le=DUTY_RUN_MAX_REST_HOURS, allow_inf_nan=False)
 
 
+class HandoverOverlap(Schema):
+    kind: Literal['handover_overlap']
+    service_id: ID
+    from_type_id: ID
+    from_start: Clock
+    from_days_before: int = Field(default=0, ge=0, le=date.max.toordinal() - 1, strict=True)
+    to_type_id: ID
+    to_start: Clock
+    minutes: int = Field(ge=1, le=MAX_DUTY_DURATION_MINUTES, strict=True)
+
+    @model_validator(mode='after')
+    def ordered_slots(self):
+        if '24:00' in (self.from_start, self.to_start):
+            raise ValueError('Use 00:00 for a duty starting at midnight')
+        if not self.from_days_before and self.from_start >= self.to_start:
+            raise ValueError('Choose an earlier outgoing start or specify how many days earlier it starts')
+        return self
+
+
 class ForbiddenTransition(Schema):
     kind: Literal['forbidden_transition']
     overtime_only: bool = False
@@ -3843,7 +3862,7 @@ class LineNumber(Schema):
 
 
 WorkloadMeasure = BlockQuota.model_fields['metric'].annotation
-PRIMITIVE_MODELS = (Restriction, MaxHours, MaxDuties, MinRest, ForbiddenTransition, ConsecutiveDays,
+PRIMITIVE_MODELS = (Restriction, MaxHours, MaxDuties, MinRest, HandoverOverlap, ForbiddenTransition, ConsecutiveDays,
                     ConsecutiveDutyDays, RestAfterDutyRun,
                     ConsecutiveWeekends, TravelBuffer, BlockQuota, MinimumCover, MaximumParticipants,
                     SupervisionLimit, SpreadEvenly, TeamLeadRequirement, AllocationPreference, AllocationOvertime, RunLength, DaysOffRun,
@@ -4243,7 +4262,7 @@ def line_rule(rule, row, field):
 ALWAYS_MANDATORY_KINDS = frozenset({
     'restriction', 'min_rest', 'forbidden_transition', 'supervision_limit',
     'max_consecutive_duty_days', 'rest_after_duty_run',
-    'minimum_cover', 'maximum_participants', 'team_lead_requirement',
+    'minimum_cover', 'maximum_participants', 'team_lead_requirement', 'handover_overlap',
 })
 SAFETY_MANDATORY_REASON = 'Safety rules are always mandatory'
 
@@ -4255,6 +4274,7 @@ NEVER_OVERRIDDEN = ALWAYS_MANDATORY_KINDS | {'spread_evenly'}
 # the field name: ``hours`` is a minimum for rest and a maximum for workload.
 SAFETY_STRICTNESS = {
     'min_rest': {'hours': 'max'},
+    'handover_overlap': {'minutes': 'max'},
     'max_consecutive_duty_days': {'maximum': 'min'},
     'rest_after_duty_run': {'hours': 'max'},
     'minimum_cover': {'minimum': 'max'},
@@ -5130,8 +5150,10 @@ class FixListLeanSummary(Schema):
     must: int = Field(ge=0)
     could: int = Field(ge=0)
     checking: bool = False
-    check_status: JobStatus | None = None
+    check_status: CheckStatus | None = None
     check_queued_at: datetime | None = None
+    check_started_at: datetime | None = None
+    check_completed_at: datetime | None = None
     population_note: str | None = None
     since: dict[str, Any] | None = None
     checked_at: datetime | None = None
@@ -5185,8 +5207,10 @@ class FixListSummary(Schema):
     must: int = Field(ge=0)
     could: int = Field(ge=0)
     checking: bool = False
-    check_status: JobStatus | None = None
+    check_status: CheckStatus | None = None
     check_queued_at: datetime | None = None
+    check_started_at: datetime | None = None
+    check_completed_at: datetime | None = None
     since: dict[str, Any] | None = None
     checked_at: datetime | None = None
     places_filled: int = Field(ge=0)
@@ -11760,6 +11784,7 @@ SCORE_WEIGHT_HELP = {
     'stability': 'Few changes from the rota before a run.',
 }
 RULE_KINDS = (
+    ('handover_overlap', 'Handover overlap', 'Require two qualified people to meet at handover.', '15 minutes between outgoing and incoming staff'),
     ('team_lead_requirement', 'Team leads', 'Require qualified named leaders for a duty.', 'One qualified leader for the whole duty'),
     ('min_rest', 'Minimum rest', 'Require a break between the end of one duty and the start of the next.', '11 hours after a night shift'),
     ('rest_after_duty_run', 'Hours off after a duty run', 'Require rest after a run of the selected duty types.', '48 hours off after three nights in a row'),
@@ -11788,6 +11813,7 @@ RULE_KINDS = (
     ('together_apart', 'Together or apart', 'Prefer named people on the same days, or on different days.', 'Keep two new residents apart'),
 )
 RULE_HELP = {
+    'handover_overlap': 'One person from each duty must be present together at the same place for the minimum uninterrupted time. Both must match Who.',
     'team_lead_requirement': 'Sets the minimum and maximum named leaders. Count them per duty or across matching concurrent duties. Whole-duty leaders cover every required interval; continuous cover may pass between qualified leaders.',
     'min_rest': 'After a duty ends, the person is off for at least this many hours before their next duty starts.',
     'rest_after_duty_run': 'Rest starts when the final duty of the run ends. The person must have this many hours off before starting any duty.',
@@ -11823,7 +11849,7 @@ RULE_NUMBER_FIELD = {
     }.items()
 } | {'travel_buffer': ('minutes', 'Minutes'), 'team_lead_requirement': ('minimum', 'Minimum leaders')}
 RULE_TOPICS = (
-    {'name': 'Staffing & cover', 'kinds': ('team_lead_requirement', 'minimum_cover', 'maximum_participants',
+    {'name': 'Staffing & cover', 'kinds': ('team_lead_requirement', 'handover_overlap', 'minimum_cover', 'maximum_participants',
                                            'supervision_limit', 'spread_evenly', STAFFING_COMBINATION_KIND),
      'icon': 'people', 'hint': 'How many people each session needs, and how selected members are distributed.', 'hue': 'teal'},
     {'name': 'Limits & rest', 'kinds': ('min_rest', 'rest_after_duty_run', 'max_hours', 'max_duties', 'max_consecutive_days',

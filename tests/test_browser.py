@@ -205,6 +205,18 @@ def live_server(h,monkeypatch,tmp_path,request):
         stop()
         sock.close()
 
+# A synthetic storage prefix of a previous web bundle (storage_names.ts), never a real one.
+PRIOR_APP="prior_app"
+
+
+@pytest.fixture
+def prior_app_server(h,request):
+    """The live server of a deployment whose tabs still move off a previous web bundle: it names that bundle's storage
+    prefix (ROTA_LEGACY_CLIENT_PREFIX), so the page also reads and writes state under it."""
+    h.server_env={**getattr(h,"server_env",{}),"ROTA_LEGACY_CLIENT_PREFIX":PRIOR_APP}
+    return request.getfixturevalue("live_server")
+
+
 def _browser_boundary(stage, completed=None):
     try:
         import logging
@@ -260,7 +272,8 @@ def browser(chromium,request):
             print("Browser test impact observations could not be recorded")
 
 
-PHONE_CONTINUE_ALL="try{sessionStorage.getItem('fmuc.phone-continue')||sessionStorage.setItem('fmuc.phone-continue','[\"*\"]')}catch(e){}"
+# Seeded as the neutral copy with no previous-name value (storage_names.ts), which every deployment's page reads.
+PHONE_CONTINUE_ALL="try{sessionStorage.getItem('rota.phone-continue')||sessionStorage.setItem('rota.phone-continue',JSON.stringify({value:'[\"*\"]',legacy:null}))}catch(e){}"
 
 
 class Clocked:
@@ -1419,7 +1432,7 @@ def test_no_code_category_location_type_publish_second_account_and_absence(brows
     assert type_name not in staff.locator("body").inner_text()
     # Sign-out leaves only the sign-in page's remembered account (who, never a password or session) and when this
     # device signed out (for its other tabs, QA-129).
-    assert sorted(staff.evaluate("[...Object.keys(localStorage),...Object.keys(sessionStorage)]"))==["fmuc.signed-out-at","rota.account"]
+    assert sorted(staff.evaluate("[...Object.keys(localStorage),...Object.keys(sessionStorage)]"))==["rota.account","rota.signed-out-at"]
     assert set(staff.evaluate("JSON.parse(localStorage.getItem('rota.account'))"))=={"identity","name","username","at"}  # at: when, so it expires (SEC-10)
     assert not errors
     for context in contexts:context.close()

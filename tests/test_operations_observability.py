@@ -180,6 +180,7 @@ def test_failed_job_diagnostics_trace_build_and_worker_without_exposing_payloads
     assert set(entry) == {
         "id", "kind", "status", "error_code", "attempts",
         "worker_id", "release", "created_at", "started_at", "completed_at",
+        "attempt_history",
     }
     assert entry["id"] == job_id
     assert entry["kind"] == "validation"
@@ -188,6 +189,12 @@ def test_failed_job_diagnostics_trace_build_and_worker_without_exposing_payloads
     assert entry["attempts"] == 1
     assert entry["worker_id"] == worker.WORKER_ID
     assert entry["release"] == __version__ + "+0123456"
+    assert len(entry["attempt_history"]) == 1
+    assert entry["attempt_history"][0]["attempt"] == 1
+    assert entry["attempt_history"][0]["worker_id"] == worker.WORKER_ID
+    assert entry["attempt_history"][0]["release"] == __version__ + "+0123456"
+    assert entry["attempt_history"][0]["status"] == "failed"
+    assert entry["attempt_history"][0]["error_code"] == "SYNTHETIC_FAILURE"
 
     serialised = json.dumps(response)
     for forbidden in (credential_marker, assignment_marker, raw_payload_marker, "FOREIGN_FAILURE", "DO NOT DISCLOSE FOREIGN"):
@@ -266,4 +273,251 @@ def test_missing_worker_and_build_information_are_labelled_unknown(h, monkeypatc
     assert by_id[orphan_id]["release"] == "unknown"
     assert by_id[hb_id]["worker_id"] == "hb-worker"
     assert by_id[hb_id]["release"] == __version__ + "+1122334"
+    assert by_id[no_worker_id]["attempt_history"] == []
     assert "DO NOT DISCLOSE" not in json.dumps(response)
+
+
+def test_failed_job_attempt_history_preserves_distinct_builds_across_retries(h, monkeypatch):
+    from apps.api.version import __version__
+    from apps.worker import main as worker
+
+    w = h.workspace()
+    h.client("operator")
+    t1 = NOW
+    t2 = NOW + timedelta(seconds=JOB_LEASE_SECONDS + 30)
+
+    # Attempt 1 on worker-build-a (release build-1) loses its lease.
+    monkeypatch.setattr(worker, "WORKER_ID", "worker-build-a")
+    monkeypatch.setenv("ROTA_BUILD_COMMIT", "build-1")
+    freeze_clock(monkeypatch, lambda: t1)
+    worker._beat.clear()
+    worker.heartbeat(h.app.state.engine)
+    with transaction(h.app.state.engine, write=True) as db:
+        queued = m.Job(
+            department_id=h.seed["department_id"], kind="validation", workspace_id=w["id"],
+            requested_by=h.seed["identities"]["coordinator"], status="queued",
+            input_fingerprint="a" * 64,
+            input_snapshot={"assignments": [{"person": "DO NOT DISCLOSE A1"}], "credentials": {"token": "SECRET-A1"}},
+        )
+        db.add(queued); db.flush()
+        job_id = queued.id
+    with transaction(h.app.state.engine, write=True) as db:
+        claim_1 = worker.claim_job(db, kinds=("validation",))
+        assert claim_1 is not None and claim_1["id"] == job_id
+
+    # Attempt 2 on worker-build-b (release build-2) recovers the expired lease, claims attempt 2, and fails it.
+    monkeypatch.setattr(worker, "WORKER_ID", "worker-build-b")
+    monkeypatch.setenv("ROTA_BUILD_COMMIT", "build-2")
+    freeze_clock(monkeypatch, lambda: t2)
+    worker._beat.clear()
+    worker.heartbeat(h.app.state.engine)
+    with transaction(h.app.state.engine, write=True) as db:
+        claim_2 = worker.claim_job(db, kinds=("validation",))
+        assert claim_2 is not None and claim_2["id"] == job_id
+    with transaction(h.app.state.engine, write=True) as db:
+        assert worker.finish_job(
+            db, claim_2,
+            {"assignments": ["DO NOT DISCLOSE A2"]},
+            "SYNTHETIC_RETRY_FAILURE",
+        )
+
+    # Pre-claim rejection (ACCESS_REVOKED) also records build attribution in attempt_history.
+    with transaction(h.app.state.engine, write=True) as db:
+        revoked_job = m.Job(
+            department_id=h.seed["department_id"], kind="validation", workspace_id=w["id"],
+            requested_by=h.seed["identities"]["staff"], status="queued",
+            input_fingerprint="b" * 64, input_snapshot={"secret": "DO NOT DISCLOSE REVOKED"},
+        )
+        db.add(revoked_job); db.flush()
+        revoked_id = revoked_job.id
+    with transaction(h.app.state.engine, write=True) as db:
+        assert worker.claim_job(db, kinds=("validation",)) is None
+
+    response = h.get("operator", "/api/operations")
+    by_id = {row["id"]: row for row in response["failed_jobs"]}
+    retried = by_id[job_id]
+    assert retried["attempts"] == 2
+    assert retried["worker_id"] == "worker-build-b"
+    assert retried["release"] == __version__ + "+build-2"
+    history = retried["attempt_history"]
+    assert len(history) == 2
+    assert history[0]["attempt"] == 1
+    assert history[0]["worker_id"] == "worker-build-a"
+    assert history[0]["release"] == __version__ + "+build-1"
+    assert history[0]["status"] == "lease_expired"
+    assert history[0]["error_code"] == "WORKER_LEASE_EXPIRED"
+    assert history[0]["started_at"] is not None and history[0]["completed_at"] is not None
+    assert history[1]["attempt"] == 2
+    assert history[1]["worker_id"] == "worker-build-b"
+    assert history[1]["release"] == __version__ + "+build-2"
+    assert history[1]["status"] == "failed"
+    assert history[1]["error_code"] == "SYNTHETIC_RETRY_FAILURE"
+    assert history[1]["started_at"] is not None and history[1]["completed_at"] is not None
+
+    revoked = by_id[revoked_id]
+    assert len(revoked["attempt_history"]) == 1
+    assert revoked["attempt_history"][0]["worker_id"] == "worker-build-b"
+    assert revoked["attempt_history"][0]["release"] == __version__ + "+build-2"
+    assert revoked["attempt_history"][0]["error_code"] == "ACCESS_REVOKED"
+    serialised = json.dumps(response)
+    for forbidden in ("DO NOT DISCLOSE A1", "SECRET-A1", "DO NOT DISCLOSE A2", "DO NOT DISCLOSE REVOKED"):
+        assert forbidden not in serialised
+
+
+def test_worker_health_distinguishes_never_seen_stale_and_unreported_version_as_unknown(h, monkeypatch):
+    from apps.api.version import __version__
+
+    h.client("operator")
+    freeze_clock(monkeypatch, lambda: NOW)
+
+    # 1. Never seen -> unknown (never conflated with "stopped").
+    ops_never = h.get("operator", "/api/operations")["metrics"]
+    about_never = h.get("operator", "/api/about")
+    assert ops_never["worker_liveness"] == "never_seen"
+    assert ops_never["worker_health"] == "unknown"
+    assert ops_never["worker_health_reason"] == "never_seen"
+    assert about_never["worker"] is None
+    assert about_never["worker_health"] == "unknown"
+    assert about_never["worker_health_reason"] == "never_seen"
+    assert "stopped" not in json.dumps(ops_never)
+
+    # 2. Stale heartbeat -> not_responding + unknown (reason: stale), never "stopped".
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.WorkerHeartbeat(
+            worker_id="stale-worker",
+            started_at=NOW - timedelta(hours=2),
+            last_seen_at=NOW - timedelta(hours=1),
+            passes=5,
+            release=__version__ + "+stale-1",
+        ))
+    ops_stale = h.get("operator", "/api/operations")["metrics"]
+    about_stale = h.get("operator", "/api/about")
+    assert ops_stale["worker_liveness"] == "not_responding"
+    assert ops_stale["worker_health"] == "unknown"
+    assert ops_stale["worker_health_reason"] == "stale"
+    assert about_stale["worker"] is None
+    assert about_stale["worker_health"] == "unknown"
+    assert about_stale["worker_health_reason"] == "stale"
+    assert "stopped" not in json.dumps(ops_stale)
+
+    # 3. Fresh heartbeat with unreported version -> running + unknown (reason: unreported_version).
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.WorkerHeartbeat(
+            worker_id="versionless-worker",
+            started_at=NOW - timedelta(minutes=5),
+            last_seen_at=NOW - timedelta(seconds=5),
+            passes=2,
+            release=None,
+        ))
+    ops_unreported = h.get("operator", "/api/operations")["metrics"]
+    about_unreported = h.get("operator", "/api/about")
+    assert ops_unreported["worker_liveness"] == "running"
+    assert ops_unreported["worker_health"] == "unknown"
+    assert ops_unreported["worker_health_reason"] == "unreported_version"
+    assert ops_unreported["worker_release"] == "unknown"
+    assert about_unreported["worker_health"] == "unknown"
+    assert about_unreported["worker_health_reason"] == "unreported_version"
+
+    # 4. Fresh heartbeat with reported version -> running + healthy.
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.WorkerHeartbeat(
+            worker_id="healthy-worker",
+            started_at=NOW - timedelta(minutes=2),
+            last_seen_at=NOW,
+            passes=4,
+            release=__version__ + "+live-1",
+        ))
+    ops_healthy = h.get("operator", "/api/operations")["metrics"]
+    about_healthy = h.get("operator", "/api/about")
+    assert ops_healthy["worker_liveness"] == "running"
+    assert ops_healthy["worker_health"] == "healthy"
+    assert ops_healthy["worker_health_reason"] is None
+    assert ops_healthy["worker_release"] == __version__ + "+live-1"
+    assert about_healthy["worker_health"] == "healthy"
+    assert about_healthy["worker_health_reason"] is None
+
+
+def test_operations_and_operator_job_history_redact_person_ids_workspace_service_windows_and_payloads(h):
+    from fastapi.testclient import TestClient
+
+    w = h.workspace()
+    person_id = h.seed["people"][0]
+    requester_id = h.seed["identities"]["coordinator"]
+    service_id = "svc-secret-9999"
+    duty_window = "2026-10-12T08:00/2026-10-12T20:00"
+    assignment_marker = "ASSIGNMENT-SECRET-MARKER"
+    credential_marker = "BEARER-SECRET-TOKEN-XYZ"
+    raw_payload_marker = "RAW-PAYLOAD-SECRET-BODY"
+
+    with transaction(h.app.state.engine, write=True) as db:
+        dept = h.seed["department_id"]
+        db.add(m.Outbox(
+            department_id=dept,
+            event_key=f"swap:offer:{person_id}:{service_id}",
+            kind="swap_offer",
+            payload={"person_id": person_id, "raw_payload": raw_payload_marker, "bearer": credential_marker},
+            state="failed",
+            created_at=NOW,
+            next_attempt_at=NOW,
+        ))
+        db.add(m.Job(
+            department_id=dept,
+            kind="generation",
+            workspace_id=w["id"],
+            requested_by=requester_id,
+            status="failed",
+            error_code="SYNTHETIC_FAILURE",
+            attempts=1,
+            worker_id="worker-redact",
+            input_fingerprint="f" * 64,
+            input_snapshot={
+                "service_id": service_id,
+                "duty_window": duty_window,
+                "assignments": [{"person_id": person_id, "label": assignment_marker}],
+                "credentials": {"token": credential_marker},
+                "raw_payload": raw_payload_marker,
+            },
+            result={"assignments": [assignment_marker], "service_id": service_id},
+            completed_at=NOW,
+        ))
+
+    ops = h.get("operator", "/api/operations")
+    assert len(ops["outbox"]) == 1
+    outbox_row = ops["outbox"][0]
+    assert outbox_row["event_key"].startswith("swap_offer:")
+    assert person_id not in outbox_row["event_key"]
+    assert service_id not in outbox_row["event_key"]
+
+    jobs_resp = h.get("operator", "/api/jobs?status=failed")
+    assert len(jobs_resp["jobs"]) == 1
+    job_row = jobs_resp["jobs"][0]
+    assert set(job_row) == {
+        "id", "kind", "status", "error_code", "attempts",
+        "worker_id", "release", "created_at", "started_at", "completed_at",
+        "revision", "attempt_history",
+    }
+    for forbidden_key in ("requested_by", "workspace_id", "input_snapshot", "result", "progress", "raw_payload"):
+        assert forbidden_key not in job_row
+
+    combined = json.dumps(ops) + json.dumps(jobs_resp)
+    for forbidden in (person_id, requester_id, w["id"], service_id, duty_window,
+                      assignment_marker, credential_marker, raw_payload_marker):
+        assert forbidden not in combined
+
+    # Operator filtering /api/jobs by workspace_id still receives redacted metadata only (no workspace/undo details).
+    filtered = h.get("operator", "/api/jobs?workspace_id=" + w["id"])
+    assert "workspace" not in filtered and "generation_defaults" not in filtered
+    assert len(filtered["jobs"]) == 1
+    assert set(filtered["jobs"][0]) == set(job_row)
+    filtered_json = json.dumps(filtered)
+    for forbidden in (person_id, requester_id, w["id"], service_id, duty_window,
+                      assignment_marker, credential_marker, raw_payload_marker):
+        assert forbidden not in filtered_json
+    h.get("operator", f"/api/jobs?workspace_id={w['id']}&undo_revision={w['revision']}", status=403)
+    for denied in ("admin", "coordinator", "approver", "credentialer", "staff"):
+        h.get(denied, "/api/operations", status=403)
+    for denied in ("staff", "credentialer", "auditor"):
+        h.get(denied, "/api/jobs", status=403)
+    with TestClient(h.app, base_url=h.settings.public_origin) as anonymous:
+        assert anonymous.get("/api/jobs").status_code == 401
+        assert anonymous.get("/api/operations").status_code == 401

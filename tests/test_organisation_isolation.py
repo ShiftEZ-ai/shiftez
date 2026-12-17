@@ -419,3 +419,22 @@ def test_two_organisations_see_nothing_of_each_other_and_probes_change_nothing(t
               status=refused)
     after = digest(owner, other["organisation_id"], [other["department_id"]])
     assert [name for name in before if after[name] != before[name]] == []
+
+
+def test_unclaimed_validation_retry_stays_with_authorised_draft_editors(tenants, monkeypatch):
+    h, owner, _, _ = tenants
+    now = freeze_clock(monkeypatch)
+    draft = h.workspace()
+    payload = {'kind': 'validation', 'workspace_id': draft['id']}
+    job = h.command('coordinator', 'job.create', payload, revision=draft['revision'])['job']
+    freeze_clock(monkeypatch, now + timedelta(seconds=h.settings.worker_heartbeat_max_age_seconds + 1))
+    path = '/api/jobs/' + job['id'] + '/status'
+    for role, refusal in ((OTHER + 'coordinator', 404), ('approver', 403)):
+        h.get(role, path, status=refusal)
+        h.command(role, 'job.create', payload, revision=draft['revision'], status=refusal)
+        assert job['id'] not in str(h.get(role, '/api/jobs?status=failed'))
+    with transaction(owner) as db:
+        assert db.get(m.Job, job['id']).revision == job['revision']
+    assert h.get('coordinator', path)['job']['error_code'] == 'CHECK_NOT_STARTED'
+    new = h.command('coordinator', 'job.create', payload, revision=draft['revision'])['job']
+    assert new['id'] != job['id'] and new['requested_by'] == h.seed['identities']['coordinator']

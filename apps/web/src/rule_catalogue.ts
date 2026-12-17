@@ -823,7 +823,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
       for(const x of draft.lines){const k=x.where?.conditions?.length?JSON.stringify(x.where):'';by.set(k,[...(by.get(k)||[]),x]);}
       for(const ls of by.values())exceptionTree(e,ls,x=>x).forEach((s,at)=>shapes.set(s.item.id,{under:s.under,always:s.always,instead:replacedWords(e,s.item,draft.lines,found?.line_replaces??(!changes()?e.line_replaces:undefined),draft.settings),at}));}
     return shapes.get(l.id);};
-  const goalCell=(r:LineRow)=>{const m=goalOf(e,r.line,draft.settings).metric;return METRIC_WORDS[m as keyof typeof METRIC_WORDS]||String(m);};
+  const goalCell=(r:LineRow)=>{const m=goalOf(r.line,draft.settings).metric;return m?METRIC_WORDS[m as keyof typeof METRIC_WORDS]||String(m):'—';};
   const columns:Column<LineRow>[]=[
     // Who and where open the line in the editor beside the table (a click on the row); "+N" lists them all.
     {key:'who',label:'Who',search:'related',text:r=>treeText(r.line.who,names,'Everyone'),cell:r=>{const s=proposedIds.has(r.line.id)?undefined:shapeOf(r.line);
@@ -1004,9 +1004,13 @@ function convertLeads(e:Entry,names:Namer,refresh:()=>Promise<void>){
   let plan:LeadPlan|null=null,asked=0,error='';
   const load=async()=>{const n=++asked,day=dateValue(on.input);plan=null;error='';shown.replaceChildren(working('Checking…'));
     if(!day){shown.replaceChildren();return;}
-    try{const r=await request<LeadPlan>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',body:JSON.stringify({catalogue_version:e.catalogue_version,on:true,settings:{},lines:[],legacy_effective_on:day})});
+    try{const r=await request<LeadPlan>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',question:true,body:JSON.stringify({catalogue_version:e.catalogue_version,on:true,settings:{},lines:[],legacy_effective_on:day})});
       if(n!==asked)return;plan=r;}
-    catch(err){if(n!==asked||sessionChanged(err))return;error=(err as Error).message;shown.replaceChildren(note(error,'error',err));return;}
+    catch(err){if(n!==asked||sessionChanged(err))return;
+      error=(err as Error).message;
+      const preview='the conversion preview';
+      shown.replaceChildren(err instanceof ApiError&&err.status===0
+        ?readFailed(preview,err,()=>void load(),preview):note(error,'error',err));return;}
     const stop=[...plan.duplicates.map(d=>checkWords(e,()=>plan!.lines,names).same(d)+'.'),...plan.issues.map(x=>String(x.message)),...(plan.differences||[])];
     shown.replaceChildren(...(!plan.legacy_lead_conversion?[note('No duty type sets its own lead now. Add lines to this rule instead.','info')]:[
       el('p',{class:'dt-pop-label'},`${plural(plan.lines.length,'line')} from ${formatDate(day)}`),
@@ -1517,9 +1521,17 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           const list=el('ul',{class:'rc-lp-settings'},...rows.map(r=>el('li',{},el('span',{},settingWords(r.kind,r.f,e)),el('b',{},shownValue(r.f,r.x)),
             // The rule's own value beside it, only where the rule sets one.
             rule[r.kind]?.[r.f]==null?'':el('span',{class:'muted'},`rule: ${shownValue(r.f,rule[r.kind][r.f])}`))));
-          // Checked as the rule would be with this line's settings (its issues name lines.<n>.settings).
-          const withLine=(value:Settings)=>{const lines=fresh?[...draft.lines,{...w,settings:value}]:draft.lines.map(l=>l.id===w.id?{...w,settings:value}:l);
-            return checkLines(e,{on:true,lines,settings:draft.settings,day:s.day},undefined,true).then(r=>settingIssues(r,`rule.catalogue.lines.${lines.findIndex(l=>l.id===w.id)}.settings.`));};
+          const withLine=async(value:Settings)=>{
+            const lines=withW(),index=lines.findIndex(l=>l.id===w.id);
+            const check=(settings:Settings)=>checkLines(e,{on:true,lines:lines.map((l,i)=>i===index?{...l,settings}:l),settings:draft.settings,day:s.day},undefined,true);
+            const result=await check(value),path=`definition.rule.lines.${index}`;
+            const fields=settingIssues(result,`rule.catalogue.lines.${index}.settings.`);
+            if(e.id!=='workload_limit'||index<0)return fields;
+            fields.push(...settingIssues(result,path+'.settings.'));
+            const conflict=result.issues.find(x=>x.field===path&&x.code==='INVALID_RULE_DEFINITION');
+            if(fields.length||!conflict)return fields;
+            return quotaAdjustmentIssues(value,own,draft.settings,async without=>
+              !(await check(without)).issues.some(x=>x.field===path),String(conflict.message));};
           const edit:HTMLButtonElement=button(s.editable?'Edit…':'Details…',()=>settingsPopover(ctx,e,edit,own,s.editable,value=>{w.settings=fresh?suggestedSettings(e,own,value):value;d.body.dispatchEvent(new Event('change',{bubbles:true}));settingsSection.replaceWith(settingsSection=lineSettings());paint();reach.changed();},
             0,undefined,s.editable&&canCheck?withLine:undefined,true,draft.settings,w.measure),'secondary small');
           const reset=s.editable&&rows.length?button('Use the rule’s settings',()=>{
@@ -1693,6 +1705,10 @@ export function amountWords(e:RuleCatalogueEntry,l:RuleLine,inh?:Inherited,rule:
     return {main:null,level:undefined,text:`${e.name.toLowerCase()} — no number yet`};
   }
   if(main==null)return {main:null,level:l.numbers?.apply?strengthOf(e,'apply',l,inh,applied):undefined,text:l.numbers?.apply?(e.modes?.includes('no_duties')?'no duties':`${e.name.toLowerCase()} applies ${goalUnit(e,l,rule)}`.trim()):`${e.name.toLowerCase()} ${numbersText(l)||'— no number yet'}`.trim()};
+  if(key==='target'&&e.default_settings?.balance_goal){
+    const goal=goalOf(l,rule);
+    return {main,level,text:goal.metric?`about ${main} ${goalMeasure(goal,main)}`:`${numberLabel(e,key,true)} ${main}`};
+  }
   // A maximum counted over a run says the run ("60 hours in any 14 days"), not the rule's name ("per period").
   const lower=e.name.toLowerCase(),unit=e.unit||'',window=key==='max'?windowText(e,l,rule):'',rest=window||(unit&&lower.startsWith(unit)?lower.slice(unit.length).trim():lower);
   // A Workload line counts its measure over its period; elapsed rest is hours between duties.
@@ -1745,6 +1761,14 @@ function lineSays(e:RuleCatalogueEntry,l:RuleLine,names:Namer,links:{who:Node|st
   const at=l.where?.conditions.length?placeWord(l.where):'at';
   const levels=Object.entries({...inh,...l.numbers}).filter(([k,v])=>v.value!=null||k==='apply').map(([k])=>({key:k,level:strengthOf(e,k,l,inh,applied)}));
   const strengths=new Set(levels.map(v=>v.level)).size>1?` (${levels.map(v=>`${(LONG_LABELS[v.key]||numberLabel(e,v.key)).toLowerCase()} ${strength(v.level).slice(2,-1)}`).join('; ')})`:strength(a.level);
+  if(e.id==='handover_overlap'&&a.main!=null){
+    const pair={...rule[e.id],...l.settings?.[e.id]};
+    const duty=(id?:string)=>id?names.label('assignment_type_ids',id):'…';
+    const people=who==='everyone'?['two people']:['two people from ',who];
+    const clinic=pair.service_id?names.label('service_ids',pair.service_id):'…';
+    const earlier=pair.from_days_before?` (${plural(pair.from_days_before,'day')} earlier)`:'';
+    return [`${clinic} · ${duty(pair.from_type_id)} ${pair.from_start||'…'}${earlier} → ${duty(pair.to_type_id)} ${pair.to_start||'…'} · `,...people,' must overlap for ',
+      el('b',{},`at least ${plural(a.main,'minute')}`),` ${at} `,where,when(l),strengths,'.'];}
   // Rest between duties: which duty types may not (or should not) follow which.
   const avoid=modeText(e,l,rule)===words(e.modes?.[2]||''),kind=avoid?'shift_succession':'forbidden_transition';
   const order={...rule[kind],...l.settings?.[kind]};
@@ -1963,6 +1987,16 @@ type Body=RuleCatalogueCheckContext&{on:boolean;lines:RuleLine[];settings?:Setti
 /** A check's issues on settings under `prefix` (rule-level or one line's), as "kind.field" for the Settings popover. */
 const settingIssues=(r:Check,prefix:string):SettingIssue[]=>r.issues.filter(x=>String(x.field||'').startsWith(prefix))
   .map(x=>({field:String(x.field).slice(prefix.length),message:String(x.message)}));
+/** A whole-line refusal belongs beside the adjustment only if turning it on caused it.
+ *  Ask the same validator with just that switch off. Neither check changes the draft. */
+export async function quotaAdjustmentIssues(value:Settings,current:Settings,inherited:Settings,
+  confirmed:(without:Settings)=>Promise<boolean>,reason='This adjustment conflicts with the current quota.'):Promise<SettingIssue[]>{
+  const adjusts=(settings:Settings)=>settings.block_quota?.prorate_department_days??inherited.block_quota?.prorate_department_days;
+  if(!adjusts(value)||adjusts(current))return [];
+  const without={...value,block_quota:{...value.block_quota,prorate_department_days:false}};
+  if(!await confirmed(without))return [];
+  return [{field:'block_quota.prorate_department_days',message:`${reason} Turn off the adjustment or review the target and counting period.`}];
+}
 // A check asked while the same one is on its way, or just answered (1 s), shares it; later ones ask again.
 const checked=new Map<string,{settled:number;answer:Promise<Check>}>();
 onSessionReset(()=>checked.clear());
@@ -1974,7 +2008,7 @@ export const checkLines=(e:Entry,body:Body,_signal?:AbortSignal,fresh=false)=>{
   for(const [k,v] of checked)if(v.settled&&now-v.settled>1000)checked.delete(k);
   // `fresh`: a check that gates a proposal never takes a settled answer (another rule may have changed meanwhile).
   let hit=checked.get(key);if(fresh&&hit?.settled)hit=undefined;
-  if(!hit){const mine:{settled:number;answer:Promise<Check>}={settled:0,answer:request<Check>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',body:sent})};
+  if(!hit){const mine:{settled:number;answer:Promise<Check>}={settled:0,answer:request<Check>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',question:true,body:sent})};
     checked.set(key,mine);hit=mine;
     mine.answer.then(()=>{mine.settled=Date.now();},()=>{if(checked.get(key)===mine)checked.delete(key);});}
   return hit.answer.then(r=>{learn(body.lines,r.line_specificity);return r;});
@@ -1997,7 +2031,7 @@ export async function checkBeforeProposing(items:{e:Entry;body:Body}[],retry:()=
     notify(`Nothing was proposed: the changes could not be checked. ${(err as Error).message}`,'error',{label:'Retry',run:retry},err);return null;}
 }
 /** The rule's settings by old kind: the version in force, else the entry's defaults. */
-export const settingsOf=(e:Entry):Settings=>e.rule?.definition.rule.settings??e.default_settings??{};
+export const settingsOf=(e:Entry):Settings=>e.rule?.definition.rule.settings??(e.rule&&e.default_settings?.balance_goal?{}:e.default_settings??{});
 /** Balance between people (on by default): everyone under the rule is compared together for fairness; off, each line
  *  on its own. It changes quota targets only, so only those rules show it (Fair share has its Groups setting). */
 export const balanceOf=(e:Entry):boolean=>e.rule?.definition.balance_between_people??true;
@@ -2130,6 +2164,7 @@ export function settingValue(ctx:Context,names:Namer,f:string,x:unknown):string{
   const tree=(t:unknown)=>conditionsText(t as Conditions,names.label)||'—';
   const day=isSingleWeekdaySetting(f)?singleWeekdayName(x):null;
   return Array.isArray(x)&&x.some(v=>v&&typeof v==='object')?x.map((t,i)=>`${i+1}. ${tree(t)}`).join(' '):
+    typeof x==='string'&&x&&f.endsWith('_id')&&listFor(f)?idWords(ctx,f,[x]):
     f==='share_adjustment'&&x&&typeof x==='object'?shareWords(x as {mode?:string;value?:number}):
     f==='proration_weekdays'?(Array.isArray(x)&&x.length?weekdayNames(x.map(Number)):ALL_WHEN_EMPTY[f]||'Every working day'):
     day!==null?day:
@@ -2146,7 +2181,7 @@ export function settingsChange(ctx:Context,names:Namer,before:Settings,after:Set
 const shareWords=(d:{mode?:string;value?:number})=>(d.mode||'percent')==='percent'?`${d.value??100}% of a fair share`
   :`${Math.abs(d.value??0)} ${(d.value??0)<0?'less':'more'} than a fair share`;
 /** Which list an id field picks from (people, duty types, places, ranks, clinics), by its name. */
-const listFor=(field:string)=>/person/.test(field)?'people':/type_ids|type_order/.test(field)?'assignment_types':/location/.test(field)?'locations':/category/.test(field)?'categories':/service/.test(field)?'services':'';
+const listFor=(field:string)=>/person/.test(field)?'people':/type_ids?$|type_order/.test(field)?'assignment_types':/location/.test(field)?'locations':/category/.test(field)?'categories':/service/.test(field)?'services':'';
 /** The settings the department must choose that are still empty. A line's own settings count for that line (the
  *  server merges the rule's settings under each line's: packages/domain/rule_lines.py `_settings`), so a rule whose
  *  lines all carry them (a converted "Not after" or "Companion cover") needs nothing at the rule level. */
@@ -2236,6 +2271,10 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
         if(!editable)return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),el('b',{},lineFact??(value?formatDate(f==='ends_on'?lastIncludedDate(String(value)):String(value)):'Not set')),help?el('small',{class:'hint'},help):'')];
         const d=field(label,'date',value?String(value):'');if(f==='ends_on')lastDayIncluded(d.input);
         read.push(()=>[kind,f,dateValue(d.input)||cleared]);return withHelp(d.wrap);}
+      if(kind==='handover_overlap'&&(f==='from_start'||f==='to_start')){
+        if(!editable)return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),el('b',{},lineFact??value??'Not set'))];
+        const clock=field(label,'time',value??'');
+        read.push(()=>[kind,f,clock.input.value||cleared]);return withHelp(clock.wrap);}
       if(!(type==='boolean'||type==='integer'||type==='number'||enumOf||isSingleWeekdaySetting(f)||isWeekdayList||list&&(type==='array'||type==='string')))return [];
       // Read-only: the value as a fact, never a disabled control that looks editable.
       if(!editable){
@@ -2292,30 +2331,39 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
     for(const t of ['change','click'])panel.addEventListener(t,()=>queueMicrotask(fit));fit();
     function showIssues(issues:SettingIssue[]){
       panel.querySelectorAll('.rc-setting-error').forEach(x=>x.remove());
-      panel.querySelectorAll('[aria-invalid]').forEach(x=>{x.removeAttribute('aria-invalid');if(x.getAttribute('aria-describedby')?.startsWith('err-'))x.removeAttribute('aria-describedby');});
+      panel.querySelectorAll('[aria-invalid]').forEach(x=>{x.removeAttribute('aria-invalid');
+        const rest=(x.getAttribute('aria-describedby')||'').split(' ').filter(id=>!id.startsWith('err-')).join(' ');
+        if(rest)x.setAttribute('aria-describedby',rest);else x.removeAttribute('aria-describedby');});
       let first:HTMLElement|null=null;
       for(const x of issues){const slot=slots.get(x.field)||slots.get(x.field.split('.').slice(0,2).join('.'))||null,id='err-'+Math.random().toString(36).slice(2);
         const msg=el('p',{class:'field-error rc-setting-error',id,role:'alert'},x.message);
         if(slot&&!slot.hidden){slot.append(msg);
           const input=[...slot.querySelectorAll<HTMLElement>('input,select,.rc-days,button:not([role=radio])')].find(el=>!el.closest('[hidden]'))
             ||slot.querySelector<HTMLElement>('[role=radiogroup],input,select,button');
-          input?.setAttribute('aria-invalid','true');input?.setAttribute('aria-describedby',id);}
+          input?.setAttribute('aria-invalid','true');input?.setAttribute('aria-describedby',[input.getAttribute('aria-describedby'),id].filter(Boolean).join(' '));}
         else panel.querySelector('.rc-settings-actions')!.before(msg);  // a setting this popover does not show
         first??=slot&&!slot.hidden?slot:msg;}
       first?.scrollIntoView({block:'nearest'});}
-    async function keepNow(){const bad=[...panel.querySelectorAll<HTMLInputElement>('input')].find(x=>!x.closest('[hidden]')&&!probeValidity(x));if(bad){bad.reportValidity();return;}
+    function readSettings(){
       const out:Settings={};for(const r of read){const [kind,f,v]=r();if(v!==undefined&&!slots.get(`${kind}.${f}`)?.hidden)(out[kind]??={})[f]=v;}
       // Settings the editor does not show (block dates written by the server) stay as they were.
       for(const [kind,v] of Object.entries(current))for(const [f,x] of Object.entries(v))if(f!=='supervisor_ids'&&!settingFields(kind,e,forLine).includes(f))(out[kind]??={})[f]=x;
       const allocation=out.allocation_preference;
       if(allocation?.supervisor_conditions!==undefined&&inherited.allocation_preference?.supervisor_ids?.length)allocation.supervisor_ids=[];
-      clearNamedTrigger(out,inherited);
+      return clearNamedTrigger(out,inherited);}
+    async function keepNow(){const bad=[...panel.querySelectorAll<HTMLInputElement>('input')].find(x=>!x.closest('[hidden]')&&!probeValidity(x));if(bad){bad.reportValidity();return;}
+      const out=readSettings();
       // Pairs that belong together (conditional credit, a share and its duties) are the server check's to refuse.
       // Busy, not disabled: a disabled button drops focus, which would close the popover.
       if(validate){if(keepBtn.getAttribute('aria-busy')==='true')return;keepBtn.setAttribute('aria-busy','true');
-        try{const issues=await validate(out);if(issues.length){showIssues(issues);return;}}
-        catch(err){if(sessionChanged(err))throw err;}  // the check could not run: Propose checks again
-        finally{keepBtn.removeAttribute('aria-busy');}}
+        const session=sessionKey();
+        const result=await readOutcome(()=>validate(out)).finally(()=>keepBtn.removeAttribute('aria-busy'));
+        if(!panel.isConnected||!anchor.isConnected||session!==sessionKey()||JSON.stringify(out)!==JSON.stringify(readSettings()))return;
+        if(result.status==='unavailable'){
+          showIssues([]);
+          const failed=unavailableNote('the settings check',result.error,{sentence:'Couldn’t check these settings. Your changes are still here.',retry:()=>void keepNow(),compact:true});
+          failed.classList.add('rc-setting-error');panel.querySelector('.rc-settings-actions')!.before(failed);failed.scrollIntoView({block:'nearest'});return;}
+        if(result.data.length){showIssues(result.data);return;}}
       close();keep(out,between?between.input.checked:undefined);}
     },{label:`${e.name} settings`});
 }
@@ -2900,12 +2948,13 @@ export const unitText=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings={})=>e.meas
  *  these duties together". '' when counted per duty. */
 const togetherWords=(l:RuleLine,rule:Settings)=>({...rule.team_lead_requirement,...l.settings?.team_lead_requirement}).count_scope==='concurrent_duties'?'across these duties together':'';
 const leadUnit=(l:RuleLine,rule:Settings)=>{const t=togetherWords(l,rule),n=l.numbers?.max?.value??l.numbers?.min?.value;return t?`team lead${n===1?'':'s'} ${t}`:'';};
-/** A Fair share line's goal: the entry's defaults under the rule's settings under the line's own. */
-const goalOf=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings)=>({...e.default_settings?.balance_goal,...rule.balance_goal,...l.settings?.balance_goal});
-/** A Fair share line with its own measure: "to trainee sessions supervised over the calendar month" after Applies. */
-const goalUnit=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings)=>{if(!l.settings?.balance_goal?.metric)return '';
+/** As in fair_share_goal_settings, only the parent and line can supply a saved measure. */
+const goalOf=(l:RuleLine,rule:Settings)=>({...rule.balance_goal,...l.settings?.balance_goal});
+const goalUnit=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings)=>{
+  if(!e.default_settings?.balance_goal)return '';
+  const goal=goalOf(l,rule);if(!goal.metric)return '';
   const to=l.numbers?.apply&&!['min','max','target'].some(k=>l.numbers?.[k]?.value!=null)?'to ':'';
-  return to+goalMeasure(goalOf(e,l,rule));};
+  return to+goalMeasure(goal,l.numbers?.target?.value);};
 /** The number names a line shows: Workload's Applies keeps people off duty; Supervision's restricts allowed trainee ranks; People per session's sets staffing combinations. */
 export const numberLabel=(e:RuleCatalogueEntry,k:string,long=false)=>combinationSlot(e,k)?'Staffing combinations':k==='apply'&&e.modes?.includes('no_duties')?'No duties':k==='apply'&&allowedRanksApply(e)?MODE_LABELS.allowed_ranks:(long&&LONG_LABELS[k])||NUMBER_LABELS[k]||k;
 const PERIOD_DAYS=['rolling','fixed'],REPEATS=['calendar_week','calendar_month','rolling','fixed'];

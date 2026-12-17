@@ -29,6 +29,17 @@ ALLOWLISTED_FAILED_JOB_KEYS = {
     "created_at",
     "started_at",
     "completed_at",
+    "attempt_history",
+}
+
+ALLOWLISTED_ATTEMPT_HISTORY_KEYS = {
+    "attempt",
+    "worker_id",
+    "release",
+    "started_at",
+    "completed_at",
+    "status",
+    "error_code",
 }
 
 FORBIDDEN_PAYLOAD_KEYS = {
@@ -207,6 +218,9 @@ def test_synthetic_worker_failure_traces_job_state_and_preserves_attempt_build(h
         for job_id, expected_code in ((stale_job_id, "STALE_INPUTS"), (crash_job_id, "RuntimeError")):
             entry = by_id[job_id]
             assert set(entry) == ALLOWLISTED_FAILED_JOB_KEYS
+            assert isinstance(entry["attempt_history"], list) and len(entry["attempt_history"]) == 1
+            assert set(entry["attempt_history"][0]) == ALLOWLISTED_ATTEMPT_HISTORY_KEYS
+            assert FORBIDDEN_PAYLOAD_KEYS.isdisjoint(entry["attempt_history"][0].keys())
             assert entry["kind"] == "validation"
             assert entry["status"] == "failed"
             assert entry["error_code"] == expected_code
@@ -554,6 +568,9 @@ def test_failed_job_diagnostics_strip_assignments_credentials_and_raw_payloads(h
         assert entry["id"] == job_id
         assert set(entry) == ALLOWLISTED_FAILED_JOB_KEYS
         assert FORBIDDEN_PAYLOAD_KEYS.isdisjoint(entry.keys())
+        assert isinstance(entry["attempt_history"], list) and len(entry["attempt_history"]) == 1
+        assert set(entry["attempt_history"][0]) == ALLOWLISTED_ATTEMPT_HISTORY_KEYS
+        assert FORBIDDEN_PAYLOAD_KEYS.isdisjoint(entry["attempt_history"][0].keys())
         for event in ops["outbox"]:
             assert "payload" not in event
             assert "payload_json" not in event

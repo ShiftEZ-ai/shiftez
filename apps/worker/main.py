@@ -996,6 +996,15 @@ def claim_pending(engine, *, recovering_worker=None, kinds=None):
     return retry_write(engine, lambda db: claim_job(db, recovering_worker=recovering_worker, kinds=kinds))
 
 
+def _record_worker_release(job):
+    release = build()["release"]
+    metadata = job.read_metadata
+    if metadata is None:
+        metadata = job_read_metadata(job.input_snapshot or {}, job.result)
+    if metadata.get("worker_release") != release:
+        job.read_metadata = {**metadata, "worker_release": release}
+
+
 def claim_job(db, *, recovering_worker=None, kinds=None):
     """Claim under the writer lock, so concurrent claimers (lanes or workers) never take the same job."""
     from apps.api.workspace_baselines import retain_terminal_generation_manifest
@@ -1124,6 +1133,8 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         return None
     if job.kind == 'generation' and not resume_current(db, job):
         job.status, job.error_code, job.completed_at = 'failed', 'STALE_INPUTS', m.now()
+        job.worker_id = WORKER_ID
+        _record_worker_release(job)
         job.progress = job_progress_record(job.progress)
         if not generation_resume_available(db, job, days=resume_days(db), error=job.error_code):
             clear_generation_resume(db, job_id=job.id)
@@ -1134,6 +1145,8 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         return None
     identity = db.get(m.Identity, job.requested_by)
     if identity.disabled or not may_run(db, identity, job):
+        job.worker_id = WORKER_ID
+        _record_worker_release(job)
         if job.kind == generation_sequence.KIND:
             generation_sequence.stop(db, job, 'failed', 'ACCESS_REVOKED', 'The requester no longer has access')
             return None
@@ -1165,6 +1178,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
     if attempt is None:
         log.warning("job_claim_guard_mismatch", extra={"job_id": job.id, "job_kind": job.kind, "attempts": job.attempts})
         return None
+    _record_worker_release(job)
     # Deferred generation first freezes its rota on the worker.  Expose that
     # phase immediately so the client does not label a long snapshot as a
     # stalled solver.
@@ -1350,6 +1364,7 @@ def prepare_generation_result(db, job, claim, result, error, context, *, progres
     if progress is not None:
         progress = _preserve_generation_stage(job.progress, progress)
     job.progress = job_progress_record(progress if progress is not None else job.progress)
+    _record_worker_release(job)
     job.prepare_read_projections()
     values = {key: getattr(job, key) for key in ('status', 'completed_at', 'result', 'error_code',
               'search_control', 'progress', 'read_metadata', 'result_summary')}
@@ -1535,6 +1550,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
     else:
         job.result = result
     job.error_code = error
+    _record_worker_release(job)
     job.progress = job_progress_record(progress if progress is not None else job.progress)
     job.revision += 1
     live.signal(db, live.job_topic(job.department_id, job.id), scope="jobs", id=job.id)

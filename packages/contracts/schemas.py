@@ -75,6 +75,7 @@ UNAVAILABLE_OUTCOME: dict[str, Literal['definite', 'unknown']] = {
 LiveScope = Literal["workspace", "publication", "rules", "catalogue", "people", "availability", "requests", "swaps", "inbox", "jobs", "settings", "access", "feedback"]
 WorkerLiveness = Literal['running', 'not_responding', 'never_seen']
 JobStatus = Literal['queued', 'running', 'succeeded', 'failed', 'cancelled']
+CheckStatus = JobStatus | Literal['not_started']
 WorkspaceDetailView = Literal['full', 'compact', 'schedule']
 
 INTERNAL_CHECK_KEYS = frozenset({'_session_parts', '_person_parts'})
@@ -5150,7 +5151,7 @@ class FixListLeanSummary(Schema):
     must: int = Field(ge=0)
     could: int = Field(ge=0)
     checking: bool = False
-    check_status: JobStatus | None = None
+    check_status: CheckStatus | None = None
     check_queued_at: datetime | None = None
     check_started_at: datetime | None = None
     check_completed_at: datetime | None = None
@@ -5207,7 +5208,7 @@ class FixListSummary(Schema):
     must: int = Field(ge=0)
     could: int = Field(ge=0)
     checking: bool = False
-    check_status: JobStatus | None = None
+    check_status: CheckStatus | None = None
     check_queued_at: datetime | None = None
     check_started_at: datetime | None = None
     check_completed_at: datetime | None = None

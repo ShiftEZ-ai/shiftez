@@ -15,6 +15,7 @@ from apps.api.snapshots import (currency_hint, currency_match, domain_snapshot, 
                                 preparation_stamp, prepared_event_currency_matches,
                                 publication_score_baseline, snapshot_hash, workspace_content)
 from .common import scoped, expected
+from .job_slots import CHECK_NOT_STARTED, expire_validation
 from .planning import draft, changed, chunks, assignment_source
 from .generation_resume import (clear_clash_candidate_evidence, clear_generation_resume,
                                 generation_created_at, resume_current, resume_expired,
@@ -290,7 +291,7 @@ def create_job(db, actor, command, settings):
         from .rota_summary import current_check
         if value.automatic and current_check(db, workspace):
             return {'job': None, 'validation_current': True}
-        return {'job': job_record(queue_current_validation(db, actor, workspace))}
+        return {'job': job_record(queue_current_validation(db, actor, workspace, value.automatic))}
     preparation = db.info.get('_feasibility_preparation')
     if preparation is None:
         # Direct callers can capture within their existing transaction.
@@ -387,15 +388,24 @@ def prepare_feasibility(db, actor, command, settings):
             'event_currencies': (baseline_events, proposed_events), 'snapshot': snapshot}
 
 
-def queue_validation(db, actor, workspace, data):
-    """The serialized command writer coalesces a check, replacing only obsolete queued/running inputs."""
+def queue_validation(db, actor, workspace, data, automatic=False):
+    """Join matching live checks. A reload observes a missed start until an explicit retry."""
     from .read_projections import input_stamp
     request_key = input_stamp(db, workspace)
     # Compare compact request currencies without loading pending snapshots.
     key_column = m.Job.input_snapshot['validation_request_key'].as_string()
-    validation_jobs = select(m.Job).options(defer(m.Job.input_snapshot), defer(m.Job.result)).where(
-        m.Job.workspace_id == workspace.id, m.Job.kind == 'validation', m.Job.status.in_(('queued', 'running')))
-    pending = db.execute(validation_jobs.add_columns(key_column)).all()
+    scope = (m.Job.workspace_id == workspace.id) & (m.Job.department_id == actor.department_id)
+    expire_validation(db, scope, m.now())
+    history = select(m.Job).options(defer(m.Job.input_snapshot), defer(m.Job.result)).where(
+        scope, m.Job.kind == 'validation')
+    validation_jobs = history.where(m.Job.status.in_(('queued', 'running')))
+    pending = db.execute(validation_jobs.add_columns(key_column).with_for_update()
+                         .execution_options(populate_existing=True)).all()
+    if automatic and not pending:
+        latest = db.execute(history.add_columns(key_column).order_by(m.Job.created_at.desc(), m.Job.seq.desc())
+                            .limit(1)).first()
+        if latest and latest[1] == request_key and latest[0].error_code == CHECK_NOT_STARTED:
+            return latest[0]
     for job, queued_key in pending:
         if queued_key == request_key or (not data.get('validation_basis') and job.input_fingerprint == data['fingerprint']):
             return job
@@ -426,11 +436,11 @@ def queue_validation(db, actor, workspace, data):
             return job
 
 
-def queue_current_validation(db, actor, workspace):
+def queue_current_validation(db, actor, workspace, automatic=False):
     """Durable intent to check current inputs, bound to this edit; no speculative complete snapshot."""
     value = record(workspace, exclude=('validation',))
     return queue_validation(db, actor, workspace, {'workspace': value, 'validation_basis': 'current',
-        'fingerprint': snapshot_hash([workspace.id, workspace.content_revision])})
+        'fingerprint': snapshot_hash([workspace.id, workspace.content_revision])}, automatic)
 
 
 def queue_planner_preview(db, actor, command):

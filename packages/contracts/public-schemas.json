@@ -28847,7 +28847,7 @@
   },
   "AuthorityRestoreInput": {
     "additionalProperties": false,
-    "description": "review_delegation.restore / self_approval.restore payload; Command target/revision bind the revoked source.\n\nThe server copies original authority into a successor; callers cannot replace its provenance, scope or dates.",
+    "description": "review_delegation.restore / self_approval.restore payload; Command target/revision bind the revoked source.\n\nRestore preserves provenance, scope and dates. The server reactivates a self-approval permission\nin place and records a successor for a review delegation.",
     "properties": {
       "reason": {
         "maxLength": 500,

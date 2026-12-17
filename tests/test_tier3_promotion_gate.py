@@ -50,10 +50,17 @@ def promote(tmp_path):
         "DEFAULT_BRANCH": "main", "RUNNER_TEMP": str(tmp_path),
     }
 
-    def run(*, event="push", branch="main", ci_commit=COMMIT, verdict="success", reused="skipped",
-            analyses=None, alerts=None, default_branch_analyses=None, steps=None, hotfix=False, prior=False):
+    def run(*, event=None, branch="main", ci_commit=COMMIT, verdict="success", reused="skipped",
+            analyses=None, alerts=None, default_branch_analyses=None, steps=None, hotfix=False, prior=False,
+            gate_name=None):
+        event = event or ("push" if branch.startswith("release/") else "workflow_dispatch")
+        workflow_name = "main-browser-sweep.yml" if event in {"push", "schedule"} else "ci.yml"
+        gate_name = gate_name or {"push": "Release CI / ci-gate-branch", "schedule": "Main browser sweep / ci-gate",
+                                  "workflow_dispatch": "ci-gate-branch"}[event]
         encoded_ref = {"main": "refs%2Fheads%2Fmain", "release/v1.2.3": "refs%2Fheads%2Frelease%2Fv1.2.3"}[branch]
         ci = {"id": 51, "event": event, "run_attempt": 3, "head_sha": ci_commit, "head_branch": branch,
+              "path": f".github/workflows/{workflow_name}",
+              "display_title": "Nightly full CI" if event == "schedule" else "CI",
               "head_repository": {"full_name": repository}, "created_at": "2026-01-01T00:00:00Z",
               "status": "completed", "conclusion": "success"}
         if steps is None:
@@ -61,13 +68,13 @@ def promote(tmp_path):
                 {"name": TRUSTED_VERDICT, "conclusion": verdict},
                 {"name": REUSED_REPORTS, "conclusion": reused},
             ]
-        gate = {"id": 61, "name": "ci-gate", "run_id": 51, "run_attempt": 3, "head_sha": COMMIT,
+        gate = {"id": 61, "name": gate_name, "run_id": 51, "run_attempt": 3, "head_sha": COMMIT,
                 "status": "completed", "conclusion": "success", "steps": steps}
         responses = {
             f"compare/main...{COMMIT}?per_page=1": {"status": "diverged" if hotfix else "identical"},
             f"git/ref/tags/{tag}": {"object": {"type": "tag", "sha": OLDER_COMMIT}},
             f"git/tags/{OLDER_COMMIT}": {"tag": tag, "message": "", "object": {"type": "commit", "sha": COMMIT}},
-            f"actions/workflows/ci.yml/runs?head_sha={COMMIT}&per_page=100": [{"workflow_runs": [ci]}],
+            f"actions/runs?head_sha={COMMIT}&per_page=100": [{"workflow_runs": [ci]}],
             "actions/runs/51/attempts/3/jobs?per_page=100": [{"jobs": [gate]}],
             f"code-scanning/alerts?state=open&ref={encoded_ref}&per_page=100": [[]] if alerts is None else alerts,
         }
@@ -187,6 +194,33 @@ def test_qualified_hotfix_uses_one_build_across_candidates(promote, prior):
     assert record["source_build"] == {"workflow_ref": f"owner/repo/.github/workflows/image.yml@refs/tags/{origin}",
                                       "run_id": 19 if prior else 21, "run_attempt": 1}
     assert record["digest"] == "sha256:" + "c" * 64
+
+
+@pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])
+def test_branch_qualification_refuses_pr_gate_at_same_commit(promote, event):
+    expected = "Main browser sweep / ci-gate" if event == "schedule" else "ci-gate-branch"
+    with pytest.raises(SystemExit, match=expected + " did not complete successfully"):
+        promote(event=event, branch="release/v1.2.3" if event == "push" else "main", gate_name="ci-gate")
+
+
+@pytest.mark.parametrize("event,wrong_gate", [
+    ("push", "ci-gate-branch"),
+    ("push", "Main browser sweep / ci-gate-branch"),
+    ("workflow_dispatch", "Release CI / ci-gate-branch"),
+    ("workflow_dispatch", "Main browser sweep / ci-gate"),
+    ("push", "Main browser sweep / ci-gate"),
+], ids=["unprefixed-push", "sweep-prefix", "release-prefix-on-dispatch", "nightly-on-dispatch", "nightly-on-push"])
+def test_release_qualification_binds_the_caller_to_the_gate(promote, event, wrong_gate):
+    with pytest.raises(SystemExit, match="ci-gate-branch did not complete successfully"):
+        promote(event=event, branch="release/v1.2.3", gate_name=wrong_gate)
+
+
+@pytest.mark.parametrize("wrong_gate", [
+    "ci-gate-branch", "Release CI / ci-gate-branch", "Main browser sweep / ci-gate-branch",
+], ids=["unprefixed", "release", "wrong-suffix"])
+def test_schedule_refuses_branch_gate_labels(promote, wrong_gate):
+    with pytest.raises(SystemExit, match="Main browser sweep / ci-gate did not complete successfully"):
+        promote(event="schedule", gate_name=wrong_gate)
 
 
 def test_scheduled_full_suite_at_exact_commit_qualifies(promote):
@@ -362,8 +396,9 @@ def test_verify_ci_gate_accepts_verified_identical_tree_release_reuse():
     repository, branch = "owner/repo", "release/v1.2.3"
     tree_sha, base_sha, pr_head_sha, pr_sha = ("e" * 40, "f" * 40, "1" * 40, "2" * 40)
     ci = {"id": 51, "event": "push", "run_attempt": 1, "head_sha": COMMIT, "head_branch": branch,
+          "path": ".github/workflows/main-browser-sweep.yml",
           "head_repository": {"full_name": repository}, "status": "completed", "conclusion": "success"}
-    gate = {"id": 61, "name": "ci-gate", "run_id": 51, "run_attempt": 1, "head_sha": COMMIT,
+    gate = {"id": 61, "name": "Release CI / ci-gate-branch", "run_id": 51, "run_attempt": 1, "head_sha": COMMIT,
             "status": "completed", "conclusion": "success", "steps": [
                 {"name": image_promotion.TRUSTED_VERDICT_STEP, "conclusion": "skipped"},
                 {"name": image_promotion.RELEASE_REUSE_STEP, "conclusion": "success"},
@@ -403,6 +438,11 @@ def test_verify_ci_gate_accepts_verified_identical_tree_release_reuse():
         image_promotion.verify_ci_gate(make_api(), repository, COMMIT, ci, gate)
 
     # Negative fail-closed checks:
+    full = {**gate, "steps": [{"name": image_promotion.TRUSTED_VERDICT_STEP, "conclusion": "success"}]}
+    for run, job in ((pr_run, full), (ci, {**full, "name": "ci-gate"})):
+        with pytest.raises(SystemExit, match="full-suite CI run"):
+            image_promotion.verify_ci_gate(make_api(), repository, COMMIT, run, job)
+
     for bad_ci in ({**ci, "head_branch": "main"}, {**ci, "event": "schedule"}, {**ci, "event": "workflow_dispatch"}):
         with patch.object(subprocess, "check_output", return_value=log_bytes), \
                 pytest.raises(SystemExit, match="full-suite CI run"):
@@ -417,12 +457,16 @@ def test_verify_ci_gate_accepts_verified_identical_tree_release_reuse():
         image_promotion.verify_ci_gate(make_api(tree="9" * 40), repository, COMMIT, ci, gate)
 
     for bad_pr_run in ({**pr_run, "run_attempt": 2}, {**pr_run, "conclusion": "failure"},
+                       {**pr_run, "event": "schedule"}, {**pr_run, "event": "workflow_dispatch"},
                        {**pr_run, "event": "push"}, {**pr_run, "head_repository": {"full_name": "fork/repo"}}):
         with patch.object(subprocess, "check_output", return_value=log_bytes), \
                 pytest.raises(SystemExit, match="full-suite CI run"):
             image_promotion.verify_ci_gate(make_api(current_pr_run=bad_pr_run), repository, COMMIT, ci, gate)
 
-    bad_pr_gate = {**pr_gate, "steps": [{"name": image_promotion.TRUSTED_VERDICT_STEP, "conclusion": "success"}]}
-    with patch.object(subprocess, "check_output", return_value=log_bytes), \
-            pytest.raises(SystemExit, match="full-suite CI run"):
-        image_promotion.verify_ci_gate(make_api(current_pr_gate=bad_pr_gate), repository, COMMIT, ci, gate)
+    for bad_pr_gate in ({**pr_gate, "name": "ci-gate-branch"},
+                        {**pr_gate, "name": "Release CI / ci-gate-branch"},
+                        {**pr_gate, "name": "Main browser sweep / ci-gate"},
+                        {**pr_gate, "steps": [{"name": image_promotion.TRUSTED_VERDICT_STEP, "conclusion": "success"}]}):
+        with patch.object(subprocess, "check_output", return_value=log_bytes), \
+                pytest.raises(SystemExit, match="full-suite CI run"):
+            image_promotion.verify_ci_gate(make_api(current_pr_gate=bad_pr_gate), repository, COMMIT, ci, gate)

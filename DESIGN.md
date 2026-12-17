@@ -785,7 +785,9 @@ and a desktop window narrowed below it gets the same rule at once.
   full width, then Filter, Group, Sort and View settings as 44 px named icon tools (an active tool shows its count or a
   dot), then secondary collection actions. Layout choices (including phone Schedule Agenda / Grid) live inside View
   settings, and primary Add actions sit outside the collection toolbar in the page header bar.
-  A person keeps one default view per list for a desktop and one for a phone: Set as my default sets the one for the screen in use, and the menu marks it Desktop default or Phone default; the department default is the same on every screen.
+  A person keeps one default view per list for a desktop and one for a phone: Set as my default sets the one for
+  the screen in use, and the menu marks it Desktop default or Phone default; the department default is the same on
+  every screen.
   Same outline popovers; a control is accent (with a
   count) only when it differs from the collection's defaults — a default sort or grouping is
   neither highlighted nor announced as a change. A free-text search is never stored (a reload starts empty); when a

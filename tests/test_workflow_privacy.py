@@ -332,21 +332,37 @@ class DefaultBranchTests(unittest.TestCase):
                 if "refs/heads/dev" in line or "branch=dev" in line or "queue/dev/" in line or line.strip() == "- dev":
                     offenders.append(where)
         self.assertEqual(offenders, [])
-        for name, branches in (("ci.yml", ["release/*"]), ("main-guard.yml", ["main"]),
+        for name, branches in (("main-browser-sweep.yml", ["release/*"]), ("main-guard.yml", ["main"]),
                                ("dependency-graph.yml", ["main"]), ("image.yml", ["main"])):
             doc = yaml.load((self.REPO / ".github/workflows" / name).read_text(), Loader=yaml.BaseLoader)
             self.assertEqual(doc["on"]["push"]["branches"], branches)
         sweep = yaml.load((self.REPO / ".github/workflows/main-browser-sweep.yml").read_text(), Loader=yaml.BaseLoader)
-        self.assertEqual(sweep["on"], {"schedule": [{"cron": "47 * * * *"}]})
+        self.assertEqual(sweep["on"], {
+            "schedule": [{"cron": "17 2 * * *"}, {"cron": "47 * * * *"}], "push": {"branches": ["release/*"]},
+        })
         self.assertEqual(sweep["permissions"], {"actions": "read", "contents": "read"})
-        self.assertEqual(sweep["concurrency"],
-                         {"group": "main-browser-sweep", "cancel-in-progress": "false"})
-        self.assertEqual(set(sweep["jobs"]), {"sweep", "red-sweep-bug"})
+        self.assertEqual(sweep["concurrency"], {
+            "group": "${{ github.event.schedule == '47 * * * *' && 'main-browser-sweep' || format('branch-ci-{0}', github.run_id) }}",
+            "cancel-in-progress": "false",
+        })
+        self.assertEqual(set(sweep["jobs"]), {"pipeline", "red-sweep-bug"})
         workflows = self.REPO / ".github/workflows"
         ci = yaml.load((workflows / "ci.yml").read_text(), Loader=yaml.BaseLoader)
-        runner = sweep["jobs"]["sweep"]
-        self.assertIn("github.run_attempt == 1", runner["if"])
-        self.assertIn("github.ref == format('refs/heads/{0}', github.event.repository.default_branch)", runner["if"])
+        self.assertNotIn("push", ci["on"])
+        self.assertNotIn("schedule", ci["on"])
+        self.assertEqual(sweep["run-name"], "${{ github.event_name == 'push' && 'Release CI' || "
+                         "github.event.schedule == '17 2 * * *' && 'Nightly full CI' || 'Hourly browser sweep' }}")
+        shards = yaml.load((workflows / "ci-tests.yml").read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(shards["jobs"]["tests"]["name"], "${{ inputs.suite }}")
+        self.assertEqual({key: job["with"]["suite"] for key, job in ci["jobs"].items()
+                          if job.get("uses") == workflow_privacy.REUSABLE_WORKFLOW},
+                         {"unit": "unit", "pr-unit": "unit", "browser": "browser"})
+        runner = sweep["jobs"]["pipeline"]
+        self.assertEqual(runner["name"], "${{ github.event_name == 'push' && 'Release CI' || 'Main browser sweep' }}")
+        self.assertEqual(runner["if"].strip(), "github.event_name == 'push' || (github.event_name == 'schedule'"
+                         " && vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private"
+                         " && (github.event.schedule == '17 2 * * *' || github.run_attempt == 1)"
+                         " && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))")
         self.assertNotIn("needs", runner)
         self.assertNotIn("concurrency", runner)
         # A called workflow can only lower the caller's scopes.
@@ -355,13 +371,13 @@ class DefaultBranchTests(unittest.TestCase):
         self.assertEqual(set(called.values()), {"read"})
         self.assertEqual(runner["uses"], workflow_privacy.PIPELINE_WORKFLOW)
         self.assertEqual(runner["permissions"], called)
-        self.assertEqual(runner["with"], {"browser_sweep": "true"})
+        self.assertEqual(runner["with"], {"browser_sweep": "${{ github.event.schedule == '47 * * * *' }}"})
         self.assertEqual(set(called), {"actions", "contents", "pull-requests", "issues"})
         for event in sweep["on"]:
             self.assertLessEqual(job_pool.workflow_width(workflows / "main-browser-sweep.yml", event), job_pool.pool())
         bug = sweep["jobs"]["red-sweep-bug"]
-        self.assertEqual(bug["needs"], "sweep")
-        self.assertEqual(bug["if"], "${{ !cancelled() && needs.sweep.result == 'failure' }}")
+        self.assertEqual(bug["needs"], "pipeline")
+        self.assertEqual(bug["if"], "${{ !cancelled() && github.event.schedule == '47 * * * *' && needs.pipeline.result == 'failure' }}")
         # The only write scope in this workflow: the bug job files or comments on one issue.
         self.assertEqual(bug["permissions"], {"actions": "read", "contents": "read", "issues": "write"})
         self.assertEqual(bug["steps"][0], workflow_privacy.HOSTED_STEP)
@@ -387,13 +403,13 @@ class DefaultBranchTests(unittest.TestCase):
         import trusted_verdict
 
         ci = yaml.load((self.REPO / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
-        pin = next(step for step in ci["jobs"]["checks"]["steps"] if step.get("name") == "Pin the sweep event in protected history")
-        self.assertEqual(pin["if"], "inputs.browser_sweep")
+        pin = next(step for step in ci["jobs"]["checks"]["steps"] if step.get("name") == "Pin the scheduled event in protected history")
+        self.assertEqual(pin["if"], "github.event_name == 'schedule'")
         self.assertEqual(pin["working-directory"], ".trusted-controls")
         verdict_pin = next(step for step in ci["jobs"]["ci-gate"]["steps"]
                            if step.get("name") == "Bind the verdict controls to the exact commit used for planning")
         repository = {"default_branch": "main", "full_name": "example/repo"}
-        data = {"repository": repository}
+        data = {"repository": repository, "schedule": "47 * * * *"}
         workflow = "example/repo/.github/workflows/main-browser-sweep.yml@refs/heads/main"
         with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
             checkout = Path(directory)
@@ -590,9 +606,10 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
         "DEFAULT_BRANCH": "main", "GITHUB_SERVER_URL": "https://github.com", "RUNNER_TEMP": str(tmp_path),
     }
     ci = {"id": 51, "event": "push", "run_attempt": 3, "head_sha": commit, "head_branch": "release/v1.2.3",
+          "path": ".github/workflows/main-browser-sweep.yml",
           "head_repository": {"full_name": repository}, "created_at": "2026-01-01T00:00:00Z",
           "status": "completed", "conclusion": "success"}
-    gate = {"id": 61, "name": "ci-gate", "run_id": 51, "run_attempt": 3, "head_sha": commit,
+    gate = {"id": 61, "name": "Release CI / ci-gate-branch", "run_id": 51, "run_attempt": 3, "head_sha": commit,
             "status": "completed", "conclusion": "success", "steps": [
                 {"name": "Verify reused merge-group reports", "conclusion": "skipped"},
                 {"name": "Trusted source/node/canary/allowance verdict", "conclusion": "success"},
@@ -669,7 +686,7 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
                 f"compare/main...{commit}?per_page=1": {"status": "behind"},
                 f"git/ref/tags/{tag_name}": {"object": {"type": "tag", "sha": annotated}},
                 f"git/tags/{annotated}": {"object": {"type": "commit", "sha": commit}, "tag": tag_name, "message": ""},
-                f"actions/workflows/ci.yml/runs?head_sha={commit}&per_page=100": [{"workflow_runs": ci_runs}],
+                f"actions/runs?head_sha={commit}&per_page=100": [{"workflow_runs": ci_runs}],
                 "actions/runs/51/attempts/3/jobs?per_page=100": [{"jobs": [current_gate]}],
                 "actions/runs/21/attempts/1": {"id": 21, "run_attempt": 1, "head_sha": commit, "head_branch": tag,
                                               "head_repository": {"full_name": repository}, "event": "push",
@@ -746,26 +763,29 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
 
     bad_gate = {**gate, "conclusion": "failure"}
     result, writes, views = run_handoff(current_gate=bad_gate)
-    assert "ci-gate did not complete successfully" in result
+    assert "ci-gate-branch did not complete successfully" in result
     assert writes == [] and views == 0 and not asset.exists()
 
     for excluded in ({"head_branch": "feature"}, {"head_repository": {"full_name": "fork/repo"}},
-                     {"event": "pull_request"}):
+                     {"event": "pull_request"}, {"event": "schedule"}, {"head_branch": "main"},
+                     {"path": ".github/workflows/ci.yml"}, {"path": ".github/workflows/other.yml"}):
         assert run_handoff(ci_runs=({**ci, **excluded},)) == (
             "No protected branch CI run for the peeled tag commit", [], 0,
         )
 
+    manual = {**ci, "path": ".github/workflows/ci.yml", "head_branch": "main", "event": "workflow_dispatch"}
     for status, conclusion in (("completed", "failure"), ("in_progress", None)):
         newer = {**ci, "id": 52, "created_at": "2026-01-01T00:01:00Z", "status": status, "conclusion": conclusion}
         assert run_handoff(ci_runs=(ci, newer)) == ("CI run 52 did not complete successfully", [], 0)
+        assert run_handoff(ci_runs=(manual, newer)) == ("CI run 52 did not complete successfully", [], 0)
 
-    main_push = {**ci, "head_branch": "main"}
-    reused = {**gate, "steps": [
+    direct_gate = {**gate, "name": "ci-gate-branch"}
+    reused = {**direct_gate, "steps": [
         {"name": "Verify reused merge-group reports", "conclusion": "success"},
         {"name": "Trusted source/node/canary/allowance verdict", "conclusion": "skipped"},
     ]}
-    for incomplete_gate in (reused, {**gate, "steps": []}):
-        result, writes, views = run_handoff(ci_runs=(main_push,), current_gate=incomplete_gate)
+    for incomplete_gate in (reused, {**direct_gate, "steps": []}):
+        result, writes, views = run_handoff(ci_runs=(manual,), current_gate=incomplete_gate)
         assert "full-suite CI run at the exact tag commit" in result
         assert writes == [] and views == 0 and not asset.exists()
 
@@ -782,10 +802,17 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
     result, writes, views = run_handoff()
     assert result == 0 and views == 1
     assert writes == ["promote", "create", "upload", "publish"]
-    assert run_handoff(ci_runs=({**main_push, "event": "workflow_dispatch"},), draft=True)[0] == 0
-    full_suite = {**gate, "steps": [step for step in gate["steps"]
+    assert run_handoff(ci_runs=(manual,), current_gate=direct_gate, draft=True)[0] == 0
+    full_suite = {**gate, "name": "Main browser sweep / ci-gate", "steps": [step for step in gate["steps"]
                                     if step["name"] == "Trusted source/node/canary/allowance verdict"]}
-    assert run_handoff(ci_runs=({**main_push, "event": "schedule"},), current_gate=full_suite, draft=True)[0] == 0
+    nightly = {**ci, "head_branch": "main", "event": "schedule", "display_title": "Nightly full CI"}
+    for invalid in ({"path": manual["path"]}, {"display_title": "Hourly browser sweep"},
+                    {"display_title": None}, {"head_branch": ci["head_branch"]}):
+        assert run_handoff(ci_runs=({**nightly, **invalid},), current_gate=full_suite, draft=True) == (
+            "No protected branch CI run for the peeled tag commit", [], 0,
+        )
+    hourly = {**nightly, "id": 52, "created_at": "2026-01-01T01:00:00Z", "display_title": "Hourly browser sweep"}
+    assert run_handoff(ci_runs=(nightly, hourly), current_gate=full_suite, draft=True)[0] == 0
     record = json.loads(asset.read_text())
     assert record["created_at"].endswith("+00:00")
     assert {key: value for key, value in record.items() if key != "created_at"} == {

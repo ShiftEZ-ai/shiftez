@@ -519,6 +519,7 @@ class Me(Schema):
     display_name: str
     department: dict[str, Any]
     organisation: dict[str, Any]
+    can_edit_organisation_settings: bool
     catalogue_version: Literal[1, 2]
     roles: list[RoleName]
     permissions: list[str]
@@ -5415,6 +5416,9 @@ class ProposalReconciliation(SelectionPreview):
 JobCurrency = Literal['current', 'revalidation_required', 'unknown', 'preparing', 'superseded']
 RUN_SUPERSEDED = 'RUN_SUPERSEDED'
 LIVE_RECHECK_BASIS = "today's availability and safety rules"
+CURRENT_ASSESSMENT_LABEL = "Current safety assessment"
+ISSUED_ASSESSMENT_LABEL = "Issued assessment"
+ISSUED_ASSESSMENT_BASIS = "As issued at publication, from the publication record. Not re-run."
 
 
 class JobPlanningContext(Schema):
@@ -6167,7 +6171,8 @@ class ScoreSettingsRollback(Decision):
 class AuthorityRestoreInput(Decision):
     """review_delegation.restore / self_approval.restore payload; Command target/revision bind the revoked source.
 
-    The server copies original authority into a successor; callers cannot replace its provenance, scope or dates.
+    Restore preserves provenance, scope and dates. The server reactivates a self-approval permission
+    in place and records a successor for a review delegation.
     """
 
 

@@ -248,9 +248,20 @@ def categories_for(data, person_id, a, b, *, for_duty=False):
     return result
 
 
+def type_department(data, shift):
+    """The duty type's department, or None when the snapshot lacks the type or a usable department.
+
+    Callers fail closed on None; the department is never guessed from the workspace or session.
+    """
+    department = (data.get('types', {}).get(shift.get('assignment_type_id')) or {}).get('department_id')
+    return department if isinstance(department, str) and department.strip() else None
+
+
 def capabilities_for(data, person_id, shift, a, b, *, for_scope=False):
     cache = data.get('_capabilities_cache')
-    department = data['types'][shift['assignment_type_id']]['department_id']
+    department = type_department(data, shift)
+    if department is None:
+        return set()
     key = person_id, department, tuple(shift['service_ids']), a, b, for_scope
     if cache is not None and key in cache:
         return cache[key]
@@ -475,6 +486,29 @@ def effective_type_definition(data, shift):
     return effective
 
 
+def type_may_reserve(data, shift):
+    """Whether any definition `effective_type_definition` can resolve for this duty lists resources, without a copy."""
+    if shift['type_snapshot']['definition'].get('resources'):
+        return True
+    current = data['types'].get(shift['assignment_type_id'])
+    if current and (current.get('definition') or {}).get('resources'):
+        return True
+    prepared = _prepared_draft_type(data, shift)
+    return bool(prepared and (prepared[0] or {}).get('resources'))
+
+
+class EffectiveDefinitions(dict):
+    """One evaluation's detached effective definitions by duty id, each resolved on first lookup."""
+
+    def __init__(self, data, shifts_by_id):
+        super().__init__()
+        self.data, self.shifts_by_id = data, shifts_by_id
+
+    def __missing__(self, sid):
+        definition = self[sid] = effective_type_definition(self.data, self.shifts_by_id[sid])
+        return definition
+
+
 def trainee_intervals(data, shift, participant):
     supervision = _effective_type_definition_view(data, shift).get('supervision')
     if not supervision:
@@ -486,10 +520,14 @@ def trainee_intervals(data, shift, participant):
 def supervision_commitments(data):
     """Reserved envelopes, including breaks: an independent duty still occupies the person."""
     entries = defaultdict(list)
+    # Assignment-copy trials share each seat's parsed reservation times (see the presence loop in `evaluate`).
+    seats = data.get('_assignment_presence_cache')
     for shift in data['shifts']:
         if not inactive(shift):
             for participant in shift['participants']:
-                entries[participant['person_id']].append((shift['id'], aware(participant['start']), aware(participant['end'])))
+                seat = seats.get(participant['id']) if seats is not None else None
+                a, b = seat[:2] if seat is not None else (aware(participant['start']), aware(participant['end']))
+                entries[participant['person_id']].append((shift['id'], a, b))
     return entries
 
 
@@ -643,13 +681,13 @@ def qualification_failures(data, person_id, shift, definition, a, b):
     """
     if not person_active_for_interval(data, person_id, a, b):
         return [{"code": "PERSON_INACTIVE", "person_id": person_id}]
-    typ = data.get("types", {}).get(shift.get("assignment_type_id"))
-    if typ is None:
-        # A reduced/stale snapshot cannot prove qualification. Keep the candidate
-        # out of the eligible set instead of turning the missing lookup into a 500.
+    dept = type_department(data, shift)
+    if dept is None:
+        # A reduced/stale snapshot (no type, or a type without a usable department) cannot
+        # prove qualification. Keep the candidate out of the eligible set instead of
+        # guessing a department or turning the missing lookup into a 500.
         return [{"code": "ELIGIBILITY_MISSING", "person_id": person_id,
                  "service_id": None, "existing_record_ids": []}]
-    dept = typ["department_id"]
     memberships = department_memberships(data, person_id, dept, a, b)
     findings = []
     if not memberships:
@@ -670,8 +708,7 @@ def qualification_failures(data, person_id, shift, definition, a, b):
 
 
 def _qualification_key(data, person_id, shift, definition, a, b):
-    typ = data.get('types', {}).get(shift.get('assignment_type_id'))
-    return (person_id, typ.get('department_id') if typ else None,
+    return (person_id, type_department(data, shift),
             tuple(shift['service_ids']), tuple(definition.get('allowed_category_ids', [])), a, b)
 
 
@@ -783,7 +820,8 @@ def _policy_applies(data, policy, person_id, shift, a, b):
             return False
     if not within_dates(policy, a, b, data["organisation"]["timezone"]):
         return False
-    if policy["department_id"] != data["types"][shift["assignment_type_id"]]["department_id"]:
+    department = type_department(data, shift)
+    if department is None or policy["department_id"] != department:
         return False
     scope = policy["definition"]["scope"]
     a = max(a, _midnight(policy['starts_on'], data['organisation']['timezone'])) if policy.get('starts_on') else a
@@ -1143,10 +1181,10 @@ def blocking_restrictions(data, pid, shift, a, b, *, policies=None):
             key = (id(shift), a, b)
             selected = entry[6].get(key)
             if selected is None or selected[0] is not shift:
-                department = data['types'][shift['assignment_type_id']]['department_id']
+                department = type_department(data, shift)
                 zone = data['organisation']['timezone']
                 selected = (shift, {id(policy) for policy in entry[5]
-                                   if policy['department_id'] == department and within_dates(policy, a, b, zone)
+                                   if department is not None and policy['department_id'] == department and within_dates(policy, a, b, zone)
                                    and session_matches(data, policy['definition']['scope'], shift)})
                 if len(entry[6]) < 65_536:
                     entry[6][key] = selected
@@ -2297,6 +2335,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             or service_caps or pooled_cover):
         session_cache = None
     supervision_qualification = {**data, '_supervision_commitments': {}}
+    # Resource and opening checks share the session cache's lifetime and snapshot under their own key.
+    resource_replay = session_cache.setdefault(('resources',), {}) if session_cache is not None else None
     findings, coverage = [], []
     seen, added_keys = set(), []
     changed_types = {}
@@ -2463,13 +2503,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
 
     boundary_inputs = (data['_trial_boundary_inputs'] if '_trial_boundary_inputs' in data else
                        coverage_boundary_inputs(data)) if checked_sessions else None
-    definitions = {}
+    # Reused session checks and unpooled peers never read their definitions; resolve each on first use.
+    definitions = EffectiveDefinitions(data, shifts_by_id)
     lead_conflicts, blocked_lead_counts = leadership.count_conflicts(
         data, (s for s in (shifts if partial is None or complete_partial else checked_sessions) if s['id'] in focus))
     findings.extend(lead_conflicts)
-
-    for shift in shifts if person_shifts is None else checked_sessions:
-        definitions[shift["id"]] = effective_type_definition(data, shift)
 
     # Full envelopes remain the authority for conflicts, rest and reserved-hours
     # rules. Only qualified continuous coverage uses explicit presence segments.
@@ -2608,25 +2646,31 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         sid, start, end = shift["id"], aware(shift["start"]), aware(shift["end"])
         cached = session_cache.get(sid) if session_cache is not None else None
         session_signature, supervisor_candidates = None, ()
-        own = (explain_findings, repr(shift['participants'])) if session_cache is not None else None
-        if definitions[sid].get('supervision') and not data.get('skip_coverage'):
-            if cached is not None and cached[0] is shift and cached[4][0] == own:
-                supervisor_candidates = cached[5]
-            else:
-                # Qualification facts are immutable across these assignment-copy trials; availability is not.
-                supervisor_candidates = tuple(p['person_id'] for p in shift['participants'] if any(
-                    qualified_supervisor(supervision_qualification, shift, p, a, b, definition=definitions[sid])
-                    for lo, hi in presence[(sid, p['person_id'])] for a, b in authority_intervals(data, lo, hi)))
+        # Compared by value with a private copy: a caller may edit a reused duty's attendees in place.
+        own = ((explain_findings, bool(data.get('skip_coverage')), shift['participants'])
+               if session_cache is not None else None)
+        same = cached is not None and cached[0] is shift and cached[4][0] == own
+        if same:
+            # The same duty object keeps its definition, so its supervisor candidates are unchanged.
+            supervisor_candidates = cached[5]
+        elif definitions[sid].get('supervision') and not data.get('skip_coverage'):
+            # Qualification facts are immutable across these assignment-copy trials; availability is not.
+            supervisor_candidates = tuple(p['person_id'] for p in shift['participants'] if any(
+                qualified_supervisor(supervision_qualification, shift, p, a, b, definition=definitions[sid])
+                for lo, hi in presence[(sid, p['person_id'])] for a, b in authority_intervals(data, lo, hi)))
         if session_cache is not None:
             dependencies = tuple((pid, tuple(sorted({(max(start, lo), min(end, hi))
                 for other, lo, hi in data['_supervision_commitments'].get(pid, ())
                 if other != sid and overlaps(start, end, lo, hi)}))) for pid in supervisor_candidates)
-            session_signature = own, dependencies
-        if cached is not None and cached[0] is shift and cached[4] == session_signature:
-            findings.extend(cached[1])
-            coverage.extend(cached[2])
-            seen.update(cached[3])
-            continue
+            # Shared lead counts read the other concurrent duties' attendees: reuse only while they match too.
+            concurrent = leadership.concurrent_peer_participants(data, shift)
+            if same and cached[4][1:] == (dependencies, concurrent):
+                findings.extend(cached[1])
+                coverage.extend(cached[2])
+                seen.update(cached[3])
+                continue
+            session_signature = ((*own[:2], pickle.loads(pickle.dumps(own[2], pickle.HIGHEST_PROTOCOL))),
+                                 dependencies, concurrent)
         found_at, covered_at, keys_at = len(findings), len(coverage), len(added_keys)
         person_ids = [p["person_id"] for p in shift["participants"]]
         if len(person_ids) != len(set(person_ids)):
@@ -3213,7 +3257,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     if partial is not None and not complete_partial:
         if partial.get("include_resources"):
             from .resources import evaluate_resources
-            evaluate_resources(data, definitions, shifts, partial["shifts"], add, ancestor_ids, valid_dates)
+            evaluate_resources(data, definitions, shifts, partial["shifts"], add, ancestor_ids, valid_dates,
+                               may_reserve=lambda shift: type_may_reserve(data, shift), replay=resource_replay)
         subjects = partial["people"] if data.get("quota_subjects") is None else partial["people"] & set(data["quota_subjects"])
         # Own-duty prechecks request no quotas; department reports cannot decide their overlap/rest/limit errors.
         quota_report = evaluate_quotas({**data, "quota_subjects": subjects}, add, ancestor_ids, exception_for,
@@ -3253,7 +3298,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     check()
 
     from .resources import evaluate_resources
-    evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, valid_dates)
+    evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, valid_dates,
+                       may_reserve=lambda shift: type_may_reserve(data, shift), replay=resource_replay)
     from .fill_priority import trainee_place_report
     trainee_places = trainee_place_report(data, {sid: shifts_by_id[sid] for sid in sorted(focus & shifts_by_id.keys())}, add)
 

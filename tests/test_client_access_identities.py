@@ -258,7 +258,8 @@ console.log(JSON.stringify({{
 
 def test_access_page_wires_active_first_ordering_and_concise_sign_in_cells():
     source = APP_SRC.read_text(encoding='utf-8')
-    block = source[source.index('const orderedIdentities='):source.index('const who=(b:Row)=>')]
+    start = source.index('const orderedIdentities=')
+    block = source[start:source.index('  function history(){', start)]
     assert 'orderSignInIdentities(identities,accounts)' in block
     assert "defaults:{sort:['status','asc']}" in block
     assert 'text:i=>signInPersonText(i,accounts[i.id])' in block

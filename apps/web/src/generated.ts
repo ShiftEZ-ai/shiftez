@@ -3260,6 +3260,7 @@ export type Me = {
   "display_name": string;
   "department": Record<string, unknown>;
   "organisation": Record<string, unknown>;
+  "can_edit_organisation_settings": boolean;
   "catalogue_version": 1 | 2;
   "roles": Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin">;
   "permissions": Array<string>;

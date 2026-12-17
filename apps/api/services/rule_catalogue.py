@@ -1141,6 +1141,11 @@ def _source_options(db, actor, live):
         baseline.provenance.label('provenance'),
         baseline.created_at.label('created_at'),
         baseline.included_sources.label('included_sources'),
+        # verify() reads the scope and department of a schema 2 row.
+        baseline.department_id.label('department_id'),
+        baseline.scope_mode.label('scope_mode'),
+        baseline.requested_sources.label('requested_sources'),
+        baseline.omitted_sources.label('omitted_sources'),
         m.Workspace.name.label('workspace_name'),
         miss.label('cache_miss'),
         func.row_number().over(order_by=(miss_order, m.Workspace.name, m.Workspace.id)).label('miss_position'),
@@ -1168,6 +1173,8 @@ def _source_options(db, actor, live):
                 id=row['id'], workspace_id=row['workspace_id'], schema_version=row['schema_version'],
                 payload_hash=row['payload_hash'], provenance=row['provenance'], created_at=row['created_at'],
                 included_sources=included_sources, canonical_payload=row['canonical_payload'],
+                department_id=row['department_id'], scope_mode=row['scope_mode'],
+                requested_sources=row['requested_sources'], omitted_sources=row['omitted_sources'],
             )
             try:
                 payload = _captured_payload(baseline_row)

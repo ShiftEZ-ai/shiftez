@@ -23,7 +23,7 @@ import working_policy as policy
 import canary_evidence as canaries
 import hardening
 import impact_coverage
-from ci_settings import load_ci_settings
+from ci_settings import BRANCH_WORKFLOW, load_ci_settings
 from sweep_cases import SWEEP_CASES_SUFFIX
 import make_known_failures as maker
 from test_budgets import BUDGET_PATH
@@ -37,7 +37,6 @@ PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", PR_BROWSER_SM
 PR_UNIT_ONLY = {"reason": "pr-unit-only"}
 MAIN_BROWSER_SWEEP = {"reason": "main-browser-sweep"}
 MAIN_BROWSER_SWEEP_SHARDS = 36
-MAIN_BROWSER_SWEEP_WORKFLOW = ".github/workflows/main-browser-sweep.yml"
 UNRELATED_BASE = "the PR base is not an ancestor of the main commit running the selector"
 # Shard weights only balance shards, and plans and verdicts read main's copy, so a PR changing them runs the
 # tests that can read them (pr_unit_selection) rather than the full inventory.
@@ -114,13 +113,12 @@ def default_branch_pr(data, kind):
 
 
 def main_browser_sweep(data, kind):
-    """Only a default-branch schedule from the browser sweep workflow gets the sweep plan."""
-    # A called workflow sees the caller's workflow ref. A direct schedule does not need this route.
+    """Only the hourly default-branch call gets the browser-only plan."""
     caller = os.getenv("GITHUB_WORKFLOW_REF", "")
-    if kind != "schedule" or f"/{MAIN_BROWSER_SWEEP_WORKFLOW}@" not in caller:
+    if kind != "schedule" or data.get("schedule") != "47 * * * *":
         return False
     default = policy.default_branch(data)
-    expected = f"{data['repository'].get('full_name')}/{MAIN_BROWSER_SWEEP_WORKFLOW}@refs/heads/{default}"
+    expected = f"{data['repository'].get('full_name')}/{BRANCH_WORKFLOW}@refs/heads/{default}"
     return os.getenv("GITHUB_REF") == "refs/heads/" + default and caller == expected
 
 

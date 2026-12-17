@@ -286,8 +286,10 @@ def test_browser_test_edits_select_glob_readers_without_widening_unit_edits():
         unit_owners = selector.direct_test_owners(["tests/test_data_safety.py"], tests, direct_only=direct_only)
         assert unit_owners is not None and guards.isdisjoint(unit_owners), direct_only
     pr_unit, _ = selector.pr_select(["tests/test_data_safety.py"])
-    assert guards.isdisjoint(pr_unit["unit"])
-    assert guards.isdisjoint(selector.pr_smoke(["tests/test_data_safety.py"])["unit"])
+    # Web guards already run in every smoke selection.
+    baseline = guards.intersection(selector.SMOKE["unit"])
+    assert guards.intersection(pr_unit["unit"]) == baseline
+    assert guards.intersection(selector.pr_smoke(["tests/test_data_safety.py"])["unit"]) == baseline
 
 
 def test_only_recursive_browser_guard_reads_nested_files():

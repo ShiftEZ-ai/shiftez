@@ -5,6 +5,7 @@ import warnings
 from types import SimpleNamespace
 from PIL import Image
 from sqlalchemy import select, tuple_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 from packages.contracts import schemas as s
 from packages.web_assets import asset_url
@@ -31,7 +32,10 @@ def require_editor(actor):
 
 
 def settings(db):
-    row = db.get(m.ApplicationBranding, SINGLETON)
+    return _settings(db.get(m.ApplicationBranding, SINGLETON))
+
+
+def _settings(row):
     return s.BrandingSettings.model_validate(row.data if row else {}).model_dump(mode='json')
 
 
@@ -65,9 +69,11 @@ def status(db, actor):
 def change(db, actor, command):
     require_editor(actor)
     require(command.target_id is None, 'BRANDING_TARGET', 'Branding is application-wide')
-    row = db.get(m.ApplicationBranding, SINGLETON)
+    # History is install-wide but stamped with each writer's department, so no history key spans departments.
+    # The locked singleton revision is the guard: a waiting writer re-reads it and fails the expected revision.
+    row = db.get(m.ApplicationBranding, SINGLETON, with_for_update=True, populate_existing=True)
     expected(row or SimpleNamespace(revision=1), command.expected_revision)
-    previous = settings(db)
+    previous = _settings(row)  # from the locked read; a second unlocked read could see a concurrent first write
     if command.kind == 'branding.undo':
         value = s.Decision.model_validate(command.payload)
         require(row is not None and row.previous is not None, 'NOTHING_TO_UNDO', 'No branding change to undo', 409)
@@ -81,7 +87,19 @@ def change(db, actor, command):
     if updated != previous:
         if row is None:
             row = m.ApplicationBranding(id=SINGLETON, data=previous, revision=1)
-            db.add(row)
+            db.flush()  # earlier pending work fails on its own, outside the savepoint that guards only this row
+            try:
+                # A concurrent first write waits on the singleton key, then fails here as a stale revision.
+                with db.begin_nested():
+                    db.add(row)
+                    db.flush()
+            except IntegrityError:
+                existing = db.get(m.ApplicationBranding, SINGLETON, populate_existing=True)
+                if existing is None:
+                    raise
+                expected(existing, command.expected_revision)
+                raise Problem(409, 'STALE_REVISION', 'Another session changed this record; reload and reconcile',
+                              {'current_revision': existing.revision}) from None
             history(db, actor, 'application_branding', row, value.reason)
         row.data, row.previous = updated, previous
         row.revision += 1

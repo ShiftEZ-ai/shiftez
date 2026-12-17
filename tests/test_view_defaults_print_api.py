@@ -344,3 +344,60 @@ def test_a_person_keeps_one_default_per_screen_size_with_undo(database):
                                       'phone_view_id': None, 'phone_set': False}
     assert listing(h, role='admin')['defaults']['phone_set'] is False
     choose(h, shared['id'], scope='department', screen='phone', role='coordinator', status=422)
+
+
+def stored_default(h, owner_id):
+    with transaction(h.app.state.engine) as db:
+        row = db.scalar(select(m.TableViewDefault).where(m.TableViewDefault.owner_id == owner_id))
+        return row.view_id, row.built_in, row.phone_view_id, row.phone_built_in, row.phone_split
+
+
+@pytest.mark.parametrize('screen', [None, 'desktop'], ids=['older-client-omits-screen', 'desktop'])
+@pytest.mark.parametrize('legacy', ['view', 'built_in'])
+def test_clearing_the_desktop_default_saved_before_the_split_keeps_the_phone_choice(database, screen, legacy):
+    h = database
+    shared = create(h, scope='department')['view']
+    saved = create(h, role='staff')['view']
+    choose(h, shared['id'], scope='department', role='coordinator')
+    staff = h.seed['identities']['staff']
+    legacy_id = saved['id'] if legacy == 'view' else None
+    with transaction(h.app.state.engine, write=True) as db:
+        # A choice saved before the split; the first command on it is a desktop clear, never a phone choice.
+        db.add(m.TableViewDefault(department_id=h.seed['department_id'], owner_id=staff, table_key='people',
+                                  view_id=legacy_id, built_in=legacy == 'built_in'))
+    before = listing(h)['defaults']
+    assert before == {'department_view_id': shared['id'], 'department_set': True, 'personal_view_id': legacy_id,
+                      'personal_set': True, 'phone_view_id': legacy_id, 'phone_set': True}
+    cleared = choose(h, clear=True, screen=screen)
+    assert cleared['default']['screen'] == 'desktop' and cleared['default']['set'] is False
+    assert cleared['previous_default'] == {'table_key': 'people', 'scope': 'personal', 'screen': 'desktop',
+                                           'view_id': legacy_id, 'clear': False}
+    after = {**before, 'personal_view_id': None, 'personal_set': False}
+    assert cleared['defaults'] == after and listing(h)['defaults'] == after
+    assert stored_default(h, staff) == (None, False, legacy_id, legacy == 'built_in', True)
+    undone = h.command('staff', 'table_view.set_default', cleared['previous_default'],
+                       cleared['default']['id'], cleared['default']['revision'])
+    assert undone['defaults'] == before
+    assert listing(h, role='admin')['defaults']['personal_set'] is False  # another person's row is untouched
+
+
+def test_an_older_client_without_a_screen_sets_only_the_desktop_default(database):
+    h = database
+    shared = create(h, scope='department')['view']
+    legacy, chosen = (create(h, role='staff')['view'] for _ in range(2))
+    choose(h, shared['id'], scope='department', role='coordinator')
+    staff = h.seed['identities']['staff']
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.TableViewDefault(department_id=h.seed['department_id'], owner_id=staff, table_key='people',
+                                  view_id=legacy['id']))
+    # A row saved before the split: the phone keeps what the one choice gave it.
+    defaults = choose(h, chosen['id'])['defaults']
+    assert (defaults['personal_view_id'], defaults['phone_view_id'], defaults['phone_set']) == (chosen['id'], legacy['id'], True)
+    assert stored_default(h, staff)[2:] == (legacy['id'], False, True)
+    # No row yet (current behaviour, issue 2033 line 3): the phone is not set and opens with the department default.
+    admin = h.seed['identities']['admin']
+    own = create(h, role='admin')['view']
+    fresh = choose(h, own['id'], role='admin')['defaults']
+    assert fresh == {'department_view_id': shared['id'], 'department_set': True, 'personal_view_id': own['id'],
+                     'personal_set': True, 'phone_view_id': None, 'phone_set': False}
+    assert stored_default(h, admin) == (own['id'], False, None, False, True)

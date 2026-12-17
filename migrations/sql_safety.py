@@ -916,6 +916,59 @@ def _additive_trigger(tokens, schema=None):
     return bool(statements)
 
 
+def _clause(tokens):
+    """The parenthesized expression at the start of tokens, and what follows it."""
+    if tokens[:1] != ['(']:
+        return None, tokens
+    depth = 0
+    for i, token in enumerate(tokens):
+        depth += token == '('
+        depth -= token == ')'
+        if depth == 0:
+            return tokens[1:i], tokens[i + 1:]
+    return None, tokens
+
+
+def _policy_expression(tokens):
+    # An unqualified missing_ok current_setting call only reads the transaction's settings; a schema-qualified
+    # call may name any function, so it and every other call stay unproved.
+    expression, i = [], 0
+    while i < len(tokens):
+        if tokens[i] == 'CURRENT_SETTING' and (i == 0 or tokens[i - 1] != '.') \
+                and tokens[i + 1:i + 2] == ['('] and tokens[i + 3:i + 6] == [',', 'TRUE', ')'] \
+                and tokens[i + 2:i + 3] and tokens[i + 2].startswith("'"):
+            expression.append(tokens[i + 2])
+            i += 6
+        else:
+            expression.append(tokens[i])
+            i += 1
+    return bool(expression) and _read_expression(expression)
+
+
+def _permissive_policy(tokens):
+    """A permissive row policy never narrows what row security admits, and is inert until a table enables it."""
+    if tokens[:2] != ['CREATE', 'POLICY']:
+        return False
+    name, tail = _name(tokens[2:])
+    if not name or tail[:1] != ['ON']:
+        return False
+    table, tail = _name(tail[1:])
+    if not table or tail[:5] != ['AS', 'PERMISSIVE', 'FOR', 'ALL', 'USING']:
+        return False
+    using, tail = _clause(tail[5:])
+    check, tail = _clause(tail[2:]) if tail[:2] == ['WITH', 'CHECK'] else (using, tail)
+    return using is not None and check is not None and not tail and _policy_expression(using) and _policy_expression(check)
+
+
+def permissive_policies(sql):
+    """Whether sql is only permissive row policies (PostgreSQL syntax that leaves every table and column as it was)."""
+    try:
+        statements = _statements(_tokens(sql))
+        return bool(statements) and all(_parts(tokens, ',') and _permissive_policy(tokens) for tokens in statements)
+    except (ValueError, IndexError, RecursionError):
+        return False
+
+
 def _drop_routine(tokens):
     if tokens[:2] not in (['DROP', 'TRIGGER'], ['DROP', 'FUNCTION']):
         return False
@@ -978,6 +1031,7 @@ def preserves_schema(sql):
         for tokens in _statements(_tokens(sql)):
             _parts(tokens, ',')
             if (_routine(tokens) or _trigger(tokens) or _index(tokens) or _drop_routine(tokens) or _grant(tokens)
+                    or _permissive_policy(tokens)
                     or tokens[:2] == ['CREATE', 'SEQUENCE'] and _create_sequence(tokens)
                     or _role_grant(tokens) or _pure_dml(tokens)
                     or tokens[:1] == ['SELECT'] and _read_expression(tokens)
@@ -1018,7 +1072,7 @@ def analyze_sql(sql, *, schema=None, replace_checks=True):
                 relation = tokens[5:] if tokens[2:5] == ['IF', 'NOT', 'EXISTS'] else tokens[2:]
                 table, _ = _name(relation)
                 _forget_publication_guard(proof, table)
-            if (_additive_routine(tokens) or _grant(tokens) or _schema_statement(tokens, proof)
+            if (_additive_routine(tokens) or _grant(tokens) or _schema_statement(tokens, proof) or _permissive_policy(tokens)
                     or (tokens[:1] == ['SELECT'] and _read_expression(tokens))):
                 continue
             if replace_checks and _replace_check(proof, tokens):

@@ -549,6 +549,24 @@ def test_disable_follows_in_the_sign_in_service_and_end_sessions(acc):
     acc.command("staff", "account.end_sessions", {"reason": "Not allowed"}, identity, status=403)
 
 
+def test_access_history_reports_the_sign_in_state_for_each_grant(acc):
+    enabled_id = accepted(acc)
+    pending_id = invite(acc, username="staff.pending")["record"]["id"]
+    access = acc.get("admin", "/api/access")
+    enabled = next(row for row in access["identities"] if row["id"] == enabled_id)
+    states = {row["identity_id"]: row["history_state"] for row in access["bindings"] if row["role"] == "staff"}
+    assert states[enabled_id] == "current"
+    assert states[pending_id] == "pending"
+
+    acc.command("admin", "identity.disable", {"reason": "Disable the test sign-in"}, enabled_id, enabled["revision"])
+    access = acc.get("admin", "/api/access")
+    disabled = next(row for row in access["identities"] if row["id"] == enabled_id)
+    grant = next(row for row in access["bindings"] if row["identity_id"] == disabled["id"])
+    assert disabled["disabled"] is True
+    assert grant["identity_id"] == enabled_id
+    assert grant["history_state"] == "disabled"
+
+
 def test_session_settings(acc):
     department = acc.get("admin", "/api/me")["department"]
     sessions = acc.get("admin", "/api/access")["sessions"]

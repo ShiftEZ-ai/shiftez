@@ -219,7 +219,7 @@ CONTROL_DOMAINS = {
     ".github/review-verdict-reviewers.json": "review-verdict",
     "ci/review_required_paths.txt": "review-verdict",
     "ci/quarantine_report.py": "quarantine",
-    ".github/workflows/main-browser-sweep.yml": "browser-sweep",
+    ".github/workflows/main-browser-sweep.yml": "image",  # Release push caller supplies promotion evidence.
     "scripts/check_release_version.py": "release-gates",
     "scripts/deploy_smoke.py": "release-gates",
     "scripts/deployment_records.py": "release-gates",

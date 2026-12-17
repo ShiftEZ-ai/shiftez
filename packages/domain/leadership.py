@@ -105,6 +105,28 @@ def is_group_anchor(data, shift, requirement, a, b):
     return not peers or shift['id'] == min(s['id'] for s in peers)
 
 
+def concurrent_peer_participants(data, shift):
+    """Other duties' attendees that this duty's shared lead counts read, as a comparable reuse signature.
+
+    Mirrors ``concurrent_groups``: every duty overlapping this one with the same concurrent line.
+    """
+    # Legacy duty-type leads always count one duty; only rule lines can count concurrent duties.
+    if not any(_concurrent(policy['definition']['rule']) for policy in _policies(data)):
+        return ()
+    start, end = aware(shift['start']), aware(shift['end'])
+    keys = {requirement_key(r) for r in requirements(data, shift, start, end) if _concurrent(r)}
+    if not keys:
+        return ()
+    peers = []
+    for other in data.get('shifts', ()):
+        if not other.get('id') or other['id'] == shift['id']:
+            continue
+        lo, hi = max(start, aware(other['start'])), min(end, aware(other['end']))
+        if lo < hi and any(_concurrent(r) and requirement_key(r) in keys for r in requirements(data, other, lo, hi)):
+            peers.append((other['id'], repr(other.get('participants', ()))))
+    return tuple(peers)
+
+
 def lead_turn_pairs(data, shifts=None):
     """Return flagged assignments counted as one lead turn per shared line/person."""
     shifts = list(data.get('shifts', ()) if shifts is None else shifts)

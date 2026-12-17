@@ -250,8 +250,10 @@ def test_print_presets_round_trip_reference_visible_planner_views_and_undo(datab
         db.flush()
         foreign_id = foreign.id
     create(h, 'schedule_print', definition={'print': {'view_id': foreign_id}}, status=404)
+    # A shared preset cannot print its author's personal view: other readers could not open it (issue 2185).
     private = create(h, 'planner', definition={'planner': {'person_id': h.seed['people'][0]}})['view']
-    create(h, 'schedule_print', scope='department', definition={'print': {'view_id': private['id']}}, status=422)
+    refused = create(h, 'schedule_print', scope='department', definition={'print': {'view_id': private['id']}}, status=409)
+    assert refused['error']['code'] == 'VIEW_SCOPE_MISMATCH'
 
 
 def test_print_groups_round_trip_with_undo_and_name_only_visible_schedule_views(h):
@@ -272,9 +274,17 @@ def test_print_groups_round_trip_with_undo_and_name_only_visible_schedule_views(
     create(h, 'schedule_print', role='staff', definition={'print': {'format': 'png', 'groups': groups}}, status=404)
     for ref, status in ((create(h)['view']['id'], 409), (str(uuid.uuid4()), 404)):
         create(h, 'schedule_print', definition={'print': {'format': 'png', 'groups': {'view_ids': [ref]}}}, status=status)
+    # A shared preset names department views only: its author's personal group view, filtered or not, is refused at
+    # save, on create and on sharing a personal preset, rather than dropped for other readers (issue 2185).
     private = create(h, 'planner', definition={'planner': {'person_id': h.seed['people'][0]}})['view']
-    create(h, 'schedule_print', scope='department',
-           definition={'print': {'format': 'png', 'groups': {'view_ids': [private['id']]}}}, status=422)
+    for ref in (private['id'], mine['id']):
+        refused = create(h, 'schedule_print', scope='department',
+                         definition={'print': {'format': 'png', 'groups': {'view_ids': [shared['id'], ref]}}}, status=409)
+        assert refused['error']['code'] == 'VIEW_SCOPE_MISMATCH'
+    h.command('coordinator', 'table_view.update', {'table_key': 'schedule_print', 'name': 'Shared', 'scope': 'department',
+        'definition': restored['definition']}, preset['id'], restored['revision'], status=409)
+    assert create(h, 'schedule_print', scope='department',
+                  definition={'print': {'format': 'png', 'groups': {'view_ids': [shared['id']]}}})['view']
     create(h, 'schedule_print', definition={'print': {'format': 'print', 'groups': {'view_ids': [shared['id']]}}}, status=422)
 
 

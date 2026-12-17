@@ -942,6 +942,8 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
                     else:
                         PASSWORDS.verify(_DUMMY_HASH, data.password)
                 except IdentityStoreError:
+                    # Unknown credential state denies, at the same cost as a wrong password.
+                    log.warning("password_login_store_unavailable", extra={"correlation_id": correlation_id, "phase": "verify"})
                     try:
                         PASSWORDS.verify(_DUMMY_HASH, data.password)
                     except (VerificationError, InvalidHashError):
@@ -1002,6 +1004,7 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
             try:
                 current = users.credential_matches(username, credential)
             except IdentityStoreError:
+                log.warning("password_login_store_unavailable", extra={"correlation_id": correlation_id, "phase": "recheck"})
                 current = False
         values, problem = None, Problem(401, "INVALID_LOGIN", "Unable to sign in with these credentials")
         if current:

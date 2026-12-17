@@ -169,7 +169,9 @@ def test_access_projects_role_targets_and_keeps_admin_account_details(h, tmp_pat
     assert set(operator) == {"bindings", "identities"}
     assert {row["id"]: row for row in operator["identities"]} == {
         row["id"]: {field: row[field] for field in fields} for row in admin["identities"]}
-    assert {row["id"]: row for row in operator["bindings"]} == {row["id"]: row for row in admin["bindings"]}
+    assert all("history_state" in row for row in admin["bindings"])
+    assert {row["id"]: row for row in operator["bindings"]} == {
+        row["id"]: {key: value for key, value in row.items() if key != "history_state"} for row in admin["bindings"]}
 
     account = invited["account"]
     for access in (admin, h.get(developer(h), "/api/access")):

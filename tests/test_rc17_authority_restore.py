@@ -112,11 +112,15 @@ def test_restore_requires_bound_revoked_source_and_rejects_payload_authority(sto
         restore(h, kind, {**row, "revision": row["revision"] + 1}, who="approver", status=403)
 
 
-def revoked_permission(h, **subject):
+def grant_permission(h, **subject):
     identity(h, "grantor", ["admin"])
-    permission = h.command("grantor", "self_approval.grant", {
+    return h.command("grantor", "self_approval.grant", {
         "identity_id": h.seed["identities"]["approver"], "actions": ["rota.approve"],
         "starts_on": "2026-01-01", "ends_on": "2026-10-04", "reason": "Original bounded permission", **subject})["permission"]
+
+
+def revoked_permission(h, **subject):
+    permission = grant_permission(h, **subject)
     return h.command("admin", "self_approval.revoke", {"reason": "Mistaken revocation"},
                      permission["id"], permission["revision"])["permission"]
 
@@ -125,22 +129,61 @@ def revoked_permission(h, **subject):
 @pytest.mark.parametrize("dates", [{}, {"starts_on": "2099-01-01", "ends_on": "2100-01-01"}])
 def test_permission_restore_preserves_original_grantor_and_scope(store, subject, dates):
     h = store
-    old = revoked_permission(h, **({"identity_id": None, "role": "approver"} if subject == "role" else {}), **dates)
-    new = restore(h, "self_approval", old)["permission"]
-    assert new["id"] != old["id"] and not new["revoked"]
-    for field in ("created_by", "identity_id", "role", "actions", "starts_on", "ends_on", "reason"):
-        assert new[field] == old[field]
+    original = grant_permission(h, **({"identity_id": None, "role": "approver"} if subject == "role" else {}), **dates)
+    path = "/api/self-approval"
+    before, = h.get("admin", path)["permissions"]
+    original_actions = h.get("approver", "/api/me")["self_approval"]
+    assert original_actions == ([] if dates else ["rota.approve"])
+
+    old = h.command("admin", "self_approval.revoke", {"reason": "Mistaken revocation"},
+                    original["id"], original["revision"])["permission"]
+    ended, = h.get("admin", path)["permissions"]
+    assert ended["id"] == original["id"] and ended["state"] == "ended"
+    assert h.get("approver", "/api/me")["self_approval"] == []
+
+    key = str(uuid.uuid4())
+    result = restore(h, "self_approval", old, key=key)
+    new = result["permission"]
+    assert new == {**original, "revision": old["revision"] + 1}
     assert new["created_by"] == h.seed["identities"]["grantor"]
-    assert h.get("approver", "/api/me")["self_approval"] == ([] if dates else ["rota.approve"])
+    assert restore(h, "self_approval", old, key=key) == result
     assert restore(h, "self_approval", old, status=409)["error"]["code"] == "STALE_REVISION"
-    assert restore(h, "self_approval", {**old, "revision": old["revision"] + 1}, status=409)["error"]["code"] == "WORKFLOW_STATE"
+    assert restore(h, "self_approval", new, status=409)["error"]["code"] == "WORKFLOW_STATE"
+    assert h.get("admin", path)["permissions"] == [{**before, "revision": new["revision"]}]
+    assert h.get("approver", "/api/me")["self_approval"] == original_actions
+
     with transaction(h.app.state.engine) as db:
+        source = db.get(m.SelfApprovalPermission, original["id"])
+        assert not source.revoked and source.revision == new["revision"]
+        entries = db.scalars(select(m.DefinitionHistory).where(m.DefinitionHistory.kind == "self_approval",
+            m.DefinitionHistory.object_id == original["id"]).order_by(m.DefinitionHistory.object_revision)).all()
+        assert [entry.snapshot for entry in entries] == [
+            original, old, {**new, "restored_from_revision": old["revision"]}]
+        assert [(entry.actor_id, entry.reason) for entry in entries] == [
+            (h.seed["identities"]["grantor"], original["reason"]),
+            (h.seed["identities"]["admin"], "Mistaken revocation"),
+            (h.seed["identities"]["admin"], "Undo")]
+    event, = (e for e in h.get("auditor", "/api/audit")["events"] if e["action"] == "self_approval.restore")
+    assert event["target_id"] == original["id"] and event["reason"] == "Undo"
+
+
+def test_permission_restore_refuses_a_legacy_source_with_a_successor(store):
+    h = store
+    old = revoked_permission(h)
+    replacement = h.command("grantor", "self_approval.grant", {key: old[key] for key in (
+        "identity_id", "role", "actions", "starts_on", "ends_on", "reason")})["permission"]
+    with transaction(h.app.state.engine, write=True) as db:
         source = db.get(m.SelfApprovalPermission, old["id"])
-        assert source.revoked and source.revision == old["revision"] + 1
-        entry = db.scalar(select(m.DefinitionHistory).where(m.DefinitionHistory.object_id == new["id"]))
-        assert entry.actor_id == h.seed["identities"]["admin"] and entry.reason == "Undo"
-        assert entry.snapshot["restored_from_id"] == old["id"]
-    assert any(e["action"] == "self_approval.restore" for e in h.get("auditor", "/api/audit")["events"])
+        source.revision += 1
+        db.add(m.DefinitionHistory(department_id=source.department_id, kind="self_approval", object_id=source.id,
+            object_revision=source.revision, actor_id=h.seed["identities"]["admin"], reason="Undo",
+            snapshot={**old, "revision": source.revision, "restored_to_id": replacement["id"]}))
+
+    assert restore(h, "self_approval", {**old, "revision": old["revision"] + 1}, status=409)["error"]["code"] == "WORKFLOW_STATE"
+    permissions = {row["id"]: row for row in h.get("admin", "/api/self-approval")["permissions"]}
+    assert set(permissions) == {old["id"], replacement["id"]}
+    assert permissions[old["id"]]["revoked"] and not permissions[replacement["id"]]["revoked"]
+    assert permissions[old["id"]]["ended"]["reason"] == "Mistaken revocation"
 
 
 @pytest.mark.parametrize("change,code,status", [("expired", "PERMISSION_EXPIRED", 409), ("subject", "NOT_FOUND", 404)])

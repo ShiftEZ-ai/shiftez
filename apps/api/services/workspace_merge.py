@@ -120,7 +120,11 @@ def checked(db, data, content, bundles, choices, binding, *, for_apply=False):
         partial = assignment_validation_scope(value, {
             'workspace': data['workspace'], 'shifts': content['shifts'], 'input_manifest': data['input_manifest'],
         }, before)
-        after = evaluate({**value, **({'_partial': partial} if partial is not None else {})}, session_parts=for_apply)
+        from packages.domain.generation import requires_weekly_solver
+        if requires_weekly_solver(value):
+            partial = None
+        after = evaluate({**value, **({'_partial': partial} if partial is not None else {})},
+                         session_parts=for_apply, _skip_rounds=False)
         # Preview consumes findings only; the saved canonical check also owns its full score.
         if for_apply:
             from packages.domain.score import schedule_score, score_dependencies

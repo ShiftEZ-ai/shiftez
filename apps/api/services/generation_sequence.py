@@ -289,7 +289,26 @@ def run_step(engine, claim, settings, worker_id, cancelled):
                             expected_revision=workspace.revision, payload=proposal.model_dump(mode='json'))
         next_options = None
         try:
-            plan = reconciliation.prepare(db, actor, command, full_check=True)
+            inputs = reconciliation.read_selection(db, actor, command, full_check=True)
+        except Problem as problem:
+            return StepOutcome.refused(problem, check)
+    from packages.domain.solver_control import Cancelled
+    try:
+        inputs['check_budget'] = SolverControl(cancelled=cancelled, check_budget=inputs['check_budget']).check
+        plan = reconciliation.solve_selection(**inputs)
+    except Cancelled:
+        return None
+    except Problem as problem:
+        return StepOutcome.refused(problem, check)
+    with transaction(reader) as db:
+        if engine.dialect.name == 'sqlite':
+            db.execute(text('BEGIN'))
+        sequence = lease(db, claim, worker_id=worker_id)
+        if sequence is None:
+            return None
+        try:
+            actor = sequence_actor(db, sequence)
+            check.require_current(db, actor, sequence)
             validation = plan['validation']
             disposition = plan['receipt']['status']
             require(disposition != 'revalidation_required', 'STALE_INPUTS',
@@ -304,7 +323,7 @@ def run_step(engine, claim, settings, worker_id, cancelled):
                 value = step_request(next_step)
                 defaults, _ = jobs.baseline_generation_context(db, later)
                 next_options = jobs.resolve_generation_options(defaults, value.generation_options).model_dump(mode='json')
-                continuation = s.ContinuationPreviewInput(proposal=proposal, earlier_revision=workspace.revision,
+                continuation = s.ContinuationPreviewInput(proposal=proposal, earlier_revision=command.expected_revision,
                     later_workspace_id=later.id, later_revision=next_step['expected_revision'])
                 probe, currency = reconciliation.prepare_continuation(db, actor, continuation, plan=plan)
                 check.continuation, check.currency = continuation, currency

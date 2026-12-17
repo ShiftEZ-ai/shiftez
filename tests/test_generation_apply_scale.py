@@ -298,7 +298,8 @@ def assert_apply_refuses_addition_absent_from_frozen_shifts(h, monkeypatch):
         row = db.get(m.Job, job['id'])
         row.input_snapshot = {**row.input_snapshot, 'shifts': []}
     # The writer must refuse incomplete frozen inputs even with a previously prepared plan.
-    monkeypatch.setattr(generation_reconciliation, 'prepare', lambda *args: plan)
+    monkeypatch.setattr(generation_reconciliation, 'read_selection', lambda *args, **kwargs: {})
+    monkeypatch.setattr(generation_reconciliation, 'solve_selection', lambda: plan)
 
     def retained():
         with transaction(h.app.state.engine) as db:

@@ -1820,6 +1820,9 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
         body.update(slot['fixed'])
         if slot['field']:
             body[slot['field']] = int(value) if float(value).is_integer() else value
+    if (body.get('strict_weekly_group') is not None and has_value(line, 'session_priority')
+            and not any(key == 'session_priority' for _, _, key in numbers)):
+        del body['strict_weekly_group']
     if (body.get('trainee_place') is not None and has_value(line, 'session_priority')
             and not any(key == 'session_priority' for _, _, key in numbers)):
         # A separately scored personal priority does not carry the supervised places.

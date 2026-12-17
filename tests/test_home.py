@@ -154,6 +154,31 @@ def test_home_keeps_a_checked_draft_current_after_role_grant_and_revoke(h):
     assert checked_fingerprint() == before
 
 
+def test_home_marks_a_checked_draft_stale_after_a_role_change_that_a_cover_trigger_reads(h):
+    # No duty-blocking events: only the cover trigger reads roles.
+    h.policy({'kind': 'minimum_cover', 'minimum': 1, 'when_conditions': {
+        'conditions': [{'field': 'roles', 'values': ['coordinator']}]}})
+    workspace = h.shift(h.workspace())['workspace']
+    path = f"/api/home/rotas?start={workspace['starts_on']}&end={workspace['ends_on']}"
+
+    def checked():
+        attention = {row['checked'] for row in h.get('coordinator', '/api/home')['attention'] if row.get('rota_id') == workspace['id']}
+        [fresh] = [row['health']['fresh'] for row in h.get('coordinator', path)['workspaces'] if row['id'] == workspace['id']]
+        current = h.detail(workspace)['workspace']['validation_current']
+        assert attention == {current} and fresh is current
+        return current
+
+    h.lifecycle(h.detail(workspace)['workspace'], 'validate')
+    assert checked() is True
+    binding = h.command('admin', 'role.grant', {'identity_id': h.seed['identities']['staff'], 'role': 'coordinator',
+        'starts_on': '2020-01-01', 'reason': 'Synthetic temporary access'})['record']
+    assert checked() is False
+    h.lifecycle(h.detail(workspace)['workspace'], 'validate')
+    assert checked() is True
+    h.command('admin', 'role.revoke', {'reason': 'End synthetic temporary access'}, binding['id'], binding['revision'])
+    assert checked() is False
+
+
 def test_home_lists_each_unchecked_draft_as_its_own_attention_row(h):
     drafts = [h.workspace(f'Unchecked draft {index}') for index in range(3)]
     # New drafts are checked on creation. A live safety-rule change makes those checks stale.

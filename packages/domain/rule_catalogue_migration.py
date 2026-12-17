@@ -873,6 +873,14 @@ def hashed_plan(plan):
     return {**result, 'plan_hash': _digest(result)}
 
 
+def native_default(policy, default_actor_id):
+    """Only authenticated native defaults can join a later legacy conversion."""
+    rule = policy['definition']['rule']
+    return (rule.get('catalogue_version') == 2 and policy.get('source') == SCORING_DEFAULT_SOURCE
+            and default_actor_id and policy.get('created_by') == default_actor_id == policy.get('approved_by')
+            and rule['id'] in {'fair_share', 'workload_limit'})
+
+
 def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=(), default_actor_id=None,
             today=None, publication_start=None):
     """One deterministic department proposal. A blocker prevents every part of its activation."""
@@ -916,10 +924,7 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
                        'source': source, 'source_kind': original['kind'], 'destinations': []}
             if original['kind'] == 'catalogue':
                 # Native defaults must join later legacy imports without colliding on their destination rule.
-                native_default = (version == 2 and p.get('source') == SCORING_DEFAULT_SOURCE
-                    and default_actor_id and p.get('created_by') == default_actor_id == p.get('approved_by')
-                    and original['id'] in {'fair_share', 'workload_limit'})
-                if version != 1 and not native_default:
+                if version != 1 and not native_default(p, default_actor_id):
                     raise Kept('already_converted')
                 entry_id = original['id']
                 binding['rule_shape'] = {k: deepcopy(v) for k, v in original.items() if k not in ('lines', 'settings')}

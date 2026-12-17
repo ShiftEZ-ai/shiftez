@@ -16,10 +16,10 @@ from typing import get_args
 from zoneinfo import ZoneInfo
 from packages.contracts.schemas import (DEFAULT_QUOTA_PRORATION_BASIS, ParticipationKind, TypeDefinition,
                                         WEEKEND_START_DEFAULT, WEEKEND_DAYS_DEFAULT, _canonical_tree, line_rule)
-from .patterns import presence_weekends
 from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import inactive
 from .participation import presence_intervals
+from .weekends import presence_weekends
 from .conditions import (absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
                          has_session_lines, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
                          quota_target_scope, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
@@ -544,8 +544,8 @@ def rotation_working_days(data, pid, present, first, last, department_days, cach
 def countable_session_days(data, policy, pid, present, first, last, cache, budget, *, working=None, eligible=False,
                            evidence_window=None, horizon=None, unresolved_info=None):
     """Count present and nominal days. Return None for a zero numerator without the requested evidence."""
-    from .conditions import (INTERNAL, PERSON_FIELDS, _condition_points, _requirements, absolute_values,
-                             evaluate, rule_holds)
+    from .conditions import (COUNT_BUCKET, INTERNAL, PERSON_FIELDS, _condition_points, _requirements,
+                             absolute_values, evaluate, ever_matches)
     from .finding_causes import session_prefill_scope
     from .recurrence import series_candidate_allowed, usual_assignee_ids
     from .validation import effective_type_definition, every_day_all_day, person_rows, qualified, supervision_scope
@@ -561,7 +561,10 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
         session_scope, policy.get('starts_on'), policy.get('ends_on'), bool(policy.get('_live_zero')), weekend_shape,
         {f: day_policy[f] for f in ('metric', 'assignment_type_ids', 'participation', 'overtime')}],
         sort_keys=True)
-    key = ('proration_sessions', eligible, first, last, selector_sig)
+    # Usual assignees separate duties only when a line, or an internal selector's source lines, can read them.
+    reads_usual = has_session_lines({'conditions': _requirements(full['definition']['scope'])},
+                                    {'usual_assignee_ids', *(INTERNAL - {COUNT_BUCKET})})
+    key = ('proration_sessions', eligible, first, last, selector_sig, reads_usual)
     zone = ZoneInfo(data['organisation']['timezone'])
     a, b = period_bounds(full, zone.key)
     dept_id = data['workspace']['department_id']
@@ -612,7 +615,7 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
                 trainee_ranks.update(ranks)
             # The anonymous pass proved credit. The representative retains every input to the person check.
             context = (start, end, shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id'),
-                       usual_assignee_ids(shift), shift.get('_date_projection', False),
+                       usual_assignee_ids(shift) if reads_usual else None, shift.get('_date_projection', False),
                        shift.get('_quota_subject_context', False), role)
             days[day].setdefault(context, shift)
             span_start, span_end = min(span_start, start), max(span_end, end)
@@ -741,7 +744,6 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
         return resolve_zero(len(days)) if not present_days else (present_days, len(days))
 
     tree = {'match': 'all', 'conditions': _requirements(scope)}
-    points = _condition_points(data, tree, pid, span_start, span_end)
 
     def possible(line, holds):
         # A clinic-dependent or unknown predicate might be true on one of the duties.
@@ -749,13 +751,14 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
             return True
         return evaluate(line, holds)
 
-    if tree['conditions'] and not any(
-        evaluate(tree, rule_holds(data, pid, None, lo, hi), match_line=possible)
-        for lo, hi in zip(points, points[1:] + [span_end])
-    ):
+    # Person reach: the same segment walk as a quota subject, but only a person fact can rule a duty out here.
+    # An empty tree selects everyone; `evaluate` reads an empty group as no match.
+    if tree['conditions'] and not ever_matches(data, tree, pid, span_start, span_end, match_line=possible):
         return resolve_zero(len(days))
 
     def day_sensitive(node):
+        # Internal selectors stay exact: their source lines can carry their own weekdays, clock times or dates, and
+        # inherited levels resolve per duty day, so one segment answer would not hold for every day in it.
         if 'conditions' in node:
             return any(day_sensitive(child) for child in node['conditions'])
         return (node['field'] in {'date', 'date_set_ids'} or node['field'] in INTERNAL
@@ -763,6 +766,7 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
 
     clocks = {field: scope[field] for field in ('weekdays', 'start_time', 'end_time') if field in scope}
     exact_times = not every_day_all_day(clocks) or day_sensitive(tree)
+    points = None if exact_times else _condition_points(data, tree, pid, span_start, span_end)
     matches = {}
 
     def matches_person(context, shift):
@@ -964,8 +968,7 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
     credits = (union_hours(windows) * definition.get(
         rule['metric'] + '_per_hour', TypeDefinition.model_fields[rule['metric'] + '_per_hour'].default)
                if rule['metric'] in {'workload_credit', 'training_credit'} else 0)
-    weekends = (presence_weekends(windows, data['organisation']['timezone'],
-                                  {'weekend_start': WEEKEND_START_DEFAULT, 'weekend_days': WEEKEND_DAYS_DEFAULT, **rule})
+    weekends = (presence_weekends(windows, data['organisation']['timezone'], rule)
                 if rule['metric'] == 'weekends' else ())
     return {'duty': duty, 'session_units': units, 'intervals': intervals,
             'presence': windows, 'credits': credits, 'weekends': weekends}

@@ -106,7 +106,7 @@ import {startWorker,updateWorker,installWay,install,setBadge,tabAlertsOn,signedO
 import {clearOfflineDuties,isOfflineReachFailure,offlineDutiesScreen,readOfflineDuties,reconcileOfflineDuties} from './offline_duties.js';
 import {notificationsPanel,notificationPolicyPage,unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,takeInboxArrivals,failInboxRise,freshReceiptSends,sendReceipts} from './notifications.js';
 import {COVER_ALERT_EVENT_ID,COVER_ALERT_LEAD_TIMES,PWA_NOTIFICATION_EVENTS} from './generated.js';
-import type {RuleGroupProblem} from './generated.js';
+import type {AuthConfig,RuleGroupProblem} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {autoSameSessions} from './scoreCheckApi.js';
 import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
@@ -11254,7 +11254,14 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
   const openInvite=async()=>inviteDialog(peopleChoices(ctx(),await activePeople()),refresh,roleChoices(ROLE_NAMES));
   const emptySpec=accessPeopleEmptyState({admin,accountsEnabled:!!access.accounts_enabled});
   const invite=admin&&access.accounts_enabled?button('Invite person',openInvite,'primary'):null;
-  const onboard=admin&&access.accounts_enabled?button('Onboard staff',async()=>onboardingPanel(await activePeople(),new Set(identities.map(i=>i.person_id).filter(Boolean)),refresh),'secondary'):null;
+  // A kept reply can predate a change to the mode checked by the onboarding preview.
+  const signIn=tab==='people'&&admin&&access.accounts_enabled
+    ?await readOutcome(()=>get<AuthConfig>('/auth/config',{fresh:true})):null;
+  const mode=signIn?.status==='loaded'?signIn.data.mode:undefined;
+  const staffPasswords=mode==='password_only'||mode==='both';
+  const onboard=staffPasswords?button('Onboard staff',async()=>onboardingPanel(await activePeople(),new Set(identities.map(i=>i.person_id).filter(Boolean)),refresh),'secondary'):null;
+  const modeFailure=signIn&&!staffPasswords&&mode!=='institutional_only'
+    ?readFailed('the sign-in mode for staff onboarding',signIn.status==='unavailable'?signIn.error:undefined,retryRefresh):null;
   const addInstitutional=!admin?null:button('Add institutional sign-in',institutionalSignIn,access.accounts_enabled?'secondary':'primary',access.accounts_enabled?{}:{'data-tip':'Invitations are off on this server; institutional sign-in still works.'});
   async function institutionalSignIn(){
     const cfg=access.institutional_provider;
@@ -11381,7 +11388,7 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
   // Access & approvals › People & roles or › Role history (page tabs, PAGE_TABS).
   if(tab==='history'){target.replaceChildren(sectionHead('Role history','',viewOnlyBadge()),el('section',{class:'panel'},history()));return;}
   // One primary CTA when empty (C-03): while no sign-ins exist yet, the empty state carries the primary action.
-  target.replaceChildren(sectionHead('People who can sign in','',identities.length?invite:null,onboard,identities.length||access.accounts_enabled?addInstitutional:null,!canManageRoles?viewOnlyBadge():null),el('section',{class:'panel'},people().root));
+  target.replaceChildren(sectionHead('People who can sign in','',identities.length?invite:null,onboard,identities.length||access.accounts_enabled?addInstitutional:null,!canManageRoles?viewOnlyBadge():null),el('section',{class:'panel'},modeFailure,people().root));
 }
 
 let operationsOffset=0;
@@ -11940,6 +11947,8 @@ function sayLiveChanges(pulse:Row){const moved=liveActivity!==undefined&&pulse.a
   if(Array.isArray(pulse.changes)?pulse.changes.length:moved)window.dispatchEvent(new CustomEvent('live-changes',{detail:Array.isArray(pulse.changes)?pulse.changes:null}));}
 // streamLost: the stream dropped (an error or offline); streamResumed: the pulse being handled is the first one after.
 let streamLost=false,streamResumed=false;
+/** What a connection coming back must redraw: the last refresh failed, or a check footer is left with no check running. */
+const staleAfterOutage=()=>refreshFailed||!autoChecking&&!!document.querySelector('.app-footer [data-check-line]');
 let stream:EventSource|null=null,streamSeen=0,seenGeneration:number|undefined,streamFailures=0,streamResume=0,streamTimer=0;
 function listen(){
   stream?.close();stream=null;if(!me||typeof EventSource==='undefined')return;
@@ -11956,7 +11965,7 @@ function listen(){
     streamResumed=resumed;streamLost=false;
     if(pulse.changes===null||jobs?.length)window.dispatchEvent(new CustomEvent('jobs-changed',{detail:pulse.changes===null||jobs?.some(c=>!c.id)?null:jobs?.map(c=>c.id)}));
     streamResumed=false;
-    if(resumed&&(refreshFailed||!autoChecking&&!!document.querySelector('.app-footer [data-check-line]')))redrawOwed=true;
+    if(resumed&&staleAfterOutage())redrawOwed=true;
     // The rule catalogue changed (its projection may be ready): a read waiting on it (api.ts projectionReady) reads again.
     if(pulse.changes===null||(pulse.changes as LiveChange[]).some(c=>c.scope==='catalogue'))window.dispatchEvent(new Event('catalogue-changed'));
     // Mark held catalogues stale at once (before the 300 ms burst debounce) so in-app navigation refreshes them.
@@ -12066,13 +12075,16 @@ async function onPulse(given?:Row){
   // dropped. A kept pulse waits there already (deferredPulse: the 10 s check replays it).
   if(me&&polling){if(!given)pulseOwed=true;else if(given!==deferredPulse)burst=mergePulse(burst,given);return;}
   if(!me)return;polling=true;const drop=drops;
-  const reconnecting=reconnectQueued&&connectionInterrupted;reconnectQueued=false;
+  // onlineWake: the browser said it is online again (the `online` event); reconnecting: after it had said offline.
+  const onlineWake=reconnectQueued,reconnecting=onlineWake&&connectionInterrupted;reconnectQueued=false;
   if(reconnecting)connectionInterrupted=false;
   const replayed=!!given&&given===deferredPulse;
   if(replayed)deferredPulse=null;  // replayed now; a branch below keeps it again if it must wait
   try{const pulse:Row=given||await background<Row>('/api/pulse');if(!given){noteDriftInputs(pulse.changes,pulse.input_revision);sayLiveChanges(pulse);}
-    // An older refresh may have marked the connection healthy again. The reconnect still owes a fresh draw.
-    if(reconnecting)redrawOwed=true;
+    // An older refresh may have marked the connection healthy again. The reconnect still owes a fresh draw, as does
+    // coming online with no offline before it while the page shows a failed refresh or a check left behind (issue 3287:
+    // the footer stayed on "Checking the rota"). Only the `online` event: the periodic check never redraws for these.
+    if(reconnecting||onlineWake&&staleAfterOutage())redrawOwed=true;
     if(seenActivity!==null&&pulse.activity<seenActivity)return;
     noticeNewVersion(pulse.build);if(typeof pulse.unread==='number')void inboxPulse(pulse.unread,pulse.push_enabled===true).catch(e=>{if(!sessionChanged(e))reportError(e);});const key=JSON.stringify([pulse.input_revision,pulse.availability_revision,pulse.roles]);
     // Someone else moved a rota, swap or request: refresh once (the first poll only records the starting point).
@@ -12148,8 +12160,13 @@ async function onPulse(given?:Row){
       // Someone is typing or a form is open: keep the update and apply it when they are done.
       // An open popover (rota health, score, a filter) is not pulled from under the reader either.
       if(readerBusy()){hold(pulse);if(!replayed)notifyChangedWhileEditing(needed??null);}
-      else{deferredPulse=null;seenActivity=pulse.activity;if(needed)adopt();const account=sessionKey();drawn=true;await refresh(true,needed?new Set(needed.map(c=>c.scope)):undefined,needed);
-        if(refreshSkipped&&sessionKey()===account){deferPulse(pulse);notifyChangedWhileEditing(needed??null);}}}
+      else{deferredPulse=null;const before=seenActivity;seenActivity=pulse.activity;if(needed)adopt();const account=sessionKey();drawn=true;await refresh(true,needed?new Set(needed.map(c=>c.scope)):undefined,needed);
+        if(refreshSkipped&&sessionKey()===account){deferPulse(pulse);notifyChangedWhileEditing(needed??null);}
+        // A dropped read failed the refresh: it paid nothing, so this pulse's activity is not counted as seen and the
+        // redraw stays owed; the next pulse or reconnect reads again (issue 3287), never sooner. Unless a newer pulse or
+        // save moved the activity on meanwhile.
+        else if(sessionKey()===account&&refreshFailed&&transientRead(drawFailure?.cause)&&seenActivity===pulse.activity){
+          seenActivity=before;redrawOwed=true;}}}
     // A pushed pulse that moved neither activity nor the unread count changes nothing here; the periodic check (no
     // pulse given) still reads, since equal counts can hide a changed inbox (one read, another arrived).
     else if(view==='inbox'&&!changes&&(!given||JSON.stringify([pulse.activity,pulse.unread])!==inboxPulseKey)){

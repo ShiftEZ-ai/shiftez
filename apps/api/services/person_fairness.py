@@ -94,12 +94,13 @@ def standing(db, actor, person_id, workspace_id=None, starts_on=None, ends_on=No
 
 def published_trends(db, department_id, person_id, reports, first, last):
     """Saved SSOT reports identify goal copies; old receipts and ledger rows are used only when unambiguous."""
+    from .schedule import current_publications
     P, L = m.Publication, m.FairnessLedger
-    publications = db.execute(select(P.id, P.workspace_id, P.starts_on, P.ends_on, P.effective_until,
+    publications = db.execute(current_publications(db, [department_id], as_query=True).with_only_columns(
+                             P.id, P.workspace_id, P.starts_on, P.ends_on, P.effective_until,
                              P.validation['goals'].label('goals')).where(
-                             P.department_id == department_id, P.current.is_(True),
-                             P.starts_on >= first, P.starts_on < last).order_by(P.starts_on.desc(),
-                                                                              P.sequence.desc()).limit(TREND_LIMIT)).all()
+                             P.starts_on >= first, P.starts_on < last).order_by(None).order_by(
+                             P.starts_on.desc(), P.sequence.desc()).limit(TREND_LIMIT)).all()
     result = [{'trend': [], 'trend_complete': True} for _ in reports]
     by_id = {p.id: p for p in publications}
     keys = sorted({'goal:' + r['policy_id'] for r in reports if r['metric'] != 'pair_exposure'})

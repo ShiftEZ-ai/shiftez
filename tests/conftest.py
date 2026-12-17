@@ -39,7 +39,17 @@ from tests.browser_seed import capture_state, restore_state
 scripts.manage.PASSWORDS = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
 
 TEST_PASSWORD = 'obviously-fake-test-password-123!'
+LISTED_PASSWORD = "synthetic straße password 45!"
 ROLES = ("admin", "coordinator", "approver", "credentialer", "staff", "operator", "auditor")
+
+
+@pytest.fixture
+def common_passwords_file(tmp_path):
+    """A copy of tests/fixtures/common-passwords.txt, the mounted list format: one SHA-256 per line of a casefolded
+    UTF-8 password. Its only line is the known answer for LISTED_PASSWORD.casefold(), "synthetic strasse password 45!"."""
+    path = tmp_path / "password-policy"
+    shutil.copyfile(Path(__file__).parent / "fixtures" / "common-passwords.txt", path)
+    return path
 
 
 @pytest.fixture

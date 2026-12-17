@@ -149,12 +149,16 @@ def supervised_type(h, capability):
                                        'trainees_per_supervisor': 2, 'require_pairing': False}}})['record']
 
 
-def companion_body(h, where=None):
-    """One per-supervisor Companion cover line that every seeded person triggers (they all hold the seeded rank)."""
+def companion_line(h, **fields):
+    """A per-supervisor Companion cover line that every seeded person triggers (they all hold the seeded rank)."""
     trigger = {'conditions': [{'field': 'category_ids', 'values': [h.seed['category']]}]}
-    line = {'id': str(uuid.uuid4()), 'numbers': {'min': {'value': 1}},
-            'settings': {'minimum_cover': {'when_conditions': trigger}}, **({'where': where} if where else {})}
-    return {'settings': {'minimum_cover': {'companion_count': 'supervisor'}}, 'lines': [line]}
+    return {'id': str(uuid.uuid4()), 'numbers': {'min': {'value': 1}},
+            'settings': {'minimum_cover': {'when_conditions': trigger}}, **fields}
+
+
+def companion_body(h, where=None, lines=None):
+    return {'settings': {'minimum_cover': {'companion_count': 'supervisor'}},
+            'lines': lines or [companion_line(h, **({'where': where} if where else {}))]}
 
 
 def companion_warnings(found):
@@ -203,3 +207,33 @@ def test_both_warnings_stay_non_blocking_when_the_rule_is_proposed(h):
     assert companion_warnings(proposed['check']) == both
     [warned] = {w['line_id'] for w in proposed['check']['warnings'] if w['kind'] in both}
     assert warned == body['lines'][0]['id']
+
+
+def test_a_line_counting_trainees_still_finds_the_supervisors_who_trigger_it(h):
+    # Who picks the companions counted; anyone on the duty may trigger cover, as the validator reads it.
+    trainee = h.seed['people'][0]
+    h.command('coordinator', 'membership.create', {'person_id': trainee, 'category_id': h.seed['trainee_category'],
+                                                   'starts_on': '2020-01-01'})
+    supervised_type(h, h.seed['supervisor_capability'])
+    trainees = {'conditions': [{'field': 'category_ids', 'values': [h.seed['trainee_category']]}]}
+    assert check_companion(h, companion_body(h, lines=[companion_line(h, who=trainees)])) == {}
+
+
+def test_each_dated_line_is_judged_on_its_own_dates(h):
+    from apps.api.services.rule_catalogue import COMPANION_NO_QUALIFIED_SUPERVISOR
+
+    skill = h.configure('capabilities', {'name': 'Later supervising skill', 'starts_on': '2020-01-01'})['record']
+    h.command('credentialer', 'grant.create', {'person_id': h.seed['people'][1], 'capability_id': skill['id'],
+                                               'evidence': 'Synthetic later grant', 'starts_on': '2027-07-01'})
+    supervised_type(h, skill['id'])
+    early = companion_line(h, starts_on='2027-01-01', ends_on='2027-02-01')
+    later = companion_line(h, starts_on='2027-07-01', ends_on='2027-08-01')
+    found = h.client('coordinator').post('/api/rules/catalogue/companion_cover/check',
+                                         json=companion_body(h, lines=[early, later])).json()
+    companion_warnings(found)
+    by_line = {}
+    for warning in found['warnings']:
+        if warning['kind'].startswith('companion_'):
+            by_line.setdefault(warning['line_id'], {})[warning['kind']] = warning['message']
+    # Nobody holds the skill before July, so only the early line adds no cover.
+    assert by_line == {early['id']: {'companion_no_qualified_supervisor': COMPANION_NO_QUALIFIED_SUPERVISOR}}

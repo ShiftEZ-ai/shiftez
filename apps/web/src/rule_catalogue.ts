@@ -1745,6 +1745,14 @@ function lineSays(e:RuleCatalogueEntry,l:RuleLine,names:Namer,links:{who:Node|st
   const at=l.where?.conditions.length?placeWord(l.where):'at';
   const levels=Object.entries({...inh,...l.numbers}).filter(([k,v])=>v.value!=null||k==='apply').map(([k])=>({key:k,level:strengthOf(e,k,l,inh,applied)}));
   const strengths=new Set(levels.map(v=>v.level)).size>1?` (${levels.map(v=>`${(LONG_LABELS[v.key]||numberLabel(e,v.key)).toLowerCase()} ${strength(v.level).slice(2,-1)}`).join('; ')})`:strength(a.level);
+  if(e.id==='handover_overlap'&&a.main!=null){
+    const pair={...rule[e.id],...l.settings?.[e.id]};
+    const duty=(id?:string)=>id?names.label('assignment_type_ids',id):'…';
+    const people=who==='everyone'?['two people']:['two people from ',who];
+    const clinic=pair.service_id?names.label('service_ids',pair.service_id):'…';
+    const earlier=pair.from_days_before?` (${plural(pair.from_days_before,'day')} earlier)`:'';
+    return [`${clinic} · ${duty(pair.from_type_id)} ${pair.from_start||'…'}${earlier} → ${duty(pair.to_type_id)} ${pair.to_start||'…'} · `,...people,' must overlap for ',
+      el('b',{},`at least ${plural(a.main,'minute')}`),` ${at} `,where,when(l),strengths,'.'];}
   // Rest between duties: which duty types may not (or should not) follow which.
   const avoid=modeText(e,l,rule)===words(e.modes?.[2]||''),kind=avoid?'shift_succession':'forbidden_transition';
   const order={...rule[kind],...l.settings?.[kind]};
@@ -2130,6 +2138,7 @@ export function settingValue(ctx:Context,names:Namer,f:string,x:unknown):string{
   const tree=(t:unknown)=>conditionsText(t as Conditions,names.label)||'—';
   const day=isSingleWeekdaySetting(f)?singleWeekdayName(x):null;
   return Array.isArray(x)&&x.some(v=>v&&typeof v==='object')?x.map((t,i)=>`${i+1}. ${tree(t)}`).join(' '):
+    typeof x==='string'&&x&&f.endsWith('_id')&&listFor(f)?idWords(ctx,f,[x]):
     f==='share_adjustment'&&x&&typeof x==='object'?shareWords(x as {mode?:string;value?:number}):
     f==='proration_weekdays'?(Array.isArray(x)&&x.length?weekdayNames(x.map(Number)):ALL_WHEN_EMPTY[f]||'Every working day'):
     day!==null?day:
@@ -2146,7 +2155,7 @@ export function settingsChange(ctx:Context,names:Namer,before:Settings,after:Set
 const shareWords=(d:{mode?:string;value?:number})=>(d.mode||'percent')==='percent'?`${d.value??100}% of a fair share`
   :`${Math.abs(d.value??0)} ${(d.value??0)<0?'less':'more'} than a fair share`;
 /** Which list an id field picks from (people, duty types, places, ranks, clinics), by its name. */
-const listFor=(field:string)=>/person/.test(field)?'people':/type_ids|type_order/.test(field)?'assignment_types':/location/.test(field)?'locations':/category/.test(field)?'categories':/service/.test(field)?'services':'';
+const listFor=(field:string)=>/person/.test(field)?'people':/type_ids?$|type_order/.test(field)?'assignment_types':/location/.test(field)?'locations':/category/.test(field)?'categories':/service/.test(field)?'services':'';
 /** The settings the department must choose that are still empty. A line's own settings count for that line (the
  *  server merges the rule's settings under each line's: packages/domain/rule_lines.py `_settings`), so a rule whose
  *  lines all carry them (a converted "Not after" or "Companion cover") needs nothing at the rule level. */
@@ -2236,6 +2245,10 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
         if(!editable)return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),el('b',{},lineFact??(value?formatDate(f==='ends_on'?lastIncludedDate(String(value)):String(value)):'Not set')),help?el('small',{class:'hint'},help):'')];
         const d=field(label,'date',value?String(value):'');if(f==='ends_on')lastDayIncluded(d.input);
         read.push(()=>[kind,f,dateValue(d.input)||cleared]);return withHelp(d.wrap);}
+      if(kind==='handover_overlap'&&(f==='from_start'||f==='to_start')){
+        if(!editable)return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),el('b',{},lineFact??value??'Not set'))];
+        const clock=field(label,'time',value??'');
+        read.push(()=>[kind,f,clock.input.value||cleared]);return withHelp(clock.wrap);}
       if(!(type==='boolean'||type==='integer'||type==='number'||enumOf||isSingleWeekdaySetting(f)||isWeekdayList||list&&(type==='array'||type==='string')))return [];
       // Read-only: the value as a fact, never a disabled control that looks editable.
       if(!editable){

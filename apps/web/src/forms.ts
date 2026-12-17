@@ -2089,7 +2089,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
     const when=el('div',{class:'span-2 scope-when'},el('h4',{},'When'),scopeDays.wrap,el('div',{class:'scope-times'},scopeStart.wrap,scopeEnd.wrap));
     const matching=el('span',{class:'muted','data-people-now':''});
     // Staffing combinations are authored on a People per session line.
-    const type=ruleTypeCards(catalogue.rule_kinds.filter(kind=>kind!==STAFFING_COMBINATION_KIND));
+    const type=ruleTypeCards(catalogue.rule_kinds.filter(kind=>kind!==STAFFING_COMBINATION_KIND&&kind!=='handover_overlap'));
     // A rule type chosen before opening (quick-start cards) is picked once the form is wired up. No change event:
     // a choice made for the person is not an unsaved edit, so Escape still closes the untouched form.
     if(scope.kind)queueMicrotask(()=>{const r=type.wrap.querySelector<HTMLInputElement>(`input[value="${scope.kind}"]`);if(r){type.choose(scope.kind!);render();sayScope();setTimeout(()=>{if(config.offsetParent)config.scrollIntoView({block:'start'});},60);}});

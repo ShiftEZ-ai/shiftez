@@ -7,6 +7,7 @@ import {candidateReview,diagnosticContext} from './candidate_review.js';
 import {clock,skeleton} from './loading.js';
 import {waitingWord,checkStoppedWords,checkEndedStopped,CHECK_AGAIN,USE_CHECKS,proposalProtection} from './rule_check_api.js';
 import {TERMS} from './terms.js';
+import {issueKey} from './findings.js';
 
 /** Whether a finished review check job stopped without a usable result (failed, cancelled, timed out, or missing result). */
 export function reviewJobStopped(job?:Row|null):boolean{
@@ -30,7 +31,13 @@ export function findingsDiff(result:Row,name:(kind:string,id:string)=>string,zon
       text:[[d.requirement_name,d.capability_name,...(d.service_ids||[]).map((id:string)=>name('services',id))].filter(Boolean).join(' · ')||'A staffing requirement',
         d.start&&d.end?spanLabel(d.start,d.end,zone):'',
         d.required!=null?`needs ${d.required}, ${Number(d.available_upper_bound)===0?'nobody can work it':`at most ${d.available_upper_bound} can work it`}`:''].filter(Boolean).join(' · ')}));
-    const errors=[...(c.issues||[]),...(c.validation?.findings||[]).filter((f:Row)=>f.severity==='error')].map((f:Row,index:number)=>({key:'e|'+f.message,index,phase,item:f,worse:false,text:String(f.message)}));
+    const findings:Row[]=[...(c.issues||[]),...(c.validation?.findings||[]).filter((f:Row)=>f.severity==='error')];
+    if(phase==='proposed'&&result.protected_assignment_conflicts?.length){
+      const shown=new Set(findings.map(issueKey));
+      for(const f of result.protected_assignment_conflicts)if(f.detail?.transfer_id&&!shown.has(issueKey(f)))findings.push(f);
+    }
+    const errors=findings.map((f,index)=>({
+      key:f.detail?.transfer_id?JSON.stringify([issueKey(f),f.message]):'e|'+f.message,index,phase,item:f,worse:false,text:String(f.message)}));
     return [...short,...errors];};
   const before=new Map<string,Finding[]>();for(const f of items('baseline'))before.set(f.key,[...(before.get(f.key)||[]),f]);
   const added:Finding[]=[],existing:Finding[]=[];
@@ -217,8 +224,10 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
               f.item.candidate_count?button('View candidates',()=>candidateReview(job!.id,name,zone,f.index,f.phase,f.item),'secondary small'):'');
             const detailTone=tone||(adds?'err':'ok');
             details.append(el('p',{class:'review-result '+detailTone},icon(detailTone==='ok'?'check':'alert'),el('span',{},label)));
-            if(result.protected_assignment_conflicts?.length)details.append(el('h3',{},'Published duties against this rule'),el('ul',{class:'review-findings'},
-              ...result.protected_assignment_conflicts.map((c:Row)=>el('li',{class:'review-finding'},el('span',{},`${name('people',c.person_id)} · ${toLocal(c.start,zone)}–${toLocal(c.end,zone)}`+(c.detail?.required_hours!=null?` · ${c.detail.actual_hours}h available, ${c.detail.required_hours}h required`:''))))));
+            // A handover has no single person. Its issue below already names both protected duties.
+            const individual=(result.protected_assignment_conflicts||[]).filter((c:Row)=>!c.detail?.transfer_id);
+            if(individual.length)details.append(el('h3',{},'Published duties against this rule'),el('ul',{class:'review-findings'},
+              ...individual.map((c:Row)=>el('li',{class:'review-finding'},el('span',{},`${name('people',c.person_id)} · ${toLocal(c.start,zone)}–${toLocal(c.end,zone)}`+(c.detail?.required_hours!=null?` · ${c.detail.actual_hours}h available, ${c.detail.required_hours}h required`:''))))));
             if(adds)details.append(el('h3',{},`New with this rule (${adds})`),el('ul',{class:'review-findings'},...diff.added.map(line)));
             if(kept){const list=el('ul',{class:'review-findings muted'},...diff.existing.map(line));list.hidden=!!adds;
               const toggle=adds?button(`Show existing (${kept})`,()=>{list.hidden=!list.hidden;toggle!.textContent=list.hidden?`Show existing (${kept})`:`Hide existing (${kept})`;toggle!.setAttribute('aria-expanded',String(!list.hidden));},'',{class:'link-button','aria-expanded':'false'}):null;

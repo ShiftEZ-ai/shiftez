@@ -319,6 +319,10 @@ def policy_references(db, actor, definition, *, reference_rows=None):
     if isinstance(definition.rule, (s.BlockQuota, s.DutyRun)):
         for type_id in definition.rule.assignment_type_ids:
             scoped(db, m.AssignmentType, type_id, actor)
+    if isinstance(definition.rule, s.HandoverOverlap):
+        scoped(db, m.Service, definition.rule.service_id, actor)
+        scoped(db, m.AssignmentType, definition.rule.from_type_id, actor)
+        scoped(db, m.AssignmentType, definition.rule.to_type_id, actor)
     if isinstance(definition.rule, s.TravelBuffer):
         scoped(db, m.Location, definition.rule.from_location_id, actor)
         scoped(db, m.Location, definition.rule.to_location_id, actor)
@@ -565,6 +569,9 @@ def check_policy(db, actor, definition, *, preview=True):
     require_catalogue_read(actor, 'policies')
     require_role(actor, "coordinator", "admin", "approver")
     issues = _activation_phase(db, 'compile', definition_issues, definition)
+    if not issues and isinstance(definition, dict) and definition['rule'].get('id') == 'handover_overlap':
+        from packages.domain.handover import pool_issues
+        issues.extend(pool_issues(definition['rule']['lines'], tag_data(db, [actor.department_id])))
     result = {"compatible": not issues, "issues": issues, "compiler_version": COMPILER_VERSION, "feasibility": "not_checked"}
     if not issues:
         def validate():
@@ -632,6 +639,8 @@ def create_policy(db, actor, command, catalogue=False):
     require_compatible_supervision(command.payload)
     if value.definition.replaces_id:
         require_compatible_supervision(scoped(db, m.Policy, value.definition.replaces_id, actor).definition)
+    require(value.definition.rule.kind != 'handover_overlap', 'USE_RULE_CATALOGUE',
+            'Change handover overlap in Rules', 422)
     require(value.definition.rule.kind != 'team_lead_requirement' and value.definition.legacy_lead_conversion is None,
             'USE_RULE_CATALOGUE', 'Change team leads in Rules', 422)
     require(value.definition.seeded_line_ids is None, 'SOURCE_BINDING_IMMUTABLE',
@@ -1202,6 +1211,14 @@ def activate_policies(db, actor, commands, require_checks=False):
         evidence = _activation_phase(db, 'receipts', require_context_receipts, db, actor, pending, decisions,
                                      compare_problems=True)
     else:
+        # An unchecked approval still has to identify a unique scheduled transfer. Staffing
+        # shortages can be repaired later in the draft, but the mapping itself must be clear.
+        handovers = [policy for policy, _ in pending if policy.definition['rule'].get('id') == 'handover_overlap']
+        if handovers:
+            for impact in policy_impact(db, actor, handovers, details=False):
+                for finding in finding_observations(impact):
+                    require(finding['code'] != 'HANDOVER_AMBIGUOUS', 'HANDOVER_AMBIGUOUS',
+                            finding['message'], 409, {'workspace_id': impact['workspace_id']})
         evidence = []
     repair = any(row.get('repair_evidence') for row in evidence)
     for (policy, _), value in zip(pending, decisions):

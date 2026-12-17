@@ -13,6 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from .participation import presence_intervals
 from . import leadership
+from .handover import handovers
 from .duty_runs import CODES as DUTY_RUN_CODES, evaluate_duty_run
 from .time import configured_duration_matches, aware, duration_hours, local_midnight, local_stamp, overlaps, union_hours
 from packages.contracts.schemas import (
@@ -49,7 +50,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 66: rank-eligible spread peers and proven weekly trainee rounds.
 # 67: prove weekly turns against actual required staffing and quota shortfalls.
 # 68: bind weekly checks to the requested-work contract.
-ENGINE_VERSION = "manual-core-70"
+# 71: bind trial handover findings to their session and recheck changed transfer qualifications.
+ENGINE_VERSION = "manual-core-71"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -59,7 +61,7 @@ OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 # Rule kinds the per-person rule loop of `evaluate` leaves to other checks (restrictions, quotas, cover, shapes...).
 NOT_PERSON_RULES = frozenset({"restriction", "block_quota", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly",
                               "allocation_preference", "allocation_overtime", "balance_goal", "team_lead_requirement",
-                              "staffing_combinations"}) | SHAPE_KINDS
+                              "staffing_combinations", "handover_overlap"}) | SHAPE_KINDS
 PERSON_ROWS = ("memberships", "grants", "eligibilities", "availability", "rotations", "programme_memberships", "mentorships")
 # Quotas and balance own their periods; minimum rest already selects every neighbouring commitment.
 VALIDITY_FOCAL_ONLY_KINDS = WORKLOAD_COUNT_KINDS - {'block_quota', 'balance_goal', 'min_rest'}
@@ -108,7 +110,10 @@ def policy_group_tiers(policies):
 
 def grouped_rule_findings(findings, policies, *, tiers=None):
     """One visible rule/person/window issue, retaining every independently checked line."""
-    codes = {'QUOTA_BELOW_MINIMUM', 'QUOTA_ABOVE_MAXIMUM', 'QUOTA_BELOW_TARGET', 'QUOTA_ABOVE_TARGET',
+    from .rota_summary import issue_key
+
+    codes = {'HANDOVER_OVERLAP', 'HANDOVER_AMBIGUOUS',
+             'QUOTA_BELOW_MINIMUM', 'QUOTA_ABOVE_MAXIMUM', 'QUOTA_BELOW_TARGET', 'QUOTA_ABOVE_TARGET',
              'SCOPED_COVERAGE_GAP', 'SCOPED_PARTICIPANT_LIMIT', 'CAPACITY_OVERFLOW', 'BALANCE_GOAL', 'BALANCE_PAIR'}
     tiers = policy_group_tiers(policies) if tiers is None else tiers
 
@@ -116,6 +121,8 @@ def grouped_rule_findings(findings, policies, *, tiers=None):
         detail = finding.get('detail') or {}
         deficit = max(detail.get('required', 0) - detail.get('available', 0),
                       detail.get('scheduled', 0) - detail.get('maximum', 0), abs(detail.get('difference', 0)))
+        if finding['code'] == 'HANDOVER_OVERLAP':
+            deficit = detail['minimum_minutes']
         return (finding['severity'] == 'error', deficit if finding['severity'] == 'error' else 0,
                 tiers.get((finding['rule_id'], detail.get('line'), detail.get('slot')), detail.get('rule_tier', 1)),
                 ('low', 'medium', 'high', 'critical').index(detail.get('rule_strength') or 'medium'), deficit)
@@ -131,7 +138,7 @@ def grouped_rule_findings(findings, policies, *, tiers=None):
             detail['rule_tier'] = tiers.get((finding['rule_id'], detail.get('line'), detail.get('slot')), 1)
             finding = {**finding, 'detail': detail}
         # Match the stored/selected issue identity; independently clipped ends remain in the observations.
-        key = tuple(finding.get(k) for k in ('code', 'rule_id', 'shift_id', 'person_id', 'start'))
+        key = issue_key(finding)
         if key not in groups:
             groups[key] = []
             result.append(groups[key])
@@ -3046,6 +3053,41 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     findings = grouped_findings(findings, coverage)
     session_keys = {tuple(f.get(key) for key in ('code', 'shift_id', 'person_id', 'rule_id', 'start'))
                     for f in findings[non_session_found:]} if session_parts else set()
+    if not data.get('skip_coverage'):
+        touched = data.get('_published_session_checks')
+        if partial is not None and not complete_partial:
+            touched = partial['shifts'] if touched is None else touched & partial['shifts']
+        for transfer in handovers(
+                data, shifts, focus, selected_session_ids(data),
+                lambda duty: ((p, presence[duty['id'], p['person_id']]) for p in duty['participants']),
+                touched=touched, inputs=boundary_inputs):
+            # Assignment trials replace the anchor's session findings. Either side of a
+            # real overlap touches it. Disjoint bookings cannot improve by changing staff.
+            if person_shifts is not None and transfer.anchor not in partial['shifts']:
+                continue
+            policy, start, end = transfer.policy, transfer.start, transfer.end
+            minutes = policy['definition']['rule']['minutes']
+            observed = transfer.observed()
+            if not transfer.problem and observed >= timedelta(minutes=minutes):
+                continue
+            detail = transfer.detail()
+            explanation = None
+            if causes:
+                duties = [shifts_by_id[sid] for sid in detail['affected_shift_ids']]
+                prefill = causes.prefill(policy, min(aware(s['start']) for s in duties),
+                                         max(aware(s['end']) for s in duties), shifts=duties)
+                prefill.update(service_ids=[detail['service_id']], rule_id=reported_rule_id(policy))
+                explanation = {'fix_hints': [{'action': 'review_assignments', 'prefill': prefill}]}
+            if transfer.problem:
+                add('HANDOVER_AMBIGUOUS', transfer.problem, transfer.anchor, a=start, b=end, rule=policy,
+                    extra=detail, explanation=explanation)
+            else:
+                unit = 'minute' if minutes == 1 else 'minutes'
+                actual = observed // timedelta(minutes=1)
+                actual_unit = 'minute' if actual == 1 else 'minutes'
+                add('HANDOVER_OVERLAP', f'Two qualified people need {minutes} continuous {unit} together at handover. '
+                    f'They have {actual} full {actual_unit}.', transfer.anchor, a=start, b=end, rule=policy,
+                    extra={**detail, 'minimum_minutes': minutes, 'observed_minutes': actual}, explanation=explanation)
     session_found = len(findings)
     if (not data.get('skip_coverage') and (partial is None or complete_partial or partial['shifts'])
             and any(p['definition']['rule'].get('within') == 'calendar_week'

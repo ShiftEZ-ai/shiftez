@@ -270,11 +270,20 @@ def test_direct_pr_ownership_selects_indirect_targets_without_direct_import(tmp_
     assert "FULL (opaque product import: apps/api/services/dynamic.py)" in capsys.readouterr().out
 
 
-def test_browser_test_edits_select_glob_readers_without_widening_unit_edits():
-    tests = selector.test_files()
+def test_browser_test_edits_select_glob_readers_without_widening_unit_edits(tmp_path, monkeypatch):
     guards = {"tests/test_wait_triggers.py", "tests/test_route_handlers.py", "tests/test_web_preloads.py",
               "tests/test_web_ssot_guards.py", "tests/test_collection_markers.py", "tests/test_route_json.py"}
-    for path in ("tests/test_browser_schedule_export.py", "tests/test_browser_schedule_smoke.py"):
+    browser_edits = ("tests/test_browser_schedule_export.py", "tests/test_browser_schedule_smoke.py")
+    # Check the real inventory, then exercise the graph on the actual readers and edited sources.
+    for source in selector.TESTS.glob("test_browser*.py"):
+        assert selector.browser_source_guards([source.relative_to(selector.ROOT).as_posix()]) == guards
+    (tmp_path / "tests").mkdir()
+    for path in (*guards, *browser_edits, "tests/test_data_safety.py"):
+        (tmp_path / path).write_bytes((selector.ROOT / path).read_bytes())
+    monkeypatch.setattr(selector, "ROOT", tmp_path)
+    monkeypatch.setattr(selector, "TESTS", tmp_path / "tests")
+    tests = selector.test_files()
+    for path in browser_edits:
         for direct_only in (True, False):
             inventory = tests if direct_only else set(tests)
             owners = selector.direct_test_owners([path], inventory, direct_only=direct_only)
@@ -282,6 +291,7 @@ def test_browser_test_edits_select_glob_readers_without_widening_unit_edits():
         pr_picked, _ = selector.pr_select([path])
         assert guards <= pr_picked["unit"], path
         assert guards <= selector.pr_smoke([path])["unit"], path
+        assert guards <= selector.select([path])["unit"], path
 
     for direct_only in (True, False):
         unit_owners = selector.direct_test_owners(["tests/test_data_safety.py"], tests, direct_only=direct_only)

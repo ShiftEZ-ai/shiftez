@@ -1089,6 +1089,7 @@ def list_requests(db, actor, status=None):
         if not team:
             item.pop("workspace_id", None)
         result.append(item)
+    overtime_availability.offer_labels(db, actor.department_id, result)
     return {"requests": leave_types.names(db, actor.department_id, result)}
 
 
@@ -1951,6 +1952,8 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
                     item["self_approved"] = True
                 if source in ('request', 'availability'):
                     leave_types.names(db, actor.department_id, [item])
+                if source == 'request':
+                    overtime_availability.offer_labels(db, actor.department_id, [item])
                 _impact(db, actor, [item])
                 _settled(db, actor, [item])
                 _links(db, team, [item])
@@ -2035,6 +2038,7 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
         if item["id"] in own:  # only when true: every other projection of a request item stays as it was
             item["self_approved"] = True
     leave_types.names(db, actor.department_id, [i for i in items if i['source'] in ('request', 'availability')])
+    overtime_availability.offer_labels(db, actor.department_id, [i for i in items if i['source'] == 'request'])
     if stages:  # a swap whose offer lapsed since it was listed as waiting
         items = [i for i in items if i["stage"] in stages]
     if not include_details:

@@ -45,6 +45,7 @@ const STAGES:Record<string,string>={waiting:statusLabel('submitted'),...REQUEST_
 const stageWord=(s:string)=>STAGES[s]||s;
 // Session-scoped cache of colleague decliners discovered when opening a swap's detail history (cleared at sign-out).
 const swapDecliners=new Map<string,string|null>();
+onSessionReset(()=>swapDecliners.clear());
 function declinedSwapBy(r:Row,history?:readonly SwapHistoryEvent[]):string|null{
   if(r.source!=='swap')return null;
   const direct=swapDeclinedBy(r,history);
@@ -573,24 +574,12 @@ function weeklyFields(ctx:Context,form:HTMLElement,chosen=''){
 type Choice={id:string;name:string};
 /** choices: what the person's lines allow, from the server's resolver; null allows any (staff have no catalogues). */
 type Eligibility={eligible:boolean;offers:{starts_on:string;where:Row|null}[];choices:{services:Choice[]|null;assignment_types:Choice[]|null}};
-/** Names of the clinics and duty types staff may choose, for their own offers' summaries (staff have no catalogues).
- *  shortcut: covers what their lines allow now; an offer naming one no longer allowed shows without it. Upgrade: the
- *  requests API returns each offer's clinic and duty type names. */
-const choiceNames=new Map<string,string>();
-onSessionReset(()=>{choiceNames.clear();swapDecliners.clear();});
 function overtimeEligibility(){
   const today=departmentToday(),session=sessionKey();
   // A visit owns the answer shared with its dialogs. A new visit or Retry always asks afresh.
   return readOutcome(()=>background<Eligibility>(
     `/api/requests/overtime-eligibility?starts_on=${today}&ends_on=${addDays(today,92)}`),e=>!e.eligible)
-    .then(result=>{
-      if(session!==sessionKey())return;
-      if(result.status!=='unavailable'){
-        const choices=result.data.choices;
-        for(const r of [...choices?.services||[],...choices?.assignment_types||[]])choiceNames.set(r.id,r.name);
-      }
-      return result;
-    }).catch(e=>{if(!sessionChanged(e))throw e;});
+    .then(result=>session===sessionKey()?result:undefined).catch(e=>{if(!sessionChanged(e))throw e;});
 }
 /** Available for overtime: chosen dates or every week in a period, optionally only some hours, one clinic or duty type. */
 function overtimeFields(ctx:Context,form:HTMLElement,chosen:string,allowed?:Eligibility['choices']){
@@ -666,11 +655,12 @@ function overtimeFields(ctx:Context,form:HTMLElement,chosen:string,allowed?:Elig
 /** Each day from `start` up to (not including) `end`. */
 function dateRangeDays(start:string,end:string){const out:string[]=[];for(let d=start;d&&end&&d<end&&out.length<400;d=addDays(d,1))out.push(d);return out;}
 /** An offer's days, hours and scope in words ("Tue, Thu · 16:00–22:00 · Urgent Care"). */
-function overtimeWords(ctx:Context,r:Row){
-  const o=r.overtime||{},name=(list:string,id:string|null)=>{if(!id)return '';const r=ctx.catalogues[list]?.find(x=>x.id===id);return r?labelOf(r):choiceNames.get(id)||labelOf(undefined);};
+function overtimeWords(r:Row){
+  // The requests API names the clinic and duty type each offer references, even one the person's lines no longer allow.
+  const o=r.overtime||{},name=(id:string|null,label:string|null)=>id?label||labelOf(undefined):'';
   const days=o.weekdays?.length?'Every '+weekdayNames(o.weekdays,true):plural((o.dates||[]).length,'date');
   const hours=o.start_time&&!(o.start_time==='00:00'&&o.end_time==='24:00')?`${o.start_time}–${o.end_time}`:'all day';
-  return [days,hours,name('services',o.service_id),name('assignment_types',o.assignment_type_id)].filter(Boolean).join(' · ');
+  return [days,hours,name(o.service_id,o.service_name),name(o.assignment_type_id,o.assignment_type_name)].filter(Boolean).join(' · ');
 }
 
 // ---- Words for a row ----
@@ -752,7 +742,7 @@ export {title as requestTitle,panelSub as requestPanelSub,when as requestWhen,fi
 const proposedAt=(r:Row)=>String(r.proposed_at||r.created_at||'');
 const sortKey=(r:Row)=>String(r.start||r.first_day||r.starts_on||r.offered_assignment?.start||'');
 function detail(r:Row,zone:string,ctx?:Context){
-  if(isOvertime(r))return ctx?overtimeWords(ctx,r):'';
+  if(isOvertime(r))return overtimeWords(r);
   if(r.source==='scheduling_fact'){
     const proposer=r.proposer_person_id?fullName(r.proposer_person_id,r.proposer_name):String(r.proposer_name||'');
     return [...factWords(r),...(proposer?['proposed by '+proposer]:[])].join(' · ');

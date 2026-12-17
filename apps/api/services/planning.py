@@ -295,6 +295,17 @@ def _check_manifest(manifest):
     return {key: manifest[key] for key in ('format', 'token', 'components', 'dirty_hint', 'review_token') if key in manifest}
 
 
+def _fix_list_context_stamp(data):
+    org = data['organisation']
+    departments = data.get('departments') or {}
+    dept = data.get('department') or {}
+    return (
+        org.get('revision'), org.get('input_revision'), org.get('availability_revision'),
+        tuple(sorted((ident, row.get('revision'), row.get('catalogue_revision')) for ident, row in departments.items()))
+        if departments else (dept.get('revision'), dept.get('catalogue_revision')),
+    )
+
+
 def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None, shared_inputs=None, store=True, include_internal=False,
                _overlap_witness=None, _incremental=None, reuse=False, acquired_data=None, _overlap_before=None,
                _overlap_output=None, final_compute=False, creation_before=None, mandatory_rules=True,
@@ -364,6 +375,7 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
                 result.update(diagnostic_version=DIAGNOSTIC_VERSION, score_dependencies=score_dependencies(defaults),
                     input_manifest=_check_manifest(data['input_manifest']),
                     evaluated_at=evaluated_at, fix_list_context=fix_context)
+                preparation['inputs']['fix_list_context_stamp'] = _fix_list_context_stamp(data)
                 remember_fix_list(previous_check, result, accepted_issues=accepted_issues,
                                   summary_cache=preparation['summary_cache'])
         if _overlap_before is None:
@@ -420,7 +432,12 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
     result['input_manifest'] = _check_manifest(data['input_manifest'])
     result["evaluated_at"] = m.now().isoformat()
     from packages.domain.rota_summary import fix_list_context, remember_fix_list
-    if amendment_scope or not preparation or preparation.get('kind') != 'shift.update':
+    reuse_fix_context = (not amendment_scope and preparation is not None and preparation['replay']
+                         and 'fix_list_context' in result
+                         and (preparation.get('kind') == 'shift.update'
+                              or (preparation.get('kind') == 'workspace.create'
+                                  and preparation['inputs'].get('fix_list_context_stamp') == _fix_list_context_stamp(data))))
+    if not reuse_fix_context:
         result['fix_list_context'] = fix_context or fix_list_context(full_data if amendment_scope else data)
     remember_fix_list(workspace.validation, result, accepted_issues=workspace.accepted_issues or [],
                       summary_cache=(db.info.get('_planning_preparation') or db.info.get('_generation_plan') or {}).get('summary_cache'))
@@ -893,14 +910,15 @@ def rota_fix_list(workspace, *, validation=None, summary=None):
     return projection(workspace, validation, summary=summary)
 
 
-def health(workspace, *, validation=None, summary=None):
+def health(workspace, *, validation=None, summary=None, summary_cache=None):
     """A short summary of the stored rota check, so lists can say what needs doing without loading the rota."""
     v = (workspace.validation if validation is None else validation) or None
     if not v:
         return {"checked": False}
     from packages.domain.rota_summary import rota_summary
     if summary is None:
-        summary = rota_summary(v, accepted_issues=getattr(workspace, 'accepted_issues', None) or [], compact=True)
+        summary = rota_summary(v, accepted_issues=getattr(workspace, 'accepted_issues', None) or [], compact=True,
+                               cache=summary_cache)
     return {"checked": True, "valid": summary['valid'], "errors": summary['issues']['blocking'],
             "warnings": summary['issues']['advisory'], "open_places": summary['places_open'],
             "staffed": len({r['shift_id'] for r in v.get('coverage', []) if r['status'] in ('covered', 'gap')}),
@@ -1541,7 +1559,8 @@ def create_workspace(db, actor, command, settings):
     if value.series_ids:
         own_shifts = [] if not (base or value.source_workspace_id) else None
         template_data = domain_snapshot(db, workspace, edit_sources=edit_sources, own_shifts=own_shifts,
-                                        complete_own_shifts=own_shifts is not None)
+                                        complete_own_shifts=own_shifts is not None,
+                                        include_fairness=False, include_objectives=False, include_manifest=False)
     skipped_people = []
     series_rows = selected_series(db, actor, value.series_ids)
     prime_series_batch(db, actor, batch, series_rows)
@@ -1568,7 +1587,7 @@ def create_workspace(db, actor, command, settings):
             queue_validation(db, actor, workspace, data)
         result = None
     else:
-        result = revalidate(db, workspace, external_snapshot=template_data, edit_sources=edit_sources,
+        result = revalidate(db, workspace, edit_sources=edit_sources,
                             final_compute=not value.generate_assignments)
     if value.generate_assignments:
         from .jobs import create_job

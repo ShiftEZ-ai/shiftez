@@ -370,10 +370,12 @@ def override_checks(db, actor, definition):
 
 
 def reads_retired_policies(data):
-    """Catalogue bindings and fact source references can need retired versions; nothing else reads them."""
+    """Catalogue bindings and live fact source references can need retired versions; nothing else reads them.
+    Without bindings, materialisation skips facts that are not active and on, so their history reads nothing."""
     return bool(data.get('source_bindings') or any(
         fact['data'].get('goal_ref') or (fact['data'].get('line') or {}).get('source_bindings')
-        for fact in data.get('scheduling_facts') or ()))
+        for fact in data.get('scheduling_facts') or ()
+        if fact.get('status', 'active') == 'active' and fact.get('on', True)))
 
 
 def people_data(db, actor, day, *, last=None):

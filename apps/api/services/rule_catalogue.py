@@ -793,8 +793,8 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
     data, _, _ = people_period(db, actor, day, day + timedelta(days=1))
     if capture is None:
         policies = seeded_rows(db, [record(row) for row in db.scalars(select(m.Policy).where(
-            m.Policy.department_id == actor.department_id))])
-        policies = [row for row in policies if row.get('status') == 'active' and row.get('active', True)
+            m.Policy.department_id == actor.department_id, m.Policy.status == 'active'))])
+        policies = [row for row in policies if row.get('active', True)
                     and not row.get('definition', {}).get('workspace_id')]
         exceptions = [record(row) for row in db.scalars(select(m.PolicyException).where(
             m.PolicyException.department_id == actor.department_id, m.PolicyException.status == 'approved'))]
@@ -1122,6 +1122,11 @@ def _source_options(db, actor, live):
         baseline.provenance.label('provenance'),
         baseline.created_at.label('created_at'),
         baseline.included_sources.label('included_sources'),
+        # verify() reads the scope and department of a schema 2 row.
+        baseline.department_id.label('department_id'),
+        baseline.scope_mode.label('scope_mode'),
+        baseline.requested_sources.label('requested_sources'),
+        baseline.omitted_sources.label('omitted_sources'),
         m.Workspace.name.label('workspace_name'),
         miss.label('cache_miss'),
         func.row_number().over(order_by=(miss_order, m.Workspace.name, m.Workspace.id)).label('miss_position'),
@@ -1149,6 +1154,8 @@ def _source_options(db, actor, live):
                 id=row['id'], workspace_id=row['workspace_id'], schema_version=row['schema_version'],
                 payload_hash=row['payload_hash'], provenance=row['provenance'], created_at=row['created_at'],
                 included_sources=included_sources, canonical_payload=row['canonical_payload'],
+                department_id=row['department_id'], scope_mode=row['scope_mode'],
+                requested_sources=row['requested_sources'], omitted_sources=row['omitted_sources'],
             )
             try:
                 payload = _captured_payload(baseline_row)
@@ -1732,6 +1739,50 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False):
     return result
 
 
+COMPANION_NO_SUPERVISED_DUTY = ('Adds no cover yet: none of the duty types this line covers has supervision set up. '
+                                'Set up supervision on a duty type it covers')
+COMPANION_NO_QUALIFIED_SUPERVISOR = ('Adds no cover yet: nobody who triggers this line can supervise on the duty types '
+                                     'it covers. Give a trigger person the supervising skill, or change who triggers cover')
+
+
+def _companion_supervision_warnings(db, actor, data, row, lines, a, b):
+    """Per-supervisor Companion cover lines that would add no cover: they never block a proposal, so supervision
+    or skills can follow the rule (issue 2197). The validator and schedulers stay as they are. As on a duty, anyone
+    in the department may trigger cover (a line's who picks the companions it counts), on that line's own dates."""
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+    from apps.api.snapshots import generation_role_bindings
+    from packages.domain.conditions import companion_supervision_preview, has_session_lines
+    from packages.domain.rule_lines import expand
+    from packages.domain.time import local_midnight
+    zone = data['organisation']['timezone']
+    position = {line['id']: n for n, line in enumerate(lines)}
+    found, seen = [], set()
+    for copy in expand(row, outrank=False):
+        rule, line_id = copy['definition']['rule'], copy['template_line'].get('id')
+        if rule.get('kind') != 'minimum_cover' or rule.get('companion_count') != 'supervisor' or line_id in seen:
+            continue
+        seen.add(line_id)
+        # The line's own dates, clipped to the checked period, as the reach preview reads them.
+        lo = max(a, local_midnight(date.fromisoformat(str(copy['starts_on'])), zone)) if copy.get('starts_on') else a
+        hi = min(b, local_midnight(date.fromisoformat(str(copy['ends_on'])), zone)) if copy.get('ends_on') else b
+        if not copy.get('active', True) or lo >= hi:
+            continue
+        inputs = data
+        if has_session_lines(rule.get('when_conditions'), {'roles'}):
+            local = ZoneInfo(zone)
+            period = SimpleNamespace(department_id=actor.department_id, starts_on=lo.astimezone(local).date(),
+                                     ends_on=hi.astimezone(local).date())
+            inputs = {**data, 'staffing_role_bindings': generation_role_bindings(db, period)}
+        supervised, qualified = companion_supervision_preview(inputs, rule, copy['definition']['scope'], actor.department_id,
+                                                              data['people'], lo, hi)
+        for kind, message, applies in (('companion_no_supervised_duty', COMPANION_NO_SUPERVISED_DUTY, not supervised),
+                                       ('companion_no_qualified_supervisor', COMPANION_NO_QUALIFIED_SUPERVISOR, not qualified)):
+            if applies:
+                found.append({'kind': kind, 'line': position[line_id], 'line_id': line_id, 'message': message})
+    return found
+
+
 def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_ends_on=None, stored=False,
            strength_context=None):
     from pydantic import ValidationError
@@ -1871,6 +1922,8 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                 warnings.append({'kind': 'pool_shortfall', 'line': n, 'line_id': line['id'],
                     'required': minimum['value'], 'eligible_people': pool,
                     'message': staffing_pool_message(entry['name'], minimum['value'], pool)})
+        if catalogue_id == 'companion_cover':
+            warnings.extend(_companion_supervision_warnings(db, actor, data, row, lines, a, b))
         by_number = outranking_by_number(row)
         outranked, both = outranking(row, by_number=by_number), _both(row, would, same=duplicate_pairs if rule == definition['rule'] else None)
         line_overlaps = _line_overlaps(row, would, outranked=outranked, both=both)

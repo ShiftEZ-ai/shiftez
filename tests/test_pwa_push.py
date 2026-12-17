@@ -165,13 +165,36 @@ def test_disabled_defaults_no_legacy_consent_and_required_privacy(h):
         'event_overrides': {'swap': {'email': 'on'}}, 'reason': 'Try unconfigured email'}, revision=1, status=409)
 
 
+def test_installation_continuation_counts_revoked_rows(ready):
+    h = ready
+    live, _, payload = subscribe(h, hint='old-device')
+    revoked = []
+    for n in range(2):
+        device, _, _ = subscribe(h, endpoint=f"{payload['endpoint']}-{n}", hint=f'new-device-{n}')
+        h.command('staff', 'push.unsubscribe', {'installation_id': device['installation_id'],
+                  'expected_revision': device['revision'], 'reason': 'Remove disposable device'})
+        revoked.append(device['installation_id'])
+    # Pin the ordering independently of how quickly the commands are applied.
+    with transaction(h.app.state.engine, write=True) as db:
+        older = db.get(m.PushInstallation, live['installation_id'])
+        older.created_at -= timedelta(days=1)
+    first = h.get('staff', '/api/me/push?limit=2')
+    assert first['has_more']
+    assert {i['id'] for i in first['installations']} == set(revoked)
+    assert {i['state'] for i in first['installations']} == {'revoked'}
+    last = h.get('staff', f"/api/me/push?limit=2&offset={len(first['installations'])}")
+    assert not last['has_more']
+    assert [(i['id'], i['state']) for i in last['installations']] == [(live['installation_id'], 'enabled')]
+
+
 @pytest.mark.parametrize('role', s.ROLE_NAMES)
 def test_api_role_permissions_use_authoritative_catalogue(h, role):
     login = role if role in h.seed['identities'] else 'staff'
     if login != role:
         with transaction(h.app.state.engine, write=True) as db:
             db.execute(update(m.RoleBinding).where(m.RoleBinding.identity_id == h.seed['identities'][login]).values(role=role))
-    h.get(login, '/api/me/push')
+    # Every role reads the server-wide push switch: it explains silent desktop alerts and holds nothing personal.
+    assert h.get(login, '/api/me/push')['system_enabled'] is False
     h.get(login, '/api/me/notification-preferences')
     h.command(login, 'notification.preferences.update', {'department_id': h.seed['department_id'], 'reason': 'Choose own channels'}, revision=1)
     h.get(login, '/api/admin/notifications/policy', status=200 if role == 'admin' else 403)
@@ -192,6 +215,64 @@ def test_api_role_permissions_use_authoritative_catalogue(h, role):
             assert audit.actor_id == h.seed['identities'][login]
     h.command(login, 'notification.policy.update', {'department_id': h.seed['department_id'], 'reason': 'Policy permission'}, revision=1,
               status=200 if role == 'admin' else 403)
+
+
+def test_push_status_reports_the_server_switch_apart_from_the_department_switch(h):
+    assert h.get('staff', '/api/me/push')['system_enabled'] is False
+    h.command('operator', 'pwa.system.update', {'enabled': True, 'reason': 'Turn on push delivery'}, revision=1)
+    status = h.get('staff', '/api/me/push')
+    assert status['system_enabled'] is True and status['readiness'] == 'disabled_by_department'
+    h.command('admin', 'notification.policy.update', {'department_id': h.seed['department_id'], 'push_enabled': True,
+              'reason': 'Department alerts on'}, revision=1)
+    h.command('operator', 'pwa.system.update', {'enabled': False, 'reason': 'Stop push delivery'}, revision=2)
+    status = h.get('staff', '/api/me/push')
+    assert status['system_enabled'] is False and status['enabled'] is True and status['readiness'] == 'disabled_by_system'
+
+
+def test_push_status_reads_the_server_settings_once_for_switch_and_readiness(h, monkeypatch):
+    from apps.api.services import pwa
+    reads = []
+    real = pwa.system
+    monkeypatch.setattr(pwa, 'system', lambda db: reads.append(1) or real(db))
+    h.get('staff', '/api/me/push')
+    assert len(reads) == 1
+
+
+def test_delivery_switch_writes_are_the_operators_alone_with_reason_revision_audit_and_values_kept(h):
+    """System › Delivery sends the stored settings with only its switches changed, at the read revision. Admin and
+    operator stay separate roles: each keeps its own writes when one account holds both."""
+    from datetime import date
+    h.command('operator', 'pwa.system.update', {**s.PwaSystemSettings(batch_size=25).model_dump(), 'reason': 'Smaller batches'},
+              revision=1)
+    stored = h.get('operator', '/api/operator/pwa')
+    assert stored['revision'] == 2
+    switched = {**stored['settings'], 'enabled': True, 'calendar_feeds_enabled': False, 'reason': 'Start the alert pilot'}
+    for role in ('admin', 'auditor', 'staff'):
+        h.get(role, '/api/operator/pwa', status=403)
+        h.get(role, '/api/operator/pwa/history', status=403)
+        h.command(role, 'pwa.system.update', switched, revision=2, status=403)
+    h.command('operator', 'pwa.system.update', switched, revision=1, status=409)  # stale: refused, nothing written
+    reply = h.command('operator', 'pwa.system.update', switched, revision=2)
+    # The command's reply is the saved state the page shows next (no second read).
+    assert reply['revision'] == 3 and reply['settings'] == h.get('operator', '/api/operator/pwa')['settings']
+    assert (reply['settings']['enabled'], reply['settings']['calendar_feeds_enabled'], reply['settings']['batch_size']) == (True, False, 25)
+    # Undo puts back only the switches, over the current values of everything else.
+    undone = {**reply['settings'], 'enabled': False, 'calendar_feeds_enabled': True, 'reason': 'Pilot postponed'}
+    back = h.command('operator', 'pwa.system.update', undone, revision=3)
+    assert (back['settings']['enabled'], back['settings']['calendar_feeds_enabled'], back['settings']['batch_size']) == (False, True, 25)
+    versions = h.get('operator', '/api/operator/pwa/history')['versions']
+    assert [(v['revision'], v['reason']) for v in versions[:3]] == [(4, 'Pilot postponed'), (3, 'Start the alert pilot'), (2, 'Smaller batches')]
+    with transaction(h.app.state.engine) as db:
+        audits = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'pwa.system.update')).all()
+        assert {a.actor_id for a in audits} == {h.seed['identities']['operator']} and len(audits) == 3
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.RoleBinding(identity_id=h.seed['identities']['admin'], department_id=h.seed['department_id'],
+                             role=s.SYSTEM_ROLES[0], starts_on=date(2020, 1, 1)))
+    h.command('admin', 'pwa.system.update', {**back['settings'], 'enabled': True, 'reason': 'Both roles'}, revision=4)
+    h.command('admin', 'notification.policy.update', {'department_id': h.seed['department_id'], 'reason': 'Department policy'},
+              revision=1)
+    h.command('operator', 'notification.policy.update', {'department_id': h.seed['department_id'], 'reason': 'Not an admin'},
+              revision=2, status=403)
 
 
 def test_subscription_consent_ownership_refresh_rotation_redaction_and_logout(ready):

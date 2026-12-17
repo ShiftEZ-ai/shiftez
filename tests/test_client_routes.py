@@ -34,7 +34,7 @@ console.log(JSON.stringify({
     assert got['tabs'] == {
         'insights': ['fairness', 'workload', 'exports'],
         'access': ['people', 'routes', 'history'],
-        'system': ['imports', 'bulk', 'operations', 'audit', 'feedback'],
+        'system': ['imports', 'bulk', 'operations', 'delivery', 'audit', 'feedback'],
     }
 
 
@@ -146,3 +146,24 @@ console.log(JSON.stringify({
     assert got['onlyDesktopPermitted'] == [False, False]
     assert got['onlyConnectedAgentsPermitted'] == [False, False]
     assert got['desktopPages'] == {'rules': False, 'programmes': False, 'system': False}
+
+
+def test_system_delivery_tab_belongs_to_the_installation_operator_alone(client_modules):
+    """System › Delivery: the operator capability only, never System operations (auditors hold it) or an admin role;
+    a direct link for anyone else is the Restricted page, and the tab is desktop-only (no phone tab)."""
+    got = node(f"const r=await import({json.dumps((client_modules / 'routes.js').as_uri())});"
+               f"const {{CAPABILITIES}}=await import({json.dumps((client_modules / 'generated.js').as_uri())});" + r"""
+const tab=r.PAGE_TABS.system.find(t=>t.key==='delivery');
+const shown=roles=>r.PAGE_TABS.system.filter(t=>t.roles.some(key=>CAPABILITIES[key].some(role=>roles.includes(role)))).map(t=>t.key);
+const accounts={operator:['operator'],admin:['admin'],auditor:['auditor'],staff:['staff'],adminOperator:['admin','operator'],
+  installationAdmin:['installation_admin']};
+const refusal=roles=>r.routeRefusal({page:'system',part:'delivery',pageAllowed:true,planningBlocked:false,allowedTabs:shown(roles)});
+console.log(JSON.stringify({tab,operations:CAPABILITIES['system.operations'],
+  shows:Object.fromEntries(Object.entries(accounts).map(([k,roles])=>[k,shown(roles).includes('delivery')])),
+  refused:Object.fromEntries(Object.entries(accounts).map(([k,roles])=>[k,refusal(roles)]))}));""")
+    assert got['tab'] == {'key': 'delivery', 'label': 'Delivery', 'roles': ['ui.operator']}
+    assert 'auditor' in got['operations'], 'System operations admits auditors, so it can never gate Delivery'
+    assert got['shows'] == {'operator': True, 'admin': False, 'auditor': False, 'staff': False, 'adminOperator': True,
+                            'installationAdmin': False}
+    assert got['refused'] == {'operator': None, 'admin': {'kind': 'restricted'}, 'auditor': {'kind': 'restricted'},
+                              'staff': {'kind': 'restricted'}, 'adminOperator': None, 'installationAdmin': {'kind': 'restricted'}}

@@ -51,8 +51,9 @@ def _rank_line():
 
 def _pack(client_modules, runs):
     """Saves the pack as TXT for each run ({entries in view order, preset, draft, all: an unfiltered view, many: more
-    rules than the server's limit}) through a fresh host; the server stub returns the in-force rules among the ids asked
-    for (all of them when no scope is sent), with a fingerprint of exactly the rules returned."""
+    rules than the server's limit, exceptions: approved person exceptions in force}) through a fresh host; the server
+    stub returns the in-force rules among the ids asked for (all of them when no scope is sent), with a fingerprint of
+    exactly the rules returned."""
     script = f"""globalThis.document={{cookie:'',addEventListener(){{}}}};globalThis.window=globalThis;const asked=[];
 globalThis.addEventListener=()=>{{}};globalThis.location={{hash:''}};globalThis.history={{pushState(){{}},replaceState(){{}}}};
 globalThis.matchMedia=()=>({{matches:false,addEventListener(){{}}}});
@@ -61,7 +62,7 @@ globalThis.fetch=async p=>{{const u=new URL(String(p),'http://x/'),scoped=u.sear
   const rules=[{{rule_id:'r1',catalogue_id:'workload_limit',question_group:'a',safety:false,level:'mandatory',revision:3,
     summary_sentence:'Seniors work at most 5 duties a week.',line_ids:['l1']}}].filter(r=>!scoped||ids.includes(r.rule_id));
   return new Response(JSON.stringify({{at:'2026-11-28',groups:[{{key:'a',letter:'A',label:'How many people',order:1}}],rules,conflicts:[],
-    fingerprint:!scoped||ids.join('+')==='r1+r9'?'a1b2c3d4e5f6a7b8':'0c0c0c0c0c0c9999'}}),{{status:200}});}};
+    fingerprint:!scoped||ids.join('+')==='r1+r9'?'a1b2c3d4e5f6a7b8':'0c0c0c0c0c0c9999',person_exception_count:globalThis.exceptions??0}}),{{status:200}});}};
 const m=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});
 const g=await import({json.dumps((client_modules / 'generated.js').as_uri())});
 const v=await import({json.dumps((client_modules / 'rule_view.js').as_uri())});
@@ -74,6 +75,7 @@ const e1=wrap(base,{{id:'r1',definition:{{rule:{{lines:[p.line],settings:{{}}}}}
 const all={{e1,e2:wrap(o1,null),e3:wrap(o2,{{id:'r9',definition:{{rule:{{lines:[]}}}}}})}};
 const out=[];
 for(const run of p.runs){{
+  globalThis.exceptions=run.exceptions;
   const source=run.draft?{{kind:'snapshot',workspace_id:'w1',baseline_id:'b1',captured_at:'2026-11-20'}}:null;
   const host=pk.rulesPackHost({{ctx,data:{{day:'2026-11-28',source}},names,views:[],sourceLabel:run.draft?'Winter draft, as captured 20 Nov 2026':undefined,
     scope:()=>({{name:'Workload',filters:run.all?[]:['Search: senior'],all:!!run.all,
@@ -158,6 +160,24 @@ def test_an_unfiltered_view_sends_no_scope_and_a_view_over_the_servers_limit_say
     assert got['limit'] == s.DEPARTMENT_EXPLAINED_RULE_ID_LIMIT
     assert over == {'error': f'This view lists more than {s.DEPARTMENT_EXPLAINED_RULE_ID_LIMIT} rules. '
                              'Narrow it with Search or Filter to print it.'}
+
+
+def test_the_pack_counts_approved_person_exceptions_in_plain_words_one_and_several(client_modules):
+    got = _pack(client_modules, [{'entries': ['e1', 'e3'], 'preset': 'builtin:rules-signoff', 'exceptions': n}
+                                 for n in (0, 1, 2)])
+
+    def said(pack):
+        lines = pack['text'].split('\n')
+        return lines[3], next(x for x in lines if x.startswith('Reviewed rule set '))
+
+    # Approved person exceptions in force on the day are part of the rule set the reviewer signs; none, no words.
+    assert [said(pack) for pack in got['out']] == [
+        ('1 rule · Rule set A1B2 C3D4 E5F6', 'Reviewed rule set A1B2 C3D4 E5F6 · 1 rule · Rules on 28 Nov 2026'),
+        ('1 rule · 1 person exception · Rule set A1B2 C3D4 E5F6',
+         'Reviewed rule set A1B2 C3D4 E5F6 · 1 rule · 1 person exception · Rules on 28 Nov 2026'),
+        ('1 rule · 2 person exceptions · Rule set A1B2 C3D4 E5F6',
+         'Reviewed rule set A1B2 C3D4 E5F6 · 1 rule · 2 person exceptions · Rules on 28 Nov 2026'),
+    ]
 
 
 _STRENGTH_SCRIPT = """globalThis.document={cookie:'',addEventListener(){}};globalThis.window=globalThis;const asked=[];

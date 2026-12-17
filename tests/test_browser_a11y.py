@@ -1262,6 +1262,81 @@ def test_escape_from_account_menu_folds_the_rail(browser, live_server, h):
         context.close()
 
 
+# The focused control's ring (outline past its box) against the viewport and every ancestor that clips it.
+FOCUS_RING_IN_VIEW = """() => {
+  const el = document.activeElement, cs = getComputedStyle(el), r = el.getBoundingClientRect();
+  const reach = Math.max(0, parseFloat(cs.outlineWidth) + parseFloat(cs.outlineOffset));
+  const boxes = [['viewport', {left: 0, top: 0, right: document.documentElement.clientWidth, bottom: innerHeight}]];
+  for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+    const s = getComputedStyle(a);
+    if (s.overflowX === 'visible' && s.overflowY === 'visible') continue;
+    const ar = a.getBoundingClientRect(), left = ar.left + a.clientLeft, top = ar.top + a.clientTop;
+    boxes.push([a.className, {left, top, right: left + a.clientWidth, bottom: top + a.clientHeight}]);
+  }
+  const cuts = [];
+  for (const [name, b] of boxes) {
+    if (r.left - reach < b.left - .5) cuts.push(`left by ${name}`);
+    if (r.top - reach < b.top - .5) cuts.push(`top by ${name}`);
+    if (r.right + reach > b.right + .5) cuts.push(`right by ${name}`);
+    if (r.bottom + reach > b.bottom + .5) cuts.push(`bottom by ${name}`);
+  }
+  const pop = el.closest('.popover').getBoundingClientRect();
+  return {name: el.textContent.trim(), visible: el.matches(':focus-visible'), style: cs.outlineStyle,
+          width: parseFloat(cs.outlineWidth), cuts, popover: [pop.top, pop.bottom, pop.left, pop.right],
+          viewport: [innerHeight, document.documentElement.clientWidth]};
+}"""
+
+
+@pytest.mark.parametrize('scheme', ['light', 'dark'])
+@pytest.mark.parametrize('opened', ['at 1440 then narrowed', 'on a phone'])
+def test_account_menu_sign_out_focus_ring_stays_whole_in_its_scrolling_list(browser, live_server, h, opened, scheme):
+    """Issue 3712 (WCAG 2.4.7, 2.4.11; DESIGN.md: a strip that scrolls draws its controls' rings inside): with a long
+    name at 320 x 900 the Account menu's list scrolls, and End moved the focus to Sign out with its outside ring cut at
+    the list's bottom edge. Opened at 1440 and then narrowed, the menu also kept its desktop place while its sidebar
+    button was hidden, reaching past the bottom of the screen. Sign out, reached with the keyboard, shows its whole
+    ring inside the menu and the screen, in both themes."""
+    from sqlalchemy import update
+    from apps.api import models as m
+    from apps.api.db import transaction
+    _role_ready(h, 'coordinator')
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Identity).where(m.Identity.id == h.seed['identities']['coordinator'])
+                   .values(display_name='rota-coordinator (test) with a much longer display name than usual'))
+    # Without the desktop shortcuts row, a shorter viewport makes the phone list scroll too.
+    phone = {'width': 320, 'height': 568 if opened == 'on a phone' else 900}
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=phone if opened == 'on a phone' else {'width': 1440, 'height': 900},
+                            color_scheme=scheme, route='requests')
+    try:
+        fonts_ready(page)
+        account = page.locator('.topbar .mobile-account' if opened == 'on a phone' else '.sidebar .sidebar-bottom .account-button')
+        account.focus()
+        page.keyboard.press('Enter')
+        menu = page.get_by_role('dialog', name='Account')
+        expect(menu).to_be_visible()
+        if opened != 'on a phone':
+            page.set_viewport_size(phone)
+            expect(page.locator('.popover[aria-label=Account] + .pop-arrow')).to_be_hidden()
+        else:
+            assert menu.get_by_role('menu').evaluate('list => list.scrollHeight > list.clientHeight')
+        page.evaluate("() => Promise.all(document.querySelector('.popover').getAnimations().map(a => a.finished))")
+        page.wait_for_function('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))')
+        page.keyboard.press('End')
+        expect(menu.get_by_role('menuitem', name='Sign out')).to_be_focused()
+        page.wait_for_function('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))')
+        ring = page.evaluate(FOCUS_RING_IN_VIEW)
+        assert ring['name'] == 'Sign out' and ring['visible'], ring
+        assert ring['style'] != 'none' and ring['width'] >= 2, ring
+        assert ring['cuts'] == [], ring
+        top, bottom, left, right = ring['popover']
+        assert top >= 0 and left >= 0 and bottom <= ring['viewport'][0] and right <= ring['viewport'][1], ring
+        expect(menu).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(menu).to_be_hidden()
+        expect(page.locator('.topbar .mobile-account')).to_be_focused()
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('role,page_key,opener', [
     ('coordinator', 'rules', '.dt-tool[aria-label^="Filter"]'),       # maintenance: a filter popover with a select inside
     ('admin', 'people', '.dt-tool[aria-label^="View settings"]'),       # a view-settings popover (the v1 Rules list has none)

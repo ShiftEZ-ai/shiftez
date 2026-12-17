@@ -548,6 +548,47 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
         verify(dict(plan, suites=with_unit))
 
 
+def test_main_browser_sweep_caps_a_larger_browser_count_at_36_shards(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+    import trusted_verdict
+
+    base, candidate, tree = "a" * 40, "b" * 40, "c" * 40
+    unit = ["tests/test_domain.py"]
+    browser = [f"tests/test_browser_{index:02d}.py" for index in range(40)]
+    files = sorted(unit + browser)
+    seconds = {path: 30 + index for index, path in enumerate(browser)}
+    event = {"schedule": "47 * * * *", "repository": {"default_branch": "main", "full_name": "ShiftEZ-ai/shiftez-clinical"}}
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF",
+                       "ShiftEZ-ai/shiftez-clinical/.github/workflows/main-browser-sweep.yml@refs/heads/main")
+    monkeypatch.delenv("TRUSTED_BOOTSTRAP", raising=False)
+    monkeypatch.delenv("CI_ALLOWANCE_DATE", raising=False)
+    monkeypatch.delenv("CI_PR_UNIT_ONLY", raising=False)
+    monkeypatch.setattr(trusted_ci.hosted, "git", lambda *args: {"HEAD": candidate, "HEAD^{tree}": tree}[args[-1]])
+    monkeypatch.setattr(trusted_ci.policy, "event", lambda: event)
+    monkeypatch.setattr(trusted_ci.maker, "context", lambda revision: {"bootstrap": False, "replicas": [1]})
+    monkeypatch.setattr(trusted_ci, "test_inventory", lambda: files)
+    monkeypatch.setattr(trusted_ci.hosted, "load_durations", lambda path: {
+        "suites": {"unit": {"files": dict.fromkeys(unit, 100)}, "browser": {"files": seconds}},
+    })
+    monkeypatch.setattr(trusted_ci, "settings", lambda **kwargs: {"unit_shards": 26, "browser_shards": 42})
+
+    # A configured Browser count above the cap still yields exactly 36 sweep shards (literal, not the shared helper).
+    plan = trusted_ci.plan(base, False)
+    assert plan["selection"] == trusted_ci.MAIN_BROWSER_SWEEP
+    assert plan["suites"]["browser"]["shards"] == hosted_ci.balance(browser, seconds, 36)
+
+    inventory = b"".join(f"100644 blob {tree}\t{path}\0".encode() for path in files)
+    counts = {"unit": 26, "browser": 42}
+    assert trusted_verdict.assert_inventory(plan, inventory, counts, sweep=True) == set(browser)
+    uncapped = {**plan["suites"], "browser": {**plan["suites"]["browser"],
+                                              "shards": hosted_ci.balance(browser, seconds, 40)}}
+    with pytest.raises(ValueError, match="Main browser sweep must run exactly the full browser inventory"):
+        trusted_verdict.assert_inventory(dict(plan, suites=uncapped), inventory, counts, sweep=True)
+
+
 @pytest.mark.parametrize(("seconds", "cap", "smaller_count", "expected"), [
     ({"a": 100, "b": 100, "c": 100}, 2, 2, 2),
     ({"a": 360, "b": 10, "c": 10}, 4, 2, 2),

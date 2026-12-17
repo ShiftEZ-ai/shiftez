@@ -604,7 +604,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             'checking': bool(check.get('checking')),
             'population_note': population_note(check),
             'since': {'at': since['at'], 'cleared': len(set(since['ids']) - ids), 'new': len(ids - set(since['ids']))} if since else None,
-            'checked_at': aware(check['evaluated_at']).isoformat().replace('+00:00', 'Z') if check.get('evaluated_at') else None,
+            'checked_at': checked_at(check),
             'places_filled': places['places_filled'], 'places_total': places['places_needed'], 'places_open': places['places_open'],
             'checks_must': sum(c['checks'] for c in must),
             'checks_could': sum(c['checks'] for c in causes if c['level'] == 'could') - len(fairness),
@@ -624,6 +624,10 @@ def population_note(check):
     return (f"Checked for: {count} {'person' if count == 1 else 'people'} in the applied planning population"
             + (f"; {population['outside_count']} people outside this rota's population"
                if population['outside_count'] else ''))
+
+
+def checked_at(check):
+    return aware(check['evaluated_at']).isoformat().replace('+00:00', 'Z') if check.get('evaluated_at') else None
 
 
 def fix_list_delta(before, after):
@@ -1013,13 +1017,32 @@ def rota_summary(validation, shifts=None, accepted_issues=(), *, compact=False, 
         from .input_manifest import digest
         from .validation import INTERNAL_CHECK_KEYS
         value = {key: item for key, item in (validation or {}).items()
-                 if key not in INTERNAL_CHECK_KEYS | {'fix_list_delta', '_command_scope'}}
+                 if key not in INTERNAL_CHECK_KEYS | {'fix_list_delta', '_command_scope', 'evaluated_at', 'input_manifest'}}
+        state = value.get('fix_list_state')
+        if isinstance(state, dict):
+            # Check times and delta receipts only label the summary; reuse the Fix list across restamps and resets.
+            kept_state = {k: v for k, v in state.items() if k not in {'previous_ids', 'since'}}
+            if kept_state:
+                value['fix_list_state'] = kept_state
+            else:
+                value.pop('fix_list_state', None)
         accepted = sorted(accepted_issues) if isinstance(accepted_issues, (set, frozenset)) else accepted_issues
         key = digest([bool(validation), value, shifts, accepted, compact])
         if key not in cache:
             cache[key] = pickle.dumps(rota_summary(validation, shifts, accepted_issues, compact=compact),
                                       protocol=pickle.HIGHEST_PROTOCOL)
-        return pickle.loads(cache[key])
+        result = pickle.loads(cache[key])
+        fix = result['fix_list']
+        previous_ids = set(state['previous_ids']) if isinstance(state, dict) and 'previous_ids' in state else None
+        for cause in fix['causes']:
+            cause['new'] = (cause['id'] not in previous_ids) if previous_ids is not None else False
+        summary = fix['summary']
+        summary['checked_at'] = checked_at(validation or {})
+        since = state.get('since') if isinstance(state, dict) else None
+        ids = {c['id'] for c in fix['causes']}
+        summary['since'] = ({'at': since['at'], 'cleared': len(set(since['ids']) - ids),
+                             'new': len(ids - set(since['ids']))} if since else None)
+        return result
     check = normalized_check(validation) or {}
     from .validation import finding_observations
     sessions, deficits, legacy_open = {}, {}, {}

@@ -715,6 +715,78 @@ def test_spread_evenly_mode_changes_match_solver_feasibility(
     assert not weakens_safety_rules([wider], [levelled])
 
 
+@pytest.mark.parametrize('scope', ['unselected', 'locked', 'editable'])
+def test_calendar_week_spread_blocks_only_when_its_week_has_no_editable_duty(spread_mode_case, scope):
+    from datetime import datetime, timedelta
+
+    from tests.golden_checks import apply, disabled, feasible, place
+
+    baseline, ids = spread_mode_case
+    data = disabled(baseline, ids['spread'])
+    supervisors = [ids['p0'], ids['p1']]
+    trainees = [ids[key] for key in ('p2', 'p3', 'p4')]
+    week = [ids['one'], ids['two']]
+    # Week A (duties one and two) starts with an unfixed 4:2 pairing, over the weekly gap of one.
+    for sid in week:
+        place(data, sid, [
+            *({'person_id': pid, 'participation': 'supervisor'} for pid in supervisors),
+            *({'person_id': pid, 'participation': 'trainee', 'supervisor_person_id': supervisor}
+              for pid, supervisor in zip(trainees, [supervisors[0]] * 2 + [supervisors[1]], strict=True)),
+        ])
+    # Week B holds one empty copy of duty one on the last day of the week before.
+    source = next(s for s in data['shifts'] if s['id'] == ids['one'])
+    start = datetime.fromisoformat(source['start'])
+    shift_by = -timedelta(days=(start.weekday() - data['organisation']['week_start']) % 7 + 1)
+    other = str(uuid4())
+    data['shifts'].append({**copy.deepcopy(source), 'id': other, 'participants': [],
+                           'start': (start + shift_by).isoformat(),
+                           'end': (datetime.fromisoformat(source['end']) + shift_by).isoformat()})
+    data['focus_ids'] = [*data['focus_ids'], other]
+    if scope == 'unselected':
+        data['generation_session_ids'] = [other]
+    else:
+        data['generation_session_ids'] = [*week, other]
+    for row in data['shifts']:
+        row['locked'] = scope == 'locked' and row['id'] in week
+
+    def weekly(findings):
+        return [f for f in findings if f['code'] == 'SUPERVISION_LEVEL' and f['rule_id'] == ids['weekly']]
+
+    [before] = weekly(finding_observations(evaluate(data)))
+    assert before['severity'] == 'error' and before['detail']['within'] == 'calendar_week', before
+    assert before['detail']['affected_shift_ids'] == sorted(week), before
+    original = copy.deepcopy(data)
+    result = generate(data, 5, workers=1)
+    assert data == original
+
+    if scope == 'locked':
+        # Selected but not editable: the run cannot repair the week, so the prepare step refuses it.
+        assert result['status'] == 'invalid_inputs', result
+        assert not result.get('additions') and not result.get('removals'), result
+        [issue] = weekly(result['issues'])
+        assert issue['detail']['affected_shift_ids'] == sorted(week), result['issues']
+        return
+    assert other in {a['shift_id'] for a in result['additions']}, result
+    if scope == 'unselected':
+        # Outside the selection the imbalance is reported, kept and tolerated, not repaired or blocking. The
+        # whole-rota check still sees it, so the run is not reported as fully valid.
+        assert result['status'] == 'candidate_with_gaps', result
+        assert not {r['shift_id'] for r in [*result['additions'], *result['removals']]} & set(week), result
+        [kept] = weekly(result['outside_scope_issues'])
+        assert kept['detail']['affected_shift_ids'] == sorted(week), result['outside_scope_issues']
+        draft = evaluate(apply(data, result))
+        assert weekly(finding_observations(draft)) == [before]
+        assert [f for f in finding_observations(draft) if f['severity'] == 'error'] == [before], draft
+        return
+    # Control: with an editable duty in week A the solver levels its weekly loads.
+    draft = feasible(data, result)  # asserts candidate_feasible
+    assert not result.get('outside_scope_issues'), result
+    assert not weekly(finding_observations(evaluate(draft)))
+    loads = {pid: sum(p.get('supervisor_person_id') == pid for s in draft['shifts'] if s['id'] in week
+                      for p in s['participants']) for pid in supervisors}
+    assert max(loads.values()) - min(loads.values()) <= 1, loads
+
+
 @pytest.mark.parametrize('selected_supervision_case', ['zero_gap'], indirect=True)
 @pytest.mark.parametrize('action,role,status,code', [
     ('submit', 'coordinator', 422, 'VALIDATION_FAILED'),

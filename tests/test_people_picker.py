@@ -80,11 +80,15 @@ def test_people_picker_uses_acting_department_dates_and_explicit_org_sharing(h):
                 'week_start': me['organisation']['week_start'], 'share_people_between_departments': True,
                 'reason': 'Enable discovery for a synthetic organisation'}
     revision = me['organisation']['revision']
-    denied = h.command('admin', 'department.settings', settings, dept, revision, status=403)
-    assert denied['error']['code'] == 'ORGANISATION_ADMIN_REQUIRED'
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.RoleBinding(identity_id=h.seed['identities']['admin'], department_id=other, role='admin',
                              starts_on=date(2020, 1, 1)))
+    # Admin in every department is not enough; organisation settings need the explicit grant.
+    denied = h.command('admin', 'department.settings', settings, dept, revision, status=403)
+    assert denied['error']['code'] == 'ORGANISATION_ADMIN_REQUIRED'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.RoleBinding(identity_id=h.seed['identities']['admin'], department_id=dept,
+                             role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
     saved = h.command('admin', 'department.settings', settings, dept, revision)
     assert saved['organisation']['share_people_between_departments'] is True
     assert saved['previous']['share_people_between_departments'] is False

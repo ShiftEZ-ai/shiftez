@@ -242,7 +242,7 @@ def publication_coverage_etag(db, actor, publication, workspace, organisation, d
                          organisation.availability_revision)
 
 
-def check_projection(workspace, check, *, retained=None):
+def check_projection(workspace, check, *, retained=None, summary_cache=None):
     from .acknowledged_gaps import review_items
     from apps.api.serialization import CHECK_SUMMARY
     from .rota_summary import amendment_evidence, whole_amendment_evidence
@@ -252,7 +252,7 @@ def check_projection(workspace, check, *, retained=None):
     if retained is None:
         current = None if any(row.get('cause_id') for row in workspace.accepted_issues or []) else {'causes': []}
         items = review_items(context, current=current)
-        check_health = health(context)
+        check_health = health(context, summary_cache=summary_cache)
     else:
         items = retained.get('review_items')
         if items is None:
@@ -352,7 +352,9 @@ def store_check(_mapper, connection, workspace):
             C.c.audience == CANONICAL_AUDIENCE, C.c.kind == 'stored_check')) or {}
     value = dict(workspace_id=workspace.id, audience=CANONICAL_AUDIENCE, kind='stored_check',
                  stamp=check_stamp(db, workspace, validation=check),
-                 value=check_projection(workspace, check, retained=retained))
+                 # The command that stored this check has usually summarised it already.
+                 value=check_projection(workspace, check, retained=retained, summary_cache=(
+                     preparation or db.info.get('_generation_plan') or {}).get('summary_cache') if db is not None else None))
     connection.execute(insert(C).values(**value).on_conflict_do_update(
         index_elements=['workspace_id', 'audience', 'kind'], set_={key: value[key] for key in ('stamp', 'value')}))
     if projection_changed:

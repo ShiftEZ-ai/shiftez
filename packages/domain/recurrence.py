@@ -37,10 +37,19 @@ def usual_assignee_fixed(shift, person_id):
 
 def series_candidate_allowed(data, shift, person_id):
     cache = data.get('_series_candidate_cache')
+    if cache is not None:
+        fixed_key = ('fixed', shift['id'])
+        if fixed_key not in cache:
+            cache[fixed_key] = (frozenset(usual_assignee_ids(shift))
+                                if series_definition(shift).get('usual_assignees_fixed', False) else None)
+        fixed_usual = cache[fixed_key]
+        if fixed_usual is None or person_id in fixed_usual:
+            return True
     key = (shift['id'], person_id)
     if cache is not None and key in cache:
         return cache[key]
-    if not series_definition(shift).get('usual_assignees_fixed', False) or person_id in usual_assignee_ids(shift):
+    if cache is None and (not series_definition(shift).get('usual_assignees_fixed', False)
+                          or person_id in usual_assignee_ids(shift)):
         result = True
     else:
         from .validation import participation_for

@@ -156,6 +156,8 @@ def test_omitted_event_repeat_zone_validates_repeat_until_at_both_local_day_boun
     assert {row['id'] for row in occurrences(h)} == before_ids
 
 
+# The organisation timezone is organisation-wide, so changing it needs the installation admin role.
+@pytest.mark.usefixtures('branding_editor')
 @pytest.mark.parametrize('bulk', [False, True])
 def test_omitted_event_repeat_zone_on_update_refuses_silent_shift_after_department_zone_change(h, bulk):
     me = h.get('admin', '/api/me')

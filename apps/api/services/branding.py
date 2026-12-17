@@ -4,7 +4,7 @@ import io
 import warnings
 from types import SimpleNamespace
 from PIL import Image
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.orm import defer
 from packages.contracts import schemas as s
 from packages.web_assets import asset_url
@@ -91,11 +91,23 @@ def change(db, actor, command):
     return status(db, actor)
 
 
-def versions(db, actor, limit, offset):
+def versions(db, actor, limit, offset, before=None):
+    """Versions newest first in one stable order (saved time, then revision, then id), paged on the server.
+    `before` continues after a listed version's id (next_cursor), so a change saved meanwhile neither repeats
+    nor skips a version, however many there are."""
     require_editor(actor)
-    rows = db.scalars(select(m.DefinitionHistory).where(m.DefinitionHistory.kind == 'application_branding',
-        m.DefinitionHistory.object_id == SINGLETON).order_by(m.DefinitionHistory.object_revision).limit(limit).offset(offset))
-    return {'versions': [record(row) for row in rows]}
+    h = m.DefinitionHistory
+    key = tuple_(h.created_at, h.object_revision, h.id)
+    query = select(h).where(h.kind == 'application_branding', h.object_id == SINGLETON)
+    if before is not None:
+        anchor = db.get(h, before)
+        require(anchor is not None and anchor.kind == 'application_branding' and anchor.object_id == SINGLETON,
+                'INVALID_CURSOR', 'Open the history again')
+        query = query.where(key < tuple_(anchor.created_at, anchor.object_revision, anchor.id))
+    rows = list(db.scalars(query.order_by(*(column.desc() for column in key.clauses)).offset(offset).limit(limit + 1)))
+    page = rows[:limit]
+    return {'versions': [record(row) for row in page], 'has_more': len(rows) > limit,
+            'next_cursor': page[-1].id if len(rows) > limit else None}
 
 
 def prepare_image(content, media_type):

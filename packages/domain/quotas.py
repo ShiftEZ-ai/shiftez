@@ -10,18 +10,16 @@ from collections import defaultdict
 from datetime import date, timedelta
 from fractions import Fraction
 import copy
-import csv
-import io
 import json
 import math
 from typing import get_args
 from zoneinfo import ZoneInfo
 from packages.contracts.schemas import (DEFAULT_QUOTA_PRORATION_BASIS, ParticipationKind, TypeDefinition,
                                         WEEKEND_START_DEFAULT, WEEKEND_DAYS_DEFAULT, _canonical_tree, line_rule)
-from .patterns import presence_weekends
 from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import inactive
 from .participation import presence_intervals
+from .weekends import presence_weekends
 from .conditions import (absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
                          has_session_lines, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
                          quota_target_scope, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
@@ -966,8 +964,7 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
     credits = (union_hours(windows) * definition.get(
         rule['metric'] + '_per_hour', TypeDefinition.model_fields[rule['metric'] + '_per_hour'].default)
                if rule['metric'] in {'workload_credit', 'training_credit'} else 0)
-    weekends = (presence_weekends(windows, data['organisation']['timezone'],
-                                  {'weekend_start': WEEKEND_START_DEFAULT, 'weekend_days': WEEKEND_DAYS_DEFAULT, **rule})
+    weekends = (presence_weekends(windows, data['organisation']['timezone'], rule)
                 if rule['metric'] == 'weekends' else ())
     return {'duty': duty, 'session_units': units, 'intervals': intervals,
             'presence': windows, 'credits': credits, 'weekends': weekends}
@@ -1349,18 +1346,16 @@ def project_report(report, person_id=None):
 
 
 def quota_csv(report, publication_id, sequence):
-    from .reports import safe_cell
-    out = io.StringIO(newline="")
-    writer = csv.writer(out, quoting=csv.QUOTE_ALL)
+    from .reports import CsvWriter
+    writer = CsvWriter()
     columns = ["policy_id", "policy_revision", "policy_name", "person_id", "display_name", "starts_on", "ends_on",
                "metric", "comparison", "amount", "actual", "difference", "status", "severity", "overtime",
                "assignment_type_ids", "participation", "scope", "exception_id"]
     if any('count_bucket' in row for row in report['rows']):
         columns.append('count_bucket')
     calculation_columns = ['default_amount', 'reference_days', 'department_days', 'calculated_amount', 'rounding', 'override_amount', 'override_reason']
-    writer.writerow(["publication_id", "publication_sequence", "metric_version", "timezone", "basis", "complete", *columns, *calculation_columns])
+    writer.row(["publication_id", "publication_sequence", "metric_version", "timezone", "basis", "complete", *columns, *calculation_columns])
     for row in report["rows"]:
-        writer.writerow([safe_cell(x) for x in [publication_id, sequence, report["metric_version"], report["timezone"],
-                                               report["basis"], report["complete"], *[row.get(k, '') for k in columns],
-                                               *[row.get('target_calculation', {}).get(k, '') for k in calculation_columns]]])
-    return out.getvalue()
+        writer.row([publication_id, sequence, report["metric_version"], report["timezone"], report["basis"], report["complete"],
+                    *[row.get(k, '') for k in columns], *[row.get('target_calculation', {}).get(k, '') for k in calculation_columns]])
+    return writer.take()

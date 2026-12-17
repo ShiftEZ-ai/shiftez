@@ -121,3 +121,60 @@ def test_home_only_announcement_can_be_acknowledged_among_required_links(browser
             assert counts(h, link["id"])["read"] == 0
     finally:
         context.close()
+
+
+def test_home_keeps_notices_unread_until_the_server_records_them(browser, live_server, h):
+    """A refused read marker leaves Home's notices unread and says so under the list with Retry; Retry records them
+    (sendReceipts). A late refusal for the list that Show all has since sent again says nothing: the newer send decides."""
+    rows = [notice(h, {"roles": ["staff"]}, name=f"Pending notice {index}") for index in range(5)]
+    context, page = sign_in(browser, live_server, "staff", route="inbox")
+    try:
+        # The first send is refused: nothing is recorded, and the notices it named stay unread.
+        refusal = {"error": {"code": "SYNTHETIC_REFUSAL", "message": "The notices were not marked read."}}
+        page.route("**/api/commands", lambda route: route.fulfill(status=409, json=refusal)
+                   if route.request.post_data_json["kind"] == "department_content.seen" else route.continue_())
+        navigate(page, "home")
+        failure = page.locator(".home-notice-unread")
+        expect(failure).to_contain_text("Couldn’t mark 4 notices as read.")
+        expect(failure).to_contain_text("The notices were not marked read.")
+        shown = page.locator(".home-notice-list [data-notice-id]").evaluate_all("nodes => nodes.map(node => node.dataset.noticeId)")
+        assert len(shown) == 4
+        assert all(counts(h, row["id"])["read"] == 0 for row in rows)
+
+        page.unroute("**/api/commands")
+        with page.expect_response(lambda response: response.url.endswith("/api/commands")
+                and response.request.post_data_json.get("kind") == "department_content.seen") as recorded:
+            failure.get_by_role("button", name="Retry").click()
+        assert recorded.value.ok
+        assert recorded.value.request.post_data_json["payload"]["ids"] == shown
+        expect(failure).to_have_count(0)
+        assert {row["id"] for row in rows if counts(h, row["id"])["read"] == 1} == set(shown)
+
+        # Show all sends all five; the four-notice send it superseded is refused only afterwards.
+        held = []
+
+        def hold_seen(route):
+            if route.request.post_data_json["kind"] == "department_content.seen":
+                held.append(route)
+            else:
+                route.continue_()
+        page.route("**/api/commands", hold_seen)
+        page.reload()
+        expect(page.locator("#main")).to_have_attribute("data-loaded-view", "home")
+        wait_held(page, held)
+        page.get_by_role("button", name="Show all 5 notices").click()
+        wait_held(page, held, count=2)
+        superseded, everything = held
+        assert len(everything.request.post_data_json["payload"]["ids"]) == 5
+        superseded.fulfill(status=409, json=refusal)
+        # The refusal's own response event can land after fulfill() returns: wait for the five-notice send by its ids.
+        with page.expect_response(lambda response: response.url.endswith("/api/commands")
+                and response.request.post_data_json.get("kind") == "department_content.seen"
+                and len(response.request.post_data_json["payload"]["ids"]) == 5) as recorded:
+            everything.continue_()
+        assert recorded.value.ok
+        expect(page.locator(".home-notice-list li")).to_have_count(5)
+        expect(failure).to_have_count(0)
+        assert all(counts(h, row["id"])["read"] == 1 for row in rows)
+    finally:
+        context.close()

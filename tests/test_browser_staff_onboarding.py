@@ -13,7 +13,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from packages.contracts.schemas import ACCOUNT_ONBOARDING_LIMITS
+from packages.contracts.schemas import ACCOUNT_ONBOARDING_LIMITS, AuthSettings
 from .test_browser import browser, expect_loaded, holding, live_server, navigate, reconnect, sign_in, wait_held  # noqa: F401
 from .test_browser_accounts import users_file  # noqa: F401
 from .governance_support import developer
@@ -165,5 +165,42 @@ def test_selection_over_the_batch_cap_says_why(users_file, browser, live_server,
         bulk(panel).get_by_role("button", name="Preview", exact=True).click()
         expect(panel.get_by_text(f"Select up to {WAVE} people per batch.", exact=True)).to_be_visible()
         assert sent == []
+    finally:
+        context.close()
+
+
+PREVIEW = """async ([personId]) => {
+    const csrf = document.cookie.split('; ').find(c => c.startsWith('rota_csrf=')).split('=')[1];
+    const reply = await fetch('/api/account-onboarding/preview', {method: 'POST', credentials: 'same-origin',
+        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf},
+        body: JSON.stringify({rows: [{person_id: personId, username: 'onboard.staff1', email: 'onboard.staff1@example.test'}],
+                              reason: 'Staff onboarding'})});
+    return [reply.status, (await reply.json()).error?.code ?? null];
+}"""
+
+
+@pytest.mark.parametrize("mode", ["password_only", "both", "institutional_only"])
+def test_onboard_staff_is_offered_only_where_the_server_previews(users_file, browser, live_server, h, mode):  # noqa: F811
+    """While staff sign in institutionally only the server refuses the onboarding preview, so Onboard staff is not
+    drawn; Invite person and Add institutional sign-in stay. The other modes offer it and the preview answers."""
+    (person_id,) = staff(h, 1)
+    context, page = sign_in(browser, live_server, developer(h))
+    try:
+        institutional = mode != "password_only"
+        with transaction(h.app.state.engine, write=True) as db:
+            db.add(m.AuthConfiguration(id="environment", data=AuthSettings(
+                mode=mode, institutional_enabled=institutional, issuer="https://idp.example.test" if institutional else "",
+                client_id="synthetic-client" if institutional else "", allowed_hosts=["idp.example.test"],
+            ).model_dump(mode="json")))
+        navigate(page, "access/people")
+        expect(page.get_by_role("button", name="Invite person", exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="Add institutional sign-in", exact=True)).to_be_visible()
+        onboard = page.get_by_role("button", name="Onboard staff", exact=True)
+        if mode == "institutional_only":
+            expect(onboard).to_have_count(0)
+            assert page.evaluate(PREVIEW, [person_id]) == [409, "PASSWORD_SIGN_IN_DISABLED"]
+        else:
+            expect(onboard).to_be_visible()
+            assert page.evaluate(PREVIEW, [person_id]) == [200, None]
     finally:
         context.close()

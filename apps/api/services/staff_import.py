@@ -20,6 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm.attributes import flag_modified
 from packages.contracts import schemas as s
 from packages.domain.people import person_aliases
+from packages.domain.reports import csv_text
 from apps.api import models as m
 from apps.api.auth import department_person, require_role
 from apps.api.errors import require
@@ -46,11 +47,7 @@ CREATED = {"memberships": m.Membership, "programme_memberships": m.ProgrammeMemb
 
 
 def template_csv():
-    out = io.StringIO()
-    writer = csv.writer(out, lineterminator="\r\n")
-    writer.writerow(COLUMNS)
-    writer.writerow(EXAMPLE)
-    return out.getvalue()
+    return csv_text((COLUMNS, EXAMPLE))
 
 
 def column(name):

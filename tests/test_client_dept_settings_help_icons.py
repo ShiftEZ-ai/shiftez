@@ -172,7 +172,7 @@ out.sharePeople = {
         assert info['headBeforeControl'] is True, (key, info)
         assert info['hasDescribedBy'] is True, (key, info)
 
-    assert len(out['tabNames']) == 5
+    assert len(out['tabNames']) == 6
     assert out['totalHelpButtons'] >= 10
     assert out['nakedFieldHelpButtons'] == []
     assert out['badLegendHelpButtons'] == []

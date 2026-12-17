@@ -765,7 +765,7 @@ def _generation_fix_lists(source, result):
         if saved is not None:
             lists.append(saved)
             continue
-        check = dict(result['validation']) if data is after and result.get('validation') is not None else evaluate(data)
+        check = dict(result['validation']) if data is after and result.get('validation') is not None else evaluate(data, _skip_rounds=True)
         score = (result.get('summary') or {}).get('score_saved' if data is after else 'score_before')
         check['score'] = score if score is not None else schedule_score(data, check,
             source.get('generation_defaults', source.get('generation_options')))
@@ -864,7 +864,7 @@ def normalized_check(check):
     from .coverage import PENDING_ASSIGNMENT_COVERAGE, coverage_rows
     from .validation import INTERNAL_CHECK_KEYS
     check = {key: value for key, value in check.items()
-             if key not in INTERNAL_CHECK_KEYS and key != PENDING_ASSIGNMENT_COVERAGE}
+             if key not in INTERNAL_CHECK_KEYS and key not in (PENDING_ASSIGNMENT_COVERAGE, 'weekly_rounds', 'rejected_rounds', '_rounds_pending')}
     result = check
     score = normalized_score(check.get('score')) if not check.get('scope') else None
     if 'findings' in check:

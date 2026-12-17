@@ -27,7 +27,7 @@ CANDIDATE_EVIDENCE_VERSION = 1
 GENERATION_RECOVERY_MARKER = '_checkpoint_recovery'
 JOB_RESULT_VISIBILITY = '_result_visible'
 JOB_GENERATION_CURRENCY = '_generation_currency'
-JOB_INPUT_FIELDS = ('generation_engine', 'generation_options', 'compiler_version', 'diagnostic_proposal', 'bindings',
+JOB_INPUT_FIELDS = ('generation_engine', 'strict_weekly_rounds', 'generation_options', 'compiler_version', 'diagnostic_proposal', 'bindings',
                     'generation_scope', 'generation_scope_source', 'run_context', 'currency_hint', 'input_manifest',
                     'quota_policy_limit', 'planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context',
                     'proof_scope', 'completion', 'planning_population', 'generation_session_ids', 'generation_manifest', 'continuation',
@@ -167,6 +167,8 @@ def _finish_record(table, value, row=None):
     if table == "rotations":
         # Bulk rows were detached and never loaded the attachment relationship.
         value['mentor_id'] = row.attachment_mentor_id if row is not None else None
+    if table == 'publications' and 'validation' in value:
+        value['validation'] = without_round_evidence(value['validation'])
     if table == 'workspaces' and 'validation' in value:
         value['validation'] = normalized_check(value['validation'])
     if table == 'workspaces':
@@ -442,6 +444,19 @@ def job_error_detail(result):
     return deepcopy(detail)
 
 
+def reconciliation_metadata(receipt):
+    """Use the same compact projection for new receipts and previously saved history."""
+    summary = {key: receipt[key] for key in ('id', 'status', 'changed_fact_count',
+        'conflicting_placement_count', 'retention_optimal', 'prepared_fingerprint',
+        'current_fingerprint', 'validation_current', 'solver_status', 'reconciliation_allowance_exhausted',
+        'population_recorded', 'population_people', 'applied_content_revision', 'allocation_quality') if key in receipt}
+    if 'validation' in receipt:
+        validation = receipt['validation']
+        summary['validation'] = {key: validation[key] for key in
+                                 ('valid', 'error_count', 'warning_count', 'score', 'fingerprint') if key in validation}
+    return summary
+
+
 def job_result_metadata(result, *, include_error_detail=False):
     """History needs the outcome and counts, never the full proposal or its evidence."""
     result = public_generation_result(result)
@@ -470,10 +485,7 @@ def job_result_metadata(result, *, include_error_detail=False):
         value['change_count'] = result['change_count']
     if result.get('reconciliation') is not None:
         receipt = result['reconciliation']
-        value['reconciliation'] = {key: receipt[key] for key in ('id', 'status', 'changed_fact_count',
-            'conflicting_placement_count', 'retention_optimal', 'validation', 'prepared_fingerprint',
-            'current_fingerprint', 'validation_current', 'solver_status', 'reconciliation_allowance_exhausted',
-            'population_recorded', 'population_people', 'applied_content_revision', 'allocation_quality') if key in receipt}
+        value['reconciliation'] = reconciliation_metadata(receipt)
     # applied_content_revision: Recent runs offers Undo on an applied run that is not the latest job (a check after it).
     for key in ('algorithm_version', 'applied_content_revision', 'generation_scope', 'generation_scope_source',
                 'planning_group_version_id', 'planning_context', 'lookahead', 'proof_scope', 'completion',
@@ -537,6 +549,8 @@ def job_read_metadata(snapshot, result):
 
 def retain_job_reconciliation(job, receipt, *, result=None, interim=False, applied_revision=None):
     """Store a new receipt with the result, or change only the application state."""
+    from .errors import require_compatible_supervision
+    require_compatible_supervision(receipt)
     metadata = job.read_metadata
     if metadata is None:
         metadata = job_read_metadata(job.input_snapshot, job.result)
@@ -646,6 +660,20 @@ def schedule_projection(data):
     return {**data, 'workspace': workspace, 'shifts': shifts}
 
 
+def without_round_evidence(check):
+    # Never pass a retained or cached named allocation through a general read.
+    if not isinstance(check, dict):
+        return check
+    value = {key: item for key, item in check.items()
+             if key not in ('weekly_rounds', 'rejected_rounds', '_rounds_pending')}
+    for key in ('validation', 'original_validation', 'reconciliation'):
+        if key in value:
+            value[key] = without_round_evidence(value[key])
+    if isinstance(value.get('checks'), dict):
+        value['checks'] = {phase: without_round_evidence(item) for phase, item in value['checks'].items()}
+    return value
+
+
 def schedule_check(validation):
     check = {k: v for k, v in validation.items() if k not in SCHEDULE_DETAIL_FIELDS['check']}
     if isinstance(check.get('coverage'), list):
@@ -662,9 +690,11 @@ def job_detail_result(kind, result):
         return {key: part for key, part in check.items() if key not in JOB_PRIVATE_CHECK_FIELDS}
     if value is not None:
         if kind == 'validation':
-            value = visible_check(value)
+            value = without_round_evidence(visible_check(value))
         if isinstance(value.get('validation'), dict):
             value['validation'] = visible_check(value['validation'])
+            if kind != 'generation':
+                value['validation'] = without_round_evidence(value['validation'])
         if isinstance(value.get('checks'), dict):
             value['checks'] = {phase: job_detail_result('validation', check) for phase, check in value['checks'].items()}
     if kind == 'feasibility' and value is not None and 'checks' in value:

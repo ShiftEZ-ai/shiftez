@@ -1,6 +1,7 @@
 """Select only frozen proposal bundles; current saved work is never rescheduled."""
 import copy
 from collections import defaultdict
+from time import monotonic
 
 from ortools.sat.python import cp_model
 from packages.contracts.schemas import GenerationOptions, ParticipantInput
@@ -11,6 +12,7 @@ from .input_manifest import shift_input, manifest
 from .recurrence import inactive, series_placement_allowed
 from .solver_control import SolverControl, TimeLimit
 from .validation import evaluate
+from .weekly_rounds import current_round_proof
 from .time import aware
 from .feasibility import compare_findings
 
@@ -22,6 +24,10 @@ def comparison(before, after, *, aggregate_coverage=True, severities=('error',))
     result = compare_findings(check(before), check(after), aggregate_coverage=aggregate_coverage,
                               severities=severities, protect_intervals=True)
     if not all((value.get('quota_report') or {}).get('complete', True) for value in (before, after)):
+        result.update(comparison_complete=False, no_new_problems=False)
+    # An unverified or avoidable round remains a hold even if the baseline
+    # already had the same finding. A different retained subset needs a new proof.
+    if (after.get('weekly_rounds') or {}).get('decision') in ('avoidable', 'unverified'):
         result.update(comparison_complete=False, no_new_problems=False)
     return result
 
@@ -69,8 +75,14 @@ def overlay(data, result, additions, removals, *, transient=False):
     return value
 
 
-def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, subset_search_percent, baseline=None, evaluator=None):
+def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, subset_search_percent, baseline=None, evaluator=None, check_budget=None):
+    from .generation import requires_weekly_solver
     evaluator = evaluator or evaluate
+    weekly = requires_weekly_solver(current)
+    deadline = None
+    if weekly:
+        options = GenerationOptions.model_validate(current.get('generation_options') or {})
+        deadline = monotonic() + options.diagnostic_seconds
     original = {s['id']: s for s in frozen['shifts']}
     now = {s['id']: s for s in current['shifts']}
     existing_people = {sid: {p['person_id'] for p in shift['participants']} for sid, shift in now.items()}
@@ -149,26 +161,57 @@ def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, sub
     def indexes(selected):
         return ([i for sid in selected for i in eligible[sid]['addition_indexes']],
                 [i for sid in selected for i in eligible[sid]['removal_indexes']])
+
+    def check_selection(candidate, removals):
+        # Scope and protection belong to the launch. Only pre-existing rows
+        # can be protected by fill-gaps, never the selected additions themselves.
+        removed = {result['removals'][i]['assignment_id'] for i in removals}
+        trial = {**candidate, '_round_launch': (frozen, current, removed)}
+        if deadline is not None:
+            trial['_round_deadline'] = deadline
+        if check_budget is not None:
+            trial['_check_budget'] = check_budget
+        validation = evaluator(trial)
+        if weekly and not current_round_proof(candidate, validation):
+            return {**validation, 'valid': False}
+        return validation
+
+    def compare(before, after):
+        changes = comparison(before, after, aggregate_coverage=not weekly)
+        if weekly and not current_round_proof(candidate, after):
+            changes.update(comparison_complete=False, no_new_problems=False)
+        return changes
+
     accepted = list(eligible)
     ai, ri = indexes(accepted)
     candidate = overlay(current, result, ai, ri)
-    checked = evaluator(candidate)
+    checked = check_selection(candidate, ri)
+    selection_rounds = checked.get('weekly_rounds')
     # A complete valid candidate cannot worsen a mandatory finding.  Only a
     # candidate with gaps needs the baseline comparison and subset search.
     if checked['valid'] and (checked.get('quota_report') or {}).get('complete', True):
         changes = {'new_or_worse_findings': [], 'comparison_complete': True, 'no_new_problems': True}
     else:
-        baseline = evaluator(current) if baseline is None else baseline
-        changes = comparison(baseline, checked)
+        if baseline is None:
+            if weekly:
+                baseline = evaluate({**current, **({'_check_budget': check_budget} if check_budget else {})},
+                                    _skip_rounds=True)
+            else:
+                baseline = evaluator(current)
+        changes = compare(baseline, checked)
     optimal, solver_status, phase_timings = True, None, {}
     full_conflicts = changes['new_or_worse_findings']
     if full_conflicts or not changes['comparison_complete']:
         accepted, optimal, solver_status, phase_timings = retain_bundles(
-            current, result, eligible, subset_search_percent=subset_search_percent)
-        ai, ri = indexes(accepted)
-        candidate = overlay(current, result, ai, ri)
-        checked = evaluator(candidate)
-        changes = comparison(baseline, checked)
+            current, result, eligible, subset_search_percent=subset_search_percent, check_budget=check_budget, deadline=deadline)
+        retained = indexes(accepted)
+        # The same selection on the same snapshot already has its exact
+        # verdict. Never retry an unverified witness with a fresh budget.
+        if retained != (ai, ri):
+            ai, ri = retained
+            candidate = overlay(current, result, ai, ri)
+            checked = check_selection(candidate, ri)
+            changes = compare(baseline, checked)
         if not changes['no_new_problems']:
             accepted, ai, ri = [], [], []
             candidate, checked = current, baseline
@@ -187,13 +230,15 @@ def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, sub
     status = ('partial' if conflicts else 'ready') if ai or ri else (
         'content_conflict' if any(c['code'] == 'CONTENT_CONFLICT' for c in conflicts) else 'unresolved')
     return {'status': status, 'addition_indexes': sorted(ai), 'removal_indexes': sorted(ri),
+            **({'rejected_rounds': selection_rounds} if selection_rounds
+               and selection_rounds['decision'] in ('avoidable', 'unverified') else {}),
             'conflicting_placements': conflicts, 'retention_optimal': optimal,
             'solver_status': solver_status, 'reconciliation_allowance_exhausted': solver_status == 'UNKNOWN',
             'retention_phase_timings': phase_timings,
             'validation': checked, 'data': candidate}
 
 
-def retain_bundles(current, result, bundles, *, subset_search_percent):
+def retain_bundles(current, result, bundles, *, subset_search_percent, check_budget=None, deadline=None):
     """Reuse CP-SAT constraints, cap each existing deficit, then maximize atomic edit bundles.
 
     The final canonical comparison remains authoritative. A baseline that cannot be
@@ -201,10 +246,10 @@ def retain_bundles(current, result, bundles, *, subset_search_percent):
     """
     if type(subset_search_percent) is not int or not 1 <= subset_search_percent <= 99:
         raise ValueError('subset_search_percent must be an integer from 1 to 99')
-    control = SolverControl()
+    control = SolverControl(check_budget=check_budget or current.get('_check_budget'))
     options = GenerationOptions.model_validate({**(current.get('generation_options') or {}), 'mode': 'rebalance'})
-    deadline = control.started + options.diagnostic_seconds
-    control.deadline = deadline - options.diagnostic_seconds * subset_search_percent / 100
+    deadline = deadline if deadline is not None else control.started + options.diagnostic_seconds
+    control.deadline = deadline - (deadline - control.started) * subset_search_percent / 100
     try:
         selected, optimal, status = _retain_bundles(current, result, bundles, control, options, deadline)
     except TimeLimit:

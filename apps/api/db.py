@@ -22,7 +22,9 @@ import uuid
 from sqlalchemy import and_, create_engine, event, exists, func, inspect, or_, select, text, tuple_
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session, load_only, with_loader_criteria
+from sqlalchemy.pool import QueuePool
 from sqlalchemy.sql.expression import RollbackToSavepointClause
+from sqlalchemy.util.queue import Queue
 from packages.contracts import schemas as s
 from .errors import Problem
 from .settings import Settings
@@ -950,6 +952,75 @@ def _remaining(deadline):
     return milliseconds
 
 
+# A transaction with a deadline bounds every connection checkout it makes: the pool queue wait, a new
+# connection's startup and session settings, and the health check of a pooled connection.
+_checkout_deadline: ContextVar[float | None] = ContextVar("checkout_deadline", default=None)
+
+
+class _DeadlineQueue(Queue):
+    def get(self, block=True, timeout=None):
+        deadline = _checkout_deadline.get()
+        if block and deadline is not None:
+            remaining = _remaining(deadline) / 1000
+            timeout = remaining if timeout is None else min(timeout, remaining)
+        return super().get(block, timeout)
+
+
+class _DeadlineQueuePool(QueuePool):
+    # The pool keeps one configured timeout for all callers; only this checkout's own wait is capped.
+    _queue_class = _DeadlineQueue
+
+
+def _postgres_command(dbapi_connection, command: bytes):
+    """Run a simple-protocol command, within the checkout deadline if there is one.
+
+    A command that runs out of time leaves the server mid-reply, so the connection is closed: the pool then
+    discards it rather than lending it again."""
+    from psycopg import errors, generators, pq
+    deadline = _checkout_deadline.get()
+    timeout = None if deadline is None else _remaining(deadline) / 1000
+    with dbapi_connection.lock:
+        pgconn = dbapi_connection.pgconn
+        try:
+            pgconn.send_query(command)
+            results = dbapi_connection.wait(generators.execute(pgconn), timeout=timeout)
+        except errors._WaitTimeout:
+            dbapi_connection.close()
+            raise DatabaseWriteTimeout() from None
+    for result in results:
+        if result.status == pq.ExecStatus.FATAL_ERROR:
+            message = result.get_error_message(dbapi_connection.info.encoding)
+            dbapi_connection.close()
+            raise errors.OperationalError(message)
+
+
+def _postgres_connect(cargs, cparams):
+    """Open a connection within the checkout deadline, or the configured connect timeout if that is sooner.
+
+    psycopg's own connect rounds its timeout to whole seconds, at least two."""
+    import psycopg
+    from psycopg import errors, generators, waiting
+    from psycopg.conninfo import conninfo_attempts, conninfo_to_dict, make_conninfo, timeout_from_conninfo
+    deadline = _checkout_deadline.get()
+    params = conninfo_to_dict(cargs[0] if cargs else "", **cparams)
+    configured = timeout_from_conninfo(params)
+    failure = None
+    for attempt in conninfo_attempts(params):
+        remaining = _remaining(deadline) / 1000
+        connecting = generators.connect(make_conninfo("", **attempt))
+        try:
+            pgconn = waiting.wait_conn(connecting, interval=0.1, timeout=min(configured, remaining))
+        except errors._WaitTimeout:
+            connecting.close()  # finishes the half-open connection
+            failure = DatabaseWriteTimeout() if remaining <= configured else errors.ConnectionTimeout(
+                "connection timeout expired")
+        except errors.Error as error:
+            failure = error
+        else:
+            return psycopg.Connection(pgconn)
+    raise failure
+
+
 def is_transient_database_error(exc):
     """Return whether a database error can clear when PostgreSQL/SQLite recovers."""
     if not isinstance(exc, OperationalError):
@@ -1097,6 +1168,7 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
         "pool_pre_ping": True, "isolation_level": "READ COMMITTED",
         "connect_args": {"connect_timeout": settings.db_pool_timeout_seconds}}
     if not url.startswith("sqlite") or url.startswith("sqlite:///") and path != ":memory:":
+        options["poolclass"] = _DeadlineQueuePool
         options["pool_timeout"] = settings.db_pool_timeout_seconds
         options["pool_size"] = settings.db_pool_size
         options["max_overflow"] = settings.db_max_overflow
@@ -1117,17 +1189,29 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
                                 "OFF": "PRAGMA synchronous=OFF"}[settings.sqlite_synchronous])
             initialize_sqlite(connection, engine.dialect)
     else:
+        @event.listens_for(engine, "do_connect")
+        def postgres_connect(_dialect, _record, cargs, cparams):
+            # Without a checkout deadline, psycopg connects as configured.
+            return None if _checkout_deadline.get() is None else _postgres_connect(cargs, cparams)
+
+        session_settings = (f"SELECT set_config('lock_timeout', '{int(settings.command_lock_timeout_ms)}ms', false); "
+                            + (f"SELECT set_config('statement_timeout', '{int(read_statement_timeout_ms)}ms', false); "
+                               if read_statement_timeout_ms else "")
+                            + f"SET idle_in_transaction_session_timeout = '{int(settings.db_idle_tx_timeout_minutes)}min'").encode()
+
         @event.listens_for(engine, "connect")
         def postgres_timeouts(connection, _record):
             # Also bounds session activity and rate-limit writes outside the command transaction. The statement
             # default bounds reads; write transactions replace both locally (_write_timeouts) before each statement.
-            # Zero leaves the server's own statement_timeout in place.
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT set_config('lock_timeout', %s, false)", (str(settings.command_lock_timeout_ms) + "ms",))
-                if read_statement_timeout_ms:
-                    cursor.execute("SELECT set_config('statement_timeout', %s, false)", (str(int(read_statement_timeout_ms)) + "ms",))
-                cursor.execute(f"SET idle_in_transaction_session_timeout = '{int(settings.db_idle_tx_timeout_minutes)}min'")
-            connection.commit()
+            # Zero leaves the server's own statement_timeout in place. One round trip, outside any transaction.
+            _postgres_command(connection, session_settings)
+
+        def postgres_ping(dbapi_connection):
+            # The pool's health check of a pooled connection; a failed check reconnects as before.
+            _postgres_command(dbapi_connection, b"SELECT 1")
+            return True
+
+        engine.dialect.do_ping = postgres_ping
 
         @event.listens_for(engine, "handle_error")
         def remember_write_cancellation(context):
@@ -1351,6 +1435,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
         session.info['_request_workspace_criteria'] = {}
     if deadline is not None:
         session.info['_check_budget'] = lambda: _remaining(deadline)
+    checkout = _checkout_deadline.set(deadline) if deadline is not None else None
     try:
         if write or (request_db is not None and request_db.has_session_cookie):
             connection = engine.connect()
@@ -1464,6 +1549,8 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                 # read-projection graphs must end with this transaction, even if
                 # a callback/exception temporarily retains the Session itself.
                 session.info.clear()
+                if checkout is not None:
+                    _checkout_deadline.reset(checkout)
 
 
 def retry_write(engine, operation, attempts: int = 3, *, context=None, deadline=None, serialize=True):

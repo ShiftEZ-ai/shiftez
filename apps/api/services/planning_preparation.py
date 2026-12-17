@@ -116,6 +116,7 @@ def prepare_then_replay(kind, attempt, *, deadline=None, restarts=3):
                     break
                 except ComputePreparation as pending:
                     for key, compute in [*pending.pending, (pending.key, pending.compute)]:
+                        within_deadline()
                         computed = compute()
                         plan['checks'].append((key, pickle.dumps(computed, protocol=pickle.HIGHEST_PROTOCOL)
                                                if kind in RESTORED_REPLAY_KINDS else computed))

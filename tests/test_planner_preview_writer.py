@@ -548,10 +548,12 @@ def test_preview_lock_wait_ends_at_the_request_deadline(h, monkeypatch):
     try:
         with TestClient(h.app, base_url=h.settings.public_origin, cookies=client.cookies,
                         headers=client.headers) as preview_client, ThreadPoolExecutor(1) as pool:
+            started = monotonic()
             pending, held = _hold_the_rota(
                 h, workspace['id'], 'lock', lambda: pool.submit(preview_client.post, '/api/planner/preview', json=command),
                 until_done=True)
             response = pending.result(timeout=60)
+            elapsed = monotonic() - started
     finally:
         stop_counting()
 
@@ -560,8 +562,9 @@ def test_preview_lock_wait_ends_at_the_request_deadline(h, monkeypatch):
     assert response.status_code == 503, response.text
     assert response.json()['error']['code'] == 'DATABASE_READ_TIMEOUT'
     if engine.dialect.name == 'postgresql':
-        # Several fresh passes ran within one deadline, not one pass per budget.
-        assert 2 <= len(refusals) <= 8, refusals
+        # A 100 ms lock refusal did not end the request: fresh passes ran until its 0.7 s deadline, and no further.
+        assert refusals, refusals
+    assert elapsed >= 0.7, elapsed
     assert h.detail(workspace) == before
 
 

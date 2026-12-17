@@ -1132,9 +1132,10 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   }
   function drawRows(list:{type:string;place:string;time:string;service:string;hours:string;colour:string;shifts:Row[]}[]){
     for(const r of list.sort((a,b)=>weekView.sortBy==='type'?a.type.localeCompare(b.type)||a.time.localeCompare(b.time):weekView.sortBy==='place'?a.place.localeCompare(b.place)||a.time.localeCompare(b.time):a.time.localeCompare(b.time)||a.type.localeCompare(b.type)||a.place.localeCompare(b.place))){
-      // The duty, time and place stay in view while a tall row (a big team) scrolls under the day and group heads.
-      const rh=el('div',{class:`wk-rowhead duty-${r.colour}`,role:'rowheader',tabindex:0},el('div',{class:'wk-rowhead-in'},el('span',{class:'clamp-2'},r.type),el('small',{class:'truncate'},...rowFacts(r))),
-        rollUp(r.shifts.filter(x=>days.includes(dayOf(x))),`${r.type} ${r.time}`,x=>dayLabel(dayOf(x))));
+      // The duty, time, place and roll-up issue mark stay together inside the sticky inner header while a tall row scrolls.
+      const rh=el('div',{class:`wk-rowhead duty-${r.colour}`,role:'rowheader',tabindex:0},
+        el('div',{class:'wk-rowhead-in'},el('span',{class:'clamp-2'},r.type),el('small',{class:'truncate'},...rowFacts(r)),
+          rollUp(r.shifts.filter(x=>days.includes(dayOf(x))),`${r.type} ${r.time}`,x=>dayLabel(dayOf(x)))));
       seen(r.shifts[0],rh);
       const rt={kind:'row' as const,type:r.shifts[0].assignment_type_id,location:r.shifts[0].location_id,label:r.type,sub:`${r.time} · ${r.place}`,shifts:r.shifts.map(x=>x.id)};
       tag(rh,rt,{own:true,pin:true});

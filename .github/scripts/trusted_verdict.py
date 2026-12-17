@@ -1,6 +1,6 @@
 """Compare candidate evidence with target policy using only the protected dev verifier."""
 import argparse
-from functools import partial
+from functools import cache, partial
 import hashlib
 import json
 import os
@@ -150,6 +150,7 @@ def required_producers(raw, plan=None, *, sweep=False):
                 expected[suite] = "skipped"
     if not isinstance(needs, dict) or {job: row.get("result") for job, row in needs.items()} != expected:
         raise ValueError("Every selected producer must run and succeed")
+    return needs["checks"].get("outputs", {})
 
 
 def verify_canaries(reports, *, allow_product_errors, **options):
@@ -209,18 +210,50 @@ def pr_stale_evidence(nodes, *, repository, branch, base, candidate, scope):
         return {}
 
 
+# Only isolated controls belong here. Shared gate inputs and new controls couple to every domain.
+CONTROL_DOMAINS = {
+    ".github/workflows/image.yml": "image",
+    ".github/scripts/image_promotion.py": "image",
+    ".github/workflows/dependency-review.yml": "dependency-review",
+    ".github/scripts/review_verdict.py": "review-verdict",
+    ".github/review-verdict-reviewers.json": "review-verdict",
+    "ci/review_required_paths.txt": "review-verdict",
+    "ci/quarantine_report.py": "quarantine",
+    ".github/workflows/main-browser-sweep.yml": "browser-sweep",
+    "scripts/check_release_version.py": "release-gates",
+    "scripts/deploy_smoke.py": "release-gates",
+    "scripts/deployment_records.py": "release-gates",
+}
+
+
+def changed_controls(base, revision):
+    """Keep the unit selector's retirement exclusions and classify every path, including deletions."""
+    controls = {}
+    for path in sorted(unit_scope(pr_changed_files(base, revision, git))):
+        control = pr_test_controls({path}, base, revision)
+        if control == f"{path} (unreadable)":
+            raise ValueError("Unreadable pipeline control")
+        # Standalone release scripts and shared fixtures need not be direct workflow helpers.
+        if control or path in CONTROL_DOMAINS or path in {"tests/conftest.py", "tests/quarantine.py", "scripts/affected_tests.py"}:
+            controls[path] = control or path
+    return controls
+
+
 def require_current_base(base, candidate, default):
-    """Refuse a CI or test control change when other control changes reached the default branch after its base."""
+    """Refuse changes coupled to controls that landed after the tested base."""
     # ponytail: the default branch is read once, when this gate runs. A pull request with a green gate that waits
     # on another required check can still merge after another control change lands. A merge queue or a strict
     # required check closes that gap for every pull request.
-    # Both sides classify what the unit selector classifies, so quarantine retirements never count as controls.
-    control = pr_test_controls(unit_scope(pr_changed_files(base, candidate, git)), base, candidate)
-    if control is None:
-        return
     unreadable = (OSError, ValueError, subprocess.SubprocessError)
     try:
-        tip = policy.fetch("refs/heads/" + default)
+        pr_controls = changed_controls(base, candidate)
+    except unreadable:
+        raise ValueError("Pull request pipeline controls could not be read") from None
+    if not pr_controls:
+        return
+    control = next(iter(pr_controls.values()))
+    try:
+        tip = policy.commit(policy.fetch("refs/heads/" + default))
     except unreadable:
         raise ValueError(f"Pipeline control {control} changed here and {default} could not be read; "
                          f"merge {default} and push") from None
@@ -230,13 +263,17 @@ def require_current_base(base, candidate, default):
     try:
         policy.require_ancestor(base, tip, "the tested base is not in its history")
         # The net range is what the run did not test; a control change reverted within it changes nothing.
-        landed = pr_test_controls(unit_scope(pr_changed_files(base, tip, git)), base, tip)
+        landed_controls = changed_controls(base, tip)
     except unreadable:
         raise ValueError(f"Pipeline control {control} changed here and {default} changes since tested base "
                          f"{base[:12]} could not be read; {advice}") from None
-    if landed is not None:
-        raise ValueError(f"Pipeline control {control} changed here and {landed} changed on {default} since tested "
-                         f"base {base[:12]}; {advice}")
+    for path, control in pr_controls.items():
+        domain = CONTROL_DOMAINS.get(path, "global")
+        for other, landed in landed_controls.items():
+            other_domain = CONTROL_DOMAINS.get(other, "global")
+            if domain == other_domain or "global" in (domain, other_domain):
+                raise ValueError(f"Pipeline control {control} changed here and {landed} changed on {default} "
+                                 f"since tested base {base[:12]}; {advice}")
 
 
 def stale_options(kind, branch, data, base, candidate, scope):
@@ -331,7 +368,9 @@ def main():
     data = policy.event()
     kind = os.environ["GITHUB_EVENT_NAME"]
     sweep = main_browser_sweep(data, kind)
-    required_producers(os.environ["NEEDS_JSON"], plan, sweep=sweep)
+    checks = required_producers(os.environ["NEEDS_JSON"], plan, sweep=sweep)
+    if not checks.get("artifact_attempt"):
+        raise ValueError("Missing Checks artifact attempt")
     branch, base = policy_context(data, kind, candidate)
     census_base = base
     policy.fetch(census_base,census_base)
@@ -447,8 +486,8 @@ def main():
             validate_selected_reports(plan, reports)
             evidence = maker.ReportEvidence()
             runs = maker.collect_reports(plan, reports, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"],
-                                         output, listed=failure_nodes | quarantine.keys(),
-                                         evidence=evidence, quarantine_nodes=quarantine_registry.keys(),
+                                         output, plan_attempt=checks["artifact_attempt"], evidence=evidence,
+                                         listed=failure_nodes | quarantine.keys(), quarantine_nodes=quarantine_registry.keys(),
                                          sweep_root=TRUSTED if sweep else None, sweep_skips=allowed_skips,
                                          budget_active=budget_active)
             budget_problem = None
@@ -568,6 +607,8 @@ def main():
 
 
 if __name__ == "__main__":
+    # Each per-path selector lookup uses the same immutable base inventory for this run.
+    policy.control_inventory = cache(policy.control_inventory)
     try:
         main()
     except (ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:

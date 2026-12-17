@@ -59,11 +59,16 @@ def test_phone_requests_wish_calendar_stays_beside_summary_without_orphaning(cli
     tool_base = find('.request-wishes>.dt-tool')
     assert tool_base and tool_base[-1].get('flex') == 'none', tool_base
 
-    # Phone rules (<= 720px) keep the full-row wishes bar non-wrapping so the calendar icon stays beside the summary.
+    # Phone rules (<= 720px) keep the full-row wishes bar non-wrapping so the calendar icon stays beside the summary,
+    # and compact the points text + meter minimum width so the meter and words stay on one row at 390px.
+    phone_group = find('.dt-toolbar>.request-wishes', 'max-width:720px')
+    assert phone_group and phone_group[-1].get('font-size') == 'var(--text-xs)', phone_group
     phone_wishes = find('.dt-toolbar>.request-wishes:has(>.request-wish-summary:not([hidden]))', 'max-width:720px')
     assert phone_wishes and phone_wishes[-1].get('flex') == '1 1 100%' and phone_wishes[-1].get('flex-wrap') == 'nowrap', phone_wishes
     phone_summary = find('.dt-toolbar>.request-wishes>.request-wish-summary:not([hidden])', 'max-width:720px')
     assert phone_summary and phone_summary[-1].get('display') == 'flex' and phone_summary[-1].get('flex') == '1 1 0', phone_summary
+    phone_meter = find('.dt-toolbar>.request-wishes meter', 'max-width:720px')
+    assert phone_meter and phone_meter[-1].get('min-width') == '36px', phone_meter
     phone_tool = find('.dt-toolbar>.request-wishes>.dt-tool', 'max-width:720px')
     assert phone_tool and phone_tool[-1].get('flex') == 'none', phone_tool
 
@@ -312,15 +317,19 @@ const afterToolbarUndo = snap();
 dom.notify('Redone.', 'success', {{ label: 'Undo', run: () => Promise.resolve() }});
 const afterToolbarRedo = snap();
 
-// 3. A second undoable save strips stale Undo action from the older toast so only the newest offers Undo.
+// 3. A second independent undoable save keeps the earlier committed change's Undo action intact (D42).
 dom.notify('Second edit saved.', 'success', {{ label: 'Undo', run: () => Promise.resolve() }});
 const afterSecondSave = snap();
 
-// 4. An unrelated plain message (no action) preserves the active Undo button.
+// 4. An unrelated plain message (no action) preserves both active Undo buttons.
 dom.notify('Desktop alerts are off.', 'info');
 const afterPlain = snap();
 
-console.log(JSON.stringify({{ afterSave, afterToolbarUndo, afterToolbarRedo, afterSecondSave, afterPlain }}));
+// 5. Completing a record Undo cannot consume another record's independent action.
+dom.notifyUndone([{{ kind: 'catalogue.update', result: {{}} }}], 'Undone. The previous values are back.');
+const afterRecordUndo = snap();
+
+console.log(JSON.stringify({{ afterSave, afterToolbarUndo, afterToolbarRedo, afterSecondSave, afterPlain, afterRecordUndo }}));
 process.exit(0);
 """
     got = _node(script)
@@ -329,6 +338,8 @@ process.exit(0);
     assert got['afterToolbarRedo'] == [{'text': 'Redone.', 'actions': ['Undo'], 'withAction': True}]
     assert got['afterSecondSave'] == [
         {'text': 'Second edit saved.', 'actions': ['Undo'], 'withAction': True},
-        {'text': 'Redone.', 'actions': [], 'withAction': False},
+        {'text': 'Redone.', 'actions': ['Undo'], 'withAction': True},
     ]
-    assert [t['actions'] for t in got['afterPlain']] == [[], ['Undo'], []]
+    assert [t['actions'] for t in got['afterPlain']] == [[], ['Undo'], ['Undo']]
+    assert got['afterRecordUndo'][0] == {'text': 'Undone. The previous values are back.', 'actions': [], 'withAction': False}
+    assert [t for t in got['afterRecordUndo'] if t['withAction']] == got['afterSecondSave']

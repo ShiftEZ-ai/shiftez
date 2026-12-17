@@ -98,8 +98,18 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:()=>Command|Pr
   const invalidate=()=>{epoch++;refused='';if(captured){captured='';fingerprint='';output.replaceChildren(note('Values changed. Recalculate draft impact.','warning'));}else if(output.querySelector('.notice.error'))output.replaceChildren();};
   form.addEventListener('input',invalidate);form.addEventListener('change',invalidate);
   // Live mode: recalculate a moment after each change while the form is valid. Still nothing is saved.
-  if(live){let timer=0;const again=()=>{window.clearTimeout(timer);timer=window.setTimeout(()=>{if(!saving&&form.isConnected&&!calculate.disabled&&(!ready||ready())&&probeValidity(form))calculate.click();},900);};
-    form.addEventListener('input',again);form.addEventListener('change',again);form.addEventListener('participants-changed',again);window.setTimeout(again,50);}
+  let soon=()=>{};
+  if(live){let timer=0;soon=()=>{window.clearTimeout(timer);timer=window.setTimeout(()=>{if(!saving&&form.isConnected&&!calculate.disabled&&(!ready||ready())&&probeValidity(form))calculate.click();},900);};
+    form.addEventListener('input',soon);form.addEventListener('change',soon);window.setTimeout(soon,50);}
+  // participants-changed: a participant added or removed, or a people list that finished loading (a retry too). Only a
+  // change to what would be sent counts: a list that loaded and changed nothing keeps the preview, refusal or validation
+  // error shown or on its way (a run in flight reads the form again before it shows anything). Anything else checks again.
+  form.addEventListener('participants-changed',async()=>{
+    const was=epoch;if(running)await running.catch(()=>{});
+    if(was!==epoch||running||(!captured&&!refused&&!probeValidity(form)))return;
+    const now=await Promise.resolve().then(read).then(value=>JSON.stringify(value),()=>'');
+    if(was!==epoch||running||(now?now===captured||now===refused:!captured&&!refused))return;
+    invalidate();soon();});
   form.append(el('section',{class:'span-2 form-section'},el('h3',{},'What this changes'),calculate,output));
   return async()=>{
     // D-077: a draft edit saves on one press. The preview is optional: the server refuses what it will not admit, keeps

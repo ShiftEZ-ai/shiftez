@@ -18,6 +18,22 @@ def _strip_comments(text: str) -> str:
     return re.sub(r'(?m)(^|[^:\'"`\\])//.*$', r'\1', text)
 
 
+# Dialog + storage + CustomEvent shims for running the real exportDialog() in Node (after FAKE_DOM).
+EXPORT_DIALOG_SHIM = """
+// Dialog + storage + CustomEvent shims for running real exportDialog() in Node.
+N.prototype.showModal=function(){this.open=true;this.setAttribute('open','');};
+N.prototype.close=function(){this.open=false;this.removeAttribute('open');this.dispatchEvent(new Event('close'));};
+N.prototype.replaceWith=function(...ns){const p=this.parentElement;if(!p)return;const i=p.kids.indexOf(this);
+  this.parentElement=null;p.kids.splice(i,1,...ns.map(n=>p._adopt(n)));};
+N.prototype.cloneNode=function(){const c=new N(this.tagName.toLowerCase(),this._t);c.attrs={...this.attrs};return c;};
+Object.defineProperty(N.prototype,'lastChild',{get(){return this.kids.at(-1)||null;}});
+globalThis.CSS={escape:s=>s.replace(/[^\\w-]/g,'\\\\$&')};
+globalThis.HTMLButtonElement=N;globalThis.HTMLInputElement=N;globalThis.HTMLSelectElement=N;globalThis.HTMLTextAreaElement=N;globalThis.HTMLTableElement=class extends N{};
+globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};
+globalThis.sessionStorage={getItem:()=>null,setItem(){},removeItem(){}};
+"""
+
+
 def test_migrated_menu_follows_replacement_opener_refreshes_entries_and_handles_stale_click(client_modules):
     dom_url = (client_modules / 'dom.js').as_uri()
     script = FAKE_DOM + SELECTORS + DESCENDANTS + f"""
@@ -99,18 +115,7 @@ def test_export_preset_menu_stays_open_and_refreshes_across_opener_redraw(client
     dom_url = (client_modules / 'dom.js').as_uri()
     export_url = (client_modules / 'schedule_export.js').as_uri()
     script = FAKE_DOM + SELECTORS + DESCENDANTS + f"""
-// Dialog + storage + CustomEvent shims for running real exportDialog() in Node.
-N.prototype.showModal=function(){{this.open=true;this.setAttribute('open','');}};
-N.prototype.close=function(){{this.open=false;this.removeAttribute('open');this.dispatchEvent(new Event('close'));}};
-N.prototype.replaceWith=function(...ns){{const p=this.parentElement;if(!p)return;const i=p.kids.indexOf(this);
-  this.parentElement=null;p.kids.splice(i,1,...ns.map(n=>p._adopt(n)));}};
-N.prototype.cloneNode=function(){{const c=new N(this.tagName.toLowerCase(),this._t);c.attrs={{...this.attrs}};return c;}};
-Object.defineProperty(N.prototype,'lastChild',{{get(){{return this.kids.at(-1)||null;}}}});
-globalThis.CSS={{escape:s=>s.replace(/[^\\w-]/g,'\\\\$&')}};
-globalThis.HTMLButtonElement=N;globalThis.HTMLInputElement=N;globalThis.HTMLSelectElement=N;globalThis.HTMLTextAreaElement=N;globalThis.HTMLTableElement=class extends N{{}};
-globalThis.localStorage={{getItem:()=>null,setItem(){{}},removeItem(){{}}}};
-globalThis.sessionStorage={{getItem:()=>null,setItem(){{}},removeItem(){{}}}};
-let serverViews=[{{id:'v1',name:'Desk sheet',scope:'department',revision:1,definition:{{schema_version:1,print:{{paper:'a4',orientation:'landscape',margins:'normal'}}}}}}];
+{EXPORT_DIALOG_SHIM}let serverViews=[{{id:'v1',name:'Desk sheet',scope:'department',revision:1,definition:{{schema_version:1,print:{{paper:'a4',orientation:'landscape',margins:'normal'}}}}}}];
 globalThis.fetch=async(url)=>new Response(JSON.stringify({{views:serverViews,defaults:{{personal_set:false,personal_view_id:null,department_set:false,department_view_id:null}}}}),{{headers:{{'Content-Type':'application/json'}}}});
 
 const dom=await import({json.dumps(dom_url)});
@@ -184,6 +189,60 @@ console.log(JSON.stringify(out));process.exit(0);
     }
     assert got['closed'] == {'closed': True, 'expanded': 'false', 'focused': True}
     assert got['removed'] == {'closed': True}
+
+
+def test_export_presets_and_defaults_come_from_one_shared_read_and_refresh_on_saved_view_change(client_modules):
+    """The dialog's presets and their defaults come from table_view.ts's one cached saved-view read (no second read
+    beside it); a saved-view change reads once afresh, any other save reads nothing."""
+    export_url = (client_modules / 'schedule_export.js').as_uri()
+    table_url = (client_modules / 'table_view.js').as_uri()
+    script = FAKE_DOM + SELECTORS + DESCENDANTS + EXPORT_DIALOG_SHIM + f"""
+const preset=(id,name,paper)=>({{id,name,scope:'department',revision:1,definition:{{schema_version:1,print:{{paper,orientation:'landscape',margins:'normal'}}}}}});
+let serverViews=[preset('v1','Desk sheet','a4'),preset('v2','Wall chart','a3')],departmentDefault='v2';
+const reads=[];
+globalThis.fetch=async(url)=>{{if(String(url).includes('/api/table-views'))reads.push(String(url));
+  return new Response(JSON.stringify({{views:serverViews,defaults:{{personal_set:false,personal_view_id:null,department_set:true,department_view_id:departmentDefault}}}}),{{headers:{{'Content-Type':'application/json'}}}});}};
+const exp=await import({json.dumps(export_url)});
+const tv=await import({json.dumps(table_url)});
+const view=document.createElement('div');
+exp.exportDialog({{
+  views:[],days:['2026-10-01','2026-10-07'],rota:false,canShare:true,
+  draw:async()=>[{{title:'Week',period:'1–7 Oct',department:'Dept',status:'Published',draft:false,by:'Role',filters:[],view}}],
+  restore(){{}},
+}});
+await frames();await frames();
+const dialog=body.querySelector('dialog');
+const menu=()=>dialog.querySelector('[role=menu]')||body.querySelector('[role=menu]');
+const ticked=()=>[...(menu()?.querySelectorAll('[role=menuitemradio][aria-checked="true"]')||[])].map(x=>x.getAttribute('data-view-key'));
+const saved=()=>[...(menu()?.querySelectorAll('[role=menuitemradio]')||[])].map(x=>x.getAttribute('data-view-key')).filter(k=>k?.startsWith('saved:'));
+const out={{}};
+dialog.querySelector('.export-preset').click();await frames();
+out.opened={{reads:reads.length,saved:saved(),ticked:ticked()}};
+// Another reader of the same list joins the cached read: no request of its own.
+out.shared={{views:(await tv.fetchViews('schedule_print')).map(v=>v.id),reads:reads.length}};
+// A save that is not a saved-view change keeps the read.
+window.dispatchEvent(new CustomEvent('rota-saved',{{detail:{{kind:'duty.create'}}}}));
+await frames();await frames();
+out.otherSave={{reads:reads.length}};
+// A saved-view change reads once afresh: the new preset shows in the open menu.
+serverViews=[...serverViews,preset('v3','Handover','a4')];departmentDefault='v3';
+window.dispatchEvent(new CustomEvent('rota-saved',{{detail:{{kind:'table_view.create'}}}}));
+await frames();await frames();
+out.changed={{reads:reads.length,saved:saved(),ticked:ticked(),
+  shared:(await tv.fetchViewList('schedule_print')).defaults.department_view_id}};
+out.after={{reads:reads.length}};
+console.log(JSON.stringify(out));process.exit(0);
+"""
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    # One read on opening; its own defaults open the department's default preset.
+    assert got['opened'] == {'reads': 1, 'saved': ['saved:v1', 'saved:v2'], 'ticked': ['saved:v2']}
+    assert got['shared'] == {'views': ['v1', 'v2'], 'reads': 1}
+    assert got['otherSave'] == {'reads': 1}
+    # The chosen preset stays chosen (a default applies only on opening); the new list and defaults are one snapshot.
+    assert got['changed'] == {'reads': 2, 'saved': ['saved:v1', 'saved:v2', 'saved:v3'], 'ticked': ['saved:v2'], 'shared': 'v3'}
+    assert got['after'] == {'reads': 2}
 
 
 def test_no_custom_dots_or_unaccounted_popover_menu_bypasses_shared_menu():

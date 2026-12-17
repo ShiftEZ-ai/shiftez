@@ -1,6 +1,6 @@
 import {brand} from './brand.js';
 import {skeleton,swap} from './loading.js';
-import {needRow,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,type Tone,needText,needCount,CAPABILITY,departmentToday,phoneQuery} from './dom.js';
+import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,type Tone,needText,needCount,CAPABILITY,departmentToday,phoneQuery} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
@@ -26,6 +26,7 @@ import {sessionPlace} from './schedule_item.js';
 import {unlinkedStaff} from './terms.js';
 import {openAmendment} from './published_amendment.js';
 import {offerRow,offerAlertsAfterReport} from './pwa.js';
+import {clearOfflineDuties,saveOfflineDuties,offlineDutiesGeneration} from './offline_duties.js';
 import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {lastIncludedDate} from './date_picker.js';
@@ -271,11 +272,11 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
         const other=items.find(o=>o!==i&&(o.key==='blocking'||o.key==='open_places')&&o.rota_id===i.rota_id&&o.rotas===1&&i.rotas===1);
         if(other)done.add(other);
         const unchecked=i.key==='unchecked',fix=fixSummaryOf(i)||fixSummaryOf(other),must=fix?fix.must:unchecked?0:n;
+        // A stale or running check keeps the last counts. Say what is happening before those counts.
+        const parts=[summaryCheckWords(fix)||(i.checked===false||unchecked?'Needs a check':''),
+          must?'Must fix before submitting':fix?.could?couldWords(fix.could):'',checkedAgo(fix?.checked_at||i.checked_at,'checked')].filter(Boolean);
         row={tone:must?'err':'neutral',title:named(i)||'Draft',action:'Fix list',go:resolve(i),
-          // GEN-FIX: a draft's row stays while its check is out of date or running (checked: false), with the last
-          // check's summary, so a phone always reaches its Fix list; it says so before those counts: a check in hand in
-          // its own job's words (check_status, rule_check_api.ts summaryCheckWords), else "Needs a check".
-          context:[summaryCheckWords(fix)||(i.checked===false||unchecked?'Needs a check':''),must?'Must fix before submitting':fix?.could?couldWords(fix.could):'',checkedAgo(fix?.checked_at||i.checked_at,'checked')].filter(Boolean).join(' · ')};
+          context:parts.join(' · '),renderContext:parts.length>1&&(hooks.phone||phoneQuery.matches)?()=>[factLine(parts)]:undefined};
         // A phone shows it too, and its Fix list opens there (D10).
         out.push({...row,count:unchecked?n:must||fix?.could||0,key:i.key,phone:true});continue;
       }
@@ -718,7 +719,16 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
   // Add to calendar sits on the hero when there is one, else beside All.
   const subscribe=calendarButton(hooks.subscription,true);
   const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async()=>{
-    const {duties,pairs}=await upcoming(ctx,DUTY_LIST_LIMIT+(staff?1:0),hooks.readDutyCalendar);
+    const account=ctx.me,generation=offlineDutiesGeneration();
+    const {duties,pairs}=await upcoming(ctx,DUTY_LIST_LIMIT+(staff?1:0),async path=>{
+      try{return await hooks.readDutyCalendar(path);}
+      catch(error){
+        // A later calendar window can be refused even when the first one has duties.
+        if(error instanceof ApiError&&[401,403].includes(error.status)&&ctx.me===account)clearOfflineDuties();
+        throw error;
+      }
+    });
+    if(hooks.phone&&ctx.me===account&&generation===offlineDutiesGeneration())saveOfflineDuties(account,duties);
     const next=duties[0];
     if(hero&&next){drawHero(ctx,hooks,hero,next,pairs,day(next.start),formatDutySpan(next.start,next.end,zone,{weekday:true,sameDaySep:' · '}),place(next));subscribe.hidden=true;}
     else if(!next)subscribe.hidden=true;  // L18: nothing to add to a calendar yet

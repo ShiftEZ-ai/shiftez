@@ -551,6 +551,16 @@ def test_narrow_planner_main_keeps_focus_ring_padding_and_non_grid_resets_it():
     ), narrow_1100
 
 
+def test_sign_in_details_have_a_bounded_table_cell_but_wrap_in_cards():
+    raw = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    rules = {sel: decls for media, sel, decls in _parse_css_rules(raw) if media is None}
+    clip = rules['.dt-clip']
+    assert clip['display'] == 'block' and clip['max-width'] != 'none'
+    assert clip['overflow'] == 'hidden' and clip['text-overflow'] == 'ellipsis'
+    for selector in ('.dt-wrap .dt-clip', '.dt-card-props .dt-clip'):
+        assert rules[selector]['white-space'] == 'normal' and rules[selector]['overflow'] == 'visible'
+
+
 def test_home_person_link_focus_rings_never_clip_in_truncate_or_recent_changes():
     """Inline person-link buttons inside clipping .truncate / .ov-change-text draw inside focus rings on desktop,
     standalone truncated person links keep single-line ellipsis without a clipping wrapper, and wrapped phone

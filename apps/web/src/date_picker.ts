@@ -25,7 +25,7 @@ const monthStart=(d:string)=>d.slice(0,8)+'01';
 export const shiftMonth=(d:string,n:number)=>{const x=utc(d),y=x.getUTCFullYear(),m=x.getUTCMonth()+n,last=new Date(Date.UTC(y,m+1,0)).getUTCDate();return iso(new Date(Date.UTC(y,m,Math.min(x.getUTCDate(),last),12)));};
 const monthEnd=(d:string)=>shiftDay(shiftMonth(monthStart(d),1),-1);
 /** Server weekday number: Monday 0 … Sunday 6. */
-const weekday=(d:string)=>(utc(d).getUTCDay()+6)%7;
+export const weekday=(d:string)=>(utc(d).getUTCDay()+6)%7;
 const parts=(d:string)=>{const x=utc(d);return {day:x.getUTCDate(),month:MONTHS[x.getUTCMonth()],year:x.getUTCFullYear()};};
 /** How a date shows in a field: "Thu 1 Oct 2026". */
 export const showDay=(d:string)=>formatDay(d,'UTC',true);

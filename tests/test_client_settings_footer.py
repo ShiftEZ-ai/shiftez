@@ -125,11 +125,12 @@ const {{
   el, field, select, multi, check, tabs, button, saveBar, sectionHead,
   helpButton, attachHelp, inlineCheck, note, readFailed, weekdayOptions,
   footerStatus, liftFooterStatus, markSettingsSaved, settingsSavedAt, paintSettingsFooter,
-  setWeekStart,
+  setWeekStart, CAPABILITY, onlyHolders,
 }} = dom;
 const {{
   BULK_SETTING_FIELDS, COVER_ALERT_LEAD_TIMES, EVENT_HORIZON_MAX_DAYS,
-  MAX_APPROVALS_REQUIRED, PRINT_MIN_SCALE_DEFAULT, PRINT_MIN_SCALE_LIMITS,
+  MAX_APPROVALS_REQUIRED, OFFLINE_DUTIES_TTL_HOURS_DEFAULT, OFFLINE_DUTIES_TTL_HOURS_LIMITS,
+  PRINT_MIN_SCALE_DEFAULT, PRINT_MIN_SCALE_LIMITS,
   SWAP_KINDS, SWAP_LIMITS, WHEREABOUTS_DEFAULTS, WHEREABOUTS_LIMITS,
 }} = gen;
 

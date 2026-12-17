@@ -617,6 +617,96 @@ def test_init_demo_audits_every_role_grant(tmp_path, monkeypatch, empty):
         engine.dispose()
 
 
+def test_first_admin_recovery_replaces_and_consumes_link_on_sqlite(tmp_path, monkeypatch, capsys):
+    from apps.api.main import create_app
+    from scripts import manage
+
+    clean_env(monkeypatch)
+    url = "sqlite:///" + str(tmp_path / "recovery.db")
+    users = tmp_path / "users.yml"
+    users.write_text('{"users": {}}', encoding="utf-8")
+    origin = "https://rota.test"
+    for name, val in (
+        ("DATABASE_URL", url),
+        ("ROTA_ENV", "test"),
+        ("PUBLIC_ORIGIN", origin),
+        ("ROTA_IDENTITY_USERS_FILE", str(users)),
+    ):
+        monkeypatch.setenv(name, val)
+
+    output_dir = tmp_path / "private"
+    output_dir.mkdir(mode=0o700)
+    bootstrap_output = output_dir / "bootstrap"
+    monkeypatch.setattr(sys, "argv", [
+        "manage.py", "init-institution",
+        "--organisation", "Organisation (test)", "--department", "Department (test)",
+        "--username", "first-admin", "--email", "first-admin@example.test",
+        "--display-name", "Administrator (test)", "--reason", "Initialize test installation",
+        "--output", str(bootstrap_output),
+    ])
+    manage.main()
+    assert capsys.readouterr().out == f"{bootstrap_output}\n"
+    assert not bootstrap_output.stat().st_mode & 0o077
+    original = bootstrap_output.read_text(encoding="utf-8").strip()
+    assert original.startswith(origin + "/invite/")
+
+    def refuse_migration(*_args, **_kwargs):
+        pytest.fail("Reissuing a first administrator link must never migrate the database")
+
+    monkeypatch.setattr(manage, "check_migrations", refuse_migration)
+    monkeypatch.setattr(manage, "migrate", refuse_migration)
+
+    app = create_app(Settings.from_env())
+    try:
+        with TestClient(app, base_url=origin, headers={"origin": origin}) as client:
+            password = secrets.token_urlsafe(28)
+            original_token = original.rsplit("/", 1)[1]
+            assert client.get(f"/api/account-links/{original_token}").status_code == 200
+
+            recovery_output = output_dir / "replacement"
+            monkeypatch.setattr(sys, "argv", [
+                "manage.py", "reissue-first-admin",
+                "--output", str(recovery_output),
+                "--reason", "Replace unusable setup link",
+            ])
+            manage.main()
+            assert not capsys.readouterr().out
+            assert not recovery_output.stat().st_mode & 0o077
+            replacement = recovery_output.read_text(encoding="utf-8").strip()
+            assert replacement.startswith(origin + "/invite/") and replacement != original
+            replacement_token = replacement.rsplit("/", 1)[1]
+
+            assert client.get(f"/api/account-links/{original_token}").status_code == 404
+            assert client.post(f"/api/account-links/{original_token}", json={"password": password}).status_code == 404
+
+            assert client.get(f"/api/account-links/{replacement_token}").status_code == 200
+            assert client.post(f"/api/account-links/{replacement_token}", json={"password": password}).status_code == 200
+
+            assert client.get(f"/api/account-links/{replacement_token}").status_code == 404
+            assert client.post(f"/api/account-links/{replacement_token}", json={"password": password}).status_code == 404
+
+            assert client.post("/auth/login", json={"username": "first-admin", "password": password}).status_code == 200
+
+        with transaction(app.state.engine) as db:
+            events = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "account.resend")))
+            assert len(events) == 1 and events[0].reason == "Replace unusable setup link"
+            for payload in [events[0].detail]:
+                encoded = json.dumps(payload)
+                assert original_token not in encoded and replacement_token not in encoded
+
+        after_accept_output = output_dir / "already-accepted"
+        monkeypatch.setattr(sys, "argv", [
+            "manage.py", "reissue-first-admin",
+            "--output", str(after_accept_output),
+            "--reason", "Replace unusable setup link",
+        ])
+        with pytest.raises(RuntimeError, match="No unique pending first administrator"):
+            manage.main()
+        assert not after_accept_output.exists()
+    finally:
+        app.state.engine.dispose()
+
+
 @pytest.mark.postgres
 def test_first_admin_can_set_a_password_and_sign_in_on_a_new_installation(
         postgres_worker_url, tmp_path, monkeypatch, capsys, common_passwords_file):

@@ -6,7 +6,7 @@ import re
 from typing import Annotated, Any, ClassVar, Literal, Union, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from uuid import uuid4
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError, ValidationInfo, field_validator, model_validator
+from pydantic import AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError, ValidationInfo, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 from .condition_limits import MAX_COUNT_BUCKETS, check_count_bucket_budget
 from .media_limits import MEDIA_LIMITS
@@ -421,16 +421,63 @@ class DraftEditDelta(Schema):
     current_availability_revision: int | None = Field(default=None, ge=0)
 
 
+class TimeResolveOption(Schema):
+    instant: str
+    utc_offset: str
+
+
+class TimeResolveReplacement(TimeResolveOption):
+    date: date
+    time: Clock
+
+
+class TimeResolveAmbiguous(Schema):
+    kind: Literal['ambiguous']
+    date: date
+    time: Clock
+    choices: list[TimeResolveOption] = Field(min_length=2, max_length=2)
+
+
+class TimeResolveNonexistent(Schema):
+    kind: Literal['nonexistent']
+    date: date
+    time: Clock
+    replacement: TimeResolveReplacement
+
+
+TimeResolveIssue = TimeResolveAmbiguous | TimeResolveNonexistent
+
+
+class TimeResolveResult(Schema):
+    timezone: str
+    instant: str | None = None
+    unresolved: TimeResolveIssue | None = None
+
+
 TIME_RESOLVE_BATCH_MAX = 1000
 
 
 class TimeResolveBatchInput(Schema):
     locals: list[Annotated[str, StringConstraints(min_length=16, max_length=16)]] = Field(min_length=1, max_length=TIME_RESOLVE_BATCH_MAX)
+    choices: list[AwareDatetime | None] | None = Field(default=None, max_length=TIME_RESOLVE_BATCH_MAX)
+    include_unresolved: bool = False
+
+    @model_validator(mode='after')
+    def aligned_choices(self):
+        if self.choices is not None and len(self.choices) != len(self.locals):
+            raise ValueError('Each local time needs one choice or none.')
+        return self
+
+
+class TimeResolveBatchIssue(Schema):
+    index: int = Field(ge=0)
+    time: TimeResolveIssue
 
 
 class TimeResolveBatchResult(Schema):
-    instants: list[str]
+    instants: list[str | None]
     timezone: str
+    unresolved: list[TimeResolveBatchIssue] | None = None
 
 
 class FairnessExposurePerson(Schema):
@@ -2375,6 +2422,8 @@ CoverAlertLeadHours = Annotated[list[Annotated[int, Field(
     Field(min_length=1, max_length=COVER_ALERT_LEAD_TIMES['max_count'])]
 PRINT_MIN_SCALE_DEFAULT = 0.8
 PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0}
+OFFLINE_DUTIES_TTL_HOURS_DEFAULT = 24
+OFFLINE_DUTIES_TTL_HOURS_LIMITS = {"minimum": 0, "maximum": 168}
 
 
 class DepartmentSettingsInput(Schema):
@@ -2387,6 +2436,12 @@ class DepartmentSettingsInput(Schema):
         ge=PRINT_MIN_SCALE_LIMITS["minimum"],
         le=PRINT_MIN_SCALE_LIMITS["maximum"],
         allow_inf_nan=False,
+        strict=True,
+    )
+    offline_duties_ttl_hours: int | None = Field(
+        default=None,
+        ge=OFFLINE_DUTIES_TTL_HOURS_LIMITS["minimum"],
+        le=OFFLINE_DUTIES_TTL_HOURS_LIMITS["maximum"],
         strict=True,
     )
     bulk_settings: BulkSettings | None = None
@@ -6102,15 +6157,65 @@ class PolicyGroupInput(Decision):
         return self
 
 
+RULE_MIGRATION_REPORT_PREFIX = 'Not in the catalogue yet: '
+RULE_MIGRATION_REASONS = {
+    'invalid_rule_settings': 'its settings do not fit a catalogue line',
+    'no_catalogue_slot': 'its settings have no matching line in the catalogue',
+    'mixed_conditions': 'its conditions mix people and sessions under "any"',
+    'too_many_conditions': 'more conditions than a line holds',
+    'rota_only': 'a rota-only rule',
+    'replaces_rule': 'it replaces another rule for some people',
+    'replaced_rule': 'another rule replaces it for some people',
+    'person_exceptions': 'it has person exceptions',
+    'rota_adjustment': 'a rota not archived changes it',
+    'target_override': 'a rota not archived changes its target',
+    'pending_replacement': 'a proposal waiting for approval takes it over',
+    'overtime_limit_needed': 'an overtime offer kept as it is needs this limit under an earlier name',
+    'safety_review': 'Review this safety rule and approve a mandatory version before conversion',
+    'pending_catalogue_proposal': 'a proposal for its catalogue entry is waiting for approval',
+    'different_checks': 'its lines would not check exactly what it checks today',
+    'fair_share_measure_missing': 'Fair-share target has no measure; open the rule',
+    'pending_proposals': 'Resolve pending policy proposals before the department conversion',
+    'selector_review': 'Rota-only rules and override chains require an exact reviewed selector mapping',
+    'override_review': 'Another rule overrides this source; resolve the override before conversion',
+    'already_converted': 'This department already contains catalogue v2; convert only once',
+    'source_default_needed': 'An unselected fallback needs an explicit source-default representation',
+    'overtime_people_needed': 'An overtime offer must name explicit people; dynamic groups cannot become frozen person offers',
+    'inherited_default': (RULE_MIGRATION_REPORT_PREFIX + 'its inherited default would be frozen inside a person/calendar fact; '
+                          'expose an editable catalogue default before conversion'),
+    'invalid_converted_catalogue': 'Review the converted catalogue rule settings before conversion',
+    'invalid_converted_fact': 'Review the converted person or calendar settings before conversion',
+}
+RuleMigrationReasonCode = Literal[*RULE_MIGRATION_REASONS]
+
+
 class RuleMigrationBlocker(Schema):
     """A conversion blocker with exact records the operator can open and resolve."""
     rule_id: str = ''
     name: str = ''
     kind: str
     reason: str
+    reason_code: RuleMigrationReasonCode | None = None
     proposal_ids: list[ID] = Field(default_factory=list, max_length=2000)
     person_ids: list[ID] = Field(default_factory=list, max_length=2000)
     line_ids: list[ID] = Field(default_factory=list, max_length=2000)
+
+
+RULE_GROUP_PROBLEMS = {
+    'invalid_group_settings': 'Review the rule settings before grouping these rules',
+    'too_many_group_members': 'This group would replace too many rules. Group fewer rules at a time',
+    'different_group_checks': 'Joined, these rules would check something differently; they stay separate',
+}
+RuleGroupProblemCode = Literal[*RULE_GROUP_PROBLEMS]
+
+
+class RuleGroupProblem(Schema):
+    shape: str
+    rule_ids: list[ID]
+    kind: str
+    name: str
+    problem: str
+    problem_code: RuleGroupProblemCode
 
 
 class RuleMigrationInput(Decision):
@@ -6637,6 +6742,34 @@ class SeriesDefinition(Schema):
         return self
 
 
+class SeriesTimeOverride(Schema):
+    start: AwareDatetime | None = None
+    end: AwareDatetime | None = None
+
+    @field_validator('start', 'end')
+    @classmethod
+    def utc_choice(cls, value):
+        return _utc_instant(value) if value is not None else None
+
+    @model_validator(mode='after')
+    def has_choice(self):
+        if self.start is None and self.end is None:
+            raise ValueError('Use an explicit dated instant')
+        return self
+
+
+class DutySeriesDefinition(SeriesDefinition):
+    time_overrides: dict[Annotated[str, StringConstraints(pattern=r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$')],
+                         SeriesTimeOverride] = Field(default_factory=dict, max_length=366, exclude_if=lambda value: not value)
+
+    @field_validator('time_overrides')
+    @classmethod
+    def valid_occurrence_dates(cls, value):
+        for day in value:
+            date.fromisoformat(day)
+        return value
+
+
 class EventInput(Schema):
     event_type_id: ID
     heading: Name
@@ -6768,7 +6901,7 @@ class ScheduleEventRow(Schema):
 class SeriesInput(NamedInput):
     assignment_type_id: ID = Field(json_schema_extra={"bulk": True})
     location_id: ID = Field(json_schema_extra={"bulk": True})
-    definition: SeriesDefinition = Field(json_schema_extra={"bulk": True})
+    definition: DutySeriesDefinition = Field(json_schema_extra={"bulk": True})
 
 
 class SeriesOverlapAcknowledgement(Schema):
@@ -6845,11 +6978,25 @@ class SeriesOverlapConflict(Schema):
     cancel_actions: list[OverlapCancelAction] = Field(default_factory=list)
 
 
+class SeriesTimeIssue(Schema):
+    occurrence_on: date
+    field: Literal['start', 'end']
+    time: TimeResolveIssue
+
+
+class SeriesPreviewOccurrence(InstantInterval):
+    occurrence_on: date
+
+
 class SeriesOverlapPreview(Schema):
-    occurrences: list[InstantInterval]
+    occurrences: list[SeriesPreviewOccurrence]
     timezone: str
     conflicts: list[SeriesOverlapConflict]
     conflict_token: str
+    # Clock-change fields appear only when set, so older clients keep the original preview contract.
+    unresolved_times: list[SeriesTimeIssue] = Field(default_factory=list, exclude_if=lambda value: not value)
+    invalid_duration_dates: list[date] = Field(default_factory=list, exclude_if=lambda value: not value)
+    conflict_check_incomplete: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 PublishedAbsenceReportStatus = Literal['submitted', 'approved']
@@ -6866,9 +7013,13 @@ class PublishedAbsenceReport(Schema):
 class SeriesOverlapPreviewItem(Schema):
     index: int = Field(ge=0)
     series_id: ID | None = None
-    occurrences: list[InstantInterval]
+    occurrences: list[SeriesPreviewOccurrence]
     timezone: str
     conflicts: list[SeriesOverlapConflict]
+    # Clock-change fields appear only when set, so older clients keep the original preview contract.
+    unresolved_times: list[SeriesTimeIssue] = Field(default_factory=list, exclude_if=lambda value: not value)
+    invalid_duration_dates: list[date] = Field(default_factory=list, exclude_if=lambda value: not value)
+    conflict_check_incomplete: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class SeriesOverlapBatchPreview(Schema):

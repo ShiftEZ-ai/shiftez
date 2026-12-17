@@ -5,6 +5,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .browser_seed import seeded
+from .conftest import sqlite_harness
 from .legend_guard import assert_legend_matches
 from apps.api import models as m
 from apps.api.db import transaction
@@ -29,6 +30,33 @@ def published_month(h):
     w = session(h, w, 11, [a, b])
     h.publish(w)
     return a, b, c
+
+
+@pytest.fixture(scope='module')
+def _published_month_server(tmp_path_factory, database_template, scenario_cache, request):
+    """One published_month database and real API for the journeys that only read it. Each test still opens its own
+    browser context; journeys that write (seed more, edit people, save views) keep their own database and server."""
+    harnesses = sqlite_harness(tmp_path_factory.mktemp('published-month'), database_template)
+    harness = next(harnesses)
+    harness.cached_scenario = lambda build, *args, **kw: scenario_cache(harness, build, args, kw)
+    published_month(harness)
+    environment = pytest.MonkeyPatch()
+    server = live_server.__wrapped__(harness, environment, tmp_path_factory.mktemp('published-month-server'), request)
+    try:
+        origin = next(server)
+        environment.undo()  # the forked server read its environment at start; later tests start from the usual one
+        yield harness, origin
+    finally:
+        environment.undo()
+        next(server, None)
+        next(harnesses, None)
+
+
+@pytest.fixture
+def published_server(browser, _published_month_server):
+    """The shared read-only server's origin; sign_in reuses the seed's sign-ins as it does for a per-test `h`."""
+    browser.harness, origin = _published_month_server
+    return origin
 
 
 @seeded
@@ -92,9 +120,8 @@ def section(page, key):
     return s
 
 
-def test_dashboard_draws_every_section_and_drills_down(browser, live_server, h):
-    published_month(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+def test_dashboard_draws_every_section_and_drills_down(browser, published_server):
+    context, page = sign_in(browser, published_server, 'coordinator')
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     try:
@@ -190,12 +217,11 @@ def test_workload_goal_person_opens_its_counted_sessions(browser, live_server, h
         context.close()
 
 
-def test_person_trend_lines_work_groups_and_locations(browser, live_server, h):
+def test_person_trend_lines_work_groups_and_locations(browser, published_server):
     """Trend lines per person (the furthest from share, or people chosen with the condition builder), each with a colour and
     a dash, a legend that opens the sessions, and a table; grouping by clinic counts only a clinic on click; a location
     filter counts the locations inside it."""
-    a, b, c = published_month(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, published_server, 'coordinator')
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     try:
@@ -254,10 +280,9 @@ def test_person_trend_lines_work_groups_and_locations(browser, live_server, h):
         context.close()
 
 
-def test_custom_dates_reload_once_they_rest(browser, live_server, h):
+def test_custom_dates_reload_once_they_rest(browser, published_server):
     """Typing a date fires input per keystroke; the dashboard reloads once, after the dates rest, and keeps focus."""
-    published_month(h)
-    context, page = sign_in(browser, live_server, 'coordinator', route='insights/fairness')
+    context, page = sign_in(browser, published_server, 'coordinator', route='insights/fairness')
     try:
         october(page)
         expect(page.locator('.fx-page[data-ready=true]')).to_have_count(1)
@@ -606,10 +631,9 @@ CONTRAST = """td => {
 }"""
 
 
-def test_heatmap_numbers_are_legible_in_both_themes(browser, live_server, h):
+def test_heatmap_numbers_are_legible_in_both_themes(browser, published_server):
     """Every heat level keeps its number at 4.5:1 or better, light and dark."""
-    published_month(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, published_server, 'coordinator')
     try:
         navigate(page,'insights/fairness')
         october(page)
@@ -693,11 +717,10 @@ def test_overtime_shares_and_workload_show_the_hours_each_person_offered(browser
 FONT_ON_SCREEN = "n => n.getScreenCTM().a * parseFloat(getComputedStyle(n).fontSize)"
 
 
-def test_charts_and_rows_stay_legible_beside_the_drill_panel(browser, live_server, h):
+def test_charts_and_rows_stay_legible_beside_the_drill_panel(browser, published_server):
     """I-06, I-10, I-18: chart ticks keep at least 11px on screen while the drill-down panel narrows the page; the
     drill table shows day, time and duty; the expected band is drawn in both themes."""
-    published_month(h)
-    context, page = sign_in(browser, live_server, 'coordinator', route='insights/fairness')
+    context, page = sign_in(browser, published_server, 'coordinator', route='insights/fairness')
     try:
         october(page)
         dist = section(page, 'distribution')
@@ -719,10 +742,9 @@ def test_charts_and_rows_stay_legible_beside_the_drill_panel(browser, live_serve
         context.close()
 
 
-def test_phone_rows_keep_their_status_inside_the_row(browser, live_server, h):
+def test_phone_rows_keep_their_status_inside_the_row(browser, published_server):
     """I-27: at 390px every distribution row shows its status mark inside the row, not cut off."""
-    published_month(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844}, route='insights/fairness')
+    context, page = sign_in(browser, published_server, 'coordinator', viewport={'width': 390, 'height': 844}, route='insights/fairness')
     try:
         october(page)
         rows = section(page, 'distribution').locator('.fx-drow')
@@ -735,10 +757,9 @@ def test_phone_rows_keep_their_status_inside_the_row(browser, live_server, h):
         context.close()
 
 
-def test_find_reuses_the_drawn_rows(browser, live_server, h):
+def test_find_reuses_the_drawn_rows(browser, published_server):
     """Perf PI-4: searching and clearing the search shows the same row nodes again instead of building new ones."""
-    published_month(h)
-    context, page = sign_in(browser, live_server, 'coordinator', route='insights/fairness')
+    context, page = sign_in(browser, published_server, 'coordinator', route='insights/fairness')
     try:
         october(page)
         dist = section(page, 'distribution')
@@ -767,11 +788,10 @@ def test_big_department_builds_tables_only_when_opened(big_department_dashboard)
 
 
 @pytest.mark.parametrize('width', [1440, 390])
-def test_long_measure_headers_fit_their_columns(browser, live_server, h, width):
+def test_long_measure_headers_fit_their_columns(browser, published_server, width):
     """I-27 / I-29 (review #556): a long measure name heading the value column (Overtime duties, Overtime hours) stays
     inside its column: it never runs into Expected, and both headers stay over their numbers."""
-    published_month(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900}, route='insights/fairness')
+    context, page = sign_in(browser, published_server, 'coordinator', viewport={'width': width, 'height': 900}, route='insights/fairness')
     try:
         october(page)
         for measure in ('overtime_duties', 'overtime_hours'):  # both counted for Alex (published_month)
@@ -794,11 +814,10 @@ def test_long_measure_headers_fit_their_columns(browser, live_server, h, width):
         context.close()
 
 
-def test_goal_cards_are_named_once_with_their_period(browser, live_server, h):
+def test_goal_cards_are_named_once_with_their_period(browser, published_server):
     """LIVE-42: one rule's per-week targets read "<rule> · <week>", never "<rule> target target" five times alike."""
     import json
-    published_month(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, published_server, 'coordinator')
 
     def weekly(route):
         reply = route_fetch(route)
@@ -820,12 +839,11 @@ def test_goal_cards_are_named_once_with_their_period(browser, live_server, h):
         context.close()
 
 
-def test_all_people_outside_a_goal_band_open_in_the_dock(browser, live_server, h):
+def test_all_people_outside_a_goal_band_open_in_the_dock(browser, published_server):
     """C26: "All N" under a Balance goal docks the list beside the page (never a modal); a long list has the panel
     search; Esc clears the search first, then closes the panel, and focus goes back to "All N"."""
     import json
-    published_month(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, published_server, 'coordinator')
     names = ['Avery Stone', 'Blake Rowe', 'Casey Hart', 'Drew Lane', 'Emery Fox', 'Finley Moss', 'Gray Pike', 'Harper Vale', 'Quinn Reed']
 
     def many(route):
@@ -865,12 +883,11 @@ def test_all_people_outside_a_goal_band_open_in_the_dock(browser, live_server, h
     finally:
         context.close()
 
-def test_insights_asks_once_per_distribution_url_across_rebuilds_without_console_errors(browser, live_server, h):
+def test_insights_asks_once_per_distribution_url_across_rebuilds_without_console_errors(browser, published_server):
     """QA-115: the page rebuilt while its slow reads are on their way (Back, a live update) joins them, and once they
     have answered a revisit asks nothing again: one request per distinct distribution URL. QA-116: its charts redraw
     for their width without a ResizeObserver loop error (or any other console error)."""
-    published_month(h)
-    context, page = sign_in(browser, live_server, 'auditor')
+    context, page = sign_in(browser, published_server, 'auditor')
     asked, errors, held, holding = [], [], [], [True]
     page.on('request', lambda r: asked.append(r.url) if '/api/fairness/distribution?' in r.url else None)
     page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
@@ -930,10 +947,9 @@ def test_schedule_score_shows_an_amended_publication_without_plotting_a_score(br
         context.close()
 
 
-def test_a_goal_scored_on_one_publication_draws_no_trend_chart(browser, live_server, h):
+def test_a_goal_scored_on_one_publication_draws_no_trend_chart(browser, published_server):
     """A chart starts at two points (DESIGN.md, #2378): a goal scored on one publication draws no lone dot."""
-    published_month(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, published_server, 'coordinator')
 
     def one_point(route):
         answer = route_fetch(route)
@@ -994,11 +1010,10 @@ def test_january_chart_label_singular_counts_and_full_goal_subtitle_at_1440(brow
 
 
 @pytest.mark.parametrize('width', [1440, 390])
-def test_reversed_custom_dates_show_visible_error_and_single_state(browser, live_server, h, width):
+def test_reversed_custom_dates_show_visible_error_and_single_state(browser, published_server, width):
     """#2733: entering an end date before the start date shows a visible inline error in the toolbar and one clear
     invalid-range state instead of six blank heading-only cards; fixing the date restores the report."""
-    published_month(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
+    context, page = sign_in(browser, published_server, 'coordinator', viewport={'width': width, 'height': 900})
     try:
         navigate(page, 'insights/fairness')
         october(page)
@@ -1026,11 +1041,10 @@ def test_reversed_custom_dates_show_visible_error_and_single_state(browser, live
         context.close()
 
 
-def test_empty_period_vs_filtered_empty_copy(browser, live_server, h):
+def test_empty_period_vs_filtered_empty_copy(browser, published_server):
     """#2733: an empty period with no active filters shows plain empty-period copy (never "0 people furthest..." or
     "matches these filters"), reserving filtered-empty copy for when filters are active."""
-    published_month(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route='insights/fairness')
+    context, page = sign_in(browser, published_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route='insights/fairness')
     try:
         page.get_by_label('Period', exact=True).select_option('custom')
         page.get_by_label('From', exact=True).fill('2026-12-01')

@@ -300,7 +300,8 @@ def test_home_phone_primary_aligns_with_phone_query_and_away_person_link_avoids_
     1. Home renders .phone-primary when phoneQuery.matches is true even with hooks.phone=false (desktop-continue),
        matching requests.ts, and renders the full text New request button on desktop.
     2. Away today renders linked people as button.link-button.person-link.truncate directly in li (no span.truncate
-       wrapper clipping its focus ring), while Needs you keeps person-link inside small.truncate with tooltip fallback."""
+       wrapper clipping its focus ring), while Needs you keeps person-link inside small.truncate with tooltip fallback.
+    3. A draft's check time wraps as a separate fact on phones and stays inline on desktop."""
     from .test_client_home_rota_strip import HOME_DOM
 
     script = (
@@ -332,6 +333,8 @@ globalThis.fetch = async url => {
   if (path.startsWith('/api/home/rotas')) return reply({ workspaces: [], limit: 100, offset: 0, has_more: false });
   if (path.startsWith('/api/home')) return reply({
     attention: [{
+      key: 'blocking', count: 1, rota_id: 'r1', checked_at: '2026-10-15T08:55:00Z',
+    }, {
       key: 'leave_conflicts', count: 2,
       sample: [
         { person_id: 'p1', person: 'Staff 01(test)', start: '2026-10-16T08:00:00Z', end: '2026-10-16T12:00:00Z', rota_id: 'r1', rota_name: 'October', shift_id: 's1', assignment_id: 'a1' },
@@ -388,6 +391,7 @@ const runCase = async ({ roles, hooksPhone, matchesPhone }) => {
   const unlinkedLi = awayLis.find(li => !li.querySelector('.person-link')) || null;
   const awayLink = linkedLi?.querySelector('.person-link') || null;
   const needSubSmall = main.querySelector('.home-need-items small.truncate');
+  const draft = main.querySelector('[data-need="blocking"] small.truncate');
   const result = {
     btnClass: actionBtn?.className || '',
     btnAria: actionBtn?.getAttribute('aria-label') || '',
@@ -397,6 +401,8 @@ const runCase = async ({ roles, hooksPhone, matchesPhone }) => {
     awayWrapSpans: linkedLi ? linkedLi.querySelectorAll('span.truncate').length : null,
     awayUnlinkedTag: unlinkedLi?.kids?.[1]?.tag?.toLowerCase() || null,
     awayUnlinkedHasTruncate: unlinkedLi?.kids?.[1]?.classList?.contains('truncate') ?? null,
+    draftText: draft.textContent,
+    draftFacts: draft.querySelectorAll('.fact-line .fact').map(f => f.textContent),
     needHasLink: !!needSubSmall?.querySelector('.person-link'),
     needHasTitle: Boolean(needSubSmall?.getAttribute('title')),
   };
@@ -421,6 +427,11 @@ process.exit(0);
         assert 'phone-primary' in got[key]['btnClass'], (key, got[key])
         assert 'icon-button' in got[key]['btnClass'], (key, got[key])
         assert got[key]['btnAria'] == 'New request', (key, got[key])
+
+        # Wrap whole facts with CSS separators. A literal middot could start the next line.
+        assert got[key]['draftFacts'] == ['Must fix before submitting', 'checked 5 min ago']
+        assert got[key]['draftText'] == 'Must fix before submitting checked 5 min ago'
+    assert got['coordinatorHome']['draftText'] == 'Must fix before submitting · checked 5 min ago'
 
     # Desktop staff keeps full text primary button without .phone-primary.
     assert 'phone-primary' not in got['desktopStaff']['btnClass'], got['desktopStaff']

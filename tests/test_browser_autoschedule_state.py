@@ -7,6 +7,7 @@ import pytest
 from playwright.sync_api import expect
 
 from apps.worker.main import process_one
+from packages.contracts import schemas as s
 from .browser_seed import seeded
 from .test_browser import auto_setup, auto_result, wait_run_created, browser, live_server, navigate, open_rota, open_scheduling, pick_view, sign_in, wait_held, wait_until  # noqa: F401
 from .test_browser import holding, route_fetch
@@ -421,6 +422,9 @@ def test_redo_of_an_applied_proposal_refreshes_the_footer(browser, cp_server, h)
 def test_an_unrelated_message_during_a_slow_refresh_cannot_take_a_draft_edits_undo(browser, cp_server, h):
     """Review #586: Apply suggestions, the refresh after it is held, then Account › Notifications › Turn off (tab alerts). The applied
     suggestions keep their own Undo; "Desktop alerts are off." offers none (its Undo would have removed the rota edit)."""
+    h.command('operator', 'pwa.system.update', {**s.PwaSystemSettings(enabled=True).model_dump(), 'reason': 'Enable push delivery'}, revision=1)
+    h.command('admin', 'notification.policy.update', {'department_id': h.seed['department_id'], 'push_enabled': True,
+              'reason': 'Enable department alerts'}, revision=1)
     w = _empty_shift_rota(h)
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     held = []

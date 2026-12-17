@@ -1,6 +1,6 @@
 # Delivery
 
-Follows engineering standard r63. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
+Follows engineering standard r64. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
 The QA Lead owns the Test policy section, nightly-test triage, `tests/quarantine.json`, known failures, known skips, the
 frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.md and the design contract is in DESIGN.md.
 
@@ -523,6 +523,26 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
   reviewed-destructive list. The list check covers only destructive migrations above the install's current schema
   revision. Revisions it has already applied never hold a deploy. A dedicated install holding the pseudonymised
   department copy follows the Synthetic non-production data row in § Deviations before a destructive migration.
+- **Rollback-safe stored formats.** Ship new or changed persisted payloads and schemas, including draft
+  baselines, settings and rules, in two releases.
+  1. **Reader first.** Read both formats, including all existing records. Use a code constant to write
+     only the previous format. Operators cannot change it.
+  2. **Writer activation.** In a separate follow-up issue and PR, switch the constant to the new format
+     only after both checks pass.
+     - Verify from the deploy audit or running image metadata that every active environment's rollback
+       target contains the reader-first commit. Check the previous deployed digest for `dev` and `production`
+       and the exact predecessor digest used in the temporary release-candidate install's rollback rehearsal.
+       Never infer coverage from `main` alone.
+     - On that install, or in a deterministic check against the actual predecessor image or code before
+       tagging, persist synthetic records in the new format, including applicable approvals, baselines and
+       settings. Then roll back to the verified digest with those records retained. Verify the predecessor
+       reads them without schema rejection, invalid baselines, silent weakening or data loss. Check that
+       version stamps fence stale worker jobs, then redeploy the candidate digest and verify its health.
+  - If any target lacks the reader, hold writer activation until a reader-capable release is deployed and
+    established as that rollback target. Only an urgent fix that cannot split reader and writer may
+    use a documented rollback boundary. Allow image rollback only before the first new-format write.
+    Afterward, require a compatible forward fix or separately approved recovery. For this exception,
+    prove predecessor behaviour on synthetic inputs before promotion.
 - Before redeploying during a diagnosis, save the API and worker logs. Redeployment replaces the containers.
 
 ## Backup and restore
@@ -589,12 +609,11 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
 
 | Rule | Reason | Review date |
 | --- | --- | --- |
+| Intermediate engine, validator and greedy version bumps | Only incompatible intermediate scheduling or validation builds for issues 42 and 2220 may depart from the once-per-release rule. Use distinct release-branch versions for the consolidated urgent hotfix. Jobs and `input_manifest` compare versions instead of commit SHAs. Never reuse a version across incompatible builds or downgrade a landed version. Before merging each integrated build, check the versions on the live target branch and discard any reservation already used or tied to shared persisted results. Use no bump for test-only edits. Require tests that reject stale jobs, checkpoints, validation results, approval proofs and Apply requests, with current positive controls. Require an independent unconditional GO and green checks. | 2026-12-17 |
 | Department history compatibility and drop sequencing | The previous release refuses the new schema. Replacing global uniqueness with a scoped key in one migration allows overlapping history (issue 2107) that the old schema cannot store. Master acceptance must name the qualified digest before production. Delivery removes this rule and row after the first production crossing or at expiry at the start of 19 December 2026 UTC, whichever comes first. No new start after expiry. Preserve all later writes. | 2026-12-18 |
 | Synthetic non-production data | An approved dedicated install may hold a pseudonymised copy for realistic acceptance. Treat it as personal data and verify a backup before destructive migrations or replace the copy. | 2027-03-01 |
 | Scheduled production backups and quarterly restore evidence | The initial production alpha uses an approved pre-release snapshot and an initial restore rehearsal. Scheduled backups and quarterly production restore evidence apply after the alpha. | 2026-12-09 |
 | Backups on a second host, encrypted at rest | Owner decision, 4 Dec 2026: during the alpha, snapshots stay on the production host and are not separately encrypted. Losing that host loses the data and its snapshots together. Moving copies off the host and encrypting them is the next backup step, before staff are invited. | 2026-12-09 |
-| Critical-path scope | [PR 3036](https://github.com/ShiftEZ-ai/shiftez-clinical/pull/3036) linked AGENTS.md to `ci/review_required_paths.txt`. The list covers paths outside the standard's critical classes, including dependencies, install files and broad API and infrastructure patterns. The publisher also retains a PR's critical classification when the diff shrinks. The Master Lead decides whether to narrow the list or retain a standing deviation. [Issue 2261](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/2261). | 2026-12-15 |
-| Zero failed or skipped tests before a v0.1.1 tag | The approved exception retains visible failures and reviewed skips. On the exact release tree, the QA Lead verifies that every quarantined test has an open issue with an owner and a due date. At most 258 quarantined tests may fail. Hard-limit tests must stay out of quarantine, known failures and skips. Before the first production deploy, the QA Lead clears safety, tenancy, privacy and data-safety quarantine and halves the rest. [Issue 3244](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/3244). | Ends at the first production deploy, review 2026-12-10 |
 | Code-scanning alert dismissal | Until the project App has security-events write, Delivery uses the authorised operator session for a reviewed dismissal and reads the outcome back. | 2026-12-23 |
 
 ## Monitored gaps

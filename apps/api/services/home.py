@@ -30,7 +30,7 @@ from packages.domain.input_manifest import digest
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 19
+_HOME_PROJECTION_VERSION = 20
 
 
 def _pending_acknowledgements(actor, today):
@@ -102,8 +102,7 @@ def rota_strip(db, actor, start, end, limit, offset):
     from .workspace_reads import stored_checks
     checks = stored_checks(db, rows[:limit])
     review_inputs, outdated = reviews.read_input_status(db, rows[:limit], checks=checks)
-    fresh = collection_fresh_checks(db, rows[:limit], checks, review_inputs=review_inputs,
-                                    confirm_catalogue_changes=True)
+    fresh = collection_fresh_checks(db, rows[:limit], checks, review_inputs=review_inputs)
     from .rota_summary import checking_workspaces
     checking = checking_workspaces(db, [row.id for row in rows[:limit]])
     names = rota_names(db, actor.roles, actor.person_id, {row.id: row.name for row in rows[:limit]})
@@ -192,7 +191,7 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         checking = checking_workspaces(db, [w.id for w in live])
         from .workspace_reads import stored_checks
         checks = stored_checks(db, live)
-        fresh = collection_fresh_checks(db, drafts, checks, confirm_catalogue_changes=True)
+        fresh = collection_fresh_checks(db, drafts, checks)
         _, outdated = reviews.read_input_status(db, live, checks=checks)
         review_rotas = [
             {'id': w.id, 'name': names[w.id], 'status': w.status,

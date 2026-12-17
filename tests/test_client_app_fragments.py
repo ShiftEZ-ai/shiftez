@@ -186,6 +186,72 @@ console.log(JSON.stringify({optimal:check('optimal'),model:check('model_proven')
     assert got == {'optimal': False, 'model': False, 'plateau': True, 'bound': False}
 
 
+def test_fill_rest_refreshes_only_a_replaced_schedule_missing_the_queued_job(client_modules):
+    """A conflict can be requeued under the same job ID. Only the replacement panel's revision proves freshness."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    queued = cut(source, r'\n\s*(const loadQueuedJob = async .*?)\n\s*const queue = async ')
+    fill = cut(source, r'\n\s*(const fillRest = async .*?\n\s*\};)\n')
+    drawn = cut(source, r'\n\s*(lastSchedulingBody = \{ .*? \};)\n')
+    got = node(r"""
+async function run(change){
+  const w={id:'draft'},serial=1,session=1,events=[],feedback={childNodes:[]},history={childNodes:[]};
+  let renderSerial=serial,account=session,view='schedule',workspaceId=w.id,subpage=false,lastSchedulingBody;
+  const sessionKey=()=>account,schedSubPage=()=>subpage;
+  const load=async()=>events.push('load'),renderPage=async()=>events.push('redraw');
+  const job={id:'conflict',revision:3},command=async(kind,options,id)=>{
+    events.push([kind,id]);
+    if(change!=='current')renderSerial++;
+    if(change==='session')account++;
+    if(change==='rota')workspaceId='other';
+    if(change==='view')view='inbox';
+    if(change==='subpage')subpage=true;
+    const revision=change==='newer'?4:['fresh','oldPanel'].includes(change)?3:2;
+    draw(change==='oldPanel'?serial:renderSerial, [{...job,revision}]);
+    return {job};
+  };
+  function draw(serial,jobs){
+""" + drawn + r"""
+  }
+""" + queued + '\n' + fill + r"""
+  await fillRest({id:job.id,result:{resume_available:true}});
+  return events;
+}
+const cases=['current','stale','oldPanel','fresh','newer','session','rota','view','subpage'];
+console.log(JSON.stringify(Object.fromEntries(await Promise.all(cases.map(async c=>[c,await run(c)])))));
+""")
+    loaded = [['job.continue', 'conflict'], 'load']
+    assert got['stale'] == got['oldPanel'] == [*loaded, 'redraw']
+    for case in ('current', 'fresh', 'newer', 'session', 'rota', 'view', 'subpage'):
+        assert got[case] == loaded, case
+
+
+def test_queued_job_already_drawn_during_load_needs_no_second_redraw(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    queue = cut(source, r'\n\s*(const loadQueuedJob = async .*?)\n\s*function runScope\(')
+    resume = cut(source, r'\n\s*(const resumeControls = .*?)\n\s*const load = async \(firstRead,')
+    twice = cut(source, r'\n\s*(const twice = button\(.*?;)\n\s*if \(reviewable\)')
+    got = node(r"""
+const w={id:'draft'},workspaceId=w.id,view='schedule',serial=1,session=1,sessionKey=()=>session,schedSubPage=()=>false;
+const latest={id:'prior'},job={id:'queued',revision:1},events=[],settings={},st=()=>settings,cpSat=true,drawStep=()=>{};
+let active=false,renderSerial=serial,lastSchedulingBody,pending;
+const command=async(kind,options,id)=>{events.push([kind,id,options.minutes]);renderSerial++;return {job};};
+const renderPage=async()=>events.push('redraw');
+const load=async()=>{events.push('load');lastSchedulingBody={id:w.id,serial:renderSerial,revisions:new Map([[job.id,job.revision]])};};
+const defaults={search_minutes:5},maxMinutes=30,doubled=10,reviewable=false,duration=String;
+const button=(_,press)=>press,confirmAction=(_,text,accept)=>{pending=accept('Continue search');};
+const timeField=()=>({value:()=>7,input:{reportValidity:()=>true,addEventListener:()=>{}}});
+""" + '\n'.join((queue, resume, twice)) + r"""
+await queue('validation');
+resumeControls(latest,'primary').go();
+await pending;
+twice();
+await pending;
+console.log(JSON.stringify(events));
+""")
+    assert got == [['job.create', None, None], 'load', ['job.continue', 'prior', 7], 'load',
+                   ['job.continue', 'prior', 10], 'load']
+
+
 def test_your_own_stop_or_add_time_on_a_queued_run_is_read_back_within_3_s(client_modules):
     """Restore ee3c5da9f (schedulingPanel): a queued run is read back 3 → 10 → 30 s apart. Your own Stop and keep best
     or Add time restarts that back-off, so its outcome is read 3 s later, not after a 30 s wait. The poll step (the

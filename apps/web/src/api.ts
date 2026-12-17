@@ -63,6 +63,8 @@ function csrf():string {
     return '';
   }
 }
+/** A missing session companion cookie rules out showing saved duties on a disconnected device. */
+export const hasSessionCookie=()=>!!csrf();
 const SESSION_HEADER='X-Session-Id',SESSION_LOCK='rota.session-renewal';
 /** This bundle's identity: its asset directory, the same name the server's pulse sends as `build` (stale_bundle.ts). */
 export const OWN_BUILD=new URL('.',import.meta.url).pathname.split('/').filter(Boolean).pop()||'';

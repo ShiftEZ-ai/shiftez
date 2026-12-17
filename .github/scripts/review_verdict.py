@@ -1,8 +1,9 @@
 """Verify independent review evidence for a commit using protected policy."""
 
 import argparse
+from contextlib import chdir
 from datetime import datetime
-from functools import partial
+from functools import cache, partial
 import json
 import os
 from pathlib import Path
@@ -12,11 +13,12 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_artifacts import GitHubAPI, GitHubRequestError, LIST_SECONDS, pages
-from working_policy import PR_FENCE, PR_FENCE_END, commit, paths, review_required, unique
+from working_policy import PR_FENCE, PR_FENCE_END, commit, paths, pr_test_base, review_required, unique
 
 
 VERDICT_LINE = re.compile(r"VERDICT:[ \t]+(GO|NO_GO)[ \t]+([0-9a-f]{40})[ \t]*")
 DEFAULT_REVIEWERS = Path(__file__).resolve().parents[1] / "review-verdict-reviewers.json"
+TRUSTED = Path(__file__).resolve().parents[2]
 WORKFLOW_PATH = ".github/workflows"
 
 
@@ -107,6 +109,19 @@ def blob_entries_for_paths(sha, target_paths, *, cwd=None):
             raise ValueError(f"Critical path {path!r} at {sha} is {object_type}, not a blob")
         entries[path] = (mode, blob_id)
     return entries
+
+
+def manifest_versions(path, *, base, head, cwd):
+    """Only exempt regular files whose controls match every merge base."""
+    versions = []
+    for sha in [head, *merge_bases(base, head, cwd=cwd)]:
+        entry = blob_entries_for_paths(sha, [path], cwd=cwd)[path]
+        if entry is None or entry[0] != "100644":
+            return []
+        versions.append(subprocess.check_output(
+            ["git", "--no-replace-objects", "cat-file", "blob", entry[1]], cwd=cwd, stderr=subprocess.DEVNULL,
+        ))
+    return versions
 
 
 def critical_files_unchanged(reviewed_sha, head_sha, critical_paths, *, cwd=None, blob_reader=None):
@@ -245,8 +260,7 @@ def read_json(raw):
     return json.loads(raw, object_pairs_hook=unique, parse_constant=reject_json_constant)
 
 
-def pull_request_identity(event_path):
-    event = read_json(event_path.read_bytes())
+def pull_request_identity(event):
     if not isinstance(event, dict) or not valid_numeric_id(event.get("number")):
         raise ValueError("Missing or invalid pull request number in GitHub event")
     try:
@@ -254,6 +268,25 @@ def pull_request_identity(event_path):
         return event["number"], commit(pr["base"]["sha"]), commit(pr["head"]["sha"])
     except (KeyError, TypeError, ValueError):
         raise ValueError("Missing or invalid pull request base or head in GitHub event") from None
+
+
+def report_tested_base(event, number, repo):
+    """Bind dispatch evidence to the tested merge and the checkout running this policy."""
+    def checkout_sha(directory):
+        raw = subprocess.check_output(
+            ["git", "--no-replace-objects", "rev-parse", "--verify", "HEAD"],
+            cwd=directory, stderr=subprocess.DEVNULL,
+        )
+        return commit(raw.decode("ascii").strip())
+
+    if not os.environ.get("GITHUB_SHA") or os.getenv("TRUSTED_BOOTSTRAP") == "true":
+        raise ValueError("Missing protected pull request merge evidence")
+    try:
+        with chdir(repo or "."):
+            tested = pr_test_base(event, checkout_sha("."))
+    except KeyError:
+        raise ValueError("Missing pull request target in GitHub event") from None
+    print(f"PR #{number} tested base {tested}, live policy {checkout_sha(TRUSTED)}", flush=True)
 
 
 def fetch_review_comments(api, number):
@@ -323,7 +356,10 @@ def main(argv=None):
         parser.error("--fetch-event cannot be combined with offline evidence or a reviewer override")
     try:
         if args.fetch_event is not None:
-            number, base, head = pull_request_identity(args.fetch_event)
+            event = read_json(args.fetch_event.read_bytes())
+            number, base, head = pull_request_identity(event)
+            if "GITHUB_SHA" in os.environ or os.getenv("GITHUB_ACTIONS") == "true":
+                report_tested_base(event, number, args.repo)
             api = GitHubAPI(os.environ.get("GITHUB_REPOSITORY"))
             comments = partial(fetch_review_comments, api, number)
         else:
@@ -339,7 +375,11 @@ def main(argv=None):
             if not evidence.lstrip().startswith("["):
                 evidence = Path(evidence).read_text(encoding="utf-8")
             changed_paths = read_json(evidence)
-        passed, reason = evaluate_review_verdict(changed_paths, head, comments, reviewers, cwd=args.repo)
+        versions = cache(partial(manifest_versions, base=base, head=head, cwd=args.repo))
+        passed, reason = evaluate_review_verdict(
+            changed_paths, head, comments, reviewers, cwd=args.repo,
+            review_required_fn=partial(review_required, manifest_versions=versions),
+        )
     except subprocess.CalledProcessError:
         passed, reason = False, "Git could not read the changed paths for the requested commit range"
     except (OSError, ValueError, RecursionError) as error:

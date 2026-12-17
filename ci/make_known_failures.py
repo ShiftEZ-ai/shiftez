@@ -262,8 +262,16 @@ def verify_sweep_files(root, files, outcomes, report, evidence, reviewed_skips):
             raise ValueError("Incomplete Browser exceptions for " + file)
 
 
+def verify_shard_plan(directory, seal):
+    path = directory / "shard-plan.json"
+    if (path.is_symlink() or not path.is_file()
+            or digest(json.loads(path.read_bytes(), object_pairs_hook=unique_object)) != seal):
+        raise ValueError("Missing or changed shard plan")
+
+
 def collect_reports(plan, directory, run_id, run_attempt, output=None, *, listed=None, historical_capture=False,
-                    evidence=None, quarantine_nodes=None, sweep_root=None, sweep_skips=(), budget_active=False):
+                    evidence=None, quarantine_nodes=None, sweep_root=None, sweep_skips=(), budget_active=False,
+                    plan_attempt=None):
     first_attempt = not historical_capture and first_attempt_gate(plan)
     budget_active = budget_active and not historical_capture
     first_results = first_attempt or budget_active
@@ -287,6 +295,8 @@ def collect_reports(plan, directory, run_id, run_attempt, output=None, *, listed
             if earlier:
                 return None
             raise ValueError("Duplicate, unexpected or incorrectly bound shard")
+        if not historical_capture:
+            verify_shard_plan(path.parent, seal)
         suite, index, _ = identity
         files = plan["suites"][suite]["shards"][index - 1]["files"]
         report_names = ["junit.xml"]
@@ -379,6 +389,13 @@ def collect_reports(plan, directory, run_id, run_attempt, output=None, *, listed
                             and (node not in evidence.reruns or attempt < evidence.reruns[node])):
                         evidence.recovered[node] = outcome
                         evidence.reruns[node] = attempt
+        # A gate-only rerun keeps the original Checks output. A new plan must have its own complete publication,
+        # even if an earlier attempt produced an identical plan and a passing result.
+        if plan_attempt is not None:
+            published = {identity for identity, attempt in seen if str(attempt) == plan_attempt}
+            if published != expected:
+                missing = ", ".join(f"{s}-{i}-{r}" for s, i, r in sorted(expected - published))
+                raise ValueError(f"Missing shard evidence for Checks attempt {plan_attempt}: {missing}")
         evidence.unobserved.extend(
             {"suite": suite, "shard": shard, "replica": replica, "attempt": attempt}
             for suite, shard, replica in sorted(expected) for attempt in range(1, int(run_attempt))

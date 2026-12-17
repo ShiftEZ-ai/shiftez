@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from packages.contracts import schemas as s
 from .governance_support import identity
 from .test_browser import browser, live_server, sign_in, navigate, save_dialog, expect_loaded  # noqa: F401
 from .test_browser_accounts import users_file  # noqa: F401
@@ -204,7 +205,7 @@ def test_calendar_new_link_copy_once_only_and_revocation(browser, live_server, h
 
 
 def _alerts_menu(page):
-    """Account › Notifications › This device: on a computer whose department has no push alerts, the tab alerts."""
+    """Account › Notifications › This device: desktop tab-alert opt-in button when alerts are enabled."""
     page.get_by_role('button', name=re.compile('^Account menu, ')).click()
     page.get_by_role('menuitem', name='Notifications', exact=True).click()
     return page.locator('.np-panel').get_by_role('button', name=re.compile('^Turn (on|off)$'))
@@ -212,6 +213,9 @@ def _alerts_menu(page):
 
 @pytest.mark.parametrize('permission', ['granted', 'denied'])
 def test_desktop_alert_permission_and_preference_survive_reload(browser, live_server, h, permission):
+    h.command('operator', 'pwa.system.update', {**s.PwaSystemSettings(enabled=True).model_dump(), 'reason': 'Enable push delivery'}, revision=1)
+    h.command('admin', 'notification.policy.update', {'department_id': h.seed['department_id'], 'push_enabled': True,
+              'reason': 'Enable department alerts'}, revision=1)
     context, page = sign_in(browser, live_server, 'staff')
     try:
         # Chromium's native grantPermissions grants listed permissions and rejects all others.
@@ -219,10 +223,9 @@ def test_desktop_alert_permission_and_preference_survive_reload(browser, live_se
         assert page.evaluate('Notification.permission') == permission
         control = _alerts_menu(page)
         if permission == 'denied':
-            # Department push is off, so browser permission cannot change the outcome; keep the single Inbox line.
             panel = page.locator('.np-panel')
-            expect(panel.get_by_text("Your department hasn’t turned alerts on · updates appear in your Inbox", exact=True)).to_be_visible()
-            expect(panel.locator('.np-steps')).to_have_count(0)
+            expect(panel.get_by_text('Turned off in the browser', exact=True)).to_be_visible()
+            expect(panel.locator('.np-steps')).to_have_count(1)
             expect(control).to_have_count(0)
             assert page.evaluate("localStorage.getItem('rota.alerts')") != 'on'
         else:
@@ -240,6 +243,36 @@ def test_desktop_alert_permission_and_preference_survive_reload(browser, live_se
             page.reload()
             expect_loaded(page, 'home')
             expect(_alerts_menu(page)).to_have_text('Turn on')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('permission', ['granted', 'default'])
+def test_desktop_alerts_not_offered_while_department_or_system_alerts_are_off(browser, live_server, h, permission):
+    """While department or installation push is off, desktop This device shows the Inbox line with no Turn on/Turn off."""
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        if permission == 'granted':
+            context.grant_permissions(['notifications'], origin=live_server)
+        assert page.evaluate('Notification.permission') == permission
+        control = _alerts_menu(page)
+        panel = page.locator('.np-panel')
+        expect(panel.get_by_text("Your department hasn’t turned alerts on · updates appear in your Inbox", exact=True)).to_be_visible()
+        expect(panel.get_by_text('Alerts while open in a tab')).to_have_count(0)
+        expect(control).to_have_count(0)
+        assert page.evaluate("localStorage.getItem('rota.alerts')") != 'on'
+
+        # Enable department policy while system push remains off: server-off Inbox line, still no toggle.
+        h.command('admin', 'notification.policy.update', {'department_id': h.seed['department_id'], 'push_enabled': True,
+                  'reason': 'Enable department alerts while system push stays off'}, revision=1)
+        page.reload()
+        expect_loaded(page, 'home')
+        control = _alerts_menu(page)
+        panel = page.locator('.np-panel')
+        expect(panel.get_by_text("Alerts are off for this server · updates appear in your Inbox", exact=True)).to_be_visible()
+        expect(panel.get_by_text('Alerts while open in a tab')).to_have_count(0)
+        expect(control).to_have_count(0)
+        assert page.evaluate("localStorage.getItem('rota.alerts')") != 'on'
     finally:
         context.close()
 

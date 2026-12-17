@@ -34,7 +34,7 @@ jobs:
       MEASUREMENT: ${{ inputs.measurement }}
       CI_POSTGRES_NAME: ci-shard-postgres
       CI_POSTGRES_LABEL: ci.disposable-postgres=${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.suite }}-${{ inputs.shard }}-${{ inputs.replica }}
-      CI_POSTGRES_IMAGE: postgres@sha256:41687100ce9a867948d534c52252b4f3edaf3222fcbbc6b46b7bb5a3be4577bb
+      CI_POSTGRES_IMAGE: public.ecr.aws/docker/library/postgres@sha256:41687100ce9a867948d534c52252b4f3edaf3222fcbbc6b46b7bb5a3be4577bb
       CI_BROWSER_IMAGE: ghcr.io/shiftez-ai/shiftez-clinical-public@sha256:b076b2828e893230d5973469694995556203d6d8f295f66e9185a1f677667153
       CI_BROWSER_PULL_SECONDS: '240'
       CI_POSTGRES_STARTUP_SECONDS: '90'
@@ -51,8 +51,21 @@ jobs:
         while test ! -f "$state/status" && kill -0 "$starter" 2>/dev/null; do sleep 0.2; done
         test -f "$state/status"
         JOIN
-      # Every revision comes from the one full-history protected clone. Its fetch already holds every branch, so only
-      # a revision outside them, such as a pull request merge commit, needs a fetch.
+      CI_POSTGRES_PULL: |
+        if ! docker image inspect "$CI_POSTGRES_IMAGE" > /dev/null 2>&1; then
+          for attempt in 1 2 3; do
+            docker pull --quiet "$CI_POSTGRES_IMAGE" >&2 && break
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep $((attempt * 2))
+          done
+        fi
+      # Deepen the exact checked-out commit, never a moving branch, before repeating ancestry checks.
+      CI_FULL_HISTORY: |
+        set -eu
+        if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+          git fetch --quiet --no-tags --unshallow origin "$(git rev-parse HEAD)"
+        fi
+      CI_SHALLOW_DEPTH: '16'
       CI_FETCH_REVISION: |
         set -eu
         revision=$1
@@ -62,8 +75,10 @@ jobs:
           exit 1
         fi
         if ! git -C "$clone" cat-file -e "$revision^{commit}" 2>/dev/null; then
+          depth=()
+          if [ "$(git -C "$clone" rev-parse --is-shallow-repository)" = true ]; then depth=(--depth="$CI_SHALLOW_DEPTH"); fi
           for attempt in 1 2 3; do
-            git -C "$clone" fetch --no-tags --quiet origin "$revision" && break
+            git -C "$clone" fetch --no-tags --quiet "${depth[@]}" origin "$revision" && break
             if [ "$attempt" = 3 ]; then echo 'Revision fetch failed in 3 attempts'; exit 1; fi
             sleep $((attempt * 2))
           done
@@ -75,6 +90,17 @@ jobs:
         HOSTED_KIND: ${{ runner.environment }}
       working-directory: .
       run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - name: Prefetch the pinned database image
+      if: inputs.suite == 'unit'
+      working-directory: .
+      run: |
+        state="$RUNNER_TEMP/ci-postgres-image"
+        mkdir "$state"
+        ( status=0
+          timeout --kill-after=2s "${CI_POSTGRES_STARTUP_SECONDS}s" bash -eu -c "$CI_POSTGRES_SUPERVISOR" \
+            prefetch "$state" 3<<< "$CI_POSTGRES_PULL" || status=$?
+          printf '%s\n' "$status" > "$state/status.tmp" && mv "$state/status.tmp" "$state/status"
+        ) < /dev/null > "$state/pull.log" 2>&1 &
     - name: Pull the prebuilt browser toolchain image
       id: browser-image
       if: inputs.suite == 'browser'
@@ -108,7 +134,10 @@ jobs:
       with:
         ref: refs/heads/${{ github.event.repository.default_branch }}
         path: .trusted-controls
-        fetch-depth: 0
+        # Promotions and bootstrap still need the complete cross-branch history.
+        fetch-depth: >-
+          ${{ inputs.suite == 'unit' && inputs.bootstrap != 'true' && inputs.measurement != 'true'
+          && (github.base_ref || github.ref_name) == github.event.repository.default_branch && env.CI_SHALLOW_DEPTH || 0 }}
         persist-credentials: false
         submodules: false
         lfs: false
@@ -118,7 +147,12 @@ jobs:
       env:
         CHECKS_CONTROLS: ${{ inputs.trusted_sha }}
       run: |
-        if ! [[ "$CHECKS_CONTROLS" =~ ^[0-9a-f]{40}$ ]] || ! git merge-base --is-ancestor "$CHECKS_CONTROLS" HEAD; then
+        set -euo pipefail
+        [[ "$CHECKS_CONTROLS" =~ ^[0-9a-f]{40}$ ]] || exit 1
+        if ! git merge-base --is-ancestor "$CHECKS_CONTROLS" HEAD 2>/dev/null; then
+          bash -c "$CI_FULL_HISTORY"
+        fi
+        if ! git merge-base --is-ancestor "$CHECKS_CONTROLS" HEAD; then
           echo 'Checks controls are outside the protected branch history'
           exit 1
         fi
@@ -242,12 +276,12 @@ jobs:
             startup "$state" 3<<'POSTGRES' > "$state/env" || status=$?
           state=$1
           # Keep a cold pull from leaving a container creation request in flight if the deadline expires.
-          if ! docker image inspect "$CI_POSTGRES_IMAGE" > /dev/null 2>&1; then
-            for attempt in 1 2 3; do
-              docker pull --quiet "$CI_POSTGRES_IMAGE" >&2 && break
-              if [ "$attempt" = 3 ]; then exit 1; fi
-              sleep $((attempt * 2))
-            done
+          if [ -d "$RUNNER_TEMP/ci-postgres-image" ]; then
+            image="$RUNNER_TEMP/ci-postgres-image"
+            until test -f "$image/status"; do sleep 0.2; done
+            if [ "$(cat "$image/status")" != 0 ]; then cat "$image/pull.log" >&2; exit 1; fi
+          else
+            bash -eu -c "$CI_POSTGRES_PULL"
           fi
           # A client-side deadline does not cancel creation in the engine.
           touch "$state/create-in-flight"
@@ -283,15 +317,37 @@ jobs:
       if: inputs.suite == 'unit' && steps.core-bundle-cache.outputs.cache-hit == 'true'
       working-directory: .
       run: |
-        # The census setup overlaps the unpack. "Use the prebuilt core CI bundle" waits for it before first use.
+        # Web download and census setup overlap the unpack. "Use the prebuilt core CI bundle" waits for it before first use.
         ( status=0
           tar --zstd -xf "$RUNNER_TEMP/ci-core-bundle.tar.zst" -C /tmp || status=$?
           printf '%s\n' "$status" > "$RUNNER_TEMP/ci-core-bundle.status.tmp"
           mv "$RUNNER_TEMP/ci-core-bundle.status.tmp" "$RUNNER_TEMP/ci-core-bundle.status"
         ) < /dev/null > "$RUNNER_TEMP/ci-core-bundle.log" 2>&1 &
+    - name: Download PR web inputs
+      # Older protected scanners cannot prove a shard is web-free.
+      if: &pr_unit_web >-
+        env.SHARD_LOCAL_WEB == 'true' && inputs.suite == 'unit'
+        && (steps.shard-features.outputs.needs_web_build == 'true'
+        || steps.shard-features.outputs.web_scan_version != '2')
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: ci-pr-web-inputs-${{ inputs.artifact_attempt }}
+        path: ${{ runner.temp }}/pr-web
     - name: Bind the census revision to the triggering event
       id: event-census
+      env:
+        EVENT_BASE: ${{ github.event.pull_request.base.sha }}
+        TARGET: ${{ github.base_ref }}
       run: |
+        set -euo pipefail
+        # pr_test_base checks both edges again, plus the exact event head and parent count.
+        if [ "${SHARD_LOCAL_WEB:-}" = true ] && [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+          [[ "$EVENT_BASE" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          if ! git merge-base --is-ancestor "$EVENT_BASE" HEAD^1 2>/dev/null ||
+             ! git merge-base --is-ancestor HEAD^1 "refs/remotes/origin/$TARGET"; then
+            bash -c "$CI_FULL_HISTORY"
+          fi
+        fi
         context=$(mktemp)
         GITHUB_OUTPUT="$context" python3 -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" context --measurement "$MEASUREMENT"
         census=$(sed -n 's/^census_base_sha=//p' "$context")
@@ -304,7 +360,16 @@ jobs:
       working-directory: .
       env:
         CENSUS: ${{ steps.event-census.outputs.census }}
+        PLAN_FILE: ${{ steps.shard-inputs.outputs.plan }}
       run: |
+        set -euo pipefail
+        # The historical verdict walks from the pinned commit to the true root.
+        if [ "$(git -C .trusted-controls rev-parse --is-shallow-repository)" = true ] &&
+           { [ -z "${PLAN_FILE:-}" ] || grep -Fq 'tests/test_known_failures.py' "$PLAN_FILE"; }; then
+          fixture=$(sed -nE 's/^PRE_QUARANTINE_DEV = "([0-9a-f]{40})"$/\1/p' .trusted-controls/tests/test_known_failures.py)
+          [[ "$fixture" =~ ^[0-9a-f]{40}$ ]]
+          git -C .trusted-controls fetch --no-tags --quiet origin "$fixture"
+        fi
         # A root measurement has no census base; keep the event commit there, as the default checkout ref did.
         census=${CENSUS:-$GITHUB_SHA}
         bash -c "$CI_FETCH_REVISION" fetch_revision "$census"
@@ -481,16 +546,6 @@ jobs:
           -w "$GITHUB_WORKSPACE/candidate" \
           -e HOME="$RUNNER_TEMP/ci-browser-home" -e TMPDIR="$RUNNER_TEMP/ci-browser-tmp" \
           "$CI_BROWSER_RUN_IMAGE" sh -eu -c 'python scripts/build_web.py --skip-contracts && python scripts/compiled_client.py stamp'
-    - name: Download PR web inputs
-      # Older protected scanners cannot prove a shard is web-free.
-      if: &pr_unit_web >-
-        env.SHARD_LOCAL_WEB == 'true' && inputs.suite == 'unit'
-        && (steps.shard-features.outputs.needs_web_build == 'true'
-        || steps.shard-features.outputs.web_scan_version != '2')
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      with:
-        name: ci-pr-web-inputs-${{ inputs.artifact_attempt }}
-        path: ${{ runner.temp }}/pr-web
     - name: Verify and extract PR web inputs
       if: *pr_unit_web
       env:
@@ -673,9 +728,8 @@ jobs:
         fi
     - name: Retain first-attempt reports and failure evidence
       id: evidence
-      if: always()
-      # A transient artifact-service timeout must not discard a finished shard; the next step retries once.
-      continue-on-error: true
+      # The runner returns success for verified test outcomes, including failing tests.
+      if: success()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: ci-test-${{ github.run_attempt }}-${{ inputs.suite }}-${{ inputs.shard }}-${{ inputs.replica }}
@@ -688,21 +742,6 @@ jobs:
         include-hidden-files: true
         if-no-files-found: error
         retention-days: 7
-    - name: Retry the evidence upload once
-      if: always() && steps.evidence.outcome == 'failure'
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: ci-test-${{ github.run_attempt }}-${{ inputs.suite }}-${{ inputs.shard }}-${{ inputs.replica }}
-        path: |-
-          candidate/.run/reports/
-          candidate/.run/traces/
-          candidate/.run/failure-screenshots/
-          candidate/.run/api-logs/
-          ${{ inputs.suite == 'browser' && 'candidate/.run/captures/*.png' || '' }}
-        include-hidden-files: true
-        if-no-files-found: error
-        retention-days: 7
-        overwrite: true
     - name: Remove the disposable shard database
       if: always() && steps.postgres.outcome != '' && steps.postgres.outcome != 'skipped'
       working-directory: .
